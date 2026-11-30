@@ -126,6 +126,45 @@ internal static class ModSharingTests
             Assert(Compare().Kind == ModDiffKind.Different && Compare().Detail.Contains("missing boat bundle on host"), "an incomplete boat installation on host must be reported");
         }));
 
+        test("Scrambled Seas shares regions and assets but omits exported maps and backups", () => WithDirs((host, client, staging) => {
+            var folder = Directory.CreateDirectory(Path.Combine(host, "ScrambledSeas")).FullName;
+            var keep = new[] { "ScrambledSeas.dll", "scrambledseas.assets", "regions.json" };
+            foreach (string name in keep.Concat(new[] { "scramble_4.xml", "SCRAMBLE_4_prev.XML", "scramble_4.json", "scramble_4_prev.json",
+                "islandCoords.json", "islandCoords_prev.json" }))
+                File.WriteAllText(Path.Combine(folder, name), name);
+            var plugin = new LoadedPlugin { Guid = ModCatalog.ScrambledSeasGuid, Version = "7.3.2", Location = Path.Combine(folder, keep[0]) };
+            var entry = ModCatalog.Build(host, new[] { plugin }, new string[0], null).Single();
+            Assert(entry.Complete && new HashSet<string>(entry.Files.Select(f => f.Path)).SetEquals(keep), "exported maps were shared or required files were omitted");
+        }));
+
+        test("Shattered Seas installs into the exact folder and refuses a collision", () => WithDirs((host, client, staging) => {
+            const string folder = "Shattered Seas Small";
+            string root = Directory.CreateDirectory(Path.Combine(host, folder)).FullName;
+            string dll = Path.Combine(root, "BoatModTester.dll");
+            File.WriteAllText(dll, "loader");
+            File.WriteAllText(Path.Combine(root, "shroud small"), "boat");
+            var plugin = new LoadedPlugin { Guid = ModCatalog.ShatteredSeasSmallGuid, Version = "0.1.0", Location = dll };
+            var entries = ModCatalog.Build(host, new[] { plugin }, new string[0], null);
+            var wanted = entries.Select((entry, index) => new KeyValuePair<int, ModEntry>(index, entry)).ToArray();
+            string target = Path.Combine(client, folder);
+            using (var install = new ModDownload(staging, client, wanted))
+            {
+                Transfer(install, host, entries, null);
+                Directory.CreateDirectory(target);
+                File.WriteAllText(Path.Combine(target, "keep.txt"), "local");
+                ExpectFailure(() => install.Commit("host"));
+            }
+            ExpectFailure(() => new ModDownload(staging, client, wanted));
+            Assert(!Directory.Exists(target + " (coop)") && File.ReadAllText(Path.Combine(target, "keep.txt")) == "local", "fixed folder collision wrote files");
+
+            string free = Directory.CreateDirectory(Path.Combine(client, "clean-plugins")).FullName;
+            using (var install = new ModDownload(staging, free, wanted))
+            {
+                Transfer(install, host, entries, null);
+                Assert(install.Commit("host").Single() == folder && File.Exists(Path.Combine(free, folder, "shroud small")), "bundle did not reach the fixed folder");
+            }
+        }));
+
         test("mod download stages outside plugins, verifies and installs without overwriting", () => WithDirs((host, client, staging) => {
             List<ModEntry> mods = ModCatalog.Build(host, HostFixture(host), new[] { "personal.translator" }, null);
             Directory.CreateDirectory(Path.Combine(client, "SeaLife"));   // an unrelated folder already uses the name

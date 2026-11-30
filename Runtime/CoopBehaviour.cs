@@ -191,6 +191,8 @@ namespace SailwindCoop.Runtime
                 ModCatalog.ShatteredSeasGuid, "ShatteredSeasExpansion.Patches+FloatingOriginManagerPatches"), patchFault);
             PatchHealth.Install("Shattered Seas Small", () => ShatteredSeasCompat.Apply(_harmony, "Shattered Seas Small",
                 ModCatalog.ShatteredSeasSmallGuid, "ShroudSmallPatcher.Patches+FloatingOriginManagerPatches"), patchFault);
+            PatchHealth.Install("Scrambled Seas", () => ScrambledSeasCompat.Apply(_harmony), patchFault);
+            PatchHealth.Install("Ship Shuffle", () => ShipShuffleCompat.Apply(_harmony), patchFault);
         }
 
         private void Awake()

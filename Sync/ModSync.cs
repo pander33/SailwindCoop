@@ -58,6 +58,7 @@ namespace SailwindCoop.Sync
         // Host.
         private ModEntry[] _hostMods = new ModEntry[0];
         private ModSetting[] _hostSettings = new ModSetting[0];
+        private ModSetting[] _remoteSettings = new ModSetting[0];
         private readonly HashSet<uint> _awaiting = new HashSet<uint>();
 
         // Client.
@@ -138,6 +139,7 @@ namespace SailwindCoop.Sync
             _awaiting.Clear();
             _hostMods = new ModEntry[0];
             _hostSettings = new ModSetting[0];
+            _remoteSettings = new ModSetting[0];
             _diffs = new List<ModDiff>();
             _settingDiffs = new List<ModSettingDiff>(); _economyOnlyHere = false;
             _net.HostModFeatures = ModFeatures.None;
@@ -240,6 +242,7 @@ namespace SailwindCoop.Sync
         public void OnManifest(ModManifestMsg msg)
         {
             if (_net.Role != Role.Client) return;
+            _remoteSettings = msg.Settings;
             _net.HostModFeatures = msg.Features;
             if (!PostalExpansionCompat.MatchesHost(msg.Mods))
                 _net.HostModFeatures &= ~ModFeatures.PostalExpansion;
@@ -298,6 +301,25 @@ namespace SailwindCoop.Sync
                 _settingDiffs = new List<ModSettingDiff>(); _economyOnlyHere = false;
                 SendResult(ModSyncDecision.Proceed);
             }
+        }
+
+        internal string WorldSettingsProblem(bool scrambled, bool shuffled)
+        {
+            if (scrambled)
+            {
+                string host = ModCatalog.SettingValue(_remoteSettings, ModCatalog.ScrambledSeasGuid, ModCatalog.RegionsSection, ModCatalog.RegionsKey);
+                if (string.IsNullOrEmpty(host)) return "the host could not verify its Scrambled Seas region definitions. Update Sailwind Co-op on the host or check regions.json.";
+                if (!string.Equals(host, ScrambledSeasCompat.ReadRegionFingerprint(), StringComparison.OrdinalIgnoreCase))
+                    return "Scrambled Seas region definitions differ. Use the host's regions.json and rejoin.";
+            }
+            if (shuffled)
+            {
+                string host = ModCatalog.SettingValue(_remoteSettings, ModCatalog.ShipShuffleGuid, ShipShuffleCompat.Section, ShipShuffleCompat.Key);
+                if (!bool.TryParse(host, out bool enabled)) return "the host could not verify its Ship Shuffle layout setting. Update Sailwind Co-op on the host.";
+                if (ShipShuffleCompat.Enabled != enabled)
+                    return "this world's Ship Shuffle layout requires General / Enabled = " + enabled.ToString().ToLowerInvariant() + " on the guest. Match the setting and rejoin.";
+            }
+            return null;
         }
 
         /// <summary>Menu: join with the mods this machine already has.</summary>
@@ -408,7 +430,10 @@ namespace SailwindCoop.Sync
                     text.Append("  + ").Append(entry.DisplayName).Append(' ')
                         .Append(entry.Plugins.Length > 0 ? entry.Plugins[0].Version : "");
 #if !THUNDERSTORE
-                    if (entry.Complete)
+                    string fixedFolderProblem = ModCatalog.FixedFolderProblem(entry, PluginsRoot);
+                    if (fixedFolderProblem != null)
+                        text.Append(" (install it yourself: ").Append(fixedFolderProblem).Append(')');
+                    else if (entry.Complete)
                         text.Append(" (").Append(Megabytes(entry.TotalBytes)).Append(" MB, ").Append(entry.Files.Length)
                             .Append(" files, sha256 ").Append(MainHash(entry)).Append(')');
                     else
@@ -504,8 +529,17 @@ namespace SailwindCoop.Sync
         private static List<ModSetting> ReadSettings(string role)
         {
             var list = new List<ModSetting>();
+            if (role == "Host")
+            {
+                if (ScrambledSeasCompat.WorldRegionFingerprint is string regions)
+                    list.Add(new ModSetting { Guid = ModCatalog.ScrambledSeasGuid, Section = ModCatalog.RegionsSection, Key = ModCatalog.RegionsKey, Value = regions });
+                if ((BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(ModCatalog.ShipShuffleGuid) ||
+                     GameState.modData?.ContainsKey(ShipShuffleCompat.SaveKey) == true) && ShipShuffleCompat.HostEnabled is bool enabled)
+                    list.Add(new ModSetting { Guid = ModCatalog.ShipShuffleGuid, Section = ShipShuffleCompat.Section, Key = ShipShuffleCompat.Key, Value = enabled.ToString() });
+            }
             foreach (ModSettingRule rule in ModCatalog.SimulationSettings)
             {
+                if (role == "Host" && rule.Guid == ModCatalog.ShipShuffleGuid) continue;
                 try
                 {
                     if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(rule.Guid, out BepInEx.PluginInfo info)) continue;

@@ -31,6 +31,7 @@ namespace SailwindCoop
     [BepInDependency(Sync.LeopardCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.ModCatalog.ShatteredSeasGuid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.ModCatalog.ShatteredSeasSmallGuid, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(Sync.ModCatalog.ScrambledSeasGuid, BepInDependency.DependencyFlags.SoftDependency)]
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "com.sailwind.coop";

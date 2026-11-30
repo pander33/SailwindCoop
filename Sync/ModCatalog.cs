@@ -58,8 +58,11 @@ namespace SailwindCoop.Sync
     public static class ModCatalog
     {
         internal const string ShipShuffleGuid = "com.skeptic043.sailwind.shipshuffle";
+        internal const string ScrambledSeasGuid = "com.nandbrew.scrambledseas";
         internal const string ShatteredSeasGuid = "com.TheOriginOfAllEvil.ShatteredSeas";
         internal const string ShatteredSeasSmallGuid = "com.TheOriginOfAllEvil.riverSloop";
+        internal const string RegionsSection = "Shared world";
+        internal const string RegionsKey = "regions.json";
 
         /// <summary>Files this mod writes into another mod's folder start with this; never listed.</summary>
         public const string MarkerPrefix = ".coop-";
@@ -119,7 +122,7 @@ namespace SailwindCoop.Sync
                 {
                     bool isFolder = unit.Key.EndsWith("/");
                     ModEntry entry = isFolder
-                        ? BuildFolder(pluginsRoot, unit.Key.TrimEnd('/'), log)
+                        ? BuildFolder(pluginsRoot, unit.Key.TrimEnd('/'), unit.Value.Exists(p => Same(p.Guid, ScrambledSeasGuid)), log)
                         : BuildSingle(pluginsRoot, unit.Key);
                     if (entry == null) continue;
                     unit.Value.Sort((a, b) => string.CompareOrdinal(a.Guid, b.Guid));
@@ -127,6 +130,11 @@ namespace SailwindCoop.Sync
                     entry.Plugins = new ModPlugin[count];
                     for (int i = 0; i < count; i++)
                         entry.Plugins[i] = new ModPlugin { Guid = unit.Value[i].Guid, Name = unit.Value[i].Name, Version = unit.Value[i].Version };
+                    if (entry.Complete && FixedFolderProblem(entry, null) is string problem)
+                    {
+                        entry.Complete = false;
+                        log?.Invoke("mod '" + entry.DisplayName + "' is listed for comparison only (" + problem + ")");
+                    }
                     result.Add(entry);
                 }
                 catch (Exception e)
@@ -150,7 +158,7 @@ namespace SailwindCoop.Sync
             };
         }
 
-        private static ModEntry BuildFolder(string pluginsRoot, string folder, Action<string> log)
+        private static ModEntry BuildFolder(string pluginsRoot, string folder, bool scrambledSeas, Action<string> log)
         {
             if (!ModPathRules.IsSafeName(folder)) return null;
             string root = Path.Combine(pluginsRoot, folder);
@@ -163,7 +171,7 @@ namespace SailwindCoop.Sync
             foreach (string file in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
             {
                 string relative = Path.GetFullPath(file).Substring(prefix.Length).Replace(Path.DirectorySeparatorChar, '/');
-                if (Skipped(relative)) continue;
+                if (Skipped(relative) || (scrambledSeas && IsScrambledSeasExport(file))) continue;
                 long length = new FileInfo(file).Length;
                 if (!ModPathRules.IsSafeRelativePath(relative)) reason = reason ?? "file name '" + relative + "'";
                 else if (length > ModLimits.MaxFileBytes) reason = reason ?? "file '" + relative + "' is too large";
@@ -283,20 +291,9 @@ namespace SailwindCoop.Sync
         {
             foreach (ModPlugin plugin in entry.Plugins)
             {
-                string folder, bundle;
-                if (Same(plugin.Guid, ShatteredSeasGuid))
-                {
-                    folder = "ShatteredSeasExpansion";
-                    bundle = "Veil Piercer";
-                    if (File.Exists(Path.Combine(pluginsRoot, "ClipperSaveCleaner.dll")))
-                        return "ClipperSaveCleaner.dll prevents the Veil Piercer from spawning here";
-                }
-                else if (Same(plugin.Guid, ShatteredSeasSmallGuid))
-                {
-                    folder = "Shattered Seas Small";
-                    bundle = "shroud small";
-                }
-                else continue;
+                if (!TryBoatPackage(plugin.Guid, out string folder, out string bundle)) continue;
+                if (Same(plugin.Guid, ShatteredSeasGuid) && File.Exists(Path.Combine(pluginsRoot, "ClipperSaveCleaner.dll")))
+                    return "ClipperSaveCleaner.dll prevents the Veil Piercer from spawning here";
 
                 // These loaders use fixed paths under BepInEx/plugins, independent of DLL location.
                 string path = Path.Combine(pluginsRoot, folder, bundle);
@@ -304,7 +301,7 @@ namespace SailwindCoop.Sync
                 {
                     var local = new FileInfo(path);
                     if (!local.Exists || local.Length == 0) return "missing boat bundle here: " + folder + "/" + bundle;
-                    if (!Same(entry.Folder, folder) || !entry.Complete) continue;
+                    if (!Same(entry.Folder, folder)) return "the host boat package requires folder " + folder;
                     var host = Array.Find(entry.Files, file => Same(file.Path, bundle));
                     if (host == null || host.Size == 0) return "missing boat bundle on host: " + folder + "/" + bundle;
                     if (local.Length != host.Size || !Equal(HashFile(path), host.Hash)) return "different boat bundle: " + bundle;
@@ -312,6 +309,38 @@ namespace SailwindCoop.Sync
                 catch (Exception) { return "cannot read boat bundle here: " + folder + "/" + bundle; }
             }
             return null;
+        }
+
+        private static bool TryBoatPackage(string guid, out string folder, out string bundle)
+        {
+            if (Same(guid, ShatteredSeasGuid)) { folder = "ShatteredSeasExpansion"; bundle = "Veil Piercer"; return true; }
+            if (Same(guid, ShatteredSeasSmallGuid)) { folder = "Shattered Seas Small"; bundle = "shroud small"; return true; }
+            folder = bundle = null;
+            return false;
+        }
+
+        internal static string FixedFolderProblem(ModEntry entry, string pluginsRoot)
+        {
+            foreach (var plugin in entry.Plugins)
+            {
+                if (!TryBoatPackage(plugin.Guid, out string folder, out string bundle)) continue;
+                if (!Same(entry.Folder, folder) || !Array.Exists(entry.Files, f => Same(f.Path, bundle) && f.Size > 0))
+                    return "the boat package must include " + folder + "/" + bundle;
+                if (pluginsRoot == null) continue;
+                string path = Path.Combine(pluginsRoot, folder);
+                if (Directory.Exists(path) || File.Exists(path))
+                    return "the required folder '" + folder + "' is occupied; install this boat mod manually";
+            }
+            return null;
+        }
+
+        private static bool IsScrambledSeasExport(string path)
+        {
+            string name = Path.GetFileNameWithoutExtension(path);
+            string extension = Path.GetExtension(path);
+            return (Same(extension, ".json") || Same(extension, ".xml")) &&
+                (name.StartsWith("scramble_", StringComparison.OrdinalIgnoreCase) ||
+                 Same(name, "islandCoords") || Same(name, "islandCoords_prev"));
         }
 
         public static byte[] HashFile(string path)
@@ -348,6 +377,8 @@ namespace SailwindCoop.Sync
         {
             // Controls whether the saved positions of unsold boats are restored on load.
             new ModSettingRule("Ship Shuffle", ShipShuffleGuid, "General", "Enabled", "takes effect on world load"),
+            // Changes the Eastwind market's physical position on a scrambled map.
+            new ModSettingRule("Scrambled Seas", ScrambledSeasGuid, "World", "Eastwind Fix", "takes effect on world load"),
             // Creates sail prefabs 156-158; a refit naming them fails where they do not exist.
             new ModSettingRule("Shipyard Expansion", "com.nandbrew.shipyardexpansion", "Settings", "Add lug sails", "needs a restart"),
             // Adds a script that drives a topsail's hinge from the sail below.
@@ -437,6 +468,14 @@ namespace SailwindCoop.Sync
         {
             foreach (ModSettingRule rule in SimulationSettings)
                 if (Same(rule.Guid, guid) && Same(rule.Section, section) && Same(rule.Key, key)) return rule;
+            return null;
+        }
+
+        internal static string SettingValue(IEnumerable<ModSetting> settings, string guid, string section, string key)
+        {
+            foreach (var setting in settings)
+                if (setting != null && Same(setting.Guid, guid) && Same(setting.Section, section) && Same(setting.Key, key))
+                    return setting.Value;
             return null;
         }
 

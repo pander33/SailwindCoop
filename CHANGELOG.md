@@ -6,6 +6,8 @@ All notable user-facing changes are documented in this file.
 
 - Ship Shuffle 1.0.4 guests restore the host's saved berths without independently shuffling new boats.
 - Shattered Seas now checks boat files during the mod check and reuses loaded bundles after a scene reload. Covers Veil Piercer, Sloop and Sh’ba.
+- Scrambled Seas guests load the host's saved map even when local XML export is enabled. Scrambled Seas rebuilds its world references after a scene reload.
+- Worlds with Scrambled Seas or Ship Shuffle verify the region definitions or berth setting before the guest save is written. Mod sharing omits Scrambled Seas map exports, and Shattered Seas requires its original folder for automatic installation.
 
 ## [0.12.2] - 2026-11-28
 

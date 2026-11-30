@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Runtime.Serialization.Formatters.Binary;
@@ -47,6 +48,9 @@ namespace SailwindCoop.Sync
         private int _hostGameVersion;
         private bool _receiving;
         private int _loadEpoch;
+        private int _hostLoadSlot = -1;
+
+        internal bool LoadingHostWorld => _hostLoadSlot >= 0 && _hostLoadSlot == SaveSlots.currentSlot;
 
         /// <summary>Raised on the client right after the merged save has been loaded, so the runtime
         /// can flip into the "in host's world" state. Runs on the Unity main thread. The argument is
@@ -290,6 +294,7 @@ namespace SailwindCoop.Sync
         /// to the coop slot and triggers the game's load flow.</summary>
         private void ApplyHostSave(byte[] bytes)
         {
+            if (_hostLoadSlot >= 0) throw new InvalidOperationException("A host world is already loading");
             SaveContainer host;
             using (var ms = new MemoryStream(bytes))
             {
@@ -298,8 +303,24 @@ namespace SailwindCoop.Sync
             if (host == null || host.gameVersion != _hostGameVersion)
                 throw new InvalidDataException("World version differs from the verified snapshot header");
 
+            bool scrambled = host.modData?.ContainsKey(ScrambledSeasCompat.SaveKey) == true;
+            bool shuffled = host.modData?.ContainsKey(ShipShuffleCompat.SaveKey) == true;
+            string worldProblem = scrambled && !ScrambledSeasCompat.Ready
+                ? "this world requires a compatible Scrambled Seas: NANDbrew Edition."
+                : CoopBehaviour.Instance.Mods.WorldSettingsProblem(scrambled, shuffled);
+            if (worldProblem != null)
+            {
+                CoopBehaviour.Notice("Join failed: " + worldProblem);
+                NotifyHostLoaded(false);
+                return;
+            }
+
             ItemSync.Instance?.SetSaveBaseline(host.savedPrefabs);
             CoopProfile.MergeInto(host);
+
+            // Vanilla leaves the previous world's static modData in place when the save has none.
+            if (ScrambledSeasCompat.Ready && host.modData == null)
+                host.modData = new Dictionary<string, string>();
 
             // Ship Shuffle 1.0.4 restores the saved berths in LoadModData. With no roster it
             // seeds a roster for the local scene without choosing any new berths. Only change
@@ -346,44 +367,48 @@ namespace SailwindCoop.Sync
 
             var fAnims = typeof(StartMenu).GetField("animsPlaying", BindingFlags.Instance | BindingFlags.NonPublic);
 
-            for (float t = 0f; !GameState.currentlyLoading; t += Time.unscaledDeltaTime)
+            try
             {
-                if (epoch != _loadEpoch) yield break;
-                if (t >= 10f)
+                for (float t = 0f; !GameState.currentlyLoading; t += Time.unscaledDeltaTime)
                 {
-                    Plugin.Logger.LogError("[SaveTransfer] Failed to start host world load within 10 s " +
-                                           "(StartMenu busy or unavailable)");
-                    CoopBehaviour.Notice("Join failed: could not start loading the host's world. " +
-                                         "Join again; if it repeats, restart the game.");
-                    NotifyHostLoaded(false);
-                    yield break;
-                }
-
-                var menu = UnityEngine.Object.FindObjectOfType<StartMenu>();
-                if (menu != null && AnimsPlaying(fAnims, menu) == 0)
-                {
-                    // Public field: without it ButtonClick treats the click as "New game" (island menu).
-                    menu.selectedContinue = true;
-                    try { menu.ButtonClick(slot, 0); }
-                    catch (Exception e)
+                    if (epoch != _loadEpoch) yield break;
+                    if (t >= 10f)
                     {
-                        Plugin.Logger.LogError("[SaveTransfer] ButtonClick: " + e);
+                        Plugin.Logger.LogError("[SaveTransfer] Failed to start host world load within 10 s " +
+                                               "(StartMenu busy or unavailable)");
+                        CoopBehaviour.Notice("Join failed: could not start loading the host's world. " +
+                                             "Join again; if it repeats, restart the game.");
                         NotifyHostLoaded(false);
                         yield break;
                     }
-                    // LoadGameAnimation sets currentlyLoading synchronously; if it didn't, retry next frame.
-                    if (GameState.currentlyLoading) break;
+
+                    var menu = UnityEngine.Object.FindObjectOfType<StartMenu>();
+                    if (menu != null && AnimsPlaying(fAnims, menu) == 0)
+                    {
+                        // Mark the guest copy before the click: the load can reach its mod hooks before yielding.
+                        _hostLoadSlot = slot;
+                        menu.selectedContinue = true;
+                        try { menu.ButtonClick(slot, 0); }
+                        catch (Exception e)
+                        {
+                            Plugin.Logger.LogError("[SaveTransfer] ButtonClick: " + e);
+                            NotifyHostLoaded(false);
+                            yield break;
+                        }
+                        // LoadGameAnimation sets currentlyLoading synchronously; if it didn't, retry next frame.
+                        if (GameState.currentlyLoading) break;
+                        _hostLoadSlot = -1;
+                    }
+
+                    yield return null;
                 }
+                Plugin.Logger.LogInfo("[SaveTransfer] Started host world load through menu (slot " + slot + ")");
 
-                yield return null;
+                // A disconnect cannot cancel the game's load. Keep the host-copy marker until it settles.
+                for (float t = 0f; !GameState.playing && t < 60f; t += Time.unscaledDeltaTime)
+                    yield return null;
             }
-            Plugin.Logger.LogInfo("[SaveTransfer] Started host world load through menu (slot " + slot + ")");
-
-            // The load itself takes a few seconds (blackout + LoadGame); report once the world is up.
-            // The game cannot stop a load it has started, so a session torn down meanwhile does not
-            // end this wait: the world that comes up is a host's copy either way.
-            for (float t = 0f; !GameState.playing && t < 60f; t += Time.unscaledDeltaTime)
-                yield return null;
+            finally { _hostLoadSlot = -1; }
 
             // Checked here and not in the loop: only the session that asked for this load may hear
             // its outcome, and a teardown can land in the very frame the world comes up.

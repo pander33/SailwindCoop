@@ -83,6 +83,7 @@ namespace SailwindCoop.Sync
                 string problem = ModPathRules.Validate(mod.Value);
                 if (problem == null && !mod.Value.Complete) problem = "not offered for download";
                 if (problem == null && mod.Value.Files.Length == 0) problem = "no files";
+                if (problem == null) problem = ModCatalog.FixedFolderProblem(mod.Value, _plugins);
                 if (problem != null) throw new InvalidDataException("mod '" + mod.Value.DisplayName + "': " + problem);
                 _mods.Add(mod);
                 TotalBytes += mod.Value.TotalBytes;
@@ -191,6 +192,8 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _mods.Count; i++)
             {
                 ModEntry entry = _mods[i].Value;
+                if (ModCatalog.FixedFolderProblem(entry, _plugins) is string problem)
+                    throw new IOException(problem);
                 string name;
                 string target;
                 if (string.IsNullOrEmpty(entry.Folder))

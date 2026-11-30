@@ -117,7 +117,7 @@ namespace SailwindCoop.Sync
             {
                 var wanted = new List<KeyValuePair<int, ModEntry>>();
                 foreach (ModDiff diff in _diffs)
-                    if (diff.Kind == ModDiffKind.Missing && diff.Entry.Complete)
+                    if (CanInstallMod(diff))
                         wanted.Add(new KeyValuePair<int, ModEntry>(diff.Index, diff.Entry));
                 _download = new ModDownload(StagingRoot, PluginsRoot, wanted);
                 _phase = Phase.Downloading;
@@ -202,11 +202,14 @@ namespace SailwindCoop.Sync
             mods = 0; bytes = 0;
             foreach (ModDiff diff in _diffs)
             {
-                if (diff.Kind != ModDiffKind.Missing || !diff.Entry.Complete) continue;
+                if (!CanInstallMod(diff)) continue;
                 mods++; bytes += diff.Entry.TotalBytes;
             }
             return mods > 0 && _downloadAllowed && Plugin.Cfg.AllowModDownload.Value;
         }
+
+        private static bool CanInstallMod(ModDiff diff) => diff.Kind == ModDiffKind.Missing && diff.Entry.Complete &&
+            ModCatalog.FixedFolderProblem(diff.Entry, PluginsRoot) == null;
 
         private void DropUploads()
         {
