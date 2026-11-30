@@ -2,6 +2,11 @@
 
 All notable user-facing changes are documented in this file.
 
+## Unreleased
+
+- Ship Shuffle 1.0.4 guests restore the host's saved berths without independently shuffling new boats.
+- Shattered Seas now checks boat files during the mod check and reuses loaded bundles after a scene reload. Covers Veil Piercer, Sloop and Sh’ba.
+
 ## [0.12.2] - 2026-11-28
 
 Requires Sailwind 0.41.1. Wire protocol 118 is unchanged. Update the host and all guests

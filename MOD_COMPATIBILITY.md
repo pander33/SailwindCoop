@@ -8,6 +8,11 @@ Unless noted as **client-side / local only**, every player in a session should i
 
 ## 1. Mods with Dedicated Co-op Integration
 
+| Mod | What Sailwind Co-op syncs / handles | Notes |
+|---|---|---|
+| **Ship Shuffle 1.0.4** | Guests restore the host's saved sale berths. `Shuffle newly added boats` can assign new berths when the host loads its own save. A guest loading that world uses the saved layout. | Match `General / Enabled` on both sides. Use a world with a Ship Shuffle layout already saved by the host. |
+| **Shattered Seas** | Veil Piercer (1.3.1), Sloop (`bt1.1.9`) or Sh’ba (`sb0.2.1`) use the regular boat sync. Co-op reuses their loaded bundles when the scene reloads and compares the boat files when joining. | Install the same release on every machine in its original `BepInEx/plugins/ShatteredSeasExpansion/` or `BepInEx/plugins/Shattered Seas Small/` folder. Install only one small boat. Remove the legacy `ClipperSaveCleaner.dll` for Veil Piercer to spawn. Two-player gameplay with these releases is pending. |
+
 ### Added in earlier releases (0.7–0.10)
 
 | Mod | What Sailwind Co-op syncs / handles | Notes |
@@ -63,7 +68,6 @@ These mods were audited against Sailwind Co-op's sources and need no adapter:
 - **Save Cleaner** (`0.4.1`) — cleans invalid entries from `SaveContainer` on load; safe in co-op without an adapter.
 - **Deep Ports** (`0.3`) — deterministic startup harbor terrain/mesh swap; compatible when installed in `BepInEx/plugins/Deep Ports/` on every player (hardcoded asset bundle path).
 - **ModSaveBackups** (`1.2.0`) — sidecar backup library for `SailwindModdingHelper.ModSave`; safe by itself, though sidecar files are not streamed with the world save (each consumer mod needs its own adapter, such as `Player Home`).
-- **Shattered Seas Expansion** (`0.1.3`) — custom Clipper boat built on vanilla Sailwind boat/shipyard components; compatible when installed in `BepInEx/plugins/ShatteredSeasExpansion/` on every player without `ClipperSaveCleaner.dll` (*upstream note:* rejoining after a scene reload in the same game launch can fail to reload its AssetBundle — restart the game before rejoining).
 
 ---
 

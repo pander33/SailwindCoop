@@ -57,6 +57,10 @@ namespace SailwindCoop.Sync
     /// </summary>
     public static class ModCatalog
     {
+        internal const string ShipShuffleGuid = "com.skeptic043.sailwind.shipshuffle";
+        internal const string ShatteredSeasGuid = "com.TheOriginOfAllEvil.ShatteredSeas";
+        internal const string ShatteredSeasSmallGuid = "com.TheOriginOfAllEvil.riverSloop";
+
         /// <summary>Files this mod writes into another mod's folder start with this; never listed.</summary>
         public const string MarkerPrefix = ".coop-";
 #if !THUNDERSTORE
@@ -220,10 +224,11 @@ namespace SailwindCoop.Sync
                     diff.Kind = ModDiffKind.Different;
                     diff.Detail = "some of its plugins are not loaded here";
                 }
-                else if (!SameDlls(entry, pluginsRoot, anchor))
+                else
                 {
-                    diff.Kind = ModDiffKind.Different;
-                    diff.Detail = "same version, different build";
+                    diff.Detail = ShatteredSeasDifference(entry, pluginsRoot) ??
+                        (SameDlls(entry, pluginsRoot, anchor) ? "" : "same version, different build");
+                    if (diff.Detail.Length > 0) diff.Kind = ModDiffKind.Different;
                 }
                 result.Add(diff);
             }
@@ -274,6 +279,41 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        private static string ShatteredSeasDifference(ModEntry entry, string pluginsRoot)
+        {
+            foreach (ModPlugin plugin in entry.Plugins)
+            {
+                string folder, bundle;
+                if (Same(plugin.Guid, ShatteredSeasGuid))
+                {
+                    folder = "ShatteredSeasExpansion";
+                    bundle = "Veil Piercer";
+                    if (File.Exists(Path.Combine(pluginsRoot, "ClipperSaveCleaner.dll")))
+                        return "ClipperSaveCleaner.dll prevents the Veil Piercer from spawning here";
+                }
+                else if (Same(plugin.Guid, ShatteredSeasSmallGuid))
+                {
+                    folder = "Shattered Seas Small";
+                    bundle = "shroud small";
+                }
+                else continue;
+
+                // These loaders use fixed paths under BepInEx/plugins, independent of DLL location.
+                string path = Path.Combine(pluginsRoot, folder, bundle);
+                try
+                {
+                    var local = new FileInfo(path);
+                    if (!local.Exists || local.Length == 0) return "missing boat bundle here: " + folder + "/" + bundle;
+                    if (!Same(entry.Folder, folder) || !entry.Complete) continue;
+                    var host = Array.Find(entry.Files, file => Same(file.Path, bundle));
+                    if (host == null || host.Size == 0) return "missing boat bundle on host: " + folder + "/" + bundle;
+                    if (local.Length != host.Size || !Equal(HashFile(path), host.Hash)) return "different boat bundle: " + bundle;
+                }
+                catch (Exception) { return "cannot read boat bundle here: " + folder + "/" + bundle; }
+            }
+            return null;
+        }
+
         public static byte[] HashFile(string path)
         {
             using (var sha = SHA256.Create())
@@ -306,6 +346,8 @@ namespace SailwindCoop.Sync
         /// </summary>
         public static readonly ModSettingRule[] SimulationSettings =
         {
+            // Controls whether the saved positions of unsold boats are restored on load.
+            new ModSettingRule("Ship Shuffle", ShipShuffleGuid, "General", "Enabled", "takes effect on world load"),
             // Creates sail prefabs 156-158; a refit naming them fails where they do not exist.
             new ModSettingRule("Shipyard Expansion", "com.nandbrew.shipyardexpansion", "Settings", "Add lug sails", "needs a restart"),
             // Adds a script that drives a topsail's hinge from the sail below.

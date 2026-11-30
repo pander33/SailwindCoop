@@ -301,6 +301,11 @@ namespace SailwindCoop.Sync
             ItemSync.Instance?.SetSaveBaseline(host.savedPrefabs);
             CoopProfile.MergeInto(host);
 
+            // Ship Shuffle 1.0.4 restores the saved berths in LoadModData. With no roster it
+            // seeds a roster for the local scene without choosing any new berths. Only change
+            // the guest's copy so the host can still shuffle additions when loading its save.
+            host.modData?.Remove("ShipShuffle.BoatRoster");
+
             int slot = Mathf.Clamp(CoopSlot, 0, 5);
             string path = SaveSlots.GetSlotSavePath(slot);
             bool preserveBackup = false;

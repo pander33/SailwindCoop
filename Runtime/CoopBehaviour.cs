@@ -187,6 +187,10 @@ namespace SailwindCoop.Runtime
             if (BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(NpcBoatPatches.TowableBoatsGuid, out var towable) &&
                 towable?.Instance != null)
                 PatchHealth.Install("Towable Boats", () => NpcBoatPatches.ApplyTowableBoats(_harmony), patchFault);
+            PatchHealth.Install("Shattered Seas", () => ShatteredSeasCompat.Apply(_harmony, "Shattered Seas",
+                ModCatalog.ShatteredSeasGuid, "ShatteredSeasExpansion.Patches+FloatingOriginManagerPatches"), patchFault);
+            PatchHealth.Install("Shattered Seas Small", () => ShatteredSeasCompat.Apply(_harmony, "Shattered Seas Small",
+                ModCatalog.ShatteredSeasSmallGuid, "ShroudSmallPatcher.Patches+FloatingOriginManagerPatches"), patchFault);
         }
 
         private void Awake()

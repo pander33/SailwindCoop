@@ -99,6 +99,33 @@ internal static class ModSharingTests
             Assert(Kind(ModCatalog.Compare(mods, client, local), "SeaLife") == ModDiffKind.Different, "rebuilt DLL with the same version");
         }));
 
+        test("Shattered Seas checks the fixed bundle path and content even with matching DLLs", () => WithDirs((host, client, staging) => {
+            const string folder = "Shattered Seas Small", asset = "shroud small";
+            string hostFolder = Directory.CreateDirectory(Path.Combine(host, folder)).FullName;
+            string hostBundle = Path.Combine(hostFolder, asset);
+            File.WriteAllText(Path.Combine(hostFolder, "BoatModTester.dll"), "same DLL");
+            File.WriteAllText(hostBundle, "boat a");
+            CopyDir(hostFolder, Path.Combine(client, "renamed"));
+            var hostPlugin = new LoadedPlugin { Guid = ModCatalog.ShatteredSeasSmallGuid, Version = "0.1.0", Location = Path.Combine(hostFolder, "BoatModTester.dll") };
+            var guestPlugin = new LoadedPlugin { Guid = hostPlugin.Guid, Version = "0.1.0", Location = Path.Combine(client, "renamed", "BoatModTester.dll") };
+            var hostMods = ModCatalog.Build(host, new[] { hostPlugin }, new string[0], null);
+            ModDiff Compare() => ModCatalog.Compare(hostMods, client, new[] { guestPlugin }).Single();
+            Assert(Compare().Kind == ModDiffKind.Different && Compare().Detail.Contains("missing boat bundle here"), "assets in a renamed folder do not load");
+
+            string guestBundle = Path.Combine(Directory.CreateDirectory(Path.Combine(client, folder)).FullName, asset);
+            File.WriteAllText(guestBundle, "boat b");
+            Assert(Compare().Kind == ModDiffKind.Different && Compare().Detail.Contains("different boat bundle"), "modified bundle must be reported even at the same size");
+            File.WriteAllText(guestBundle, "boat a");
+            Assert(Compare().Kind == ModDiffKind.Same, "matching bundle in the fixed folder");
+
+            guestPlugin.Version = "1.2.0";
+            Assert(Compare().Kind == ModDiffKind.Different && Compare().Detail.Contains("1.2.0"), "Sloop and Sh'ba share a GUID but must not match");
+            guestPlugin.Version = "0.1.0";
+            File.Delete(hostBundle);
+            hostMods = ModCatalog.Build(host, new[] { hostPlugin }, new string[0], null);
+            Assert(Compare().Kind == ModDiffKind.Different && Compare().Detail.Contains("missing boat bundle on host"), "an incomplete boat installation on host must be reported");
+        }));
+
         test("mod download stages outside plugins, verifies and installs without overwriting", () => WithDirs((host, client, staging) => {
             List<ModEntry> mods = ModCatalog.Build(host, HostFixture(host), new[] { "personal.translator" }, null);
             Directory.CreateDirectory(Path.Combine(client, "SeaLife"));   // an unrelated folder already uses the name

@@ -229,6 +229,9 @@ Domain notes:
   other mods that change the shared world, read through each plugin's `Config` by section and key);
   the client lists differing ones in the Mods section and the log and joins anyway. A setting goes on
   that list only when it changes what both machines simulate; reasons per mod in `MOD_COMPAT_PLAN.md`.
+  The Shattered Seas entries also compare the boat bundles at their fixed loader paths. The
+  optional `ShatteredSeasCompat` patch reuses each bundle across scene reloads. The ships use
+  ordinary boat and hatch sync.
 - **Other mods:** HarmonyX runs every prefix and every postfix even when one prefix skipped the
   original, so another mod's postfix still runs on a method our prefix skips (and the reverse).
   `InteractionSync` hooks only game-assembly button types: a mod's own `GoPointerButton` override acts
@@ -237,6 +240,10 @@ Domain notes:
   (`Sync/ShipyardExpansionRig.cs`). `NpcBoatPatches.PostUpdateKinematic` (last postfix) keeps a
   driven body kinematic against Towable Boats' sleep postfix. `AnchorThrow` adds Anchor
   Improvements' throw to a client's anchor drop.
+  Ship Shuffle 1.0.4 reads its saved berths from `GameState.modData` during the stock load.
+  `SaveTransferSync` removes `ShipShuffle.BoatRoster` from the guest's copy before writing the
+  co-op slot. Ship Shuffle applies the stored berths and records the loaded roster without
+  planning any new moves. The original host save retains the roster.
   Patch sets that name another mod's types are installed from `CoopBehaviour.Start`, not `Awake`:
   the loader may start this plugin before that mod. Economy Overhaul (`Sync/EconomyOverhaulCompat.cs`,
   `ECONOMY_OVERHAUL_PLAN.md`): finance is the host's (on a client its daily loan and rental processing
