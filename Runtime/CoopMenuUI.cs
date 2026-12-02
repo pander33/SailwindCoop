@@ -753,8 +753,10 @@ namespace SailwindCoop.Runtime
                 float third = Split(2);
                 GUILayout.BeginHorizontal();
 #endif
+                GUI.enabled = _modView.CanJoinAnyway;
                 if (GUILayout.Button("Join anyway", _button, GUILayout.Width(third), GUILayout.Height(ButtonHeight)))
                     _coop.Mods.JoinAnyway();
+                GUI.enabled = true;
                 if (GUILayout.Button("Cancel", _dangerButton, GUILayout.Width(third), GUILayout.Height(ButtonHeight)))
                 {
                     _coop.Mods.Cancel();

@@ -119,7 +119,7 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        internal bool IsPendingChopTarget(ShipItem item)
+        internal bool IsPendingConversionTarget(ShipItem item)
         {
             if (!IsClientSession || item == null || _localOperations.Count == 0) return false;
             int id = InstanceIdOf(item);
@@ -189,6 +189,14 @@ namespace SailwindCoop.Sync
                     if (item != null && !originalObjects.Contains(item.GetInstanceID()) && HasStableIdentity(item))
                     {
                         var state = CaptureOperationItem(item);
+                        if (_net.Role == Role.Client && !CanAuthorSharedPrefab(state.PrefabIndex))
+                        {
+                            if (before.Count == 0 && consumed.Count == 0 && damage.Count == 0 && worldEffects == 0)
+                                continue; // An operation on local items stays local.
+                            SharedPrefabSessionProblem ??= "A shared operation produced an item the host cannot load (slot " +
+                                state.PrefabIndex + ").";
+                            return;
+                        }
                         // ChopItem instantiates unparented wood. Until embark detection runs,
                         // it still needs to travel in the source item's moving deck frame.
                         if (state.Frame == CoordFrame.World && sourceBoat != null)
@@ -245,6 +253,8 @@ namespace SailwindCoop.Sync
             if (_net.Role != Role.Host) return;
             uint actor = _net.PlayerNetIdForPeer(peer);
             if (actor == 0) return;
+            if ((msg.WorldEffects & ItemOperationBody.SealCrate) != 0 &&
+                (msg.Changed.Length != 1 || msg.Created.Length != 1 || msg.Consumed.Length < 2)) return;
             msg.Actor = actor; // never trust a packet's claimed author.
             ApplyOperation(msg, peer);
         }
@@ -259,12 +269,18 @@ namespace SailwindCoop.Sync
             _waitingOperations.TryGetValue(key, out var waiting);
             // A retry reuses the admitted payload and the objects staged for that payload.
             if (waiting != null) msg = waiting.Request;
+            bool sealingCrate = (msg.WorldEffects & ItemOperationBody.SealCrate) != 0;
             if (refreshItems) RefreshItems(force: true);
             // Distinct actions can consume the same object. Once it is gone, a second
             // conversion must not create another set of products from it.
             if (msg.Created.Length != 0 && Array.Exists(msg.Consumed, _tombstones.Contains))
             {
                 FinishMissingTarget(msg, key, "conversion source already consumed");
+                return;
+            }
+            if (sealingCrate && _tombstones.Contains(msg.Changed[0].InstanceId))
+            {
+                FinishMissingTarget(msg, key, "sealing nails already removed");
                 return;
             }
             // Bind all existing targets before applying any effects; loading is a technical wait.
@@ -292,7 +308,12 @@ namespace SailwindCoop.Sync
             if ((msg.WorldEffects & 1) != 0 && Rainbow.instance == null)
             { WaitForOperation(msg, peer, key); return; }
             if (!PrepareCreatedCrateItems(msg, peer, key, ref waiting)) return;
-            var result = new ItemOperationResultMsg { Actor = msg.Actor, OperationId = msg.OperationId };
+            var result = new ItemOperationResultMsg
+            {
+                Actor = msg.Actor,
+                OperationId = msg.OperationId,
+                WorldEffects = sealingCrate ? ItemOperationBody.SealCrate : (byte)0,
+            };
             if (!_operationResults.TryBegin(msg.Actor, msg.OperationId, null, out _)) return;
             _waitingOperations.Remove(key);
             var changed = new List<ItemStateMsg>(); var created = new List<CreatedItemState>();
@@ -302,8 +323,11 @@ namespace SailwindCoop.Sync
             {
                 using (InteractionContext.Begin(InteractionSource.RemoteApply))
                 {
+                    if (sealingCrate && !CommitSealedCrate(msg, changed, created, consumed))
+                        result.Status = ItemOperationBody.MissingTarget;
                     foreach (var state in msg.Changed)
                     {
+                        if (sealingCrate) break;
                         var e = HostLookup(state.InstanceId, state.PrefabIndex);
                         if (e?.Item == null) { result.Status = ItemOperationBody.MissingTarget; continue; }
                         // Results are absolute. No owner/distance/amount/cost eligibility is introduced.
@@ -324,7 +348,7 @@ namespace SailwindCoop.Sync
                             changed.Add(BuildState(e, _net.Clock.ServerTick));
                         }
                     }
-                    for (int i = 0; i < msg.Created.Length; i++)
+                    for (int i = 0; !sealingCrate && i < msg.Created.Length; i++)
                     {
                         var creation = msg.Created[i];
                         var item = waiting?.StagedCrateItems?[i];
@@ -335,15 +359,14 @@ namespace SailwindCoop.Sync
                             waiting.StagedCrateItems[i] = null;
                         }
                         else item = CreateOperationItem(creation.State);
-                        if (item == null) { result.Status = ItemOperationBody.MissingTarget; continue; }
+                        if (item == null)
+                        {
+                            result.Status = ItemOperationBody.MissingTarget;
+                            continue;
+                        }
                         try
                         {
-                            ApplyScalarState(item, creation.State.Amount, creation.State.Health, creation.State.Sold, creation.State.Nailed);
-                            ItemComponents.Apply(item, creation.State.Details);
-                            if (ItemComponents.HasPendingBinding(item)) throw new InvalidOperationException("Created item binding remains pending");
-                            if (TryApplyCrateMembership(item, creation.State.CrateId) != ItemApplyStatus.Applied ||
-                                TryApplyCargoMembership(item, creation.State.CargoPort) != ItemApplyStatus.Applied)
-                                throw new InvalidOperationException("Created item membership was not applied");
+                            ApplyCreatedOperationState(item, creation.State);
                         }
                         finally
                         {
@@ -354,6 +377,7 @@ namespace SailwindCoop.Sync
                     }
                     foreach (int id in msg.Consumed)
                     {
+                        if (sealingCrate) break;
                         if (_byInstanceId.TryGetValue(id, out var e) && e.Item != null)
                         { e.Item.DestroyItem(); _destroyingItems.Add(e.Item); }
                         _tombstones.Add(id); consumed.Add(id);
@@ -397,6 +421,118 @@ namespace SailwindCoop.Sync
             _net.Broadcast(result, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Remember("in operation #" + msg.OperationId + " actor=" + msg.Actor + " status=" + result.Status);
         }
+
+        private bool CommitSealedCrate(ItemOperationRequestMsg msg, List<ItemStateMsg> changed,
+            List<CreatedItemState> created, List<int> consumed)
+        {
+            var spend = msg.Changed[0];
+            var nails = HostLookup(spend.InstanceId, spend.PrefabIndex);
+            if (nails?.Item == null) return false;
+            var inputs = new List<ItemEntry>(msg.Consumed.Length + 1);
+            foreach (int id in msg.Consumed)
+            {
+                if (!_byInstanceId.TryGetValue(id, out var input) || input.Item == null) return false;
+                inputs.Add(input);
+            }
+
+            var output = PrepareSealedCrate(msg.Created[0]);
+            if (output == null) return false;
+            float previousAmount = nails.Item.amount;
+            float remaining = previousAmount + spend.Amount;
+            if (remaining <= 0f) inputs.Add(nails);
+            else
+            {
+                uint previousRequester = nails.AckRequester;
+                uint previousRequest = nails.AckRequest;
+                try
+                {
+                    nails.Item.amount = remaining;
+                    nails.AckRequester = msg.Actor;
+                    nails.AckRequest = msg.OperationId;
+                    changed.Add(BuildState(nails, _net.Clock.ServerTick));
+                }
+                catch
+                {
+                    nails.Item.amount = previousAmount;
+                    nails.AckRequester = previousRequester;
+                    nails.AckRequest = previousRequest;
+                    var stagedItem = _byInstanceId[output.State.InstanceId].Item;
+                    _destroyingItems.Add(stagedItem);
+                    DestroySealingInput(stagedItem);
+                    throw;
+                }
+            }
+
+            // Commit the entire input set before running Unity or mod callbacks. Even a failed
+            // DestroyItem must leave all ingredients consumed in the authoritative result.
+            foreach (var input in inputs)
+                if (_tombstones.Add(input.InstanceId))
+                {
+                    _destroyingItems.Add(input.Item);
+                    consumed.Add(input.InstanceId);
+                }
+            foreach (var input in inputs) DestroySealingInput(input.Item);
+            created.Add(output);
+            return true;
+        }
+
+        private static void DestroySealingInput(ShipItem item)
+        {
+            if (item == null) return;
+            try { item.DestroyItem(); }
+            catch (Exception error)
+            {
+                Plugin.Logger.LogWarning("[ItemSync] Seal input destruction failed; removing it directly: " + error);
+                var saveable = item.GetComponent<SaveablePrefab>();
+                try { if (saveable != null) saveable.Unregister(); }
+                catch (Exception unregisterError)
+                {
+                    Plugin.Logger.LogWarning("[ItemSync] Seal input unregister failed: " + unregisterError);
+                    Runtime.PatchGuard.Run(() => SaveLoadManager.instance?.RemovePrefab(saveable), fallbackError =>
+                        Plugin.Logger.LogWarning("[ItemSync] Seal input could not be removed from the save: " + fallbackError));
+                }
+                finally { UnityEngine.Object.Destroy(item.gameObject); }
+            }
+        }
+
+        private CreatedItemState PrepareSealedCrate(CreatedItemState creation)
+        {
+            ShipItem item = CreateOperationItem(creation.State, register: false);
+            if (item == null) return null;
+            bool registering = false;
+            try
+            {
+                item.GetComponent<Good>()?.RegisterAsMissionless();
+                ApplyCreatedOperationState(item, creation.State);
+                registering = true;
+                RegisterOperationItem(item, creation.State);
+                if (creation.State.Frame == CoordFrame.Boat)
+                    EnsureBoatParentState(item, creation.State.BoatIndex);
+                RefreshItems(force: true);
+                return new CreatedItemState { LocalId = creation.LocalId, State = BuildState(_byItem[item], _net.Clock.ServerTick) };
+            }
+            catch
+            {
+                _destroyingItems.Add(item);
+                try
+                {
+                    ItemComponents.RemoveBindings(item);
+                    if (registering) item.GetComponent<SaveablePrefab>()?.Unregister();
+                }
+                finally { UnityEngine.Object.Destroy(item.gameObject); }
+                throw;
+            }
+        }
+
+        private void ApplyCreatedOperationState(ShipItem item, ItemStateMsg state)
+        {
+            ApplyScalarState(item, state.Amount, state.Health, state.Sold, state.Nailed);
+            ItemComponents.Apply(item, state.Details);
+            if (ItemComponents.HasPendingBinding(item)) throw new InvalidOperationException("Created item binding remains pending");
+            if (TryApplyCrateMembership(item, state.CrateId) != ItemApplyStatus.Applied ||
+                TryApplyCargoMembership(item, state.CargoPort) != ItemApplyStatus.Applied)
+                throw new InvalidOperationException("Created item membership was not applied");
+        }
         private WaitingOperation WaitForOperation(ItemOperationRequestMsg msg, LiteNetLib.NetPeer peer, ulong key)
         {
             if (!_waitingOperations.TryGetValue(key, out var existing))
@@ -410,6 +546,7 @@ namespace SailwindCoop.Sync
         private bool PrepareCreatedCrateItems(ItemOperationRequestMsg msg, LiteNetLib.NetPeer peer, ulong key,
             ref WaitingOperation waiting)
         {
+            if ((msg.WorldEffects & ItemOperationBody.SealCrate) != 0) return true;
             bool ready = true;
             for (int i = 0; i < msg.Created.Length; i++)
             {
@@ -460,7 +597,7 @@ namespace SailwindCoop.Sync
             if (dropped != 0)
                 Plugin.Logger.LogInfo("[ItemSync] role=" + _net.Role + " dropped " + dropped + " waiting operation(s) of player " + actor);
         }
-        private ShipItem CreateOperationItem(ItemStateMsg state, bool stageCrateItem = false)
+        private ShipItem CreateOperationItem(ItemStateMsg state, bool stageCrateItem = false, bool register = true)
         {
             var directory = PrefabsDirectory.instance?.directory;
             if (directory == null || state.PrefabIndex < 0 || state.PrefabIndex >= directory.Length || directory[state.PrefabIndex] == null) return null;
@@ -471,14 +608,28 @@ namespace SailwindCoop.Sync
             var go = boat != null
                 ? UnityEngine.Object.Instantiate(directory[state.PrefabIndex], pos, rot, boat)
                 : UnityEngine.Object.Instantiate(directory[state.PrefabIndex], pos, rot);
-            var item = go.GetComponent<ShipItem>(); var saveable = go.GetComponent<SaveablePrefab>();
-            if (item == null || saveable == null) { UnityEngine.Object.Destroy(go); return null; }
-            DisableTemplateMeshCollider(item);
+            ShipItem item;
+            try
+            {
+                item = go.GetComponent<ShipItem>();
+                if (item == null || go.GetComponent<SaveablePrefab>() == null)
+                {
+                    UnityEngine.Object.Destroy(go);
+                    return null;
+                }
+                DisableTemplateMeshCollider(item);
+            }
+            catch
+            {
+                UnityEngine.Object.Destroy(go);
+                throw;
+            }
             if (stageCrateItem)
             {
                 item.sold = false;
                 return item;
             }
+            if (!register) return item;
             RegisterOperationItem(item, state);
             if (boat != null && state.CrateId == 0 && state.CargoPort < 0)
                 EnsureBoatParentState(item, state.BoatIndex);
@@ -507,6 +658,8 @@ namespace SailwindCoop.Sync
         {
             if (_net.Role != Role.Client) return;
             if (msg.Status == ItemOperationBody.WaitingTarget) return;
+            foreach (var creation in msg.Created)
+                if (!_tombstones.Contains(creation.State.InstanceId) && !CanReceiveSharedPrefab(creation.State.PrefabIndex)) return;
             ulong key = ((ulong)msg.Actor << 32) | msg.OperationId;
             if (_completedOperationResults.Contains(key)) return;
             if (!_receivedOperations.TryGetValue(key, out var pending))
@@ -563,8 +716,12 @@ namespace SailwindCoop.Sync
                                 }
                                 else if (chop) RemoveCachedLocalItem(creation.LocalId);
                             }
-                            return ResolveClient(state.InstanceId, state.PrefabIndex, state.Frame, state.BoatIndex,
-                                state.Pos, state.Amount, state.Health, state.Sold, state.Nailed, true)?.Item != null;
+                            var resolved = ResolveClient(state.InstanceId, state.PrefabIndex, state.Frame, state.BoatIndex,
+                                state.Pos, state.Amount, state.Health, state.Sold, state.Nailed, true)?.Item;
+                            if (resolved == null) return false;
+                            if ((msg.WorldEffects & ItemOperationBody.SealCrate) != 0)
+                                resolved.GetComponent<Good>()?.RegisterAsMissionless();
+                            return true;
                         }, fault);
                     }
                     if (!complete) return;

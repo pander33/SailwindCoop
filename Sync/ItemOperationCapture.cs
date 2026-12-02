@@ -183,7 +183,7 @@ namespace SailwindCoop.Sync
                     // Unity defers destruction until end of frame. The host can still see the
                     // target here after applying a guest's operation in Update.
                     var items = ItemSync.Instance;
-                    if (items?.IsOperationDestroying(first) == true || items?.IsPendingChopTarget(first) == true)
+                    if (items?.IsOperationDestroying(first) == true || items?.IsPendingConversionTarget(first) == true)
                     { run = false; return; }
                     if (InteractionContext.HasInput && !InteractionContext.Suppressed && items?.IsAwaitingChopIdentity(first) == true)
                     {

@@ -32,9 +32,9 @@ namespace SailwindCoop.Sync
         private static Type _espaderoType, _soporteType, _soporteLamparaType, _adornoType, _incensoType, _mjolnirType, _pluginType;
         private static FieldInfo _fPuestas, _fDesdeEsp, _fTodos;
         private static FieldInfo _fPuesto, _fDesdeSop, _fSoportes;
-        private static FieldInfo _fLampara, _fAsa, _fDesdeLam;
+        private static FieldInfo _fLampara, _fAsa, _fDesdeLam, _fEsPoste;
         private static MethodInfo _mEspSujetar, _mSopFijar, _mLamSujetar, _mAsa;
-        private static MethodInfo _mEspLateUpdate, _mSopLateUpdate, _mLamLateUpdate;
+        private static MethodInfo _mEspLateUpdate, _mSopLateUpdate, _mLamLateUpdate, _mAplicarAlto;
         private static FieldInfo _fEsTesoro;
         private static MethodInfo _mEspClick, _mSopClick, _mLamClick, _mAdornoLateUpdate, _mIncensoAlternar, _mLlamarTormenta;
         private static MethodInfo _mTrueno, _mRayo;
@@ -43,6 +43,11 @@ namespace SailwindCoop.Sync
         private static bool _applying;
         private static readonly System.Collections.Generic.Dictionary<ShipItem, float> _netAttached =
             new System.Collections.Generic.Dictionary<ShipItem, float>();
+        private const float HeightSendInterval = 0.1f;
+        private static ShipItem _lastHeightPost;
+        private static ShipItem _pendingHeightPost;
+        private static float _lastSentHeight;
+        private static float _nextHeightSendAt;
 
         /// <summary>Storm effects (lightning + thunder) play only for players this close to the summoner.</summary>
         private const float StormFxRange = 1500f;
@@ -102,6 +107,9 @@ namespace SailwindCoop.Sync
                     _fAsa = AccessTools.Field(_soporteLamparaType, "asa");
                     _fDesdeLam = AccessTools.Field(_soporteLamparaType, "desde");
                     _mAsa = AccessTools.Method(_soporteLamparaType, "Asa", new[] { typeof(ShipItem) });
+                    _fEsPoste = AccessTools.Field(_soporteLamparaType, "esPoste");
+                    if (_fEsPoste?.FieldType != typeof(bool)) _fEsPoste = null;
+                    _mAplicarAlto = AccessTools.Method(_soporteLamparaType, "AplicarAlto", Type.EmptyTypes);
                 }
                 if (_adornoType != null)
                 {
@@ -182,6 +190,29 @@ namespace SailwindCoop.Sync
         {
             _applying = false;
             _netAttached.Clear();
+            _lastHeightPost = null;
+            _pendingHeightPost = null;
+            _lastSentHeight = float.NaN;
+            _nextHeightSendAt = 0f;
+        }
+
+        public static bool IsLanternPost(ShipItem item)
+        {
+            if (!SyncEnabled || item == null || _soporteLamparaType == null || _fEsPoste == null) return false;
+            try { return _soporteLamparaType.IsInstanceOfType(item) && (bool)_fEsPoste.GetValue(item); }
+            catch { return false; }
+        }
+
+        /// <summary>Updates lantern post geometry when remote state changes its height scalar.</summary>
+        public static void OnScalarStateApplied(ShipItem item)
+        {
+            if (!SyncEnabled || item == null || _soporteLamparaType == null || _fEsPoste == null || _mAplicarAlto == null) return;
+            try
+            {
+                if (_soporteLamparaType.IsInstanceOfType(item) && (bool)_fEsPoste.GetValue(item))
+                    _mAplicarAlto.Invoke(item, null);
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] OnScalarStateApplied: " + e.Message); }
         }
 
         private static int IdOf(Component c)
@@ -305,33 +336,91 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] PostLamparaClick: " + e.Message); }
         }
 
-        private static void PreLamparaLateUpdate(ShipItem __instance, out ShipItem __state)
+        private struct LamparaUpdate
         {
-            __state = null;
+            public ShipItem AttachedLamp;
+            public float PreviousHeight;
+            public bool TrackHeight;
+            public bool RemoteHolder;
+        }
+
+        private static void PreLamparaLateUpdate(ShipItem __instance, out LamparaUpdate __state)
+        {
+            __state = default;
             try
             {
-                if (!Active || __instance == null || _fLampara == null) return;
+                if (!Active || __instance == null) return;
+                var items = ItemSync.Instance;
+                if (!_applying && __instance.held != null && __instance.sold && items != null &&
+                    _fEsPoste != null && (bool)_fEsPoste.GetValue(__instance))
+                {
+                    __state.RemoteHolder = items.IsRemoteHeld(__instance);
+                    __state.TrackHeight = __state.RemoteHolder || items.LocalHeldItem == __instance;
+                    __state.PreviousHeight = __instance.amount;
+                }
+
+                if (_fLampara == null) return;
                 var placed = _fLampara.GetValue(__instance) as ShipItem;
-                if (placed != null && ShouldDetachRemoteHeld(ItemSync.Instance, placed))
+                if (placed != null && ShouldDetachRemoteHeld(items, placed))
                 {
                     try { _mLamSujetar?.Invoke(null, new object[] { placed, false }); } catch { }
                     _fLampara.SetValue(__instance, null);
                     return;
                 }
-                __state = placed;
+                __state.AttachedLamp = placed;
             }
-            catch { __state = null; }
+            catch { }
         }
 
-        private static void PostLamparaLateUpdate(ShipItem __instance, ShipItem __state)
+        private static void PostLamparaLateUpdate(ShipItem __instance, LamparaUpdate __state)
         {
             try
             {
-                if (_applying || !Active || __instance == null || __state == null || _fLampara == null) return;
-                if (_fLampara.GetValue(__instance) == null)
-                    SendDetach(IdOf(__instance), IdOf(__state), 0);
+                if (_applying || !Active || __instance == null) return;
+                if (__state.TrackHeight)
+                {
+                    if (!__state.PreviousHeight.Equals(__instance.amount))
+                    {
+                        if (__state.RemoteHolder)
+                        {
+                            // The mod reads global keys whenever held is set, including on an item puppet.
+                            __instance.amount = __state.PreviousHeight;
+                            _mAplicarAlto?.Invoke(__instance, null);
+                        }
+                        else if (_lastHeightPost != __instance || Time.unscaledTime >= _nextHeightSendAt)
+                        {
+                            ItemSync.Instance?.NotifyItemStateChanged(__instance, "lantern post height");
+                            _lastHeightPost = __instance;
+                            _lastSentHeight = __instance.amount;
+                            _nextHeightSendAt = Time.unscaledTime + HeightSendInterval;
+                            _pendingHeightPost = null;
+                        }
+                        else
+                        {
+                            _pendingHeightPost = __instance;
+                        }
+                    }
+                    else if (!__state.RemoteHolder && _pendingHeightPost == __instance &&
+                             !__instance.amount.Equals(_lastSentHeight))
+                    {
+                        // Flush the final adjusted height as soon as the player stops pressing the key.
+                        ItemSync.Instance?.NotifyItemStateChanged(__instance, "lantern post height");
+                        _lastHeightPost = __instance;
+                        _lastSentHeight = __instance.amount;
+                        _nextHeightSendAt = Time.unscaledTime + HeightSendInterval;
+                        _pendingHeightPost = null;
+                    }
+                }
+                else if (_pendingHeightPost == __instance)
+                {
+                    // A drop already carries the final amount in ItemAction.Drop; avoid a redundant State.
+                    _pendingHeightPost = null;
+                }
+
+                if (__state.AttachedLamp != null && _fLampara?.GetValue(__instance) == null)
+                    SendDetach(IdOf(__instance), IdOf(__state.AttachedLamp), 0);
             }
-            catch { }
+            catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] PostLamparaLateUpdate: " + e.Message); }
         }
 
         private static void SendDetach(int holderId, int itemId, sbyte slot)

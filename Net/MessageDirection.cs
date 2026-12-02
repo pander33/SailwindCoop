@@ -109,6 +109,8 @@ namespace SailwindCoop.Net
                 case MsgType.PostalBoard:
                 case MsgType.FishingBoatState:
                 case MsgType.EncounterState:
+                case MsgType.SeaLife:
+                case MsgType.ClimateState:
                     return MsgFlow.ToClient;
 
                 // Relayed by the host to the other clients, or genuinely sent by either side.
@@ -136,6 +138,9 @@ namespace SailwindCoop.Net
                 case MsgType.KeepsakeState:
                 case MsgType.PlayerHomeState:
                 case MsgType.LeopardState:
+                case MsgType.AlarmClockState:
+                case MsgType.ThrowingHookPull:
+                case MsgType.SailPaint:
                     return MsgFlow.Both;
 
                 default:

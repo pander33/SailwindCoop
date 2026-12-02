@@ -11,7 +11,7 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Co-op with the Economy Overhaul mod (<c>DogEggz.EconomyOverhaul</c>, 1.1.5 and 1.2.0). It keeps one economy
+    /// Co-op with the Economy Overhaul mod (<c>DogEggz.EconomyOverhaul</c>). It keeps one economy
     /// state per machine (<c>EconomyOverhaul.World.State</c>, loaded from the host's save on a guest)
     /// and is written for one player with one loan book. Analysis and the choices: <c>ECONOMY_OVERHAUL_PLAN.md</c>.
     ///
@@ -69,8 +69,8 @@ namespace SailwindCoop.Sync
                 if (BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out BepInEx.PluginInfo info) && info?.Instance != null)
                 {
                     _assembly = info.Instance.GetType().Assembly;
-                    _tradeSalesOn = info.Metadata.Version == new Version(1, 2, 0) ||
-                                    _assembly.GetName().Version == new Version(1, 2, 0, 0);
+                    _tradeSalesOn = (info.Metadata.Version != null && info.Metadata.Version >= new Version(1, 2, 0)) ||
+                                    _assembly.GetName().Version >= new Version(1, 2, 0, 0);
                 }
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[EconomyOverhaul] lookup failed: " + e.Message); }

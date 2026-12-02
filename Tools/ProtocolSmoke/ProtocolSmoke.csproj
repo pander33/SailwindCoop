@@ -27,6 +27,8 @@
     <Compile Include="..\..\Net\ModManifest.cs" Link="Net\ModManifest.cs" />
     <Compile Include="..\..\Net\ModVersions.cs" Link="Net\ModVersions.cs" />
     <Compile Include="..\..\Net\ModMessages.cs" Link="Net\ModMessages.cs" />
+    <Compile Include="..\..\Net\SailPaintMessage.cs" Link="Net\SailPaintMessage.cs" />
+    <Compile Include="..\..\Net\SeaLifeMessages.cs" Link="Net\SeaLifeMessages.cs" />
     <Compile Include="..\..\Net\Protocol.cs" Link="Net\Protocol.cs" />
     <Compile Include="..\..\Net\MessageDirection.cs" Link="Net\MessageDirection.cs" />
     <Compile Include="..\..\Net\WorldPauseReason.cs" Link="Net\WorldPauseReason.cs" />

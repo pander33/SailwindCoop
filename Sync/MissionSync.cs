@@ -283,21 +283,22 @@ namespace SailwindCoop.Sync
 
         public bool IsConnectedClient => _net.Role == Role.Client && _net.State == LinkState.Connected;
 
-        /// <summary>Client: forward a delivery trigger, only for goods we carry.</summary>
-        public bool RequestDeliver(ShipItem item, int portIndex, bool postalDropOff = false, uint requestId = 0)
+        /// <summary>Client: forward a delivery from the relevant vanilla or mod interaction.</summary>
+        public bool RequestDeliver(ShipItem item, int portIndex, bool postalDropOff = false, uint requestId = 0,
+            bool stagedCargo = false)
         {
             if (!IsConnectedClient || item == null) return false;
             var items = ItemSync.Instance;
             if (items == null) return false;
             int id, prefab;
-            if (!(postalDropOff ? items.TrySharedIdentity(item, out id, out prefab)
+            if (!((postalDropOff || stagedCargo) ? items.TrySharedIdentity(item, out id, out prefab)
                                 : items.TryGetLocallyHeldKey(item, out id, out prefab))) return false;
             // The trigger fires repeatedly for the same crate.
             if (id == _lastDeliverId && Time.realtimeSinceStartup - _lastDeliverAt < 1f) return false;
             _lastDeliverId = id;
             _lastDeliverAt = Time.realtimeSinceStartup;
             _net.Broadcast(new MissionDeliverMsg { InstanceId = id, PrefabIndex = prefab, PortIndex = portIndex,
-                           PostalDropOff = postalDropOff, RequestId = requestId },
+                           PostalDropOff = postalDropOff, RequestId = requestId, StagedCargo = stagedCargo },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[MissionSync] out deliver item=" + id + " port=" + portIndex);
             return true;
@@ -306,6 +307,8 @@ namespace SailwindCoop.Sync
         public void OnMissionDeliver(MissionDeliverMsg msg, LiteNetLib.NetPeer fromPeer)
         {
             if (_net.Role != Role.Host) return;
+            if (msg.StagedCargo && (msg.PostalDropOff || (_net.FeaturesOf(fromPeer) & ModFeatures.MissionRework) == 0)) return;
+            if (!msg.PostalDropOff && msg.StagedCargo != MissionReworkCompat.HostUsesStaging) return;
             try
             {
                 var ports = Port.ports;
@@ -536,6 +539,8 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] PortDude.OnTriggerEnter: " + e.Message); return false; }
         }
 
+        private static float _nextStagingNoticeAt;
+
         // A connected client never runs vanilla delivery; its journal is a read-only mirror.
         private static bool PrePortDudeTrigger(PortDude __instance, Collider other)
         {
@@ -545,10 +550,22 @@ namespace SailwindCoop.Sync
             {
                 if (other != null && !other.CompareTag("Player") && other.CompareTag("Good"))
                 {
-                    var port = _fPortDudePort != null ? _fPortDudePort.GetValue(__instance) as Port : null;
-                    var item = other.GetComponent<ShipItem>();
-                    if (port != null && item != null && !PostalExpansionCompat.IsLetter(item.GetComponent<SaveablePrefab>()))
-                        s.RequestDeliver(item, port.portIndex);
+                    if (MissionReworkCompat.HostUsesStaging && !MissionReworkCompat.Ready)
+                    {
+                        if (Time.unscaledTime >= _nextStagingNoticeAt)
+                        {
+                            _nextStagingNoticeAt = Time.unscaledTime + 5f;
+                            NotificationUi.instance?.ShowNotification("The host uses Mission Rework to deliver cargo.");
+                        }
+                        return false;
+                    }
+                    if (!MissionReworkCompat.HostUsesStaging && !MissionReworkCompat.Ready)
+                    {
+                        var port = _fPortDudePort != null ? _fPortDudePort.GetValue(__instance) as Port : null;
+                        var item = other.GetComponent<ShipItem>();
+                        if (port != null && item != null && !PostalExpansionCompat.IsLetter(item.GetComponent<SaveablePrefab>()))
+                            s.RequestDeliver(item, port.portIndex);
+                    }
                 }
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] PrePortDudeTrigger: " + e.Message); }

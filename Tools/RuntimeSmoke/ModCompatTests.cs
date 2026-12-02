@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using SailwindCoop.Net;
 using SailwindCoop.Sync;
 
 internal static class ModCompatTests
@@ -14,6 +16,71 @@ internal static class ModCompatTests
 
     internal static void Run(Action<string, Action> test, Action<bool, string> assert)
     {
+        test("Climate join requires every shared setting to match", () =>
+        {
+            var host = new List<ModSetting>();
+            var guest = new List<ModSetting>();
+            foreach (var rule in ModCatalog.SimulationSettings)
+            {
+                if (rule.Guid != ModCatalog.ClimateGuid) continue;
+                host.Add(new ModSetting { Guid = rule.Guid, Section = rule.Section, Key = rule.Key, Value = "40" });
+                guest.Add(new ModSetting { Guid = rule.Guid, Section = rule.Section, Key = rule.Key, Value = "40" });
+            }
+            assert(host.Count > 0 && ModCatalog.ClimateSettingsProblem(host, guest) == null, "matching settings refused");
+            guest[0].Value = "50";
+            string problem = ModCatalog.ClimateSettingsProblem(host, guest);
+            assert(problem.Contains(guest[0].Key) && problem.Contains("40"), "setting mismatch was not explained");
+            guest.RemoveAt(0);
+            assert(ModCatalog.ClimateSettingsProblem(host, guest).Contains("Could not read"), "a missing setting was accepted");
+        });
+
+        test("world join registry detects conflicting item slots and carries required boat bundles", () =>
+        {
+            var manifest = new JoinWorldManifest();
+            var hostHash = new byte[JoinWorldManifest.PrefabHashBytes];
+            var conflictingHash = (byte[])hostHash.Clone();
+            conflictingHash[0] = 73;
+            manifest.Prefabs.Add(300, new JoinWorldManifest.PrefabIdentity("guest lantern pole", hostHash));
+            manifest.Boats.Add(160, new JoinWorldManifest.BoatRequirement("1.2.0", new byte[JoinWorldManifest.BundleHashBytes]));
+            manifest.TerraWorld = new byte[] { 50, 41, 12 };
+            var remote = JoinWorldManifest.Decode(manifest.Encode());
+
+            assert(remote.Boats[160].Version == "1.2.0" && remote.Boats[160].Hash.Length == JoinWorldManifest.BundleHashBytes,
+                "the required boat lost its plugin version or bundle identity");
+            assert(ModCatalog.Equal(remote.TerraWorld, manifest.TerraWorld), "the Terra Incognita descriptor changed on the wire");
+            assert(remote.ItemProblem(300, new JoinWorldManifest.PrefabIdentity("localized display name", hostHash)) == null,
+                "a different display label was considered a different prefab");
+            string collision = remote.ItemProblem(300, new JoinWorldManifest.PrefabIdentity("decorated shelf", conflictingHash));
+            assert(collision.Contains("300") && collision.Contains("guest lantern pole") && collision.Contains("decorated shelf"),
+                "the same slot's two different prefabs did not produce both diagnostic names");
+            assert(remote.ItemProblem(300, null).Contains("missing here"), "an absent shared prefab was accepted");
+            assert(remote.ItemProblem(301, null).Contains("missing on the host"), "a stale host save's item index was accepted");
+        });
+
+        test("world join registry rejects truncated, duplicate and trailing records", () =>
+        {
+            var manifest = new JoinWorldManifest();
+            var prefab = new JoinWorldManifest.PrefabIdentity("mug", new byte[JoinWorldManifest.PrefabHashBytes]);
+            manifest.Prefabs.Add(300, prefab);
+            manifest.Prefabs.Add(301, prefab);
+            var complete = manifest.Encode();
+            for (int length = 0; length < complete.Length; length++)
+            {
+                var truncated = new byte[length];
+                Array.Copy(complete, truncated, length);
+                assert(!CanReadWorldManifest(truncated), "a truncated manifest was accepted at byte " + length);
+            }
+
+            var duplicate = (byte[])complete.Clone();
+            const int firstIndex = sizeof(byte) + sizeof(ushort);
+            int recordLength = sizeof(int) + JoinWorldManifest.PrefabHashBytes + sizeof(byte) + "mug".Length;
+            Array.Copy(complete, firstIndex, duplicate, firstIndex + recordLength, sizeof(int));
+            assert(!CanReadWorldManifest(duplicate), "a duplicate item index was accepted");
+            Array.Resize(ref complete, complete.Length + 1);
+            assert(!CanReadWorldManifest(complete), "trailing garbage was accepted");
+            assert(!CanReadWorldManifest(new byte[JoinWorldManifest.MaxBytes + 1]), "an oversized manifest was accepted");
+        });
+
         test("tarp snapshots match order-free within tolerance and treat q and -q alike", () =>
         {
             var a = new List<TarpRecordView> { Tarp(-1, 10f, 0f), Tarp(40, 20f, 5f) };
@@ -56,5 +123,11 @@ internal static class ModCompatTests
             assert(!PhotoModeClock.SampleRate(10f, 10.5f, 0.01f, out _), "too short a sample accepted");
             assert(!PhotoModeClock.SampleRate(10f, 5f, 10f, out _), "backwards scrub accepted as a rate");
         });
+    }
+
+    private static bool CanReadWorldManifest(byte[] bytes)
+    {
+        try { JoinWorldManifest.Decode(bytes); return true; }
+        catch (Exception e) when (e is IOException || e is InvalidDataException || e is ArgumentException) { return false; }
     }
 }

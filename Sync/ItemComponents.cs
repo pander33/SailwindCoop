@@ -167,10 +167,12 @@ namespace SailwindCoop.Sync
                 state.PipeHeat = PipeHeatRef != null ? PipeHeatRef(pipe) : Read<float>(pipe, "currentHeat");
             }
             CaptureInstruments(item, state);
+            state.Hammock = HangingHammocksCompat.Capture(item);
         }
         internal static void Apply(ShipItem item, ItemDetails state, StoveBindings? targets = null)
         {
             if (state == null || item == null) return;
+            HangingHammocksCompat.Apply(item, state.Hammock);
             Pending.Remove(item);
             var food = item.GetComponent<FoodState>();
             if (state.HasFood && food != null)

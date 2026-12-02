@@ -192,6 +192,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Shattered Seas Small", () => ShatteredSeasCompat.Apply(_harmony, "Shattered Seas Small",
                 ModCatalog.ShatteredSeasSmallGuid, "ShroudSmallPatcher.Patches+FloatingOriginManagerPatches"), patchFault);
             PatchHealth.Install("Scrambled Seas", () => ScrambledSeasCompat.Apply(_harmony), patchFault);
+            PatchHealth.Install("Terra Incognita", () => TerraIncognitaCompat.Install(_harmony), patchFault);
             PatchHealth.Install("Ship Shuffle", () => ShipShuffleCompat.Apply(_harmony), patchFault);
         }
 
@@ -279,7 +280,7 @@ namespace SailwindCoop.Runtime
             Offices = new OfficeStateSync(Net);
             Shipyard = new ShipyardSync(Net, () => _clientCoopWorldLoaded);
             Shipyard.Dispatch = OnGameMessage;
-            Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); Dice.InvalidateHull(id); };
+            Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); Dice.InvalidateHull(id); SailCustomizationCompat.OnRemoteHullRebuild(); };
             SaveTransfer = new SaveTransferSync(Net) { CoopSlot = Plugin.Cfg.CoopSaveSlot.Value };
             // Two facts, not one: the loaded world is a host's copy whenever the load finished, and
             // the guest is in that host's session only if the session outlived the load.
@@ -341,6 +342,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Shop", () => ShopPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Forage", () => ForagePatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Save", () => SavePatches.Apply(_harmony), patchFault);
+            PatchHealth.Install("Guest world load", () => SavePatches.ApplyStagedLoad(_harmony), patchFault);
             PatchHealth.Install("Save recovery", () => SavePatches.ApplyRecovery(_harmony), patchFault);
             PatchHealth.Install("Dice save lifecycle", () => DiceSavePatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Sleep", () => SleepPatches.Apply(_harmony), patchFault);
@@ -358,12 +360,22 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("BoatColors", () => { BoatColorsCompat.Init(); BoatColorsCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("TentandPlank", () => { TentandPlankCompat.Init(); TentandPlankCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("SailorsKeepsakes", () => { SailorsKeepsakesCompat.Init(); SailorsKeepsakesCompat.ApplyPatches(_harmony); }, patchFault);
+            PatchHealth.Install("Better Fishing", () => BetterFishingCompat.Init(_harmony), patchFault);
+            PatchHealth.Install("Better Storm", () => Storms.InstallPatches(_harmony), patchFault);
+            PatchHealth.Install("Climate", () => Storms.InstallClimatePatches(_harmony), patchFault);
+            PatchHealth.Install("Alarm Clock", () => AlarmClockCompat.Install(_harmony), patchFault);
+            PatchHealth.Install("Throwing Hooks", () => ThrowingHooksCompat.Init(_harmony), patchFault);
+            PatchHealth.Install("Sail Customization", SailCustomizationCompat.Init, patchFault);
+            PatchHealth.Install("Hanging Hammocks", () => HangingHammocksCompat.Install(_harmony), patchFault);
             PatchHealth.Install("PlayerHome", () => { PlayerHomeCompat.Init(); PlayerHomeCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("BetterNpcBoats", () => { BetterNpcBoatsCompat.Init(); BetterNpcBoatsCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("RandomEncounters", () => { RandomEncountersCompat.Init(); RandomEncountersCompat.ApplyPatches(_harmony); }, patchFault);
+            PatchHealth.Install("Sea Life", () => SeaLifeCompat.Install(_harmony), patchFault);
+            PatchHealth.Install("HelmVR", () => HelmVRCompat.Install(_harmony), patchFault);
             PatchHealth.Install("HMS Leopard", () => { LeopardCompat.Init(); LeopardCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("Recovery", () => RecoveryPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Missions", () => MissionPatches.Apply(_harmony), patchFault);
+            PatchHealth.Install("Mission Rework", () => MissionReworkCompat.Install(_harmony), patchFault);
             PatchHealth.Install("Shipyard", () => ShipyardPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("NpcBoat", () => NpcBoatPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("BoatActivity", () => BoatActivityPatches.Apply(_harmony), patchFault);
@@ -451,11 +463,14 @@ namespace SailwindCoop.Runtime
 
         private CoopLog.Repeat _afterPhysicsFailures;
         private CoopLog.Repeat _forceFailures;
+        private CoopLog.Repeat _throwingHookFailures;
 
         private void FixedUpdate()
         {
             try { Interactions?.ApplyForces(Time.fixedDeltaTime); }
             catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Applying guest deck forces failed", e, ref _forceFailures); }
+            try { ThrowingHooksCompat.HostFixedUpdate(); }
+            catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Applying throwing hook forces failed", e, ref _throwingHookFailures); }
         }
 
         /// <summary>Runs after every physics step: a client's kinematic boat bodies lose the velocity
@@ -562,9 +577,12 @@ namespace SailwindCoop.Runtime
                 new SyncStep("FurstMate.Tick", FurstMateCompat.Tick),
                 new SyncStep("BetterStoves.Tick", BetterStovesCompat.Tick),
                 new SyncStep("TentandPlank.Tick", TentandPlankCompat.Tick),
+                new SyncStep("ThrowingHooks.Tick", ThrowingHooksCompat.Tick),
+                new SyncStep("SailCustomization.Tick", SailCustomizationCompat.Tick),
                 new SyncStep("PlayerHome.Tick", PlayerHomeCompat.Tick),
                 new SyncStep("BetterNpcBoats.Tick", () => BetterNpcBoatsCompat.Tick(_dt)),
                 new SyncStep("RandomEncounters.Tick", RandomEncountersCompat.Tick),
+                new SyncStep("SeaLife.Tick", SeaLifeCompat.Tick),
                 new SyncStep("Charts.Tick", () => Charts.Tick(_dt)),
                 new SyncStep("Dirt.Tick", () => Dirt.Tick(_dt)),
                 new SyncStep("WindTotem.Tick", () => WindTotem.Tick(_dt)),
@@ -712,6 +730,16 @@ namespace SailwindCoop.Runtime
         /// on the next frame.</summary>
         private void TickJoinFlow()
         {
+            if (Net.Role == Role.Client && Items.SharedPrefabSessionProblem is string prefabProblem)
+            {
+                bool joining = _activeJoinTarget != null;
+                _activeJoinTarget = null;
+                TeardownSession("shared-prefab-missing", saveClientProfile: true);
+                if (joining) JoinFailure = prefabProblem;
+                Notice(prefabProblem + " Disconnected from co-op.");
+                if (_menuUI != null) _menuUI.Visible = true;
+                return;
+            }
             if (_activeJoinTarget != null && ClientJoined)
             {
                 JoinTarget joined = _activeJoinTarget;
@@ -753,6 +781,12 @@ namespace SailwindCoop.Runtime
                 }
             }
             else _transferFailedAt = -1f;
+
+            if (_activeJoinTarget == null && SaveTransfer.DiscardLoadedWorld)
+            {
+                if (Guarded("Returning to the title screen", ReloadGameScenes))
+                    SaveTransfer.DiscardLoadedWorld = false;
+            }
 
             if (_pendingWorldJoin != null && _menuUI != null && _menuUI.JoinConfirmationAccepted)
             {
@@ -871,8 +905,16 @@ namespace SailwindCoop.Runtime
                     BetterNpcBoatsCompat.OnRemote((FishingBoatStateMsg)msg); break;
                 case MsgType.EncounterState:
                     RandomEncountersCompat.OnRemote((EncounterStateMsg)msg); break;
+                case MsgType.SeaLife:
+                    SeaLifeCompat.Receive((SeaLifeMsg)msg); break;
                 case MsgType.LeopardState:
                     LeopardCompat.OnRemote((LeopardStateMsg)msg, fromPeer); break;
+                case MsgType.AlarmClockState:
+                    AlarmClockCompat.OnRemote((AlarmClockStateMsg)msg, fromPeer); break;
+                case MsgType.ThrowingHookPull:
+                    ThrowingHooksCompat.OnPull((ThrowingHookPullMsg)msg, fromPeer); break;
+                case MsgType.SailPaint:
+                    SailCustomizationCompat.Receive((SailPaintMsg)msg, fromPeer); break;
                 case MsgType.DiceRequest:
                 case MsgType.DiceState:
                 case MsgType.DiceResult:
@@ -1012,6 +1054,9 @@ namespace SailwindCoop.Runtime
                 case MsgType.StormState:
                     Storms.OnStormState((StormStateMsg)msg, fromPeer);
                     break;
+                case MsgType.ClimateState:
+                    Storms.OnClimateState((ClimateStateMsg)msg);
+                    break;
                 case MsgType.SleepState:
                     Sleep.OnSleepState((SleepStateMsg)msg, fromPeer);
                     break;
@@ -1136,7 +1181,10 @@ namespace SailwindCoop.Runtime
                             SailorsKeepsakesCompat.ResyncTo(fromPeer);
                             PlayerHomeCompat.ResyncTo(fromPeer);
                             RandomEncountersCompat.ResyncTo(fromPeer);
+                            SeaLifeCompat.ResyncTo(fromPeer);
                             LeopardCompat.ResyncTo(fromPeer);
+                            AlarmClockCompat.ResyncTo(fromPeer);
+                            SailCustomizationCompat.ResyncTo(fromPeer);
                             Interactions.SendInitialHatches(fromPeer);
                             Sleep.SendBaseline(fromPeer);
                             Missions.SendBaseline(fromPeer);
@@ -1379,12 +1427,20 @@ namespace SailwindCoop.Runtime
             // release it and would sit until the 120 s safety timeout.
             if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
 
+            if (!SaveTransfer.TryPrepareWorldCompatibility(out byte[] worldCompatibility, out string compatibilityProblem))
+            {
+                Notice(compatibilityProblem);
+                Net.SetMemberState(netId, MemberJoinState.Failed);
+                Net.DisconnectPlayer(netId, compatibilityProblem, kicked: false);
+                yield break;
+            }
+
             // The snapshot is on disk and about to go out — freeze now so items/anchor/moorings/waves
             // still match it by the time the client is standing in the world.
             if (Plugin.Cfg.PauseHostOnJoin.Value && GameState.playing)
                 Pause.Hold(netId);
 
-            SaveTransfer.SendSaveTo(peer, bytes);
+            SaveTransfer.SendSaveTo(peer, bytes, worldCompatibility);
             Net.SetMemberState(netId, MemberJoinState.LoadingWorld);
         }
 
@@ -1494,6 +1550,7 @@ namespace SailwindCoop.Runtime
             SteamLink.Shutdown();
             _notifications?.Clear();
             FurstMateCompat.Unpatch();
+            SeaLifeCompat.Reset();
             _harmony?.UnpatchSelf();
         }
 
@@ -2109,7 +2166,10 @@ namespace SailwindCoop.Runtime
             PlayerHomeCompat.Reset();
             BetterNpcBoatsCompat.Reset();
             RandomEncountersCompat.Reset();
+            SeaLifeCompat.Reset();
             LeopardCompat.Reset();
+            ThrowingHooksCompat.Reset();
+            SailCustomizationCompat.Reset();
             Sleep.Clear();
             OriginCatchUp.ForgetHostOffset();
             Shop.Clear();

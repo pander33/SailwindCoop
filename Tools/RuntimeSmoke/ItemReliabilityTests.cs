@@ -253,6 +253,8 @@ internal static class ItemReliabilityTests
         test("crate mutations wait for item and crate bodies on both network paths", VerifyCrateReadiness);
         test("superseded crate request can acknowledge a newer host state to its original guest", VerifyCancelledCrateRequest);
         test("save recovery hooks the iterator and guards both join paths", VerifySaveRecovery);
+        test("guest world promotion follows load verification and sealed crate setup rolls back on failure", VerifyStagedCommits);
+        test("guest-only items bypass co-op hand physics and the host belt is excluded from prefab requirements", VerifyLocalPrefabPaths);
         test("production consumed cleanup retries past tombstone instead of falsely completing", VerifyConsumedCleanup);
         test("trade sale journal bounds stored authors and receipts while reading legacy entries", VerifyTradeSaleJournalBounds);
         test("production item sync reliability and cleanup paths are wired", VerifyItemSyncFixes);
@@ -350,6 +352,69 @@ internal static class ItemReliabilityTests
             Assert(Methods(runtime).Any(method => method.HasBody && method.DeclaringType.Name.Contains("CompleteOwnSave") &&
                 Calls(method, "get_CurrentSlotSaveFailed")), "save-and-join accepts a failed save");
         }
+    }
+
+    private static void VerifyStagedCommits()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(PluginPath()))
+        {
+            var save = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.SavePatches");
+            var transfer = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.SaveTransferSync");
+            var load = transfer.NestedTypes.Single(type => type.Name.StartsWith("<LoadRoutine>", StringComparison.Ordinal));
+            var moveNext = Method(load, "MoveNext");
+            Assert(Calls(Method(save, "WorldReadPath"), "GetStagedLoadPath") &&
+                Calls(Method(save, "PreSaveGame"), "get_ProtectLocalSlot") &&
+                !Calls(Method(transfer, "ApplyHostSave"), "Commit") &&
+                CalledBefore(moveNext, "ValidateLoadedWorld", "Commit") &&
+                Methods(load).Any(method => method.HasBody && Calls(method, "RemoveStagedWorld")),
+                "guest slot can be committed before verification or writes can escape an unverified world");
+
+            var items = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemSync");
+            var prepare = Method(items, "PrepareSealedCrate");
+            var commit = Method(items, "CommitSealedCrate");
+            var destroy = Method(items, "DestroySealingInput");
+            Assert(CalledBefore(prepare, "ApplyCreatedOperationState", "RegisterOperationItem") &&
+                CalledBefore(prepare, "RegisterOperationItem", "BuildState") &&
+                Calls(prepare, "Unregister") && Calls(prepare, "Destroy") &&
+                prepare.Body.ExceptionHandlers.Any(handler => handler.HandlerType == Mono.Cecil.Cil.ExceptionHandlerType.Catch) &&
+                CalledBefore(Method(items, "ApplyOperation"), "CommitSealedCrate", "DestroyItem") &&
+                CalledBefore(commit, "PrepareSealedCrate", "BuildState"),
+                "seal setup can publish an unprepared crate or spend its inputs before setup succeeds");
+            var instructions = commit.Body.Instructions.ToList();
+            int cleanup = instructions.FindLastIndex(ins => ins.Operand is MethodReference called && called.Name == "DestroySealingInput");
+            int tombstone = instructions.FindIndex(ins => ins.Operand is FieldReference field && field.Name == "_tombstones");
+            int publish = instructions.FindLastIndex(ins => ins.Operand is MethodReference called && called.Name == "Add");
+            Assert(tombstone >= 0 && tombstone < cleanup && cleanup < publish &&
+                destroy.Body.ExceptionHandlers.Any(handler => handler.HandlerType == Mono.Cecil.Cil.ExceptionHandlerType.Catch) &&
+                CalledBefore(destroy, "DestroyItem", "Unregister") && Calls(destroy, "Destroy"),
+                "seal cleanup can interrupt the conversion before all inputs are consumed");
+        }
+    }
+
+    private static void VerifyLocalPrefabPaths()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(PluginPath()))
+        {
+            var items = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemSync");
+            foreach (string method in new[] { "NotifyPickup", "StreamLocalPose", "NotifyItemStateChanged" })
+                Assert(CalledBefore(Method(items, method), "IsGuestOnlyPrefab", "SetPuppet"),
+                    method + " puppets a guest-only item");
+            Assert(CalledBefore(Method(items, "OnLocalInventory"), "IsGuestOnlyPrefab", "PrepareLocalWithdrawPickup"),
+                "belt withdrawal changes the physics of a guest-only item");
+            Assert(CalledBefore(Method(items, "NotifyDrop"), "IsGuestOnlyPrefab", "ClaimItemToBelt"),
+                "drop changes ownership of a guest-only item");
+
+            var registry = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.SharedPrefabRegistry");
+            Assert(CalledBefore(Method(registry, "WorldItemProblem"), "IsPersonalBelt", "ContainsKey"),
+                "prefab requirements are checked before excluding the host belt");
+        }
+    }
+
+    private static bool CalledBefore(MethodDefinition method, string first, string second)
+    {
+        var calls = method.Body.Instructions.Select(instruction => instruction.Operand as MethodReference).ToList();
+        int firstIndex = calls.FindIndex(called => called?.Name == first);
+        return firstIndex >= 0 && calls.FindIndex(called => called?.Name == second) > firstIndex;
     }
     private static void VerifyProductionPaths()
     {

@@ -18,6 +18,7 @@ namespace SailwindCoop.Net
         public int[] Consumed = Array.Empty<int>();
         public DamageRequestMsg[] Damage = Array.Empty<DamageRequestMsg>();
         public byte WorldEffects;
+        internal const byte SealCrate = 4;
         public float TotemAttraction;
         public uint WeatherRevision;
         public long WorldTick;

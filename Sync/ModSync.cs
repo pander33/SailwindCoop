@@ -15,6 +15,7 @@ namespace SailwindCoop.Sync
         public string Text;
         /// <summary>The join is waiting for the player's answer: show the decision buttons.</summary>
         public bool Deciding;
+        public bool CanJoinAnyway;
 #if !THUNDERSTORE
         public bool CanDownload;
         public string DownloadLabel;
@@ -29,8 +30,8 @@ namespace SailwindCoop.Sync
     /// once at start-up, so the new mods need a game restart.
     ///
     /// <para>Downloaded DLLs run with the player's full rights, so nothing is installed without an
-    /// explicit click, and never over an existing file. The host does not enforce its mod list: a
-    /// client that declines still joins.</para>
+    /// explicit click, and never over an existing file. Only adapters that change both sides' shared
+    /// simulation require the matching packages. Other differences can be accepted by the guest.</para>
     ///
     /// <para>The file transfer lives in <c>ModSync.Download.cs</c> and is not part of the Thunderstore
     /// edition: every call into it here sits under <c>#if !THUNDERSTORE</c>, and that edition only
@@ -60,6 +61,7 @@ namespace SailwindCoop.Sync
         private ModSetting[] _hostSettings = new ModSetting[0];
         private ModSetting[] _remoteSettings = new ModSetting[0];
         private readonly HashSet<uint> _awaiting = new HashSet<uint>();
+        private string _hostSimulationProblem;
 
         // Client.
         private Phase _phase;
@@ -71,6 +73,8 @@ namespace SailwindCoop.Sync
         private List<ModSettingDiff> _settingDiffs = new List<ModSettingDiff>();
         private List<string> _localOnly = new List<string>();
         private string _message = "";
+        private string _clientSimulationProblem;
+        private bool _simulationChecked;
 
 #if !THUNDERSTORE
         /// <summary>Client: mods were installed in this run of the game. Joining is pointless until the
@@ -118,7 +122,10 @@ namespace SailwindCoop.Sync
                 _hostMods = new ModEntry[0];
                 Plugin.Logger.LogError("[Mods] role=Host could not list mods, clients will not be told about them: " + e);
             }
-            _hostSettings = ReadSettings("Host").ToArray();
+            var settings = new List<ModSetting>();
+            _hostSimulationProblem = AddRequiredSimulationBuilds(settings);
+            settings.AddRange(ReadSettings("Host"));
+            _hostSettings = settings.ToArray();
             if (_hostSettings.Length > 0)
                 Plugin.Logger.LogInfo("[Mods] role=Host simulation settings: " + DescribeValues(_hostSettings));
         }
@@ -140,6 +147,8 @@ namespace SailwindCoop.Sync
             _hostMods = new ModEntry[0];
             _hostSettings = new ModSetting[0];
             _remoteSettings = new ModSetting[0];
+            _hostSimulationProblem = _clientSimulationProblem = null;
+            _simulationChecked = false;
             _diffs = new List<ModDiff>();
             _settingDiffs = new List<ModSettingDiff>(); _economyOnlyHere = false;
             _net.HostModFeatures = ModFeatures.None;
@@ -160,10 +169,14 @@ namespace SailwindCoop.Sync
         // -----------------------------------------------------------------
 
         /// <summary>Host: a client finished the handshake. Sends the manifest; the world transfer
-        /// starts when the client answers. Any failure here falls through to the transfer, so a
-        /// broken mod list can never block a join.</summary>
+        /// starts when the client answers.</summary>
         public void OnClientReady(PeerSession session)
         {
+            if (_hostSimulationProblem != null)
+            {
+                _net.DisconnectPlayer(session.PlayerNetId, _hostSimulationProblem, kicked: false);
+                return;
+            }
             try
             {
 #if !THUNDERSTORE
@@ -178,8 +191,13 @@ namespace SailwindCoop.Sync
             catch (Exception e)
             {
                 Plugin.Logger.LogError("[Mods] role=Host manifest not sent to NetId=" + session.PlayerNetId +
-                                       ", joining without the mod check: " + e);
+                                       ": " + e);
                 _awaiting.Remove(session.PlayerNetId);
+                if ((LocalFeatures & RequiredSimulationFeatures) != 0)
+                {
+                    _net.DisconnectPlayer(session.PlayerNetId, "The host could not send its required mod list.", kicked: false);
+                    return;
+                }
                 HostProceed?.Invoke(session.Peer, session.PlayerNetId);
             }
         }
@@ -194,6 +212,11 @@ namespace SailwindCoop.Sync
             if (msg.Decision != ModSyncDecision.Proceed)
             {
                 Plugin.Logger.LogInfo("[Mods] role=Host NetId=" + netId + " left at the mod check");
+                return;
+            }
+            if (((msg.Features ^ LocalFeatures) & RequiredSimulationFeatures) != 0)
+            {
+                _net.DisconnectPlayer(netId, "Required simulation mods must match on the host and guest.", kicked: false);
                 return;
             }
             _net.SetPeerFeatures(peer, msg.Features);
@@ -237,8 +260,7 @@ namespace SailwindCoop.Sync
         // Client
         // -----------------------------------------------------------------
 
-        /// <summary>Client: the host's mod list arrived. Answers at once when nothing differs.
-        /// Any failure answers Proceed too — the check must never be the reason a join hangs.</summary>
+        /// <summary>Client: the host's mod list arrived. Answers at once when nothing differs.</summary>
         public void OnManifest(ModManifestMsg msg)
         {
             if (_net.Role != Role.Client) return;
@@ -263,8 +285,11 @@ namespace SailwindCoop.Sync
 #endif
                 List<LoadedPlugin> local = LoadedPlugins();
                 _diffs = ModCatalog.Compare(mods, PluginsRoot, local);
+                var localSettings = ReadSettings("Client");
+                _clientSimulationProblem = CheckRequiredSimulation(msg, _diffs, localSettings);
+                _simulationChecked = true;
                 _localOnly = ModCatalog.LocalOnly(mods, local, Excluded());
-                _settingDiffs = ModCatalog.CompareSettings(msg.Settings, ReadSettings("Client"));
+                _settingDiffs = ModCatalog.CompareSettings(msg.Settings, localSettings);
                 _economyOnlyHere = HasPlugin(local, EconomyOverhaulCompat.Guid) &&
                     (msg.Features & ModFeatures.EconomyOverhaul) == 0;
                 if (_economyOnlyHere)
@@ -277,7 +302,7 @@ namespace SailwindCoop.Sync
                                       _settingDiffs.Count + " simulation settings differ");
                 foreach (ModSettingDiff diff in _settingDiffs)
                     Plugin.Logger.LogWarning("[Mods] role=Client setting differs from the host: " + ModCatalog.DescribeSetting(diff));
-                if (missing == 0 && different == 0)
+                if (missing == 0 && different == 0 && _clientSimulationProblem == null)
                 {
                     // Different settings do not stop the join; they are only shown.
                     _phase = Phase.Idle;
@@ -295,7 +320,14 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                Plugin.Logger.LogError("[Mods] role=Client mod check failed, joining without it: " + e);
+                Plugin.Logger.LogError("[Mods] role=Client mod check failed: " + e);
+                if ((msg.Features & RequiredSimulationFeatures) != 0 || HasRequiredSimulation())
+                {
+                    _clientSimulationProblem = "Could not verify the required simulation mods. Restart the game and join again.";
+                    _phase = Phase.Deciding;
+                    NeedsAttention?.Invoke();
+                    return;
+                }
                 _phase = Phase.Idle;
                 _diffs = new List<ModDiff>();
                 _settingDiffs = new List<ModSettingDiff>(); _economyOnlyHere = false;
@@ -305,6 +337,8 @@ namespace SailwindCoop.Sync
 
         internal string WorldSettingsProblem(bool scrambled, bool shuffled)
         {
+            if (_clientSimulationProblem != null) return _clientSimulationProblem;
+            if (!_simulationChecked && HasRequiredSimulation()) return "could not verify the required simulation mods on the host";
             if (scrambled)
             {
                 string host = ModCatalog.SettingValue(_remoteSettings, ModCatalog.ScrambledSeasGuid, ModCatalog.RegionsSection, ModCatalog.RegionsKey);
@@ -325,7 +359,7 @@ namespace SailwindCoop.Sync
         /// <summary>Menu: join with the mods this machine already has.</summary>
         public void JoinAnyway()
         {
-            if (!CanAnswer) return;
+            if (!CanAnswer || _clientSimulationProblem != null) return;
 #if !THUNDERSTORE
             DropDownload();
 #endif
@@ -419,7 +453,8 @@ namespace SailwindCoop.Sync
 #if !THUNDERSTORE
             if (_phase == Phase.Failed) text.Append(_message).Append('\n');
 #endif
-            text.Append("Host ").Append(_net.HostLabel).Append(" uses mods that differ from yours:");
+            text.Append("Mod compatibility with ").Append(_net.HostLabel).Append(':');
+            if (_clientSimulationProblem != null) text.Append('\n').Append(_clientSimulationProblem);
             foreach (ModDiff diff in _diffs)
             {
                 if (diff.Kind == ModDiffKind.Same) continue;
@@ -447,9 +482,10 @@ namespace SailwindCoop.Sync
             AppendSettings(text);
 
             view.Deciding = true;
+            view.CanJoinAnyway = _clientSimulationProblem == null;
 #if THUNDERSTORE
-            text.Append("\nInstall the missing mods yourself, restart the game and join again. " +
-                        "\"Join anyway\" joins with the mods you have now.");
+            text.Append("\nInstall any missing mods, restart the game and join again.");
+            if (view.CanJoinAnyway) text.Append(" \"Join anyway\" joins with the mods you have now.");
 #else
             view.CanDownload = CanDownload(out int mods, out long bytes);
             if (mods > 0)
@@ -475,7 +511,101 @@ namespace SailwindCoop.Sync
 #endif
 
         private bool _economyOnlyHere;
+        private const string RequiredSimulationSection = "Shared simulation";
+        private const string RequiredBuildKey = "Plugin build";
+        private const ModFeatures RequiredSimulationFeatures = ModFeatures.BetterFishing | ModFeatures.BetterStorm |
+            ModFeatures.Climate | ModFeatures.ThrowingHooks | ModFeatures.MissionRework;
+
+        private sealed class RequiredSimulation
+        {
+            internal readonly string Name;
+            internal readonly string Guid;
+            internal readonly ModFeatures Feature;
+
+            internal RequiredSimulation(string name, string guid, ModFeatures feature)
+            {
+                Name = name;
+                Guid = guid;
+                Feature = feature;
+            }
+        }
+
+        private static readonly RequiredSimulation[] SimulationRequirements =
+        {
+            new RequiredSimulation("Better Fishing", BetterFishingCompat.Guid, ModFeatures.BetterFishing),
+            new RequiredSimulation("Better Storm", BetterStormCompat.Guid, ModFeatures.BetterStorm),
+            new RequiredSimulation("Climate", ModCatalog.ClimateGuid, ModFeatures.Climate),
+            new RequiredSimulation("Throwing Hooks", ThrowingHooksCompat.Guid, ModFeatures.ThrowingHooks),
+            new RequiredSimulation("Mission Rework", MissionReworkCompat.Guid, ModFeatures.MissionRework),
+        };
+
+        private static bool TryRequiredSimulation(RequiredSimulation mod, out BepInEx.PluginInfo info)
+            => BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(mod.Guid, out info) && info?.Instance != null && info.Instance.enabled;
+
+        private static bool HasRequiredSimulation()
+        {
+            foreach (var mod in SimulationRequirements)
+                if (TryRequiredSimulation(mod, out _)) return true;
+            return false;
+        }
+
+        private static string BuildSignature(BepInEx.PluginInfo info)
+            => info.Metadata.Version + " " + BitConverter.ToString(ModCatalog.HashFile(info.Location)).Replace("-", "");
+
+        private static string AddRequiredSimulationBuilds(List<ModSetting> settings)
+        {
+            foreach (var mod in SimulationRequirements)
+            {
+                if (!TryRequiredSimulation(mod, out var info)) continue;
+                if ((LocalFeatures & mod.Feature) == 0)
+                    return "The host's " + mod.Name + " co-op adapter did not start. Check the installed version and game log.";
+                try
+                {
+                    settings.Add(new ModSetting { Guid = mod.Guid, Section = RequiredSimulationSection, Key = RequiredBuildKey,
+                        Value = BuildSignature(info) });
+                }
+                catch (Exception e)
+                {
+                    Plugin.Logger.LogWarning("[Mods] Could not verify the host's " + mod.Name + " plugin: " + e);
+                    return "The host could not read its " + mod.Name + " plugin to check compatibility.";
+                }
+            }
+            return null;
+        }
+
+        private static string CheckRequiredSimulation(ModManifestMsg message, List<ModDiff> diffs, List<ModSetting> localSettings)
+        {
+            foreach (var mod in SimulationRequirements)
+            {
+                string hostBuild = ModCatalog.SettingValue(message.Settings, mod.Guid, RequiredSimulationSection, RequiredBuildKey);
+                bool hostReady = (message.Features & mod.Feature) != 0;
+                bool localPresent = TryRequiredSimulation(mod, out var local);
+                if (!hostReady && string.IsNullOrEmpty(hostBuild))
+                {
+                    if (localPresent) return mod.Name + " changes this world's simulation. Install it on the host too or remove it here, then restart.";
+                    continue;
+                }
+                if (!localPresent) return "This world requires the host's " + mod.Name + " package. Install it and restart.";
+                if ((LocalFeatures & mod.Feature) == 0) return "The local " + mod.Name + " co-op adapter did not start. Check the installed version and game log.";
+                if (!hostReady || !string.Equals(hostBuild, BuildSignature(local), StringComparison.Ordinal))
+                    return "The host and guest need matching " + mod.Name + " plugin builds. Install the host's package and restart.";
+                foreach (var diff in diffs)
+                {
+                    if (diff.Kind != ModDiffKind.Same && Array.Exists(diff.Entry.Plugins,
+                        plugin => string.Equals(plugin.Guid, mod.Guid, StringComparison.OrdinalIgnoreCase)))
+                        return "The host and guest need matching " + mod.Name + " packages. Install the host's package and restart.";
+                }
+                if (mod.Feature == ModFeatures.Climate)
+                {
+                    string problem = ModCatalog.ClimateSettingsProblem(message.Settings, localSettings);
+                    if (problem != null) return problem;
+                }
+            }
+            return null;
+        }
+
         private static ModFeatures LocalFeatures =>
+            (MissionReworkCompat.Ready ? ModFeatures.MissionRework : ModFeatures.None) |
             (EconomyOverhaulCompat.Present ? ModFeatures.EconomyOverhaul : ModFeatures.None) |
             (EconomyOverhaulCompat.TradeSalesOn ? ModFeatures.EconomyTradeSales : ModFeatures.None) |
             (EconomyOverhaulCompat.MarketsOn ? ModFeatures.SharedMarkets : ModFeatures.None) |
@@ -491,7 +621,14 @@ namespace SailwindCoop.Sync
             (PlayerHomeCompat.SyncEnabled ? ModFeatures.PlayerHome : ModFeatures.None) |
             (BetterNpcBoatsCompat.SyncEnabled ? ModFeatures.BetterNpcBoats : ModFeatures.None) |
             (RandomEncountersCompat.SyncEnabled ? ModFeatures.RandomEncounters : ModFeatures.None) |
-            (LeopardCompat.SyncEnabled ? ModFeatures.Leopard : ModFeatures.None);
+            (LeopardCompat.SyncEnabled ? ModFeatures.Leopard : ModFeatures.None) |
+            (BetterFishingCompat.Ready ? ModFeatures.BetterFishing : ModFeatures.None) |
+            (BetterStormCompat.Ready ? ModFeatures.BetterStorm : ModFeatures.None) |
+            (AlarmClockCompat.Ready ? ModFeatures.AlarmClock : ModFeatures.None) |
+            (ClimateCompat.Ready ? ModFeatures.Climate : ModFeatures.None) |
+            (ThrowingHooksCompat.Ready ? ModFeatures.ThrowingHooks : ModFeatures.None) |
+            (SailCustomizationCompat.Ready ? ModFeatures.SailCustomization : ModFeatures.None) |
+            (SeaLifeCompat.Enabled ? ModFeatures.SeaLife : ModFeatures.None);
 
         private static bool HasPlugin(List<LoadedPlugin> plugins, string guid)
         {

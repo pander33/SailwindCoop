@@ -37,7 +37,9 @@ namespace SailwindCoop.Net
         // 116: FishCatchMsg carries Held so client belt withdrawals author directly as held boat puppets.
         // 117: shipyard hull colors, per-surface dirt and floating items' long-range LOD.
         // 118: shipyard cleaning sends surface commands; Hello carries the game build.
-        public const int Version = 118;
+        // 119: world compatibility before loading, 32-bit mod features, shared base sun speed and live mod state,
+        // including native hanging hammock geometry in ItemDetails.
+        public const int Version = 119;
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;
@@ -198,6 +200,11 @@ namespace SailwindCoop.Net
                 case MsgType.FishingBoatState: return new FishingBoatStateMsg();
                 case MsgType.EncounterState: return new EncounterStateMsg();
                 case MsgType.LeopardState: return new LeopardStateMsg();
+                case MsgType.AlarmClockState: return new AlarmClockStateMsg();
+                case MsgType.ClimateState: return new ClimateStateMsg();
+                case MsgType.ThrowingHookPull: return new ThrowingHookPullMsg();
+                case MsgType.SeaLife: return new SeaLifeMsg();
+                case MsgType.SailPaint: return new SailPaintMsg();
                 case MsgType.ShopTaken: return new ShopTakenMsg();
                 case MsgType.ForageTaken: return new ForageTakenMsg();
                 case MsgType.BeltState: return new BeltStateMsg();

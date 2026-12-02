@@ -32,6 +32,7 @@ namespace SailwindCoop.Sync
         /// out-of-memory on the client. A Sailwind save is a few MB; these are generous.</summary>
         private const int MaxSaveBytes = 256 * 1024 * 1024;
         private const int MaxChunkCount = MaxSaveBytes / ChunkSize + 16;
+        private const float RegistryWaitSeconds = 5f;
 
         private readonly CoopNet _net;
 
@@ -46,11 +47,25 @@ namespace SailwindCoop.Sync
         private int _totalBytes;
         private int _rawBytes;      // announced size after unpacking; 0 = not compressed
         private int _hostGameVersion;
+        private JoinWorldManifest _worldManifest;
         private bool _receiving;
         private int _loadEpoch;
+        private bool _loadPending;
         private int _hostLoadSlot = -1;
+        private string _stagedLoadPath;
+        private bool _readingStagedWorld;
 
-        internal bool LoadingHostWorld => _hostLoadSlot >= 0 && _hostLoadSlot == SaveSlots.currentSlot;
+        internal bool LoadingHostWorld => LoadingHostCopyFor(SaveSlots.currentSlot);
+        internal bool LoadingHostCopyFor(int slot) => _hostLoadSlot >= 0 && _hostLoadSlot == slot;
+        internal bool DiscardLoadedWorld { get; set; }
+        internal bool ProtectLocalSlot => _loadPending || DiscardLoadedWorld;
+
+        internal string GetStagedLoadPath()
+        {
+            if (!LoadingHostWorld || _stagedLoadPath == null) return null;
+            _readingStagedWorld = true;
+            return _stagedLoadPath;
+        }
 
         /// <summary>Raised on the client right after the merged save has been loaded, so the runtime
         /// can flip into the "in host's world" state. Runs on the Unity main thread. The argument is
@@ -63,6 +78,7 @@ namespace SailwindCoop.Sync
         public bool Failed { get; private set; }
 
         public bool Receiving => _receiving;
+        public bool CheckingWorldCompatibility { get; private set; }
         public float Progress => _expectedChunks > 0 ? (float)_receivedChunks / _expectedChunks : 0f;
 
         public SaveTransferSync(CoopNet net) { _net = net; }
@@ -71,8 +87,31 @@ namespace SailwindCoop.Sync
         // Host: serialize + stream the current save file.
         // -----------------------------------------------------------------
 
+        internal bool TryPrepareWorldCompatibility(out byte[] data, out string problem)
+        {
+            data = null;
+            try
+            {
+                if (!SharedPrefabRegistry.TryGetDirectory(out var entries))
+                    throw new InvalidDataException("the host's item registry is not ready");
+                var manifest = new JoinWorldManifest();
+                SharedPrefabRegistry.Capture(entries, manifest);
+                ShatteredSeasCompat.CaptureWorldBoats(manifest);
+                manifest.TerraWorld = TerraIncognitaCompat.CaptureHostWorld();
+                data = manifest.Encode();
+                problem = null;
+                return true;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[SaveTransfer] Could not verify the host's world: " + e);
+                problem = "Join failed: " + e.Message + ".";
+                return false;
+            }
+        }
+
         /// <summary>Streams the given serialized SaveContainer bytes to one client.</summary>
-        public void SendSaveTo(NetPeer peer, byte[] bytes)
+        public void SendSaveTo(NetPeer peer, byte[] bytes, byte[] worldCompatibility)
         {
             if (peer == null || bytes == null || bytes.Length == 0)
             {
@@ -94,6 +133,7 @@ namespace SailwindCoop.Sync
                 ChunkCount = count,
                 GameVersion = HostGameVersion(),
                 RawBytes = packed != null ? rawLength : 0,
+                WorldCompatibility = worldCompatibility,
             }, DeliveryMethod.ReliableOrdered);
 
             for (int i = 0; i < count; i++)
@@ -165,7 +205,8 @@ namespace SailwindCoop.Sync
 
         public void OnBegin(SaveSnapshotBeginMsg msg)
         {
-            if (_net.Role != Role.Client) return;
+            if (_net.Role != Role.Client || _receiving || CheckingWorldCompatibility ||
+                _loadPending || GameState.playing || GameState.currentlyLoading || Failed) return;
             int localVersion = HostGameVersion();
             if (localVersion < 0 || msg.GameVersion < 0 || localVersion != msg.GameVersion)
             {
@@ -189,6 +230,13 @@ namespace SailwindCoop.Sync
                 CoopBehaviour.Notice("Join failed: the host sent an invalid world snapshot.");
                 Reset();
                 NotifyHostLoaded(false);
+                return;
+            }
+
+            try { _worldManifest = JoinWorldManifest.Decode(msg.WorldCompatibility); }
+            catch (Exception e)
+            {
+                RejectWorld("the host's world compatibility list could not be read: " + e.Message);
                 return;
             }
 
@@ -253,7 +301,7 @@ namespace SailwindCoop.Sync
 
                 // A broken archive throws and lands in the catch below, like any unreadable save.
                 if (_rawBytes > 0) bytes = SaveCompression.Unpack(bytes, _rawBytes);
-                ApplyHostSave(bytes);
+                VerifyAndApplyHostSave(bytes);
             }
             catch (Exception e)
             {
@@ -276,6 +324,13 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[SaveTransfer] ClientWorldLoaded not sent: " + e.Message); }
         }
 
+        private void RejectWorld(string problem)
+        {
+            Plugin.Logger.LogWarning("[SaveTransfer] Join refused: " + problem);
+            CoopBehaviour.Notice("Join failed: " + problem + ". The local save slot was preserved.");
+            NotifyHostLoaded(false);
+        }
+
         private byte[] Assemble()
         {
             var outBytes = new byte[_totalBytes];
@@ -290,11 +345,9 @@ namespace SailwindCoop.Sync
             return outBytes;
         }
 
-        /// <summary>Deserializes the host world, overlays the client's profile, writes the merged save
-        /// to the coop slot and triggers the game's load flow.</summary>
-        private void ApplyHostSave(byte[] bytes)
+        private void VerifyAndApplyHostSave(byte[] bytes)
         {
-            if (_hostLoadSlot >= 0) throw new InvalidOperationException("A host world is already loading");
+            if (_loadPending) throw new InvalidOperationException("A host world is already loading");
             SaveContainer host;
             using (var ms = new MemoryStream(bytes))
             {
@@ -303,6 +356,79 @@ namespace SailwindCoop.Sync
             if (host == null || host.gameVersion != _hostGameVersion)
                 throw new InvalidDataException("World version differs from the verified snapshot header");
 
+            var runner = CoopBehaviour.Instance;
+            if (runner == null) throw new InvalidOperationException("Co-op is not ready to load the world");
+            CheckingWorldCompatibility = true;
+            runner.StartCoroutine(VerifyWorldRegistry(host, _worldManifest, _loadEpoch));
+        }
+
+        private IEnumerator VerifyWorldRegistry(SaveContainer host, JoinWorldManifest manifest, int epoch)
+        {
+            float deadline = Time.realtimeSinceStartup + RegistryWaitSeconds;
+            try
+            {
+                while (epoch == _loadEpoch && _net.Role == Role.Client && _net.State == LinkState.Connected)
+                {
+                    if (TryApplyVerifiedWorld(host, manifest, Time.realtimeSinceStartup >= deadline)) yield break;
+                    yield return null;
+                }
+            }
+            finally
+            {
+                if (epoch == _loadEpoch) CheckingWorldCompatibility = false;
+            }
+        }
+
+        // A scene or package whose registry has yet to initialize can become ready on a later frame.
+        // Keep the host paused and the guest slot untouched until it does, or fail this join cleanly.
+        private bool TryApplyVerifiedWorld(SaveContainer host, JoinWorldManifest manifest, bool deadlineReached)
+        {
+            try
+            {
+                if (!SharedPrefabRegistry.TryGetDirectory(out var entries))
+                {
+                    if (!deadlineReached) return false;
+                    RejectWorld("the local item registry did not become ready. Return to the title screen or restart the game");
+                    return true;
+                }
+
+                string problem = ShatteredSeasCompat.WorldBoatProblem(manifest, host, out bool waitingForBoat);
+                if (waitingForBoat && !deadlineReached) return false;
+                if (problem != null)
+                {
+                    RejectWorld(problem);
+                    return true;
+                }
+
+                problem = SharedPrefabRegistry.WorldItemProblem(manifest, entries, host, out bool waitingForItem);
+                if (waitingForItem && !deadlineReached) return false;
+                if (problem != null)
+                {
+                    RejectWorld(problem);
+                    return true;
+                }
+
+                problem = TerraIncognitaCompat.ValidateGuestWorld(manifest.TerraWorld);
+                if (problem != null)
+                {
+                    RejectWorld(problem.TrimEnd('.'));
+                    return true;
+                }
+
+                ApplyHostSave(host, entries, manifest);
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogError("[SaveTransfer] Failed to apply verified host save: " + e);
+                CoopBehaviour.Notice("Join failed: could not verify or save the host world.");
+                NotifyHostLoaded(false);
+            }
+            return true;
+        }
+
+        /// <summary>Overlays the guest profile and loads the already verified host world.</summary>
+        private void ApplyHostSave(SaveContainer host, GameObject[] entries, JoinWorldManifest manifest)
+        {
             bool scrambled = host.modData?.ContainsKey(ScrambledSeasCompat.SaveKey) == true;
             bool shuffled = host.modData?.ContainsKey(ShipShuffleCompat.SaveKey) == true;
             string worldProblem = scrambled && !ScrambledSeasCompat.Ready
@@ -310,13 +436,18 @@ namespace SailwindCoop.Sync
                 : CoopBehaviour.Instance.Mods.WorldSettingsProblem(scrambled, shuffled);
             if (worldProblem != null)
             {
-                CoopBehaviour.Notice("Join failed: " + worldProblem);
-                NotifyHostLoaded(false);
+                RejectWorld(worldProblem.TrimEnd('.'));
                 return;
             }
 
             ItemSync.Instance?.SetSaveBaseline(host.savedPrefabs);
             CoopProfile.MergeInto(host);
+            string itemProblem = SharedPrefabRegistry.PersonalItemProblem(entries, host);
+            if (itemProblem != null)
+            {
+                RejectWorld(itemProblem);
+                return;
+            }
 
             // Vanilla leaves the previous world's static modData in place when the save has none.
             if (ScrambledSeasCompat.Ready && host.modData == null)
@@ -327,43 +458,44 @@ namespace SailwindCoop.Sync
             // the guest's copy so the host can still shuffle additions when loading its save.
             host.modData?.Remove("ShipShuffle.BoatRoster");
 
+            var runner = CoopBehaviour.Instance;
+            if (runner == null || !SavePatches.StagedLoadReady)
+            {
+                RejectWorld("the staged world loader is unavailable. Check the game log");
+                return;
+            }
+
             int slot = Mathf.Clamp(CoopSlot, 0, 5);
             string path = SaveSlots.GetSlotSavePath(slot);
-            bool preserveBackup = false;
-            if (File.Exists(path))
+            string stagedPath = path + "." + Guid.NewGuid().ToString("N") + ".join";
+            AtomicSaveFile.Write(stagedPath, fs => new BinaryFormatter().Serialize(fs, host));
+            ItemSync.Instance?.SetHostPrefabCatalog(manifest, entries);
+            _stagedLoadPath = stagedPath;
+            _readingStagedWorld = false;
+            _loadPending = true;
+            try { runner.StartCoroutine(LoadRoutine(slot, path, stagedPath, manifest.TerraWorld)); }
+            catch
             {
-                try { using (var fs = File.OpenRead(path))
-                    if (!(new BinaryFormatter().Deserialize(fs) is SaveContainer)) preserveBackup = true; }
-                catch { preserveBackup = true; }
+                _loadPending = false;
+                _stagedLoadPath = null;
+                RemoveStagedWorld(stagedPath);
+                throw;
             }
-            AtomicSaveFile.Write(path, fs => new BinaryFormatter().Serialize(fs, host), preserveBackup);
-            Plugin.Logger.LogInfo("[SaveTransfer] Merged save written to slot " + slot + ": " + path);
-
-            TriggerLoad(slot);
         }
 
         /// <summary>Drives the game's own load path so player controller, blackout and flags are set up
         /// exactly like a normal "lontinue". Requires being at the title screen (<c>StartMenu</c>):
         /// the menu silently ignores clicks while its fade animations play (<c>animsPlaying</c>), so the
         /// click is retried until the game's load coroutine actually starts (<c>GameState.currentlyLoading</c>).</summary>
-        private void TriggerLoad(int slot)
-        {
-            var runner = CoopBehaviour.Instance;
-            if (runner == null)
-            {
-                Plugin.Logger.LogError("[SaveTransfer] No CoopBehaviour - nothing can start the load");
-                NotifyHostLoaded(false);
-                return;
-            }
-            runner.StartCoroutine(LoadRoutine(slot));
-        }
-
-        private IEnumerator LoadRoutine(int slot)
+        private IEnumerator LoadRoutine(int slot, string path, string stagedPath, byte[] terraWorld)
         {
             int epoch = _loadEpoch;
+            string layoutProblem = null;
+            int previousSlot = SaveSlots.currentSlot;
+            bool hadSlotFlag = SaveSlots.slotsActive != null && slot < SaveSlots.slotsActive.Length;
+            bool previousSlotActive = hadSlotFlag && SaveSlots.slotsActive[slot];
             SaveSlots.currentSlot = slot;
-            if (SaveSlots.slotsActive != null && slot < SaveSlots.slotsActive.Length)
-                SaveSlots.slotsActive[slot] = true;
+            if (hadSlotFlag) SaveSlots.slotsActive[slot] = true;
 
             var fAnims = typeof(StartMenu).GetField("animsPlaying", BindingFlags.Instance | BindingFlags.NonPublic);
 
@@ -388,15 +520,21 @@ namespace SailwindCoop.Sync
                         // Mark the guest copy before the click: the load can reach its mod hooks before yielding.
                         _hostLoadSlot = slot;
                         menu.selectedContinue = true;
-                        try { menu.ButtonClick(slot, 0); }
+                        try
+                        {
+                            TerraIncognitaCompat.BeginGuestLoad(terraWorld);
+                            menu.ButtonClick(slot, 0);
+                        }
                         catch (Exception e)
                         {
                             Plugin.Logger.LogError("[SaveTransfer] ButtonClick: " + e);
+                            DiscardLoadedWorld = GameState.currentlyLoading || GameState.playing;
                             NotifyHostLoaded(false);
                             yield break;
                         }
                         // LoadGameAnimation sets currentlyLoading synchronously; if it didn't, retry next frame.
                         if (GameState.currentlyLoading) break;
+                        TerraIncognitaCompat.EndGuestLoad();
                         _hostLoadSlot = -1;
                     }
 
@@ -407,17 +545,78 @@ namespace SailwindCoop.Sync
                 // A disconnect cannot cancel the game's load. Keep the host-copy marker until it settles.
                 for (float t = 0f; !GameState.playing && t < 60f; t += Time.unscaledDeltaTime)
                     yield return null;
+                if (epoch != _loadEpoch) layoutProblem = "the join ended before the host's world was ready";
+                else if (GameState.playing && _readingStagedWorld)
+                {
+                    try { layoutProblem = TerraIncognitaCompat.ValidateLoadedWorld(); }
+                    catch (Exception e)
+                    {
+                        Plugin.Logger.LogWarning("[SaveTransfer] Terra Incognita layout check failed: " + e);
+                        layoutProblem = "the Terra Incognita island layout could not be verified. Restart before retrying";
+                    }
+                    if (layoutProblem == null)
+                    {
+                        try
+                        {
+                            AtomicSaveFile.Commit(stagedPath, path, PreserveSlotBackup(path));
+                            Plugin.Logger.LogInfo("[SaveTransfer] Verified host world written to slot " + slot + ": " + path);
+                        }
+                        catch (Exception e)
+                        {
+                            Plugin.Logger.LogError("[SaveTransfer] Could not commit the verified host world: " + e);
+                            layoutProblem = "the verified world could not be written to the co-op slot";
+                        }
+                    }
+                }
+                else layoutProblem = "the staged host world did not finish loading";
+                DiscardLoadedWorld = layoutProblem != null;
             }
-            finally { _hostLoadSlot = -1; }
+            finally
+            {
+                TerraIncognitaCompat.EndGuestLoad();
+                _hostLoadSlot = -1;
+                _loadPending = false;
+                _stagedLoadPath = null;
+                RemoveStagedWorld(stagedPath);
+                if (DiscardLoadedWorld || (!GameState.currentlyLoading && !GameState.playing))
+                {
+                    SaveSlots.currentSlot = previousSlot;
+                    if (hadSlotFlag && SaveSlots.slotsActive != null && slot < SaveSlots.slotsActive.Length)
+                        SaveSlots.slotsActive[slot] = previousSlotActive;
+                }
+            }
 
             // Checked here and not in the loop: only the session that asked for this load may hear
             // its outcome, and a teardown can land in the very frame the world comes up.
             bool current = epoch == _loadEpoch;
-            if (current) NotifyHostLoaded(GameState.playing);
-            if (GameState.playing)
-                OnSaveLoaded?.Invoke(current);
-            else
-                Plugin.Logger.LogWarning("[SaveTransfer] Load started, but the world still did not come up within 60 s");
+            bool ready = current && GameState.playing && layoutProblem == null;
+            if (current)
+            {
+                if (layoutProblem != null)
+                {
+                    RejectWorld(layoutProblem);
+                }
+                else NotifyHostLoaded(ready);
+            }
+            if (GameState.playing && !DiscardLoadedWorld)
+                OnSaveLoaded?.Invoke(ready);
+        }
+
+        private static bool PreserveSlotBackup(string path)
+        {
+            if (!File.Exists(path)) return false;
+            try
+            {
+                using (var fs = File.OpenRead(path))
+                    return !(new BinaryFormatter().Deserialize(fs) is SaveContainer);
+            }
+            catch { return true; }
+        }
+
+        private static void RemoveStagedWorld(string path)
+        {
+            try { File.Delete(path); }
+            catch (Exception e) { Plugin.Logger.LogWarning("[SaveTransfer] Could not remove the staged world: " + e.Message); }
         }
 
         private static int AnimsPlaying(FieldInfo f, StartMenu menu)
@@ -430,6 +629,8 @@ namespace SailwindCoop.Sync
         {
             _loadEpoch++;
             Failed = false;
+            CheckingWorldCompatibility = false;
+            _worldManifest = null;
             _chunks = null;
             _receiving = false;
             _receivedChunks = 0;

@@ -143,6 +143,11 @@ namespace SailwindCoop.Net
         FishingBoatState = 147, // BetterNPCBoats pooled fishing boat poses & visual flags
         EncounterState = 148,   // RandomEncounters host-driven fog, fishing bonanza, storm params, wreckage & whales
         LeopardState = 149,     // HMS Leopard bell, gunports, cannons/carriages, cutter launch/hoist & rowing
+        AlarmClockState = 150,
+        ClimateState = 151,
+        ThrowingHookPull = 152,
+        SailPaint = 153,
+        SeaLife = 155,
     }
 
     /// <summary>Which shop transaction a <see cref="ShopRequestMsg"/> asks the host to perform.</summary>
@@ -519,6 +524,8 @@ namespace SailwindCoop.Net
         public float GlobalTime;
         public float LocalTime;
         public float Timescale;
+        public bool HasSun;
+        public float InitialTimescale;
         public int Day;
         // moon (Moon.instance.currentPhase)
         public float MoonPhase;
@@ -583,6 +590,8 @@ namespace SailwindCoop.Net
             w.Put(PauseRevision);
             w.Put(CrestDistanceToLand);
             w.Put(CrestEyesClosed);
+            w.Put(HasSun);
+            if (HasSun) w.Put(InitialTimescale);
         }
 
         public void Deserialize(NetDataReader r)
@@ -610,7 +619,15 @@ namespace SailwindCoop.Net
             PauseRevision = r.GetUInt();
             CrestDistanceToLand = r.GetFloat();
             CrestEyesClosed = r.GetBool();
+            HasSun = r.GetBool();
+            InitialTimescale = HasSun ? r.GetFloat() : 0f;
+            if (!IsFinite(GlobalTime) || !IsFinite(LocalTime) || !IsFinite(Timescale) || Timescale < 0f ||
+                !IsFinite(HostTimeScale) || HostTimeScale < 0f ||
+                (HasSun && (!IsFinite(InitialTimescale) || InitialTimescale < 0f)))
+                throw new System.IO.InvalidDataException("Invalid environment time values");
         }
+
+        private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
     }
 
     public sealed class PauseRequestMsg : INetMessage
@@ -1926,6 +1943,7 @@ namespace SailwindCoop.Net
         public float TotemAttraction;
         public uint Revision;
         public long Tick;
+        public ushort BetterStormEnabled;
 
         public MsgType Type => MsgType.StormState;
 
@@ -1935,18 +1953,20 @@ namespace SailwindCoop.Net
             for (int i = 0; i < Pos.Length; i++) { w.PutVector3(Pos[i]); w.Put(Active[i]); }
             w.Put(Distance);
             w.Put(TotemAttraction); w.Put(Revision); w.Put(Tick);
+            w.Put(BetterStormEnabled);
         }
 
         public void Deserialize(NetDataReader r)
         {
             int n = r.GetByte();
-            if (n * 13 + 20 > r.AvailableBytes)
+            if (n * 13 + 22 > r.AvailableBytes)
                 throw new System.IO.InvalidDataException("Truncated storm state");
             Pos = new Vector3[n];
             Active = new bool[n];
             for (int i = 0; i < n; i++) { Pos[i] = r.GetVector3(); Active[i] = r.GetBool(); }
             Distance = r.GetFloat();
             TotemAttraction = r.GetFloat(); Revision = r.GetUInt(); Tick = r.GetLong();
+            BetterStormEnabled = r.GetUShort();
         }
     }
 
@@ -2500,7 +2520,7 @@ namespace SailwindCoop.Net
         public void Deserialize(NetDataReader r) { MissionIndex = r.GetByte(); }
     }
 
-    /// <summary>Client -> host: a mission good the client carries entered a <c>PortDude</c> trigger.</summary>
+    /// <summary>Client -> host: a mission good was carried to a port or delivered from a staging area.</summary>
     public sealed class MissionDeliverMsg : INetMessage
     {
         public int InstanceId;
@@ -2508,11 +2528,12 @@ namespace SailwindCoop.Net
         public int PortIndex;
         public bool PostalDropOff;
         public uint RequestId;
+        public bool StagedCargo;
 
         public MsgType Type => MsgType.MissionDeliver;
 
-        public void Serialize(NetDataWriter w) { w.Put(InstanceId); w.Put(PrefabIndex); w.Put(PortIndex); w.Put(PostalDropOff); w.Put(RequestId); }
-        public void Deserialize(NetDataReader r) { InstanceId = r.GetInt(); PrefabIndex = r.GetInt(); PortIndex = r.GetInt(); PostalDropOff = r.GetBool(); RequestId = r.GetUInt(); }
+        public void Serialize(NetDataWriter w) { w.Put(InstanceId); w.Put(PrefabIndex); w.Put(PortIndex); w.Put(PostalDropOff); w.Put(RequestId); w.Put(StagedCargo); }
+        public void Deserialize(NetDataReader r) { InstanceId = r.GetInt(); PrefabIndex = r.GetInt(); PortIndex = r.GetInt(); PostalDropOff = r.GetBool(); RequestId = r.GetUInt(); StagedCargo = r.GetBool(); }
     }
 
     /// <summary>Host -> client: notification text for that delivery.</summary>
@@ -2585,10 +2606,12 @@ namespace SailwindCoop.Net
     /// <c>SaveLoadManager.gameVersion</c> so the client can refuse a mismatched save format.</summary>
     public sealed class SaveSnapshotBeginMsg : INetMessage
     {
+        public const int MaxWorldCompatibilityBytes = 60000;
         public int TotalBytes;   // bytes on the wire (the sum of all chunks)
         public int ChunkCount;
         public int GameVersion;
         public int RawBytes;     // size after gzip unpacking; 0 = the chunks are the save as it is
+        public byte[] WorldCompatibility = System.Array.Empty<byte>();
 
         public MsgType Type => MsgType.SaveSnapshotBegin;
 
@@ -2598,6 +2621,9 @@ namespace SailwindCoop.Net
             w.Put(ChunkCount);
             w.Put(GameVersion);
             w.Put(RawBytes);
+            if (WorldCompatibility.Length > MaxWorldCompatibilityBytes)
+                throw new System.IO.InvalidDataException("World compatibility data is too large");
+            w.PutBytesWithLength(WorldCompatibility);
         }
 
         public void Deserialize(NetDataReader r)
@@ -2606,6 +2632,13 @@ namespace SailwindCoop.Net
             ChunkCount = r.GetInt();
             GameVersion = r.GetInt();
             RawBytes = r.GetInt();
+            if (r.AvailableBytes < sizeof(ushort))
+                throw new System.IO.InvalidDataException("Truncated world compatibility length");
+            int length = r.GetUShort();
+            if (length > MaxWorldCompatibilityBytes || length > r.AvailableBytes)
+                throw new System.IO.InvalidDataException("Invalid world compatibility length");
+            WorldCompatibility = length == 0 ? System.Array.Empty<byte>() : new byte[length];
+            if (length > 0) r.GetBytes(WorldCompatibility, length);
         }
     }
 

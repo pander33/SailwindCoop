@@ -63,7 +63,7 @@ namespace ProtocolSmoke
             int populated = 0, truncated = 0;
             CheckPopulatedMessage(new PauseRequestMsg { Paused = true }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new PauseStateMsg { Revision = 19, Reasons = WorldPauseReason.Manual | WorldPauseReason.Loading, HostTimeScale = 4f }, failures, ref populated, ref truncated);
-            CheckPopulatedMessage(new EnvStateMsg { Tick = 12000, PauseRevision = 19, HostTimeScale = 4f }, failures, ref populated, ref truncated);
+            CheckPopulatedMessage(new EnvStateMsg { Tick = 12000, PauseRevision = 19, HostTimeScale = 4f, HasSun = true, InitialTimescale = 1.5f }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new HelloMsg { ProtocolVersion = Protocol.Version, GameBuild = "0.41", PlayerGuid = Guid.NewGuid().ToString("N"), PlayerName = "Dice guest", SelectedAvatar = "avatar.bundle" }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new DiceRequestMsg { Action = DiceAction.Place, TableId = 38, Epoch = 14, RequestId = 77, Revision = 90, TurnId = 2, BoatIndex = 511, Stake = 15, MatchId = Guid.NewGuid().ToString("N"), Mask = 5, Flag = true, X = 2.5f, Y = 1.3f, Z = -4, Yaw = 120 }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new DiceStateMsg { TableId = 38, Epoch = 14, Revision = 99, TurnId = 3, RollId = 4, ClockRevision = 7, OwnerNetId = 3, Stake = 25, StakeCurrency = 2, StakesAllowed = true, BoatIndex = 511, MatchId = Guid.NewGuid().ToString("N"), ClockEpoch = "clock", Phase = 4, ResumePhase = 3, Faces = new byte[] { 4, 4, 2 }, HeldMask = 3, RollHeldMask = 3, Running = true, AnchorTick = 1000, ElapsedMs = 700, PresentationAtMs = 500, Players = Enumerable.Range(0, 5).Select(i => new DicePlayerData { Identity = Guid.NewGuid().ToString("N"), Name = "Player " + i, NetId = (uint) i + 1, Connected = true, Ready = true, Scores = new[] { 14, 21, 30 }, Scored = new[] { true, true, true } }).ToArray() }, failures, ref populated, ref truncated);
@@ -168,6 +168,22 @@ namespace ProtocolSmoke
                     new SailDamageEntry { Key = "16/2/236/0", Mend = true } } },
                 new SailDamageMsg { RepairAck = true, Entries = new[] {
                     new SailDamageEntry { Key = "16/1/233/0", Values = new[] { 0.45f, 0.125f, 0f, 0f, 0.3f, 0.25f } } } },
+                new SailPaintMsg { Key = "boat:16/mast:1/sail:0", Paint = "existing:star" },
+                new SailPaintMsg { BaselineEnd = true },
+                new AlarmClockStateMsg { Action = AlarmClockAction.Setting, InstanceId = 512, PrefabIndex = 230, Minute = 435, Enabled = true, NextDue = 182.5 },
+                new AlarmClockStateMsg { Action = AlarmClockAction.Dismiss, InstanceId = 512, PrefabIndex = 230 },
+                new AlarmClockStateMsg { Action = AlarmClockAction.Wake, InstanceId = 512, PrefabIndex = 230, Cycle = 7 },
+                new ClimateStateMsg { Tick = 9001, Day = 42,
+                    Cells = new[] { new ClimateCellState { Origin = new UnityEngine.Vector2(10f, -20f), Velocity = new UnityEngine.Vector2(0.5f, 0.25f), Radius = 1200f, Intensity = 0.8f, MoistureDelta = 0.2f, SpawnDay = 40, LifespanDays = 5 } },
+                    PressureSystems = new[] { new UnityEngine.Vector3(1f, 2f, 3f) } },
+                new ThrowingHookPullMsg { Kind = ThrowingHookPullKind.Update, InstanceId = 700, PrefabIndex = 120, HandReal = new UnityEngine.Vector3(12f, 3f, -4f), RopeLength = 6.5f },
+                new ThrowingHookPullMsg { Kind = ThrowingHookPullKind.Release, InstanceId = 700, PrefabIndex = 120 },
+                new SaveSnapshotBeginMsg { TotalBytes = 1024, ChunkCount = 1, GameVersion = 41, RawBytes = 2048, WorldCompatibility = new byte[] { 1, 2, 3, 4 } },
+                new SeaLifeMsg { Action = SeaLifeAction.Spawn, Tick = 1234, Prefab = "OrcaPrefab", Male = true,
+                    Scale = new UnityEngine.Vector3(1.2f, .9f, 1.1f), Spawn = SampleSeaLifePose(125) },
+                new SeaLifeMsg { Action = SeaLifeAction.Poses, Tick = 1456,
+                    Poses = Enumerable.Range(1, SeaLifeMsg.PosesPerPacket).Select(id => SampleSeaLifePose((uint)id)).ToArray() },
+                new SeaLifeMsg { Action = SeaLifeAction.Despawn, DespawnId = 125 },
                 new MissionDeliverMsg { InstanceId = 781, PrefabIndex = 499, PortIndex = 13, PostalDropOff = true, RequestId = 57 },
                 new MissionDeliverResultMsg { Delivered = false, Text = "Closed", RequestId = 57 },
                 new PetStateMsg { Data = new byte[] { 0, 230, 33, 0, 0, 0, 0, 0, 0, 12, 255 } },
@@ -234,6 +250,18 @@ namespace ProtocolSmoke
             for (int i = 0; i < hash.Length; i++) hash[i] = (byte)(seed * 31 + i);
             return hash;
         }
+
+        private static SeaLifePose SampleSeaLifePose(uint id) => new SeaLifePose
+        {
+            Id = id,
+            Position = new UnityEngine.Vector3(2123.375f, -1.5f, -500f),
+            Rotation = new UnityEngine.Quaternion(0f, .6f, 0f, .8f),
+            Velocity = new UnityEngine.Vector3(4f, -.3f, .07f),
+            Animation = -847281,
+            Phase = .375f,
+            Swim = 1.25f,
+            Bend = -.7f,
+        };
 
         private static object Sample(Type type)
         {
@@ -334,6 +362,22 @@ namespace ProtocolSmoke
             office.Put(OfficeStateMsg.MaxBytes); office.Put((byte)1);
             if (Protocol.ReadBody(MsgType.OfficeState, new NetDataReader(office.Data, 0, office.Length)) != null)
                 failures.Add("OfficeStateMsg: oversized byte count accepted");
+            var wildlife = new NetDataWriter();
+            wildlife.Put((byte)SeaLifeAction.Poses); wildlife.Put(0L); wildlife.Put((byte)(SeaLifeMsg.PosesPerPacket + 1));
+            if (Protocol.ReadBody(MsgType.SeaLife, new NetDataReader(wildlife.Data, 0, wildlife.Length)) != null)
+                failures.Add("SeaLifeMsg: oversized pose count accepted");
+            var climate = new NetDataWriter();
+            climate.Put(0L); climate.Put(1); climate.Put((byte)200);
+            if (Protocol.ReadBody(MsgType.ClimateState, new NetDataReader(climate.Data, 0, climate.Length)) != null)
+                failures.Add("ClimateStateMsg: oversized cell count accepted");
+            var snapshot = new NetDataWriter();
+            snapshot.Put(10); snapshot.Put(1); snapshot.Put(41); snapshot.Put(0); snapshot.Put(int.MaxValue);
+            if (Protocol.ReadBody(MsgType.SaveSnapshotBegin, new NetDataReader(snapshot.Data, 0, snapshot.Length)) != null)
+                failures.Add("SaveSnapshotBeginMsg: oversized world compatibility length accepted");
+            var paint = new NetDataWriter();
+            paint.Put(false); paint.Put((ushort)60000);
+            if (Protocol.ReadBody(MsgType.SailPaint, new NetDataReader(paint.Data, 0, paint.Length)) != null)
+                failures.Add("SailPaintMsg: oversized string length accepted");
             var control = new NetDataWriter();
             control.Put((ushort)1); control.Put(0u); control.Put(0u); control.Put(0L); control.Put(false);
             control.Put(ushort.MaxValue);
@@ -506,7 +550,7 @@ namespace ProtocolSmoke
             if (a != null && b != null && a.GetType() == b.GetType() &&
                 (a is ItemDetails || a is CreatedItemState || a is ControlEpoch || a is ChartMark || a is NetSailConfiguration || a is SleepAddress || a is INetMessage ||
                   a is ModEntry || a is ModPlugin || a is ModListFile || a is ModSetting || a is DicePlayerData || a is MarketPort ||
-                  a is SailDamageEntry))
+                  a is SailDamageEntry || a is SeaLifePose))
                 return a.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance).All(f => Equal(f.GetValue(a), f.GetValue(b)));
             return object.Equals(a, b);
         }

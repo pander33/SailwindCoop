@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using LiteNetLib.Utils;
 namespace SailwindCoop.Net
 {
@@ -36,6 +37,9 @@ namespace SailwindCoop.Net
         public float PipeHeat;
         public bool HasClock, ClockOpen, HasQuadrant, QuadrantInspect, HasScroll, ScrollOpen, HasTotem, TotemSpent;
         public int ScrollPage;
+        // null = ordinary item, empty = hammock taken down, otherwise the native hanging record.
+        internal const int MaxHammockLength = 512;
+        public string Hammock;
         public void Reset()
         {
             HasFood = false; Dried = Smoked = Salted = Spoiled = 0f; InWater = false;
@@ -47,6 +51,7 @@ namespace SailwindCoop.Net
             HasPipe = false; PipeHeat = 0f;
             HasClock = ClockOpen = HasQuadrant = QuadrantInspect = HasScroll = ScrollOpen = HasTotem = TotemSpent = false;
             ScrollPage = 0;
+            Hammock = null;
         }
         public void Serialize(NetDataWriter w)
         {
@@ -81,6 +86,12 @@ namespace SailwindCoop.Net
             w.Put(PipeHeat);
             w.Put(HasClock); w.Put(ClockOpen); w.Put(HasQuadrant); w.Put(QuadrantInspect);
             w.Put(HasScroll); w.Put(ScrollOpen); w.Put(ScrollPage); w.Put(HasTotem); w.Put(TotemSpent);
+            w.Put(Hammock != null);
+            if (Hammock != null)
+            {
+                if (Hammock.Length > MaxHammockLength) throw new InvalidDataException("Hammock state exceeds the size limit.");
+                w.Put(Hammock);
+            }
         }
         public void Deserialize(NetDataReader r)
         {
@@ -115,6 +126,24 @@ namespace SailwindCoop.Net
             PipeHeat = r.GetFloat();
             HasClock = r.GetBool(); ClockOpen = r.GetBool(); HasQuadrant = r.GetBool(); QuadrantInspect = r.GetBool();
             HasScroll = r.GetBool(); ScrollOpen = r.GetBool(); ScrollPage = r.GetInt(); HasTotem = r.GetBool(); TotemSpent = r.GetBool();
+            Hammock = r.GetBool() ? ReadBoundedString(r, MaxHammockLength) : null;
+        }
+
+        private static string ReadBoundedString(NetDataReader r, int maxChars)
+        {
+            if (r.AvailableBytes < sizeof(ushort))
+                throw new InvalidDataException("Truncated hammock string length.");
+            int encoded = r.PeekUShort();
+            if (encoded > 0)
+            {
+                int byteCount = encoded - 1;
+                if (byteCount > r.AvailableBytes - sizeof(ushort) || byteCount > maxChars * 4)
+                    throw new InvalidDataException("Hammock state exceeds the packet or size limit.");
+            }
+            string value = r.GetString();
+            if (value.Length > maxChars)
+                throw new InvalidDataException("Hammock state exceeds the size limit.");
+            return value;
         }
         /// <summary>The values only the host's world moves and no drop or hand report changes:
         /// taken from <paramref name="own"/>, the host's current state of the same item.</summary>
@@ -165,6 +194,7 @@ namespace SailwindCoop.Net
             HasPipe.Equals(other.HasPipe) &&
             PipeHeat.Equals(other.PipeHeat) && HasClock == other.HasClock && ClockOpen == other.ClockOpen &&
             HasQuadrant == other.HasQuadrant && QuadrantInspect == other.QuadrantInspect && HasScroll == other.HasScroll &&
-            ScrollOpen == other.ScrollOpen && ScrollPage == other.ScrollPage && HasTotem == other.HasTotem && TotemSpent == other.TotemSpent;
+            ScrollOpen == other.ScrollOpen && ScrollPage == other.ScrollPage && HasTotem == other.HasTotem && TotemSpent == other.TotemSpent &&
+            Hammock == other.Hammock;
     }
 }

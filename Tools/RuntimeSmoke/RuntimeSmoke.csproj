@@ -20,6 +20,7 @@
     <Compile Include="..\..\Net\ModVersions.cs" Link="Net\ModVersions.cs" />
     <Compile Include="..\..\Net\LanDiscovery.cs" Link="Net\LanDiscovery.cs" />
     <Compile Include="..\..\Sync\ModCatalog.cs" Link="ModCatalog.cs" />
+    <Compile Include="..\..\Sync\JoinWorldManifest.cs" Link="JoinWorldManifest.cs" />
     <Compile Include="..\..\Sync\ModTransfer.cs" Link="ModTransfer.cs" />
     <Compile Include="..\..\Sync\SaveCompression.cs" Link="SaveCompression.cs" />
     <Compile Include="..\..\Sync\WalletShare.cs" Link="WalletShare.cs" />

@@ -515,7 +515,12 @@ namespace SailwindCoop.Sync
 
         public void ApplyRemote()
         {
-            if (_net.Role == Role.Host) { ApplyClientHeldOnHost(); return; }
+            if (_net.Role == Role.Host)
+            {
+                ApplyClientHeldOnHost();
+                HangingHammocksCompat.RetryPending(this);
+                return;
+            }
             if (_net.Role != Role.Client) return;
             if (!CoordSpace.Ready) return;
             if (Time.timeScale <= 0.0001f) return;
@@ -577,6 +582,7 @@ namespace SailwindCoop.Sync
                     e.PuppetSettled = false;
                 }
             }
+            HangingHammocksCompat.RetryPending(this);
         }
 
         /// <summary>
@@ -973,6 +979,7 @@ namespace SailwindCoop.Sync
                 return;
             }
 
+            if (IsGuestOnlyPrefab(e.PrefabIndex)) return;
             PrepareLocalPickupPose(pointer, item);
             // Taken off a hook that holds it only on the host: this copy has the host's attached flag
             // but no joint, and the game's OnPickup clears the flags only through a joint. Left set,
@@ -1016,6 +1023,7 @@ namespace SailwindCoop.Sync
             if (_net.State != LinkState.Connected) return;
             var item = pickup as ShipItem;
             if (item == null) return;
+            if (_net.Role == Role.Client && IsGuestOnlyPrefab(PrefabIndexOf(item))) return;
             if (_pendingHeldItem == item) _pendingHeldItem = null;
             if (_rowingOar?.Item == item) FlushOarStroke();
             if (_suppressNextDrop.Remove(item))
@@ -1195,7 +1203,7 @@ namespace SailwindCoop.Sync
             if (!pose) CancelPendingDynamic(e.Item);
             if (msg.Action == ItemAction.Crate || msg.Action == ItemAction.Pickup || consume)
                 CancelCrateRequest(e.InstanceId);
-            if (!continuous) ClearClientHeldPose(e);
+            if (!continuous && !(msg.Action == ItemAction.State && e.HolderNetId == actor)) ClearClientHeldPose(e);
             if (!continuous && msg.Action != ItemAction.Crate && msg.RequestId != 0)
             { e.AckRequester = actor; e.AckRequest = msg.RequestId; }
             if (consume)
@@ -1475,6 +1483,7 @@ namespace SailwindCoop.Sync
                 e.HolderNetId = actor;
                 _localHeld[e.Item] = actor;
                 SetProxyAttached(e.Item, false);   // vanilla OnPickup ran only on the client's copy
+                HangingHammocksCompat.Apply(e.Item, "");
                 DisconnectHangable(e.Item);
                 ItemComponents.ClearCookBinding(e.Item);
                 ItemComponents.ApplyInstruments(e.Item, msg.Details);
@@ -1508,12 +1517,14 @@ namespace SailwindCoop.Sync
             // anyone else, and every other action, is put down at once as before.
             if (msg.Action == ItemAction.Pose && e.HolderNetId == actor)
                 BufferClientHeldPose(e, msg);
+            else if (msg.Action == ItemAction.State && e.HolderNetId == actor)
+                ApplyScalarState(e.Item, msg.Amount, msg.Health, msg.Sold, msg.Nailed);
             else
                 ApplyWirePose(e.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel,
                               acceptClientScalars ? msg.Amount : FoldableState.Capture(e.Item),
                               acceptClientScalars ? msg.Health : e.Item.health,
                               acceptClientScalars ? msg.Sold : e.Item.sold, acceptClientScalars ? msg.Nailed : e.Item.nailed,
-                              e.HolderNetId != 0 || worldDrop || delayedContainerDrop || attachedDrop);
+                              e.HolderNetId != 0 || worldDrop || delayedContainerDrop || attachedDrop || HangingHammocksCompat.IsHung(e.Item));
             if (acceptClientScalars)
             {
                 ItemComponents.Apply(e.Item, msg.Details);
@@ -1531,7 +1542,7 @@ namespace SailwindCoop.Sync
                     EnterFreeDynamic(e.Item, msg.Frame, msg.Vel, "host drop #" + e.Index);
             }
             var state = BuildState(e, _net.Clock.ServerTick);
-            if (msg.Action != ItemAction.Pose && state.HolderNetId == actor)
+            if (msg.Action != ItemAction.Pose && msg.Action != ItemAction.State && state.HolderNetId == actor)
                 state.PoseTick = msg.Tick;
             // On drop, BuildState's velocity is derived from the position history and spikes because the
             // transform just teleported to the drop point — use the client's real rigidbody velocity
@@ -1788,6 +1799,7 @@ namespace SailwindCoop.Sync
                 RefreshItems(force: false);
                 if (!_byItem.TryGetValue(item, out e)) return;
             }
+            if (IsGuestOnlyPrefab(e.PrefabIndex)) return;
             _localHeld[item] = _net.MyNetId;
             if (!InPersonalInventory(item))
                 SetPuppet(item, true);    // hand-held items stay visual/kinematic; belt slots need vanilla ItemRigidbody
@@ -2716,8 +2728,10 @@ namespace SailwindCoop.Sync
         private void ApplyScalarState(ShipItem item, float amount, float health, bool sold, bool nailed)
         {
             if (item == null) return;
-            bool localFoldable = item is ShipItemFoldable && _net.Role == Role.Client && item.held != null;
-            if (localFoldable) amount = item.amount; // Do not undo a fresh local fold with an old host echo.
+            bool localOwnedAmount = _net.Role == Role.Client && item.held != null &&
+                (item is ShipItemFoldable || SailorsKeepsakesCompat.IsLanternPost(item));
+            if (localOwnedAmount) amount = item.amount; // Do not undo a fresh local fold or height tweak with an old host echo.
+            bool amountChanged = !item.amount.Equals(amount);
             item.amount = amount;
             item.health = health;
             item.sold = sold;
@@ -2726,7 +2740,8 @@ namespace SailwindCoop.Sync
             // (OnItemClick/DetachHook/OnLoad), поэтому после сетевого health зовём UpdateHook сами —
             // иначе удочка «выглядит без крючка», хотя health уже 1 (и наоборот).
             if (item is ShipItemFishingRod fr) InvokeRodUpdateHook(fr);
-            if (item is ShipItemFoldable foldable && !localFoldable) FoldableState.Apply(foldable, amount);
+            if (item is ShipItemFoldable foldable && !localOwnedAmount) FoldableState.Apply(foldable, amount);
+            if (amountChanged && !localOwnedAmount) SailorsKeepsakesCompat.OnScalarStateApplied(item);
         }
 
         private static readonly MethodInfo RodUpdateHookMethod = typeof(ShipItemFishingRod).GetMethod(
@@ -3973,6 +3988,7 @@ namespace SailwindCoop.Sync
 
             // belt → hand: the item is player-local (host doesn't know it). Re-author it on the host so it
             // rejoins the shared world; mark it for a Pickup once the host id is remapped onto our copy.
+            if (IsGuestOnlyPrefab(PrefabIndexOf(item))) return;
             RefreshItems(force: true);
             PrepareLocalWithdrawPickup(item);
             _pendingHeldItem = item;
@@ -4094,6 +4110,15 @@ namespace SailwindCoop.Sync
             NotifyItemStateChanged(item, reason);
         }
 
+        internal void MarkHostMoving(ShipItem item)
+        {
+            if (item != null && _byItem.TryGetValue(item, out var entry))
+            {
+                entry.HostMoving = true;
+                entry.HostMovingUntil = Time.time + 0.25f;
+            }
+        }
+
         /// <summary>Client: vanilla changed item scalar state locally; make the host copy authoritative.</summary>
         public void NotifyItemStateChanged(ShipItem item, string reason)
         {
@@ -4103,6 +4128,7 @@ namespace SailwindCoop.Sync
             if (item == null) return;
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(item, out var e)) return;
+            if (_net.Role == Role.Client && IsGuestOnlyPrefab(e.PrefabIndex)) return;
             if (_net.Role == Role.Host)
             {
                 _net.Broadcast(BuildState(e, _net.Clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
@@ -4332,6 +4358,8 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                var vrPointer = HelmVRCompat.HoldingPointer();
+                if (vrPointer != null) return vrPointer.GetHeldItem();
                 if (_gp == null) _gp = UnityEngine.Object.FindObjectOfType<GoPointer>();
                 if (_gp == null) return null;
                 if (_fHeldItem == null)
@@ -4611,6 +4639,7 @@ namespace SailwindCoop.Sync
                                          bool allowSpawn, uint authorRequestId = 0, bool baseline = false)
         {
             if (instanceId <= 0 || prefabIndex <= 0 || _tombstones.Contains(instanceId)) return null;
+            if (allowSpawn && !CanReceiveSharedPrefab(prefabIndex)) return null;
             bool shared = _hostIds.Contains(instanceId);
             if (shared && _byInstanceId.TryGetValue(instanceId, out var known))
             {
@@ -5063,6 +5092,7 @@ namespace SailwindCoop.Sync
                 item.nailed = nailed;
                 item.amount = amount;
                 item.health = health;
+                SailorsKeepsakesCompat.OnScalarStateApplied(item);
                 if (boatParent != null && item.transform.parent != boatParent) item.transform.parent = boatParent;
                 RemoveCachedLocalItem(instanceId);
                 return item;
@@ -5160,6 +5190,7 @@ namespace SailwindCoop.Sync
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
             if (_net.Role != Role.Client || _net.State != LinkState.Connected || item == null) return;
+            if (!CanAuthorSharedPrefab(PrefabIndexOf(item))) return;
             if (_pendingClientItems.Contains(item)) return;
             int currentId = InstanceIdOf(item);
             if (_hostIds.Contains(currentId) && !_tombstones.Contains(currentId) && !_localClaimed.Contains(currentId)) return;
@@ -5189,6 +5220,38 @@ namespace SailwindCoop.Sync
                 Held = held,
             }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Remember("out client-authored prefab=" + PrefabIndexOf(item) + " '" + item.name + "'");
+        }
+
+        private JoinWorldManifest _hostPrefabCatalog;
+        private readonly Dictionary<int, GameObject> _verifiedPrefabs = new Dictionary<int, GameObject>();
+        internal string SharedPrefabSessionProblem { get; private set; }
+
+        internal void SetHostPrefabCatalog(JoinWorldManifest manifest, GameObject[] entries)
+        {
+            _hostPrefabCatalog = manifest;
+            _verifiedPrefabs.Clear();
+            foreach (int index in manifest.Prefabs.Keys)
+                if (index < entries.Length && entries[index] != null) _verifiedPrefabs.Add(index, entries[index]);
+        }
+
+        private bool IsGuestOnlyPrefab(int index) => _hostPrefabCatalog != null && !_hostPrefabCatalog.Prefabs.ContainsKey(index);
+
+        private bool CanAuthorSharedPrefab(int index) => !IsGuestOnlyPrefab(index) && CanReceiveSharedPrefab(index);
+
+        private bool CanReceiveSharedPrefab(int index)
+        {
+            if (_hostPrefabCatalog == null) return true;
+            var entries = PrefabsDirectory.instance?.directory;
+            var local = entries != null && index >= 0 && index < entries.Length ? entries[index] : null;
+            if (local != null && _verifiedPrefabs.TryGetValue(index, out var verified) && verified == local) return true;
+            string problem = SharedPrefabRegistry.LiveItemProblem(_hostPrefabCatalog, index, local);
+            if (problem == null)
+            {
+                _verifiedPrefabs[index] = local;
+                return true;
+            }
+            SharedPrefabSessionProblem ??= "A new shared item could not be loaded: " + problem + ".";
+            return false;
         }
 
         // Client: items another mod put straight into a cart (Economy Overhaul's purchase into a hired
@@ -5533,10 +5596,14 @@ namespace SailwindCoop.Sync
             _puppetAwaitingStart.Clear();
             _puppetStartScratch.Clear();
             ItemComponents.Clear();
+            HangingHammocksCompat.Clear();
             _localClaimed.Clear();
             _pendingBeltWithdrawals.Clear();
             _droppedBeforeBind.Clear();
             _pendingClientItems.Clear();
+            _hostPrefabCatalog = null;
+            _verifiedPrefabs.Clear();
+            SharedPrefabSessionProblem = null;
             _cargoAfterAuthor.Clear();
             _cargoAfterAuthorDone.Clear();
             _baselineItems.Clear();

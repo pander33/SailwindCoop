@@ -70,6 +70,7 @@ namespace SailwindCoop.Sync
 		/// <summary>Personal sleep and lying awake use local needs rules.</summary>
 		internal bool AdjustsNeeds => !_blackout && (_personal || GameState.inBed != null);
 		internal bool IsWarpingWorld => _worldWarp;
+		internal uint SharedSleepCycle => _order.Active ? _order.CycleId : 0;
 		/// <summary>Only SleepSync can release a bed during shared sleep so the host gets the wake.</summary>
 		internal bool HoldsBed => _blackout;
 		/// <summary>Seconds since the shared sleep changed phase; for diagnostics.</summary>
@@ -136,6 +137,18 @@ namespace SailwindCoop.Sync
 			}
 
 			if (_net.Role == Role.Host) HostEnd(SleepPhase.Wake, "boat emergency");
+		}
+
+		internal void WakeFromClockAlarm(uint cycle, bool remote)
+		{
+			if (!Connected || _applying || GameState.sleepingInTavern || GameState.recovering) return;
+			if (_net.Role == Role.Host && cycle != 0 && cycle == SharedSleepCycle)
+				HostEnd(SleepPhase.Wake, "alarm clock");
+			else if (!remote && _personal)
+			{
+				Log("personal sleep ends: alarm clock");
+				EndEffects(false);
+			}
 		}
 
 		private void WakeLocal(string why)

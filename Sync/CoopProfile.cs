@@ -159,7 +159,7 @@ namespace SailwindCoop.Sync
         /// in a boat/crate). An item that was ever carried off a boat has itemParentObject == -1 (ExitBoat);
         /// an item never on a boat has 0. Both load as free items (LoadGame caches only itemParentObject > 0),
         /// so a belt item is anything with itemParentObject &lt;= 0 in a personal slot 0..4.</summary>
-        private static bool IsPersonalBelt(SavePrefabData p)
+        internal static bool IsPersonalBelt(SavePrefabData p)
         {
             return p != null && p.itemParentObject <= 0 && p.inventorySlot >= 0 && p.inventorySlot < 100;
         }

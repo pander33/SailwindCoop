@@ -632,7 +632,7 @@ namespace SailwindCoop.Runtime
 #if !THUNDERSTORE
                 rows.Add(new Entry(_window.ViewMods.DownloadLabel, _coop.Mods.Download, _window.ViewMods.CanDownload));
 #endif
-                rows.Add(new Entry("Join anyway", _coop.Mods.JoinAnyway));
+                rows.Add(new Entry("Join anyway", _coop.Mods.JoinAnyway, _window.ViewMods.CanJoinAnyway));
                 primary = new Entry("Cancel", _coop.Mods.Cancel);
             }
             else if (mode == CoopMenuUI.Mode.Offline && _window.ViewJoinFailure.Length > 0)

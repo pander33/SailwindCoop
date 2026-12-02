@@ -59,6 +59,7 @@ namespace SailwindCoop.Sync
     {
         internal const string ShipShuffleGuid = "com.skeptic043.sailwind.shipshuffle";
         internal const string ScrambledSeasGuid = "com.nandbrew.scrambledseas";
+        internal const string ClimateGuid = "com.raddude.climate";
         internal const string ShatteredSeasGuid = "com.TheOriginOfAllEvil.ShatteredSeas";
         internal const string ShatteredSeasSmallGuid = "com.TheOriginOfAllEvil.riverSloop";
         internal const string RegionsSection = "Shared world";
@@ -311,7 +312,7 @@ namespace SailwindCoop.Sync
             return null;
         }
 
-        private static bool TryBoatPackage(string guid, out string folder, out string bundle)
+        internal static bool TryBoatPackage(string guid, out string folder, out string bundle)
         {
             if (Same(guid, ShatteredSeasGuid)) { folder = "ShatteredSeasExpansion"; bundle = "Veil Piercer"; return true; }
             if (Same(guid, ShatteredSeasSmallGuid)) { folder = "Shattered Seas Small"; bundle = "shroud small"; return true; }
@@ -379,6 +380,11 @@ namespace SailwindCoop.Sync
             new ModSettingRule("Ship Shuffle", ShipShuffleGuid, "General", "Enabled", "takes effect on world load"),
             // Changes the Eastwind market's physical position on a scrambled map.
             new ModSettingRule("Scrambled Seas", ScrambledSeasGuid, "World", "Eastwind Fix", "takes effect on world load"),
+            new ModSettingRule("Climate", ClimateGuid, "Settings", "Days In A Year", "takes effect at once"),
+            new ModSettingRule("Climate", ClimateGuid, "Settings", "Enable Custom Winds", "takes effect at once"),
+            new ModSettingRule("Climate", ClimateGuid, "Wind Settings", "Maximum Trade Wind Speed", "takes effect at midnight or on reload"),
+            new ModSettingRule("Climate", ClimateGuid, "Wind Settings", "Pressure Cell Max Wind Contribution", "takes effect at once"),
+            new ModSettingRule("Climate", ClimateGuid, "Wind Settings", "Wind Stability", "takes effect at once"),
             // Creates sail prefabs 156-158; a refit naming them fails where they do not exist.
             new ModSettingRule("Shipyard Expansion", "com.nandbrew.shipyardexpansion", "Settings", "Add lug sails", "needs a restart"),
             // Adds a script that drives a topsail's hinge from the sail below.
@@ -476,6 +482,22 @@ namespace SailwindCoop.Sync
             foreach (var setting in settings)
                 if (setting != null && Same(setting.Guid, guid) && Same(setting.Section, section) && Same(setting.Key, key))
                     return setting.Value;
+            return null;
+        }
+
+        internal static string ClimateSettingsProblem(IEnumerable<ModSetting> host, IEnumerable<ModSetting> local)
+        {
+            foreach (var rule in SimulationSettings)
+            {
+                if (!Same(rule.Guid, ClimateGuid)) continue;
+                string hostValue = SettingValue(host, rule.Guid, rule.Section, rule.Key);
+                string localValue = SettingValue(local, rule.Guid, rule.Section, rule.Key);
+                string label = "Climate [" + rule.Section + "] " + rule.Key;
+                if (hostValue == null || localValue == null)
+                    return "Could not read " + label + " on both machines. Check the installed Climate version.";
+                if (!Same(hostValue, localValue))
+                    return label + " must match the host (" + hostValue + "). Update your Climate config and restart.";
+            }
             return null;
         }
 

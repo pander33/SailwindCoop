@@ -62,7 +62,9 @@ namespace SailwindCoop.Sync
         }
         internal static bool WheelHeld(GPButtonSteeringWheel wheel)
             => wheel != null && (wheel.IsCliked() || ItemComponents.Read<GoPointer>(wheel, "stickyClickedBy") != null ||
-                Grabbed(ItemComponents.Read<TouchRotateHandle>(wheel, "rotHandle")));
+                Grabbed(ItemComponents.Read<TouchRotateHandle>(wheel, "rotHandle")) || HelmVRCompat.IsGrabbed(wheel));
+        private static bool WinchHeld(GPButtonRopeWinch winch)
+            => winch != null && (Grabbed(winch.rotHandle) || HelmVRCompat.IsGrabbed(winch));
         // TouchRotateHandle creates its OVRGrabbable in Start. A handle that never started (inactive
         // object, no VR rig) has none, and the game's own IsGrabbed() throws on it.
         internal static bool Grabbed(TouchRotateHandle handle)

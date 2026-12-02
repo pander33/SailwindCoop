@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using LiteNetLib.Utils;
+using UnityEngine;
 
 namespace SailwindCoop.Net
 {
@@ -137,7 +138,7 @@ namespace SailwindCoop.Net
     }
 
     [Flags]
-    public enum ModFeatures : ushort
+    public enum ModFeatures : uint
     {
         None = 0,
         EconomyOverhaul = 1,
@@ -156,6 +157,169 @@ namespace SailwindCoop.Net
         BetterNpcBoats = 8192,
         RandomEncounters = 16384,
         Leopard = 32768,
+        BetterFishing = 1u << 16,
+        BetterStorm = 1u << 17,
+        AlarmClock = 1u << 18,
+        Climate = 1u << 19,
+        ThrowingHooks = 1u << 20,
+        SailCustomization = 1u << 21,
+        SeaLife = 1u << 24,
+        MissionRework = 1u << 25,
+    }
+
+    public enum ThrowingHookPullKind : byte { Update, Release }
+
+    public sealed class ThrowingHookPullMsg : INetMessage
+    {
+        public ThrowingHookPullKind Kind;
+        public int InstanceId, PrefabIndex;
+        public Vector3 HandReal;
+        public float RopeLength;
+        public MsgType Type => MsgType.ThrowingHookPull;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put((byte)Kind);
+            w.Put(InstanceId);
+            w.Put(PrefabIndex);
+            if (Kind == ThrowingHookPullKind.Update) { w.PutVector3(HandReal); w.Put(RopeLength); }
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            Kind = (ThrowingHookPullKind)r.GetByte();
+            InstanceId = r.GetInt();
+            PrefabIndex = r.GetInt();
+            if (Kind == ThrowingHookPullKind.Update)
+            {
+                HandReal = r.GetVector3();
+                RopeLength = r.GetFloat();
+                if (!IsFinite(HandReal) || !IsFinite(RopeLength) || RopeLength < 0f)
+                    throw new InvalidDataException("Invalid throwing hook pull vector or length");
+            }
+            else if (Kind != ThrowingHookPullKind.Release)
+                throw new InvalidDataException("Unknown throwing hook pull kind");
+        }
+
+        private static bool IsFinite(Vector3 v) => IsFinite(v.x) && IsFinite(v.y) && IsFinite(v.z);
+        private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
+    }
+
+    public struct ClimateCellState
+    {
+        public Vector2 Origin, Velocity;
+        public float Radius, Intensity, MoistureDelta;
+        public int SpawnDay, LifespanDays;
+    }
+
+    public sealed class ClimateStateMsg : INetMessage
+    {
+        public long Tick;
+        public int Day;
+        public ClimateCellState[] Cells = Array.Empty<ClimateCellState>();
+        public Vector3[] PressureSystems = Array.Empty<Vector3>();
+        public MsgType Type => MsgType.ClimateState;
+
+        public void Serialize(NetDataWriter w)
+        {
+            if (Cells.Length > byte.MaxValue || PressureSystems.Length > byte.MaxValue)
+                throw new System.IO.InvalidDataException("Too many Climate pressure systems");
+            w.Put(Tick);
+            w.Put(Day);
+            w.Put((byte)Cells.Length);
+            foreach (var cell in Cells)
+            {
+                w.Put(cell.Origin.x); w.Put(cell.Origin.y);
+                w.Put(cell.Velocity.x); w.Put(cell.Velocity.y);
+                w.Put(cell.Radius); w.Put(cell.Intensity); w.Put(cell.MoistureDelta);
+                w.Put(cell.SpawnDay); w.Put(cell.LifespanDays);
+            }
+            w.Put((byte)PressureSystems.Length);
+            foreach (var system in PressureSystems) w.PutVector3(system);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            Tick = r.GetLong();
+            Day = r.GetInt();
+            int cellCount = r.GetByte();
+            if (cellCount * 36 + sizeof(byte) > r.AvailableBytes)
+                throw new System.IO.InvalidDataException("Truncated Climate cells");
+            Cells = new ClimateCellState[cellCount];
+            for (int i = 0; i < cellCount; i++)
+            {
+                var cell = new ClimateCellState
+                {
+                    Origin = new Vector2(r.GetFloat(), r.GetFloat()),
+                    Velocity = new Vector2(r.GetFloat(), r.GetFloat()),
+                    Radius = r.GetFloat(), Intensity = r.GetFloat(), MoistureDelta = r.GetFloat(),
+                    SpawnDay = r.GetInt(), LifespanDays = r.GetInt()
+                };
+                if (!IsFinite(cell.Origin.x) || !IsFinite(cell.Origin.y) ||
+                    !IsFinite(cell.Velocity.x) || !IsFinite(cell.Velocity.y) ||
+                    !IsFinite(cell.Radius) || !IsFinite(cell.Intensity) || !IsFinite(cell.MoistureDelta))
+                    throw new System.IO.InvalidDataException("Invalid Climate cell value");
+                Cells[i] = cell;
+            }
+            int systemCount = r.GetByte();
+            if (systemCount * 12 > r.AvailableBytes)
+                throw new System.IO.InvalidDataException("Truncated Climate pressure systems");
+            PressureSystems = new Vector3[systemCount];
+            for (int i = 0; i < systemCount; i++)
+            {
+                var system = r.GetVector3();
+                if (!IsFinite(system.x) || !IsFinite(system.y) || !IsFinite(system.z))
+                    throw new System.IO.InvalidDataException("Invalid Climate pressure system value");
+                PressureSystems[i] = system;
+            }
+        }
+
+        private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
+    }
+
+    public enum AlarmClockAction : byte { Setting, Dismiss, Wake }
+
+    public sealed class AlarmClockStateMsg : INetMessage
+    {
+        public AlarmClockAction Action;
+        public int InstanceId, PrefabIndex;
+        public int Minute;
+        public bool Enabled;
+        public double NextDue;
+        public uint Cycle;
+        public MsgType Type => MsgType.AlarmClockState;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put((byte)Action);
+            w.Put(InstanceId);
+            w.Put(PrefabIndex);
+            if (Action == AlarmClockAction.Setting)
+            {
+                w.Put(Minute);
+                w.Put(Enabled);
+                w.Put(NextDue);
+            }
+            else if (Action == AlarmClockAction.Wake) w.Put(Cycle);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            Action = (AlarmClockAction)r.GetByte();
+            InstanceId = r.GetInt();
+            PrefabIndex = r.GetInt();
+            if (Action == AlarmClockAction.Setting)
+            {
+                Minute = r.GetInt();
+                Enabled = r.GetBool();
+                NextDue = r.GetDouble();
+                if (Minute < 0 || Minute >= 1440 || double.IsNaN(NextDue) || double.IsInfinity(NextDue))
+                    throw new System.IO.InvalidDataException("Invalid alarm clock setting");
+            }
+            else if (Action == AlarmClockAction.Wake) Cycle = r.GetUInt();
+            else if (Action != AlarmClockAction.Dismiss)
+                throw new System.IO.InvalidDataException("Unknown alarm clock action");
+        }
     }
 
     public sealed class TradeSaleMsg : INetMessage
@@ -251,7 +415,7 @@ namespace SailwindCoop.Net
                 w.Put(Clip(setting.Key));
                 w.Put(Clip(setting.Value));
             }
-            w.Put((ushort)Features);
+            w.Put((uint)Features);
         }
 
         public void Deserialize(NetDataReader r)
@@ -302,7 +466,7 @@ namespace SailwindCoop.Net
                     Key = r.GetString(ModLimits.MaxTextChars),
                     Value = r.GetString(ModLimits.MaxTextChars),
                 };
-            Features = (ModFeatures)r.GetUShort();
+            Features = (ModFeatures)r.GetUInt();
         }
 
         private static string Clip(string text)
@@ -331,8 +495,8 @@ namespace SailwindCoop.Net
 
         public MsgType Type => MsgType.ModSyncResult;
 
-        public void Serialize(NetDataWriter w) { w.Put((byte)Decision); w.Put(Missing); w.Put(Different); w.Put((ushort)Features); }
-        public void Deserialize(NetDataReader r) { Decision = (ModSyncDecision)r.GetByte(); Missing = r.GetByte(); Different = r.GetByte(); Features = (ModFeatures)r.GetUShort(); }
+        public void Serialize(NetDataWriter w) { w.Put((byte)Decision); w.Put(Missing); w.Put(Different); w.Put((uint)Features); }
+        public void Deserialize(NetDataReader r) { Decision = (ModSyncDecision)r.GetByte(); Missing = r.GetByte(); Different = r.GetByte(); Features = (ModFeatures)r.GetUInt(); }
     }
 
 #if !THUNDERSTORE

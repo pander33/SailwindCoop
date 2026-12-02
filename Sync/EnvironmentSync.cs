@@ -30,6 +30,8 @@ namespace SailwindCoop.Sync
         private bool _windDisabled;     // client: did we turn off the local Wind sim?
         private bool _wavesDisabled;    // client: did we turn off the local WavesInertia sim?
         private WavesInertia _waves;    // cached; no singleton on the engine type
+        private Sun _drivenSun;
+        private float _localInitialTimescale, _appliedInitialTimescale;
 
         /// <summary>Часы и форма воды живут в <see cref="CrestWaterSync"/> — это состояние среды,
         /// поэтому едет оно в этом же снапшоте, но вся логика там.</summary>
@@ -113,6 +115,8 @@ namespace SailwindCoop.Sync
             var sun = Sun.sun;
             if (sun != null)
             {
+                msg.HasSun = true;
+                msg.InitialTimescale = sun.initialTimescale;
                 if (FreeCamCompat.IsPhotoModeOpen && _hasNormalSunTime)
                 {
                     // Photo Mode may scrub the host's sun; keep the crew's clock (and day) running at the last
@@ -206,8 +210,22 @@ namespace SailwindCoop.Sync
 
             // Time / sun: re-anchor; the client sun keeps advancing between snapshots.
             var sun = Sun.sun;
-            if (sun != null)
+            if (msg.HasSun && sun != null)
             {
+                if (_drivenSun != sun)
+                {
+                    RestoreLocalSun();
+                    _drivenSun = sun;
+                    _localInitialTimescale = sun.initialTimescale;
+                }
+                else if (!sun.initialTimescale.Equals(_appliedInitialTimescale))
+                {
+                    // A local mod setting may change while this session is active.
+                    _localInitialTimescale = sun.initialTimescale;
+                }
+                // Sun.Update derives timescale from initialTimescale on every frame, including sleep.
+                if (!float.IsNaN(msg.InitialTimescale) && !float.IsInfinity(msg.InitialTimescale) && msg.InitialTimescale >= 0f)
+                    _appliedInitialTimescale = sun.initialTimescale = msg.InitialTimescale;
                 if (!FreeCamCompat.IsPhotoModeOpen)
                 {
                     sun.globalTime = msg.GlobalTime;
@@ -257,8 +275,19 @@ namespace SailwindCoop.Sync
             Crest?.SetHostTimeScale(HostTimeScale);
         }
 
+        private void RestoreLocalSun()
+        {
+            if (_drivenSun != null && _drivenSun.initialTimescale.Equals(_appliedInitialTimescale))
+            {
+                _drivenSun.initialTimescale = _localInitialTimescale;
+                _drivenSun.timescale = _localInitialTimescale * (global::Sleep.timeskipSleep ? 9f : 1f);
+            }
+            _drivenSun = null;
+        }
+
         public void Clear()
         {
+            RestoreLocalSun();
             // Hand the wind back to the local simulation for single-player.
             if (_windDisabled)
             {

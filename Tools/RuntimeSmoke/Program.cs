@@ -1028,6 +1028,20 @@ internal static class Program
                 Assert(File.ReadAllText(path) == "new" && File.ReadAllText(path + ".bak") == "old", "old files changed");
                 Assert(Directory.GetFiles(dir, "*.tmp").Length == 0, "temp leak");
             });
+            Test("a rejected staged join preserves the primary and backup, while acceptance promotes the staged save", () => {
+                string slot = Path.Combine(dir, "join-slot.save");
+                string staged = slot + ".join";
+                Write(slot, "backup");
+                Write(slot, "guest");
+                Write(staged, "host");
+                File.Delete(staged); // The layout check rejected the loaded copy.
+                Assert(File.ReadAllText(slot) == "guest" && File.ReadAllText(slot + ".bak") == "backup",
+                    "rejected host world changed the guest's files");
+                Write(staged, "verified host");
+                AtomicSaveFile.Commit(staged, slot, preserveBackup: false);
+                Assert(File.ReadAllText(slot) == "verified host" && File.ReadAllText(slot + ".bak") == "guest" &&
+                    !File.Exists(staged), "accepted world did not promote the staged file");
+            });
             Test("world write failure leaves the primary and all five backups ready for retry", () => {
                 string world = Path.Combine(dir, "slot-test.save");
                 Func<int, string> backup = index => Path.Combine(dir, "slot-test_backup" + index + ".save");

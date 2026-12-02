@@ -61,16 +61,18 @@ namespace SailwindCoop.Sync
 
         private void SampleHands(Transform player)
         {
-            if (_gp == null)
+            var pointer = HelmVRCompat.HoldingPointer();
+            if (pointer == null && _gp == null)
             {
                 if (Time.unscaledTime < _gpRetryAt) return;
                 _gpRetryAt = Time.unscaledTime + 1f;
                 _gp = Object.FindObjectOfType<GoPointer>();
-                if (_gp == null) return;
             }
+            pointer = pointer ?? _gp;
+            if (pointer == null) return;
 
-            PickupableItem item = _gp.GetHeldItem();
-            GoPointerButton button = HeldButton();
+            PickupableItem item = pointer.GetHeldItem();
+            GoPointerButton button = HeldButton(pointer);
             if (button != null && item != null && button == item) button = null;
 
             Vector3 side = player.right;
@@ -121,11 +123,11 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>Залипшее или зажатое управление локального игрока (тот же отбор, что в ControlsSync).</summary>
-        private GoPointerButton HeldButton()
+        private static GoPointerButton HeldButton(GoPointer pointer)
         {
-            var sticky = FSticky?.GetValue(_gp) as GoPointerButton;
+            var sticky = FSticky?.GetValue(pointer) as GoPointerButton;
             if (sticky != null) return sticky;
-            var clicked = FClicked?.GetValue(_gp) as GoPointerButton;
+            var clicked = FClicked?.GetValue(pointer) as GoPointerButton;
             // GoPointer пишет clickedButton до Click; отклонённый Click — не хват.
             return clicked != null && clicked.IsCliked() ? clicked : null;
         }

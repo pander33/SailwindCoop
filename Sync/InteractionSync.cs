@@ -547,6 +547,8 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                var vrPointer = HelmVRCompat.HoldingPointer();
+                if (vrPointer != null) return vrPointer.GetHeldItem();
                 if (_gp == null) _gp = UnityEngine.Object.FindObjectOfType<GoPointer>();
                 return _gp != null ? _gp.GetHeldItem() : null;
             }

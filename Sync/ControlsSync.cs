@@ -570,7 +570,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _winches.Length; i++)
             {
                 var w = _winches[i];
-                if (w != null && Grabbed(w.rotHandle)) { anyGrabbed = true; break; }
+                if (WinchHeld(w)) { anyGrabbed = true; break; }
             }
             // A grab protects the local node; an unheld divergence is never evidence of input.
             for (int i = 0; i < _ropes.Length; i++)
@@ -832,7 +832,7 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < _winches.Length; i++)
                 {
                     var w = _winches[i];
-                    if (w != null && w.rope == rope && Grabbed(w.rotHandle)) return true;
+                    if (w != null && w.rope == rope && WinchHeld(w)) return true;
                 }
             }
             if (held == null) return false;

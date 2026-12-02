@@ -72,7 +72,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _winches.Length; i++)
             {
                 var w = _winches[i];
-                if (w != null && Grabbed(w.rotHandle)) { anyGrabbed = true; break; }
+                if (WinchHeld(w)) { anyGrabbed = true; break; }
             }
             for (int i = 0; i < _winches.Length; i++)
             {
@@ -87,7 +87,7 @@ namespace SailwindCoop.Sync
                 // rope: two winches may share one rope, and a crank in the hand must never be driven.
                 // A carried anchor lengthens its rope as the player walks (Anchor.Update); the game does
                 // not turn the winch for that, so the crank stands as if held and keeps its reference.
-                bool heldHere = held == winch || (anyGrabbed && Grabbed(winch.rotHandle)) || IsLocalRopeHeld(rope, held, anyGrabbed) ||
+                bool heldHere = held == winch || (anyGrabbed && WinchHeld(winch)) || IsLocalRopeHeld(rope, held, anyGrabbed) ||
                     (rope is RopeControllerAnchor anchorRope && (AnchorSync.Instance?.AnchorCarried(anchorRope) ?? false));
 
                 CrankStep step = _crank[i].Advance(rope.currentLength, heldHere, z, dt,

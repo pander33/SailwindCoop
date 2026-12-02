@@ -26,7 +26,8 @@ namespace SailwindCoop.Sync
                 hooks.Install(typeof(GPButtonSteeringWheel), method, Type.EmptyTypes, m => harmony.Patch(m,
                     prefix: Callback(nameof(PreLock)), postfix: Callback(nameof(PostLock))));
             hooks.Install(typeof(GPButtonSteeringWheel), "ExtraLateUpdate", Type.EmptyTypes, m => harmony.Patch(m,
-                prefix: Callback(nameof(PreWheelInput)), postfix: Callback(nameof(PostWheelInput))));
+                prefix: new HarmonyMethod(typeof(InputScopePatches), nameof(PreWheelInput)) { before = new[] { HelmVRCompat.Guid } },
+                postfix: Callback(nameof(PostWheelInput))));
             hooks.Install(typeof(GPButtonSteeringWheel), "ApplyRudderRotationFromWheel", new[] { typeof(float) }, m => harmony.Patch(m,
                 postfix: Callback(nameof(PostTouchWheel))));
             PatchHealth.Report("Input origin", hooks);

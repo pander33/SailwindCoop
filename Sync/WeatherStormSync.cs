@@ -1,4 +1,5 @@
 using System.Reflection;
+using HarmonyLib;
 using SailwindCoop.Net;
 using UnityEngine;
 
@@ -22,13 +23,26 @@ namespace SailwindCoop.Sync
         private bool _haveAttraction;
         private readonly ItemStateGate _gate = new ItemStateGate();
         private readonly CoopNet _net;
+        private readonly BetterStormCompat _betterStorm;
+        private readonly ClimateCompat _climate;
         private float _sendTimer;
+        private long _lastStormTick = long.MinValue;
         private static FieldInfo _fStorms;
 
         /// <summary>Re-anchor rate (Hz). Storms move slowly (~12 m/s by wind), so this is plenty.</summary>
         public float StormHz = 2f;
 
-        public WeatherStormSync(CoopNet net) { _net = net; Instance = this; }
+        public WeatherStormSync(CoopNet net)
+        {
+            _net = net;
+            _betterStorm = new BetterStormCompat(net);
+            _climate = new ClimateCompat(net);
+            Instance = this;
+        }
+
+        internal void InstallPatches(Harmony harmony) => _betterStorm.InstallPatches(harmony);
+        internal void InstallClimatePatches(Harmony harmony) => _climate.InstallPatches(harmony);
+        internal void OnClimateState(ClimateStateMsg msg) => _climate.Receive(msg);
         internal uint CaptureAttraction()
         {
             float value = WeatherStorms.totemAttraction;
@@ -37,15 +51,32 @@ namespace SailwindCoop.Sync
         }
         internal void ApplyAttraction(float value, uint revision, long tick)
         { if (_gate.Receive(revision, tick, 0, 0, 0, out var changed, out var pose)) WeatherStorms.totemAttraction = value; }
-        public void Clear() { _revision = 0; _haveAttraction = false; _sendTimer = 0; _gate.Clear(); _stream.Reset(); _sentState = null; _resyncAsked = false; }
+        public void Clear()
+        {
+            _revision = 0;
+            _haveAttraction = false;
+            _sendTimer = 0;
+            _gate.Clear();
+            _stream.Reset();
+            _sentState = null;
+            _resyncAsked = false;
+            _lastStormTick = long.MinValue;
+            _betterStorm.Clear();
+            _climate.Clear();
+        }
         private readonly ChangeStream _stream = new ChangeStream();
         private StormStateMsg _sentState;
         private bool _resyncAsked;
         /// <summary>Host: a client finished loading and has no world-stream state yet.</summary>
-        public void Resync() => _stream.Reset();
+        public void Resync()
+        {
+            _stream.Reset();
+            _climate.Resync();
+        }
         private static bool Changed(StormStateMsg a, StormStateMsg b)
         {
-            if (a == null || a.Pos.Length != b.Pos.Length || !a.Distance.Equals(b.Distance) || !a.TotemAttraction.Equals(b.TotemAttraction)) return true;
+            if (a == null || a.Pos.Length != b.Pos.Length || a.BetterStormEnabled != b.BetterStormEnabled ||
+                !a.Distance.Equals(b.Distance) || !a.TotemAttraction.Equals(b.TotemAttraction)) return true;
             for (int i = 0; i < a.Pos.Length; i++)
                 if (a.Active[i] != b.Active[i] || (a.Pos[i] - b.Pos[i]).sqrMagnitude > 0.01f) return true;
             return false;
@@ -53,17 +84,28 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt)
         {
-            if (_net.Role == Role.Client && _net.State == LinkState.Connected && !_resyncAsked &&
-                CoordSpace.Ready && GameState.playing && !GameState.currentlyLoading)
+            _climate.Tick();
+            if (_net.Role == Role.Client)
             {
-                _resyncAsked = true;
-                _net.Broadcast(new ResyncRequestMsg { Domain = ResyncDomain.World }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                if (_net.State != LinkState.Connected || !CoordSpace.Ready || !GameState.playing || GameState.currentlyLoading)
+                {
+                    _resyncAsked = false;
+                    return;
+                }
+                if (!_resyncAsked)
+                {
+                    _resyncAsked = true;
+                    _net.Broadcast(new ResyncRequestMsg { Domain = ResyncDomain.World }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                }
+                _betterStorm.Tick();
+                return;
             }
             if (_net.Role != Role.Host || _net.State != LinkState.Connected) return;
             if (!CoordSpace.Ready) return;
 
             float interval = 1f / Mathf.Max(0.5f, StormHz);
-            _sendTimer += dt;
+            // A joining guest can need its initial storm state while the host's clock is paused.
+            _sendTimer += Time.unscaledDeltaTime;
             if (_sendTimer < interval) return;
             _sendTimer = 0f;
 
@@ -75,6 +117,7 @@ namespace SailwindCoop.Sync
             {
                 Pos = new Vector3[storms.Length],
                 Active = new bool[storms.Length],
+                BetterStormEnabled = _betterStorm.CaptureEnabled(storms),
                 Distance = WeatherStorms.currentStormDistance,
                 TotemAttraction = WeatherStorms.totemAttraction, Revision = CaptureAttraction(), Tick = _net.Clock.ServerTick,
             };
@@ -93,13 +136,14 @@ namespace SailwindCoop.Sync
 
         public void OnStormState(StormStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Client) return;
-            if (!CoordSpace.Ready) return;
+            if (_net.Role != Role.Client || !CoordSpace.Ready || !GameState.playing ||
+                GameState.currentlyLoading || msg.Tick <= _lastStormTick) return;
             ApplyAttraction(msg.TotemAttraction, msg.Revision, msg.Tick);
 
             var storms = GetStorms();
             if (storms == null) return;
-            int n = Mathf.Min(storms.Length, msg.Pos.Length);
+            _lastStormTick = msg.Tick;
+            int n = _betterStorm.Apply(storms, msg, 1000f / Mathf.Max(0.5f, StormHz));
             for (int i = 0; i < n; i++)
             {
                 var s = storms[i];

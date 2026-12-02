@@ -1,6 +1,6 @@
 # Runtime reference
 
-Current implementation: plugin 0.12.2, Protocol 118, Sailwind 0.41.1. The Hello handshake compares
+Current implementation: plugin 0.12.2, Protocol 119, Sailwind 0.41.1. The Hello handshake compares
 the players' game versions before the host sends the world.
 Architecture and mandatory development rules: [CLAUDE.md](../CLAUDE.md).
 Verification status and the only active task list: [СОСТОЯНИЕ.md](../СОСТОЯНИЕ.md).
@@ -216,22 +216,38 @@ Domain notes:
   A join from a loaded world first returns to the title screen (`CoopBehaviour.LeaveWorldFirst`):
   the session is torn down, an own world is saved, the game's static state is reset and scene 0 is
   loaded again, then the join is repeated. The game itself never leaves a world, so this path has
-  no vanilla counterpart.
+  no vanilla counterpart. Protocol 119 adds a compatibility descriptor to `SaveSnapshotBegin`.
+  The host reads the actual item slots from `PrefabsDirectory.directory`, which is populated
+  before the stock title menu can load that scene. The guest waits briefly if its registry
+  or a required boat is still registering. Before merging the profile or writing the slot,
+  it rejects index collisions and requires each prefab used by the host's shared save, excluding
+  the host's personal belt. The comparison
+  uses asset and mesh names and the item, save and cargo types. Non-overlapping additions on
+  either machine are permitted while unused by the shared world. Guest-only items keep their local physics.
+  A guest that cannot resolve a newly shared item leaves the session with a prefab diagnostic.
+  The game's normal loader reads a staged file during join. The guest slot is committed after
+  the load and world checks succeed. A rejected or cancelled load discards the staged file.
 - **Mods:** after `HelloAck` the host sends `ModManifest` (107) and starts the world transfer only on
   the client's `ModSyncResult` (108); member state `CheckingMods`. A client with the same mods answers
   by itself; otherwise the F8 **Mods** section offers Download / Join anyway / Cancel. Files are
   requested by manifest index (109–111), staged in `BepInEx/cache/SailwindCoop/modsync`, checked by
   size and SHA-256 and moved into `plugins` without overwriting anything; then the game must be
-  restarted. Only missing mods are installed. The host never refuses a client over its mods, and a
-  failure on either side falls through to the join. Config section `Mods` (`ShareMods` is on by
+  restarted. Only missing mods are installed. Better Fishing, Better Storm, Climate, Throwing
+  Hooks and Mission Rework require matching loaded builds on both machines and their co-op adapters must start.
+  Climate also checks the configured calendar and shared wind settings. Other manifest
+  differences can be accepted in the Mods section. Config section `Mods` (`ShareMods` is on by
   default). The pure parts (`ModPathRules`, `ModCatalog`, `ModTransfer`) are covered by RuntimeSmoke.
   `ModManifest` also carries the host's values of `ModCatalog.SimulationSettings` (config entries of
   other mods that change the shared world, read through each plugin's `Config` by section and key);
   the client lists differing ones in the Mods section and the log. A setting goes on
   that list only when it changes what both machines simulate; reasons per mod in `MOD_COMPAT_PLAN.md`.
-  The Shattered Seas entries also compare the boat bundles at their fixed loader paths. The
-  optional `ShatteredSeasCompat` patch reuses each bundle across scene reloads. The ships use
-  ordinary boat and hatch sync.
+  The Shattered Seas entries compare boat bundles at their fixed loader paths. The snapshot
+  descriptor records the host's registered Veil Piercer, Sh’ba and Sloop packages with their
+  plugin versions and bundle hashes. A missing, changed or unregistered required boat blocks
+  the join before the guest slot is written, including after Join anyway. The Sh’ba rope at
+  slot 163 is distinguished from the Sloop hull. `ShatteredSeasCompat` reuses loaded bundles
+  across scene reloads and compares the install file to the fingerprint recorded at load.
+  The ships use ordinary boat and hatch sync.
   Shattered Seas packages use their fixed loader paths. A conflicting local folder requires
   manual installation. Scrambled Seas map exports and their backups are excluded from manifests.
 - **Other mods:** HarmonyX runs every prefix and every postfix even when one prefix skipped the
@@ -255,6 +271,10 @@ Domain notes:
   Before writing the guest slot, `SaveTransferSync` verifies the host's region definition
   fingerprint and the host's Ship Shuffle state for the worlds that use them. The region hash
   uses the mod's parser and defaults. Both checks use the existing mod settings message.
+  Terra Incognita compares its loaded build, seed and generation settings. If a guest process
+  already generated islands, the existing layout must match before the slot is written. A
+  fresh process uses the host seed during the staged load and compares the generated
+  island layout before committing the slot and advertising its world as ready.
   Patch sets that name another mod's types are installed from `CoopBehaviour.Start`, not `Awake`:
   the loader may start this plugin before that mod. Economy Overhaul (`Sync/EconomyOverhaulCompat.cs`,
   `ECONOMY_OVERHAUL_PLAN.md`): finance is the host's (on a client its daily loan and rental processing

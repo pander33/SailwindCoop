@@ -105,7 +105,7 @@ namespace SailwindCoop.Sync
             {
                 var items = ItemSync.Instance;
                 if (item is ShipItem shipItem &&
-                    (items?.IsPendingChopOutput(shipItem) == true || items?.IsPendingChopTarget(shipItem) == true))
+                    (items?.IsPendingChopOutput(shipItem) == true || items?.IsPendingConversionTarget(shipItem) == true))
                     return false;
                 MooringPatches.ForgetPickup(item as PickupableBoatMooringRope);
             }
@@ -672,9 +672,9 @@ namespace SailwindCoop.Sync
             catch { __state = null; }
         }
 
-        private static void PostCargoWithdraw(ShipItem __state)
+        private static void PostCargoWithdraw(ShipItem __state, bool __runOriginal)
         {
-            try { if (__state != null && !ItemSync.ApplyingCargo) ItemSync.Instance?.OnLocalCargo(__state); }
+            try { if (__runOriginal && __state != null && !ItemSync.ApplyingCargo) ItemSync.Instance?.OnLocalCargo(__state); }
             catch (Exception e) { WarnPatch("[ItemPatches] PostCargoWithdraw: " + e.Message); }
         }
 

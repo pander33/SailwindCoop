@@ -7,12 +7,15 @@ namespace SailwindCoop.Sync
     internal static class AtomicSaveFile
     {
         public static void Write(string path, Action<Stream> serialize, bool preserveBackup = false)
-            => WriteStaged(path, serialize, temp => {
-                if (File.Exists(path))
-                    File.Replace(temp, path, preserveBackup ? null : path + ".bak");
-                else
-                    File.Move(temp, path);
-            });
+            => WriteStaged(path, serialize, temp => Commit(temp, path, preserveBackup));
+
+        internal static void Commit(string stagedPath, string path, bool preserveBackup)
+        {
+            if (File.Exists(path))
+                File.Replace(stagedPath, path, preserveBackup ? null : path + ".bak");
+            else
+                File.Move(stagedPath, path);
+        }
 
         internal static void WriteWorld(string path, Func<int, string> backupPath, Action<Stream> serialize)
             => WriteStaged(path, serialize, temp => {

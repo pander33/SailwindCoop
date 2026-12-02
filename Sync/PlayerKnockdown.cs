@@ -40,7 +40,7 @@ namespace SailwindCoop.Sync
         private readonly List<ShipItem> _stale = new List<ShipItem>();
         private ShipItem _held, _released;
         private float _releasedUntil, _immuneUntil, _downAt;
-        private bool _letGo;
+        private readonly HashSet<GoPointer> _releasedPointers = new HashSet<GoPointer>();
 
         private GameObject _body;
         private Quaternion _bodyRot0;
@@ -245,7 +245,7 @@ namespace SailwindCoop.Sync
                 _startLocal = _placedLocal = ctrl.localPosition;
                 _downAt = Time.time;
                 _tracks.Clear();
-                _letGo = true;
+                _releasedPointers.Clear();
                 if (!_hooked) { Camera.onPreCull += Show; Camera.onPostRender += PutBack; _hooked = true; }
                 Plugin.Logger.LogInfo("[Knockdown] down; Space gets up");
             }
@@ -312,7 +312,7 @@ namespace SailwindCoop.Sync
             if (_body != null) UnityEngine.Object.Destroy(_body);
             _body = null;
             _immuneUntil = Time.time + ImmuneSeconds;
-            _letGo = false;
+            _releasedPointers.Clear();
             try
             {
                 var coop = CoopBehaviour.Instance;
@@ -341,25 +341,33 @@ namespace SailwindCoop.Sync
         internal bool HandlePointer(GoPointer pointer)
         {
             if (_body == null) return false;
-            if (_letGo)
+            if (pointer != null && _releasedPointers.Add(pointer))
+                ReleasePointer(pointer);
+            if (HelmVRCompat.TryGetHands(out var left, out var right))
             {
-                _letGo = false;
-                try
-                {
-                    PickupableItem held = pointer.GetHeldItem();
-                    if (held != null)
-                    {
-                        _released = held as ShipItem;
-                        _releasedUntil = Time.time + OwnReleaseSeconds;
-                        ThrowPower?.SetValue(pointer, 0f);   // a throw being wound up is not thrown
-                        held.OnDrop();
-                        pointer.DropItem();
-                    }
-                    InputScopePatches.ReleaseClick(pointer);
-                }
-                catch (Exception e) { Plugin.Logger.ReportError("[Knockdown] could not let go", e.Message, ref _report); }
+                if (left != null && _releasedPointers.Add(left)) ReleasePointer(left);
+                if (right != null && _releasedPointers.Add(right)) ReleasePointer(right);
             }
             return true;
+        }
+
+        private void ReleasePointer(GoPointer pointer)
+        {
+            if (pointer == null) return;
+            try
+            {
+                PickupableItem held = pointer.GetHeldItem();
+                if (held != null)
+                {
+                    _released = held as ShipItem;
+                    _releasedUntil = Time.time + OwnReleaseSeconds;
+                    ThrowPower?.SetValue(pointer, 0f);   // a throw being wound up is not thrown
+                    held.OnDrop();
+                    pointer.DropItem();
+                }
+                InputScopePatches.ReleaseClick(pointer);
+            }
+            catch (Exception e) { Plugin.Logger.ReportError("[Knockdown] could not let go", e.Message, ref _report); }
         }
 
         /// <summary>How far the body has turned from standing, in the axes of the render frame.</summary>

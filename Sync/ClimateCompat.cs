@@ -1,0 +1,225 @@
+using System;
+using System.Collections;
+using System.Reflection;
+using BepInEx.Bootstrap;
+using HarmonyLib;
+using LiteNetLib;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.Sync
+{
+    /// <summary>Climate derives its wind field, precipitation and instruments from two pressure
+    /// models. The host generates their random inputs. Guests rebuild Climate's derived wind
+    /// field locally; EnvironmentSync already carries the wind that drives the boat.</summary>
+    internal sealed class ClimateCompat
+    {
+        public const string Guid = "com.raddude.climate";
+        private static ClimateCompat _instance;
+        internal static bool Ready => _instance != null;
+
+        private readonly CoopNet _net;
+        private Type _cellType;
+        private FieldInfo _cells, _systems;
+        private FieldInfo _origin, _velocity, _radius, _intensity, _moistureDelta, _spawnDay, _lifespanDays;
+        private FieldInfo _systemX, _systemY, _systemAmplitude;
+        private MethodInfo _updateWindField;
+
+        private bool _dirty = true;
+        private bool _warned;
+        private int _daySent = int.MinValue;
+        private long _lastTick = long.MinValue;
+        private ClimateStateMsg _pending;
+
+        internal ClimateCompat(CoopNet net) { _net = net; }
+
+        internal void InstallPatches(Harmony harmony)
+        {
+            if (!Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info.Instance == null || !info.Instance.enabled)
+                return;
+            var assembly = info.Instance.GetType().Assembly;
+            _cellType = assembly.GetType("Climate.PressureCell", true);
+            var pressureSystem = assembly.GetType("Climate.PressureSystem", true);
+            var windService = assembly.GetType("Climate.WindService", true);
+            _cells = Field(_cellType, "cells", typeof(IList));
+            _systems = Field(pressureSystem, "systems", typeof(IList));
+            _origin = Field(_cellType, "origin", typeof(Vector2));
+            _velocity = Field(_cellType, "velocity", typeof(Vector2));
+            _radius = Field(_cellType, "radius", typeof(float));
+            _intensity = Field(_cellType, "intensity", typeof(float));
+            _moistureDelta = Field(_cellType, "moistureDelta", typeof(float));
+            _spawnDay = Field(_cellType, "spawnDay", typeof(int));
+            _lifespanDays = Field(_cellType, "lifespanDays", typeof(int));
+            _systemX = Field(pressureSystem, "dx", typeof(float));
+            _systemY = Field(pressureSystem, "dy", typeof(float));
+            _systemAmplitude = Field(pressureSystem, "da", typeof(float));
+            _updateWindField = StaticMethod(windService, "UpdateDailyWindField");
+            var updateCells = StaticMethod(_cellType, "UpdatePressureCells");
+            var updateSystems = StaticMethod(pressureSystem, "UpdateAllWiggles");
+            var loadCells = StaticMethod(_cellType, "LoadPressureCells");
+
+            var type = typeof(ClimateCompat);
+            var prefix = new HarmonyMethod(type, nameof(PreRandomize));
+            var postfix = new HarmonyMethod(type, nameof(PostChange));
+            harmony.Patch(updateCells, prefix: prefix, postfix: postfix);
+            harmony.Patch(updateSystems, prefix: prefix, postfix: postfix);
+            harmony.Patch(loadCells, postfix: postfix);
+            _instance = this;
+            Plugin.Logger.LogInfo("[Climate] Pressure-state sync ready for " + info.Metadata.Version + ".");
+        }
+
+        private static FieldInfo Field(Type owner, string name, Type expected)
+        {
+            var field = AccessTools.DeclaredField(owner, name);
+            if (field == null || !expected.IsAssignableFrom(field.FieldType)) throw new MissingFieldException(owner.FullName, name);
+            return field;
+        }
+
+        private static MethodInfo StaticMethod(Type owner, string name)
+        {
+            var method = AccessTools.DeclaredMethod(owner, name, Type.EmptyTypes);
+            if (method == null || !method.IsStatic || method.ReturnType != typeof(void)) throw new MissingMethodException(owner.FullName, name);
+            return method;
+        }
+
+        private bool GuestWorld => _net.Role == Role.Client && _net.State == LinkState.Connected &&
+            (_net.HostModFeatures & ModFeatures.Climate) != 0 && GameState.playing && !GameState.currentlyLoading;
+
+        private static bool PreRandomize() => _instance?.GuestWorld != true;
+
+        private static void PostChange()
+        {
+            try
+            {
+                if (_instance != null && _instance._net.Role == Role.Host) _instance._dirty = true;
+            }
+            catch (Exception e) { _instance?.Warn(e); }
+        }
+
+        internal void Resync() => _dirty = true;
+
+        internal void Clear()
+        {
+            _dirty = true;
+            _daySent = int.MinValue;
+            _lastTick = long.MinValue;
+            _pending = null;
+            _warned = false;
+        }
+
+        internal void Receive(ClimateStateMsg state)
+        {
+            if (_instance != this || _net.Role != Role.Client || (_net.HostModFeatures & ModFeatures.Climate) == 0 || state.Tick <= _lastTick) return;
+            _lastTick = state.Tick;
+            _pending = state;
+        }
+
+        internal void Tick()
+        {
+            if (_instance != this || _net.State != LinkState.Connected || !GameState.playing || GameState.currentlyLoading) return;
+            try
+            {
+                if (GuestWorld)
+                {
+                    // The environment stream owns GameState.day. Wait for it before rebuilding the
+                    // grid so Climate's seasonal model uses the same day as the received pressure.
+                    if (_pending == null || _pending.Day > GameState.day) return;
+                    if (Apply(_pending)) _pending = null;
+                }
+                else if (_net.Role == Role.Host && (_dirty || _daySent != GameState.day))
+                {
+                    var snapshot = Capture();
+                    if (snapshot == null) return;
+                    _net.SendMod(snapshot, ModFeatures.Climate, DeliveryMethod.ReliableOrdered);
+                    _dirty = false;
+                    _daySent = GameState.day;
+                }
+            }
+            catch (Exception e)
+            {
+                _pending = null;
+                Warn(e);
+            }
+        }
+
+        private ClimateStateMsg Capture()
+        {
+            var cells = _cells.GetValue(null) as IList;
+            var systems = _systems.GetValue(null) as IList;
+            if (cells == null || systems == null) return null;
+            if (cells.Count > byte.MaxValue || systems.Count > byte.MaxValue)
+                throw new InvalidOperationException("Climate registered too many pressure features for the co-op snapshot.");
+            var state = new ClimateStateMsg
+            {
+                Day = GameState.day,
+                Tick = _net.Clock.ServerTick,
+                Cells = new ClimateCellState[cells.Count],
+                PressureSystems = new Vector3[systems.Count],
+            };
+            for (int i = 0; i < cells.Count; i++)
+            {
+                object cell = cells[i];
+                state.Cells[i] = new ClimateCellState
+                {
+                    Origin = (Vector2)_origin.GetValue(cell),
+                    Velocity = (Vector2)_velocity.GetValue(cell),
+                    Radius = (float)_radius.GetValue(cell),
+                    Intensity = (float)_intensity.GetValue(cell),
+                    MoistureDelta = (float)_moistureDelta.GetValue(cell),
+                    SpawnDay = (int)_spawnDay.GetValue(cell),
+                    LifespanDays = (int)_lifespanDays.GetValue(cell),
+                };
+            }
+            for (int i = 0; i < systems.Count; i++)
+            {
+                object system = systems[i];
+                state.PressureSystems[i] = new Vector3((float)_systemX.GetValue(system), (float)_systemY.GetValue(system), (float)_systemAmplitude.GetValue(system));
+            }
+            return state;
+        }
+
+        private bool Apply(ClimateStateMsg state)
+        {
+            var systems = _systems.GetValue(null) as IList;
+            var cells = _cells.GetValue(null) as IList;
+            if (systems == null || cells == null || (systems.Count == 0 && state.PressureSystems.Length > 0))
+                return false;
+            if (systems.Count != state.PressureSystems.Length)
+                throw new InvalidOperationException("The host and guest registered different Climate pressure systems. Match their mod sets.");
+
+            var replacement = new object[state.Cells.Length];
+            for (int i = 0; i < replacement.Length; i++)
+            {
+                ClimateCellState record = state.Cells[i];
+                object cell = Activator.CreateInstance(_cellType, true);
+                _origin.SetValue(cell, record.Origin);
+                _velocity.SetValue(cell, record.Velocity);
+                _radius.SetValue(cell, record.Radius);
+                _intensity.SetValue(cell, record.Intensity);
+                _moistureDelta.SetValue(cell, record.MoistureDelta);
+                _spawnDay.SetValue(cell, record.SpawnDay);
+                _lifespanDays.SetValue(cell, record.LifespanDays);
+                replacement[i] = cell;
+            }
+
+            for (int i = 0; i < systems.Count; i++)
+            {
+                Vector3 wiggles = state.PressureSystems[i];
+                _systemX.SetValue(systems[i], wiggles.x);
+                _systemY.SetValue(systems[i], wiggles.y);
+                _systemAmplitude.SetValue(systems[i], wiggles.z);
+            }
+            cells.Clear();
+            foreach (object cell in replacement) cells.Add(cell);
+            _updateWindField.Invoke(null, null);
+            return true;
+        }
+
+        private void Warn(Exception e)
+        {
+            if (_warned) return;
+            _warned = true;
+            Plugin.Logger.LogWarning("[Climate] Could not sync pressure: " + (e.InnerException ?? e).Message);
+        }
+    }
+}

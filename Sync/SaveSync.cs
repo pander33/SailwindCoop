@@ -22,6 +22,7 @@ namespace SailwindCoop.Sync
     {
         private static FieldInfo _saveOwner, _saveBusy;
         private static readonly HashSet<int> FailedSlots = new HashSet<int>();
+        internal static bool StagedLoadReady { get; private set; }
 
         // A failed write may have left a nonempty, incomplete primary file.
         internal static bool CurrentSlotSaveFailed => FailedSlots.Contains(SaveSlots.currentSlot);
@@ -32,6 +33,28 @@ namespace SailwindCoop.Sync
             Plugin.Logger.LogInfo("[SavePatches] Save patch (guest does not write host world): SaveGame=" + save);
             SailwindCoop.Runtime.PatchHealth.Report("Save", save ? 1 : 0, 1);
         }
+
+        internal static void ApplyStagedLoad(Harmony harmony)
+        {
+            var load = AccessTools.DeclaredMethod(typeof(SaveLoadManager), nameof(SaveLoadManager.LoadGame), new[] { typeof(int) });
+            if (load == null) throw new MissingMethodException("Could not bind SaveLoadManager.LoadGame");
+            harmony.Patch(load, transpiler: new HarmonyMethod(typeof(SavePatches), nameof(ReadStagedWorld)));
+            StagedLoadReady = true;
+            PatchHealth.Report("Guest world load", 1, 1);
+        }
+
+        private static IEnumerable<CodeInstruction> ReadStagedWorld(IEnumerable<CodeInstruction> instructions)
+        {
+            var code = instructions.ToList();
+            var currentPath = AccessTools.DeclaredMethod(typeof(SaveSlots), nameof(SaveSlots.GetCurrentSavePath));
+            var calls = code.Where(instruction => instruction.Calls(currentPath)).ToList();
+            if (calls.Count != 1) throw new InvalidOperationException("Could not match the guest world load path");
+            calls[0].operand = AccessTools.DeclaredMethod(typeof(SavePatches), nameof(WorldReadPath));
+            return code;
+        }
+
+        private static string WorldReadPath() =>
+            CoopBehaviour.Instance?.SaveTransfer.GetStagedLoadPath() ?? SaveSlots.GetCurrentSavePath();
 
         internal static void ApplyRecovery(Harmony harmony)
         {
@@ -139,6 +162,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                if (CoopBehaviour.Instance?.SaveTransfer.ProtectLocalSlot == true) return false;
                 if (GuestConnected())
                 {
                     // Don't write the host's world to the guest's disk; persist the guest's CHARACTER instead.
