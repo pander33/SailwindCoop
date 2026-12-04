@@ -74,6 +74,7 @@ namespace SailwindCoop.Sync
         // Follows the hull timeline, with bounded catch-up if hinge packets arrive separately.
         private struct RotSnapshot { public long Tick; public Quaternion[] Rots; }
         private readonly List<RotSnapshot> _rotBuf = new List<RotSnapshot>();
+        private readonly Stack<Quaternion[]> _rotPool = new Stack<Quaternion[]>();
         private readonly HingePlayback _hingePlayback = new HingePlayback();
         private const int MaxRotSnapshots = 32;
         /// <summary>How far behind the host clock the client plays node rotations (ms).</summary>
@@ -151,7 +152,15 @@ namespace SailwindCoop.Sync
             Instance = this;
 
             _fleet = new BoatContexts<ControlsSync>((boat, id) => new ControlsSync(net, boat, id) { InterpDelayMs = InterpDelayMs }, c => c.Clear(),
-                boat => BoatLayout.Stamp(boat.GetComponentsInChildren<RopeController>(true), boat.GetComponentsInChildren<HingeJoint>(true), boat.GetComponentsInChildren<GPButtonSteeringWheel>(true), boat.GetComponentsInChildren<GPButtonRopeWinch>(true)));
+                boat =>
+                {
+                    long s = BoatLayout.BeginStamp();
+                    BoatLayout.AddGroup<RopeController>(ref s, boat);
+                    BoatLayout.AddGroup<HingeJoint>(ref s, boat);
+                    BoatLayout.AddGroup<GPButtonSteeringWheel>(ref s, boat);
+                    BoatLayout.AddGroup<GPButtonRopeWinch>(ref s, boat);
+                    return s;
+                });
         }
 
         private ControlsSync(CoopNet net, Transform boat, ushort id)
@@ -353,8 +362,8 @@ namespace SailwindCoop.Sync
                 {
                     EnsureKinematic();
                     PushRotations(msg.Tick, msg.Rotations);
-                    _targetRots = msg.Rotations;
-                    _haveTargets = true;
+                    _targetRots = _rotBuf.Count > 0 ? _rotBuf[_rotBuf.Count - 1].Rots : System.Array.Empty<Quaternion>();
+                    _haveTargets = _targetRots.Length > 0;
                 }
             }
         }
@@ -400,13 +409,49 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private Quaternion[] RentRots(int length)
+        {
+            while (_rotPool.Count > 0)
+            {
+                var pooled = _rotPool.Pop();
+                if (pooled.Length == length) return pooled;
+            }
+            return length == 0 ? System.Array.Empty<Quaternion>() : new Quaternion[length];
+        }
+
+        private void ReleaseRots(Quaternion[] rots)
+        {
+            if (rots != null && rots.Length > 0 && _rotPool.Count < 64) _rotPool.Push(rots);
+        }
+
+        private void ClearRotBuf()
+        {
+            for (int i = 0; i < _rotBuf.Count; i++) ReleaseRots(_rotBuf[i].Rots);
+            _rotBuf.Clear();
+        }
+
         private void PushRotations(long tick, Quaternion[] rots)
         {
+            if (rots == null) return;
             if (_rotBuf.Count > 0)
             {
                 var last = _rotBuf[_rotBuf.Count - 1];
                 if (tick < last.Tick) return;
-                if (tick == last.Tick) { _rotBuf[_rotBuf.Count - 1] = new RotSnapshot { Tick = tick, Rots = rots }; return; }
+                if (tick == last.Tick)
+                {
+                    if (last.Rots != null && last.Rots.Length == rots.Length)
+                    {
+                        System.Array.Copy(rots, last.Rots, rots.Length);
+                    }
+                    else
+                    {
+                        ReleaseRots(last.Rots);
+                        var replacement = RentRots(rots.Length);
+                        if (rots.Length > 0) System.Array.Copy(rots, replacement, rots.Length);
+                        _rotBuf[_rotBuf.Count - 1] = new RotSnapshot { Tick = tick, Rots = replacement };
+                    }
+                    return;
+                }
                 // After an idle interval, start from the resting angle one step back. A gap in
                 // an active stream may instead be loss; interpolate across that whole gap.
                 long step = (long)(1000f / Mathf.Max(1f, StateHz));
@@ -415,12 +460,20 @@ namespace SailwindCoop.Sync
                 if (resting || gap > 1000)
                 {
                     long restEnd = tick - (resting ? step : System.Math.Max(step, 150));
-                    _rotBuf.Add(new RotSnapshot { Tick = restEnd, Rots = last.Rots });
+                    var restCopy = RentRots(last.Rots.Length);
+                    if (last.Rots.Length > 0) System.Array.Copy(last.Rots, restCopy, last.Rots.Length);
+                    _rotBuf.Add(new RotSnapshot { Tick = restEnd, Rots = restCopy });
                     _hingePlayback.MarkRest(last.Tick, restEnd);
                 }
             }
-            _rotBuf.Add(new RotSnapshot { Tick = tick, Rots = rots });
-            while (_rotBuf.Count > MaxRotSnapshots) _rotBuf.RemoveAt(0);
+            var next = RentRots(rots.Length);
+            if (rots.Length > 0) System.Array.Copy(rots, next, rots.Length);
+            _rotBuf.Add(new RotSnapshot { Tick = tick, Rots = next });
+            while (_rotBuf.Count > MaxRotSnapshots)
+            {
+                ReleaseRots(_rotBuf[0].Rots);
+                _rotBuf.RemoveAt(0);
+            }
         }
 
         private bool WasResting()
@@ -447,7 +500,11 @@ namespace SailwindCoop.Sync
                 var a = _rotBuf[i]; var b = _rotBuf[i + 1];
                 if (renderTick > b.Tick) continue;
                 // Older snapshots are no longer needed; keep the pair being played.
-                if (i > 0) _rotBuf.RemoveRange(0, i);
+                if (i > 0)
+                {
+                    for (int k = 0; k < i; k++) ReleaseRots(_rotBuf[k].Rots);
+                    _rotBuf.RemoveRange(0, i);
+                }
                 long span = b.Tick - a.Tick;
                 alpha = span > 0 ? Mathf.Clamp01((float)((renderTick - a.Tick) / span)) : 1f;
                 from = a.Rots; to = b.Rots;
@@ -705,7 +762,7 @@ namespace SailwindCoop.Sync
             RestoreKinematic();   // release the previous boat's bodies before rebinding
             _cachedBoat = boat;
             _haveTargets = false;
-            _rotBuf.Clear();
+            ClearRotBuf();
             _hingePlayback.Clear();
             _warnedMismatch.Clear();
             _gp = null;
@@ -884,7 +941,8 @@ namespace SailwindCoop.Sync
             _wheelHostPending = System.Array.Empty<bool>();
             ResetControlTracks();
             _haveTargets = false;
-            _rotBuf.Clear();
+            ClearRotBuf();
+            _rotPool.Clear();
             _hingePlayback.Clear();
             _sendTimer = 0f;
             _reqTimer = 0f;

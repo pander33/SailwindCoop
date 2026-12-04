@@ -17,10 +17,35 @@ namespace SailwindCoop.Sync
     {
         private const int ProceduralSampleRate = 22050;
 
+        private static readonly AccessTools.FieldRef<MouthCol, AudioSource> MouthEatRef = InitAudioFieldRef<MouthCol, AudioSource>("eatAudio");
+        private static readonly AccessTools.FieldRef<MouthCol, AudioSource> MouthDrinkRef = InitAudioFieldRef<MouthCol, AudioSource>("drinkAudio");
+        private static readonly AccessTools.FieldRef<PipeExhaleEffect, AudioSource> ExhaleAudioRef = InitAudioFieldRef<PipeExhaleEffect, AudioSource>("audio");
+        private static readonly AccessTools.FieldRef<UISoundPlayer, AudioClip> UiPourRef = InitAudioFieldRef<UISoundPlayer, AudioClip>("liquidPour");
+        private static readonly AccessTools.FieldRef<UISoundPlayer, AudioClip> UiGoldRef = InitAudioFieldRef<UISoundPlayer, AudioClip>("gold");
+        private static readonly AccessTools.FieldRef<BoatSplash, AudioSource> BoatSplashAudioRef = InitAudioFieldRef<BoatSplash, AudioSource>("audio");
+        private static readonly AccessTools.FieldRef<ShipItemPipe, AudioSource> PipeInhaleRef = InitAudioFieldRef<ShipItemPipe, AudioSource>("inhaleAudio");
+        private static readonly AccessTools.FieldRef<ShipItemPipe, AudioSource> PipeSparkRef = InitAudioFieldRef<ShipItemPipe, AudioSource>("sparkAudio");
+        private static readonly AccessTools.FieldRef<UISoundPlayer, AudioClip[]> UiSoundsRef = InitAudioFieldRef<UISoundPlayer, AudioClip[]>("uiSounds");
+        private static readonly AccessTools.FieldRef<UISoundPlayer, AudioClip[]> ParchmentSoundsRef = InitAudioFieldRef<UISoundPlayer, AudioClip[]>("parchmentSounds");
+        private static readonly AccessTools.FieldRef<UISoundPlayer, AudioClip> ParchmentOpenRef = InitAudioFieldRef<UISoundPlayer, AudioClip>("parchmentOpen");
+        private static readonly AccessTools.FieldRef<UISoundPlayer, AudioClip> ParchmentCloseRef = InitAudioFieldRef<UISoundPlayer, AudioClip>("parchmentClose");
+        private static readonly AccessTools.FieldRef<UISoundPlayer, AudioClip[]> WritingSoundsRef = InitAudioFieldRef<UISoundPlayer, AudioClip[]>("writingSounds");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, AudioSource> RodReelAudioRef = InitAudioFieldRef<ShipItemFishingRod, AudioSource>("reelAudio");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, bool> RodThrowingRef = InitAudioFieldRef<ShipItemFishingRod, bool>("throwing");
+        private static readonly AccessTools.FieldRef<Cleaner, AudioSource> CleanerAudioRef = InitAudioFieldRef<Cleaner, AudioSource>("audio");
+        private static readonly AccessTools.FieldRef<WinchAudioPlayer, AudioSource[]> WinchAudiosRef = InitAudioFieldRef<WinchAudioPlayer, AudioSource[]>("audios");
+
+        private static AccessTools.FieldRef<T, TField> InitAudioFieldRef<T, TField>(string name)
+        {
+            try { return AccessTools.FieldRefAccess<T, TField>(name); }
+            catch { return null; }
+        }
+
         private static readonly FieldInfo MouthEatField = AccessTools.Field(typeof(MouthCol), "eatAudio");
         private static readonly FieldInfo MouthDrinkField = AccessTools.Field(typeof(MouthCol), "drinkAudio");
         private static readonly FieldInfo ExhaleAudioField = AccessTools.Field(typeof(PipeExhaleEffect), "audio");
         private static readonly FieldInfo UiPourField = AccessTools.Field(typeof(UISoundPlayer), "liquidPour");
+        private static readonly FieldInfo UiGoldField = AccessTools.Field(typeof(UISoundPlayer), "gold");
         private static readonly FieldInfo BoatSplashAudioField = AccessTools.Field(typeof(BoatSplash), "audio");
         private static readonly FieldInfo PipeInhaleField = AccessTools.Field(typeof(ShipItemPipe), "inhaleAudio");
         private static readonly FieldInfo PipeSparkField = AccessTools.Field(typeof(ShipItemPipe), "sparkAudio");
@@ -40,6 +65,7 @@ namespace SailwindCoop.Sync
         private static bool _coreReady;
         private static bool _hasAnyCore;
         private static bool _splashChecked;
+        private static bool _prefabOptionalScanned;
         private static bool _loggedReady;
 
         private static AudioClip _eatClip;
@@ -64,6 +90,8 @@ namespace SailwindCoop.Sync
         private static AudioClip _yawnClip;
         private static AudioClip _snoreClip;
         private static AudioClip _stomachGrowlClip;
+        private static AudioClip _catchClip;
+        private static AudioClip _goldClip;
         private static AudioSource _localSource;
 
         public static AudioSource EatSource { get; private set; }
@@ -110,7 +138,7 @@ namespace SailwindCoop.Sync
         {
             get
             {
-                Ready();
+                if (!_splashChecked && _splashClip == null) Ready();
                 if (_splashClip != null) return _splashClip;
                 return _proceduralSplash ?? (_proceduralSplash = BuildSplashClip());
             }
@@ -200,10 +228,26 @@ namespace SailwindCoop.Sync
             }
         }
 
-        public static AudioClip OarClip => _oarClip;
+        public static AudioClip OarClip
+        {
+            get
+            {
+                if (_oarClip == null) Ready();
+                return _oarClip;
+            }
+        }
         public static AudioClip YawnClip => _yawnClip ?? (_yawnClip = BuildYawnClip());
         public static AudioClip SnoreClip => _snoreClip ?? (_snoreClip = BuildSnoreClip());
         public static AudioClip StomachGrowlClip => _stomachGrowlClip ?? (_stomachGrowlClip = BuildStomachGrowlClip());
+        public static AudioClip CatchClip => _catchClip ?? (_catchClip = BuildCatchClip());
+        internal static AudioClip GoldClip
+        {
+            get
+            {
+                if (_goldClip == null) Ready();
+                return _goldClip;
+            }
+        }
 
         internal static AudioClip UiClip(UISounds sound)
         {
@@ -227,10 +271,45 @@ namespace SailwindCoop.Sync
                    _parchmentCloseClip != null &&
                    _writingClips != null &&
                    _winchClip != null &&
+                   _goldClip != null &&
+                   (_splashChecked || !GameState.playing) &&
                    _pipeInhaleClip != null &&
                    _pipeSparkClip != null &&
                    _rodReelClip != null &&
-                   _broomClip != null;
+                   _broomClip != null &&
+                   _oarClip != null;
+        }
+
+        private static void ScanOptionalFromPrefabs()
+        {
+            var dir = PrefabsDirectory.instance?.directory;
+            if (dir == null || dir.Length == 0) return;
+            _prefabOptionalScanned = true;
+            for (int i = 0; i < dir.Length; i++)
+            {
+                var go = dir[i];
+                if (go == null) continue;
+                if (_pipeInhaleClip == null || _pipeSparkClip == null)
+                {
+                    var pipe = go.GetComponent<ShipItemPipe>();
+                    if (pipe != null) CachePipeClips(pipe);
+                }
+                if (_rodReelClip == null)
+                {
+                    var rod = go.GetComponent<ShipItemFishingRod>();
+                    if (rod != null) CacheRodClip(rod);
+                }
+                if (_broomClip == null)
+                {
+                    var cleaner = go.GetComponentInChildren<Cleaner>(true);
+                    if (cleaner != null) CacheCleanerClip(cleaner);
+                }
+                if (_oarClip == null)
+                {
+                    var oar = go.GetComponent<ShipItemOar>();
+                    if (oar != null) CacheOarClip(oar);
+                }
+            }
         }
 
         /// <summary>Caches clips from scene singletons, retrying at most once every 2 seconds until ready.</summary>
@@ -239,8 +318,8 @@ namespace SailwindCoop.Sync
             if (EatSource == null || DrinkSource == null)
             {
                 _coreReady = false;
-                _splashChecked = false;
                 _loggedReady = false;
+                _splashChecked = false;
             }
             else if (_coreReady && AllOptionalClipsCached())
             {
@@ -254,43 +333,45 @@ namespace SailwindCoop.Sync
             {
                 if (Refs.playerMouthCol != null)
                 {
-                    if (EatSource == null && MouthEatField != null)
-                        EatSource = MouthEatField.GetValue(Refs.playerMouthCol) as AudioSource;
+                    if (EatSource == null)
+                        EatSource = MouthEatRef != null ? MouthEatRef(Refs.playerMouthCol) : MouthEatField?.GetValue(Refs.playerMouthCol) as AudioSource;
                     if (EatSource != null && EatSource.clip != null)
                         _eatClip = EatSource.clip;
 
-                    if (DrinkSource == null && MouthDrinkField != null)
-                        DrinkSource = MouthDrinkField.GetValue(Refs.playerMouthCol) as AudioSource;
+                    if (DrinkSource == null)
+                        DrinkSource = MouthDrinkRef != null ? MouthDrinkRef(Refs.playerMouthCol) : MouthDrinkField?.GetValue(Refs.playerMouthCol) as AudioSource;
                     if (DrinkSource != null && DrinkSource.clip != null)
                         _drinkClip = DrinkSource.clip;
                 }
 
-                if (_exhaleClip == null && PipeExhaleEffect.instance != null && ExhaleAudioField != null)
+                if (_exhaleClip == null && PipeExhaleEffect.instance != null)
                 {
-                    var exhaleSrc = ExhaleAudioField.GetValue(PipeExhaleEffect.instance) as AudioSource;
+                    var exhaleSrc = ExhaleAudioRef != null ? ExhaleAudioRef(PipeExhaleEffect.instance) : ExhaleAudioField?.GetValue(PipeExhaleEffect.instance) as AudioSource;
                     if (exhaleSrc != null && exhaleSrc.clip != null) _exhaleClip = exhaleSrc.clip;
                 }
 
-                if (_pourClip == null && UISoundPlayer.instance != null && UiPourField != null)
-                    _pourClip = UiPourField.GetValue(UISoundPlayer.instance) as AudioClip;
+                if (_pourClip == null && UISoundPlayer.instance != null)
+                    _pourClip = UiPourRef != null ? UiPourRef(UISoundPlayer.instance) : UiPourField?.GetValue(UISoundPlayer.instance) as AudioClip;
 
                 if (UISoundPlayer.instance != null)
                 {
-                    if (_uiSounds == null && UiSoundsField != null)
-                        _uiSounds = UiSoundsField.GetValue(UISoundPlayer.instance) as AudioClip[];
-                    if (_parchmentClips == null && ParchmentSoundsField != null)
-                        _parchmentClips = ParchmentSoundsField.GetValue(UISoundPlayer.instance) as AudioClip[];
-                    if (_parchmentOpenClip == null && ParchmentOpenField != null)
-                        _parchmentOpenClip = ParchmentOpenField.GetValue(UISoundPlayer.instance) as AudioClip;
-                    if (_parchmentCloseClip == null && ParchmentCloseField != null)
-                        _parchmentCloseClip = ParchmentCloseField.GetValue(UISoundPlayer.instance) as AudioClip;
-                    if (_writingClips == null && WritingSoundsField != null)
-                        _writingClips = WritingSoundsField.GetValue(UISoundPlayer.instance) as AudioClip[];
+                    if (_uiSounds == null)
+                        _uiSounds = UiSoundsRef != null ? UiSoundsRef(UISoundPlayer.instance) : UiSoundsField?.GetValue(UISoundPlayer.instance) as AudioClip[];
+                    if (_parchmentClips == null)
+                        _parchmentClips = ParchmentSoundsRef != null ? ParchmentSoundsRef(UISoundPlayer.instance) : ParchmentSoundsField?.GetValue(UISoundPlayer.instance) as AudioClip[];
+                    if (_parchmentOpenClip == null)
+                        _parchmentOpenClip = ParchmentOpenRef != null ? ParchmentOpenRef(UISoundPlayer.instance) : ParchmentOpenField?.GetValue(UISoundPlayer.instance) as AudioClip;
+                    if (_parchmentCloseClip == null)
+                        _parchmentCloseClip = ParchmentCloseRef != null ? ParchmentCloseRef(UISoundPlayer.instance) : ParchmentCloseField?.GetValue(UISoundPlayer.instance) as AudioClip;
+                    if (_writingClips == null)
+                        _writingClips = WritingSoundsRef != null ? WritingSoundsRef(UISoundPlayer.instance) : WritingSoundsField?.GetValue(UISoundPlayer.instance) as AudioClip[];
+                    if (_goldClip == null)
+                        _goldClip = UiGoldRef != null ? UiGoldRef(UISoundPlayer.instance) : UiGoldField?.GetValue(UISoundPlayer.instance) as AudioClip;
                 }
 
-                if (_winchClip == null && WinchAudioPlayer.instance != null && WinchAudiosField != null)
+                if (_winchClip == null && WinchAudioPlayer.instance != null)
                 {
-                    var audios = WinchAudiosField.GetValue(WinchAudioPlayer.instance) as AudioSource[];
+                    var audios = WinchAudiosRef != null ? WinchAudiosRef(WinchAudioPlayer.instance) : WinchAudiosField?.GetValue(WinchAudioPlayer.instance) as AudioSource[];
                     if (audios != null)
                     {
                         for (int i = 0; i < audios.Length; i++)
@@ -304,43 +385,45 @@ namespace SailwindCoop.Sync
                     }
                 }
 
-                if (!_splashChecked)
+                if (!_splashChecked && GameState.playing)
                 {
                     BoatSplash splash = UnityEngine.Object.FindObjectOfType<BoatSplash>();
-                    if (splash != null && BoatSplashAudioField != null)
+                    if (splash != null)
                     {
-                        var src = BoatSplashAudioField.GetValue(splash) as AudioSource;
-                        if (src != null)
+                        var src = (BoatSplashAudioRef != null ? BoatSplashAudioRef(splash) : BoatSplashAudioField?.GetValue(splash) as AudioSource)
+                                  ?? splash.GetComponent<AudioSource>();
+                        if (src != null && src.clip != null)
                         {
                             _splashChecked = true;
-                            if (src.clip != null && !src.loop && src.clip.length <= 3.5f)
+                            if (!src.loop && src.clip.length <= 3.5f)
                                 _splashClip = src.clip;
                         }
                     }
                 }
 
-                if (_pipeInhaleClip == null || _pipeSparkClip == null)
+                if (!_prefabOptionalScanned) ScanOptionalFromPrefabs();
+                if (GameState.playing)
                 {
-                    ShipItemPipe pipe = UnityEngine.Object.FindObjectOfType<ShipItemPipe>();
-                    if (pipe != null) CachePipeClips(pipe);
-                }
-
-                if (_rodReelClip == null)
-                {
-                    ShipItemFishingRod rod = UnityEngine.Object.FindObjectOfType<ShipItemFishingRod>();
-                    if (rod != null) CacheRodClip(rod);
-                }
-
-                if (_broomClip == null)
-                {
-                    Cleaner cleaner = UnityEngine.Object.FindObjectOfType<Cleaner>();
-                    if (cleaner != null) CacheCleanerClip(cleaner);
-                }
-
-                if (_oarClip == null)
-                {
-                    ShipItemOar oar = UnityEngine.Object.FindObjectOfType<ShipItemOar>();
-                    if (oar != null) CacheOarClip(oar);
+                    if (_pipeInhaleClip == null || _pipeSparkClip == null)
+                    {
+                        ShipItemPipe pipe = UnityEngine.Object.FindObjectOfType<ShipItemPipe>();
+                        if (pipe != null) CachePipeClips(pipe);
+                    }
+                    if (_rodReelClip == null)
+                    {
+                        ShipItemFishingRod rod = UnityEngine.Object.FindObjectOfType<ShipItemFishingRod>();
+                        if (rod != null) CacheRodClip(rod);
+                    }
+                    if (_broomClip == null)
+                    {
+                        Cleaner cleaner = UnityEngine.Object.FindObjectOfType<Cleaner>();
+                        if (cleaner != null) CacheCleanerClip(cleaner);
+                    }
+                    if (_oarClip == null)
+                    {
+                        ShipItemOar oar = UnityEngine.Object.FindObjectOfType<ShipItemOar>();
+                        if (oar != null) CacheOarClip(oar);
+                    }
                 }
 
                 _hasAnyCore = _eatClip != null || _drinkClip != null || _exhaleClip != null || _pourClip != null;
@@ -368,14 +451,14 @@ namespace SailwindCoop.Sync
             if (_pipeInhaleClip != null && _pipeSparkClip != null) return;
             try
             {
-                if (_pipeInhaleClip == null && PipeInhaleField != null)
+                if (_pipeInhaleClip == null && (PipeInhaleRef != null || PipeInhaleField != null))
                 {
-                    var src = PipeInhaleField.GetValue(pipe) as AudioSource;
+                    var src = PipeInhaleRef != null ? PipeInhaleRef(pipe) : PipeInhaleField.GetValue(pipe) as AudioSource;
                     if (src != null && src.clip != null) _pipeInhaleClip = src.clip;
                 }
-                if (_pipeSparkClip == null && PipeSparkField != null)
+                if (_pipeSparkClip == null && (PipeSparkRef != null || PipeSparkField != null))
                 {
-                    var src = PipeSparkField.GetValue(pipe) as AudioSource;
+                    var src = PipeSparkRef != null ? PipeSparkRef(pipe) : PipeSparkField.GetValue(pipe) as AudioSource;
                     if (src != null && src.clip != null) _pipeSparkClip = src.clip;
                 }
             }
@@ -392,14 +475,14 @@ namespace SailwindCoop.Sync
             if (pipe == null) return false;
             try
             {
-                if (PipeInhaleField != null)
+                if (PipeInhaleRef != null || PipeInhaleField != null)
                 {
-                    var inhaleSrc = PipeInhaleField.GetValue(pipe) as AudioSource;
+                    var inhaleSrc = PipeInhaleRef != null ? PipeInhaleRef(pipe) : PipeInhaleField.GetValue(pipe) as AudioSource;
                     inhaling = inhaleSrc != null && inhaleSrc.isPlaying && inhaleSrc.volume > 0.02f;
                 }
-                if (PipeSparkField != null)
+                if (PipeSparkRef != null || PipeSparkField != null)
                 {
-                    var sparkSrc = PipeSparkField.GetValue(pipe) as AudioSource;
+                    var sparkSrc = PipeSparkRef != null ? PipeSparkRef(pipe) : PipeSparkField.GetValue(pipe) as AudioSource;
                     sparking = sparkSrc != null && sparkSrc.isPlaying;
                 }
                 return true;
@@ -417,7 +500,8 @@ namespace SailwindCoop.Sync
             if (rod == null || _rodReelClip != null) return;
             try
             {
-                var src = RodReelAudioField?.GetValue(rod) as AudioSource;
+                var src = (RodReelAudioRef != null ? RodReelAudioRef(rod) : RodReelAudioField?.GetValue(rod) as AudioSource)
+                          ?? rod.GetComponentInChildren<AudioSource>(true);
                 if (src != null && src.clip != null) _rodReelClip = src.clip;
             }
             catch (Exception error)
@@ -431,7 +515,8 @@ namespace SailwindCoop.Sync
             if (cleaner == null || _broomClip != null) return;
             try
             {
-                var src = CleanerAudioField?.GetValue(cleaner) as AudioSource;
+                var src = (CleanerAudioRef != null ? CleanerAudioRef(cleaner) : CleanerAudioField?.GetValue(cleaner) as AudioSource)
+                          ?? cleaner.GetComponentInChildren<AudioSource>(true);
                 if (src != null && src.clip != null) _broomClip = src.clip;
             }
             catch (Exception error)
@@ -445,7 +530,8 @@ namespace SailwindCoop.Sync
             if (oar == null || _oarClip != null) return;
             try
             {
-                if (oar.audio != null && oar.audio.clip != null) _oarClip = oar.audio.clip;
+                var src = oar.audio ?? oar.GetComponentInChildren<AudioSource>(true);
+                if (src != null && src.clip != null) _oarClip = src.clip;
             }
             catch (Exception error)
             {
@@ -460,11 +546,13 @@ namespace SailwindCoop.Sync
             if (rod == null) return false;
             try
             {
-                if (RodThrowingField != null)
+                if (RodThrowingRef != null)
+                    throwing = RodThrowingRef(rod);
+                else if (RodThrowingField != null)
                     throwing = (bool)RodThrowingField.GetValue(rod);
-                if (RodReelAudioField != null)
+                if (RodReelAudioRef != null || RodReelAudioField != null)
                 {
-                    var src = RodReelAudioField.GetValue(rod) as AudioSource;
+                    var src = RodReelAudioRef != null ? RodReelAudioRef(rod) : RodReelAudioField.GetValue(rod) as AudioSource;
                     reeling = src != null && src.isPlaying && src.volume > 0.08f;
                 }
                 return true;
@@ -485,7 +573,7 @@ namespace SailwindCoop.Sync
                 var cleaner = broom != null ? broom.GetComponentInChildren<Cleaner>(true) : null;
                 if (cleaner == null) return false;
                 CacheCleanerClip(cleaner);
-                var src = CleanerAudioField?.GetValue(cleaner) as AudioSource;
+                var src = CleanerAudioRef != null ? CleanerAudioRef(cleaner) : CleanerAudioField?.GetValue(cleaner) as AudioSource;
                 return src != null && src.isPlaying && src.volume > 0.15f;
             }
             catch
@@ -505,26 +593,80 @@ namespace SailwindCoop.Sync
                 AudioClip clip = ClipFor(kind);
                 if (clip == null) return;
 
-                if (_localSource == null)
-                {
-                    var go = new GameObject("CoopActionAudioLocal");
-                    UnityEngine.Object.DontDestroyOnLoad(go);
-                    _localSource = go.AddComponent<AudioSource>();
-                    _localSource.playOnAwake = false;
-                    _localSource.spatialBlend = 0f;
-                    _localSource.volume = 1f;
-                }
-
-                if (_localSource.outputAudioMixerGroup == null && StepSounds.StepTemplate != null)
-                    _localSource.outputAudioMixerGroup = StepSounds.StepTemplate.outputAudioMixerGroup;
-
-                _localSource.pitch = Mathf.Clamp(pitch, 0.5f, 2f);
-                _localSource.PlayOneShot(clip, Mathf.Clamp01(volumeScale) * master);
+                var src = EnsureLocalSource();
+                src.pitch = Mathf.Clamp(pitch, 0.5f, 2f);
+                src.PlayOneShot(clip, Mathf.Clamp01(volumeScale) * master);
             }
             catch (Exception error)
             {
                 WarnOnce("local-oneshot", "[PlayerActionAudio] PlayLocalOneShot failed: " + error.Message);
             }
+        }
+
+        internal static void PlayLocalCatch(bool big)
+        {
+            try
+            {
+                AudioClip clip = CatchClip;
+                if (clip == null) return;
+                var src = EnsureLocalSource();
+                src.pitch = big ? 0.80f : 1.08f;
+                src.PlayOneShot(clip, big ? 0.58f : 0.45f);
+            }
+            catch (Exception error)
+            {
+                WarnOnce("local-catch", "[PlayerActionAudio] PlayLocalCatch failed: " + error.Message);
+            }
+        }
+
+        internal static void PlayWorldGoldAt(Vector3 position, float maxDistance = 25f)
+        {
+            try
+            {
+                if (Time.timeScale <= 0f || CoopBehaviour.Instance?.WorldGameplayPaused == true) return;
+                float master = CrewVolume;
+                if (master <= 0.001f) return;
+                var cam = CoopBehaviour.Instance?.Players?.PickRenderCamera() ?? Camera.main;
+                if (cam == null || (cam.transform.position - position).sqrMagnitude > maxDistance * maxDistance) return;
+                AudioClip clip = GoldClip;
+                if (clip == null) return;
+
+                var go = new GameObject("CoopWorldGoldAudio");
+                go.transform.position = position;
+                var src = go.AddComponent<AudioSource>();
+                src.playOnAwake = false;
+                src.loop = false;
+                src.spatialBlend = 1f;
+                src.rolloffMode = AudioRolloffMode.Linear;
+                src.minDistance = 2f;
+                src.maxDistance = maxDistance;
+                src.dopplerLevel = 0f;
+                if (StepSounds.StepTemplate != null)
+                    src.outputAudioMixerGroup = StepSounds.StepTemplate.outputAudioMixerGroup;
+                src.volume = 1f;
+                src.PlayOneShot(clip, 0.75f * master);
+                UnityEngine.Object.Destroy(go, Mathf.Max(0.5f, clip.length + 0.2f));
+            }
+            catch (Exception error)
+            {
+                WarnOnce("world-gold", "[PlayerActionAudio] PlayWorldGoldAt failed: " + error.Message);
+            }
+        }
+
+        private static AudioSource EnsureLocalSource()
+        {
+            if (_localSource == null)
+            {
+                var go = new GameObject("CoopActionAudioLocal");
+                UnityEngine.Object.DontDestroyOnLoad(go);
+                _localSource = go.AddComponent<AudioSource>();
+                _localSource.playOnAwake = false;
+                _localSource.spatialBlend = 0f;
+                _localSource.volume = 1f;
+            }
+            if (_localSource.outputAudioMixerGroup == null && StepSounds.StepTemplate != null)
+                _localSource.outputAudioMixerGroup = StepSounds.StepTemplate.outputAudioMixerGroup;
+            return _localSource;
         }
 
         internal static AudioClip ClipFor(PlayerSoundKind kind)
@@ -558,6 +700,7 @@ namespace SailwindCoop.Sync
                 case PlayerSoundKind.OakumCaulk: return UiClip(UISounds.oakum);
                 case PlayerSoundKind.RiggingClimb: return UiClip(UISounds.oakum);
                 case PlayerSoundKind.StomachGrowl: return StomachGrowlClip;
+                case PlayerSoundKind.ItemCatch: return CatchClip;
                 default: return null;
             }
         }
@@ -791,6 +934,45 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static AudioClip BuildCatchClip()
+        {
+            try
+            {
+                const float duration = 0.09f;
+                int count = Mathf.RoundToInt(duration * ProceduralSampleRate);
+                var samples = new float[count];
+                var rng = new System.Random(5153);
+                float lp = 0f;
+                double phase = 0.0;
+
+                for (int i = 0; i < count; i++)
+                {
+                    float t = i / (float)ProceduralSampleRate;
+                    float freq = Mathf.Lerp(175f, 72f, t / duration);
+                    phase += (freq * Math.PI * 2.0) / ProceduralSampleRate;
+
+                    float n = (float)(rng.NextDouble() * 2.0 - 1.0);
+                    lp += 0.32f * (n - lp);
+
+                    float thud = Mathf.Sin((float)phase) * Mathf.Exp(-t / 0.022f) * 0.65f;
+                    float palm = lp * Mathf.Exp(-t / 0.011f) * 0.55f;
+                    float atk = Mathf.Min(1f, t / 0.0008f);
+                    float tail = Mathf.Min(1f, (duration - t) / 0.008f);
+
+                    samples[i] = Mathf.Clamp((thud + palm) * atk * tail * 0.90f, -0.95f, 0.95f);
+                }
+
+                AudioClip clip = AudioClip.Create("CoopCatch", count, 1, ProceduralSampleRate, false);
+                clip.SetData(samples, 0);
+                return clip;
+            }
+            catch (Exception error)
+            {
+                WarnOnce("build-catch", "[PlayerActionAudio] BuildCatchClip failed: " + error.Message);
+                return null;
+            }
+        }
+
         private static void WarnOnce(string key, string message)
         {
             if (Warned.Add(key)) Plugin.Logger?.LogWarning(message);
@@ -822,6 +1004,11 @@ namespace SailwindCoop.Sync
             if (anchor == null) return;
             try
             {
+                if (Time.timeScale <= 0f || CoopBehaviour.Instance?.WorldGameplayPaused == true)
+                {
+                    StopLoop();
+                    return;
+                }
                 float master = PlayerActionAudioCatalog.CrewVolume;
                 if (master <= 0.001f)
                 {
@@ -990,6 +1177,12 @@ namespace SailwindCoop.Sync
                         PlayCloseOneShot(anchor, PlayerActionAudioCatalog.StomachGrowlClip, 0.24f * master,
                             UnityEngine.Random.Range(0.95f, 1.05f));
                         break;
+
+                    case PlayerSoundKind.ItemCatch:
+                        PlayOneShot(anchor, PlayerActionAudioCatalog.CatchClip,
+                            (param == 1 ? 0.62f : 0.48f) * master,
+                            param == 1 ? UnityEngine.Random.Range(0.76f, 0.84f) : UnityEngine.Random.Range(1.02f, 1.12f));
+                        break;
                 }
             }
             catch (Exception error)
@@ -1003,6 +1196,11 @@ namespace SailwindCoop.Sync
             if (avatarRoot == null) return;
             try
             {
+                if (Time.timeScale <= 0f || CoopBehaviour.Instance?.WorldGameplayPaused == true)
+                {
+                    StopLoop();
+                    return;
+                }
                 float master = PlayerActionAudioCatalog.CrewVolume;
                 float clamped = Mathf.Clamp01(intensity);
                 if (master <= 0.001f || clamped <= 0.001f) return;
@@ -1027,6 +1225,11 @@ namespace SailwindCoop.Sync
             try
             {
                 if (_loop == null || !_loop.isPlaying) return;
+                if (Time.timeScale <= 0f || CoopBehaviour.Instance?.WorldGameplayPaused == true)
+                {
+                    StopLoop();
+                    return;
+                }
                 float master = PlayerActionAudioCatalog.CrewVolume;
                 if (master <= 0.001f || Time.unscaledTime >= _loopUntil)
                 {

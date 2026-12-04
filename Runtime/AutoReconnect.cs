@@ -30,7 +30,8 @@ namespace SailwindCoop.Runtime
 
             if (!string.IsNullOrEmpty(lastError) &&
                 (lastError.IndexOf("refused", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                 lastError.IndexOf("rejected", StringComparison.OrdinalIgnoreCase) >= 0))
+                 lastError.IndexOf("rejected", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                 lastError.IndexOf("RemoteConnectionClose", StringComparison.OrdinalIgnoreCase) >= 0))
                 return false;
 
             return true;

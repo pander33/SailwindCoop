@@ -37,6 +37,16 @@ namespace SailwindCoop.Sync
             return pending.Item;
         }
 
+        internal bool HasPendingDurableSale(uint requester, uint localPlayer, uint request, int prefab, out Guid author)
+        {
+            author = Guid.Empty;
+            if (requester != localPlayer || request == 0 || !requests.TryGetValue(request, out var pending) ||
+                !pending.Sold || !pending.DurableSale || pending.Prefab != prefab || pending.TradeAuthor == Guid.Empty)
+                return false;
+            author = pending.TradeAuthor;
+            return true;
+        }
+
         internal void CancelSold(Guid author)
         {
             if (author == Guid.Empty) return;

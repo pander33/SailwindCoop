@@ -180,20 +180,38 @@ namespace SailwindCoop.Net
             return !string.IsNullOrEmpty(message);
         }
 
+        private LinkIssueKind _cachedBadgeIssue = LinkIssueKind.None;
+        private int _cachedBadgeMetric = -1;
+        private string _cachedBadgeLabel;
+        private string _cachedBadgeText = "";
+
         public string FormatBadge(string peerLabel = null)
         {
+            if (Issue == LinkIssueKind.None) return "";
             string label = string.IsNullOrWhiteSpace(peerLabel) ? "host" : peerLabel.Trim();
+            if (Issue == _cachedBadgeIssue && Metric == _cachedBadgeMetric &&
+                string.Equals(label, _cachedBadgeLabel, StringComparison.Ordinal))
+                return _cachedBadgeText;
+
+            _cachedBadgeIssue = Issue;
+            _cachedBadgeMetric = Metric;
+            _cachedBadgeLabel = label;
             switch (Issue)
             {
                 case LinkIssueKind.HostSilent:
-                    return "No response from " + label + " (" + Metric + "s)";
+                    _cachedBadgeText = "No response from " + label + " (" + Metric + "s)";
+                    break;
                 case LinkIssueKind.PacketLoss:
-                    return "Packet loss: " + Metric + "%";
+                    _cachedBadgeText = "Packet loss: " + Metric + "%";
+                    break;
                 case LinkIssueKind.HighPing:
-                    return "High ping: " + Metric + " ms";
+                    _cachedBadgeText = "High ping: " + Metric + " ms";
+                    break;
                 default:
-                    return "";
+                    _cachedBadgeText = "";
+                    break;
             }
+            return _cachedBadgeText;
         }
 
         public void Reset()
@@ -219,6 +237,10 @@ namespace SailwindCoop.Net
             _pingActive = false;
             _pingOverSince = -1.0;
             _pendingToast = null;
+            _cachedBadgeIssue = LinkIssueKind.None;
+            _cachedBadgeMetric = -1;
+            _cachedBadgeLabel = null;
+            _cachedBadgeText = "";
         }
     }
 }

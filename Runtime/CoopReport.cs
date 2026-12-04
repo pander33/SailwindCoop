@@ -125,6 +125,19 @@ namespace SailwindCoop.Runtime
 			Put(sb, "patchHealth", PatchHealth.Summary);
 			Put(sb, "notice", CoopBehaviour.LastNotice);
 			sb.AppendLine();
+			sb.AppendLine("[network traffic]");
+			Put(sb, "traffic.tx.total", NetTrafficStats.TotalSentPackets + " pkts / " + NetTrafficStats.TotalSentBytes + " bytes");
+			Put(sb, "traffic.rx.total", NetTrafficStats.TotalRecvPackets + " pkts / " + NetTrafficStats.TotalRecvBytes + " bytes");
+			for (int i = 0; i < 256; i++)
+			{
+				long txP = NetTrafficStats.SentPackets[i];
+				long txB = NetTrafficStats.SentBytes[i];
+				long rxP = NetTrafficStats.RecvPackets[i];
+				long rxB = NetTrafficStats.RecvBytes[i];
+				if (txP == 0 && rxP == 0) continue;
+				Put(sb, "traffic." + (MsgType)i, "tx=" + txP + "/" + txB + " rx=" + rxP + "/" + rxB);
+			}
+			sb.AppendLine();
 			sb.AppendLine("[recent diagnostics]");
 			string[] recent = Plugin.Logger.RecentSnapshot();
 			for (int i = 0; i < recent.Length; i++) sb.AppendLine(recent[i]);

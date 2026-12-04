@@ -45,12 +45,25 @@ namespace SailwindCoop.Sync
         }
         private static readonly FieldInfo WheelLocked = typeof(GPButtonSteeringWheel).GetField("locked", BindingFlags.NonPublic | BindingFlags.Instance);
         private static readonly HarmonyLib.AccessTools.FieldRef<GPButtonSteeringWheel, bool> WheelLockedRef = InitControlsFieldRef<GPButtonSteeringWheel, bool>("locked");
+        private static readonly HarmonyLib.AccessTools.FieldRef<GoPointerButton, GoPointer> StickyClickedByRef = InitControlsFieldRef<GoPointerButton, GoPointer>("stickyClickedBy");
+        private static readonly HarmonyLib.AccessTools.FieldRef<GPButtonSteeringWheel, TouchRotateHandle> WheelRotHandleRef = InitControlsFieldRef<GPButtonSteeringWheel, TouchRotateHandle>("rotHandle");
         private static readonly HarmonyLib.AccessTools.FieldRef<TouchRotateHandle, bool> HandleDebugGrabbedRef = InitControlsFieldRef<TouchRotateHandle, bool>("debugGrabbed");
         private static readonly HarmonyLib.AccessTools.FieldRef<TouchRotateHandle, UnityEngine.Object> HandleGrabbableRef = InitControlsFieldRef<TouchRotateHandle, UnityEngine.Object>("grabbable");
+        private static readonly Action<GPButtonSteeringWheel> ApplyRudderDelegate = InitApplyRudderDelegate();
 
         private static HarmonyLib.AccessTools.FieldRef<T, TField> InitControlsFieldRef<T, TField>(string name)
         {
             try { return HarmonyLib.AccessTools.FieldRefAccess<T, TField>(name); }
+            catch { return null; }
+        }
+
+        private static Action<GPButtonSteeringWheel> InitApplyRudderDelegate()
+        {
+            try
+            {
+                var mi = typeof(GPButtonSteeringWheel).GetMethod("ApplyRudderRotation", BindingFlags.NonPublic | BindingFlags.Instance);
+                return mi != null ? HarmonyLib.AccessTools.MethodDelegate<Action<GPButtonSteeringWheel>>(mi) : null;
+            }
             catch { return null; }
         }
 
@@ -61,8 +74,10 @@ namespace SailwindCoop.Sync
             return (bool)WheelLocked.GetValue(wheel);
         }
         internal static bool WheelHeld(GPButtonSteeringWheel wheel)
-            => wheel != null && (wheel.IsCliked() || ItemComponents.Read<GoPointer>(wheel, "stickyClickedBy") != null ||
-                Grabbed(ItemComponents.Read<TouchRotateHandle>(wheel, "rotHandle")) || HelmVRCompat.IsGrabbed(wheel));
+            => wheel != null && (wheel.IsCliked() ||
+                (StickyClickedByRef != null ? StickyClickedByRef(wheel) : ItemComponents.Read<GoPointer>(wheel, "stickyClickedBy")) != null ||
+                Grabbed(WheelRotHandleRef != null ? WheelRotHandleRef(wheel) : ItemComponents.Read<TouchRotateHandle>(wheel, "rotHandle")) ||
+                HelmVRCompat.IsGrabbed(wheel));
         private static bool WinchHeld(GPButtonRopeWinch winch)
             => winch != null && (Grabbed(winch.rotHandle) || HelmVRCompat.IsGrabbed(winch));
         // TouchRotateHandle creates its OVRGrabbable in Start. A handle that never started (inactive
@@ -86,8 +101,17 @@ namespace SailwindCoop.Sync
         private void ApplyWheel(GPButtonSteeringWheel wheel, float input, bool locked)
         {
             wheel.currentInput = input;
-            if (WheelLocked == null) throw new MissingFieldException("GPButtonSteeringWheel", "locked");
-            WheelLocked.SetValue(wheel, locked);
+            if (WheelLockedRef != null) WheelLockedRef(wheel) = locked;
+            else
+            {
+                if (WheelLocked == null) throw new MissingFieldException("GPButtonSteeringWheel", "locked");
+                WheelLocked.SetValue(wheel, locked);
+            }
+            if (ApplyRudderDelegate != null)
+            {
+                ApplyRudderDelegate(wheel);
+                return;
+            }
             if (_miApplyRudder == null) _miApplyRudder = typeof(GPButtonSteeringWheel).GetMethod("ApplyRudderRotation", BindingFlags.NonPublic | BindingFlags.Instance);
             if (_miApplyRudder == null) throw new MissingMethodException("GPButtonSteeringWheel", "ApplyRudderRotation");
             _miApplyRudder.Invoke(wheel, null);

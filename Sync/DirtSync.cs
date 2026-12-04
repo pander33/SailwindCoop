@@ -94,11 +94,16 @@ namespace SailwindCoop.Sync
                     old.Target = target;
                     _byTarget[target] = old;
                     if (_net.Role == Role.Host) { Capture(old); old.Dirty = true; }
-                    else RequestBaseline(old);
+                    else { old.Png = null; RequestBaseline(old); }
                 }
                 return old;
             }
-            var surface = new Surface { Id = id, Index = index, Target = target, Png = DirtPainter.Capture(target), Dirty = _net.Role == Role.Host };
+            var surface = new Surface
+            {
+                Id = id, Index = index, Target = target,
+                Png = _net.Role == Role.Host ? DirtPainter.Capture(target) : null,
+                Dirty = _net.Role == Role.Host
+            };
             _surfaces[key] = surface;
             _byTarget[target] = surface;
             if (_net.Role == Role.Client) RequestBaseline(surface);
@@ -147,13 +152,21 @@ namespace SailwindCoop.Sync
         {
             if (_net.Role == Role.Host) { surface.NeedsCapture = true; surface.Dirty = true; return; } // Tick captures & sends the coalesced texture.
             if (_net.Role != Role.Client) return;
+            surface.Png = null;
             if (++_nextRequest == 0) ++_nextRequest; surface.Gate.Begin(_nextRequest);
             _net.Broadcast(new DirtRequestMsg { SceneIndex = surface.Id, SurfaceIndex = surface.Index, Action = action, U = u, V = v,
                 ColorPass = colorPass, RequestId = _nextRequest }, DeliveryMethod.ReliableOrdered);
         }
         internal void TextureChanged(CleanableObject target)
         {
-            if (!Connected || _net.Role != Role.Host) return;
+            if (!Connected) return;
+            if (_net.Role == Role.Client)
+            {
+                if (!InteractionContext.Suppressed && target != null && _byTarget.TryGetValue(target, out var clientSurface))
+                    clientSurface.Png = null;
+                return;
+            }
+            if (_net.Role != Role.Host) return;
             var surface = Bind(target);
             if (surface == null) return;
             surface.NeedsCapture = true;
@@ -298,12 +311,20 @@ namespace SailwindCoop.Sync
         }
         private bool Eligible(Surface surface, DirtStateMsg msg) => unchecked((int)(msg.Revision - surface.Gate.Version)) >= 0 &&
             (!surface.Gate.Pending || (msg.Requester == _net.MyNetId && msg.RequestId == surface.Gate.PendingRequest));
+        private static bool ByteArraysEqual(byte[] a, byte[] b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null || a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+
         private bool Apply(Surface surface, DirtStateMsg msg, byte[] png)
         {
             if (!Eligible(surface, msg)) return true; // Finished obsolete transfer cannot replace prediction.
             if (surface.Target == null || ItemComponents.Read<Material>(surface.Target, "dirtMaterial") == null ||
                 !DirtPainter.HasTexture(surface.Target)) return false;
-            if (!DirtPainter.Capture(surface.Target).SequenceEqual(png))
+            if (!ByteArraysEqual(surface.Png, png))
             {
                 var texture = DirtPainter.Decode(png);
                 try { using (InteractionContext.Begin(InteractionSource.RemoteApply)) surface.Target.ApplyNewDirtTexture(texture); texture = null; }

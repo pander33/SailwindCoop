@@ -14,13 +14,16 @@ using SailwindCoop.Sync;
 using UnityEngine;
 namespace UnityEngine {
  public static class Time { public static float unscaledTime; }
+ public struct Vector3 { public float x,y,z; public float sqrMagnitude => x*x+y*y+z*z; public static Vector3 operator -(Vector3 a, Vector3 b) => new Vector3 { x=a.x-b.x, y=a.y-b.y, z=a.z-b.z }; }
+ public struct Quaternion { public static float Angle(Quaternion a, Quaternion b) => 0f; }
  public class Collider { public ShipItem Item; public T GetComponent<T>() where T:class=>Item as T; }
  public class Transform { public PurchasableBoat Purchase; public T GetComponentInParent<T>() where T:class=>Purchase as T; public bool IsChildOf(Transform root)=>ReferenceEquals(this,root); }
 }
 public class PurchasableBoat { public SaveableObject Save; public T GetComponent<T>() where T:class=>Save as T; }
 public class SaveableObject { public bool extraSetting; }
 public class Port { public static Port[] ports; public static int Lookups; public IslandMarket Market; public T GetComponent<T>() where T:class { Lookups++; return Market as T; } }
-public class IslandMarket { public float[] currentSupply; public float goodsSoftCapOverride,supplyPurchaseLimit; public PriceReport[] knownPrices; }
+public class IslandMarket { public float[] currentSupply; public float goodsSoftCapOverride,supplyPurchaseLimit; public PriceReport[] knownPrices; public int debugTotalGoodsTraded; public void UpdateSelfPriceReportForPlayer() {} }
+public class EconomyUI { public static EconomyUI instance; public void RefreshPage() {} }
 public class PriceReport { public bool approved; public int day; }
 public class DebugMarketTracker { public static DebugMarketTracker instance=new DebugMarketTracker(); public static float goodsAmountSoftCap=100; public float positivePriceMult=1,negativePriceMult=1; }
 public class ShipItem { public SaveablePrefab Save; public T GetComponent<T>() where T:class => Save as T; }
@@ -40,9 +43,9 @@ namespace SailwindCoop {
 }
 namespace SailwindCoop.Net {
  public enum Role { Host,Client } public enum LinkState { Connected,Disconnected }
- [Flags] public enum ModFeatures { None=0,EconomyOverhaul=1,SharedMarkets=2 }
+ [Flags] public enum ModFeatures { None=0,EconomyOverhaul=1,SharedMarkets=2,BetterTradeBook=4,VirtualCrewTrade=8 }
  public class CoopNet {
- public class ClockStub { public long LocalTick=1000; public double OffsetMs; } public ClockStub Clock=new ClockStub();
+ public class ClockStub { public long LocalTick=1000; public double LocalTimeMs=1000.0; public double OffsetMs; } public ClockStub Clock=new ClockStub();
  public Role Role; public LinkState State; public List<object> Sent=new List<object>();
  public ModFeatures HostModFeatures=ModFeatures.EconomyOverhaul|ModFeatures.SharedMarkets;
  public ModFeatures PeerFeatures=ModFeatures.EconomyOverhaul|ModFeatures.SharedMarkets;
@@ -50,30 +53,36 @@ namespace SailwindCoop.Net {
  public uint PlayerNetIdForPeer(NetPeer p)=>1;
  public ModFeatures FeaturesOf(NetPeer p)=>PeerFeatures;
  public void SendToPlayer(uint id,object m,DeliveryMethod d){Sent.Add(m);} public void Broadcast(object m,DeliveryMethod d){Sent.Add(m);}
+ public void SendMod(object m,ModFeatures required,DeliveryMethod d){Sent.Add(m);}
  }
  public struct MarketPort { public short Port; public float Bonus; public float[] Supply; }
  public struct MarketEvent {}
  public struct MarketChange { public short Port,Good; public float Delta; }
+ public struct TradeMarketEffect { public short Port,Good; public float Supply; public int Traded; }
  public struct MissionEntry {}
- public class EconomyStateMsg { public uint AckSeq; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
+ public class EconomyStateMsg { public uint AckSeq; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
  public class EconomyDeltaMsg { public uint Seq; public MarketChange[] Changes=new MarketChange[0]; public double[] Cargo=new double[0],Shops=new double[0],Rates=new double[0]; }
  public class FinancedCargoMsg { public bool Enabled; public int[] InstanceIds=new int[0]; }
  public class OfficeStateMsg { public const int MaxBytes=65536; public byte[] Data; }
- public class BoatStateMsg { public ushort BoatIndex; public uint NetId; public long Tick; public object RealPos,Rot,RealVel; }
+ public class BoatStateMsg { public ushort BoatIndex; public uint NetId; public long Tick; public Vector3 RealPos,RealVel; public Quaternion Rot; }
 }
 namespace SailwindCoop.Sync {
  public static class BoatLocator { public static Transform Boat; public static bool IndicesAuthoritative=true;
  public static Transform FindByIndex(ushort id,out bool unowned){unowned=Boat?.Purchase?.Save?.extraSetting==false;return Boat;} public static int SceneIndexOf(ushort id)=>id; }
  public sealed partial class BoatSync {
+ private const float IdlePosEpsilon=0.02f, IdleRotEpsilonDeg=0.15f;
  private CoopNet _net;private HashSet<ushort> _warnedUnknown=new HashSet<ushort>();
  private Dictionary<ushort,ClientBoat> _clientBoats=new Dictionary<ushort,ClientBoat>();
  public BoatSync(CoopNet net){_net=net;} private bool InWorld()=>true;public int Tracked=>_clientBoats.Count;
- public class PoseSpy { public void Observe(long a,long b,long c){} public void Push(long a,object b,object c,object d){} }
- public class ClientBoat { public Transform Boat;public PoseSpy Playback=new PoseSpy(),Net=new PoseSpy(); }
+ public class PoseSpy { public void Observe(long a,double b,double c){} public void ObserveIdle(long a,double b,double c){} public void Push(long a,Vector3 b,Quaternion c,Vector3 d){} }
+ public class ClientBoat { public Transform Boat;public PoseSpy Playback=new PoseSpy(),Net=new PoseSpy();public Vector3 LastRecvPos;public Quaternion LastRecvRot;public long LastRecvTick;public bool HaveRecvPose; }
  private ClientBoat EnsureClientBoat(ushort id,uint netId,Transform boat){ClientBoat c;if(!_clientBoats.TryGetValue(id,out c))_clientBoats[id]=c=new ClientBoat{Boat=boat};return c;}
  private void RestoreClientBoat(ClientBoat c){}
  }
- public class ItemSync { public static ItemSync Instance=new ItemSync();public int Forwarded;public bool ForwardUnseal(ShipItemCrate item){Forwarded++;return true;} }
+ public class CargoTradeEntry { public TradeMarketEffect[] Market=new TradeMarketEffect[0]; public EconomyDeltaMsg Overhaul; }
+ public static class CoopProfile { public static class CargoTrades { public static readonly List<CargoTradeEntry> Pending=new List<CargoTradeEntry>(); } }
+ internal static class BetterTradeBookCompat { internal static bool Ready; }
+ public class ItemSync { public static ItemSync Instance=new ItemSync();public int Forwarded;public bool ForwardUnseal(ShipItemCrate item){Forwarded++;return true;} public bool OverlayCargoTrade(CargoTradeEntry e)=>false; }
  public static partial class ItemPatches { private static void WarnPatch(string s){throw new Exception(s);}public static bool Forward(ShipItemCrate item,bool run)=>PreUnseal(item,run); }
  internal static partial class EconomyOverhaulCompat {
  private static bool IsClient=>true;

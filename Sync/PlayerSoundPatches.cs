@@ -15,9 +15,25 @@ namespace SailwindCoop.Sync
     {
         private const float LoopKeepaliveSec = 3.5f;
         private const float BroomSweepMinIntervalSec = 0.35f;
+        private static readonly AccessTools.FieldRef<MouthCol, AudioSource> EatAudioRef = InitSoundFieldRef<MouthCol, AudioSource>("eatAudio");
+        private static readonly AccessTools.FieldRef<StoveFuelTrigger, int> StoveCurrentFuelRef = InitSoundFieldRef<StoveFuelTrigger, int>("currentFuel");
+        private static readonly AccessTools.FieldRef<MissionListUI, bool> MissionListActiveRef = InitSoundFieldRef<MissionListUI, bool>("UIActive");
+        private static readonly AccessTools.FieldRef<MissionListUI, PortDude> MissionPortDudeRef = InitSoundFieldRef<MissionListUI, PortDude>("currentPortDude");
+        private static readonly AccessTools.FieldRef<EconomyUI, bool> EconomyUiActiveRef = InitSoundFieldRef<EconomyUI, bool>("uiActive");
+        private static readonly AccessTools.FieldRef<ShipItemOar, bool> OarIsRowingRef = InitSoundFieldRef<ShipItemOar, bool>("isRowing");
+        private static readonly AccessTools.FieldRef<ShipItemOar, float> OarRowProgressRef = InitSoundFieldRef<ShipItemOar, float>("rowProgress");
+        private static readonly AccessTools.FieldRef<ShipItemHammer, bool> HammerSwingingBackRef = InitSoundFieldRef<ShipItemHammer, bool>("swingingBack");
+
+        private static AccessTools.FieldRef<T, TField> InitSoundFieldRef<T, TField>(string name)
+        {
+            try { return AccessTools.FieldRefAccess<T, TField>(name); }
+            catch { return null; }
+        }
+
         private static readonly FieldInfo EatAudioField = AccessTools.Field(typeof(MouthCol), "eatAudio");
         private static readonly Type AxeType = typeof(ShipItem).Assembly.GetType("ShipItemAxe");
         private static readonly FieldInfo AxeSwingingBackField = AxeType != null ? AccessTools.Field(AxeType, "swingingBack") : null;
+        private static readonly Func<ShipItem, bool> AxeSwingingBackGetter = InitAxeSwingingBackGetter();
         private static readonly FieldInfo StoveCurrentFuelField = AccessTools.Field(typeof(StoveFuelTrigger), "currentFuel");
         private static readonly FieldInfo MissionListActiveField = AccessTools.Field(typeof(MissionListUI), "UIActive");
         private static readonly FieldInfo MissionPortDudeField = AccessTools.Field(typeof(MissionListUI), "currentPortDude");
@@ -25,6 +41,19 @@ namespace SailwindCoop.Sync
         private static readonly FieldInfo OarIsRowingField = AccessTools.Field(typeof(ShipItemOar), "isRowing");
         private static readonly FieldInfo OarRowProgressField = AccessTools.Field(typeof(ShipItemOar), "rowProgress");
         private static readonly FieldInfo HammerSwingingBackField = AccessTools.Field(typeof(ShipItemHammer), "swingingBack");
+
+        private static Func<ShipItem, bool> InitAxeSwingingBackGetter()
+        {
+            if (AxeType == null || AxeSwingingBackField == null) return null;
+            try
+            {
+                var p = System.Linq.Expressions.Expression.Parameter(typeof(ShipItem), "item");
+                var cast = System.Linq.Expressions.Expression.Convert(p, AxeType);
+                var field = System.Linq.Expressions.Expression.Field(cast, AxeSwingingBackField);
+                return System.Linq.Expressions.Expression.Lambda<Func<ShipItem, bool>>(field, p).Compile();
+            }
+            catch { return null; }
+        }
         private static bool _wasEating;
         private static float _nextEatKeepaliveAt;
         private static bool _mouthUpdateWarned;
@@ -118,7 +147,7 @@ namespace SailwindCoop.Sync
                 new[] { typeof(ShipItem), typeof(PickupableItem), typeof(int) }, postfixName: nameof(PostMapCamEnable));
             TryPatch(harmony, hooks, typeof(MapTableCamera), "DisableMapCam", Type.EmptyTypes,
                 prefixName: nameof(PreMapCamDisable), postfixName: nameof(PostMapCamDisable));
-            PatchHealth.Report("PlayerSounds", hooks);
+            PatchHealth.Report("Player sounds", hooks);
             Plugin.Logger.LogInfo("[PlayerSoundPatches] " + hooks.Detail);
         }
 
@@ -184,8 +213,8 @@ namespace SailwindCoop.Sync
                     _wasEating = false;
                     return;
                 }
-                if (EatAudioField == null) return;
-                var eatAudio = EatAudioField.GetValue(__instance) as AudioSource;
+                if (EatAudioRef == null && EatAudioField == null) return;
+                var eatAudio = EatAudioRef != null ? EatAudioRef(__instance) : EatAudioField.GetValue(__instance) as AudioSource;
                 bool eating = eatAudio != null && eatAudio.isPlaying;
                 float now = Time.unscaledTime;
                 if (!eating)
@@ -275,8 +304,11 @@ namespace SailwindCoop.Sync
             __state = false;
             try
             {
-                if (__instance != null && AxeSwingingBackField != null)
-                    __state = (bool)AxeSwingingBackField.GetValue(__instance);
+                if (__instance != null)
+                {
+                    if (AxeSwingingBackGetter != null) __state = AxeSwingingBackGetter(__instance);
+                    else if (AxeSwingingBackField != null) __state = (bool)AxeSwingingBackField.GetValue(__instance);
+                }
             }
             catch (Exception e) { WarnPatch("[PlayerSoundPatches] PreAxeAltHeld: " + e.Message); }
         }
@@ -286,9 +318,10 @@ namespace SailwindCoop.Sync
             try
             {
                 if (__instance == null || !__instance.sold || __instance.held == null ||
-                    AxeSwingingBackField == null || InteractionContext.Suppressed || !InteractionContext.HasInput)
+                    (AxeSwingingBackGetter == null && AxeSwingingBackField == null) ||
+                    InteractionContext.Suppressed || !InteractionContext.HasInput)
                     return;
-                bool cur = (bool)AxeSwingingBackField.GetValue(__instance);
+                bool cur = AxeSwingingBackGetter != null ? AxeSwingingBackGetter(__instance) : (bool)AxeSwingingBackField.GetValue(__instance);
                 if (cur && !__state)
                     PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.AxeSwing);
             }
@@ -378,8 +411,11 @@ namespace SailwindCoop.Sync
             __state = -1;
             try
             {
-                if (__instance != null && StoveCurrentFuelField != null)
-                    __state = (int)StoveCurrentFuelField.GetValue(__instance);
+                if (__instance != null)
+                {
+                    if (StoveCurrentFuelRef != null) __state = StoveCurrentFuelRef(__instance);
+                    else if (StoveCurrentFuelField != null) __state = (int)StoveCurrentFuelField.GetValue(__instance);
+                }
             }
             catch (Exception e) { WarnPatch("[PlayerSoundPatches] PreInsertFuel: " + e.Message); }
         }
@@ -388,12 +424,12 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (__instance == null || __state < 0 || StoveCurrentFuelField == null ||
+                if (__instance == null || __state < 0 || (StoveCurrentFuelRef == null && StoveCurrentFuelField == null) ||
                     CoopBehaviour.Instance?.PlayingCoop != true || GameState.justStarted || InteractionContext.Suppressed)
                     return;
                 if (PlayerActionSoundSync.Instance?.WasRecentlyHeldLocally(__0) != true)
                     return;
-                int after = (int)StoveCurrentFuelField.GetValue(__instance);
+                int after = StoveCurrentFuelRef != null ? StoveCurrentFuelRef(__instance) : (int)StoveCurrentFuelField.GetValue(__instance);
                 if (after > __state)
                     PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.LightSpark, 0, 2);
             }
@@ -467,8 +503,11 @@ namespace SailwindCoop.Sync
             __state = false;
             try
             {
-                if (__instance != null && MissionListActiveField != null)
-                    __state = (bool)MissionListActiveField.GetValue(__instance);
+                if (__instance != null)
+                {
+                    if (MissionListActiveRef != null) __state = MissionListActiveRef(__instance);
+                    else if (MissionListActiveField != null) __state = (bool)MissionListActiveField.GetValue(__instance);
+                }
             }
             catch (Exception e) { WarnPatch("[PlayerSoundPatches] PreMissionWasOpen: " + e.Message); }
         }
@@ -478,8 +517,11 @@ namespace SailwindCoop.Sync
             __state = false;
             try
             {
-                if (__instance != null && MissionPortDudeField != null)
-                    __state = MissionPortDudeField.GetValue(__instance) != null;
+                if (__instance != null)
+                {
+                    if (MissionPortDudeRef != null) __state = MissionPortDudeRef(__instance) != null;
+                    else if (MissionPortDudeField != null) __state = MissionPortDudeField.GetValue(__instance) != null;
+                }
             }
             catch (Exception e) { WarnPatch("[PlayerSoundPatches] PrePortMissionWasOpen: " + e.Message); }
         }
@@ -489,8 +531,11 @@ namespace SailwindCoop.Sync
             __state = false;
             try
             {
-                if (__instance != null && EconomyUiActiveField != null)
-                    __state = (bool)EconomyUiActiveField.GetValue(__instance);
+                if (__instance != null)
+                {
+                    if (EconomyUiActiveRef != null) __state = EconomyUiActiveRef(__instance);
+                    else if (EconomyUiActiveField != null) __state = (bool)EconomyUiActiveField.GetValue(__instance);
+                }
             }
             catch (Exception e) { WarnPatch("[PlayerSoundPatches] PreEconomyWasOpen: " + e.Message); }
         }
@@ -557,10 +602,10 @@ namespace SailwindCoop.Sync
                 PlayerActionAudioCatalog.CacheOarClip(__instance);
                 if (InteractionContext.Suppressed || !InteractionContext.HasInput) return;
 
-                bool isRowing = OarIsRowingField != null && (bool)OarIsRowingField.GetValue(__instance);
+                bool isRowing = OarIsRowingRef != null ? OarIsRowingRef(__instance) : (OarIsRowingField != null && (bool)OarIsRowingField.GetValue(__instance));
                 if (!isRowing) return;
 
-                float progress = OarRowProgressField != null ? (float)OarRowProgressField.GetValue(__instance) : 0f;
+                float progress = OarRowProgressRef != null ? OarRowProgressRef(__instance) : (OarRowProgressField != null ? (float)OarRowProgressField.GetValue(__instance) : 0f);
                 float now = Time.unscaledTime;
                 bool newStroke = !ReferenceEquals(_lastOarInstance, __instance) || progress < _lastOarRowProgress - 0.05f;
                 if (newStroke || _lastOarRowAt < 0f || now - _lastOarRowAt >= 0.75f)
@@ -578,7 +623,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                __state = __instance != null && HammerSwingingBackField != null && (bool)HammerSwingingBackField.GetValue(__instance);
+                __state = __instance != null && (HammerSwingingBackRef != null ? HammerSwingingBackRef(__instance) : (HammerSwingingBackField != null && (bool)HammerSwingingBackField.GetValue(__instance)));
             }
             catch (Exception) { __state = false; }
         }
@@ -588,7 +633,7 @@ namespace SailwindCoop.Sync
             try
             {
                 if (__state || __instance == null || InteractionContext.Suppressed || !InteractionContext.HasInput) return;
-                if (HammerSwingingBackField != null && (bool)HammerSwingingBackField.GetValue(__instance))
+                if (HammerSwingingBackRef != null ? HammerSwingingBackRef(__instance) : (HammerSwingingBackField != null && (bool)HammerSwingingBackField.GetValue(__instance)))
                     PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.HammerTap, 0, 0);
             }
             catch (Exception e) { WarnPatch("[PlayerSoundPatches] PostHammerAltHeld: " + e.Message); }
@@ -596,7 +641,8 @@ namespace SailwindCoop.Sync
 
         private static void PreHammerNailItem(ShipItem item, ref bool __state)
         {
-            __state = item == null || item.nailed;
+            try { __state = item == null || item.nailed; }
+            catch (Exception) { __state = true; }
         }
 
         private static void PostHammerNailItem(ShipItem item, bool __state)
@@ -635,7 +681,8 @@ namespace SailwindCoop.Sync
 
         private static void PreHullOakum(PickupableItem heldItem, ref float __state)
         {
-            __state = heldItem is ShipItemOakum oakum ? oakum.amount : -1f;
+            try { __state = heldItem is ShipItemOakum oakum ? oakum.amount : -1f; }
+            catch (Exception) { __state = -1f; }
         }
 
         private static void PostHullOakum(PickupableItem heldItem, float __state)
@@ -651,7 +698,8 @@ namespace SailwindCoop.Sync
 
         private static void PreOakumActivate(ShipItemOakum __instance, ref float __state)
         {
-            __state = __instance != null ? __instance.amount : -1f;
+            try { __state = __instance != null ? __instance.amount : -1f; }
+            catch (Exception) { __state = -1f; }
         }
 
         private static void PostOakumActivate(ShipItemOakum __instance, float __state)
@@ -668,9 +716,13 @@ namespace SailwindCoop.Sync
         private static void PreRatlinesActivate(ref MoveStartState __state)
         {
             __state = default;
-            if (Refs.ovrController == null) return;
-            __state.Valid = true;
-            __state.Position = Refs.ovrController.transform.position;
+            try
+            {
+                if (Refs.ovrController == null) return;
+                __state.Valid = true;
+                __state.Position = Refs.ovrController.transform.position;
+            }
+            catch (Exception) { __state = default; }
         }
 
         private static void PostRatlinesActivate(MoveStartState __state)
@@ -723,7 +775,8 @@ namespace SailwindCoop.Sync
 
         private static void PreMapCamDisable(ref bool __state)
         {
-            __state = MapTableCamera.instance != null && MapTableCamera.instance.currentMap != null;
+            try { __state = MapTableCamera.instance != null && MapTableCamera.instance.currentMap != null; }
+            catch (Exception) { __state = false; }
         }
 
         private static void PostMapCamDisable(bool __state)

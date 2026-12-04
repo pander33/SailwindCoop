@@ -52,6 +52,20 @@ namespace SailwindCoop.Sync
             internal Renderer StylusRenderer;
         }
 
+        private static readonly AccessTools.FieldRef<MapTableCamera, bool> MapTrackMouseRef = InitChartFieldRef<MapTableCamera, bool>("trackMouse");
+        private static readonly AccessTools.FieldRef<MapTableCamera, bool> MapProtActiveRef = InitChartFieldRef<MapTableCamera, bool>("protActive");
+        private static readonly AccessTools.FieldRef<MapChart, bool> ChartDrawingLineRef = InitChartFieldRef<MapChart, bool>("drawingLine");
+        private static readonly AccessTools.FieldRef<MapChart, ChartLine> ChartCurrentLineRef = InitChartFieldRef<MapChart, ChartLine>("currentLine");
+        private static readonly AccessTools.FieldRef<MapChart, Transform> ChartOriginalParentRef = InitChartFieldRef<MapChart, Transform>("originalParent");
+        private static readonly AccessTools.FieldRef<MapChart, Vector3> ChartOriginalLocalPosRef = InitChartFieldRef<MapChart, Vector3>("originalLocalPos");
+        private static readonly AccessTools.FieldRef<MapChart, Quaternion> ChartOriginalLocalRotRef = InitChartFieldRef<MapChart, Quaternion>("originalLocalRot");
+
+        private static AccessTools.FieldRef<T, TField> InitChartFieldRef<T, TField>(string name)
+        {
+            try { return AccessTools.FieldRefAccess<T, TField>(name); }
+            catch { return null; }
+        }
+
         private static readonly FieldInfo MapTrackMouseField = AccessTools.Field(typeof(MapTableCamera), "trackMouse");
         private static readonly FieldInfo MapProtActiveField = AccessTools.Field(typeof(MapTableCamera), "protActive");
         private static readonly FieldInfo ChartDrawingLineField = AccessTools.Field(typeof(MapChart), "drawingLine");
@@ -391,7 +405,7 @@ namespace SailwindCoop.Sync
             Bind(chart);
             byte flags = ChartCursorMsg.Active;
             if (camUi.currentLineColor > 0) flags |= ChartCursorMsg.ToolQuill;
-            else if (MapProtActiveField != null && (bool)MapProtActiveField.GetValue(camUi)) flags |= ChartCursorMsg.ToolProtractor;
+            else if (MapProtActiveRef != null ? MapProtActiveRef(camUi) : (MapProtActiveField != null && (bool)MapProtActiveField.GetValue(camUi))) flags |= ChartCursorMsg.ToolProtractor;
 
             Vector2 pos = _lastCursorPos;
             if (TryRaycastLocalChart(camUi, chart, out Vector2 hitPos))
@@ -401,9 +415,13 @@ namespace SailwindCoop.Sync
             }
 
             Vector2 start = Vector2.zero;
-            if (ChartDrawingLineField != null && ChartCurrentLineField != null &&
-                (bool)ChartDrawingLineField.GetValue(chart) &&
-                ChartCurrentLineField.GetValue(chart) is ChartLine line && line.color > 0)
+            bool drawing = ChartDrawingLineRef != null
+                ? ChartDrawingLineRef(chart)
+                : (ChartDrawingLineField != null && (bool)ChartDrawingLineField.GetValue(chart));
+            ChartLine line = ChartCurrentLineRef != null
+                ? ChartCurrentLineRef(chart)
+                : (ChartCurrentLineField != null ? ChartCurrentLineField.GetValue(chart) as ChartLine : null);
+            if (drawing && line != null && line.color > 0)
             {
                 flags |= ChartCursorMsg.DrawingPreview;
                 start = new Vector2(Mathf.Clamp(line.startX, -2f, 2f), Mathf.Clamp(line.startY, -2f, 2f));
@@ -463,7 +481,9 @@ namespace SailwindCoop.Sync
             if (camUi == null || camUi.cam == null || chart == null) return false;
             try
             {
-                bool trackMouse = MapTrackMouseField == null || (bool)MapTrackMouseField.GetValue(camUi);
+                bool trackMouse = MapTrackMouseRef != null
+                    ? MapTrackMouseRef(camUi)
+                    : (MapTrackMouseField == null || (bool)MapTrackMouseField.GetValue(camUi));
                 Ray ray = !trackMouse && camUi.controllerPointer != null
                     ? camUi.cam.ScreenPointToRay(camUi.cam.WorldToScreenPoint(camUi.controllerPointer.position))
                     : camUi.cam.ScreenPointToRay(Input.mousePosition);
@@ -590,7 +610,9 @@ namespace SailwindCoop.Sync
             if (chart == null) return null;
             try
             {
-                var orig = ChartOriginalParentField != null ? ChartOriginalParentField.GetValue(chart) as Transform : null;
+                var orig = ChartOriginalParentRef != null
+                    ? ChartOriginalParentRef(chart)
+                    : (ChartOriginalParentField != null ? ChartOriginalParentField.GetValue(chart) as Transform : null);
                 if (orig != null) return orig.GetComponent<ShipItemFoldable>();
             }
             catch { }
@@ -601,11 +623,17 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                var origParent = ChartOriginalParentField != null ? ChartOriginalParentField.GetValue(chart) as Transform : null;
+                var origParent = ChartOriginalParentRef != null
+                    ? ChartOriginalParentRef(chart)
+                    : (ChartOriginalParentField != null ? ChartOriginalParentField.GetValue(chart) as Transform : null);
                 if (origParent != null && MapTableCamera.instance != null && MapTableCamera.instance.currentMap != null)
                 {
-                    Vector3 pos = ChartOriginalLocalPosField != null ? (Vector3)ChartOriginalLocalPosField.GetValue(chart) : Vector3.zero;
-                    Quaternion rot = ChartOriginalLocalRotField != null ? (Quaternion)ChartOriginalLocalRotField.GetValue(chart) : Quaternion.identity;
+                    Vector3 pos = ChartOriginalLocalPosRef != null
+                        ? ChartOriginalLocalPosRef(chart)
+                        : (ChartOriginalLocalPosField != null ? (Vector3)ChartOriginalLocalPosField.GetValue(chart) : Vector3.zero);
+                    Quaternion rot = ChartOriginalLocalRotRef != null
+                        ? ChartOriginalLocalRotRef(chart)
+                        : (ChartOriginalLocalRotField != null ? (Quaternion)ChartOriginalLocalRotField.GetValue(chart) : Quaternion.identity);
                     Vector3 scaled = Vector3.Scale(chartLocal, chart.transform.lossyScale);
                     return origParent.TransformPoint(pos) + (origParent.rotation * rot) * scaled;
                 }

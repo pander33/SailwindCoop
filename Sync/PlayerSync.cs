@@ -881,8 +881,21 @@ namespace SailwindCoop.Sync
         private PlayerCrouching _localCrouching;
         private bool _lastLocalCrouch;
         private float _lastLocalCrouchHeight;
+        private readonly PlayerStateMsg _outboundPose = new PlayerStateMsg();
+        private static readonly RaycastHit[] _surfaceHits = new RaycastHit[128];
+        private static readonly int AnimSpeedHash = Animator.StringToHash("Speed");
+        private static readonly int AnimTurnHash = Animator.StringToHash("Turn");
+        private static readonly int AnimCrouchHash = Animator.StringToHash("Crouch");
+        private static readonly int AnimIsCrouchingHash = Animator.StringToHash("IsCrouching");
+        private static readonly HarmonyLib.AccessTools.FieldRef<PlayerCrouching, bool> RefCrouching = InitCrouchingRef();
         private static readonly FieldInfo CrouchingField =
             typeof(PlayerCrouching).GetField("crouching", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static HarmonyLib.AccessTools.FieldRef<PlayerCrouching, bool> InitCrouchingRef()
+        {
+            try { return HarmonyLib.AccessTools.FieldRefAccess<PlayerCrouching, bool>("crouching"); }
+            catch { return null; }
+        }
 
         public float InterpDelayMs = 100f;
         public int SnapshotHz = 20;
@@ -1231,30 +1244,29 @@ namespace SailwindCoop.Sync
                     _emote = EmoteId.None;
             }
 
-            _net.Broadcast(new PlayerStateMsg
-            {
-                NetId = _net.MyNetId,
-                Tick = tick,
-                Frame = frame,
-                BoatIndex = boatIndex,
-                Pos = pos,
-                Rot = rot,
-                HeadRot = headRot,
-                Vel = vel,
-                Crouch = _lastLocalCrouch,
-                HasLocalAnim = hasLocalAnim,
-                MoveSpeed = moveSpeed,
-                TurnRate = turnRate,
-                Hands = hands,
-                SitFlags = sitFlags,
-                HandR = handR,
-                HandL = handL,
-                LieHead = lieHead,
-                LieDir = lieDir,
-                Emote = (byte)_emote,
-                EmoteTick = _emote != EmoteId.None ? _emoteTick : 0L,
-                Alcohol = GameState.playing ? (byte)Mathf.Clamp(Mathf.RoundToInt(PlayerNeeds.alcohol), 0, 100) : (byte)0,
-            }, LiteNetLib.DeliveryMethod.Unreliable);
+            var msg = _outboundPose;
+            msg.NetId = _net.MyNetId;
+            msg.Tick = tick;
+            msg.Frame = frame;
+            msg.BoatIndex = boatIndex;
+            msg.Pos = pos;
+            msg.Rot = rot;
+            msg.HeadRot = headRot;
+            msg.Vel = vel;
+            msg.Crouch = _lastLocalCrouch;
+            msg.HasLocalAnim = hasLocalAnim;
+            msg.MoveSpeed = moveSpeed;
+            msg.TurnRate = turnRate;
+            msg.Hands = hands;
+            msg.SitFlags = sitFlags;
+            msg.HandR = handR;
+            msg.HandL = handL;
+            msg.LieHead = lieHead;
+            msg.LieDir = lieDir;
+            msg.Emote = (byte)_emote;
+            msg.EmoteTick = _emote != EmoteId.None ? _emoteTick : 0L;
+            msg.Alcohol = GameState.playing ? (byte)Mathf.Clamp(Mathf.RoundToInt(PlayerNeeds.alcohol), 0, 100) : (byte)0;
+            _net.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);
         }
 
         /// <summary>
@@ -2175,30 +2187,30 @@ namespace SailwindCoop.Sync
             try
             {
                 Vector3 origin = _localPlayer.position + Vector3.up * 0.25f;
-                var hits = Physics.RaycastAll(origin, Vector3.down, range, ~0, QueryTriggerInteraction.Ignore);
-                if (hits == null || hits.Length == 0) return 0;
+                int hitCount = Physics.RaycastNonAlloc(origin, Vector3.down, _surfaceHits, range, ~0, QueryTriggerInteraction.Ignore);
+                RaycastHit[] hits = hitCount >= _surfaceHits.Length
+                    ? Physics.RaycastAll(origin, Vector3.down, range, ~0, QueryTriggerInteraction.Ignore)
+                    : _surfaceHits;
+                if (hits != _surfaceHits) hitCount = hits != null ? hits.Length : 0;
+                if (hitCount <= 0) return 0;
 
-                for (int i = 0; i < hits.Length - 1; i++)
+                float bestDist = float.MaxValue;
+                Collider bestCol = null;
+                for (int i = 0; i < hitCount; i++)
                 {
-                    for (int j = i + 1; j < hits.Length; j++)
-                    {
-                        if (hits[j].distance < hits[i].distance)
-                        {
-                            var tmp = hits[i];
-                            hits[i] = hits[j];
-                            hits[j] = tmp;
-                        }
-                    }
-                }
-
-                for (int i = 0; i < hits.Length; i++)
-                {
-                    var col = hits[i].collider;
+                    var hit = hits[i];
+                    var col = hit.collider;
                     if (col == null || col.isTrigger) continue;
+                    if (hit.distance >= bestDist) continue;
                     if (col.transform == _localPlayer || col.transform.IsChildOf(_localPlayer)) continue;
                     if (col.GetComponentInParent<PickupableItem>() != null) continue;
-                    ground = col;
-                    deck = SurfaceHull(col.transform, boat);
+                    bestDist = hit.distance;
+                    bestCol = col;
+                }
+                if (bestCol != null)
+                {
+                    ground = bestCol;
+                    deck = SurfaceHull(bestCol.transform, boat);
                     return deck != null ? 1 : -1;
                 }
             }
@@ -2420,11 +2432,11 @@ namespace SailwindCoop.Sync
             a.AnimTurn = Mathf.Lerp(a.AnimTurn, a.Sitting ? 0f : a.AnimTargetTurn, 1f - Mathf.Exp(-10f * dt));
             a.AnimCrouch = Mathf.Lerp(a.AnimCrouch, targetCrouch, 1f - Mathf.Exp(-12f * dt));
 
-            if (a.HasSpeedParam) a.Animator.SetFloat("Speed", a.AnimSpeed);
-            if (a.HasTurnParam) a.Animator.SetFloat("Turn", a.AnimTurn);
-            if (a.HasCrouchFloatParam) a.Animator.SetFloat("Crouch", a.AnimCrouch);
-            if (a.HasCrouchBoolParam) a.Animator.SetBool("Crouch", targetCrouch > 0.5f);
-            if (a.HasIsCrouchingParam) a.Animator.SetBool("IsCrouching", targetCrouch > 0.5f);
+            if (a.HasSpeedParam) a.Animator.SetFloat(AnimSpeedHash, a.AnimSpeed);
+            if (a.HasTurnParam) a.Animator.SetFloat(AnimTurnHash, a.AnimTurn);
+            if (a.HasCrouchFloatParam) a.Animator.SetFloat(AnimCrouchHash, a.AnimCrouch);
+            if (a.HasCrouchBoolParam) a.Animator.SetBool(AnimCrouchHash, targetCrouch > 0.5f);
+            if (a.HasIsCrouchingParam) a.Animator.SetBool(AnimIsCrouchingHash, targetCrouch > 0.5f);
         }
 
         private void UpdateAnimatorTargets(RemoteAvatar a, PlayerStateMsg msg)
@@ -2507,6 +2519,11 @@ namespace SailwindCoop.Sync
                 if (_localCrouching == null) return false;
 
                 _lastLocalCrouchHeight = _localCrouching.GetCurrentHeadHeight();
+                if (RefCrouching != null)
+                {
+                    bool crouching = RefCrouching(_localCrouching);
+                    return crouching || (_lastLocalCrouchHeight > 0.001f && _lastLocalCrouchHeight < 0.6f);
+                }
                 if (CrouchingField != null)
                 {
                     bool crouching = (bool)CrouchingField.GetValue(_localCrouching);

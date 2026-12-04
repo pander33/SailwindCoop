@@ -164,6 +164,24 @@ namespace SailwindCoop.Sync
             if (!sound.isPlaying) sound.Play();
         }
 
+        public static void ClearRemoteActor(uint actor)
+        {
+            if (actor == 0 || _remote.Count == 0) return;
+            _scratch.Clear();
+            foreach (var kvp in _remote)
+                if (kvp.Value.Actor == actor) _scratch.Add(kvp.Key);
+            foreach (var item in _scratch)
+            {
+                if (item != null)
+                {
+                    var sound = item.GetComponent<AudioSource>();
+                    if (sound != null && sound.isPlaying) sound.Stop();
+                }
+                _remote.Remove(item);
+            }
+            _scratch.Clear();
+        }
+
         /// <summary>Drops blows whose horn is gone, came into our hands, or is no longer in a crewmate's hands.</summary>
         public static void Tick()
         {
@@ -177,7 +195,15 @@ namespace SailwindCoop.Sync
                 bool carried = ItemSync.Instance?.HeldByRemotePlayer(kvp.Key, kvp.Value.Actor) == true;
                 if (!carried && Time.unscaledTime - kvp.Value.Since > BlowGrace) _scratch.Add(kvp.Key);
             }
-            foreach (var item in _scratch) _remote.Remove(item);
+            foreach (var item in _scratch)
+            {
+                if (item != null)
+                {
+                    var sound = item.GetComponent<AudioSource>();
+                    if (sound != null && sound.isPlaying) sound.Stop();
+                }
+                _remote.Remove(item);
+            }
             _scratch.Clear();
         }
 

@@ -1370,6 +1370,106 @@ internal static class Program
                 Assert(Math.Abs(WinchCrank.Fold(many.Angle - 50000f)) < 0.01f, "folding whole turns lost the rotation: " + many.Angle);
             });
             SocialAndConnectTests.Run(Test, Assert, dir);
+            Test("compiled plugin DLL is up to date with project sources", VerifyPluginFreshness);
+            Test("installed game contains all hot-path reflected fields and methods", VerifyGameReflectionTargets);
+            Test("WorldOwned parity covers StoveHeat and MugHeat across all 4 comparison/copy paths", () => {
+                var host = new ItemDetails
+                {
+                    HasStove = true, StoveHeat = 1.75f,
+                    HasMug = true, MugHeat = 0.85f,
+                };
+                var guest = new ItemDetails
+                {
+                    HasStove = true, StoveHeat = 0.1f,
+                    HasMug = true, MugHeat = 0.05f,
+                };
+                Assert(!host.Equals(guest, ageing: true), "Equals(ageing: true) ignored StoveHeat/MugHeat");
+                Assert(host.Equals(guest, ageing: false), "Equals(ageing: false) should ignore world-owned heats");
+                Assert(ItemAgeing.Heat(guest.StoveHeat, host.StoveHeat), "ItemAgeing.Heat missed StoveHeat step");
+                Assert(ItemAgeing.Heat(guest.MugHeat, host.MugHeat), "ItemAgeing.Heat missed MugHeat step");
+                guest.TakeWorldOwned(host);
+                Assert(guest.StoveHeat.Equals(host.StoveHeat), "TakeWorldOwned did not copy StoveHeat");
+                Assert(guest.MugHeat.Equals(host.MugHeat), "TakeWorldOwned did not copy MugHeat");
+                Assert(host.Equals(guest, ageing: true), "TakeWorldOwned left mismatch on world-owned fields");
+            });
+            Test("AtomicSaveFile.WriteWorld preserves primary and backups on replace failure and handles stress", () => {
+                string stressWorld = Path.Combine(dir, "stress-world.save");
+                Func<int, string> stressBackup = index => Path.Combine(dir, "stress-world_backup" + index + ".save");
+                File.WriteAllText(stressWorld, "world-0");
+                for (int i = 1; i <= 5; i++) File.WriteAllText(stressBackup(i), "backup-" + i);
+                // Lock backup(5) for read-only sharing (simulating AV/external lock during pre-replace rotation).
+                using (var lockStream = new FileStream(stressBackup(5), FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    ExpectFailure(() => AtomicSaveFile.WriteWorld(stressWorld, stressBackup, stream => {
+                        byte[] data = Encoding.UTF8.GetBytes("locked-b5-attempt");
+                        stream.Write(data, 0, data.Length);
+                    }));
+                }
+                Assert(File.ReadAllText(stressWorld) == "world-0", "locked backup(5) failure altered primary world");
+                for (int i = 1; i <= 5; i++)
+                    Assert(File.ReadAllText(stressBackup(i)) == "backup-" + i, "locked backup(5) failure altered backup " + i);
+                // Block backup(1) replacement with a directory to force backup step failure.
+                string b1 = stressBackup(1);
+                string savedB1 = File.ReadAllText(b1);
+                File.Delete(b1);
+                Directory.CreateDirectory(b1);
+                ExpectFailure(() => AtomicSaveFile.WriteWorld(stressWorld, stressBackup, stream => {
+                    byte[] data = Encoding.UTF8.GetBytes("corrupt-attempt");
+                    stream.Write(data, 0, data.Length);
+                }));
+                Assert(File.ReadAllText(stressWorld) == "world-0", "failed WriteWorld altered primary world");
+                for (int i = 2; i <= 5; i++)
+                    Assert(File.ReadAllText(stressBackup(i)) == "backup-" + i, "failed WriteWorld altered backup " + i);
+                Directory.Delete(b1, true);
+                File.WriteAllText(b1, savedB1);
+                for (int iter = 1; iter <= 10; iter++)
+                {
+                    int current = iter;
+                    AtomicSaveFile.WriteWorld(stressWorld, stressBackup, stream => {
+                        byte[] data = Encoding.UTF8.GetBytes("world-" + current);
+                        stream.Write(data, 0, data.Length);
+                    });
+                }
+                Assert(File.ReadAllText(stressWorld) == "world-10", "stress world final primary mismatch");
+                Assert(File.ReadAllText(stressBackup(1)) == "world-9", "stress world backup 1 mismatch");
+                Assert(File.ReadAllText(stressBackup(5)) == "world-5", "stress world backup 5 mismatch");
+                Assert(Directory.GetFiles(dir, "*stress-world*.tmp").Length == 0, "stress WriteWorld leaked .tmp files");
+                Assert(Directory.GetFiles(dir, "*stress-world*.prev").Length == 0, "stress WriteWorld leaked .prev files");
+            });
+            Test("AutoReconnect refuses RemoteConnectionClose across casings", () => {
+                Assert(!AutoReconnectController.ShouldAutoReconnect(true, true, false, false, "", "Disconnected: RemoteConnectionClose"),
+                    "RemoteConnectionClose triggered reconnect");
+                Assert(!AutoReconnectController.ShouldAutoReconnect(true, true, false, false, "", "remoteconnectionclose"),
+                    "lowercase RemoteConnectionClose triggered reconnect");
+                Assert(AutoReconnectController.ShouldAutoReconnect(true, true, false, false, "", "Disconnected: Timeout"),
+                    "transient Timeout should allow reconnect");
+            });
+            Test("NetClock warmup snaps offset and RTT immediately to lowest RTT sample", () => {
+                var clock = new NetClock();
+                clock.OnReply(clientSendTick: 100, serverTick: 1000, now: 800); // rtt=700ms, offset=(1000+350)-800=550ms
+                Assert(Math.Abs(clock.OffsetMs - 550.0) < 0.01, "first sample offset wrong: " + clock.OffsetMs);
+                Assert(Math.Abs(clock.RttMs - 700.0) < 0.01, "first sample RttMs wrong: " + clock.RttMs);
+                clock.OnReply(clientSendTick: 900, serverTick: 1460, now: 910); // rtt=10ms, offset=(1460+5)-910=555ms
+                Assert(Math.Abs(clock.OffsetMs - 555.0) < 0.01, "warmup did not snap OffsetMs to lower RTT sample: " + clock.OffsetMs);
+                Assert(Math.Abs(clock.RttMs - 10.0) < 0.01, "warmup did not snap RttMs to lower RTT sample: " + clock.RttMs);
+                var zeroClock = new NetClock();
+                zeroClock.OnReply(clientSendTick: 500, serverTick: 1500, now: 500); // rtt=0ms, offset=1000ms
+                Assert(Math.Abs(zeroClock.OffsetMs - 1000.0) < 0.01 && Math.Abs(zeroClock.RttMs) < 0.01,
+                    "zero-RTT sample mismatch: offset=" + zeroClock.OffsetMs + ", rtt=" + zeroClock.RttMs);
+            });
+            Test("CoopNet has zero references to UnityEngine.Time", VerifyCoopNetUnityFreeClock);
+            Test("production reliable channel routing and actor cargo cleanup invariants are wired", VerifyReliableAndActorInvariants);
+            Test("OperationLedger enforces 1024 FIFO cap and evicts oldest entries", () => {
+                var ledger = new OperationLedger<string>();
+                for (int i = 1; i <= 1050; i++)
+                {
+                    Assert(ledger.TryBegin(1, (uint)i, "op-" + i, out _), "new key rejected at " + i);
+                }
+                for (int i = 1; i <= 26; i++)
+                    Assert(!ledger.TryGet(1, (uint)i, out _), "oldest entry " + i + " was not evicted");
+                for (int i = 27; i <= 1050; i++)
+                    Assert(ledger.TryGet(1, (uint)i, out string val) && val == "op-" + i, "retained entry " + i + " lost");
+            });
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");
@@ -1494,6 +1594,137 @@ internal static class Program
             Assert(ItemActionCatalog.Routes.Any(r => r.Input.TypeName == "ShipItemElixir" && r.Domain == "Item results") &&
                 ItemActionCatalog.Routes.Any(r => r.Input.TypeName == "ShipItemCrate" && r.Domain == "Local"),
                 "personal effect must use result domain; crate UI stays local");
+        }
+    }
+
+    private static void VerifyPluginFreshness()
+    {
+        string pluginPath = ItemReliabilityTests.PluginPath();
+        Assert(File.Exists(pluginPath), "compiled SailwindCoop.dll not found: " + pluginPath);
+        string repoDir = FindRepoRoot();
+        Assert(repoDir != null, "could not locate SailwindCoop.csproj above RuntimeSmoke");
+        DateTime pluginUtc = File.GetLastWriteTimeUtc(pluginPath);
+        string newestFile = null;
+        DateTime newestUtc = DateTime.MinValue;
+        foreach (string folder in new[] { "Net", "Sync", "Runtime", "Avatar" })
+        {
+            string dir = Path.Combine(repoDir, folder);
+            if (!Directory.Exists(dir)) continue;
+            foreach (string cs in Directory.GetFiles(dir, "*.cs", SearchOption.AllDirectories))
+            {
+                DateTime mtime = File.GetLastWriteTimeUtc(cs);
+                if (mtime > newestUtc) { newestUtc = mtime; newestFile = cs; }
+            }
+        }
+        foreach (string rootFile in new[] { "Plugin.cs", "SailwindCoop.csproj" })
+        {
+            string filePath = Path.Combine(repoDir, rootFile);
+            if (!File.Exists(filePath)) continue;
+            DateTime mtime = File.GetLastWriteTimeUtc(filePath);
+            if (mtime > newestUtc) { newestUtc = mtime; newestFile = filePath; }
+        }
+        Assert(pluginUtc >= newestUtc, "SailwindCoop.dll is older than " + newestFile + " (" + pluginUtc.ToString("O") + " < " + newestUtc.ToString("O") + "); rebuild SailwindCoop first");
+    }
+
+    private static string FindRepoRoot()
+    {
+        var cur = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+        for (int i = 0; i < 8 && cur != null; i++)
+        {
+            if (File.Exists(Path.Combine(cur.FullName, "SailwindCoop.csproj"))) return cur.FullName;
+            cur = cur.Parent;
+        }
+        return null;
+    }
+
+    private static void VerifyCoopNetUnityFreeClock()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var coopNet = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.CoopNet");
+            foreach (var method in AllMethods(coopNet))
+            {
+                if (!method.HasBody) continue;
+                foreach (var instr in method.Body.Instructions)
+                {
+                    if (instr.Operand is MemberReference mr && mr.DeclaringType != null &&
+                        mr.DeclaringType.FullName == "UnityEngine.Time")
+                        Assert(false, "CoopNet." + method.Name + " references UnityEngine.Time." + mr.Name);
+                }
+            }
+        }
+    }
+
+    private static void VerifyReliableAndActorInvariants()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var peerExt = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.PeerExt");
+            var sendWritten = peerExt.Methods.Single(m => m.Name == "SendWritten" && m.Parameters.Count == 4);
+            Assert(sendWritten.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ChannelForSend"),
+                "PeerExt.SendWritten does not delegate channel selection to ChannelForSend");
+
+            var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            var clearActor = items.Methods.Single(m => m.Name == "ClearRemoteActor");
+            Assert(clearActor.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "DiscardCargoPreparationsForActor"),
+                "ItemSync.ClearRemoteActor does not clear staged cargo preparations");
+        }
+    }
+
+    private static IEnumerable<MethodDefinition> AllMethods(TypeDefinition type)
+        => type.Methods.Concat(type.NestedTypes.SelectMany(AllMethods));
+
+    private static void VerifyGameReflectionTargets()
+    {
+        using (var game = AssemblyDefinition.ReadAssembly(GameAssemblyPath()))
+        {
+            var types = game.MainModule.Types.ToDictionary(t => t.FullName);
+            var fields = new Dictionary<string, string[]>
+            {
+                { "PlayerCrouching", new[] { "crouching", "initialHeight", "currentHeadHeight" } },
+                { "FootstepsAudio", new[] { "currentClips", "stepLength", "maxSpeed", "audio" } },
+                { "ShipItemFishingRod", new[] { "bobberJoint", "bobberBody", "currentTargetLength", "targetReelVolume", "activated", "holding", "throwing", "reelAudio", "currentRodBend", "staticBobber", "fish" } },
+                { "ShipItemChipLog", new[] { "bobberJoint", "bobberBody", "currentTargetLength", "targetReelVolume", "activated", "holding", "throwing", "reelAudio", "thrown" } },
+                { "FishingRodFish", new[] { "rod", "rodRotator", "tensionAudio", "fishEnergy", "currentTargetTension", "fishTimer", "pullForce", "snapTimer", "lastLineLength" } },
+                { "GPButtonSteeringWheel", new[] { "locked", "rotHandle" } },
+                { "GoPointer", new[] { "stickyClickedButton", "clickedButton", "bigItemLocalPos", "bigItemLocalRot", "decolLocalPos" } },
+                { "GoPointerButton", new[] { "stickyClickedBy" } },
+                { "Mug", new[] { "currentHeat" } },
+                { "MouthCol", new[] { "eatAudio", "drinkAudio" } },
+                { "ShipItemAxe", new[] { "swingingBack" } },
+                { "ShipItemOar", new[] { "isRowing", "rowProgress" } },
+                { "ShipItemHammer", new[] { "swingingBack" } },
+                { "MissionListUI", new[] { "UIActive", "currentPortDude" } },
+                { "EconomyUI", new[] { "uiActive" } },
+                { "MapTableCamera", new[] { "trackMouse", "protActive" } },
+                { "MapChart", new[] { "drawingLine", "currentLine", "originalParent", "originalLocalPos", "originalLocalRot" } },
+                { "BoatHorizon", new[] { "updateCooldown" } },
+            };
+            foreach (var pair in fields)
+            {
+                Assert(types.TryGetValue(pair.Key, out var type), "missing game type " + pair.Key);
+                foreach (string field in pair.Value)
+                    Assert(type.Fields.Any(f => f.Name == field), pair.Key + "." + field + " field absent in Assembly-CSharp");
+            }
+            var methods = new Dictionary<string, string[]>
+            {
+                { "ShipItemFishingRod", new[] { "UpdateBend", "UpdateRope" } },
+                { "ShipItemChipLog", new[] { "UpdateRope" } },
+                { "GPButtonSteeringWheel", new[] { "ApplyRudderRotation" } },
+            };
+            foreach (var pair in methods)
+            {
+                Assert(types.TryGetValue(pair.Key, out var type), "missing game type " + pair.Key);
+                foreach (string m in pair.Value)
+                    Assert(type.Methods.Any(method => method.Name == m), pair.Key + "." + m + " method absent in Assembly-CSharp");
+            }
+        }
+        string oculusPath = Path.Combine(Path.GetDirectoryName(GameAssemblyPath()), "Oculus.VR.dll");
+        using (var oculus = AssemblyDefinition.ReadAssembly(oculusPath))
+        {
+            var ovr = oculus.MainModule.Types.FirstOrDefault(t => t.FullName == "OVRPlayerController");
+            Assert(ovr != null, "missing game type OVRPlayerController in Oculus.VR.dll");
+            Assert(ovr.Fields.Any(f => f.Name == "MoveThrottle"), "OVRPlayerController.MoveThrottle field absent in Oculus.VR.dll");
         }
     }
 

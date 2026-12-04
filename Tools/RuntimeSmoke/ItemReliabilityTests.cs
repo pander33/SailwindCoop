@@ -259,7 +259,7 @@ internal static class ItemReliabilityTests
         test("trade sale journal bounds stored authors and receipts while reading legacy entries", VerifyTradeSaleJournalBounds);
         test("production item sync reliability and cleanup paths are wired", VerifyItemSyncFixes);
     }
-    private static string PluginPath()
+    internal static string PluginPath()
     {
         string candidate = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_PLUGIN");
         if (!string.IsNullOrEmpty(candidate)) return Path.GetFullPath(candidate);

@@ -14,8 +14,25 @@ namespace SailwindCoop.Sync
         private sealed class Instrument
         {
             internal ShipItem Item;
+            internal ShipItemFishingRod Rod;
+            internal ShipItemChipLog Log;
             internal ConfigurableJoint Joint;
             internal Rigidbody Body;
+            internal AudioSource ReelAudio;
+            internal GameObject StaticBobber;
+            internal FishingRodFish FishComp;
+            internal MeshFilter FishMesh;
+            internal Renderer FishRenderer;
+            internal ParticleSystem FishParticles;
+            internal AudioSource FishTensionAudio;
+            internal Transform FishRotator;
+            internal GameObject LastAppliedFishPrefab;
+            internal Mesh LastAppliedFishMesh;
+            internal GameObject LastCapturedFishPrefab;
+            internal SaveablePrefab LastCapturedFishSaveable;
+            internal long SettledAtTick = long.MinValue;
+            internal InstrumentRequestMsg ReqA, ReqB;
+            internal InstrumentStateMsg StateA, StateB;
             internal bool Slaved, OriginalKinematic;
             internal RigidbodyInterpolation OriginalInterpolation;
             internal uint Revision;
@@ -32,6 +49,89 @@ namespace SailwindCoop.Sync
             internal readonly SnapshotBuffer<InstrumentStateMsg> Visuals = new SnapshotBuffer<InstrumentStateMsg>(m => m.Tick, 32);
             internal readonly InstrumentRevisionQueue<InstrumentStateMsg> Pending = new InstrumentRevisionQueue<InstrumentStateMsg>(m => m.ParentRevision);
         }
+
+        private static AccessTools.FieldRef<T, TField> CreateFieldRef<T, TField>(string name)
+        {
+            try { return AccessTools.FieldRefAccess<T, TField>(name); }
+            catch { return null; }
+        }
+
+        private static Action<T> CreateAction<T>(string name)
+        {
+            try
+            {
+                var mi = typeof(T).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance);
+                return mi != null ? AccessTools.MethodDelegate<Action<T>>(mi) : null;
+            }
+            catch { return null; }
+        }
+
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, ConfigurableJoint> RefRodJoint = CreateFieldRef<ShipItemFishingRod, ConfigurableJoint>("bobberJoint");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, Rigidbody> RefRodBody = CreateFieldRef<ShipItemFishingRod, Rigidbody>("bobberBody");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, float> RefRodTargetLength = CreateFieldRef<ShipItemFishingRod, float>("currentTargetLength");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, float> RefRodReelVolume = CreateFieldRef<ShipItemFishingRod, float>("targetReelVolume");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, bool> RefRodActivated = CreateFieldRef<ShipItemFishingRod, bool>("activated");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, bool> RefRodHolding = CreateFieldRef<ShipItemFishingRod, bool>("holding");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, bool> RefRodThrowing = CreateFieldRef<ShipItemFishingRod, bool>("throwing");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, AudioSource> RefRodReelAudio = CreateFieldRef<ShipItemFishingRod, AudioSource>("reelAudio");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, float> RefRodBend = CreateFieldRef<ShipItemFishingRod, float>("currentRodBend");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, GameObject> RefRodStaticBobber = CreateFieldRef<ShipItemFishingRod, GameObject>("staticBobber");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, FishingRodFish> RefRodFish = CreateFieldRef<ShipItemFishingRod, FishingRodFish>("fish");
+        private static readonly Action<ShipItemFishingRod> CallRodUpdateBend = CreateAction<ShipItemFishingRod>("UpdateBend");
+        private static readonly Action<ShipItemFishingRod> CallRodUpdateRope = CreateAction<ShipItemFishingRod>("UpdateRope");
+
+        private static readonly AccessTools.FieldRef<ShipItemChipLog, ConfigurableJoint> RefLogJoint = CreateFieldRef<ShipItemChipLog, ConfigurableJoint>("bobberJoint");
+        private static readonly AccessTools.FieldRef<ShipItemChipLog, Rigidbody> RefLogBody = CreateFieldRef<ShipItemChipLog, Rigidbody>("bobberBody");
+        private static readonly AccessTools.FieldRef<ShipItemChipLog, float> RefLogTargetLength = CreateFieldRef<ShipItemChipLog, float>("currentTargetLength");
+        private static readonly AccessTools.FieldRef<ShipItemChipLog, float> RefLogReelVolume = CreateFieldRef<ShipItemChipLog, float>("targetReelVolume");
+        private static readonly AccessTools.FieldRef<ShipItemChipLog, bool> RefLogActivated = CreateFieldRef<ShipItemChipLog, bool>("activated");
+        private static readonly AccessTools.FieldRef<ShipItemChipLog, bool> RefLogHolding = CreateFieldRef<ShipItemChipLog, bool>("holding");
+        private static readonly AccessTools.FieldRef<ShipItemChipLog, bool> RefLogThrowing = CreateFieldRef<ShipItemChipLog, bool>("throwing");
+        private static readonly AccessTools.FieldRef<ShipItemChipLog, AudioSource> RefLogReelAudio = CreateFieldRef<ShipItemChipLog, AudioSource>("reelAudio");
+        private static readonly AccessTools.FieldRef<ShipItemChipLog, bool> RefLogThrown = CreateFieldRef<ShipItemChipLog, bool>("thrown");
+        private static readonly Action<ShipItemChipLog> CallLogUpdateRope = CreateAction<ShipItemChipLog>("UpdateRope");
+
+        private static readonly AccessTools.FieldRef<FishingRodFish, ShipItemFishingRod> RefFishRod = CreateFieldRef<FishingRodFish, ShipItemFishingRod>("rod");
+        private static readonly AccessTools.FieldRef<FishingRodFish, Transform> RefFishRotator = CreateFieldRef<FishingRodFish, Transform>("rodRotator");
+        private static readonly AccessTools.FieldRef<FishingRodFish, AudioSource> RefFishTensionAudio = CreateFieldRef<FishingRodFish, AudioSource>("tensionAudio");
+        private static readonly AccessTools.FieldRef<FishingRodFish, float> RefFishEnergy = CreateFieldRef<FishingRodFish, float>("fishEnergy");
+        private static readonly AccessTools.FieldRef<FishingRodFish, float> RefFishTension = CreateFieldRef<FishingRodFish, float>("currentTargetTension");
+        private static readonly AccessTools.FieldRef<FishingRodFish, float> RefFishTimer = CreateFieldRef<FishingRodFish, float>("fishTimer");
+        private static readonly AccessTools.FieldRef<FishingRodFish, float> RefFishPullForce = CreateFieldRef<FishingRodFish, float>("pullForce");
+        private static readonly AccessTools.FieldRef<FishingRodFish, float> RefFishSnapTimer = CreateFieldRef<FishingRodFish, float>("snapTimer");
+        private static readonly AccessTools.FieldRef<FishingRodFish, float> RefFishLastLineLength = CreateFieldRef<FishingRodFish, float>("lastLineLength");
+
+        internal static ShipItemFishingRod ReadFishRod(FishingRodFish fish)
+        {
+            if (fish == null) return null;
+            return RefFishRod != null ? RefFishRod(fish) : ItemComponents.Read<ShipItemFishingRod>(fish, "rod");
+        }
+
+        private static FishingRodFish ReadRodFish(ShipItemFishingRod rod)
+        {
+            if (rod == null) return null;
+            return RefRodFish != null ? RefRodFish(rod) : ItemComponents.Read<FishingRodFish>(rod, "fish");
+        }
+
+        private static void CacheFishComponents(Instrument child, FishingRodFish fish)
+        {
+            child.FishComp = fish;
+            if (fish == null)
+            {
+                child.FishMesh = null;
+                child.FishRenderer = null;
+                child.FishParticles = null;
+                child.FishTensionAudio = null;
+                child.FishRotator = null;
+                return;
+            }
+            child.FishMesh = fish.GetComponent<MeshFilter>();
+            child.FishRenderer = fish.GetComponent<Renderer>();
+            child.FishParticles = fish.GetComponent<ParticleSystem>();
+            child.FishTensionAudio = RefFishTensionAudio != null ? RefFishTensionAudio(fish) : ItemComponents.Read<AudioSource>(fish, "tensionAudio");
+            child.FishRotator = RefFishRotator != null ? RefFishRotator(fish) : ItemComponents.Read<Transform>(fish, "rodRotator");
+        }
+
         private readonly Dictionary<int, Instrument> _instruments = new Dictionary<int, Instrument>();
         private readonly Dictionary<int, InstrumentStateMsg> _waitingInstruments = new Dictionary<int, InstrumentStateMsg>();
         private float _instrumentTimer;
@@ -43,10 +143,28 @@ namespace SailwindCoop.Sync
             if (_instruments.TryGetValue(entry.InstanceId, out var previous) && previous.Item == entry.Item &&
                 previous.Joint != null && previous.Body != null) return previous;
             if (previous != null) RestoreInstrument(previous);
-            var joint = ItemComponents.Read<ConfigurableJoint>(entry.Item, "bobberJoint");
-            var body = ItemComponents.Read<Rigidbody>(entry.Item, "bobberBody");
+            var rod = entry.Item as ShipItemFishingRod;
+            var log = entry.Item as ShipItemChipLog;
+            ConfigurableJoint joint;
+            Rigidbody body;
+            AudioSource reelAudio;
+            GameObject staticBobber = null;
+            if (rod != null)
+            {
+                joint = RefRodJoint != null ? RefRodJoint(rod) : ItemComponents.Read<ConfigurableJoint>(rod, "bobberJoint");
+                body = RefRodBody != null ? RefRodBody(rod) : ItemComponents.Read<Rigidbody>(rod, "bobberBody");
+                reelAudio = RefRodReelAudio != null ? RefRodReelAudio(rod) : ItemComponents.Read<AudioSource>(rod, "reelAudio");
+                staticBobber = RefRodStaticBobber != null ? RefRodStaticBobber(rod) : ItemComponents.Read<GameObject>(rod, "staticBobber");
+            }
+            else
+            {
+                joint = RefLogJoint != null ? RefLogJoint(log) : ItemComponents.Read<ConfigurableJoint>(log, "bobberJoint");
+                body = RefLogBody != null ? RefLogBody(log) : ItemComponents.Read<Rigidbody>(log, "bobberBody");
+                reelAudio = RefLogReelAudio != null ? RefLogReelAudio(log) : ItemComponents.Read<AudioSource>(log, "reelAudio");
+            }
             if (joint == null || body == null) return null; // OnLoad has not bound the child's real-world body yet.
-            var child = new Instrument { Item = entry.Item, Joint = joint, Body = body };
+            var child = new Instrument { Item = entry.Item, Rod = rod, Log = log, Joint = joint, Body = body, ReelAudio = reelAudio, StaticBobber = staticBobber };
+            if (rod != null) CacheFishComponents(child, ReadRodFish(rod));
             child.Rotator.ToWorldPos = p => child.Item.transform.TransformPoint(p);
             child.Rotator.ToWorldRot = r => child.Item.transform.rotation * r;
             _instruments[entry.InstanceId] = child; return child;
@@ -82,17 +200,45 @@ namespace SailwindCoop.Sync
             child.Item.StopAllCoroutines(); child.Body.isKinematic = true;
             child.Body.interpolation = RigidbodyInterpolation.None;
         }
+        private static void SilenceInstrumentEffects(Instrument child)
+        {
+            if (child == null) return;
+            if (child.Rod != null)
+            {
+                if (RefRodReelVolume != null) RefRodReelVolume(child.Rod) = 0f; else ItemComponents.Set(child.Rod, "targetReelVolume", 0f);
+                if (child.ReelAudio == null && RefRodReelAudio != null) child.ReelAudio = RefRodReelAudio(child.Rod);
+            }
+            else if (child.Log != null)
+            {
+                if (RefLogReelVolume != null) RefLogReelVolume(child.Log) = 0f; else ItemComponents.Set(child.Log, "targetReelVolume", 0f);
+                if (child.ReelAudio == null && RefLogReelAudio != null) child.ReelAudio = RefLogReelAudio(child.Log);
+            }
+            if (child.ReelAudio != null)
+            {
+                child.ReelAudio.volume = 0f;
+            }
+            if (child.FishTensionAudio != null && child.FishTensionAudio.isPlaying)
+                child.FishTensionAudio.Stop();
+            if (child.FishParticles != null)
+            {
+                var emission = child.FishParticles.emission;
+                emission.enabled = false;
+            }
+        }
         private static void RestoreInstrument(Instrument child, InstrumentStateMsg handoff = null)
         {
             if (!child.Slaved) return;
+            if (handoff == null) SilenceInstrumentEffects(child);
             if (child.Body != null)
             {
                 if (handoff != null)
                 {
                     if (child.Joint == null || !CoordSpace.Ready) return;
-                    if (child.Item is ShipItemFishingRod rod)
+                    if (child.Rod != null)
                     {
-                        if (ItemComponents.Read<FishingRodFish>(rod, "fish") == null) return;
+                        var fish = ReadRodFish(child.Rod);
+                        if (!ReferenceEquals(fish, child.FishComp)) CacheFishComponents(child, fish);
+                        if (fish == null) return;
                         if (handoff.FishPrefab > 0)
                         {
                             var prefabs = PrefabsDirectory.instance?.directory;
@@ -107,51 +253,118 @@ namespace SailwindCoop.Sync
                 child.Body.interpolation = child.OriginalInterpolation;
                 if (handoff != null && !handoff.Kinematic) child.Body.velocity = handoff.Velocity;
             }
-            if (child.Item != null) { ItemComponents.Set(child.Item, "activated", false); ItemComponents.Set(child.Item, "holding", false); ItemComponents.Set(child.Item, "throwing", false); }
+            if (child.Rod != null)
+            {
+                if (RefRodActivated != null) RefRodActivated(child.Rod) = false; else ItemComponents.Set(child.Rod, "activated", false);
+                if (RefRodHolding != null) RefRodHolding(child.Rod) = false; else ItemComponents.Set(child.Rod, "holding", false);
+                if (RefRodThrowing != null) RefRodThrowing(child.Rod) = false; else ItemComponents.Set(child.Rod, "throwing", false);
+            }
+            else if (child.Log != null)
+            {
+                if (RefLogActivated != null) RefLogActivated(child.Log) = false; else ItemComponents.Set(child.Log, "activated", false);
+                if (RefLogHolding != null) RefLogHolding(child.Log) = false; else ItemComponents.Set(child.Log, "holding", false);
+                if (RefLogThrowing != null) RefLogThrowing(child.Log) = false; else ItemComponents.Set(child.Log, "throwing", false);
+            }
             child.Slaved = false;
             ClearInstrumentSamples(child);
             child.Pending.Clear();
         }
         private static void ResumeFishSimulation(Instrument child, InstrumentBody state)
         {
-            if (!(child.Item is ShipItemFishingRod rod)) return;
-            var fish = ItemComponents.Read<FishingRodFish>(rod, "fish");
+            if (child.Rod == null) return;
+            var fish = ReadRodFish(child.Rod);
+            if (!ReferenceEquals(fish, child.FishComp)) CacheFishComponents(child, fish);
             if (fish == null) return;
-            ItemComponents.Set(fish, "lastLineLength", state.Limit);
-            ItemComponents.Set(fish, "fishTimer", state.FishTimer);
-            ItemComponents.Set(fish, "pullForce", state.FishPullForce);
-            ItemComponents.Set(fish, "snapTimer", state.FishSnapTimer);
-            child.Rotator.ApplyAt(ItemComponents.Read<Transform>(fish, "rodRotator"), state.Tick);
+            if (RefFishLastLineLength != null) RefFishLastLineLength(fish) = state.Limit; else ItemComponents.Set(fish, "lastLineLength", state.Limit);
+            if (RefFishTimer != null) RefFishTimer(fish) = state.FishTimer; else ItemComponents.Set(fish, "fishTimer", state.FishTimer);
+            if (RefFishPullForce != null) RefFishPullForce(fish) = state.FishPullForce; else ItemComponents.Set(fish, "pullForce", state.FishPullForce);
+            if (RefFishSnapTimer != null) RefFishSnapTimer(fish) = state.FishSnapTimer; else ItemComponents.Set(fish, "snapTimer", state.FishSnapTimer);
+            child.Rotator.ApplyAt(child.FishRotator, state.Tick);
+        }
+        private static void ResetInstrumentOptionalFields(InstrumentBody msg)
+        {
+            msg.Thrown = false;
+            msg.Bend = 0f;
+            msg.StaticBobberActive = false;
+            msg.FishPrefab = 0;
+            msg.FishDead = false;
+            msg.FishEnergy = 0f;
+            msg.FishTension = 0f;
+            msg.FishTimer = 0f;
+            msg.FishPullForce = 0f;
+            msg.FishSnapTimer = 0f;
+            msg.Splash = false;
+            msg.TensionSound = false;
+            msg.RotatorPos = Vector3.zero;
+            msg.RotatorRot = Quaternion.identity;
         }
         private void CaptureInstrument(ItemEntry entry, Instrument child, InstrumentBody msg)
         {
+            ResetInstrumentOptionalFields(msg);
             msg.InstanceId = entry.InstanceId; msg.PrefabIndex = entry.PrefabIndex; msg.RequestId = entry.LastLocalRequest; msg.Tick = _net.Clock.ServerTick;
-            msg.ParentRevision = _net.Role == Role.Host ? BuildState(entry, _net.Clock.ServerTick).Revision : entry.Gate.Version;
+            msg.ParentRevision = _net.Role == Role.Host ? entry.Revision : entry.Gate.Version;
             msg.RealPos = CoordSpace.LocalToReal(child.Joint.transform.position); msg.Rot = child.Joint.transform.rotation;
             msg.Velocity = child.Body.velocity; msg.Kinematic = child.Body.isKinematic;
             msg.BodyActive = child.Body.gameObject.activeSelf;
-            msg.Limit = child.Joint.linearLimit.limit; msg.TargetLength = ItemComponents.Read<float>(child.Item, "currentTargetLength");
-            msg.Throwing = ItemComponents.Read<bool>(child.Item, "throwing"); msg.ReelVolume = ItemComponents.Read<float>(child.Item, "targetReelVolume");
-            if (child.Item is ShipItemChipLog) msg.Thrown = ItemComponents.Read<bool>(child.Item, "thrown");
-            if (child.Item is ShipItemFishingRod rod)
+            msg.Limit = child.Joint.linearLimit.limit;
+            if (child.Rod != null)
             {
-                msg.Bend = ItemComponents.Read<float>(rod, "currentRodBend");
-                msg.StaticBobberActive = ItemComponents.Read<GameObject>(rod, "staticBobber")?.activeSelf ?? false;
-                var fish = ItemComponents.Read<FishingRodFish>(rod, "fish");
+                var rod = child.Rod;
+                msg.TargetLength = RefRodTargetLength != null ? RefRodTargetLength(rod) : ItemComponents.Read<float>(rod, "currentTargetLength");
+                msg.Throwing = RefRodThrowing != null ? RefRodThrowing(rod) : ItemComponents.Read<bool>(rod, "throwing");
+                msg.ReelVolume = RefRodReelVolume != null ? RefRodReelVolume(rod) : ItemComponents.Read<float>(rod, "targetReelVolume");
+                msg.Bend = RefRodBend != null ? RefRodBend(rod) : ItemComponents.Read<float>(rod, "currentRodBend");
+                if (child.StaticBobber == null && RefRodStaticBobber != null) child.StaticBobber = RefRodStaticBobber(rod);
+                msg.StaticBobberActive = child.StaticBobber != null && child.StaticBobber.activeSelf;
+                var fish = ReadRodFish(rod);
+                if (!ReferenceEquals(fish, child.FishComp)) CacheFishComponents(child, fish);
                 if (fish != null)
                 {
-                    msg.FishPrefab = fish.currentFish != null ? fish.currentFish.GetComponent<SaveablePrefab>()?.prefabIndex ?? 0 : 0;
-                    msg.FishDead = fish.fishDead; msg.FishEnergy = ItemComponents.Read<float>(fish, "fishEnergy");
-                    msg.FishTension = ItemComponents.Read<float>(fish, "currentTargetTension");
-                    msg.FishTimer = ItemComponents.Read<float>(fish, "fishTimer");
-                    msg.FishPullForce = ItemComponents.Read<float>(fish, "pullForce");
-                    msg.FishSnapTimer = ItemComponents.Read<float>(fish, "snapTimer");
-                    msg.Splash = fish.GetComponent<ParticleSystem>()?.emission.enabled ?? false;
-                    msg.TensionSound = ItemComponents.Read<AudioSource>(fish, "tensionAudio")?.isPlaying ?? false;
-                    var rotator = ItemComponents.Read<Transform>(fish, "rodRotator");
-                    if (rotator != null) { msg.RotatorPos = rod.transform.InverseTransformPoint(rotator.position); msg.RotatorRot = Quaternion.Inverse(rod.transform.rotation) * rotator.rotation; }
+                    if (fish.currentFish != child.LastCapturedFishPrefab)
+                    {
+                        child.LastCapturedFishPrefab = fish.currentFish;
+                        child.LastCapturedFishSaveable = fish.currentFish != null ? fish.currentFish.GetComponent<SaveablePrefab>() : null;
+                    }
+                    msg.FishPrefab = child.LastCapturedFishSaveable != null ? child.LastCapturedFishSaveable.prefabIndex : 0;
+                    msg.FishDead = fish.fishDead;
+                    msg.FishEnergy = RefFishEnergy != null ? RefFishEnergy(fish) : ItemComponents.Read<float>(fish, "fishEnergy");
+                    msg.FishTension = RefFishTension != null ? RefFishTension(fish) : ItemComponents.Read<float>(fish, "currentTargetTension");
+                    msg.FishTimer = RefFishTimer != null ? RefFishTimer(fish) : ItemComponents.Read<float>(fish, "fishTimer");
+                    msg.FishPullForce = RefFishPullForce != null ? RefFishPullForce(fish) : ItemComponents.Read<float>(fish, "pullForce");
+                    msg.FishSnapTimer = RefFishSnapTimer != null ? RefFishSnapTimer(fish) : ItemComponents.Read<float>(fish, "snapTimer");
+                    msg.Splash = child.FishParticles != null && child.FishParticles.emission.enabled;
+                    msg.TensionSound = child.FishTensionAudio != null && child.FishTensionAudio.isPlaying;
+                    if (child.FishRotator != null)
+                    {
+                        msg.RotatorPos = rod.transform.InverseTransformPoint(child.FishRotator.position);
+                        msg.RotatorRot = Quaternion.Inverse(rod.transform.rotation) * child.FishRotator.rotation;
+                    }
                 }
             }
+            else if (child.Log != null)
+            {
+                var log = child.Log;
+                msg.TargetLength = RefLogTargetLength != null ? RefLogTargetLength(log) : ItemComponents.Read<float>(log, "currentTargetLength");
+                msg.Throwing = RefLogThrowing != null ? RefLogThrowing(log) : ItemComponents.Read<bool>(log, "throwing");
+                msg.ReelVolume = RefLogReelVolume != null ? RefLogReelVolume(log) : ItemComponents.Read<float>(log, "targetReelVolume");
+                msg.Thrown = RefLogThrown != null ? RefLogThrown(log) : ItemComponents.Read<bool>(log, "thrown");
+            }
+        }
+        private static InstrumentRequestMsg NextRequestMsg(Instrument child, bool final)
+        {
+            var req = ReferenceEquals(child.Sent, child.ReqA)
+                ? (child.ReqB ?? (child.ReqB = new InstrumentRequestMsg()))
+                : (child.ReqA ?? (child.ReqA = new InstrumentRequestMsg()));
+            req.Final = final;
+            return req;
+        }
+        private static InstrumentStateMsg NextStateMsg(Instrument child, bool final)
+        {
+            var state = ReferenceEquals(child.Sent, child.StateA)
+                ? (child.StateB ?? (child.StateB = new InstrumentStateMsg()))
+                : (child.StateA ?? (child.StateA = new InstrumentStateMsg()));
+            state.Final = final;
+            return state;
         }
         /// <summary>periodic: the pose-rate pass. It sends only while the child's captured state differs
         /// from the last packet, then one reliable resting state; a rod lying still sends nothing.</summary>
@@ -160,7 +373,7 @@ namespace SailwindCoop.Sync
             bool reliable = final;
             if (_net.Role == Role.Client)
             {
-                var request = new InstrumentRequestMsg { Final = final }; CaptureInstrument(entry, child, request);
+                var request = NextRequestMsg(child, final); CaptureInstrument(entry, child, request);
                 if (periodic)
                 {
                     var mode = child.Stream.Next(InstrumentChanged(child.Sent, request));
@@ -171,7 +384,7 @@ namespace SailwindCoop.Sync
                 child.Sent = request;
                 _net.Broadcast(request, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable); return;
             }
-            var state = new InstrumentStateMsg { Final = final };
+            var state = NextStateMsg(child, final);
             CaptureInstrument(entry, child, state);
             if (periodic)
             {
@@ -254,10 +467,14 @@ namespace SailwindCoop.Sync
                 if (_net.Role == Role.Host)
                 {
                     if (!remote) SendInstrument(entry, child, false, periodic: true);
-                    else if (child.Resend && child.Latest != null && child.Latest.ParentRevision == entry.Revision)
+                    else if (child.Resend && child.Latest != null && child.SampleHolder == entry.HolderNetId)
                     {
                         // Use the actual source snapshot for a joining peer, even if the guest stopped moving.
-                        _net.Broadcast(child.Latest, DeliveryMethod.ReliableOrdered);
+                        var resend = NextStateMsg(child, child.Latest.Final);
+                        CopyInstrument(child.Latest, resend);
+                        resend.ParentRevision = entry.Revision;
+                        resend.Revision = ++child.Revision;
+                        _net.Broadcast(resend, DeliveryMethod.ReliableOrdered);
                         child.Resend = false;
                     }
                 }
@@ -268,7 +485,17 @@ namespace SailwindCoop.Sync
 
         internal void ApplyRemoteInstruments()
         {
-            if (_net.State != LinkState.Connected || !CoordSpace.Ready || !GameState.playing || GameState.currentlyLoading || Time.timeScale <= 0f) return;
+            if (_net.State != LinkState.Connected || !CoordSpace.Ready || !GameState.playing || GameState.currentlyLoading) return;
+            if (Time.timeScale <= 0f || CoopBehaviour.Instance?.WorldGameplayPaused == true)
+            {
+                foreach (var pair in _instruments)
+                {
+                    if (!pair.Value.Slaved) continue;
+                    SilenceInstrumentEffects(pair.Value);
+                    pair.Value.SettledAtTick = long.MinValue;
+                }
+                return;
+            }
             double localNow = _net.Clock.LocalTimeMs;
             double serverNow = localNow + _net.Clock.OffsetMs;
             var players = CoopBehaviour.Instance?.Players;
@@ -292,12 +519,22 @@ namespace SailwindCoop.Sync
                     if (tick < to.Tick) break;
                     from = to;
                 }
-                float blend = from == to ? 0f : Mathf.Clamp01((float)((tick - from.Tick) / (to.Tick - from.Tick)));
-                ApplyInstrumentFields(child, from, to, blend);
-                if (child.Item is ShipItemFishingRod rod)
+                bool settled = from == to && child.Pose.IsSettledAt(tick) && child.Rotator.IsSettledAt(tick);
+                if (!settled || child.SettledAtTick != from.Tick)
                 {
-                    var fish = ItemComponents.Read<FishingRodFish>(rod, "fish");
-                    if (fish != null) child.Rotator.ApplyAt(ItemComponents.Read<Transform>(fish, "rodRotator"), tick);
+                    float blend = from == to ? 0f : Mathf.Clamp01((float)((tick - from.Tick) / (to.Tick - from.Tick)));
+                    ApplyInstrumentFields(child, from, to, blend);
+                    if (child.Rod != null)
+                    {
+                        var fish = ReadRodFish(child.Rod);
+                        if (!ReferenceEquals(fish, child.FishComp)) CacheFishComponents(child, fish);
+                        if (fish != null) child.Rotator.ApplyAt(child.FishRotator, tick);
+                    }
+                    child.SettledAtTick = settled ? from.Tick : long.MinValue;
+                }
+                else
+                {
+                    InvokeUpdateRope(child);
                 }
             }
         }
@@ -364,6 +601,7 @@ namespace SailwindCoop.Sync
         private static void ClearInstrumentSamples(Instrument child, bool preservePlayback = false)
         {
             child.Pose.Clear(); child.Rotator.Clear(); child.Visuals.Clear(); child.Latest = null;
+            child.SettledAtTick = long.MinValue;
             child.Playback.Reset(preservePlayback);
         }
 
@@ -375,6 +613,7 @@ namespace SailwindCoop.Sync
                 ClearInstrumentSamples(child, preservePlayback: true);
             child.SampleHolder = holder;
             child.Latest = msg;
+            child.SettledAtTick = long.MinValue;
             double localNow = _net.Clock.LocalTimeMs;
             child.Playback.Observe(msg.Tick, localNow + _net.Clock.OffsetMs, localNow);
             child.Pose.Push(msg.Tick, msg.RealPos, msg.Rot, msg.Velocity);
@@ -382,36 +621,88 @@ namespace SailwindCoop.Sync
             child.Visuals.Push(msg);
         }
 
+        private static void InvokeUpdateRope(Instrument child)
+        {
+            if (child.Rod != null)
+            {
+                if (CallRodUpdateRope != null) CallRodUpdateRope(child.Rod);
+                else InvokeInstrument(child.Rod, "UpdateRope");
+            }
+            else if (child.Log != null)
+            {
+                if (CallLogUpdateRope != null) CallLogUpdateRope(child.Log);
+                else InvokeInstrument(child.Log, "UpdateRope");
+            }
+        }
+
         private static void ApplyInstrumentFields(Instrument child, InstrumentBody msg, InstrumentBody next, float blend)
         {
             var limit = child.Joint.linearLimit; limit.limit = Mathf.Lerp(msg.Limit, next.Limit, blend); child.Joint.linearLimit = limit;
             if (child.Body.gameObject.activeSelf != msg.BodyActive) child.Body.gameObject.SetActive(msg.BodyActive);
             float reelVolume = Mathf.Lerp(msg.ReelVolume, next.ReelVolume, blend);
-            ItemComponents.Set(child.Item, "currentTargetLength", Mathf.Lerp(msg.TargetLength, next.TargetLength, blend)); ItemComponents.Set(child.Item, "targetReelVolume", reelVolume);
-            // Don't leave remote input/throw coroutines latched when simulation later returns to this machine.
-            ItemComponents.Set(child.Item, "activated", false); ItemComponents.Set(child.Item, "holding", false); ItemComponents.Set(child.Item, "throwing", false);
-            var reel = ItemComponents.Read<AudioSource>(child.Item, "reelAudio"); if (reel != null) reel.volume = reelVolume;
-            if (child.Item is ShipItemChipLog) ItemComponents.Set(child.Item, "thrown", msg.Thrown);
-            if (child.Item is ShipItemFishingRod rod)
+            float targetLength = Mathf.Lerp(msg.TargetLength, next.TargetLength, blend);
+            if (child.Rod != null)
             {
-                ItemComponents.Set(rod, "currentRodBend", Mathf.Lerp(msg.Bend, next.Bend, blend)); InvokeInstrument(rod, "UpdateBend");
-                var staticBobber = ItemComponents.Read<GameObject>(rod, "staticBobber");
-                if (staticBobber != null && staticBobber.activeSelf != msg.StaticBobberActive) staticBobber.SetActive(msg.StaticBobberActive);
-                var fish = ItemComponents.Read<FishingRodFish>(rod, "fish");
+                var rod = child.Rod;
+                if (RefRodTargetLength != null) RefRodTargetLength(rod) = targetLength; else ItemComponents.Set(rod, "currentTargetLength", targetLength);
+                if (RefRodReelVolume != null) RefRodReelVolume(rod) = reelVolume; else ItemComponents.Set(rod, "targetReelVolume", reelVolume);
+                // Don't leave remote input/throw coroutines latched when simulation later returns to this machine.
+                if (RefRodActivated != null) RefRodActivated(rod) = false; else ItemComponents.Set(rod, "activated", false);
+                if (RefRodHolding != null) RefRodHolding(rod) = false; else ItemComponents.Set(rod, "holding", false);
+                if (RefRodThrowing != null) RefRodThrowing(rod) = false; else ItemComponents.Set(rod, "throwing", false);
+                if (child.ReelAudio == null && RefRodReelAudio != null) child.ReelAudio = RefRodReelAudio(rod);
+                if (child.ReelAudio != null)
+                {
+                    child.ReelAudio.volume = reelVolume;
+                    if (reelVolume > 0.001f && !child.ReelAudio.isPlaying && child.ReelAudio.isActiveAndEnabled)
+                        child.ReelAudio.Play();
+                }
+
+                float bend = Mathf.Lerp(msg.Bend, next.Bend, blend);
+                if (RefRodBend != null) RefRodBend(rod) = bend; else ItemComponents.Set(rod, "currentRodBend", bend);
+                if (CallRodUpdateBend != null) CallRodUpdateBend(rod); else InvokeInstrument(rod, "UpdateBend");
+
+                if (child.StaticBobber == null && RefRodStaticBobber != null) child.StaticBobber = RefRodStaticBobber(rod);
+                if (child.StaticBobber != null && child.StaticBobber.activeSelf != msg.StaticBobberActive) child.StaticBobber.SetActive(msg.StaticBobberActive);
+
+                var fish = ReadRodFish(rod);
+                if (!ReferenceEquals(fish, child.FishComp)) CacheFishComponents(child, fish);
                 if (fish != null)
                 {
                     var prefabs = PrefabsDirectory.instance?.directory;
                     var prefab = prefabs != null && msg.FishPrefab > 0 && msg.FishPrefab < prefabs.Length ? prefabs[msg.FishPrefab] : null;
                     fish.currentFish = prefab; fish.fishDead = msg.FishDead;
-                    ItemComponents.Set(fish, "fishEnergy", msg.FishEnergy); ItemComponents.Set(fish, "currentTargetTension", msg.FishTension);
-                    var mesh = fish.GetComponent<MeshFilter>(); if (mesh != null) mesh.sharedMesh = prefab?.GetComponent<MeshFilter>()?.sharedMesh;
-                    var renderer = fish.GetComponent<Renderer>(); if (renderer != null) renderer.enabled = prefab != null;
-                    var particles = fish.GetComponent<ParticleSystem>(); if (particles != null) { var emission = particles.emission; emission.enabled = msg.Splash; }
-                    var sound = ItemComponents.Read<AudioSource>(fish, "tensionAudio");
-                    if (sound != null) { if (msg.TensionSound && !sound.isPlaying) sound.Play(); else if (!msg.TensionSound && sound.isPlaying) sound.Stop(); }
+                    if (RefFishEnergy != null) RefFishEnergy(fish) = msg.FishEnergy; else ItemComponents.Set(fish, "fishEnergy", msg.FishEnergy);
+                    if (RefFishTension != null) RefFishTension(fish) = msg.FishTension; else ItemComponents.Set(fish, "currentTargetTension", msg.FishTension);
+                    if (prefab != child.LastAppliedFishPrefab)
+                    {
+                        child.LastAppliedFishPrefab = prefab;
+                        child.LastAppliedFishMesh = prefab != null ? prefab.GetComponent<MeshFilter>()?.sharedMesh : null;
+                    }
+                    if (child.FishMesh != null && child.FishMesh.sharedMesh != child.LastAppliedFishMesh) child.FishMesh.sharedMesh = child.LastAppliedFishMesh;
+                    if (child.FishRenderer != null) child.FishRenderer.enabled = prefab != null;
+                    if (child.FishParticles != null) { var emission = child.FishParticles.emission; emission.enabled = msg.Splash; }
+                    if (child.FishTensionAudio != null) { if (msg.TensionSound && !child.FishTensionAudio.isPlaying) child.FishTensionAudio.Play(); else if (!msg.TensionSound && child.FishTensionAudio.isPlaying) child.FishTensionAudio.Stop(); }
                 }
             }
-            InvokeInstrument(child.Item, "UpdateRope");
+            else if (child.Log != null)
+            {
+                var log = child.Log;
+                if (RefLogTargetLength != null) RefLogTargetLength(log) = targetLength; else ItemComponents.Set(log, "currentTargetLength", targetLength);
+                if (RefLogReelVolume != null) RefLogReelVolume(log) = reelVolume; else ItemComponents.Set(log, "targetReelVolume", reelVolume);
+                if (RefLogActivated != null) RefLogActivated(log) = false; else ItemComponents.Set(log, "activated", false);
+                if (RefLogHolding != null) RefLogHolding(log) = false; else ItemComponents.Set(log, "holding", false);
+                if (RefLogThrowing != null) RefLogThrowing(log) = false; else ItemComponents.Set(log, "throwing", false);
+                if (RefLogThrown != null) RefLogThrown(log) = msg.Thrown; else ItemComponents.Set(log, "thrown", msg.Thrown);
+                if (child.ReelAudio == null && RefLogReelAudio != null) child.ReelAudio = RefLogReelAudio(log);
+                if (child.ReelAudio != null)
+                {
+                    child.ReelAudio.volume = reelVolume;
+                    if (reelVolume > 0.001f && !child.ReelAudio.isPlaying && child.ReelAudio.isActiveAndEnabled)
+                        child.ReelAudio.Play();
+                }
+            }
+            InvokeUpdateRope(child);
         }
         private static void InvokeInstrument(ShipItem item, string method)
         {
@@ -457,7 +748,7 @@ namespace SailwindCoop.Sync
         {
             var sync = ItemSync.Instance;
             if (sync == null || !sync.IsSessionActive) return true;
-            try { return !sync.SuppressInstrumentSimulation(ItemComponents.Read<ShipItemFishingRod>(__instance, "rod")); }
+            try { return !sync.SuppressInstrumentSimulation(ItemSync.ReadFishRod(__instance)); }
             catch (Exception e) { Report(e); return true; }
         }
         private static void PostInput(ShipItem __instance) => PatchGuard.Run(() => { if (InteractionContext.HasInput && !InteractionContext.Suppressed) ItemSync.Instance?.InstrumentFinal(__instance); }, Report);

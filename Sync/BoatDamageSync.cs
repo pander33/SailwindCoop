@@ -41,7 +41,13 @@ namespace SailwindCoop.Sync
             Instance = this;
             _pumpSync = new BilgePumpSync(net);
             _fleet = new BoatContexts<BoatDamageSync>((boat, id) => new BoatDamageSync(net, boat, id), c => c.Clear(),
-                boat => BoatLayout.Stamp(boat.GetComponentsInChildren<BoatDamage>(true), boat.GetComponentsInChildren<BilgePump>(true)));
+                boat =>
+                {
+                    long s = BoatLayout.BeginStamp();
+                    BoatLayout.AddGroup<BoatDamage>(ref s, boat);
+                    BoatLayout.AddGroup<BilgePump>(ref s, boat);
+                    return s;
+                });
         }
 
         private BoatDamageSync(CoopNet net, Transform boat, ushort id)

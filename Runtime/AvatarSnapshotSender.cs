@@ -1,3 +1,4 @@
+using SailwindCoop.Net;
 using UnityEngine;
 
 namespace SailwindCoop.Runtime
@@ -14,6 +15,7 @@ namespace SailwindCoop.Runtime
         private void LateUpdate()
         {
             if (Owner == null || !Owner.isActiveAndEnabled) return;
+            if (Owner.Net != null && Owner.Net.State == LinkState.Idle && Owner.Net.Role == Role.None) return;
             try { Owner.Belts?.LatePlace(); }
             catch (System.Exception e)
             {

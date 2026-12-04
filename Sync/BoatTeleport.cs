@@ -51,6 +51,7 @@ namespace SailwindCoop.Sync
         /// swimming flags in LateUpdate, and they must see the new position before the next physics
         /// step — a player still flagged as swimming is put off the boat again.</summary>
         public void Request() { _pending = true; }
+        public void Clear() { _pending = false; }
 
         public void Tick()
         {

@@ -62,6 +62,8 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<int, HostEntry> _sent = new Dictionary<int, HostEntry>();
         private readonly List<NpcBoatStateMsg.Entry> _batch =
             new List<NpcBoatStateMsg.Entry>(NpcBoatStateMsg.MaxPerPacket);
+        private readonly NpcBoatStateMsg _outboundNpc = new NpcBoatStateMsg();
+        private readonly NpcBoatStateMsg.Entry[][] _batchArrays = new NpcBoatStateMsg.Entry[NpcBoatStateMsg.MaxPerPacket + 1][];
 
         private sealed class ClientBoat
         {
@@ -130,11 +132,12 @@ namespace SailwindCoop.Sync
 
                 if (_batch.Count == 0) return;
 
-                _net.Broadcast(new NpcBoatStateMsg
-                {
-                    Tick = _net.Clock.ServerTick,
-                    Boats = _batch.ToArray(),
-                }, LiteNetLib.DeliveryMethod.Unreliable);
+                int count = _batch.Count;
+                var arr = _batchArrays[count] ?? (_batchArrays[count] = new NpcBoatStateMsg.Entry[count]);
+                _batch.CopyTo(arr);
+                _outboundNpc.Tick = _net.Clock.ServerTick;
+                _outboundNpc.Boats = arr;
+                _net.Broadcast(_outboundNpc, LiteNetLib.DeliveryMethod.Unreliable);
             }
             catch (Exception e)
             {
@@ -372,6 +375,9 @@ namespace SailwindCoop.Sync
         private const float ActivationRadius = 1000f;
 
         private static FieldInfo _cooldownField;
+        private static AccessTools.FieldRef<BoatHorizon, float> _cooldownRef;
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Transform, Rigidbody> BodyCache =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Transform, Rigidbody>();
         private static readonly List<Vector3> _remotePositions = new List<Vector3>(8);
         private static Runtime.CoopLog.Repeat _patchReport;
 
@@ -384,8 +390,9 @@ namespace SailwindCoop.Sync
             try
             {
                 _cooldownField = AccessTools.Field(typeof(BoatHorizon), "updateCooldown");
+                _cooldownRef = AccessTools.FieldRefAccess<BoatHorizon, float>("updateCooldown");
             }
-            catch { _cooldownField = null; }
+            catch { _cooldownField = null; _cooldownRef = null; }
 
             Plugin.Logger.LogInfo("[NpcBoatPatches] BoatHorizon patches: " + ok + "/2");
             Runtime.PatchHealth.Report("NpcBoat", ok, 2);
@@ -454,10 +461,9 @@ namespace SailwindCoop.Sync
                         continue;
 
                     __instance.closeToPlayer = true;
-                    // Ваниль, признав лодку далёкой, ставит паузу 10-20 с до следующей проверки. Раз мы
-                    // её только что оживили, проверять надо снова каждый кадр — иначе она останется
-                    // «близкой» ещё до двадцати секунд после того, как гость уплывёт.
-                    if (_cooldownField != null) _cooldownField.SetValue(__instance, 0f);
+                    // Throttle horizon re-check to 0.5s instead of 0s so distant NPC ships aren't scanned every frame.
+                    if (_cooldownRef != null) _cooldownRef(__instance) = 0.5f;
+                    else if (_cooldownField != null) _cooldownField.SetValue(__instance, 0.5f);
                     return;
                 }
             }
@@ -475,13 +481,22 @@ namespace SailwindCoop.Sync
         /// simulated body until <c>BoatSync</c> set it back. This runs last and restores the flag
         /// before any physics steps run on the driven body.
         /// </summary>
+        private static Rigidbody CachedBody(Transform parent)
+        {
+            if (parent == null) return null;
+            if (BodyCache.TryGetValue(parent, out var cached) && cached != null) return cached;
+            var body = parent.GetComponent<Rigidbody>();
+            if (body != null) BodyCache.GetValue(parent, _ => body);
+            return body;
+        }
+
         private static void PostUpdateKinematic(BoatHorizon __instance)
         {
             try
             {
                 if (__instance == null) return;
                 Transform parent = __instance.transform.parent;
-                Rigidbody body = parent != null ? parent.GetComponent<Rigidbody>() : null;
+                Rigidbody body = CachedBody(parent);
                 if (body == null || body.isKinematic) return;
                 var boats = Runtime.CoopBehaviour.Instance?.Boats;
                 if ((boats != null && boats.DrivesBody(body)) || BetterNpcBoatsCompat.IsSlaved(parent))
@@ -507,7 +522,8 @@ namespace SailwindCoop.Sync
                 if ((sync != null && sync.IsSlaved(body)) || BetterNpcBoatsCompat.IsSlaved(body)) return false;
                 // Лодка игроков у клиента: её тело ведёт BoatSync, кинематика — его.
                 var boats = coop.Boats;
-                return boats == null || body == null || !boats.DrivesBody(body.GetComponent<Rigidbody>());
+                var rb = CachedBody(body);
+                return boats == null || rb == null || !boats.DrivesBody(rb);
             }
             catch (Exception e)
             {

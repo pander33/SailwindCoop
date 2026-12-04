@@ -215,6 +215,52 @@ namespace SailwindCoop.Sync
             return hash;
         }
 
+        private static class StampBuffer<T> where T : Component
+        {
+            internal static readonly List<T> Items = new List<T>(32);
+        }
+
+        internal static long BeginStamp() => 17L;
+
+        internal static void AddStamp(ref long stamp, Component node)
+        {
+            unchecked { stamp = stamp * 31 + (node != null ? node.GetInstanceID() : 0); }
+        }
+
+        internal static void AddGroup<T>(ref long stamp, Transform boat) where T : Component
+        {
+            var list = StampBuffer<T>.Items;
+            list.Clear();
+            boat.GetComponentsInChildren(true, list);
+            unchecked
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var node = list[i];
+                    stamp = stamp * 31 + (node != null ? node.GetInstanceID() : 0);
+                }
+            }
+            list.Clear();
+        }
+
+        // Detect replacement objects as well as topology changes locally (not a wire identity).
+        public static long Stamp(Component[] group)
+        {
+            long result = 17;
+            if (group != null)
+            {
+                unchecked
+                {
+                    for (int i = 0; i < group.Length; i++)
+                    {
+                        var node = group[i];
+                        result = result * 31 + (node != null ? node.GetInstanceID() : 0);
+                    }
+                }
+            }
+            return result;
+        }
+
         // Detect replacement objects as well as topology changes locally (not a wire identity).
         public static long Stamp(params Component[][] groups)
         {

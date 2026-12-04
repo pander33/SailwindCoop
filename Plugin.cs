@@ -151,6 +151,7 @@ namespace SailwindCoop
         public readonly ConfigEntry<bool> DiceCloseUp;
         public readonly ConfigEntry<KeyCode> DiceViewKey;
         public readonly ConfigEntry<bool> KnockdownByItems;
+        public readonly ConfigEntry<bool> CatchThrownItems;
         public readonly ConfigEntry<bool> GiveHintShown;
         public readonly ConfigEntry<float> CrewSoundsVolume;
         public readonly ConfigEntry<KeyCode> SitKey;
@@ -227,6 +228,7 @@ namespace SailwindCoop
             DiceCloseUp = c.Bind("Dice", "CloseUp", true, "Sitting down at a dice table brings the table close: it fills the screen, the cursor is free and the table is played with the mouse buttons. The other players see no difference. Turn off to open the close view only with the key (UI/DiceViewKey).");
             DiceViewKey = c.Bind("UI", "DiceViewKey", KeyCode.T, "Look at a dice table and press this key for the close view of it; press it again to step back. Change it if the key is bound to something else in the game.");
             KnockdownByItems = c.Bind("Gameplay", "KnockdownByItems", true, "An item another player throws at you knocks you over: you fall, and Space gets you up. Your own setting: it decides only whether you can be knocked over.");
+            CatchThrownItems = c.Bind("Gameplay", "CatchThrownItems", true, "Click with an empty hand as a thrown item flies within reach to catch it mid-air instead of getting knocked over.");
             GiveHintShown = c.Bind("UI", "GiveHintShown", false, "The one-time on-screen hint about handing money over has been shown. Set to false to see it again.");
             EmoteHintShown = c.Bind("UI", "EmoteHintShown", false, "The one-time on-screen hint about the emote wheel has been shown. Set to false to see it again in the next session.");
             CrewSoundsVolume = c.Bind("Audio", "CrewSoundsVolume", 0.7f, "Volume multiplier for other players' steps, splashes, and action sounds (0.0 to 1.0).");

@@ -45,7 +45,9 @@ namespace SailwindCoop.Net
         // 123: player action sounds (158) and sitting pose bit.
         // 124: extended crew action sounds, pipe smoke, lean/alcohol state, and link health.
         // 125: spyglass/mug heat details, live chart navigator cursor, and deck life 3D audio/effects.
-        public const int Version = 125;
+        // 126: mid-air item catch 3D sound and hardened shared onsen entrance.
+        // 127: 4-channel packet routing, paced world transfer, and hot-path stabilization/optimization.
+        public const int Version = 127;
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;
@@ -90,13 +92,30 @@ namespace SailwindCoop.Net
         /// throw out of the receive callback and take down the whole frame's tick —
         /// so the caller can log and drop rather than crash.
         /// </summary>
+        [System.ThreadStatic]
+        private static ControlStateMsg _controlStateScratch;
+
+        internal static bool IsPooledScratch(INetMessage msg) => ReferenceEquals(msg, _controlStateScratch);
+
         public static INetMessage ReadBody(MsgType type, NetDataReader r)
+            => ReadBodyInternal(type, r, usePool: false);
+
+        internal static INetMessage ReadBodyPooled(MsgType type, NetDataReader r)
+            => ReadBodyInternal(type, r, usePool: true);
+
+        private static INetMessage ReadBodyInternal(MsgType type, NetDataReader r, bool usePool)
         {
-            INetMessage msg = Create(type);
+            INetMessage msg;
+            bool pooledControl = usePool && type == MsgType.ControlState;
+            if (pooledControl)
+                msg = _controlStateScratch ?? (_controlStateScratch = new ControlStateMsg());
+            else
+                msg = Create(type);
             if (msg == null) return null;
             try
             {
-                msg.Deserialize(r);
+                if (pooledControl) ((ControlStateMsg)msg).DeserializeInto(r);
+                else msg.Deserialize(r);
                 // LiteNetLib getters can read beyond the logical packet length when the
                 // pooled backing array is larger; do not accept those stale buffer bytes.
                 if (r.AvailableBytes < 0) throw new System.IO.InvalidDataException("Read past packet boundary");
@@ -253,12 +272,59 @@ namespace SailwindCoop.Net
         }
     }
 
+    /// <summary>Zero-allocation per-message-type traffic counters indexed by MsgType byte value.</summary>
+    public static class NetTrafficStats
+    {
+        public static readonly long[] SentPackets = new long[256];
+        public static readonly long[] SentBytes = new long[256];
+        public static readonly long[] RecvPackets = new long[256];
+        public static readonly long[] RecvBytes = new long[256];
+        public static long TotalSentPackets;
+        public static long TotalSentBytes;
+        public static long TotalRecvPackets;
+        public static long TotalRecvBytes;
+
+        internal static void RecordSend(MsgType type, int bytes)
+        {
+            byte idx = (byte)type;
+            SentPackets[idx]++;
+            SentBytes[idx] += bytes;
+            TotalSentPackets++;
+            TotalSentBytes += bytes;
+        }
+
+        internal static void RecordRecv(MsgType type, int bytes)
+        {
+            byte idx = (byte)type;
+            RecvPackets[idx]++;
+            RecvBytes[idx] += bytes;
+            TotalRecvPackets++;
+            TotalRecvBytes += bytes;
+        }
+
+        public static void Reset()
+        {
+            Array.Clear(SentPackets, 0, SentPackets.Length);
+            Array.Clear(SentBytes, 0, SentBytes.Length);
+            Array.Clear(RecvPackets, 0, RecvPackets.Length);
+            Array.Clear(RecvBytes, 0, RecvBytes.Length);
+            TotalSentPackets = 0;
+            TotalSentBytes = 0;
+            TotalRecvPackets = 0;
+            TotalRecvBytes = 0;
+        }
+    }
+
     /// <summary>Convenience send helpers over a LiteNetLib peer.</summary>
     public static class PeerExt
     {
+        public const byte InteractiveChannel = 0;
         // Market snapshots can span several fragments. Keep their ordered queue separate from
-        // item/boat actions while preserving the order of snapshots and trade acknowledgements.
-        internal const byte MarketChannel = 1;
+        // interactive boat/item actions while preserving the order of snapshots and trade receipts.
+        public const byte MarketChannel = 1;
+        public const byte BulkStateChannel = 2;
+        public const byte FileTransferChannel = 3;
+        public const byte ChannelCount = 4;
 
         /// <summary>Diagnostics: (type, bytes) of an Unreliable packet that did not fit one datagram.</summary>
         public static System.Action<MsgType, int> Oversized;
@@ -266,11 +332,48 @@ namespace SailwindCoop.Net
         /// <summary>Fired whenever a reliable datagram is queued to a peer so loss rate tracks reliable + probe traffic.</summary>
         public static event System.Action<NetPeer, int> ReliablePacketSent;
 
+        public static byte ChannelFor(MsgType type, bool oversizedFallback = false)
+        {
+            switch (type)
+            {
+                case MsgType.SaveSnapshotBegin:
+                case MsgType.SaveSnapshotChunk:
+                case MsgType.SaveSnapshotEnd:
+#if !THUNDERSTORE
+                case MsgType.ModFileRequest:
+                case MsgType.ModFileChunk:
+                case MsgType.ModFileEnd:
+#endif
+                    return FileTransferChannel;
+
+                case MsgType.DirtState:
+                case MsgType.WavePhases:
+                    return BulkStateChannel;
+
+                case MsgType.EconomyState:
+                case MsgType.EconomyDelta:
+                case MsgType.OfficeState:
+                case MsgType.MissionJournal:
+                case MsgType.MissionReward:
+                case MsgType.PostalBoard:
+                case MsgType.EconomicEventsState:
+                case MsgType.TradeSale:
+                case MsgType.TradePurchase:
+                case MsgType.TradeSaleReceipt:
+                case MsgType.WalletState:
+                case MsgType.WalletDelta:
+                    return MarketChannel;
+
+                default:
+                    return oversizedFallback ? BulkStateChannel : InteractiveChannel;
+            }
+        }
+
         public static void Send(this NetPeer peer, INetMessage msg, DeliveryMethod method)
         {
             var writer = Protocol.WriteShared(msg);
             int len = writer.Length;
-            if (peer.SendWritten(writer, method, msg.Type == MsgType.EconomyState ? MarketChannel : (byte)0))
+            if (peer.SendWritten(writer, method, msg.Type))
                 ReportOversized(msg.Type, len);
         }
 
@@ -278,27 +381,40 @@ namespace SailwindCoop.Net
         /// to several peers, LiteNetLib copies its bytes. True when it went reliably for being too large;
         /// the caller reports that once (<see cref="ReportOversized"/>).</summary>
         public static bool SendWritten(this NetPeer peer, NetDataWriter writer, DeliveryMethod method)
-            => SendWritten(peer, writer, method, 0);
+        {
+            MsgType type = writer != null && writer.Length > 0 ? (MsgType)writer.Data[0] : MsgType.Hello;
+            return SendWritten(peer, writer, method, type);
+        }
 
-        private static bool SendWritten(this NetPeer peer, NetDataWriter writer, DeliveryMethod method, byte channel)
+        internal static byte ChannelForSend(MsgType type, int payloadLength, int maxSinglePacketSize, DeliveryMethod method,
+            out DeliveryMethod actual, out bool upgraded)
         {
             // LiteNetLib throws on an Unreliable payload above the peer MTU and only fragments reliable
-            // channels. A snapshot that outgrew one datagram (a large hull's ControlState) is still
-            // delivered, in order, instead of failing every send. The MTU is per peer.
-            bool oversized = method == DeliveryMethod.Unreliable && writer.Length > peer.GetMaxSinglePacketSize(method);
-            DeliveryMethod actual = oversized ? DeliveryMethod.ReliableOrdered : method;
+            // channels. Only Unreliable snapshots that spill into ReliableOrdered detour to BulkStateChannel;
+            // explicit ReliableOrdered messages on InteractiveChannel keep strict per-channel ordering.
+            bool oversized = payloadLength > maxSinglePacketSize;
+            upgraded = oversized && method == DeliveryMethod.Unreliable;
+            actual = upgraded ? DeliveryMethod.ReliableOrdered : method;
+            return ChannelFor(type, upgraded);
+        }
+
+        private static bool SendWritten(this NetPeer peer, NetDataWriter writer, DeliveryMethod method, MsgType type)
+        {
+            int maxSingle = peer.GetMaxSinglePacketSize(DeliveryMethod.Unreliable);
+            byte channel = ChannelForSend(type, writer.Length, maxSingle, method, out DeliveryMethod actual, out bool upgraded);
             peer.Send(writer, channel, actual);
+            NetTrafficStats.RecordSend(type, writer.Length);
             if (actual != DeliveryMethod.Unreliable)
             {
                 try
                 {
-                    int maxSingle = System.Math.Max(1, peer.GetMaxSinglePacketSize(DeliveryMethod.Unreliable));
-                    int segments = System.Math.Max(1, (writer.Length + maxSingle - 1) / maxSingle);
+                    int safeMax = System.Math.Max(1, maxSingle);
+                    int segments = System.Math.Max(1, (writer.Length + safeMax - 1) / safeMax);
                     ReliablePacketSent?.Invoke(peer, segments);
                 }
                 catch { }
             }
-            return oversized;
+            return upgraded;
         }
 
         public static void ReportOversized(MsgType type, int bytes)

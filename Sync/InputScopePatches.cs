@@ -10,6 +10,17 @@ namespace SailwindCoop.Sync
 {
     internal static class InputScopePatches
     {
+        private static readonly AccessTools.FieldRef<GoPointer, GoPointerButton> ClickedButtonRef = InitFieldRef<GoPointer, GoPointerButton>("clickedButton");
+        private static readonly AccessTools.FieldRef<GoPointer, GoPointerButton> StickyClickedButtonRef = InitFieldRef<GoPointer, GoPointerButton>("stickyClickedButton");
+        private static readonly AccessTools.FieldRef<GoPointerButton, GoPointer> StickyClickedByRef = InitFieldRef<GoPointerButton, GoPointer>("stickyClickedBy");
+        private static readonly AccessTools.FieldRef<GPButtonSteeringWheel, TouchRotateHandle> WheelRotHandleRef = InitFieldRef<GPButtonSteeringWheel, TouchRotateHandle>("rotHandle");
+
+        private static AccessTools.FieldRef<T, TField> InitFieldRef<T, TField>(string name)
+        {
+            try { return AccessTools.FieldRefAccess<T, TField>(name); }
+            catch { return null; }
+        }
+
         private static readonly FieldInfo ClickedButton = AccessTools.Field(typeof(GoPointer), "clickedButton");
         private static readonly FieldInfo StickyClickedButton = AccessTools.Field(typeof(GoPointer), "stickyClickedButton");
 
@@ -61,6 +72,9 @@ namespace SailwindCoop.Sync
             if (!consumed)
                 try { consumed = CoopBehaviour.Instance?.Knockdown?.HandlePointer(__instance) == true; }
                 catch (Exception e) { Report(e); }
+            if (!consumed)
+                try { consumed = CoopBehaviour.Instance?.ItemCatch?.HandlePointer(__instance) == true; }
+                catch (Exception e) { Report(e); }
             return !consumed;
         }
         private static void FinishInput(ref InteractionContext.Scope __state)
@@ -72,7 +86,7 @@ namespace SailwindCoop.Sync
         internal static void ReleaseClick(GoPointer pointer)
         {
             if (pointer == null) return;
-            var clicked = ClickedButton?.GetValue(pointer) as GoPointerButton;
+            var clicked = ClickedButtonRef != null ? ClickedButtonRef(pointer) : ClickedButton?.GetValue(pointer) as GoPointerButton;
             if (clicked != null)
             {
                 try
@@ -82,9 +96,13 @@ namespace SailwindCoop.Sync
                     clicked.Unclick();
                 }
                 catch (Exception e) { Report(e); }
-                finally { ClickedButton.SetValue(pointer, null); }
+                finally
+                {
+                    if (ClickedButtonRef != null) ClickedButtonRef(pointer) = null;
+                    else ClickedButton?.SetValue(pointer, null);
+                }
             }
-            var sticky = StickyClickedButton?.GetValue(pointer) as GoPointerButton;
+            var sticky = StickyClickedButtonRef != null ? StickyClickedButtonRef(pointer) : StickyClickedButton?.GetValue(pointer) as GoPointerButton;
             if (sticky != null)
             {
                 try
@@ -99,7 +117,11 @@ namespace SailwindCoop.Sync
                     }
                 }
                 catch (Exception e) { Report(e); }
-                finally { StickyClickedButton.SetValue(pointer, null); }
+                finally
+                {
+                    if (StickyClickedButtonRef != null) StickyClickedButtonRef(pointer) = null;
+                    else StickyClickedButton?.SetValue(pointer, null);
+                }
             }
         }
 
@@ -190,11 +212,12 @@ namespace SailwindCoop.Sync
 
             // Desktop input already updates the commanded angle this frame. Only the
             // visible wheel follows it locally. The host still simulates the rudder.
-            bool steering = ItemComponents.Read<GoPointer>(wheel, "stickyClickedBy") != null ||
+            bool steering = (StickyClickedByRef != null ? StickyClickedByRef(wheel) : ItemComponents.Read<GoPointer>(wheel, "stickyClickedBy")) != null ||
                 (Settings.steeringWithMouse && wheel.IsCliked());
             bool returning = WheelViews.TryGetValue(wheel, out var view);
             if (!steering && !returning) return;
-            if (ControlsSync.Grabbed(ItemComponents.Read<TouchRotateHandle>(wheel, "rotHandle")))
+            var rotHandle = WheelRotHandleRef != null ? WheelRotHandleRef(wheel) : ItemComponents.Read<TouchRotateHandle>(wheel, "rotHandle");
+            if (ControlsSync.Grabbed(rotHandle))
             {
                 WheelViews.Remove(wheel);
                 return;

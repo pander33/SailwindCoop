@@ -172,6 +172,7 @@ namespace SailwindCoop.Net
             if (own == null) return;
             if (HasFood && own.HasFood) { Dried = own.Dried; Spoiled = own.Spoiled; }
             if (HasCookable && own.HasCookable) CookHeat = own.CookHeat;
+            if (HasStove && own.HasStove) StoveHeat = own.StoveHeat;
             if (HasMug && own.HasMug) MugHeat = own.MugHeat;
             // A soup's spoiling is the host's too, but emptying the pot lowers it, by the game's
             // own rule (ShipItemSoup.DrinkOrSpill): the share of the energy that left.
@@ -207,7 +208,7 @@ namespace SailwindCoop.Net
             CookedTeaAmount.Equals(other.CookedTeaAmount) &&
             TeaType.Equals(other.TeaType) &&
             HasStove.Equals(other.HasStove) &&
-            StoveHeat.Equals(other.StoveHeat) &&
+            (!ageing || StoveHeat.Equals(other.StoveHeat)) &&
             HasFuel.Equals(other.HasFuel) &&
             FuelLit.Equals(other.FuelLit) &&
             FuelInserted.Equals(other.FuelInserted) &&

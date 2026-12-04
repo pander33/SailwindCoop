@@ -32,6 +32,7 @@ namespace SailwindCoop.Sync
         private WavesInertia _waves;    // cached; no singleton on the engine type
         private Sun _drivenSun;
         private float _localInitialTimescale, _appliedInitialTimescale;
+        private readonly EnvStateMsg _outboundMsg = new EnvStateMsg();
 
         /// <summary>Часы и форма воды живут в <see cref="CrestWaterSync"/> — это состояние среды,
         /// поэтому едет оно в этом же снапшоте, но вся логика там.</summary>
@@ -102,15 +103,23 @@ namespace SailwindCoop.Sync
             if (Time.unscaledTime - _sendStamp < interval) return;
             _sendStamp = Time.unscaledTime;
 
-            var msg = new EnvStateMsg
-            {
-                Tick = _net.Clock.ServerTick,
-                PauseRevision = pauseRevision,
-                Wind = global::Wind.currentWind,
-                BaseWind = global::Wind.currentBaseWind,
-                WindRot = global::Wind.windRotation,
-                Day = GameState.day,
-            };
+            var msg = _outboundMsg;
+            msg.Tick = _net.Clock.ServerTick;
+            msg.PauseRevision = pauseRevision;
+            msg.Wind = global::Wind.currentWind;
+            msg.BaseWind = global::Wind.currentBaseWind;
+            msg.WindRot = global::Wind.windRotation;
+            msg.Day = GameState.day;
+            msg.HasSun = false;
+            msg.InitialTimescale = 0f;
+            msg.GlobalTime = 0f;
+            msg.LocalTime = 0f;
+            msg.Timescale = 0f;
+            msg.MoonPhase = 0f;
+            msg.HasWaves = false;
+            msg.WavesRot = Quaternion.identity;
+            msg.WavesInertia = 0f;
+            msg.WavesMagnitude = 0f;
 
             var sun = Sun.sun;
             if (sun != null)

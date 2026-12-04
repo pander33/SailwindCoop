@@ -23,6 +23,7 @@ namespace SailwindCoop.Sync
             hooks.Install(typeof(Tavern), "ClickSleepButton", Type.EmptyTypes, target => harmony.Patch(target,
                 prefix: Callback(nameof(PreTavern)), postfix: Callback(nameof(PostInput)), finalizer: Callback(nameof(FinishInput))));
             Install(harmony, hooks, typeof(GPButtonOnsenEntrance), "OnActivate", Type.EmptyTypes, nameof(PreEntrance), nameof(PostEntrance));
+            Install(harmony, hooks, typeof(OnsenExitTrigger), "OnTriggerEnter", new[] { typeof(Collider) }, nameof(PreOnsenExit), nameof(PostOnsenExit));
             Install(harmony, hooks, typeof(PlayerNeeds), "LateUpdate", Type.EmptyTypes, nameof(PreNeeds), nameof(PostNeeds));
             hooks.Install(typeof(PlayerNeedsUI), "PlayWarning", new[] { typeof(Transform), typeof(bool) }, target => harmony.Patch(target,
                 prefix: Callback(nameof(PreNeedsWarning)), finalizer: Callback(nameof(EndNeedsWarning))));
@@ -188,22 +189,52 @@ namespace SailwindCoop.Sync
             return __exception;
         }
 
-        private static void PreEntrance(GPButtonOnsenEntrance __instance, out int __state)
+        private static bool PreEntrance(GPButtonOnsenEntrance __instance, out bool __state)
         {
-            __state = 0;
-            try { if (Active) __state = PlayerGold.currency[(int)__instance.currency]; }
-            catch (Exception error) { Warn(nameof(PreEntrance), error); }
-        }
-
-        private static void PostEntrance(GPButtonOnsenEntrance __instance, int __state)
-        {
+            __state = false;
             try
             {
-                if (Active && __instance.cols != null && !__instance.cols.activeSelf &&
-                    PlayerGold.currency[(int)__instance.currency] == __state - __instance.price)
+                if (Active && __instance != null && __instance.cols != null)
+                {
+                    if (!__instance.cols.activeSelf)
+                    {
+                        SleepSync.Instance.MarkEntranceSignOpen(__instance);
+                        NotificationUi.instance?.ShowNotification("Hot springs are already open");
+                        return false;
+                    }
+                    __state = true;
+                }
+            }
+            catch (Exception error) { Warn(nameof(PreEntrance), error); }
+            return true;
+        }
+
+        private static void PostEntrance(GPButtonOnsenEntrance __instance, bool __state, bool __runOriginal)
+        {
+            if (!__runOriginal) return;
+            try
+            {
+                if (Active && __state && __instance != null && __instance.cols != null && !__instance.cols.activeSelf)
                     SleepSync.Instance.EntranceCommitted(__instance);
             }
             catch (Exception error) { Warn(nameof(PostEntrance), error); }
+        }
+
+        private static void PreOnsenExit(OnsenExitTrigger __instance, out bool __state)
+        {
+            __state = false;
+            try { if (Active && __instance != null && __instance.cols != null) __state = __instance.cols.activeSelf; }
+            catch (Exception error) { Warn(nameof(PreOnsenExit), error); }
+        }
+
+        private static void PostOnsenExit(OnsenExitTrigger __instance, bool __state)
+        {
+            try
+            {
+                if (Active && __state && __instance != null && __instance.cols != null && !__instance.cols.activeSelf)
+                    SleepSync.Instance.EntranceCommittedByCols(__instance.cols);
+            }
+            catch (Exception error) { Warn(nameof(PostOnsenExit), error); }
         }
 
         private static void Warn(string site, Exception error)

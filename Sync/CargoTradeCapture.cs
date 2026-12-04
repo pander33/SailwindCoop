@@ -85,45 +85,61 @@ namespace SailwindCoop.Sync
             PatchGuard.Run(() => _active._destroyed.Add(__state), Report);
         }
 
+        internal static void Reset() => _active = null;
+
         internal void Finish(bool revertedSale = false)
         {
             if (_active != this) return;
             _active = null;
-            if (revertedSale && _destroyed.Count == 0)
+            bool endedTrade = false;
+            try
             {
-                foreach (var pair in _supply)
-                    foreach (var good in pair.Value) pair.Key.currentSupply[good.Key] = good.Value;
-                foreach (var pair in _traded) pair.Key.debugTotalGoodsTraded = pair.Value;
-                if (_wallet != null && PlayerGold.currency != null)
-                    Array.Copy(_wallet, PlayerGold.currency, Math.Min(_wallet.Length, PlayerGold.currency.Length));
-            }
-
-            var overhaul = _economyOverhaul ? MarketSync.Instance?.FinishTrade() : null;
-
-            var purchases = _knownGoods == null ? Array.Empty<ShipItem>() : ShipItemRegistry.Active()
-                .Where(item => item != null && !_knownGoods.Contains(item) && item.sold && item.GetComponent<Good>() != null &&
-                    !_destroyed.Any(sale => ReferenceEquals(sale.Item, item)))
-                .ToArray();
-            var sales = _knownGoods == null ? _destroyed.ToArray() : Array.Empty<TradeSaleCapture>();
-            if (purchases.Length == 0 && sales.Length == 0) return;
-            var effects = new List<TradeMarketEffect>();
-            foreach (var pair in _supply)
-            {
-                var market = pair.Key;
-                float traded = market.debugTotalGoodsTraded - _traded[market];
-                foreach (var good in pair.Value)
+                if (revertedSale && _destroyed.Count == 0)
                 {
-                    float supply = market.currentSupply[good.Key] - good.Value;
-                    if (supply != 0f || traded != 0f)
-                        effects.Add(new TradeMarketEffect
-                        {
-                            Port = (short)market.GetPortIndex(), Good = (short)good.Key, Supply = supply, Traded = traded,
-                        });
-                    traded = 0f;
+                    foreach (var pair in _supply)
+                        foreach (var good in pair.Value) pair.Key.currentSupply[good.Key] = good.Value;
+                    foreach (var pair in _traded) pair.Key.debugTotalGoodsTraded = pair.Value;
+                    if (_wallet != null && PlayerGold.currency != null)
+                        Array.Copy(_wallet, PlayerGold.currency, Math.Min(_wallet.Length, PlayerGold.currency.Length));
                 }
+
+                var overhaul = _economyOverhaul ? MarketSync.Instance?.FinishTrade() : null;
+                endedTrade = true;
+
+                var purchases = _knownGoods == null ? Array.Empty<ShipItem>() : ShipItemRegistry.Active()
+                    .Where(item => item != null && !_knownGoods.Contains(item) && item.sold && item.GetComponent<Good>() != null &&
+                        !_destroyed.Any(sale => ReferenceEquals(sale.Item, item)))
+                    .ToArray();
+                var sales = _knownGoods == null ? _destroyed.ToArray() : Array.Empty<TradeSaleCapture>();
+                if (purchases.Length == 0 && sales.Length == 0) return;
+                var effects = new List<TradeMarketEffect>();
+                foreach (var pair in _supply)
+                {
+                    var market = pair.Key;
+                    float traded = market.debugTotalGoodsTraded - _traded[market];
+                    foreach (var good in pair.Value)
+                    {
+                        float supply = market.currentSupply[good.Key] - good.Value;
+                        if (supply != 0f || traded != 0f)
+                            effects.Add(new TradeMarketEffect
+                            {
+                                Port = (short)market.GetPortIndex(), Good = (short)good.Key, Supply = supply, Traded = traded,
+                            });
+                        traded = 0f;
+                    }
+                }
+                if (_hosting) MarketSync.Instance?.SendCargoTradeMarkets(effects.ToArray());
+                else ItemSync.Instance?.QueueCargoTrade(_betterTradeBook, purchases, sales, effects.ToArray(), _wallet, overhaul);
             }
-            if (_hosting) MarketSync.Instance?.SendCargoTradeMarkets(effects.ToArray());
-            else ItemSync.Instance?.QueueCargoTrade(_betterTradeBook, purchases, sales, effects.ToArray(), _wallet, overhaul);
+            catch (Exception error)
+            {
+                Report(error);
+            }
+            finally
+            {
+                if (_economyOverhaul && !endedTrade)
+                    try { MarketSync.Instance?.FinishTrade(); } catch (Exception error) { Report(error); }
+            }
         }
     }
 }

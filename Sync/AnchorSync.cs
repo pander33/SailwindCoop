@@ -44,13 +44,23 @@ namespace SailwindCoop.Sync
                 BindingStamp);
         }
 
+        private static readonly System.Collections.Generic.List<RopeControllerAnchor> _stampRopes =
+            new System.Collections.Generic.List<RopeControllerAnchor>(4);
+
         private static long BindingStamp(Transform boat)
         {
-            var ropes = boat.GetComponentsInChildren<RopeControllerAnchor>(true);
-            var anchors = new Component[ropes.Length];
-            for (int i = 0; i < ropes.Length; i++)
-                anchors[i] = ropes[i].joint != null ? ropes[i].joint.GetComponent<Anchor>() : null;
-            return BoatLayout.Stamp(ropes, anchors);
+            _stampRopes.Clear();
+            boat.GetComponentsInChildren(true, _stampRopes);
+            long s = BoatLayout.BeginStamp();
+            for (int i = 0; i < _stampRopes.Count; i++)
+                BoatLayout.AddStamp(ref s, _stampRopes[i]);
+            for (int i = 0; i < _stampRopes.Count; i++)
+            {
+                var r = _stampRopes[i];
+                BoatLayout.AddStamp(ref s, r != null && r.joint != null ? r.joint.GetComponent<Anchor>() : null);
+            }
+            _stampRopes.Clear();
+            return s;
         }
 
         private AnchorSync(CoopNet net, Transform boat, ushort id)

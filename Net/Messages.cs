@@ -807,6 +807,15 @@ namespace SailwindCoop.Net
             for (int i = 0; i < count; i++) values[i].Deserialize(r);
             return values;
         }
+        internal static ControlEpoch[] ReadInto(NetDataReader r, ControlEpoch[] existing)
+        {
+            int count = r.GetUShort();
+            if (count > r.AvailableBytes / 12) throw new System.FormatException("Truncated control epochs");
+            if (count == 0) return System.Array.Empty<ControlEpoch>();
+            var values = existing != null && existing.Length == count ? existing : new ControlEpoch[count];
+            for (int i = 0; i < count; i++) values[i].Deserialize(r);
+            return values;
+        }
     }
 
     public sealed class ControlStateMsg : INetMessage, IBoatLayoutMessage
@@ -866,6 +875,58 @@ namespace SailwindCoop.Net
             WheelLocks = new bool[locks];
             for (int i = 0; i < locks; i++) WheelLocks[i] = r.GetBool();
             RopeEpochs = ControlEpoch.Read(r); WheelEpochs = ControlEpoch.Read(r);
+        }
+
+        internal void DeserializeInto(NetDataReader r)
+        {
+            BoatIndex = r.GetUShort(); LayoutHash = r.GetUInt(); Generation = r.GetUInt();
+            Tick = r.GetLong();
+            Reconcile = r.GetBool();
+            int wheels = r.GetUShort();
+            if (wheels > r.AvailableBytes / 4) throw new System.FormatException("Truncated wheel inputs");
+            if (WheelInputs == null || WheelInputs.Length != wheels)
+                WheelInputs = wheels == 0 ? System.Array.Empty<float>() : new float[wheels];
+            for (int i = 0; i < wheels; i++) WheelInputs[i] = r.GetFloat();
+            int n = r.GetUShort();
+            if (n > r.AvailableBytes / 4) throw new System.FormatException("Truncated rope lengths");
+            if (Lengths == null || Lengths.Length != n)
+                Lengths = n == 0 ? System.Array.Empty<float>() : new float[n];
+            for (int i = 0; i < n; i++) Lengths[i] = r.GetFloat();
+            int m = r.GetUShort();
+            if (m > r.AvailableBytes / 16) throw new System.FormatException("Truncated node rotations");
+            if (Rotations == null || Rotations.Length != m)
+                Rotations = m == 0 ? System.Array.Empty<Quaternion>() : new Quaternion[m];
+            for (int i = 0; i < m; i++) Rotations[i] = r.GetQuaternion();
+            int locks = r.GetUShort();
+            if (locks > r.AvailableBytes) throw new System.FormatException("Truncated wheel locks");
+            if (WheelLocks == null || WheelLocks.Length != locks)
+                WheelLocks = locks == 0 ? System.Array.Empty<bool>() : new bool[locks];
+            for (int i = 0; i < locks; i++) WheelLocks[i] = r.GetBool();
+            RopeEpochs = ControlEpoch.ReadInto(r, RopeEpochs);
+            WheelEpochs = ControlEpoch.ReadInto(r, WheelEpochs);
+        }
+
+        internal ControlStateMsg Clone() => new ControlStateMsg
+        {
+            BoatIndex = BoatIndex,
+            LayoutHash = LayoutHash,
+            Generation = Generation,
+            Tick = Tick,
+            Reconcile = Reconcile,
+            WheelInputs = CloneArray(WheelInputs),
+            Lengths = CloneArray(Lengths),
+            Rotations = CloneArray(Rotations),
+            WheelLocks = CloneArray(WheelLocks),
+            RopeEpochs = CloneArray(RopeEpochs),
+            WheelEpochs = CloneArray(WheelEpochs),
+        };
+
+        private static T[] CloneArray<T>(T[] src)
+        {
+            if (src == null || src.Length == 0) return System.Array.Empty<T>();
+            var copy = new T[src.Length];
+            System.Array.Copy(src, copy, src.Length);
+            return copy;
         }
     }
 

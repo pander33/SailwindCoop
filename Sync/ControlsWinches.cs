@@ -144,6 +144,15 @@ namespace SailwindCoop.Sync
 
             if (shouldPlay)
             {
+                if (Time.timeScale == 0f || Runtime.CoopBehaviour.Instance?.WorldGameplayPaused == true)
+                {
+                    if (src != null)
+                    {
+                        src.volume = 0f;
+                        if (src.isPlaying) src.Stop();
+                    }
+                    return;
+                }
                 float deltaDeg = Mathf.DeltaAngle(prevZ, curZ);
                 float speed = Mathf.Abs(deltaDeg) / Mathf.Max(dt, 0.001f);
                 if (speed < 1f)
@@ -183,7 +192,14 @@ namespace SailwindCoop.Sync
 
             if (src != null)
             {
-                src.volume = Mathf.Lerp(src.volume, 0f, Mathf.Clamp01(dt * 8f));
+                if (Time.timeScale == 0f || Runtime.CoopBehaviour.Instance?.WorldGameplayPaused == true)
+                {
+                    src.volume = 0f;
+                    if (src.isPlaying) src.Stop();
+                    return;
+                }
+                float fadeDt = dt > 0f ? dt : Time.unscaledDeltaTime;
+                src.volume = Mathf.Lerp(src.volume, 0f, Mathf.Clamp01(fadeDt * 8f));
                 if (src.volume <= 0.01f && src.isPlaying)
                     src.Stop();
             }

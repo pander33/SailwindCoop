@@ -49,6 +49,7 @@ namespace SailwindCoop.Sync
                 _uploads.Remove(netId);
             }
             if (msg.Mod == CancelIndex && msg.File == CancelIndex) return;
+            if (!_awaiting.Contains(netId)) return;
             try
             {
                 if (!Plugin.Cfg.ShareMods.Value) throw new InvalidOperationException("mod sharing is off");
@@ -84,7 +85,7 @@ namespace SailwindCoop.Sync
                     }
                     for (int i = 0; i < ChunksPerFrame && !file.Done; i++)
                     {
-                        if (upload.Peer.GetPacketsCountInReliableQueue(0, true) >= MaxReliableQueue) break;
+                        if (upload.Peer.GetPacketsCountInReliableQueue(PeerExt.FileTransferChannel, true) >= MaxReliableQueue) break;
                         byte[] data = file.NextChunk(out int index);
                         upload.Peer.Send(new ModFileChunkMsg { Mod = file.Mod, File = file.File, Index = index, Data = data },
                                          DeliveryMethod.ReliableOrdered);

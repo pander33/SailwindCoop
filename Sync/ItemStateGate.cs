@@ -123,6 +123,12 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        internal void RemoveActor(uint actor)
+        {
+            _actions.Remove(actor);
+            _poses?.Remove(actor);
+        }
+
         internal bool Accept(uint actor, uint request, bool pose)
         {
             if (request == 0) return true; // manifest and older domain requests have no local prediction.

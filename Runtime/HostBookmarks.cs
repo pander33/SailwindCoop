@@ -62,7 +62,13 @@ namespace SailwindCoop.Runtime
         private static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
 
         private readonly List<SavedHostEntry> _entries = new List<SavedHostEntry>();
+        private readonly Action<string> _log;
         private SavedHostEntry[] _snapshot;
+
+        public HostBookmarks(Action<string> log = null)
+        {
+            _log = log;
+        }
 
         public void Load(string path)
         {
@@ -93,11 +99,18 @@ namespace SailwindCoop.Runtime
         {
             if (string.IsNullOrWhiteSpace(path)) return;
 
-            string dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
+            try
+            {
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
 
-            AtomicSaveFile.Write(path, WriteEntries, preserveBackup: false);
+                AtomicSaveFile.Write(path, WriteEntries, preserveBackup: false);
+            }
+            catch (Exception e)
+            {
+                _log?.Invoke("[Bookmarks] Could not save hosts list: " + e.Message);
+            }
         }
 
         public void RecordSuccess(JoinTarget target, string hostName, long nowUnix, string savePath = null)

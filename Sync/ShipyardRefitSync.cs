@@ -392,6 +392,8 @@ namespace SailwindCoop.Sync
                 uint coalesce = _net.ReceivingUnreliable ? (uint)type : 0u;
                 if (coalesce != 0 && message is MooringCarryBody carry)
                     coalesce |= ((uint)carry.Index << 8) | ((uint)carry.Part << 24);
+                if (message is ControlStateMsg cs && Protocol.IsPooledScratch(cs))
+                    message = cs.Clone();
                 _waiting.Add(indexed.LayoutBoat, indexed.LayoutGeneration, new Packet { Type = type, Message = message, Peer = peer }, coalesce);
                 return true;
             }

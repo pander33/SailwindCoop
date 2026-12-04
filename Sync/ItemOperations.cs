@@ -90,7 +90,9 @@ namespace SailwindCoop.Sync
                 StagedCrateItems = null;
             }
         }
+        private const int MaxCompletedOperations = 1024;
         private readonly HashSet<ulong> _completedOperationResults = new HashSet<ulong>();
+        private readonly Queue<ulong> _completedOperationOrder = new Queue<ulong>();
         private readonly OperationLedger<byte[]> _operationResults = new OperationLedger<byte[]>();
         private sealed class LocalOperation
         {
@@ -925,7 +927,12 @@ namespace SailwindCoop.Sync
                 if (finished)
                 {
                     ulong key = ((ulong)msg.Actor << 32) | msg.OperationId;
-                    _completedOperationResults.Add(key);
+                    if (_completedOperationResults.Add(key))
+                    {
+                        _completedOperationOrder.Enqueue(key);
+                        while (_completedOperationResults.Count > MaxCompletedOperations && _completedOperationOrder.Count > 0)
+                            _completedOperationResults.Remove(_completedOperationOrder.Dequeue());
+                    }
                     _receivedOperations.Remove(key);
                     pending.Message = null;
                 }
@@ -1049,7 +1056,7 @@ namespace SailwindCoop.Sync
                             Runtime.PatchGuard.Run(() => DiscardOperationCreation(pair.Key, FindChopOutput(pair.Key, pair.Value)), error =>
                                 Plugin.Logger.LogWarning("[ItemSync] Discarding unconfirmed firewood: " + error.Message));
             _drainItem = null; _lastDrainSent = 0f; _operationApplying = false; _operationResults.Clear(); _waitingOperations.Clear(); _waitingOperationScratch.Clear(); _nextOperationRetry = 0f; _localOperations.Clear();
-            _receivedOperations.Clear(); _completedOperationResults.Clear(); _unfinishedResults.Clear(); _destroyingItems.Clear();
+            _receivedOperations.Clear(); _completedOperationResults.Clear(); _completedOperationOrder.Clear(); _unfinishedResults.Clear(); _destroyingItems.Clear();
             ItemOperationCapture.Clear();
         }
     }

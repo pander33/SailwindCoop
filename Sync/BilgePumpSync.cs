@@ -86,7 +86,7 @@ namespace SailwindCoop.Sync
 
         internal void Tick(float dt)
         {
-            if (!Ready || dt <= 0f)
+            if (!Ready || dt <= 0f || CoopBehaviour.Instance?.WorldGameplayPaused == true)
             {
                 SilenceAllPumpAudio();
                 return;

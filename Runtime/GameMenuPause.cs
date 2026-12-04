@@ -26,6 +26,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        internal static bool OwnsClock => _ownsClock;
         internal static bool SavingOwnWorld => _savingOwnWorld;
 
         internal static bool HoldsMovement =>
@@ -166,7 +167,7 @@ namespace SailwindCoop.Runtime
 
         private static void TakeClock(float scale)
         {
-            _resumeScale = Time.timeScale;
+            _resumeScale = Time.timeScale > 0f ? Time.timeScale : 1f;
             _resumeAutoSync = Physics.autoSyncTransforms;
             _ownsClock = true;
             Time.timeScale = scale;

@@ -61,8 +61,11 @@ namespace ProtocolSmoke
             TestDeckForceBatches(failures);
             TestOperationFieldMerge(failures);
             TestCargoTradeJournal(failures);
-
             int populated = 0, truncated = 0;
+            TestChannelRouting(failures);
+            foreach (PlayerSoundKind kind in Enum.GetValues(typeof(PlayerSoundKind)))
+                CheckPopulatedMessage(new PlayerSoundMsg { ActorNetId = 3, Kind = kind, Flags = 1, Param = 42 },
+                    failures, ref populated, ref truncated);
             CheckPopulatedMessage(new PauseRequestMsg { Paused = true }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new PauseStateMsg { Revision = 19, Reasons = WorldPauseReason.Manual | WorldPauseReason.Loading, HostTimeScale = 4f }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new EnvStateMsg { Tick = 12000, PauseRevision = 19, HostTimeScale = 4f, HasSun = true, InitialTimescale = 1.5f }, failures, ref populated, ref truncated);
@@ -276,6 +279,7 @@ namespace ProtocolSmoke
                 new PlayerSoundMsg { ActorNetId = 3, Kind = PlayerSoundKind.OakumCaulk, Flags = 0, Param = 0 },
                 new PlayerSoundMsg { ActorNetId = 3, Kind = PlayerSoundKind.RiggingClimb, Flags = 0, Param = 1 },
                 new PlayerSoundMsg { ActorNetId = 3, Kind = PlayerSoundKind.StomachGrowl, Flags = 0, Param = 0 },
+                new PlayerSoundMsg { ActorNetId = 2, Kind = PlayerSoundKind.ItemCatch, Flags = 0, Param = 1 },
                 new ChartCursorMsg
                 {
                     ActorNetId = 3, InstanceId = 101, PrefabIndex = 88,
@@ -704,6 +708,54 @@ namespace ProtocolSmoke
             order.Clear();
             if (order.Active || order.Pending != 0 || order.PendingEntrance != 0 || order.Expired || order.Revision != 0)
                 failures.Add("SleepTransitionState: reset");
+        }
+
+        private static void TestChannelRouting(List<string> failures)
+        {
+            int channelCount = PeerExt.ChannelCount;
+            if (channelCount != 4)
+                failures.Add("PeerExt.ChannelCount expected 4, got " + channelCount);
+            foreach (MsgType t in new[]
+            {
+                MsgType.PlayerState, MsgType.BoatState, MsgType.ControlState, MsgType.EnvState, MsgType.TimeSync, MsgType.ItemRequest,
+                MsgType.ItemState, MsgType.ItemExtra, MsgType.SpawnObject, MsgType.DespawnObject, MsgType.RefitState, MsgType.RefitRequest,
+                MsgType.SessionRoster, MsgType.GameplayNotice, MsgType.DirtRequest, MsgType.BoatColorState, MsgType.SailPaint
+            })
+                if (PeerExt.ChannelFor(t) != PeerExt.InteractiveChannel)
+                    failures.Add("ChannelFor(" + t + ") expected interactive (0), got " + PeerExt.ChannelFor(t));
+            foreach (MsgType t in new[]
+            {
+                MsgType.EconomyState, MsgType.EconomyDelta, MsgType.OfficeState, MsgType.MissionJournal,
+                MsgType.MissionReward, MsgType.PostalBoard, MsgType.EconomicEventsState,
+                MsgType.TradeSale, MsgType.TradePurchase, MsgType.TradeSaleReceipt, MsgType.WalletState, MsgType.WalletDelta
+            })
+                if (PeerExt.ChannelFor(t) != PeerExt.MarketChannel)
+                    failures.Add("ChannelFor(" + t + ") expected market (1), got " + PeerExt.ChannelFor(t));
+            foreach (MsgType t in new[] { MsgType.DirtState, MsgType.WavePhases })
+                if (PeerExt.ChannelFor(t) != PeerExt.BulkStateChannel)
+                    failures.Add("ChannelFor(" + t + ") expected bulk (2), got " + PeerExt.ChannelFor(t));
+            if (PeerExt.ChannelFor(MsgType.ControlState, oversizedFallback: true) != PeerExt.BulkStateChannel)
+                failures.Add("ChannelFor(ControlState, oversized=true) did not route to BulkStateChannel");
+            if (PeerExt.ChannelFor(MsgType.ItemState, oversizedFallback: true) != PeerExt.BulkStateChannel)
+                failures.Add("ChannelFor(ItemState, oversized=true) did not route to BulkStateChannel");
+            // Explicit ReliableOrdered messages must keep strict ordering on InteractiveChannel even above MTU.
+            foreach (MsgType t in new[] { MsgType.ModManifest, MsgType.SpawnObject, MsgType.DespawnObject, MsgType.BoatDamageState })
+            {
+                byte ch = PeerExt.ChannelForSend(t, 1200, 508, LiteNetLib.DeliveryMethod.ReliableOrdered, out LiteNetLib.DeliveryMethod actual, out bool upgraded);
+                if (ch != PeerExt.InteractiveChannel || actual != LiteNetLib.DeliveryMethod.ReliableOrdered || upgraded)
+                    failures.Add("ChannelForSend(" + t + ", ReliableOrdered, oversized) diverted off InteractiveChannel: ch=" + ch);
+            }
+            byte snapCh = PeerExt.ChannelForSend(MsgType.ControlState, 1200, 508, LiteNetLib.DeliveryMethod.Unreliable, out LiteNetLib.DeliveryMethod snapActual, out bool snapUpgraded);
+            if (snapCh != PeerExt.BulkStateChannel || snapActual != LiteNetLib.DeliveryMethod.ReliableOrdered || !snapUpgraded)
+                failures.Add("ChannelForSend(ControlState, Unreliable, oversized) failed to upgrade onto BulkStateChannel");
+            foreach (MsgType t in new[] { MsgType.SaveSnapshotBegin, MsgType.SaveSnapshotChunk, MsgType.SaveSnapshotEnd })
+                if (PeerExt.ChannelFor(t) != PeerExt.FileTransferChannel)
+                    failures.Add("ChannelFor(" + t + ") expected file transfer (3), got " + PeerExt.ChannelFor(t));
+#if !THUNDERSTORE
+            foreach (MsgType t in new[] { MsgType.ModFileRequest, MsgType.ModFileChunk, MsgType.ModFileEnd })
+                if (PeerExt.ChannelFor(t) != PeerExt.FileTransferChannel)
+                    failures.Add("ChannelFor(" + t + ") expected file transfer (3), got " + PeerExt.ChannelFor(t));
+#endif
         }
 
         private static void CheckPopulatedMessage(INetMessage msg, List<string> failures, ref int populated, ref int truncated)

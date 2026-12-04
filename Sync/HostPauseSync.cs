@@ -46,6 +46,8 @@ namespace SailwindCoop.Sync
 
         // A subsystem can release its own lock while both controllers are still held by the pause.
         internal void RestoreControlWhenReady() => _restoreControl = true;
+        internal bool HasPendingRestore => _restoreControl;
+        internal void TickPendingRestore() { if (_restoreControl) UpdateControl(); }
 
         private void UpdateControl()
         {

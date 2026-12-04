@@ -92,6 +92,7 @@ namespace SailwindCoop.Sync
             public FoodState Food;
             public CookableFood Cook;
             public CrateInventory CrateInv;
+            public Mug Mug;
             public bool ComponentsResolved;
             public float LampFull;
             public bool LampResolved;
@@ -145,6 +146,7 @@ namespace SailwindCoop.Sync
                 if (food != null && state.HasFood) { food.dried = state.Dried; food.spoiled = state.Spoiled; }
                 var cook = item.GetComponent<CookableFood>();
                 if (cook != null && state.HasCookable) ItemComponents.Set(cook, "currentHeat", state.CookHeat);
+                if (state.HasStove && item is ShipItemStove stove) ItemComponents.Set(stove, "currentHeat", state.StoveHeat);
                 if (state.HasMug) ItemComponents.ApplyMugHeat(item, state.MugHeat);
                 if (item is ShipItemSoup soup && state.RecipeKind == 1) soup.currentSpoiled = state.SoupSpoiled;
             }
@@ -319,6 +321,7 @@ namespace SailwindCoop.Sync
 
         /// <summary>The item in the local hand, or null.</summary>
         internal ShipItem LocalHeldItem => HeldItem() as ShipItem;
+        internal bool HasLocalHeldPickupable => HeldItem() != null;
 
         /// <summary>Synced items no player holds or carries in a slot: the ones that can fly
         /// (<see cref="PlayerKnockdown"/>).</summary>
@@ -1415,6 +1418,7 @@ namespace SailwindCoop.Sync
 
             if (msg.Action == ItemAction.LampHook)
             {
+                if (ItemComponents.InStove(e.Item)) return;
                 var hookEntry = HostLookup(msg.CrateId, msg.CargoIndex);
                 var hook = hookEntry != null ? hookEntry.Item as ShipItemLampHook : FindLiveItem(msg.CrateId, msg.CargoIndex) as ShipItemLampHook;
                 if (hook != null && e.Item != null && e.Item.GetComponent<HangableItem>() != null)
@@ -1733,6 +1737,7 @@ namespace SailwindCoop.Sync
         {
             if (actorNetId == 0) return;
             ForgetWaitingOperations(actorNetId);
+            DiscardCargoPreparationsForActor(actorNetId);
             _crateRequestScratch.Clear();
             foreach (var pair in _pendingCrateRequests)
                 if (pair.Value.Actor == actorNetId) _crateRequestScratch.Add(pair.Key);
@@ -1742,7 +1747,9 @@ namespace SailwindCoop.Sync
             int released = 0;
             foreach (var e in _items)
             {
-                if (e == null || e.Item == null || e.HolderNetId != actorNetId) continue;
+                if (e == null) continue;
+                e.Requests.RemoveActor(actorNetId);
+                if (e.Item == null || e.HolderNetId != actorNetId) continue;
 
                 CancelPendingDynamic(e.Item);
                 e.HolderNetId = 0;
@@ -1970,6 +1977,7 @@ namespace SailwindCoop.Sync
 
         private static void EnterRemoteInventoryHidden(ShipItem item, string reason)
         {
+            if (ItemComponents.InStove(item)) return;
             LogItemTransition("before hidden " + reason, item);
             EnsureWorldParentState(item); // vanilla OnEnterInventory exits boats; mirror that on remote copies
             SetRemoteInventoryVisual(item, hidden: true);
@@ -1986,6 +1994,7 @@ namespace SailwindCoop.Sync
 
         private static void EnterRemoteHeldVisual(ShipItem item, string reason)
         {
+            if (ItemComponents.InStove(item)) return;
             LogItemTransition("before held " + reason, item);
             SetRemoteInventoryVisual(item, hidden: false);
             SetRootCollider(item, false);
@@ -2122,6 +2131,7 @@ namespace SailwindCoop.Sync
         /// nor slides; collisions stay on so other items can rest against it like in vanilla.</summary>
         private static void EnterAttachedStatic(ShipItem item, CoordFrame frame, string reason)
         {
+            if (ItemComponents.InStove(item)) return;
             LogItemTransition("before attach " + reason, item);
             if (item != null)
             {
@@ -2163,6 +2173,7 @@ namespace SailwindCoop.Sync
 
         private void ScheduleFreeDynamic(ShipItem item, CoordFrame frame, Vector3 vel, string reason)
         {
+            if (ItemComponents.InStove(item)) return;
             LogItemTransition("before pending-free " + reason, item);
             if (item != null)
             {
@@ -2498,8 +2509,42 @@ namespace SailwindCoop.Sync
                 Transform p = pointer.transform;
                 if (p != null)
                 {
-                    Vector3 pos = p.position + p.forward * Mathf.Max(0.7f, item.holdDistance) + p.up * item.holdHeight;
-                    Quaternion rot = p.rotation * Quaternion.Euler(item.heldRotationOffset, 0f, 0f);
+                    Vector3 pos;
+                    Quaternion rot;
+                    bool appliedBig = false;
+                    if (item.big)
+                    {
+                        if (_fPointerBigItemLocalPos == null)
+                        {
+                            _fPointerBigItemLocalPos = typeof(GoPointer).GetField("bigItemLocalPos", BindingFlags.NonPublic | BindingFlags.Instance);
+                            _fPointerDecolLocalPos = typeof(GoPointer).GetField("decolLocalPos", BindingFlags.NonPublic | BindingFlags.Instance);
+                            _fPointerBigItemLocalRot = typeof(GoPointer).GetField("bigItemLocalRot", BindingFlags.NonPublic | BindingFlags.Instance);
+                        }
+                        if (_fPointerBigItemLocalPos?.GetValue(pointer) is Vector3 localPos &&
+                            localPos.sqrMagnitude > 0.01f && localPos.sqrMagnitude < 36f)
+                        {
+                            pos = p.TransformPoint(localPos);
+                            rot = _fPointerBigItemLocalRot?.GetValue(pointer) is Quaternion localRot
+                                ? p.rotation * localRot
+                                : item.transform.rotation;
+                            appliedBig = true;
+                        }
+                        else
+                        {
+                            pos = Vector3.zero;
+                            rot = Quaternion.identity;
+                        }
+                    }
+                    else
+                    {
+                        pos = Vector3.zero;
+                        rot = Quaternion.identity;
+                    }
+                    if (!appliedBig)
+                    {
+                        pos = p.position + p.forward * Mathf.Max(0.7f, item.holdDistance) + p.up * item.holdHeight;
+                        rot = p.rotation * Quaternion.Euler(item.heldRotationOffset, 0f, 0f);
+                    }
                     item.transform.position = pos;
                     item.transform.rotation = rot;
                 }
@@ -2578,6 +2623,7 @@ namespace SailwindCoop.Sync
             e.Food = e.Item.GetComponent<FoodState>();
             e.Cook = e.Item.GetComponent<CookableFood>();
             e.CrateInv = e.Item.GetComponent<CrateInventory>();
+            e.Mug = e.Item.GetComponent<Mug>();
             if (!e.FuelResolved) { e.Fuel = e.Item.GetComponent<StoveFuel>(); e.FuelResolved = true; }
         }
 
@@ -2604,7 +2650,7 @@ namespace SailwindCoop.Sync
             state.LightOn = e.Item is ShipItemLight light && LightSync.IsOn(light);
             state.Extras = Array.Empty<float>();
             if (state.Details == null) state.Details = new ItemDetails();
-            ItemComponents.CaptureInto(e.Item, state.Details, e.Food, e.Cook, e.Fuel);
+            ItemComponents.CaptureInto(e.Item, state.Details, e.Food, e.Cook, e.Fuel, e.Mug, mugResolved: true);
             state.Index = e.Index;
             state.InstanceId = e.InstanceId;
             state.PrefabIndex = e.PrefabIndex;
@@ -2790,28 +2836,70 @@ namespace SailwindCoop.Sync
             catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] RefreshCrateWindow: " + ex.Message); }
         }
 
-        // Client: the crate it unsealed. Vanilla is skipped there, so its window is opened here once
-        // the host's contents have arrived.
-        private ShipItemCrate _unsealedCrate;
-        private int _unsealedCount;
-        private float _unsealedDeadline;
+        // Client: crates it unsealed. Vanilla is skipped there, so their windows open here once
+        // the host's contents have arrived and the player is not busy in another UI/action.
+        private struct PendingUnsealedCrate
+        {
+            public ShipItemCrate Crate;
+            public int Count;
+            public float Deadline;
+        }
+        private readonly List<PendingUnsealedCrate> _unsealedCrates = new List<PendingUnsealedCrate>();
+        private const int MaxUnsealedQueue = 8;
         private const float UnsealOpenWait = 5f;
         private const float UnsealOpenReach = 3f;
 
+        private void QueueUnsealedCrate(ShipItemCrate crate, int count)
+        {
+            for (int i = _unsealedCrates.Count - 1; i >= 0; i--)
+                if (_unsealedCrates[i].Crate == crate || _unsealedCrates[i].Crate == null)
+                    _unsealedCrates.RemoveAt(i);
+            if (_unsealedCrates.Count >= MaxUnsealedQueue)
+                _unsealedCrates.RemoveAt(0);
+            _unsealedCrates.Add(new PendingUnsealedCrate
+            {
+                Crate = crate,
+                Count = count,
+                Deadline = Time.unscaledTime + UnsealOpenWait,
+            });
+        }
+
         private void TickUnsealedCrate()
         {
-            if (ReferenceEquals(_unsealedCrate, null)) return;
-            var crate = _unsealedCrate;
-            var inventory = crate != null ? crate.GetComponent<CrateInventory>() : null;
-            bool late = Time.unscaledTime > _unsealedDeadline;
-            if (inventory == null || (late && crate.amount > 0f)) { _unsealedCrate = null; return; }
-            if (crate.amount > 0f || (!late && inventory.containedItems.Count < _unsealedCount)) return;
-            _unsealedCrate = null;
+            if (_unsealedCrates.Count == 0) return;
+            float now = Time.unscaledTime;
             var cam = Camera.main;
-            if (cam == null || crate.held != null ||
-                Vector3.Distance(cam.transform.position, crate.transform.position) > UnsealOpenReach) return;
-            try { inventory.OpenCrate(); }
-            catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] OpenCrate after unseal: " + ex.Message); }
+            var ui = CrateInventoryUI.instance;
+            var coop = Runtime.CoopBehaviour.Instance;
+            bool playerBusy = GameState.inCursorMenu || GameState.inBed != null || HeldItem() != null ||
+                (ui != null && ui.showingUI) || coop?.WorldGameplayPaused == true;
+
+            for (int i = 0; i < _unsealedCrates.Count; i++)
+            {
+                var pending = _unsealedCrates[i];
+                var crate = pending.Crate;
+                var inventory = crate != null ? crate.GetComponent<CrateInventory>() : null;
+                if (inventory == null || cam == null || crate.held != null ||
+                    Vector3.Distance(cam.transform.position, crate.transform.position) > UnsealOpenReach ||
+                    now > pending.Deadline + 120f)
+                {
+                    _unsealedCrates.RemoveAt(i--);
+                    continue;
+                }
+                bool late = now > pending.Deadline;
+                if (crate.amount > 0f)
+                {
+                    if (late) _unsealedCrates.RemoveAt(i--);
+                    continue;
+                }
+                if (inventory.containedItems.Count < pending.Count && !late)
+                    continue;
+                if (playerBusy) continue;
+                _unsealedCrates.RemoveAt(i);
+                try { inventory.OpenCrate(); }
+                catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] OpenCrate after unseal: " + ex.Message); }
+                return;
+            }
         }
 
         /// <summary>
@@ -3551,8 +3639,9 @@ namespace SailwindCoop.Sync
 
         public void OnSpawnObject(SpawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Client || msg.Kind != (byte)NetObjKind.Item ||
-                _tombstones.Contains(msg.InstanceId) || _localClaimed.Contains(msg.InstanceId)) return;
+            if (_net.Role != Role.Client || msg.Kind != (byte)NetObjKind.Item) return;
+            if (TryDeferCargoTradeSpawn(msg)) return;
+            if (_tombstones.Contains(msg.InstanceId) || _localClaimed.Contains(msg.InstanceId)) return;
             if (_pendingClientItems.TakeSoldBeforeBind(msg.AuthorRequester, _net.MyNetId, msg.AuthorRequestId,
                 msg.PrefabIndex, msg.InstanceId, out bool durableSale))
             {
@@ -3902,9 +3991,7 @@ namespace SailwindCoop.Sync
                 PrefabIndex = sv.prefabIndex,
             }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Remember("out unseal crate id=" + sv.instanceId);
-            _unsealedCrate = crate;
-            _unsealedCount = (int)crate.amount;
-            _unsealedDeadline = Time.unscaledTime + UnsealOpenWait;
+            QueueUnsealedCrate(crate, (int)crate.amount);
             try { UISoundPlayer.instance.PlayUISound(UISounds.crateSealBreak, 1f, 1f); } catch { }
             return true;
         }
@@ -4534,7 +4621,9 @@ namespace SailwindCoop.Sync
                     e.Saveable = null;
                     e.Food = null;
                     e.Cook = null;
+                    e.Fuel = null;
                     e.CrateInv = null;
+                    e.Mug = null;
                     e.LampResolved = false;
                     e.CargoResolved = false;
                     e.PuppetApplied = false;
@@ -5339,6 +5428,7 @@ namespace SailwindCoop.Sync
 
         private void SendSold(int instanceId, int prefabIndex)
         {
+            TombstoneClientSoldInstance(instanceId);
             _net.Broadcast(new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = instanceId, PrefabIndex = prefabIndex },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             Remember("out sold(despawn) id=" + instanceId);
@@ -5528,10 +5618,11 @@ namespace SailwindCoop.Sync
                 if (boat != null)
                     EnsureBoatParentState(item, msg.BoatIndex);
                 _pendingAuthored.Add(item, retained);
+                _authoringItem = null;
                 if (tradeAuthor != Guid.Empty)
                     TradeSaleJournal.RecordAuthor(GameState.modData, tradeWorld, tradeAuthor, saveable.instanceId);
-                _authoringItem = null;
                 if (!_receivingBatch) FlushReceivedItems();
+                if (tradeAuthor != Guid.Empty) RetryPendingCargoPreparations();
                 Remember("in fish catch prefab=" + msg.PrefabIndex + " id=" + saveable.instanceId);
             }
             catch (Exception e)
@@ -5600,7 +5691,7 @@ namespace SailwindCoop.Sync
             _crateScanCount = -1;
             _remoteUnsealed.Clear();
             _remoteUnsealedLast = 0;
-            _unsealedCrate = null;
+            _unsealedCrates.Clear();
             _cargoMembership.Clear();
             _pendingSpawns.Clear();
             _pendingSpawnScratch.Clear();

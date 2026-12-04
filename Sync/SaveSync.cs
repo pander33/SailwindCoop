@@ -80,11 +80,30 @@ namespace SailwindCoop.Sync
             return primary;
         }
 
+        private static string _cachedHashPrimary;
+        private static long _cachedHashTicks;
+        private static long _cachedHashLength = -1;
+        private static string _cachedHashHex;
+
         private static string CargoCheckpointPath(string primary)
         {
+            var info = new FileInfo(primary);
+            long ticks = info.Exists ? info.LastWriteTimeUtc.Ticks : 0L;
+            long len = info.Exists ? info.Length : -1L;
+            if (len >= 0 && string.Equals(_cachedHashPrimary, primary, StringComparison.Ordinal) &&
+                _cachedHashTicks == ticks && _cachedHashLength == len && _cachedHashHex != null)
+            {
+                return _cachedHashHex;
+            }
+            string computed;
             using (var stream = File.OpenRead(primary))
             using (var hash = SHA256.Create())
-                return primary + ".coopsave-" + BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "");
+                computed = primary + ".coopsave-" + BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "");
+            _cachedHashPrimary = primary;
+            _cachedHashTicks = ticks;
+            _cachedHashLength = len;
+            _cachedHashHex = computed;
+            return computed;
         }
 
         internal static void SaveCargoCheckpoint()
@@ -172,12 +191,20 @@ namespace SailwindCoop.Sync
             }
             else
             {
-                string superseded = CurrentWorldPath();
                 AtomicSaveFile.WriteWorld(primary, index => SaveSlots.GetBackupPath(slot, index),
                     stream => formatter.Serialize(stream, data));
-                if (superseded != primary)
-                    PatchGuard.Run(() => File.Delete(superseded),
-                        error => Plugin.Logger.LogWarning("[SavePatches] Co-op checkpoint cleanup: " + error.Message));
+                PatchGuard.Run(() => {
+                    if (string.Equals(_cachedHashPrimary, primary, StringComparison.Ordinal))
+                        _cachedHashHex = null;
+                    string dir = Path.GetDirectoryName(primary);
+                    if (!string.IsNullOrEmpty(dir))
+                    {
+                        foreach (string old in Directory.EnumerateFiles(dir, Path.GetFileName(primary) + ".coopsave-*"))
+                        {
+                            try { File.Delete(old); } catch { }
+                        }
+                    }
+                }, error => Plugin.Logger.LogWarning("[SavePatches] Co-op checkpoint cleanup: " + error.Message));
             }
             if (data is SaveContainer saved)
                 PatchGuard.Run(() => ItemSync.Instance?.AfterCargoWorldWrite(saved.modData),

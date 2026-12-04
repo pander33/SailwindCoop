@@ -44,13 +44,30 @@ namespace SailwindCoop.Net
             public ulong Peer;
             public Socket Socket;
             public long LastSeen;
+            public long Generation;
+        }
+
+        private struct PeerEndpoint
+        {
+            public ulong Peer;
+            public long Generation;
+        }
+
+        private struct PendingDrop
+        {
+            public ulong Peer;
+            public IPEndPoint EndPoint;
+            public long Generation;
+            public bool CloseRelay;
         }
 
         private readonly IDatagramRelay _relay;
         private readonly List<Link> _links = new List<Link>();   // tunnel thread only
         // The local endpoint of every link, for the main thread: to the LiteNetLib host a relayed peer
         // is nothing but that endpoint.
-        private readonly Dictionary<IPEndPoint, ulong> _linkPeers = new Dictionary<IPEndPoint, ulong>();
+        private readonly Dictionary<IPEndPoint, PeerEndpoint> _linkPeers = new Dictionary<IPEndPoint, PeerEndpoint>();
+        private readonly Queue<PendingDrop> _pendingDropPeers = new Queue<PendingDrop>();
+        private readonly Dictionary<ulong, long> _peerGenerations = new Dictionary<ulong, long>();
         private Thread _thread;
         private volatile bool _running;
         private bool _hostMode;
@@ -78,14 +95,24 @@ namespace SailwindCoop.Net
         /// not one of this tunnel's links, which is how a relayed peer is told from a LAN one. Any thread.
         /// </summary>
         public bool TryGetPeer(IPEndPoint endPoint, out ulong peer)
+            => TryGetPeer(endPoint, out peer, out _);
+
+        public bool TryGetPeer(IPEndPoint endPoint, out ulong peer, out long generation)
         {
             peer = 0UL;
+            generation = 0L;
             if (endPoint == null) return false;
             // A runtime that reports the sender as an IPv4-mapped IPv6 address must not turn every
             // relayed peer into a stranger: with friends-only hosting that would lock everyone out.
             if (endPoint.Address.IsIPv4MappedToIPv6)
                 endPoint = new IPEndPoint(endPoint.Address.MapToIPv4(), endPoint.Port);
-            lock (_linkPeers) return _linkPeers.TryGetValue(endPoint, out peer);
+            lock (_linkPeers)
+            {
+                if (!_linkPeers.TryGetValue(endPoint, out var entry)) return false;
+                peer = entry.Peer;
+                generation = entry.Generation;
+                return true;
+            }
         }
 
         /// <summary>Host: forward every relayed peer to the LiteNetLib host listening on <paramref name="server"/>.</summary>
@@ -131,6 +158,11 @@ namespace SailwindCoop.Net
             foreach (Link link in _links) CloseQuietly(link.Socket);
             _links.Clear();
             lock (_linkPeers) _linkPeers.Clear();
+            lock (_pendingDropPeers)
+            {
+                _pendingDropPeers.Clear();
+                _peerGenerations.Clear();
+            }
             _linkCount = 0;
             CloseQuietly(_client);
             _client = null;
@@ -152,9 +184,18 @@ namespace SailwindCoop.Net
                 bool worked = false;
                 try
                 {
-                    worked |= DrainRelay(buffer);
-                    worked |= _hostMode ? DrainLinks(buffer) : DrainClient(buffer);
-                    if (_hostMode) Expire();
+                    if (_hostMode)
+                    {
+                        DrainPendingDrops();
+                        worked |= DrainRelay(buffer);
+                        worked |= DrainLinks(buffer);
+                        Expire();
+                    }
+                    else
+                    {
+                        worked |= DrainRelay(buffer);
+                        worked |= DrainClient(buffer);
+                    }
                 }
                 catch (ObjectDisposedException) { }   // Stop closed a socket under us
                 catch (Exception e)
@@ -252,19 +293,135 @@ namespace SailwindCoop.Net
 
         private Link LinkFor(ulong peer)
         {
+            long gen;
+            lock (_pendingDropPeers) gen = GetPeerGenerationLocked(peer);
             for (int i = 0; i < _links.Count; i++)
-                if (_links[i].Peer == peer) return _links[i];
+            {
+                Link existing = _links[i];
+                if (existing.Peer != peer) continue;
+                if (existing.Generation != gen)
+                {
+                    existing.Generation = gen;
+                    try
+                    {
+                        lock (_linkPeers)
+                            _linkPeers[(IPEndPoint)existing.Socket.LocalEndPoint] = new PeerEndpoint { Peer = peer, Generation = gen };
+                    }
+                    catch { }
+                }
+                return existing;
+            }
             if (_links.Count >= MaxLinks) return null;
             // A host bound to one interface (Network/ListenIp) is reached from that same address.
             Socket socket = NewSocket(IPAddress.IsLoopback(_server.Address) ? IPAddress.Loopback : _server.Address);
             socket.Connect(_server);
-            var link = new Link { Peer = peer, Socket = socket, LastSeen = Now };
+            var link = new Link { Peer = peer, Socket = socket, LastSeen = Now, Generation = gen };
             // Recorded before the first datagram is forwarded: the host asks about this endpoint as
             // soon as that datagram arrives.
-            lock (_linkPeers) _linkPeers[(IPEndPoint)socket.LocalEndPoint] = peer;
+            lock (_linkPeers) _linkPeers[(IPEndPoint)socket.LocalEndPoint] = new PeerEndpoint { Peer = peer, Generation = gen };
             _links.Add(link);
             _linkCount = _links.Count;
             return link;
+        }
+
+        private long GetPeerGenerationLocked(ulong peer)
+            => _peerGenerations.TryGetValue(peer, out long gen) ? gen : 0L;
+
+        public void NotifyPeerAdmitted(ulong peer)
+        {
+            if (peer == 0UL) return;
+            lock (_pendingDropPeers)
+                _peerGenerations[peer] = GetPeerGenerationLocked(peer) + 1L;
+        }
+
+        public void DropPeer(ulong peer)
+        {
+            if (peer == 0UL) return;
+            lock (_pendingDropPeers)
+                _pendingDropPeers.Enqueue(new PendingDrop { Peer = peer, Generation = GetPeerGenerationLocked(peer), CloseRelay = true });
+        }
+
+        public void DropPeer(ulong peer, long generation)
+        {
+            if (peer == 0UL) return;
+            lock (_pendingDropPeers)
+                _pendingDropPeers.Enqueue(new PendingDrop { Peer = peer, Generation = generation, CloseRelay = true });
+        }
+
+        public void DropPeer(IPEndPoint endPoint)
+        {
+            if (endPoint == null) return;
+            if (endPoint.Address.IsIPv4MappedToIPv6)
+                endPoint = new IPEndPoint(endPoint.Address.MapToIPv4(), endPoint.Port);
+            if (!TryGetPeer(endPoint, out ulong peer, out long gen)) return;
+            lock (_pendingDropPeers)
+            {
+                _pendingDropPeers.Enqueue(new PendingDrop
+                {
+                    Peer = peer,
+                    EndPoint = endPoint,
+                    Generation = gen,
+                    CloseRelay = false,
+                });
+            }
+        }
+
+        public void DropPeer(IPEndPoint endPoint, long generation)
+        {
+            if (endPoint == null) return;
+            if (endPoint.Address.IsIPv4MappedToIPv6)
+                endPoint = new IPEndPoint(endPoint.Address.MapToIPv4(), endPoint.Port);
+            if (!TryGetPeer(endPoint, out ulong peer, out _)) return;
+            lock (_pendingDropPeers)
+            {
+                _pendingDropPeers.Enqueue(new PendingDrop
+                {
+                    Peer = peer,
+                    EndPoint = endPoint,
+                    Generation = generation,
+                    CloseRelay = false,
+                });
+            }
+        }
+
+        private void DrainPendingDrops()
+        {
+            while (true)
+            {
+                PendingDrop drop;
+                lock (_pendingDropPeers)
+                {
+                    if (_pendingDropPeers.Count == 0) break;
+                    drop = _pendingDropPeers.Dequeue();
+                    if (drop.CloseRelay && GetPeerGenerationLocked(drop.Peer) != drop.Generation) continue;
+                }
+                for (int i = _links.Count - 1; i >= 0; i--)
+                {
+                    Link link = _links[i];
+                    if (link.Peer != drop.Peer || link.Generation > drop.Generation) continue;
+                    if (drop.EndPoint != null)
+                    {
+                        try
+                        {
+                            if (!Equals((IPEndPoint)link.Socket.LocalEndPoint, drop.EndPoint)) continue;
+                        }
+                        catch { }
+                    }
+                    try { lock (_linkPeers) _linkPeers.Remove((IPEndPoint)link.Socket.LocalEndPoint); } catch { }
+                    CloseQuietly(link.Socket);
+                    _links.RemoveAt(i);
+                }
+                if (drop.CloseRelay)
+                {
+                    bool hasRemainingLink = false;
+                    for (int i = 0; i < _links.Count; i++)
+                        if (_links[i].Peer == drop.Peer) { hasRemainingLink = true; break; }
+                    bool stillCurrent;
+                    lock (_pendingDropPeers) stillCurrent = GetPeerGenerationLocked(drop.Peer) == drop.Generation;
+                    if (stillCurrent && !hasRemainingLink) _relay.Close(drop.Peer);
+                }
+            }
+            _linkCount = _links.Count;
         }
 
         /// <summary>Drops peers that went silent: a connected LiteNetLib peer pings every second.</summary>
@@ -292,6 +449,12 @@ namespace SailwindCoop.Net
         {
             var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             socket.Blocking = false;
+            try
+            {
+                socket.SendBufferSize = 512 * 1024;
+                socket.ReceiveBufferSize = 512 * 1024;
+            }
+            catch { }
             // Windows reports an ICMP "port unreachable" as a reset on the next receive (SIO_UDP_CONNRESET);
             // for a datagram socket that is noise, not a closed connection.
             try { socket.IOControl(-1744830452, new byte[] { 0 }, null); } catch { }

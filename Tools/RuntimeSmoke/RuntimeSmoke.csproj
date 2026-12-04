@@ -59,6 +59,7 @@
     <Compile Include="..\..\Sync\StepSignal.cs" Link="StepSignal.cs" />
     <Compile Include="..\..\Sync\SplashDetector.cs" Link="SplashDetector.cs" />
     <Compile Include="..\..\Sync\SitGeometry.cs" Link="SitGeometry.cs" />
+    <Compile Include="..\..\Sync\ItemCatchGeometry.cs" Link="ItemCatchGeometry.cs" />
     <Compile Include="..\..\Sync\WinchCrank.cs" Link="WinchCrank.cs" />
     <Compile Include="..\..\Net\LinkHealthMonitor.cs" Link="Net\LinkHealthMonitor.cs" />
     <Compile Include="..\..\Net\DatagramTunnel.cs" Link="Net\DatagramTunnel.cs" />

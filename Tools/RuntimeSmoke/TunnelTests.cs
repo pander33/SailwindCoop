@@ -306,5 +306,62 @@ internal static class TunnelTests
                 Assert(tunnel.LinkCount == 0, "links survive Stop");
             }
         });
+
+        test("tunnel ignores stale queued DropPeer when peer is re-admitted before drain", () => {
+            var hub = new Hub();
+            IDatagramRelay clientRelay = hub.Endpoint(2);
+            var tunnel = new DatagramTunnel(hub.Endpoint(1));
+            using (var sink = new Node())
+            {
+                Assert(sink.Net.Start(), "sink start");
+                tunnel.StartHost(new IPEndPoint(IPAddress.Loopback, sink.Net.LocalPort));
+                clientRelay.Send(1, new byte[32], 32);
+                Thread.Sleep(150);
+                Assert(tunnel.LinkCount == 1, "initial packet did not open link");
+
+                int closedBefore = hub.Closed;
+                tunnel.DropPeer(2);
+                tunnel.NotifyPeerAdmitted(2);
+                Thread.Sleep(150);
+                Assert(hub.Closed == closedBefore && tunnel.LinkCount == 1,
+                    "stale DropPeer tore down re-admitted peer (closed=" + hub.Closed + ", links=" + tunnel.LinkCount + ")");
+
+                tunnel.DropPeer(2);
+                Thread.Sleep(150);
+                Assert(hub.Closed == closedBefore + 1 && tunnel.LinkCount == 0,
+                    "current-generation DropPeer did not close peer (closed=" + hub.Closed + ", links=" + tunnel.LinkCount + ")");
+                tunnel.Stop();
+            }
+        });
+
+        test("tunnel DropPeer(generation) ignores old sessions and DropPeer(endPoint) leaves Steam relay open", () => {
+            var hub = new Hub();
+            using (var host = new Node())
+            using (var client = new Node())
+            {
+                Assert(host.Net.Start(), "host start");
+                host.Tunnel = new DatagramTunnel(hub.Endpoint(1));
+                host.Tunnel.StartHost(new IPEndPoint(IPAddress.Loopback, host.Net.LocalPort));
+                client.Tunnel = new DatagramTunnel(hub.Endpoint(2));
+                Assert(client.Net.Start(), "client start");
+                client.Net.Connect("127.0.0.1", client.Tunnel.StartClient(1), Key);
+                Pump(() => host.Peers.Count == 1 && client.Peers.Count == 1, 10000, "connect", host, client);
+
+                var ep = new IPEndPoint(host.Peers[0].Address, host.Peers[0].Port);
+                Assert(host.Tunnel.TryGetPeer(ep, out ulong peerId, out long gen0) && peerId == 2 && gen0 == 0,
+                    "TryGetPeer returned unexpected identity/generation: peer=" + peerId + " gen=" + gen0);
+
+                host.Tunnel.NotifyPeerAdmitted(2);
+                host.Tunnel.DropPeer(2, gen0);
+                Thread.Sleep(150);
+                Assert(hub.Closed == 0 && host.Tunnel.LinkCount == 1,
+                    "old-generation DropPeer(2, gen0) disturbed newly admitted session");
+
+                host.Tunnel.DropPeer(ep);
+                Thread.Sleep(150);
+                Assert(host.Tunnel.LinkCount == 0 && hub.Closed == 0,
+                    "DropPeer(endPoint) must close socket without closing relay (links=" + host.Tunnel.LinkCount + ", closed=" + hub.Closed + ")");
+            }
+        });
     }
 }

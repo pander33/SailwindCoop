@@ -34,6 +34,8 @@ namespace SailwindCoop.Runtime
         private Vector2 _panelScroll;
         private Vector2 _scroll;
         private string _status = "—";
+        private string _trafficSummary = "tx 0 pkts (0 B) | rx 0 pkts (0 B)";
+        private float _nextTrafficSampleAt;
 
         // Cached (prefabIndex, name) of every spawnable ShipItem prefab.
         private List<KeyValuePair<int, string>> _prefabs;
@@ -72,6 +74,8 @@ namespace SailwindCoop.Runtime
             DrawIslandTeleport();
             GUILayout.Space(6);
             DrawLinkSimulation();
+            GUILayout.Space(6);
+            DrawNetworkTraffic();
             GUILayout.Space(6);
             DrawBoatBodies();
             DrawItemSpawn();
@@ -668,6 +672,55 @@ namespace SailwindCoop.Runtime
                             Sync.BoatSync.IgnoredOverflows + " water", _label);
             GUILayout.Space(6);
         }
+
+        private void DrawNetworkTraffic()
+        {
+            GUILayout.Label("- Network traffic (1 Hz top 5) -", _label);
+            float now = Time.unscaledTime;
+            if (now >= _nextTrafficSampleAt)
+            {
+                _nextTrafficSampleAt = now + 1f;
+                _trafficSummary = "TX " + NetTrafficStats.TotalSentPackets + " pkts (" + FormatBytes(NetTrafficStats.TotalSentBytes) + "): " +
+                                  TopTraffic(NetTrafficStats.SentPackets, NetTrafficStats.SentBytes) +
+                                  "\nRX " + NetTrafficStats.TotalRecvPackets + " pkts (" + FormatBytes(NetTrafficStats.TotalRecvBytes) + "): " +
+                                  TopTraffic(NetTrafficStats.RecvPackets, NetTrafficStats.RecvBytes);
+            }
+            GUILayout.Label(_trafficSummary, _label);
+        }
+
+        private static string TopTraffic(long[] pkts, long[] bytes)
+        {
+            var top = new List<KeyValuePair<byte, long>>(5);
+            for (int i = 0; i < 256; i++)
+            {
+                long b = bytes[i];
+                if (b <= 0) continue;
+                int insertAt = top.Count;
+                for (int j = 0; j < top.Count; j++)
+                {
+                    if (b > top[j].Value) { insertAt = j; break; }
+                }
+                if (insertAt < 5)
+                {
+                    top.Insert(insertAt, new KeyValuePair<byte, long>((byte)i, b));
+                    if (top.Count > 5) top.RemoveAt(5);
+                }
+            }
+            if (top.Count == 0) return "none";
+            var sb = new System.Text.StringBuilder(128);
+            for (int i = 0; i < top.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                byte code = top[i].Key;
+                sb.Append((MsgType)code).Append(' ').Append(pkts[code]).Append('/').Append(FormatBytes(top[i].Value));
+            }
+            return sb.ToString();
+        }
+
+        private static string FormatBytes(long bytes)
+            => bytes >= 1024 * 1024 ? (bytes / (1024.0 * 1024.0)).ToString("F2") + " MB"
+             : bytes >= 1024 ? (bytes / 1024.0).ToString("F1") + " KB"
+             : bytes + " B";
 
         private int SimSlider(string name, int value, int max, string unit)
         {

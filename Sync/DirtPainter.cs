@@ -59,12 +59,14 @@ namespace SailwindCoop.Sync
                 if (texture != null) UnityEngine.Object.Destroy(texture);
             }
         }
+        private static readonly Color[] CleanPixels128 = new Color[128 * 128];
+
         internal static void Clean(CleanableObject target)
         {
             // CleanFully otherwise copies the shared painter's most recent canvas at end-of-frame.
             // A complete clean has an explicit target and cannot borrow another surface's canvas.
             var texture = new Texture2D(128, 128, TextureFormat.ARGB32, false);
-            try { texture.SetPixels(new Color[128 * 128]); texture.Apply(); target.ApplyNewDirtTexture(texture); texture = null; }
+            try { texture.SetPixels(CleanPixels128); texture.Apply(); target.ApplyNewDirtTexture(texture); texture = null; }
             finally { if (texture != null) UnityEngine.Object.Destroy(texture); }
         }
         internal static Texture2D Decode(byte[] png)

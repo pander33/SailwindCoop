@@ -95,7 +95,7 @@ namespace SailwindCoop.Sync
             _hatchPreview = new HatchPreview();
             _forces = new DeckForcePlayback();
             _fleet = new BoatContexts<InteractionSync>((boat, id) => new InteractionSync(net, boat, id), c => c.Clear(),
-                boat => BoatLayout.Stamp(SharedButtons(boat)));
+                SharedButtonsStamp);
         }
 
         private InteractionSync(CoopNet net, Transform boat, ushort id)
@@ -132,14 +132,24 @@ namespace SailwindCoop.Sync
         /// ExtraFixedUpdate stops only the local player's push: the host applies a client's push
         /// from its request (<see cref="ApplyForces"/>), not through this method.
         /// </summary>
+        private static GoPointerButton _lastBlockedPushBtn;
+
         public static bool ShouldBlockPushWhileHolding(GoPointerButton btn)
         {
             var self = Instance;
             if (self == null || btn == null) return false;
             if (self._net.State != LinkState.Connected || !IsPushButton(btn)) return false;
-            if (!(self.HeldItem() is ShipItem item) || !ItemSync.IsCargo(item)) return false;
+            if (!(self.HeldItem() is ShipItem item) || !ItemSync.IsCargo(item))
+            {
+                if (ReferenceEquals(_lastBlockedPushBtn, btn)) _lastBlockedPushBtn = null;
+                return false;
+            }
 
-            self.RememberPush("block held '" + ButtonLabel(btn) + "'");
+            if (!ReferenceEquals(btn, _lastBlockedPushBtn))
+            {
+                _lastBlockedPushBtn = btn;
+                self.RememberPush("block held '" + ButtonLabel(btn) + "'");
+            }
             return true;
         }
 
@@ -169,6 +179,24 @@ namespace SailwindCoop.Sync
             }
             if (_net.Role == Role.Client && _push.Seconds > 0f &&
                 Time.fixedTime - _lastPushFixedTime >= 2f * Time.fixedDeltaTime - 0.0001f) FlushPush();
+        }
+
+        private static readonly List<GoPointerButton> _stampScan = new List<GoPointerButton>(32);
+
+        private static long SharedButtonsStamp(Transform boat)
+        {
+            _stampScan.Clear();
+            boat.GetComponentsInChildren(true, _stampScan);
+            long s = BoatLayout.BeginStamp();
+            for (int i = 0; i < _stampScan.Count; i++)
+            {
+                var button = _stampScan[i];
+                if (button != null && InteractionPolicy.Classify(button) == InteractPolicy.Shared &&
+                    !(button is PickupableBoatMooringRope) && !InteractionPolicy.IsSleepInput(button))
+                    BoatLayout.AddStamp(ref s, button);
+            }
+            _stampScan.Clear();
+            return s;
         }
 
         private static GoPointerButton[] SharedButtons(Transform boat)
@@ -626,6 +654,7 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            _lastBlockedPushBtn = null;
             if (_fleet != null) { _forces.Clear(); _fleet.Clear(); _pendingHatches.Clear(); _hatchPreview.Clear(); return; }
             foreach (var button in _buttons)
                 if (button is GPButtonTrapdoor hatch) Instance._hatchPreview.Remove(hatch);

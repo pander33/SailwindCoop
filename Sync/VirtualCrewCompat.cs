@@ -12,6 +12,7 @@ namespace SailwindCoop.Sync
     {
         internal const string PluginGuid = "com.zorkinian.virtualcrew";
         private static bool _bailReady, _salesReady;
+        internal static bool IsInstalled => _bailReady || _salesReady || _profileReady;
         private static FieldInfo _bailBoat, _phaseStart, _phaseDuration, _pickingUp;
         private static PropertyInfo _status, _units;
 
@@ -28,6 +29,8 @@ namespace SailwindCoop.Sync
             PatchGuard.Run(() => InstallBail(harmony, assembly), Report);
             PatchGuard.Run(() => InstallSales(harmony, assembly), Report);
             PatchGuard.Run(() => InstallProfile(harmony, assembly), Report);
+            int readyCount = (_bailReady ? 1 : 0) + (_salesReady ? 1 : 0) + (_profileReady ? 1 : 0);
+            PatchHealth.Report("Virtual Crew", readyCount, 3, $"bail={_bailReady}, sales={_salesReady}, profile={_profileReady}");
             Plugin.Logger.LogInfo($"[Virtual Crew] bailing={_bailReady}, sales={_salesReady}, profile={_profileReady}");
         }
 

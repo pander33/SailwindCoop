@@ -60,6 +60,8 @@ namespace SailwindCoop.Sync
         }
 
         private readonly Dictionary<uint, View> _views = new Dictionary<uint, View>();
+        private readonly int[] _scanPrefabs = new int[BeltStateMsg.Slots];
+        private readonly BeltStateMsg _outboundMsg = new BeltStateMsg();
 
         public PlayerBelt(CoopNet net, PlayerSync players)
         {
@@ -99,7 +101,8 @@ namespace SailwindCoop.Sync
             _scanTimer = 0f;
             if (!GameState.playing) return;
 
-            var prefabs = new int[BeltStateMsg.Slots];
+            var prefabs = _scanPrefabs;
+            Array.Clear(prefabs, 0, prefabs.Length);
             byte lit = 0;
             bool any = false;
             var slots = GPButtonInventorySlot.inventorySlots;
@@ -122,8 +125,10 @@ namespace SailwindCoop.Sync
             _sentLit = lit;
             _sentOnce = true;
             _repeatTimer = 0f;
-            _net.Broadcast(new BeltStateMsg { NetId = _net.MyNetId, Prefabs = prefabs, Lit = lit },
-                           LiteNetLib.DeliveryMethod.ReliableOrdered);
+            _outboundMsg.NetId = _net.MyNetId;
+            _outboundMsg.Prefabs = _sentPrefabs;
+            _outboundMsg.Lit = lit;
+            _net.Broadcast(_outboundMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
         // ---------------------------------------------------------------- remote belts
@@ -140,6 +145,17 @@ namespace SailwindCoop.Sync
                     _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 }
                 if (msg.NetId == 0 || msg.NetId == _net.MyNetId || msg.Prefabs == null) return;
+                if (_net.Role == Role.Client)
+                {
+                    var roster = _net.RosterRaw;
+                    if (roster.Length > 0)
+                    {
+                        bool inRoster = false;
+                        for (int i = 0; i < roster.Length; i++)
+                            if (roster[i].NetId == msg.NetId) { inRoster = true; break; }
+                        if (!inRoster) return;
+                    }
+                }
                 if (!_views.TryGetValue(msg.NetId, out var view)) _views[msg.NetId] = view = new View();
                 bool changed = view.Lit != msg.Lit;
                 for (int i = 0; i < BeltStateMsg.Slots; i++)
@@ -178,8 +194,6 @@ namespace SailwindCoop.Sync
                     view.Dirty = false;
                     for (int i = 0; i < BeltStateMsg.Slots; i++) Fill(view, i, avatar.layer);
                 }
-
-                PositionRoot(netId, view);
             }
             catch (Exception e)
             {

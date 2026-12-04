@@ -38,8 +38,9 @@ namespace SailwindCoop.Sync
         private readonly List<ShipItem> _loose = new List<ShipItem>();
         private readonly Dictionary<ShipItem, Track> _tracks = new Dictionary<ShipItem, Track>();
         private readonly List<ShipItem> _stale = new List<ShipItem>();
-        private ShipItem _held, _released;
-        private float _releasedUntil, _immuneUntil, _downAt;
+        private ShipItem _held, _released, _suppressedItem;
+        private float _releasedUntil, _immuneUntil, _downAt, _suppressedUntil;
+        private int _suppressedFrame = -1;
         private readonly HashSet<GoPointer> _releasedPointers = new HashSet<GoPointer>();
 
         private GameObject _body;
@@ -125,7 +126,8 @@ namespace SailwindCoop.Sync
                     last.Seen = frame;
                     continue;
                 }
-                if (canFall && !hit && !(ReferenceEquals(item, _released) && time < _releasedUntil))
+                if (canFall && !hit && !(ReferenceEquals(item, _released) && time < _releasedUntil) &&
+                    !(ReferenceEquals(item, _suppressedItem) && (time < _suppressedUntil || frame == _suppressedFrame)))
                 {
                     Vector3 vel = (now - before) / elapsed;
                     float speed = vel.magnitude;
@@ -142,11 +144,39 @@ namespace SailwindCoop.Sync
             if (hit) Fall(player, up, hitVel, hitAt);
         }
 
+        /// <summary>Temporarily prevents a tracked flying item from knocking the local player down during this frame's catch evaluation.</summary>
+        internal void SuppressHitThisFrame(ShipItem item)
+        {
+            _suppressedItem = item;
+            _suppressedFrame = Time.frameCount;
+        }
+
+        /// <summary>Temporarily prevents a tracked flying item from knocking the local player down while catching it.</summary>
+        internal void SuppressHit(ShipItem item, float seconds)
+        {
+            _suppressedItem = item;
+            _suppressedUntil = Time.time + Mathf.Max(0f, seconds);
+        }
+
+        /// <summary>Clears tracking and grants brief catch immunity after a mid-air catch succeeds.</summary>
+        internal void NotifyCaught(ShipItem item)
+        {
+            if (item != null) _tracks.Remove(item);
+            if (ReferenceEquals(_suppressedItem, item))
+            {
+                _suppressedItem = null;
+                _suppressedUntil = 0f;
+                _suppressedFrame = -1;
+            }
+            _immuneUntil = Mathf.Max(_immuneUntil, Time.time + 0.35f);
+        }
+
         /// <summary>The session or the world is gone: get up where the body lies, and draw nothing more.</summary>
         public void Clear()
         {
             if (_body != null) GetUp(place: true);
             _tracks.Clear(); _held = null; _released = null;
+            _suppressedItem = null; _suppressedUntil = 0f; _suppressedFrame = -1;
             PutBack(_movedCamera);
             if (_hooked) { Camera.onPreCull -= Show; Camera.onPostRender -= PutBack; _hooked = false; }
         }

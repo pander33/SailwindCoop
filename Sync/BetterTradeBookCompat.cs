@@ -27,7 +27,11 @@ namespace SailwindCoop.Sync
         }
 
         private static HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(BetterTradeBookCompat), name);
-        private static bool BeforeMarketCycle() => !Ready || MarketSync.Instance?.MirrorsVanilla != true;
+        private static bool BeforeMarketCycle()
+        {
+            try { return !Ready || MarketSync.Instance?.MirrorsVanilla != true; }
+            catch (Exception error) { PatchGuard.Fail(CargoTradeCapture.Report, error); return true; }
+        }
 
         private static bool Begin(object[] __args, out CargoTradeCapture __state)
         {

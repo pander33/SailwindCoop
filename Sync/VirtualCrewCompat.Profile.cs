@@ -146,29 +146,53 @@ namespace SailwindCoop.Sync
         private struct PayAttempt
         {
             public int[] OriginalWallet, PayingWallet, Before;
+            public bool ReplacedWallet;
         }
 
         private static bool BeforePay(out PayAttempt __state)
         {
             __state = default;
-            if (!_profileReady || ItemSync.Instance?.IsClientSession != true) return true;
-            if (_world == Guid.Empty || _runningSalaryDay <= _paidDay) return false;
-            __state.OriginalWallet = PlayerGold.currency;
-            __state.PayingWallet = WalletSync.WalletForProfile;
-            __state.Before = __state.PayingWallet == null ? null : (int[])__state.PayingWallet.Clone();
-            PlayerGold.currency = __state.PayingWallet;
-            return true;
+            try
+            {
+                if (!_profileReady || ItemSync.Instance?.IsClientSession != true) return true;
+                if (_world == Guid.Empty || _runningSalaryDay <= _paidDay) return false;
+                var wallet = WalletSync.WalletForProfile;
+                if (wallet == null) return true;
+                __state.OriginalWallet = PlayerGold.currency;
+                __state.PayingWallet = wallet;
+                __state.Before = (int[])wallet.Clone();
+                __state.ReplacedWallet = true;
+                PlayerGold.currency = wallet;
+                return true;
+            }
+            catch (Exception error)
+            {
+                PatchGuard.Fail(Report, error);
+                if (__state.ReplacedWallet) PlayerGold.currency = __state.OriginalWallet;
+                __state = default;
+                return true;
+            }
         }
 
         private static void AfterPay(PayAttempt __state, bool __runOriginal, Exception __exception)
         {
-            if (__state.Before != null) PlayerGold.currency = __state.OriginalWallet;
-            if (!_profileReady || !__runOriginal || _world == Guid.Empty ||
-                ItemSync.Instance?.IsClientSession != true || _runningSalaryDay <= _paidDay) return;
-            // Virtual Crew logs/shows the payment after debiting it. A UI failure cannot open the day again.
-            if (__exception != null && (__state.Before == null || __state.Before.SequenceEqual(__state.PayingWallet))) return;
-            _paidDay = _runningSalaryDay;
-            PatchGuard.Run(() => CoopProfile.SaveFromGame(), Report);
+            try
+            {
+                if (!_profileReady || !__runOriginal || _world == Guid.Empty ||
+                    ItemSync.Instance?.IsClientSession != true || _runningSalaryDay <= _paidDay) return;
+                // Virtual Crew logs/shows the payment after debiting it. A UI failure cannot open the day again.
+                if (__exception != null && (__state.Before == null || __state.PayingWallet == null || __state.Before.SequenceEqual(__state.PayingWallet))) return;
+                _paidDay = _runningSalaryDay;
+                PatchGuard.Run(() => CoopProfile.SaveFromGame(), Report);
+            }
+            catch (Exception error)
+            {
+                PatchGuard.Fail(Report, error);
+            }
+            finally
+            {
+                if (__state.ReplacedWallet) PlayerGold.currency = __state.OriginalWallet;
+            }
         }
 
         private static CrewProfile Capture(object manager)

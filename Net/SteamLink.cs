@@ -33,6 +33,8 @@ namespace SailwindCoop.Net
         public static bool Ready { get; private set; }
         /// <summary>Why Steam is unavailable, in the player's terms; empty when it is ready.</summary>
         public static string Error { get; private set; } = "";
+        internal static Action<ulong> PeerClosed;
+        internal static Action<ulong> PeerAdmitted;
 
         /// <summary>Starts the Steam client API on first use. Safe to call again after a failure.</summary>
         public static bool EnsureReady()
@@ -430,6 +432,7 @@ namespace SailwindCoop.Net
                                              "; further attempts are not logged");
                 return;
             }
+            try { SteamLink.PeerAdmitted?.Invoke(id); } catch { }
             relay.Admit(id);   // before the accept: the tunnel thread may read the first packet at once
             SteamNetworking.AcceptP2PSessionWithUser(requester);
             Plugin.Logger.LogInfo("[Steam] Accepted a connection from " + new Friend(requester).Name + " (" + id + ")");
@@ -446,6 +449,7 @@ namespace SailwindCoop.Net
                 // one, and without a new request this peer would stay unadmitted until the next Host.
                 relay.Revoke(id);
                 SteamNetworking.CloseP2PSessionWithUser(peer);
+                try { SteamLink.PeerClosed?.Invoke(id); } catch { }
             }
             else
             {

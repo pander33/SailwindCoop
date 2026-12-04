@@ -19,6 +19,7 @@ namespace SailwindCoop.Sync
             bool lamp = sent.LightOn && now.LightOn;
             if (ItemAgeing.Health(sent.Health, now.Health, BurningFuel(sent, now), lamp ? lampFull : 0f)) return false;
             if (a.HasCookable && ItemAgeing.Heat(a.CookHeat, b.CookHeat)) return false;
+            if (a.HasStove && ItemAgeing.Heat(a.StoveHeat, b.StoveHeat)) return false;
             if (a.HasMug && ItemAgeing.Heat(a.MugHeat, b.MugHeat)) return false;
             if (!a.HasFood && a.RecipeKind != 1) return true;
             return !ItemAgeing.Dried(a.Dried, b.Dried) && !ItemAgeing.Spoiled(a.Spoiled, b.Spoiled) &&

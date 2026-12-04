@@ -128,7 +128,7 @@ namespace SailwindCoop.Sync
             CaptureInto(item, state, item.GetComponent<FoodState>(), item.GetComponent<CookableFood>(), item.GetComponent<StoveFuel>());
             return state;
         }
-        internal static void CaptureInto(ShipItem item, ItemDetails state, FoodState food, CookableFood cook, StoveFuel fuel)
+        internal static void CaptureInto(ShipItem item, ItemDetails state, FoodState food, CookableFood cook, StoveFuel fuel, Mug mug = null, bool mugResolved = false)
         {
             state.Reset();
             if (food != null)
@@ -168,7 +168,8 @@ namespace SailwindCoop.Sync
                 state.HasPipe = true;
                 state.PipeHeat = PipeHeatRef != null ? PipeHeatRef(pipe) : Read<float>(pipe, "currentHeat");
             }
-            if (item != null && item.GetComponent<Mug>() is Mug mug)
+            if (!mugResolved && mug == null && item != null) mug = item.GetComponent<Mug>();
+            if (mug != null)
             {
                 state.HasMug = true;
                 state.MugHeat = MugHeatRef != null ? MugHeatRef(mug) : Read<float>(mug, "currentHeat");

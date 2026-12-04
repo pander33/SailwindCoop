@@ -28,6 +28,7 @@ namespace SailwindCoop.Net
         public long ReliablePacketsSent;
         /// <summary>SteamID64 of a player who came over the Steam transport; 0 for a LAN player.</summary>
         public ulong SteamId;
+        public long SteamGeneration;
     }
 
     public sealed class SessionMemberInfo
@@ -73,6 +74,7 @@ namespace SailwindCoop.Net
 
         // Host: connected client sessions, keyed by peer id. Client: single host peer.
         private readonly Dictionary<int, PeerSession> _sessions = new Dictionary<int, PeerSession>();
+        private readonly Dictionary<int, long> _pendingPeerDropGenerations = new Dictionary<int, long>();
         private readonly Dictionary<uint, string> _playerNames = new Dictionary<uint, string>();
         private NetPeer _hostPeer;            // client side: the host
         private DatagramTunnel _tunnel;       // Steam transport: carries this session's datagrams
@@ -290,6 +292,7 @@ namespace SailwindCoop.Net
             peerSetKey = key;
         }
         public SessionMemberInfo[] RosterSnapshot => (SessionMemberInfo[])_roster.Clone();
+        internal SessionMemberInfo[] RosterRaw => _roster;
         public bool IsMemberReady(uint netId)
         {
             var roster = _roster;
@@ -388,6 +391,7 @@ namespace SailwindCoop.Net
         public void StartHost(int port)
         {
             Stop();
+            NetTrafficStats.Reset();
             _net = NewManager();
             // Only a host hears datagrams from outside a connection: the search of the local network.
             _net.UnconnectedMessagesEnabled = _net.BroadcastReceiveEnabled = AnnounceOnLan;
@@ -437,7 +441,14 @@ namespace SailwindCoop.Net
             bool bindAll = string.IsNullOrEmpty(ListenIp) || ListenIp == "0.0.0.0";
             IPAddress local = IPAddress.Loopback;
             if (!bindAll && !IPAddress.TryParse(ListenIp, out local)) local = IPAddress.Loopback;
+            _net.MtuOverride = 1150;
             _tunnel = new DatagramTunnel(relay);
+            SteamLink.PeerClosed = id =>
+            {
+                _tunnel?.DropPeer(id);
+                DisconnectSteamSessions(id);
+            };
+            SteamLink.PeerAdmitted = _tunnel.NotifyPeerAdmitted;
             _tunnel.StartHost(new IPEndPoint(local, port));
             _steamFriendsOnly = friendsOnly;
             _steamAdvertised = true;
@@ -493,9 +504,14 @@ namespace SailwindCoop.Net
         private void Connect(string ip, int port, int attempts, string hostLabel)
         {
             HostLabel = hostLabel ?? "";
+            NetTrafficStats.Reset();
             _net = NewManager();
             _net.MaxConnectAttempts = Math.Max(1, attempts);
-            if (OverSteam) _net.DisconnectTimeout = Math.Max(_net.DisconnectTimeout, SteamDisconnectTimeoutMs);
+            if (OverSteam)
+            {
+                _net.MtuOverride = 1150;
+                _net.DisconnectTimeout = Math.Max(_net.DisconnectTimeout, SteamDisconnectTimeoutMs);
+            }
             if (!_net.Start())
             {
                 Stop();
@@ -518,9 +534,28 @@ namespace SailwindCoop.Net
             BoatGenerationBook.Session.Clear();
             if (_net != null)
             {
+                if (Role == Role.Host && _sessions.Count > 0)
+                {
+                    var bye = new DisconnectMsg { Reason = "The host closed the session." };
+                    NetDataWriter byeBytes = null;
+                    try { byeBytes = Protocol.Write(bye); } catch { }
+                    foreach (PeerSession s in _sessions.Values)
+                    {
+                        if (s.Peer == null || s.Peer.ConnectionState != ConnectionState.Connected) continue;
+                        try
+                        {
+                            s.Peer.Send(bye, DeliveryMethod.ReliableOrdered);
+                            if (byeBytes != null) s.Peer.Disconnect(byeBytes);
+                            else s.Peer.Disconnect();
+                        }
+                        catch { }
+                    }
+                }
                 _net.Stop();
                 _net = null;
             }
+            SteamLink.PeerClosed = null;
+            SteamLink.PeerAdmitted = null;
             if (_tunnel != null)
             {
                 _tunnel.Stop();
@@ -531,12 +566,14 @@ namespace SailwindCoop.Net
             _steamFriendsOnly = false;
             _steamAdvertised = false;
             _sessions.Clear();
+            _pendingPeerDropGenerations.Clear();
             // Names and our own id belong to the session that just ended: leaving them behind made the
             // next session start with stale labels and, on a client, a NetId from the previous host.
             _playerNames.Clear();
             _hostPeer = null;
             _roster = new SessionMemberInfo[0];
             _rosterRevision = 0;
+            _lastRosterBroadcastTick = -1L;
             NewerModVersion = "";
             NewerModVersionHolder = "";
             _hostBoatIndex = -1;
@@ -551,6 +588,7 @@ namespace SailwindCoop.Net
             _pingProbesEvaluated = 0;
             _pingProbesLost = 0;
             _helloSentTick = 0;
+            _hasHelloSentTick = false;
             Registry.Clear();
             Clock.Reset();
             Role = Role.None;
@@ -584,7 +622,7 @@ namespace SailwindCoop.Net
                 ReconnectDelay = Math.Max(100, ReconnectDelayMs),
                 UnconnectedMessagesEnabled = false,
                 IPv6Enabled = false,
-                ChannelsCount = PeerExt.MarketChannel + 1,
+                ChannelsCount = PeerExt.ChannelCount,
             };
         }
 
@@ -594,10 +632,10 @@ namespace SailwindCoop.Net
 
         public void PollEvents()
         {
+            if (_net != null) _net.PollEvents();
             SteamLink.Tick();   // free unless Steam was started
             if (_net == null) return;
             if (OverSteam && TickSteam()) return;
-            _net.PollEvents();
 
             // Client drives TimeSync at ~3 Hz once connected.
             if (Role == Role.Client && _hostPeer != null && State == LinkState.Connected)
@@ -616,8 +654,10 @@ namespace SailwindCoop.Net
                     _pingProbeTicks[slot] = now;
                     _pingProbeAcked[slot] = false;
                     _pingProbeCursor++;
-                    _hostPeer.Send(new TimeSyncMsg { IsReply = false, ClientSendTick = now },
-                                   DeliveryMethod.Unreliable);
+                    _outboundTimeSync.IsReply = false;
+                    _outboundTimeSync.ClientSendTick = now;
+                    _outboundTimeSync.ServerTick = 0;
+                    _hostPeer.Send(_outboundTimeSync, DeliveryMethod.Unreliable);
                 }
             }
         }
@@ -656,7 +696,10 @@ namespace SailwindCoop.Net
             if (Role != Role.Host) { request.Reject(); return; }
             // Friends only: the LAN port admits nobody. A Steam player arrives from one of the tunnel's
             // own loopback sockets, and Steam has already checked the friendship.
-            if (SteamFriendsOnly && !_tunnel.TryGetPeer(request.RemoteEndPoint, out _))
+            ulong reqSteamId = 0UL;
+            bool hasTunnelPeer = OverSteam && _tunnel != null &&
+                                 _tunnel.TryGetPeer(request.RemoteEndPoint, out reqSteamId, out _);
+            if (SteamFriendsOnly && !hasTunnelPeer)
             {
                 _log("[CoopNet] Refused LAN connection from " + request.RemoteEndPoint + ": Steam friends only");
                 request.Reject(Protocol.Write(new RejectMsg
@@ -666,6 +709,8 @@ namespace SailwindCoop.Net
                 }));
                 return;
             }
+            if (hasTunnelPeer && reqSteamId != 0UL)
+                DisconnectSteamSessions(reqSteamId, request.RemoteEndPoint);
             // Cap concurrent clients per config (Server/MaxClients).
             if (_sessions.Count >= Math.Max(1, MaxClients))
             {
@@ -697,6 +742,7 @@ namespace SailwindCoop.Net
         }
 
         private long _helloSentTick;
+        private bool _hasHelloSentTick;
 
         private void OnPeerConnected(NetPeer peer)
         {
@@ -705,6 +751,7 @@ namespace SailwindCoop.Net
                 _hostPeer = peer;
                 State = LinkState.Handshaking;
                 _helloSentTick = Clock.LocalTick;
+                _hasHelloSentTick = true;
                 string mySelection = "";
                 try { mySelection = SailwindCoop.Avatar.AvatarCatalog.CurrentSelection; }
                 catch { mySelection = ""; }
@@ -723,17 +770,33 @@ namespace SailwindCoop.Net
             else // Host
             {
                 var session = new PeerSession { Peer = peer };
-                if (OverSteam) _tunnel.TryGetPeer(new IPEndPoint(peer.Address, peer.Port), out session.SteamId);
+                if (OverSteam) _tunnel.TryGetPeer(new IPEndPoint(peer.Address, peer.Port), out session.SteamId, out session.SteamGeneration);
                 _sessions[peer.Id] = session;
                 _log("[CoopNet] Client connected (peer " + peer.Id + ", " + Origin(session) + "), waiting for Hello");
             }
         }
 
-        private void OnPeerDisconnected(NetPeer peer, DisconnectInfo info)
+        private void DisconnectSteamSessions(ulong steamId, IPEndPoint exceptEndPoint = null)
         {
-            if (Role == Role.Host)
+            if (Role != Role.Host || steamId == 0UL || _sessions.Count == 0) return;
+            List<KeyValuePair<int, PeerSession>> stale = null;
+            foreach (var kv in _sessions)
             {
-                if (_sessions.TryGetValue(peer.Id, out var s) && s.HandshakeDone)
+                var s = kv.Value;
+                if (s == null || s.SteamId != steamId) continue;
+                if (exceptEndPoint != null && s.Peer != null && s.Peer.Port == exceptEndPoint.Port &&
+                    Equals(s.Peer.Address, exceptEndPoint.Address))
+                    continue;
+                (stale ?? (stale = new List<KeyValuePair<int, PeerSession>>())).Add(kv);
+            }
+            if (stale == null) return;
+            for (int i = 0; i < stale.Count; i++)
+            {
+                int key = stale[i].Key;
+                var s = stale[i].Value;
+                if (OverSteam && s.SteamId != 0UL) _pendingPeerDropGenerations[key] = s.SteamGeneration;
+                _sessions.Remove(key);
+                if (s.HandshakeDone)
                 {
                     BroadcastNotice(s.Kicked ? GameplayNoticeKind.PlayerKicked : GameplayNoticeKind.PlayerLeft,
                                     s.PlayerNetId);
@@ -741,7 +804,51 @@ namespace SailwindCoop.Net
                     _playerNames.Remove(s.PlayerNetId);
                     OnPlayerLeft?.Invoke(s.PlayerNetId);
                 }
+                try { s.Peer?.Disconnect(); } catch { }
+            }
+            BroadcastRoster();
+        }
+
+        private void OnPeerDisconnected(NetPeer peer, DisconnectInfo info)
+        {
+            if (Role == Role.Host)
+            {
+                bool hasSavedGen = _pendingPeerDropGenerations.TryGetValue(peer.Id, out long savedGen);
+                if (hasSavedGen) _pendingPeerDropGenerations.Remove(peer.Id);
+                _sessions.TryGetValue(peer.Id, out var s);
                 _sessions.Remove(peer.Id);
+                if (s != null && s.HandshakeDone)
+                {
+                    BroadcastNotice(s.Kicked ? GameplayNoticeKind.PlayerKicked : GameplayNoticeKind.PlayerLeft,
+                                    s.PlayerNetId);
+                    Registry.Remove(s.PlayerNetId);
+                    _playerNames.Remove(s.PlayerNetId);
+                    OnPlayerLeft?.Invoke(s.PlayerNetId);
+                }
+                if (OverSteam && _tunnel != null && info.Reason != DisconnectReason.Reconnect)
+                {
+                    ulong steamId = s != null ? s.SteamId : 0UL;
+                    bool endPointInUse = false;
+                    bool steamIdInUse = false;
+                    foreach (var other in _sessions.Values)
+                    {
+                        if (other.Peer != null && peer.Port == other.Peer.Port && Equals(peer.Address, other.Peer.Address))
+                            endPointInUse = true;
+                        if (steamId != 0UL && other.SteamId == steamId)
+                            steamIdInUse = true;
+                    }
+                    if (s != null)
+                    {
+                        if (!endPointInUse) _tunnel.DropPeer(new IPEndPoint(peer.Address, peer.Port), s.SteamGeneration);
+                        if (steamId != 0UL && !steamIdInUse && !s.Kicked) _tunnel.DropPeer(steamId, s.SteamGeneration);
+                    }
+                    else if (!endPointInUse)
+                    {
+                        var ep = new IPEndPoint(peer.Address, peer.Port);
+                        if (hasSavedGen) _tunnel.DropPeer(ep, savedGen);
+                        else _tunnel.DropPeer(ep);
+                    }
+                }
                 BroadcastRoster();
                 _log("[CoopNet] Client disconnected (peer " + peer.Id + "): " + info.Reason);
             }
@@ -860,7 +967,8 @@ namespace SailwindCoop.Net
                 return;
             }
 
-            INetMessage msg = Protocol.ReadBody(type, reader);
+            NetTrafficStats.RecordRecv(type, reader.AvailableBytes + 1);
+            INetMessage msg = Protocol.ReadBodyPooled(type, reader);
             if (msg == null)
             {
                 // ReadBody already reported a malformed payload; only unknown types are news here, and a
@@ -909,6 +1017,7 @@ namespace SailwindCoop.Net
                 // A reliable send may not flush before the disconnect — duplicate the reason into the
                 // disconnect packet itself, which LiteNetLib delivers as part of the shutdown handshake.
                 peer.Disconnect(Protocol.Write(rej));
+                if (OverSteam && session.SteamId != 0UL) _pendingPeerDropGenerations[peer.Id] = session.SteamGeneration;
                 _sessions.Remove(peer.Id);
                 return;
             }
@@ -1049,7 +1158,7 @@ namespace SailwindCoop.Net
             MyNetId = ack.AssignedNetId;
             HasConnectedSuccessfully = true;
             // Seed the clock immediately with the host tick and handshake round trip.
-            Clock.OnReply(_helloSentTick > 0 ? _helloSentTick : Clock.LocalTick, ack.ServerTick);
+            Clock.OnReply(_hasHelloSentTick ? _helloSentTick : Clock.LocalTick, ack.ServerTick);
             Registry.Register(ack.AssignedNetId, NetObjKind.Player, ack.AssignedNetId);
             Registry.Register(NetRegistry.HostPlayerNetId, NetObjKind.Player, NetRegistry.HostPlayerNetId);
             _playerNames[ack.AssignedNetId] = PlayerName;
@@ -1070,10 +1179,55 @@ namespace SailwindCoop.Net
             _log("[CoopNet] " + LastError);
         }
 
+        private long _lastRosterBroadcastTick = -1L;
+
+        public void BroadcastRosterIfChanged(int hostBoatIndex, long keepaliveMs = 10000L)
+        {
+            if (Role != Role.Host) return;
+            if (_lastRosterBroadcastTick >= 0L && Clock.LocalTick - _lastRosterBroadcastTick < keepaliveMs && !IsRosterChanged(hostBoatIndex))
+                return;
+            BroadcastRoster(hostBoatIndex);
+        }
+
+        private bool IsRosterChanged(int hostBoatIndex)
+        {
+            if (hostBoatIndex != _hostBoatIndex) return true;
+            var current = _roster;
+            if (current == null || current.Length == 0) return true;
+            int expectedCount = 1;
+            foreach (PeerSession s in _sessions.Values)
+                if (s.HandshakeDone) expectedCount++;
+            if (expectedCount != current.Length) return true;
+
+            for (int i = 0; i < current.Length; i++)
+            {
+                var m = current[i];
+                if (m.IsHost)
+                {
+                    if (m.BoatIndex != hostBoatIndex) return true;
+                    continue;
+                }
+                bool found = false;
+                foreach (PeerSession s in _sessions.Values)
+                {
+                    if (!s.HandshakeDone || s.PlayerNetId != m.NetId) continue;
+                    found = true;
+                    int rtt = s.Peer == null ? -1 : s.Peer.RoundTripTime;
+                    if (s.JoinState != m.State || s.BoatIndex != m.BoatIndex ||
+                        (rtt < 0) != (m.PingMs < 0) || (rtt >= 0 && rtt / 15 != m.PingMs / 15))
+                        return true;
+                    break;
+                }
+                if (!found) return true;
+            }
+            return false;
+        }
+
         public void BroadcastRoster(int? hostBoatIndex = null)
         {
             if (Role != Role.Host) return;
             if (hostBoatIndex.HasValue) _hostBoatIndex = hostBoatIndex.Value;
+            _lastRosterBroadcastTick = Clock.LocalTick;
             var members = new List<SessionRosterMsg.Member>();
             members.Add(new SessionRosterMsg.Member
             {
@@ -1165,17 +1319,17 @@ namespace SailwindCoop.Net
         // TimeSync (both sides)
         // -----------------------------------------------------------------
 
+        private readonly TimeSyncMsg _outboundTimeSync = new TimeSyncMsg();
+        private readonly TimeSyncMsg _outboundTimeSyncReply = new TimeSyncMsg { IsReply = true };
+
         private void HandleTimeSync(NetPeer peer, TimeSyncMsg ts)
         {
             if (!ts.IsReply)
             {
                 // Responder: echo with our clock.
-                peer.Send(new TimeSyncMsg
-                {
-                    IsReply = true,
-                    ClientSendTick = ts.ClientSendTick,
-                    ServerTick = Clock.ServerTick,
-                }, DeliveryMethod.Unreliable);
+                _outboundTimeSyncReply.ClientSendTick = ts.ClientSendTick;
+                _outboundTimeSyncReply.ServerTick = Clock.ServerTick;
+                peer.Send(_outboundTimeSyncReply, DeliveryMethod.Unreliable);
             }
             else
             {

@@ -28,11 +28,25 @@ namespace SailwindCoop.Sync
 
         private GoPointer _gp;
         private float _gpRetryAt;
+        private GoPointerButton _lastGripButton;
+        private Collider _lastGripCollider;
 
-        private static readonly FieldInfo FSticky =
-            typeof(GoPointer).GetField("stickyClickedButton", BindingFlags.NonPublic | BindingFlags.Instance);
-        private static readonly FieldInfo FClicked =
-            typeof(GoPointer).GetField("clickedButton", BindingFlags.NonPublic | BindingFlags.Instance);
+        private static readonly HarmonyLib.AccessTools.FieldRef<GoPointer, GoPointerButton> RefSticky =
+            CreateGoPointerButtonRef("stickyClickedButton");
+        private static readonly HarmonyLib.AccessTools.FieldRef<GoPointer, GoPointerButton> RefClicked =
+            CreateGoPointerButtonRef("clickedButton");
+
+        private static HarmonyLib.AccessTools.FieldRef<GoPointer, GoPointerButton> CreateGoPointerButtonRef(string fieldName)
+        {
+            try
+            {
+                return HarmonyLib.AccessTools.FieldRefAccess<GoPointer, GoPointerButton>(fieldName);
+            }
+            catch
+            {
+                return null;
+            }
+        }
 
         private const float WheelHalfGrip = 0.20f;
         private const float WinchHalfGrip = 0.07f;
@@ -42,6 +56,8 @@ namespace SailwindCoop.Sync
         {
             _gp = null;
             _gpRetryAt = 0f;
+            _lastGripButton = null;
+            _lastGripCollider = null;
             HasRight = HasLeft = false;
             _reachAnchor = null;
         }
@@ -125,17 +141,21 @@ namespace SailwindCoop.Sync
         /// <summary>Залипшее или зажатое управление локального игрока (тот же отбор, что в ControlsSync).</summary>
         private static GoPointerButton HeldButton(GoPointer pointer)
         {
-            var sticky = FSticky?.GetValue(pointer) as GoPointerButton;
+            var sticky = RefSticky != null ? RefSticky(pointer) : null;
             if (sticky != null) return sticky;
-            var clicked = FClicked?.GetValue(pointer) as GoPointerButton;
+            var clicked = RefClicked != null ? RefClicked(pointer) : null;
             // GoPointer пишет clickedButton до Click; отклонённый Click — не хват.
             return clicked != null && clicked.IsCliked() ? clicked : null;
         }
 
-        private static Vector3 GripPoint(GoPointerButton button)
+        private Vector3 GripPoint(GoPointerButton button)
         {
-            var col = button.GetComponent<Collider>();
-            return col != null && col.enabled ? col.bounds.center : button.transform.position;
+            if (!ReferenceEquals(button, _lastGripButton))
+            {
+                _lastGripButton = button;
+                _lastGripCollider = button != null ? button.GetComponent<Collider>() : null;
+            }
+            return _lastGripCollider != null && _lastGripCollider.enabled ? _lastGripCollider.bounds.center : button.transform.position;
         }
     }
 

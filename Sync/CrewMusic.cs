@@ -7,6 +7,7 @@ namespace SailwindCoop.Sync
 {
     internal static class CrewMusic
     {
+        internal static bool SyncEnabled => VikingHornCompat.SyncEnabled || MusicModCompat.SyncEnabled;
         internal static CoopNet Net => CoopBehaviour.Instance?.Net;
         internal static bool Active => CoopBehaviour.Instance?.PlayingCoop == true;
 
@@ -45,6 +46,13 @@ namespace SailwindCoop.Sync
         {
             VikingHornCompat.Tick();
             MusicModCompat.Tick();
+        }
+
+        internal static void ClearRemoteActor(uint actor)
+        {
+            if (actor == 0) return;
+            try { MusicModCompat.ClearRemoteActor(actor); } catch { }
+            try { VikingHornCompat.ClearRemoteActor(actor); } catch { }
         }
 
         internal static void Clear()

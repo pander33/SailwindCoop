@@ -43,16 +43,30 @@ namespace SailwindCoop.Sync
             _tradeProfileDirty = false;
             _sentCargoTrades.Clear();
             _appliedCargoTrades.Clear();
+            _unsavedCargoTrades.Clear();
             foreach (var preparation in _cargoPreparations.Values) DiscardCargoPreparation(preparation);
             _cargoPreparations.Clear();
             _rejectedCargoTrades.Clear();
+            _deferredCargoSpawns.Clear();
             _nextCargoTradeRetry = 0f;
             _nextCargoSave = 0f;
             _cargoTradeDirty = false;
         }
 
+        private void TombstoneClientSoldInstance(int instanceId)
+        {
+            if (instanceId <= 0) return;
+            _tombstones.Add(instanceId);
+            _deferredCargoSpawns.Remove(instanceId);
+            _pendingSpawns.Remove(instanceId);
+            _pendingStates.Remove(instanceId);
+            _spawnWait.Remove(instanceId);
+            RemoveCachedLocalItem(instanceId);
+        }
+
         private void QueueTradeSale(int instance, int prefab, Guid author, bool flush)
         {
+            TombstoneClientSoldInstance(instance);
             CoopProfile.TradeSales.Pending.Add(Guid.NewGuid(), new TradeSaleJournal.Sale
             {
                 World = _tradeWorld, Author = author, Instance = instance, Prefab = prefab,
@@ -81,6 +95,7 @@ namespace SailwindCoop.Sync
             {
                 var sale = entry.Value;
                 if (sale.World != _tradeWorld) continue;
+                TombstoneClientSoldInstance(sale.Instance);
                 _net.SendMod(new TradeSaleMsg
                 {
                     World = sale.World, Sale = entry.Key, Author = sale.Author,
@@ -128,7 +143,7 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        internal void OnTradeSaleReceipt(TradeSaleReceiptMsg msg)
+        internal void OnTradeSaleReceipt(TradeSaleReceiptMsg msg, NetPeer fromPeer)
         {
             if (_net.Role != Role.Client || msg.World == Guid.Empty ||
                 (!HostCargoTrade && ((_net.HostModFeatures & ModFeatures.EconomyTradeSales) == 0 || !EconomyOverhaulCompat.TradeSalesOn))) return;
@@ -139,7 +154,7 @@ namespace SailwindCoop.Sync
                 _nextCargoTradeRetry = 0f;
                 return;
             }
-            if (ReceiveCargoTradeReceipt(msg)) return;
+            if (ReceiveCargoTradeReceipt(msg, fromPeer)) return;
             var pending = CoopProfile.TradeSales.Pending;
             if (msg.World == _tradeWorld && pending.TryGetValue(msg.Sale, out var sale) && sale.World == _tradeWorld)
                 _tradeProfileDirty |= pending.Remove(msg.Sale);

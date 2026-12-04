@@ -157,12 +157,13 @@ namespace SailwindCoop.Sync
         // === Sending ===
 
         private static void StrikePostfix(ShipItem __instance, int nota)
-            => PatchGuard.Run(() => StrikePostfixCore(__instance, nota), Report);
-
-        private static void StrikePostfixCore(ShipItem __instance, int nota)
         {
-            if (!CrewMusic.Active || _applying || __instance == null || __instance.held == null) return;
-            CrewMusic.Send(__instance, CrewNoteKind.Strike, nota, true);
+            try
+            {
+                if (!CrewMusic.Active || _applying || __instance == null || __instance.held == null) return;
+                CrewMusic.Send(__instance, CrewNoteKind.Strike, nota, true);
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); }
         }
 
         private static void FluteReadPostfix(ShipItem __instance)
@@ -235,6 +236,16 @@ namespace SailwindCoop.Sync
         /// Drops voices whose instrument is gone, has come into our own hands, or is no longer in any crewmate's hands
         /// (put down, or its player left). Called from the item tick.
         /// </summary>
+        public static void ClearRemoteActor(uint actor)
+        {
+            if (actor == 0 || _remote.Count == 0) return;
+            _scratch.Clear();
+            foreach (var kvp in _remote)
+                if (kvp.Value.Actor == actor) _scratch.Add(kvp.Key);
+            foreach (var item in _scratch) _remote.Remove(item);
+            _scratch.Clear();
+        }
+
         public static void Tick()
         {
             if (_remote.Count == 0 || Time.unscaledTime < _nextTick) return;
@@ -254,8 +265,12 @@ namespace SailwindCoop.Sync
         // A crewmate's flute or hurdy-gurdy plays as if it were in a hand here.
         private static void ReadPrefix(ShipItem __instance, ref bool activo)
         {
-            if (_remote.Count == 0 || __instance == null || __instance.held != null) return;
-            if (_remote.ContainsKey(__instance)) activo = true;
+            try
+            {
+                if (_remote.Count == 0 || __instance == null || __instance.held != null) return;
+                if (_remote.ContainsKey(__instance)) activo = true;
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); }
         }
 
         private static IEnumerable<CodeInstruction> FluteReadTranspiler(IEnumerable<CodeInstruction> instructions)

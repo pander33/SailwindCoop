@@ -33,6 +33,7 @@ namespace SailwindCoop.Net
         OakumCaulk = 25,
         RiggingClimb = 26,
         StomachGrowl = 27,
+        ItemCatch = 28,
     }
 
     /// <summary>

@@ -39,7 +39,7 @@ namespace SailwindCoop.Sync
             public ShipItem Item;
         }
 
-        private static readonly RaycastHit[] ProbeHits = new RaycastHit[32];
+        private static readonly RaycastHit[] ProbeHits = new RaycastHit[128];
         private static readonly FieldInfo FieldCurrentBoat = AccessTools.Field(typeof(PlayerEmbarkerNew), "currentBoat");
 
         private PlayerEmbarkerNew _embarker;
@@ -432,10 +432,11 @@ namespace SailwindCoop.Sync
                 GameState.sleeping ||
                 GameState.recovering ||
                 PlayerSwimming.swimming ||
+                coop?.PlayingCoop != true ||
                 coop?.Knockdown?.Down == true ||
                 cc == null)
             {
-                StandUp(restorePosition: false);
+                StandUp(restorePosition: CanRestoreStandPosition());
                 return;
             }
 
@@ -534,7 +535,16 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>Reset sit state on world unload or session stop.</summary>
-        public void Clear() => StandUp(restorePosition: false);
+        public void Clear() => StandUp(restorePosition: CanRestoreStandPosition());
+
+        private static bool CanRestoreStandPosition()
+            => GameState.playing &&
+               !GameState.currentlyLoading &&
+               GameState.inBed == null &&
+               !GameState.sleeping &&
+               !GameState.recovering &&
+               !PlayerSwimming.swimming &&
+               CoopBehaviour.Instance?.Knockdown?.Down != true;
 
         private bool IsSeatItemStillThere()
         {
@@ -575,6 +585,7 @@ namespace SailwindCoop.Sync
         {
             var coop = CoopBehaviour.Instance;
             return coop != null &&
+                   coop.PlayingCoop &&
                    GameState.playing &&
                    !GameState.currentlyLoading &&
                    !GameState.inCursorMenu &&
@@ -961,19 +972,23 @@ namespace SailwindCoop.Sync
             bool found = false;
 
             int count = Physics.RaycastNonAlloc(physicsOrigin, dir, ProbeHits, maxDistance, physicsMask, QueryTriggerInteraction.Ignore);
+            RaycastHit[] pHits = count >= ProbeHits.Length
+                ? Physics.RaycastAll(physicsOrigin, dir, maxDistance, physicsMask, QueryTriggerInteraction.Ignore)
+                : ProbeHits;
+            if (pHits != ProbeHits) count = pHits != null ? pHits.Length : 0;
             for (int i = 0; i < count; i++)
             {
-                if (!IsValidPhysicsHit(ProbeHits[i].collider, cc, ctrl, onBoat, physicsFrame, renderFrame,
+                if (!IsValidPhysicsHit(pHits[i].collider, cc, ctrl, onBoat, physicsFrame, renderFrame,
                         includeItems, ignoreItem, out ShipItem hitItem))
                     continue;
-                if (ProbeHits[i].distance < bestDist)
+                if (pHits[i].distance < bestDist)
                 {
-                    bestDist = ProbeHits[i].distance;
+                    bestDist = pHits[i].distance;
                     best = new SeatHit
                     {
-                        Point = ProbeHits[i].point,
-                        Normal = ProbeHits[i].normal,
-                        Distance = ProbeHits[i].distance,
+                        Point = pHits[i].point,
+                        Normal = pHits[i].normal,
+                        Distance = pHits[i].distance,
                         Item = hitItem,
                     };
                     found = true;
@@ -984,16 +999,20 @@ namespace SailwindCoop.Sync
             {
                 ToRenderRay(physicsOrigin, dir, onBoat, physicsFrame, renderFrame, out Vector3 renderOrigin, out Vector3 renderDir);
                 int tCount = Physics.RaycastNonAlloc(renderOrigin, renderDir, ProbeHits, maxDistance, SeatMask, QueryTriggerInteraction.Collide);
+                RaycastHit[] tHits = tCount >= ProbeHits.Length
+                    ? Physics.RaycastAll(renderOrigin, renderDir, maxDistance, SeatMask, QueryTriggerInteraction.Collide)
+                    : ProbeHits;
+                if (tHits != ProbeHits) tCount = tHits != null ? tHits.Length : 0;
                 for (int i = 0; i < tCount; i++)
                 {
-                    if (!IsValidVisualItemHit(ProbeHits[i].collider, cc, ctrl, onBoat, physicsFrame, renderFrame,
+                    if (!IsValidVisualItemHit(tHits[i].collider, cc, ctrl, onBoat, physicsFrame, renderFrame,
                             ignoreItem, out ShipItem hitItem))
                         continue;
-                    if (ProbeHits[i].distance < bestDist)
+                    if (tHits[i].distance < bestDist)
                     {
-                        bestDist = ProbeHits[i].distance;
-                        Vector3 pt = ProbeHits[i].point;
-                        Vector3 nrm = ProbeHits[i].normal;
+                        bestDist = tHits[i].distance;
+                        Vector3 pt = tHits[i].point;
+                        Vector3 nrm = tHits[i].normal;
                         if (onBoat && physicsFrame != null && renderFrame != null)
                         {
                             pt = physicsFrame.TransformPoint(renderFrame.InverseTransformPoint(pt));
@@ -1003,7 +1022,7 @@ namespace SailwindCoop.Sync
                         {
                             Point = pt,
                             Normal = nrm,
-                            Distance = ProbeHits[i].distance,
+                            Distance = tHits[i].distance,
                             Item = hitItem,
                         };
                         found = true;
@@ -1032,9 +1051,13 @@ namespace SailwindCoop.Sync
             Vector3 dir = physicsDir.normalized;
             int physicsMask = includeItems ? (SeatMask | (1 << 2)) : SeatMask;
             int count = Physics.SphereCastNonAlloc(physicsOrigin, radius, dir, ProbeHits, maxDistance, physicsMask, QueryTriggerInteraction.Ignore);
+            RaycastHit[] pHits = count >= ProbeHits.Length
+                ? Physics.SphereCastAll(physicsOrigin, radius, dir, maxDistance, physicsMask, QueryTriggerInteraction.Ignore)
+                : ProbeHits;
+            if (pHits != ProbeHits) count = pHits != null ? pHits.Length : 0;
             for (int i = 0; i < count; i++)
             {
-                if (IsValidPhysicsHit(ProbeHits[i].collider, cc, ctrl, onBoat, physicsFrame, renderFrame,
+                if (IsValidPhysicsHit(pHits[i].collider, cc, ctrl, onBoat, physicsFrame, renderFrame,
                         includeItems, ignoreItem, out _))
                     return true;
             }
@@ -1043,9 +1066,13 @@ namespace SailwindCoop.Sync
             {
                 ToRenderRay(physicsOrigin, dir, onBoat, physicsFrame, renderFrame, out Vector3 renderOrigin, out Vector3 renderDir);
                 int tCount = Physics.SphereCastNonAlloc(renderOrigin, radius, renderDir, ProbeHits, maxDistance, SeatMask, QueryTriggerInteraction.Collide);
+                RaycastHit[] tHits = tCount >= ProbeHits.Length
+                    ? Physics.SphereCastAll(renderOrigin, radius, renderDir, maxDistance, SeatMask, QueryTriggerInteraction.Collide)
+                    : ProbeHits;
+                if (tHits != ProbeHits) tCount = tHits != null ? tHits.Length : 0;
                 for (int i = 0; i < tCount; i++)
                 {
-                    if (IsValidVisualItemHit(ProbeHits[i].collider, cc, ctrl, onBoat, physicsFrame, renderFrame,
+                    if (IsValidVisualItemHit(tHits[i].collider, cc, ctrl, onBoat, physicsFrame, renderFrame,
                             ignoreItem, out _))
                         return true;
                 }
@@ -1061,6 +1088,17 @@ namespace SailwindCoop.Sync
     /// </summary>
     public static class PlayerSitPatches
     {
+        private static readonly AccessTools.FieldRef<PlayerCrouching, bool> RefCrouching = InitSitFieldRef<PlayerCrouching, bool>("crouching");
+        private static readonly AccessTools.FieldRef<PlayerCrouching, float> RefInitialHeight = InitSitFieldRef<PlayerCrouching, float>("initialHeight");
+        private static readonly AccessTools.FieldRef<PlayerCrouching, float> RefCurrentHeadHeight = InitSitFieldRef<PlayerCrouching, float>("currentHeadHeight");
+        private static readonly AccessTools.FieldRef<OVRPlayerController, Vector3> RefMoveThrottle = InitSitFieldRef<OVRPlayerController, Vector3>("MoveThrottle");
+
+        private static AccessTools.FieldRef<T, TField> InitSitFieldRef<T, TField>(string name)
+        {
+            try { return AccessTools.FieldRefAccess<T, TField>(name); }
+            catch { return null; }
+        }
+
         private static readonly FieldInfo FieldCrouching = AccessTools.Field(typeof(PlayerCrouching), "crouching");
         private static readonly FieldInfo FieldInitialHeight = AccessTools.Field(typeof(PlayerCrouching), "initialHeight");
         private static readonly FieldInfo FieldCurrentHeadHeight = AccessTools.Field(typeof(PlayerCrouching), "currentHeadHeight");
@@ -1077,12 +1115,12 @@ namespace SailwindCoop.Sync
                 var hooks = new PatchHookCatalog();
                 hooks.Install(typeof(PlayerCrouching), "Update", Type.EmptyTypes, m => harmony.Patch(m,
                     prefix: Callback(nameof(PreCrouchUpdate))));
-                PatchHealth.Report("PlayerSit", hooks);
+                PatchHealth.Report("Player sit", hooks);
                 Plugin.Logger?.LogInfo("[PlayerSitPatches] role=initializing " + hooks.Detail);
             }
             catch (Exception e)
             {
-                PatchHealth.Set("PlayerSit", PatchHealthState.Failed, e.Message);
+                PatchHealth.Set("Player sit", PatchHealthState.Failed, e.Message);
                 Plugin.Logger?.LogWarning("[PlayerSitPatches] Apply failed: " + e);
             }
         }
@@ -1091,8 +1129,11 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (Refs.ovrController != null && FieldMoveThrottle != null)
-                    FieldMoveThrottle.SetValue(Refs.ovrController, BoxedZero);
+                if (Refs.ovrController != null)
+                {
+                    if (RefMoveThrottle != null) RefMoveThrottle(Refs.ovrController) = Vector3.zero;
+                    else if (FieldMoveThrottle != null) FieldMoveThrottle.SetValue(Refs.ovrController, BoxedZero);
+                }
             }
             catch (Exception e)
             {
@@ -1114,23 +1155,28 @@ namespace SailwindCoop.Sync
                 {
                     if (Time.frameCount == sit.IgnoreCrouchFrame)
                     {
-                        if (FieldCrouching != null)
-                            FieldCrouching.SetValue(__instance, BoxedFalse);
+                        if (RefCrouching != null) RefCrouching(__instance) = false;
+                        else if (FieldCrouching != null) FieldCrouching.SetValue(__instance, BoxedFalse);
                         return false;
                     }
                     return true;
                 }
 
-                if (FieldCrouching == null || FieldInitialHeight == null || FieldCurrentHeadHeight == null)
+                if ((RefCrouching == null && FieldCrouching == null) ||
+                    (RefInitialHeight == null && FieldInitialHeight == null) ||
+                    (RefCurrentHeadHeight == null && FieldCurrentHeadHeight == null))
                     return true;
 
-                FieldCrouching.SetValue(__instance, BoxedFalse);
-                float initH = (float)FieldInitialHeight.GetValue(__instance);
+                if (RefCrouching != null) RefCrouching(__instance) = false;
+                else FieldCrouching.SetValue(__instance, BoxedFalse);
+                float initH = RefInitialHeight != null ? RefInitialHeight(__instance) : (float)FieldInitialHeight.GetValue(__instance);
                 float cur = __instance.GetCurrentHeadHeight();
                 float target = sit.Leaning
                     ? SitGeometry.ComputeLeanHeadHeight(initH, sit.Lean)
                     : SitGeometry.ComputeSeatedHeadHeight(initH, sit.FeetOffset, sit.OnLedge);
-                FieldCurrentHeadHeight.SetValue(__instance, Mathf.Lerp(cur, target, Time.deltaTime * 10f));
+                float nextH = Mathf.Lerp(cur, target, Time.deltaTime * 10f);
+                if (RefCurrentHeadHeight != null) RefCurrentHeadHeight(__instance) = nextH;
+                else FieldCurrentHeadHeight.SetValue(__instance, nextH);
                 return false;
             }
             catch (Exception e)

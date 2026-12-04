@@ -137,15 +137,23 @@ namespace SailwindCoop.Sync
         private static void BeforeLoad(out ExportSettings __state)
         {
             __state = default;
-            if (!LoadingHostWorld) return;
+            try
+            {
+                if (!LoadingHostWorld) return;
 
-            // The native loader prefers its per-slot XML to the copy embedded in the save and
-            // writes the chosen map back during Move. Limit the overrides to this synchronous call.
-            __state = new ExportSettings { Active = true, SaveOnSet = _config.SaveOnConfigSet,
-                External = _external.Value, Json = _exportJson.Value };
-            _config.SaveOnConfigSet = false;
-            _external.Value = false;
-            _exportJson.Value = false;
+                // The native loader prefers its per-slot XML to the copy embedded in the save and
+                // writes the chosen map back during Move. Limit the overrides to this synchronous call.
+                __state = new ExportSettings { Active = true, SaveOnSet = _config.SaveOnConfigSet,
+                    External = _external.Value, Json = _exportJson.Value };
+                _config.SaveOnConfigSet = false;
+                _external.Value = false;
+                _exportJson.Value = false;
+            }
+            catch (Exception error)
+            {
+                Plugin.Logger.LogWarning("[Scrambled Seas] BeforeLoad failed: " + error.Message);
+                __state = default;
+            }
         }
 
         private static void AfterLoad(ExportSettings __state)
@@ -165,19 +173,26 @@ namespace SailwindCoop.Sync
 
         private static void RefreshWorld()
         {
-            if (!Ready) return;
-            var world = SaveLoadManager.instance;
-            if (world == null || ReferenceEquals(_world, world)) return;
+            try
+            {
+                if (!Ready) return;
+                var world = SaveLoadManager.instance;
+                if (world == null || ReferenceEquals(_world, world)) return;
 
-            // The registration patches have already collected boats and recovery ports from the
-            // new scene. Drop the destroyed entries while keeping these new registrations.
-            ((List<PurchasableBoat>)_boats.GetValue(null)).RemoveAll(boat => boat == null);
-            ((List<RecoveryPort>)_recoveryPorts.GetValue(null)).RemoveAll(port => port == null);
-            ((Dictionary<int, Region>)_regions.GetValue(null)).Clear();
-            ((Dictionary<int, bool>)_marketVisited.GetValue(null)).Clear();
-            _setupRan.SetValue(null, false);
-            _worldRegionFingerprint = ReadRegionFingerprint();
-            _world = world;
+                // The registration patches have already collected boats and recovery ports from the
+                // new scene. Drop the destroyed entries while keeping these new registrations.
+                ((List<PurchasableBoat>)_boats.GetValue(null)).RemoveAll(boat => boat == null);
+                ((List<RecoveryPort>)_recoveryPorts.GetValue(null)).RemoveAll(port => port == null);
+                ((Dictionary<int, Region>)_regions.GetValue(null)).Clear();
+                ((Dictionary<int, bool>)_marketVisited.GetValue(null)).Clear();
+                _setupRan.SetValue(null, false);
+                _worldRegionFingerprint = ReadRegionFingerprint();
+                _world = world;
+            }
+            catch (Exception error)
+            {
+                Plugin.Logger.LogWarning("[Scrambled Seas] RefreshWorld failed: " + error.Message);
+            }
         }
     }
 }

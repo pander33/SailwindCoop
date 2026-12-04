@@ -22,12 +22,15 @@ namespace SailwindCoop.Net
 
         // Sliding window of recent RTT samples to reject asymmetric latency spikes.
         private const int WindowSize = 8;
+        private const int WarmupSamples = 8;
         private const double MaxSlewPerReplyMs = 3.0;
         private const double SnapThresholdMs = 500.0;
         private readonly double[] _rttWindow = new double[WindowSize];
         private readonly double[] _scratch = new double[WindowSize];
         private int _windowCount;
         private int _windowIndex;
+        private int _samples;
+        private double _minWarmupRtt = double.MaxValue;
 
         /// <summary>Monotonic local clock in milliseconds since plugin start.</summary>
         public long LocalTick => _sw.ElapsedMilliseconds;
@@ -65,9 +68,24 @@ namespace SailwindCoop.Net
             {
                 _rttMs = rtt;
                 _offsetMs = offset;
+                _minWarmupRtt = rtt;
+                _samples = 1;
                 _hasSample = true;
                 RecordRtt(rtt);
                 return;
+            }
+
+            if (_samples < WarmupSamples)
+            {
+                _samples++;
+                if (rtt < _minWarmupRtt)
+                {
+                    _minWarmupRtt = rtt;
+                    _rttMs = rtt;
+                    RecordRtt(rtt);
+                    _offsetMs = offset;
+                    return;
+                }
             }
 
             // Evaluate spike against the existing window before recording this sample so a large
@@ -124,6 +142,8 @@ namespace SailwindCoop.Net
             _hasSample = false;
             _windowCount = 0;
             _windowIndex = 0;
+            _samples = 0;
+            _minWarmupRtt = double.MaxValue;
         }
     }
 }

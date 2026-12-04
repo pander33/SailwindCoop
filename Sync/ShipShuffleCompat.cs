@@ -40,8 +40,15 @@ namespace SailwindCoop.Sync
 
         private static void RecordWorldSetting()
         {
-            _world = SaveLoadManager.instance;
-            _enabledAtLoad = Enabled;
+            try
+            {
+                _world = SaveLoadManager.instance;
+                _enabledAtLoad = Enabled;
+            }
+            catch (Exception error)
+            {
+                Plugin.Logger.LogWarning("[Ship Shuffle] RecordWorldSetting failed: " + error.Message);
+            }
         }
     }
 }

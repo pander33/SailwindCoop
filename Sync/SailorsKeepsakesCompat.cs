@@ -31,6 +31,11 @@ namespace SailwindCoop.Sync
 
         private static Type _espaderoType, _soporteType, _soporteLamparaType, _adornoType, _incensoType, _mjolnirType, _pluginType;
         private static FieldInfo _fPuestas, _fDesdeEsp, _fTodos;
+        private static readonly System.Collections.Generic.Stack<ShipItem[]> _espBufferPool =
+            new System.Collections.Generic.Stack<ShipItem[]>();
+        private static readonly object[] _espSujetarArgs = new object[2];
+        private static readonly object BoxFalse = false;
+        private static Func<ShipItem, bool> _getEsTesoro;
         private static FieldInfo _fPuesto, _fDesdeSop, _fSoportes;
         private static FieldInfo _fLampara, _fAsa, _fDesdeLam, _fEsPoste;
         private static MethodInfo _mEspSujetar, _mSopFijar, _mLamSujetar, _mAsa;
@@ -114,6 +119,17 @@ namespace SailwindCoop.Sync
                 if (_adornoType != null)
                 {
                     _fEsTesoro = AccessTools.Field(_adornoType, "esTesoro");
+                    if (_fEsTesoro != null)
+                    {
+                        try
+                        {
+                            var p = System.Linq.Expressions.Expression.Parameter(typeof(ShipItem), "x");
+                            var conv = System.Linq.Expressions.Expression.Convert(p, _adornoType);
+                            var fld = System.Linq.Expressions.Expression.Field(conv, _fEsTesoro);
+                            _getEsTesoro = System.Linq.Expressions.Expression.Lambda<Func<ShipItem, bool>>(fld, p).Compile();
+                        }
+                        catch { _getEsTesoro = null; }
+                    }
                     _fAlCoger = AccessTools.Field(_adornoType, "alCoger");
                     _mAdornoLateUpdate = AccessTools.Method(_adornoType, "ExtraLateUpdate");
                 }
@@ -155,7 +171,7 @@ namespace SailwindCoop.Sync
                 if (_mEspLateUpdate != null)
                     harmony.Patch(_mEspLateUpdate,
                         prefix: new HarmonyMethod(typeof(SailorsKeepsakesCompat), nameof(PreEspaderoLateUpdate)),
-                        postfix: new HarmonyMethod(typeof(SailorsKeepsakesCompat), nameof(PostEspaderoLateUpdate)));
+                        finalizer: new HarmonyMethod(typeof(SailorsKeepsakesCompat), nameof(PostEspaderoLateUpdate)));
                 if (_mSopClick != null)
                     harmony.Patch(_mSopClick, postfix: new HarmonyMethod(typeof(SailorsKeepsakesCompat), nameof(PostSoporteClick)));
                 if (_mSopLateUpdate != null)
@@ -190,6 +206,9 @@ namespace SailwindCoop.Sync
         {
             _applying = false;
             _netAttached.Clear();
+            _espBufferPool.Clear();
+            _espSujetarArgs[0] = null;
+            _espSujetarArgs[1] = null;
             _lastHeightPost = null;
             _pendingHeightPost = null;
             _lastSentHeight = float.NaN;
@@ -237,9 +256,32 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] PostEspaderoClick: " + e.Message); }
         }
 
-        private static void PreEspaderoLateUpdate(ShipItem __instance, out ShipItem[] __state)
+        private struct EspSnapshot
         {
-            __state = null;
+            public ShipItem[] Buffer;
+            public int Count;
+        }
+
+        private static ShipItem[] RentEspBuffer(int length)
+        {
+            while (_espBufferPool.Count > 0)
+            {
+                var buf = _espBufferPool.Pop();
+                if (buf.Length >= length) return buf;
+            }
+            return new ShipItem[length];
+        }
+
+        private static void ReturnEspBuffer(ShipItem[] buf, int count)
+        {
+            if (buf == null) return;
+            if (count > 0) Array.Clear(buf, 0, Math.Min(count, buf.Length));
+            if (_espBufferPool.Count < 8) _espBufferPool.Push(buf);
+        }
+
+        private static void PreEspaderoLateUpdate(ShipItem __instance, out EspSnapshot __state)
+        {
+            __state = default;
             try
             {
                 if (!Active || __instance == null || _fPuestas == null) return;
@@ -252,33 +294,54 @@ namespace SailwindCoop.Sync
                     if (arr[i] == null) continue;
                     if (ShouldDetachRemoteHeld(items, arr[i]))
                     {
-                        try { _mEspSujetar?.Invoke(null, new object[] { arr[i], false }); } catch { }
+                        try
+                        {
+                            if (_mEspSujetar != null)
+                            {
+                                _espSujetarArgs[0] = arr[i];
+                                _espSujetarArgs[1] = BoxFalse;
+                                try { _mEspSujetar.Invoke(null, _espSujetarArgs); }
+                                finally { _espSujetarArgs[0] = null; }
+                            }
+                        }
+                        catch { }
                         arr[i] = null;
                         continue;
                     }
                     any = true;
                 }
-                if (any) __state = (ShipItem[])arr.Clone();
+                if (any)
+                {
+                    var buf = RentEspBuffer(arr.Length);
+                    Array.Copy(arr, buf, arr.Length);
+                    __state = new EspSnapshot { Buffer = buf, Count = arr.Length };
+                }
             }
-            catch { __state = null; }
+            catch { __state = default; }
         }
 
-        private static void PostEspaderoLateUpdate(ShipItem __instance, ShipItem[] __state)
+        private static void PostEspaderoLateUpdate(ShipItem __instance, EspSnapshot __state, Exception __exception)
         {
             try
             {
-                if (_applying || !Active || __instance == null || __state == null || _fPuestas == null) return;
+                if (__exception != null || _applying || !Active || __instance == null || __state.Buffer == null || _fPuestas == null) return;
                 var arr = _fPuestas.GetValue(__instance) as ShipItem[];
                 if (arr == null) return;
                 int hid = IdOf(__instance);
                 if (hid == 0) return;
-                for (int i = 0; i < Math.Min(__state.Length, arr.Length); i++)
+                int n = Math.Min(__state.Count, arr.Length);
+                for (int i = 0; i < n; i++)
                 {
-                    if (__state[i] != null && arr[i] == null)
-                        SendDetach(hid, IdOf(__state[i]), (sbyte)i);
+                    var prev = __state.Buffer[i];
+                    if (prev != null && arr[i] == null)
+                        SendDetach(hid, IdOf(prev), (sbyte)i);
                 }
             }
             catch { }
+            finally
+            {
+                ReturnEspBuffer(__state.Buffer, __state.Count);
+            }
         }
 
         private static void PostSoporteClick(ShipItem __instance, PickupableItem __0, bool __result)
@@ -430,13 +493,15 @@ namespace SailwindCoop.Sync
                 ModFeatures.SailorsKeepsakes, DeliveryMethod.ReliableOrdered);
         }
 
+        private static bool ReadEsTesoro(ShipItem item) => _getEsTesoro != null ? _getEsTesoro(item) : (bool)_fEsTesoro.GetValue(item);
+
         private static void PreAdornoLateUpdate(ShipItem __instance, out bool __state)
         {
             __state = false;
             try
             {
                 if (CoopBehaviour.Instance?.PlayingCoop != true || __instance == null) return;
-                __state = (bool)_fEsTesoro.GetValue(__instance);
+                __state = ReadEsTesoro(__instance);
             }
             catch { __state = false; }
         }
@@ -446,7 +511,7 @@ namespace SailwindCoop.Sync
             try
             {
                 if (!__state || __instance == null || _applying) return;
-                if ((bool)_fEsTesoro.GetValue(__instance)) return;
+                if (ReadEsTesoro(__instance)) return;
                 // This player just picked the treasure up (the mod cleared esTesoro and registered it).
                 if (Client) ItemSync.Instance?.NotifyClientAuthored(__instance);
                 if (Active) SendTreasureTaken(__instance);

@@ -47,6 +47,7 @@ namespace SailwindCoop.Sync
 		private readonly Dictionary<string, SleepAddress> _entrances = new Dictionary<string, SleepAddress>();
 		private readonly Dictionary<string, SleepAddress> _deferredEntrances = new Dictionary<string, SleepAddress>();
 		private readonly List<string> _appliedEntrances = new List<string>();
+		private readonly Dictionary<GPButtonOnsenEntrance, string> _savedEntranceTexts = new Dictionary<GPButtonOnsenEntrance, string>();
 		private readonly Dictionary<uint, byte> _presence = new Dictionary<uint, byte>();
 		private readonly Dictionary<int, float> _alarmAt = new Dictionary<int, float>();
 		private SleepAddress _address = new SleepAddress();
@@ -220,6 +221,7 @@ namespace SailwindCoop.Sync
 		internal void EntranceCommitted(GPButtonOnsenEntrance entrance)
 		{
 			if (!Connected || _applying || entrance == null) return;
+			MarkEntranceSignOpen(entrance);
 			var request = new SleepRequestMsg
 			{
 				RequestId = NextRequest(), Phase = SleepPhase.Awake,
@@ -231,10 +233,25 @@ namespace SailwindCoop.Sync
 				return;
 			}
 
+			if (!string.IsNullOrEmpty(request.Address.Path))
+				_entrances[request.Address.Path] = request.Address;
 			_net.Broadcast(request, DeliveryMethod.ReliableOrdered);
 			_pendingEntrance = request;
 			_order.BeginEntrance(request.RequestId);
 			_entrancePendingAge = _entranceRetryAt = 0f;
+		}
+
+		internal void EntranceCommittedByCols(GameObject cols)
+		{
+			if (!Connected || _applying || cols == null) return;
+			foreach (var entrance in Resources.FindObjectsOfTypeAll<GPButtonOnsenEntrance>())
+			{
+				if (entrance != null && entrance.gameObject.scene.IsValid() && entrance.cols == cols)
+				{
+					EntranceCommitted(entrance);
+					return;
+				}
+			}
 		}
 
 		public void OnSleepRequest(SleepRequestMsg request, NetPeer peer)
@@ -255,16 +272,34 @@ namespace SailwindCoop.Sync
 
 		private void ProcessEntrance(SleepRequestMsg request, uint actor, NetPeer peer)
 		{
-			if (!_order.AcceptRequest(actor, request.RequestId)) return;
-			if (ApplyEntrance(request.Address))
+			if (request?.Address == null || request.Address.Source != SleepSource.Onsen ||
+				string.IsNullOrEmpty(request.Address.Path))
+				return;
+
+			if (!_order.AcceptRequest(actor, request.RequestId))
 			{
-				_entrances[request.Address.Path] = request.Address;
-				_order.Touch();
-				_net.Broadcast(State(actor, request.RequestId, SleepReply.Applied, request.Address),
-					DeliveryMethod.ReliableOrdered);
+				if (peer != null && _entrances.ContainsKey(request.Address.Path))
+					peer.Send(State(actor, request.RequestId, SleepReply.Applied, request.Address), DeliveryMethod.ReliableOrdered);
+				return;
 			}
-			else if (peer != null)
-				peer.Send(State(actor, request.RequestId, SleepReply.MissingTarget), DeliveryMethod.ReliableOrdered);
+
+			if (_entrances.ContainsKey(request.Address.Path))
+			{
+				if (peer != null)
+					peer.Send(State(actor, request.RequestId, SleepReply.Applied, request.Address), DeliveryMethod.ReliableOrdered);
+				return;
+			}
+
+			_entrances[request.Address.Path] = request.Address;
+			if (!ApplyEntrance(request.Address, out Vector3 worldPos, out bool hasPos))
+				_deferredEntrances[request.Address.Path] = request.Address;
+
+			_order.Touch();
+			_net.Broadcast(State(actor, request.RequestId, SleepReply.Applied, request.Address),
+				DeliveryMethod.ReliableOrdered);
+
+			if (actor != _net.MyNetId)
+				NotifyRemoteEntranceOpened(actor, worldPos, hasPos);
 		}
 
 		public void OnSleepPresence(SleepPresenceMsg msg, NetPeer peer)
@@ -287,6 +322,7 @@ namespace SailwindCoop.Sync
 		{
 			uint actor = _net.PlayerNetIdForPeer(peer);
 			if (_net.Role != Role.Host || actor == 0) return;
+			ScanOpenEntrances();
 			// A player who just loaded in is awake: end an active shared sleep cleanly instead of
 			// handing him Sleeping only to cancel it on the next presence tick.
 			bool cancelled = false;
@@ -303,8 +339,16 @@ namespace SailwindCoop.Sync
 		public void OnSleepState(SleepStateMsg state, NetPeer peer)
 		{
 			if (_net.Role != Role.Client || !_net.IsHostPeer(peer)) return;
-			if (state.EntranceCommitted && !ApplyEntrance(state.Entrance))
-				_deferredEntrances[state.Entrance.Path] = state.Entrance;
+			if (state.EntranceCommitted && state.Entrance != null && state.Entrance.Source == SleepSource.Onsen &&
+				!string.IsNullOrEmpty(state.Entrance.Path))
+			{
+				bool isNew = !_entrances.ContainsKey(state.Entrance.Path);
+				_entrances[state.Entrance.Path] = state.Entrance;
+				if (!ApplyEntrance(state.Entrance, out Vector3 worldPos, out bool hasPos))
+					_deferredEntrances[state.Entrance.Path] = state.Entrance;
+				if (isNew && state.Requester != 0 && state.Requester != _net.MyNetId)
+					NotifyRemoteEntranceOpened(state.Requester, worldPos, hasPos);
+			}
 			bool entranceAck = _order.PendingEntrance != 0 && state.Requester == _net.MyNetId &&
 			                   state.RequestId == _order.PendingEntrance;
 			bool fresh = _order.Receive(state.Revision, state.Requester, state.RequestId, _net.MyNetId, out _);
@@ -463,7 +507,9 @@ namespace SailwindCoop.Sync
 			_worldWarp = true;
 		}
 
-		public void Tick(float dt)
+		internal bool HasPendingCleanup => _repairClock || _restoreLookAfterMenu;
+
+		internal void TickPendingCleanup()
 		{
 			RepairClock();
 			if (_restoreLookAfterMenu && !MenuTakesInput())
@@ -472,6 +518,11 @@ namespace SailwindCoop.Sync
 				if (PresentationReady() && !ClientAsleep && !GameState.recovering && GameState.inBed == null)
 					MouseLook.ToggleMouseLook(true);
 			}
+		}
+
+		public void Tick(float dt)
+		{
+			TickPendingCleanup();
 			if (!Connected)
 			{
 				if (_order.Active || _blackout || _personal) Clear();
@@ -665,7 +716,7 @@ namespace SailwindCoop.Sync
 			if (_net.Role != Role.Host || _order.Phase == SleepPhase.Begin) return;
 			bool allInBed = Ready(mine), allTimeskip = Has(mine, SleepPresenceMsg.Timeskip);
 			bool allRested = Has(mine, SleepPresenceMsg.Rested), tavern = Has(mine, SleepPresenceMsg.Tavern);
-			foreach (var member in _net.RosterSnapshot)
+			foreach (var member in _net.RosterRaw)
 			{
 				if (member.IsHost || member.State != MemberJoinState.Ready) continue;
 				_presence.TryGetValue(member.NetId, out byte flags);
@@ -735,7 +786,7 @@ namespace SailwindCoop.Sync
 		private bool CrewRested()
 		{
 			if (!Has(LocalPresence(), SleepPresenceMsg.Rested)) return false;
-			foreach (var member in _net.RosterSnapshot)
+			foreach (var member in _net.RosterRaw)
 			{
 				if (member.IsHost || member.State != MemberJoinState.Ready) continue;
 				if (!_presence.TryGetValue(member.NetId, out byte flags) || !Has(flags, SleepPresenceMsg.Rested))
@@ -846,6 +897,10 @@ namespace SailwindCoop.Sync
 			EndEffects(false);
 			_order.Clear();
 			_timing.Reset();
+			foreach (var kv in _savedEntranceTexts)
+				if (kv.Key != null && kv.Key.text != null)
+					kv.Key.text.text = kv.Value;
+			_savedEntranceTexts.Clear();
 			_entrances.Clear();
 			_deferredEntrances.Clear();
 			_appliedEntrances.Clear();
@@ -903,7 +958,7 @@ namespace SailwindCoop.Sync
 		private static bool PauseHolds() => CoopBehaviour.Instance?.Pause?.Active == true;
 		private static bool HostPauseHolds() => CoopBehaviour.Instance?.HostPause?.Frozen == true;
 		private static bool GameMenuHolds()
-			=> MenuTakesInput() && !GameMenuPause.InSession;
+			=> MenuTakesInput() && GameMenuPause.OwnsClock;
 
 		private static bool MenuTakesInput()
 		{
@@ -948,12 +1003,49 @@ namespace SailwindCoop.Sync
 			return null;
 		}
 
-		private static bool ApplyEntrance(SleepAddress address)
+		private void ScanOpenEntrances()
 		{
-			if (address.Source != SleepSource.Onsen) return false;
+			foreach (var entrance in Resources.FindObjectsOfTypeAll<GPButtonOnsenEntrance>())
+			{
+				if (entrance == null || !entrance.gameObject.scene.IsValid() || entrance.cols == null) continue;
+				if (!entrance.cols.activeSelf)
+				{
+					var addr = AddressFor(entrance.transform, SleepSource.Onsen);
+					_entrances[addr.Path] = addr;
+					MarkEntranceSignOpen(entrance);
+				}
+			}
+		}
+
+		internal void MarkEntranceSignOpen(GPButtonOnsenEntrance entrance)
+		{
+			if (entrance == null || entrance.text == null) return;
+			if (!_savedEntranceTexts.ContainsKey(entrance))
+				_savedEntranceTexts[entrance] = entrance.text.text ?? "";
+			entrance.text.text = "Open";
+		}
+
+		private void NotifyRemoteEntranceOpened(uint actorNetId, Vector3 worldPos, bool hasPos)
+		{
+			string actor = actorNetId == 0 ? "Player" : _net.GetPlayerName(actorNetId);
+			CoopBehaviour.Instance?.ShowToast(actor + " opened the hot springs");
+			if (hasPos) PlayerActionAudioCatalog.PlayWorldGoldAt(worldPos, 25f);
+		}
+
+		private bool ApplyEntrance(SleepAddress address)
+			=> ApplyEntrance(address, out _, out _);
+
+		private bool ApplyEntrance(SleepAddress address, out Vector3 worldPos, out bool hasPos)
+		{
+			worldPos = Vector3.zero;
+			hasPos = false;
+			if (address == null || address.Source != SleepSource.Onsen) return false;
 			var entrance = Resolve<GPButtonOnsenEntrance>(address.Path);
 			if (entrance == null || entrance.cols == null) return false;
 			entrance.cols.SetActive(false);
+			MarkEntranceSignOpen(entrance);
+			worldPos = entrance.transform.position;
+			hasPos = true;
 			return true;
 		}
 	}

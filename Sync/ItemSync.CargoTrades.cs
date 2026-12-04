@@ -14,16 +14,20 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<Guid, Guid> _unsavedCargoTrades = new Dictionary<Guid, Guid>();
         private readonly Dictionary<Guid, CargoPreparation> _cargoPreparations = new Dictionary<Guid, CargoPreparation>();
         private readonly HashSet<Guid> _rejectedCargoTrades = new HashSet<Guid>();
+        private readonly Dictionary<int, SpawnObjectMsg> _deferredCargoSpawns = new Dictionary<int, SpawnObjectMsg>();
         private float _nextCargoTradeRetry, _nextCargoSave;
         private bool _cargoTradeDirty;
 
         private sealed class CargoPreparation
         {
             public TradePurchaseMsg Trade;
+            public NetPeer Peer;
             public uint Actor;
             public float Deadline;
             public ShipItem[] Items;
         }
+
+        private bool _retryingCargoPreparations;
 
         private struct CargoInput
         {
@@ -127,8 +131,7 @@ namespace SailwindCoop.Sync
             if (_net.Role != Role.Host) return;
             float now = Time.unscaledTime;
             if (_cargoPreparations.Count != 0)
-                foreach (var pair in _cargoPreparations.ToArray())
-                    if (now >= pair.Value.Deadline) RejectCargoTrade(pair.Value.Trade);
+                RetryPendingCargoPreparations();
             if (_unsavedCargoTrades.Count == 0 || now < _nextCargoSave || !GameState.playing ||
                 GameState.currentlyLoading || SavePatches.WorldSaveBusy || SaveLoadManager.instance == null) return;
             Guid world = HostTradeWorld();
@@ -181,10 +184,14 @@ namespace SailwindCoop.Sync
             {
                 preparation = new CargoPreparation
                 {
-                    Trade = trade, Actor = actor, Deadline = Time.unscaledTime + 12f,
+                    Trade = trade, Peer = peer, Actor = actor, Deadline = Time.unscaledTime + 12f,
                     Items = new ShipItem[trade.Purchases.Length],
                 };
                 _cargoPreparations.Add(trade.Trade, preparation);
+            }
+            else
+            {
+                preparation.Peer = peer;
             }
             trade = preparation.Trade;
             if (Time.unscaledTime >= preparation.Deadline)
@@ -262,6 +269,7 @@ namespace SailwindCoop.Sync
             TradeSaleJournal.CommitCargo(GameState.modData, trade.World, trade.Trade);
             _unsavedCargoTrades[trade.Trade] = trade.World;
             _cargoPreparations.Remove(trade.Trade);
+            FlushReceivedItems();
             ReplyToCargoTrade(trade, peer, CargoTradeReceipt.AwaitingSave);
         }
 
@@ -343,6 +351,40 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal void RetryPendingCargoPreparations()
+        {
+            if (_retryingCargoPreparations || _net.Role != Role.Host || _cargoPreparations.Count == 0) return;
+            _retryingCargoPreparations = true;
+            try
+            {
+                float now = Time.unscaledTime;
+                foreach (var pair in _cargoPreparations.ToArray())
+                {
+                    var peer = pair.Value.Peer;
+                    if (peer != null && peer.ConnectionState == ConnectionState.Connected)
+                    {
+                        OnTradePurchase(pair.Value.Trade, peer);
+                    }
+                    else if (now >= pair.Value.Deadline)
+                    {
+                        RejectCargoTrade(pair.Value.Trade);
+                    }
+                }
+            }
+            finally { _retryingCargoPreparations = false; }
+        }
+
+        private void DiscardCargoPreparationsForActor(uint actorNetId)
+        {
+            if (_cargoPreparations.Count == 0) return;
+            foreach (var pair in _cargoPreparations.ToArray())
+            {
+                if (pair.Value.Actor != actorNetId) continue;
+                _cargoPreparations.Remove(pair.Key);
+                DiscardCargoPreparation(pair.Value);
+            }
+        }
+
         private void RejectCargoTrade(TradePurchaseMsg trade)
         {
             _rejectedCargoTrades.Add(trade.Trade);
@@ -401,7 +443,86 @@ namespace SailwindCoop.Sync
             WalletSync.Instance?.SendCargoTradeBalance(peer, trade.SharedWallet);
         }
 
-        private bool ReceiveCargoTradeReceipt(TradeSaleReceiptMsg receipt)
+        private bool TryDeferCargoTradeSpawn(SpawnObjectMsg msg)
+        {
+            if (_net.Role != Role.Client || !HostCargoTrade || _tradeWorld == Guid.Empty) return false;
+            var pending = CoopProfile.CargoTrades?.Pending;
+            if (pending == null || pending.Count == 0) return false;
+            bool matchByAuthor = _pendingClientItems.HasPendingDurableSale(
+                msg.AuthorRequester, _net.MyNetId, msg.AuthorRequestId, msg.PrefabIndex, out Guid author);
+            for (int i = 0; i < pending.Count; i++)
+            {
+                var trade = pending[i];
+                if (trade == null || !PendingCargoTrade(trade) || _appliedCargoTrades.Contains(trade.Trade) || trade.Sales == null)
+                    continue;
+                for (int j = 0; j < trade.Sales.Length; j++)
+                {
+                    var sale = trade.Sales[j];
+                    if ((sale.Instance > 0 && sale.Instance == msg.InstanceId) ||
+                        (matchByAuthor && sale.Author == author))
+                    {
+                        _deferredCargoSpawns[msg.InstanceId] = msg;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        private void ReplayDeferredCargoSpawns(NetPeer fromPeer)
+        {
+            if (_deferredCargoSpawns.Count == 0) return;
+            var deferred = _deferredCargoSpawns.Values.ToArray();
+            _deferredCargoSpawns.Clear();
+            for (int i = 0; i < deferred.Length; i++)
+                OnSpawnObject(deferred[i], fromPeer);
+        }
+
+        private void PurgeAcceptedCargoSales(TradePurchaseMsg trade)
+        {
+            if (trade?.Sales == null || trade.Sales.Length == 0) return;
+            for (int i = 0; i < trade.Sales.Length; i++)
+            {
+                var sale = trade.Sales[i];
+                if (sale.Instance > 0)
+                {
+                    _tombstones.Add(sale.Instance);
+                    _deferredCargoSpawns.Remove(sale.Instance);
+                    _pendingSpawns.Remove(sale.Instance);
+                    _pendingStates.Remove(sale.Instance);
+                    _spawnWait.Remove(sale.Instance);
+                }
+                if (sale.Author != Guid.Empty && _deferredCargoSpawns.Count > 0)
+                {
+                    List<int> matched = null;
+                    foreach (var kv in _deferredCargoSpawns)
+                    {
+                        var msg = kv.Value;
+                        if (_pendingClientItems.HasPendingDurableSale(
+                                msg.AuthorRequester, _net.MyNetId, msg.AuthorRequestId, msg.PrefabIndex, out Guid author) &&
+                            author == sale.Author)
+                            (matched ?? (matched = new List<int>())).Add(kv.Key);
+                    }
+                    if (matched != null)
+                    {
+                        for (int j = 0; j < matched.Count; j++)
+                        {
+                            int id = matched[j];
+                            var msg = _deferredCargoSpawns[id];
+                            _tombstones.Add(id);
+                            _pendingClientItems.TakeSoldBeforeBind(
+                                msg.AuthorRequester, _net.MyNetId, msg.AuthorRequestId, msg.PrefabIndex, id, out _);
+                            _deferredCargoSpawns.Remove(id);
+                            _pendingSpawns.Remove(id);
+                            _pendingStates.Remove(id);
+                            _spawnWait.Remove(id);
+                        }
+                    }
+                }
+            }
+        }
+
+        private bool ReceiveCargoTradeReceipt(TradeSaleReceiptMsg receipt, NetPeer fromPeer)
         {
             if (receipt.World != _tradeWorld) return false;
             var pending = CoopProfile.CargoTrades.Pending;
@@ -410,6 +531,8 @@ namespace SailwindCoop.Sync
             if (receipt.CargoStatus == CargoTradeReceipt.AwaitingSave)
             {
                 _appliedCargoTrades.Add(receipt.Sale);
+                PurgeAcceptedCargoSales(trade);
+                ReplayDeferredCargoSpawns(fromPeer);
                 return true;
             }
             pending.Remove(trade);
@@ -432,8 +555,13 @@ namespace SailwindCoop.Sync
                     ? "The host rejected an older cargo trade. Its personal wallet change was not recorded."
                     : "The host could not complete the cargo trade.");
             }
+            else
+            {
+                PurgeAcceptedCargoSales(trade);
+            }
             _cargoTradeDirty = true;
             _nextCargoTradeRetry = 0f;
+            ReplayDeferredCargoSpawns(fromPeer);
             return true;
         }
     }

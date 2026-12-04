@@ -28,10 +28,6 @@ namespace SailwindCoop.Sync
                     packed = buffer.ToArray();
                 }
                 if (packed.Length >= raw.Length) return null;
-                // The joining side runs the same runtime: what unpacks here unpacks there.
-                byte[] check = Unpack(packed, raw.Length);
-                for (int i = 0; i < raw.Length; i++)
-                    if (check[i] != raw[i]) return null;
                 return packed;
             }
             catch (Exception) { return null; }

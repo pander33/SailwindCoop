@@ -82,6 +82,37 @@ namespace SailwindCoop.Sync
         private static PropertyInfo _hRadius;
         private static MethodInfo _sClip;
 
+        private static readonly int WalkSpeedHash = Animator.StringToHash("WalkSpeed");
+        private static readonly object BoxTrue = true;
+        private static readonly object BoxFalse = false;
+        private static readonly object BoxFloatNegOne = -1f;
+        private static readonly object[] BoxInts = CreateBoxedInts(-1, 16);
+        private static Dictionary<int, object> _cmdEnums, _modeEnums;
+        private static readonly object[] _args0 = Array.Empty<object>();
+        private static object[] _args1 = new object[1];
+        private static object[] _args2 = new object[2];
+
+        private static object[] CreateBoxedInts(int min, int max)
+        {
+            var arr = new object[max - min + 1];
+            for (int i = 0; i < arr.Length; i++) arr[i] = min + i;
+            return arr;
+        }
+
+        private static object Box(bool value) => value ? BoxTrue : BoxFalse;
+        private static object BoxInt(int value) => value >= -1 && value <= 16 ? BoxInts[value + 1] : (object)value;
+
+        private static Dictionary<int, object> BuildEnumMap(Type enumType)
+        {
+            if (enumType == null || !enumType.IsEnum) return null;
+            var map = new Dictionary<int, object>();
+            foreach (var v in Enum.GetValues(enumType)) map[Convert.ToInt32(v)] = v;
+            return map;
+        }
+
+        private static object BoxEnum(Type enumType, Dictionary<int, object> cache, int value)
+            => cache != null && cache.TryGetValue(value, out var boxed) ? boxed : Enum.ToObject(enumType, value);
+
         private static readonly List<string> _missing = new List<string>();
 
         // ---- runtime state ----
@@ -266,7 +297,11 @@ namespace SailwindCoop.Sync
 
                 SyncEnabled = _missing.Count == 0;
                 if (SyncEnabled)
+                {
+                    _cmdEnums = BuildEnumMap(_command);
+                    _modeEnums = BuildEnumMap(_mode);
                     Plugin.Logger.LogInfo($"[FurstMateCompat] FurstMate v{version} detected; the host's pets are shared with the crew.");
+                }
                 else
                     Plugin.Logger.LogWarning($"[FurstMateCompat] FurstMate v{version} detected, but {_missing.Count} member(s) did not resolve " +
                         $"({string.Join(", ", _missing.Take(8).ToArray())}). Pet sync disabled, so each crewmate keeps their own pets. " +
@@ -432,6 +467,31 @@ namespace SailwindCoop.Sync
 
         private static T Get<T>(FieldInfo f, object o) => o != null && f.GetValue(o) is T v ? v : default;
         private static object Call(MethodInfo m, object o, params object[] a) => m.Invoke(o, a);
+        private static object Call0(MethodInfo m, object o) => m.Invoke(o, _args0);
+        private static object Call1(MethodInfo m, object o, object a0)
+        {
+            var args = System.Threading.Interlocked.Exchange(ref _args1, null) ?? new object[1];
+            args[0] = a0;
+            try { return m.Invoke(o, args); }
+            finally
+            {
+                args[0] = null;
+                System.Threading.Interlocked.CompareExchange(ref _args1, args, null);
+            }
+        }
+        private static object Call2(MethodInfo m, object o, object a0, object a1)
+        {
+            var args = System.Threading.Interlocked.Exchange(ref _args2, null) ?? new object[2];
+            args[0] = a0;
+            args[1] = a1;
+            try { return m.Invoke(o, args); }
+            finally
+            {
+                args[0] = null;
+                args[1] = null;
+                System.Threading.Interlocked.CompareExchange(ref _args2, args, null);
+            }
+        }
 
         private static BoatRefs BoatOf(Transform t) => t != null ? Call(_pBoatOf, null, t) as BoatRefs : null;
 
@@ -837,10 +897,10 @@ namespace SailwindCoop.Sync
                 float dt = Time.deltaTime;
                 if (dt <= 0f)
                 {
-                    Call(isDog ? _dHush : _cHush, pet, true);
+                    Call1(isDog ? _dHush : _cHush, pet, BoxTrue);
                     return;
                 }
-                Call(isDog ? _dHush : _cHush, pet, false);
+                Call1(isDog ? _dHush : _cHush, pet, BoxFalse);
                 if (pose == null || pose.Gen != gen) return;
 
                 // Shown or hidden: FurstMate keeps a pet "below" until her person boards.
@@ -849,43 +909,43 @@ namespace SailwindCoop.Sync
                 var box = Get<BoxCollider>(isDog ? _dBox : _cBox, pet);
                 if (Get<bool>(placedField, pet) != pose.Placed || (model != null && model.activeSelf != pose.Placed))
                 {
-                    placedField.SetValue(pet, pose.Placed);
+                    placedField.SetValue(pet, Box(pose.Placed));
                     if (model != null) model.SetActive(pose.Placed);
                     if (box != null) box.enabled = pose.Placed;
-                    _wState.SetValue(pet, -1);
+                    _wState.SetValue(pet, BoxInt(-1));
                 }
 
                 (isDog ? _dogMotion : _catMotion).Apply(pet.transform, gen);
 
-                if (Get<int>(_wState, pet) != pose.State) Call(_wSetState, pet, pose.State);
+                if (Get<int>(_wState, pet) != pose.State) Call1(_wSetState, pet, BoxInt(pose.State));
                 var anim = Get<Animator>(_wAnim, pet);
-                if (anim != null && anim.isActiveAndEnabled) anim.SetFloat("WalkSpeed", pose.WalkSpeed);
+                if (anim != null && anim.isActiveAndEnabled) anim.SetFloat(WalkSpeedHash, pose.WalkSpeed);
 
-                _wRough.SetValue(pet, pose.Rough);
-                _wSevere.SetValue(pet, pose.Severe);
-                _wStormy.SetValue(pet, pose.Stormy);
+                _wRough.SetValue(pet, Box(pose.Rough));
+                _wSevere.SetValue(pet, Box(pose.Severe));
+                _wStormy.SetValue(pet, Box(pose.Stormy));
                 if (isDog)
                 {
-                    _dCmd.SetValue(pet, Enum.ToObject(_command, pose.Cmd));
-                    _dPirate.SetValue(pet, pose.Pirate);
-                    _dShiver.SetValue(pet, pose.Shiver);
-                    _dPetUntil.SetValue(pet, pose.Petting ? Time.time + 1f : -1f);
-                    AudioClip loop = pose.Loop.Length > 0 ? Call(_sClip, null, pose.Loop) as AudioClip : null;
-                    Call(_dRunLoop, pet, loop, dt);
+                    _dCmd.SetValue(pet, BoxEnum(_command, _cmdEnums, pose.Cmd));
+                    _dPirate.SetValue(pet, BoxInt(pose.Pirate));
+                    _dShiver.SetValue(pet, Box(pose.Shiver));
+                    _dPetUntil.SetValue(pet, pose.Petting ? (object)(Time.time + 1f) : BoxFloatNegOne);
+                    AudioClip loop = pose.Loop.Length > 0 ? Call1(_sClip, null, pose.Loop) as AudioClip : null;
+                    Call2(_dRunLoop, pet, loop, dt);
                 }
                 else
                 {
-                    _cShiver.SetValue(pet, pose.Shiver);
-                    _cHunt.SetValue(pet, pose.Hunting ? 1 : 0);
-                    _cPetUntil.SetValue(pet, pose.Petting ? Time.time + 1f : -1f);
-                    Call(_cUpdateVoice, pet, pose.Petting, dt);
+                    _cShiver.SetValue(pet, Box(pose.Shiver));
+                    _cHunt.SetValue(pet, pose.Hunting ? BoxInts[2] : BoxInts[1]);
+                    _cPetUntil.SetValue(pet, pose.Petting ? (object)(Time.time + 1f) : BoxFloatNegOne);
+                    Call2(_cUpdateVoice, pet, Box(pose.Petting), dt);
                 }
 
                 float due = isDog ? _nextDogBox : _nextCatBox;
                 if (Time.unscaledTime >= due)
                 {
                     if (isDog) _nextDogBox = Time.unscaledTime + 0.5f; else _nextCatBox = Time.unscaledTime + 0.5f;
-                    Call(isDog ? _dSizeBox : _cSizeBox, pet);
+                    Call0(isDog ? _dSizeBox : _cSizeBox, pet);
                 }
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }
@@ -940,8 +1000,8 @@ namespace SailwindCoop.Sync
                     var root = _fRoot.GetValue(bird) as Transform;
                     if (model == null || root == null) return;
 
-                    if (root.parent != model) Call(_fHang, bird, model);
-                    _fMode.SetValue(bird, Enum.ToObject(_mode, pose.Mode));
+                    if (root.parent != model) Call1(_fHang, bird, model);
+                    _fMode.SetValue(bird, BoxEnum(_mode, _modeEnums, pose.Mode));
 
                     var p = _fP.GetValue(bird);
                     var f = _fF.GetValue(bird);
@@ -949,7 +1009,7 @@ namespace SailwindCoop.Sync
                     var wantAnim = _bodyAnim.GetValue(want) as Animator;
                     if (!ReferenceEquals(_fCur.GetValue(bird), want))
                     {
-                        Call(_fShow, bird, want);
+                        Call1(_fShow, bird, want);
                         if (wantAnim != null) { wantAnim.Rebind(); if (pose.Hash != 0) wantAnim.Play(pose.Hash, 0, pose.Norm); }
                     }
                     var fGo = _bodyGo.GetValue(f) as GameObject;
@@ -958,7 +1018,7 @@ namespace SailwindCoop.Sync
                     float dt = Time.deltaTime;
                     _birdMotion.Apply(root, _birdGen);
 
-                    if (Get<int>(_fState, bird) != pose.State) Call(_fSetState, bird, pose.State);
+                    if (Get<int>(_fState, bird) != pose.State) Call1(_fSetState, bird, BoxInt(pose.State));
                     // One-shot animations pulse State for a few frames; when the clip itself differs for a while, play it.
                     if (wantAnim != null && wantAnim.isActiveAndEnabled && pose.Hash != 0 && !wantAnim.IsInTransition(0))
                     {
@@ -973,7 +1033,7 @@ namespace SailwindCoop.Sync
                         }
                         else _hashMismatchSince = -1f;
                     }
-                    if (pose.Fly && pose.FlyActive) Call(_fBeats, bird);
+                    if (pose.Fly && pose.FlyActive) Call0(_fBeats, bird);
                 }
                 catch (Exception error) { PatchGuard.Fail(Report, error); }
             }

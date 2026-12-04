@@ -103,7 +103,16 @@ namespace SailwindCoop.Sync
                     }
                     return false;
                 }
-                if (coop.Knockdown?.Down != true) return true;
+                if (coop.Knockdown?.Down != true)
+                {
+                    if (coop.ItemCatch != null && TryGetHands(out var catchL, out var catchR))
+                    {
+                        if ((catchR != null && coop.ItemCatch.HandlePointer(catchR)) ||
+                            (catchL != null && coop.ItemCatch.HandlePointer(catchL)))
+                            return false;
+                    }
+                    return true;
+                }
                 if (TryGetHands(out var lHand, out var rHand))
                 {
                     if (lHand != null) coop.Knockdown.HandlePointer(lHand);

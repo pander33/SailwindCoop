@@ -284,5 +284,88 @@ internal static class SocialAndConnectTests
             assert(SitGeometry.ComputeColdBreathFactor(1f, 8.5f, 36f, 1f, true) == 0f, "lit stove warmth must suppress cold breath");
             assert(SitGeometry.ComputeColdBreathFactor(float.NaN, float.PositiveInfinity, float.NaN, float.NaN, false) == 0f, "non-finite inputs must stay safe");
         });
+
+        test("item catch geometry handles small and big thrown items, boomerang guard, aim ranking, and clamps", () =>
+        {
+            float score;
+            // Resting item below minimum speed is ignored.
+            assert(!ItemCatchGeometry.EvaluateCandidate(
+                0f, 1.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f,
+                0f, 1.4f, 1.2f, 0f, 1.4f, 1.25f, 0f, 0f, 0.5f,
+                false, false, 99f, out _), "slow resting item should not trigger mid-air catch");
+
+            // Gentle lob in front within reach works for both small and big items.
+            assert(ItemCatchGeometry.EvaluateCandidate(
+                0f, 1.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f,
+                0f, 1.35f, 1.5f, 0f, 1.3f, 1.25f, 0f, -0.5f, -2.5f,
+                false, false, 99f, out _), "gentle small throw in reach should catch");
+
+            // Big item slightly further out (2.6m <= MaxEyeDistanceBig 2.85m, segment approaches reach <= 1.95m).
+            assert(ItemCatchGeometry.EvaluateCandidate(
+                0f, 1.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f,
+                0f, 1.4f, 2.75f, 0f, 1.35f, 2.55f, 0f, -1f, -9f,
+                true, false, 99f, out _), "fast big throw entering reach should catch");
+
+            // Behind player is rejected.
+            assert(!ItemCatchGeometry.EvaluateCandidate(
+                0f, 1.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f,
+                0f, 1.3f, -1.0f, 0f, 1.3f, -0.9f, 0f, 0f, 5f,
+                false, false, 99f, out _), "item behind player should be rejected");
+
+            // Far out of reach is rejected.
+            assert(!ItemCatchGeometry.EvaluateCandidate(
+                0f, 1.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f,
+                0f, 1.3f, 3.8f, 0f, 1.3f, 3.6f, 0f, 0f, -6f,
+                true, false, 99f, out _), "far item beyond max eye distance should be rejected");
+
+            // Receding item beyond close range is rejected.
+            assert(!ItemCatchGeometry.EvaluateCandidate(
+                0f, 1.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f,
+                0f, 1.3f, 1.9f, 0f, 1.3f, 2.1f, 0f, 0f, 8f,
+                false, false, 99f, out _), "receding far item should be rejected");
+
+            // Boomerang guard rejects immediate own throw, allows own high toss coming back after grace.
+            assert(!ItemCatchGeometry.EvaluateCandidate(
+                0f, 1.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f,
+                0f, 1.4f, 1.0f, 0f, 1.4f, 1.2f, 0f, 0f, 8f,
+                false, true, 0.20f, out _), "recent own release inside grace must be rejected");
+            assert(!ItemCatchGeometry.EvaluateCandidate(
+                0f, 1.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f,
+                0f, 1.4f, 1.2f, 0f, 1.4f, 1.5f, 0f, 0f, 6f,
+                false, true, 0.60f, out _), "own throw flying away must still be rejected");
+            assert(ItemCatchGeometry.EvaluateCandidate(
+                0f, 1.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f,
+                0f, 2.0f, 1.1f, 0f, 1.6f, 1.1f, 0f, -4f, -0.5f,
+                false, true, 0.65f, out _), "own high toss falling back into hand should be catchable");
+
+            // Aim ranking favors item centered on crosshair.
+            assert(ItemCatchGeometry.EvaluateCandidate(
+                0f, 1.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f,
+                0f, 1.5f, 1.6f, 0f, 1.5f, 1.4f, 0f, 0f, -5f,
+                false, false, 99f, out float centerScore), "center candidate failed");
+            assert(ItemCatchGeometry.EvaluateCandidate(
+                0f, 1.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f,
+                0.7f, 1.5f, 1.6f, 0.7f, 1.5f, 1.4f, 0f, 0f, -5f,
+                false, false, 99f, out float sideScore), "side candidate failed");
+            assert(centerScore < sideScore, "center aim score should beat side candidate");
+
+            // Approach telegraph & non-finite safety.
+            assert(ItemCatchGeometry.IsApproachingReach(
+                0f, 1.5f, 0f, 0f, 0f, 1f,
+                0f, 1.4f, 3.2f, 0f, -0.5f, -7f, out float approachDist) && approachDist > 3.0f,
+                "approaching item should trigger reach telegraph");
+            assert(!ItemCatchGeometry.EvaluateCandidate(
+                float.NaN, 1.5f, 0f, 0f, 0f, 1f, 0f, 1f, 0f,
+                0f, 1.4f, 1.5f, 0f, 1.4f, 1.3f, 0f, 0f, -5f,
+                false, false, 99f, out score), "NaN eye coordinate must return false");
+
+            // Big item catch offset clamping.
+            ItemCatchGeometry.ClampBigCatchLocalOffset(0.9f, -0.8f, 2.5f, 1.15f, out float cx, out float cy, out float cz);
+            assert(Math.Abs(cx - 0.35f) < 0.001f && Math.Abs(cy - (-0.45f)) < 0.001f && Math.Abs(cz - 1.60f) < 0.001f,
+                "big catch max clamp mismatch");
+            ItemCatchGeometry.ClampBigCatchLocalOffset(-0.9f, 0.7f, 0.2f, 1.15f, out cx, out cy, out cz);
+            assert(Math.Abs(cx - (-0.35f)) < 0.001f && Math.Abs(cy - 0.20f) < 0.001f && cz >= 0.95f,
+                "big catch min clamp mismatch");
+        });
     }
 }

@@ -76,6 +76,8 @@ namespace SailwindCoop.Sync
         private float _sendTimer;
         private float _refreshTimer;
         private uint _firstBoatNetId;
+        private bool _wasWorldPaused;
+        private readonly BoatStateMsg _outboundMsg = new BoatStateMsg();
         private static Type _physSwitcherType;
 
         public float InterpDelayMs = 100f;
@@ -130,6 +132,35 @@ namespace SailwindCoop.Sync
 
             RefreshHostBoats(dt);
             if (_hostBoats.Count == 0) return;
+
+            bool paused = Runtime.CoopBehaviour.Instance?.Pause?.Active == true;
+            bool pauseEdge = paused && !_wasWorldPaused;
+            _wasWorldPaused = paused;
+            if (pauseEdge)
+            {
+                long pauseTick = _net.Clock.ServerTick;
+                foreach (var hb in _hostBoats.Values)
+                {
+                    if (hb.Boat == null || ShipyardSync.Suspended(hb.Index)) continue;
+                    Vector3 pauseReal = CoordSpace.LocalToReal(hb.Boat.position);
+                    Quaternion pauseRot = hb.Boat.rotation;
+                    hb.LastRealPos = pauseReal;
+                    hb.LastRealTimeMs = _net.Clock.LocalTimeMs;
+                    hb.HaveLast = true;
+                    hb.LastSentPos = pauseReal;
+                    hb.LastSentRot = pauseRot;
+                    hb.LastSentTime = Time.unscaledTime;
+                    hb.HaveSent = true;
+                    _outboundMsg.NetId = hb.NetId;
+                    _outboundMsg.BoatIndex = hb.Index;
+                    _outboundMsg.Tick = pauseTick;
+                    _outboundMsg.RealPos = pauseReal;
+                    _outboundMsg.Rot = pauseRot;
+                    _outboundMsg.RealVel = Vector3.zero;
+                    _net.Broadcast(_outboundMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                }
+                return;
+            }
 
             // Default 20 Hz config upgrades active boats to 30 Hz; an explicit custom config value is respected.
             int activeHz = SnapshotHz == 20 ? ActiveSnapshotHz : Mathf.Max(1, SnapshotHz);
@@ -198,15 +229,13 @@ namespace SailwindCoop.Sync
                 hb.LastSentTime = unscaledNow;
                 hb.HaveSent = true;
 
-                _net.Broadcast(new BoatStateMsg
-                {
-                    NetId = hb.NetId,
-                    BoatIndex = hb.Index,
-                    Tick = tick,
-                    RealPos = real,
-                    Rot = rot,
-                    RealVel = vel,
-                }, LiteNetLib.DeliveryMethod.Unreliable);
+                _outboundMsg.NetId = hb.NetId;
+                _outboundMsg.BoatIndex = hb.Index;
+                _outboundMsg.Tick = tick;
+                _outboundMsg.RealPos = real;
+                _outboundMsg.Rot = rot;
+                _outboundMsg.RealVel = vel;
+                _net.Broadcast(_outboundMsg, LiteNetLib.DeliveryMethod.Unreliable);
             }
         }
 
@@ -262,7 +291,20 @@ namespace SailwindCoop.Sync
         {
             if (_net.Role != Role.Client) return;
             if (!CoordSpace.Ready) return;
-            if (Time.timeScale <= 0.0001f) return;
+            var hostPause = Runtime.CoopBehaviour.Instance?.HostPause;
+            if (hostPause?.Frozen == true &&
+                (!hostPause.HasState || (hostPause.Reasons & ~WorldPauseReason.Settling) != WorldPauseReason.None))
+            {
+                foreach (var cb in _clientBoats.Values)
+                {
+                    if (cb.Boat == null || !cb.Engaged || ShipyardSync.Suspended(cb.Index)) continue;
+                    cb.Velocity = Vector3.zero;
+                    cb.AngularVelocity = Vector3.zero;
+                    SetMotion(cb);
+                }
+                return;
+            }
+            if (Time.timeScale <= 0.0001f && hostPause?.Frozen != true) return;
 
             double localNow = _net.Clock.LocalTimeMs;
             double serverNow = localNow + _net.Clock.OffsetMs;
@@ -386,8 +428,17 @@ namespace SailwindCoop.Sync
         public void AfterPhysicsStep()
         {
             if (_net.Role != Role.Client) return;
+            bool paused = Runtime.CoopBehaviour.Instance?.HostPause?.Frozen == true;
             foreach (var cb in _clientBoats.Values)
-                if (cb.Engaged && cb.Boat != null && !ShipyardSync.Suspended(cb.Index)) SetMotion(cb);
+            {
+                if (!cb.Engaged || cb.Boat == null || ShipyardSync.Suspended(cb.Index)) continue;
+                if (paused)
+                {
+                    cb.Velocity = Vector3.zero;
+                    cb.AngularVelocity = Vector3.zero;
+                }
+                SetMotion(cb);
+            }
         }
 
         /// <summary>Hits and water over the side that <see cref="BoatDamagePatches"/> kept from a
@@ -788,6 +839,7 @@ namespace SailwindCoop.Sync
             _firstBoatNetId = 0;
             _sendTimer = 0f;
             _refreshTimer = 0f;
+            _wasWorldPaused = false;
             // The session (and possibly the loaded world) is going away — never serve a stale enumeration.
             BoatLocator.Invalidate();
         }

@@ -1,34 +1,146 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 namespace SailwindCoop.Sync
 {
     /// <summary>Commit a fully written file on the same volume; never delete the old target.</summary>
     internal static class AtomicSaveFile
     {
+        private static readonly int[] RetryDelaysMs = { 5, 15, 35, 75 };
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool FlushFileBuffers(SafeFileHandle hFile);
+
+        private static void RetryIo(Action op)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    op();
+                    return;
+                }
+                catch (Exception e) when ((e is IOException || e is UnauthorizedAccessException) && attempt < RetryDelaysMs.Length)
+                {
+                    Thread.Sleep(RetryDelaysMs[attempt]);
+                }
+            }
+        }
+
+        private static void FlushHardwareBuffers(FileStream stream)
+        {
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT) return;
+            try { FlushFileBuffers(stream.SafeFileHandle); } catch { }
+        }
+
         public static void Write(string path, Action<Stream> serialize, bool preserveBackup = false)
             => WriteStaged(path, serialize, temp => Commit(temp, path, preserveBackup));
 
         internal static void Commit(string stagedPath, string path, bool preserveBackup)
         {
             if (File.Exists(path))
-                File.Replace(stagedPath, path, preserveBackup ? null : path + ".bak");
+                RetryIo(() => File.Replace(stagedPath, path, preserveBackup ? null : path + ".bak", ignoreMetadataErrors: true));
             else
-                File.Move(stagedPath, path);
+                RetryIo(() => File.Move(stagedPath, path));
         }
 
         internal static void WriteWorld(string path, Func<int, string> backupPath, Action<Stream> serialize)
             => WriteStaged(path, serialize, temp => {
                 const int backups = 5;
-                File.Delete(backupPath(backups));
-                for (int i = backups - 1; i >= 1; i--)
+                if (File.Exists(path))
                 {
-                    string backup = backupPath(i);
-                    if (File.Exists(backup)) File.Move(backup, backupPath(i + 1));
+                    string prevLast = null;
+                    bool committed = false;
+                    int lowestMoved = backups;
+                    try
+                    {
+                        string lastBackup = backupPath(backups);
+                        if (File.Exists(lastBackup))
+                        {
+                            prevLast = lastBackup + "." + Guid.NewGuid().ToString("N") + ".prev";
+                            RetryIo(() => File.Move(lastBackup, prevLast));
+                        }
+                        for (int i = backups - 1; i >= 1; i--)
+                        {
+                            string backup = backupPath(i);
+                            if (File.Exists(backup))
+                            {
+                                string dest = backupPath(i + 1);
+                                RetryIo(() => File.Move(backup, dest));
+                                lowestMoved = i;
+                            }
+                        }
+                        string firstBackup = backupPath(1);
+                        RetryIo(() => File.Replace(temp, path, firstBackup, ignoreMetadataErrors: true));
+                        committed = true;
+                    }
+                    catch
+                    {
+                        if (!committed)
+                        {
+                            for (int i = lowestMoved; i <= backups - 1; i++)
+                            {
+                                string src = backupPath(i + 1);
+                                string dst = backupPath(i);
+                                try { if (File.Exists(src) && !File.Exists(dst)) RetryIo(() => File.Move(src, dst)); } catch { }
+                            }
+                            if (prevLast != null)
+                            {
+                                string lastBackup = backupPath(backups);
+                                try
+                                {
+                                    if (File.Exists(prevLast) && !File.Exists(lastBackup))
+                                    {
+                                        RetryIo(() => File.Move(prevLast, lastBackup));
+                                        prevLast = null;
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+                        throw;
+                    }
+                    finally
+                    {
+                        if (committed && prevLast != null)
+                        {
+                            try { if (File.Exists(prevLast)) RetryIo(() => File.Delete(prevLast)); } catch { }
+                        }
+                    }
                 }
-                if (File.Exists(path)) File.Replace(temp, path, backupPath(1));
-                else File.Move(temp, path);
+                else
+                {
+                    RetryIo(() => File.Move(temp, path));
+                }
             });
+
+        /// <summary>Fast header + minimum-size sanity check for Sailwind save files (NRBF or GZip) without deserializing full graphs.</summary>
+        internal static bool LooksLikeValidSaveFile(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    if (stream.Length < 64) return false;
+                    byte[] header = new byte[5];
+                    int read = 0;
+                    while (read < header.Length)
+                    {
+                        int n = stream.Read(header, read, header.Length - read);
+                        if (n <= 0) return false;
+                        read += n;
+                    }
+                    bool nrbf = header[0] == 0x00 && header[1] == 0x01 && header[2] == 0x00 && header[3] == 0x00 && header[4] == 0x00;
+                    bool gzip = header[0] == 0x1F && header[1] == 0x8B;
+                    return nrbf || gzip;
+                }
+            }
+            catch { return false; }
+        }
 
         private static void WriteStaged(string path, Action<Stream> serialize, Action<string> commit)
         {
@@ -39,6 +151,7 @@ namespace SailwindCoop.Sync
                 {
                     serialize(stream);
                     stream.Flush(true);
+                    FlushHardwareBuffers(stream);
                 }
                 commit(temp);
             }

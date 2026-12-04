@@ -13,8 +13,16 @@ namespace SailwindCoop.Sync
     /// </summary>
     internal static class StepSounds
     {
+        private static readonly HarmonyLib.AccessTools.FieldRef<FootstepsAudio, AudioClip[]> CurrentClipsRef = InitFieldRef<FootstepsAudio, AudioClip[]>("currentClips");
         private static readonly FieldInfo CurrentClips = Field("currentClips"), StepLengthField = Field("stepLength"),
             MaxSpeedField = Field("maxSpeed"), AudioField = Field("audio");
+        private static AudioListener _ears;
+
+        private static HarmonyLib.AccessTools.FieldRef<T, TField> InitFieldRef<T, TField>(string name)
+        {
+            try { return HarmonyLib.AccessTools.FieldRefAccess<T, TField>(name); }
+            catch { return null; }
+        }
         private static readonly FieldInfo[] ClipFields =
         {
             null, Field("woodSteps"), Field("sandSteps"), Field("stoneSteps"), Field("grassSteps"), Field("wetSteps"),
@@ -102,7 +110,9 @@ namespace SailwindCoop.Sync
             try
             {
                 AudioSource source = StepTemplate;
-                AudioListener ears = UnityEngine.Object.FindObjectOfType<AudioListener>();
+                if (_ears == null || !_ears.isActiveAndEnabled)
+                    _ears = UnityEngine.Object.FindObjectOfType<AudioListener>();
+                AudioListener ears = _ears;
                 if (source == null || ears == null || source.spatialBlend < 0.5f) return 1f;
 
                 float distance = Vector3.Distance(ears.transform.position, source.transform.position);
@@ -163,9 +173,9 @@ namespace SailwindCoop.Sync
                 if (!_controller.enabled) return StepSignal.Pack(_heldGround, inWater);
 
                 StepGround ground = StepGround.None;
-                if (_controller.isGrounded && CurrentClips != null)
+                if (_controller.isGrounded && (CurrentClipsRef != null || CurrentClips != null))
                 {
-                    object current = CurrentClips.GetValue(_source);
+                    object current = CurrentClipsRef != null ? CurrentClipsRef(_source) : CurrentClips.GetValue(_source);
                     for (int i = 1; current != null && i < Clips.Length; i++)
                         if (ReferenceEquals(current, Clips[i])) { ground = (StepGround)i; break; }
                 }
@@ -244,6 +254,15 @@ namespace SailwindCoop.Sync
         {
             AudioSource template = StepSounds.SwimTemplate;
             if (template == null || template.clip == null) return;
+            if (Time.timeScale == 0f || Runtime.CoopBehaviour.Instance?.WorldGameplayPaused == true)
+            {
+                if (_swim != null)
+                {
+                    _swim.volume = 0f;
+                    if (_swim.isPlaying) _swim.Stop();
+                }
+                return;
+            }
             if (_swim == null)
             {
                 if (speed <= 0f) return;
@@ -252,7 +271,8 @@ namespace SailwindCoop.Sync
                 _swim.volume = 0f;
             }
 
-            _swim.volume = Mathf.Lerp(_swim.volume, Mathf.Clamp01(speed * StepSounds.SwimVolume) * MaxOwnGain * Mathf.Clamp01(Plugin.Cfg.CrewSoundsVolume.Value), dt * 2.5f);
+            float fadeDt = speed <= 0f ? Time.unscaledDeltaTime : dt;
+            _swim.volume = Mathf.Lerp(_swim.volume, Mathf.Clamp01(speed * StepSounds.SwimVolume) * MaxOwnGain * Mathf.Clamp01(Plugin.Cfg.CrewSoundsVolume.Value), fadeDt * 2.5f);
             if (_swim.volume <= 0.01f) { if (_swim.isPlaying) _swim.Stop(); }
             else if (!_swim.isPlaying && _swim.isActiveAndEnabled) _swim.Play();
         }
