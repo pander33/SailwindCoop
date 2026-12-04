@@ -143,6 +143,7 @@ namespace SailwindCoop.Net
                 case MsgType.EconomicEventsState:
                 case MsgType.ThrowingHookPull:
                 case MsgType.SailPaint:
+                case MsgType.PlayerSound:
                     return MsgFlow.Both;
 
                 default:

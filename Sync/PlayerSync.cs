@@ -59,8 +59,9 @@ namespace SailwindCoop.Sync
             public NpcLocomotionDriver NpcLoco;   // procedural gait for NPC-skin avatars (no Animator)
             public bool NpcFitPending;            // one-time feet-on-deck fit awaiting valid bounds
             public AvatarRigDriver Rig;           // owns the arm IK; null on the primitive fallback
-            public byte Hands;                    // PlayerStateMsg.HandRight / HandLeft / Lying, StepSignal bits
+            public byte Hands;                    // PlayerStateMsg.HandRight / HandLeft / Lying / Sitting, StepSignal bits
             public readonly AvatarStepAudio Steps = new AvatarStepAudio();
+            public readonly AvatarActionAudio ActionAudio = new AvatarActionAudio();
             public float StateAt;                 // Time.unscaledTime of the last PlayerState
             public Vector3 LieHead, LieDir;       // last bed pose, in the frame of the player pose (boat or real)
             public Vector3 HandR, HandL;          // grip points in the avatar root's frame
@@ -69,6 +70,12 @@ namespace SailwindCoop.Sync
             public long EmoteTick;                // host-clock start of the current emote
             public long EmoteVoicedTick;          // start tick of the emote whose shout was played
             public long? PendingEmoteVoiceTick;
+            public long EmoteSoundTick;
+            public bool Sitting;
+            public bool SittingLedge;
+            public AvatarSitDriver SitDriver;
+            public Vector3 LastSampleVel;
+            public float CheersAt = -99f;
         }
 
         private sealed class PoseSegment
@@ -118,23 +125,261 @@ namespace SailwindCoop.Sync
             public Transform Spine;
             public Transform Chest;
             public Transform Neck;
+            public Transform Head;
             public float TargetPitch;
+            public float TargetYaw;
 
             private bool _ready;
 
             public void CaptureBase()
             {
-                _ready = Spine != null || Chest != null || Neck != null;
+                _ready = Spine != null || Chest != null || Neck != null || Head != null;
             }
 
             public void Step()
             {
                 if (!_ready) return;
 
+                Transform root = transform.parent != null ? transform.parent : transform;
+                float yaw = Mathf.Clamp(TargetYaw, -75f, 75f);
+                if (Mathf.Abs(yaw) > 0.1f)
+                {
+                    Vector3 up = root.up;
+                    if (Spine != null) Spine.Rotate(up, yaw * 0.20f, Space.World);
+                    if (Chest != null) Chest.Rotate(up, yaw * 0.25f, Space.World);
+                    if (Neck != null) Neck.Rotate(up, yaw * 0.35f, Space.World);
+                    if (Head != null) Head.Rotate(up, yaw * 0.20f, Space.World);
+                }
+
                 float pitch = Mathf.Clamp(TargetPitch, -35f, 45f);
                 if (Spine != null) Spine.localRotation = Spine.localRotation * Quaternion.Euler(-pitch * 0.25f, 0f, 0f);
                 if (Chest != null) Chest.localRotation = Chest.localRotation * Quaternion.Euler(-pitch * 0.35f, 0f, 0f);
                 if (Neck != null) Neck.localRotation = Neck.localRotation * Quaternion.Euler(-pitch * 0.20f, 0f, 0f);
+            }
+        }
+
+        /// <summary>
+        /// Процедурная посадка для Humanoid/bundle аватаров поверх Idle-позы Animator:
+        /// опускает таз до высоты опоры и укладывает ноги в позу на палубе или на скамье/борту.
+        /// </summary>
+        internal sealed class AvatarSitDriver : MonoBehaviour
+        {
+            private const float SitBlendSec = 0.30f;
+            private const float LedgeBlendSec = 0.25f;
+
+            public bool TargetSit;
+            public bool TargetLedge;
+            public Animator SourceAnimator;
+            public bool RestoreBind;
+
+            private Transform _hips, _spine, _legL, _legR, _kneeL, _kneeR, _footL, _footR;
+            private Transform _armL, _armR, _elbowL, _elbowR;
+            private Quaternion _qSpine, _qLegL, _qLegR, _qKneeL, _qKneeR, _qFootL, _qFootR;
+            private Quaternion _qArmL, _qArmR, _qElbowL, _qElbowR;
+            private bool _resolved;
+            private bool _bindCaptured;
+            private bool _hadSitPose;
+            private int _retries;
+            private float _sit;
+            private float _ledge;
+            private float _sitDropLocal = 0.78f;
+
+            public float SitOffsetY => -_sitDropLocal * Mathf.SmoothStep(0f, 1f, _sit);
+
+            public void AdvanceBlend(float dt)
+            {
+                if (dt <= 0f) dt = 0.0001f;
+                _sit = Mathf.MoveTowards(_sit, TargetSit ? 1f : 0f, dt / SitBlendSec);
+                _ledge = Mathf.MoveTowards(_ledge, TargetLedge ? 1f : 0f, dt / LedgeBlendSec);
+            }
+
+            public void Step()
+            {
+                if (!EnsureBones()) return;
+                if (_sit <= 0.001f)
+                {
+                    if (RestoreBind && _bindCaptured && _hadSitPose)
+                    {
+                        RestoreBindPose();
+                        _hadSitPose = false;
+                    }
+                    return;
+                }
+
+                if (RestoreBind && _bindCaptured)
+                    RestoreBindPose();
+                _hadSitPose = true;
+
+                float s = Mathf.SmoothStep(0f, 1f, _sit);
+                Vector3 right = transform.right;
+                Vector3 up = transform.up;
+
+                float leftPitch = Mathf.Lerp(-94f, -88f, _ledge) * s;
+                float rightPitch = Mathf.Lerp(-126f, -88f, _ledge) * s;
+                float leftYaw = Mathf.Lerp(-16f, -7f, _ledge) * s;
+                float rightYaw = Mathf.Lerp(18f, 7f, _ledge) * s;
+                float leftKnee = Mathf.Lerp(12f, 92f, _ledge) * s;
+                float rightKnee = Mathf.Lerp(82f, 92f, _ledge) * s;
+                float leftFoot = Mathf.Lerp(-10f, 12f, _ledge) * s;
+                float rightFoot = Mathf.Lerp(44f, 12f, _ledge) * s;
+
+                ApplyLeg(_legL, _kneeL, _footL, right, up, leftPitch, leftYaw, leftKnee, leftFoot);
+                ApplyLeg(_legR, _kneeR, _footR, right, up, rightPitch, rightYaw, rightKnee, rightFoot);
+
+                if (_spine != null) _spine.Rotate(right, Mathf.Lerp(-7f, -3f, _ledge) * s, Space.World);
+                if (_armL != null) _armL.Rotate(right, -22f * s, Space.World);
+                if (_armR != null) _armR.Rotate(right, -22f * s, Space.World);
+                if (_elbowL != null) _elbowL.Rotate(right, -32f * s, Space.World);
+                if (_elbowR != null) _elbowR.Rotate(right, -32f * s, Space.World);
+            }
+
+            private void RestoreBindPose()
+            {
+                if (_spine != null) _spine.localRotation = _qSpine;
+                if (_legL != null) _legL.localRotation = _qLegL;
+                if (_legR != null) _legR.localRotation = _qLegR;
+                if (_kneeL != null) _kneeL.localRotation = _qKneeL;
+                if (_kneeR != null) _kneeR.localRotation = _qKneeR;
+                if (_footL != null) _footL.localRotation = _qFootL;
+                if (_footR != null) _footR.localRotation = _qFootR;
+                if (_armL != null) _armL.localRotation = _qArmL;
+                if (_armR != null) _armR.localRotation = _qArmR;
+                if (_elbowL != null) _elbowL.localRotation = _qElbowL;
+                if (_elbowR != null) _elbowR.localRotation = _qElbowR;
+            }
+
+            private static void ApplyLeg(
+                Transform thigh, Transform knee, Transform foot,
+                Vector3 right, Vector3 up,
+                float thighPitch, float thighYaw, float kneeBend, float footPitch)
+            {
+                if (thigh != null)
+                {
+                    thigh.Rotate(right, thighPitch, Space.World);
+                    if (Mathf.Abs(thighYaw) > 0.01f)
+                        thigh.Rotate(up, thighYaw, Space.World);
+                }
+                Vector3 axis = Mathf.Abs(thighYaw) > 0.01f
+                    ? Quaternion.AngleAxis(thighYaw, up) * right
+                    : right;
+                if (knee != null) knee.Rotate(axis, kneeBend, Space.World);
+                if (foot != null && Mathf.Abs(footPitch) > 0.01f) foot.Rotate(axis, footPitch, Space.World);
+            }
+
+            private bool EnsureBones()
+            {
+                if (_resolved) return true;
+                if (_retries >= 30) return false;
+                _retries++;
+
+                bool human = SourceAnimator != null && SourceAnimator.isHuman;
+                if (human)
+                {
+                    _hips = SourceAnimator.GetBoneTransform(HumanBodyBones.Hips);
+                    _spine = SourceAnimator.GetBoneTransform(HumanBodyBones.Spine);
+                    _legL = SourceAnimator.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+                    _legR = SourceAnimator.GetBoneTransform(HumanBodyBones.RightUpperLeg);
+                    _kneeL = SourceAnimator.GetBoneTransform(HumanBodyBones.LeftLowerLeg);
+                    _kneeR = SourceAnimator.GetBoneTransform(HumanBodyBones.RightLowerLeg);
+                    _footL = SourceAnimator.GetBoneTransform(HumanBodyBones.LeftFoot);
+                    _footR = SourceAnimator.GetBoneTransform(HumanBodyBones.RightFoot);
+                    _armL = SourceAnimator.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+                    _armR = SourceAnimator.GetBoneTransform(HumanBodyBones.RightUpperArm);
+                    _elbowL = SourceAnimator.GetBoneTransform(HumanBodyBones.LeftLowerArm);
+                    _elbowR = SourceAnimator.GetBoneTransform(HumanBodyBones.RightLowerArm);
+                }
+
+                if (_hips == null) _hips = FindFirst(transform, "Hips", "Pelvis", "mixamorig:Hips");
+                if (_spine == null) _spine = FindFirst(transform, "Spine_01", "Spine", "mixamorig:Spine");
+                if (_legL == null) _legL = FindFirst(transform, "UpperLeg_L", "mixamorig:LeftUpLeg", "LeftUpLeg", "Thigh_L");
+                if (_legR == null) _legR = FindFirst(transform, "UpperLeg_R", "mixamorig:RightUpLeg", "RightUpLeg", "Thigh_R");
+                if (_kneeL == null) _kneeL = FindFirst(transform, "LowerLeg_L", "mixamorig:LeftLeg", "LeftLeg", "Shin_L");
+                if (_kneeR == null) _kneeR = FindFirst(transform, "LowerLeg_R", "mixamorig:RightLeg", "RightLeg", "Shin_R");
+                if (_footL == null) _footL = FindFirst(transform, "Foot_L", "mixamorig:LeftFoot", "LeftFoot");
+                if (_footR == null) _footR = FindFirst(transform, "Foot_R", "mixamorig:RightFoot", "RightFoot");
+                if (_armL == null) _armL = FindFirst(transform, "Shoulder_L", "mixamorig:LeftArm", "LeftArm");
+                if (_armR == null) _armR = FindFirst(transform, "Shoulder_R", "mixamorig:RightArm", "RightArm");
+                if (_elbowL == null) _elbowL = FindFirst(transform, "Elbow_L", "mixamorig:LeftForeArm", "LeftForeArm");
+                if (_elbowR == null) _elbowR = FindFirst(transform, "Elbow_R", "mixamorig:RightForeArm", "RightForeArm");
+
+                if (_legL == null || _legR == null) return false;
+
+                MeasureSitDrop();
+                if (RestoreBind && !_bindCaptured)
+                {
+                    if (_spine != null) _qSpine = _spine.localRotation;
+                    if (_legL != null) _qLegL = _legL.localRotation;
+                    if (_legR != null) _qLegR = _legR.localRotation;
+                    if (_kneeL != null) _qKneeL = _kneeL.localRotation;
+                    if (_kneeR != null) _qKneeR = _kneeR.localRotation;
+                    if (_footL != null) _qFootL = _footL.localRotation;
+                    if (_footR != null) _qFootR = _footR.localRotation;
+                    if (_armL != null) _qArmL = _armL.localRotation;
+                    if (_armR != null) _qArmR = _armR.localRotation;
+                    if (_elbowL != null) _qElbowL = _elbowL.localRotation;
+                    if (_elbowR != null) _qElbowR = _elbowR.localRotation;
+                    _bindCaptured = true;
+                }
+                _resolved = true;
+                return true;
+            }
+
+            private void MeasureSitDrop()
+            {
+                Transform root = transform.parent != null ? transform.parent : transform;
+                float hipWorld = 0f;
+                int legMeasures = 0;
+                if (_legL != null && _kneeL != null && _footL != null)
+                {
+                    hipWorld += Vector3.Distance(_legL.position, _kneeL.position) +
+                                Vector3.Distance(_kneeL.position, _footL.position) + 0.08f * root.lossyScale.y;
+                    legMeasures++;
+                }
+                if (_legR != null && _kneeR != null && _footR != null)
+                {
+                    hipWorld += Vector3.Distance(_legR.position, _kneeR.position) +
+                                Vector3.Distance(_kneeR.position, _footR.position) + 0.08f * root.lossyScale.y;
+                    legMeasures++;
+                }
+                if (legMeasures > 0)
+                    hipWorld /= legMeasures;
+                else if (_hips != null)
+                    hipWorld = Vector3.Dot(_hips.position - transform.position, root.up);
+                else if (_legL != null && _kneeL != null)
+                    hipWorld = 2f * Vector3.Distance(_legL.position, _kneeL.position);
+
+                float dropWorld = SitGeometry.ComputeSitDrop(hipWorld);
+                if (transform.parent != null)
+                {
+                    float localDrop = transform.parent.InverseTransformVector(root.up * dropWorld).magnitude;
+                    if (localDrop > 0.2f && localDrop < 2f) _sitDropLocal = localDrop;
+                }
+                else
+                {
+                    _sitDropLocal = dropWorld;
+                }
+            }
+
+            private static Transform FindFirst(Transform root, params string[] names)
+            {
+                for (int i = 0; i < names.Length; i++)
+                {
+                    Transform found = FindBoneRecursive(root, names[i]);
+                    if (found != null) return found;
+                }
+                return null;
+            }
+
+            private static Transform FindBoneRecursive(Transform root, string name)
+            {
+                if (root == null) return null;
+                if (root.name == name) return root;
+                for (int i = 0; i < root.childCount; i++)
+                {
+                    Transform found = FindBoneRecursive(root.GetChild(i), name);
+                    if (found != null) return found;
+                }
+                return null;
             }
         }
 
@@ -149,6 +394,8 @@ namespace SailwindCoop.Sync
             /// <summary>Желаемая скорость походки, м/с (0 = стоим). Задаёт PlayerSync каждый кадр.</summary>
             public float TargetSpeedMps;
             public float TargetCrouch;
+            public float TargetSit;
+            public float TargetSitLedge;
             public float TargetTurn;
             public float TargetPitch;
             public float TargetYaw;
@@ -156,13 +403,14 @@ namespace SailwindCoop.Sync
 
             private float _speed;
             private float _phase;
-            private float _crouch, _turn, _pitch, _yaw;
+            private float _crouch, _sit, _sitLedge, _turn, _pitch, _yaw;
             private Transform _neck, _head;
             private Quaternion _qNeck, _qHead;
             private float _crouchDepthY;
-            public float CrouchOffsetY => -_crouchDepthY * (1f - Mathf.Cos(60f * Mathf.Deg2Rad * _crouch));
-            private Transform _spine, _legL, _legR, _kneeL, _kneeR, _armL, _armR, _elbowL, _elbowR;
-            private Quaternion _qSpine, _qLegL, _qLegR, _qKneeL, _qKneeR, _qArmL, _qArmR, _qElbowL, _qElbowR;
+            public float CrouchOffsetY => -_crouchDepthY * (1f - Mathf.Cos(60f * Mathf.Deg2Rad * (_crouch * (1f - _sit))));
+            public float SitOffsetY => -_crouchDepthY * 0.88f * Mathf.SmoothStep(0f, 1f, _sit);
+            private Transform _spine, _legL, _legR, _kneeL, _kneeR, _footL, _footR, _armL, _armR, _elbowL, _elbowR;
+            private Quaternion _qSpine, _qLegL, _qLegR, _qKneeL, _qKneeR, _qFootL, _qFootR, _qArmL, _qArmR, _qElbowL, _qElbowR;
 
             public void Setup()
             {
@@ -171,6 +419,7 @@ namespace SailwindCoop.Sync
                 _head = Find(transform, "Head");
                 _legL = Find(transform, "UpperLeg_L"); _legR = Find(transform, "UpperLeg_R");
                 _kneeL = Find(transform, "LowerLeg_L"); _kneeR = Find(transform, "LowerLeg_R");
+                _footL = Find(transform, "Foot_L"); _footR = Find(transform, "Foot_R");
                 _armL = Find(transform, "Shoulder_L"); _armR = Find(transform, "Shoulder_R");
                 _elbowL = Find(transform, "Elbow_L"); _elbowR = Find(transform, "Elbow_R");
                 if (_legL != null && _legR != null && _kneeL != null && _kneeR != null)
@@ -187,6 +436,8 @@ namespace SailwindCoop.Sync
                 if (_legR != null) _qLegR = _legR.localRotation;
                 if (_kneeL != null) _qKneeL = _kneeL.localRotation;
                 if (_kneeR != null) _qKneeR = _kneeR.localRotation;
+                if (_footL != null) _qFootL = _footL.localRotation;
+                if (_footR != null) _qFootR = _footR.localRotation;
                 if (_armL != null) _qArmL = _armL.localRotation;
                 if (_armR != null) _qArmR = _armR.localRotation;
                 if (_elbowL != null) _qElbowL = _elbowL.localRotation;
@@ -213,13 +464,17 @@ namespace SailwindCoop.Sync
                 _speed = Mathf.Lerp(_speed, TargetSpeedMps, 1f - Mathf.Exp(-8f * dt));
                 float poseBlend = 1f - Mathf.Exp(-10f * dt);
                 _crouch = Mathf.Lerp(_crouch, TargetCrouch, poseBlend);
+                _sit = Mathf.Lerp(_sit, TargetSit, poseBlend);
+                _sitLedge = Mathf.Lerp(_sitLedge, TargetSitLedge, poseBlend);
                 _turn = Mathf.Lerp(_turn, TargetTurn, poseBlend);
                 _pitch = Mathf.Lerp(_pitch, TargetPitch, poseBlend);
                 _yaw = Mathf.Lerp(_yaw, TargetYaw, poseBlend);
-                float blend = Mathf.Clamp01(_speed / WalkFullSpeed);
+                float blend = Mathf.Clamp01(_speed / WalkFullSpeed) * (1f - _sit);
                 // Ограничиваем каденс бега; реальная скорость остаётся независимой от хода лодки.
                 _phase = Mathf.Repeat(_phase + Mathf.Min(_speed, 3.5f) * StrideRadPerM * dt, 2f * Mathf.PI);
-                float stride = blend * Mathf.Lerp(1f, 0.55f, _crouch);
+                float crouchEff = _crouch * (1f - _sit);
+                float sitSmooth = Mathf.SmoothStep(0f, 1f, _sit);
+                float stride = blend * Mathf.Lerp(1f, 0.55f, crouchEff);
 
                 float s = Mathf.Sin(_phase);
                 float sOpp = Mathf.Sin(_phase + Mathf.PI);
@@ -232,27 +487,54 @@ namespace SailwindCoop.Sync
                 Swing(_kneeR, _qKneeR, Vector3.back, 0f);
                 if (_kneeL != null) _kneeL.Rotate(transform.right, KneeAmp * stride * Mathf.Max(0f, Mathf.Sin(_phase + KneePhase)), Space.World);
                 if (_kneeR != null) _kneeR.Rotate(transform.right, KneeAmp * stride * Mathf.Max(0f, Mathf.Sin(_phase + Mathf.PI + KneePhase)), Space.World);
+                if (_footL != null) _footL.localRotation = _qFootL;
+                if (_footR != null) _footR.localRotation = _qFootR;
+
                 // Сгибаем в сагиттальной плоскости модели, независимо от локальных осей Synty.
-                _legL.Rotate(transform.right, -60f * _crouch, Space.World);
-                _legR.Rotate(transform.right, -60f * _crouch, Space.World);
-                if (_kneeL != null) _kneeL.Rotate(transform.right, 120f * _crouch, Space.World);
-                if (_kneeR != null) _kneeR.Rotate(transform.right, 120f * _crouch, Space.World);
+                float leftPitch = Mathf.Lerp(-94f, -88f, _sitLedge) * sitSmooth;
+                float rightPitch = Mathf.Lerp(-126f, -88f, _sitLedge) * sitSmooth;
+                float leftYaw = Mathf.Lerp(-16f, -7f, _sitLedge) * sitSmooth;
+                float rightYaw = Mathf.Lerp(18f, 7f, _sitLedge) * sitSmooth;
+                float leftKnee = Mathf.Lerp(12f, 92f, _sitLedge) * sitSmooth;
+                float rightKnee = Mathf.Lerp(82f, 92f, _sitLedge) * sitSmooth;
+                float leftFoot = Mathf.Lerp(-10f, 12f, _sitLedge) * sitSmooth;
+                float rightFoot = Mathf.Lerp(44f, 12f, _sitLedge) * sitSmooth;
+
+                _legL.Rotate(transform.right, -60f * crouchEff + leftPitch, Space.World);
+                _legR.Rotate(transform.right, -60f * crouchEff + rightPitch, Space.World);
+                if (Mathf.Abs(leftYaw) > 0.01f) _legL.Rotate(transform.up, leftYaw, Space.World);
+                if (Mathf.Abs(rightYaw) > 0.01f) _legR.Rotate(transform.up, rightYaw, Space.World);
+                Vector3 axisL = Mathf.Abs(leftYaw) > 0.01f ? Quaternion.AngleAxis(leftYaw, transform.up) * transform.right : transform.right;
+                Vector3 axisR = Mathf.Abs(rightYaw) > 0.01f ? Quaternion.AngleAxis(rightYaw, transform.up) * transform.right : transform.right;
+                if (_kneeL != null) _kneeL.Rotate(axisL, 120f * crouchEff + leftKnee, Space.World);
+                if (_kneeR != null) _kneeR.Rotate(axisR, 120f * crouchEff + rightKnee, Space.World);
+                if (_footL != null && Mathf.Abs(leftFoot) > 0.01f) _footL.Rotate(axisL, leftFoot, Space.World);
+                if (_footR != null && Mathf.Abs(rightFoot) > 0.01f) _footR.Rotate(axisR, rightFoot, Space.World);
+
                 Swing(_armL, _qArmL, Vector3.down, ArmAmp * blend * sOpp);
                 Swing(_armR, _qArmR, Vector3.down, ArmAmp * blend * s);
                 Swing(_elbowL, _qElbowL, Vector3.down, ElbowAmp * blend * (0.5f + 0.5f * sOpp));
                 Swing(_elbowR, _qElbowR, Vector3.down, ElbowAmp * blend * (0.5f + 0.5f * s));
+                if (sitSmooth > 0.001f)
+                {
+                    if (_armL != null) _armL.Rotate(transform.right, -22f * sitSmooth, Space.World);
+                    if (_armR != null) _armR.Rotate(transform.right, -22f * sitSmooth, Space.World);
+                    if (_elbowL != null) _elbowL.Rotate(transform.right, -32f * sitSmooth, Space.World);
+                    if (_elbowR != null) _elbowR.Rotate(transform.right, -32f * sitSmooth, Space.World);
+                }
+
                 Swing(_spine, _qSpine, Vector3.forward, Mathf.Sin(Time.time * BreatheHz * 2f * Mathf.PI) * BreatheAmp);
                 // Оси модели, а не локальные оси костей: у Synty они различаются.
                 if (_spine != null)
                 {
-                    _spine.Rotate(transform.right, 15f * _crouch - _pitch * 0.25f, Space.World);
+                    _spine.Rotate(transform.right, 15f * crouchEff + Mathf.Lerp(-7f, -3f, _sitLedge) * sitSmooth - _pitch * 0.25f, Space.World);
                     _spine.Rotate(transform.up, _turn * 8f + _yaw * 0.2f, Space.World);
                 }
                 Swing(_neck, _qNeck, Vector3.up, 0f);
                 if (_neck != null)
                 {
                     bool inheritsLean = _spine != null && _neck.IsChildOf(_spine);
-                    _neck.Rotate(transform.right, -_pitch * 0.35f - (inheritsLean ? 15f * _crouch : 0f), Space.World);
+                    _neck.Rotate(transform.right, -_pitch * 0.35f - (inheritsLean ? 15f * crouchEff : 0f), Space.World);
                     _neck.Rotate(transform.up, _yaw * 0.4f, Space.World);
                 }
                 Swing(_head, _qHead, Vector3.up, 0f);
@@ -260,7 +542,7 @@ namespace SailwindCoop.Sync
                 {
                     bool inheritsLean = _spine != null && _head.IsChildOf(_spine);
                     bool inheritsCorrection = _neck != null && _head.IsChildOf(_neck) && _spine != null && _neck.IsChildOf(_spine);
-                    _head.Rotate(transform.right, -_pitch * 0.4f - (inheritsLean && !inheritsCorrection ? 15f * _crouch : 0f), Space.World);
+                    _head.Rotate(transform.right, -_pitch * 0.4f - (inheritsLean && !inheritsCorrection ? 15f * crouchEff : 0f), Space.World);
                     _head.Rotate(transform.up, _yaw * 0.4f, Space.World);
                 }
             }
@@ -288,22 +570,31 @@ namespace SailwindCoop.Sync
         {
             public float OffsetY;
             public NpcLocomotionDriver NpcLoco;
+            public AvatarSitDriver SitDriver;
 
             // Лёжа: точка головы и направление к ногам в кадре корня аватара. «Верх» — палуба
             // лодки, на которой лежит игрок, или мир (LieUp == null).
             public bool Lying;
+            public bool Sitting;
             public Vector3 LieHead, LieDir;
             public Transform LieUp;
 
             private const float LieBlendSeconds = 0.6f;
+            private const float SitBlendSeconds = 0.30f;
             /// <summary>Насколько центр головы ниже глаз лежащего игрока, м.</summary>
             private const float LieDrop = 0.1f;
             private float _lie;               // 0 — стоит, 1 — лежит
+            private float _sitBlend;
             private float _headHeight = -1f;  // от пивота модели до головы вдоль её оси, м
 
             public void Step()
             {
-                transform.localPosition = new Vector3(0f, OffsetY + (NpcLoco != null ? NpcLoco.CrouchOffsetY : 0f), 0f);
+                _sitBlend = Mathf.MoveTowards(_sitBlend, Sitting && !Lying ? 1f : 0f, Time.unscaledDeltaTime / SitBlendSeconds);
+                if (SitDriver != null) SitDriver.AdvanceBlend(Time.unscaledDeltaTime);
+                float sitY = NpcLoco != null
+                    ? NpcLoco.SitOffsetY
+                    : (SitDriver != null ? SitDriver.SitOffsetY : -0.78f * Mathf.SmoothStep(0f, 1f, _sitBlend));
+                transform.localPosition = new Vector3(0f, OffsetY + (NpcLoco != null ? NpcLoco.CrouchOffsetY : 0f) + sitY, 0f);
                 transform.localRotation = Quaternion.identity;
 
                 _lie = Mathf.MoveTowards(_lie, Lying ? 1f : 0f, Time.unscaledDeltaTime / LieBlendSeconds);
@@ -361,6 +652,7 @@ namespace SailwindCoop.Sync
         {
             public AvatarVisualOffsetDriver Offset;
             public NpcLocomotionDriver Loco;
+            public AvatarSitDriver Sit;
             public AvatarPoseDriver Pose;
             public AvatarArmIk Ik;               // null, пока у модели не найдены кости рук
 
@@ -384,6 +676,7 @@ namespace SailwindCoop.Sync
                 }
                 if (Offset != null) Offset.Step();
                 if (Loco != null) Loco.Step();
+                if (Sit != null) Sit.Step();
                 if (Pose != null) Pose.Step();
                 if (Ik != null) Ik.Solve();
             }
@@ -453,6 +746,10 @@ namespace SailwindCoop.Sync
         /// <summary>The model of a remote player, or null while it has none (not created yet, gone).</summary>
         internal GameObject RemoteAvatarObject(uint netId)
             => _remotes.TryGetValue(netId, out RemoteAvatar a) && a.Go != null ? a.Go : null;
+        internal Transform RemoteAvatarBody(uint netId)
+            => _remotes.TryGetValue(netId, out RemoteAvatar a)
+                ? (a.Body != null ? a.Body : (a.Go != null ? a.Go.transform : null))
+                : null;
         public bool LocalPlayerFound => _localPlayer != null;
         public int LocalBoatIndex
         {
@@ -710,7 +1007,8 @@ namespace SailwindCoop.Sync
                 if (boatIndex == BoatLocator.NoBoat)
                     boat = null;
             }
-            _lastLocalCrouch = IsLocalCrouching();
+            bool sitting = PlayerSit.Instance?.Sitting == true;
+            _lastLocalCrouch = sitting ? false : IsLocalCrouching();
 
             // On a boat: send pose in BOAT-LOCAL space — identical on both machines and
             // immune to floating origin. Otherwise fall back to origin-stable real space.
@@ -720,18 +1018,21 @@ namespace SailwindCoop.Sync
             Quaternion headRot;
             Camera renderCamera = PickRenderCamera();
             Transform head = renderCamera != null ? renderCamera.transform : pl;
+            Quaternion bodyWorldRot = sitting && PlayerSit.Instance.TryGetBodyWorldRotation(boat, out Quaternion sitWorldRot)
+                ? sitWorldRot
+                : pl.rotation;
             if (boat != null)
             {
                 frame = CoordFrame.Boat;
                 pos = boat.InverseTransformPoint(pl.position);
-                rot = Quaternion.Inverse(boat.rotation) * pl.rotation;
+                rot = Quaternion.Inverse(boat.rotation) * bodyWorldRot;
                 headRot = Quaternion.Inverse(boat.rotation) * head.rotation;
             }
             else
             {
                 frame = CoordFrame.World;
                 pos = CoordSpace.LocalToReal(pl.position);
-                rot = pl.rotation;
+                rot = bodyWorldRot;
                 headRot = head.rotation;
             }
 
@@ -749,19 +1050,25 @@ namespace SailwindCoop.Sync
             _haveLast = true;
 
             // Походка/поворот меряются отдельно от позы — см. комментарий у PlayerStateMsg.
-            bool hasLocalAnim;
-            float moveSpeed = LocalDeckSpeed(out hasLocalAnim);
-            float turnRate = LocalTurnRate(captureTimeMs, hasLocalAnim);
+            bool hasLocalAnim = true;
+            float moveSpeed = sitting ? 0f : LocalDeckSpeed(out hasLocalAnim);
+            float turnRate = sitting ? 0f : LocalTurnRate(captureTimeMs, hasLocalAnim);
 
             _handProbe.Sample(pl);
             byte hands = 0;
+            byte sitFlags = 0;
             Vector3 handR = Vector3.zero, handL = Vector3.zero;
-            if (_handProbe.HasRight && ToHandLocal(_handProbe.RightWorld, pl, out handR))
+            if (_handProbe.HasRight && ToHandLocal(_handProbe.RightWorld, pl.position, bodyWorldRot, out handR))
                 hands |= PlayerStateMsg.HandRight;
-            if (_handProbe.HasLeft && ToHandLocal(_handProbe.LeftWorld, pl, out handL))
+            if (_handProbe.HasLeft && ToHandLocal(_handProbe.LeftWorld, pl.position, bodyWorldRot, out handL))
                 hands |= PlayerStateMsg.HandLeft;
             Vector3 lieHead, lieDir;
             if (LocalLying(boat, out lieHead, out lieDir)) hands |= PlayerStateMsg.Lying;
+            if (sitting)
+            {
+                hands |= PlayerStateMsg.Sitting;
+                if (PlayerSit.Instance.OnLedge) sitFlags |= PlayerStateMsg.SitLedge;
+            }
             hands |= StepSounds.SampleLocal();
 
             if (_emote != EmoteId.None)
@@ -788,6 +1095,7 @@ namespace SailwindCoop.Sync
                 MoveSpeed = moveSpeed,
                 TurnRate = turnRate,
                 Hands = hands,
+                SitFlags = sitFlags,
                 HandR = handR,
                 HandL = handL,
                 LieHead = lieHead,
@@ -859,6 +1167,8 @@ namespace SailwindCoop.Sync
 
         private EmoteId _emote;
         private long _emoteTick;
+        private float _localCheersAt = -99f;
+        private float _lastCheersClinkAt = -99f;
 
         /// <summary>Шаг быстрее этого прерывает жест.</summary>
         private const float EmoteCancelSpeed = 0.6f;
@@ -965,6 +1275,39 @@ namespace SailwindCoop.Sync
             _emote = id;
             _emoteTick = _net.Clock.ServerTick;
             if (id == EmoteId.LandHo) EmoteAudio.PlayLandHoLocal();
+            else if (id == EmoteId.Clap)
+            {
+                PlayerActionAudioCatalog.PlayLocalOneShot(PlayerSoundKind.Clap, 1f, 0.45f);
+                PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.Clap);
+            }
+            else if (id == EmoteId.Cheers)
+            {
+                _localCheersAt = Time.unscaledTime;
+                TryTriggerCheersClink();
+            }
+        }
+
+        private void TryTriggerCheersClink()
+        {
+            if (_localPlayer == null) return;
+            float now = Time.unscaledTime;
+            if (now - _localCheersAt > 1.6f || now - _lastCheersClinkAt <= 1.0f) return;
+            if (!(ItemSync.Instance?.LocalHeldItem is ShipItemBottle)) return;
+            foreach (var a in _remotes.Values)
+            {
+                if (a.Go == null || !a.Go.activeInHierarchy) continue;
+                if ((a.Hands & (PlayerStateMsg.HandRight | PlayerStateMsg.HandLeft)) == 0) continue;
+                if (now - a.CheersAt > 1.6f) continue;
+                if (Vector3.Distance(_localPlayer.position, a.Go.transform.position) <= 2.2f)
+                {
+                    _localCheersAt = -99f;
+                    a.CheersAt = -99f;
+                    _lastCheersClinkAt = now;
+                    PlayerActionAudioCatalog.PlayLocalOneShot(PlayerSoundKind.CheersClink, UnityEngine.Random.Range(0.96f, 1.04f), 0.7f);
+                    PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.CheersClink);
+                    return;
+                }
+            }
         }
 
         /// <summary>
@@ -1026,9 +1369,9 @@ namespace SailwindCoop.Sync
         private const float MaxHandReach = 4f;
 
         /// <summary>Точка хвата в кадре передаваемой позы игрока (см. PlayerStateMsg).</summary>
-        private static bool ToHandLocal(Vector3 world, Transform pl, out Vector3 local)
+        private static bool ToHandLocal(Vector3 world, Vector3 bodyPos, Quaternion bodyRot, out Vector3 local)
         {
-            local = Quaternion.Inverse(pl.rotation) * (world - pl.position);
+            local = Quaternion.Inverse(bodyRot) * (world - bodyPos);
             return local.sqrMagnitude <= MaxHandReach * MaxHandReach;
         }
 
@@ -1087,6 +1430,12 @@ namespace SailwindCoop.Sync
             var emote = (EmoteId)msg.Emote;
             if (emote == EmoteId.LandHo && msg.EmoteTick != a.EmoteVoicedTick)
                 a.PendingEmoteVoiceTick = msg.EmoteTick;
+            if (emote == EmoteId.Cheers && msg.EmoteTick != a.EmoteSoundTick)
+            {
+                a.CheersAt = Time.unscaledTime;
+                a.EmoteSoundTick = msg.EmoteTick;
+                TryTriggerCheersClink();
+            }
             a.Emote = emote;
             a.EmoteTick = msg.EmoteTick;
         }
@@ -1252,6 +1601,9 @@ namespace SailwindCoop.Sync
             var head = Quaternion.Slerp(from.HeadRot, to.HeadRot, fraction);
             avatar.HeadWorldRot = pose.Boat != null ? pose.Boat.rotation * head : head;
             avatar.Hands = from.Hands;
+            avatar.Sitting = (from.Hands & PlayerStateMsg.Sitting) != 0;
+            avatar.SittingLedge = avatar.Sitting && (from.SitFlags & PlayerStateMsg.SitLedge) != 0;
+            avatar.LastSampleVel = from.Vel;
             avatar.HandR = (from.Hands & to.Hands & PlayerStateMsg.HandRight) != 0
                 ? Vector3.Lerp(from.HandR, to.HandR, fraction) : from.HandR;
             avatar.HandL = (from.Hands & to.Hands & PlayerStateMsg.HandLeft) != 0
@@ -1315,6 +1667,7 @@ namespace SailwindCoop.Sync
         {
             if (_remotes.TryGetValue(netId, out var a))
             {
+                a.ActionAudio.StopAll();
                 if (a.Go != null) Object.Destroy(a.Go);
                 _remotes.Remove(netId);
             }
@@ -1322,11 +1675,21 @@ namespace SailwindCoop.Sync
             _npcRetryAt.Remove(netId);
         }
 
+        public void PlayRemoteActionSound(PlayerSoundMsg msg)
+        {
+            if (msg == null || !_remotes.TryGetValue(msg.ActorNetId, out var a) || a.Go == null) return;
+            if (msg.Kind == PlayerSoundKind.CheersClink && Time.unscaledTime - _lastCheersClinkAt < 1.2f) return;
+            a.ActionAudio.Play(a.Head != null ? a.Head : a.Go.transform, msg.Kind, msg.Flags, msg.Param);
+        }
+
         public void Clear()
         {
             BoatAuthority.Instance?.Clear();
             foreach (var a in _remotes.Values)
+            {
+                a.ActionAudio.StopAll();
                 if (a.Go != null) Object.Destroy(a.Go);
+            }
             _gone.Clear();
             _remotes.Clear();
             _remoteAvatarFile.Clear();
@@ -1690,6 +2053,7 @@ namespace SailwindCoop.Sync
             {
                 var pose = a.RenderedPose;
                 offset.Lying = lying && pose != null;
+                offset.Sitting = a.Sitting && !lying;
                 if (offset.Lying)
                 {
                     // Койка задана в кадре лодки или мира; драйверу она нужна относительно корня
@@ -1705,21 +2069,34 @@ namespace SailwindCoop.Sync
 
             ApplyAnimatorParams(a);
             ApplyLookPitch(a);
-            if (lying && a.PoseDriver != null) a.PoseDriver.TargetPitch = 0f;
+            if (lying && a.PoseDriver != null)
+            {
+                a.PoseDriver.TargetPitch = 0f;
+                a.PoseDriver.TargetYaw = 0f;
+            }
             ApplyVisualOffset(a);
+            if (a.SitDriver != null)
+            {
+                a.SitDriver.TargetSit = a.Sitting && !lying;
+                a.SitDriver.TargetLedge = a.Sitting && a.SittingLedge && !lying;
+            }
             // A player whose packets stopped keeps its last speed; it must not keep on stepping.
-            bool silent = lying || Time.unscaledTime - a.StateAt > StepStateMaxAge;
-            a.Steps.Tick(a.Go.transform, a.Hands, silent ? 0f : a.NpcTargetSpeedMps, Time.deltaTime);
+            bool silent = lying || a.Sitting || Time.unscaledTime - a.StateAt > StepStateMaxAge;
+            a.Steps.Tick(a.Go.transform, a.Hands, silent ? 0f : a.NpcTargetSpeedMps, a.LastSampleVel.y, Time.deltaTime, a.ActionAudio);
+            a.ActionAudio.Tick(a.Go.transform);
 
             if (a.NpcFitPending) FitNpcBody(a);
             if (a.NpcLoco != null)
             {
-                a.NpcLoco.TargetSpeedMps = lying ? 0f : a.NpcTargetSpeedMps;
-                a.NpcLoco.TargetCrouch = lying ? 0f : a.AnimTargetCrouch;
-                a.NpcLoco.TargetTurn = lying ? 0f : a.AnimTargetTurn;
+                a.NpcLoco.TargetSpeedMps = (lying || a.Sitting) ? 0f : a.NpcTargetSpeedMps;
+                a.NpcLoco.TargetCrouch = (lying || a.Sitting) ? 0f : a.AnimTargetCrouch;
+                a.NpcLoco.TargetSit = lying ? 0f : (a.Sitting ? 1f : 0f);
+                a.NpcLoco.TargetSitLedge = (!lying && a.Sitting && a.SittingLedge) ? 1f : 0f;
+                a.NpcLoco.TargetTurn = (lying || a.Sitting) ? 0f : a.AnimTargetTurn;
                 Vector3 localLook = Quaternion.Inverse(a.Go.transform.rotation) * (a.HeadWorldRot * Vector3.forward);
+                float maxYaw = a.Sitting ? 75f : 60f;
                 a.NpcLoco.TargetPitch = lying ? 0f : Mathf.Clamp(Mathf.Asin(Mathf.Clamp(localLook.y, -1f, 1f)) * Mathf.Rad2Deg, -35f, 45f);
-                a.NpcLoco.TargetYaw = lying ? 0f : Mathf.Clamp(Mathf.Atan2(localLook.x, localLook.z) * Mathf.Rad2Deg, -60f, 60f);
+                a.NpcLoco.TargetYaw = lying ? 0f : Mathf.Clamp(Mathf.Atan2(localLook.x, localLook.z) * Mathf.Rad2Deg, -maxYaw, maxYaw);
             }
 
             AvatarArmIk ik = a.Rig != null ? a.Rig.Ik : null;
@@ -1757,6 +2134,7 @@ namespace SailwindCoop.Sync
         {
             if (a.PoseDriver == null) return;
             a.PoseDriver.TargetPitch = Mathf.Clamp(LookPitch(a), -35f, 45f);
+            a.PoseDriver.TargetYaw = a.Sitting ? Mathf.Clamp(LookYaw(a), -75f, 75f) : 0f;
         }
 
         /// <summary>Наклон взгляда удалённого игрока относительно его корпуса, градусы (вверх — плюс).</summary>
@@ -1766,8 +2144,17 @@ namespace SailwindCoop.Sync
             return Mathf.Asin(Mathf.Clamp(localLook.y, -1f, 1f)) * Mathf.Rad2Deg;
         }
 
+        private static float LookYaw(RemoteAvatar a)
+        {
+            Vector3 localLook = Quaternion.Inverse(a.Go.transform.rotation) * (a.HeadWorldRot * Vector3.forward);
+            Vector3 flat = new Vector3(localLook.x, 0f, localLook.z);
+            if (flat.sqrMagnitude < 1e-4f) return 0f;
+            return Mathf.Atan2(flat.x, flat.z) * Mathf.Rad2Deg;
+        }
+
         private void ApplyVisualOffset(RemoteAvatar a)
         {
+            if (a.Rig != null && a.Rig.Offset != null) return;
             if (a.Body == null || a.Body == a.Go.transform) return;
             a.Body.localPosition = new Vector3(0f, a.VisualOffsetY, 0f);
             a.Body.localRotation = Quaternion.identity;
@@ -1778,15 +2165,17 @@ namespace SailwindCoop.Sync
             if (a.Animator == null) return;
 
             float dt = Mathf.Max(Time.deltaTime, 0.0001f);
-            a.AnimSpeed = Mathf.Lerp(a.AnimSpeed, a.AnimTargetSpeed, 1f - Mathf.Exp(-12f * dt));
-            a.AnimTurn = Mathf.Lerp(a.AnimTurn, a.AnimTargetTurn, 1f - Mathf.Exp(-10f * dt));
-            a.AnimCrouch = Mathf.Lerp(a.AnimCrouch, a.AnimTargetCrouch, 1f - Mathf.Exp(-12f * dt));
+            float targetSpeed = a.Sitting ? 0f : a.AnimTargetSpeed;
+            float targetCrouch = a.Sitting ? 0f : a.AnimTargetCrouch;
+            a.AnimSpeed = Mathf.Lerp(a.AnimSpeed, targetSpeed, 1f - Mathf.Exp(-12f * dt));
+            a.AnimTurn = Mathf.Lerp(a.AnimTurn, a.Sitting ? 0f : a.AnimTargetTurn, 1f - Mathf.Exp(-10f * dt));
+            a.AnimCrouch = Mathf.Lerp(a.AnimCrouch, targetCrouch, 1f - Mathf.Exp(-12f * dt));
 
             if (a.HasSpeedParam) a.Animator.SetFloat("Speed", a.AnimSpeed);
             if (a.HasTurnParam) a.Animator.SetFloat("Turn", a.AnimTurn);
             if (a.HasCrouchFloatParam) a.Animator.SetFloat("Crouch", a.AnimCrouch);
-            if (a.HasCrouchBoolParam) a.Animator.SetBool("Crouch", a.AnimTargetCrouch > 0.5f);
-            if (a.HasIsCrouchingParam) a.Animator.SetBool("IsCrouching", a.AnimTargetCrouch > 0.5f);
+            if (a.HasCrouchBoolParam) a.Animator.SetBool("Crouch", targetCrouch > 0.5f);
+            if (a.HasIsCrouchingParam) a.Animator.SetBool("IsCrouching", targetCrouch > 0.5f);
         }
 
         private void UpdateAnimatorTargets(RemoteAvatar a, PlayerStateMsg msg)
@@ -2050,12 +2439,19 @@ namespace SailwindCoop.Sync
             pose.Spine = spine;
             pose.Chest = chest;
             pose.Neck = neck;
+            pose.Head = head;
             pose.CaptureBase();
+
+            var sitDriver = model.AddComponent<AvatarSitDriver>();
+            sitDriver.SourceAnimator = animator;
+            sitDriver.RestoreBind = animator == null;
+            offsetDriver.SitDriver = sitDriver;
 
             AvatarArmIk ik = AvatarArmIk.TryCreate(go.transform, model.transform, animator);
             if (ik != null) ik.RestoreBind = animator == null;
             var rig = model.AddComponent<AvatarRigDriver>();
             rig.Offset = offsetDriver;
+            rig.Sit = sitDriver;
             rig.Pose = pose;
             rig.Ik = ik;
             rig.IkRoot = go.transform;
@@ -2077,6 +2473,7 @@ namespace SailwindCoop.Sync
                 Head = head,
                 Animator = animator,
                 PoseDriver = pose,
+                SitDriver = sitDriver,
                 HeadDrivenByAnimator = animator != null,
                 HasSpeedParam = hasSpeed,
                 HasTurnParam = hasTurn,

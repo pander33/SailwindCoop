@@ -32,6 +32,7 @@
     <Compile Include="..\..\Net\SeaLifeMessages.cs" Link="Net\SeaLifeMessages.cs" />
     <Compile Include="..\..\Net\EconomicEventsMessages.cs" Link="Net\EconomicEventsMessages.cs" />
     <Compile Include="..\..\Net\TradePurchaseMessage.cs" Link="Net\TradePurchaseMessage.cs" />
+    <Compile Include="..\..\Net\SocialMessages.cs" Link="Net\SocialMessages.cs" />
     <Compile Include="..\..\Net\Protocol.cs" Link="Net\Protocol.cs" />
     <Compile Include="..\..\Net\MessageDirection.cs" Link="Net\MessageDirection.cs" />
     <Compile Include="..\..\Net\WorldPauseReason.cs" Link="Net\WorldPauseReason.cs" />

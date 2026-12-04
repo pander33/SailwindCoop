@@ -57,11 +57,17 @@
     <Compile Include="..\..\Runtime\CoopLog.cs" Link="CoopLog.cs" />
     <Compile Include="..\..\Runtime\StartupText.cs" Link="StartupText.cs" />
     <Compile Include="..\..\Sync\StepSignal.cs" Link="StepSignal.cs" />
+    <Compile Include="..\..\Sync\SplashDetector.cs" Link="SplashDetector.cs" />
+    <Compile Include="..\..\Sync\SitGeometry.cs" Link="SitGeometry.cs" />
     <Compile Include="..\..\Sync\WinchCrank.cs" Link="WinchCrank.cs" />
     <Compile Include="..\..\Net\DatagramTunnel.cs" Link="Net\DatagramTunnel.cs" />
     <Compile Include="..\..\Net\LagRelay.cs" Link="Net\LagRelay.cs" />
     <Compile Include="..\..\Net\SteamJoinLink.cs" Link="Net\SteamJoinLink.cs" />
     <Compile Include="..\..\Runtime\JoinPreferences.cs" Link="JoinPreferences.cs" />
+    <Compile Include="..\..\Runtime\HostBookmarks.cs" Link="HostBookmarks.cs" />
+    <Compile Include="..\..\Runtime\AutoReconnect.cs" Link="AutoReconnect.cs" />
+    <Compile Include="..\..\Runtime\ConnectionHints.cs" Link="ConnectionHints.cs" />
+    <Compile Include="..\..\Runtime\UpdateVersionCheck.cs" Link="UpdateVersionCheck.cs" />
     <Reference Include="LiteNetLib"><HintPath>..\..\libs\LiteNetLib.dll</HintPath></Reference>
     <Reference Include="netstandard"><HintPath>$(GameDir)\Sailwind_Data\Managed\netstandard.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="BepInEx"><HintPath>$(GameDir)\BepInEx\core\BepInEx.dll</HintPath></Reference>

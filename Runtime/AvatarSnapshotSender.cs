@@ -9,10 +9,16 @@ namespace SailwindCoop.Runtime
     {
         internal CoopBehaviour Owner;
         private CoopLog.Repeat _failures;
+        private CoopLog.Repeat _beltFailures;
 
         private void LateUpdate()
         {
             if (Owner == null || !Owner.isActiveAndEnabled) return;
+            try { Owner.Belts?.LatePlace(); }
+            catch (System.Exception e)
+            {
+                Plugin.Logger.ReportError("[Coop] Updating remote belts failed", e, ref _beltFailures);
+            }
             try { Owner.Players.SendLocalPose(Time.unscaledDeltaTime); }
             catch (System.Exception e)
             {

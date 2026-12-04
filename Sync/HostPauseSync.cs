@@ -63,6 +63,7 @@ namespace SailwindCoop.Sync
                          GameState.inBed == null && !GameState.recovering && !GameState.sleeping &&
                          SleepSync.Instance?.ClientAsleep != true &&
                          CoopBehaviour.Instance?.Knockdown?.Down != true &&
+                         CoopBehaviour.Instance?.Sit?.Sitting != true &&
                          !FreeCamCompat.IsFreeCameraOn)
                 {
                     Refs.SetPlayerControl(true);

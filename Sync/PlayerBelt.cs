@@ -45,6 +45,7 @@ namespace SailwindCoop.Sync
             public bool Dirty = true;
             public GameObject Avatar;
             public Transform Hips;
+            public int HipsRetries;
             public GameObject Root;
             public readonly Copy[] Slots = new Copy[BeltStateMsg.Slots];
         }
@@ -72,6 +73,20 @@ namespace SailwindCoop.Sync
             if (_net.Role == Role.None || _net.State != LinkState.Connected) return;
             SendLocal(dt);
             foreach (var pair in _views) PlaceView(pair.Key, pair.Value);
+        }
+
+        /// <summary>
+        /// Aligns every remote belt after <c>AvatarRigDriver.LateUpdate</c> has applied seated,
+        /// crouched, or lying body offsets and bone rotations.
+        /// </summary>
+        public void LatePlace()
+        {
+            if (_net.Role == Role.None || _net.State != LinkState.Connected) return;
+            foreach (var pair in _views)
+            {
+                try { PositionRoot(pair.Key, pair.Value); }
+                catch (Exception e) { Plugin.Logger.LogWarning("[PlayerBelt] LatePlace NetId=" + pair.Key + ": " + e.Message); }
+            }
         }
 
         // ---------------------------------------------------------------- local belt
@@ -148,6 +163,7 @@ namespace SailwindCoop.Sync
                     // A new model (the player changed avatar, or came back into range): start over.
                     Destroy(view);
                     view.Avatar = avatar;
+                    view.HipsRetries = 0;
                     view.Dirty = true;
                     if (avatar == null) return;
                     view.Hips = FindHips(avatar.transform, out string anchor);
@@ -163,12 +179,7 @@ namespace SailwindCoop.Sync
                     for (int i = 0; i < BeltStateMsg.Slots; i++) Fill(view, i, avatar.layer);
                 }
 
-                // Meters, whatever the model's scale; at the hips, turned with the body.
-                Transform root = view.Root.transform;
-                Vector3 lossy = avatar.transform.lossyScale;
-                root.localScale = new Vector3(1f / Mathf.Max(0.01f, lossy.x), 1f / Mathf.Max(0.01f, lossy.y), 1f / Mathf.Max(0.01f, lossy.z));
-                root.position = view.Hips != null ? view.Hips.position : avatar.transform.position + avatar.transform.up * FallbackHeight;
-                root.rotation = avatar.transform.rotation;
+                PositionRoot(netId, view);
             }
             catch (Exception e)
             {
@@ -176,6 +187,29 @@ namespace SailwindCoop.Sync
                 Destroy(view);
                 view.Avatar = null;
             }
+        }
+
+        private void PositionRoot(uint netId, View view)
+        {
+            if (view.Root == null) return;
+            var avatar = _players.RemoteAvatarObject(netId);
+            if (avatar == null) return;
+
+            if (view.Hips == null && view.HipsRetries < 30)
+            {
+                view.Hips = FindHips(avatar.transform, out _);
+                view.HipsRetries++;
+            }
+
+            Transform body = _players.RemoteAvatarBody(netId);
+            Transform basis = body != null ? body : avatar.transform;
+
+            // Meters, whatever the model's scale; at the hips, turned with the body.
+            Transform root = view.Root.transform;
+            Vector3 lossy = avatar.transform.lossyScale;
+            root.localScale = new Vector3(1f / Mathf.Max(0.01f, lossy.x), 1f / Mathf.Max(0.01f, lossy.y), 1f / Mathf.Max(0.01f, lossy.z));
+            root.position = view.Hips != null ? view.Hips.position : basis.position + basis.up * FallbackHeight;
+            root.rotation = basis.rotation;
         }
 
         private static void Fill(View view, int slot, int layer)

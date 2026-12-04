@@ -42,7 +42,8 @@ namespace SailwindCoop.Net
         // 120: field-level item operation requests and new compatibility adapters.
         // 121: durable cargo trade outcomes and additive salt consumption.
         // 122: rejected cargo restoration and host-authoritative salting targets.
-        public const int Version = 122;
+        // 123: player action sounds (158) and sitting pose bit.
+        public const int Version = 123;
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;
@@ -209,6 +210,7 @@ namespace SailwindCoop.Net
                 case MsgType.SeaLife: return new SeaLifeMsg();
                 case MsgType.EconomicEventsState: return new EconomicEventsStateMsg();
                 case MsgType.TradePurchase: return new TradePurchaseMsg();
+                case MsgType.PlayerSound: return new PlayerSoundMsg();
                 case MsgType.SailPaint: return new SailPaintMsg();
                 case MsgType.ShopTaken: return new ShopTakenMsg();
                 case MsgType.ForageTaken: return new ForageTakenMsg();

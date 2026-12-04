@@ -641,6 +641,14 @@ namespace SailwindCoop.Runtime
                 rows.Add(new Entry("Back to the list", _coop.DismissJoinFailure));
                 primary = new Entry("Retry", _coop.RetryJoin);
             }
+            else if (mode == CoopMenuUI.Mode.Offline && _coop.Reconnect.Active)
+            {
+                int secs = _coop.Reconnect.SecondsRemaining(Time.unscaledTime);
+                body = "Connection lost. Reconnecting to " + (_coop.Reconnect.Target?.Label ?? "host") +
+                       "\nin " + secs + "s (attempt " + (_coop.Reconnect.Attempt + 1) + "/" + _coop.Reconnect.MaxAttempts + ")...";
+                rows.Add(new Entry("Cancel reconnect", _coop.CancelReconnect));
+                primary = new Entry("Reconnect now", _coop.TriggerReconnectNow);
+            }
             else if (mode == CoopMenuUI.Mode.Connecting)
             {
                 body = _coop.JoinProgress.Length > 0 ? _coop.JoinProgress + "..."
@@ -726,6 +734,22 @@ namespace SailwindCoop.Runtime
             if (_typing) body = (steam ? "Type the host's Steam ID" : "Type the host's address, as the host's Co-op page shows it") +
                                 ", then press Enter.";
             else if (world) body = "Host this world, or join a game. " + body;
+            SavedHostEntry[] bookmarks = _window.ViewBookmarks;
+            if (!_typing && bookmarks != null && rows.Count < room)
+            {
+                int added = 0;
+                for (int i = 0; i < bookmarks.Length && rows.Count < room && added < 2; i++)
+                {
+                    SavedHostEntry entry = bookmarks[i];
+                    if (!string.IsNullOrEmpty(_window.ViewSavedTarget) &&
+                        (string.Equals(entry.DisplayLabel, _window.ViewSavedTarget, StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(entry.ShortEndpoint, _window.ViewSavedTarget, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    SavedHostEntry chosen = entry;
+                    rows.Add(new Entry("Recent: " + chosen.DisplayLabel, () => _window.JoinBookmark(chosen), canJoin));
+                    added++;
+                }
+            }
             rows.AddRange(fixedRows);
             return body;
         }

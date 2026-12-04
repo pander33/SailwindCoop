@@ -268,7 +268,18 @@ namespace ProtocolSmoke
                 new BoatPurchaseMsg { SceneIndex = 207, Owned = false },
                 new ModFileRequestMsg { Mod = 2, File = 511 },
                 new ModFileChunkMsg { Mod = 2, File = 511, Index = 77, Data = new byte[] { 1, 2, 3, 250 } },
-                new ModFileEndMsg { Mod = 2, File = 511, Ok = true }
+                new ModFileEndMsg { Mod = 2, File = 511, Ok = true },
+                new PlayerSoundMsg { ActorNetId = 3, Kind = PlayerSoundKind.PipeExhale, Flags = 1, Param = 85 },
+                new PlayerStateMsg
+                {
+                    NetId = 4, Tick = 7777, Frame = CoordFrame.Boat, BoatIndex = 12,
+                    Pos = new UnityEngine.Vector3(1f, 2f, 3f), Rot = new UnityEngine.Quaternion(0f, 0.6f, 0f, 0.8f),
+                    HeadRot = new UnityEngine.Quaternion(0f, 0f, 0f, 1f), Vel = new UnityEngine.Vector3(0f, -1.5f, 0f),
+                    Hands = (byte)(PlayerStateMsg.Sitting | PlayerStateMsg.HandRight | 0x08),
+                    SitFlags = PlayerStateMsg.SitLedge,
+                    HandR = new UnityEngine.Vector3(0.25f, 0.1f, 0.55f),
+                    Emote = 12, EmoteTick = 7500,
+                }
             })
                 CheckPopulatedMessage(msg, failures, ref populated, ref truncated);
 

@@ -1369,6 +1369,7 @@ internal static class Program
                 Assert(Math.Abs(many.Angle) <= 10000f + 200f, "the crank accumulator grew unbounded: " + many.Angle);
                 Assert(Math.Abs(WinchCrank.Fold(many.Angle - 50000f)) < 0.01f, "folding whole turns lost the rotation: " + many.Angle);
             });
+            SocialAndConnectTests.Run(Test, Assert, dir);
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");

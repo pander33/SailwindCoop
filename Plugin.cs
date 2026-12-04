@@ -152,6 +152,14 @@ namespace SailwindCoop
         public readonly ConfigEntry<KeyCode> DiceViewKey;
         public readonly ConfigEntry<bool> KnockdownByItems;
         public readonly ConfigEntry<bool> GiveHintShown;
+        public readonly ConfigEntry<float> CrewSoundsVolume;
+        public readonly ConfigEntry<KeyCode> SitKey;
+        public readonly ConfigEntry<bool> AutoReconnect;
+        public readonly ConfigEntry<int> AutoReconnectAttempts;
+        public readonly ConfigEntry<int> AutoReconnectDelaySec;
+#if !THUNDERSTORE
+        public readonly ConfigEntry<bool> CheckForUpdates;
+#endif
 
         public CoopConfig(ConfigFile c)
         {
@@ -219,6 +227,14 @@ namespace SailwindCoop
             KnockdownByItems = c.Bind("Gameplay", "KnockdownByItems", true, "An item another player throws at you knocks you over: you fall, and Space gets you up. Your own setting: it decides only whether you can be knocked over.");
             GiveHintShown = c.Bind("UI", "GiveHintShown", false, "The one-time on-screen hint about handing money over has been shown. Set to false to see it again.");
             EmoteHintShown = c.Bind("UI", "EmoteHintShown", false, "The one-time on-screen hint about the emote wheel has been shown. Set to false to see it again in the next session.");
+            CrewSoundsVolume = c.Bind("Audio", "CrewSoundsVolume", 0.7f, "Volume multiplier for other players' steps, splashes, and action sounds (0.0 to 1.0).");
+            SitKey = c.Bind("Coop", "SitKey", KeyCode.None, "Optional shortcut key to sit down or stand up (also available in the gesture wheel).");
+            AutoReconnect = c.Bind("Network", "AutoReconnect", true, "Automatically try to reconnect when an active session drops unexpectedly.");
+            AutoReconnectAttempts = c.Bind("Network", "AutoReconnectAttempts", 3, "Maximum automatic reconnect attempts after an unexpected disconnect.");
+            AutoReconnectDelaySec = c.Bind("Network", "AutoReconnectDelaySec", 5, "Seconds to wait between automatic reconnect attempts.");
+#if !THUNDERSTORE
+            CheckForUpdates = c.Bind("Updates", "CheckForUpdates", true, "Check GitHub once on startup to see if a newer release is available.");
+#endif
         }
     }
 }

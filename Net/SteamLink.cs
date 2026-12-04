@@ -115,6 +115,9 @@ namespace SailwindCoop.Net
             if (Ready) Guarded(() => { BlockCore(steamId); return true; }, false);
         }
 
+        /// <summary>Opens the Steam friends overlay so the user can invite friends.</summary>
+        public static bool OpenFriendsOverlay() => Ready && Guarded(OpenFriendsOverlayCore, false);
+
         private static readonly Func<bool> _failureIsFinal = FailureIsFinalCore;
         private static readonly Func<ulong> _takeJoinRequest = TakeJoinRequestCore;
         private static readonly Func<string> _takeFailure = TakeFailureCore;
@@ -183,6 +186,7 @@ namespace SailwindCoop.Net
         [MethodImpl(MethodImplOptions.NoInlining)] private static void AdvertiseCore(bool open) => SteamNative.Advertise(open);
         [MethodImpl(MethodImplOptions.NoInlining)] private static void BlockCore(ulong id) => SteamNative.Block(id);
         [MethodImpl(MethodImplOptions.NoInlining)] private static void ShutdownCore() => SteamNative.Shutdown();
+        [MethodImpl(MethodImplOptions.NoInlining)] private static bool OpenFriendsOverlayCore() => SteamNative.OpenFriendsOverlay();
     }
 
     /// <summary>Everything that names a Steamworks type. Reached only through <see cref="SteamLink"/>.</summary>
@@ -373,6 +377,12 @@ namespace SailwindCoop.Net
             // The session is closed late for the same reason as in Close: the kick message is still queued.
             _closing.Add(id);
             _closingSince.Restart();
+        }
+
+        public static bool OpenFriendsOverlay()
+        {
+            SteamFriends.OpenOverlay("friends");
+            return true;
         }
 
         public static void Shutdown()

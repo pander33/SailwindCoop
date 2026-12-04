@@ -80,6 +80,19 @@ namespace SailwindCoop.Runtime
         private string _viewSavedTarget = "";
         // Games heard on the local network, snapshotted for the layout: each one is a row with a button.
         private LanHost[] _viewLanHosts = new LanHost[0];
+        private SavedHostEntry[] _viewBookmarks = new SavedHostEntry[0];
+        private bool _viewReconnectActive;
+        private int _viewReconnectAttempt;
+        private int _viewReconnectMax;
+        private int _viewReconnectSecs;
+        private string _viewReconnectLabel = "";
+        private ConnectionHint _viewFailureHint;
+        private float _viewCrewVolume;
+        private bool _viewAutoReconnect;
+#if !THUNDERSTORE
+        private string _viewUpdateVersion = "";
+        private string _viewUpdateUrl = "";
+#endif
 
         /// <summary>The join screen of the LAN tab is on screen: only then is the network asked.</summary>
         public bool WantsLanSearch => (_visible || PageWantsLanSearch) && _mode == Mode.Offline && !_steamModeWanted &&
@@ -308,6 +321,18 @@ namespace SailwindCoop.Runtime
                       "Mods from the host are installed. Quit and start the game again (" + Plugin.Cfg.MenuKey.Value +
                       " for details).", _alertText);
         }
+
+        private void DrawUpdateBanner()
+        {
+            GUILayout.BeginVertical(_card);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Update available: v" + _viewUpdateVersion, _notice);
+            GUILayout.FlexibleSpace();
+            if (_viewUpdateUrl.Length > 0 && GUILayout.Button("Open GitHub", _smallButton, GUILayout.Width(100f), GUILayout.Height(22f)))
+                Application.OpenURL(_viewUpdateUrl);
+            GUILayout.EndHorizontal();
+            GUILayout.EndVertical();
+        }
 #endif
 
         private void Snapshot()
@@ -344,6 +369,42 @@ namespace SailwindCoop.Runtime
             _viewJoinFailure = _coop.JoinFailure ?? "";
             _viewSavedTarget = SavedTargetLabel();
             _viewLanHosts = _coop.LanSearch.Running ? _coop.LanSearch.Hosts : new LanHost[0];
+            _viewBookmarks = _coop.Bookmarks != null ? _coop.Bookmarks.Snapshot() : new SavedHostEntry[0];
+            _viewReconnectActive = _coop.Reconnect != null && _coop.Reconnect.Active;
+            if (_viewReconnectActive)
+            {
+                _viewReconnectAttempt = _coop.Reconnect.Attempt;
+                _viewReconnectMax = _coop.Reconnect.MaxAttempts;
+                _viewReconnectSecs = _coop.Reconnect.SecondsRemaining(Time.unscaledTime);
+                _viewReconnectLabel = _coop.Reconnect.Target?.Label ?? "";
+            }
+            else
+            {
+                _viewReconnectAttempt = _viewReconnectMax = _viewReconnectSecs = 0;
+                _viewReconnectLabel = "";
+            }
+            if (_mode == Mode.Offline && _viewJoinFailure.Length > 0)
+            {
+                JoinTarget ft = _coop.FailedJoinTarget;
+                int hintPort = ft != null ? ft.Port : (int.TryParse(_port, out int fp) ? fp : Plugin.Cfg.Port.Value);
+                _viewFailureHint = ConnectionHints.Explain(
+                    ft != null ? ft.Transport : (_steamMode ? JoinTransport.Steam : JoinTransport.Lan),
+                    ft != null ? ft.Address : _joinIp,
+                    hintPort,
+                    _viewJoinFailure,
+                    _net.LastDisconnectReason,
+                    _steamReady || _steamMode);
+            }
+            else
+            {
+                _viewFailureHint = default(ConnectionHint);
+            }
+            _viewCrewVolume = Plugin.Cfg.CrewSoundsVolume.Value;
+            _viewAutoReconnect = Plugin.Cfg.AutoReconnect.Value;
+#if !THUNDERSTORE
+            _viewUpdateVersion = UpdateChecker.HasUpdate ? (UpdateChecker.LatestVersion ?? "") : "";
+            _viewUpdateUrl = UpdateChecker.ReleaseUrl ?? "";
+#endif
             RefreshHostAddresses();
             _viewInWorld = GameState.playing && !GameState.currentlyLoading;
             _viewAdvanced = _technicalSettingsOpen;
@@ -382,6 +443,11 @@ namespace SailwindCoop.Runtime
             {
                 DrawRestartBanner();
                 GUILayout.Space(8f);
+            }
+            if (_viewUpdateVersion.Length > 0)
+            {
+                DrawUpdateBanner();
+                GUILayout.Space(6f);
             }
 #endif
             DrawSession();
@@ -426,6 +492,12 @@ namespace SailwindCoop.Runtime
             if (_mode == Mode.Offline && _viewJoinFailure.Length > 0)
             {
                 DrawConnectionFailure();
+                GUILayout.EndVertical();
+                return;
+            }
+            if (_mode == Mode.Offline && _viewReconnectActive)
+            {
+                DrawAutoReconnect();
                 GUILayout.EndVertical();
                 return;
             }
@@ -479,6 +551,8 @@ namespace SailwindCoop.Runtime
                 if (GUILayout.Button("Join again: " + _viewSavedTarget, _button, GUILayout.Height(ButtonHeight))) JoinSavedTarget();
                 GUI.enabled = true;
             }
+            if (_viewBookmarks.Length > 0)
+                DrawBookmarks(canJoin);
 
             if (_steamMode && !_steamReady)
             {
@@ -645,6 +719,13 @@ namespace SailwindCoop.Runtime
             if (_hostingOverSteam)
             {
                 DrawSteamSelf();
+                GUILayout.BeginHorizontal();
+                GUILayout.FlexibleSpace();
+                if (GUILayout.Button("Steam friends", _smallButton, GUILayout.Width(110f), GUILayout.Height(22f)))
+                {
+                    if (!SteamLink.OpenFriendsOverlay()) _status = "Steam overlay is unavailable";
+                }
+                GUILayout.EndHorizontal();
                 DrawSteamAdmission();
             }
             else
@@ -721,6 +802,8 @@ namespace SailwindCoop.Runtime
             GUILayout.Label("COULD NOT JOIN", _caption);
             GUILayout.Label(_viewJoinFailure, _error);
             GUILayout.Label("Host: " + _coop.JoinDestination, _muted);
+            if (!string.IsNullOrEmpty(_viewFailureHint.Text))
+                GUILayout.Label(_viewFailureHint.Text, _notice);
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Back", _button, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
             {
@@ -729,10 +812,61 @@ namespace SailwindCoop.Runtime
             }
             if (GUILayout.Button("Retry", _primaryButton, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight))) _coop.RetryJoin();
             GUILayout.EndHorizontal();
+            if (_viewFailureHint.SuggestSteam &&
+                GUILayout.Button("Switch to Steam", _button, GUILayout.Height(ButtonHeight)))
+            {
+                _coop.DismissJoinFailure();
+                SetSteamMode(true);
+                _status = "Switched to Steam mode";
+            }
             if (GUILayout.Button("Technical details (show)", _ghostButton, GUILayout.Height(24f))) _technicalSettingsOpen = !_technicalSettingsOpen;
             if (_viewAdvanced)
                 GUILayout.Label("State: " + _net.State + "    Transport: " + (_net.OverSteam ? "Steam" : "LAN") +
                                 "    Host: " + _net.HostLabel + "    Detail: " + _net.LastDisconnectReason, _muted);
+        }
+
+        private void DrawAutoReconnect()
+        {
+            GUILayout.Label("RECONNECTING", _caption);
+            GUILayout.Label("Connection lost. Reconnecting to " + _viewReconnectLabel + " in " +
+                            _viewReconnectSecs + "s (attempt " + (_viewReconnectAttempt + 1) + "/" + _viewReconnectMax + ")...", _text);
+            GUILayout.Space(4f);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Cancel", _dangerButton, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
+            {
+                _coop.CancelReconnect();
+                _status = "Reconnect cancelled";
+            }
+            if (GUILayout.Button("Reconnect now", _primaryButton, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
+            {
+                _coop.TriggerReconnectNow();
+            }
+            GUILayout.EndHorizontal();
+        }
+
+        private void DrawBookmarks(bool canJoin)
+        {
+            GUILayout.Space(4f);
+            GUILayout.Label("RECENT & FAVORITES", _caption);
+            for (int i = 0; i < _viewBookmarks.Length; i++)
+            {
+                SavedHostEntry entry = _viewBookmarks[i];
+                GUILayout.BeginHorizontal(i % 2 == 0 ? _rowAlt : _row);
+                if (GUILayout.Button(entry.Pinned ? "*" : "o", entry.Pinned ? _primaryButton : _smallButton,
+                                     GUILayout.Width(24f), GUILayout.Height(22f)))
+                {
+                    _coop.Bookmarks.TogglePin(entry.Transport, entry.Address, entry.Port, _coop.BookmarksPath);
+                }
+                GUILayout.Label(entry.DisplayLabel, _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true), GUILayout.Height(22f));
+                GUI.enabled = canJoin;
+                if (GUILayout.Button("Join", _smallButton, GUILayout.Width(54f), GUILayout.Height(22f)))
+                    JoinBookmark(entry);
+                GUI.enabled = true;
+                if (GUILayout.Button("x", _ghostButton, GUILayout.Width(24f), GUILayout.Height(22f)))
+                    _coop.Bookmarks.Remove(entry.Transport, entry.Address, entry.Port, _coop.BookmarksPath);
+                GUILayout.EndHorizontal();
+            }
+            GUILayout.Space(4f);
         }
 
         private void DrawModsPrompt()
@@ -901,6 +1035,26 @@ namespace SailwindCoop.Runtime
             GUILayout.EndVertical();
 
             GUILayout.BeginVertical(_card);
+            GUILayout.Label("AUDIO & CONNECTION", _caption);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Crew sounds", _text, GUILayout.Width(104f));
+            float nextVol = GUILayout.HorizontalSlider(_viewCrewVolume, 0f, 1f, GUILayout.ExpandWidth(true));
+            float stepped = Mathf.Round(nextVol * 20f) / 20f;
+            if (Mathf.Abs(stepped - _viewCrewVolume) >= 0.025f)
+                Plugin.Cfg.CrewSoundsVolume.Value = stepped;
+            GUILayout.Label(Mathf.RoundToInt(_viewCrewVolume * 100f) + "%", _muted, GUILayout.Width(40f));
+            GUILayout.EndHorizontal();
+            GUILayout.Space(3f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Auto-reconnect", _text, GUILayout.Width(104f));
+            if (GUILayout.Button(_viewAutoReconnect ? "ON" : "off", _viewAutoReconnect ? _tabOn : _tab,
+                                 GUILayout.Width(72f), GUILayout.Height(24f)))
+                Plugin.Cfg.AutoReconnect.Value = !_viewAutoReconnect;
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            GUILayout.EndVertical();
+
+            GUILayout.BeginVertical(_card);
             GUILayout.BeginHorizontal();
             GUILayout.Label("MODS", _caption);
             GUILayout.FlexibleSpace();
@@ -1028,6 +1182,7 @@ namespace SailwindCoop.Runtime
         internal string ViewSavedTarget => _viewSavedTarget;
         internal string ViewHostAddress => _viewHostAddress;
         internal LanHost[] ViewLanHosts => _viewLanHosts;
+        internal SavedHostEntry[] ViewBookmarks => _viewBookmarks;
         internal bool ViewSharedWallet => _sharedWallet;
         internal bool SteamMode => _steamMode;
         internal bool SteamReady => _steamReady;
@@ -1047,6 +1202,30 @@ namespace SailwindCoop.Runtime
         internal void JoinFromField() => Join();
         internal void JoinLan(LanHost host) => JoinLanHost(host);
         internal void JoinSaved() => JoinSavedTarget();
+        internal void JoinBookmark(SavedHostEntry entry)
+        {
+            if (entry == null) return;
+            ApplyPlayerName(_playerName);
+            JoinTarget target = entry.ToTarget(_net.PlayerName);
+            if (target.Transport == JoinTransport.Steam)
+            {
+                _steamJoinId = target.Address;
+                _steamModeWanted = true;
+                Plugin.Cfg.UseSteam.Value = true;
+                Plugin.Cfg.SteamJoinId.Value = target.Address;
+            }
+            else
+            {
+                bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
+                _joinIp = ownPort ? target.Address : JoinPreferences.FormatEndpoint(target.Address, target.Port);
+                _steamModeWanted = false;
+                Plugin.Cfg.UseSteam.Value = false;
+                Plugin.Cfg.JoinIp.Value = _joinIp;
+            }
+            _coop.JoinTargetDirect(target);
+            _status = "Joining " + target.Label;
+        }
+
         internal void HostWorld() => StartHost();
         internal void UseSteam(bool steam) => SetSteamMode(steam);
         internal void FriendsOnly(bool friendsOnly) => SetSteamFriendsOnly(friendsOnly);

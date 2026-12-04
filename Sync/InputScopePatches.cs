@@ -92,7 +92,7 @@ namespace SailwindCoop.Sync
                     sticky.UnStickyClick();
                     var coop = CoopBehaviour.Instance;
                     bool frozen = coop?.HostPause?.Frozen == true;
-                    if (frozen || coop?.Knockdown?.Down == true)
+                    if (frozen || coop?.Knockdown?.Down == true || coop?.Sit?.Sitting == true)
                     {
                         if (frozen) coop.HostPause.RestoreControlWhenReady();
                         Refs.SetPlayerControl(false);

@@ -182,25 +182,38 @@ namespace SailwindCoop.Sync
         private const float MaxOwnGain = 0.5f;
 
         private readonly StepCadence _cadence = new StepCadence();
+        private readonly SplashDetector _splash = new SplashDetector();
         private AudioSource _steps, _swim;
         private bool _failed;
 
-        public void Tick(Transform avatar, byte hands, float speed, float dt)
+        public void Tick(Transform avatar, byte hands, float speed, float verticalVel, float dt, AvatarActionAudio actionAudio = null)
         {
             if (_failed || avatar == null) return;
             try
             {
                 if (!StepSounds.Ready()) return;
 
+                float crewScale = Mathf.Clamp01(Plugin.Cfg.CrewSoundsVolume.Value) / CrewVolume;
                 StepGround ground = StepSignal.Ground(hands);
                 if (_cadence.Advance(ground, speed, dt, StepSounds.StepLength, StepSounds.MaxSpeed))
                 {
                     AudioClip clip = StepSounds.Pick(ground);
-                    if (clip != null)
+                    if (clip != null && crewScale > 0.001f)
                     {
                         if (_steps == null) _steps = Source(avatar, "CoopSteps", StepSounds.StepTemplate, false);
-                        if (_steps.isActiveAndEnabled) _steps.PlayOneShot(clip);
+                        if (_steps.isActiveAndEnabled && StepSounds.StepTemplate != null)
+                        {
+                            float own = Mathf.Min(StepSounds.OwnStepGain(), MaxOwnGain);
+                            _steps.volume = StepSounds.StepTemplate.volume * own * Mathf.Clamp01(Plugin.Cfg.CrewSoundsVolume.Value);
+                            _steps.PlayOneShot(clip);
+                        }
                     }
+                }
+
+                if (_splash.Advance(StepSignal.Swims(hands), ground, verticalVel, dt, out float splashIntensity) &&
+                    actionAudio != null && crewScale > 0.001f)
+                {
+                    actionAudio.PlaySplash(avatar, splashIntensity);
                 }
 
                 TickSwim(avatar, StepSignal.Swims(hands) ? speed : 0f, dt);
@@ -225,7 +238,7 @@ namespace SailwindCoop.Sync
                 _swim.volume = 0f;
             }
 
-            _swim.volume = Mathf.Lerp(_swim.volume, Mathf.Clamp01(speed * StepSounds.SwimVolume) * MaxOwnGain * CrewVolume, dt * 2.5f);
+            _swim.volume = Mathf.Lerp(_swim.volume, Mathf.Clamp01(speed * StepSounds.SwimVolume) * MaxOwnGain * Mathf.Clamp01(Plugin.Cfg.CrewSoundsVolume.Value), dt * 2.5f);
             if (_swim.volume <= 0.01f) { if (_swim.isPlaying) _swim.Stop(); }
             else if (!_swim.isPlaying && _swim.isActiveAndEnabled) _swim.Play();
         }

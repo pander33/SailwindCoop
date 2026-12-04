@@ -47,6 +47,11 @@ namespace SailwindCoop.Runtime
         public OfficeStateSync Offices { get; private set; }
         public DiceSync Dice { get; private set; }
         public PlayerKnockdown Knockdown { get; private set; }
+        public PlayerActionSoundSync PlayerSounds { get; private set; }
+        public PlayerSit Sit { get; private set; }
+        internal HostBookmarks Bookmarks { get; private set; }
+        internal AutoReconnectController Reconnect { get; private set; }
+        internal string BookmarksPath => System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop.hosts.txt");
         public ShipyardSync Shipyard { get; private set; }
         public SaveTransferSync SaveTransfer { get; private set; }
         public ModSync Mods { get; private set; }
@@ -225,6 +230,14 @@ namespace SailwindCoop.Runtime
             Net.PlayerGuid = CoopIdentity.Load(System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop")).ToString("N");
             Dice = new DiceSync(Net) { AllowStakes = Plugin.Cfg.DiceStakes.Value };
             Knockdown = new PlayerKnockdown(Net) { Enabled = Plugin.Cfg.KnockdownByItems.Value };
+            PlayerSounds = new PlayerActionSoundSync(Net);
+            Sit = new PlayerSit();
+            Bookmarks = new HostBookmarks();
+            Bookmarks.Load(BookmarksPath);
+            Reconnect = new AutoReconnectController();
+#if !THUNDERSTORE
+            UpdateChecker.StartIfEnabled(Plugin.Cfg.CheckForUpdates.Value, Plugin.Version);
+#endif
 
             Boats = new BoatSync(Net)
             {
@@ -347,6 +360,8 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Dice save lifecycle", () => DiceSavePatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Sleep", () => SleepPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Needs FPS", () => NeedsFrameRatePatches.Apply(_harmony), patchFault);
+            PatchHealth.Install("Player sounds", () => PlayerSoundPatches.Apply(_harmony), patchFault);
+            PatchHealth.Install("Player sit", () => PlayerSitPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Crew music", () => CrewMusic.Apply(_harmony), patchFault);
             PatchHealth.Install("HooksHangMore", () => { HooksHangMoreCompat.Init(); HooksHangMoreCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("Sail Damage", () => { SailDamageCompat.Init(); SailDamageCompat.ApplyPatches(_harmony); }, patchFault);
@@ -596,6 +611,8 @@ namespace SailwindCoop.Runtime
                 // Teleport and knockdown settle before the local pose is sent in LateUpdate.
                 new SyncStep("Teleport.Tick", () => Teleport.Tick()),
                 new SyncStep("Knockdown.Tick", () => Knockdown.Tick()),
+                new SyncStep("Sit.Tick", () => Sit.Tick()),
+                new SyncStep("PlayerSounds.Tick", () => PlayerSounds.Tick()),
                 // After the avatars are placed: the belt copies hang at their hips.
                 new SyncStep("Belts.Tick", () => Belts.Tick(_dt)),
                 new SyncStep("Dice.Tick", () => Dice.Tick()),
@@ -633,6 +650,7 @@ namespace SailwindCoop.Runtime
                 bool emotesAllowed = EmoteWheelAllowed();
                 EmoteId picked = _emoteWheel.Update(Plugin.Cfg.EmoteKey.Value, emotesAllowed);
                 if (picked == EmoteId.DiceTable) Dice.Input.BeginPlacement();
+                else if (picked == EmoteId.Sit) Sit.Toggle();
                 else if (picked != EmoteId.None) Players.StartEmote(picked);
 
                 // Подсказка о колесе — один раз за всё время, в первой сессии, где колесо доступно.
@@ -739,6 +757,7 @@ namespace SailwindCoop.Runtime
             {
                 bool joining = _activeJoinTarget != null;
                 _activeJoinTarget = null;
+                Reconnect.Cancel();
                 TeardownSession("shared-prefab-missing", saveClientProfile: true);
                 if (joining) JoinFailure = prefabProblem;
                 Notice(prefabProblem + " Disconnected from co-op.");
@@ -752,18 +771,39 @@ namespace SailwindCoop.Runtime
                 _retryJoinTarget = null;
                 _sessionJoinTarget = joined;
                 JoinFailure = "";
+                Reconnect.Cancel();
                 if (_menuUI != null) _menuUI.Visible = false;
                 SaveSuccessfulJoin(joined);
+                Bookmarks.RecordSuccess(joined, ResolveHostDisplayName(joined), System.DateTimeOffset.UtcNow.ToUnixTimeSeconds(), BookmarksPath);
             }
             if (_activeJoinTarget != null && (Net.State == LinkState.Failed || Net.State == LinkState.Rejected))
             {
                 string reason = !string.IsNullOrEmpty(Net.LastError) ? Net.LastError
                     : !string.IsNullOrEmpty(Net.LastDisconnectReason) ? Net.LastDisconnectReason
                     : "The connection ended before your world was ready.";
+                bool rejected = Net.State == LinkState.Rejected;
                 _activeJoinTarget = null;
                 TeardownSession("join-failed", saveClientProfile: false);
-                JoinFailure = reason;
-                if (_menuUI != null) _menuUI.Visible = true;
+                if (!rejected && Reconnect.Active && Reconnect.OnAttemptFailed(Time.unscaledTime))
+                {
+                    JoinFailure = "";
+                    Notice("Reconnect attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + " failed. Retrying...");
+                }
+                else
+                {
+                    Reconnect.Cancel();
+                    JoinFailure = reason;
+                    if (_menuUI != null) _menuUI.Visible = true;
+                }
+            }
+
+            if (Reconnect.Active && Net.Role == Role.None && !_leavingWorld && !_waitingForOwnSave &&
+                _pendingWorldJoin == null && !GameState.currentlyLoading)
+            {
+                if (GameState.playing && !_inHostWorldCopy)
+                    Reconnect.Cancel();
+                else if (Reconnect.Tick(Time.unscaledTime, out JoinTarget reconnectTarget))
+                    StartReconnectAttempt(reconnectTarget);
             }
 
             // The host's world was not received or not loaded: the link is up, but this attempt has
@@ -781,6 +821,7 @@ namespace SailwindCoop.Runtime
                     _transferFailedAt = -1f;
                     Plugin.Logger.LogWarning("[Coop] Join stopped: the host's world was not received or loaded");
                     TeardownSession("join-failed", saveClientProfile: true);
+                    Reconnect.Cancel();
                     JoinFailure = reason;
                     if (_menuUI != null) _menuUI.Visible = true;
                 }
@@ -816,15 +857,29 @@ namespace SailwindCoop.Runtime
             if (Net.State != LinkState.Failed && Net.State != LinkState.Rejected) return;
             if (_activeJoinTarget != null || JoinFailure.Length > 0) return;
 
-            string host = _sessionJoinTarget != null ? _sessionJoinTarget.Label : Net.HostLabel;
+            JoinTarget lostTarget = _sessionJoinTarget;
+            bool rejected = Net.State == LinkState.Rejected;
+            string discReason = Net.LastDisconnectReason ?? "";
+            string host = lostTarget != null ? lostTarget.Label : Net.HostLabel;
             string detail = Net.LastError ?? "";
             string reason =
-                !string.IsNullOrEmpty(Net.LastDisconnectReason) ? Net.LastDisconnectReason
+                !string.IsNullOrEmpty(discReason) ? discReason
                 : detail.IndexOf("RemoteConnectionClose", System.StringComparison.OrdinalIgnoreCase) >= 0 ? "the host closed the session"
                 : detail.IndexOf("Timeout", System.StringComparison.OrdinalIgnoreCase) >= 0 ? "the connection to the host was lost"
                 : detail.Length > 0 ? detail : "the connection ended";
             Plugin.Logger.LogWarning("[Coop] Session lost (" + Net.State + "): " + detail);
             TeardownSession("session-lost", saveClientProfile: true);
+
+            if (lostTarget != null && AutoReconnectController.ShouldAutoReconnect(
+                Plugin.Cfg.AutoReconnect.Value, true, false, rejected, discReason, detail))
+            {
+                Reconnect.Arm(lostTarget, Plugin.Cfg.AutoReconnectAttempts.Value, Plugin.Cfg.AutoReconnectDelaySec.Value, Time.unscaledTime);
+                string reconnectText = "Connection to " + host + " lost. Reconnecting automatically...";
+                Notice(reconnectText);
+                _notifications?.Add(reconnectText, 8f);
+                if (_menuUI != null) _menuUI.Visible = true;
+                return;
+            }
 
             string text = "Session" + (string.IsNullOrEmpty(host) ? "" : " with " + host) + " ended: " + reason + ".";
             Notice(text + (_inHostWorldCopy && GameState.playing
@@ -832,6 +887,18 @@ namespace SailwindCoop.Runtime
                 : ""));
             _notifications?.Add(text, 12f);
             if (_menuUI != null) _menuUI.Visible = true;
+        }
+
+        private string ResolveHostDisplayName(JoinTarget target)
+        {
+            foreach (var member in Net.RosterSnapshot)
+                if (member.IsHost && !string.IsNullOrWhiteSpace(member.Name)) return member.Name.Trim();
+            if (target != null && target.Transport == JoinTransport.Steam && ulong.TryParse(target.Address, out ulong sid))
+            {
+                string steamName = SteamLink.NameOf(sid);
+                if (!string.IsNullOrWhiteSpace(steamName)) return steamName.Trim();
+            }
+            return target != null ? (target.HostName ?? "") : "";
         }
 
         private static void SaveSuccessfulJoin(JoinTarget target)
@@ -1157,6 +1224,9 @@ namespace SailwindCoop.Runtime
                     break;
                 case MsgType.AvatarChange:
                     HandleAvatarChange((AvatarChangeMsg)msg, fromPeer);
+                    break;
+                case MsgType.PlayerSound:
+                    PlayerSounds.OnMessage((PlayerSoundMsg)msg, fromPeer);
                     break;
                 case MsgType.SaveSnapshotBegin:
                     SaveTransfer.OnBegin((SaveSnapshotBeginMsg)msg);
@@ -1535,6 +1605,8 @@ namespace SailwindCoop.Runtime
             FinancedCargo?.Clear();
             Offices?.Clear();
             Sleep?.Clear();
+            Sit?.Clear();
+            PlayerSounds?.Clear();
             Shop?.Clear();
             WindTotem?.Clear();
             Interactions?.Clear();
@@ -1658,6 +1730,7 @@ namespace SailwindCoop.Runtime
         public void StartHostSession(int port, bool steam = false)
         {
             if (SessionBlocked()) return;
+            Reconnect.Cancel();
             if (!GameState.playing || GameState.currentlyLoading)
             {
                 Notice("Load a save or start a new game, then open a co-op session.");
@@ -1684,10 +1757,13 @@ namespace SailwindCoop.Runtime
             NoticeFaultedPatchSets();
         }
 
+        internal JoinTarget FailedJoinTarget => _retryJoinTarget;
+
         public void StartClientSession(string ip, int port)
         {
             if (!JoinPreferences.TryParseLan(ip, port.ToString(), Net.PlayerName, out JoinTarget target)) { Notice("Invalid LAN address or port."); return; }
             if (SessionBlocked() || RestartPending()) return;
+            Reconnect.Cancel();
             if (AlreadyJoining(target)) return;
             if (RequestWorldJoin(() => StartClientSession(ip, port), target)) return;
             BeginJoinAttempt(target);
@@ -1701,6 +1777,86 @@ namespace SailwindCoop.Runtime
                 return;
             }
             NoticeFaultedPatchSets();
+        }
+
+        internal void JoinTargetDirect(JoinTarget target)
+        {
+            if (target == null) return;
+            Reconnect.Cancel();
+            if (target.Transport == JoinTransport.Steam)
+            {
+                if (!SteamLink.EnsureReady())
+                {
+                    Notice("Cannot join through Steam: " + SteamLink.Error);
+                    return;
+                }
+                if (ulong.TryParse(target.Address, out ulong steamId))
+                    StartSteamClientSession(steamId);
+            }
+            else
+            {
+                StartClientSession(target.Address, target.Port);
+            }
+        }
+
+        internal void TriggerReconnectNow()
+        {
+            if (!Reconnect.Active) return;
+            Reconnect.TriggerNow(Time.unscaledTime);
+        }
+
+        internal void CancelReconnect()
+        {
+            if (!Reconnect.Active && _activeJoinTarget == null) return;
+            Reconnect.Cancel();
+            if (_activeJoinTarget != null) DisconnectSession("reconnect-cancelled");
+            else ClearNotice();
+        }
+
+        private void StartReconnectAttempt(JoinTarget target)
+        {
+            if (target == null || SessionBlocked() || RestartPending())
+            {
+                Reconnect.Cancel();
+                return;
+            }
+            if (GameState.playing && !_inHostWorldCopy && !GameState.currentlyLoading && !_leavingWorld)
+            {
+                Reconnect.Cancel();
+                return;
+            }
+            if (GameState.playing && _inHostWorldCopy)
+            {
+                BeginWorldJoin(() => ConnectReconnectDirect(target));
+                return;
+            }
+            ConnectReconnectDirect(target);
+        }
+
+        private void ConnectReconnectDirect(JoinTarget target)
+        {
+            if (!Reconnect.Active || target == null) return;
+            if (target.Transport == JoinTransport.Steam)
+            {
+                if (!SteamLink.EnsureReady() || !ulong.TryParse(target.Address, out ulong hostId))
+                {
+                    _retryJoinTarget = target;
+                    FailJoinAttempt("Cannot join through Steam: " + SteamLink.Error);
+                    return;
+                }
+                BeginJoinAttempt(target);
+                Plugin.Logger.LogInfo("[Coop] Auto-reconnecting over Steam to " + hostId + " (attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + ")");
+                Net.StartSteamClient(hostId);
+                return;
+            }
+            BeginJoinAttempt(target);
+            Plugin.Logger.LogInfo("[Coop] Auto-reconnecting to " + target.Label + " (attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + ")");
+            try { Net.StartClient(target.Address, target.Port); }
+            catch (System.Exception e)
+            {
+                Plugin.Logger.LogWarning("[Coop] Reconnect attempt not started: " + e.Message);
+                FailJoinAttempt("Could not reach " + target.Label + ": " + e.Message);
+            }
         }
 
         /// <summary>A join asked for while one is running. The same host again is a repeated click or
@@ -1735,6 +1891,13 @@ namespace SailwindCoop.Runtime
         {
             _activeJoinTarget = null;
             TeardownSession("join-failed", saveClientProfile: true);
+            if (Reconnect.Active && Reconnect.OnAttemptFailed(Time.unscaledTime))
+            {
+                JoinFailure = "";
+                Notice("Reconnect attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + " failed. Retrying...");
+                return;
+            }
+            Reconnect.Cancel();
             JoinFailure = reason;
             if (_menuUI != null) _menuUI.Visible = true;
         }
@@ -1843,6 +2006,7 @@ namespace SailwindCoop.Runtime
         {
             if (hostSteamId == 0UL) { Notice("Invalid Steam host ID."); return; }
             if (SessionBlocked() || RestartPending()) return;
+            Reconnect.Cancel();
             var target = new JoinTarget(JoinTransport.Steam, hostSteamId.ToString(), 0, Net.PlayerName, SteamLink.NameOf(hostSteamId));
             if (AlreadyJoining(target)) return;
             if (RequestWorldJoin(() => StartSteamClientSession(hostSteamId), target)) return;
@@ -1922,6 +2086,7 @@ namespace SailwindCoop.Runtime
         {
             if (!Guarded("Leaving the world", PrepareToLeaveWorld))
             {
+                Reconnect.Cancel();
                 _leavingWorld = false;
                 GameMenuPause.ReturnToSolo();
                 yield break;
@@ -1931,6 +2096,7 @@ namespace SailwindCoop.Runtime
 
             if (!Guarded("Returning to the title screen", ReloadGameScenes))
             {
+                Reconnect.Cancel();
                 _leavingWorld = false;
                 GameMenuPause.ReturnToSolo();
                 yield break;
@@ -1945,6 +2111,7 @@ namespace SailwindCoop.Runtime
             _leavingWorld = false;
             if (!title)
             {
+                Reconnect.Cancel();
                 Notice("Could not return to the title screen. Restart the game, then join.");
                 Plugin.Logger.LogError("[Coop] The title screen did not appear within 90 s after leaving the world");
                 yield break;
@@ -2089,6 +2256,7 @@ namespace SailwindCoop.Runtime
             _menuUI?.WorldLeft();
             Dice.WorldChanging();
             Knockdown.Clear();
+            Sit?.Clear();
             // With playing cleared, the old scene's island loaders would start loading their islands
             // in this frame's LateUpdate and be destroyed before counting those loads off, leaving
             // GameState.loadingScenes above zero for good. The game's recovery (passed out, the
@@ -2137,6 +2305,7 @@ namespace SailwindCoop.Runtime
 
         public void DisconnectSession(string reason)
         {
+            if (reason != "retry") Reconnect.Cancel();
             _activeJoinTarget = null;
             JoinFailure = "";
             Plugin.Logger.LogInfo("[Coop] Disconnect via UI: " + reason);
@@ -2159,6 +2328,8 @@ namespace SailwindCoop.Runtime
             Net.Stop();
             Dice.Clear();
             Knockdown.Clear();
+            Sit?.Clear();
+            PlayerSounds?.Clear();
             _notifications?.Clear();
             Shipyard.Clear();
             Missions.Clear();

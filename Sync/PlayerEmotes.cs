@@ -18,6 +18,9 @@ namespace SailwindCoop.Sync
         Offer = 9,
         /// <summary>Сектор колеса «поставить столик для костей». Действие локальное, по сети не передаётся.</summary>
         DiceTable = 10,
+        /// <summary>Сектор колеса «сесть / встать». Действие локальное, поза передаётся через PlayerStateMsg.Sitting.</summary>
+        Sit = 11,
+        Cheers = 12,
     }
 
     /// <summary>Цели рук жеста в один момент времени.</summary>
@@ -39,7 +42,8 @@ namespace SailwindCoop.Sync
         public static readonly EmoteId[] Wheel =
         {
             EmoteId.Wave, EmoteId.LandHo, EmoteId.Point, EmoteId.ComeHere,
-            EmoteId.Clap, EmoteId.Shrug, EmoteId.Salute, EmoteId.Hooray, EmoteId.DiceTable,
+            EmoteId.Clap, EmoteId.Shrug, EmoteId.Salute, EmoteId.Hooray,
+            EmoteId.Cheers, EmoteId.Sit, EmoteId.DiceTable,
         };
 
         public static string Label(EmoteId id)
@@ -54,6 +58,8 @@ namespace SailwindCoop.Sync
                 case EmoteId.Shrug: return "Shrug";
                 case EmoteId.Hooray: return "Hooray";
                 case EmoteId.Point: return "Point";
+                case EmoteId.Cheers: return "Cheers!";
+                case EmoteId.Sit: return "Sit";
                 case EmoteId.DiceTable: return "Dice table";
                 default: return "";
             }
@@ -72,6 +78,7 @@ namespace SailwindCoop.Sync
                 case EmoteId.Shrug: return 1.6f;
                 case EmoteId.Hooray: return 2.4f;
                 case EmoteId.Point: return 2.5f;
+                case EmoteId.Cheers: return 2.2f;
                 // Держится, пока его не снимет отправитель; предел — на случай потерянного снятия.
                 case EmoteId.Offer: return 120f;
                 default: return 0f;
@@ -112,6 +119,15 @@ namespace SailwindCoop.Sync
                     pose.Right = true;
                     pose.RightArm = new Vector3(0.04f, -0.06f + 0.02f * Mathf.Sin(t * 2.5f), 0.82f);
                     return true;
+
+                case EmoteId.Cheers:
+                {
+                    float raise = Mathf.Clamp01(t / 0.35f) * Mathf.Clamp01((2.2f - t) / 0.35f);
+                    float clink = Mathf.Exp(-Mathf.Pow((t - 0.55f) / 0.12f, 2f));
+                    pose.Right = true;
+                    pose.RightArm = new Vector3(0.10f - 0.06f * clink, 0.22f * raise + 0.14f * clink, 0.58f + 0.24f * clink);
+                    return true;
+                }
 
                 case EmoteId.Salute:
                     pose.Right = true;

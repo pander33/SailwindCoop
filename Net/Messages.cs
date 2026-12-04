@@ -150,6 +150,7 @@ namespace SailwindCoop.Net
         SeaLife = 155,
         TradePurchase = 156,
         EconomicEventsState = 157,
+        PlayerSound = 158,      // player -> host -> observers : avatar action sound (eat, drink, pipe, clink, clap)
     }
 
     /// <summary>Which shop transaction a <see cref="ShopRequestMsg"/> asks the host to perform.</summary>
@@ -404,6 +405,9 @@ namespace SailwindCoop.Net
         // кадре позы игрока: койка неподвижна, а игрок в ней вертит головой. Пишутся в пакет
         // только при этом бите.
         public const byte Lying = 4;
+        public const byte Sitting = 0x80;   // bit 7 free; bits 3-6 belong to StepSignal
+        public const byte SitLedge = 1;
+        public byte SitFlags;
         public Vector3 LieHead;
         public Vector3 LieDir;
 
@@ -434,6 +438,7 @@ namespace SailwindCoop.Net
             if ((Hands & HandRight) != 0) w.PutVector3(HandR);
             if ((Hands & HandLeft) != 0) w.PutVector3(HandL);
             if ((Hands & Lying) != 0) { w.PutVector3(LieHead); w.PutVector3(LieDir); }
+            if ((Hands & Sitting) != 0) w.Put(SitFlags);
             w.Put(Emote);
             if (Emote != 0) w.Put(EmoteTick);
         }
@@ -458,6 +463,7 @@ namespace SailwindCoop.Net
             bool lying = (Hands & Lying) != 0;
             LieHead = lying ? r.GetVector3() : Vector3.zero;
             LieDir = lying ? r.GetVector3() : Vector3.zero;
+            SitFlags = (Hands & Sitting) != 0 ? r.GetByte() : (byte)0;
             Emote = r.GetByte();
             EmoteTick = Emote != 0 ? r.GetLong() : 0L;
         }

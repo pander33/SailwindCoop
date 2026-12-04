@@ -151,19 +151,25 @@ namespace SailwindCoop.Runtime
             for (int i = 0; i < n; i++)
             {
                 if (i == _hover) continue;
-                GUI.Label(PlateRect(center, radius, i, n, 1f), EmoteCatalog.Label(EmoteCatalog.Wheel[i]), _plate);
+                GUI.Label(PlateRect(center, radius, i, n, 1f), WheelLabel(EmoteCatalog.Wheel[i]), _plate);
             }
             // Выбранная рисуется последней и крупнее — поверх соседей.
             if (_hover >= 0)
-                GUI.Label(PlateRect(center, radius, _hover, n, HotScale), EmoteCatalog.Label(EmoteCatalog.Wheel[_hover]), _plateHot);
+                GUI.Label(PlateRect(center, radius, _hover, n, HotScale), WheelLabel(EmoteCatalog.Wheel[_hover]), _plateHot);
 
             GUI.DrawTexture(Centered(center, 2f * DeadZone, 2f * DeadZone), _seal);
             bool picked = _hover >= 0;
             GUI.Label(Centered(center, 2f * DeadZone - 16f, 2f * DeadZone - 16f),
-                picked ? EmoteCatalog.Label(EmoteCatalog.Wheel[_hover]) : "Release\nto cancel",
+                picked ? WheelLabel(EmoteCatalog.Wheel[_hover]) : "Release\nto cancel",
                 picked ? _hintHot : _hint);
 
             GUI.color = oldColor;
+        }
+
+        private static string WheelLabel(EmoteId id)
+        {
+            if (id == EmoteId.Sit && PlayerSit.Instance?.Sitting == true) return "Stand up";
+            return EmoteCatalog.Label(id);
         }
 
         private static Rect Centered(Vector2 c, float w, float h)
