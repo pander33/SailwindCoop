@@ -43,6 +43,9 @@ namespace SailwindCoop
     [BepInDependency(Sync.ModCatalog.ShatteredSeasSmallGuid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.ModCatalog.ScrambledSeasGuid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.TerraIncognitaCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(Sync.BetterTradeBookCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(Sync.EconomicEventsCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
+    [BepInDependency(Sync.VirtualCrewCompat.PluginGuid, BepInDependency.DependencyFlags.SoftDependency)]
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "com.sailwind.coop";

@@ -53,6 +53,7 @@ namespace SailwindCoop.Net
                 case MsgType.PetRequest:
                 case MsgType.PostalBoardRequest:
                 case MsgType.TradeSale:
+                case MsgType.TradePurchase:
                     return MsgFlow.ToHost;
 
                 case MsgType.HelloAck:
@@ -139,6 +140,7 @@ namespace SailwindCoop.Net
                 case MsgType.PlayerHomeState:
                 case MsgType.LeopardState:
                 case MsgType.AlarmClockState:
+                case MsgType.EconomicEventsState:
                 case MsgType.ThrowingHookPull:
                 case MsgType.SailPaint:
                     return MsgFlow.Both;

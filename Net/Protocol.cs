@@ -39,7 +39,10 @@ namespace SailwindCoop.Net
         // 118: shipyard cleaning sends surface commands; Hello carries the game build.
         // 119: world compatibility before loading, 32-bit mod features, shared base sun speed and live mod state,
         // including native hanging hammock geometry in ItemDetails.
-        public const int Version = 119;
+        // 120: field-level item operation requests and new compatibility adapters.
+        // 121: durable cargo trade outcomes and additive salt consumption.
+        // 122: rejected cargo restoration and host-authoritative salting targets.
+        public const int Version = 122;
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;
@@ -204,6 +207,8 @@ namespace SailwindCoop.Net
                 case MsgType.ClimateState: return new ClimateStateMsg();
                 case MsgType.ThrowingHookPull: return new ThrowingHookPullMsg();
                 case MsgType.SeaLife: return new SeaLifeMsg();
+                case MsgType.EconomicEventsState: return new EconomicEventsStateMsg();
+                case MsgType.TradePurchase: return new TradePurchaseMsg();
                 case MsgType.SailPaint: return new SailPaintMsg();
                 case MsgType.ShopTaken: return new ShopTakenMsg();
                 case MsgType.ForageTaken: return new ForageTakenMsg();

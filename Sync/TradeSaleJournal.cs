@@ -118,5 +118,12 @@ namespace SailwindCoop.Sync
             data[Key(world, sale, "receipt")] = "1," + seq.ToString(CultureInfo.InvariantCulture);
             PruneKind(data, world, "receipt", MaxReceiptsPerWorld);
         }
+
+        // A guest can resume an unacknowledged committed batch long after the ordinary sale cache rotates.
+        internal static bool IsCargoCommitted(Dictionary<string, string> data, Guid world, Guid trade)
+            => data != null && (data.ContainsKey(Key(world, trade, "cargo-commit")) || IsComplete(data, world, trade));
+
+        internal static void CommitCargo(Dictionary<string, string> data, Guid world, Guid trade)
+            => data[Key(world, trade, "cargo-commit")] = "1";
     }
 }

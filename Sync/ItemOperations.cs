@@ -170,16 +170,67 @@ namespace SailwindCoop.Sync
         }
         internal void SendOperation(Dictionary<ShipItem, ItemStateMsg> before, HashSet<int> consumed,
             HashSet<int> originalObjects, List<DamageRequestMsg> damage, string label, byte worldEffects, float totemAttraction,
-            ItemStateMsg creationFrame)
+            ItemStateMsg creationFrame, ShipItemLight refuelLamp = null, ShipItemLanternFuel refuelSource = null,
+            ShipItemFood soupIngredient = null, ShipItemSalt saltSource = null, ShipItemFood saltTarget = null)
         {
             if (_net.State != LinkState.Connected) return;
             var changed = new List<ItemStateMsg>();
+            var changes = new List<ItemOperationChange>();
             foreach (var pair in before)
             {
                 if (consumed.Contains(pair.Value.InstanceId)) continue;
                 if (pair.Key == null) { consumed.Add(pair.Value.InstanceId); continue; }
                 var after = CaptureOperationItem(pair.Key);
-                if (!ItemSemanticState.Equal(pair.Value, after)) changed.Add(after);
+                if (!IsClientSession)
+                {
+                    if (!ItemSemanticState.Equal(pair.Value, after)) changed.Add(after);
+                    continue;
+                }
+                var change = ItemOperationChange.Between(pair.Value, after);
+                if (ReferenceEquals(pair.Key, saltSource) && after.Amount < pair.Value.Amount)
+                {
+                    change.Fields = (change.Fields & ~ItemOperationFields.Amount) | ItemOperationFields.AmountSpent;
+                    change.Values.Amount = pair.Value.Amount - after.Amount;
+                    if (saltTarget != null && before.TryGetValue(saltTarget, out var food))
+                    {
+                        change.SaltTargetId = food.InstanceId;
+                        change.SaltTargetPrefab = food.PrefabIndex;
+                    }
+                }
+                else if (ReferenceEquals(pair.Key, saltTarget) && saltSource != null && before.ContainsKey(saltSource))
+                    change.Fields &= ~ItemOperationFields.Salted;
+                if (pair.Key == refuelLamp && refuelSource != null && refuelSource.oilBottle &&
+                    before.TryGetValue(refuelSource, out var source))
+                {
+                    change.Fields &= ~ItemOperationFields.Health;
+                    if (after.Health > pair.Value.Health)
+                    {
+                        change.Fields |= ItemOperationFields.LampFuel;
+                        change.Values.Health = after.Health - pair.Value.Health;
+                        change.OilSourceId = source.InstanceId;
+                        change.OilSourcePrefab = source.PrefabIndex;
+                    }
+                }
+                else if (ReferenceEquals(pair.Key, refuelLamp) && !ReferenceEquals(refuelSource, null) &&
+                    before.TryGetValue(refuelSource, out var candle) && consumed.Contains(candle.InstanceId))
+                    change.Fields = (change.Fields & ~ItemOperationFields.Health) | ItemOperationFields.ReplaceCandle;
+                else if (ReferenceEquals(pair.Key, refuelSource) && refuelSource.oilBottle && before.ContainsKey(refuelLamp))
+                    change.Fields &= ~ItemOperationFields.Health;
+                if (label == "ShipItemSoup.DrinkOrSpill" && pair.Value.Details.Water > after.Details.Water)
+                {
+                    change.Fields &= ~(ItemOperationFields.Water | ItemOperationFields.Energy |
+                        ItemOperationFields.UncookedEnergy | ItemOperationFields.Vitamins | ItemOperationFields.Protein);
+                    change.Fields |= ItemOperationFields.SoupDrink;
+                    change.Values.Details.Water = pair.Value.Details.Water - after.Details.Water;
+                }
+                if (pair.Key is ShipItemSoup && !ReferenceEquals(soupIngredient, null) &&
+                    before.TryGetValue(soupIngredient, out var ingredient) && consumed.Contains(ingredient.InstanceId))
+                {
+                    change.Fields |= ItemOperationFields.SoupIngredient;
+                    change.IngredientId = ingredient.InstanceId;
+                    change.IngredientPrefab = ingredient.PrefabIndex;
+                }
+                if (change.Fields != ItemOperationFields.None) changes.Add(change);
             }
             var created = new List<CreatedItemState>();
             var localCreated = new Dictionary<int, ShipItem>();
@@ -210,7 +261,7 @@ namespace SailwindCoop.Sync
                         created.Add(new CreatedItemState { LocalId = state.InstanceId, State = state });
                         localCreated[state.InstanceId] = item;
                     }
-            if (changed.Count == 0 && consumed.Count == 0 && created.Count == 0 && damage.Count == 0 && worldEffects == 0) return;
+            if (changed.Count == 0 && changes.Count == 0 && consumed.Count == 0 && created.Count == 0 && damage.Count == 0 && worldEffects == 0) return;
             if (++_nextRequest == 0) ++_nextRequest;
             uint operation = _nextRequest;
             foreach (var state in changed)
@@ -222,12 +273,19 @@ namespace SailwindCoop.Sync
             var dead = new List<int>(consumed).ToArray();
             if (_net.Role == Role.Client)
             {
+                foreach (var change in changes)
+                {
+                    if (_byInstanceId.TryGetValue(change.Values.InstanceId, out var entry))
+                    { entry.LastLocalRequest = operation; entry.Gate.Begin(operation); }
+                    if (change.SaltTargetId != 0 && _byInstanceId.TryGetValue(change.SaltTargetId, out var food))
+                    { food.LastLocalRequest = operation; food.Gate.Begin(operation); }
+                }
                 _localOperations[operation] = new LocalOperation {
                     Created = localCreated,
                     DeferredTarget = creationFrame != null && consumed.Contains(creationFrame.InstanceId) ? creationFrame.InstanceId : 0
                 };
                 _net.Broadcast(new ItemOperationRequestMsg {
-                    OperationId = operation, WorldEffects = worldEffects, TotemAttraction = totemAttraction, Changed = changed.ToArray(), Created = created.ToArray(),
+                    OperationId = operation, WorldEffects = worldEffects, TotemAttraction = totemAttraction, Changes = changes.ToArray(), Created = created.ToArray(),
                     Consumed = dead, Damage = damage.ToArray()
                 }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
@@ -254,7 +312,7 @@ namespace SailwindCoop.Sync
             uint actor = _net.PlayerNetIdForPeer(peer);
             if (actor == 0) return;
             if ((msg.WorldEffects & ItemOperationBody.SealCrate) != 0 &&
-                (msg.Changed.Length != 1 || msg.Created.Length != 1 || msg.Consumed.Length < 2)) return;
+                (msg.Changes.Length != 0 || msg.SealNailsId == 0 || msg.Created.Length != 1 || msg.Consumed.Length < 2)) return;
             msg.Actor = actor; // never trust a packet's claimed author.
             ApplyOperation(msg, peer);
         }
@@ -273,22 +331,42 @@ namespace SailwindCoop.Sync
             if (refreshItems) RefreshItems(force: true);
             // Distinct actions can consume the same object. Once it is gone, a second
             // conversion must not create another set of products from it.
-            if (msg.Created.Length != 0 && Array.Exists(msg.Consumed, _tombstones.Contains))
+            if ((msg.Created.Length != 0 || Array.Exists(msg.Changes, change =>
+                    change.Has(ItemOperationFields.SoupIngredient | ItemOperationFields.ReplaceCandle))) &&
+                Array.Exists(msg.Consumed, _tombstones.Contains))
             {
                 FinishMissingTarget(msg, key, "conversion source already consumed");
                 return;
             }
-            if (sealingCrate && _tombstones.Contains(msg.Changed[0].InstanceId))
+            if (sealingCrate && _tombstones.Contains(msg.SealNailsId))
             {
                 FinishMissingTarget(msg, key, "sealing nails already removed");
                 return;
             }
             // Bind all existing targets before applying any effects; loading is a technical wait.
-            foreach (var state in msg.Changed)
-                if (!_tombstones.Contains(state.InstanceId))
+            if (sealingCrate && HostLookup(msg.SealNailsId, msg.SealNailsPrefab)?.Item == null)
+            { WaitForOperation(msg, peer, key); return; }
+            foreach (var change in msg.Changes)
+                if (!_tombstones.Contains(change.Values.InstanceId))
                 {
+                    var state = change.Values;
                     var item = HostLookup(state.InstanceId, state.PrefabIndex)?.Item;
-                    if (item == null || !ItemComponents.BindingsReady(item, state.Details) || !MembershipTargetsReady(item, state))
+                    if (change.Has(ItemOperationFields.LampFuel) && _tombstones.Contains(change.OilSourceId))
+                    { FinishMissingTarget(msg, key, "lamp fuel source already consumed"); return; }
+                    if (change.SaltTargetId != 0 && _tombstones.Contains(change.SaltTargetId))
+                    { FinishMissingTarget(msg, key, "food already consumed"); return; }
+                    var binding = change.Has(ItemOperationFields.CookBinding | ItemOperationFields.FuelInserted | ItemOperationFields.FuelStove);
+                    if (binding)
+                    {
+                        state.Details.HasCookable = change.Has(ItemOperationFields.CookBinding);
+                        state.Details.HasFuel = change.Has(ItemOperationFields.FuelInserted | ItemOperationFields.FuelStove);
+                    }
+                    if (item == null ||
+                        (binding && !ItemComponents.BindingsReady(item, state.Details)) ||
+                        (change.Has(ItemOperationFields.Crate | ItemOperationFields.Cargo) && !MembershipTargetsReady(item, state)) ||
+                        (change.SaltTargetId != 0 && HostLookup(change.SaltTargetId, change.SaltTargetPrefab)?.Item == null) ||
+                        (change.Has(ItemOperationFields.LampFuel) && HostLookup(change.OilSourceId, change.OilSourcePrefab)?.Item == null) ||
+                        (change.Has(ItemOperationFields.SoupIngredient) && HostLookup(change.IngredientId, change.IngredientPrefab)?.Item == null))
                     { WaitForOperation(msg, peer, key); return; }
                 }
             foreach (var damage in msg.Damage)
@@ -325,22 +403,15 @@ namespace SailwindCoop.Sync
                 {
                     if (sealingCrate && !CommitSealedCrate(msg, changed, created, consumed))
                         result.Status = ItemOperationBody.MissingTarget;
-                    foreach (var state in msg.Changed)
+                    foreach (var change in msg.Changes)
                     {
                         if (sealingCrate) break;
+                        var state = change.Values;
                         var e = HostLookup(state.InstanceId, state.PrefabIndex);
                         if (e?.Item == null) { result.Status = ItemOperationBody.MissingTarget; continue; }
-                        // Results are absolute. No owner/distance/amount/cost eligibility is introduced.
-                        CancelCrateRequest(e.InstanceId);
                         try
                         {
-                            ApplyScalarState(e.Item, state.Amount, state.Health, state.Sold, state.Nailed);
-                            ItemComponents.Apply(e.Item, state.Details);
-                            if (ItemComponents.HasPendingBinding(e.Item)) throw new InvalidOperationException("Item component binding remains pending");
-                            if (e.Item is ShipItemLight light) LightSync.ApplyState(light, state.LightOn, state.Health);
-                            if (TryApplyCrateMembership(e.Item, state.CrateId) != ItemApplyStatus.Applied ||
-                                TryApplyCargoMembership(e.Item, state.CargoPort) != ItemApplyStatus.Applied)
-                                throw new InvalidOperationException("Item membership was not applied");
+                            ApplyOperationChange(change, e, msg, changed);
                         }
                         finally
                         {
@@ -422,11 +493,73 @@ namespace SailwindCoop.Sync
             Remember("in operation #" + msg.OperationId + " actor=" + msg.Actor + " status=" + result.Status);
         }
 
+        private void ApplyOperationChange(ItemOperationChange change, ItemEntry entry,
+            ItemOperationRequestMsg request, List<ItemStateMsg> changed)
+        {
+            var item = entry.Item;
+            var state = BuildState(entry, _net.Clock.ServerTick);
+            change.Merge(state);
+            if (change.SaltTargetId != 0)
+            {
+                var target = HostLookup(change.SaltTargetId, change.SaltTargetPrefab);
+                if (!(item is ShipItemSalt) || !(target?.Item?.GetComponent<FoodState>() is FoodState food))
+                    throw new InvalidOperationException("Salting target is unavailable");
+                float required = food.GetRequiredSalt();
+                float spent = Math.Min(Math.Max(0f, item.amount), Math.Max(0f, required));
+                state.Amount = item.amount - spent;
+                if (spent > 0f)
+                {
+                    var targetState = BuildState(target, _net.Clock.ServerTick);
+                    targetState.Details.Salted = spent / required;
+                    ItemComponents.ApplyOperation(target.Item, targetState.Details,
+                        new ItemOperationChange { Fields = ItemOperationFields.Salted });
+                }
+                target.AckRequester = request.Actor;
+                target.AckRequest = request.OperationId;
+                changed.Add(BuildState(target, _net.Clock.ServerTick));
+            }
+            if (change.Has(ItemOperationFields.SoupIngredient) &&
+                HostLookup(change.IngredientId, change.IngredientPrefab)?.Item is ShipItemFood ingredient)
+            {
+                var food = ingredient.GetComponent<FoodState>();
+                if (food != null) state.Details.SoupSpoiled += food.spoiled * ingredient.GetEnergyPerBite();
+            }
+            if (item is ShipItemLight lamp)
+            {
+                if (change.Has(ItemOperationFields.LampFuel))
+                {
+                    var source = HostLookup(change.OilSourceId, change.OilSourcePrefab);
+                    if (!(source?.Item is ShipItemLanternFuel bottle))
+                        throw new InvalidOperationException("Lamp fuel binding was lost");
+                    state.Health += bottle.RequestOil(Math.Min(change.Values.Health, Math.Abs(state.Health - LampFull(entry))));
+                    bottle.UpdateLookText();
+                    source.AckRequester = request.Actor;
+                    source.AckRequest = request.OperationId;
+                    changed.Add(BuildState(source, _net.Clock.ServerTick));
+                }
+                if (change.Has(ItemOperationFields.ReplaceCandle)) state.Health = LampFull(entry);
+                if (change.Has(ItemOperationFields.LightOn | ItemOperationFields.Health |
+                    ItemOperationFields.LampFuel | ItemOperationFields.ReplaceCandle))
+                    LightSync.ApplyState(lamp, state.LightOn, state.Health);
+            }
+            if (change.Has(ItemOperationFields.Amount | ItemOperationFields.AmountSpent | ItemOperationFields.Health |
+                ItemOperationFields.Sold | ItemOperationFields.Nailed))
+                ApplyScalarState(item, state.Amount, state.Health, state.Sold, state.Nailed);
+            if (change.Has(ItemOperationChange.DetailsFields)) ItemComponents.ApplyOperation(item, state.Details, change);
+            if (change.Has(ItemOperationFields.Crate))
+            {
+                CancelCrateRequest(entry.InstanceId);
+                if (TryApplyCrateMembership(item, state.CrateId) != ItemApplyStatus.Applied)
+                    throw new InvalidOperationException("Crate membership was not applied");
+            }
+            if (change.Has(ItemOperationFields.Cargo) && TryApplyCargoMembership(item, state.CargoPort) != ItemApplyStatus.Applied)
+                throw new InvalidOperationException("Cargo membership was not applied");
+        }
+
         private bool CommitSealedCrate(ItemOperationRequestMsg msg, List<ItemStateMsg> changed,
             List<CreatedItemState> created, List<int> consumed)
         {
-            var spend = msg.Changed[0];
-            var nails = HostLookup(spend.InstanceId, spend.PrefabIndex);
+            var nails = HostLookup(msg.SealNailsId, msg.SealNailsPrefab);
             if (nails?.Item == null) return false;
             var inputs = new List<ItemEntry>(msg.Consumed.Length + 1);
             foreach (int id in msg.Consumed)
@@ -438,7 +571,7 @@ namespace SailwindCoop.Sync
             var output = PrepareSealedCrate(msg.Created[0]);
             if (output == null) return false;
             float previousAmount = nails.Item.amount;
-            float remaining = previousAmount + spend.Amount;
+            float remaining = previousAmount + msg.SealNailsDelta;
             if (remaining <= 0f) inputs.Add(nails);
             else
             {

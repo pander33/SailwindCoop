@@ -156,7 +156,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                string path = SaveSlots.GetCurrentSavePath();
+                string path = SavePatches.CurrentWorldPath();
                 if (!File.Exists(path))
                 {
                     Plugin.Logger.LogWarning("[SaveTransfer] Host save file not found: " + path);

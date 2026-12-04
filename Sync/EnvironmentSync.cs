@@ -234,6 +234,7 @@ namespace SailwindCoop.Sync
                 sun.timescale = msg.Timescale;
             }
             GameState.day = msg.Day;
+            VirtualCrewCompat.ObserveHostDay(msg.Day);
 
             // Moon phase (harmless even if Moon.Update recomputes it from the synced time).
             var moon = Moon.instance;

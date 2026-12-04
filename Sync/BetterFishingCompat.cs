@@ -123,15 +123,9 @@ namespace SailwindCoop.Sync
                 Actor = _net.MyNetId,
                 OperationId = _nextRequest,
                 WorldEffects = ItemOperationBody.SealCrate,
-                Changed = new[]
-                {
-                    new ItemStateMsg
-                    {
-                        InstanceId = fasteners.InstanceId, PrefabIndex = fasteners.PrefabIndex, Amount = -1f,
-                        Frame = fasteners.Frame, BoatIndex = fasteners.BoatIndex,
-                        Pos = fasteners.Pos, Rot = fasteners.Rot,
-                    },
-                },
+                SealNailsId = fasteners.InstanceId,
+                SealNailsPrefab = fasteners.PrefabIndex,
+                SealNailsDelta = -1f,
                 Created = new[]
                 {
                     new CreatedItemState

@@ -59,6 +59,8 @@ namespace ProtocolSmoke
             TestOversizedCounts(failures);
             TestRosterVersions(failures);
             TestDeckForceBatches(failures);
+            TestOperationFieldMerge(failures);
+            TestCargoTradeJournal(failures);
 
             int populated = 0, truncated = 0;
             CheckPopulatedMessage(new PauseRequestMsg { Paused = true }, failures, ref populated, ref truncated);
@@ -77,7 +79,7 @@ namespace ProtocolSmoke
                 Players = new[] { new DicePlayerData { Name = "Host", NetId = 1 }, new DicePlayerData { Name = "Guest", NetId = 2 } }
             }, failures, ref populated, ref truncated);
             foreach (var type in messageTypes.Where(t => t.GetField("LayoutHash") != null || t == typeof(SpawnObjectMsg) ||
-                t == typeof(FishCatchMsg) || t == typeof(ItemRequestMsg) || t == typeof(ItemStateMsg) || t == typeof(StormStateMsg) || t == typeof(ChartRequestMsg) || t == typeof(ChartStateMsg) || t == typeof(DirtRequestMsg) || t == typeof(DirtStateMsg) || t == typeof(OrbRequestMsg) || t == typeof(OrbStateMsg) || t == typeof(WindRequestMsg) || t == typeof(InstrumentRequestMsg) || t == typeof(InstrumentStateMsg) || typeof(ItemOperationBody).IsAssignableFrom(t) || typeof(RefitBody).IsAssignableFrom(t)))
+                t == typeof(FishCatchMsg) || t == typeof(ItemRequestMsg) || t == typeof(ItemStateMsg) || t == typeof(StormStateMsg) || t == typeof(ChartRequestMsg) || t == typeof(ChartStateMsg) || t == typeof(DirtRequestMsg) || t == typeof(DirtStateMsg) || t == typeof(OrbRequestMsg) || t == typeof(OrbStateMsg) || t == typeof(WindRequestMsg) || t == typeof(InstrumentRequestMsg) || t == typeof(InstrumentStateMsg) || t == typeof(ItemOperationResultMsg) || typeof(RefitBody).IsAssignableFrom(t)))
             {
                 foreach (ushort boat in new ushort[] { 1, 511, 65534 })
                 {
@@ -135,6 +137,39 @@ namespace ProtocolSmoke
             }
 
             foreach (INetMessage msg in new INetMessage[] {
+                new ItemOperationRequestMsg
+                {
+                    OperationId = 29,
+                    Changes = Enum.GetValues(typeof(ItemOperationFields)).Cast<ItemOperationFields>()
+                        .Where(field => field != ItemOperationFields.None).Select(field => new ItemOperationChange
+                        {
+                            Fields = field, OilSourceId = 17, OilSourcePrefab = 9,
+                            Values = (ItemStateMsg)Sample(typeof(ItemStateMsg)),
+                        }).ToArray(),
+                },
+                new ItemOperationRequestMsg
+                {
+                    OperationId = 30, WorldEffects = ItemOperationBody.SealCrate,
+                    SealNailsId = 12, SealNailsPrefab = 14, SealNailsDelta = -1,
+                    Created = new[] { new CreatedItemState { LocalId = 32, State = new ItemStateMsg { PrefabIndex = 42, CargoPort = -1 } } },
+                    Consumed = new[] { 32, 33 },
+                },
+                new EconomicEventsStateMsg
+                {
+                    Revision = 20, BaseRevision = 19,
+                    Entries = new[] { new EconomicEventEntry { Port = 3, Event = 7, StartDay = 21, EndDay = 28 },
+                        new EconomicEventEntry { Port = 4, Event = -1, StartDay = -1, EndDay = -1 } },
+                },
+                new TradePurchaseMsg
+                {
+                    World = Guid.NewGuid(), Trade = Guid.NewGuid(), BetterTradeBook = true,
+                    Purchases = new[] { new TradePurchaseLine { Author = Guid.NewGuid(), CargoPort = 2,
+                        Item = new FishCatchMsg { RequestId = 15, PrefabIndex = 19, Sold = true } } },
+                    Sales = new[] { new TradeSaleLine { Author = Guid.NewGuid(), Instance = 29, Prefab = 19 } },
+                    Market = new[] { new TradeMarketEffect { Port = 2, Good = 7, Supply = -1, Traded = -1 } },
+                    SharedWallet = new[] { 0, -17, -2 },
+                    PersonalWallet = new[] { 0, 0, 3 },
+                },
                 new ItemOperationResultMsg { Actor = 10, OperationId = 41, Status = ItemOperationBody.WaitingTarget },
                 new ItemOperationResultMsg { Actor = 10, OperationId = 41, Status = ItemOperationBody.PartialFault,
                     WorldEffects = 1, Consumed = new[] { 901 } },
@@ -161,6 +196,12 @@ namespace ProtocolSmoke
                 new TradeSaleMsg { World = new Guid("d7346b10-28b4-43ed-af26-ddad04db40d0"), Sale = Guid.NewGuid(),
                     Author = Guid.NewGuid(), Prefab = 452 },
                 new TradeSaleReceiptMsg { World = new Guid("d7346b10-28b4-43ed-af26-ddad04db40d0"), Sale = Guid.NewGuid() },
+                new TradeSaleReceiptMsg { World = Guid.NewGuid(), Sale = Guid.NewGuid(), CargoStatus = CargoTradeReceipt.AwaitingSave },
+                new TradeSaleReceiptMsg
+                {
+                    World = Guid.NewGuid(), Sale = Guid.NewGuid(), CargoStatus = CargoTradeReceipt.Rejected,
+                    RestoredCargo = new[] { 29, 42 },
+                },
                 new CrewNoteMsg { Kind = CrewNoteKind.Voice, Actor = 17, ItemInstanceId = 1901, PrefabIndex = 510, Note = 8, Playing = true },
                 new HookAttachmentMsg { Kind = HookAttachmentKind.Anchor, BoatIndex = 15, HookId = 273, HookPrefab = 503, Attached = true },
                 new SailDamageMsg { ReplaceAll = true, Entries = new[] {
@@ -316,6 +357,84 @@ namespace ProtocolSmoke
             }
             if (!timeline.Empty || steps < 5 || Math.Abs(linear - 1.8f) > 0.0001f || Math.Abs(torque + 3.6f) > 0.0001f)
                 failures.Add("Deck force: burst playback did not preserve the force, torque and release tail");
+        }
+
+        private static void TestOperationFieldMerge(List<string> failures)
+        {
+            var before = new ItemStateMsg { Details = new ItemDetails { HasFood = true, Spoiled = .2f } };
+            var after = new ItemStateMsg { Details = new ItemDetails { HasFood = true, Spoiled = .2f, Salted = 1f } };
+            var host = new ItemStateMsg { Details = new ItemDetails { HasFood = true, Spoiled = .4f } };
+            ItemOperationChange.Between(before, after).Merge(host);
+            if (host.Details.Spoiled != .4f || host.Details.Salted != 1f)
+                failures.Add("ItemOperationChange: salting rewound host ageing");
+            host.Details = new ItemDetails { Water = 8f, Energy = 2f, UncookedEnergy = 1f, SoupSpoiled = .5f };
+            new ItemOperationChange
+            {
+                Fields = ItemOperationFields.SoupDrink,
+                Values = new ItemStateMsg { Details = new ItemDetails { Water = 2f } },
+            }.Merge(host);
+            if (host.Details.Water != 6f || host.Details.Energy != 1.5f ||
+                host.Details.UncookedEnergy != .75f || host.Details.SoupSpoiled != .125f)
+                failures.Add("ItemOperationChange: drinking did not use the host's recipe");
+
+            var salt = new ItemOperationChange
+            {
+                Fields = ItemOperationFields.AmountSpent, Values = new ItemStateMsg { Amount = 2f },
+            };
+            host.Amount = 7f;
+            salt.Merge(host);
+            salt.Merge(host);
+            if (host.Amount != 3f) failures.Add("ItemOperationChange: separate salt uses did not accumulate");
+            salt.Merge(host);
+            salt.Merge(host);
+            if (host.Amount != 0f) failures.Add("ItemOperationChange: delayed salt use exhausted the host supply below zero");
+
+            var invalid = new ItemOperationRequestMsg
+            {
+                Changes = new[] { new ItemOperationChange { Fields = (ItemOperationFields)(1u << 31) } },
+            };
+            var writer = Protocol.Write(invalid);
+            if (Protocol.ReadBody(invalid.Type, new NetDataReader(writer.Data, 1, writer.Length)) != null)
+                failures.Add("ItemOperationChange: accepted an unknown field bit");
+        }
+
+        private static void TestCargoTradeJournal(List<string> failures)
+        {
+            var world = Guid.NewGuid();
+            var author = Guid.NewGuid();
+            var journal = new SailwindCoop.Sync.CargoTradeJournal();
+            journal.Pending.Add(new TradePurchaseMsg
+            {
+                World = world, Trade = Guid.NewGuid(),
+                Purchases = new[] { new TradePurchaseLine { Author = author, Item = new FishCatchMsg { PrefabIndex = 42 } } },
+                SharedWallet = new[] { -30 },
+            });
+            journal.Pending.Add(new TradePurchaseMsg
+            {
+                World = world, Trade = Guid.NewGuid(), Sales = new[] { new TradeSaleLine { Author = author, Prefab = 42 } },
+            });
+            var data = new Dictionary<string, string>();
+            journal.SaveProfile(data);
+            var restored = new SailwindCoop.Sync.CargoTradeJournal();
+            restored.LoadProfile(data);
+            if (!Equal(journal.Pending.ToArray(), restored.Pending.ToArray()))
+                failures.Add("CargoTradeJournal: did not retain the purchase before its early sale");
+            string key = data.Keys.OrderBy(value => value, StringComparer.Ordinal).Last();
+            byte[] protocol120 = Convert.FromBase64String(data[key]);
+            // Protocol 120 ended before the personal-wallet count and the local reconciliation flag.
+            Array.Resize(ref protocol120, protocol120.Length - 2);
+            data[key] = Convert.ToBase64String(protocol120);
+            restored.LoadProfile(data);
+            if (!Equal(journal.Pending.ToArray(), restored.Pending.ToArray()) || !restored.Pending[1].PersonalWalletUnknown)
+                failures.Add("CargoTradeJournal: could not read the Protocol 120 profile record");
+            restored.NeedsReconciliation.Add(restored.Pending[1]);
+            restored.Pending.RemoveAt(1);
+            var reconciled = new Dictionary<string, string>();
+            restored.SaveProfile(reconciled);
+            restored.LoadProfile(reconciled);
+            if (restored.Pending.Count != 1 || restored.NeedsReconciliation.Count != 1 ||
+                !restored.NeedsReconciliation[0].PersonalWalletUnknown)
+                failures.Add("CargoTradeJournal: unresolved personal wallet change was lost or requeued");
         }
 
         private static void TestDirection(List<string> failures)
@@ -541,6 +660,14 @@ namespace ProtocolSmoke
 
         private static bool Equal(object a, object b)
         {
+            if (a is ItemOperationChange before && b is ItemOperationChange after)
+            {
+                var left = new NetDataWriter();
+                var right = new NetDataWriter();
+                before.Serialize(left);
+                after.Serialize(right);
+                return left.CopyData().SequenceEqual(right.CopyData());
+            }
             if (a is Array aa && b is Array bb)
             {
                 if (aa.Length != bb.Length) return false;
@@ -550,7 +677,7 @@ namespace ProtocolSmoke
             if (a != null && b != null && a.GetType() == b.GetType() &&
                 (a is ItemDetails || a is CreatedItemState || a is ControlEpoch || a is ChartMark || a is NetSailConfiguration || a is SleepAddress || a is INetMessage ||
                   a is ModEntry || a is ModPlugin || a is ModListFile || a is ModSetting || a is DicePlayerData || a is MarketPort ||
-                  a is SailDamageEntry || a is SeaLifePose))
+                  a is SailDamageEntry || a is SeaLifePose || a is TradePurchaseLine))
                 return a.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance).All(f => Equal(f.GetValue(a), f.GetValue(b)));
             return object.Equals(a, b);
         }

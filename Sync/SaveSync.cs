@@ -1,10 +1,12 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.Serialization.Formatters.Binary;
+using System.Security.Cryptography;
 using HarmonyLib;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
@@ -21,8 +23,15 @@ namespace SailwindCoop.Sync
     public static class SavePatches
     {
         private static FieldInfo _saveOwner, _saveBusy;
+        private static bool _requestCargoCheckpoint;
+        private static object _cargoCheckpointIterator;
+        private static int _cargoCheckpointSlot;
+        private static bool _writingCargoCheckpoint;
         private static readonly HashSet<int> FailedSlots = new HashSet<int>();
         internal static bool StagedLoadReady { get; private set; }
+        internal static bool CargoSaveReady { get; private set; }
+        internal static bool WorldSaveBusy => SaveLoadManager.instance != null &&
+            _saveBusy != null && (bool)_saveBusy.GetValue(SaveLoadManager.instance);
 
         // A failed write may have left a nonempty, incomplete primary file.
         internal static bool CurrentSlotSaveFailed => FailedSlots.Contains(SaveSlots.currentSlot);
@@ -54,7 +63,38 @@ namespace SailwindCoop.Sync
         }
 
         private static string WorldReadPath() =>
-            CoopBehaviour.Instance?.SaveTransfer.GetStagedLoadPath() ?? SaveSlots.GetCurrentSavePath();
+            CoopBehaviour.Instance?.SaveTransfer.GetStagedLoadPath() ?? CurrentWorldPath();
+
+        internal static string CurrentWorldPath()
+        {
+            string primary = SaveSlots.GetCurrentSavePath();
+            try
+            {
+                string directory = Path.GetDirectoryName(primary);
+                if (!File.Exists(primary) || !Directory.EnumerateFiles(directory,
+                    Path.GetFileName(primary) + ".coopsave-*").Any()) return primary;
+                string checkpoint = CargoCheckpointPath(primary);
+                if (File.Exists(checkpoint)) return checkpoint;
+            }
+            catch (Exception error) { Plugin.Logger.LogWarning("[SavePatches] Co-op checkpoint lookup: " + error.Message); }
+            return primary;
+        }
+
+        private static string CargoCheckpointPath(string primary)
+        {
+            using (var stream = File.OpenRead(primary))
+            using (var hash = SHA256.Create())
+                return primary + ".coopsave-" + BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "");
+        }
+
+        internal static void SaveCargoCheckpoint()
+        {
+            if (!CargoSaveReady || !StagedLoadReady || WorldSaveBusy || SaveLoadManager.instance == null ||
+                !SaveLoadManager.readyToSave || GameState.inBed || GameState.currentShipyard) return;
+            _requestCargoCheckpoint = true;
+            try { SaveLoadManager.instance.SaveGame(compressed: true); }
+            finally { _requestCargoCheckpoint = false; }
+        }
 
         internal static void ApplyRecovery(Harmony harmony)
         {
@@ -66,12 +106,27 @@ namespace SailwindCoop.Sync
                 _saveOwner?.FieldType != typeof(SaveLoadManager) || _saveBusy?.FieldType != typeof(bool))
                 throw new MissingMethodException("Could not bind SaveLoadManager.DoSaveGame iterator and busy flag");
 
-            harmony.Patch(moveNext, finalizer: new HarmonyMethod(typeof(SavePatches), nameof(FinishSave)));
+            harmony.Patch(moveNext, prefix: new HarmonyMethod(typeof(SavePatches), nameof(BeginSaveStep)),
+                finalizer: new HarmonyMethod(typeof(SavePatches), nameof(FinishSave)));
             PatchHealth.Report("Save recovery", 1, 1);
-            PatchHealth.Install("World save write", () => {
+            CargoSaveReady = PatchHealth.Install("World save write", () => {
                 harmony.Patch(moveNext, transpiler: new HarmonyMethod(typeof(SavePatches), nameof(StageWorldSave)));
+                harmony.Patch(method, postfix: new HarmonyMethod(typeof(SavePatches), nameof(BindSaveIterator)));
                 PatchHealth.Report("World save write", 1, 1);
             }, message => Plugin.Logger.LogWarning("[SavePatches] " + message));
+        }
+
+        private static void BindSaveIterator(IEnumerator __result)
+        {
+            if (!_requestCargoCheckpoint || __result == null) return;
+            _cargoCheckpointIterator = __result;
+            _cargoCheckpointSlot = SaveSlots.currentSlot;
+        }
+
+        private static void BeginSaveStep(object __instance, out bool __state)
+        {
+            __state = _writingCargoCheckpoint;
+            _writingCargoCheckpoint = ReferenceEquals(__instance, _cargoCheckpointIterator);
         }
 
         private static IEnumerable<CodeInstruction> StageWorldSave(IEnumerable<CodeInstruction> instructions)
@@ -107,25 +162,46 @@ namespace SailwindCoop.Sync
         {
             int slot = SaveSlots.currentSlot;
             var formatter = new BinaryFormatter();
-            AtomicSaveFile.WriteWorld(SaveSlots.GetSlotSavePath(slot), index => SaveSlots.GetBackupPath(slot, index),
-                stream => formatter.Serialize(stream, data));
+            string primary = SaveSlots.GetSlotSavePath(slot);
+            if (_writingCargoCheckpoint)
+            {
+                if (slot != _cargoCheckpointSlot) throw new InvalidOperationException("Co-op checkpoint slot changed");
+                // A new slot needs a base save so the normal slot selector can find it.
+                string target = File.Exists(primary) ? CargoCheckpointPath(primary) : primary;
+                AtomicSaveFile.Write(target, stream => formatter.Serialize(stream, data), preserveBackup: true);
+            }
+            else
+            {
+                string superseded = CurrentWorldPath();
+                AtomicSaveFile.WriteWorld(primary, index => SaveSlots.GetBackupPath(slot, index),
+                    stream => formatter.Serialize(stream, data));
+                if (superseded != primary)
+                    PatchGuard.Run(() => File.Delete(superseded),
+                        error => Plugin.Logger.LogWarning("[SavePatches] Co-op checkpoint cleanup: " + error.Message));
+            }
+            if (data is SaveContainer saved)
+                PatchGuard.Run(() => ItemSync.Instance?.AfterCargoWorldWrite(saved.modData),
+                    error => Plugin.Logger.LogWarning("[SavePatches] Cargo confirmation: " + error.Message));
         }
 
-        private static void FinishSave(object __instance, bool __result, Exception __exception)
+        private static void FinishSave(object __instance, bool __result, Exception __exception, bool __state)
         {
+            bool checkpoint = ReferenceEquals(__instance, _cargoCheckpointIterator);
+            _writingCargoCheckpoint = __state;
+            if (checkpoint && (__exception != null || !__result)) _cargoCheckpointIterator = null;
             try
             {
                 if (__exception != null)
                 {
                     int slot = SaveSlots.currentSlot;
-                    FailedSlots.Add(slot);
+                    if (!checkpoint) FailedSlots.Add(slot);
                     // Act on the manager that owned this iterator, even if the singleton changed.
                     var owner = _saveOwner.GetValue(__instance) as SaveLoadManager;
                     if (owner != null) _saveBusy.SetValue(owner, false);
                     Plugin.Logger.LogError("[SavePatches] Save failed in slot " + slot +
                         "; another save can be attempted. " + __exception);
                 }
-                else if (!__result)
+                else if (!__result && !checkpoint)
                 {
                     FailedSlots.Remove(SaveSlots.currentSlot);
                 }

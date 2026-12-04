@@ -165,6 +165,9 @@ namespace SailwindCoop.Net
         SailCustomization = 1u << 21,
         SeaLife = 1u << 24,
         MissionRework = 1u << 25,
+        BetterTradeBook = 1u << 26,
+        EconomicEvents = 1u << 27,
+        VirtualCrewTrade = 1u << 28,
     }
 
     public enum ThrowingHookPullKind : byte { Update, Release }
@@ -348,12 +351,34 @@ namespace SailwindCoop.Net
         }
     }
 
+    public enum CargoTradeReceipt : byte { Committed, AwaitingSave, Rejected }
+
     public sealed class TradeSaleReceiptMsg : INetMessage
     {
         public Guid World, Sale;
+        public CargoTradeReceipt CargoStatus;
+        public int[] RestoredCargo = Array.Empty<int>();
         public MsgType Type => MsgType.TradeSaleReceipt;
-        public void Serialize(NetDataWriter w) { w.Put(World.ToByteArray()); w.Put(Sale.ToByteArray()); }
-        public void Deserialize(NetDataReader r) { World = TradeSaleMsg.ReadId(r); Sale = TradeSaleMsg.ReadId(r); }
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(World.ToByteArray()); w.Put(Sale.ToByteArray()); w.Put((byte)CargoStatus);
+            if (RestoredCargo.Length > 512) throw new System.IO.InvalidDataException("too many restored cargo items");
+            w.Put((ushort)RestoredCargo.Length);
+            foreach (int id in RestoredCargo) w.Put(id);
+        }
+        public void Deserialize(NetDataReader r)
+        {
+            World = TradeSaleMsg.ReadId(r); Sale = TradeSaleMsg.ReadId(r);
+            CargoStatus = (CargoTradeReceipt)r.GetByte();
+            if ((byte)CargoStatus > (byte)CargoTradeReceipt.Rejected)
+                throw new System.IO.InvalidDataException("unknown cargo receipt");
+            int restored = r.GetUShort();
+            if (restored > 512 || restored > r.AvailableBytes / sizeof(int) ||
+                (restored != 0 && CargoStatus != CargoTradeReceipt.Rejected))
+                throw new System.IO.InvalidDataException("invalid restored cargo");
+            RestoredCargo = new int[restored];
+            for (int i = 0; i < restored; i++) RestoredCargo[i] = r.GetInt();
+        }
     }
 
     // ---------------------------------------------------------------------

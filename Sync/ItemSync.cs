@@ -5187,6 +5187,7 @@ namespace SailwindCoop.Sync
         /// </summary>
         public void NotifyClientAuthored(ShipItem item)
         {
+            if (CargoTradeCapture.Active) return;
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
             if (_net.Role != Role.Client || _net.State != LinkState.Connected || item == null) return;
@@ -5197,14 +5198,21 @@ namespace SailwindCoop.Sync
             uint requestId = ++_nextRequest;
             if (requestId == 0) requestId = ++_nextRequest;
             // Only tradeable goods can ever be sold through TradeSaleJournal (not fish or belt withdrawals).
-            bool tradeableGood = CanSendTradeSales && !_pendingBeltWithdrawals.Contains(item) && item.GetComponent<Good>() != null;
+            bool tradeableGood = (CanSendTradeSales || CanQueueCargoTrade) &&
+                !_pendingBeltWithdrawals.Contains(item) && item.GetComponent<Good>() != null;
             Guid tradeAuthor = tradeableGood ? Guid.NewGuid() : Guid.Empty;
             _pendingClientItems.Add(requestId, item, PrefabIndexOf(item), tradeAuthor);
+            _net.Broadcast(BuildAuthorRequest(item, requestId, tradeAuthor), LiteNetLib.DeliveryMethod.ReliableOrdered);
+            Remember("out client-authored prefab=" + PrefabIndexOf(item) + " '" + item.name + "'");
+        }
+
+        private FishCatchMsg BuildAuthorRequest(ShipItem item, uint requestId, Guid tradeAuthor)
+        {
             bool held = LocalHand(item);
             if (held) LocalPlayerBoat(resolveNow: true);
             BuildPose(item, _net.Clock.ServerTick, out CoordFrame frame, out ushort boatIndex,
                       out Vector3 pos, out Quaternion rot, out _);
-            _net.Broadcast(new FishCatchMsg
+            return new FishCatchMsg
             {
                 RequestId = requestId,
                 TradeAuthor = tradeAuthor == Guid.Empty ? "" : tradeAuthor.ToString("N"),
@@ -5218,8 +5226,7 @@ namespace SailwindCoop.Sync
                 Sold = item.sold,
                 MissionIndex = MissionIndexOf(item),
                 Held = held,
-            }, LiteNetLib.DeliveryMethod.ReliableOrdered);
-            Remember("out client-authored prefab=" + PrefabIndexOf(item) + " '" + item.name + "'");
+            };
         }
 
         private JoinWorldManifest _hostPrefabCatalog;
@@ -5300,6 +5307,7 @@ namespace SailwindCoop.Sync
 
         internal void NotifySold(ShipItem item, int instanceId, int prefabIndex, bool saveTradeSale = true)
         {
+            if (CargoTradeCapture.Active) return;
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
             if (_net.Role != Role.Client || _net.State != LinkState.Connected) return;

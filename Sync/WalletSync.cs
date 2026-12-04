@@ -455,9 +455,56 @@ namespace SailwindCoop.Sync
                 int value = msg.Currency[i];
                 // Changes the host has not counted yet are still ours to show.
                 foreach (var p in _pending) value += p.Value[i];
+                foreach (var trade in CoopProfile.CargoTrades.Pending)
+                    if (i < trade.SharedWallet.Length && ItemSync.Instance?.OverlayCargoTrade(trade) == true)
+                        value += trade.SharedWallet[i];
                 wallet[i] = value;
                 _synced[i] = value;
             }
+        }
+
+        internal int[] CaptureCargoTradeDelta(int[] before)
+        {
+            int[] wallet = PlayerGold.currency;
+            if (_net.Role != Role.Client || _personal == null || before == null || wallet == null ||
+                _synced == null || before.Length != wallet.Length || _synced.Length != wallet.Length)
+                return Array.Empty<int>();
+            var delta = CargoTradeDifference(before);
+            for (int i = 0; i < wallet.Length; i++)
+                _synced[i] += delta[i];
+            return delta;
+        }
+
+        internal static int[] CargoTradeDifference(int[] before)
+        {
+            int[] wallet = PlayerGold.currency;
+            if (before == null || wallet == null || before.Length != wallet.Length) return Array.Empty<int>();
+            var delta = new int[wallet.Length];
+            for (int i = 0; i < wallet.Length; i++) delta[i] = wallet[i] - before[i];
+            return delta;
+        }
+
+        internal static void ReversePersonalCargoTrade(int[] delta)
+        {
+            int[] wallet = WalletForProfile;
+            if (wallet == null) return;
+            for (int i = 0; i < delta.Length && i < wallet.Length; i++) wallet[i] -= delta[i];
+        }
+
+        internal void ApplyCargoTradeDelta(int[] delta)
+        {
+            if (_net.Role != Role.Host || delta.Length == 0 || !Ready) return;
+            for (int i = 0; i < delta.Length && i < PlayerGold.currency.Length; i++)
+                PlayerGold.currency[i] += delta[i];
+        }
+
+        internal void SendCargoTradeBalance(NetPeer peer, int[] delta)
+        {
+            if (delta.Length == 0 || !_hostShared || !Ready) return;
+            uint id = _net.PlayerNetIdForPeer(peer);
+            _ackByClient.TryGetValue(id, out uint ack);
+            peer.Send(new WalletStateMsg { Shared = true, AckSeq = ack, Currency = PlayerGold.currency },
+                DeliveryMethod.ReliableOrdered);
         }
 
         /// <summary>Send the host what the game changed in the wallet since the last look.</summary>

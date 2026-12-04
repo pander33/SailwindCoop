@@ -219,6 +219,54 @@ namespace SailwindCoop.Sync
                 catch (NullReferenceException) { }
             }
         }
+        internal static void ApplyOperation(ShipItem item, ItemDetails state, ItemOperationChange change)
+        {
+            if (change.Has(ItemOperationFields.Smoked | ItemOperationFields.Salted | ItemOperationFields.InWater) &&
+                item.GetComponent<FoodState>() is FoodState food)
+            {
+                food.smoked = state.Smoked;
+                food.salted = state.Salted;
+                food.inWater = state.InWater;
+                FoodLookText?.Invoke(food, null);
+            }
+            if (change.Has(ItemOperationFields.CookBinding) && item.GetComponent<CookableFood>() is CookableFood cook)
+            {
+                if (!ApplyCookBinding(item, cook, state.CookStoveId, state.CookSlot))
+                    throw new InvalidOperationException("Cook binding remains pending");
+                if (cook.GetType() == typeof(CookableFood)) cook.UpdateMaterial();
+            }
+            if (change.Has(ItemOperationFields.Water | ItemOperationFields.Energy | ItemOperationFields.UncookedEnergy |
+                ItemOperationFields.Vitamins | ItemOperationFields.Protein | ItemOperationFields.SoupSalted |
+                ItemOperationFields.SoupDrink | ItemOperationFields.SoupIngredient) && item is ShipItemSoup soup)
+            {
+                soup.currentWater = state.Water;
+                soup.currentEnergy = state.Energy;
+                soup.currentUncookedEnergy = state.UncookedEnergy;
+                soup.currentVitamins = state.Vitamins;
+                soup.currentProtein = state.Protein;
+                soup.currentSpoiled = state.SoupSpoiled;
+                soup.currentSalted = state.SoupSalted;
+            }
+            if (change.Has(ItemOperationFields.Water | ItemOperationFields.TeaAmount | ItemOperationFields.CookedTeaAmount |
+                ItemOperationFields.TeaType) && item is ShipItemKettle kettle)
+            {
+                kettle.currentWater = state.Water;
+                kettle.currentTeaAmount = state.TeaAmount;
+                kettle.currentCookedTeaAmount = state.CookedTeaAmount;
+                kettle.currentTeaType = (LiquidType)state.TeaType;
+            }
+            if (change.Has(ItemOperationFields.FuelLit | ItemOperationFields.FuelInserted | ItemOperationFields.FuelStove) &&
+                !ApplyFuelBinding(item, state))
+                throw new InvalidOperationException("Fuel binding remains pending");
+            if (change.Has(ItemOperationFields.TotemSpent)) ApplyInstruments(item, state);
+            item.UpdateLookText();
+            if (item.itemRigidbodyC != null)
+            {
+                try { item.itemRigidbodyC.UpdateMass(); }
+                catch (NullReferenceException) { }
+            }
+        }
+
         internal static void ClearCookBinding(ShipItem item)
         {
             var cook = item.GetComponent<CookableFood>();

@@ -1,0 +1,446 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using LiteNetLib;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.Sync
+{
+    public sealed partial class ItemSync
+    {
+        private readonly HashSet<Guid> _sentCargoTrades = new HashSet<Guid>();
+        private readonly HashSet<Guid> _appliedCargoTrades = new HashSet<Guid>();
+        private readonly Dictionary<Guid, Guid> _unsavedCargoTrades = new Dictionary<Guid, Guid>();
+        private readonly Dictionary<Guid, CargoPreparation> _cargoPreparations = new Dictionary<Guid, CargoPreparation>();
+        private readonly HashSet<Guid> _rejectedCargoTrades = new HashSet<Guid>();
+        private float _nextCargoTradeRetry, _nextCargoSave;
+        private bool _cargoTradeDirty;
+
+        private sealed class CargoPreparation
+        {
+            public TradePurchaseMsg Trade;
+            public uint Actor;
+            public float Deadline;
+            public ShipItem[] Items;
+        }
+
+        private struct CargoInput
+        {
+            public int Id, Prefab;
+            public Guid Author;
+            public ShipItem Item;
+            public List<KeyValuePair<List<SavePrefabData>, SavePrefabData>> Cached;
+        }
+
+        private bool HostCargoTrade => (_net.HostModFeatures & ModFeatures.VirtualCrewTrade) != 0;
+        internal bool CanQueueCargoTrade => IsClientSession && _tradeWorld != Guid.Empty && HostCargoTrade;
+        internal Guid CargoTradeWorld => _tradeWorld;
+
+        internal bool PendingCargoTrade(TradePurchaseMsg trade) => trade.World == _tradeWorld && HostCargoTrade;
+        internal bool OverlayCargoTrade(TradePurchaseMsg trade) => PendingCargoTrade(trade) && !_appliedCargoTrades.Contains(trade.Trade);
+
+        internal void QueueCargoTrade(bool betterTradeBook, IEnumerable<ShipItem> purchased, IEnumerable<TradeSaleCapture> sold,
+            TradeMarketEffect[] market, int[] walletBefore, EconomyDeltaMsg overhaul)
+        {
+            if (!CanQueueCargoTrade) return;
+            var purchases = new List<TradePurchaseLine>();
+            foreach (var item in purchased)
+            {
+                if (item == null || _pendingClientItems.Contains(item))
+                {
+                    purchases.Add(new TradePurchaseLine { Item = new FishCatchMsg(), CargoPort = -1 });
+                    continue;
+                }
+                int prefab = PrefabIndexOf(item);
+                var author = CanAuthorSharedPrefab(prefab) ? Guid.NewGuid() : Guid.Empty;
+                if (++_nextRequest == 0) ++_nextRequest;
+                _pendingClientItems.Add(_nextRequest, item, prefab, author);
+                purchases.Add(new TradePurchaseLine
+                {
+                    Author = author, Item = BuildAuthorRequest(item, _nextRequest, author), CargoPort = PurchasedCargoPort(item),
+                });
+            }
+            var sales = new List<TradeSaleLine>();
+            foreach (var sale in sold)
+            {
+                if (_pendingClientItems.MarkSoldBeforeBind(sale.Item, sale.Prefab, true, out var author))
+                    sales.Add(new TradeSaleLine { Author = author, Prefab = sale.Prefab });
+                else sales.Add(new TradeSaleLine
+                {
+                    Instance = _hostIds.Contains(sale.Instance) ? sale.Instance : 0, Prefab = sale.Prefab,
+                });
+            }
+            if (purchases.Count == 0 && sales.Count == 0 && market.Length == 0) return;
+            var sharedDelta = WalletSync.Instance?.CaptureCargoTradeDelta(walletBefore) ?? Array.Empty<int>();
+            var trade = new TradePurchaseMsg
+            {
+                World = _tradeWorld, Trade = Guid.NewGuid(), BetterTradeBook = betterTradeBook,
+                Purchases = purchases.ToArray(), Sales = sales.ToArray(), Market = market,
+                SharedWallet = sharedDelta,
+                PersonalWallet = sharedDelta.Length == 0 ? WalletSync.CargoTradeDifference(walletBefore) : Array.Empty<int>(),
+                Overhaul = overhaul,
+            };
+            CoopProfile.CargoTrades.Pending.Add(trade);
+            _sentCargoTrades.Add(trade.Trade); // The live objects already own these request IDs.
+            _cargoTradeDirty = true;
+            SendPendingCargoTrades();
+        }
+
+        private static int PurchasedCargoPort(ShipItem item)
+        {
+            int port = CargoPortOf(item);
+            if (port >= 0) return port;
+            var carriers = CargoCarrier.carriers;
+            if (carriers == null) return -1;
+            for (int i = 0; i < carriers.Length; i++)
+                if (carriers[i] != null && carriers[i].cargo?.Contains(item) == true) return i;
+            return -1;
+        }
+
+        private void SendPendingCargoTrades()
+        {
+            if (!CanQueueCargoTrade) return;
+            _nextCargoTradeRetry = Time.unscaledTime + 3f;
+            if (_cargoTradeDirty)
+            {
+                _cargoTradeDirty = !CoopProfile.SaveFromGame();
+                if (_cargoTradeDirty) return;
+            }
+            foreach (var trade in CoopProfile.CargoTrades.Pending)
+            {
+                if (!PendingCargoTrade(trade)) continue;
+                if (_sentCargoTrades.Add(trade.Trade))
+                    foreach (var purchase in trade.Purchases)
+                    {
+                        if (++_nextRequest == 0) ++_nextRequest;
+                        purchase.Item.RequestId = _nextRequest;
+                    }
+                _net.SendMod(trade, ModFeatures.VirtualCrewTrade, DeliveryMethod.ReliableOrdered);
+                break; // Preserve purchase/sale order across reconnects and technical waits.
+            }
+        }
+
+        private void TickCargoTrades()
+        {
+            if (CanQueueCargoTrade && Time.unscaledTime >= _nextCargoTradeRetry) SendPendingCargoTrades();
+            if (_net.Role != Role.Host) return;
+            float now = Time.unscaledTime;
+            if (_cargoPreparations.Count != 0)
+                foreach (var pair in _cargoPreparations.ToArray())
+                    if (now >= pair.Value.Deadline) RejectCargoTrade(pair.Value.Trade);
+            if (_unsavedCargoTrades.Count == 0 || now < _nextCargoSave || !GameState.playing ||
+                GameState.currentlyLoading || SavePatches.WorldSaveBusy || SaveLoadManager.instance == null) return;
+            Guid world = HostTradeWorld();
+            foreach (var pair in _unsavedCargoTrades.ToArray())
+                if (pair.Value == world && !TradeSaleJournal.IsCargoCommitted(GameState.modData, world, pair.Key))
+                    _unsavedCargoTrades.Remove(pair.Key);
+            if (!_unsavedCargoTrades.Values.Contains(world)) return;
+            _nextCargoSave = now + 3f;
+            Runtime.PatchGuard.Run(SavePatches.SaveCargoCheckpoint, CargoTradeCapture.Report);
+        }
+
+        internal void AfterCargoWorldWrite(Dictionary<string, string> saved)
+        {
+            if (_net.Role != Role.Host || _unsavedCargoTrades.Count == 0) return;
+            foreach (var pair in _unsavedCargoTrades.ToArray())
+                if (TradeSaleJournal.IsCargoCommitted(saved, pair.Value, pair.Key))
+                    _unsavedCargoTrades.Remove(pair.Key);
+        }
+
+        public void OnTradePurchase(TradePurchaseMsg trade, NetPeer peer)
+        {
+            uint actor = _net.PlayerNetIdForPeer(peer);
+            if (_net.Role != Role.Host || actor == 0 ||
+                (_net.FeaturesOf(peer) & ModFeatures.VirtualCrewTrade) == 0 ||
+                trade.Trade == Guid.Empty || trade.World != HostTradeWorld()) return;
+
+            if (TradeSaleJournal.IsCargoCommitted(GameState.modData, trade.World, trade.Trade))
+            {
+                ReplyToCargoTrade(trade, peer, _unsavedCargoTrades.ContainsKey(trade.Trade)
+                    ? CargoTradeReceipt.AwaitingSave : CargoTradeReceipt.Committed);
+                return;
+            }
+            if (_rejectedCargoTrades.Contains(trade.Trade)) { ReplyToRejectedCargoTrade(trade, peer); return; }
+            if (!SavePatches.CargoSaveReady || !SavePatches.StagedLoadReady ||
+                (trade.Purchases.Length == 0 && trade.Sales.Length == 0) ||
+                (trade.BetterTradeBook && !BetterTradeBookCompat.Ready) ||
+                (trade.Overhaul != null && !EconomyOverhaulCompat.MarketsOn))
+            {
+                RejectCargoTrade(trade);
+                ReplyToRejectedCargoTrade(trade, peer);
+                return;
+            }
+            if (_cargoPreparations.TryGetValue(trade.Trade, out var preparation) && preparation.Actor != actor)
+            {
+                DiscardCargoPreparation(preparation);
+                _cargoPreparations.Remove(trade.Trade);
+                preparation = null;
+            }
+            if (preparation == null)
+            {
+                preparation = new CargoPreparation
+                {
+                    Trade = trade, Actor = actor, Deadline = Time.unscaledTime + 12f,
+                    Items = new ShipItem[trade.Purchases.Length],
+                };
+                _cargoPreparations.Add(trade.Trade, preparation);
+            }
+            trade = preparation.Trade;
+            if (Time.unscaledTime >= preparation.Deadline)
+            {
+                RejectCargoTrade(trade);
+                ReplyToRejectedCargoTrade(trade, peer);
+                return;
+            }
+            if (!GameState.playing || GameState.currentlyLoading || SavePatches.WorldSaveBusy ||
+                MarketSync.Instance == null || !MarketSync.Instance.TradeMarketsReady(trade.Market) ||
+                (trade.SharedWallet.Length != 0 && !WalletSync.Ready)) return;
+
+            var inputs = new List<CargoInput>();
+            var ids = new HashSet<int>();
+            foreach (var sale in trade.Sales)
+            {
+                int id = sale.Author == Guid.Empty ? sale.Instance :
+                    TradeSaleJournal.FindAuthor(GameState.modData, trade.World, sale.Author);
+                if (id < 0 || (id == 0 && sale.Author == Guid.Empty) ||
+                    (id > 0 && (_tombstones.Contains(id) || !ids.Add(id))))
+                {
+                    RejectCargoTrade(trade);
+                    ReplyToRejectedCargoTrade(trade, peer);
+                    return;
+                }
+                if (id == 0) return;
+                var item = HostFindItem(id, sale.Prefab);
+                if (item != null && _destroyingItems.Contains(item))
+                {
+                    RejectCargoTrade(trade);
+                    ReplyToRejectedCargoTrade(trade, peer);
+                    return;
+                }
+                var cached = item == null ? FindCachedCargoTradeInputs(id, sale.Prefab) : null;
+                if (item == null && (cached == null || cached.Count == 0)) return;
+                inputs.Add(new CargoInput
+                {
+                    Id = id, Prefab = sale.Prefab, Author = sale.Author, Item = item, Cached = cached,
+                });
+            }
+
+            try
+            {
+                if (!PrepareTradePurchases(preparation)) return;
+                RegisterTradePurchases(preparation, actor);
+            }
+            catch (Exception error)
+            {
+                CargoTradeCapture.Report(error);
+                RejectCargoTrade(trade);
+                ReplyToRejectedCargoTrade(trade, peer);
+                return;
+            }
+            // No yields between publication, consumption, market effects and recording the outcome.
+            foreach (var input in inputs)
+            {
+                _tombstones.Add(input.Id);
+                if (input.Item != null)
+                {
+                    _destroyingItems.Add(input.Item);
+                    DestroySealingInput(input.Item);
+                    _consumeRefresh = true;
+                }
+                else
+                {
+                    foreach (var cached in input.Cached) cached.Key.Remove(cached.Value);
+                    _net.Broadcast(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = input.Id },
+                        DeliveryMethod.ReliableOrdered);
+                }
+                if (input.Author != Guid.Empty)
+                    TradeSaleJournal.RecordAuthor(GameState.modData, trade.World, input.Author, -1);
+            }
+            MarketSync.Instance.ApplyCargoTrade(trade.Market, trade.Overhaul);
+            WalletSync.Instance?.ApplyCargoTradeDelta(trade.SharedWallet);
+            TradeSaleJournal.CommitCargo(GameState.modData, trade.World, trade.Trade);
+            _unsavedCargoTrades[trade.Trade] = trade.World;
+            _cargoPreparations.Remove(trade.Trade);
+            ReplyToCargoTrade(trade, peer, CargoTradeReceipt.AwaitingSave);
+        }
+
+        private List<KeyValuePair<List<SavePrefabData>, SavePrefabData>> FindCachedCargoTradeInputs(int id, int prefab)
+        {
+            if (_fBoatCachedItems == null)
+                _fBoatCachedItems = HarmonyLib.AccessTools.Field(typeof(BoatLocalItems), "cachedItems");
+            if (_fBoatCachedItems == null) return null;
+            var matches = new List<KeyValuePair<List<SavePrefabData>, SavePrefabData>>();
+            foreach (var localItems in UnityEngine.Object.FindObjectsOfType<BoatLocalItems>())
+                if (localItems != null && _fBoatCachedItems.GetValue(localItems) is List<SavePrefabData> items)
+                    foreach (var item in items)
+                        if (item != null && item.instanceId == id && item.prefabIndex == prefab)
+                            matches.Add(new KeyValuePair<List<SavePrefabData>, SavePrefabData>(items, item));
+            return matches;
+        }
+
+        private bool PrepareTradePurchases(CargoPreparation preparation)
+        {
+            var purchases = preparation.Trade.Purchases;
+            var authors = new HashSet<Guid>();
+            for (int i = 0; i < purchases.Length; i++)
+            {
+                var line = purchases[i];
+                if (line.Author == Guid.Empty || !authors.Add(line.Author) || line.Item.RequestId == 0 ||
+                    TradeSaleJournal.FindAuthor(GameState.modData, preparation.Trade.World, line.Author) != 0)
+                    throw new InvalidOperationException("Trade purchase identity was already used");
+                var state = PurchaseState(line);
+                if (!CanCreateOperationItem(state) || !CreationMembershipTargetsReady(state)) return false;
+            }
+            for (int i = 0; i < purchases.Length; i++)
+            {
+                if (preparation.Items[i] != null) continue;
+                var item = CreateOperationItem(PurchaseState(purchases[i]), stageCrateItem: true);
+                if (item == null) throw new InvalidOperationException("Trade purchase prefab has no saveable item");
+                preparation.Items[i] = item;
+                item.GetComponent<Good>()?.RegisterAsMissionless();
+            }
+            // Leave all objects staged until every physical proxy can be attached.
+            for (int i = 0; i < purchases.Length; i++)
+                if (purchases[i].CargoPort >= 0 && preparation.Items[i].itemRigidbodyC == null) return false;
+            return true;
+        }
+
+        private static ItemStateMsg PurchaseState(TradePurchaseLine line) => new ItemStateMsg
+        {
+            PrefabIndex = line.Item.PrefabIndex, Frame = line.Item.Frame, BoatIndex = line.Item.BoatIndex,
+            Pos = line.Item.Pos, Rot = line.Item.Rot, Sold = line.Item.Sold, Amount = line.Item.Amount,
+            Health = line.Item.Health, CargoPort = line.CargoPort,
+        };
+
+        private void RegisterTradePurchases(CargoPreparation preparation, uint actor)
+        {
+            var purchases = preparation.Trade.Purchases;
+            for (int i = 0; i < purchases.Length; i++)
+            {
+                var item = preparation.Items[i];
+                var state = PurchaseState(purchases[i]);
+                if (state.CargoPort < 0)
+                {
+                    if (!WireToWorld(state.Frame, state.BoatIndex, state.Pos, state.Rot, out var pos, out var rot))
+                        throw new InvalidOperationException("Trade purchase position is no longer available");
+                    item.transform.SetPositionAndRotation(pos, rot);
+                    if (state.Frame == CoordFrame.Boat) EnsureBoatParentState(item, state.BoatIndex);
+                    MoveProxyToItem(item, kinematic: false, Vector3.zero);
+                }
+                ApplyScalarState(item, state.Amount, state.Health, state.Sold, item.nailed);
+                if (state.CargoPort >= 0 && TryApplyCargoMembership(item, state.CargoPort) != ItemApplyStatus.Applied)
+                    throw new InvalidOperationException("Trade purchase cart is no longer available");
+                RegisterOperationItem(item, state);
+            }
+            for (int i = 0; i < purchases.Length; i++)
+            {
+                var item = preparation.Items[i];
+                var line = purchases[i];
+                TradeSaleJournal.RecordAuthor(GameState.modData, preparation.Trade.World, line.Author, InstanceIdOf(item));
+                _authoredIdentity[item] = new KeyValuePair<uint, uint>(actor, line.Item.RequestId);
+                _pendingAuthored.Add(item, new List<int>());
+            }
+        }
+
+        private void RejectCargoTrade(TradePurchaseMsg trade)
+        {
+            _rejectedCargoTrades.Add(trade.Trade);
+            if (!_cargoPreparations.TryGetValue(trade.Trade, out var preparation)) return;
+            _cargoPreparations.Remove(trade.Trade);
+            DiscardCargoPreparation(preparation);
+        }
+
+        private void DiscardCargoPreparation(CargoPreparation preparation)
+        {
+            foreach (var item in preparation.Items)
+            {
+                if (item == null) continue;
+                Runtime.PatchGuard.Run(() =>
+                {
+                    _pendingAuthored.Remove(item);
+                    _authoredIdentity.Remove(item);
+                    _destroyingItems.Add(item);
+                    var carriers = CargoCarrier.carriers;
+                    if (carriers != null)
+                        foreach (var carrier in carriers) carrier?.cargo?.Remove(item);
+                    if (InstanceIdOf(item) > 0) DestroySealingInput(item);
+                    else UnityEngine.Object.Destroy(item.gameObject);
+                }, CargoTradeCapture.Report);
+            }
+        }
+
+        private void ReplyToRejectedCargoTrade(TradePurchaseMsg trade, NetPeer peer)
+        {
+            var restored = new HashSet<int>();
+            var live = new List<ItemEntry>();
+            foreach (var sale in trade.Sales)
+            {
+                int id = sale.Author == Guid.Empty ? sale.Instance : TradeSaleJournal.FindAuthor(GameState.modData, trade.World, sale.Author);
+                if (id <= 0 || _tombstones.Contains(id) || restored.Contains(id)) continue;
+                var entry = HostLookup(id, sale.Prefab);
+                if (entry?.Item != null && !_destroyingItems.Contains(entry.Item))
+                {
+                    restored.Add(id);
+                    live.Add(entry);
+                }
+                else if (FindCachedCargoTradeInputs(id, sale.Prefab)?.Count > 0) restored.Add(id);
+            }
+            ReplyToCargoTrade(trade, peer, CargoTradeReceipt.Rejected, restored.ToArray());
+            foreach (var entry in live) BroadcastSpawn(entry, peer, snapshot: true);
+        }
+
+        private static void ReplyToCargoTrade(TradePurchaseMsg trade, NetPeer peer, CargoTradeReceipt status, int[] restored = null)
+        {
+            peer.Send(new TradeSaleReceiptMsg
+            {
+                World = trade.World, Sale = trade.Trade, CargoStatus = status,
+                RestoredCargo = restored ?? Array.Empty<int>(),
+            }, DeliveryMethod.ReliableOrdered);
+            MarketSync.Instance?.SendCargoTradeMarkets(trade.Market);
+            WalletSync.Instance?.SendCargoTradeBalance(peer, trade.SharedWallet);
+        }
+
+        private bool ReceiveCargoTradeReceipt(TradeSaleReceiptMsg receipt)
+        {
+            if (receipt.World != _tradeWorld) return false;
+            var pending = CoopProfile.CargoTrades.Pending;
+            var trade = pending.Find(batch => batch.World == receipt.World && batch.Trade == receipt.Sale);
+            if (trade == null) return false;
+            if (receipt.CargoStatus == CargoTradeReceipt.AwaitingSave)
+            {
+                _appliedCargoTrades.Add(receipt.Sale);
+                return true;
+            }
+            pending.Remove(trade);
+            _sentCargoTrades.Remove(receipt.Sale);
+            _appliedCargoTrades.Remove(receipt.Sale);
+            if (receipt.CargoStatus == CargoTradeReceipt.Rejected)
+            {
+                foreach (int id in receipt.RestoredCargo) _tombstones.Remove(id);
+                foreach (var sale in trade.Sales) _pendingClientItems.CancelSold(sale.Author);
+                if (trade.PersonalWalletUnknown)
+                    CoopProfile.CargoTrades.NeedsReconciliation.Add(trade);
+                else WalletSync.ReversePersonalCargoTrade(trade.PersonalWallet);
+                foreach (var line in trade.Purchases)
+                {
+                    var item = _pendingClientItems.Reject(line.Item.RequestId);
+                    if (item == null) continue;
+                    using (InteractionContext.Begin(InteractionSource.RemoteApply)) DestroySealingInput(item);
+                }
+                Runtime.CoopBehaviour.Notice(trade.PersonalWalletUnknown
+                    ? "The host rejected an older cargo trade. Its personal wallet change was not recorded."
+                    : "The host could not complete the cargo trade.");
+            }
+            _cargoTradeDirty = true;
+            _nextCargoTradeRetry = 0f;
+            return true;
+        }
+    }
+
+    internal struct TradeSaleCapture
+    {
+        public ShipItem Item;
+        public int Instance, Prefab;
+    }
+}

@@ -148,6 +148,8 @@ namespace SailwindCoop.Net
         ThrowingHookPull = 152,
         SailPaint = 153,
         SeaLife = 155,
+        TradePurchase = 156,
+        EconomicEventsState = 157,
     }
 
     /// <summary>Which shop transaction a <see cref="ShopRequestMsg"/> asks the host to perform.</summary>
@@ -2983,6 +2985,7 @@ namespace SailwindCoop.Net
         public const int MaxPorts = 512, MaxGoods = 1024, MaxEvents = 64, MaxDoubles = 64;
 
         public uint AckSeq;
+        public bool VanillaStock;
         public bool HasFx;
         public int FxDay;
         public double[] Rates = new double[0], Basis = new double[0], Smooth = new double[0], Closes = new double[0];
@@ -2995,6 +2998,7 @@ namespace SailwindCoop.Net
         public void Serialize(NetDataWriter w)
         {
             w.Put(AckSeq);
+            w.Put(VanillaStock);
             w.Put(HasFx);
             if (HasFx)
             {
@@ -3032,6 +3036,7 @@ namespace SailwindCoop.Net
         public void Deserialize(NetDataReader r)
         {
             AckSeq = r.GetUInt();
+            VanillaStock = r.GetBool();
             HasFx = r.GetBool();
             if (HasFx)
             {

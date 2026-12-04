@@ -364,6 +364,9 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Better Storm", () => Storms.InstallPatches(_harmony), patchFault);
             PatchHealth.Install("Climate", () => Storms.InstallClimatePatches(_harmony), patchFault);
             PatchHealth.Install("Alarm Clock", () => AlarmClockCompat.Install(_harmony), patchFault);
+            PatchHealth.Install("Economic Events", () => EconomicEventsCompat.Install(_harmony), patchFault);
+            PatchHealth.Install("Better Trade Book", () => BetterTradeBookCompat.Install(_harmony), patchFault);
+            PatchHealth.Install("Virtual Crew", () => VirtualCrewCompat.Install(_harmony), patchFault);
             PatchHealth.Install("Throwing Hooks", () => ThrowingHooksCompat.Init(_harmony), patchFault);
             PatchHealth.Install("Sail Customization", SailCustomizationCompat.Init, patchFault);
             PatchHealth.Install("Hanging Hammocks", () => HangingHammocksCompat.Install(_harmony), patchFault);
@@ -540,6 +543,8 @@ namespace SailwindCoop.Runtime
                 new SyncStep("NpcBoats.TickHost", () => NpcBoats.TickHost()),
                 new SyncStep("NpcBoats.ApplyRemote", () => NpcBoats.ApplyRemote()),
                 new SyncStep("Env.Tick", () => Env.Tick(_dt, Pause.Revision)),
+                new SyncStep("EconomicEvents.Tick", EconomicEventsCompat.Tick),
+                new SyncStep("VirtualCrew.Tick", VirtualCrewCompat.Tick),
                 // Сразу за Env: именно он держит последний известный timeScale хоста.
                 new SyncStep("HostPause.Tick", () => HostPause.Tick(Env, Net.Role == Role.Host && Pause.Active)),
                 new SyncStep("CrestWater.TickHost", () => { if (Net.Role == Role.Host) CrestWater.TickHost(Net); }),
@@ -911,6 +916,8 @@ namespace SailwindCoop.Runtime
                     LeopardCompat.OnRemote((LeopardStateMsg)msg, fromPeer); break;
                 case MsgType.AlarmClockState:
                     AlarmClockCompat.OnRemote((AlarmClockStateMsg)msg, fromPeer); break;
+                case MsgType.EconomicEventsState:
+                    EconomicEventsCompat.OnRemote((EconomicEventsStateMsg)msg, fromPeer); break;
                 case MsgType.ThrowingHookPull:
                     ThrowingHooksCompat.OnPull((ThrowingHookPullMsg)msg, fromPeer); break;
                 case MsgType.SailPaint:
@@ -1096,6 +1103,9 @@ namespace SailwindCoop.Runtime
                 case MsgType.TradeSale:
                     Items.OnTradeSale((TradeSaleMsg)msg, fromPeer);
                     break;
+                case MsgType.TradePurchase:
+                    Items.OnTradePurchase((TradePurchaseMsg)msg, fromPeer);
+                    break;
                 case MsgType.TradeSaleReceipt:
                     Items.OnTradeSaleReceipt((TradeSaleReceiptMsg)msg);
                     break;
@@ -1128,7 +1138,7 @@ namespace SailwindCoop.Runtime
                             case ResyncDomain.Mooring: Mooring.Resync(resync.BoatIndex); break;
                             case ResyncDomain.Damage: Damage.Resync(resync.BoatIndex); break;
                             // Orbs are not resent here: a client asks for each orb when it binds it.
-                            case ResyncDomain.World: Storms.Resync(); Items.ResyncInstruments(); break;
+                            case ResyncDomain.World: Storms.Resync(); Items.ResyncInstruments(); EconomicEventsCompat.ResyncTo(fromPeer); break;
                         }
                     }
                     break;
@@ -1184,6 +1194,7 @@ namespace SailwindCoop.Runtime
                             SeaLifeCompat.ResyncTo(fromPeer);
                             LeopardCompat.ResyncTo(fromPeer);
                             AlarmClockCompat.ResyncTo(fromPeer);
+                            EconomicEventsCompat.ResyncTo(fromPeer);
                             SailCustomizationCompat.ResyncTo(fromPeer);
                             Interactions.SendInitialHatches(fromPeer);
                             Sleep.SendBaseline(fromPeer);
@@ -1550,6 +1561,8 @@ namespace SailwindCoop.Runtime
             SteamLink.Shutdown();
             _notifications?.Clear();
             FurstMateCompat.Unpatch();
+            EconomicEventsCompat.Reset();
+            VirtualCrewCompat.Reset();
             SeaLifeCompat.Reset();
             _harmony?.UnpatchSelf();
         }
@@ -2166,6 +2179,8 @@ namespace SailwindCoop.Runtime
             PlayerHomeCompat.Reset();
             BetterNpcBoatsCompat.Reset();
             RandomEncountersCompat.Reset();
+            EconomicEventsCompat.Reset();
+            VirtualCrewCompat.Reset();
             SeaLifeCompat.Reset();
             LeopardCompat.Reset();
             ThrowingHooksCompat.Reset();

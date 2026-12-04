@@ -514,7 +514,8 @@ namespace SailwindCoop.Sync
         private const string RequiredSimulationSection = "Shared simulation";
         private const string RequiredBuildKey = "Plugin build";
         private const ModFeatures RequiredSimulationFeatures = ModFeatures.BetterFishing | ModFeatures.BetterStorm |
-            ModFeatures.Climate | ModFeatures.ThrowingHooks | ModFeatures.MissionRework;
+            ModFeatures.Climate | ModFeatures.ThrowingHooks | ModFeatures.MissionRework | ModFeatures.EconomicEvents |
+            ModFeatures.BetterTradeBook;
 
         private sealed class RequiredSimulation
         {
@@ -537,6 +538,8 @@ namespace SailwindCoop.Sync
             new RequiredSimulation("Climate", ModCatalog.ClimateGuid, ModFeatures.Climate),
             new RequiredSimulation("Throwing Hooks", ThrowingHooksCompat.Guid, ModFeatures.ThrowingHooks),
             new RequiredSimulation("Mission Rework", MissionReworkCompat.Guid, ModFeatures.MissionRework),
+            new RequiredSimulation("Economic Events", EconomicEventsCompat.Guid, ModFeatures.EconomicEvents),
+            new RequiredSimulation("Better Trade Book", BetterTradeBookCompat.Guid, ModFeatures.BetterTradeBook),
         };
 
         private static bool TryRequiredSimulation(RequiredSimulation mod, out BepInEx.PluginInfo info)
@@ -628,7 +631,10 @@ namespace SailwindCoop.Sync
             (ClimateCompat.Ready ? ModFeatures.Climate : ModFeatures.None) |
             (ThrowingHooksCompat.Ready ? ModFeatures.ThrowingHooks : ModFeatures.None) |
             (SailCustomizationCompat.Ready ? ModFeatures.SailCustomization : ModFeatures.None) |
-            (SeaLifeCompat.Enabled ? ModFeatures.SeaLife : ModFeatures.None);
+            (SeaLifeCompat.Enabled ? ModFeatures.SeaLife : ModFeatures.None) |
+            (EconomicEventsCompat.Ready ? ModFeatures.EconomicEvents : ModFeatures.None) |
+            (BetterTradeBookCompat.Ready ? ModFeatures.BetterTradeBook : ModFeatures.None) |
+            ModFeatures.VirtualCrewTrade;
 
         private static bool HasPlugin(List<LoadedPlugin> plugins, string guid)
         {

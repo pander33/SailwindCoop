@@ -78,6 +78,11 @@ namespace SailwindCoop.Sync
             internal string Label;
             internal Dictionary<ShipItem, ItemStateMsg> Before;
             internal ItemStateMsg CreationFrame;
+            internal ShipItemLight RefuelLamp;
+            internal ShipItemLanternFuel RefuelSource;
+            internal ShipItemFood SoupIngredient;
+            internal ShipItemSalt SaltSource;
+            internal ShipItemFood SaltTarget;
             internal bool DeferConsumption;
             internal HashSet<int> Original;
             internal readonly HashSet<int> Dead = new HashSet<int>();
@@ -90,7 +95,8 @@ namespace SailwindCoop.Sync
                 if (_disposed) return;
                 _disposed = true;
                 if (_active == this) _active = null;
-                ItemSync.Instance?.SendOperation(Before, Dead, Original, Hull, Label, WorldEffects, TotemAttraction, CreationFrame);
+                ItemSync.Instance?.SendOperation(Before, Dead, Original, Hull, Label, WorldEffects, TotemAttraction,
+                    CreationFrame, RefuelLamp, RefuelSource, SoupIngredient, SaltSource, SaltTarget);
             }
         }
     }
@@ -200,6 +206,18 @@ namespace SailwindCoop.Sync
                 state = ItemOperationCapture.Begin(type.Name + "." + name,
                     type == typeof(ShipItemKnife) || type == typeof(ShipItemTobaccoPack) || chopping,
                     completion, first, second, requiresTarget: chopping);
+                if (state != null && name == "LoadFuel")
+                {
+                    state.RefuelLamp = first as ShipItemLight;
+                    state.RefuelSource = second as ShipItemLanternFuel;
+                }
+                if (state != null && type == typeof(ShipItemSoup) && name == "OnItemClick")
+                    state.SoupIngredient = second as ShipItemFood;
+                if (state != null && type == typeof(ShipItemSalt) && name == "OnItemClick")
+                {
+                    state.SaltSource = first as ShipItemSalt;
+                    state.SaltTarget = second as ShipItemFood;
+                }
             }, Report);
             __state = state;
             return run;
@@ -226,24 +244,39 @@ namespace SailwindCoop.Sync
         // it tilted. One machine empties the pot (ItemSync.OwnsDrain) and the level travels as item
         // state: an operation per frame took a snapshot of every item each time, and a watcher's
         // copy spilled along with the holder's.
-        private static bool PreDrain(ShipItemSoup __instance, bool __0, out float __state)
+        private struct DrainCapture
         {
-            __state = float.NaN;
+            public float Water;
+            public bool Spilling;
+            public ItemOperationCapture.Scope Scope;
+        }
+
+        private static bool PreDrain(ShipItemSoup __instance, bool __0, out DrainCapture __state)
+        {
+            __state = new DrainCapture { Water = float.NaN, Spilling = __0 };
             // Called every frame for a tilted pot, also outside a session: no closure.
             try
             {
                 var sync = ItemSync.Instance;
                 if (sync == null || !sync.IsSessionActive) return true;
-                __state = __instance.currentWater;
+                __state.Water = __instance.currentWater;
                 // Not spilled but poured into this machine's own player: nobody else can feed him.
                 if (__0 && !InteractionContext.Suppressed) return sync.OwnsDrain(__instance);
+                if (!__0)
+                    __state.Scope = ItemOperationCapture.Begin("ShipItemSoup.DrinkOrSpill", false, true, __instance, null);
             }
             catch (Exception error) { Report(error); }
             return true;
         }
-        private static void PostDrain(ShipItemSoup __instance, float __state)
+        private static void PostDrain(ShipItemSoup __instance, DrainCapture __state)
         {
-            if (float.IsNaN(__state) || __instance == null || __state.Equals(__instance.currentWater)) return;
+            if (__state.Scope != null)
+            {
+                PatchGuard.Run(__state.Scope.Dispose, Report);
+                return;
+            }
+            if ((!__state.Spilling && ItemOperationCapture.Absorb()) || float.IsNaN(__state.Water) ||
+                __instance == null || __state.Water.Equals(__instance.currentWater)) return;
             PatchGuard.Run(() => ItemSync.Instance?.NotifyDrain(__instance), Report);
         }
         private static bool PreDestroy(ShipItem __instance) => PatchGuard.Prefix(() => ItemOperationCapture.Consume(__instance), Report);

@@ -30,6 +30,24 @@ namespace SailwindCoop.Sync
             return pending.Item;
         }
         internal void Bind(uint request, int hostId) => requests[request].HostId = hostId;
+        internal T Reject(uint request)
+        {
+            if (!requests.TryGetValue(request, out var pending) || pending.HostId != 0) return null;
+            requests.Remove(request);
+            return pending.Item;
+        }
+
+        internal void CancelSold(Guid author)
+        {
+            if (author == Guid.Empty) return;
+            foreach (var request in requests.Values)
+                if (request.TradeAuthor == author)
+                {
+                    request.Sold = false;
+                    request.DurableSale = false;
+                    return;
+                }
+        }
         internal bool MarkSoldBeforeBind(T item, int prefab)
             => MarkSoldBeforeBind(item, prefab, false, out _);
 

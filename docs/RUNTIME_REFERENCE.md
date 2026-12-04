@@ -101,8 +101,14 @@ Domain notes:
   Drying, spoiling, the heat left after the stove, a soup's spoiling and the fuel of a burning
   lamp or log belong to the host's world: the host does not take them from a drop or from a
   report of a held item (`ItemSync.KeepWorldOwned`, `ItemDetails.TakeWorldOwned`), and the
-  holder takes only those from host states (`ApplyWorldOwned`). An operation's result is still
-  applied whole.
+  holder takes only those from host states (`ApplyWorldOwned`). Protocol 120 guests send a
+  field mask and the effects of the operation on existing items. The host merges them with the
+  live state after dependencies are ready. It calculates drinking, ingredient spoilage and lamp
+  oil transfer using current values. Sealing names its nail input separately. New items and
+  confirmed results still carry full states. The cached result is resent for duplicate requests.
+  Protocol 121 sends salt consumed by the operation and subtracts it from the host's current amount.
+  Protocol 122 also sends the food identity. The host recalculates both the salt spent and the
+  food's salted fraction against the current supply and the food's own requirement.
 - **Client's boat copy:** `BoatDamagePatches` skips `Impact`, `Overflow` and `DailyDamage` on a
   hull `BoatSync` drives and puts `waterLevel`/`waterIntakeChunk` back after `BoatDamage.Update`;
   the pump and the bucket change water outside `Update`. A boat that is not the host's

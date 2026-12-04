@@ -33,6 +33,7 @@ namespace SailwindCoop.Sync
         private static bool _preserveBackup;
         internal static readonly DogPurchaseJournal DogPurchases = new DogPurchaseJournal();
         internal static readonly TradeSaleJournal TradeSales = new TradeSaleJournal();
+        internal static readonly CargoTradeJournal CargoTrades = new CargoTradeJournal();
         public static string ProfilePath => Path.Combine(Application.persistentDataPath, "coop_profile.dat");
 
         public static bool Exists()
@@ -60,6 +61,8 @@ namespace SailwindCoop.Sync
                     FillCharacterFromGame(c);
                     DogPurchases.SaveProfile(c.modData);
                     TradeSales.SaveProfile(c.modData);
+                    CargoTrades.SaveProfile(c.modData);
+                    VirtualCrewCompat.SaveProfile(c.modData);
 
                     // Validate the primary before replacing it: a corrupt primary must never
                     // overwrite the only readable backup, including after a fresh process start.
@@ -181,6 +184,8 @@ namespace SailwindCoop.Sync
 
             DogPurchases.LoadProfile(null);
             TradeSales.LoadProfile(null);
+            CargoTrades.LoadProfile(null);
+            VirtualCrewCompat.LoadProfile(null);
             if (!Exists())
             {
                 Plugin.Logger.LogInfo("[CoopProfile] Profile missing - first session (host belt stripped: " +
@@ -200,6 +205,8 @@ namespace SailwindCoop.Sync
                 }
                 DogPurchases.LoadProfile(profile.modData);
                 TradeSales.LoadProfile(profile.modData);
+                CargoTrades.LoadProfile(profile.modData);
+                VirtualCrewCompat.LoadProfile(profile.modData);
                 CopyCharacterFields(profile, host);
                 int injected = InjectPersonalBelt(profile, host);
                 Plugin.Logger.LogInfo("[CoopProfile] Profile applied (host belt stripped: " + stripped +
