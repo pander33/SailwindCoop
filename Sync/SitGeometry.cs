@@ -13,6 +13,9 @@ namespace SailwindCoop.Sync
         public const float PelvisClearance = 0.11f;
         public const float LeanRailStandoff = 0.34f;
         public const float LeanBackStandoff = 0.28f;
+        public const int SeatMask = -604165;
+        public const int PhysicsSeatMask = SeatMask | (1 << 2);
+        public const float CrossFrameOcclusionSlack = 0.08f;
 
         public enum LeanMode : byte
         {
@@ -146,6 +149,87 @@ namespace SailwindCoop.Sync
             float maxHeight = initialHeight - 0.45f;
             if (maxHeight < minHeight) maxHeight = minHeight;
             return Math.Max(minHeight, Math.Min(maxHeight, Math.Min(bySeat, byStanding)));
+        }
+
+        /// <summary>
+        /// Evaluates whether a non-item physics collider can act as a seat, floor, wall, or headroom obstacle.
+        /// <c>DockPushCol</c> (<c>GoPointerButton</c>) sits directly on dock colliders and flips their layer to
+        /// <c>Ignore Raycast</c> (2) while the player is ashore, so dock surfaces and their static child colliders
+        /// remain valid unless another <c>GoPointerButton</c> sits on the collider chain.
+        /// </summary>
+        public static bool IsValidNonItemSurface(
+            int layer,
+            bool hasNonDockButton,
+            bool hasDockPushCol,
+            bool onBoat,
+            bool inBoatWalkCol,
+            bool isBoatTagged)
+        {
+            if (hasNonDockButton) return false;
+            if (layer == 2 && !hasDockPushCol) return false;
+            if (onBoat) return inBoatWalkCol;
+            return layer != 8 && !isBoatTagged;
+        }
+
+        /// <summary>
+        /// Selects the closest valid gaze seat across candidate frames (index 0 = current frame) that is not
+        /// occluded by a closer solid obstacle in another frame. Ties favor the lower index (current frame).
+        /// Returns -1 when no unoccluded seat candidate exists.
+        /// </summary>
+        public static int ChooseBestCrossFrameCandidate(
+            int count,
+            bool[] hasSeat,
+            float[] seatLookDist,
+            float[] blockerDist)
+        {
+            if (count <= 0 || hasSeat == null || seatLookDist == null || blockerDist == null)
+                return -1;
+            int n = Math.Min(count, Math.Min(hasSeat.Length, Math.Min(seatLookDist.Length, blockerDist.Length)));
+            int bestIdx = -1;
+            float bestDist = float.PositiveInfinity;
+
+            for (int i = 0; i < n; i++)
+            {
+                if (!hasSeat[i]) continue;
+                float d = seatLookDist[i];
+                if (float.IsNaN(d) || float.IsInfinity(d) || d <= 0f) continue;
+
+                bool occluded = false;
+                for (int j = 0; j < n; j++)
+                {
+                    if (j == i) continue;
+                    float bd = blockerDist[j];
+                    if (!float.IsNaN(bd) && !float.IsInfinity(bd) && bd > 0f && bd + CrossFrameOcclusionSlack < d)
+                    {
+                        occluded = true;
+                        break;
+                    }
+                }
+                if (occluded) continue;
+
+                if (bestIdx < 0 || d < bestDist - 1e-4f)
+                {
+                    bestDist = d;
+                    bestIdx = i;
+                }
+            }
+
+            return bestIdx;
+        }
+
+        /// <summary>
+        /// Ranks safe stand-up return spots: prefers broader flat floor support (wide deck/dock over narrow
+        /// gunwale/railing) and breaks equal-support ties by smaller vertical step from the seat.
+        /// </summary>
+        public static bool IsBetterStandReturn(
+            int supportCount,
+            float absRelY,
+            int bestSupportCount,
+            float bestAbsRelY)
+        {
+            if (bestSupportCount < 0) return true;
+            if (supportCount != bestSupportCount) return supportCount > bestSupportCount;
+            return absRelY < bestAbsRelY - 1e-4f;
         }
 
         /// <summary>

@@ -1699,6 +1699,7 @@ internal static class Program
                 { "MapTableCamera", new[] { "trackMouse", "protActive" } },
                 { "MapChart", new[] { "drawingLine", "currentLine", "originalParent", "originalLocalPos", "originalLocalRot" } },
                 { "BoatHorizon", new[] { "updateCooldown" } },
+                { "PlayerEmbarkerNew", new[] { "currentBoat", "currentSmallCol", "frameDelay" } },
             };
             foreach (var pair in fields)
             {
@@ -1711,6 +1712,7 @@ internal static class Program
                 { "ShipItemFishingRod", new[] { "UpdateBend", "UpdateRope" } },
                 { "ShipItemChipLog", new[] { "UpdateRope" } },
                 { "GPButtonSteeringWheel", new[] { "ApplyRudderRotation" } },
+                { "PlayerEmbarkerNew", new[] { "TeleportToWalkCol", "PlayerEmbark", "PlayerDisembark", "ObserverTriggerEnter", "OnTriggerEnter" } },
             };
             foreach (var pair in methods)
             {

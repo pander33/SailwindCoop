@@ -52,6 +52,7 @@ namespace SailwindCoop.Sync
         private static readonly Dictionary<ushort, Entry> _byId = new Dictionary<ushort, Entry>();
         private static readonly Dictionary<Transform, ushort> _idOf = new Dictionary<Transform, ushort>();
         private static readonly List<Transform> _owned = new List<Transform>();
+        private static readonly List<Transform> _all = new List<Transform>();
         private static readonly List<Entry> _ownedScratch = new List<Entry>();
         private static readonly List<KeyValuePair<string, Transform>> _hullScratch =
             new List<KeyValuePair<string, Transform>>();
@@ -65,6 +66,13 @@ namespace SailwindCoop.Sync
         {
             EnsureScan();
             return _owned;
+        }
+
+        /// <summary>All saveable boats (owned and unowned). Shared cache — do not modify.</summary>
+        public static List<Transform> FindAllBoats()
+        {
+            EnsureScan();
+            return _all;
         }
 
         /// <summary>Fallback boat when the player is not on one.</summary>
@@ -151,6 +159,7 @@ namespace SailwindCoop.Sync
             _byId.Clear();
             _idOf.Clear();
             _owned.Clear();
+            _all.Clear();
             _ownedScratch.Clear();
 
             SaveableObject[] registry = null;
@@ -184,6 +193,7 @@ namespace SailwindCoop.Sync
                         };
                         _byId[id] = e;
                         _idOf[e.Boat] = id;
+                        _all.Add(e.Boat);
                         // Same rule as SaveableObject.UnpurchasedBoatOrMooringRope.
                         if (b.Saveable.extraSetting) _ownedScratch.Add(e);
                     }

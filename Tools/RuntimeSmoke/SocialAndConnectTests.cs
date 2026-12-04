@@ -367,5 +367,88 @@ internal static class SocialAndConnectTests
             assert(Math.Abs(cx - (-0.35f)) < 0.001f && Math.Abs(cy - 0.20f) < 0.001f && cz >= 0.95f,
                 "big catch min clamp mismatch");
         });
+
+        test("sit geometry surface mask and filter accept DockPushCol docks ashore and reject other IgnoreRaycast/button colliders", () =>
+        {
+            assert((SitGeometry.SeatMask & (1 << 2)) == 0, "SeatMask should exclude IgnoreRaycast layer 2");
+            assert((SitGeometry.PhysicsSeatMask & (1 << 2)) != 0, "PhysicsSeatMask should include layer 2 for DockPushCol docks");
+            assert((SitGeometry.PhysicsSeatMask & (1 << 12)) == 0, "PhysicsSeatMask must keep layer 12 excluded");
+
+            assert(SitGeometry.IsValidNonItemSurface(2, false, true, false, false, false),
+                "DockPushCol dock on layer 2 ashore must be accepted");
+            assert(SitGeometry.IsValidNonItemSurface(14, false, true, false, false, false) &&
+                   SitGeometry.IsValidNonItemSurface(0, false, true, false, false, false),
+                "DockPushCol dock or child poles/caps on layers 14 and 0 ashore must be accepted");
+            assert(!SitGeometry.IsValidNonItemSurface(2, false, false, false, false, false),
+                "non-dock IgnoreRaycast layer 2 collider must be rejected");
+            assert(!SitGeometry.IsValidNonItemSurface(14, true, true, false, false, false),
+                "non-dock GoPointerButton under DockPushCol must still be rejected");
+            assert(SitGeometry.IsValidNonItemSurface(8, false, false, true, true, false),
+                "boat walkCol surface must be accepted while embarked");
+            assert(!SitGeometry.IsValidNonItemSurface(0, false, false, true, false, false),
+                "non-walkCol surface must be rejected while embarked");
+            assert(!SitGeometry.IsValidNonItemSurface(8, false, false, false, false, false) &&
+                   !SitGeometry.IsValidNonItemSurface(0, false, false, false, false, true),
+                "layer 8 or boat-tagged collider must be rejected while ashore");
+        });
+
+        test("sit geometry chooses closest unoccluded cross-frame candidate across shore and boats", () =>
+        {
+            var hasSeat = new bool[4];
+            var seatDist = new float[4];
+            var blockerDist = new float[4];
+
+            // Standing on shore (0) looking past dock edge directly at a boat gunwale (1): boat wins.
+            hasSeat[0] = false; seatDist[0] = float.PositiveInfinity; blockerDist[0] = float.PositiveInfinity;
+            hasSeat[1] = true; seatDist[1] = 1.6f; blockerDist[1] = 1.6f;
+            assert(SitGeometry.ChooseBestCrossFrameCandidate(2, hasSeat, seatDist, blockerDist) == 1,
+                "unoccluded boat seat from shore should win");
+
+            // Standing on boat (0) looking directly at dock planks (1) beyond rail without blocker: dock wins.
+            hasSeat[0] = false; seatDist[0] = float.PositiveInfinity; blockerDist[0] = 3.2f;
+            hasSeat[1] = true; seatDist[1] = 1.8f; blockerDist[1] = 1.8f;
+            assert(SitGeometry.ChooseBestCrossFrameCandidate(2, hasSeat, seatDist, blockerDist) == 1,
+                "closer dock seat from boat should beat farther self-frame blocker");
+
+            // Shore wall/floor at 0.8m occludes a boat deck at 2.0m (no x-ray sitting).
+            hasSeat[0] = false; seatDist[0] = float.PositiveInfinity; blockerDist[0] = 0.8f;
+            hasSeat[1] = true; seatDist[1] = 2.0f; blockerDist[1] = 2.0f;
+            assert(SitGeometry.ChooseBestCrossFrameCandidate(2, hasSeat, seatDist, blockerDist) == -1,
+                "closer shore wall must occlude farther boat seat");
+
+            // Equal-distance tie and within CrossFrameOcclusionSlack (0.08m) favor current frame (0).
+            hasSeat[0] = true; seatDist[0] = 1.50f; blockerDist[0] = 1.50f;
+            hasSeat[1] = true; seatDist[1] = 1.47f; blockerDist[1] = 1.47f;
+            assert(SitGeometry.ChooseBestCrossFrameCandidate(2, hasSeat, seatDist, blockerDist) == 1,
+                "within slack allows slightly closer cross-frame candidate");
+            hasSeat[1] = true; seatDist[1] = 1.50f; blockerDist[1] = 1.50f;
+            assert(SitGeometry.ChooseBestCrossFrameCandidate(2, hasSeat, seatDist, blockerDist) == 0,
+                "exact tie should keep current frame 0");
+
+            // Two boats alongside: closer unoccluded boat (2) beats farther boat (1).
+            hasSeat[0] = false; seatDist[0] = float.PositiveInfinity; blockerDist[0] = float.PositiveInfinity;
+            hasSeat[1] = true; seatDist[1] = 2.6f; blockerDist[1] = 2.6f;
+            hasSeat[2] = true; seatDist[2] = 1.4f; blockerDist[2] = 1.4f;
+            assert(SitGeometry.ChooseBestCrossFrameCandidate(3, hasSeat, seatDist, blockerDist) == 2,
+                "closest unoccluded neighboring boat should win");
+
+            // Non-finite distances never win.
+            hasSeat[0] = true; seatDist[0] = float.NaN; blockerDist[0] = float.PositiveInfinity;
+            hasSeat[1] = true; seatDist[1] = -1f; blockerDist[1] = float.PositiveInfinity;
+            assert(SitGeometry.ChooseBestCrossFrameCandidate(2, hasSeat, seatDist, blockerDist) == -1,
+                "non-finite or non-positive candidate distances must be ignored");
+
+            // Stand-up return ranking prefers wide floor support over narrow gunwales, then smaller step.
+            assert(SitGeometry.IsBetterStandReturn(1, 1.0f, -1, float.MaxValue),
+                "first valid stand-up return candidate must win");
+            assert(SitGeometry.IsBetterStandReturn(4, 0.65f, 2, 0.0f),
+                "wide deck with broader floor support must beat narrow gunwale with zero vertical step");
+            assert(!SitGeometry.IsBetterStandReturn(2, 0.0f, 4, 0.65f),
+                "narrow gunwale must not displace wide deck");
+            assert(SitGeometry.IsBetterStandReturn(4, 0.10f, 4, 0.60f),
+                "equal support must prefer smaller vertical step");
+            assert(!SitGeometry.IsBetterStandReturn(4, 0.10f, 4, 0.10f),
+                "exact tie should keep earlier candidate priority");
+        });
     }
 }
