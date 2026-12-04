@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using SailwindCoop.Net;
 using SailwindCoop.Runtime;
 using SailwindCoop.Sync;
 
@@ -167,6 +168,110 @@ internal static class SocialAndConnectTests
             assert(Math.Abs(SitGeometry.ComputeSitDrop(0.90f) - 0.79f) < 0.001f, "hip drop wrong");
             assert(Math.Abs(SitGeometry.ComputeSitDrop(0f) - 0.78f) < 0.001f, "zero hip fallback wrong");
             assert(Math.Abs(SitGeometry.ComputeSitDrop(float.NaN) - 0.78f) < 0.001f, "NaN hip fallback wrong");
+        });
+
+        test("wet exit tracker requires minimum submerge duration and decays to dry", () => {
+            var wet = new WetExitTracker();
+            wet.Advance(true, 0.20f);
+            wet.Advance(false, 0.05f);
+            assert(!wet.IsWet && wet.WetFactor == 0f, "brief dip left avatar wet");
+
+            wet.Advance(true, 0.45f);
+            assert(!wet.IsWet, "wet should stay 0 while still submerged");
+            wet.Advance(false, 0.10f);
+            assert(wet.IsWet && wet.WetFactor > 0.9f, "exiting after swim should set high wet factor");
+
+            wet.Advance(false, 3.0f);
+            assert(wet.IsWet && wet.WetFactor > 0.4f && wet.WetFactor < 0.6f, "midway dry factor mismatch");
+
+            wet.Advance(false, 3.5f);
+            assert(!wet.IsWet && wet.WetFactor == 0f, "wet factor should clear after DryDurationSec");
+
+            wet.Advance(true, 0.50f);
+            wet.Advance(false, 0.05f);
+            wet.Reset();
+            assert(!wet.IsWet && wet.WetFactor == 0f, "Reset failed to clear wet state");
+        });
+
+        test("sit geometry lean mode, lean eye height, and alcohol normalization", () => {
+            bool flip;
+            assert(SitGeometry.ChooseLeanMode(0.90f, 0f, true, false, out flip) == SitGeometry.LeanMode.Rail && !flip,
+                "open rail should pick LeanMode.Rail facing outward");
+            assert(SitGeometry.ChooseLeanMode(1.10f, 0f, false, false, out flip) == SitGeometry.LeanMode.Back && flip,
+                "solid wall/mast should pick LeanMode.Back facing away");
+            assert(SitGeometry.ChooseLeanMode(1.00f, 0f, true, true, out flip) == SitGeometry.LeanMode.Back && flip,
+                "blocked upper rail should pick LeanMode.Back");
+            assert(SitGeometry.ChooseLeanMode(0.25f, 0f, true, false, out flip) == SitGeometry.LeanMode.None,
+                "too-low hit should return LeanMode.None");
+            assert(SitGeometry.ChooseLeanMode(1.00f, 0.8f, true, false, out flip) == SitGeometry.LeanMode.None,
+                "horizontal surface should return LeanMode.None");
+
+            float standH = 0.85f;
+            float backH = SitGeometry.ComputeLeanHeadHeight(standH, SitGeometry.LeanMode.Back);
+            float railH = SitGeometry.ComputeLeanHeadHeight(standH, SitGeometry.LeanMode.Rail);
+            assert(railH < backH && backH < standH, "lean head heights out of order");
+
+            assert(SitGeometry.NormalizeDrunkFactor(0) == 0f && SitGeometry.NormalizeDrunkFactor(10) == 0f,
+                "sober threshold failed");
+            assert(Math.Abs(SitGeometry.NormalizeDrunkFactor(50) - 0.5f) < 0.001f, "mid alcohol normalization failed");
+            assert(SitGeometry.NormalizeDrunkFactor(95) == 1f, "max alcohol clamp failed");
+        });
+
+        test("link health monitor applies hysteresis for ping, loss, silence, cooldown, and loading", () => {
+            var mon = new LinkHealthMonitor();
+            string toast;
+
+            // Healthy link stays clear.
+            mon.Advance(0.0, true, 60.0, 20f, 100, 0, false, "Host", 1);
+            mon.Advance(4.2, true, 65.0, 30f, 120, 0, false, "Host", 1);
+            assert(mon.Issue == LinkIssueKind.None && !mon.TryTakeToast(out _), "healthy link raised issue");
+
+            // Brief ping spike clears before 2.5s hold.
+            mon.Advance(5.0, true, 320.0, 20f, 130, 0, false, "Host", 1);
+            assert(mon.Issue == LinkIssueKind.None, "single high-ping sample triggered too early");
+            mon.Advance(7.0, true, 120.0, 20f, 140, 0, false, "Host", 1);
+            mon.Advance(7.6, true, 310.0, 20f, 150, 0, false, "Host", 1);
+            assert(mon.Issue == LinkIssueKind.None, "ping hold timer did not reset on recovery");
+
+            // Sustained ping >= 2.5s raises HighPing until < 220ms.
+            mon.Advance(10.2, true, 310.0, 20f, 165, 0, false, "Host", 1);
+            assert(mon.Issue == LinkIssueKind.HighPing && mon.Metric == 310, "sustained high ping missed");
+            assert(mon.TryTakeToast(out toast) && toast.Contains("310"), "high ping toast missing");
+            mon.Advance(11.0, true, 240.0, 20f, 175, 0, false, "Host", 1);
+            assert(mon.Issue == LinkIssueKind.HighPing, "high ping cleared above hysteresis threshold");
+            mon.Advance(11.5, true, 180.0, 20f, 185, 0, false, "Host", 1);
+            assert(mon.Issue == LinkIssueKind.None, "high ping did not clear below 220ms");
+
+            // Toast cooldown suppresses rapid repeat for same issue within 25s.
+            mon.Advance(12.0, true, 300.0, 20f, 195, 0, false, "Host", 1);
+            mon.Advance(14.6, true, 300.0, 20f, 205, 0, false, "Host", 1);
+            assert(mon.Issue == LinkIssueKind.HighPing && !mon.TryTakeToast(out _), "toast cooldown failed");
+
+            // Severe packet loss triggers in one 4s window (>=18%, >=3 lost) and clears <3%.
+            mon.Reset();
+            mon.Advance(0.0, true, 50.0, 10f, 100, 0, false, "Host", 1);
+            mon.Advance(4.1, true, 50.0, 10f, 112, 4, false, "Host", 1);
+            assert(mon.Issue == LinkIssueKind.PacketLoss && mon.Metric == 33, "severe packet loss missed: " + mon.Metric);
+            mon.Advance(8.2, true, 50.0, 10f, 160, 4, false, "Host", 1);
+            assert(mon.Issue == LinkIssueKind.None, "packet loss did not clear after clean window");
+
+            // Joining a second Ready peer changes peerSetKey and re-baselines cumulative stats without false PacketLoss.
+            mon.Advance(12.5, true, 50.0, 10f, 180, 12, false, "Alice", 2);
+            assert(mon.Issue == LinkIssueKind.None, "peerSetKey transition caused false packet loss");
+            mon.Advance(16.7, true, 50.0, 10f, 195, 12, false, "Alice", 2);
+            assert(mon.Issue == LinkIssueKind.None, "clean window after peerSetKey change failed");
+
+            // Silence >= 3s takes priority and loading resets detectors.
+            mon.Advance(17.5, true, 350.0, 3400f, 195, 12, false, "Alice", 2);
+            assert(mon.Issue == LinkIssueKind.HostSilent && mon.FormatBadge("Alice").Contains("Alice"),
+                "silence priority or label formatting failed");
+            mon.Advance(18.0, true, 350.0, 200f, 195, 12, false, "Alice", 2);
+            assert(mon.Issue == LinkIssueKind.None, "silence did not clear below 500ms");
+
+            mon.Advance(18.5, true, 350.0, 3500f, 200, 12, false, "Alice", 2);
+            assert(mon.Issue == LinkIssueKind.HostSilent, "expected HostSilent before loading pause");
+            mon.Advance(18.6, true, 350.0, 3500f, 200, 12, true, "Alice", 2);
+            assert(mon.Issue == LinkIssueKind.None, "loadingOrTransfer failed to suppress warning");
         });
     }
 }

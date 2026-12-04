@@ -89,6 +89,7 @@ namespace SailwindCoop.Runtime
         private ConnectionHint _viewFailureHint;
         private float _viewCrewVolume;
         private bool _viewAutoReconnect;
+        private bool _viewConnIndicator;
 #if !THUNDERSTORE
         private string _viewUpdateVersion = "";
         private string _viewUpdateUrl = "";
@@ -401,6 +402,7 @@ namespace SailwindCoop.Runtime
             }
             _viewCrewVolume = Plugin.Cfg.CrewSoundsVolume.Value;
             _viewAutoReconnect = Plugin.Cfg.AutoReconnect.Value;
+            _viewConnIndicator = Plugin.Cfg.ConnectionIndicator.Value;
 #if !THUNDERSTORE
             _viewUpdateVersion = UpdateChecker.HasUpdate ? (UpdateChecker.LatestVersion ?? "") : "";
             _viewUpdateUrl = UpdateChecker.ReleaseUrl ?? "";
@@ -1050,6 +1052,14 @@ namespace SailwindCoop.Runtime
             if (GUILayout.Button(_viewAutoReconnect ? "ON" : "off", _viewAutoReconnect ? _tabOn : _tab,
                                  GUILayout.Width(72f), GUILayout.Height(24f)))
                 Plugin.Cfg.AutoReconnect.Value = !_viewAutoReconnect;
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            GUILayout.Space(3f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Link warnings", _text, GUILayout.Width(104f));
+            if (GUILayout.Button(_viewConnIndicator ? "ON" : "off", _viewConnIndicator ? _tabOn : _tab,
+                                 GUILayout.Width(72f), GUILayout.Height(24f)))
+                Plugin.Cfg.ConnectionIndicator.Value = !_viewConnIndicator;
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
             GUILayout.EndVertical();

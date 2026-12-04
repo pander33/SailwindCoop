@@ -25,6 +25,7 @@ namespace SailwindCoop.Net
         public MemberJoinState JoinState = MemberJoinState.Handshaking;
         public int BoatIndex = -1;
         public bool Kicked;
+        public long ReliablePacketsSent;
         /// <summary>SteamID64 of a player who came over the Steam transport; 0 for a LAN player.</summary>
         public ulong SteamId;
     }
@@ -81,6 +82,12 @@ namespace SailwindCoop.Net
         // A Steam route can go quiet for longer than a LAN link while Steam switches relays.
         private const int SteamDisconnectTimeoutMs = 12000;
         private long _lastTimeSyncTick;
+        private long _hostReliableSent;
+        private readonly long[] _pingProbeTicks = new long[8];
+        private readonly bool[] _pingProbeAcked = new bool[8];
+        private int _pingProbeCursor;
+        private long _pingProbesEvaluated;
+        private long _pingProbesLost;
         private SessionMemberInfo[] _roster = new SessionMemberInfo[0];
         private int _rosterRevision;
         private int _hostBoatIndex = -1;
@@ -200,6 +207,88 @@ namespace SailwindCoop.Net
             (Role == Role.Host ? " links=" + _tunnel.LinkCount : "") +
             (string.IsNullOrEmpty(_tunnel.LastError) ? "" : " err=" + _tunnel.LastError);
         public double RttMs => Clock.RttMs;
+
+        public double WorstRttMs
+        {
+            get
+            {
+                if (Role == Role.Client) return Clock.HasSample ? Clock.RttMs : 0.0;
+                if (Role != Role.Host) return 0.0;
+                double worst = 0.0;
+                foreach (var s in _sessions.Values)
+                {
+                    if (!s.HandshakeDone || s.JoinState != MemberJoinState.Ready || s.Peer == null) continue;
+                    if (s.Peer.RoundTripTime > worst) worst = s.Peer.RoundTripTime;
+                }
+                return worst;
+            }
+        }
+
+        public float WorstSilenceMs(out string label)
+        {
+            label = "";
+            if (Role == Role.Client)
+            {
+                label = "host";
+                return State == LinkState.Connected && _hostPeer != null ? _hostPeer.TimeSinceLastPacket : 0f;
+            }
+            if (Role != Role.Host) return 0f;
+            float worst = 0f;
+            foreach (var s in _sessions.Values)
+            {
+                if (!s.HandshakeDone || s.JoinState != MemberJoinState.Ready || s.Peer == null) continue;
+                float silence = s.Peer.TimeSinceLastPacket;
+                if (silence > worst || worst == 0f)
+                {
+                    worst = silence;
+                    label = string.IsNullOrWhiteSpace(s.PlayerName) ? "guest" : s.PlayerName.Trim();
+                }
+            }
+            return worst;
+        }
+
+        public int ReadyPeerCount
+        {
+            get
+            {
+                if (Role == Role.Client)
+                    return State == LinkState.Connected && _hostPeer != null ? 1 : 0;
+                if (Role != Role.Host) return 0;
+                int count = 0;
+                foreach (var s in _sessions.Values)
+                {
+                    if (s.HandshakeDone && s.JoinState == MemberJoinState.Ready && s.Peer != null) count++;
+                }
+                return count;
+            }
+        }
+
+        public void SampleTrafficStats(out long packetsSent, out long packetsLost, out int peerSetKey)
+        {
+            packetsSent = 0;
+            packetsLost = 0;
+            peerSetKey = 0;
+            if (Role == Role.Client)
+            {
+                if (_hostPeer != null)
+                {
+                    peerSetKey = _hostPeer.Id + 1;
+                    packetsSent = _pingProbesEvaluated + _hostReliableSent;
+                    packetsLost = _pingProbesLost + _hostPeer.Statistics.PacketLoss;
+                }
+                return;
+            }
+            if (Role != Role.Host) return;
+            int key = 1;
+            foreach (var s in _sessions.Values)
+            {
+                if (!s.HandshakeDone || s.JoinState != MemberJoinState.Ready || s.Peer == null) continue;
+                unchecked { key = (key * 397) ^ (int)s.PlayerNetId; }
+                packetsSent += s.ReliablePacketsSent;
+                packetsLost += s.Peer.Statistics.PacketLoss;
+            }
+            peerSetKey = key;
+        }
         public SessionMemberInfo[] RosterSnapshot => (SessionMemberInfo[])_roster.Clone();
         public bool IsMemberReady(uint netId)
         {
@@ -425,6 +514,7 @@ namespace SailwindCoop.Net
 
         public void Stop()
         {
+            PeerExt.ReliablePacketSent -= OnReliablePacketSent;
             BoatGenerationBook.Session.Clear();
             if (_net != null)
             {
@@ -454,6 +544,12 @@ namespace SailwindCoop.Net
             OnRosterChanged?.Invoke();
             MyNetId = NetRegistry.HostPlayerNetId;
             _lastTimeSyncTick = 0;
+            _hostReliableSent = 0;
+            Array.Clear(_pingProbeTicks, 0, _pingProbeTicks.Length);
+            Array.Clear(_pingProbeAcked, 0, _pingProbeAcked.Length);
+            _pingProbeCursor = 0;
+            _pingProbesEvaluated = 0;
+            _pingProbesLost = 0;
             _helloSentTick = 0;
             Registry.Clear();
             Clock.Reset();
@@ -461,11 +557,26 @@ namespace SailwindCoop.Net
             State = LinkState.Idle;
         }
 
+        private void OnReliablePacketSent(NetPeer peer, int segments)
+        {
+            if (peer == null || segments <= 0) return;
+            if (Role == Role.Client)
+            {
+                if (ReferenceEquals(peer, _hostPeer)) _hostReliableSent += segments;
+                return;
+            }
+            if (Role == Role.Host && _sessions.TryGetValue(peer.Id, out var s) && ReferenceEquals(s.Peer, peer))
+                s.ReliablePacketsSent += segments;
+        }
+
         private NetManager NewManager()
         {
+            PeerExt.ReliablePacketSent -= OnReliablePacketSent;
+            PeerExt.ReliablePacketSent += OnReliablePacketSent;
             return new NetManager(_listener)
             {
                 AutoRecycle = true,
+                EnableStatistics = true,
                 UpdateTime = Math.Max(1, UpdateTimeMs),
                 DisconnectTimeout = Math.Max(1000, DisconnectTimeoutMs),
                 PingInterval = Math.Max(100, PingIntervalMs),
@@ -492,9 +603,19 @@ namespace SailwindCoop.Net
             if (Role == Role.Client && _hostPeer != null && State == LinkState.Connected)
             {
                 long now = Clock.LocalTick;
+                if (now == 0) now = 1;
                 if (now - _lastTimeSyncTick >= 333)
                 {
                     _lastTimeSyncTick = now;
+                    int slot = _pingProbeCursor & (_pingProbeTicks.Length - 1);
+                    if (_pingProbeTicks[slot] != 0)
+                    {
+                        _pingProbesEvaluated++;
+                        if (!_pingProbeAcked[slot]) _pingProbesLost++;
+                    }
+                    _pingProbeTicks[slot] = now;
+                    _pingProbeAcked[slot] = false;
+                    _pingProbeCursor++;
                     _hostPeer.Send(new TimeSyncMsg { IsReply = false, ClientSendTick = now },
                                    DeliveryMethod.Unreliable);
                 }
@@ -1059,6 +1180,14 @@ namespace SailwindCoop.Net
             else
             {
                 // Originator: complete the round trip.
+                for (int i = 0; i < _pingProbeTicks.Length; i++)
+                {
+                    if (_pingProbeTicks[i] == ts.ClientSendTick && !_pingProbeAcked[i])
+                    {
+                        _pingProbeAcked[i] = true;
+                        break;
+                    }
+                }
                 Clock.OnReply(ts.ClientSendTick, ts.ServerTick);
             }
         }

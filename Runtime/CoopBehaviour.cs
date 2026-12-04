@@ -82,6 +82,8 @@ namespace SailwindCoop.Runtime
 
         private DebugOverlay _overlay;
         private bool _overlayVisible = false;
+        private readonly LinkHealthMonitor _linkHealth = new LinkHealthMonitor();
+        private string _linkPeerLabel = "";
         private DebugPanel _debugPanel;
         private AvatarSelectUI _avatarUI;
         private CoopMenuUI _menuUI;
@@ -651,6 +653,7 @@ namespace SailwindCoop.Runtime
                 EmoteId picked = _emoteWheel.Update(Plugin.Cfg.EmoteKey.Value, emotesAllowed);
                 if (picked == EmoteId.DiceTable) Dice.Input.BeginPlacement();
                 else if (picked == EmoteId.Sit) Sit.Toggle();
+                else if (picked == EmoteId.Lean) Sit.ToggleLean();
                 else if (picked != EmoteId.None) Players.StartEmote(picked);
 
                 // Подсказка о колесе — один раз за всё время, в первой сессии, где колесо доступно.
@@ -733,6 +736,19 @@ namespace SailwindCoop.Runtime
                     Net.BroadcastRoster(Players.LocalBoatIndex);
                 }
             }
+
+            bool linkActive = Net.State == LinkState.Connected &&
+                              (Net.Role == Role.Client ? ClientJoined : Net.ReadyPeerCount > 0);
+            bool loadingOrPaused = GameState.currentlyLoading ||
+                                   SaveTransfer.Receiving ||
+                                   HostPause?.Frozen == true ||
+                                   Pause?.Active == true;
+            float silenceMs = Net.WorstSilenceMs(out _linkPeerLabel);
+            Net.SampleTrafficStats(out long sentPkts, out long lostPkts, out int peerSetKey);
+            _linkHealth.Advance(Time.realtimeSinceStartup, linkActive, Net.WorstRttMs, silenceMs,
+                sentPkts, lostPkts, loadingOrPaused, _linkPeerLabel, peerSetKey);
+            if (_linkHealth.TryTakeToast(out string linkToast) && Plugin.Cfg.ConnectionIndicator.Value)
+                _notifications?.Add(linkToast, 4f);
 
             // BuildSteps runs at the end of Awake; if anything before it threw, the pipeline was never
             // built. Bail instead of throwing an uncaught NullReferenceException every single frame —
@@ -1561,6 +1577,8 @@ namespace SailwindCoop.Runtime
                 _emoteWheel.Draw();
                 _moneyHand.Draw(_emoteWheel);
                 if (_notifications != null) _notifications.Draw();
+                if (Plugin.Cfg.ConnectionIndicator.Value && _linkHealth.Issue != LinkIssueKind.None && !CoopMenuOpen)
+                    DrawLinkWarningBanner();
                 if (_overlayVisible) _overlay.Draw();
                 if (Plugin.Cfg.EnableDebugPanel.Value) _debugPanel.Draw();
                 if (_avatarUI != null) _avatarUI.Draw();
@@ -1590,6 +1608,28 @@ namespace SailwindCoop.Runtime
                 : "World paused";
             GUI.Label(new Rect((Screen.width - w) * 0.5f, 24f, w, h),
                       message, _pausedBanner);
+        }
+
+        private static GUIStyle _linkWarnBanner;
+
+        private void DrawLinkWarningBanner()
+        {
+            if (_linkWarnBanner == null)
+                _linkWarnBanner = new GUIStyle(GUI.skin.box)
+                {
+                    fontSize = 12,
+                    alignment = TextAnchor.MiddleCenter,
+                    wordWrap = false,
+                };
+            string text = _linkHealth.FormatBadge(_linkPeerLabel);
+            if (string.IsNullOrEmpty(text)) return;
+            const float w = 250f, h = 28f;
+            Color prev = GUI.contentColor;
+            GUI.contentColor = _linkHealth.Issue == LinkIssueKind.HighPing
+                ? new Color(1f, 0.85f, 0.35f)
+                : new Color(1f, 0.45f, 0.40f);
+            GUI.Label(new Rect(Screen.width - w - 12f, 140f, w, h), text, _linkWarnBanner);
+            GUI.contentColor = prev;
         }
 
         private void OnDestroy()
@@ -2319,6 +2359,8 @@ namespace SailwindCoop.Runtime
             _sessionJoinTarget = null;
             _transferFailedAt = -1f;
             SaveTransfer.Reset();
+            _linkHealth.Reset();
+            _linkPeerLabel = "";
             Mods.Reset();
             Pause.Clear();
             // An in-flight StreamSaveToClient is now pointless (its peer is going away) and must not

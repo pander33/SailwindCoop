@@ -899,6 +899,7 @@ namespace SailwindCoop.Sync
             _fClicked = null;
             _sentState = null;
             _scratchState = null;
+            StopWinchAudio();
             ResetCranks();
         }
     }

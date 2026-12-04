@@ -43,7 +43,8 @@ namespace SailwindCoop.Net
         // 121: durable cargo trade outcomes and additive salt consumption.
         // 122: rejected cargo restoration and host-authoritative salting targets.
         // 123: player action sounds (158) and sitting pose bit.
-        public const int Version = 123;
+        // 124: extended crew action sounds, pipe smoke, lean/alcohol state, and link health.
+        public const int Version = 124;
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;
@@ -260,6 +261,9 @@ namespace SailwindCoop.Net
         /// <summary>Diagnostics: (type, bytes) of an Unreliable packet that did not fit one datagram.</summary>
         public static System.Action<MsgType, int> Oversized;
 
+        /// <summary>Fired whenever a reliable datagram is queued to a peer so loss rate tracks reliable + probe traffic.</summary>
+        public static event System.Action<NetPeer, int> ReliablePacketSent;
+
         public static void Send(this NetPeer peer, INetMessage msg, DeliveryMethod method)
         {
             var writer = Protocol.WriteShared(msg);
@@ -280,7 +284,18 @@ namespace SailwindCoop.Net
             // channels. A snapshot that outgrew one datagram (a large hull's ControlState) is still
             // delivered, in order, instead of failing every send. The MTU is per peer.
             bool oversized = method == DeliveryMethod.Unreliable && writer.Length > peer.GetMaxSinglePacketSize(method);
-            peer.Send(writer, channel, oversized ? DeliveryMethod.ReliableOrdered : method);
+            DeliveryMethod actual = oversized ? DeliveryMethod.ReliableOrdered : method;
+            peer.Send(writer, channel, actual);
+            if (actual != DeliveryMethod.Unreliable)
+            {
+                try
+                {
+                    int maxSingle = System.Math.Max(1, peer.GetMaxSinglePacketSize(DeliveryMethod.Unreliable));
+                    int segments = System.Math.Max(1, (writer.Length + maxSingle - 1) / maxSingle);
+                    ReliablePacketSent?.Invoke(peer, segments);
+                }
+                catch { }
+            }
             return oversized;
         }
 

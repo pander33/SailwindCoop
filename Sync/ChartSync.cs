@@ -106,7 +106,11 @@ namespace SailwindCoop.Sync
             foreach (var pair in before)
                 if (!after.ContainsKey(pair.Key) && doc.Ids.TryGetValue(pair.Key, out ulong id))
                 { Submit(doc, ChartAction.Remove, new ChartMark { Id = id }); changed = true; }
-            if (changed) LastAction = "out chart map=" + doc.Id;
+            if (changed)
+            {
+                LastAction = "out chart map=" + doc.Id;
+                PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.ChartWrite);
+            }
         }
         private void Submit(Document doc, ChartAction action, ChartMark mark)
         {

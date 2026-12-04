@@ -18,6 +18,7 @@ namespace SailwindCoop.Sync
         public static PlayerSit Instance { get; private set; }
 
         private const float MaxSeatReach = 3.2f;
+        private const float MaxLeanReach = 2.4f;
         private const float MaxSeatUp = 1.15f;
         private const float MaxSeatDown = 1.10f;
         private const int SeatMask = -604165;
@@ -64,6 +65,8 @@ namespace SailwindCoop.Sync
 
         public bool Sitting { get; private set; }
         public bool OnLedge { get; private set; }
+        public SitGeometry.LeanMode Lean { get; private set; }
+        public bool Leaning => Sitting && Lean != SitGeometry.LeanMode.None;
 
         public PlayerSit()
         {
@@ -77,7 +80,9 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>Whether the local player can enter a seated pose right now.</summary>
-        public bool CanSitNow()
+        public bool CanSitNow() => CanEnterPoseNow(allowFromPose: false);
+
+        private bool CanEnterPoseNow(bool allowFromPose)
         {
             var coop = CoopBehaviour.Instance;
             return GameState.playing &&
@@ -89,22 +94,36 @@ namespace SailwindCoop.Sync
                    coop?.Knockdown?.Down != true &&
                    coop?.HostPause?.Frozen != true &&
                    Refs.charController != null &&
-                   Refs.charController.enabled &&
-                   Refs.charController.isGrounded;
+                   ((allowFromPose && Sitting) || (Refs.charController.enabled && Refs.charController.isGrounded));
         }
 
-        /// <summary>Sit down where looking if standing and allowed, or stand up if currently sitting.</summary>
+        /// <summary>Sit down where looking (or switch from Lean), else stand up if currently seated.</summary>
         public void Toggle()
         {
-            if (Sitting) StandUp();
+            if (Sitting && !Leaning) StandUp();
+            else if (Leaning)
+            {
+                if (!TrySit(fromExistingPose: true)) StandUp();
+            }
             else TrySit();
         }
 
-        /// <summary>Attempt to sit at the looked-at surface or item (or directly underfoot as fallback).</summary>
-        public bool TrySit()
+        /// <summary>Lean against a looked-at railing or wall (or switch from Sit), else stand up if already leaning.</summary>
+        public void ToggleLean()
         {
-            if (Sitting) return true;
-            if (!CanSitNow()) return false;
+            if (Leaning) StandUp();
+            else if (Sitting)
+            {
+                if (!TryLean(fromExistingPose: true)) StandUp();
+            }
+            else TryLean();
+        }
+
+        /// <summary>Attempt to sit at the looked-at surface or item (or directly underfoot as fallback).</summary>
+        public bool TrySit(bool fromExistingPose = false)
+        {
+            if (Sitting && !Leaning) return true;
+            if (!CanEnterPoseNow(fromExistingPose)) return false;
 
             CharacterController cc = Refs.charController;
             Transform ctrl = cc.transform;
@@ -113,26 +132,11 @@ namespace SailwindCoop.Sync
             bool onBoat = TryResolveFrame(ctrl, out Transform physicsFrame, out Transform renderFrame);
             Vector3 up = onBoat && physicsFrame != null ? physicsFrame.up : Vector3.up;
             Vector3 feetWorld = ctrl.position - up * FeetOffset;
-
-            Camera cam = CoopBehaviour.Instance?.Players?.PickRenderCamera();
-            Ray renderRay = cam != null
-                ? new Ray(cam.transform.position, cam.transform.forward)
-                : new Ray(ctrl.position + up * 0.8f, ctrl.forward);
-
-            Ray physicsRay = (onBoat && renderFrame != null && physicsFrame != null)
-                ? new Ray(
-                    physicsFrame.TransformPoint(renderFrame.InverseTransformPoint(renderRay.origin)),
-                    physicsFrame.TransformDirection(renderFrame.InverseTransformDirection(renderRay.direction)).normalized)
-                : new Ray(renderRay.origin, renderRay.direction.normalized);
+            GetGazeRays(ctrl, up, onBoat, physicsFrame, renderFrame, out Ray physicsRay, out Vector3 lookHoriz);
 
             if (!FindSeatSurface(physicsRay, feetWorld, up, cc, ctrl, onBoat, physicsFrame, renderFrame,
                     out Vector3 seatPoint, out ShipItem seatItem))
                 return false;
-
-            Vector3 lookHoriz = ProjectHorizontal(physicsRay.direction, up);
-            if (lookHoriz.sqrMagnitude < 1e-4f)
-                lookHoriz = ProjectHorizontal(ctrl.forward, up);
-            lookHoriz = lookHoriz.sqrMagnitude > 1e-4f ? lookHoriz.normalized : Vector3.forward;
 
             ProbeSurroundings(seatPoint, lookHoriz, up, cc, ctrl, onBoat, physicsFrame, renderFrame, seatItem,
                 out bool dropForward, out bool dropBack, out bool wallForward, out bool wallBack);
@@ -157,12 +161,121 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            Vector3 targetCtrlPos = seatPoint + up * FeetOffset;
+            BeginPoseAnchor(ctrl, seatPoint + up * FeetOffset, seatForward, onBoat, physicsFrame, renderFrame,
+                seatItem, flipToBack ? 180f : 0f, onLedge, SitGeometry.LeanMode.None,
+                preserveStandReturn: fromExistingPose && Sitting);
+
+            Plugin.Logger?.LogInfo("[PlayerSit] sat down (onLedge=" + OnLedge + ", flip=" + flipToBack +
+                                  ", world=" + _anchorIsWorld + ", item=" + (seatItem != null ? seatItem.name : "none") + ")");
+            return true;
+        }
+
+        /// <summary>Attempt to lean against a looked-at railing/bulwark or wall/mast.</summary>
+        public bool TryLean(bool fromExistingPose = false)
+        {
+            if (Leaning) return true;
+            if ((Sitting && !fromExistingPose) || !CanEnterPoseNow(fromExistingPose)) return false;
+
+            CharacterController cc = Refs.charController;
+            Transform ctrl = cc.transform;
+            FeetOffset = MeasureFeetOffset(cc, ctrl);
+
+            bool onBoat = TryResolveFrame(ctrl, out Transform physicsFrame, out Transform renderFrame);
+            Vector3 up = onBoat && physicsFrame != null ? physicsFrame.up : Vector3.up;
+            Vector3 feetWorld = ctrl.position - up * FeetOffset;
+            GetGazeRays(ctrl, up, onBoat, physicsFrame, renderFrame, out Ray physicsRay, out Vector3 lookHoriz);
+
+            if (!FindLeanSurface(physicsRay, lookHoriz, feetWorld, up, cc, ctrl, onBoat, physicsFrame, renderFrame,
+                    fromExistingPose ? -0.55f : 0.35f, out SeatHit wallHit))
+                return false;
+
+            float normalDotUp = Vector3.Dot(wallHit.Normal, up);
+            Vector3 horizOut = ProjectHorizontal(-wallHit.Normal, up);
+            if (horizOut.sqrMagnitude < 1e-4f) horizOut = lookHoriz;
+
+            Vector3 wallAtApproxFeet = wallHit.Point - up * Vector3.Dot(wallHit.Point - feetWorld, up);
+            Vector3 baseProbeXZ = wallAtApproxFeet - horizOut * SitGeometry.LeanBackStandoff;
+            if (!TryRaycastNearestValid(baseProbeXZ + up * 0.55f, -up, 1.80f,
+                    cc, ctrl, onBoat, physicsFrame, renderFrame, includeItems: false, ignoreItem: null, out SeatHit baseFloorHit))
+                return false;
+
+            float baseRel = Vector3.Dot(baseFloorHit.Point - feetWorld, up);
+            float minDown = fromExistingPose ? -1.10f : -0.35f;
+            if (baseRel < minDown || baseRel > 0.35f)
+                return false;
+
+            float hitRelY = Vector3.Dot(wallHit.Point - baseFloorHit.Point, up);
+            Vector3 wallAtFeet = wallHit.Point - up * hitRelY;
+            float feetY = Vector3.Dot(baseFloorHit.Point, up);
+
+            bool dropBeyond = !TryRaycastNearestValid(
+                                  wallAtFeet + horizOut * 0.45f + up * 1.35f, -up, 1.80f,
+                                  cc, ctrl, onBoat, physicsFrame, renderFrame,
+                                  includeItems: false, ignoreItem: null, out SeatHit beyondHit) ||
+                              Vector3.Dot(beyondHit.Point, up) < feetY - 0.25f;
+
+            bool wallAboveRail = TrySphereCastBlocked(
+                wallAtFeet + up * 1.48f - horizOut * 0.25f, 0.10f, horizOut, 0.65f,
+                cc, ctrl, onBoat, physicsFrame, renderFrame, includeItems: false, ignoreItem: null);
+
+            SitGeometry.LeanMode mode = SitGeometry.ChooseLeanMode(hitRelY, normalDotUp, dropBeyond, wallAboveRail, out bool flipToBack);
+            if (mode == SitGeometry.LeanMode.None) return false;
+
+            Vector3 floorPoint = baseFloorHit.Point;
+            if (mode == SitGeometry.LeanMode.Rail)
+            {
+                Vector3 railProbeXZ = wallAtFeet - horizOut * SitGeometry.LeanRailStandoff;
+                if (!TryRaycastNearestValid(railProbeXZ + up * 0.55f, -up, 1.50f,
+                        cc, ctrl, onBoat, physicsFrame, renderFrame, includeItems: false, ignoreItem: null, out SeatHit railFloorHit))
+                    return false;
+                if (Mathf.Abs(Vector3.Dot(railFloorHit.Point - baseFloorHit.Point, up)) > 0.35f)
+                    return false;
+                floorPoint = railFloorHit.Point;
+            }
+
+            if (!HasStandingHeadroom(floorPoint, cc, ctrl, onBoat, physicsFrame))
+                return false;
+
+            if (TrySphereCastBlocked(floorPoint + up * 0.30f, 0.18f, up, 0.85f,
+                    cc, ctrl, onBoat, physicsFrame, renderFrame, includeItems: true, ignoreItem: null))
+                return false;
+
+            if ((floorPoint - feetWorld).sqrMagnitude > (MaxLeanReach + 0.6f) * (MaxLeanReach + 0.6f))
+                return false;
+
+            Vector3 seatForward = flipToBack ? -horizOut : horizOut;
+            Vector3 curFwd = ProjectHorizontal(ctrl.forward, up);
+            if (curFwd.sqrMagnitude < 1e-4f) curFwd = seatForward;
+            float turnDeg = Vector3.SignedAngle(curFwd, seatForward, up);
+
+            BeginPoseAnchor(ctrl, floorPoint + up * FeetOffset, seatForward, onBoat, physicsFrame, renderFrame,
+                null, turnDeg, false, mode, preserveStandReturn: fromExistingPose && Sitting);
+
+            Plugin.Logger?.LogInfo("[PlayerSit] leaning (mode=" + Lean + ", world=" + _anchorIsWorld + ")");
+            return true;
+        }
+
+        private void BeginPoseAnchor(
+            Transform ctrl,
+            Vector3 targetCtrlPos,
+            Vector3 seatForward,
+            bool onBoat,
+            Transform physicsFrame,
+            Transform renderFrame,
+            ShipItem seatItem,
+            float turnDeg,
+            bool onLedge,
+            SitGeometry.LeanMode lean,
+            bool preserveStandReturn = false)
+        {
+            bool keepReturn = preserveStandReturn && _hasStandReturn &&
+                              _anchorIsWorld == !(onBoat && physicsFrame != null) &&
+                              (!onBoat || ReferenceEquals(_anchorParent, physicsFrame));
             if (onBoat && physicsFrame != null)
             {
                 _anchorIsWorld = false;
                 _anchorParent = physicsFrame;
-                _standReturnLocalPos = ctrl.localPosition;
+                if (!keepReturn) _standReturnLocalPos = ctrl.localPosition;
                 _glideStartLocal = ctrl.localPosition;
                 _anchorLocalPos = physicsFrame.InverseTransformPoint(targetCtrlPos);
                 _seatForwardLocal = ProjectHorizontal(physicsFrame.InverseTransformDirection(seatForward), Vector3.up).normalized;
@@ -172,8 +285,8 @@ namespace SailwindCoop.Sync
             {
                 _anchorIsWorld = true;
                 _anchorParent = null;
-                _standReturnRealPos = CoordSpace.LocalToReal(ctrl.position);
-                _glideStartReal = _standReturnRealPos;
+                if (!keepReturn) _standReturnRealPos = CoordSpace.LocalToReal(ctrl.position);
+                _glideStartReal = CoordSpace.LocalToReal(ctrl.position);
                 _anchorRealPos = CoordSpace.LocalToReal(targetCtrlPos);
                 _seatForwardLocal = seatForward;
             }
@@ -199,16 +312,14 @@ namespace SailwindCoop.Sync
 
             _hasStandReturn = true;
             _glideT = 0f;
-            _yawTurnRemaining = flipToBack ? 180f : 0f;
+            _yawTurnRemaining = turnDeg;
             _moveHoldSecs = 0f;
             OnLedge = onLedge;
+            Lean = lean;
             Sitting = true;
 
             PlayerSitPatches.ClearMoveThrottle();
             Refs.SetPlayerControl(false);
-            Plugin.Logger?.LogInfo("[PlayerSit] sat down (onLedge=" + OnLedge + ", flip=" + flipToBack +
-                                  ", world=" + _anchorIsWorld + ", item=" + (seatItem != null ? seatItem.name : "none") + ")");
-            return true;
         }
 
         /// <summary>Exit the seated pose, restore a safe standing spot if appropriate, and release control.</summary>
@@ -216,6 +327,7 @@ namespace SailwindCoop.Sync
         {
             bool wasSitting = Sitting;
             bool wasLedge = OnLedge;
+            bool wasLean = Lean != SitGeometry.LeanMode.None;
             bool wasWorld = _anchorIsWorld;
             bool wasOnItem = _seatItem != null;
             Transform parent = _anchorParent;
@@ -225,6 +337,7 @@ namespace SailwindCoop.Sync
 
             Sitting = false;
             OnLedge = false;
+            Lean = SitGeometry.LeanMode.None;
             _moveHoldSecs = 0f;
             _anchorParent = null;
             _seatItem = null;
@@ -248,7 +361,7 @@ namespace SailwindCoop.Sync
                     {
                         Vector3 up = (!wasWorld && parent != null) ? parent.up : Vector3.up;
                         Vector3 curFeet = ctrl.position - up * FeetOffset;
-                        bool needReturn = wasLedge || wasOnItem || !HasStandingHeadroom(curFeet, cc, ctrl, !wasWorld, parent);
+                        bool needReturn = wasLedge || wasOnItem || wasLean || !HasStandingHeadroom(curFeet, cc, ctrl, !wasWorld, parent);
                         if (needReturn)
                         {
                             if (!wasWorld)
@@ -298,9 +411,16 @@ namespace SailwindCoop.Sync
         /// <summary>Drive hotkey toggling, automatic stand-up checks, smooth glide, and seat anchor each frame.</summary>
         public void Tick()
         {
+            bool toggled = false;
             KeyCode key = Plugin.Cfg.SitKey.Value;
             if (key != KeyCode.None && Input.GetKeyDown(key) && EmoteAllowed())
+            {
                 Toggle();
+                toggled = true;
+            }
+            KeyCode leanKey = Plugin.Cfg.LeanKey.Value;
+            if (!toggled && leanKey != KeyCode.None && Input.GetKeyDown(leanKey) && EmoteAllowed())
+                ToggleLean();
 
             if (!Sitting) return;
 
@@ -395,9 +515,10 @@ namespace SailwindCoop.Sync
                         ctrl.position = CoordSpace.RealToLocal(Vector3.Lerp(_glideStartReal, _anchorRealPos, s));
                 }
 
-                if (_yawTurnRemaining > 0.01f)
+                if (Mathf.Abs(_yawTurnRemaining) > 0.01f)
                 {
-                    float step = Mathf.Min(_yawTurnRemaining, (180f / SitGlideSec) * stepDt);
+                    float maxStep = (180f / SitGlideSec) * stepDt;
+                    float step = Mathf.Sign(_yawTurnRemaining) * Mathf.Min(Mathf.Abs(_yawTurnRemaining), maxStep);
                     _yawTurnRemaining -= step;
                     if (Refs.observerMirror != null)
                     {
@@ -486,6 +607,77 @@ namespace SailwindCoop.Sync
             if (float.IsNaN(offset) || float.IsInfinity(offset) || offset < 0.35f || offset > 1.2f)
                 return 0.6f;
             return offset;
+        }
+
+        private static void GetGazeRays(
+            Transform ctrl,
+            Vector3 up,
+            bool onBoat,
+            Transform physicsFrame,
+            Transform renderFrame,
+            out Ray physicsRay,
+            out Vector3 lookHoriz)
+        {
+            Camera cam = CoopBehaviour.Instance?.Players?.PickRenderCamera();
+            Ray renderRay = cam != null
+                ? new Ray(cam.transform.position, cam.transform.forward)
+                : new Ray(ctrl.position + up * 0.8f, ctrl.forward);
+
+            physicsRay = (onBoat && renderFrame != null && physicsFrame != null)
+                ? new Ray(
+                    physicsFrame.TransformPoint(renderFrame.InverseTransformPoint(renderRay.origin)),
+                    physicsFrame.TransformDirection(renderFrame.InverseTransformDirection(renderRay.direction)).normalized)
+                : new Ray(renderRay.origin, renderRay.direction.normalized);
+
+            lookHoriz = ProjectHorizontal(physicsRay.direction, up);
+            if (lookHoriz.sqrMagnitude < 1e-4f)
+                lookHoriz = ProjectHorizontal(ctrl.forward, up);
+            lookHoriz = lookHoriz.sqrMagnitude > 1e-4f ? lookHoriz.normalized : Vector3.forward;
+        }
+
+        private static bool FindLeanSurface(
+            Ray physicsRay,
+            Vector3 lookHoriz,
+            Vector3 feetWorld,
+            Vector3 up,
+            CharacterController cc,
+            Transform ctrl,
+            bool onBoat,
+            Transform physicsFrame,
+            Transform renderFrame,
+            float minRelY,
+            out SeatHit wallHit)
+        {
+            if (TryRaycastNearestValid(physicsRay.origin, physicsRay.direction, MaxLeanReach, cc, ctrl, onBoat,
+                    physicsFrame, renderFrame, includeItems: false, ignoreItem: null, out wallHit) &&
+                IsLeanWallCandidate(wallHit, feetWorld, up, minRelY))
+            {
+                return true;
+            }
+
+            float[] heights = { 0.95f, 0.62f, 0.15f };
+            for (int i = 0; i < heights.Length; i++)
+            {
+                Vector3 origin = feetWorld + up * heights[i] - lookHoriz * 0.10f;
+                if (TryRaycastNearestValid(origin, lookHoriz, 1.65f, cc, ctrl, onBoat,
+                        physicsFrame, renderFrame, includeItems: false, ignoreItem: null, out wallHit) &&
+                    IsLeanWallCandidate(wallHit, feetWorld, up, minRelY))
+                {
+                    return true;
+                }
+            }
+
+            wallHit = default(SeatHit);
+            return false;
+        }
+
+        private static bool IsLeanWallCandidate(SeatHit hit, Vector3 feetWorld, Vector3 up, float minRelY)
+        {
+            float relY = Vector3.Dot(hit.Point - feetWorld, up);
+            float dotUp = Vector3.Dot(hit.Normal, up);
+            return !float.IsNaN(relY) && !float.IsInfinity(relY) &&
+                   relY >= minRelY && relY <= 2.20f &&
+                   Mathf.Abs(dotUp) <= 0.45f;
         }
 
         private static Vector3 ProjectHorizontal(Vector3 vec, Vector3 up)
@@ -935,7 +1127,9 @@ namespace SailwindCoop.Sync
                 FieldCrouching.SetValue(__instance, BoxedFalse);
                 float initH = (float)FieldInitialHeight.GetValue(__instance);
                 float cur = __instance.GetCurrentHeadHeight();
-                float target = SitGeometry.ComputeSeatedHeadHeight(initH, sit.FeetOffset, sit.OnLedge);
+                float target = sit.Leaning
+                    ? SitGeometry.ComputeLeanHeadHeight(initH, sit.Lean)
+                    : SitGeometry.ComputeSeatedHeadHeight(initH, sit.FeetOffset, sit.OnLedge);
                 FieldCurrentHeadHeight.SetValue(__instance, Mathf.Lerp(cur, target, Time.deltaTime * 10f));
                 return false;
             }

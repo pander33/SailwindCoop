@@ -16,10 +16,10 @@ namespace SailwindCoop.Runtime
     /// </summary>
     internal sealed class EmoteWheelUI
     {
-        private const float Radius = 215f;
+        private const float Radius = 232f;
         private const float DeadZone = 60f;
-        private const float BoxW = 156f;
-        private const float BoxH = 44f;
+        private const float BoxW = 148f;
+        private const float BoxH = 42f;
         private const float HotScale = 1.10f;
         private const float OpenSecs = 0.14f;
         private const float BackdropSize = 2f * Radius + 2f * BoxW;
@@ -168,7 +168,9 @@ namespace SailwindCoop.Runtime
 
         private static string WheelLabel(EmoteId id)
         {
-            if (id == EmoteId.Sit && PlayerSit.Instance?.Sitting == true) return "Stand up";
+            var sit = PlayerSit.Instance;
+            if (id == EmoteId.Sit && sit != null && sit.Sitting && !sit.Leaning) return "Stand up";
+            if (id == EmoteId.Lean && sit != null && sit.Leaning) return "Stand up";
             return EmoteCatalog.Label(id);
         }
 

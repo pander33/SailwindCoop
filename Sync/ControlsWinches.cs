@@ -31,6 +31,7 @@ namespace SailwindCoop.Sync
         // and TouchRotateHandle turn a crank), so the pose is always rest * AngleAxis(angle).
         private CrankState[] _crank = new CrankState[0];
         private Quaternion[] _crankRest = System.Array.Empty<Quaternion>();
+        private AudioSource[] _winchRemoteAudio = System.Array.Empty<AudioSource>();
 
         // Non-public on the game class: the crank angle the next GetRotationDelta counts from.
         private static readonly FieldInfo WinchAngle = typeof(GPButtonRopeWinch).GetField("lastAngle",
@@ -45,9 +46,11 @@ namespace SailwindCoop.Sync
         /// <summary>Take the current crank poses as the reference (new boat, refit, connect).</summary>
         private void ResetCranks()
         {
+            StopWinchAudio();
             int n = _winches.Length;
             _crank = new CrankState[n];
             _crankRest = new Quaternion[n];
+            _winchRemoteAudio = new AudioSource[n];
             for (int i = 0; i < n; i++)
             {
                 var winch = _winches[i];
@@ -58,13 +61,33 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private void StopWinchAudio()
+        {
+            for (int i = 0; i < _winchRemoteAudio.Length; i++)
+            {
+                AudioSource src = _winchRemoteAudio[i];
+                if (src == null) continue;
+                try
+                {
+                    if (src.isPlaying) src.Stop();
+                    Object.Destroy(src.gameObject);
+                }
+                catch { }
+                _winchRemoteAudio[i] = null;
+            }
+        }
+
         /// <summary>
         /// Drive every crank whose rope length somebody else changed. Host: from <see cref="Tick"/>,
         /// client: from <see cref="ApplyClient"/>; both fan out through the boat contexts.
         /// </summary>
         internal void DriveCranks(float dt, GoPointerButton held)
         {
-            if (!_winchAngleUsable) return;
+            if (!_winchAngleUsable)
+            {
+                StopWinchAudio();
+                return;
+            }
             if (_crank.Length != _winches.Length) ResetCranks();
             if (_winches.Length == 0 || _net.State != LinkState.Connected) return;
 
@@ -90,6 +113,7 @@ namespace SailwindCoop.Sync
                 bool heldHere = held == winch || (anyGrabbed && WinchHeld(winch)) || IsLocalRopeHeld(rope, held, anyGrabbed) ||
                     (rope is RopeControllerAnchor anchorRope && (AnchorSync.Instance?.AnchorCarried(anchorRope) ?? false));
 
+                float prevZ = _crank[i].Seen;
                 CrankStep step = _crank[i].Advance(rope.currentLength, heldHere, z, dt,
                     winch.gearRatio, out float poseAngle);
                 if (step == CrankStep.Moved)
@@ -98,11 +122,70 @@ namespace SailwindCoop.Sync
                     float poseZ = WinchCrank.Fold(pose.eulerAngles.z);
                     // The game's delta reference first: a pose it does not know about would be read as
                     // player input on the next grab, so without the reference the pose is not written.
-                    if (!SetWinchAngle(winch, poseZ)) continue;
+                    if (!SetWinchAngle(winch, poseZ)) { StopWinchAudio(); continue; }
                     tr.localRotation = pose;
                     z = poseZ;
                 }
+                UpdateRemoteWinchAudio(i, winch, rope, heldHere, step, prevZ, z, dt);
                 _crank[i].Seen = z;
+            }
+        }
+
+        private void UpdateRemoteWinchAudio(
+            int index, GPButtonRopeWinch winch, RopeController rope,
+            bool heldHere, CrankStep step, float prevZ, float curZ, float dt)
+        {
+            if (index >= _winchRemoteAudio.Length) return;
+            AudioSource src = _winchRemoteAudio[index];
+            float crewVol = PlayerActionAudioCatalog.CrewVolume;
+            bool shouldPlay = step == CrankStep.Moved && !heldHere &&
+                              rope.currentLength > 0.05f && rope.currentLength < 0.95f &&
+                              crewVol > 0.001f;
+
+            if (shouldPlay)
+            {
+                float deltaDeg = Mathf.DeltaAngle(prevZ, curZ);
+                float speed = Mathf.Abs(deltaDeg) / Mathf.Max(dt, 0.001f);
+                if (speed < 1f)
+                {
+                    shouldPlay = false;
+                }
+                else
+                {
+                    AudioClip clip = PlayerActionAudioCatalog.WinchClip;
+                    if (clip == null) return;
+                    if (src == null)
+                    {
+                        var go = new GameObject("CoopRemoteWinchAudio");
+                        go.transform.SetParent(winch.transform, false);
+                        src = go.AddComponent<AudioSource>();
+                        src.playOnAwake = false;
+                        src.loop = true;
+                        src.spatialBlend = 1f;
+                        src.rolloffMode = AudioRolloffMode.Linear;
+                        src.minDistance = 1.2f;
+                        src.maxDistance = 16f;
+                        src.dopplerLevel = 0f;
+                        src.clip = clip;
+                        src.volume = 0f;
+                        if (StepSounds.StepTemplate != null)
+                            src.outputAudioMixerGroup = StepSounds.StepTemplate.outputAudioMixerGroup;
+                        _winchRemoteAudio[index] = src;
+                    }
+                    float targetVol = Mathf.Clamp01(speed / 140f) * 0.45f * crewVol;
+                    src.pitch = deltaDeg >= 0f ? 2.5f : 1.5f;
+                    src.volume = Mathf.Lerp(src.volume, targetVol, Mathf.Clamp01(dt * 8f));
+                    if (src.volume > 0.01f && !src.isPlaying && src.isActiveAndEnabled)
+                        src.Play();
+                    return;
+                }
+            }
+
+            if (src != null)
+            {
+                src.volume = Mathf.Lerp(src.volume, 0f, Mathf.Clamp01(dt * 8f));
+                if (src.volume <= 0.01f && src.isPlaying)
+                    src.Stop();
             }
         }
 

@@ -11,6 +11,56 @@ namespace SailwindCoop.Sync
         public const float SeatedEyeDeck = 0.72f;
         public const float SeatedEyeLedge = 0.76f;
         public const float PelvisClearance = 0.11f;
+        public const float LeanRailStandoff = 0.34f;
+        public const float LeanBackStandoff = 0.28f;
+
+        public enum LeanMode : byte
+        {
+            None = 0,
+            Back = 1,
+            Rail = 2,
+        }
+
+        /// <summary>
+        /// Chooses rail lean (facing outward over a railing/bulwark) vs back lean (resting against a wall,
+        /// cabin side, or mast), or <see cref="LeanMode.None"/> if no vertical support is suitable.
+        /// </summary>
+        public static LeanMode ChooseLeanMode(
+            float hitRelY,
+            float normalDotUp,
+            bool dropBeyond,
+            bool wallAboveRail,
+            out bool flipToBack)
+        {
+            if (float.IsNaN(hitRelY) || float.IsInfinity(hitRelY) ||
+                hitRelY < 0.35f || hitRelY > 2.20f || Math.Abs(normalDotUp) > 0.45f)
+            {
+                flipToBack = false;
+                return LeanMode.None;
+            }
+
+            if (hitRelY <= 1.25f && dropBeyond && !wallAboveRail)
+            {
+                flipToBack = false;
+                return LeanMode.Rail;
+            }
+
+            flipToBack = true;
+            return LeanMode.Back;
+        }
+
+        /// <summary>Computes eye height offset while leaning (subtle posture dip below standing).</summary>
+        public static float ComputeLeanHeadHeight(float initialHeight, LeanMode mode)
+        {
+            float drop = mode == LeanMode.Rail ? 0.09f : 0.05f;
+            return Math.Max(-0.25f, initialHeight - drop);
+        }
+
+        /// <summary>Maps Sailwind <c>PlayerNeeds.alcohol</c> (0..100) into normalized sway factor 0..1.</summary>
+        public static float NormalizeDrunkFactor(byte alcohol)
+        {
+            return alcohol <= 10 ? 0f : Math.Min(1f, (alcohol - 10f) / 80f);
+        }
 
         /// <summary>
         /// Chooses whether the seated avatar faces the player's look direction or turns 180 degrees

@@ -222,6 +222,8 @@ namespace SailwindCoop.Sync
                 }
 
                 Remember("out " + kind + " #" + idx);
+                if (kind == MooringKind.Moor || kind == MooringKind.Unmoor)
+                    PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.GearGrab, 0, 1);
                 Plugin.Logger.LogInfo("[MooringSync] Local " + kind + " boat=" + _boatId + " rope #" + idx + " (role " + _net.Role + ") -> sent");
             }
             catch (Exception e)

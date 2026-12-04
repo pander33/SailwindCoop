@@ -15,6 +15,19 @@ namespace SailwindCoop.Net
         PipeExhale = 7,
         CheersClink = 8,
         Clap = 9,
+        AxeSwing = 10,
+        AxeBreak = 11,
+        KnifeCut = 12,
+        LightSpark = 13,
+        ParchmentOpen = 14,
+        ParchmentClose = 15,
+        ParchmentRustle = 16,
+        ChartWrite = 17,
+        RodCast = 18,
+        RodReel = 19,
+        GearGrab = 20,
+        BroomSweep = 21,
+        SleepBreath = 22,
     }
 
     /// <summary>

@@ -28,6 +28,14 @@ namespace SailwindCoop.Sync
                 entry.HolderNetId != 0 && entry.HolderNetId != _net.MyNetId &&
                 (actor == 0 || entry.HolderNetId == actor);
 
+        internal ShipItem HeldItemOf(uint holderNetId)
+        {
+            if (holderNetId == 0) return null;
+            foreach (var pair in _byItem)
+                if (pair.Value.HolderNetId == holderNetId && pair.Key != null) return pair.Key;
+            return null;
+        }
+
         /// <summary>Client: the item's pose and boat membership are driven by the host stream
         /// (not locally held). Suppresses vanilla <c>ShipItem.ExtraFixedUpdate</c> so embark-trigger
         /// enter/exit cannot fight <see cref="ApplyRemote"/> or detach settled puppets.</summary>

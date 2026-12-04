@@ -154,9 +154,11 @@ namespace SailwindCoop
         public readonly ConfigEntry<bool> GiveHintShown;
         public readonly ConfigEntry<float> CrewSoundsVolume;
         public readonly ConfigEntry<KeyCode> SitKey;
+        public readonly ConfigEntry<KeyCode> LeanKey;
         public readonly ConfigEntry<bool> AutoReconnect;
         public readonly ConfigEntry<int> AutoReconnectAttempts;
         public readonly ConfigEntry<int> AutoReconnectDelaySec;
+        public readonly ConfigEntry<bool> ConnectionIndicator;
 #if !THUNDERSTORE
         public readonly ConfigEntry<bool> CheckForUpdates;
 #endif
@@ -229,9 +231,11 @@ namespace SailwindCoop
             EmoteHintShown = c.Bind("UI", "EmoteHintShown", false, "The one-time on-screen hint about the emote wheel has been shown. Set to false to see it again in the next session.");
             CrewSoundsVolume = c.Bind("Audio", "CrewSoundsVolume", 0.7f, "Volume multiplier for other players' steps, splashes, and action sounds (0.0 to 1.0).");
             SitKey = c.Bind("Coop", "SitKey", KeyCode.None, "Optional shortcut key to sit down or stand up (also available in the gesture wheel).");
+            LeanKey = c.Bind("Coop", "LeanKey", KeyCode.None, "Optional shortcut key to lean against a railing or wall, or stand up (also available in the gesture wheel).");
             AutoReconnect = c.Bind("Network", "AutoReconnect", true, "Automatically try to reconnect when an active session drops unexpectedly.");
             AutoReconnectAttempts = c.Bind("Network", "AutoReconnectAttempts", 3, "Maximum automatic reconnect attempts after an unexpected disconnect.");
             AutoReconnectDelaySec = c.Bind("Network", "AutoReconnectDelaySec", 5, "Seconds to wait between automatic reconnect attempts.");
+            ConnectionIndicator = c.Bind("Network", "ConnectionIndicator", true, "Show a compact warning banner when network latency, packet loss, or silence spikes.");
 #if !THUNDERSTORE
             CheckForUpdates = c.Bind("Updates", "CheckForUpdates", true, "Check GitHub once on startup to see if a newer release is available.");
 #endif

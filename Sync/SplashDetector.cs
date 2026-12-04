@@ -76,4 +76,51 @@ namespace SailwindCoop.Sync
             _minVelY = 0f;
         }
     }
+
+    /// <summary>
+    /// Tracks a brief wet period after leaving water so avatars drip and leave wet steps for a few
+    /// seconds without carrying moisture forever.
+    /// </summary>
+    public sealed class WetExitTracker
+    {
+        public const float MinSubmergeSec = 0.35f;
+        public const float DryDurationSec = 6.0f;
+
+        private bool _wasInWater;
+        private float _submergedSec;
+        private float _wetRemaining;
+
+        public bool IsWet => _wetRemaining > 0f;
+        public float WetFactor => _wetRemaining > 0f ? Math.Min(1f, _wetRemaining / DryDurationSec) : 0f;
+
+        public void Advance(bool inWater, float dt)
+        {
+            float safeDt = dt > 0f && !float.IsInfinity(dt) ? dt : 0f;
+            if (inWater)
+            {
+                _submergedSec += safeDt;
+                _wetRemaining = 0f;
+                _wasInWater = true;
+                return;
+            }
+
+            if (_wasInWater)
+            {
+                _wasInWater = false;
+                if (_submergedSec >= MinSubmergeSec)
+                    _wetRemaining = DryDurationSec;
+                _submergedSec = 0f;
+            }
+
+            if (_wetRemaining > 0f)
+                _wetRemaining = Math.Max(0f, _wetRemaining - safeDt);
+        }
+
+        public void Reset()
+        {
+            _wasInWater = false;
+            _submergedSec = 0f;
+            _wetRemaining = 0f;
+        }
+    }
 }

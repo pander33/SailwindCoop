@@ -21,6 +21,8 @@ namespace SailwindCoop.Sync
         /// <summary>Сектор колеса «сесть / встать». Действие локальное, поза передаётся через PlayerStateMsg.Sitting.</summary>
         Sit = 11,
         Cheers = 12,
+        /// <summary>Сектор колеса «прислониться / встать». Действие локальное, поза передаётся через PlayerStateMsg.SitFlags.</summary>
+        Lean = 13,
     }
 
     /// <summary>Цели рук жеста в один момент времени.</summary>
@@ -43,7 +45,7 @@ namespace SailwindCoop.Sync
         {
             EmoteId.Wave, EmoteId.LandHo, EmoteId.Point, EmoteId.ComeHere,
             EmoteId.Clap, EmoteId.Shrug, EmoteId.Salute, EmoteId.Hooray,
-            EmoteId.Cheers, EmoteId.Sit, EmoteId.DiceTable,
+            EmoteId.Cheers, EmoteId.Sit, EmoteId.Lean, EmoteId.DiceTable,
         };
 
         public static string Label(EmoteId id)
@@ -60,6 +62,7 @@ namespace SailwindCoop.Sync
                 case EmoteId.Point: return "Point";
                 case EmoteId.Cheers: return "Cheers!";
                 case EmoteId.Sit: return "Sit";
+                case EmoteId.Lean: return "Lean";
                 case EmoteId.DiceTable: return "Dice table";
                 default: return "";
             }

@@ -407,7 +407,10 @@ namespace SailwindCoop.Net
         public const byte Lying = 4;
         public const byte Sitting = 0x80;   // bit 7 free; bits 3-6 belong to StepSignal
         public const byte SitLedge = 1;
+        public const byte SitLeanBack = 2;
+        public const byte SitLeanRail = 4;
         public byte SitFlags;
+        public byte Alcohol;
         public Vector3 LieHead;
         public Vector3 LieDir;
 
@@ -441,6 +444,7 @@ namespace SailwindCoop.Net
             if ((Hands & Sitting) != 0) w.Put(SitFlags);
             w.Put(Emote);
             if (Emote != 0) w.Put(EmoteTick);
+            w.Put(Alcohol);
         }
 
         public void Deserialize(NetDataReader r)
@@ -466,6 +470,7 @@ namespace SailwindCoop.Net
             SitFlags = (Hands & Sitting) != 0 ? r.GetByte() : (byte)0;
             Emote = r.GetByte();
             EmoteTick = Emote != 0 ? r.GetLong() : 0L;
+            Alcohol = r.GetByte();
         }
     }
 

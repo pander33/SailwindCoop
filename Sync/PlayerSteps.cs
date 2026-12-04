@@ -183,8 +183,11 @@ namespace SailwindCoop.Sync
 
         private readonly StepCadence _cadence = new StepCadence();
         private readonly SplashDetector _splash = new SplashDetector();
+        private readonly WetExitTracker _wet = new WetExitTracker();
         private AudioSource _steps, _swim;
         private bool _failed;
+
+        public float WetFactor => _wet.WetFactor;
 
         public void Tick(Transform avatar, byte hands, float speed, float verticalVel, float dt, AvatarActionAudio actionAudio = null)
         {
@@ -194,10 +197,12 @@ namespace SailwindCoop.Sync
                 if (!StepSounds.Ready()) return;
 
                 float crewScale = Mathf.Clamp01(Plugin.Cfg.CrewSoundsVolume.Value) / CrewVolume;
+                bool inWater = StepSignal.Swims(hands);
                 StepGround ground = StepSignal.Ground(hands);
+                _wet.Advance(inWater, dt);
                 if (_cadence.Advance(ground, speed, dt, StepSounds.StepLength, StepSounds.MaxSpeed))
                 {
-                    AudioClip clip = StepSounds.Pick(ground);
+                    AudioClip clip = (_wet.IsWet && ground != StepGround.None ? StepSounds.Pick(StepGround.Wet) : null) ?? StepSounds.Pick(ground);
                     if (clip != null && crewScale > 0.001f)
                     {
                         if (_steps == null) _steps = Source(avatar, "CoopSteps", StepSounds.StepTemplate, false);
@@ -210,13 +215,13 @@ namespace SailwindCoop.Sync
                     }
                 }
 
-                if (_splash.Advance(StepSignal.Swims(hands), ground, verticalVel, dt, out float splashIntensity) &&
+                if (_splash.Advance(inWater, ground, verticalVel, dt, out float splashIntensity) &&
                     actionAudio != null && crewScale > 0.001f)
                 {
                     actionAudio.PlaySplash(avatar, splashIntensity);
                 }
 
-                TickSwim(avatar, StepSignal.Swims(hands) ? speed : 0f, dt);
+                TickSwim(avatar, inWater ? speed : 0f, dt);
             }
             catch (Exception error)
             {
