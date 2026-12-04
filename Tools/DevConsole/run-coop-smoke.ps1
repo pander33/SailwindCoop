@@ -89,6 +89,7 @@ int boatCount = c.Boats != null ? c.Boats.BoatCount : -1;
 Dev.Print("role=" + c.Net.Role + " state=" + c.Net.State + " peers=" + c.Net.PeerCount + " rtt=" + c.Net.RttMs.ToString("0") +
           " playing=" + GameState.playing + " items=" + itemCount + " boats=" + boatCount + " txPkts=" + NetTrafficStats.TotalSentPackets);
 Dev.Print("patchHealth=" + PatchHealth.Summary);
+if (!string.IsNullOrEmpty(PatchHealth.ProblemDetails)) Dev.Print("patchProblems=" + PatchHealth.ProblemDetails);
 return c.Net.State + "|" + c.Net.Role + "|" + c.Net.PeerCount + "|" + itemCount + "|" + boatCount + "|" + GameState.playing + "|" + PatchHealth.Summary;
 '@
 

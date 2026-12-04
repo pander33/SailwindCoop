@@ -22,6 +22,8 @@ namespace SailwindCoop.Runtime
 
         private static readonly Dictionary<string, Entry> Entries = new Dictionary<string, Entry>();
 
+        private static readonly List<string> Order = new List<string>();
+
         private static readonly List<string> Faulted = new List<string>();
 
         /// <summary>Why a session must not start: a patch set every other domain depends on is absent.</summary>
@@ -29,6 +31,23 @@ namespace SailwindCoop.Runtime
 
         /// <summary>Patch sets that threw while installing, or null. Their domains do not sync.</summary>
         public static string FaultedSets => Faulted.Count == 0 ? null : string.Join(", ", Faulted.ToArray());
+
+        /// <summary>Patch sets whose state is Failed or Partial (including incomplete hook catalogs), or null.</summary>
+        public static string DegradedSets
+        {
+            get
+            {
+                if (Order.Count == 0) return null;
+                var degraded = new List<string>();
+                foreach (string domain in Order)
+                {
+                    PatchHealthState state = Entries[domain].State;
+                    if (state == PatchHealthState.Failed || state == PatchHealthState.Partial)
+                        degraded.Add(domain);
+                }
+                return degraded.Count == 0 ? null : string.Join(", ", degraded.ToArray());
+            }
+        }
 
         internal static void Block(string reason)
         {
@@ -76,6 +95,7 @@ namespace SailwindCoop.Runtime
         public static void Set(string domain, PatchHealthState state, string detail = null)
         {
             if (string.IsNullOrEmpty(domain)) return;
+            if (!Entries.ContainsKey(domain)) Order.Add(domain);
             Entries[domain] = new Entry { State = state, Detail = detail ?? "" };
         }
 
@@ -103,21 +123,40 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        public static string ProblemDetails
+        {
+            get
+            {
+                if (Order.Count == 0) return null;
+                var sb = new StringBuilder();
+                foreach (string domain in Order)
+                {
+                    Entry entry = Entries[domain];
+                    if (entry.State == PatchHealthState.Ok) continue;
+                    AppendEntry(sb, domain, entry);
+                }
+                return sb.Length == 0 ? null : sb.ToString();
+            }
+        }
+
         public static string Details
         {
             get
             {
-                if (Entries.Count == 0) return "not initialized";
+                if (Order.Count == 0) return "not initialized";
                 var sb = new StringBuilder();
-                foreach (var kv in Entries)
-                {
-                    if (sb.Length > 0) sb.Append("; ");
-                    sb.Append(kv.Key).Append("=").Append(kv.Value.State);
-                    if (!string.IsNullOrEmpty(kv.Value.Detail))
-                        sb.Append("(").Append(kv.Value.Detail).Append(")");
-                }
+                foreach (string domain in Order)
+                    AppendEntry(sb, domain, Entries[domain]);
                 return sb.ToString();
             }
+        }
+
+        private static void AppendEntry(StringBuilder sb, string domain, Entry entry)
+        {
+            if (sb.Length > 0) sb.Append("; ");
+            sb.Append(domain).Append("=").Append(entry.State);
+            if (!string.IsNullOrEmpty(entry.Detail))
+                sb.Append("(").Append(entry.Detail).Append(")");
         }
     }
 }

@@ -1819,7 +1819,9 @@ namespace SailwindCoop.Runtime
         private static void NoticeFaultedPatchSets()
         {
             if (PatchHealth.FaultedSets != null)
-                Notice("Not synced in this session (patch failed): " + PatchHealth.FaultedSets + ". See BepInEx/LogOutput.log.");
+                Notice("Not synced in this session (patch failed): " + (PatchHealth.DegradedSets ?? PatchHealth.FaultedSets) + ". See BepInEx/LogOutput.log.");
+            else if (PatchHealth.DegradedSets != null)
+                Notice("Partial sync in this session (incomplete patches): " + PatchHealth.DegradedSets + ". See BepInEx/LogOutput.log.");
         }
 
         public void StartHostSession(int port, bool steam = false)

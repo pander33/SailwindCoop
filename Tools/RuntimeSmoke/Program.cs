@@ -604,6 +604,20 @@ internal static class Program
                     hooks.Detail.Contains("Pending SleepEntryFixture.OnAltActivate()"), "failure/pending conflated");
                 Assert(PatchHealth.StateOf("smoke coverage") != PatchHealthState.Ok, "false green coverage");
             });
+            Test("incomplete patch catalogs appear in DegradedSets and ProblemDetails without polluting FaultedSets", () => {
+                PatchHealth.Report("smoke ok", 2, 2);
+                string degraded = PatchHealth.DegradedSets;
+                Assert(degraded != null && degraded.Contains("smoke signatures") && degraded.Contains("smoke set A") &&
+                    degraded.Contains("smoke coverage") && !degraded.Contains("smoke ok"), "degraded sets mismatch: " + degraded);
+                string problems = PatchHealth.ProblemDetails;
+                Assert(problems != null && problems.Contains("smoke signatures=Partial(") &&
+                    problems.Contains("smoke set A=Failed(") && problems.Contains("smoke coverage=Failed(") &&
+                    !problems.Contains("smoke ok"), "problem details mismatch: " + problems);
+                Assert(PatchHealth.Details.Contains("smoke ok=Ok(2/2)"), "details missing healthy set: " + PatchHealth.Details);
+                Assert(PatchHealth.FaultedSets != null && PatchHealth.FaultedSets.Contains("smoke set A") &&
+                    !PatchHealth.FaultedSets.Contains("smoke signatures") && !PatchHealth.FaultedSets.Contains("smoke coverage"),
+                    "faulted sets polluted: " + PatchHealth.FaultedSets);
+            });
             Test("no-arg sleep prefix blocks before pointer overload without blocking pickup", () => {
                 var harmony = new Harmony("sailwind.runtime-smoke.sleep-entry");
                 try
@@ -1232,10 +1246,36 @@ internal static class Program
             });
             Test("a mod that did not start names the game version, or the reason on a supported one", () => {
                 string old = SailwindCoop.Runtime.StartupText.Describe("0.39", "TypeLoadException: Could not load type\nstack");
-                Assert(old.Contains("needs Sailwind 0.41") && old.Contains("this game is 0.39") && !old.Contains("TypeLoad"), old);
+                Assert(old.Contains("needs Sailwind 0.41.1") && old.Contains("this game is 0.39") &&
+                    old.Contains("Update the game") && !old.Contains("TypeLoad"), old);
+                string olderMinor = SailwindCoop.Runtime.StartupText.Describe("0.41", "fault");
+                Assert(olderMinor.Contains("needs Sailwind 0.41.1") && olderMinor.Contains("Update the game"), olderMinor);
+                string newer = SailwindCoop.Runtime.StartupText.Describe("1.0", "TypeLoadException: Could not load type\nstack");
+                Assert(newer.Contains("built for Sailwind 0.41.1") && newer.Contains("this game is 1.0") &&
+                    newer.Contains("Update Sailwind Co-op") && !newer.Contains("Update the game") && !newer.Contains("TypeLoad"), newer);
+                string newerPatch = SailwindCoop.Runtime.StartupText.Describe("0.41.10", "fault");
+                Assert(newerPatch.Contains("built for Sailwind 0.41.1") && newerPatch.Contains("Update Sailwind Co-op"), newerPatch);
+                string newerSuffix = SailwindCoop.Runtime.StartupText.Describe("1.0b", "fault");
+                Assert(newerSuffix.Contains("built for Sailwind 0.41.1") && newerSuffix.Contains("Update Sailwind Co-op"), newerSuffix);
                 string same = SailwindCoop.Runtime.StartupText.Describe("0.41.1", "TypeLoadException: Could not load type\nstack");
                 Assert(same.Contains("(0.41.1)") && same.Contains("TypeLoadException: Could not load type") && !same.Contains("stack"), same);
-                Assert(SailwindCoop.Runtime.StartupText.Describe(null, null).Contains("this game is unknown"), "no version");
+                string sameSuffix = SailwindCoop.Runtime.StartupText.Describe("0.41.1b", "fault\nstack");
+                Assert(sameSuffix.Contains("(0.41.1b)") && sameSuffix.Contains("fault") && !sameSuffix.Contains("stack"), sameSuffix);
+                string unknown = SailwindCoop.Runtime.StartupText.Describe(null, null);
+                Assert(unknown.Contains("this game is unknown") && unknown.Contains("Check that your game and mod versions match"), unknown);
+                string unparseable = SailwindCoop.Runtime.StartupText.Describe("dev", null);
+                Assert(unparseable.Contains("this game is dev") && unparseable.Contains("Check that your game and mod versions match"), unparseable);
+                string newerRev = SailwindCoop.Runtime.StartupText.Describe("0.41.1.1", "fault");
+                Assert(newerRev.Contains("built for Sailwind 0.41.1") && newerRev.Contains("Update Sailwind Co-op"), newerRev);
+                string sameRev = SailwindCoop.Runtime.StartupText.Describe("0.41.1.0", "fault\nstack");
+                Assert(sameRev.Contains("(0.41.1.0)") && sameRev.Contains("fault") && !sameRev.Contains("stack"), sameRev);
+                Assert(SailwindCoop.Runtime.StartupText.Describe("v1.0", "fault").Contains("Update Sailwind Co-op"), "prefixed newer");
+                Assert(SailwindCoop.Runtime.StartupText.Describe("v0.39", "fault").Contains("Update the game"), "prefixed older");
+                string patchAfterOneZero = SailwindCoop.Runtime.StartupText.DescribeFor("1.0", "1.0.1", "fault");
+                Assert(patchAfterOneZero.Contains("built for Sailwind 1.0") && patchAfterOneZero.Contains("Update Sailwind Co-op") &&
+                    !patchAfterOneZero.Contains("Update the game"), patchAfterOneZero);
+                string shortOneZero = SailwindCoop.Runtime.StartupText.DescribeFor("1.0.0", "1.0", "fault\nstack");
+                Assert(shortOneZero.Contains("(1.0)") && shortOneZero.Contains("fault") && !shortOneZero.Contains("Update the game"), shortOneZero);
             });
             Test("the step signal fits beside the hand bits, and steps follow the distance walked", () => {
                 for (int ground = 0; ground <= 5; ground++)
@@ -1674,60 +1714,149 @@ internal static class Program
     private static IEnumerable<MethodDefinition> AllMethods(TypeDefinition type)
         => type.Methods.Concat(type.NestedTypes.SelectMany(AllMethods));
 
+    private static string FormatMethodSignature(MethodDefinition method)
+        => method.Name + "(" + string.Join(",", method.Parameters.Select(p => p.ParameterType.Name)) + ")";
+
+    private static void VerifyAssemblyMembers(string assemblyPath, string label,
+        Dictionary<string, string[]> fields, Dictionary<string, string[]> methods)
+    {
+        using (var assembly = AssemblyDefinition.ReadAssembly(assemblyPath))
+        {
+            var types = assembly.MainModule.Types.ToDictionary(t => t.FullName);
+            if (fields != null)
+            {
+                foreach (var pair in fields)
+                {
+                    Assert(types.TryGetValue(pair.Key, out var type), "missing game type " + pair.Key + " in " + label);
+                    foreach (string field in pair.Value)
+                        Assert(type.Fields.Any(f => f.Name == field), pair.Key + "." + field + " field absent in " + label);
+                }
+            }
+            if (methods != null)
+            {
+                foreach (var pair in methods)
+                {
+                    Assert(types.TryGetValue(pair.Key, out var type), "missing game type " + pair.Key + " in " + label);
+                    foreach (string m in pair.Value)
+                        Assert(type.Methods.Any(method => FormatMethodSignature(method) == m), pair.Key + "." + m + " method absent in " + label);
+                }
+            }
+        }
+    }
+
     private static void VerifyGameReflectionTargets()
     {
-        using (var game = AssemblyDefinition.ReadAssembly(GameAssemblyPath()))
+        string gamePath = GameAssemblyPath();
+        string managedDir = Path.GetDirectoryName(gamePath);
+
+        var gameFields = new Dictionary<string, string[]>
         {
-            var types = game.MainModule.Types.ToDictionary(t => t.FullName);
-            var fields = new Dictionary<string, string[]>
-            {
-                { "PlayerCrouching", new[] { "crouching", "initialHeight", "currentHeadHeight" } },
-                { "FootstepsAudio", new[] { "currentClips", "stepLength", "maxSpeed", "audio" } },
-                { "ShipItemFishingRod", new[] { "bobberJoint", "bobberBody", "currentTargetLength", "targetReelVolume", "activated", "holding", "throwing", "reelAudio", "currentRodBend", "staticBobber", "fish" } },
-                { "ShipItemChipLog", new[] { "bobberJoint", "bobberBody", "currentTargetLength", "targetReelVolume", "activated", "holding", "throwing", "reelAudio", "thrown" } },
-                { "FishingRodFish", new[] { "rod", "rodRotator", "tensionAudio", "fishEnergy", "currentTargetTension", "fishTimer", "pullForce", "snapTimer", "lastLineLength" } },
-                { "GPButtonSteeringWheel", new[] { "locked", "rotHandle" } },
-                { "GoPointer", new[] { "stickyClickedButton", "clickedButton", "bigItemLocalPos", "bigItemLocalRot", "decolLocalPos" } },
-                { "GoPointerButton", new[] { "stickyClickedBy" } },
-                { "Mug", new[] { "currentHeat" } },
-                { "MouthCol", new[] { "eatAudio", "drinkAudio" } },
-                { "ShipItemAxe", new[] { "swingingBack" } },
-                { "ShipItemOar", new[] { "isRowing", "rowProgress" } },
-                { "ShipItemHammer", new[] { "swingingBack" } },
-                { "MissionListUI", new[] { "UIActive", "currentPortDude" } },
-                { "EconomyUI", new[] { "uiActive" } },
-                { "MapTableCamera", new[] { "trackMouse", "protActive" } },
-                { "MapChart", new[] { "drawingLine", "currentLine", "originalParent", "originalLocalPos", "originalLocalRot" } },
-                { "BoatHorizon", new[] { "updateCooldown" } },
-                { "PlayerEmbarkerNew", new[] { "currentBoat", "currentSmallCol", "frameDelay" } },
-            };
-            foreach (var pair in fields)
-            {
-                Assert(types.TryGetValue(pair.Key, out var type), "missing game type " + pair.Key);
-                foreach (string field in pair.Value)
-                    Assert(type.Fields.Any(f => f.Name == field), pair.Key + "." + field + " field absent in Assembly-CSharp");
-            }
-            var methods = new Dictionary<string, string[]>
-            {
-                { "ShipItemFishingRod", new[] { "UpdateBend", "UpdateRope" } },
-                { "ShipItemChipLog", new[] { "UpdateRope" } },
-                { "GPButtonSteeringWheel", new[] { "ApplyRudderRotation" } },
-                { "PlayerEmbarkerNew", new[] { "TeleportToWalkCol", "PlayerEmbark", "PlayerDisembark", "ObserverTriggerEnter", "OnTriggerEnter" } },
-            };
-            foreach (var pair in methods)
-            {
-                Assert(types.TryGetValue(pair.Key, out var type), "missing game type " + pair.Key);
-                foreach (string m in pair.Value)
-                    Assert(type.Methods.Any(method => method.Name == m), pair.Key + "." + m + " method absent in Assembly-CSharp");
-            }
-        }
-        string oculusPath = Path.Combine(Path.GetDirectoryName(GameAssemblyPath()), "Oculus.VR.dll");
-        using (var oculus = AssemblyDefinition.ReadAssembly(oculusPath))
+            { "PlayerCrouching", new[] { "crouching", "initialHeight", "currentHeadHeight" } },
+            { "FootstepsAudio", new[] { "currentClips", "stepLength", "maxSpeed", "audio" } },
+            { "ShipItemFishingRod", new[] { "bobberJoint", "bobberBody", "currentTargetLength", "targetReelVolume", "activated", "holding", "throwing", "reelAudio", "currentRodBend", "staticBobber", "fish" } },
+            { "ShipItemChipLog", new[] { "bobberJoint", "bobberBody", "currentTargetLength", "targetReelVolume", "activated", "holding", "throwing", "reelAudio", "thrown" } },
+            { "FishingRodFish", new[] { "rod", "rodRotator", "tensionAudio", "fishEnergy", "currentTargetTension", "fishTimer", "pullForce", "snapTimer", "lastLineLength" } },
+            { "GPButtonSteeringWheel", new[] { "locked", "rotHandle" } },
+            { "GoPointer", new[] { "stickyClickedButton", "clickedButton", "bigItemLocalPos", "bigItemLocalRot", "decolLocalPos", "pointedAtButton", "hit", "heldItem", "currentThrowPower" } },
+            { "GoPointerButton", new[] { "stickyClickedBy" } },
+            { "Mug", new[] { "currentHeat" } },
+            { "MouthCol", new[] { "eatAudio", "drinkAudio" } },
+            { "ShipItemAxe", new[] { "swingingBack" } },
+            { "ShipItemOar", new[] { "isRowing", "rowProgress" } },
+            { "ShipItemHammer", new[] { "swingingBack" } },
+            { "MissionListUI", new[] { "UIActive", "currentPortDude" } },
+            { "EconomyUI", new[] { "uiActive" } },
+            { "MapTableCamera", new[] { "trackMouse", "protActive" } },
+            { "MapChart", new[] { "drawingLine", "currentLine", "originalParent", "originalLocalPos", "originalLocalRot" } },
+            { "BoatHorizon", new[] { "updateCooldown" } },
+            { "PlayerEmbarkerNew", new[] { "currentBoat", "currentSmallCol", "frameDelay", "embarked" } },
+            { "Anchor", new[] { "set", "groundedCols" } },
+            { "ShipItemPipe", new[] { "smokeParticles", "inhaleAudio", "sparkAudio", "currentHeat", "tobaccoGraphics" } },
+            { "ShipItemQuadrant", new[] { "inspecting" } },
+            { "ShipItemSpyglass", new[] { "currentZoom" } },
+            { "BilgePump", new[] { "audio" } },
+            { "BoatPhysicsSwitcher", new[] { "paused" } },
+            { "TouchRotateHandle", new[] { "debugGrabbed", "grabbable" } },
+            { "RudderNew", new[] { "currentAngle" } },
+            { "Rudder", new[] { "currentAngle" } },
+            { "GPButtonRopeWinch", new[] { "lastAngle" } },
+            { "OceanUpdaterCrest", new[] { "currentMult", "wavesUp", "wavesDown", "targetInertiaAngle", "windWaves", "inertiaWaves", "timer" } },
+            { "Cleaner", new[] { "item", "audio" } },
+            { "SaveableObject", new[] { "extraCleanables" } },
+            { "WorldItemSpawner", new[] { "item", "itemSpawnerIndex" } },
+            { "GPButtonTrapdoor", new[] { "inMotion" } },
+            { "CookableFoodKettle", new[] { "kettle", "boilAudio" } },
+            { "ShipItemStove", new[] { "fuelTrigger", "currentHeat", "slots" } },
+            { "IslandMarketWarehouseArea", new[] { "goodsInArea" } },
+            { "ShipItem", new[] { "frameCounter", "currentBoatCollider", "currentlyStayedEmbarkCol", "farLod", "shopPos", "shopArea" } },
+            { "BoatMass", new[] { "itemsOnBoat" } },
+            { "BoatLocalItems", new[] { "cachedItems" } },
+            { "ItemRigidbody", new[] { "onBoat" } },
+            { "PickupableItemCollisionChecker", new[] { "collidedCols" } },
+            { "UISoundPlayer", new[] { "audioSources", "uiSounds", "liquidPour", "gold", "parchmentSounds", "parchmentOpen", "parchmentClose", "writingSounds" } },
+            { "RefsDirectory", new[] { "LODtemplateFar" } },
+            { "ShipItemLight", new[] { "on", "light", "paperRenderer", "paperOffMat" } },
+            { "PortDude", new[] { "port" } },
+            { "PickupableBoatMooringRope", new[] { "justUnmoored", "lengthAdjuster", "mooredToSpring" } },
+            { "SaveLoadManager", new[] { "npcBoats", "busy", "gameVersion" } },
+            { "PipeExhaleEffect", new[] { "audio" } },
+            { "BoatSplash", new[] { "audio" } },
+            { "WinchAudioPlayer", new[] { "audios" } },
+            { "SwimEffects", new[] { "swimAudioVolume" } },
+            { "Recovery", new[] { "boatRecovered", "ports" } },
+            { "SaveBoatCustomizationData", new[] { "customColors" } },
+            { "PurchasableBoat", new[] { "purchaseUI" } },
+            { "Sleep", new[] { "currentSleepDuration", "sleepCooldown", "timeskipSleep" } },
+            { "WeatherStorms", new[] { "storms" } },
+            { "Sun", new[] { "OnNewDay" } },
+            { "IslandHorizon", new[] { "initialHeight" } },
+            { "StartMenu", new[] { "animsPlaying", "startUI", "settingsUI", "recoveryUI", "confirmQuitUI" } },
+        };
+        var gameMethods = new Dictionary<string, string[]>
         {
-            var ovr = oculus.MainModule.Types.FirstOrDefault(t => t.FullName == "OVRPlayerController");
-            Assert(ovr != null, "missing game type OVRPlayerController in Oculus.VR.dll");
-            Assert(ovr.Fields.Any(f => f.Name == "MoveThrottle"), "OVRPlayerController.MoveThrottle field absent in Oculus.VR.dll");
-        }
+            { "ShipItemFishingRod", new[] { "UpdateBend()", "UpdateRope()", "UpdateHook()" } },
+            { "ShipItemChipLog", new[] { "UpdateRope()" } },
+            { "GPButtonSteeringWheel", new[] { "ApplyRudderRotation()" } },
+            { "PlayerEmbarkerNew", new[] { "TeleportToWalkCol()", "PlayerEmbark()", "PlayerDisembark()", "ObserverTriggerEnter(Collider)", "OnTriggerEnter(Collider)" } },
+            { "BoatHorizonPerformanceSwitcher", new[] { "SetHidden(BoatHorizon,Boolean)" } },
+            { "OceanUpdaterCrest", new[] { "Update()" } },
+            { "Sun", new[] { "SunPaused()" } },
+            { "ShipItemFoldable", new[] { "Fold()", "Unfold()" } },
+            { "WorldItemSpawner", new[] { "Update()" } },
+            { "SaveLoadManager", new[] { "LoadGame(Int32)", "DoSaveGame(Boolean)" } },
+            { "FoodState", new[] { "UpdateLookText()" } },
+            { "ShipItemSpyglass", new[] { "UpdateMovingParts()", "UpdateCapsuleCol()" } },
+            { "IslandMarketWarehouseArea", new[] { "IsGoodValid(Good)" } },
+            { "ShipItem", new[] { "ExitBoat()", "DestroyItem()", "Sell()" } },
+            { "ShipItemLight", new[] { "SetLight(Boolean)" } },
+            { "PickupableBoatMooringRope", new[] { "ThrowRopeSequenceLocal(Vector3)" } },
+            { "FloatingOriginManager", new[] { "Shift(Int32,Int32)" } },
+            { "Recovery", new[] { "RecoverPlayer(RecoveryReason)", "DoRecoverPlayer(RecoveryReason)", "RecoverBoat(RecoveryPort)" } },
+            { "DayLog", new[] { "LogRecovery(Int32)" } },
+            { "PurchasableBoat", new[] { "PurchaseBoat()" } },
+            { "StartMenu", new[] { "MoveMenuToPlayer()", "EnableStartMenu()", "DisableStartMenu()", "SettingsToGame()", "LateUpdate()" } },
+            { "IslandMarket", new[] { "PurchaseGood(Int32)", "SellGood(Int32)" } },
+            { "PortDude", new[] { "OnTriggerEnter(Collider)" } },
+        };
+        VerifyAssemblyMembers(gamePath, "Assembly-CSharp", gameFields, gameMethods);
+
+        var crestFields = new Dictionary<string, string[]>
+        {
+            { "Crest.OceanRenderer", new[] { "_timeProvider" } },
+            { "Crest.ShapeGerstnerBatched", new[] { "_phases", "_weight", "_windDirectionAngle" } },
+            { "Crest.TimeProviderCustom", new[] { "_time", "_deltaTime" } },
+        };
+        VerifyAssemblyMembers(Path.Combine(managedDir, "Crest.dll"), "Crest.dll", crestFields, null);
+
+        var oculusFields = new Dictionary<string, string[]>
+        {
+            { "OVRPlayerController", new[] { "MoveThrottle" } },
+        };
+        var oculusMethods = new Dictionary<string, string[]>
+        {
+            { "GameInput", new[] { "GetKeyDown(InputName)", "GetKey(InputName)", "GetKeyUp(InputName)", "GetPrimaryVertical()" } },
+        };
+        VerifyAssemblyMembers(Path.Combine(managedDir, "Oculus.VR.dll"), "Oculus.VR.dll", oculusFields, oculusMethods);
     }
 
     private static void Child(string stage, string path)

@@ -587,7 +587,8 @@ namespace SailwindCoop.Runtime
 
             if (leaving) GUILayout.Label("Returning to the title screen to join...", _muted);
             else if (PatchHealth.Blocker != null) GUILayout.Label("Co-op is unavailable: " + PatchHealth.Blocker, _muted);
-            else if (PatchHealth.FaultedSets != null) GUILayout.Label("Will not sync (patch failed): " + PatchHealth.FaultedSets, _muted);
+            else if (PatchHealth.FaultedSets != null) GUILayout.Label("Will not sync (patch failed): " + (PatchHealth.DegradedSets ?? PatchHealth.FaultedSets), _muted);
+            else if (PatchHealth.DegradedSets != null) GUILayout.Label("Partial sync (incomplete patches): " + PatchHealth.DegradedSets, _muted);
 
             DrawTechnicalSettings();
         }

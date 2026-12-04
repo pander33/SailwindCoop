@@ -123,6 +123,13 @@ namespace SailwindCoop.Runtime
 				});
 			}
 			Put(sb, "patchHealth", PatchHealth.Summary);
+			if (!string.IsNullOrEmpty(PatchHealth.Blocker))
+				Put(sb, "patchHealth.blocker", PatchHealth.Blocker);
+			if (!string.IsNullOrEmpty(PatchHealth.FaultedSets))
+				Put(sb, "patchHealth.faulted", PatchHealth.FaultedSets);
+			if (!string.IsNullOrEmpty(PatchHealth.ProblemDetails))
+				Put(sb, "patchHealth.problems", PatchHealth.ProblemDetails);
+			Put(sb, "patchHealth.details", PatchHealth.Details);
 			Put(sb, "notice", CoopBehaviour.LastNotice);
 			sb.AppendLine();
 			sb.AppendLine("[network traffic]");
