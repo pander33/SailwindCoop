@@ -133,10 +133,12 @@ namespace SailwindCoop.Sync
             public float TargetPitch;
             public float TargetYaw;
             public float TargetDrunk;
+            public float TargetChartLean;
             public float PhaseOffset;
 
             private bool _ready;
             private float _drunk;
+            private float _chartLean;
 
             public void CaptureBase()
             {
@@ -164,8 +166,14 @@ namespace SailwindCoop.Sync
 
                 float dt = Mathf.Max(Time.deltaTime, 1e-4f);
                 _drunk = Mathf.Lerp(_drunk, TargetDrunk, 1f - Mathf.Exp(-4f * dt));
+                _chartLean = Mathf.Lerp(_chartLean, TargetChartLean, 1f - Mathf.Exp(-8f * dt));
 
                 Transform root = transform.parent != null ? transform.parent : transform;
+                if (_chartLean > 0.005f)
+                {
+                    if (Spine != null) Spine.Rotate(root.right, 10f * _chartLean, Space.World);
+                    if (Chest != null) Chest.Rotate(root.right, 8f * _chartLean, Space.World);
+                }
                 if (_drunk > 0.01f)
                 {
                     ComputeDrunkSway(_drunk, PhaseOffset, out float swayRoll, out float swayPitch, out float swayYaw);
@@ -495,6 +503,7 @@ namespace SailwindCoop.Sync
             public float TargetSitLedge;
             public float TargetLeanBack;
             public float TargetLeanRail;
+            public float TargetChartLean;
             public float TargetDrunk;
             public float PhaseOffset;
             public float TargetTurn;
@@ -504,7 +513,7 @@ namespace SailwindCoop.Sync
 
             private float _speed;
             private float _phase;
-            private float _crouch, _sit, _sitLedge, _leanBack, _leanRail, _drunk, _turn, _pitch, _yaw;
+            private float _crouch, _sit, _sitLedge, _leanBack, _leanRail, _chartLean, _drunk, _turn, _pitch, _yaw;
             private Transform _neck, _head;
             private Quaternion _qNeck, _qHead;
             private float _crouchDepthY;
@@ -571,6 +580,7 @@ namespace SailwindCoop.Sync
                 _sitLedge = Mathf.Lerp(_sitLedge, TargetSitLedge, poseBlend);
                 _leanBack = Mathf.Lerp(_leanBack, TargetLeanBack, poseBlend);
                 _leanRail = Mathf.Lerp(_leanRail, TargetLeanRail, poseBlend);
+                _chartLean = Mathf.Lerp(_chartLean, TargetChartLean, poseBlend);
                 _drunk = Mathf.Lerp(_drunk, TargetDrunk, 1f - Mathf.Exp(-4f * dt));
                 _turn = Mathf.Lerp(_turn, TargetTurn, poseBlend);
                 _pitch = Mathf.Lerp(_pitch, TargetPitch, poseBlend);
@@ -638,7 +648,7 @@ namespace SailwindCoop.Sync
                 // Оси модели, а не локальные оси костей: у Synty они различаются.
                 if (_spine != null)
                 {
-                    _spine.Rotate(transform.right, 15f * crouchEff + Mathf.Lerp(-7f, -3f, _sitLedge) * sitSmooth + AvatarSitDriver.LeanSpinePitch(lb, lr) + swayPitch - _pitch * 0.25f, Space.World);
+                    _spine.Rotate(transform.right, 15f * crouchEff + Mathf.Lerp(-7f, -3f, _sitLedge) * sitSmooth + AvatarSitDriver.LeanSpinePitch(lb, lr) + 18f * _chartLean + swayPitch - _pitch * 0.25f, Space.World);
                     _spine.Rotate(transform.up, _turn * 8f + _yaw * 0.2f + swayYaw, Space.World);
                     if (Mathf.Abs(swayRoll) > 0.01f) _spine.Rotate(transform.forward, swayRoll, Space.World);
                 }
@@ -771,6 +781,7 @@ namespace SailwindCoop.Sync
         /// Единственный LateUpdate аватара. Порядок шагов важен и поэтому задан явно, а не оставлен
         /// порядку компонентов: положение модели → кости походки/взгляда → IK рук поверх них.
         /// </summary>
+        [DefaultExecutionOrder(100)]
         private sealed class AvatarRigDriver : MonoBehaviour
         {
             public AvatarVisualOffsetDriver Offset;
@@ -778,6 +789,13 @@ namespace SailwindCoop.Sync
             public AvatarSitDriver Sit;
             public AvatarPoseDriver Pose;
             public AvatarArmIk Ik;               // null, пока у модели не найдены кости рук
+
+            public uint NetId;
+            public AvatarBodyEffects BodyEffects;
+            public Transform HeadTransform;
+            public Quaternion HeadWorldRot = Quaternion.identity;
+            public bool Lying;
+            public bool EmoteActive;
 
             // Humanoid-кости Animator отдаёт только после своей инициализации, а аватар создаётся
             // в том же кадре, что и модель. Поэтому поиск повторяется несколько кадров.
@@ -801,6 +819,11 @@ namespace SailwindCoop.Sync
                 if (Loco != null) Loco.Step();
                 if (Sit != null) Sit.Step();
                 if (Pose != null) Pose.Step();
+                if (BodyEffects != null)
+                {
+                    Transform root = transform.parent != null ? transform.parent : transform;
+                    BodyEffects.LateTickHeldItems(NetId, root, HeadTransform, HeadWorldRot, Ik, Lying, EmoteActive);
+                }
                 if (Ik != null) Ik.Solve();
             }
         }
@@ -1837,6 +1860,8 @@ namespace SailwindCoop.Sync
                 a.BodyEffects.SetPipeInhale((msg.Flags & 1) != 0);
             else if (msg.Kind == PlayerSoundKind.PipeExhale)
                 a.BodyEffects.TriggerPipeExhale(a.Go.transform, Mathf.Clamp(msg.Param / 25f, 0.25f, 5.5f));
+            else if (msg.Kind == PlayerSoundKind.OarRow)
+                a.BodyEffects.TriggerOarStroke();
         }
 
         public void Clear()
@@ -2226,6 +2251,28 @@ namespace SailwindCoop.Sync
                 offset.LieUp = pose?.Boat;
             }
 
+            // A player whose packets stopped keeps its last speed; it must not keep on stepping.
+            bool silent = lying || a.Sitting || Time.unscaledTime - a.StateAt > StepStateMaxAge;
+            Vector3 navRightW = Vector3.zero, navLeftW = Vector3.zero, navLookW = Vector3.zero;
+            bool chartNav = !lying && !a.Sitting && (silent ? 0f : a.NpcTargetSpeedMps) < 0.45f &&
+                            ChartSync.Instance != null &&
+                            ChartSync.Instance.TryGetNavigatorPose(a.NetId, a.Go.transform.position, out navRightW, out navLeftW, out navLookW, out _);
+            Quaternion effectiveHeadRot = a.HeadWorldRot;
+            float navPitch = 0f, navYaw = 0f;
+            if (chartNav)
+            {
+                Vector3 eyeAnchor = a.Head != null ? a.Head.position : (a.Go.transform.position + a.Go.transform.up * 1.45f);
+                Vector3 toChart = navLookW - eyeAnchor;
+                if (toChart.sqrMagnitude > 1e-4f)
+                {
+                    Vector3 dir = toChart.normalized;
+                    effectiveHeadRot = Quaternion.LookRotation(dir, a.Go.transform.up);
+                    Vector3 localDir = Quaternion.Inverse(a.Go.transform.rotation) * dir;
+                    navPitch = Mathf.Clamp(Mathf.Asin(Mathf.Clamp(localDir.y, -1f, 1f)) * Mathf.Rad2Deg, -42f, 45f);
+                    navYaw = Mathf.Clamp(Mathf.Atan2(localDir.x, localDir.z) * Mathf.Rad2Deg, -55f, 55f);
+                }
+            }
+
             ApplyAnimatorParams(a);
             ApplyLookPitch(a);
             if (a.PoseDriver != null)
@@ -2235,6 +2282,12 @@ namespace SailwindCoop.Sync
                     a.PoseDriver.TargetPitch = 0f;
                     a.PoseDriver.TargetYaw = 0f;
                 }
+                else if (chartNav)
+                {
+                    a.PoseDriver.TargetPitch = navPitch;
+                    a.PoseDriver.TargetYaw = navYaw;
+                }
+                a.PoseDriver.TargetChartLean = chartNav ? 1f : 0f;
                 a.PoseDriver.TargetDrunk = lying ? 0f : a.Drunk;
             }
             ApplyVisualOffset(a);
@@ -2245,12 +2298,10 @@ namespace SailwindCoop.Sync
                 a.SitDriver.TargetLedge = pureSit && a.SittingLedge;
                 a.SitDriver.TargetLean = (a.Sitting && !lying) ? a.LeanMode : SitGeometry.LeanMode.None;
             }
-            // A player whose packets stopped keeps its last speed; it must not keep on stepping.
-            bool silent = lying || a.Sitting || Time.unscaledTime - a.StateAt > StepStateMaxAge;
             a.Steps.Tick(a.Go.transform, a.Hands, silent ? 0f : a.NpcTargetSpeedMps, a.LastSampleVel.y, Time.deltaTime, a.ActionAudio);
             a.ActionAudio.Tick(a.Go.transform);
             a.BodyEffects.SetWetFactor(a.Steps.WetFactor);
-            a.BodyEffects.Tick(a.NetId, a.Go.transform, a.Body, a.Head, a.HeadWorldRot, a.Rig != null && a.Rig.Ik != null ? a.Rig.Ik.RightHand : null, a.RenderedPose?.Boat);
+            a.BodyEffects.Tick(a.NetId, a.Go.transform, a.Body, a.Head, effectiveHeadRot, a.Rig != null && a.Rig.Ik != null ? a.Rig.Ik.RightHand : null, a.RenderedPose?.Boat, silent ? 0f : a.NpcTargetSpeedMps, lying);
 
             if (a.NpcFitPending) FitNpcBody(a);
             if (a.NpcLoco != null)
@@ -2262,14 +2313,24 @@ namespace SailwindCoop.Sync
                 a.NpcLoco.TargetSitLedge = (pureSitNpc && a.SittingLedge) ? 1f : 0f;
                 a.NpcLoco.TargetLeanBack = (!lying && a.Sitting && a.LeanMode == SitGeometry.LeanMode.Back) ? 1f : 0f;
                 a.NpcLoco.TargetLeanRail = (!lying && a.Sitting && a.LeanMode == SitGeometry.LeanMode.Rail) ? 1f : 0f;
+                a.NpcLoco.TargetChartLean = chartNav ? 1f : 0f;
                 a.NpcLoco.TargetDrunk = lying ? 0f : a.Drunk;
                 a.NpcLoco.TargetTurn = (lying || a.Sitting) ? 0f : a.AnimTargetTurn;
-                Vector3 localLook = Quaternion.Inverse(a.Go.transform.rotation) * (a.HeadWorldRot * Vector3.forward);
-                float maxYaw = a.Sitting ? 75f : 60f;
-                a.NpcLoco.TargetPitch = lying ? 0f : Mathf.Clamp(Mathf.Asin(Mathf.Clamp(localLook.y, -1f, 1f)) * Mathf.Rad2Deg, -35f, 45f);
-                a.NpcLoco.TargetYaw = lying ? 0f : Mathf.Clamp(Mathf.Atan2(localLook.x, localLook.z) * Mathf.Rad2Deg, -maxYaw, maxYaw);
+                if (chartNav)
+                {
+                    a.NpcLoco.TargetPitch = navPitch;
+                    a.NpcLoco.TargetYaw = navYaw;
+                }
+                else
+                {
+                    Vector3 localLook = Quaternion.Inverse(a.Go.transform.rotation) * (a.HeadWorldRot * Vector3.forward);
+                    float maxYaw = a.Sitting ? 75f : 60f;
+                    a.NpcLoco.TargetPitch = lying ? 0f : Mathf.Clamp(Mathf.Asin(Mathf.Clamp(localLook.y, -1f, 1f)) * Mathf.Rad2Deg, -35f, 45f);
+                    a.NpcLoco.TargetYaw = lying ? 0f : Mathf.Clamp(Mathf.Atan2(localLook.x, localLook.z) * Mathf.Rad2Deg, -maxYaw, maxYaw);
+                }
             }
 
+            bool emoteTookHand = false;
             AvatarArmIk ik = a.Rig != null ? a.Rig.Ik : null;
             if (ik != null)
             {
@@ -2286,15 +2347,32 @@ namespace SailwindCoop.Sync
                     if (pose.Right) { right = rightEmote = true; rightTarget = pose.RightArm; }
                     if (pose.Left) { left = leftEmote = true; leftTarget = pose.LeftArm; }
                 }
+                emoteTookHand = rightEmote || leftEmote;
+
+                if (chartNav)
+                {
+                    if (!rightEmote) { right = true; rightTarget = a.Go.transform.InverseTransformPoint(navRightW); }
+                    if (!leftEmote) { left = true; leftTarget = a.Go.transform.InverseTransformPoint(navLeftW); }
+                }
 
                 ik.SetTarget(true, right, rightTarget, rightEmote);
                 ik.SetTarget(false, left, leftTarget, leftEmote);
                 ShowCoin(a, ik, rightEmote && a.Emote == EmoteId.Offer);
             }
 
+            if (a.Rig != null)
+            {
+                a.Rig.NetId = a.NetId;
+                a.Rig.BodyEffects = a.BodyEffects;
+                a.Rig.HeadTransform = a.Head;
+                a.Rig.HeadWorldRot = effectiveHeadRot;
+                a.Rig.Lying = lying;
+                a.Rig.EmoteActive = emoteTookHand;
+            }
+
             if (a.Head != null && !a.HeadDrivenByAnimator && !lying)
             {
-                Quaternion localHead = Quaternion.Inverse(a.Go.transform.rotation) * a.HeadWorldRot;
+                Quaternion localHead = Quaternion.Inverse(a.Go.transform.rotation) * effectiveHeadRot;
                 float headBlend = 1f - Mathf.Pow(0.65f, Time.deltaTime * 60f);
                 a.Head.localRotation = Quaternion.Slerp(a.Head.localRotation, localHead, headBlend);
             }

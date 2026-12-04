@@ -50,4 +50,79 @@ namespace SailwindCoop.Net
             Marks = new ChartMark[count]; for (int i = 0; i < count; i++) { Marks[i] = new ChartMark(); Marks[i].Deserialize(r); }
         }
     }
+
+    /// <summary>Live navigator pointer while inspecting a shared <c>MapChart</c> in <c>MapTableCamera</c>.</summary>
+    public sealed class ChartCursorMsg : INetMessage
+    {
+        public const byte Active = 1;
+        public const byte OnPaper = 2;
+        public const byte DrawingPreview = 4;
+        public const byte ToolQuill = 8;
+        public const byte ToolProtractor = 16;
+
+        public uint ActorNetId;
+        public int InstanceId;
+        public int PrefabIndex;
+        public byte Flags;
+        public float X;
+        public float Y;
+        public float StartX;
+        public float StartY;
+
+        public MsgType Type => MsgType.ChartCursor;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(ActorNetId);
+            w.Put(InstanceId);
+            w.Put(PrefabIndex);
+            w.Put(Flags);
+            if ((Flags & OnPaper) != 0)
+            {
+                w.Put(X);
+                w.Put(Y);
+            }
+            if ((Flags & DrawingPreview) != 0)
+            {
+                w.Put(StartX);
+                w.Put(StartY);
+            }
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            ActorNetId = r.GetUInt();
+            InstanceId = r.GetInt();
+            PrefabIndex = r.GetInt();
+            Flags = r.GetByte();
+            if ((Flags & OnPaper) != 0)
+            {
+                X = ReadFinite(r);
+                Y = ReadFinite(r);
+            }
+            else
+            {
+                X = 0f;
+                Y = 0f;
+            }
+            if ((Flags & DrawingPreview) != 0)
+            {
+                StartX = ReadFinite(r);
+                StartY = ReadFinite(r);
+            }
+            else
+            {
+                StartX = 0f;
+                StartY = 0f;
+            }
+        }
+
+        private static float ReadFinite(NetDataReader r)
+        {
+            float v = r.GetFloat();
+            if (float.IsNaN(v) || float.IsInfinity(v))
+                throw new InvalidDataException("invalid chart cursor coordinate");
+            return v;
+        }
+    }
 }

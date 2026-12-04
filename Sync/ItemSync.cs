@@ -145,6 +145,7 @@ namespace SailwindCoop.Sync
                 if (food != null && state.HasFood) { food.dried = state.Dried; food.spoiled = state.Spoiled; }
                 var cook = item.GetComponent<CookableFood>();
                 if (cook != null && state.HasCookable) ItemComponents.Set(cook, "currentHeat", state.CookHeat);
+                if (state.HasMug) ItemComponents.ApplyMugHeat(item, state.MugHeat);
                 if (item is ShipItemSoup soup && state.RecipeKind == 1) soup.currentSpoiled = state.SoupSpoiled;
             }
             catch (Exception error) { Plugin.Logger.LogWarning("[ItemSync] ApplyWorldOwned: " + error.Message); }

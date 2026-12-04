@@ -44,7 +44,8 @@ namespace SailwindCoop.Net
         // 122: rejected cargo restoration and host-authoritative salting targets.
         // 123: player action sounds (158) and sitting pose bit.
         // 124: extended crew action sounds, pipe smoke, lean/alcohol state, and link health.
-        public const int Version = 124;
+        // 125: spyglass/mug heat details, live chart navigator cursor, and deck life 3D audio/effects.
+        public const int Version = 125;
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;
@@ -154,6 +155,7 @@ namespace SailwindCoop.Net
                 case MsgType.MooringCarryState: return new MooringCarryStateMsg();
                 case MsgType.ChartRequest: return new ChartRequestMsg();
                 case MsgType.ChartState: return new ChartStateMsg();
+                case MsgType.ChartCursor: return new ChartCursorMsg();
                 case MsgType.DirtRequest: return new DirtRequestMsg();
                 case MsgType.DirtState: return new DirtStateMsg();
                 case MsgType.OrbRequest: return new OrbRequestMsg();

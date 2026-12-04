@@ -23,6 +23,7 @@ namespace SailwindCoop.Sync
             SceneStoves.Clear();
             _stoveLookupFrame = -1;
             _nextBindingRetry = 0f;
+            ClearSpyglassTargets();
         }
         internal static void RemoveBindings(ShipItem item)
         {
@@ -112,6 +113,7 @@ namespace SailwindCoop.Sync
         private static readonly HarmonyLib.AccessTools.FieldRef<ShipItemStove, StoveFuelTrigger> StoveFuelTriggerRef = InitItemFieldRef<ShipItemStove, StoveFuelTrigger>("fuelTrigger");
         private static readonly HarmonyLib.AccessTools.FieldRef<StoveFuelTrigger, int> TriggerCurrentFuelRef = InitItemFieldRef<StoveFuelTrigger, int>("currentFuel");
         private static readonly HarmonyLib.AccessTools.FieldRef<CookableFoodKettle, AudioSource> CookBoilAudioRef = InitItemFieldRef<CookableFoodKettle, AudioSource>("boilAudio");
+        private static readonly HarmonyLib.AccessTools.FieldRef<Mug, float> MugHeatRef = InitItemFieldRef<Mug, float>("currentHeat");
 
         private static HarmonyLib.AccessTools.FieldRef<T, TField> InitItemFieldRef<T, TField>(string name)
         {
@@ -166,6 +168,11 @@ namespace SailwindCoop.Sync
                 state.HasPipe = true;
                 state.PipeHeat = PipeHeatRef != null ? PipeHeatRef(pipe) : Read<float>(pipe, "currentHeat");
             }
+            if (item != null && item.GetComponent<Mug>() is Mug mug)
+            {
+                state.HasMug = true;
+                state.MugHeat = MugHeatRef != null ? MugHeatRef(mug) : Read<float>(mug, "currentHeat");
+            }
             CaptureInstruments(item, state);
             state.Hammock = HangingHammocksCompat.Capture(item);
         }
@@ -207,6 +214,8 @@ namespace SailwindCoop.Sync
                 var renderer = Read<Renderer>(pipe, "tobaccoGraphics");
                 if (renderer != null) renderer.gameObject.SetActive(pipe.health > 0f);
             }
+            if (state.HasMug)
+                ApplyMugHeat(item, state.MugHeat);
             ApplyInstruments(item, state);
             item.UpdateLookText();
             if (food != null) FoodLookText?.Invoke(food, null);
@@ -259,12 +268,23 @@ namespace SailwindCoop.Sync
                 !ApplyFuelBinding(item, state))
                 throw new InvalidOperationException("Fuel binding remains pending");
             if (change.Has(ItemOperationFields.TotemSpent)) ApplyInstruments(item, state);
+            if (change.Has(ItemOperationFields.MugHeat) && state.HasMug)
+                ApplyMugHeat(item, state.MugHeat);
             item.UpdateLookText();
             if (item.itemRigidbodyC != null)
             {
                 try { item.itemRigidbodyC.UpdateMass(); }
                 catch (NullReferenceException) { }
             }
+        }
+
+        internal static void ApplyMugHeat(ShipItem item, float rawHeat)
+        {
+            var mug = item != null ? item.GetComponent<Mug>() : null;
+            if (mug == null) return;
+            float heat = (float.IsNaN(rawHeat) || float.IsInfinity(rawHeat) || item.health <= 0f)
+                ? 0f : Mathf.Clamp(rawHeat, 0f, 2f);
+            mug.SetHeat(heat);
         }
 
         internal static void ClearCookBinding(ShipItem item)
@@ -372,11 +392,13 @@ namespace SailwindCoop.Sync
             var kettle = CookKettleRef != null ? CookKettleRef(cook) : Read<ShipItemKettle>(cook, "kettle");
             if (kettle == null || kettle.currentWater <= 0f) return;
             var fire = StoveFuelTriggerRef != null ? StoveFuelTriggerRef(slot.stove) : Read<StoveFuelTrigger>(slot.stove, "fuelTrigger");
-            if (fire == null || (TriggerCurrentFuelRef != null ? TriggerCurrentFuelRef(fire) : Read<int>(fire, "currentFuel")) <= 0) return;
+            bool heating = slot.stove.GetHeat() > 0.001f ||
+                (fire != null && (TriggerCurrentFuelRef != null ? TriggerCurrentFuelRef(fire) : Read<int>(fire, "currentFuel")) > 0);
+            if (!heating) return;
             var audio = CookBoilAudioRef != null ? CookBoilAudioRef(cook) : Read<AudioSource>(cook, "boilAudio");
             if (audio == null) return;
             if (!audio.enabled) { audio.enabled = true; audio.Play(); }
-            audio.volume += Time.deltaTime * 0.22f;
+            audio.volume = Mathf.Min(1f, audio.volume + Time.deltaTime * 0.22f);
         }
         private static void RebuildFuelCount(StoveFuelTrigger trigger)
         {

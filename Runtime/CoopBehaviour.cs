@@ -441,6 +441,7 @@ namespace SailwindCoop.Runtime
                 Players?.ForgetRemote(netId);
                 Belts?.PlayerLeft(netId);
                 Wallet?.ClearRemoteActor(netId);
+                Charts?.RemoveActor(netId);
             };
             Net.OnPlayerLeft += netId =>
             {
@@ -457,6 +458,7 @@ namespace SailwindCoop.Runtime
                 BoatAuthority.Instance?.ClearActor(netId);
                 LeopardCompat.ClearRemoteActor(netId);
                 Mods.ClearRemoteActor(netId);
+                Charts?.RemoveActor(netId);
                 Pause.Release(netId);
             };
 
@@ -584,6 +586,7 @@ namespace SailwindCoop.Runtime
                 new SyncStep("Controls.Tick", () => Controls.Tick(SendDt)),
                 new SyncStep("Controls.ApplyClient", () => Controls.ApplyClient(_dt)),
                 // Held items, anchors, lines and orbs read the carrier's correction for this frame.
+                new SyncStep("Charts.TickCursors", () => Charts.TickCursors(Time.unscaledDeltaTime)),
                 new SyncStep("Players.ApplyRemotes", () => Players.ApplyRemotes()),
                 new SyncStep("Anchor.Tick", () => Anchor.Tick(SendDt)),
                 new SyncStep("Anchor.ApplyRemote", () => Anchor.ApplyRemote()),
@@ -688,6 +691,8 @@ namespace SailwindCoop.Runtime
             {
                 Plugin.Logger.ReportError("[Coop] Steam join request failed", e, ref _steamJoinFailures);
             }
+
+            Sync.AvatarBodyEffects.RestoreAllEyePoses();
 
             try
             {
@@ -1111,6 +1116,8 @@ namespace SailwindCoop.Runtime
                     Charts.OnRequest((ChartRequestMsg)msg, fromPeer); break;
                 case MsgType.ChartState:
                     Charts.OnState((ChartStateMsg)msg, fromPeer); break;
+                case MsgType.ChartCursor:
+                    Charts.OnCursor((ChartCursorMsg)msg, fromPeer); break;
                 case MsgType.ItemState:
                     Items.OnItemState((ItemStateMsg)msg, fromPeer);
                     break;

@@ -273,5 +273,16 @@ internal static class SocialAndConnectTests
             mon.Advance(18.6, true, 350.0, 3500f, 200, 12, true, "Alice", 2);
             assert(mon.Issue == LinkIssueKind.None, "loadingOrTransfer failed to suppress warning");
         });
+
+        test("cold breath factor respects chill sources, stove suppression, and NaN", () =>
+        {
+            assert(SitGeometry.ComputeColdBreathFactor(0f, 0f, 34f, 0f, false) == 0f, "clear day should not emit breath");
+            assert(SitGeometry.ComputeColdBreathFactor(1f, 0f, 20f, 0f, false) == 0f, "warm tropical dry night should not emit breath");
+            assert(SitGeometry.ComputeColdBreathFactor(0f, 8.5f, 20f, 0f, false) >= 0.8f, "heavy storm should trigger cold breath");
+            assert(SitGeometry.ComputeColdBreathFactor(1f, 0f, 36f, 0f, false) >= 0.9f, "northern night should trigger cold breath");
+            assert(SitGeometry.ComputeColdBreathFactor(1f, 0f, 20f, 1f, false) >= 0.6f, "wet night swim should trigger cold breath");
+            assert(SitGeometry.ComputeColdBreathFactor(1f, 8.5f, 36f, 1f, true) == 0f, "lit stove warmth must suppress cold breath");
+            assert(SitGeometry.ComputeColdBreathFactor(float.NaN, float.PositiveInfinity, float.NaN, float.NaN, false) == 0f, "non-finite inputs must stay safe");
+        });
     }
 }

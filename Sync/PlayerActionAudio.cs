@@ -60,8 +60,10 @@ namespace SailwindCoop.Sync
         private static AudioClip _rodReelClip;
         private static AudioClip _broomClip;
         private static AudioClip _winchClip;
+        private static AudioClip _oarClip;
         private static AudioClip _yawnClip;
         private static AudioClip _snoreClip;
+        private static AudioClip _stomachGrowlClip;
         private static AudioSource _localSource;
 
         public static AudioSource EatSource { get; private set; }
@@ -198,8 +200,10 @@ namespace SailwindCoop.Sync
             }
         }
 
+        public static AudioClip OarClip => _oarClip;
         public static AudioClip YawnClip => _yawnClip ?? (_yawnClip = BuildYawnClip());
         public static AudioClip SnoreClip => _snoreClip ?? (_snoreClip = BuildSnoreClip());
+        public static AudioClip StomachGrowlClip => _stomachGrowlClip ?? (_stomachGrowlClip = BuildStomachGrowlClip());
 
         internal static AudioClip UiClip(UISounds sound)
         {
@@ -333,6 +337,12 @@ namespace SailwindCoop.Sync
                     if (cleaner != null) CacheCleanerClip(cleaner);
                 }
 
+                if (_oarClip == null)
+                {
+                    ShipItemOar oar = UnityEngine.Object.FindObjectOfType<ShipItemOar>();
+                    if (oar != null) CacheOarClip(oar);
+                }
+
                 _hasAnyCore = _eatClip != null || _drinkClip != null || _exhaleClip != null || _pourClip != null;
                 _coreReady = EatSource != null && DrinkSource != null && _exhaleClip != null && _pourClip != null && _splashChecked;
                 if (_coreReady && !_loggedReady)
@@ -427,6 +437,19 @@ namespace SailwindCoop.Sync
             catch (Exception error)
             {
                 WarnOnce("broom-clip", "[PlayerActionAudio] CacheCleanerClip failed: " + error.Message);
+            }
+        }
+
+        internal static void CacheOarClip(ShipItemOar oar)
+        {
+            if (oar == null || _oarClip != null) return;
+            try
+            {
+                if (oar.audio != null && oar.audio.clip != null) _oarClip = oar.audio.clip;
+            }
+            catch (Exception error)
+            {
+                WarnOnce("oar-clip", "[PlayerActionAudio] CacheOarClip failed: " + error.Message);
             }
         }
 
@@ -530,6 +553,11 @@ namespace SailwindCoop.Sync
                 case PlayerSoundKind.GearGrab: return UiClip(UISounds.winchClick);
                 case PlayerSoundKind.BroomSweep: return BroomClip ?? UiClip(UISounds.oakum);
                 case PlayerSoundKind.SleepBreath: return SnoreClip;
+                case PlayerSoundKind.OarRow: return OarClip ?? SplashClip;
+                case PlayerSoundKind.HammerTap: return UiClip(UISounds.winchClick);
+                case PlayerSoundKind.OakumCaulk: return UiClip(UISounds.oakum);
+                case PlayerSoundKind.RiggingClimb: return UiClip(UISounds.oakum);
+                case PlayerSoundKind.StomachGrowl: return StomachGrowlClip;
                 default: return null;
             }
         }
@@ -722,6 +750,47 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static AudioClip BuildStomachGrowlClip()
+        {
+            try
+            {
+                const float duration = 0.85f;
+                int count = Mathf.RoundToInt(duration * ProceduralSampleRate);
+                var samples = new float[count];
+                var rng = new System.Random(4049);
+                float lp1 = 0f;
+                float lp2 = 0f;
+                double phase = 0.0;
+
+                for (int i = 0; i < count; i++)
+                {
+                    float t = i / (float)ProceduralSampleRate;
+                    float u = t / duration;
+                    float freq = 88f - 28f * u + 11f * Mathf.Sin(t * 22f);
+                    phase += (freq * Math.PI * 2.0) / ProceduralSampleRate;
+
+                    float n = (float)(rng.NextDouble() * 2.0 - 1.0);
+                    lp1 += 0.06f * (n - lp1);
+                    lp2 += 0.04f * (lp1 - lp2);
+
+                    float bubble = 0.55f + 0.45f * Mathf.Sin(t * 17f) * Mathf.Cos(t * 7f);
+                    float env = Mathf.Sin(u * Mathf.PI);
+                    float sub = (Mathf.Sin((float)phase) + 0.4f * Mathf.Sin((float)phase * 2.05f)) * 0.28f;
+
+                    samples[i] = Mathf.Clamp((lp2 * 0.9f + sub) * bubble * env * 0.50f, -0.8f, 0.8f);
+                }
+
+                AudioClip clip = AudioClip.Create("CoopStomachGrowl", count, 1, ProceduralSampleRate, false);
+                clip.SetData(samples, 0);
+                return clip;
+            }
+            catch (Exception error)
+            {
+                WarnOnce("build-growl", "[PlayerActionAudio] BuildStomachGrowlClip failed: " + error.Message);
+                return null;
+            }
+        }
+
         private static void WarnOnce(string key, string message)
         {
             if (Warned.Add(key)) Plugin.Logger?.LogWarning(message);
@@ -735,11 +804,14 @@ namespace SailwindCoop.Sync
     {
         private const float ActionMinDist = 1.0f;
         private const float ActionMaxDist = 14f;
+        private const float CloseMinDist = 0.5f;
+        private const float CloseMaxDist = 4.5f;
         private const float SplashMinDist = 2.0f;
         private const float SplashMaxDist = 24f;
         private const float LoopWatchdogSec = 6f;
 
         private AudioSource _oneShot;
+        private AudioSource _closeOneShot;
         private AudioSource _loop;
         private AudioSource _splash;
         private float _loopUntil;
@@ -866,6 +938,58 @@ namespace SailwindCoop.Sync
                             param == 0 ? PlayerActionAudioCatalog.YawnClip : PlayerActionAudioCatalog.SnoreClip,
                             (param == 0 ? 0.25f : 0.18f) * master, 1f);
                         break;
+
+                    case PlayerSoundKind.OarRow:
+                    {
+                        if (PlayerActionAudioCatalog.OarClip == null && actorNetId != 0 &&
+                            ItemSync.Instance?.HeldItemOf(actorNetId) is ShipItemOar remoteOar)
+                            PlayerActionAudioCatalog.CacheOarClip(remoteOar);
+                        AudioClip oarClip = PlayerActionAudioCatalog.OarClip ?? StepSounds.PickClipForAction(true);
+                        PlayOneShot(anchor, oarClip, 0.36f * master, UnityEngine.Random.Range(0.92f, 1.06f));
+                        break;
+                    }
+
+                    case PlayerSoundKind.HammerTap:
+                        if (param == 0)
+                            PlayOneShot(anchor, PlayerActionAudioCatalog.UiClip(UISounds.winchClick), 0.55f * master, 0.7f);
+                        else
+                            PlayOneShot(anchor, PlayerActionAudioCatalog.UiClip(UISounds.winchUnclick), 0.62f * master, param == 1 ? 0.6f : 0.7f);
+                        break;
+
+                    case PlayerSoundKind.OakumCaulk:
+                        PlayOneShot(anchor, PlayerActionAudioCatalog.UiClip(UISounds.oakum), 0.58f * master,
+                            UnityEngine.Random.Range(0.95f, 1.05f));
+                        break;
+
+                    case PlayerSoundKind.RiggingClimb:
+                    {
+                        AudioClip stepClip = StepSounds.PickClipForAction(param == 1);
+                        if (param == 0)
+                        {
+                            // Ratlines: share pitch on _oneShot so neither clip gets retuned mid-play.
+                            PlayOneShot(anchor, PlayerActionAudioCatalog.UiClip(UISounds.oakum), 0.34f * master, 0.86f);
+                            if (stepClip != null) PlayOneShot(anchor, stepClip, 0.30f * master, 0.86f);
+                        }
+                        else
+                        {
+                            PlayOneShot(anchor, PlayerActionAudioCatalog.UiClip(UISounds.winchClick), 0.30f * master, 0.62f);
+                            if (stepClip != null)
+                            {
+                                _splash = EnsureSource(_splash, anchor, "CoopAvatarSplash", false, SplashMinDist, SplashMaxDist);
+                                if (_splash != null && _splash.isActiveAndEnabled)
+                                {
+                                    _splash.pitch = 0.92f;
+                                    _splash.PlayOneShot(stepClip, 0.38f * master);
+                                }
+                            }
+                        }
+                        break;
+                    }
+
+                    case PlayerSoundKind.StomachGrowl:
+                        PlayCloseOneShot(anchor, PlayerActionAudioCatalog.StomachGrowlClip, 0.24f * master,
+                            UnityEngine.Random.Range(0.95f, 1.05f));
+                        break;
                 }
             }
             catch (Exception error)
@@ -923,6 +1047,7 @@ namespace SailwindCoop.Sync
             {
                 StopLoop();
                 if (_oneShot != null && _oneShot.isPlaying) _oneShot.Stop();
+                if (_closeOneShot != null && _closeOneShot.isPlaying) _closeOneShot.Stop();
                 if (_splash != null && _splash.isPlaying) _splash.Stop();
             }
             catch (Exception) { }
@@ -970,6 +1095,16 @@ namespace SailwindCoop.Sync
 
             _oneShot.pitch = pitch;
             _oneShot.PlayOneShot(clip, volume);
+        }
+
+        private void PlayCloseOneShot(Transform anchor, AudioClip clip, float volume, float pitch)
+        {
+            if (clip == null || volume <= 0.001f) return;
+            _closeOneShot = EnsureSource(_closeOneShot, anchor, "CoopAvatarCloseOneShot", false, CloseMinDist, CloseMaxDist);
+            if (_closeOneShot == null || !_closeOneShot.isActiveAndEnabled) return;
+
+            _closeOneShot.pitch = pitch;
+            _closeOneShot.PlayOneShot(clip, volume);
         }
 
         private void StopLoop()
@@ -1029,6 +1164,8 @@ namespace SailwindCoop.Sync
         private float _nextRodKeepaliveAt;
         private bool _wasInBed;
         private float _nextSnoreAt;
+        private float _nextAwakeYawnAt;
+        private float _nextHungerGrowlAt;
         private bool _pipePollWarned;
         private ShipItem _lastHeldItem;
         private float _lastHeldItemAt = -999f;
@@ -1052,8 +1189,9 @@ namespace SailwindCoop.Sync
             if ((uint)idx >= (uint)_lastSentAt.Length) return;
 
             bool isLoop = IsLoop(kind);
+            bool bypassDebounce = kind == PlayerSoundKind.HammerTap && param != 0;
             float now = Time.unscaledTime;
-            if (!isLoop && _lastSentAt[idx] >= 0f && now - _lastSentAt[idx] < OneShotMinIntervalSec)
+            if (!isLoop && !bypassDebounce && _lastSentAt[idx] >= 0f && now - _lastSentAt[idx] < OneShotMinIntervalSec)
                 return;
 
             _lastSentAt[idx] = now;
@@ -1102,6 +1240,8 @@ namespace SailwindCoop.Sync
                     _nextPipeKeepaliveAt = 0f;
                     _nextRodKeepaliveAt = 0f;
                     _nextSnoreAt = 0f;
+                    _nextAwakeYawnAt = 0f;
+                    _nextHungerGrowlAt = 0f;
                     _lastHeldItem = null;
                     _lastHeldItemAt = -999f;
                     return;
@@ -1230,6 +1370,37 @@ namespace SailwindCoop.Sync
                 {
                     _nextSnoreAt = 0f;
                 }
+
+                bool needsReady = GameState.playing && !GameState.currentlyLoading && PlayerNeeds.instance != null;
+                if (needsReady && !down && !paused && !inBed && !asleep && PlayerNeeds.sleep < 12f)
+                {
+                    if (_nextAwakeYawnAt <= 0f)
+                        _nextAwakeYawnAt = now + UnityEngine.Random.Range(12f, 24f);
+                    else if (now >= _nextAwakeYawnAt)
+                    {
+                        _nextAwakeYawnAt = now + UnityEngine.Random.Range(42f, 75f);
+                        NotifyLocal(PlayerSoundKind.SleepBreath, 0, 0);
+                    }
+                }
+                else
+                {
+                    _nextAwakeYawnAt = 0f;
+                }
+
+                if (needsReady && !down && !paused && !asleep && PlayerNeeds.food < 12f)
+                {
+                    if (_nextHungerGrowlAt <= 0f)
+                        _nextHungerGrowlAt = now + UnityEngine.Random.Range(10f, 20f);
+                    else if (now >= _nextHungerGrowlAt)
+                    {
+                        _nextHungerGrowlAt = now + UnityEngine.Random.Range(35f, 65f);
+                        NotifyLocal(PlayerSoundKind.StomachGrowl);
+                    }
+                }
+                else
+                {
+                    _nextHungerGrowlAt = 0f;
+                }
             }
             catch (Exception error)
             {
@@ -1252,6 +1423,8 @@ namespace SailwindCoop.Sync
             _nextRodKeepaliveAt = 0f;
             _wasInBed = false;
             _nextSnoreAt = 0f;
+            _nextAwakeYawnAt = 0f;
+            _nextHungerGrowlAt = 0f;
             _pipePollWarned = false;
             _lastHeldItem = null;
             _lastHeldItemAt = -999f;

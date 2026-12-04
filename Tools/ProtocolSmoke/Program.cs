@@ -271,6 +271,18 @@ namespace ProtocolSmoke
                 new ModFileEndMsg { Mod = 2, File = 511, Ok = true },
                 new PlayerSoundMsg { ActorNetId = 3, Kind = PlayerSoundKind.PipeExhale, Flags = 1, Param = 85 },
                 new PlayerSoundMsg { ActorNetId = 3, Kind = PlayerSoundKind.RodReel, Flags = 1, Param = 0 },
+                new PlayerSoundMsg { ActorNetId = 3, Kind = PlayerSoundKind.OarRow, Flags = 0, Param = 0 },
+                new PlayerSoundMsg { ActorNetId = 3, Kind = PlayerSoundKind.HammerTap, Flags = 0, Param = 1 },
+                new PlayerSoundMsg { ActorNetId = 3, Kind = PlayerSoundKind.OakumCaulk, Flags = 0, Param = 0 },
+                new PlayerSoundMsg { ActorNetId = 3, Kind = PlayerSoundKind.RiggingClimb, Flags = 0, Param = 1 },
+                new PlayerSoundMsg { ActorNetId = 3, Kind = PlayerSoundKind.StomachGrowl, Flags = 0, Param = 0 },
+                new ChartCursorMsg
+                {
+                    ActorNetId = 3, InstanceId = 101, PrefabIndex = 88,
+                    Flags = (byte)(ChartCursorMsg.Active | ChartCursorMsg.OnPaper | ChartCursorMsg.DrawingPreview | ChartCursorMsg.ToolProtractor),
+                    X = 0.14f, Y = -0.22f, StartX = -0.05f, StartY = 0.08f,
+                },
+                new ChartCursorMsg { ActorNetId = 3, InstanceId = 101, PrefabIndex = 88, Flags = 0 },
                 new PlayerStateMsg
                 {
                     NetId = 4, Tick = 7777, Frame = CoordFrame.Boat, BoatIndex = 12,
@@ -401,6 +413,55 @@ namespace ProtocolSmoke
             salt.Merge(host);
             salt.Merge(host);
             if (host.Amount != 0f) failures.Add("ItemOperationChange: delayed salt use exhausted the host supply below zero");
+
+            var mugBefore = new ItemStateMsg { Details = new ItemDetails { HasMug = true, MugHeat = 0.1f } };
+            var mugAfter = new ItemStateMsg { Details = new ItemDetails { HasMug = true, MugHeat = 0.85f } };
+            var mugHost = new ItemStateMsg { Details = new ItemDetails { HasMug = true, MugHeat = 0.2f } };
+            var mugOp = ItemOperationChange.Between(mugBefore, mugAfter);
+            if ((mugOp.Fields & ItemOperationFields.MugHeat) == 0)
+                failures.Add("ItemOperationChange: MugHeat delta bit was not detected");
+            mugOp.Merge(mugHost);
+            if (Math.Abs(mugHost.Details.MugHeat - 0.85f) > 0.0001f)
+                failures.Add("ItemOperationChange: MugHeat merge failed");
+
+            var badCursor = new ChartCursorMsg
+            {
+                ActorNetId = 3, InstanceId = 1, PrefabIndex = 1,
+                Flags = (byte)(ChartCursorMsg.Active | ChartCursorMsg.OnPaper),
+                X = float.NaN, Y = 0.2f,
+            };
+            var badCursorWriter = Protocol.Write(badCursor);
+            if (Protocol.ReadBody(badCursor.Type, new NetDataReader(badCursorWriter.Data, 1, badCursorWriter.Length)) != null)
+                failures.Add("ChartCursorMsg: accepted NaN coordinate");
+
+            var mugIncoming = new ItemDetails { HasMug = true, MugHeat = 0.2f };
+            mugIncoming.TakeWorldOwned(new ItemDetails { HasMug = true, MugHeat = 1.4f });
+            if (Math.Abs(mugIncoming.MugHeat - 1.4f) > 0.0001f)
+                failures.Add("ItemDetails.TakeWorldOwned: failed to preserve host MugHeat");
+
+            var badSpyDetails = new ItemStateMsg
+            {
+                Rot = new UnityEngine.Quaternion(0f, 0f, 0f, 1f),
+                Details = new ItemDetails { HasSpyglass = true, SpyglassZoom = float.NaN },
+            };
+            var badSpyWriter = Protocol.Write(badSpyDetails);
+            if (Protocol.ReadBody(badSpyDetails.Type, new NetDataReader(badSpyWriter.Data, 1, badSpyWriter.Length)) != null)
+                failures.Add("ItemDetails: accepted NaN SpyglassZoom");
+
+            var badOpHeat = new ItemOperationRequestMsg
+            {
+                Changes = new[]
+                {
+                    new ItemOperationChange
+                    {
+                        Fields = ItemOperationFields.MugHeat,
+                        Values = new ItemStateMsg { Details = new ItemDetails { MugHeat = float.PositiveInfinity } },
+                    }
+                },
+            };
+            var badOpHeatWriter = Protocol.Write(badOpHeat);
+            if (Protocol.ReadBody(badOpHeat.Type, new NetDataReader(badOpHeatWriter.Data, 1, badOpHeatWriter.Length)) != null)
+                failures.Add("ItemOperationChange: accepted infinite MugHeat");
 
             var invalid = new ItemOperationRequestMsg
             {

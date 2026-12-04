@@ -354,7 +354,7 @@ namespace SailwindCoop.Sync
             new Route(new InteractionActionCatalog.Input("ShipItemRandomElixir", "OnAltActivate"), "Item results", "Consume after local RNG; shared rainbow result"),
             new Route(new InteractionActionCatalog.Input("ShipItemSoup", "OnAltActivate"), "Shop", "Only unsold shop branch; recipe/drink is T5"),
             new Route(new InteractionActionCatalog.Input("ShipItemSoup", "OnAltHeld"), "Item results", "Compound soup use/recipe"),
-            new Route(new InteractionActionCatalog.Input("ShipItemSpyglass", "OnAltActivate"), "Local", "Observer root pose; actor camera/zoom"),
+            new Route(new InteractionActionCatalog.Input("ShipItemSpyglass", "OnAltActivate"), "Special item visuals", "Lowered toggle; zoom via OnScroll"),
             new Route(new InteractionActionCatalog.Input("ShipItemTobaccoPack", "OnAltActivate", "GoPointer"), "Item results", "CutPack compound lifecycle; created tobacco gets ids"),
             new Route(new InteractionActionCatalog.Input("ShipItemTotem", "OnAltHeld"), "Item results", "FinishCast shared effect/resource")
         };

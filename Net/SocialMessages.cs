@@ -28,6 +28,11 @@ namespace SailwindCoop.Net
         GearGrab = 20,
         BroomSweep = 21,
         SleepBreath = 22,
+        OarRow = 23,
+        HammerTap = 24,
+        OakumCaulk = 25,
+        RiggingClimb = 26,
+        StomachGrowl = 27,
     }
 
     /// <summary>

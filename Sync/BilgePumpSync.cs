@@ -1,6 +1,9 @@
 using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
 using LiteNetLib;
 using SailwindCoop.Net;
+using SailwindCoop.Runtime;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
@@ -14,6 +17,8 @@ namespace SailwindCoop.Sync
             public ushort BoatIndex, Index;
             public float OutRotation, OutEffort, InRotation, InEffort;
             public PumpVisualMotion GuestMotion;
+            public AudioSource RemoteAudio;
+            public float RemoteAudioLevel;
         }
 
         private sealed class Hull
@@ -23,6 +28,7 @@ namespace SailwindCoop.Sync
         }
 
         private const float SendInterval = 0.05f;
+        private static readonly FieldInfo PumpAudioField = AccessTools.Field(typeof(BilgePump), "audio");
         private readonly CoopNet _net;
         private readonly Dictionary<ushort, Hull> _hulls = new Dictionary<ushort, Hull>();
         private readonly Dictionary<BilgePump, Pump> _bindings = new Dictionary<BilgePump, Pump>();
@@ -80,7 +86,11 @@ namespace SailwindCoop.Sync
 
         internal void Tick(float dt)
         {
-            if (!Ready || dt <= 0f) return;
+            if (!Ready || dt <= 0f)
+            {
+                SilenceAllPumpAudio();
+                return;
+            }
             _sendTimer += dt;
             bool send = _sendTimer >= SendInterval;
             if (send) _sendTimer %= SendInterval;
@@ -89,7 +99,11 @@ namespace SailwindCoop.Sync
             foreach (var pump in _bindings.Values)
             {
                 var handle = pump.Handle;
-                if (handle == null || ShipyardSync.Suspended(pump.BoatIndex)) continue;
+                if (handle == null || ShipyardSync.Suspended(pump.BoatIndex))
+                {
+                    DestroyPumpAudio(pump);
+                    continue;
+                }
                 float step;
                 if (guest) step = pump.GuestMotion.Advance(dt);
                 else
@@ -98,6 +112,7 @@ namespace SailwindCoop.Sync
                     pump.InRotation -= step;
                 }
                 if (step != 0f) handle.transform.Rotate(Vector3.forward, step, Space.Self);
+                UpdatePumpAudio(pump, handle, step, dt);
                 if (pump.InEffort != 0f)
                 {
                     var damage = handle.damage;
@@ -136,15 +151,95 @@ namespace SailwindCoop.Sync
         internal void Invalidate(ushort id)
         {
             if (!_hulls.TryGetValue(id, out var hull)) return;
-            foreach (var pump in hull.Pumps) _bindings.Remove(pump.Handle);
+            foreach (var pump in hull.Pumps)
+            {
+                DestroyPumpAudio(pump);
+                _bindings.Remove(pump.Handle);
+            }
             _hulls.Remove(id);
         }
 
         internal void Clear()
         {
+            foreach (var pump in _bindings.Values)
+                DestroyPumpAudio(pump);
             _hulls.Clear();
             _bindings.Clear();
             _sendTimer = 0f;
+        }
+
+        private void SilenceAllPumpAudio()
+        {
+            foreach (var pump in _bindings.Values)
+            {
+                pump.RemoteAudioLevel = 0f;
+                if (pump.RemoteAudio != null && pump.RemoteAudio.isPlaying)
+                    pump.RemoteAudio.Stop();
+            }
+        }
+
+        private static bool IsLocallyHeld(BilgePump handle)
+            => handle != null && (handle.IsStickyClicked() || handle.IsCliked());
+
+        private static void DestroyPumpAudio(Pump pump)
+        {
+            if (pump == null) return;
+            pump.RemoteAudioLevel = 0f;
+            var src = pump.RemoteAudio;
+            pump.RemoteAudio = null;
+            if (src == null) return;
+            if (src.isPlaying) src.Stop();
+            Object.Destroy(src.gameObject);
+        }
+
+        private static void UpdatePumpAudio(Pump pump, BilgePump handle, float step, float dt)
+        {
+            bool remoteMoving = !IsLocallyHeld(handle) && dt > 0f && Mathf.Abs(step) > 0.5f * dt;
+            pump.RemoteAudioLevel = remoteMoving
+                ? Mathf.Min(1f, pump.RemoteAudioLevel + dt * 5f)
+                : Mathf.Max(0f, pump.RemoteAudioLevel - dt * 3f);
+
+            float master = PlayerActionAudioCatalog.CrewVolume;
+            bool paused = CoopBehaviour.Instance?.WorldGameplayPaused == true;
+            if (pump.RemoteAudioLevel <= 0.001f || master <= 0.001f || paused)
+            {
+                if (pump.RemoteAudio != null && pump.RemoteAudio.isPlaying)
+                    pump.RemoteAudio.Stop();
+                return;
+            }
+
+            AudioSource localAudio = PumpAudioField?.GetValue(handle) as AudioSource;
+            bool hasWater = handle.damage != null && !handle.damage.sunk && handle.damage.waterLevel > 0f;
+            AudioClip clip = localAudio != null && localAudio.clip != null
+                ? localAudio.clip
+                : PlayerActionAudioCatalog.UiClip(UISounds.winchClick);
+            if (clip == null) return;
+
+            if (pump.RemoteAudio == null)
+            {
+                var go = new GameObject("CoopRemotePumpAudio");
+                go.transform.SetParent(handle.transform, false);
+                var src = go.AddComponent<AudioSource>();
+                src.playOnAwake = false;
+                src.loop = true;
+                src.spatialBlend = 1f;
+                src.dopplerLevel = 0f;
+                src.rolloffMode = AudioRolloffMode.Logarithmic;
+                src.minDistance = localAudio != null ? Mathf.Max(1f, localAudio.minDistance) : 1.5f;
+                src.maxDistance = localAudio != null ? Mathf.Max(12f, localAudio.maxDistance) : 16f;
+                if (localAudio != null && localAudio.outputAudioMixerGroup != null)
+                    src.outputAudioMixerGroup = localAudio.outputAudioMixerGroup;
+                else if (StepSounds.StepTemplate != null)
+                    src.outputAudioMixerGroup = StepSounds.StepTemplate.outputAudioMixerGroup;
+                pump.RemoteAudio = src;
+            }
+
+            var remote = pump.RemoteAudio;
+            if (remote.clip != clip) remote.clip = clip;
+            remote.pitch = hasWater ? 0.94f : 1.18f;
+            remote.volume = pump.RemoteAudioLevel * (hasWater ? 0.72f : 0.36f) * master;
+            if (!remote.isPlaying && remote.isActiveAndEnabled)
+                remote.Play();
         }
     }
 }

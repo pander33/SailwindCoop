@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
+using Crest;
 using HarmonyLib;
 using UnityEngine;
 
@@ -7,15 +9,20 @@ namespace SailwindCoop.Sync
 {
     /// <summary>
     /// Visual 3D body effects on a remote player avatar: pipe exhale smoke, pipe bowl ember glow
-    /// while inhaling, and water exit drips for a few seconds after leaving water.
+    /// while inhaling, water exit drips for a few seconds after leaving water, cold breath vapor,
+    /// remote oar splash wakes, and eye-level spyglass/quadrant positioning.
     /// </summary>
     internal sealed class AvatarBodyEffects
     {
         private static readonly FieldInfo PipeSmokeField = AccessTools.Field(typeof(ShipItemPipe), "smokeParticles");
+        private static readonly FieldInfo QuadInspectField = AccessTools.Field(typeof(ShipItemQuadrant), "inspecting");
+        private static readonly FieldInfo SpyZoomField = AccessTools.Field(typeof(ShipItemSpyglass), "currentZoom");
+        private static readonly List<ShipItem> _heatScanScratch = new List<ShipItem>();
 
         private static Material _sharedSmokeMat;
         private static Texture2D _sharedSoftTex;
         private static Material _sharedDropMat;
+        private static readonly List<AvatarBodyEffects> ActiveEyeOverrides = new List<AvatarBodyEffects>();
 
         private ParticleSystem _pipeExhale;
         private float _exhaleUntil;
@@ -31,6 +38,26 @@ namespace SailwindCoop.Sync
 
         private ParticleSystem _wetDrips;
         private float _wetFactor;
+
+        private ParticleSystem _coldBreath;
+        private float _heatProbeAt;
+        private bool _nearHeatSource;
+
+        private float _oarUntil;
+        private float _oarWakeAccum;
+
+        private ShipItem _eyeItem;
+        private Transform _eyeParent;
+        private Vector3 _eyeLocalPos;
+        private Quaternion _eyeLocalRot;
+        private bool _inEyeOverrides;
+
+        public static void RestoreAllEyePoses()
+        {
+            for (int i = ActiveEyeOverrides.Count - 1; i >= 0; i--)
+                ActiveEyeOverrides[i]?.RestoreEyePoseInternal(removeFromList: false);
+            ActiveEyeOverrides.Clear();
+        }
 
         public void SetPipeInhale(bool active)
         {
@@ -58,7 +85,12 @@ namespace SailwindCoop.Sync
             _wetFactor = Mathf.Clamp01(factor);
         }
 
-        public void Tick(uint netId, Transform avatarRoot, Transform body, Transform head, Quaternion headWorldRot, Transform rightHand, Transform boat)
+        public void TriggerOarStroke(float durationSec = 0.45f)
+        {
+            _oarUntil = Mathf.Max(_oarUntil, Time.unscaledTime + durationSec);
+        }
+
+        public void Tick(uint netId, Transform avatarRoot, Transform body, Transform head, Quaternion headWorldRot, Transform rightHand, Transform boat, float moveSpeed = 0f, bool lying = false)
         {
             if (avatarRoot == null) return;
 
@@ -68,10 +100,145 @@ namespace SailwindCoop.Sync
             TickExhale(avatarRoot, head, headWorldRot, layer, simSpace);
             TickPipeEmber(netId, avatarRoot, head, rightHand, layer);
             TickWetDrips(avatarRoot, body, head, layer, simSpace);
+            TickColdBreath(netId, avatarRoot, head, headWorldRot, layer, simSpace, moveSpeed, lying);
+        }
+
+        public void LateTickHeldItems(
+            uint netId,
+            Transform avatarRoot,
+            Transform head,
+            Quaternion headWorldRot,
+            AvatarArmIk ik,
+            bool lying,
+            bool emoteActive)
+        {
+            RestoreEyePoseInternal(removeFromList: true);
+            if (avatarRoot == null || netId == 0) return;
+
+            ShipItem held = ItemSync.Instance?.HeldItemOf(netId);
+            if (held == null || held.held != null)
+            {
+                _oarWakeAccum = 0f;
+                return;
+            }
+
+            if (held is ShipItemOar oar)
+            {
+                if (Time.unscaledTime < _oarUntil && oar.waterPos != null && oar.wakeParticles != null &&
+                    oar.wakeParticles.gameObject.activeInHierarchy)
+                {
+                    oar.waterPos.localPosition = Vector3.zero;
+                    oar.waterPos.localRotation = Quaternion.identity;
+                    float reach = Mathf.Max(1.1f, oar.waterPosDistance);
+                    oar.waterPos.Translate(Vector3.forward * reach, Space.Self);
+                    try
+                    {
+                        if (oar.height == null) oar.height = new SampleHeightHelper();
+                        Vector3 wp = oar.waterPos.position;
+                        oar.height.Init(wp);
+                        if (oar.height.Sample(out float waterY))
+                            oar.waterPos.position = new Vector3(wp.x, waterY + oar.waterPosHeight, wp.z);
+                    }
+                    catch { }
+                    _oarWakeAccum += Time.deltaTime * 16f;
+                    int emit = Mathf.FloorToInt(_oarWakeAccum);
+                    if (emit > 0)
+                    {
+                        _oarWakeAccum -= emit;
+                        oar.wakeParticles.Emit(Mathf.Min(emit, 4));
+                    }
+                }
+                return;
+            }
+
+            _oarWakeAccum = 0f;
+            if (lying || emoteActive) return;
+
+            Quaternion faceRot = (headWorldRot.x == 0f && headWorldRot.y == 0f && headWorldRot.z == 0f && headWorldRot.w == 0f)
+                ? avatarRoot.rotation
+                : headWorldRot;
+            Vector3 eyePos = head != null
+                ? head.position + (head.parent != avatarRoot ? faceRot * new Vector3(0f, 0.07f, 0f) : Vector3.zero)
+                : (avatarRoot.position + avatarRoot.up * 1.48f);
+
+            if (held is ShipItemSpyglass spy)
+            {
+                if (spy.heldRotationOffset < -10f) return;
+                float zoom = 0f;
+                try
+                {
+                    if (SpyZoomField != null) zoom = Mathf.Clamp01((float)SpyZoomField.GetValue(spy));
+                }
+                catch { }
+                SaveEyePose(spy);
+                Vector3 spyPos = eyePos + faceRot * new Vector3(0.048f, -0.025f, 0.16f + 0.05f * zoom);
+                spy.transform.position = spyPos;
+                spy.transform.rotation = faceRot;
+                if (ik != null)
+                {
+                    Vector3 rightWorld = spyPos - faceRot * new Vector3(0f, 0.015f, 0.04f);
+                    Vector3 leftWorld = spyPos + faceRot * new Vector3(-0.02f, -0.02f, 0.14f + 0.06f * zoom);
+                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false);
+                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false);
+                }
+            }
+            else if (held is ShipItemQuadrant quad)
+            {
+                bool inspecting = false;
+                try
+                {
+                    if (QuadInspectField != null) inspecting = (bool)QuadInspectField.GetValue(quad);
+                }
+                catch { }
+                SaveEyePose(quad);
+                Vector3 quadOffset = inspecting ? new Vector3(0.015f, -0.11f, 0.28f) : new Vector3(0.042f, -0.032f, 0.22f);
+                Vector3 quadPos = eyePos + faceRot * quadOffset;
+                quad.transform.position = quadPos;
+                quad.transform.rotation = faceRot;
+                try { quad.ExtraLateUpdate(); } catch { }
+                if (ik != null)
+                {
+                    Vector3 rightWorld = quadPos + faceRot * new Vector3(0.04f, -0.03f, -0.02f);
+                    Vector3 leftWorld = quadPos + faceRot * new Vector3(-0.05f, -0.02f, 0.02f);
+                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false);
+                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false);
+                }
+            }
+        }
+
+        private void SaveEyePose(ShipItem item)
+        {
+            if (item == null) return;
+            _eyeItem = item;
+            _eyeParent = item.transform.parent;
+            _eyeLocalPos = item.transform.localPosition;
+            _eyeLocalRot = item.transform.localRotation;
+            if (!_inEyeOverrides)
+            {
+                _inEyeOverrides = true;
+                ActiveEyeOverrides.Add(this);
+            }
+        }
+
+        private void RestoreEyePoseInternal(bool removeFromList)
+        {
+            ShipItem item = _eyeItem;
+            Transform parent = _eyeParent;
+            _eyeItem = null;
+            _eyeParent = null;
+            if (removeFromList && _inEyeOverrides)
+                ActiveEyeOverrides.Remove(this);
+            _inEyeOverrides = false;
+            if (item != null && item.held == null && item.transform.parent == parent)
+            {
+                item.transform.localPosition = _eyeLocalPos;
+                item.transform.localRotation = _eyeLocalRot;
+            }
         }
 
         public void Clear()
         {
+            RestoreEyePoseInternal(removeFromList: true);
             _inhaling = false;
             _inhaleUntil = 0f;
             _exhaleUntil = 0f;
@@ -80,6 +247,10 @@ namespace SailwindCoop.Sync
             _bowlSmokeAccum = 0f;
             _emberIntensity = 0f;
             _wetFactor = 0f;
+            _heatProbeAt = 0f;
+            _nearHeatSource = false;
+            _oarUntil = 0f;
+            _oarWakeAccum = 0f;
 
             DestroyObj(_pipeExhale);
             _pipeExhale = null;
@@ -87,6 +258,8 @@ namespace SailwindCoop.Sync
             _emberLight = null;
             DestroyObj(_wetDrips);
             _wetDrips = null;
+            DestroyObj(_coldBreath);
+            _coldBreath = null;
         }
 
         private void TickExhale(Transform avatarRoot, Transform head, Quaternion headWorldRot, int layer, Transform simSpace)
@@ -253,6 +426,151 @@ namespace SailwindCoop.Sync
 
             if (active && !_wetDrips.isPlaying && _wetDrips.gameObject.activeInHierarchy)
                 _wetDrips.Play();
+        }
+
+        private void TickColdBreath(uint netId, Transform avatarRoot, Transform head, Quaternion headWorldRot, int layer, Transform simSpace, float moveSpeed, bool lying)
+        {
+            float now = Time.unscaledTime;
+            if (now >= _heatProbeAt)
+            {
+                _heatProbeAt = now + 0.5f;
+                _nearHeatSource = IsNearLitStove(avatarRoot.position);
+            }
+
+            float night = 0f;
+            float latZ = 30f;
+            try { if (Sun.sun != null) night = Sun.sun.GetNightLerp(); } catch { }
+            try { if (FloatingOriginManager.instance != null) latZ = FloatingOriginManager.instance.GetGlobeCoords(avatarRoot).z; } catch { }
+
+            float chill = SitGeometry.ComputeColdBreathFactor(night, GameState.rainIntensity, latZ, _wetFactor, _nearHeatSource);
+            bool smoking = _inhaling || now < _exhaleUntil;
+            float period = moveSpeed > 1.5f ? 2.4f : 3.6f;
+            float phase = (Time.time + (netId * 0.71f)) % period;
+            bool emitting = chill > 0.12f && !smoking && !lying && phase < 0.95f;
+
+            if (!emitting && (_coldBreath == null || !_coldBreath.isPlaying)) return;
+            if (_coldBreath == null)
+                EnsureColdBreathSystem(avatarRoot, layer);
+            if (_coldBreath == null) return;
+
+            if (_coldBreath.gameObject.layer != layer)
+                _coldBreath.gameObject.layer = layer;
+
+            if (!emitting)
+            {
+                var off = _coldBreath.emission;
+                if (off.enabled) off.enabled = false;
+                if (_coldBreath.particleCount == 0)
+                    _coldBreath.Stop(true, ParticleSystemStopBehavior.StopEmitting);
+                return;
+            }
+
+            Quaternion faceRot = (headWorldRot.x == 0f && headWorldRot.y == 0f && headWorldRot.z == 0f && headWorldRot.w == 0f)
+                ? avatarRoot.rotation
+                : headWorldRot;
+            Vector3 mouthPos = head != null
+                ? (head.position + faceRot * new Vector3(0f, -0.05f, 0.14f))
+                : (avatarRoot.position + avatarRoot.up * 0.32f + faceRot * new Vector3(0f, 0f, 0.16f));
+            _coldBreath.transform.position = mouthPos;
+            _coldBreath.transform.rotation = faceRot;
+
+            var main = _coldBreath.main;
+            SetSimulationSpace(ref main, simSpace);
+            main.startColor = new ParticleSystem.MinMaxGradient(new Color(0.88f, 0.93f, 0.98f, 0.10f + 0.12f * chill));
+
+            var emission = _coldBreath.emission;
+            if (!emission.enabled) emission.enabled = true;
+            emission.rateOverTime = new ParticleSystem.MinMaxCurve(8f * chill);
+
+            if (!_coldBreath.isPlaying && _coldBreath.gameObject.activeInHierarchy)
+                _coldBreath.Play();
+        }
+
+        private static bool IsNearLitStove(Vector3 pos)
+        {
+            try
+            {
+                ShipItemRegistry.Snapshot(_heatScanScratch);
+                for (int i = 0; i < _heatScanScratch.Count; i++)
+                {
+                    if (_heatScanScratch[i] is ShipItemStove stove && stove != null && stove.GetHeat() > 0.01f &&
+                        (stove.transform.position - pos).sqrMagnitude <= 7.84f)
+                    {
+                        _heatScanScratch.Clear();
+                        return true;
+                    }
+                }
+                _heatScanScratch.Clear();
+            }
+            catch { _heatScanScratch.Clear(); }
+            return false;
+        }
+
+        private void EnsureColdBreathSystem(Transform avatarRoot, int layer)
+        {
+            if (_coldBreath != null || avatarRoot == null) return;
+            try
+            {
+                var go = new GameObject("CoopColdBreath");
+                go.layer = layer;
+                go.transform.SetParent(avatarRoot, false);
+
+                _coldBreath = go.AddComponent<ParticleSystem>();
+                var main = _coldBreath.main;
+                main.playOnAwake = false;
+                main.loop = true;
+                main.duration = 1.0f;
+                main.startLifetime = new ParticleSystem.MinMaxCurve(0.65f, 1.05f);
+                main.startSpeed = new ParticleSystem.MinMaxCurve(0.18f, 0.32f);
+                main.startSize = new ParticleSystem.MinMaxCurve(0.04f, 0.075f);
+                main.startColor = new ParticleSystem.MinMaxGradient(new Color(0.88f, 0.93f, 0.98f, 0.16f));
+                main.gravityModifier = new ParticleSystem.MinMaxCurve(-0.04f);
+                main.maxParticles = 18;
+
+                var emission = _coldBreath.emission;
+                emission.enabled = false;
+                emission.rateOverTime = new ParticleSystem.MinMaxCurve(6f);
+
+                var shape = _coldBreath.shape;
+                shape.enabled = true;
+                shape.shapeType = ParticleSystemShapeType.Cone;
+                shape.angle = 12f;
+                shape.radius = 0.015f;
+
+                var sizeOverLife = _coldBreath.sizeOverLifetime;
+                sizeOverLife.enabled = true;
+                sizeOverLife.size = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(
+                    new Keyframe(0f, 1f),
+                    new Keyframe(1f, 2.4f)));
+
+                var colOverLife = _coldBreath.colorOverLifetime;
+                colOverLife.enabled = true;
+                var grad = new Gradient();
+                grad.SetKeys(
+                    new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                    new[]
+                    {
+                        new GradientAlphaKey(0f, 0f),
+                        new GradientAlphaKey(0.85f, 0.22f),
+                        new GradientAlphaKey(0f, 1f),
+                    });
+                colOverLife.color = new ParticleSystem.MinMaxGradient(grad);
+
+                var renderer = go.GetComponent<ParticleSystemRenderer>();
+                if (renderer != null)
+                {
+                    Material mat = GetSmokeMaterial();
+                    if (mat != null) renderer.sharedMaterial = mat;
+                    renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    renderer.receiveShadows = false;
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[AvatarBodyEffects] EnsureColdBreathSystem failed: " + e.Message);
+                DestroyObj(_coldBreath);
+                _coldBreath = null;
+            }
         }
 
         private void EnsureExhaleSystem(Transform avatarRoot, int layer)

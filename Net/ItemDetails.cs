@@ -37,6 +37,10 @@ namespace SailwindCoop.Net
         public float PipeHeat;
         public bool HasClock, ClockOpen, HasQuadrant, QuadrantInspect, HasScroll, ScrollOpen, HasTotem, TotemSpent;
         public int ScrollPage;
+        public bool HasSpyglass, SpyglassLowered;
+        public float SpyglassZoom;
+        public bool HasMug;
+        public float MugHeat;
         // null = ordinary item, empty = hammock taken down, otherwise the native hanging record.
         internal const int MaxHammockLength = 512;
         public string Hammock;
@@ -51,6 +55,10 @@ namespace SailwindCoop.Net
             HasPipe = false; PipeHeat = 0f;
             HasClock = ClockOpen = HasQuadrant = QuadrantInspect = HasScroll = ScrollOpen = HasTotem = TotemSpent = false;
             ScrollPage = 0;
+            HasSpyglass = SpyglassLowered = false;
+            SpyglassZoom = 0f;
+            HasMug = false;
+            MugHeat = 0f;
             Hammock = null;
         }
         public void Serialize(NetDataWriter w)
@@ -86,6 +94,8 @@ namespace SailwindCoop.Net
             w.Put(PipeHeat);
             w.Put(HasClock); w.Put(ClockOpen); w.Put(HasQuadrant); w.Put(QuadrantInspect);
             w.Put(HasScroll); w.Put(ScrollOpen); w.Put(ScrollPage); w.Put(HasTotem); w.Put(TotemSpent);
+            w.Put(HasSpyglass); w.Put(SpyglassLowered); w.Put(SpyglassZoom);
+            w.Put(HasMug); w.Put(MugHeat);
             w.Put(Hammock != null);
             if (Hammock != null)
             {
@@ -126,7 +136,17 @@ namespace SailwindCoop.Net
             PipeHeat = r.GetFloat();
             HasClock = r.GetBool(); ClockOpen = r.GetBool(); HasQuadrant = r.GetBool(); QuadrantInspect = r.GetBool();
             HasScroll = r.GetBool(); ScrollOpen = r.GetBool(); ScrollPage = r.GetInt(); HasTotem = r.GetBool(); TotemSpent = r.GetBool();
+            HasSpyglass = r.GetBool(); SpyglassLowered = r.GetBool(); SpyglassZoom = ReadFinite(r);
+            HasMug = r.GetBool(); MugHeat = ReadFinite(r);
             Hammock = r.GetBool() ? ReadBoundedString(r, MaxHammockLength) : null;
+        }
+
+        private static float ReadFinite(NetDataReader r)
+        {
+            float v = r.GetFloat();
+            if (float.IsNaN(v) || float.IsInfinity(v))
+                throw new InvalidDataException("Non-finite item detail float.");
+            return v;
         }
 
         private static string ReadBoundedString(NetDataReader r, int maxChars)
@@ -152,6 +172,7 @@ namespace SailwindCoop.Net
             if (own == null) return;
             if (HasFood && own.HasFood) { Dried = own.Dried; Spoiled = own.Spoiled; }
             if (HasCookable && own.HasCookable) CookHeat = own.CookHeat;
+            if (HasMug && own.HasMug) MugHeat = own.MugHeat;
             // A soup's spoiling is the host's too, but emptying the pot lowers it, by the game's
             // own rule (ShipItemSoup.DrinkOrSpill): the share of the energy that left.
             if (RecipeKind == 1 && own.RecipeKind == 1)
@@ -195,6 +216,8 @@ namespace SailwindCoop.Net
             PipeHeat.Equals(other.PipeHeat) && HasClock == other.HasClock && ClockOpen == other.ClockOpen &&
             HasQuadrant == other.HasQuadrant && QuadrantInspect == other.QuadrantInspect && HasScroll == other.HasScroll &&
             ScrollOpen == other.ScrollOpen && ScrollPage == other.ScrollPage && HasTotem == other.HasTotem && TotemSpent == other.TotemSpent &&
+            HasSpyglass == other.HasSpyglass && SpyglassLowered == other.SpyglassLowered && SpyglassZoom.Equals(other.SpyglassZoom) &&
+            HasMug == other.HasMug && (!ageing || MugHeat.Equals(other.MugHeat)) &&
             Hammock == other.Hammock;
     }
 }

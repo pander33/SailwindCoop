@@ -35,8 +35,42 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<int, Document> _documents = new Dictionary<int, Document>();
         private readonly Dictionary<int, Incoming> _incoming = new Dictionary<int, Incoming>();
         private readonly Dictionary<MapChart, Dictionary<object, ChartMark>> _waitingInput = new Dictionary<MapChart, Dictionary<object, ChartMark>>();
+        private readonly Dictionary<uint, RemoteCursor> _cursors = new Dictionary<uint, RemoteCursor>();
         private uint _nextMark, _nextRequest;
         private float _scanTimer;
+
+        private sealed class RemoteCursor
+        {
+            internal int MapId, Prefab;
+            internal byte Flags;
+            internal Vector2 TargetPos, SmoothedPos, StartPos;
+            internal bool HasSmoothed;
+            internal float UpdatedAt;
+            internal GameObject StylusGo;
+            internal GameObject PreviewGo;
+            internal LineRenderer PreviewLine;
+            internal Renderer StylusRenderer;
+        }
+
+        private static readonly FieldInfo MapTrackMouseField = AccessTools.Field(typeof(MapTableCamera), "trackMouse");
+        private static readonly FieldInfo MapProtActiveField = AccessTools.Field(typeof(MapTableCamera), "protActive");
+        private static readonly FieldInfo ChartDrawingLineField = AccessTools.Field(typeof(MapChart), "drawingLine");
+        private static readonly FieldInfo ChartCurrentLineField = AccessTools.Field(typeof(MapChart), "currentLine");
+        private static readonly FieldInfo ChartOriginalParentField = AccessTools.Field(typeof(MapChart), "originalParent");
+        private static readonly FieldInfo ChartOriginalLocalPosField = AccessTools.Field(typeof(MapChart), "originalLocalPos");
+        private static readonly FieldInfo ChartOriginalLocalRotField = AccessTools.Field(typeof(MapChart), "originalLocalRot");
+        private static Material _sharedCursorMat;
+        private static Material _sharedStylusMat;
+        private static Material _sharedQuillMat;
+
+        private bool _localCursorActive;
+        private int _localCursorMapId;
+        private int _localCursorPrefab;
+        private byte _lastCursorFlags;
+        private Vector2 _lastCursorPos;
+        private Vector2 _lastCursorStart;
+        private float _lastCursorSendAt;
+        private float _cursorRetrySendAt;
         public string LastAction { get; private set; } = "—";
         public ChartSync(CoopNet net) { _net = net; Instance = this; }
         internal void Prepare(MapChart map) { if (_net.State == LinkState.Connected) Bind(map); }
@@ -209,7 +243,478 @@ namespace SailwindCoop.Sync
             }
         }
         public void Clear()
-        { _documents.Clear(); _incoming.Clear(); _waitingInput.Clear(); _nextMark = _nextRequest = 0; _scanTimer = 0; LastAction = "—"; }
+        {
+            ClearAllCursors();
+            ResetLocalCursorState();
+            _lastCursorPos = Vector2.zero;
+            _lastCursorStart = Vector2.zero;
+            _lastCursorSendAt = 0f;
+            _cursorRetrySendAt = 0f;
+            _documents.Clear(); _incoming.Clear(); _waitingInput.Clear(); _nextMark = _nextRequest = 0; _scanTimer = 0; LastAction = "—";
+        }
+
+        private void ResetLocalCursorState()
+        {
+            _localCursorActive = false;
+            _localCursorMapId = 0;
+            _localCursorPrefab = 0;
+            _lastCursorFlags = 0;
+        }
+
+        internal void RemoveActor(uint actorNetId)
+        {
+            if (actorNetId == 0) return;
+            if (_cursors.TryGetValue(actorNetId, out var c))
+            {
+                DestroyCursorVisuals(c);
+                _cursors.Remove(actorNetId);
+            }
+        }
+
+        public void OnCursor(ChartCursorMsg msg, NetPeer peer)
+        {
+            if (msg == null || _net.State != LinkState.Connected) return;
+            if (_net.Role == Role.Host)
+            {
+                uint actor = _net.PlayerNetIdForPeer(peer);
+                if (actor == 0) return;
+                msg.ActorNetId = actor;
+                DeliveryMethod relayMode = (msg.Flags & ChartCursorMsg.Active) == 0
+                    ? DeliveryMethod.ReliableOrdered
+                    : DeliveryMethod.Unreliable;
+                _net.RelayExcept(msg, peer, relayMode);
+            }
+            else if (!_net.IsHostPeer(peer))
+            {
+                return;
+            }
+
+            if (msg.ActorNetId == 0 || msg.ActorNetId == _net.MyNetId) return;
+            if ((msg.Flags & ChartCursorMsg.Active) == 0)
+            {
+                RemoveActor(msg.ActorNetId);
+                return;
+            }
+
+            if (!_cursors.TryGetValue(msg.ActorNetId, out var cursor))
+                _cursors[msg.ActorNetId] = cursor = new RemoteCursor();
+
+            cursor.MapId = msg.InstanceId;
+            cursor.Prefab = msg.PrefabIndex;
+            cursor.Flags = msg.Flags;
+            if ((msg.Flags & ChartCursorMsg.OnPaper) != 0)
+            {
+                cursor.TargetPos = new Vector2(Mathf.Clamp(msg.X, -2f, 2f), Mathf.Clamp(msg.Y, -2f, 2f));
+                if (!cursor.HasSmoothed)
+                {
+                    cursor.SmoothedPos = cursor.TargetPos;
+                    cursor.HasSmoothed = true;
+                }
+            }
+            else
+            {
+                cursor.HasSmoothed = false;
+            }
+            if ((msg.Flags & ChartCursorMsg.DrawingPreview) != 0)
+                cursor.StartPos = new Vector2(Mathf.Clamp(msg.StartX, -2f, 2f), Mathf.Clamp(msg.StartY, -2f, 2f));
+            cursor.UpdatedAt = Time.unscaledTime;
+        }
+
+        internal void TickCursors(float unscaledDt)
+        {
+            if (_net.State != LinkState.Connected)
+            {
+                ResetLocalCursorState();
+                ClearAllCursors();
+                return;
+            }
+            if (!GameState.playing || GameState.currentlyLoading)
+            {
+                if (_localCursorActive) SendCursorOff();
+                ClearAllCursors();
+                return;
+            }
+
+            SampleLocalCursor();
+            UpdateRemoteCursors(unscaledDt);
+        }
+
+        internal bool TryGetNavigatorPose(
+            uint actorNetId,
+            Vector3 avatarWorldPos,
+            out Vector3 rightHandWorld,
+            out Vector3 leftHandWorld,
+            out Vector3 lookWorld,
+            out bool hasRight)
+        {
+            rightHandWorld = Vector3.zero;
+            leftHandWorld = Vector3.zero;
+            lookWorld = Vector3.zero;
+            hasRight = false;
+
+            if (actorNetId == 0 || !_cursors.TryGetValue(actorNetId, out var c)) return false;
+            if ((c.Flags & ChartCursorMsg.Active) == 0 || Time.unscaledTime - c.UpdatedAt > 2.5f) return false;
+            var doc = ResolveDocument(c.MapId);
+            var map = doc?.Map;
+            var foldable = MapRootOf(map);
+            if (map == null || foldable == null || foldable.amount >= 1f) return false;
+
+            float avgScale = AvgChartScale(map.transform);
+            hasRight = (c.Flags & ChartCursorMsg.OnPaper) != 0;
+            Vector2 target2D = c.HasSmoothed ? c.SmoothedPos : c.TargetPos;
+            Vector3 rightLocal = hasRight
+                ? new Vector3(target2D.x, target2D.y, -0.07f / avgScale)
+                : new Vector3(0.10f / avgScale, -0.04f / avgScale, -0.08f / avgScale);
+            Vector3 leftLocal = new Vector3(-0.20f / avgScale, -0.08f / avgScale, -0.04f / avgScale);
+            Vector3 lookLocal = hasRight ? new Vector3(target2D.x, target2D.y, 0f) : Vector3.zero;
+
+            rightHandWorld = ChartLocalToTableWorld(map, rightLocal);
+            leftHandWorld = ChartLocalToTableWorld(map, leftLocal);
+            lookWorld = ChartLocalToTableWorld(map, lookLocal);
+            if ((lookWorld - avatarWorldPos).sqrMagnitude > 2.6f * 2.6f)
+                return false;
+            return true;
+        }
+
+        private void SampleLocalCursor()
+        {
+            var camUi = MapTableCamera.instance;
+            var mapItem = camUi != null ? camUi.currentMap as ShipItemFoldable : null;
+            MapChart chart = mapItem != null ? mapItem.mapChart : null;
+            if (mapItem == null || chart == null || ItemSync.Instance == null ||
+                !ItemSync.Instance.TrySharedIdentity(mapItem, out int mapId, out int prefab))
+            {
+                if (_localCursorActive) SendCursorOff();
+                return;
+            }
+
+            Bind(chart);
+            byte flags = ChartCursorMsg.Active;
+            if (camUi.currentLineColor > 0) flags |= ChartCursorMsg.ToolQuill;
+            else if (MapProtActiveField != null && (bool)MapProtActiveField.GetValue(camUi)) flags |= ChartCursorMsg.ToolProtractor;
+
+            Vector2 pos = _lastCursorPos;
+            if (TryRaycastLocalChart(camUi, chart, out Vector2 hitPos))
+            {
+                flags |= ChartCursorMsg.OnPaper;
+                pos = hitPos;
+            }
+
+            Vector2 start = Vector2.zero;
+            if (ChartDrawingLineField != null && ChartCurrentLineField != null &&
+                (bool)ChartDrawingLineField.GetValue(chart) &&
+                ChartCurrentLineField.GetValue(chart) is ChartLine line && line.color > 0)
+            {
+                flags |= ChartCursorMsg.DrawingPreview;
+                start = new Vector2(Mathf.Clamp(line.startX, -2f, 2f), Mathf.Clamp(line.startY, -2f, 2f));
+            }
+
+            float now = Time.unscaledTime;
+            bool becameActive = !_localCursorActive || _localCursorMapId != mapId;
+            bool toolChanged = (_lastCursorFlags & (ChartCursorMsg.ToolQuill | ChartCursorMsg.ToolProtractor | ChartCursorMsg.DrawingPreview | ChartCursorMsg.OnPaper)) !=
+                               (flags & (ChartCursorMsg.ToolQuill | ChartCursorMsg.ToolProtractor | ChartCursorMsg.DrawingPreview | ChartCursorMsg.OnPaper));
+            bool moved = (flags & ChartCursorMsg.OnPaper) != 0 && (pos - _lastCursorPos).sqrMagnitude > 0.0015f * 0.0015f;
+            bool keepalive = now - _lastCursorSendAt >= 1.0f;
+
+            if (!becameActive && !toolChanged && !keepalive && (!moved || now < _cursorRetrySendAt))
+                return;
+
+            _localCursorActive = true;
+            _localCursorMapId = mapId;
+            _localCursorPrefab = prefab;
+            _lastCursorFlags = flags;
+            _lastCursorPos = pos;
+            _lastCursorStart = start;
+            _lastCursorSendAt = now;
+            _cursorRetrySendAt = now + 0.085f;
+
+            var msg = new ChartCursorMsg
+            {
+                ActorNetId = _net.MyNetId,
+                InstanceId = mapId,
+                PrefabIndex = prefab,
+                Flags = flags,
+                X = pos.x,
+                Y = pos.y,
+                StartX = start.x,
+                StartY = start.y,
+            };
+            _net.Broadcast(msg, becameActive || toolChanged ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+        }
+
+        private void SendCursorOff()
+        {
+            _localCursorActive = false;
+            _net.Broadcast(new ChartCursorMsg
+            {
+                ActorNetId = _net.MyNetId,
+                InstanceId = _localCursorMapId,
+                PrefabIndex = _localCursorPrefab,
+                Flags = 0,
+            }, DeliveryMethod.ReliableOrdered);
+            _localCursorMapId = 0;
+            _localCursorPrefab = 0;
+            _lastCursorFlags = 0;
+        }
+
+        private static bool TryRaycastLocalChart(MapTableCamera camUi, MapChart chart, out Vector2 localPos)
+        {
+            localPos = Vector2.zero;
+            if (camUi == null || camUi.cam == null || chart == null) return false;
+            try
+            {
+                bool trackMouse = MapTrackMouseField == null || (bool)MapTrackMouseField.GetValue(camUi);
+                Ray ray = !trackMouse && camUi.controllerPointer != null
+                    ? camUi.cam.ScreenPointToRay(camUi.cam.WorldToScreenPoint(camUi.controllerPointer.position))
+                    : camUi.cam.ScreenPointToRay(Input.mousePosition);
+                if (Physics.Raycast(ray, out RaycastHit hit, 160f, 8388608))
+                {
+                    var hitChart = hit.collider != null ? hit.collider.GetComponent<MapChart>() : null;
+                    if (ReferenceEquals(hitChart, chart))
+                    {
+                        Vector3 lp = hit.collider.transform.InverseTransformPoint(hit.point);
+                        localPos = new Vector2(Mathf.Clamp(lp.x, -2f, 2f), Mathf.Clamp(lp.y, -2f, 2f));
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private void UpdateRemoteCursors(float unscaledDt)
+        {
+            if (_cursors.Count == 0) return;
+            float now = Time.unscaledTime;
+            float blend = 1f - Mathf.Exp(-18f * Mathf.Max(unscaledDt, 1e-4f));
+            var openMap = MapTableCamera.instance != null ? MapTableCamera.instance.currentMap as ShipItemFoldable : null;
+
+            List<uint> expired = null;
+            foreach (var kv in _cursors)
+            {
+                var c = kv.Value;
+                if ((c.Flags & ChartCursorMsg.Active) == 0 || now - c.UpdatedAt > 2.5f)
+                {
+                    (expired ?? (expired = new List<uint>())).Add(kv.Key);
+                    continue;
+                }
+
+                var doc = ResolveDocument(c.MapId);
+                var map = doc?.Map;
+                var mapRoot = MapRootOf(map);
+                bool showPaper = map != null && mapRoot != null && mapRoot.amount < 1f &&
+                                 map.gameObject.activeInHierarchy &&
+                                 (c.Flags & ChartCursorMsg.OnPaper) != 0 &&
+                                 (openMap == null || ReferenceEquals(openMap, mapRoot));
+                if (!showPaper)
+                {
+                    if (c.StylusGo != null && c.StylusGo.activeSelf) c.StylusGo.SetActive(false);
+                    if (c.PreviewGo != null && c.PreviewGo.activeSelf) c.PreviewGo.SetActive(false);
+                    continue;
+                }
+
+                c.SmoothedPos = c.HasSmoothed ? Vector2.Lerp(c.SmoothedPos, c.TargetPos, blend) : c.TargetPos;
+                c.HasSmoothed = true;
+
+                EnsureCursorVisuals(c, map);
+                int layer = openMap != null
+                    ? map.gameObject.layer
+                    : (map.chartRenderer != null ? map.chartRenderer.gameObject.layer : 0);
+                float avgScale = AvgChartScale(map.transform);
+
+                if (c.StylusGo != null)
+                {
+                    if (c.StylusGo.transform.parent != map.transform)
+                        c.StylusGo.transform.SetParent(map.transform, false);
+                    c.StylusGo.layer = layer;
+                    for (int i = 0; i < c.StylusGo.transform.childCount; i++)
+                        c.StylusGo.transform.GetChild(i).gameObject.layer = layer;
+                    c.StylusGo.transform.localPosition = new Vector3(c.SmoothedPos.x, c.SmoothedPos.y, -0.003f / avgScale);
+                    c.StylusGo.transform.localRotation = Quaternion.Euler(-62f, 0f, 22f);
+                    c.StylusGo.transform.localScale = Vector3.one / avgScale;
+                    if (c.StylusRenderer != null)
+                    {
+                        bool isQuill = (c.Flags & ChartCursorMsg.ToolQuill) != 0;
+                        Material mat = GetStylusMaterial(isQuill);
+                        if (mat != null && !ReferenceEquals(c.StylusRenderer.sharedMaterial, mat))
+                            c.StylusRenderer.sharedMaterial = mat;
+                    }
+                    if (!c.StylusGo.activeSelf) c.StylusGo.SetActive(true);
+                }
+
+                bool showPreview = (c.Flags & ChartCursorMsg.DrawingPreview) != 0;
+                if (c.PreviewGo != null && c.PreviewLine != null)
+                {
+                    if (showPreview)
+                    {
+                        if (c.PreviewGo.transform.parent != map.transform)
+                            c.PreviewGo.transform.SetParent(map.transform, false);
+                        c.PreviewGo.layer = layer;
+                        c.PreviewGo.transform.localPosition = new Vector3(0f, 0f, -0.002f / avgScale);
+                        c.PreviewGo.transform.localRotation = Quaternion.identity;
+                        c.PreviewGo.transform.localScale = Vector3.one;
+                        c.PreviewLine.widthMultiplier = 0.005f;
+                        c.PreviewLine.SetPosition(0, new Vector3(c.StartPos.x, c.StartPos.y, 0f));
+                        c.PreviewLine.SetPosition(1, new Vector3(c.SmoothedPos.x, c.SmoothedPos.y, 0f));
+                        if (!c.PreviewGo.activeSelf) c.PreviewGo.SetActive(true);
+                    }
+                    else if (c.PreviewGo.activeSelf)
+                    {
+                        c.PreviewGo.SetActive(false);
+                    }
+                }
+            }
+
+            if (expired != null)
+            {
+                for (int i = 0; i < expired.Count; i++)
+                    RemoveActor(expired[i]);
+            }
+        }
+
+        private Document ResolveDocument(int mapId)
+        {
+            if (mapId == 0) return null;
+            if (_documents.TryGetValue(mapId, out var doc)) return doc;
+            if (ItemSync.Instance == null) return null;
+            foreach (var map in ItemSync.Instance.SharedMaps())
+            {
+                var bound = Bind(map);
+                if (bound != null && bound.Id == mapId) return bound;
+            }
+            return null;
+        }
+
+        private static ShipItemFoldable MapRootOf(MapChart chart)
+        {
+            if (chart == null) return null;
+            try
+            {
+                var orig = ChartOriginalParentField != null ? ChartOriginalParentField.GetValue(chart) as Transform : null;
+                if (orig != null) return orig.GetComponent<ShipItemFoldable>();
+            }
+            catch { }
+            return chart.GetComponentInParent<ShipItemFoldable>();
+        }
+
+        private static Vector3 ChartLocalToTableWorld(MapChart chart, Vector3 chartLocal)
+        {
+            try
+            {
+                var origParent = ChartOriginalParentField != null ? ChartOriginalParentField.GetValue(chart) as Transform : null;
+                if (origParent != null && MapTableCamera.instance != null && MapTableCamera.instance.currentMap != null)
+                {
+                    Vector3 pos = ChartOriginalLocalPosField != null ? (Vector3)ChartOriginalLocalPosField.GetValue(chart) : Vector3.zero;
+                    Quaternion rot = ChartOriginalLocalRotField != null ? (Quaternion)ChartOriginalLocalRotField.GetValue(chart) : Quaternion.identity;
+                    Vector3 scaled = Vector3.Scale(chartLocal, chart.transform.lossyScale);
+                    return origParent.TransformPoint(pos) + (origParent.rotation * rot) * scaled;
+                }
+            }
+            catch { }
+            return chart.transform.TransformPoint(chartLocal);
+        }
+
+        private static float AvgChartScale(Transform t)
+        {
+            if (t == null) return 1f;
+            Vector3 s = t.lossyScale;
+            return Mathf.Clamp((Mathf.Abs(s.x) + Mathf.Abs(s.y) + Mathf.Abs(s.z)) / 3f, 0.05f, 20f);
+        }
+
+        private static Material GetCursorMaterial()
+        {
+            if (_sharedCursorMat != null) return _sharedCursorMat;
+            Shader sh = Shader.Find("Sprites/Default");
+            if (sh == null) return null;
+            _sharedCursorMat = new Material(sh) { color = Color.white };
+            return _sharedCursorMat;
+        }
+
+        private static Material GetStylusMaterial(bool isQuill)
+        {
+            ref Material slot = ref (isQuill ? ref _sharedQuillMat : ref _sharedStylusMat);
+            if (slot != null) return slot;
+            Shader sh = Shader.Find("Sprites/Default");
+            if (sh == null) return null;
+            slot = new Material(sh)
+            {
+                color = isQuill ? new Color(0.88f, 0.25f, 0.20f, 0.95f) : new Color(0.90f, 0.72f, 0.28f, 0.95f)
+            };
+            return slot;
+        }
+
+        private static void EnsureCursorVisuals(RemoteCursor c, MapChart chart)
+        {
+            if (c.StylusGo == null)
+            {
+                var root = new GameObject("CoopChartStylus");
+                root.transform.SetParent(chart.transform, false);
+                var shaft = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                shaft.name = "Shaft";
+                var col = shaft.GetComponent<Collider>();
+                if (col != null)
+                {
+                    col.enabled = false;
+                    UnityEngine.Object.Destroy(col);
+                }
+                shaft.transform.SetParent(root.transform, false);
+                shaft.transform.localPosition = new Vector3(0f, 0.045f, 0f);
+                shaft.transform.localScale = new Vector3(0.008f, 0.045f, 0.008f);
+                var rend = shaft.GetComponent<Renderer>();
+                if (rend != null)
+                {
+                    Material mat = GetStylusMaterial(false);
+                    if (mat != null) rend.sharedMaterial = mat;
+                    rend.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    rend.receiveShadows = false;
+                }
+                c.StylusGo = root;
+                c.StylusRenderer = rend;
+            }
+
+            if (c.PreviewGo == null)
+            {
+                var pgo = new GameObject("CoopChartPreviewLine");
+                pgo.transform.SetParent(chart.transform, false);
+                var lr = pgo.AddComponent<LineRenderer>();
+                lr.useWorldSpace = false;
+                lr.positionCount = 2;
+                lr.widthMultiplier = 0.005f;
+                Material mat = GetCursorMaterial();
+                if (mat != null) lr.sharedMaterial = mat;
+                lr.startColor = new Color(0.88f, 0.22f, 0.18f, 0.75f);
+                lr.endColor = new Color(0.88f, 0.22f, 0.18f, 0.75f);
+                lr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                lr.receiveShadows = false;
+                pgo.SetActive(false);
+                c.PreviewGo = pgo;
+                c.PreviewLine = lr;
+            }
+        }
+
+        private void ClearAllCursors()
+        {
+            foreach (var c in _cursors.Values)
+                DestroyCursorVisuals(c);
+            _cursors.Clear();
+        }
+
+        private static void DestroyCursorVisuals(RemoteCursor c)
+        {
+            if (c == null) return;
+            if (c.StylusGo != null)
+            {
+                try { UnityEngine.Object.Destroy(c.StylusGo); } catch { }
+                c.StylusGo = null;
+            }
+            if (c.PreviewGo != null)
+            {
+                try { UnityEngine.Object.Destroy(c.PreviewGo); } catch { }
+                c.PreviewGo = null;
+            }
+            c.PreviewLine = null;
+            c.StylusRenderer = null;
+        }
     }
     internal static class ChartPatches
     {

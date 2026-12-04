@@ -22,12 +22,24 @@ namespace SailwindCoop.Sync
         private static readonly FieldInfo MissionListActiveField = AccessTools.Field(typeof(MissionListUI), "UIActive");
         private static readonly FieldInfo MissionPortDudeField = AccessTools.Field(typeof(MissionListUI), "currentPortDude");
         private static readonly FieldInfo EconomyUiActiveField = AccessTools.Field(typeof(EconomyUI), "uiActive");
+        private static readonly FieldInfo OarIsRowingField = AccessTools.Field(typeof(ShipItemOar), "isRowing");
+        private static readonly FieldInfo OarRowProgressField = AccessTools.Field(typeof(ShipItemOar), "rowProgress");
+        private static readonly FieldInfo HammerSwingingBackField = AccessTools.Field(typeof(ShipItemHammer), "swingingBack");
         private static bool _wasEating;
         private static float _nextEatKeepaliveAt;
         private static bool _mouthUpdateWarned;
         private static bool _inLocalChop;
         private static bool _inMissionRefresh;
         private static float _lastBroomSweepAt = -1f;
+        private static float _lastOarRowAt = -1f;
+        private static float _lastOarRowProgress;
+        private static ShipItemOar _lastOarInstance;
+
+        private struct MoveStartState
+        {
+            public bool Valid;
+            public Vector3 Position;
+        }
 
         private struct LightToggleState
         {
@@ -86,6 +98,26 @@ namespace SailwindCoop.Sync
                 new[] { typeof(CleanableObject), typeof(Vector2), typeof(Texture) }, postfixName: nameof(PostPaintObject));
             TryPatch(harmony, hooks, typeof(GPButtonRopeWinch), "OnActivate", new[] { typeof(GoPointer) }, postfixName: nameof(PostGearGrab));
             TryPatch(harmony, hooks, typeof(GPButtonSteeringWheel), "OnActivate", new[] { typeof(GoPointer) }, postfixName: nameof(PostGearGrab));
+            TryPatch(harmony, hooks, typeof(BilgePump), "OnActivate", new[] { typeof(GoPointer) }, postfixName: nameof(PostGearGrab));
+            TryPatch(harmony, hooks, typeof(ShipItemOar), "OnAltHeld", Type.EmptyTypes, postfixName: nameof(PostOarAltHeld));
+            TryPatch(harmony, hooks, typeof(ShipItemHammer), "OnAltHeld", Type.EmptyTypes,
+                prefixName: nameof(PreHammerAltHeld), postfixName: nameof(PostHammerAltHeld));
+            TryPatch(harmony, hooks, typeof(ShipItemHammer), "NailItem", new[] { typeof(ShipItem) },
+                prefixName: nameof(PreHammerNailItem), postfixName: nameof(PostHammerNailItem));
+            TryPatch(harmony, hooks, typeof(ShipItemHammer), "OnAltActivate", Type.EmptyTypes,
+                prefixName: nameof(PreHammerAltActivate), postfixName: nameof(PostHammerAltActivate));
+            TryPatch(harmony, hooks, typeof(HullDamageButton), "OnItemClick", new[] { typeof(PickupableItem) },
+                prefixName: nameof(PreHullOakum), postfixName: nameof(PostHullOakum));
+            TryPatch(harmony, hooks, typeof(ShipItemOakum), "OnAltActivate", Type.EmptyTypes,
+                prefixName: nameof(PreOakumActivate), postfixName: nameof(PostOakumActivate));
+            TryPatch(harmony, hooks, typeof(GPButtonRatlines), "OnActivateHit", new[] { typeof(RaycastHit) },
+                prefixName: nameof(PreRatlinesActivate), postfixName: nameof(PostRatlinesActivate));
+            TryPatch(harmony, hooks, typeof(BoatLadder), "OnActivate", Type.EmptyTypes,
+                prefixName: nameof(PreBoatLadderActivate), postfixName: nameof(PostBoatLadderActivate));
+            TryPatch(harmony, hooks, typeof(MapTableCamera), "EnableMapCam",
+                new[] { typeof(ShipItem), typeof(PickupableItem), typeof(int) }, postfixName: nameof(PostMapCamEnable));
+            TryPatch(harmony, hooks, typeof(MapTableCamera), "DisableMapCam", Type.EmptyTypes,
+                prefixName: nameof(PreMapCamDisable), postfixName: nameof(PostMapCamDisable));
             PatchHealth.Report("PlayerSounds", hooks);
             Plugin.Logger.LogInfo("[PlayerSoundPatches] " + hooks.Detail);
         }
@@ -98,6 +130,9 @@ namespace SailwindCoop.Sync
             _inLocalChop = false;
             _inMissionRefresh = false;
             _lastBroomSweepAt = -1f;
+            _lastOarRowAt = -1f;
+            _lastOarRowProgress = 0f;
+            _lastOarInstance = null;
         }
 
         private static bool TryPatch(Harmony harmony, PatchHookCatalog hooks,
@@ -512,6 +547,194 @@ namespace SailwindCoop.Sync
                     PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.GearGrab, 0, 0);
             }
             catch (Exception e) { WarnPatch("[PlayerSoundPatches] PostGearGrab: " + e.Message); }
+        }
+
+        private static void PostOarAltHeld(ShipItemOar __instance)
+        {
+            try
+            {
+                if (__instance == null) return;
+                PlayerActionAudioCatalog.CacheOarClip(__instance);
+                if (InteractionContext.Suppressed || !InteractionContext.HasInput) return;
+
+                bool isRowing = OarIsRowingField != null && (bool)OarIsRowingField.GetValue(__instance);
+                if (!isRowing) return;
+
+                float progress = OarRowProgressField != null ? (float)OarRowProgressField.GetValue(__instance) : 0f;
+                float now = Time.unscaledTime;
+                bool newStroke = !ReferenceEquals(_lastOarInstance, __instance) || progress < _lastOarRowProgress - 0.05f;
+                if (newStroke || _lastOarRowAt < 0f || now - _lastOarRowAt >= 0.75f)
+                {
+                    _lastOarRowAt = now;
+                    _lastOarInstance = __instance;
+                    PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.OarRow);
+                }
+                _lastOarRowProgress = progress;
+            }
+            catch (Exception e) { WarnPatch("[PlayerSoundPatches] PostOarAltHeld: " + e.Message); }
+        }
+
+        private static void PreHammerAltHeld(ShipItemHammer __instance, ref bool __state)
+        {
+            try
+            {
+                __state = __instance != null && HammerSwingingBackField != null && (bool)HammerSwingingBackField.GetValue(__instance);
+            }
+            catch (Exception) { __state = false; }
+        }
+
+        private static void PostHammerAltHeld(ShipItemHammer __instance, bool __state)
+        {
+            try
+            {
+                if (__state || __instance == null || InteractionContext.Suppressed || !InteractionContext.HasInput) return;
+                if (HammerSwingingBackField != null && (bool)HammerSwingingBackField.GetValue(__instance))
+                    PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.HammerTap, 0, 0);
+            }
+            catch (Exception e) { WarnPatch("[PlayerSoundPatches] PostHammerAltHeld: " + e.Message); }
+        }
+
+        private static void PreHammerNailItem(ShipItem item, ref bool __state)
+        {
+            __state = item == null || item.nailed;
+        }
+
+        private static void PostHammerNailItem(ShipItem item, bool __state)
+        {
+            try
+            {
+                if (!__state && item != null && item.nailed && !InteractionContext.Suppressed && InteractionContext.HasInput)
+                    PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.HammerTap, 0, 1);
+            }
+            catch (Exception e) { WarnPatch("[PlayerSoundPatches] PostHammerNailItem: " + e.Message); }
+        }
+
+        private static void PreHammerAltActivate(ShipItemHammer __instance, ref ShipItem __state)
+        {
+            __state = null;
+            try
+            {
+                if (__instance == null || !__instance.sold || __instance.held == null || InteractionContext.Suppressed || !InteractionContext.HasInput)
+                    return;
+                ShipItem pointed = __instance.held.GetPointedAtItem();
+                if (pointed != null && pointed.sold && ShipItemHammer.CanNail(pointed) && pointed.nailed)
+                    __state = pointed;
+            }
+            catch (Exception) { __state = null; }
+        }
+
+        private static void PostHammerAltActivate(ShipItem __state)
+        {
+            try
+            {
+                if (__state != null && !__state.nailed && !InteractionContext.Suppressed && InteractionContext.HasInput)
+                    PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.HammerTap, 0, 2);
+            }
+            catch (Exception e) { WarnPatch("[PlayerSoundPatches] PostHammerAltActivate: " + e.Message); }
+        }
+
+        private static void PreHullOakum(PickupableItem heldItem, ref float __state)
+        {
+            __state = heldItem is ShipItemOakum oakum ? oakum.amount : -1f;
+        }
+
+        private static void PostHullOakum(PickupableItem heldItem, float __state)
+        {
+            try
+            {
+                if (__state >= 0f && heldItem is ShipItemOakum oakum && oakum.amount < __state - 0.001f &&
+                    !InteractionContext.Suppressed && InteractionContext.HasInput)
+                    PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.OakumCaulk);
+            }
+            catch (Exception e) { WarnPatch("[PlayerSoundPatches] PostHullOakum: " + e.Message); }
+        }
+
+        private static void PreOakumActivate(ShipItemOakum __instance, ref float __state)
+        {
+            __state = __instance != null ? __instance.amount : -1f;
+        }
+
+        private static void PostOakumActivate(ShipItemOakum __instance, float __state)
+        {
+            try
+            {
+                if (__state >= 0f && __instance != null && __instance.amount < __state - 0.001f &&
+                    !InteractionContext.Suppressed && InteractionContext.HasInput)
+                    PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.OakumCaulk);
+            }
+            catch (Exception e) { WarnPatch("[PlayerSoundPatches] PostOakumActivate: " + e.Message); }
+        }
+
+        private static void PreRatlinesActivate(ref MoveStartState __state)
+        {
+            __state = default;
+            if (Refs.ovrController == null) return;
+            __state.Valid = true;
+            __state.Position = Refs.ovrController.transform.position;
+        }
+
+        private static void PostRatlinesActivate(MoveStartState __state)
+        {
+            try
+            {
+                if (__state.Valid && Refs.ovrController != null &&
+                    (Refs.ovrController.transform.position - __state.Position).sqrMagnitude > 0.01f &&
+                    !InteractionContext.Suppressed && InteractionContext.HasInput)
+                    PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.RiggingClimb, 0, 0);
+            }
+            catch (Exception e) { WarnPatch("[PlayerSoundPatches] PostRatlinesActivate: " + e.Message); }
+        }
+
+        private static void PreBoatLadderActivate(ref MoveStartState __state)
+        {
+            __state = default;
+            try
+            {
+                var ctrl = GameObject.FindWithTag("PlayerController");
+                if (ctrl == null) return;
+                __state.Valid = true;
+                __state.Position = ctrl.transform.position;
+            }
+            catch (Exception) { __state = default; }
+        }
+
+        private static void PostBoatLadderActivate(MoveStartState __state)
+        {
+            try
+            {
+                if (!__state.Valid || InteractionContext.Suppressed || !InteractionContext.HasInput) return;
+                var ctrl = GameObject.FindWithTag("PlayerController");
+                if (ctrl != null && (ctrl.transform.position - __state.Position).sqrMagnitude > 0.01f)
+                    PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.RiggingClimb, 0, 1);
+            }
+            catch (Exception e) { WarnPatch("[PlayerSoundPatches] PostBoatLadderActivate: " + e.Message); }
+        }
+
+        private static void PostMapCamEnable(ShipItem lookAtMap)
+        {
+            try
+            {
+                if (lookAtMap != null && MapTableCamera.instance != null && MapTableCamera.instance.currentMap != null &&
+                    !InteractionContext.Suppressed)
+                    PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.ParchmentOpen);
+            }
+            catch (Exception e) { WarnPatch("[PlayerSoundPatches] PostMapCamEnable: " + e.Message); }
+        }
+
+        private static void PreMapCamDisable(ref bool __state)
+        {
+            __state = MapTableCamera.instance != null && MapTableCamera.instance.currentMap != null;
+        }
+
+        private static void PostMapCamDisable(bool __state)
+        {
+            try
+            {
+                if (__state && MapTableCamera.instance != null && MapTableCamera.instance.currentMap == null &&
+                    !InteractionContext.Suppressed)
+                    PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.ParchmentClose);
+            }
+            catch (Exception e) { WarnPatch("[PlayerSoundPatches] PostMapCamDisable: " + e.Message); }
         }
     }
 }

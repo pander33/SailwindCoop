@@ -63,6 +63,42 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>
+        /// Computes 0..1 intensity of cold breath vapor from night chill, latitude, storm rain, and
+        /// recent ocean swim; returns 0 when standing near a lit stove.
+        /// </summary>
+        public static float ComputeColdBreathFactor(
+            float nightFactor,
+            float rainIntensity,
+            float latitudeZ,
+            float wetFactor,
+            bool nearHeatSource)
+        {
+            if (nearHeatSource) return 0f;
+            float n = Clamp01(nightFactor);
+            float r = float.IsNaN(rainIntensity) || float.IsInfinity(rainIntensity) ? 0f : Math.Max(0f, rainIntensity);
+            float w = Clamp01(wetFactor);
+
+            float rainChill = InverseLerp(4.0f, 8.5f, r) * 0.85f;
+            float nightChill = 0f;
+            if (n > 0.45f)
+            {
+                float nightScale = (n - 0.45f) / 0.55f;
+                float latChill = float.IsNaN(latitudeZ) || float.IsInfinity(latitudeZ)
+                    ? 0f : InverseLerp(26f, 36f, latitudeZ);
+                float wetChill = w * 0.65f;
+                float drizzleChill = InverseLerp(1.0f, 4.5f, r) * 0.50f;
+                nightChill = nightScale * Math.Max(latChill, Math.Max(wetChill, drizzleChill));
+            }
+            return Clamp01(Math.Max(rainChill, nightChill));
+        }
+
+        private static float Clamp01(float v)
+            => float.IsNaN(v) ? 0f : (v < 0f ? 0f : (v > 1f ? 1f : v));
+
+        private static float InverseLerp(float a, float b, float v)
+            => b <= a ? 0f : Clamp01((v - a) / (b - a));
+
+        /// <summary>
         /// Chooses whether the seated avatar faces the player's look direction or turns 180 degrees
         /// away from a ledge wall/backrest, and whether the seat is a raised bench/ledge vs flat deck.
         /// </summary>

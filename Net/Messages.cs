@@ -151,6 +151,7 @@ namespace SailwindCoop.Net
         TradePurchase = 156,
         EconomicEventsState = 157,
         PlayerSound = 158,      // player -> host -> observers : avatar action sound (eat, drink, pipe, clink, clap)
+        ChartCursor = 159,      // navigator -> host -> observers : live map table cursor/preview
     }
 
     /// <summary>Which shop transaction a <see cref="ShopRequestMsg"/> asks the host to perform.</summary>

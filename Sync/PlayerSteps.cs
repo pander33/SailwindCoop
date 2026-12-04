@@ -139,6 +139,15 @@ namespace SailwindCoop.Sync
             return clips == null || clips.Length == 0 ? null : clips[UnityEngine.Random.Range(0, clips.Length)];
         }
 
+        public static AudioClip PickClipForAction(bool wet)
+        {
+            if (!Ready()) return null;
+            StepGround ground = wet ? StepGround.Wet : StepGround.Wood;
+            AudioClip clip = Pick(ground);
+            if (clip == null && wet) clip = Pick(StepGround.Wood);
+            return clip ?? Pick(StepGround.Sand);
+        }
+
         /// <summary>What the local player stands on and whether it is in water, as bits for
         /// <c>PlayerStateMsg.Hands</c>. The ground is the clip set the game itself chose.</summary>
         public static byte SampleLocal()

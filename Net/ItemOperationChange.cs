@@ -37,12 +37,13 @@ namespace SailwindCoop.Net
         ReplaceCandle = 1u << 26,
         SoupIngredient = 1u << 27,
         AmountSpent = 1u << 28,
+        MugHeat = 1u << 29,
     }
 
     /// <summary>A change to an existing item. Values are carried only for the selected fields.</summary>
     public sealed class ItemOperationChange
     {
-        private const uint KnownFields = (1u << 29) - 1;
+        private const uint KnownFields = (1u << 30) - 1;
         internal const ItemOperationFields DetailsFields = ItemOperationFields.Smoked |
             ItemOperationFields.Salted |
             ItemOperationFields.InWater |
@@ -60,7 +61,8 @@ namespace SailwindCoop.Net
             ItemOperationFields.FuelInserted |
             ItemOperationFields.FuelStove |
             ItemOperationFields.TotemSpent |
-            ItemOperationFields.SoupDrink | ItemOperationFields.SoupIngredient;
+            ItemOperationFields.SoupDrink | ItemOperationFields.SoupIngredient |
+            ItemOperationFields.MugHeat;
         public ItemOperationFields Fields;
         public ItemStateMsg Values = new ItemStateMsg();
         public int OilSourceId, OilSourcePrefab;
@@ -143,6 +145,8 @@ namespace SailwindCoop.Net
                 writer.Put(SaltTargetId);
                 writer.Put(SaltTargetPrefab);
             }
+            if (Has(ItemOperationFields.MugHeat))
+                writer.Put(Values.Details.MugHeat);
         }
 
         internal void Deserialize(NetDataReader reader)
@@ -227,6 +231,13 @@ namespace SailwindCoop.Net
                 Values.Amount = reader.GetFloat();
                 SaltTargetId = reader.GetInt();
                 SaltTargetPrefab = reader.GetInt();
+            }
+            if (Has(ItemOperationFields.MugHeat))
+            {
+                float heat = reader.GetFloat();
+                if (float.IsNaN(heat) || float.IsInfinity(heat))
+                    throw new InvalidDataException("Invalid mug heat.");
+                Values.Details.MugHeat = heat;
             }
         }
 
@@ -354,6 +365,11 @@ namespace SailwindCoop.Net
                 change.Fields |= ItemOperationFields.TotemSpent;
                 values.Details.TotemSpent = after.Details.TotemSpent;
             }
+            if (!before.Details.MugHeat.Equals(after.Details.MugHeat))
+            {
+                change.Fields |= ItemOperationFields.MugHeat;
+                values.Details.MugHeat = after.Details.MugHeat;
+            }
             return change;
         }
 
@@ -412,6 +428,8 @@ namespace SailwindCoop.Net
                 target.Details.FuelStoveId = Values.Details.FuelStoveId;
             if (Has(ItemOperationFields.TotemSpent))
                 target.Details.TotemSpent = Values.Details.TotemSpent;
+            if (Has(ItemOperationFields.MugHeat))
+                target.Details.MugHeat = Values.Details.MugHeat;
             if (Has(ItemOperationFields.SoupDrink) && target.Details.Water > 0f)
             {
                 var soup = target.Details;
