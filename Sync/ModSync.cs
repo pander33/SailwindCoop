@@ -601,14 +601,23 @@ namespace SailwindCoop.Sync
                 }
                 if (!localPresent) return "This world requires the host's " + mod.Name + " package. Install it and restart.";
                 if ((LocalFeatures & mod.Feature) == 0) return "The local " + mod.Name + " co-op adapter did not start. Check the installed version and game log.";
-                if (!hostReady || !string.Equals(hostBuild, BuildSignature(local), StringComparison.Ordinal))
-                    return "The host and guest need matching " + mod.Name + " plugin builds. Install the host's package and restart.";
                 foreach (var diff in diffs)
                 {
                     if (diff.Kind != ModDiffKind.Same && Array.Exists(diff.Entry.Plugins,
                         plugin => string.Equals(plugin.Guid, mod.Guid, StringComparison.OrdinalIgnoreCase)))
-                        return "The host and guest need matching " + mod.Name + " packages. Install the host's package and restart.";
+                        return string.IsNullOrEmpty(diff.Detail)
+                            ? "The host and guest need matching " + mod.Name + " packages. Install the host's package and restart."
+                            : "The host and guest need matching " + mod.Name + " packages (" + diff.Detail + "). Install the host's package and restart.";
                 }
+                string localBuild;
+                try { localBuild = BuildSignature(local); }
+                catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException)
+                {
+                    Plugin.Logger.LogWarning("[Mods] Could not verify local " + mod.Name + ": " + e.Message);
+                    return "Could not verify local " + mod.Name + " (" + e.Message + "). Check the installed package and restart.";
+                }
+                if (!hostReady || !string.Equals(hostBuild, localBuild, StringComparison.Ordinal))
+                    return "The host and guest need matching " + mod.Name + " plugin builds. Install the host's package and restart.";
                 if (mod.Feature == ModFeatures.Climate)
                 {
                     string problem = ModCatalog.ClimateSettingsProblem(message.Settings, localSettings);

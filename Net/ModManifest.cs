@@ -16,7 +16,7 @@ namespace SailwindCoop.Net
         public const int MaxTextChars = 128;
         public const int ChunkSize = 16 * 1024;
         public const int HashBytes = 32;
-        public const int MaxSettings = 64;
+        public const int MaxSettings = 192;
     }
 
     /// <summary>The value of one config entry of another mod, as the host's config file holds it.

@@ -50,7 +50,8 @@ namespace SailwindCoop.Net
         // 128: Vittles pour requests, Better Ports dock phase and Dizzy.Clothesline synchronization.
         // 129: host Vittles recipes, per-item Vittles state and Better Stoves oven doors and ladling.
         // 130: KnownRevision on ItemRequest, ActionUnavailable notice, and VittlesPourRequest moved to 166.
-        public const int Version = 130;
+        // 131: BetterPortsDock bidirectional shipyard occupancy, extended VittlesAction cases, soaking-slot CookSlot encoding, and MaxSettings 192.
+        public const int Version = 131;
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;

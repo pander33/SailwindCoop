@@ -601,7 +601,11 @@ namespace SailwindCoop.Net
         public void Deserialize(NetDataReader reader) { Stove = reader.GetInt(); Open = reader.GetBool(); }
     }
 
-    internal enum VittlesAction : byte { Soup, Bottle, Feed, Egg, Grind, Nail, Crate, Baked, Cut, Tip, EmptyCold, OpenJar, DiscardDough }
+    internal enum VittlesAction : byte
+    {
+        Soup, Bottle, Feed, Egg, Grind, Nail, Crate, Baked, Cut, Tip, EmptyCold, OpenJar, DiscardDough,
+        TakeDryBall, TakeSoakedMeat, DiscardBrine
+    }
 
     internal sealed class VittlesActionMsg : INetMessage
     {
@@ -623,7 +627,7 @@ namespace SailwindCoop.Net
         public void Deserialize(NetDataReader reader)
         {
             Action = (VittlesAction)reader.GetByte();
-            if (Action > VittlesAction.DiscardDough) throw new InvalidDataException("Unknown Vittles action.");
+            if (Action > VittlesAction.DiscardBrine) throw new InvalidDataException("Unknown Vittles action.");
             Request = reader.GetUInt();
             Target = reader.GetInt();
             Ingredient = reader.GetInt();

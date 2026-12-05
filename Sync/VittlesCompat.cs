@@ -1,7 +1,9 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
 using BepInEx.Bootstrap;
+using BepInEx.Configuration;
 using HarmonyLib;
 using LiteNetLib;
 using SailwindCoop.Net;
@@ -15,7 +17,8 @@ namespace SailwindCoop.Sync
         private static Type _coop, _mill, _cask, _bowl, _jar, _sack;
         private static MethodInfo _soupClick, _bottleClick, _feed, _egg, _grind, _millTick, _nail, _crateClick;
         private static MethodInfo _sealable, _pointedAt, _takeBaked, _cut, _tip, _emptyCold, _foodKind;
-        private static FieldInfo _millNext;
+        private static MethodInfo _hensOf, _hensLive, _isDoughPot, _doughBalls, _riceDoughPot, _dryBeforePickUp, _soakBeforePickUp;
+        private static FieldInfo _millNext, _eggFrame, _vittlesKey, _pointedAtButton;
         private const int MaxWaiting = 64;
         private const float RetryInterval = 0.1f;
         private const float WaitingTimeoutSeconds = 5f;
@@ -56,17 +59,29 @@ namespace SailwindCoop.Sync
             _feed = Method(hens, "FeedThrough", _coop, typeof(PickupableItem));
             PatchPrefix(harmony, Method(hens, "BeforeClick", typeof(ShipItem), typeof(PickupableItem),
                 typeof(bool).MakeByRefType()), nameof(BeforeFeedClick));
-            _egg = Method(TypeOf("Hens"), "TakeEgg", _coop, typeof(GoPointer));
+            _egg = Method(hens, "TakeEgg", _coop, typeof(GoPointer));
+            _eggFrame = Field(hens, "_eggFrame");
+            _hensOf = Method(hens, "Of", typeof(Component));
+            _hensLive = Method(hens, "Live", _flockRecord.RecordType);
+            _vittlesKey = Field(TypeOf("VittlesPlugin"), "VittlesKey");
+            _pointedAtButton = Field(typeof(GoPointer), "pointedAtButton");
             var millType = TypeOf("Mill");
             _grind = Method(millType, "Grind", _mill, typeof(ShipItem));
             _millTick = Method(millType, "Tick");
             _millNext = Field(millType, "_next");
-            _nail = Method(TypeOf("SaltMeat"), "BeforeNailItem", typeof(ShipItemHammer), typeof(ShipItem));
-            _crateClick = Method(TypeOf("SaltMeat"), "BeforeItemClick", typeof(ShipItem),
+            var saltMeat = TypeOf("SaltMeat");
+            _nail = Method(saltMeat, "BeforeNailItem", typeof(ShipItemHammer), typeof(ShipItem));
+            _crateClick = Method(saltMeat, "BeforeItemClick", typeof(ShipItem),
                 typeof(PickupableItem), typeof(bool).MakeByRefType());
-            _sealable = Method(TypeOf("SaltMeat"), "SealableCrate", typeof(ShipItemCrate),
+            _sealable = Method(saltMeat, "SealableCrate", typeof(ShipItemCrate),
                 typeof(System.Collections.Generic.List<ShipItemFood>).MakeByRefType(), typeof(string).MakeByRefType());
+            _soakBeforePickUp = Method(saltMeat, "BeforePickUp", typeof(GoPointer), typeof(PickupableItem), typeof(bool));
             _pointedAt = Method(TypeOf("Patches"), "PointedAt", typeof(GoPointer), typeof(PickupableItem));
+            var dry = TypeOf("Dry");
+            _isDoughPot = Method(dry, "IsDoughPot", typeof(ShipItemSoup));
+            _doughBalls = Method(dry, "Balls", typeof(ShipItemSoup));
+            _riceDoughPot = Method(dry, "RiceDoughPot", typeof(ShipItemSoup));
+            _dryBeforePickUp = Method(dry, "BeforePickUp", typeof(GoPointer), typeof(PickupableItem), typeof(bool));
             var skillet = TypeOf("SkilletItem");
             _takeBaked = Method(TypeOf("Bake"), "TakePiece", skillet, typeof(Vector3));
             _tip = Method(skillet, "TipOut");
@@ -74,6 +89,11 @@ namespace SailwindCoop.Sync
             _emptyCold = Method(TypeOf("ColdPot"), "Empty", typeof(ShipItemSoup));
             _foodKind = Method(assembly.GetType("SailwindProvisions.Provisions", throwOnError: true),
                 "FoodKindOf", typeof(GameObject));
+            PatchPrefix(harmony, _pointedAt, nameof(BeforePointedAt));
+            PatchPrefix(harmony, Method(hens, "AfterMainButtonDown", typeof(GoPointer), typeof(bool).MakeByRefType()),
+                nameof(BeforeMainButtonEgg));
+            PatchPrefix(harmony, _dryBeforePickUp, nameof(BeforeDryPickup));
+            PatchPrefix(harmony, _soakBeforePickUp, nameof(BeforeSoakPickup));
             PatchPrefix(harmony, _cut, nameof(BeforeCut));
             PatchPrefix(harmony, _tip, nameof(BeforeTip));
             PatchPrefix(harmony, _emptyCold, nameof(BeforeEmptyCold));
@@ -86,11 +106,15 @@ namespace SailwindCoop.Sync
             PatchPrefix(harmony, _grind, nameof(BeforeGrind));
             PatchPrefix(harmony, _nail, nameof(BeforeNail));
             PatchPrefix(harmony, _crateClick, nameof(BeforeCrateClick));
-            PatchPrefix(harmony, Method(TypeOf("SaltMeat"), "BeforeHammerAlt", typeof(ShipItemHammer)), nameof(BeforeHammerAlt));
+            PatchPrefix(harmony, Method(saltMeat, "BeforeHammerAlt", typeof(ShipItemHammer)), nameof(BeforeHammerAlt));
             PatchTransition(harmony, Method(TypeOf("Jars"), "BeforeDrink", typeof(ShipItemBottle)),
                 nameof(BeforeOpenJar), nameof(AfterOpenJar));
-            PatchTransition(harmony, Method(TypeOf("Dry"), "OnAlt", typeof(ShipItemSoup)),
+            PatchTransition(harmony, Method(dry, "OnAlt", typeof(ShipItemSoup)),
                 nameof(BeforeDoughAlt), nameof(AfterDoughAlt));
+            PatchTransition(harmony, Method(dry, "NotDoughSpill", typeof(ShipItemSoup), typeof(bool)),
+                nameof(BeforeDoughSpill), nameof(AfterDoughSpill));
+            PatchTransition(harmony, Method(saltMeat, "PotAlt", typeof(ShipItemSoup)),
+                nameof(BeforeBrineAlt), nameof(AfterBrineAlt));
             PatchPrefix(harmony, Method(TypeOf("VittlesPlugin"), "HandOver", typeof(GoPointer), typeof(ShipItem)),
                 nameof(BeforeHandOver));
             PatchPrefix(harmony, Method(typeof(CookableFoodSoup), "Cook", typeof(float), typeof(bool)), nameof(BeforeCook));
@@ -172,6 +196,80 @@ namespace SailwindCoop.Sync
 
         private static bool VittlesVessel(ShipItem item) => item != null &&
             (item.GetComponent(_bowl) != null || item.GetComponent(_jar) != null || item.GetComponent(_sack) != null);
+
+        private static bool VittlesKeyHeld()
+            => _vittlesKey?.GetValue(null) is ConfigEntry<KeyCode> entry && entry.Value != KeyCode.None && Input.GetKey(entry.Value);
+
+        private static bool BeforePointedAt(ref bool __result)
+        {
+            if (!_replaying) return true;
+            __result = true;
+            return false;
+        }
+
+        private static bool BeforeMainButtonEgg(GoPointer __0, ref bool __1)
+        {
+            if (!Ready || !Guest || !__1 || __0 == null || __0.GetHeldItem() != null || VittlesKeyHeld()) return true;
+            try
+            {
+                var button = _pointedAtButton.GetValue(__0) as GoPointerButton;
+                var coop = button != null ? button.GetComponent(_coop) : null;
+                var ship = coop != null ? coop.GetComponent<ShipItem>() : null;
+                if (ship == null || !ship.sold) return true;
+                var flock = _hensOf.Invoke(null, new object[] { coop });
+                _hensLive.Invoke(null, new object[] { flock });
+                if ((float)_flockEggs.GetValue(flock) < 1f) return true;
+                if (Forward(VittlesAction.Egg, ship, null)) return true;
+                __1 = false;
+                return false;
+            }
+            catch (Exception error) { Warn(error); return true; }
+        }
+
+        private static bool BeforeDryPickup(GoPointer __0, PickupableItem __1, bool __2, ref bool __result)
+        {
+            if (!Ready || !Guest || _replaying || !__2 || !(__1 is ShipItemSoup pot) ||
+                !pot.sold || pot.held != null || pot.GetComponent(_skillet) != null) return true;
+            try
+            {
+                if (!((bool)_pointedAt.Invoke(null, new object[] { __0, pot }))) return true;
+                bool doughReady = (bool)_isDoughPot.Invoke(null, new object[] { pot }) &&
+                    (int)_doughBalls.Invoke(null, new object[] { pot }) >= 1;
+                bool riceReady = !doughReady && (bool)_riceDoughPot.Invoke(null, new object[] { pot }) &&
+                    pot.GetComponent<CookableFood>()?.GetCurrentCookTrigger() == null;
+                if (!doughReady && !riceReady) return true;
+                if (Forward(VittlesAction.TakeDryBall, pot, null)) return true;
+                __result = false;
+                return false;
+            }
+            catch (Exception error) { Warn(error); return true; }
+        }
+
+        private static bool BeforeSoakPickup(GoPointer __0, PickupableItem __1, bool __2, ref bool __result)
+        {
+            if (!Ready || !Guest || _replaying || !__2 || !(__1 is ShipItemSoup pot) ||
+                !pot.sold || pot.held != null) return true;
+            try
+            {
+                if (!((bool)_pointedAt.Invoke(null, new object[] { __0, pot })) || !HasSoakingMeat(pot)) return true;
+                if (Forward(VittlesAction.TakeSoakedMeat, pot, null)) return true;
+                __result = false;
+                return false;
+            }
+            catch (Exception error) { Warn(error); return true; }
+        }
+
+        private static bool HasSoakingMeat(ShipItemSoup pot)
+        {
+            if (!(_soakPlaces.Invoke(null, new object[] { pot, false }) is IList list)) return false;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i] is StoveCookTrigger slot && slot.currentFood != null &&
+                    slot.currentFood.GetComponent<ShipItemFood>() != null)
+                    return true;
+            }
+            return false;
+        }
 
         private static bool BeforeBakePickup(GoPointer __0, PickupableItem __1, bool __2, ref bool __result)
         {
@@ -256,6 +354,52 @@ namespace SailwindCoop.Sync
             catch (Exception error) { Warn(error); }
         }
 
+        private static void BeforeDoughSpill(ShipItemSoup __0, bool __1, out byte __state)
+        {
+            __state = 0;
+            if (!Ready || !Guest || !__1 || __0 == null || !__0.sold) return;
+            try
+            {
+                if (_flourRecord.Store.Contains(Id(__0))) __state = 1;
+                else if ((bool)_riceDoughPot.Invoke(null, new object[] { __0 })) __state = 2;
+            }
+            catch (Exception error) { Warn(error); }
+        }
+
+        private static void AfterDoughSpill(ShipItemSoup __0, byte __state)
+        {
+            if (__state == 0 || __0 == null) return;
+            try
+            {
+                if (__state == 1 && !_flourRecord.Store.Contains(Id(__0))) Forward(VittlesAction.DiscardDough, __0, null);
+                else if (__state == 2 && __0.currentWater <= 0.001f) Forward(VittlesAction.EmptyCold, __0, null);
+            }
+            catch (Exception error) { Warn(error); }
+        }
+
+        private static void BeforeBrineAlt(ShipItemSoup __0, out bool __state)
+        {
+            __state = false;
+            if (!Ready || !Guest || __0 == null) return;
+            try { __state = HasBrine(__0); }
+            catch (Exception error) { Warn(error); }
+        }
+
+        private static void AfterBrineAlt(ShipItemSoup __0, bool __state)
+        {
+            if (!__state || __0 == null) return;
+            try { if (!HasBrine(__0)) Forward(VittlesAction.DiscardBrine, __0, null); }
+            catch (Exception error) { Warn(error); }
+        }
+
+        private static bool HasBrine(ShipItem pot)
+        {
+            int id = Id(pot);
+            if (id == 0) return false;
+            if (_brineRecord.Flags != null) return _brineRecord.Flags.Contains(id);
+            return _brineRecord.Store != null && _brineRecord.Store.Contains(id) && (bool)_brineRecord.Store[id];
+        }
+
         private static bool HasVittlesCask(ShipItem item)
         {
             // The component is attached to every native Vittles cask variant.
@@ -285,8 +429,9 @@ namespace SailwindCoop.Sync
                 if (items == null) return true;
                 bool targetShared = items.IsRemoteSimulationItem(target);
                 bool ingredientShared = ingredient != null && items.IsRemoteSimulationItem(ingredient);
-                                bool creates = action == VittlesAction.Grind || action == VittlesAction.Egg ||
-                    action == VittlesAction.Baked || action == VittlesAction.Tip || action == VittlesAction.Cut;
+                bool creates = action == VittlesAction.Grind || action == VittlesAction.Egg ||
+                    action == VittlesAction.Baked || action == VittlesAction.Tip || action == VittlesAction.Cut ||
+                    action == VittlesAction.TakeDryBall;
                 if (!targetShared && !ingredientShared && !creates) return true;
                 if (!targetShared || (ingredient != null && !ingredientShared))
                 {
@@ -421,9 +566,9 @@ namespace SailwindCoop.Sync
                 }
                 bool creates = msg.Action == VittlesAction.Egg || msg.Action == VittlesAction.Grind ||
                     msg.Action == VittlesAction.Nail || msg.Action == VittlesAction.Crate || msg.Action == VittlesAction.Baked ||
-                    msg.Action == VittlesAction.Cut || msg.Action == VittlesAction.Tip;
+                    msg.Action == VittlesAction.Cut || msg.Action == VittlesAction.Tip || msg.Action == VittlesAction.TakeDryBall;
                 bool manyItems = msg.Action == VittlesAction.Grind || msg.Action == VittlesAction.Crate ||
-                    msg.Action == VittlesAction.Nail || msg.Action == VittlesAction.Tip;
+                    msg.Action == VittlesAction.Nail || msg.Action == VittlesAction.Tip || msg.Action == VittlesAction.TakeSoakedMeat;
                 using (var operation = ItemOperationCapture.Begin("Vittles " + msg.Action, creates, true,
                     manyItems ? null : target, ingredient, requiresTarget: !manyItems))
                 {
@@ -448,7 +593,14 @@ namespace SailwindCoop.Sync
                                     break;
                                 case VittlesAction.Feed: _feed.Invoke(null, new object[] { coop, ingredient }); break;
                                 case VittlesAction.Egg:
+                                    _eggFrame.SetValue(null, -1);
                                     _egg.Invoke(null, new object[] { coop, UnityEngine.Object.FindObjectOfType<GoPointer>() });
+                                    break;
+                                case VittlesAction.TakeDryBall when target is ShipItemSoup:
+                                    _dryBeforePickUp.Invoke(null, new object[] { null, target, true });
+                                    break;
+                                case VittlesAction.TakeSoakedMeat when target is ShipItemSoup:
+                                    _soakBeforePickUp.Invoke(null, new object[] { null, target, true });
                                     break;
                                 case VittlesAction.Grind: _grind.Invoke(null, new object[] { mill, target }); break;
                                 case VittlesAction.Cut when ingredient is ShipItemKnife:
@@ -469,6 +621,19 @@ namespace SailwindCoop.Sync
                                         _flourRecord.Store.Remove(Id(target));
                                         doughPot.currentWater = 0f;
                                         target.UpdateLookText();
+                                        try { target.itemRigidbodyC?.UpdateMass(); }
+                                        catch (NullReferenceException) { }
+                                    }
+                                    break;
+                                case VittlesAction.DiscardBrine when target is ShipItemSoup brinePot:
+                                    if (HasBrine(target))
+                                    {
+                                        _brineRecord.Flags?.Remove(Id(target));
+                                        _brineRecord.Store?.Remove(Id(target));
+                                        brinePot.currentWater = 0f;
+                                        target.UpdateLookText();
+                                        try { target.itemRigidbodyC?.UpdateMass(); }
+                                        catch (NullReferenceException) { }
                                     }
                                     break;
                                 case VittlesAction.EmptyCold when target is ShipItemSoup:

@@ -556,6 +556,7 @@ namespace SailwindCoop.Sync
             ItemOperationRequestMsg request, List<ItemStateMsg> changed)
         {
             var item = entry.Item;
+            float previousWater = item is ShipItemSoup prevSoup ? prevSoup.currentWater : 0f;
             var state = BuildState(entry, _net.Clock.ServerTick);
             change.Merge(state);
             if (change.SaltTargetId != 0)
@@ -601,6 +602,7 @@ namespace SailwindCoop.Sync
                 ItemOperationFields.Sold | ItemOperationFields.Nailed))
                 ApplyScalarState(item, state.Amount, state.Health, state.Sold, state.Nailed);
             if (change.Has(ItemOperationChange.DetailsFields)) ItemComponents.ApplyOperation(item, state.Details, change);
+            VittlesCompat.SyncHostOperationChange(item, previousWater, change);
             if (change.Has(ItemOperationFields.Crate))
             {
                 CancelCrateRequest(entry.InstanceId);

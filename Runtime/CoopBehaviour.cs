@@ -476,6 +476,7 @@ namespace SailwindCoop.Runtime
                 Sleep.ClearRemoteActor(netId);
                 Wallet.ClearRemoteActor(netId);
                 BoatAuthority.Instance?.ClearActor(netId);
+                BetterPortsDockSync.ClearRemoteActor(netId);
                 LeopardCompat.ClearRemoteActor(netId);
                 Mods.ClearRemoteActor(netId);
                 CrewMusic.ClearRemoteActor(netId);
@@ -1063,7 +1064,7 @@ namespace SailwindCoop.Runtime
                 case MsgType.ClotheslineState:
                     ClotheslineCompat.OnState((ClotheslineStateMsg)msg); break;
                 case MsgType.BetterPortsDock:
-                    BetterPortsDockSync.OnRemote((BetterPortsDockMsg)msg); break;
+                    BetterPortsDockSync.OnRemote((BetterPortsDockMsg)msg, fromPeer); break;
                 case MsgType.OvenDoorRequest:
                     BetterStovesDoorCompat.OnRequest((OvenDoorRequestMsg)msg, fromPeer); break;
                 case MsgType.VittlesAction:

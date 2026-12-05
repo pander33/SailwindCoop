@@ -1640,7 +1640,8 @@ namespace SailwindCoop.Sync
             bool ownReport = msg.RequestId != 0 && msg.Requester == _net.MyNetId && msg.RequestId == e.HolderReport &&
                 LocalHand(e.Item) && !HasUnfinishedOperationResult(e.InstanceId);
             if (operationResult && !locallyHeld && msg.HolderNetId == 0 &&
-                msg.Details.CookSlot == ItemComponents.VittlesPanSlot && LocalHand(e.Item))
+                (msg.Details.CookSlot == ItemComponents.VittlesPanSlot || msg.Details.CookSlot <= ItemComponents.VittlesSoakSlotBase) &&
+                LocalHand(e.Item))
                 e.Item.held.DropItem();
             if (ownReport) ApplyWorldOwned(e.Item, msg.Details);
             else

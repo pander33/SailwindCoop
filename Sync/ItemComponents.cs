@@ -17,6 +17,7 @@ namespace SailwindCoop.Sync
         private static int _stoveLookupFrame = -1;
         private static float _nextBindingRetry;
         internal const int VittlesPanSlot = -2;
+        internal const int VittlesSoakSlotBase = -10;
 
         internal static void Clear()
         {
@@ -145,6 +146,8 @@ namespace SailwindCoop.Sync
                 { state.CookStoveId = Id(slot.stove); state.CookSlot = Array.IndexOf(slot.stove.slots, slot); }
                 else if (VittlesCompat.PanId(slot) is int pan && pan != 0)
                 { state.CookStoveId = pan; state.CookSlot = VittlesPanSlot; }
+                else if (VittlesCompat.TryGetSoakSlot(slot, out int soakPot, out int soakIndex))
+                { state.CookStoveId = soakPot; state.CookSlot = VittlesSoakSlotBase - soakIndex; }
             }
             if (item is ShipItemSoup soup)
             {
@@ -303,6 +306,7 @@ namespace SailwindCoop.Sync
         internal static StoveCookTrigger FindCookSlot(int id, int slot)
         {
             if (slot == VittlesPanSlot) return VittlesCompat.FindPan(id);
+            if (slot <= VittlesSoakSlotBase) return VittlesCompat.FindSoakSlot(id, VittlesSoakSlotBase - slot);
             var stove = FindStove(id);
             return stove != null && stove.slots != null && slot >= 0 && slot < stove.slots.Length
                 ? stove.slots[slot] : null;
@@ -322,7 +326,11 @@ namespace SailwindCoop.Sync
             if (stoveId != 0 && target == null) return false;
             if (previous != null && previous.currentFood == cook) previous.currentFood = null;
             Set(cook, "currentTrigger", target);
-            if (target != null) target.currentFood = cook;
+            if (target != null)
+            {
+                target.currentFood = cook;
+                if (slotIndex <= VittlesSoakSlotBase) VittlesCompat.StandInSoakSlot(target, item, stoveId);
+            }
             var body = item.GetItemRigidbody();
             if (body != null) { body.inStove = target != null; body.disableCol = target != null; if (target != null) body.attached = true; }
             return true;

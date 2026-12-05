@@ -293,6 +293,9 @@ namespace ProtocolSmoke
                 new VittlesActionMsg { Action = VittlesAction.Grind, Request = 41, Target = 103,
                     Mill = new UnityEngine.Vector3(10, 4, -20) },
                 new VittlesActionMsg { Action = VittlesAction.Cut, Request = 42, Target = 103, Ingredient = 104 },
+                new VittlesActionMsg { Action = VittlesAction.TakeDryBall, Request = 44, Target = 105 },
+                new VittlesActionMsg { Action = VittlesAction.TakeSoakedMeat, Request = 45, Target = 105 },
+                new VittlesActionMsg { Action = VittlesAction.DiscardBrine, Request = 46, Target = 105 },
                 new VittlesPourRequestMsg { RequestId = 43, PotId = 106, MugId = 107, Ladle = true },
                 new OvenDoorRequestMsg { Stove = 102, Open = true },
                 new ItemStateMsg { Details = new ItemDetails { Vittles = new byte[] { 1, 0, 0, 0, 19, 255 }, OvenDoor = 2 } },
@@ -509,6 +512,14 @@ namespace ProtocolSmoke
             var writer = Protocol.Write(invalid);
             if (Protocol.ReadBody(invalid.Type, new NetDataReader(writer.Data, 1, writer.Length)) != null)
                 failures.Add("ItemOperationChange: accepted an unknown field bit");
+
+            var badVittles = new NetDataWriter();
+            badVittles.Put((byte)(VittlesAction.DiscardBrine + 1));
+            badVittles.Put(1u);
+            badVittles.Put(2);
+            badVittles.Put(0);
+            if (Protocol.ReadBody(MsgType.VittlesAction, new NetDataReader(badVittles.Data, 0, badVittles.Length)) != null)
+                failures.Add("VittlesActionMsg: accepted an unknown action");
         }
 
         private static void TestCargoTradeJournal(List<string> failures)

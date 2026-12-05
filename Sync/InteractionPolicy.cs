@@ -73,6 +73,14 @@ namespace SailwindCoop.Sync
                 // HMS Leopard custom ship/cutter buttons: handled by LeopardCompat.
                 "LeopardBellInteract", "CannonController", "CarriageController",
                 "CutterController", "CutterRopeController", "OarController",
+                // Better Stoves custom doors and parts: handled by BetterStovesDoorCompat / item placement.
+                "HearthDoorLeaf", "HearthOvenDoor", "HearthOvenMouth", "GRPart",
+                // Vittles local UI and dedicated-sync buttons: handled locally or via VittlesCompat.
+                "VittlesButton", "CoopHatch", "MillButton",
+                // Dizzy.Clothesline clotheslines: handled via ClotheslineCompat.
+                "ClotheslineLine",
+                // Better Ports ladders: local player climb only.
+                "PortLadder",
             };
 
         // PickupableItems that are actually shared ship mechanisms handled by a dedicated sync
@@ -82,6 +90,7 @@ namespace SailwindCoop.Sync
             new System.Collections.Generic.HashSet<string>();
 
         internal static bool IsHostOnlyType(string typeName) => HostOnly.Contains(typeName);
+        internal static bool IsLocalTypeName(string typeName) => !string.IsNullOrEmpty(typeName) && Local.Contains(typeName);
         internal static bool IsSleepInput(GoPointerButton button) => button is GPButtonBed ||
             button is GPButtonTavernSleep || button is GPButtonOnsenEntrance || button is ShipItemBed;
 

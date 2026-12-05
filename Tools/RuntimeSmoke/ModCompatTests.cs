@@ -198,7 +198,94 @@ internal static class ModCompatTests
                 var clearActor = items.Methods.FirstOrDefault(m => m.Name == "ClearRemoteActor");
                 assert(clearActor != null && Calls(clearActor, "ForgetActor"),
                     "ClearRemoteActor does not drop waiting Vittles/BetterStoves actions on disconnect");
+
+                var applyOp = items.Methods.FirstOrDefault(m => m.Name == "ApplyOperationChange");
+                assert(applyOp != null && Calls(applyOp, "SyncHostOperationChange"),
+                    "ApplyOperationChange does not update Vittles bowl/jar/mug-drink state on host");
+
+                var behaviour = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
+                var dock = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.BetterPortsDockSync");
+                assert(behaviour != null && dock != null, "missing CoopBehaviour or BetterPortsDockSync");
+                bool callsDockClear = behaviour.NestedTypes
+                    .SelectMany(nt => nt.Methods)
+                    .Concat(behaviour.Methods)
+                    .Any(m => m.HasBody && Calls(m, "ClearRemoteActor") &&
+                        m.Body.Instructions.Any(i => i.Operand is Mono.Cecil.MethodReference r &&
+                            r.DeclaringType.FullName == "SailwindCoop.Sync.BetterPortsDockSync" && r.Name == "ClearRemoteActor"));
+                assert(callsDockClear, "CoopBehaviour does not clear BetterPorts dock state on actor disconnect");
             }
+        });
+
+        test("custom mod GoPointerButton subclasses stay local in InteractionPolicy", () =>
+        {
+            string pluginPath = ItemReliabilityTests.PluginPath();
+            using (var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(pluginPath))
+            {
+                var policy = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.InteractionPolicy");
+                var cctor = policy?.Methods.FirstOrDefault(m => m.Name == ".cctor");
+                assert(policy != null && cctor != null, "missing InteractionPolicy type initializer");
+                var strings = new HashSet<string>(cctor.Body.Instructions
+                    .Where(i => i.Operand is string)
+                    .Select(i => (string)i.Operand), StringComparer.Ordinal);
+                foreach (string name in new[]
+                {
+                    "HearthDoorLeaf", "HearthOvenDoor", "HearthOvenMouth", "GRPart",
+                    "VittlesButton", "CoopHatch", "MillButton",
+                    "ClotheslineLine", "PortLadder", "TarpKnot"
+                })
+                    assert(strings.Contains(name), "custom button " + name + " missing from InteractionPolicy.Local");
+            }
+        });
+
+        test("fixed-folder package checks cover multi-bundle ports and sail packs", () =>
+        {
+            assert(ModCatalog.TryFixedFolderPackage(ModCatalog.ShatteredSeasGuid, out string f1, out string[] b1) &&
+                f1 == "ShatteredSeasExpansion" && b1.SequenceEqual(new[] { "Veil Piercer" }), "ShatteredSeas mapping");
+            assert(ModCatalog.TryFixedFolderPackage(ModCatalog.ShatteredSeasSmallGuid, out string f2, out string[] b2) &&
+                f2 == "Shattered Seas Small" && b2.SequenceEqual(new[] { "shroud small" }), "ShatteredSeasSmall mapping");
+            assert(ModCatalog.TryFixedFolderPackage(ModCatalog.BetterPortsGuid, out string f3, out string[] b3) &&
+                f3 == "Better Ports" && b3.SequenceEqual(new[] { "betterports", "betterportsscenery" }), "BetterPorts multi-bundle mapping");
+            assert(ModCatalog.TryFixedFolderPackage(ModCatalog.GaffPackGuid, out string f4, out string[] b4) &&
+                f4 == "Crystal Isles Sail Pack" && b4.SequenceEqual(new[] { "s_topsail_gaff_135" }), "GaffPack mapping");
+
+            string root = Path.Combine(Path.GetTempPath(), "SailwindCoopFixedFolder-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string portsDir = Directory.CreateDirectory(Path.Combine(root, "Better Ports")).FullName;
+                File.WriteAllText(Path.Combine(portsDir, "BetterPorts.dll"), "dll");
+                File.WriteAllText(Path.Combine(portsDir, "betterports"), "bundle1");
+                File.WriteAllText(Path.Combine(portsDir, "betterportsscenery"), "bundle2");
+                var portPlugin = new LoadedPlugin { Guid = ModCatalog.BetterPortsGuid, Version = "1.0.1",
+                    Location = Path.Combine(portsDir, "BetterPorts.dll") };
+                var entry = ModCatalog.Build(root, new[] { portPlugin }, Array.Empty<string>(), null).Single();
+                assert(ModCatalog.FixedFolderProblem(entry, null) == null, "valid Better Ports package failed check");
+
+                string guestDir = Directory.CreateDirectory(Path.Combine(root, "guest")).FullName;
+                string guestRenamed = Directory.CreateDirectory(Path.Combine(guestDir, "Better Ports")).FullName;
+                File.WriteAllText(Path.Combine(guestRenamed, "BetterPorts.dll"), "dll");
+                File.WriteAllText(Path.Combine(guestRenamed, "betterports"), "bundle1");
+                var guestPlugin = new LoadedPlugin { Guid = ModCatalog.BetterPortsGuid, Version = "1.0.1",
+                    Location = Path.Combine(guestRenamed, "BetterPorts.dll") };
+                var missingSecond = ModCatalog.Compare(new[] { entry }, guestDir, new[] { guestPlugin }).Single();
+                assert(missingSecond.Kind == ModDiffKind.Different && missingSecond.Detail.Contains("betterportsscenery"),
+                    "missing second Better Ports bundle was not reported");
+                assert(ModCatalog.FixedFolderProblem(entry, guestDir).Contains("occupied"),
+                    "occupied Better Ports fixed folder was not blocked");
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            }
+        });
+
+        test("SimulationSettings covers Vittles and Dizzy.Clothesline shared config rules", () =>
+        {
+            int vittlesCount = ModCatalog.SimulationSettings.Count(r => r.Guid == ModCatalog.VittlesGuid);
+            int clotheslineCount = ModCatalog.SimulationSettings.Count(r => r.Guid == ModCatalog.ClotheslineGuid);
+            assert(vittlesCount == 10, "expected 10 Vittles SimulationSettings rules, got " + vittlesCount);
+            assert(clotheslineCount == 4, "expected 4 Clothesline SimulationSettings rules, got " + clotheslineCount);
+            assert(ModCatalog.SimulationSettings.Length + 16 <= ModLimits.MaxSettings,
+                "ModLimits.MaxSettings cannot hold all SimulationSettings and build signatures");
         });
     }
 

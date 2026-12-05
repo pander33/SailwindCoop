@@ -29,8 +29,12 @@ namespace SailwindCoop.Sync
         }
 
         private static StateRecord[] _records;
+        private static Type _skillet;
         private static FieldInfo _nativeVersion, _panTrigger, _bakeProgress, _bakeKinds, _jarSealed;
-        private static StateRecord _bakeRecord, _jarRecord, _flourRecord;
+        private static FieldInfo _flockEggs, _sealedFood;
+        private static StateRecord _bakeRecord, _jarRecord, _flourRecord, _flockRecord, _sealedRecord, _brineRecord;
+        private static MethodInfo _soakPlaces, _standSoak, _protoOfSealed, _plural, _cratesKindIn, _cratesFit;
+        private static MethodInfo _mindClear, _mindScaleDrinks, _mindClearDrinks, _jarsForget, _jarRefresh, _bowlReset;
 
         private static void BindState(Assembly assembly)
         {
@@ -50,12 +54,27 @@ namespace SailwindCoop.Sync
                     Fields = fields.Select(key => Field(record, key)).ToArray() };
             }
 
-            _panTrigger = Field(TypeOf("SkilletItem"), "pan");
+            _skillet = TypeOf("SkilletItem");
+            _panTrigger = Field(_skillet, "pan");
             _nativeVersion = Field(TypeOf("MindVittles"), "Version");
             var bakeLoad = assembly.GetType("Vittles.Bake+Load", throwOnError: true);
             _bakeProgress = Field(bakeLoad, "progress");
             _bakeKinds = Field(bakeLoad, "kinds");
             _jarSealed = Field(assembly.GetType("Vittles.Jars+Content", throwOnError: true), "sealedJar");
+            var saltMeat = TypeOf("SaltMeat");
+            _soakPlaces = Method(saltMeat, "SoakPlaces", typeof(ShipItemSoup), typeof(bool));
+            _standSoak = Method(saltMeat, "Stand", typeof(StoveCookTrigger), typeof(ShipItemFood), typeof(ShipItemSoup));
+            _plural = Method(saltMeat, "Plural", typeof(string));
+            var crates = TypeOf("Crates");
+            _cratesKindIn = Method(crates, "KindIn", typeof(ShipItem));
+            _cratesFit = Method(crates, "Fit", typeof(GameObject), typeof(int), typeof(int));
+            var mind = TypeOf("MindVittles");
+            _mindClear = Method(mind, "Clear", typeof(Component));
+            _mindScaleDrinks = Method(mind, "ScaleDrinks", typeof(Component), typeof(float));
+            _mindClearDrinks = Method(mind, "ClearDrinks", typeof(Component));
+            _jarsForget = Method(TypeOf("Jars"), "Forget", typeof(Component));
+            _jarRefresh = Method(_jar, "Refresh");
+            _bowlReset = Method(_bowl, "Reset");
             _records = new[]
             {
                 Record("SkilletItem", "overcook", "kind0", "kind1", "kind2", "_kindE"),
@@ -68,12 +87,15 @@ namespace SailwindCoop.Sync
                 _flourRecord = Store("Dry", "_flour"), Store("Dry", "_onlyRice"),
                 _bakeRecord = Store("Bake", "_loads", "kinds", "salted", "progress"),
                 _jarRecord = Store("Jars", "_c", "food", "vit", "prot", "salt", "spoil", "hours", "heat", "soup", "sealedJar", "method"),
-                Store("Hens", "_flocks", "portions", "eggs", "lastDay", "fedUntil"),
+                _flockRecord = Store("Hens", "_flocks", "portions", "eggs", "lastDay", "fedUntil"),
                 Store("SaltMeat", "_casks", "closed", "openDays"),
-                Store("SaltMeat", "_sealed", "day", "spoil", "dried", "how", "kind", "food"),
+                _sealedRecord = Store("SaltMeat", "_sealed", "day", "spoil", "dried", "how", "kind", "food"),
                 Store("SaltMeat", "_clocks", "state", "hours", "packedDay"),
-                Store("SaltMeat", "_brine"),
+                _brineRecord = Store("SaltMeat", "_brine"),
             };
+            _flockEggs = Field(_flockRecord.RecordType, "eggs");
+            _sealedFood = Field(_sealedRecord.RecordType, "food");
+            _protoOfSealed = Method(saltMeat, "ProtoOf", _sealedRecord.RecordType);
         }
 
         private static bool JarSealed(ShipItem item)
@@ -101,6 +123,111 @@ namespace SailwindCoop.Sync
             if (!Ready || id == 0) return null;
             var skillet = ItemSync.Instance?.FindByInstanceId(id)?.GetComponent(_panTrigger.DeclaringType);
             return skillet != null ? (StoveCookTrigger)_panTrigger.GetValue(skillet) : null;
+        }
+
+        internal static bool TryGetSoakSlot(StoveCookTrigger trigger, out int potId, out int slotIndex)
+        {
+            potId = 0;
+            slotIndex = -1;
+            if (!Ready || trigger == null || trigger.stove != null) return false;
+            var pot = trigger.GetComponentInParent<ShipItemSoup>();
+            int id = Id(pot);
+            if (pot == null || id == 0) return false;
+            try
+            {
+                if (!(_soakPlaces.Invoke(null, new object[] { pot, false }) is IList list)) return false;
+                int idx = list.IndexOf(trigger);
+                if (idx < 0) return false;
+                potId = id;
+                slotIndex = idx;
+                return true;
+            }
+            catch (Exception error) { Warn(error); return false; }
+        }
+
+        internal static StoveCookTrigger FindSoakSlot(int potId, int slotIndex)
+        {
+            if (!Ready || potId == 0 || slotIndex < 0 || slotIndex >= 8) return null;
+            var pot = ItemSync.Instance?.FindByInstanceId(potId) as ShipItemSoup;
+            if (pot == null) return null;
+            try
+            {
+                if (!(_soakPlaces.Invoke(null, new object[] { pot, true }) is IList list)) return null;
+                return slotIndex < list.Count ? list[slotIndex] as StoveCookTrigger : null;
+            }
+            catch (Exception error) { Warn(error); return null; }
+        }
+
+        internal static void StandInSoakSlot(StoveCookTrigger trigger, ShipItem item, int potId)
+        {
+            if (!Ready || trigger == null || !(item is ShipItemFood food)) return;
+            var pot = ItemSync.Instance?.FindByInstanceId(potId) as ShipItemSoup;
+            if (pot == null) return;
+            try { _standSoak.Invoke(null, new object[] { trigger, food, pot }); }
+            catch (Exception error) { Warn(error); }
+        }
+
+        internal static void SyncHostOperationChange(ShipItem item, float previousWater, ItemOperationChange change)
+        {
+            if (!Ready || item == null || change == null) return;
+            try
+            {
+                if (item is ShipItemSoup soup && change.Has(ItemOperationFields.SoupDrink))
+                {
+                    float keep = previousWater > 0.0001f ? Mathf.Clamp01(soup.currentWater / previousWater) : 0f;
+                    _mindScaleDrinks.Invoke(null, new object[] { soup, keep });
+                    if (soup.currentWater <= 0.001f && soup.currentEnergy + soup.currentUncookedEnergy <= 0.01f)
+                    {
+                        _mindClear.Invoke(null, new object[] { soup });
+                        _mindClearDrinks.Invoke(null, new object[] { soup });
+                    }
+                    soup.UpdateLookText();
+                    return;
+                }
+                if (item is ShipItemBottle bottle && change.Has(ItemOperationFields.Health | ItemOperationFields.Amount) &&
+                    bottle.health <= 0.001f)
+                {
+                    if (bottle.GetComponent(_jar) is Component jar && jar != null)
+                    {
+                        _jarsForget.Invoke(null, new object[] { bottle });
+                        _jarRefresh.Invoke(jar, null);
+                        bottle.UpdateLookText();
+                    }
+                    else if (bottle.GetComponent(_bowl) is Component bowl && bowl != null)
+                    {
+                        _bowlReset.Invoke(bowl, null);
+                        bottle.UpdateLookText();
+                    }
+                }
+            }
+            catch (Exception error) { Warn(error); }
+        }
+
+        private static void SyncCrateAppearance(ShipItemCrate crate, int id)
+        {
+            var sealedEntry = _sealedRecord.Read(crate, id);
+            if (sealedEntry != null)
+            {
+                var proto = _protoOfSealed.Invoke(null, new object[] { sealedEntry }) as GameObject;
+                if (proto != null) ItemComponents.Set(crate, "containedPrefab", proto);
+                crate.smokedFood = false;
+                string food = _sealedFood.GetValue(sealedEntry) as string ?? "";
+                if (!string.IsNullOrEmpty(food))
+                    crate.name = "crate of " + (string)_plural.Invoke(null, new object[] { food });
+                var protoItem = proto != null ? proto.GetComponent<ShipItem>() : null;
+                if (protoItem != null)
+                    crate.value = Mathf.Max(1, Mathf.Max(1, protoItem.value) * Mathf.Max(1, Mathf.RoundToInt(crate.amount)));
+                return;
+            }
+            int kind = (int)_cratesKindIn.Invoke(null, new object[] { crate });
+            if (kind >= 0)
+            {
+                float amount = crate.amount;
+                float health = crate.health;
+                _cratesFit.Invoke(null, new object[] { crate.gameObject, kind, Mathf.RoundToInt(amount) });
+                crate.amount = amount;
+                crate.health = health;
+            }
         }
 
         internal static byte[] CaptureState(ShipItem item)
@@ -201,6 +328,7 @@ namespace SailwindCoop.Sync
                         for (int j = 0; j < fields.Length; j++) SetField(record.Fields[j], target, fields[j]);
                     }
                     if (changed) _nativeVersion.SetValue(null, unchecked((int)_nativeVersion.GetValue(null) + 1));
+                    if (item is ShipItemCrate crate) SyncCrateAppearance(crate, id);
                 }
             }
             catch (Exception error) { Warn(error); }

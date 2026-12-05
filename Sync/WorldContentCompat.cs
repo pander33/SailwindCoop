@@ -39,15 +39,23 @@ namespace SailwindCoop.Sync
                     return AssetHash("Better Ports", "betterports") + "/" +
                         AssetHash("Better Ports", "betterportsscenery") + "/" + DependencyHash(CustomIslandApiGuid);
                 case BetterStovesCompat.VittlesGuid:
-                    return HexHash(Path.Combine(Path.GetDirectoryName(plugin.Location), "vittles")) + "/" +
+                    string vittlesBundle = Path.Combine(Path.GetDirectoryName(plugin.Location), "vittles");
+                    if (!File.Exists(vittlesBundle))
+                        throw new InvalidDataException("Missing Vittles asset bundle next to Vittles.dll");
+                    return HexHash(vittlesBundle) + "/" +
                         DependencyHash(BetterStovesCompat.Guid);
                 default:
                     return null;
             }
         }
 
-        private static string AssetHash(string folder, string file) =>
-            HexHash(Path.Combine(Paths.PluginPath, folder, file));
+        private static string AssetHash(string folder, string file)
+        {
+            string path = Path.Combine(Paths.PluginPath, folder, file);
+            if (!File.Exists(path))
+                throw new InvalidDataException("Missing asset bundle BepInEx/plugins/" + folder + "/" + file);
+            return HexHash(path);
+        }
 
         private static string DependencyHash(string guid)
         {

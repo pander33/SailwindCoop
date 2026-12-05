@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using BepInEx.Bootstrap;
 using HarmonyLib;
@@ -11,8 +12,11 @@ namespace SailwindCoop.Sync
 {
     internal static class BetterPortsDockSync
     {
+        private static readonly HashSet<uint> _remoteInDock = new HashSet<uint>();
         private static FieldInfo _dryDock;
-        private static bool? _closed;
+        private static bool? _clientSentInDock;
+        private static bool? _remoteClosed;
+        private static bool? _appliedClosed;
         private static float _nextCheck;
         private static GameObject _lastDock;
         private static CoopLog.Repeat _faults;
@@ -34,10 +38,18 @@ namespace SailwindCoop.Sync
 
         internal static void Reset()
         {
-            _closed = null;
+            _remoteInDock.Clear();
+            _clientSentInDock = null;
+            _remoteClosed = null;
+            _appliedClosed = null;
             _lastDock = null;
             _nextCheck = 0f;
             _faults = default;
+        }
+
+        internal static void ClearRemoteActor(uint actor)
+        {
+            if (actor != 0 && _remoteInDock.Remove(actor)) _nextCheck = 0f;
         }
 
         internal static void Tick()
@@ -46,28 +58,52 @@ namespace SailwindCoop.Sync
             _nextCheck = Time.unscaledTime + 0.25f;
             try
             {
-                if (Net.Role == Role.Client && !_closed.HasValue) return;
                 if (!TryDock(out var dock, out var mask, out var left, out var right)) return;
+                bool localInDock = IsLocalInFortDock(dock);
                 if (Net.Role == Role.Host)
                 {
-                    bool closed = mask.gameObject.activeSelf;
-                    if (_lastDock == dock && _closed == closed) return;
+                    bool closed = localInDock || _remoteInDock.Count > 0;
+                    Apply(closed, mask, left, right);
+                    if (_lastDock == dock && _appliedClosed == closed) return;
                     _lastDock = dock;
-                    _closed = closed;
+                    _appliedClosed = closed;
                     Net.SendMod(new BetterPortsDockMsg { Closed = closed }, ModFeatures.BetterPorts,
                         DeliveryMethod.ReliableOrdered);
                     return;
                 }
-                Apply(_closed.Value, mask, left, right);
+                if (Net.Role == Role.Client)
+                {
+                    if ((Net.HostModFeatures & ModFeatures.BetterPorts) != 0 && _clientSentInDock != localInDock)
+                    {
+                        _clientSentInDock = localInDock;
+                        Net.SendMod(new BetterPortsDockMsg { Closed = localInDock }, ModFeatures.BetterPorts,
+                            DeliveryMethod.ReliableOrdered);
+                    }
+                    if (localInDock || _remoteClosed.HasValue)
+                        Apply(localInDock || (_remoteClosed ?? false), mask, left, right);
+                }
             }
             catch (Exception error) { Warn(error); }
         }
 
-        internal static void OnRemote(BetterPortsDockMsg state)
+        internal static void OnRemote(BetterPortsDockMsg state, NetPeer fromPeer)
         {
-            if (!Ready || Net?.Role != Role.Client || (Net.HostModFeatures & ModFeatures.BetterPorts) == 0) return;
-            _closed = state.Closed;
-            _nextCheck = 0f;
+            if (!Ready || Net == null) return;
+            if (Net.Role == Role.Client)
+            {
+                if ((Net.HostModFeatures & ModFeatures.BetterPorts) == 0) return;
+                _remoteClosed = state.Closed;
+                _nextCheck = 0f;
+                return;
+            }
+            if (Net.Role == Role.Host)
+            {
+                if (fromPeer == null || (Net.FeaturesOf(fromPeer) & ModFeatures.BetterPorts) == 0) return;
+                uint actor = Net.PlayerNetIdForPeer(fromPeer);
+                if (actor == 0) return;
+                bool changed = state.Closed ? _remoteInDock.Add(actor) : _remoteInDock.Remove(actor);
+                if (changed) _nextCheck = 0f;
+            }
         }
 
         internal static void ResyncTo(NetPeer peer)
@@ -75,10 +111,20 @@ namespace SailwindCoop.Sync
             if (!Ready || Net?.Role != Role.Host || (Net.FeaturesOf(peer) & ModFeatures.BetterPorts) == 0) return;
             try
             {
-                if (TryDock(out _, out var mask, out _, out _))
-                    peer.Send(new BetterPortsDockMsg { Closed = mask.gameObject.activeSelf }, DeliveryMethod.ReliableOrdered);
+                bool closed = TryDock(out var dock, out _, out _, out _)
+                    ? IsLocalInFortDock(dock) || _remoteInDock.Count > 0
+                    : _appliedClosed ?? false;
+                peer.Send(new BetterPortsDockMsg { Closed = closed }, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception error) { Warn(error); }
+        }
+
+        private static bool IsLocalInFortDock(GameObject dock)
+        {
+            var shipyard = GameState.currentShipyard;
+            if (shipyard == null || dock == null) return false;
+            if (dock.transform.parent != null && shipyard.transform.IsChildOf(dock.transform.parent)) return true;
+            return (shipyard.transform.position - dock.transform.position).sqrMagnitude < 1500f * 1500f;
         }
 
         private static bool TryDock(out GameObject dock, out Transform mask, out Transform left, out Transform right)

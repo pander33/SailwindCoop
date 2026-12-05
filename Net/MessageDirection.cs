@@ -90,7 +90,6 @@ namespace SailwindCoop.Net
                 case MsgType.GameplayNotice:
                 case MsgType.HatchSnapshot:
                 case MsgType.ItemOperationResult:
-                case MsgType.BetterPortsDock:
                 case MsgType.SoupMugState:
                 case MsgType.ClotheslineState:
                 case MsgType.MooringCarryState:
@@ -151,6 +150,7 @@ namespace SailwindCoop.Net
                 case MsgType.SailPaint:
                 case MsgType.PlayerSound:
                 case MsgType.ChartCursor:
+                case MsgType.BetterPortsDock:
                     return MsgFlow.Both;
 
                 default:
