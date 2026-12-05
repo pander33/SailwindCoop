@@ -627,7 +627,8 @@ namespace SailwindCoop.Runtime
             if (HooksHangMoreCompat.SyncEnabled) steps.Add(new SyncStep("HooksHangMore.Tick", HooksHangMoreCompat.Tick));
             if (SailDamageCompat.SyncEnabled) steps.Add(new SyncStep("SailDamage.Tick", SailDamageCompat.Tick));
             if (FurstMateCompat.SyncEnabled) steps.Add(new SyncStep("FurstMate.Tick", FurstMateCompat.Tick));
-            if (BetterStovesCompat.SyncEnabled) steps.Add(new SyncStep("BetterStoves.Tick", BetterStovesCompat.Tick));
+            if (BetterStovesCompat.SyncEnabled) steps.Add(new SyncStep("BetterStoves.Tick", () => BetterStovesCompat.Tick(_dt)));
+            if (VittlesCompat.Ready) steps.Add(new SyncStep("Vittles.Tick", () => VittlesCompat.Tick(_dt)));
             if (BetterPortsDockSync.Ready) steps.Add(new SyncStep("BetterPortsDock.Tick", BetterPortsDockSync.Tick));
             if (ClotheslineCompat.Ready) steps.Add(new SyncStep("Clothesline.Tick", ClotheslineCompat.Tick));
             if (TentandPlankCompat.SyncEnabled) steps.Add(new SyncStep("TentandPlank.Tick", TentandPlankCompat.Tick));

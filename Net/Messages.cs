@@ -152,12 +152,13 @@ namespace SailwindCoop.Net
         EconomicEventsState = 157,
         PlayerSound = 158,      // player -> host -> observers : avatar action sound (eat, drink, pipe, clink, clap)
         ChartCursor = 159,      // navigator -> host -> observers : live map table cursor/preview
-        VittlesPourRequest = 160,
+        // 160 is reserved for VoiceData (spatial proximity voice chat on main).
         BetterPortsDock = 161,
         ClotheslineRequest = 162,
         ClotheslineState = 163,
         VittlesAction = 164,
         OvenDoorRequest = 165,
+        VittlesPourRequest = 166,
     }
 
     /// <summary>Which shop transaction a <see cref="ShopRequestMsg"/> asks the host to perform.</summary>
@@ -217,6 +218,7 @@ namespace SailwindCoop.Net
         ItemSold = 11,
         BoatAlarm = 12,     // not shown: a boat (Detail = its index) was hit or takes in water; wakes a player asleep alone on it
         OriginOffset = 13,  // not shown: the host's floating-origin offset after its teleport or recovery (Detail = "x,z" in shift steps); a player where the host is takes the same one
+        ActionUnavailable = 14, // host -> requester: why a suppressed interaction could not run on the host
     }
 
     /// <summary>
@@ -1553,6 +1555,7 @@ namespace SailwindCoop.Net
         public bool Attached;      // Drop: предмет "положен"/повешен через F-place (ItemRigidbody.attached), Vel игнорируется
 
         public uint RequestId;
+        public uint KnownRevision;
         public bool LightOn;
         public ItemDetails Details = new ItemDetails();
         public float[] Extras = System.Array.Empty<float>();
@@ -1563,6 +1566,7 @@ namespace SailwindCoop.Net
         {
             Details.Serialize(w);
             w.Put(RequestId);
+            w.Put(KnownRevision);
             w.Put(LightOn);
             w.Put((byte)Extras.Length);
             for (int i = 0; i < Extras.Length; i++) w.Put(Extras[i]);
@@ -1593,6 +1597,7 @@ namespace SailwindCoop.Net
         {
             Details.Deserialize(r);
             RequestId = r.GetUInt();
+            KnownRevision = r.GetUInt();
             LightOn = r.GetBool();
             int extraCount = r.GetByte();
             if (extraCount > r.AvailableBytes / 4) throw new System.IO.InvalidDataException("truncated item extras");
@@ -2865,7 +2870,7 @@ namespace SailwindCoop.Net
         {
             Kind = (GameplayNoticeKind)r.GetByte();
             ActorNetId = r.GetUInt();
-            Detail = r.GetString();
+            Detail = r.GetString(256);
         }
     }
 

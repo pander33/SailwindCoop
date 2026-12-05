@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using SailwindCoop.Net;
 using SailwindCoop.Sync;
 
@@ -122,6 +123,82 @@ internal static class ModCompatTests
             assert(PhotoModeClock.SampleRate(23.9f, 0.1f, 20f, out float rate) && Math.Abs(rate - 0.01f) < 1e-4f, "midnight wrap broke the rate sample");
             assert(!PhotoModeClock.SampleRate(10f, 10.5f, 0.01f, out _), "too short a sample accepted");
             assert(!PhotoModeClock.SampleRate(10f, 5f, 10f, out _), "backwards scrub accepted as a rate");
+        });
+
+        test("host content epoch blocks stale drop scalars after host pour without blocking up-to-date drops", () =>
+        {
+            var epoch = default(ItemContentEpoch);
+            assert(!epoch.SupersedesClientScalars(actor: 2, knownRevision: 5), "idle item rejected holder scalars");
+
+            // Host pours soup into guest 2's held mug at revision 6; guest 2 drops before receiving revision 6.
+            epoch.Record(revision: 6, author: 1);
+            assert(epoch.SupersedesClientScalars(actor: 2, knownRevision: 5), "pre-pour drop overwrote host pour scalars");
+            assert(epoch.SupersedesClientScalars(actor: 2, knownRevision: 0), "uninitialized revision overwrote host pour scalars");
+            assert(!epoch.SupersedesClientScalars(actor: 2, knownRevision: 6), "drop after receiving pour result was rejected");
+            assert(!epoch.SupersedesClientScalars(actor: 2, knownRevision: 7), "later ageing revision after pour was rejected");
+
+            // Guest 2's own locally predicted operation does not reject guest 2's immediate drop, only other guests'.
+            epoch.Record(revision: 8, author: 2);
+            assert(!epoch.SupersedesClientScalars(actor: 2, knownRevision: 6), "author's own predicted operation blocked its drop");
+            assert(epoch.SupersedesClientScalars(actor: 3, knownRevision: 6), "third player's stale drop overwrote guest 2's operation");
+        });
+
+        test("pending mug state queue clears stale entry on direct apply and expires unapplied entries", () =>
+        {
+            var queue = new PendingItemStateQueue<int>(capacity: 4, timeout: 15f);
+            int appliedValue = 0;
+            bool mugReady = false;
+
+            queue.Receive(42, 100, now: 1f, state => { if (!mugReady) return false; appliedValue = state; return true; });
+            assert(queue.Count == 1 && appliedValue == 0, "unresolved mug was not queued");
+
+            // Mug spawns and a newer state applies directly before Tick drains the queue.
+            mugReady = true;
+            queue.Receive(42, 200, now: 1.1f, state => { if (!mugReady) return false; appliedValue = state; return true; });
+            assert(appliedValue == 200 && queue.Count == 0, "direct apply left stale queued state behind");
+
+            queue.Drain(now: 1.25f, state => { appliedValue = state; return true; });
+            assert(appliedValue == 200, "Tick overwrote newer state with stale queued state");
+
+            // Timeout eviction when mug never resolves.
+            mugReady = false;
+            queue.Receive(77, 300, now: 10f, _ => false);
+            queue.Drain(now: 24.9f, _ => false);
+            assert(queue.Count == 1, "pending mug expired before timeout");
+            queue.Drain(now: 25.1f, _ => false);
+            assert(queue.Count == 0, "timed-out mug stayed queued");
+        });
+
+        test("mod compat handlers wire host item resolution, waiting queues, and clothesline line guard", () =>
+        {
+            string pluginPath = ItemReliabilityTests.PluginPath();
+            using (var plugin = Mono.Cecil.AssemblyDefinition.ReadAssembly(pluginPath))
+            {
+                var vittles = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.VittlesCompat");
+                var stoves = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.BetterStovesCompat");
+                var clothesline = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.ClotheslineCompat");
+                var items = plugin.MainModule.Types.FirstOrDefault(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+                assert(vittles != null && stoves != null && clothesline != null && items != null, "missing mod compat types");
+
+                bool Calls(Mono.Cecil.MethodDefinition m, string name) =>
+                    m.Body.Instructions.Any(i => i.Operand is Mono.Cecil.MethodReference r && r.Name == name);
+
+                var tryVittles = vittles.Methods.FirstOrDefault(m => m.Name == "TryExecuteAction");
+                assert(tryVittles != null && Calls(tryVittles, "ResolveHostItem") && Calls(tryVittles, "IsTombstoned"),
+                    "VittlesCompat does not refresh/check host items before executing");
+
+                var tryPour = stoves.Methods.FirstOrDefault(m => m.Name == "TryExecutePour");
+                assert(tryPour != null && Calls(tryPour, "ResolveHostItem") && Calls(tryPour, "IsTombstoned"),
+                    "BetterStovesCompat does not refresh/check host items before pouring");
+
+                var onClothesline = clothesline.Methods.FirstOrDefault(m => m.Name == "OnRequest");
+                assert(onClothesline != null && Calls(onClothesline, "RejectHostClotheslineHang"),
+                    "ClotheslineCompat does not guard Hang against an untied line");
+
+                var clearActor = items.Methods.FirstOrDefault(m => m.Name == "ClearRemoteActor");
+                assert(clearActor != null && Calls(clearActor, "ForgetActor"),
+                    "ClearRemoteActor does not drop waiting Vittles/BetterStoves actions on disconnect");
+            }
         });
     }
 

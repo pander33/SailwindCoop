@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using BepInEx.Bootstrap;
 using HarmonyLib;
@@ -12,9 +13,22 @@ namespace SailwindCoop.Sync
     internal static partial class VittlesCompat
     {
         private static Type _coop, _mill, _cask, _bowl, _jar, _sack;
-        private static MethodInfo _soupClick, _bottleClick, _feed, _egg, _grind, _nail, _crateClick;
+        private static MethodInfo _soupClick, _bottleClick, _feed, _egg, _grind, _millTick, _nail, _crateClick;
         private static MethodInfo _sealable, _pointedAt, _takeBaked, _cut, _tip, _emptyCold, _foodKind;
+        private static FieldInfo _millNext;
+        private const int MaxWaiting = 64;
+        private const float RetryInterval = 0.1f;
+        private const float WaitingTimeoutSeconds = 5f;
+        private sealed class WaitingAction
+        {
+            internal uint Actor;
+            internal VittlesActionMsg Message;
+            internal float Waited;
+        }
         private static readonly OperationLedger<object> Requests = new OperationLedger<object>();
+        private static readonly Dictionary<ulong, WaitingAction> _waiting = new Dictionary<ulong, WaitingAction>();
+        private static readonly List<WaitingAction> _waitingScratch = new List<WaitingAction>();
+        private static float _nextRetry;
         private static uint _nextRequest;
         private static bool _replaying;
         private static CoopLog.Repeat _faults;
@@ -43,7 +57,10 @@ namespace SailwindCoop.Sync
             PatchPrefix(harmony, Method(hens, "BeforeClick", typeof(ShipItem), typeof(PickupableItem),
                 typeof(bool).MakeByRefType()), nameof(BeforeFeedClick));
             _egg = Method(TypeOf("Hens"), "TakeEgg", _coop, typeof(GoPointer));
-            _grind = Method(TypeOf("Mill"), "Grind", _mill, typeof(ShipItem));
+            var millType = TypeOf("Mill");
+            _grind = Method(millType, "Grind", _mill, typeof(ShipItem));
+            _millTick = Method(millType, "Tick");
+            _millNext = Field(millType, "_next");
             _nail = Method(TypeOf("SaltMeat"), "BeforeNailItem", typeof(ShipItemHammer), typeof(ShipItem));
             _crateClick = Method(TypeOf("SaltMeat"), "BeforeItemClick", typeof(ShipItem),
                 typeof(PickupableItem), typeof(bool).MakeByRefType());
@@ -102,8 +119,17 @@ namespace SailwindCoop.Sync
         {
             _nextRequest = 0;
             Requests.Clear();
+            _waiting.Clear();
+            _waitingScratch.Clear();
+            _nextRetry = 0f;
             _replaying = false;
             _faults = default;
+        }
+
+        internal static void ForgetActor(uint actor)
+        {
+            if (actor != 0 && _waiting.Count != 0)
+                ItemOperationWaiting.RemoveActor(_waiting, actor);
         }
 
         private static bool BeforeSoupClick(ShipItemSoup __instance, PickupableItem __0)
@@ -267,6 +293,7 @@ namespace SailwindCoop.Sync
                     CoopBehaviour.Notice("Wait until the Vittles items are shared with the host.");
                     return false;
                 }
+                items.PrepareHostItemAction(target, ingredient);
                 Net.SendMod(new VittlesActionMsg
                 {
                     Action = action, Request = ++_nextRequest, Target = Id(target),
@@ -283,22 +310,114 @@ namespace SailwindCoop.Sync
                 (Net.FeaturesOf(peer) & ModFeatures.VittlesSoup) == 0) return;
             uint actor = Net.PlayerNetIdForPeer(peer);
             if (actor == 0 || Requests.TryGet(actor, msg.Request, out _)) return;
+            ulong key = ((ulong)actor << 32) | msg.Request;
+            if (_waiting.TryGetValue(key, out var queued)) msg = queued.Message;
+            if (TryExecuteAction(actor, key, msg, out string unavailable))
+            {
+                _waiting.Remove(key);
+                return;
+            }
+            if (unavailable != null)
+            {
+                FinishUnavailable(actor, key, msg, unavailable);
+                return;
+            }
+            if (!_waiting.ContainsKey(key) && _waiting.Count >= MaxWaiting)
+            {
+                FinishUnavailable(actor, key, msg, "Too many Vittles actions are waiting on the host.");
+                return;
+            }
+            if (!_waiting.ContainsKey(key))
+                _waiting[key] = new WaitingAction { Actor = actor, Message = msg, Waited = 0f };
+        }
+
+        internal static void Tick(float dt)
+        {
+            if (!Ready || Net?.Role != Role.Host || CoopBehaviour.Instance?.PlayingCoop != true || _waiting.Count == 0)
+                return;
+            bool unpaused = Time.timeScale > 0f && !GameState.currentlyLoading;
+            if (unpaused && dt > 0f)
+                foreach (var entry in _waiting.Values)
+                    if (entry != null) entry.Waited += dt;
+            float now = Time.unscaledTime;
+            if (now < _nextRetry) return;
+            _nextRetry = now + RetryInterval;
+            _waitingScratch.Clear();
+            _waitingScratch.AddRange(_waiting.Values);
+            try
+            {
+                for (int i = 0; i < _waitingScratch.Count; i++)
+                {
+                    var waiting = _waitingScratch[i];
+                    if (waiting?.Message == null) continue;
+                    ulong key = ((ulong)waiting.Actor << 32) | waiting.Message.Request;
+                    if (!_waiting.ContainsKey(key)) continue;
+                    if (TryExecuteAction(waiting.Actor, key, waiting.Message, out string unavailable))
+                    {
+                        _waiting.Remove(key);
+                        continue;
+                    }
+                    if (unavailable != null)
+                    {
+                        FinishUnavailable(waiting.Actor, key, waiting.Message, unavailable);
+                        continue;
+                    }
+                    if (unpaused && waiting.Waited >= WaitingTimeoutSeconds)
+                    {
+                        FinishUnavailable(waiting.Actor, key, waiting.Message,
+                            waiting.Message.Action == VittlesAction.Grind
+                                ? "The mill is not loaded on the host yet."
+                                : "That Vittles item is not loaded on the host yet.");
+                    }
+                }
+            }
+            finally { _waitingScratch.Clear(); }
+        }
+
+        private static void FinishUnavailable(uint actor, ulong key, VittlesActionMsg msg, string reason)
+        {
+            _waiting.Remove(key);
+            if (!Requests.TryBegin(actor, msg.Request, null, out _)) return;
+            ItemSync.Instance?.BroadcastCurrentState(msg.Target);
+            if (msg.Ingredient != 0) ItemSync.Instance?.BroadcastCurrentState(msg.Ingredient);
+            if (!string.IsNullOrEmpty(reason))
+                Net?.SendToPlayer(actor, new GameplayNoticeMsg
+                {
+                    Kind = GameplayNoticeKind.ActionUnavailable,
+                    ActorNetId = actor,
+                    Detail = reason,
+                }, DeliveryMethod.ReliableOrdered);
+        }
+
+        private static bool TryExecuteAction(uint actor, ulong key, VittlesActionMsg msg, out string unavailableReason)
+        {
+            unavailableReason = null;
             try
             {
                 var items = ItemSync.Instance;
-                ShipItem target = items?.FindByInstanceId(msg.Target);
-                ShipItem ingredient = items?.FindByInstanceId(msg.Ingredient);
-                if (target == null || (msg.Ingredient != 0 && ingredient == null)) return;
+                if (items == null) return false;
+                if (items.IsTombstoned(msg.Target) || items.IsTombstoned(msg.Ingredient))
+                {
+                    unavailableReason = "That Vittles item was already used or removed.";
+                    return false;
+                }
+                ShipItem target = items.ResolveHostItem(msg.Target);
+                ShipItem ingredient = items.ResolveHostItem(msg.Ingredient);
+                if (target == null || (msg.Ingredient != 0 && ingredient == null)) return false;
                 Component coop = null, mill = null;
                 if (msg.Action == VittlesAction.Egg || msg.Action == VittlesAction.Feed)
                 {
                     coop = target.GetComponent(_coop);
-                    if (coop == null) return;
+                    if (coop == null)
+                    {
+                        unavailableReason = "That chicken coop is unavailable on the host.";
+                        return false;
+                    }
                 }
                 if (msg.Action == VittlesAction.Grind)
                 {
                     mill = FindMill(msg.Mill);
-                    if (mill == null) return;
+                    if (mill == null) return false;
                 }
                 bool creates = msg.Action == VittlesAction.Egg || msg.Action == VittlesAction.Grind ||
                     msg.Action == VittlesAction.Nail || msg.Action == VittlesAction.Crate || msg.Action == VittlesAction.Baked ||
@@ -309,8 +428,9 @@ namespace SailwindCoop.Sync
                     manyItems ? null : target, ingredient, requiresTarget: !manyItems))
                 {
                     if (operation == null || !operation.Before.ContainsKey(target) ||
-                        (ingredient != null && !operation.Before.ContainsKey(ingredient)) ||
-                        !Requests.TryBegin(actor, msg.Request, null, out _)) return;
+                        (ingredient != null && !operation.Before.ContainsKey(ingredient))) return false;
+                    if (!Requests.TryBegin(actor, msg.Request, null, out _)) return true;
+                    _waiting.Remove(key);
                     using (InteractionContext.Begin(InteractionSource.RemoteApply))
                     {
                         _replaying = true;
@@ -365,22 +485,44 @@ namespace SailwindCoop.Sync
                         }
                         finally { _replaying = false; }
                     }
+                    return true;
                 }
             }
-            catch (Exception error) { Warn(error); }
+            catch (Exception error)
+            {
+                Warn(error);
+                unavailableReason = "Vittles action failed on the host.";
+                return false;
+            }
         }
 
         private static Component FindMill(Vector3 real)
         {
             if (!CoordSpace.Ready) return null;
             Vector3 position = CoordSpace.RealToLocal(real);
+            var found = ScanMills(position);
+            if (found != null || _millTick == null || _millNext == null) return found;
+            try
+            {
+                _millNext.SetValue(null, 0f);
+                _millTick.Invoke(null, null);
+            }
+            catch (Exception error) { Warn(error); }
+            return ScanMills(position);
+        }
+
+        private static Component ScanMills(Vector3 position)
+        {
             Component nearest = null;
-            float closest = 1f;
+            // IslandHorizon shifts island Y at 1-1.8 km while horizontal coordinates stay aligned.
+            float closestHorizontal = 9f;
             foreach (var candidate in UnityEngine.Object.FindObjectsOfType(_mill))
             {
-                if (!(candidate is Component mill)) continue;
-                float distance = (mill.transform.position - position).sqrMagnitude;
-                if (distance < closest) { nearest = mill; closest = distance; }
+                if (!(candidate is Component mill) || !mill.gameObject.activeInHierarchy) continue;
+                Vector3 delta = mill.transform.position - position;
+                if (Mathf.Abs(delta.y) > 30f) continue;
+                float horizontal = delta.x * delta.x + delta.z * delta.z;
+                if (horizontal < closestHorizontal) { nearest = mill; closestHorizontal = horizontal; }
             }
             return nearest;
         }

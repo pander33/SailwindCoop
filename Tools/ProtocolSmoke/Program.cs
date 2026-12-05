@@ -415,9 +415,12 @@ namespace ProtocolSmoke
             if (incoming.Vittles != null || incoming.OvenDoor != 0)
                 failures.Add("ItemDetails: the next item reused another item's Vittles or oven state.");
             if (MessageDirection.Of(MsgType.VittlesAction) != MsgFlow.ToHost ||
+                MessageDirection.Of(MsgType.VittlesPourRequest) != MsgFlow.ToHost ||
                 MessageDirection.Of(MsgType.OvenDoorRequest) != MsgFlow.ToHost ||
                 MessageDirection.Of(MsgType.SoupMugState) != MsgFlow.ToClient)
                 failures.Add("Vittles and Better Stoves: requests and results have different authorities.");
+            if ((byte)MsgType.VittlesPourRequest == 160 || Enum.IsDefined(typeof(MsgType), (byte)160))
+                failures.Add("MsgType 160 must remain free for VoiceData on main.");
         }
 
         private static void TestOperationFieldMerge(List<string> failures)

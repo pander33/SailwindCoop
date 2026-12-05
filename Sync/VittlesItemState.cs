@@ -151,6 +151,7 @@ namespace SailwindCoop.Sync
             try
             {
                 int id = save.instanceId;
+                if (item is ShipItemBottle) BetterStovesCompat.ClearPending(id);
                 using (var stream = new MemoryStream(payload ?? Array.Empty<byte>(), writable: false))
                 using (var reader = new BinaryReader(stream))
                 {

@@ -17,7 +17,7 @@ namespace SailwindCoop.Sync
         private static Type _lineType, _hungType, _lineListType;
         private static FieldInfo _all, _hookA, _hookB, _items, _item, _along, _side;
         private static FieldInfo _sendKind, _sendA, _sendB, _sendItem, _sendAlong, _sendSide;
-        private static MethodInfo _tie, _untie, _hang, _unhang, _spread, _replaceAll;
+        private static MethodInfo _findLine, _tie, _untie, _hang, _unhang, _spread, _replaceAll;
         private static byte[] _lastState;
         private static float _nextCapture;
         private static CoopLog.Repeat _faults;
@@ -45,6 +45,7 @@ namespace SailwindCoop.Sync
             _item = Field(_hungType, "ItemId"); _along = Field(_hungType, "S"); _side = Field(_hungType, "Side");
             _sendKind = Field(message, "Kind"); _sendA = Field(message, "HookA"); _sendB = Field(message, "HookB");
             _sendItem = Field(message, "Item"); _sendAlong = Field(message, "S"); _sendSide = Field(message, "Side");
+            _findLine = Method(store, "Find", typeof(int), typeof(int));
             _tie = Method(lines, "RemoteTie", typeof(int), typeof(int));
             _untie = Method(lines, "RemoteUntie", typeof(int), typeof(int));
             _spread = Method(lines, "RemoteSpread", typeof(int), typeof(int));
@@ -131,21 +132,35 @@ namespace SailwindCoop.Sync
         internal static void OnRequest(ClotheslineRequestMsg request, NetPeer peer)
         {
             if (!Active || !Host || (Net.FeaturesOf(peer) & ModFeatures.Clothesline) == 0) return;
+            uint actor = Net.PlayerNetIdForPeer(peer);
+            if (actor == 0) return;
             try
             {
+                var items = ItemSync.Instance;
                 using (InteractionContext.Begin(InteractionSource.RemoteApply))
                 {
                     object[] hooks = { request.HookA, request.HookB };
                     switch (request.Action)
                     {
-                        case ClotheslineAction.Tie: _tie.Invoke(null, hooks); break;
+                        case ClotheslineAction.Tie:
+                            if (items?.IsTombstoned(request.HookA) != true && items?.IsTombstoned(request.HookB) != true)
+                                _tie.Invoke(null, hooks);
+                            break;
                         case ClotheslineAction.Untie: _untie.Invoke(null, hooks); break;
                         case ClotheslineAction.Spread: _spread.Invoke(null, hooks); break;
                         case ClotheslineAction.Unhang: _unhang.Invoke(null, new object[] { request.Item }); break;
                         case ClotheslineAction.Hang:
-                            _hang.Invoke(null, new object[] { request.HookA, request.HookB, request.Item,
-                                request.Along, request.Side });
-                            ItemSync.Instance?.CompleteHostClotheslineHang(request.Item);
+                            if (_findLine.Invoke(null, hooks) != null && items?.IsTombstoned(request.Item) != true)
+                            {
+                                _hang.Invoke(null, new object[] { request.HookA, request.HookB, request.Item,
+                                    request.Along, request.Side });
+                                items?.CompleteHostClotheslineHang(request.Item);
+                            }
+                            else
+                            {
+                                items?.RejectHostClotheslineHang(request.Item, actor);
+                                peer.Send(Capture(), DeliveryMethod.ReliableOrdered);
+                            }
                             break;
                     }
                 }
@@ -249,7 +264,9 @@ namespace SailwindCoop.Sync
 
         internal void CompleteHostClotheslineHang(int id)
         {
+            ResolveHostItem(id);
             if (!_byInstanceId.TryGetValue(id, out var entry) || entry.Item == null) return;
+            ClearClientHeldPose(entry);
             entry.HolderNetId = 0;
             entry.InventorySlot = -1;
             _localHeld.Remove(entry.Item);
@@ -259,6 +276,29 @@ namespace SailwindCoop.Sync
             RestoreInteractableLayer(entry.Item);
             SetRootCollider(entry.Item, true);
             var state = BuildState(entry, _net.Clock.ServerTick);
+            _net.Broadcast(state, DeliveryMethod.ReliableOrdered);
+        }
+
+        internal void RejectHostClotheslineHang(int id, uint actor)
+        {
+            ResolveHostItem(id);
+            if (!_byInstanceId.TryGetValue(id, out var entry) || entry.Item == null || entry.HolderNetId != actor) return;
+            var sample = entry.HeldSample;
+            var frame = sample?.Frame ?? (entry.Item.currentActualBoat != null ? CoordFrame.Boat : CoordFrame.World);
+            ClearClientHeldPose(entry);
+            entry.HolderNetId = 0;
+            entry.InventorySlot = -1;
+            _localHeld.Remove(entry.Item);
+            entry.Item.held = null;
+            CancelPendingDynamic(entry.Item);
+            if (sample != null)
+                ApplyWirePose(entry.Item, sample.Frame, sample.BoatIndex, sample.Pos, sample.Rot, Vector3.zero,
+                    FoldableState.Capture(entry.Item), entry.Item.health, entry.Item.sold, entry.Item.nailed, held: false);
+            ClearStaleHangFlags(entry.Item);
+            EnterFreeDynamic(entry.Item, frame, Vector3.zero, "host clothesline missing #" + entry.Index);
+            var state = BuildState(entry, _net.Clock.ServerTick);
+            state.HolderNetId = 0;
+            state.Attached = false;
             _net.Broadcast(state, DeliveryMethod.ReliableOrdered);
         }
     }

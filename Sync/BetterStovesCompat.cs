@@ -23,6 +23,9 @@ namespace SailwindCoop.Sync
         private const string AssemblyName = "BetterStoves";
         private const int MaxPending = 64;
         private const float PendingTimeout = 15f;
+        private const int MaxWaitingPours = 64;
+        private const float PourRetryInterval = 0.1f;
+        private const float WaitingPourTimeoutSeconds = 5f;
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Host => Net?.Role == Role.Host;
@@ -42,15 +45,19 @@ namespace SailwindCoop.Sync
         private static uint _nextPour;
         private static readonly OperationLedger<object> AppliedPours = new OperationLedger<object>();
 
-        private struct PendingMug
+        private sealed class WaitingPour
         {
-            public SoupMugStateMsg Msg;
-            public float Time;
+            public uint Actor;
+            public VittlesPourRequestMsg Msg;
+            public float Waited;
         }
 
-        private static readonly Dictionary<int, PendingMug> _pending = new Dictionary<int, PendingMug>();
-        private static readonly List<int> _pendingScratch = new List<int>();
+        private static readonly PendingItemStateQueue<SoupMugStateMsg> _pending =
+            new PendingItemStateQueue<SoupMugStateMsg>(MaxPending, PendingTimeout);
+        private static readonly Dictionary<ulong, WaitingPour> _waitingPours = new Dictionary<ulong, WaitingPour>();
+        private static readonly List<WaitingPour> _waitingPourScratch = new List<WaitingPour>();
         private static float _nextPendingPoll;
+        private static float _nextPourRetry;
 
         public static void Init()
         {
@@ -61,6 +68,8 @@ namespace SailwindCoop.Sync
             _fillMethod = _ladle = null;
             _fFood = _fVit = _fProt = _fHeat = _fSpoil = null;
             _pending.Clear();
+            _waitingPours.Clear();
+            _waitingPourScratch.Clear();
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
@@ -123,24 +132,37 @@ namespace SailwindCoop.Sync
         {
             _applying = false;
             _pending.Clear();
+            _waitingPours.Clear();
+            _waitingPourScratch.Clear();
             _nextPendingPoll = 0f;
+            _nextPourRetry = 0f;
             _nextPour = 0;
             AppliedPours.Clear();
         }
 
-        public static void Tick()
+        internal static void ClearPending(int instanceId) => _pending.Remove(instanceId);
+
+        internal static void ForgetActor(uint actor)
         {
-            if (_pending.Count == 0 || !Active) return;
+            if (actor != 0 && _waitingPours.Count != 0)
+                ItemOperationWaiting.RemoveActor(_waitingPours, actor);
+        }
+
+        public static void Tick() => Tick(Time.deltaTime);
+
+        public static void Tick(float dt)
+        {
+            if (!Active) return;
+            if (Host)
+            {
+                TickWaitingPours(dt);
+                return;
+            }
+            if (_pending.Count == 0) return;
             float now = Time.unscaledTime;
             if (now < _nextPendingPoll) return;
             _nextPendingPoll = now + 0.25f;
-            _pendingScratch.Clear();
-            foreach (var kv in _pending)
-            {
-                if (now - kv.Value.Time > PendingTimeout || TryApply(kv.Value.Msg))
-                    _pendingScratch.Add(kv.Key);
-            }
-            for (int i = 0; i < _pendingScratch.Count; i++) _pending.Remove(_pendingScratch[i]);
+            _pending.Drain(now, TryApply);
         }
 
         private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
@@ -162,6 +184,7 @@ namespace SailwindCoop.Sync
                 var pot = source.GetComponent<SaveablePrefab>();
                 var mug = vessel.GetComponent<SaveablePrefab>();
                 if (pot == null || mug == null) return false;
+                items.PrepareHostItemAction(source, vessel);
                 Net.SendMod(new VittlesPourRequestMsg { RequestId = ++_nextPour, PotId = pot.instanceId,
                     MugId = mug.instanceId, Ladle = ladle }, Feature, DeliveryMethod.ReliableOrdered);
             }
@@ -173,24 +196,118 @@ namespace SailwindCoop.Sync
         {
             if (!Host || !Active || (Net.FeaturesOf(peer) & Feature) == 0) return;
             uint actor = Net.PlayerNetIdForPeer(peer);
-            if (actor == 0) return;
+            if (actor == 0 || AppliedPours.TryGet(actor, msg.RequestId, out _)) return;
+            ulong key = ((ulong)actor << 32) | msg.RequestId;
+            if (_waitingPours.TryGetValue(key, out var queued)) msg = queued.Msg;
+            if (TryExecutePour(actor, key, msg, out string unavailable))
+            {
+                _waitingPours.Remove(key);
+                return;
+            }
+            if (unavailable != null)
+            {
+                FinishUnavailablePour(actor, key, msg, unavailable);
+                return;
+            }
+            if (!_waitingPours.ContainsKey(key) && _waitingPours.Count >= MaxWaitingPours)
+            {
+                FinishUnavailablePour(actor, key, msg, "Too many pour requests are waiting on the host.");
+                return;
+            }
+            if (!_waitingPours.ContainsKey(key))
+                _waitingPours[key] = new WaitingPour { Actor = actor, Msg = msg, Waited = 0f };
+        }
+
+        private static void TickWaitingPours(float dt)
+        {
+            if (_waitingPours.Count == 0) return;
+            bool unpaused = Time.timeScale > 0f && !GameState.currentlyLoading;
+            if (unpaused && dt > 0f)
+                foreach (var entry in _waitingPours.Values)
+                    if (entry != null) entry.Waited += dt;
+            float now = Time.unscaledTime;
+            if (now < _nextPourRetry) return;
+            _nextPourRetry = now + PourRetryInterval;
+            _waitingPourScratch.Clear();
+            _waitingPourScratch.AddRange(_waitingPours.Values);
             try
             {
-                if (AppliedPours.TryGet(actor, msg.RequestId, out _)) return;
-                var items = ItemSync.Instance;
-                if (!(items?.FindByInstanceId(msg.PotId) is ShipItemSoup pot)) return;
-                var vessel = items.FindByInstanceId(msg.MugId);
-                var method = msg.Ladle ? _ladle : _fillMethod;
-                if (method == null || !(msg.Ladle ? vessel is ShipItemSoup : vessel is ShipItemBottle)) return;
-                using (var operation = ItemOperationCapture.Begin("Soup pour", false, true, pot, vessel, requiresTarget: true))
+                for (int i = 0; i < _waitingPourScratch.Count; i++)
                 {
-                    if (operation == null || !operation.Before.ContainsKey(vessel) ||
-                        !AppliedPours.TryBegin(actor, msg.RequestId, null, out _)) return;
-                    using (InteractionContext.Begin(InteractionSource.RemoteApply))
-                        method.Invoke(null, new object[] { pot, vessel });
+                    var waiting = _waitingPourScratch[i];
+                    if (waiting?.Msg == null) continue;
+                    ulong key = ((ulong)waiting.Actor << 32) | waiting.Msg.RequestId;
+                    if (!_waitingPours.ContainsKey(key)) continue;
+                    if (TryExecutePour(waiting.Actor, key, waiting.Msg, out string unavailable))
+                    {
+                        _waitingPours.Remove(key);
+                        continue;
+                    }
+                    if (unavailable != null)
+                    {
+                        FinishUnavailablePour(waiting.Actor, key, waiting.Msg, unavailable);
+                        continue;
+                    }
+                    if (unpaused && waiting.Waited >= WaitingPourTimeoutSeconds)
+                        FinishUnavailablePour(waiting.Actor, key, waiting.Msg, "Both vessels must be loaded on the host before pouring.");
                 }
             }
-            catch (Exception e) { Plugin.Logger.LogWarning("[BetterStovesCompat] Apply Vittles pour: " + e.Message); }
+            finally { _waitingPourScratch.Clear(); }
+        }
+
+        private static void FinishUnavailablePour(uint actor, ulong key, VittlesPourRequestMsg msg, string reason)
+        {
+            _waitingPours.Remove(key);
+            if (!AppliedPours.TryBegin(actor, msg.RequestId, null, out _)) return;
+            ItemSync.Instance?.BroadcastCurrentState(msg.PotId);
+            ItemSync.Instance?.BroadcastCurrentState(msg.MugId);
+            if (!string.IsNullOrEmpty(reason))
+                Net?.SendToPlayer(actor, new GameplayNoticeMsg
+                {
+                    Kind = GameplayNoticeKind.ActionUnavailable,
+                    ActorNetId = actor,
+                    Detail = reason,
+                }, DeliveryMethod.ReliableOrdered);
+        }
+
+        private static bool TryExecutePour(uint actor, ulong key, VittlesPourRequestMsg msg, out string unavailable)
+        {
+            unavailable = null;
+            try
+            {
+                var items = ItemSync.Instance;
+                if (items == null) return false;
+                if (items.IsTombstoned(msg.PotId) || items.IsTombstoned(msg.MugId))
+                {
+                    unavailable = "That vessel was already removed.";
+                    return false;
+                }
+                var sourceItem = items.ResolveHostItem(msg.PotId);
+                var vessel = items.ResolveHostItem(msg.MugId);
+                if (sourceItem == null || vessel == null) return false;
+                var method = msg.Ladle ? _ladle : _fillMethod;
+                if (method == null || !(sourceItem is ShipItemSoup pot) ||
+                    !(msg.Ladle ? vessel is ShipItemSoup : vessel is ShipItemBottle))
+                {
+                    unavailable = "That pour is unavailable on the host.";
+                    return false;
+                }
+                using (var operation = ItemOperationCapture.Begin("Soup pour", false, true, pot, vessel, requiresTarget: true))
+                {
+                    if (operation == null || !operation.Before.ContainsKey(vessel)) return false;
+                    if (!AppliedPours.TryBegin(actor, msg.RequestId, null, out _)) return true;
+                    _waitingPours.Remove(key);
+                    using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                        method.Invoke(null, new object[] { pot, vessel });
+                    return true;
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[BetterStovesCompat] Apply Vittles pour: " + e.Message);
+                unavailable = "Soup pour failed on the host.";
+                return false;
+            }
         }
 
         private static void PostFill(ShipItemBottle __1)
@@ -228,7 +345,9 @@ namespace SailwindCoop.Sync
         private static bool TryApply(SoupMugStateMsg msg)
         {
             var item = ItemSync.Instance?.FindByInstanceId(msg.InstanceId) as ShipItemBottle;
-            if (item == null) return false;
+            // SoupMug.Update destroys the component if health <= 0 or amount != 16; wait until the
+            // mug's soup volume arrives via ItemSync before attaching or updating SoupMug.
+            if (item == null || item.health <= 0f || Mathf.RoundToInt(item.amount) != 16) return false;
             _applying = true;
             try
             {
@@ -251,9 +370,9 @@ namespace SailwindCoop.Sync
                 !IsFinite(msg.Heat) || !IsFinite(msg.Spoil)) return;
             try
             {
-                if (!TryApply(msg) && (_pending.ContainsKey(msg.InstanceId) || _pending.Count < MaxPending))
-                    _pending[msg.InstanceId] = new PendingMug { Msg = msg, Time = Time.unscaledTime };
-
+                int before = _pending.Count;
+                _pending.Receive(msg.InstanceId, msg, Time.unscaledTime, TryApply);
+                if (before == 0 && _pending.Count > 0) _nextPendingPoll = 0f;
             }
             catch (Exception e)
             {

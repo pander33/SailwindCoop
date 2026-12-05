@@ -49,7 +49,8 @@ namespace SailwindCoop.Net
         // 127: 4-channel packet routing, paced world transfer, and hot-path stabilization/optimization.
         // 128: Vittles pour requests, Better Ports dock phase and Dizzy.Clothesline synchronization.
         // 129: host Vittles recipes, per-item Vittles state and Better Stoves oven doors and ladling.
-        public const int Version = 129;
+        // 130: KnownRevision on ItemRequest, ActionUnavailable notice, and VittlesPourRequest moved to 166.
+        public const int Version = 130;
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;

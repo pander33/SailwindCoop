@@ -68,7 +68,7 @@ namespace SailwindCoop.Sync
                 feature == ModFeatures.None || (net.FeaturesOf(peer) & feature) == 0) return;
             try
             {
-                var item = ItemSync.Instance?.FindByInstanceId(msg.Stove);
+                var item = ItemSync.Instance?.ResolveHostItem(msg.Stove);
                 var door = Door(item);
                 if (!(door is MonoBehaviour behaviour) || behaviour == null || (bool)_moving.GetValue(door) ||
                     (bool)_open.GetValue(door) == msg.Open || !(_leaf.GetValue(door) is Transform leaf) || leaf == null) return;
