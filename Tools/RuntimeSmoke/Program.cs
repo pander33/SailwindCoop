@@ -1840,7 +1840,7 @@ internal static class Program
             { "Recovery", new[] { "RecoverPlayer(RecoveryReason)", "DoRecoverPlayer(RecoveryReason)", "RecoverBoat(RecoveryPort)" } },
             { "DayLog", new[] { "LogRecovery(Int32)" } },
             { "PurchasableBoat", new[] { "PurchaseBoat()" } },
-            { "StartMenu", new[] { "MoveMenuToPlayer()", "EnableStartMenu()", "DisableStartMenu()", "GameToSettings()", "SettingsToGame()", "EnableSettingsMenu()", "DisableSettingsMenu()", "DisableRecoveryMenu()", "EnableQuitConfirmMenu()", "ButtonClick(StartMenuButtonType)", "LateUpdate()" } },
+            { "StartMenu", new[] { "MoveMenuToPlayer()", "EnableStartMenu()", "DisableStartMenu()", "GameToSettings()", "SettingsToGame()", "EnableSettingsMenu()", "DisableSettingsMenu()", "DisableRecoveryMenu()", "EnableQuitConfirmMenu()", "ButtonClick(StartMenuButtonType)", "LoadGame(Int32)", "LateUpdate()" } },
             { "IslandMarket", new[] { "PurchaseGood(Int32)", "SellGood(Int32)" } },
             { "PortDude", new[] { "OnTriggerEnter(Collider)" } },
         };

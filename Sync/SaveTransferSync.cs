@@ -29,6 +29,11 @@ namespace SailwindCoop.Sync
         private const int MaxOutboundQueue = 96;
         private const int MaxChunksPerFrame = 16;
 
+        private static readonly FieldInfo StartMenuAnimsPlaying =
+            typeof(StartMenu).GetField("animsPlaying", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly MethodInfo StartMenuLoadGame =
+            typeof(StartMenu).GetMethod("LoadGame", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null, new[] { typeof(int) }, null);
+
         /// <summary>Sanity ceilings on a Begin header. Both numbers come straight off the wire and are
         /// used to size arrays, so a corrupt (or hostile) header would otherwise be an instant
         /// out-of-memory on the client. A Sailwind save is a few MB; these are generous.</summary>
@@ -53,9 +58,9 @@ namespace SailwindCoop.Sync
         private readonly byte[] _chunkSlice = new byte[ChunkSize];
         private readonly SaveSnapshotChunkMsg _outboundChunkMsg = new SaveSnapshotChunkMsg();
 
-        /// <summary>Which save slot (0..5) the client writes the merged host world into and loads.
-        /// WARNING: this slot's local save is overwritten on the client. Default 5.</summary>
-        public int CoopSlot = 5;
+        /// <summary>Which save slot (0..6) the client writes the merged host world into and loads.
+        /// 6 (default) is a dedicated hidden co-op slot (slot6.save) that does not touch vanilla slots 0..5.</summary>
+        public int CoopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot;
 
         // Client reassembly state.
         private byte[] _assembled;
@@ -572,7 +577,14 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            int slot = Mathf.Clamp(CoopSlot, 0, 5);
+            int slot = CoopSettingsLogic.ClampSaveSlot(CoopSlot);
+            bool needsDirectLoad = CoopSettingsLogic.IsDedicatedCoopSlot(slot) ||
+                (SaveSlots.slotsActive != null && slot >= SaveSlots.slotsActive.Length);
+            if (needsDirectLoad && StartMenuLoadGame == null)
+            {
+                RejectWorld("the dedicated co-op save loader is unavailable. Check the game log");
+                return;
+            }
             string path = SaveSlots.GetSlotSavePath(slot);
             string stagedPath = path + "." + Guid.NewGuid().ToString("N") + ".join";
             AtomicSaveFile.Write(stagedPath, fs => new BinaryFormatter().Serialize(fs, host));
@@ -603,7 +615,7 @@ namespace SailwindCoop.Sync
             int epoch = _loadEpoch;
             string layoutProblem = null;
             int previousSlot = SaveSlots.currentSlot;
-            bool hadSlotFlag = SaveSlots.slotsActive != null && slot < SaveSlots.slotsActive.Length;
+            bool hadSlotFlag = SaveSlots.slotsActive != null && slot >= 0 && slot < SaveSlots.slotsActive.Length;
             bool previousSlotActive = hadSlotFlag && SaveSlots.slotsActive[slot];
             _savedSlot = previousSlot;
             _savedSlotHadFlag = hadSlotFlag;
@@ -611,8 +623,6 @@ namespace SailwindCoop.Sync
             _savedSlotTarget = slot;
             SaveSlots.currentSlot = slot;
             if (hadSlotFlag) SaveSlots.slotsActive[slot] = true;
-
-            var fAnims = typeof(StartMenu).GetField("animsPlaying", BindingFlags.Instance | BindingFlags.NonPublic);
 
             try
             {
@@ -630,19 +640,42 @@ namespace SailwindCoop.Sync
                     }
 
                     var menu = UnityEngine.Object.FindObjectOfType<StartMenu>();
-                    if (menu != null && AnimsPlaying(fAnims, menu) == 0)
+                    if (menu != null && AnimsPlaying(StartMenuAnimsPlaying, menu) == 0)
                     {
-                        // Mark the guest copy before the click: the load can reach its mod hooks before yielding.
+                        // Mark the guest copy before triggering load: the load can reach mod hooks before yielding.
                         _hostLoadSlot = slot;
+                        SaveSlots.currentSlot = slot;
                         menu.selectedContinue = true;
+                        bool inVanillaSlots = SaveSlots.slotsActive != null && slot >= 0 && slot < SaveSlots.slotsActive.Length;
                         try
                         {
                             TerraIncognitaCompat.BeginGuestLoad(terraWorld);
-                            menu.ButtonClick(slot, 0);
+                            if (inVanillaSlots)
+                            {
+                                if (!hadSlotFlag)
+                                {
+                                    hadSlotFlag = true;
+                                    previousSlotActive = SaveSlots.slotsActive[slot];
+                                    _savedSlotHadFlag = true;
+                                    _savedSlotWasActive = previousSlotActive;
+                                }
+                                SaveSlots.slotsActive[slot] = true;
+                                menu.ButtonClick(slot, 0);
+                            }
+                            else
+                            {
+                                if (StartMenuLoadGame == null)
+                                    throw new MissingMethodException("StartMenu", "LoadGame(int)");
+                                // Dedicated co-op slot (e.g. slot 6 -> slot6.save) sits outside SaveSlots.slotsActive[0..5],
+                                // so invoke StartMenu.LoadGame(0) directly instead of ButtonClick(slot, 0).
+                                StartMenuLoadGame.Invoke(menu, new object[] { 0 });
+                            }
                         }
                         catch (Exception e)
                         {
-                            Plugin.Logger.LogError("[SaveTransfer] ButtonClick: " + e);
+                            Exception root = e is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : e;
+                            Plugin.Logger.LogError("[SaveTransfer] " + (inVanillaSlots ? "ButtonClick" : "LoadGame") + ": " + root);
+                            CoopBehaviour.Notice("Join failed: could not start loading the host's world (" + root.Message + ").");
                             DiscardLoadedWorld = GameState.currentlyLoading || GameState.playing;
                             NotifyHostLoaded(false);
                             yield break;
@@ -696,10 +729,11 @@ namespace SailwindCoop.Sync
                     _loadPending = false;
                     _stagedLoadPath = null;
                     _savedSlotTarget = -1;
+                    _savedSlotHadFlag = false;
                     if (DiscardLoadedWorld || (!GameState.currentlyLoading && !GameState.playing))
                     {
                         SaveSlots.currentSlot = previousSlot;
-                        if (hadSlotFlag && SaveSlots.slotsActive != null && slot < SaveSlots.slotsActive.Length)
+                        if (hadSlotFlag && SaveSlots.slotsActive != null && slot >= 0 && slot < SaveSlots.slotsActive.Length)
                             SaveSlots.slotsActive[slot] = previousSlotActive;
                     }
                 }
@@ -766,6 +800,7 @@ namespace SailwindCoop.Sync
                             SaveSlots.slotsActive[_savedSlotTarget] = _savedSlotWasActive;
                     }
                     _savedSlotTarget = -1;
+                    _savedSlotHadFlag = false;
                 }
                 TerraIncognitaCompat.EndGuestLoad();
                 _hostLoadSlot = -1;

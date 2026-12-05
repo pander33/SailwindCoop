@@ -123,7 +123,7 @@ namespace SailwindCoop.Runtime
         /// <summary>The world a pending join leaves is the player's own and sits in the slot the join
         /// writes the host's world into.</summary>
         public bool PendingJoinReplacesOwnSave =>
-            !_inHostWorldCopy && SaveSlots.currentSlot == Mathf.Clamp(Plugin.Cfg.CoopSaveSlot.Value, 0, 5);
+            !_inHostWorldCopy && SaveSlots.currentSlot == CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
         public bool ClientJoined =>
             _clientCoopWorldLoaded && Net.Role == Role.Client && Net.State == LinkState.Connected && Net.IsMemberReady(Net.MyNetId);
         public bool HasPendingWorldJoin => _pendingWorldJoin != null;
@@ -308,7 +308,7 @@ namespace SailwindCoop.Runtime
             Shipyard = new ShipyardSync(Net, () => _clientCoopWorldLoaded);
             Shipyard.Dispatch = OnGameMessage;
             Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); Dice.InvalidateHull(id); SailCustomizationCompat.OnRemoteHullRebuild(); };
-            SaveTransfer = new SaveTransferSync(Net) { CoopSlot = Mathf.Clamp(Plugin.Cfg.CoopSaveSlot.Value, 0, 5) };
+            SaveTransfer = new SaveTransferSync(Net) { CoopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value) };
             Plugin.Cfg.CoopSaveSlot.SettingChanged += OnCoopSaveSlotChanged;
             SaveTransfer.OnSendCompleted += doneNetId => Net.SetMemberState(doneNetId, MemberJoinState.LoadingWorld);
             SaveTransfer.OnSendFailed += failedNetId =>
@@ -2027,14 +2027,14 @@ namespace SailwindCoop.Runtime
         private void OnCoopSaveSlotChanged(object sender, System.EventArgs e)
         {
             if (SaveTransfer != null && !SaveTransfer.Receiving && !SaveTransfer.ProtectLocalSlot)
-                SaveTransfer.CoopSlot = Mathf.Clamp(Plugin.Cfg.CoopSaveSlot.Value, 0, 5);
+                SaveTransfer.CoopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
         }
 
         private void BeginJoinAttempt(JoinTarget target)
         {
             TeardownSession("start-client", saveClientProfile: true);
             if (SaveTransfer != null)
-                SaveTransfer.CoopSlot = Mathf.Clamp(Plugin.Cfg.CoopSaveSlot.Value, 0, 5);
+                SaveTransfer.CoopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
             _activeJoinTarget = target;
             _retryJoinTarget = target;
             JoinFailure = "";

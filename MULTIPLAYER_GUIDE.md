@@ -30,7 +30,7 @@ for example `Sailwind Co-op 0.12.2 (Thunderstore)`. Sections below that apply to
   while a guest loads or after the host teleports.
 - On the LAN tab, **Games on this network** lists the games hosted on the same local network, each with its own **Join**; the list fills and empties by itself while the menu is open. A host that is not listed (another network, a VPN that does not pass broadcasts, a firewall, a host on 0.4.3 or older) is joined by address. A host turns the listing off with `AnnounceOnLan = false` under `[Server]`.
 - To join, the same screen has the **Join** field for a LAN address (on the Steam tab: the friends list and **Host ID**), optionally including a port (`192.168.1.4:7777` or `[::1]:7777`), then **Join** or Enter. Steam friends advertising a session have an enabled Join button; merely playing Sailwind is not a hosted session.
-- From a loaded world, every join source asks for confirmation. Personal worlds are saved and checked before leaving (**Save and join**); failure stops the transition. A host's world copy is not saved as your personal world (**Leave and join**; only your guest profile is written). A personal world kept in the co-op save slot (`Save/CoopSaveSlot`, 5 by default) is saved and then replaced by the host's world, with one `.bak` copy left next to it; the confirmation warns about it. A repeated request to join the host you are already with changes nothing. Cancel before leaving changes no world; after leaving, your old scene cannot be restored automatically.
+- From a loaded world, every join source asks for confirmation. Personal worlds are saved and checked before leaving (**Save and join**); failure stops the transition. A host's world copy is not saved as your personal world (**Leave and join**; only your guest profile is written). By default (`Save/CoopSaveSlot = 6`), the host's world goes into a dedicated hidden 7th slot (`slot6.save`) so your single-player slots 1–6 are never overwritten; if you pointed `CoopSaveSlot` at a vanilla slot (`0..5`) that holds your own world, it is saved and then replaced by the host's world, with one `.bak` copy left next to it, and the confirmation warns about it. A repeated request to join the host you are already with changes nothing. Cancel before leaving changes no world; after leaving, your old scene cannot be restored automatically.
 - **Join again** remembers only a host whose session reached Ready, including across restarts. **Retry** repeats the failed attempt, not an unrelated saved host. There is no automatic reconnect after a kick.
 - The connection screen uses actual transfer/loading state. Synchronous scene loading can block input; Cancel does not promise immediate interruption. LAN addresses are for local networks/VPN, not a guarantee of internet access.
 - The host streams the current world save to the client.
@@ -43,9 +43,7 @@ versions also stop the join before writing/loading the world.
 
 Do not treat the guest's normal single-player save as the active co-op world. In co-op, the host world is authoritative.
 
-The client writes the received world into the co-op save slot (`CoopSaveSlot`, slot 5 by default) and
-**overwrites whatever was in it**. Point that setting at a slot you do not use, and back up saves you care
-about before a long session.
+By default (`CoopSaveSlot = 6`), the client writes the received world into a dedicated hidden 7th save slot (`slot6.save`), keeping your single-player slots 1–6 (`slot0.save`–`slot5.save`) untouched. If you change `CoopSaveSlot` to one of the vanilla slots (`0..5`), joining **overwrites whatever was in that slot**. Back up saves you care about before a long session.
 
 Joining a host means loading a save file that host sends you, so **only join people you trust** — the same
 caution you would apply to any save file someone hands you. Every machine must also run a build with

@@ -294,17 +294,29 @@ namespace SailwindCoop.Runtime
             return Math.Round(clamped * 100f, MidpointRounding.AwayFromZero) + "%";
         }
 
+        public const int MinSaveSlot = 0;
+        public const int MaxVanillaSaveSlot = 5;
+        public const int DedicatedCoopSaveSlot = 6;
+        public const int SaveSlotCount = DedicatedCoopSaveSlot + 1;
+
+        public static int ClampSaveSlot(int slot)
+            => slot < MinSaveSlot ? MinSaveSlot : (slot > DedicatedCoopSaveSlot ? DedicatedCoopSaveSlot : slot);
+
+        public static bool IsDedicatedCoopSlot(int slot)
+            => ClampSaveSlot(slot) == DedicatedCoopSaveSlot;
+
         public static int CycleSaveSlot(int currentSlot, int delta = 1)
         {
-            int clamped = currentSlot < 0 ? 0 : (currentSlot > 5 ? 5 : currentSlot);
-            int next = (clamped + delta) % 6;
-            if (next < 0) next += 6;
+            int clamped = ClampSaveSlot(currentSlot);
+            int next = (clamped + delta) % SaveSlotCount;
+            if (next < 0) next += SaveSlotCount;
             return next;
         }
 
         public static string FormatSaveSlot(int slot)
         {
-            int clamped = slot < 0 ? 0 : (slot > 5 ? 5 : slot);
+            int clamped = ClampSaveSlot(slot);
+            if (clamped == DedicatedCoopSaveSlot) return "Co-op (Slot 7)";
             return "Slot " + (clamped + 1);
         }
 

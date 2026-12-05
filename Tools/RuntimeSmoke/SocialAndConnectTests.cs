@@ -574,13 +574,20 @@ internal static class SocialAndConnectTests
             assert(CoopSettingsLogic.FormatVolume(1.5f) == "100%", "FormatVolume clamp failed");
             assert(CoopSettingsLogic.FormatVolume(float.NaN) == "100%", "FormatVolume NaN failed");
 
-            // CycleSaveSlot & FormatSaveSlot
+            // ClampSaveSlot, IsDedicatedCoopSlot, CycleSaveSlot & FormatSaveSlot (0..5 vanilla + 6 dedicated co-op)
+            assert(CoopSettingsLogic.DedicatedCoopSaveSlot == 6 && CoopSettingsLogic.SaveSlotCount == 7, "dedicated slot constants wrong");
+            assert(CoopSettingsLogic.ClampSaveSlot(-2) == 0 && CoopSettingsLogic.ClampSaveSlot(5) == 5 &&
+                CoopSettingsLogic.ClampSaveSlot(6) == 6 && CoopSettingsLogic.ClampSaveSlot(99) == 6, "ClampSaveSlot failed");
+            assert(!CoopSettingsLogic.IsDedicatedCoopSlot(5) && CoopSettingsLogic.IsDedicatedCoopSlot(6) &&
+                CoopSettingsLogic.IsDedicatedCoopSlot(99), "IsDedicatedCoopSlot failed");
             assert(CoopSettingsLogic.CycleSaveSlot(0, 1) == 1, "CycleSaveSlot 0->1 failed");
-            assert(CoopSettingsLogic.CycleSaveSlot(5, 1) == 0, "CycleSaveSlot wrap forward failed");
-            assert(CoopSettingsLogic.CycleSaveSlot(0, -1) == 5, "CycleSaveSlot wrap backward failed");
+            assert(CoopSettingsLogic.CycleSaveSlot(5, 1) == 6, "CycleSaveSlot 5->6 failed");
+            assert(CoopSettingsLogic.CycleSaveSlot(6, 1) == 0, "CycleSaveSlot wrap forward failed");
+            assert(CoopSettingsLogic.CycleSaveSlot(0, -1) == 6, "CycleSaveSlot wrap backward failed");
             assert(CoopSettingsLogic.CycleSaveSlot(-3, 1) == 1 && CoopSettingsLogic.CycleSaveSlot(9, 1) == 0, "CycleSaveSlot clamp failed");
-            assert(CoopSettingsLogic.FormatSaveSlot(0) == "Slot 1" && CoopSettingsLogic.FormatSaveSlot(5) == "Slot 6", "FormatSaveSlot failed");
-            assert(CoopSettingsLogic.FormatSaveSlot(-2) == "Slot 1" && CoopSettingsLogic.FormatSaveSlot(99) == "Slot 6", "FormatSaveSlot clamp failed");
+            assert(CoopSettingsLogic.FormatSaveSlot(0) == "Slot 1" && CoopSettingsLogic.FormatSaveSlot(5) == "Slot 6" &&
+                CoopSettingsLogic.FormatSaveSlot(6) == "Co-op (Slot 7)", "FormatSaveSlot failed");
+            assert(CoopSettingsLogic.FormatSaveSlot(-2) == "Slot 1" && CoopSettingsLogic.FormatSaveSlot(99) == "Co-op (Slot 7)", "FormatSaveSlot clamp failed");
 
             // SanitizePlayerName
             assert(CoopSettingsLogic.SanitizePlayerName(null) == "Player", "null name fallback failed");

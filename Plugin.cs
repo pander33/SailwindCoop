@@ -196,7 +196,7 @@ namespace SailwindCoop
             ConnectAttempts = c.Bind("Client", "ConnectAttempts", 10, "How many times the client tries to reach the host before reporting a connection error.");
             ReconnectDelayMs = c.Bind("Client", "ReconnectDelayMs", 500, "Delay (ms) between client connection attempts.");
 
-            CoopSaveSlot = c.Bind("Save", "CoopSaveSlot", 5, "Save slot (0..5) where the client writes the received host world and loads from it. WARNING: the local save in this slot on the client is overwritten. Join from the main menu.");
+            CoopSaveSlot = c.Bind("Save", "CoopSaveSlot", Runtime.CoopSettingsLogic.DedicatedCoopSaveSlot, "Save slot (0..6) where the client writes the received host world and loads from it. 6 (default) = dedicated hidden Co-op slot (slot6.save, never overwrites single-player slots 0..5). 0..5 = vanilla save slots 1..6 (WARNING: overwrites that local save). Join from the main menu.");
             ForceHostSaveOnJoin = c.Bind("Save", "ForceHostSaveOnJoin", true, "When a client joins, the host makes a fresh save so the client receives the current world (economy/objects/position). Disable to send the latest autosave without forcing a save.");
             PauseHostOnJoin = c.Bind("Save", "PauseHostOnJoin", true, "While the client loads the host world, the host world is paused (timeScale=0, like the settings menu) so items/anchor/moorings/waves match the snapshot on the client. The pause is lifted when the client reports loaded, disconnects, or after a 120 s timeout.");
 
