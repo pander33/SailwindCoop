@@ -954,8 +954,7 @@ namespace SailwindCoop.Sync
             {
                 var cook = entry.Item.GetComponent<CookableFood>();
                 var trigger = cook != null ? cook.GetCurrentCookTrigger() : null;
-                if (trigger == null || trigger.stove == null || InstanceIdOf(trigger.stove) != details.CookStoveId ||
-                    Array.IndexOf(trigger.stove.slots, trigger) != details.CookSlot) return false;
+                if (trigger == null || trigger != ItemComponents.FindCookSlot(details.CookStoveId, details.CookSlot)) return false;
             }
             if (details != null && details.HasFuel && details.FuelStoveId != 0)
             {

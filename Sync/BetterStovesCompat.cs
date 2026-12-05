@@ -26,16 +26,16 @@ namespace SailwindCoop.Sync
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Host => Net?.Role == Role.Host;
-        private static bool Active => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
+        private static bool Active => Feature != ModFeatures.None && CoopBehaviour.Instance?.PlayingCoop == true &&
             (Host || (Net.HostModFeatures & Feature) != 0);
-        internal static ModFeatures Feature => !SyncEnabled ? ModFeatures.None :
-            _usesVittles ? ModFeatures.VittlesSoup : ModFeatures.BetterStoves;
+        internal static ModFeatures Feature => !SyncEnabled || (_usesVittles && !VittlesCompat.Ready)
+            ? ModFeatures.None : _usesVittles ? ModFeatures.VittlesSoup : ModFeatures.BetterStoves;
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
 
         private static Type _soupMugType;
-        private static MethodInfo _fillMethod;
+        private static MethodInfo _fillMethod, _ladle;
         private static FieldInfo _fFood, _fVit, _fProt, _fHeat, _fSpoil;
         private static bool _applying;
         private static bool _usesVittles;
@@ -58,7 +58,7 @@ namespace SailwindCoop.Sync
             SyncEnabled = false;
             _usesVittles = false;
             _soupMugType = null;
-            _fillMethod = null;
+            _fillMethod = _ladle = null;
             _fFood = _fVit = _fProt = _fHeat = _fSpoil = null;
             _pending.Clear();
             try
@@ -68,6 +68,8 @@ namespace SailwindCoop.Sync
                 IsInstalled = true;
                 var asm = info.Instance != null ? info.Instance.GetType().Assembly : null;
                 asm = asm ?? AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == AssemblyName);
+                var range = asm?.GetType("BetterStoves.GalleyRangePlugin");
+                if (range != null) _ladle = AccessTools.Method(range, "Ladle", new[] { typeof(ShipItemSoup), typeof(ShipItemSoup) });
                 if (BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(VittlesGuid, out var vittles) &&
                     vittles?.Instance != null && vittles.Instance.enabled)
                 {
@@ -105,8 +107,10 @@ namespace SailwindCoop.Sync
             try
             {
                 harmony.Patch(_fillMethod,
-                    prefix: _usesVittles ? new HarmonyMethod(typeof(BetterStovesCompat), nameof(BeforeVittlesFill)) : null,
+                    prefix: new HarmonyMethod(typeof(BetterStovesCompat), nameof(BeforeMugFill)),
                     postfix: new HarmonyMethod(typeof(BetterStovesCompat), nameof(PostFill)));
+                if (_ladle != null)
+                    harmony.Patch(_ladle, prefix: new HarmonyMethod(typeof(BetterStovesCompat), nameof(BeforeLadle)));
             }
             catch (Exception e)
             {
@@ -141,22 +145,25 @@ namespace SailwindCoop.Sync
 
         private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
 
-        private static bool BeforeVittlesFill(ShipItemSoup __0, ShipItemBottle __1)
+        private static bool BeforeMugFill(ShipItemSoup __0, ShipItemBottle __1) => ForwardPour(__0, __1, false);
+        private static bool BeforeLadle(ShipItemSoup __0, ShipItemSoup __1) => ForwardPour(__0, __1, true);
+
+        private static bool ForwardPour(ShipItemSoup source, ShipItem vessel, bool ladle)
         {
             if (!Active || Host) return true;
             try
             {
                 var items = ItemSync.Instance;
-                if (items == null || !items.IsRemoteSimulationItem(__0) || !items.IsRemoteSimulationItem(__1))
+                if (items == null || !items.IsRemoteSimulationItem(source) || !items.IsRemoteSimulationItem(vessel))
                 {
-                    CoopBehaviour.Notice("The soup pot and mug must be shared before pouring.");
+                    CoopBehaviour.Notice("Both vessels must be shared before pouring.");
                     return false;
                 }
-                var pot = __0.GetComponent<SaveablePrefab>();
-                var mug = __1.GetComponent<SaveablePrefab>();
+                var pot = source.GetComponent<SaveablePrefab>();
+                var mug = vessel.GetComponent<SaveablePrefab>();
                 if (pot == null || mug == null) return false;
                 Net.SendMod(new VittlesPourRequestMsg { RequestId = ++_nextPour, PotId = pot.instanceId,
-                    MugId = mug.instanceId }, Feature, DeliveryMethod.ReliableOrdered);
+                    MugId = mug.instanceId, Ladle = ladle }, Feature, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[BetterStovesCompat] Vittles pour: " + e.Message); }
             return false;
@@ -164,21 +171,23 @@ namespace SailwindCoop.Sync
 
         internal static void OnVittlesPour(VittlesPourRequestMsg msg, NetPeer peer)
         {
-            if (!Host || !Active || !_usesVittles || (Net.FeaturesOf(peer) & Feature) == 0) return;
+            if (!Host || !Active || (Net.FeaturesOf(peer) & Feature) == 0) return;
             uint actor = Net.PlayerNetIdForPeer(peer);
             if (actor == 0) return;
             try
             {
                 if (AppliedPours.TryGet(actor, msg.RequestId, out _)) return;
                 var items = ItemSync.Instance;
-                if (!(items?.FindByInstanceId(msg.PotId) is ShipItemSoup pot) ||
-                    !(items.FindByInstanceId(msg.MugId) is ShipItemBottle mug)) return;
-                using (var operation = ItemOperationCapture.Begin("Vittles soup", false, true, pot, mug, requiresTarget: true))
+                if (!(items?.FindByInstanceId(msg.PotId) is ShipItemSoup pot)) return;
+                var vessel = items.FindByInstanceId(msg.MugId);
+                var method = msg.Ladle ? _ladle : _fillMethod;
+                if (method == null || !(msg.Ladle ? vessel is ShipItemSoup : vessel is ShipItemBottle)) return;
+                using (var operation = ItemOperationCapture.Begin("Soup pour", false, true, pot, vessel, requiresTarget: true))
                 {
-                    if (operation == null || !operation.Before.ContainsKey(mug) ||
+                    if (operation == null || !operation.Before.ContainsKey(vessel) ||
                         !AppliedPours.TryBegin(actor, msg.RequestId, null, out _)) return;
                     using (InteractionContext.Begin(InteractionSource.RemoteApply))
-                        _fillMethod.Invoke(null, new object[] { pot, mug });
+                        method.Invoke(null, new object[] { pot, vessel });
                 }
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[BetterStovesCompat] Apply Vittles pour: " + e.Message); }
@@ -188,7 +197,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_applying || !Active || __1 == null || (_usesVittles && !Host)) return;
+                if (_applying || !Active || __1 == null || !Host) return;
                 var msg = Capture(__1);
                 if (msg != null)
                     Net.SendMod(msg, Feature, DeliveryMethod.ReliableOrdered);
@@ -237,15 +246,14 @@ namespace SailwindCoop.Sync
 
         public static void OnRemote(SoupMugStateMsg msg, NetPeer fromPeer)
         {
-            if (!Active || msg == null || msg.InstanceId == 0 || (_usesVittles && Host)) return;
+            if (!Active || msg == null || msg.InstanceId == 0 || Host) return;
             if (!IsFinite(msg.FoodPerUnit) || !IsFinite(msg.VitPerUnit) || !IsFinite(msg.ProtPerUnit) ||
                 !IsFinite(msg.Heat) || !IsFinite(msg.Spoil)) return;
             try
             {
                 if (!TryApply(msg) && (_pending.ContainsKey(msg.InstanceId) || _pending.Count < MaxPending))
                     _pending[msg.InstanceId] = new PendingMug { Msg = msg, Time = Time.unscaledTime };
-                if (Host)
-                    Net.SendMod(msg, Feature, DeliveryMethod.ReliableOrdered, except: fromPeer);
+
             }
             catch (Exception e)
             {

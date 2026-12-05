@@ -33,6 +33,8 @@ namespace SailwindCoop.Net
                 case MsgType.PauseRequest:
                 case MsgType.ItemOperationRequest:
                 case MsgType.VittlesPourRequest:
+                case MsgType.VittlesAction:
+                case MsgType.OvenDoorRequest:
                 case MsgType.ClotheslineRequest:
                 case MsgType.WheelLockRequest:
                 case MsgType.MooringCarryRequest:
@@ -89,6 +91,7 @@ namespace SailwindCoop.Net
                 case MsgType.HatchSnapshot:
                 case MsgType.ItemOperationResult:
                 case MsgType.BetterPortsDock:
+                case MsgType.SoupMugState:
                 case MsgType.ClotheslineState:
                 case MsgType.MooringCarryState:
                 case MsgType.ChartState:
@@ -137,7 +140,6 @@ namespace SailwindCoop.Net
                 case MsgType.CrewNote:
                 case MsgType.HookAttachment:
                 case MsgType.SailDamage:
-                case MsgType.SoupMugState:
                 case MsgType.BoatColorState:
                 case MsgType.TarpState:
                 case MsgType.KeepsakeState:

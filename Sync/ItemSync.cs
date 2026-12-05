@@ -148,6 +148,8 @@ namespace SailwindCoop.Sync
                 if (cook != null && state.HasCookable) ItemComponents.Set(cook, "currentHeat", state.CookHeat);
                 if (state.HasStove && item is ShipItemStove stove) ItemComponents.Set(stove, "currentHeat", state.StoveHeat);
                 if (state.HasMug) ItemComponents.ApplyMugHeat(item, state.MugHeat);
+                VittlesCompat.ApplyState(item, state.Vittles);
+                BetterStovesDoorCompat.Apply(item, state.OvenDoor);
                 if (item is ShipItemSoup soup && state.RecipeKind == 1) soup.currentSpoiled = state.SoupSpoiled;
             }
             catch (Exception error) { Plugin.Logger.LogWarning("[ItemSync] ApplyWorldOwned: " + error.Message); }
@@ -1612,6 +1614,9 @@ namespace SailwindCoop.Sync
             // copy of it would put back what was drunk or smoked meanwhile. The values of the
             // host's world are still taken.
             bool ownReport = msg.RequestId != 0 && msg.Requester == _net.MyNetId && msg.RequestId == e.HolderReport && LocalHand(e.Item);
+            if (operationResult && !locallyHeld && msg.HolderNetId == 0 &&
+                msg.Details.CookSlot == ItemComponents.VittlesPanSlot && LocalHand(e.Item))
+                e.Item.held.DropItem();
             if (ownReport) ApplyWorldOwned(e.Item, msg.Details);
             else
             {

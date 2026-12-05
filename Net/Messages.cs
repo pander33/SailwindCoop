@@ -156,6 +156,8 @@ namespace SailwindCoop.Net
         BetterPortsDock = 161,
         ClotheslineRequest = 162,
         ClotheslineState = 163,
+        VittlesAction = 164,
+        OvenDoorRequest = 165,
     }
 
     /// <summary>Which shop transaction a <see cref="ShopRequestMsg"/> asks the host to perform.</summary>

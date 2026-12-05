@@ -592,10 +592,50 @@ namespace SailwindCoop.Net
         public void Deserialize(NetDataReader reader) => Closed = reader.GetBool();
     }
 
+    internal sealed class OvenDoorRequestMsg : INetMessage
+    {
+        internal int Stove;
+        internal bool Open;
+        public MsgType Type => MsgType.OvenDoorRequest;
+        public void Serialize(NetDataWriter writer) { writer.Put(Stove); writer.Put(Open); }
+        public void Deserialize(NetDataReader reader) { Stove = reader.GetInt(); Open = reader.GetBool(); }
+    }
+
+    internal enum VittlesAction : byte { Soup, Bottle, Feed, Egg, Grind, Nail, Crate, Baked, Cut, Tip, EmptyCold, OpenJar, DiscardDough }
+
+    internal sealed class VittlesActionMsg : INetMessage
+    {
+        internal VittlesAction Action;
+        internal uint Request;
+        internal int Target, Ingredient;
+        internal Vector3 Mill;
+        public MsgType Type => MsgType.VittlesAction;
+
+        public void Serialize(NetDataWriter writer)
+        {
+            writer.Put((byte)Action);
+            writer.Put(Request);
+            writer.Put(Target);
+            writer.Put(Ingredient);
+            if (Action == VittlesAction.Grind) writer.PutVector3(Mill);
+        }
+
+        public void Deserialize(NetDataReader reader)
+        {
+            Action = (VittlesAction)reader.GetByte();
+            if (Action > VittlesAction.DiscardDough) throw new InvalidDataException("Unknown Vittles action.");
+            Request = reader.GetUInt();
+            Target = reader.GetInt();
+            Ingredient = reader.GetInt();
+            if (Action == VittlesAction.Grind) Mill = reader.GetVector3();
+        }
+    }
+
     public sealed class VittlesPourRequestMsg : INetMessage
     {
         public uint RequestId;
         public int PotId, MugId;
+        public bool Ladle;
         public MsgType Type => MsgType.VittlesPourRequest;
 
         public void Serialize(NetDataWriter writer)
@@ -603,6 +643,7 @@ namespace SailwindCoop.Net
             writer.Put(RequestId);
             writer.Put(PotId);
             writer.Put(MugId);
+            writer.Put(Ladle);
         }
 
         public void Deserialize(NetDataReader reader)
@@ -610,6 +651,7 @@ namespace SailwindCoop.Net
             RequestId = reader.GetUInt();
             PotId = reader.GetInt();
             MugId = reader.GetInt();
+            Ladle = reader.GetBool();
         }
     }
 

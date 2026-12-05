@@ -389,6 +389,8 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("KemyFurniture", () => { KemyFurnitureCompat.Init(); KemyFurnitureCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("BetterTables", () => { BetterTablesCompat.Init(); BetterTablesCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("RadRefinements", () => { RadRefinementsCompat.Init(); RadRefinementsCompat.ApplyPatches(_harmony); }, patchFault);
+            PatchHealth.Install("Vittles", () => VittlesCompat.Install(_harmony), patchFault);
+            PatchHealth.Install("Better Stoves oven doors", () => BetterStovesDoorCompat.Install(_harmony), patchFault);
             PatchHealth.Install("BetterStoves", () => { BetterStovesCompat.Init(); BetterStovesCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("BoatColors", () => { BoatColorsCompat.Init(); BoatColorsCompat.ApplyPatches(_harmony); }, patchFault);
             PatchHealth.Install("TentandPlank", () => { TentandPlankCompat.Init(); TentandPlankCompat.ApplyPatches(_harmony); }, patchFault);
@@ -1061,6 +1063,10 @@ namespace SailwindCoop.Runtime
                     ClotheslineCompat.OnState((ClotheslineStateMsg)msg); break;
                 case MsgType.BetterPortsDock:
                     BetterPortsDockSync.OnRemote((BetterPortsDockMsg)msg); break;
+                case MsgType.OvenDoorRequest:
+                    BetterStovesDoorCompat.OnRequest((OvenDoorRequestMsg)msg, fromPeer); break;
+                case MsgType.VittlesAction:
+                    VittlesCompat.OnAction((VittlesActionMsg)msg, fromPeer); break;
                 case MsgType.VittlesPourRequest:
                     BetterStovesCompat.OnVittlesPour((VittlesPourRequestMsg)msg, fromPeer); break;
                 case MsgType.SoupMugState:
@@ -2504,6 +2510,7 @@ namespace SailwindCoop.Runtime
             PostalExpansionCompat.Reset();
             BetterTablesCompat.Reset();
             BetterStovesCompat.Reset();
+            VittlesCompat.Reset();
             BetterPortsDockSync.Reset();
             ClotheslineCompat.Reset();
             BoatColorsCompat.Reset();

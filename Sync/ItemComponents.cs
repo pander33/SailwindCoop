@@ -16,6 +16,7 @@ namespace SailwindCoop.Sync
         private static readonly List<KeyValuePair<ShipItem, ItemDetails>> WaitingBindings = new List<KeyValuePair<ShipItem, ItemDetails>>();
         private static int _stoveLookupFrame = -1;
         private static float _nextBindingRetry;
+        internal const int VittlesPanSlot = -2;
 
         internal static void Clear()
         {
@@ -142,6 +143,8 @@ namespace SailwindCoop.Sync
                 var slot = cook.GetCurrentCookTrigger();
                 if (slot != null && slot.stove != null)
                 { state.CookStoveId = Id(slot.stove); state.CookSlot = Array.IndexOf(slot.stove.slots, slot); }
+                else if (VittlesCompat.PanId(slot) is int pan && pan != 0)
+                { state.CookStoveId = pan; state.CookSlot = VittlesPanSlot; }
             }
             if (item is ShipItemSoup soup)
             {
@@ -176,6 +179,8 @@ namespace SailwindCoop.Sync
             }
             CaptureInstruments(item, state);
             state.Hammock = HangingHammocksCompat.Capture(item);
+            state.Vittles = VittlesCompat.CaptureState(item);
+            state.OvenDoor = BetterStovesDoorCompat.Capture(item);
         }
         internal static void Apply(ShipItem item, ItemDetails state, StoveBindings? targets = null)
         {
@@ -217,6 +222,8 @@ namespace SailwindCoop.Sync
             }
             if (state.HasMug)
                 ApplyMugHeat(item, state.MugHeat);
+            VittlesCompat.ApplyState(item, state.Vittles);
+            BetterStovesDoorCompat.Apply(item, state.OvenDoor);
             ApplyInstruments(item, state);
             item.UpdateLookText();
             if (food != null) FoodLookText?.Invoke(food, null);
@@ -293,8 +300,9 @@ namespace SailwindCoop.Sync
             var cook = item.GetComponent<CookableFood>();
             if (cook != null) ApplyCookBinding(item, cook, 0, -1);
         }
-        private static StoveCookTrigger FindCookSlot(int id, int slot)
+        internal static StoveCookTrigger FindCookSlot(int id, int slot)
         {
+            if (slot == VittlesPanSlot) return VittlesCompat.FindPan(id);
             var stove = FindStove(id);
             return stove != null && stove.slots != null && slot >= 0 && slot < stove.slots.Length
                 ? stove.slots[slot] : null;

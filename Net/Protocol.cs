@@ -48,7 +48,8 @@ namespace SailwindCoop.Net
         // 126: mid-air item catch 3D sound and hardened shared onsen entrance.
         // 127: 4-channel packet routing, paced world transfer, and hot-path stabilization/optimization.
         // 128: Vittles pour requests, Better Ports dock phase and Dizzy.Clothesline synchronization.
-        public const int Version = 128;
+        // 129: host Vittles recipes, per-item Vittles state and Better Stoves oven doors and ladling.
+        public const int Version = 129;
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;
@@ -221,6 +222,8 @@ namespace SailwindCoop.Net
                 case MsgType.TradeSaleReceipt: return new TradeSaleReceiptMsg();
                 case MsgType.SoupMugState: return new SoupMugStateMsg();
                 case MsgType.VittlesPourRequest: return new VittlesPourRequestMsg();
+                case MsgType.VittlesAction: return new VittlesActionMsg();
+                case MsgType.OvenDoorRequest: return new OvenDoorRequestMsg();
                 case MsgType.BetterPortsDock: return new BetterPortsDockMsg();
                 case MsgType.ClotheslineRequest: return new ClotheslineRequestMsg();
                 case MsgType.ClotheslineState: return new ClotheslineStateMsg();

@@ -60,6 +60,7 @@ namespace ProtocolSmoke
             TestRosterVersions(failures);
             TestDeckForceBatches(failures);
             TestOperationFieldMerge(failures);
+            TestVittlesState(failures);
             TestCargoTradeJournal(failures);
             int populated = 0, truncated = 0;
             TestChannelRouting(failures);
@@ -289,6 +290,12 @@ namespace ProtocolSmoke
                 new ChartCursorMsg { ActorNetId = 3, InstanceId = 101, PrefabIndex = 88, Flags = 0 },
                 new VittlesPourRequestMsg { RequestId = 10, PotId = 101, MugId = 102 },
                 new BetterPortsDockMsg { Closed = true },
+                new VittlesActionMsg { Action = VittlesAction.Grind, Request = 41, Target = 103,
+                    Mill = new UnityEngine.Vector3(10, 4, -20) },
+                new VittlesActionMsg { Action = VittlesAction.Cut, Request = 42, Target = 103, Ingredient = 104 },
+                new VittlesPourRequestMsg { RequestId = 43, PotId = 106, MugId = 107, Ladle = true },
+                new OvenDoorRequestMsg { Stove = 102, Open = true },
+                new ItemStateMsg { Details = new ItemDetails { Vittles = new byte[] { 1, 0, 0, 0, 19, 255 }, OvenDoor = 2 } },
                 new ClotheslineRequestMsg { Action = ClotheslineAction.Hang, HookA = 8, HookB = 9, Item = 11, Along = 0.4f, Side = -1 },
                 new ClotheslineStateMsg { Lines = new[] { new ClotheslineStateMsg.Line
                 {
@@ -393,6 +400,24 @@ namespace ProtocolSmoke
             }
             if (!timeline.Empty || steps < 5 || Math.Abs(linear - 1.8f) > 0.0001f || Math.Abs(torque + 3.6f) > 0.0001f)
                 failures.Add("Deck force: burst playback did not preserve the force, torque and release tail");
+        }
+
+        private static void TestVittlesState(List<string> failures)
+        {
+            var host = new ItemDetails { Vittles = new byte[] { 1, 2 }, OvenDoor = 2 };
+            var incoming = new ItemDetails { Vittles = new byte[] { 1, 3 }, OvenDoor = 1 };
+            if (host.Equals(incoming, ageing: false))
+                failures.Add("ItemDetails: changed Vittles state and oven phase must be published.");
+            incoming.TakeWorldOwned(host);
+            if (!incoming.Equals(host))
+                failures.Add("ItemDetails: a guest hand report overwrote host-owned Vittles or oven state.");
+            incoming.Reset();
+            if (incoming.Vittles != null || incoming.OvenDoor != 0)
+                failures.Add("ItemDetails: the next item reused another item's Vittles or oven state.");
+            if (MessageDirection.Of(MsgType.VittlesAction) != MsgFlow.ToHost ||
+                MessageDirection.Of(MsgType.OvenDoorRequest) != MsgFlow.ToHost ||
+                MessageDirection.Of(MsgType.SoupMugState) != MsgFlow.ToClient)
+                failures.Add("Vittles and Better Stoves: requests and results have different authorities.");
         }
 
         private static void TestOperationFieldMerge(List<string> failures)
