@@ -87,6 +87,7 @@ namespace SailwindCoop.Runtime
         private string _linkPeerLabel = "";
         private DebugPanel _debugPanel;
         private AvatarSelectUI _avatarUI;
+        private CoopLog.Repeat _avatarFailures;
         private CoopMenuUI _menuUI;
         private GameMenuUI _gameMenu;
         internal GameMenuUI GameMenu => _gameMenu;
@@ -150,6 +151,8 @@ namespace SailwindCoop.Runtime
 
         /// <summary>Is the F8 co-op window holding the cursor?</summary>
         public bool CoopMenuOpen => _menuUI != null && _menuUI.Visible;
+        public bool AvatarMenuOpen => _avatarUI != null && _avatarUI.Visible;
+        public bool AvatarTypingText => _avatarUI != null && _avatarUI.IsTypingText;
         internal bool PlayingCoop => Net?.State == LinkState.Connected && GameState.playing && !GameState.currentlyLoading;
         internal bool WorldGameplayPaused => PlayingCoop && (Pause?.Active == true || HostPause?.Frozen == true);
 
@@ -477,6 +480,7 @@ namespace SailwindCoop.Runtime
             // Re-broadcast our own selection to the other side whenever it changes locally.
             AvatarCatalog.OnSelectionChanged += newFile =>
             {
+                Players?.OnLocalSelectionChanged();
                 if (Net.State != LinkState.Connected) return;
                 Net.SendAvatarChange(newFile);
             };
@@ -485,7 +489,7 @@ namespace SailwindCoop.Runtime
             // Always created (lightweight). Availability is gated live by EnableDebugPanel so it can be
             // toggled in-game (e.g. via BepInEx.ConfigurationManager) without a restart.
             _debugPanel = new DebugPanel(Net);
-            _avatarUI = new AvatarSelectUI(AvatarCatalog.CurrentSelection);
+            _avatarUI = new AvatarSelectUI(AvatarCatalog.CurrentSelection, Players.ResolveLocalPreview, CloseAvatarMenu);
             _menuUI = new CoopMenuUI(this, Net);
             _gameMenu = new GameMenuUI(this, _menuUI);
             _menuUI.PageOpen = () => _gameMenu.Open;
@@ -650,11 +654,22 @@ namespace SailwindCoop.Runtime
             try
             {
                 CoopKeybinds.Tick();
-                if (!CoopKeybinds.SuppressGameplayInput && Input.GetKeyDown(Plugin.Cfg.MenuKey.Value)) _menuUI.Toggle();
+                bool allowMenuKey = !CoopKeybinds.SuppressGameplayInput &&
+                    (!AvatarTypingText || IsFunctionKey(Plugin.Cfg.MenuKey.Value));
+                if (AvatarMenuOpen && Input.GetKeyDown(KeyCode.Escape))
+                    _avatarUI.HandleEscapeKey();
+                else if (allowMenuKey && Input.GetKeyDown(Plugin.Cfg.MenuKey.Value))
+                    _menuUI.Toggle();
             }
             catch (System.Exception e)
             {
                 Plugin.Logger.ReportError("[Coop] Menu toggle failed", e, ref _menuFailures);
+            }
+
+            try { AvatarCatalog.Tick(Time.unscaledTime); }
+            catch (System.Exception e)
+            {
+                Plugin.Logger.ReportError("[Coop] Avatar catalog tick failed", e, ref _avatarFailures);
             }
 
             try { _gameMenu?.Tick(); }
@@ -1726,8 +1741,21 @@ namespace SailwindCoop.Runtime
             GUI.contentColor = prev;
         }
 
+        private void LateUpdate()
+        {
+            try { _avatarUI?.TickLate(Time.unscaledTime); }
+            catch (System.Exception e)
+            {
+                Plugin.Logger.ReportError("[Coop] Avatar preview tick failed", e, ref _avatarFailures);
+            }
+        }
+
+        private static bool IsFunctionKey(KeyCode k) => k >= KeyCode.F1 && k <= KeyCode.F15;
+
         private void OnDestroy()
         {
+            AvatarCatalog.FlushPending();
+            _avatarUI?.Dispose();
             TeardownSession("destroy", saveClientProfile: true);
             GameMenuPause.Reset();
             LanSearch.Stop();
@@ -1738,6 +1766,7 @@ namespace SailwindCoop.Runtime
 
         private void OnApplicationQuit()
         {
+            AvatarCatalog.FlushPending();
             SaveClientProfileBeforeStop("quit");
             SaveProfileAfterSession("quit");
             LanSearch.Stop();
@@ -1779,9 +1808,15 @@ namespace SailwindCoop.Runtime
 
         public void ToggleAvatarMenu()
         {
-            if (_avatarUI == null) _avatarUI = new AvatarSelectUI(AvatarCatalog.CurrentSelection);
-            _avatarUI.Visible = !_avatarUI.Visible;
-            if (_avatarUI.Visible) AvatarCatalog.Scan();
+            if (_avatarUI == null)
+                _avatarUI = new AvatarSelectUI(AvatarCatalog.CurrentSelection, Players.ResolveLocalPreview, CloseAvatarMenu);
+            if (_avatarUI.Visible) _avatarUI.Close();
+            else _avatarUI.Open();
+        }
+
+        public void CloseAvatarMenu()
+        {
+            if (_avatarUI != null) _avatarUI.Close();
         }
 
         public void ToggleDebugPanel()
@@ -1792,7 +1827,7 @@ namespace SailwindCoop.Runtime
 
         public void CloseCompanionMenus()
         {
-            if (_avatarUI != null) _avatarUI.Visible = false;
+            CloseAvatarMenu();
             if (_debugPanel != null) _debugPanel.Visible = false;
         }
 
@@ -1844,6 +1879,7 @@ namespace SailwindCoop.Runtime
             // A notice describes one past attempt; carrying it into a new session tells the player to
             // fix something that is no longer true.
             ClearNotice();
+            AvatarCatalog.FlushPending();
             if (steam) Net.StartSteamHost(port, Plugin.Cfg.SteamFriendsOnly.Value);
             else
             Net.StartHost(port);
@@ -1866,6 +1902,7 @@ namespace SailwindCoop.Runtime
             if (AlreadyJoining(target)) return;
             if (RequestWorldJoin(() => StartClientSession(ip, port), target)) return;
             BeginJoinAttempt(target);
+            AvatarCatalog.FlushPending();
             Plugin.Logger.LogInfo("[Coop] Joining via UI to " + target.Label);
             // A host name is resolved by the transport, and a name that does not resolve throws.
             try { Net.StartClient(target.Address, target.Port); }
@@ -2110,6 +2147,7 @@ namespace SailwindCoop.Runtime
             if (AlreadyJoining(target)) return;
             if (RequestWorldJoin(() => StartSteamClientSession(hostSteamId), target)) return;
             BeginJoinAttempt(target);
+            AvatarCatalog.FlushPending();
             Plugin.Logger.LogInfo("[Coop] Joining via UI over Steam to " + hostSteamId);
             Net.StartSteamClient(hostSteamId);
             NoticeFaultedPatchSets();

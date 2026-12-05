@@ -753,8 +753,9 @@ namespace SailwindCoop.Net
                 _helloSentTick = Clock.LocalTick;
                 _hasHelloSentTick = true;
                 string mySelection = "";
-                try { mySelection = SailwindCoop.Avatar.AvatarCatalog.CurrentSelection; }
+                try { mySelection = SailwindCoop.Avatar.AvatarCatalog.WireSelection(PlayerGuid, PlayerName); }
                 catch { mySelection = ""; }
+                mySelection = SanitizeAvatar(mySelection);
                 _log("[CoopNet] Connected, sending Hello (avatar=" + mySelection + ")");
                 peer.Send(new HelloMsg
                 {
@@ -1029,7 +1030,7 @@ namespace SailwindCoop.Net
             session.PlayerGuid = hello.PlayerGuid;
             session.ModVersion = ModVersions.Clean(hello.ModVersion);
             session.PlayerName = string.IsNullOrEmpty(hello.PlayerName) ? ("Player" + assigned) : hello.PlayerName;
-            session.SelectedAvatar = string.IsNullOrWhiteSpace(hello.SelectedAvatar) ? "" : hello.SelectedAvatar.Trim();
+            session.SelectedAvatar = SanitizeAvatar(hello.SelectedAvatar);
             session.JoinState = MemberJoinState.Queued;
             _playerNames[assigned] = session.PlayerName;
             _playerNames[NetRegistry.HostPlayerNetId] = PlayerName;
@@ -1062,16 +1063,18 @@ namespace SailwindCoop.Net
             try
             {
                 string mine = "";
-                try { mine = SailwindCoop.Avatar.AvatarCatalog.CurrentSelection; } catch { }
+                try { mine = SailwindCoop.Avatar.AvatarCatalog.WireSelection(PlayerGuid, PlayerName); } catch { }
+                mine = SanitizeAvatar(mine);
                 if (!string.IsNullOrWhiteSpace(mine))
-                    peer.Send(new AvatarChangeMsg { NetId = NetRegistry.HostPlayerNetId, BundleFile = mine.Trim() },
+                    peer.Send(new AvatarChangeMsg { NetId = NetRegistry.HostPlayerNetId, BundleFile = mine },
                               DeliveryMethod.ReliableOrdered);
 
                 foreach (var s in _sessions.Values)
                 {
                     if (!s.HandshakeDone || s.Peer == peer) continue;
-                    if (string.IsNullOrWhiteSpace(s.SelectedAvatar)) continue;
-                    peer.Send(new AvatarChangeMsg { NetId = s.PlayerNetId, BundleFile = s.SelectedAvatar },
+                    string peerAvatar = SanitizeAvatar(s.SelectedAvatar);
+                    if (string.IsNullOrWhiteSpace(peerAvatar)) continue;
+                    peer.Send(new AvatarChangeMsg { NetId = s.PlayerNetId, BundleFile = peerAvatar },
                               DeliveryMethod.ReliableOrdered);
                 }
                 _log("[CoopNet] Sent known avatar selections to peer " + peer.Id +
@@ -1093,8 +1096,9 @@ namespace SailwindCoop.Net
         {
             try
             {
-                if (string.IsNullOrWhiteSpace(session.SelectedAvatar)) return;
-                var msg = new AvatarChangeMsg { NetId = session.PlayerNetId, BundleFile = session.SelectedAvatar };
+                string peerAvatar = SanitizeAvatar(session.SelectedAvatar);
+                if (string.IsNullOrWhiteSpace(peerAvatar)) return;
+                var msg = new AvatarChangeMsg { NetId = session.PlayerNetId, BundleFile = peerAvatar };
                 int sent = 0;
                 foreach (var s in _sessions.Values)
                 {
@@ -1355,7 +1359,12 @@ namespace SailwindCoop.Net
         public void SendAvatarChange(string bundleFile)
         {
             if (string.IsNullOrWhiteSpace(bundleFile)) return;
-            var msg = new AvatarChangeMsg { NetId = MyNetId, BundleFile = bundleFile.Trim() };
+            string wire = bundleFile.Trim();
+            if (SailwindCoop.Avatar.NpcAppearance.IsAutoKey(wire, out _, out bool hasSeed) && !hasSeed)
+                wire = SailwindCoop.Avatar.NpcAppearance.FormatAutoWireKey(PlayerGuid, PlayerName);
+            wire = SanitizeAvatar(wire);
+            if (string.IsNullOrEmpty(wire)) return;
+            var msg = new AvatarChangeMsg { NetId = MyNetId, BundleFile = wire };
             if (Role == Role.Host)
                 Broadcast(msg, DeliveryMethod.ReliableOrdered);
             else if (_hostPeer != null)
@@ -1364,18 +1373,28 @@ namespace SailwindCoop.Net
 
         private void HandleAvatarChange(NetPeer peer, AvatarChangeMsg msg)
         {
+            msg.BundleFile = SanitizeAvatar(msg.BundleFile);
             if (Role == Role.Host)
             {
-                // Refresh the session's known choice before relaying.
-                if (_sessions.TryGetValue(peer.Id, out var s) && s.HandshakeDone)
-                    s.SelectedAvatar = msg.BundleFile ?? "";
-                // Forward to other clients.
+                if (!_sessions.TryGetValue(peer.Id, out var s) || !s.HandshakeDone ||
+                    s.PlayerNetId == 0 || msg.NetId != s.PlayerNetId)
+                    return;
+                s.SelectedAvatar = msg.BundleFile ?? "";
                 RelayExcept(msg, peer, DeliveryMethod.ReliableOrdered);
+            }
+            else if (msg.NetId == 0 || msg.NetId == MyNetId)
+            {
+                return;
             }
             // Both sides: hand the message to the Sync layer so PlayerSync rebuilds the avatar.
             // (The switch above intercepts AvatarChange before the default OnGameMessage branch,
             // so without this explicit forward the change was never applied anywhere.)
             OnGameMessage?.Invoke(MsgType.AvatarChange, msg, peer);
+        }
+
+        private static string SanitizeAvatar(string raw)
+        {
+            return SailwindCoop.Avatar.NpcAppearance.SanitizeSelection(raw);
         }
 
         // -----------------------------------------------------------------

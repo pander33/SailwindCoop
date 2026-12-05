@@ -1410,6 +1410,7 @@ internal static class Program
                 Assert(Math.Abs(WinchCrank.Fold(many.Angle - 50000f)) < 0.01f, "folding whole turns lost the rotation: " + many.Angle);
             });
             SocialAndConnectTests.Run(Test, Assert, dir);
+            SailwindCoop.RuntimeSmoke.AvatarAppearanceTests.Run(Test, Assert, dir);
             Test("compiled plugin DLL is up to date with project sources", VerifyPluginFreshness);
             Test("installed game contains all hot-path reflected fields and methods", VerifyGameReflectionTargets);
             Test("WorldOwned parity covers StoveHeat and MugHeat across all 4 comparison/copy paths", () => {
@@ -1814,6 +1815,8 @@ internal static class Program
             { "GPButtonControlToggle", new[] { "type", "linkedToggle", "controlsMenuToEnable" } },
             { "GPButtonKeybinding", new[] { "inputName", "input2", "controllerButton" } },
             { "GPButtonResetKeybindings", new[] { "keybindButtons" } },
+            { "NPCAnimations", new[] { "breatheParts", "head", "baseRots", "headInitialRot" } },
+            { "PsychoticLab.CharacterCustomizer", new[] { "mat", "male", "female", "allGender" } },
         };
         var gameMethods = new Dictionary<string, string[]>
         {

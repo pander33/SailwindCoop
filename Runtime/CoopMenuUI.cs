@@ -119,6 +119,7 @@ namespace SailwindCoop.Runtime
         private string _viewHostAddress = "";
         private float _hostAddressAt;
         private bool _viewSettings;
+        private bool _viewAvatarOpen;
         private bool _viewModsPrompt;
         private bool _viewCanUseWorldPause;
         private string _viewWorldPauseLabel = "";
@@ -279,21 +280,25 @@ namespace SailwindCoop.Runtime
         {
             EnsureStyles();
 
-#if !THUNDERSTORE
-            // Snapshot once per layout pass: the banner adds controls to the window.
             if (Event.current.type == EventType.Layout)
             {
+                _viewAvatarOpen = _coop.AvatarMenuOpen;
+#if !THUNDERSTORE
+                // Snapshot once per layout pass: the banner adds controls to the window.
                 bool pending = _coop.Mods.RestartRequired;
                 if (pending && !_restartPending) _scroll = Vector2.zero; // the banner sits at the top
                 _restartPending = pending;
                 _restartMods = _coop.Mods.InstalledNames ?? "";
-            }
 #endif
+            }
 
             if (_visible)
             {
                 ApplyCursorState();
-                DrawWindow();
+                if (_viewAvatarOpen)
+                    GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _backdropTex, ScaleMode.StretchToFill);
+                else
+                    DrawWindow();
             }
 #if !THUNDERSTORE
             else if (_restartPending)
@@ -1081,7 +1086,7 @@ namespace SailwindCoop.Runtime
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("Avatar", _button, GUILayout.Width(ButtonWidth), GUILayout.Height(FieldHeight)))
             {
-                AvatarCatalog.Scan();
+                if (_mode == Mode.Offline) ApplyPlayerName(_playerName);
                 _coop.ToggleAvatarMenu();
             }
             GUILayout.EndHorizontal();

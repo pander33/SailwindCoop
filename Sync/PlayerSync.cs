@@ -59,6 +59,9 @@ namespace SailwindCoop.Sync
             public NpcLocomotionDriver NpcLoco;   // procedural gait for NPC-skin avatars (no Animator)
             public bool NpcFitPending;            // one-time feet-on-deck fit awaiting valid bounds
             public AvatarRigDriver Rig;           // owns the arm IK; null on the primitive fallback
+            public string AppliedAvatarSignature; // resolved NPC signature currently rendered (for in-place restyle & collision refresh)
+            public bool AppliedNpcFemale;
+            public bool AppliedNpcLegacy;
             public byte Hands;                    // PlayerStateMsg.HandRight / HandLeft / Lying / Sitting, StepSignal bits
             public readonly AvatarStepAudio Steps = new AvatarStepAudio();
             public readonly AvatarActionAudio ActionAudio = new AvatarActionAudio();
@@ -713,6 +716,12 @@ namespace SailwindCoop.Sync
             private float _leanRailBlend;
             private float _headHeight = -1f;  // от пивота модели до головы вдоль её оси, м
 
+            public bool IsStandingUpright =>
+                !Lying && !Sitting &&
+                _lie <= 0.001f && _sitBlend <= 0.001f &&
+                _leanBackBlend <= 0.001f && _leanRailBlend <= 0.001f &&
+                (NpcLoco == null || (Mathf.Abs(NpcLoco.CrouchOffsetY) <= 0.005f && Mathf.Abs(NpcLoco.SitOffsetY) <= 0.005f));
+
             public void Step()
             {
                 bool activePose = Sitting && !Lying;
@@ -1100,20 +1109,44 @@ namespace SailwindCoop.Sync
         /// Used when their first PlayerState arrives so we instantiate the right model.</summary>
         public void RegisterRemoteAvatarFile(uint netId, string bundleFile)
         {
+            if (netId == 0u || (_net != null && netId == _net.MyNetId) || _gone.Contains(netId)) return;
             string key = ResolveBundleKey(bundleFile);
             _remoteAvatarFile[netId] = key;
+            RefreshNpcCollisions();
         }
 
         /// <summary>Called when an AvatarChange message arrives (host rebroadcast or our own).
-        /// Updates the per-player file map and rebuilds the remote avatar if it already exists.</summary>
+        /// Updates the per-player file map and rebuilds (or restyles in place) the remote avatar.</summary>
         public void ApplyAvatarChange(uint netId, string bundleFile)
         {
+            if (netId == 0u || (_net != null && netId == _net.MyNetId) || _gone.Contains(netId)) return;
             string key = ResolveBundleKey(bundleFile);
             _remoteAvatarFile[netId] = key;
             _npcRetryAt.Remove(netId); // fresh selection restarts the build/fallback cycle
 
             if (_remotes.TryGetValue(netId, out var existing) && existing.Go != null)
             {
+                if (NpcAppearance.IsNpcKey(key) && existing.NpcLoco != null && existing.Body != null && NpcSkinLibrary.CanBuild)
+                {
+                    if (ResolveRemoteNpcAppearance(netId, key, out NpcAppearance resolved, out bool isLegacy,
+                            out uint tintId, out string sig))
+                    {
+                        if (string.Equals(existing.AppliedAvatarSignature, sig, System.StringComparison.Ordinal))
+                        {
+                            RefreshNpcCollisions();
+                            return;
+                        }
+
+                        if (TryApplyResolvedNpcInPlace(existing, resolved, isLegacy, key, tintId, sig))
+                        {
+                            Plugin.Logger.LogInfo("[PlayerSync] AvatarChange NetId=" + netId + " -> '" + key +
+                                                  "' (restyled NPC in place)");
+                            RefreshNpcCollisions();
+                            return;
+                        }
+                    }
+                }
+
                 Plugin.Logger.LogInfo("[PlayerSync] AvatarChange NetId=" + netId + " -> '" + key +
                                       "' (recreating avatar)");
                 // Tear down the old avatar; the next PlayerState will rebuild from the new bundle.
@@ -1127,12 +1160,149 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogInfo("[PlayerSync] AvatarChange NetId=" + netId + " -> '" + key +
                                       "' (avatar not created yet, selection remembered)");
             }
+
+            RefreshNpcCollisions();
+        }
+
+        public void OnLocalSelectionChanged()
+        {
+            RefreshNpcCollisions();
+        }
+
+        public bool ResolveLocalPreview(
+            string selection,
+            out NpcAppearance resolved,
+            out bool isLegacy,
+            out string legacyKey,
+            out uint tintId,
+            out string sig)
+        {
+            resolved = null;
+            isLegacy = false;
+            legacyKey = "";
+            tintId = 0;
+            sig = "";
+
+            string clean = NpcAppearance.SanitizeSelection(selection);
+            if (!NpcAppearance.IsNpcKey(clean)) return false;
+
+            string wire = clean;
+            if (NpcAppearance.IsAutoKey(clean, out _, out bool hasSeed) && !hasSeed)
+            {
+                string guid = _net != null ? _net.PlayerGuid : "";
+                string name = _net != null ? _net.PlayerName : "Player";
+                wire = NpcAppearance.FormatAutoWireKey(guid, name);
+            }
+
+            uint myId = (_net != null && _net.State == LinkState.Connected && _net.MyNetId != 0) ? _net.MyNetId : 1u;
+            var peers = CollectSessionAvatarPeers();
+            peers[myId] = wire;
+            NpcAppearance.ResolvePeerAppearance(myId, wire, peers, out resolved, out isLegacy, out tintId, out sig);
+            legacyKey = wire;
+            return isLegacy || resolved != null;
         }
 
         private string ResolveBundleKey(string bundleFile)
         {
-            if (string.IsNullOrWhiteSpace(bundleFile)) return AvatarCatalog.DefaultBundleFile;
-            return bundleFile.Trim();
+            string fallback = AvatarCatalog.HasDefaultBundle ? AvatarCatalog.DefaultBundleFile : NpcAppearance.AutoKey;
+            if (string.IsNullOrWhiteSpace(bundleFile)) return fallback;
+            string s = NpcAppearance.SanitizeSelection(bundleFile);
+            return string.IsNullOrEmpty(s) ? fallback : s;
+        }
+
+        private Dictionary<uint, string> CollectSessionAvatarPeers()
+        {
+            var peers = new Dictionary<uint, string>();
+            uint myId = _net != null ? _net.MyNetId : 0u;
+            foreach (var kv in _remoteAvatarFile)
+            {
+                if (kv.Key == 0u || kv.Key == myId) continue;
+                string k = ResolveBundleKey(kv.Value);
+                if (!string.IsNullOrEmpty(k)) peers[kv.Key] = k;
+            }
+            if (_net != null && myId != 0u)
+            {
+                string localWire = ResolveBundleKey(AvatarCatalog.WireSelection(_net.PlayerGuid, _net.PlayerName));
+                if (!string.IsNullOrEmpty(localWire)) peers[myId] = localWire;
+            }
+            return peers;
+        }
+
+        private bool ResolveRemoteNpcAppearance(
+            uint netId,
+            string key,
+            out NpcAppearance resolved,
+            out bool isLegacy,
+            out uint tintId,
+            out string sig)
+        {
+            if (!NpcAppearance.IsNpcKey(key))
+            {
+                resolved = null;
+                isLegacy = false;
+                tintId = 0;
+                sig = "";
+                return false;
+            }
+            var peers = CollectSessionAvatarPeers();
+            NpcAppearance.ResolvePeerAppearance(netId, key, peers, out resolved, out isLegacy, out tintId, out sig);
+            return isLegacy || resolved != null;
+        }
+
+        private bool TryApplyResolvedNpcInPlace(
+            RemoteAvatar a,
+            NpcAppearance resolved,
+            bool isLegacy,
+            string legacyKey,
+            uint tintId,
+            string sig)
+        {
+            if (a == null || a.Go == null || a.Body == null || a.NpcLoco == null) return false;
+            bool ok = isLegacy
+                ? NpcSkinLibrary.TryRestyleLegacyModel(a.Body.gameObject, legacyKey, tintId)
+                : NpcSkinLibrary.TryRestyleModel(a.Body.gameObject, resolved);
+            if (!ok) return false;
+
+            SetLayerRecursive(a.Body, a.Go.layer);
+            a.AppliedAvatarSignature = sig;
+            bool nextFemale = !isLegacy && resolved != null && resolved.IsFemale;
+            if (isLegacy != a.AppliedNpcLegacy || nextFemale != a.AppliedNpcFemale)
+                a.NpcFitPending = true;
+            a.AppliedNpcFemale = nextFemale;
+            a.AppliedNpcLegacy = isLegacy;
+            return true;
+        }
+
+        public void RefreshNpcCollisions()
+        {
+            if (_remotes.Count == 0 || !NpcSkinLibrary.CanBuild) return;
+            List<uint> ids = null;
+            foreach (var kv in _remotes)
+            {
+                if (kv.Value != null && kv.Value.NpcLoco != null && kv.Value.Body != null)
+                {
+                    if (ids == null) ids = new List<uint>();
+                    ids.Add(kv.Key);
+                }
+            }
+            if (ids == null) return;
+
+            var peers = CollectSessionAvatarPeers();
+            for (int i = 0; i < ids.Count; i++)
+            {
+                uint id = ids[i];
+                if (!_remotes.TryGetValue(id, out var a) || a == null || a.Go == null || a.Body == null) continue;
+                if (!_remoteAvatarFile.TryGetValue(id, out string rawKey)) continue;
+                string key = ResolveBundleKey(rawKey);
+                if (!NpcAppearance.IsNpcKey(key)) continue;
+
+                NpcAppearance.ResolvePeerAppearance(id, key, peers,
+                    out NpcAppearance resolved, out bool isLegacy, out uint tintId, out string sig);
+                if (string.Equals(a.AppliedAvatarSignature, sig, System.StringComparison.Ordinal)) continue;
+
+                if (TryApplyResolvedNpcInPlace(a, resolved, isLegacy, key, tintId, sig))
+                    Plugin.Logger.LogInfo("[PlayerSync] Refreshed NPC collision NetId=" + id);
+            }
         }
 
         // -----------------------------------------------------------------
@@ -1860,6 +2030,7 @@ namespace SailwindCoop.Sync
             }
             _remoteAvatarFile.Remove(netId);
             _npcRetryAt.Remove(netId);
+            RefreshNpcCollisions();
         }
 
         public void PlayRemoteActionSound(PlayerSoundMsg msg)
@@ -2566,7 +2737,9 @@ namespace SailwindCoop.Sync
         {
             string bundleFile;
             if (!_remoteAvatarFile.TryGetValue(netId, out bundleFile))
-                bundleFile = AvatarCatalog.DefaultBundleFile;
+                bundleFile = AvatarCatalog.HasDefaultBundle ? AvatarCatalog.DefaultBundleFile : NpcAppearance.AutoKey;
+            else
+                bundleFile = ResolveBundleKey(bundleFile);
             RemoteAvatar bundled = TryCreateBundledAvatar(netId, bundleFile);
             if (bundled != null) return bundled;
 
@@ -2761,7 +2934,13 @@ namespace SailwindCoop.Sync
         /// </summary>
         private RemoteAvatar TryCreateNpcAvatar(uint netId, string key)
         {
-            GameObject model = NpcSkinLibrary.BuildModel(key);
+            if (!ResolveRemoteNpcAppearance(netId, key, out NpcAppearance resolved, out bool isLegacy,
+                    out uint tintId, out string sig))
+                return null;
+
+            GameObject model = isLegacy
+                ? NpcSkinLibrary.BuildLegacyModel(key, tintId)
+                : NpcSkinLibrary.BuildModel(resolved);
             if (model == null) return null;
 
             var go = new GameObject("CoopPlayer_" + netId);
@@ -2815,6 +2994,9 @@ namespace SailwindCoop.Sync
                 NpcLoco = loco,
                 NpcFitPending = true,
                 Rig = rig,
+                AppliedAvatarSignature = sig,
+                AppliedNpcFemale = !isLegacy && resolved != null && resolved.IsFemale,
+                AppliedNpcLegacy = isLegacy,
             };
         }
 
@@ -2835,19 +3017,37 @@ namespace SailwindCoop.Sync
             try
             {
                 if (a.Body == null || a.Go == null) { a.NpcFitPending = false; return; }
+                var drv = a.Body.GetComponent<AvatarVisualOffsetDriver>();
+                // Wait until upright and stationary so crouching/sitting/lying blends or leg lift do not bake into VisualOffsetY.
+                if (a.Sitting || (a.Hands & (PlayerStateMsg.Sitting | PlayerStateMsg.Lying)) != 0 ||
+                    a.AnimTargetCrouch > 0.02f || a.AnimCrouch > 0.02f || a.NpcTargetSpeedMps > 0.15f ||
+                    (drv != null && !drv.IsStandingUpright))
+                    return;
+
                 var rends = a.Body.GetComponentsInChildren<Renderer>();
                 if (rends.Length == 0) { a.NpcFitPending = false; return; }
 
-                Bounds wb = rends[0].bounds;
-                for (int i = 1; i < rends.Length; i++) wb.Encapsulate(rends[i].bounds);
-                if (wb.size.y < 0.5f) return; // bounds ещё не готовы — повторим в следующем кадре
+                Bounds wb = default(Bounds);
+                bool hasBounds = false;
+                for (int i = 0; i < rends.Length; i++)
+                {
+                    Renderer r = rends[i];
+                    if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
+                    Bounds b = r.bounds;
+                    if (b.size.sqrMagnitude < 0.0001f) continue;
+                    if (!hasBounds) { wb = b; hasBounds = true; }
+                    else wb.Encapsulate(b);
+                }
+                if (!hasBounds || wb.size.y < 0.5f) return; // bounds ещё не готовы — повторим в следующем кадре
 
                 float feetLocalY = a.Go.transform.InverseTransformPoint(
                     new Vector3(wb.center.x, wb.min.y, wb.center.z)).y;
-                float shift = a.VisualOffsetY - feetLocalY;
+                float shift = AvatarVerticalOffset - feetLocalY;
                 a.VisualOffsetY += shift;
-                var drv = a.Body.GetComponent<AvatarVisualOffsetDriver>();
                 if (drv != null) drv.OffsetY = a.VisualOffsetY;
+                var lp = a.Body.localPosition;
+                lp.y = a.VisualOffsetY;
+                a.Body.localPosition = lp;
                 a.NpcFitPending = false;
                 Plugin.Logger.LogInfo("[PlayerSync] NPC body fit: shift=" + shift.ToString("F2") +
                                       ", offsetY=" + a.VisualOffsetY.ToString("F2"));
