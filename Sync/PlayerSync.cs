@@ -83,6 +83,7 @@ namespace SailwindCoop.Sync
             public AvatarSitDriver SitDriver;
             public Vector3 LastSampleVel;
             public float CheersAt = -99f;
+            public Vector3 PlacedZeroLocal;
         }
 
         private sealed class PoseSegment
@@ -848,6 +849,14 @@ namespace SailwindCoop.Sync
         // (no template captured) and who are temporarily shown with the fallback bundle avatar.
         private readonly Dictionary<uint, float> _npcRetryAt = new Dictionary<uint, float>();
         private const float NpcRetrySec = 5f;
+        private struct CachedVoiceOrigin
+        {
+            public Vector3 RealPos;
+            public Vector3 LocalPos;
+        }
+        private readonly Dictionary<uint, CachedVoiceOrigin> _voiceOrigins = new Dictionary<uint, CachedVoiceOrigin>();
+        private CachedVoiceOrigin _cachedEars;
+        private bool _hasCachedEars;
 
         // World-frame converters are frame-independent, so one shared instance each is enough. Assigning
         // a method group / lambda per packet would allocate a delegate every time.
@@ -1097,6 +1106,162 @@ namespace SailwindCoop.Sync
                 if (a.Go == null) continue;
                 into.Add(a.Go.transform.position);
             }
+        }
+
+        private static Vector3 GetAvatarShiftedHeadLocal(RemoteAvatar a)
+        {
+            Vector3 rawLocal = a.Head != null
+                ? a.Head.position
+                : (a.Go.transform.position + a.Go.transform.up * 0.75f);
+            Vector3 shiftDelta = CoordSpace.RealToLocal(Vector3.zero) - a.PlacedZeroLocal;
+            return rawLocal + shiftDelta;
+        }
+
+        private float LocalHeadOffset()
+        {
+            if (_localCrouching != null)
+            {
+                try
+                {
+                    float h = _localCrouching.GetCurrentHeadHeight();
+                    if (h > 0.05f && h < 1.5f) return h;
+                }
+                catch { }
+            }
+            return 0.75f;
+        }
+
+        public bool TryGetRemoteVoiceOrigin(uint netId, out Vector3 worldPos)
+        {
+            if (_remotes.TryGetValue(netId, out RemoteAvatar a) && a.Go != null && !a.WaitingForFirstPose)
+            {
+                worldPos = GetAvatarShiftedHeadLocal(a);
+                return true;
+            }
+            if (_voiceOrigins.TryGetValue(netId, out CachedVoiceOrigin cached))
+            {
+                worldPos = CoordSpace.RealToLocal(cached.RealPos);
+                return true;
+            }
+            worldPos = Vector3.zero;
+            return false;
+        }
+
+        public bool TryGetRemoteVoiceRealPos(uint netId, out Vector3 realPos)
+        {
+            if (_remotes.TryGetValue(netId, out RemoteAvatar a) && a.Go != null && !a.WaitingForFirstPose)
+            {
+                realPos = CoordSpace.LocalToReal(GetAvatarShiftedHeadLocal(a));
+                return true;
+            }
+            if (_voiceOrigins.TryGetValue(netId, out CachedVoiceOrigin cached))
+            {
+                realPos = cached.RealPos;
+                return true;
+            }
+            realPos = Vector3.zero;
+            return false;
+        }
+
+        public bool TryGetLocalSpeakerOrigin(out Vector3 worldPos)
+        {
+            if (!BoatCamera.on && !FreeCamCompat.IsFreeCameraOn && !FreeCamCompat.IsPhotoModeOpen)
+            {
+                Camera cam = PickRenderCamera();
+                if (cam != null)
+                {
+                    worldPos = cam.transform.position;
+                    return true;
+                }
+            }
+            try
+            {
+                if (GameState.inBed != null)
+                {
+                    Transform headSpot = GameState.inBed.childCount > 0 ? GameState.inBed.GetChild(0) : GameState.inBed.transform;
+                    if (headSpot != null)
+                    {
+                        worldPos = headSpot.position;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+            Transform body = ResolveLocalPlayerBodyNow() ?? _localPlayer;
+            if (body != null)
+            {
+                bool isRealBody = LocalPlayerBody != null && body == LocalPlayerBody;
+                worldPos = isRealBody ? (body.position + body.up * LocalHeadOffset()) : body.position;
+                return true;
+            }
+            worldPos = Vector3.zero;
+            return false;
+        }
+
+        public bool TryGetLocalSpeakerRealPos(out Vector3 realPos)
+        {
+            if (TryGetLocalSpeakerOrigin(out Vector3 localPos))
+            {
+                realPos = CoordSpace.LocalToReal(localPos);
+                return true;
+            }
+            realPos = Vector3.zero;
+            return false;
+        }
+
+        public bool TryGetLocalListenerOrigin(out Vector3 worldPos)
+        {
+            AudioListener ears = PickAudioListener();
+            if (ears != null)
+            {
+                worldPos = ears.transform.position;
+                Vector3 real = CoordSpace.LocalToReal(worldPos);
+                _cachedEars = new CachedVoiceOrigin { LocalPos = worldPos, RealPos = real };
+                _hasCachedEars = true;
+                return true;
+            }
+            Camera cam = PickRenderCamera();
+            if (cam != null)
+            {
+                worldPos = cam.transform.position;
+                Vector3 real = CoordSpace.LocalToReal(worldPos);
+                _cachedEars = new CachedVoiceOrigin { LocalPos = worldPos, RealPos = real };
+                _hasCachedEars = true;
+                return true;
+            }
+            Transform body = ResolveLocalPlayerBodyNow() ?? _localPlayer;
+            if (body != null)
+            {
+                bool isRealBody = LocalPlayerBody != null && body == LocalPlayerBody;
+                worldPos = isRealBody ? (body.position + body.up * LocalHeadOffset()) : body.position;
+                Vector3 real = CoordSpace.LocalToReal(worldPos);
+                _cachedEars = new CachedVoiceOrigin { LocalPos = worldPos, RealPos = real };
+                _hasCachedEars = true;
+                return true;
+            }
+            if (_hasCachedEars)
+            {
+                worldPos = CoordSpace.RealToLocal(_cachedEars.RealPos);
+                return true;
+            }
+            worldPos = Vector3.zero;
+            return false;
+        }
+
+        public bool TryGetLocalListenerRealPos(out Vector3 realPos)
+        {
+            if (TryGetLocalListenerOrigin(out Vector3 localPos))
+            {
+                realPos = CoordSpace.LocalToReal(localPos);
+                return true;
+            }
+            if (_hasCachedEars)
+            {
+                realPos = _cachedEars.RealPos;
+                return true;
+            }
+            realPos = Vector3.zero;
+            return false;
         }
 
         public PlayerSync(CoopNet net) { _net = net; }
@@ -1761,6 +1926,35 @@ namespace SailwindCoop.Sync
             a.Poses[a.Poses.Count - 1].Push(msg);
             a.StateAt = Time.unscaledTime;
 
+            if (a.WaitingForFirstPose && CoordSpace.Ready && GameState.playing && !GameState.currentlyLoading)
+            {
+                bool hasSeed = false;
+                Vector3 seedReal = Vector3.zero;
+                if (msg.Frame == CoordFrame.World)
+                {
+                    seedReal = msg.Pos;
+                    hasSeed = true;
+                }
+                else if (msg.Frame == CoordFrame.Boat)
+                {
+                    Transform boat = BoatLocator.FindByIndex(msg.BoatIndex);
+                    if (boat != null)
+                    {
+                        seedReal = CoordSpace.LocalToReal(boat.TransformPoint(msg.Pos));
+                        hasSeed = true;
+                    }
+                }
+                if (hasSeed)
+                {
+                    seedReal += Vector3.up * 0.75f;
+                    _voiceOrigins[msg.NetId] = new CachedVoiceOrigin
+                    {
+                        LocalPos = CoordSpace.RealToLocal(seedReal),
+                        RealPos = seedReal,
+                    };
+                }
+            }
+
             var emote = (EmoteId)msg.Emote;
             if (emote == EmoteId.LandHo && msg.EmoteTick != a.EmoteVoicedTick)
                 a.PendingEmoteVoiceTick = msg.EmoteTick;
@@ -1837,6 +2031,7 @@ namespace SailwindCoop.Sync
                     !pose.Net.TryApplyTransition(a.Go.transform, next.Net, pose.LastTick, next.Start, renderTick))
                     pose.Net.ApplyAt(a.Go.transform, renderTick);
                 a.PoseAppliedFrame = Time.frameCount;
+                a.PlacedZeroLocal = CoordSpace.RealToLocal(Vector3.zero);
                 if (a.WaitingForFirstPose)
                 {
                     a.WaitingForFirstPose = false;
@@ -2030,6 +2225,7 @@ namespace SailwindCoop.Sync
             }
             _remoteAvatarFile.Remove(netId);
             _npcRetryAt.Remove(netId);
+            _voiceOrigins.Remove(netId);
             RefreshNpcCollisions();
         }
 
@@ -2060,6 +2256,9 @@ namespace SailwindCoop.Sync
             _remotes.Clear();
             _remoteAvatarFile.Clear();
             _npcRetryAt.Clear();
+            _voiceOrigins.Clear();
+            _cachedEars = default;
+            _hasCachedEars = false;
             _localPlayer = null;
             // The next session may run in a different world — drop the embarker too and let the very
             // next EnsureLocalPlayer re-resolve it immediately rather than after the retry interval.
@@ -2077,6 +2276,8 @@ namespace SailwindCoop.Sync
             _localCrouching = null;
             _renderCam = null;
             _renderCamAt = 0f;
+            _audioListener = null;
+            _audioListenerAt = 0f;
             _sendTimer = 0f;
             _haveLast = false;
             _haveYaw = false;
@@ -2558,6 +2759,16 @@ namespace SailwindCoop.Sync
                 Quaternion localHead = Quaternion.Inverse(a.Go.transform.rotation) * effectiveHeadRot;
                 float headBlend = 1f - Mathf.Pow(0.65f, Time.deltaTime * 60f);
                 a.Head.localRotation = Quaternion.Slerp(a.Head.localRotation, localHead, headBlend);
+            }
+
+            if (a.NetId != 0u && !a.WaitingForFirstPose)
+            {
+                Vector3 headLocal = GetAvatarShiftedHeadLocal(a);
+                _voiceOrigins[a.NetId] = new CachedVoiceOrigin
+                {
+                    LocalPos = headLocal,
+                    RealPos = CoordSpace.LocalToReal(headLocal),
+                };
             }
 
         }
@@ -3220,6 +3431,19 @@ namespace SailwindCoop.Sync
 
         private Camera _renderCam;
         private float _renderCamAt;
+        private AudioListener _audioListener;
+        private float _audioListenerAt;
+
+        private AudioListener PickAudioListener()
+        {
+            float now = Time.unscaledTime;
+            if (_audioListener != null && _audioListener.isActiveAndEnabled && now < _audioListenerAt)
+                return _audioListener;
+            _audioListenerAt = now + 0.5f;
+            try { _audioListener = Object.FindObjectOfType<AudioListener>(); }
+            catch { _audioListener = null; }
+            return (_audioListener != null && _audioListener.isActiveAndEnabled) ? _audioListener : null;
+        }
 
         /// <summary>The highest-depth enabled camera — usually the one drawing the main view.</summary>
         internal Camera PickRenderCamera()
@@ -3231,7 +3455,7 @@ namespace SailwindCoop.Sync
             _renderCam = null;
             Camera best = null;
             foreach (var c in Camera.allCameras)
-                if (c.enabled && (best == null || c.depth > best.depth)) best = c;
+                if (c.enabled && c.targetTexture == null && (best == null || c.depth > best.depth)) best = c;
             return best;
         }
 
@@ -3244,7 +3468,7 @@ namespace SailwindCoop.Sync
                 // Highest-depth enabled camera is usually the main render camera.
                 Camera best = null;
                 foreach (var c in Camera.allCameras)
-                    if (c.enabled && (best == null || c.depth > best.depth)) best = c;
+                    if (c.enabled && c.targetTexture == null && (best == null || c.depth > best.depth)) best = c;
                 cam = best;
             }
 

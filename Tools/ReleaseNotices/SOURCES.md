@@ -1,9 +1,10 @@
-# Third-party notices shipped in the install bundle
+# Third-party notices shipped in the release bundles
 
-`Tools/pack.ps1` copies every file of this folder except this one into `BepInEx/licenses/` of
-`SailwindCoop-<version>.zip`. They belong to the loader the bundle carries (BepInEx 5.4.23.5 for
-Windows x64) and are kept in the repository so that the archive is the same on every run and builds
-without a network.
+`Tools/pack.ps1` copies the loader notices (`BepInEx-*`, `Doorstop-*`, `Harmony-*`, `Cecil-*`,
+`MonoMod-*`, `UnityDoorstop-4.5.0-source.zip`) into `BepInEx/licenses/` of the Full bundle, and
+copies `Opus-LICENSE.txt` and `RNNoise-LICENSE.txt` into `native/` alongside `sailwind_opus.dll`
+and `sailwind_rnnoise.dll` in both Full and Thunderstore bundles (and into `BepInEx/licenses/` for
+Full). Kept in the repository so release archives stay reproducible without network access.
 
 | File | Taken from |
 |---|---|
@@ -13,6 +14,8 @@ without a network.
 | `Cecil-LICENSE.txt` | <https://raw.githubusercontent.com/jbevain/cecil/0.10.4/LICENSE.txt> |
 | `MonoMod-LICENSE.txt` | <https://raw.githubusercontent.com/MonoMod/MonoMod/reorganize/LICENSE> (a branch, read 2026-10-09) |
 | `UnityDoorstop-4.5.0-source.zip` | <https://codeload.github.com/NeighTools/UnityDoorstop/zip/refs/tags/v4.5.0> |
+| `Opus-LICENSE.txt` | <https://github.com/xiph/opus/releases/download/v1.5.2/opus-1.5.2.tar.gz> (`COPYING`, BSD-3-Clause) |
+| `RNNoise-LICENSE.txt` | <https://github.com/xiph/rnnoise/releases/download/v0.2/rnnoise-0.2.tar.gz> (`COPYING`, BSD-3-Clause) |
 
 Doorstop is LGPL, so its source ships beside its binary and must be of the same version. The
 version is whatever the loader archive carries (its `.doorstop_version` file): `pack.ps1` reads it

@@ -1,5 +1,7 @@
+using System;
 using SailwindCoop.Avatar;
 using SailwindCoop.Net;
+using SailwindCoop.Sync;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -23,6 +25,8 @@ namespace SailwindCoop.Runtime
 
         private bool _visible;
         private bool _cursorCaptured;
+        private bool _typingText;
+        internal bool IsTypingText => _visible && _typingText;
         private bool _openedInWorld;
         private bool _openedOverWorldMenu;
         private bool _previousCursorVisible;
@@ -100,6 +104,26 @@ namespace SailwindCoop.Runtime
         private float _viewCrewVolume;
         private float _viewEmoteVolume;
         private float _viewMusicVolume;
+        private bool _viewVoiceEnabled;
+        private bool _viewVoiceOpenMic;
+        private bool _viewVoiceRnnoise;
+        private float _viewVoiceVolume;
+        private float _viewVoiceMicGain;
+        private float _viewVoiceVad;
+        private string _viewVoiceDevice = "";
+        private string[] _viewVoiceDevices = Array.Empty<string>();
+        private bool _viewMicTestActive;
+        private float _viewVoiceLevel;
+        private float _viewVoiceVadProb;
+        private bool _viewVoiceTransmitting;
+        private bool _viewVoiceCodecReady;
+        private bool _viewVoiceNativeRnnoise;
+        private string _viewVoiceError = "";
+        private string _viewPttKeyLabel = "";
+        private string _viewShoutKeyLabel = "";
+        private bool[] _drawVoiceSpeaking = Array.Empty<bool>();
+        private bool[] _drawVoiceMuted = Array.Empty<bool>();
+        private float[] _drawVoicePeerVol = Array.Empty<float>();
         private int _viewSaveSlot;
         private bool _viewAutoReconnect;
         private bool _viewConnIndicator;
@@ -124,6 +148,8 @@ namespace SailwindCoop.Runtime
         private bool _viewSettings;
         private bool _viewAvatarOpen;
         private bool _viewModsPrompt;
+        private uint _viewMyNetId;
+        private bool _viewIsHost;
         private bool _viewCanUseWorldPause;
         private string _viewWorldPauseLabel = "";
         private string _viewError = "";
@@ -299,7 +325,10 @@ namespace SailwindCoop.Runtime
             {
                 ApplyCursorState();
                 if (_viewAvatarOpen)
+                {
+                    _typingText = false;
                     GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _backdropTex, ScaleMode.StretchToFill);
+                }
                 else
                     DrawWindow();
             }
@@ -357,7 +386,26 @@ namespace SailwindCoop.Runtime
         private void Snapshot()
         {
             RefreshSteamView();
+            _viewMyNetId = _net.MyNetId;
+            _viewIsHost = _net.Role == Role.Host;
             _drawRoster = _net.RosterSnapshot;
+            if (_drawVoiceSpeaking.Length != _drawRoster.Length)
+            {
+                _drawVoiceSpeaking = new bool[_drawRoster.Length];
+                _drawVoiceMuted = new bool[_drawRoster.Length];
+                _drawVoicePeerVol = new float[_drawRoster.Length];
+            }
+            VoiceSync voice = _coop.Voice;
+            for (int i = 0; i < _drawRoster.Length; i++)
+            {
+                uint memberId = _drawRoster[i].NetId;
+                bool isLocal = memberId != 0 && memberId == _net.MyNetId;
+                _drawVoiceSpeaking[i] = voice != null && (isLocal
+                    ? (voice.LocalTransmitting && !voice.MicTestActive)
+                    : voice.IsPeerSpeaking(memberId));
+                _drawVoiceMuted[i] = voice != null && !isLocal && voice.IsPeerMuted(memberId);
+                _drawVoicePeerVol[i] = voice != null && !isLocal ? voice.GetPeerVolume(memberId) : 1f;
+            }
             _viewUpdate = _net.NewerModVersion.Length == 0 ? ""
                 : ModVersions.Notice(_net.NewerModVersionHolder, _net.NewerModVersion, Plugin.Version);
             _sharedWallet = _net.Role == Role.Host ? Plugin.Cfg.SharedWallet.Value : _coop.Wallet.Shared;
@@ -421,6 +469,24 @@ namespace SailwindCoop.Runtime
             _viewCrewVolume = Plugin.Cfg.CrewSoundsVolume.Value;
             _viewEmoteVolume = Plugin.Cfg.EmoteVoiceVolume.Value;
             _viewMusicVolume = Plugin.Cfg.CrewMusicVolume.Value;
+            _viewVoiceEnabled = Plugin.Cfg.VoiceEnabled.Value;
+            _viewVoiceOpenMic = Plugin.Cfg.VoiceOpenMic.Value;
+            _viewVoiceRnnoise = Plugin.Cfg.VoiceNoiseSuppression.Value;
+            _viewVoiceVolume = Plugin.Cfg.CrewVoiceVolume.Value;
+            _viewVoiceMicGain = Plugin.Cfg.VoiceMicGain.Value;
+            _viewVoiceVad = Plugin.Cfg.VoiceVadThreshold.Value;
+            _viewVoiceDevice = Plugin.Cfg.VoiceInputDevice.Value ?? "";
+            _viewPttKeyLabel = CoopKeybinds.FormatKey(Plugin.Cfg.PushToTalkKey.Value);
+            _viewShoutKeyLabel = CoopKeybinds.FormatKey(Plugin.Cfg.VoiceShoutKey.Value);
+            VoiceSync vs = _coop.Voice;
+            _viewVoiceDevices = _viewSettings && vs != null ? vs.GetInputDevices() : Array.Empty<string>();
+            _viewMicTestActive = vs != null && vs.MicTestActive;
+            _viewVoiceLevel = vs != null ? vs.LocalInputLevel : 0f;
+            _viewVoiceVadProb = vs != null ? vs.LocalVadProb : 0f;
+            _viewVoiceTransmitting = vs != null && vs.LocalTransmitting;
+            _viewVoiceCodecReady = vs != null && vs.CodecReady;
+            _viewVoiceNativeRnnoise = vs != null && vs.NativeRnnoiseReady;
+            _viewVoiceError = vs != null ? (vs.StatusError ?? "") : "";
             _viewSaveSlot = Mathf.Clamp(Plugin.Cfg.CoopSaveSlot.Value, 0, 5);
             _viewAutoReconnect = Plugin.Cfg.AutoReconnect.Value;
             _viewConnIndicator = Plugin.Cfg.ConnectionIndicator.Value;
@@ -471,6 +537,13 @@ namespace SailwindCoop.Runtime
                 GUIUtility.keyboardControl = 0;
                 Event.current.Use();
             }
+            if ((Event.current.type == EventType.MouseDown ||
+                 Event.current.type == EventType.MouseUp ||
+                 Event.current.type == EventType.MouseDrag) &&
+                Event.current.button != 0)
+            {
+                Event.current.Use();
+            }
             float w = Mathf.Min(WindowWidth, Screen.width - 20f);
             float maxHeight = Mathf.Max(200f, Screen.height - 80f);
             if (Event.current.type == EventType.Layout)
@@ -515,6 +588,10 @@ namespace SailwindCoop.Runtime
             DrawMessages();
 
             GUILayout.EndVertical();
+            string focused = GUI.GetNameOfFocusedControl();
+            _typingText = GUIUtility.keyboardControl != 0
+                && !string.IsNullOrEmpty(focused)
+                && focused.StartsWith("CoopMenuField_", StringComparison.Ordinal);
             if (Event.current.type == EventType.Repaint)
                 _contentHeight = GUILayoutUtility.GetLastRect().height;
             GUILayout.EndScrollView();
@@ -593,6 +670,7 @@ namespace SailwindCoop.Runtime
 
             GUILayout.BeginHorizontal();
             GUILayout.Label("Name", _muted, GUILayout.Width(CaptionWidth));
+            GUI.SetNextControlName("CoopMenuField_PlayerName");
             _playerName = GUILayout.TextField(_playerName, 32, _textField, GUILayout.Height(FieldHeight));
             GUILayout.EndHorizontal();
 
@@ -625,6 +703,7 @@ namespace SailwindCoop.Runtime
                 DrawLanHosts(canJoin);
                 GUILayout.BeginHorizontal();
                 GUILayout.Label("Join", _muted, GUILayout.Width(CaptionWidth));
+                GUI.SetNextControlName("CoopMenuField_JoinIp");
                 _joinIp = GUILayout.TextField(_joinIp, _textField, GUILayout.Height(FieldHeight));
                 GUI.enabled = canJoin;
                 if (GUILayout.Button("Join", _primaryButton, GUILayout.Width(70f), GUILayout.Height(FieldHeight))) Join();
@@ -703,6 +782,7 @@ namespace SailwindCoop.Runtime
             {
                 GUILayout.BeginHorizontal();
                 GUILayout.Label("Port", _muted, GUILayout.Width(CaptionWidth));
+                GUI.SetNextControlName("CoopMenuField_Port");
                 _port = GUILayout.TextField(_port, 5, _textField, GUILayout.Width(80f), GUILayout.Height(FieldHeight));
                 GUILayout.EndHorizontal();
                 if (_steamMode && _steamReady)
@@ -972,7 +1052,7 @@ namespace SailwindCoop.Runtime
 
             if (_drawRoster.Length == 0)
             {
-                GUILayout.Label(_net.Role == Role.None ? "No active session." : "Waiting for crew state...", _muted);
+                GUILayout.Label(_mode == Mode.Offline ? "No active session." : "Waiting for crew state...", _muted);
                 GUILayout.EndVertical();
                 return;
             }
@@ -988,14 +1068,17 @@ namespace SailwindCoop.Runtime
             for (int i = 0; i < _drawRoster.Length; i++)
             {
                 SessionMemberInfo member = _drawRoster[i];
-                GUILayout.BeginHorizontal(i % 2 == 0 ? _rowAlt : _row);
-                string tag = member.IsHost ? " (host)" : member.NetId == _net.MyNetId ? " (you)" : "";
-                GUILayout.Label(member.Name + tag, _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true));
+                GUILayout.BeginVertical(i % 2 == 0 ? _rowAlt : _row);
+                GUILayout.BeginHorizontal();
+                string tag = member.IsHost ? " (host)" : member.NetId == _viewMyNetId ? " (you)" : "";
+                bool speaking = i < _drawVoiceSpeaking.Length && _drawVoiceSpeaking[i];
+                string prefix = speaking ? "* " : "";
+                GUILayout.Label(prefix + member.Name + tag, speaking ? _cellGood : _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true));
                 GUILayout.Label(MemberStateText(member.State), _cell, GUILayout.Width(StatusColumn));
                 GUILayout.Label(PingText(member), PingStyle(member), GUILayout.Width(PingColumn));
                 GUILayout.Label(BoatText(member.BoatIndex), _cell, GUILayout.Width(BoatColumn));
 
-                bool canKick = _net.Role == Role.Host && !member.IsHost;
+                bool canKick = _viewIsHost && !member.IsHost;
                 if (canKick)
                 {
                     bool confirming = _kickConfirmNetId == member.NetId && Time.realtimeSinceStartup < _kickConfirmUntil;
@@ -1017,6 +1100,36 @@ namespace SailwindCoop.Runtime
                 }
                 else GUILayout.Label("", _cell, GUILayout.Width(KickColumn));
                 GUILayout.EndHorizontal();
+
+                if (member.NetId != 0 && member.NetId != _viewMyNetId)
+                {
+                    bool peerMuted = i < _drawVoiceMuted.Length && _drawVoiceMuted[i];
+                    float peerVol = i < _drawVoicePeerVol.Length ? _drawVoicePeerVol[i] : 1f;
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Space(8f);
+                    GUILayout.Label("Voice", _muted, GUILayout.Width(42f));
+                    if (GUILayout.Button(peerMuted ? "Muted" : "Mute", peerMuted ? _dangerButton : _smallButton,
+                        GUILayout.Width(52f), GUILayout.Height(18f)))
+                    {
+                        _coop.Voice?.SetPeerMuted(member.NetId, !peerMuted);
+                    }
+                    GUILayout.Space(6f);
+                    GUI.enabled = !peerMuted;
+                    if (GUILayout.Button("-", _smallButton, GUILayout.Width(22f), GUILayout.Height(18f)))
+                        _coop.Voice?.SetPeerVolume(member.NetId, CoopSettingsLogic.StepVolume(peerVol, -1, 2f));
+                    GUILayout.Label(CoopSettingsLogic.FormatVolume(peerVol, 2f), _muted, GUILayout.Width(46f));
+                    if (GUILayout.Button("+", _smallButton, GUILayout.Width(22f), GUILayout.Height(18f)))
+                        _coop.Voice?.SetPeerVolume(member.NetId, CoopSettingsLogic.StepVolume(peerVol, +1, 2f));
+                    GUI.enabled = true;
+                    if (speaking)
+                    {
+                        GUILayout.Space(6f);
+                        GUILayout.Label("speaking", _cellGood);
+                    }
+                    GUILayout.FlexibleSpace();
+                    GUILayout.EndHorizontal();
+                }
+                GUILayout.EndVertical();
             }
             if (_viewUpdate.Length > 0) GUILayout.Label(_viewUpdate, _muted);
             GUILayout.EndVertical();
@@ -1078,7 +1191,11 @@ namespace SailwindCoop.Runtime
             if (GUILayout.Button(_viewSettings ? "Settings   (hide)" : "Settings   (show)", _ghostButton, GUILayout.Height(26f)))
             {
                 _settingsOpen = !_settingsOpen;
-                if (!_settingsOpen) CoopKeybinds.CancelCapture(KeyCaptureSource.CoopWindow, playSound: false);
+                if (!_settingsOpen)
+                {
+                    _coop.Voice?.SetMicTest(false);
+                    CoopKeybinds.CancelCapture(KeyCaptureSource.CoopWindow, playSound: false);
+                }
             }
             if (!_viewSettings) return;
 
@@ -1093,6 +1210,7 @@ namespace SailwindCoop.Runtime
             if (GUILayout.Button("Avatar", _button, GUILayout.Width(ButtonWidth), GUILayout.Height(FieldHeight)))
             {
                 if (_mode == Mode.Offline) ApplyPlayerName(_playerName);
+                _coop.Voice?.SetMicTest(false);
                 _coop.ToggleAvatarMenu();
             }
             GUILayout.EndHorizontal();
@@ -1135,6 +1253,7 @@ namespace SailwindCoop.Runtime
             GUILayout.EndHorizontal();
             GUILayout.EndVertical();
 
+            DrawVoiceSettings();
             DrawControlsSettings();
 
             GUILayout.BeginVertical(_card);
@@ -1200,16 +1319,145 @@ namespace SailwindCoop.Runtime
             GUILayout.EndVertical();
         }
 
-        private void DrawVolumeSlider(string label, float current, BepInEx.Configuration.ConfigEntry<float> entry)
+        private void DrawVolumeSlider(string label, float current, BepInEx.Configuration.ConfigEntry<float> entry,
+            float min = 0f, float max = 1f)
         {
             GUILayout.BeginHorizontal();
             GUILayout.Label(label, _text, GUILayout.Width(104f));
-            float nextVol = GUILayout.HorizontalSlider(current, 0f, 1f, GUILayout.ExpandWidth(true));
+            float nextVol = GUILayout.HorizontalSlider(current, min, max, GUILayout.ExpandWidth(true));
             float stepped = Mathf.Round(nextVol * 20f) / 20f;
+            if (stepped < min) stepped = min;
+            else if (stepped > max) stepped = max;
             if (Mathf.Abs(stepped - current) >= 0.025f)
                 entry.Value = stepped;
-            GUILayout.Label(Mathf.RoundToInt(Mathf.Clamp01(current) * 100f) + "%", _muted, GUILayout.Width(40f));
+            float clamped = Mathf.Clamp(current, min, max);
+            string text = min <= 0.001f && clamped <= 0.005f ? "Muted" : Mathf.RoundToInt(clamped * 100f) + "%";
+            GUILayout.Label(text, _muted, GUILayout.Width(46f));
             GUILayout.EndHorizontal();
+        }
+
+        private void DrawVoiceSettings()
+        {
+            GUILayout.BeginVertical(_card);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("VOICE CHAT", _caption);
+            GUILayout.FlexibleSpace();
+            string stateNote = !_viewVoiceCodecReady ? "codec error"
+                : (!_viewVoiceEnabled && !_viewMicTestActive) ? "off"
+                : _viewVoiceTransmitting ? "transmitting"
+                : (_viewVoiceRnnoise && _viewVoiceNativeRnnoise) ? "Opus + RNNoise"
+                : "Opus + gate";
+            GUILayout.Label(stateNote, _muted);
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(2f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Mode", _text, GUILayout.Width(104f));
+            if (GUILayout.Button("Push-to-Talk", _viewVoiceEnabled && !_viewVoiceOpenMic ? _tabOn : _tab, GUILayout.Height(22f)))
+            {
+                Plugin.Cfg.VoiceEnabled.Value = true;
+                Plugin.Cfg.VoiceOpenMic.Value = false;
+            }
+            if (GUILayout.Button("Open Mic", _viewVoiceEnabled && _viewVoiceOpenMic ? _tabOn : _tab, GUILayout.Height(22f)))
+            {
+                Plugin.Cfg.VoiceEnabled.Value = true;
+                Plugin.Cfg.VoiceOpenMic.Value = true;
+            }
+            if (GUILayout.Button("Off", !_viewVoiceEnabled ? _tabOn : _tab, GUILayout.Width(48f), GUILayout.Height(22f)))
+                Plugin.Cfg.VoiceEnabled.Value = false;
+            GUILayout.EndHorizontal();
+
+            GUILayout.Label("Keys: PTT [" + _viewPttKeyLabel + "]   Shout [" + _viewShoutKeyLabel + "]", _muted);
+            GUILayout.Space(2f);
+            DrawVolumeSlider("Crew voice", _viewVoiceVolume, Plugin.Cfg.CrewVoiceVolume, 0f, 2f);
+
+            GUILayout.Space(2f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Microphone", _text, GUILayout.Width(104f));
+            string devLabel = string.IsNullOrEmpty(_viewVoiceDevice) ? "Default" : _viewVoiceDevice;
+            if (devLabel.Length > 22) devLabel = devLabel.Substring(0, 19) + "...";
+            if (GUILayout.Button("<", _smallButton, GUILayout.Width(26f), GUILayout.Height(22f)))
+                CycleMicDevice(-1);
+            GUILayout.Label(devLabel, _cell, GUILayout.ExpandWidth(true), GUILayout.Height(22f));
+            if (GUILayout.Button(">", _smallButton, GUILayout.Width(26f), GUILayout.Height(22f)))
+                CycleMicDevice(+1);
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(2f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Noise filter", _text, GUILayout.Width(104f));
+            string rnLabel = !_viewVoiceRnnoise ? "off" : _viewVoiceNativeRnnoise ? "ON (RNNoise)" : "ON (Gate)";
+            if (GUILayout.Button(rnLabel, _viewVoiceRnnoise ? _tabOn : _tab, GUILayout.Width(118f), GUILayout.Height(22f)))
+                Plugin.Cfg.VoiceNoiseSuppression.Value = !_viewVoiceRnnoise;
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(2f);
+            DrawVolumeSlider("Mic gain", _viewVoiceMicGain, Plugin.Cfg.VoiceMicGain, 0.2f, 3.0f);
+            GUILayout.Space(2f);
+            DrawVolumeSlider("Open-mic gate", _viewVoiceVad, Plugin.Cfg.VoiceVadThreshold, 0.1f, 0.9f);
+
+            GUILayout.Space(3f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(_viewVoiceOpenMic ? "Voice / gate" : "Input level", _text, GUILayout.Width(104f));
+            Rect meterBg = GUILayoutUtility.GetRect(80f, 14f, GUILayout.ExpandWidth(true));
+            if (Event.current.type == EventType.Repaint)
+            {
+                Color prev = GUI.color;
+                GUI.color = new Color(0.12f, 0.16f, 0.22f, 0.9f);
+                GUI.DrawTexture(meterBg, _lineTex, ScaleMode.StretchToFill);
+                float fill = Mathf.Clamp01(_viewVoiceOpenMic ? _viewVoiceVadProb : _viewVoiceLevel);
+                if (fill > 0.005f)
+                {
+                    GUI.color = _viewVoiceTransmitting
+                        ? new Color(0.30f, 0.85f, 0.45f, 1f)
+                        : new Color(0.75f, 0.78f, 0.45f, 1f);
+                    GUI.DrawTexture(new Rect(meterBg.x + 1f, meterBg.y + 1f, (meterBg.width - 2f) * fill, meterBg.height - 2f),
+                        _lineTex, ScaleMode.StretchToFill);
+                }
+                if (_viewVoiceOpenMic)
+                {
+                    float tx = meterBg.x + (meterBg.width - 2f) * Mathf.Clamp01(_viewVoiceVad);
+                    GUI.color = new Color(1f, 0.92f, 0.35f, 0.9f);
+                    GUI.DrawTexture(new Rect(tx, meterBg.y, 2f, meterBg.height), _lineTex, ScaleMode.StretchToFill);
+                }
+                GUI.color = prev;
+            }
+            GUILayout.Space(6f);
+            GUI.enabled = _viewVoiceCodecReady || _viewMicTestActive;
+            if (GUILayout.Button(_viewMicTestActive ? "Stop Test" : "Test Mic", _viewMicTestActive ? _dangerButton : _smallButton,
+                GUILayout.Width(76f), GUILayout.Height(22f)))
+            {
+                _coop.Voice?.SetMicTest(!_viewMicTestActive);
+            }
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+
+            if (_viewVoiceError.Length > 0)
+                GUILayout.Label("Voice: " + _viewVoiceError, _error);
+
+            GUILayout.EndVertical();
+        }
+
+        private void CycleMicDevice(int delta)
+        {
+            string[] devices = _viewVoiceDevices;
+            int total = 1 + (devices != null ? devices.Length : 0);
+            int curIdx = 0;
+            if (!string.IsNullOrEmpty(_viewVoiceDevice) && devices != null)
+            {
+                for (int i = 0; i < devices.Length; i++)
+                {
+                    if (string.Equals(devices[i], _viewVoiceDevice, StringComparison.Ordinal))
+                    {
+                        curIdx = i + 1;
+                        break;
+                    }
+                }
+            }
+            int nextIdx = (curIdx + delta) % total;
+            if (nextIdx < 0) nextIdx += total;
+            Plugin.Cfg.VoiceInputDevice.Value = nextIdx == 0 ? "" : devices[nextIdx - 1];
         }
 
         private void DrawControlsSettings()
@@ -1471,6 +1719,7 @@ namespace SailwindCoop.Runtime
         {
             GUILayout.BeginHorizontal();
             GUILayout.Label("Host ID", _muted, GUILayout.Width(CaptionWidth));
+            GUI.SetNextControlName("CoopMenuField_SteamJoinId");
             _steamJoinId = GUILayout.TextField(_steamJoinId, 20, _textField, GUILayout.Height(FieldHeight));
             GUI.enabled = canJoin;
             if (GUILayout.Button("Join", _primaryButton, GUILayout.Width(70f), GUILayout.Height(FieldHeight))) JoinSteamFromField();
@@ -1645,6 +1894,8 @@ namespace SailwindCoop.Runtime
             }
             else
             {
+                _typingText = false;
+                _coop.Voice?.SetMicTest(false);
                 CoopKeybinds.CancelCapture(KeyCaptureSource.CoopWindow, playSound: false);
             }
             if (!visible && ConfirmWorldJoin) _coop.CancelWorldJoin();

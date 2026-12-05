@@ -1,6 +1,6 @@
 # Runtime reference
 
-Current implementation: plugin 0.12.2, Protocol 119, Sailwind 0.41.1. The Hello handshake compares
+Current implementation: plugin 0.12.2, Protocol 128, Sailwind 0.41.1. The Hello handshake compares
 the players' game versions before the host sends the world.
 Architecture and mandatory development rules: [CLAUDE.md](../CLAUDE.md).
 Verification status and the only active task list: [СОСТОЯНИЕ.md](../СОСТОЯНИЕ.md).
@@ -546,6 +546,35 @@ Domain notes:
   it through `Runtime/StartupNotice.cs`, which then shows an on-screen notice and logs the reason
   past the logging switch. `StartupNotice` must not name a game class;
   `StartupText.SupportedGame` is the game version to change on a game update.
+- **Proximity voice chat:** Protocol 128 adds spatial proximity voice chat over `CoopNet`
+  (`LAN`, VPN, and `Steam` P2P) using native win-x64 `/MT` `libs/native/sailwind_opus.dll`
+  (`libopus v1.5.2`) and `libs/native/sailwind_rnnoise.dll` (`rnnoise v0.2`, SSE2 dispatch), built
+  from upstream sources via `Tools/build-voice-natives.ps1` and staged under `native\` beside
+  the plugin with BSD-3-Clause notices (`Opus-LICENSE.txt`, `RNNoise-LICENSE.txt`).
+  `Sync/VoiceSync.cs` captures `UnityEngine.Microphone` non-blockingly (`GetPosition` +
+  preallocated chunk `GetData`, `>250 ms` hitch skip) and pushes audio into a dedicated background
+  thread (`Voice/VoiceWorker.cs`, `CoopVoiceWorker`, `0 UnityEngine` calls, `0` steady-state heap
+  allocations). The worker resamples to `48 000 Hz` mono, runs `80 Hz` HPF, `RNNoise` denoising/VAD
+  (`±32768f` scale, automatic fallback to pure-C# RMS gate if RNNoise is disabled or unavailable),
+  speech-aware AGC/limiter, and `libopus` `32 kbps` VOIP encoding (`20 ms` / `960` samples, Inband
+  FEC). `MsgType.VoiceData` (`160`) stays strictly `DeliveryMethod.Unreliable` on
+  `InteractiveChannel` (`PeerExt.ChannelForSend` never upgrades it and drops frames larger than
+  peer MTU), uses a pooled `VoiceDataMsg` scratch (`240 B` max), and is dispatched before
+  `Shipyard.Defer`. On the host, `VoiceSync.OnRemoteVoice` authenticates `SpeakerNetId` via
+  `PlayerNetIdForPeer` and relays through `CoopNet.RelayVoiceToNearbyPeers` without decoding,
+  filtering out Ready peers beyond `70 m` normal / `135 m` shout cutoff (`EndOfBurst` markers
+  relay within `cutoff + 15 m`). Per-peer jitter buffers (`Voice/VoiceJitterBuffer.cs`) reorder
+  `ushort` sequences, apply `N+1` Inband FEC on single-packet loss and up to `4` PLC frames, and
+  feed `Voice/VoiceSpeaker.cs` (`1.0f` carrier `AudioClip` multiplied inside `OnAudioFilterRead`
+  after Unity's 3D curve attenuation/panning, `dopplerLevel = 0`, `Normal 2.2..55 m` /
+  `Shout 5..120 m` + `220 Hz` HPF, `550 Hz` underwater LPF via `Crest.SampleHeightHelper` gated off
+  when embarked inside an upright hull). Privacy-safe per-member keys (`SessionRosterMsg.Member.VoiceKey` from `VoiceKeyUtil.Derive`) persist per-crewmate mutes
+  and `0–200%` volumes atomically in `BepInEx/config/SailwindCoop/voice_peers.txt`
+  (`Voice/VoicePrefsStore.cs`). Config keys live under `[Voice]` (`VoiceEnabled`,
+  `CrewVoiceVolume`, `VoiceOpenMic`, `VoiceNoiseSuppression`, `VoiceInputDevice`, `VoiceMicGain`,
+  `VoiceVadThreshold`, `PushToTalkKey`, `VoiceShoutKey`), surfaced in 3D `GameCoopSettingsUI`
+  (`Audio` + `Controls`) and `F8` (`VOICE CHAT` with `Test Mic` loopback and per-peer `CREW`
+  controls); Opus load failures degrade only `PatchHealth` `"VoiceChat"`.
 - **Patches:** every patch set is installed through `PatchHealth.Install`; a failed set disables
   only its feature. Only `Input origin` is mandatory. Patch bodies are wrapped by `PatchGuard`, except
   patches that run every frame or per item (`Update`, `LateUpdate`, `ExtraFixedUpdate`…): its
@@ -561,7 +590,7 @@ Domain notes:
   change. Wind orbs bind from the `WindTotemOrb.Update` prefix; the full orb search runs every
   5 s. Historical measurements and completed optimization stages: `ОПТИМИЗАЦИЯ.md` (not in git).
 
-**Verification.** Smoke checks of 2026-11-07 (0.8.0, Protocol 106): ProtocolSmoke 92/138/33226,
-RuntimeSmoke 155/155, CompatSmoke 49/49; both editions 0 errors / 0 warnings. Every game acceptance is recorded in
+**Verification.** Smoke checks of 2026-12-05 (0.12.2, Protocol 128): ProtocolSmoke 122/211/36516,
+RuntimeSmoke 235/235, CompatSmoke 53/53; both editions 0 errors / 0 warnings (`scan-strings.ps1`: 0). Every game acceptance is recorded in
 `СОСТОЯНИЕ.md` §3, with the list of what has not been verified in game — check it before claiming
 a subsystem works.

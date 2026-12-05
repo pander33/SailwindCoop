@@ -120,6 +120,24 @@ namespace SailwindCoop.Runtime
 					Put(sb, "host.timeScale", coop.Env == null || !coop.Env.HasHostState ? "unknown" : coop.Env.HostTimeScale.ToString("G4"));
 					Put(sb, "wallet.shared", coop.Wallet != null && coop.Wallet.Shared);
 					Put(sb, "player.boat", coop.Players == null ? "unknown" : coop.Players.LocalBoatIndex.ToString());
+					if (coop.Voice != null)
+					{
+						string vmode = !Plugin.Cfg.VoiceEnabled.Value ? "off"
+							: Plugin.Cfg.VoiceOpenMic.Value ? "open"
+							: "ptt";
+						Put(sb, "voice", string.Format(
+							"mode={0} codec={1} rnnoise={2} speakers={3} tx={4} rx={5} fec={6} plc={7} relayDrop={8} inDrop={9}",
+							vmode,
+							coop.Voice.CodecReady ? "opus" : "err",
+							coop.Voice.NativeRnnoiseReady,
+							coop.Voice.ActiveSpeakersCount,
+							coop.Voice.TxFrames,
+							coop.Voice.RxFrames,
+							coop.Voice.FecRecovered,
+							coop.Voice.PlcFrames,
+							coop.Voice.RelayDroppedDistance,
+							coop.Voice.InboundDroppedDistance));
+					}
 				});
 			}
 			Put(sb, "patchHealth", PatchHealth.Summary);

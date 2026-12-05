@@ -11,6 +11,7 @@ namespace SailwindCoop.Runtime
         internal CoopBehaviour Owner;
         private CoopLog.Repeat _failures;
         private CoopLog.Repeat _beltFailures;
+        private CoopLog.Repeat _voiceFailures;
 
         private void LateUpdate()
         {
@@ -25,6 +26,11 @@ namespace SailwindCoop.Runtime
             catch (System.Exception e)
             {
                 Plugin.Logger.ReportError("[Coop] Sending avatar snapshot failed", e, ref _failures);
+            }
+            try { Owner.Voice?.LatePlaceSpeakers(); }
+            catch (System.Exception e)
+            {
+                Plugin.Logger.ReportError("[Coop] Updating voice speakers failed", e, ref _voiceFailures);
             }
         }
     }

@@ -43,6 +43,7 @@ $fullDescription = 'Play Sailwind with friends over Steam, LAN or VPN. Shared sa
 
 # The Steam libraries. Both editions carry them: Thunderstore allows them (support, 2026-10-07).
 $steamLibraries = @('steam_api64.dll', 'Facepunch.Steamworks.Win64.dll')
+$voiceLibraries = @('native\sailwind_opus.dll', 'native\sailwind_rnnoise.dll', 'native\Opus-LICENSE.txt', 'native\RNNoise-LICENSE.txt')
 
 # Pin the official loader, not the developer's installed BepInEx/config folder.
 $bepInExVersion = '5.4.23.5'
@@ -65,7 +66,7 @@ function IncludeLoader([string]$target) {
     # not downloads: the archive is then the same on every run and builds without a network. Where
     # each came from is in Tools\ReleaseNotices\SOURCES.md.
     $notices = Join-Path $PSScriptRoot 'ReleaseNotices'
-    foreach ($file in 'BepInEx-LICENSE.txt', 'Doorstop-LICENSE.txt', 'Harmony-LICENSE.txt', 'Cecil-LICENSE.txt', 'MonoMod-LICENSE.txt') {
+    foreach ($file in 'BepInEx-LICENSE.txt', 'Doorstop-LICENSE.txt', 'Harmony-LICENSE.txt', 'Cecil-LICENSE.txt', 'MonoMod-LICENSE.txt', 'Opus-LICENSE.txt', 'RNNoise-LICENSE.txt') {
         if (-not (Test-Path (Join-Path $notices $file))) { Fail "Tools\ReleaseNotices\$file is missing" }
     }
     # Doorstop is LGPL: the source that ships beside the binary must be of the binary's version, and
@@ -212,7 +213,7 @@ function Pack([string]$name) {
         $full | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $stage 'manifest.json') -Encoding utf8NoBOM
     }
 
-    foreach ($file in @('SailwindCoop.dll', 'LiteNetLib.dll', 'sounds\landho.wav') + $steamLibraries) {
+    foreach ($file in @('SailwindCoop.dll', 'LiteNetLib.dll', 'sounds\landho.wav') + $steamLibraries + $voiceLibraries) {
         if (-not (Test-Path (Join-Path $stage $file))) { Fail "$file is missing from the $name archive" }
     }
 

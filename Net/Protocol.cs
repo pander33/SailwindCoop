@@ -47,7 +47,8 @@ namespace SailwindCoop.Net
         // 125: spyglass/mug heat details, live chart navigator cursor, and deck life 3D audio/effects.
         // 126: mid-air item catch 3D sound and hardened shared onsen entrance.
         // 127: 4-channel packet routing, paced world transfer, and hot-path stabilization/optimization.
-        public const int Version = 127;
+        // 128: spatial proximity voice frames (VoiceData 160) and SessionRoster VoiceKey.
+        public const int Version = 128;
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;
@@ -94,8 +95,11 @@ namespace SailwindCoop.Net
         /// </summary>
         [System.ThreadStatic]
         private static ControlStateMsg _controlStateScratch;
+        [System.ThreadStatic]
+        private static VoiceDataMsg _voiceScratch;
 
-        internal static bool IsPooledScratch(INetMessage msg) => ReferenceEquals(msg, _controlStateScratch);
+        internal static bool IsPooledScratch(INetMessage msg)
+            => ReferenceEquals(msg, _controlStateScratch) || ReferenceEquals(msg, _voiceScratch);
 
         public static INetMessage ReadBody(MsgType type, NetDataReader r)
             => ReadBodyInternal(type, r, usePool: false);
@@ -107,14 +111,18 @@ namespace SailwindCoop.Net
         {
             INetMessage msg;
             bool pooledControl = usePool && type == MsgType.ControlState;
+            bool pooledVoice = usePool && type == MsgType.VoiceData;
             if (pooledControl)
                 msg = _controlStateScratch ?? (_controlStateScratch = new ControlStateMsg());
+            else if (pooledVoice)
+                msg = _voiceScratch ?? (_voiceScratch = new VoiceDataMsg());
             else
                 msg = Create(type);
             if (msg == null) return null;
             try
             {
                 if (pooledControl) ((ControlStateMsg)msg).DeserializeInto(r);
+                else if (pooledVoice) ((VoiceDataMsg)msg).DeserializeInto(r);
                 else msg.Deserialize(r);
                 // LiteNetLib getters can read beyond the logical packet length when the
                 // pooled backing array is larger; do not accept those stale buffer bytes.
@@ -175,6 +183,7 @@ namespace SailwindCoop.Net
                 case MsgType.ChartRequest: return new ChartRequestMsg();
                 case MsgType.ChartState: return new ChartStateMsg();
                 case MsgType.ChartCursor: return new ChartCursorMsg();
+                case MsgType.VoiceData: return new VoiceDataMsg();
                 case MsgType.DirtRequest: return new DirtRequestMsg();
                 case MsgType.DirtState: return new DirtStateMsg();
                 case MsgType.OrbRequest: return new OrbRequestMsg();
@@ -389,6 +398,13 @@ namespace SailwindCoop.Net
         internal static byte ChannelForSend(MsgType type, int payloadLength, int maxSinglePacketSize, DeliveryMethod method,
             out DeliveryMethod actual, out bool upgraded)
         {
+            // Voice frames must stay strictly Unreliable on InteractiveChannel and never upgrade or block.
+            if (type == MsgType.VoiceData)
+            {
+                upgraded = false;
+                actual = DeliveryMethod.Unreliable;
+                return InteractiveChannel;
+            }
             // LiteNetLib throws on an Unreliable payload above the peer MTU and only fragments reliable
             // channels. Only Unreliable snapshots that spill into ReliableOrdered detour to BulkStateChannel;
             // explicit ReliableOrdered messages on InteractiveChannel keep strict per-channel ordering.
@@ -401,6 +417,8 @@ namespace SailwindCoop.Net
         private static bool SendWritten(this NetPeer peer, NetDataWriter writer, DeliveryMethod method, MsgType type)
         {
             int maxSingle = peer.GetMaxSinglePacketSize(DeliveryMethod.Unreliable);
+            if (type == MsgType.VoiceData && writer.Length > maxSingle)
+                return false;
             byte channel = ChannelForSend(type, writer.Length, maxSingle, method, out DeliveryMethod actual, out bool upgraded);
             peer.Send(writer, channel, actual);
             NetTrafficStats.RecordSend(type, writer.Length);

@@ -145,6 +145,7 @@ namespace SailwindCoop.Net
                 case MsgType.SailPaint:
                 case MsgType.PlayerSound:
                 case MsgType.ChartCursor:
+                case MsgType.VoiceData:
                     return MsgFlow.Both;
 
                 default:

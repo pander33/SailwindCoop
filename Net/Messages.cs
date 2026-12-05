@@ -152,6 +152,7 @@ namespace SailwindCoop.Net
         EconomicEventsState = 157,
         PlayerSound = 158,      // player -> host -> observers : avatar action sound (eat, drink, pipe, clink, clap)
         ChartCursor = 159,      // navigator -> host -> observers : live map table cursor/preview
+        VoiceData = 160,        // speaker -> host -> nearby peers : 48 kHz mono Opus voice frame (Unreliable)
     }
 
     /// <summary>Which shop transaction a <see cref="ShopRequestMsg"/> asks the host to perform.</summary>
@@ -2786,6 +2787,7 @@ namespace SailwindCoop.Net
             public int PingMs;
             public int BoatIndex;
             public string ModVersion;   // "" from a host that does not send versions
+            public string VoiceKey;     // stable privacy-safe mute/volume key derived by the host
         }
 
         public int Revision;
@@ -2809,6 +2811,7 @@ namespace SailwindCoop.Net
                 w.Put((byte)m.State);
                 w.Put(m.PingMs);
                 w.Put(m.BoatIndex);
+                w.Put(m.VoiceKey ?? "", 32);
             }
             // Appended after the members, so a build that does not know the versions reads the
             // roster as before and leaves these bytes unread.
@@ -2832,6 +2835,7 @@ namespace SailwindCoop.Net
                     State = (MemberJoinState)r.GetByte(),
                     PingMs = r.GetInt(),
                     BoatIndex = r.GetInt(),
+                    VoiceKey = r.GetString(32),
                 };
             }
             // A host that does not send versions ends the roster here.
@@ -3259,6 +3263,54 @@ namespace SailwindCoop.Net
             var values = new double[count];
             for (int i = 0; i < count; i++) values[i] = r.GetDouble();
             return values;
+        }
+    }
+
+    /// <summary>
+    /// 48 kHz mono Opus voice frame (always sent Unreliable on InteractiveChannel, never upgraded).
+    /// Client -> host ignores <see cref="SpeakerNetId"/>; the host stamps it from the sender peer.
+    /// </summary>
+    public sealed class VoiceDataMsg : INetMessage
+    {
+        public const int MaxPayloadBytes = 240;
+
+        public uint SpeakerNetId;
+        public ushort Sequence;
+        public byte Flags;
+        public int Length;
+        public byte[] Buffer = new byte[MaxPayloadBytes];
+
+        public MsgType Type => MsgType.VoiceData;
+
+        public void Serialize(NetDataWriter w)
+        {
+            int len = Length;
+            if (len < 0) len = 0;
+            if (Buffer == null) len = 0;
+            else if (len > Buffer.Length) len = Buffer.Length;
+            if (len > MaxPayloadBytes) len = MaxPayloadBytes;
+
+            w.Put(SpeakerNetId);
+            w.Put(Sequence);
+            w.Put(Flags);
+            w.Put((byte)len);
+            if (len > 0) w.Put(Buffer, 0, len);
+        }
+
+        public void Deserialize(NetDataReader r) => DeserializeInto(r);
+
+        internal void DeserializeInto(NetDataReader r)
+        {
+            SpeakerNetId = r.GetUInt();
+            Sequence = r.GetUShort();
+            Flags = r.GetByte();
+            int len = r.GetByte();
+            if (len > MaxPayloadBytes || len > r.AvailableBytes)
+                throw new System.IO.InvalidDataException("voice payload length " + len);
+            if (Buffer == null || Buffer.Length < MaxPayloadBytes)
+                Buffer = new byte[MaxPayloadBytes];
+            if (len > 0) r.GetBytes(Buffer, len);
+            Length = len;
         }
     }
 }

@@ -31,6 +31,10 @@ namespace SailwindCoop.Runtime
 
         private string _goldAmount = "10000";
         private string _itemFilter = "";
+        private string _drawItemFilter = "";
+        private bool _refreshPortsPending;
+        private bool _typingText;
+        public bool IsTypingText => Visible && _typingText;
         private Vector2 _panelScroll;
         private Vector2 _scroll;
         private string _status = "—";
@@ -48,8 +52,22 @@ namespace SailwindCoop.Runtime
 
         public void Draw()
         {
-            if (!Visible) return;
+            if (!Visible)
+            {
+                _typingText = false;
+                return;
+            }
             EnsureStyles();
+
+            if (Event.current.type == EventType.Layout)
+            {
+                _drawItemFilter = _itemFilter != null ? _itemFilter.ToLowerInvariant() : "";
+                if (_refreshPortsPending || _recoveryPorts == null || (_recoveryPorts.Count > 0 && _recoveryPorts[0] == null))
+                {
+                    _refreshPortsPending = false;
+                    RefreshRecoveryPorts();
+                }
+            }
 
             const float w = 380f;
             float h = Mathf.Min(900f, Screen.height - 24f);
@@ -80,6 +98,11 @@ namespace SailwindCoop.Runtime
             DrawBoatBodies();
             DrawItemSpawn();
             GUILayout.EndScrollView();
+
+            string focused = GUI.GetNameOfFocusedControl();
+            _typingText = GUIUtility.keyboardControl != 0
+                && !string.IsNullOrEmpty(focused)
+                && focused.StartsWith("CoopDebugField_", StringComparison.Ordinal);
 
             GUILayout.EndArea();
         }
@@ -121,6 +144,7 @@ namespace SailwindCoop.Runtime
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("+1000")) GiveGold(1000);
             if (GUILayout.Button("+10000")) GiveGold(10000);
+            GUI.SetNextControlName("CoopDebugField_Gold");
             _goldAmount = GUILayout.TextField(_goldAmount, GUILayout.Width(80));
             if (GUILayout.Button("Give") && int.TryParse(_goldAmount, out int amt)) GiveGold(amt);
             GUILayout.EndHorizontal();
@@ -345,11 +369,9 @@ namespace SailwindCoop.Runtime
         private void DrawIslandTeleport()
         {
             GUILayout.Label("- Island teleport (host moves the boat) -", _label);
-            // The world was loaded again: the objects of the old list are gone.
-            if (_recoveryPorts == null || (_recoveryPorts.Count > 0 && _recoveryPorts[0] == null)) RefreshRecoveryPorts();
             int count = (_recoveryPorts != null ? _recoveryPorts.Count : 0) + (_barePorts != null ? _barePorts.Count : 0);
             if (GUILayout.Button("Refresh port list (" + count + ")"))
-                RefreshRecoveryPorts();
+                _refreshPortsPending = true;
 
             if (count == 0)
             {
@@ -741,12 +763,13 @@ namespace SailwindCoop.Runtime
             GUILayout.Label("- Item Spawn (host) -", _label);
             GUILayout.BeginHorizontal();
             GUILayout.Label("filter:", _label, GUILayout.Width(50));
+            GUI.SetNextControlName("CoopDebugField_ItemFilter");
             _itemFilter = GUILayout.TextField(_itemFilter, GUILayout.Width(180));
             if (GUILayout.Button("Reset", GUILayout.Width(60))) _itemFilter = "";
             GUILayout.EndHorizontal();
 
             EnsurePrefabs();
-            string flt = _itemFilter != null ? _itemFilter.ToLowerInvariant() : "";
+            string flt = _drawItemFilter;
 
             _scroll = GUILayout.BeginScrollView(_scroll, GUILayout.Height(200));
             int shown = 0;

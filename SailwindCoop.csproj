@@ -169,6 +169,11 @@
     <None Include="libs\steam_api64.dll" Link="steam_api64.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
     <!-- Emote voice lines, loaded at runtime from the "sounds" folder next to the plugin DLL. -->
     <None Include="Sounds\landho.wav" Link="sounds\landho.wav" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <!-- Native win-x64 voice codec + denoising libraries and third-party BSD notices. -->
+    <None Include="libs\native\sailwind_opus.dll" Link="native\sailwind_opus.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="libs\native\sailwind_rnnoise.dll" Link="native\sailwind_rnnoise.dll" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="Tools\ReleaseNotices\Opus-LICENSE.txt" Link="native\Opus-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" Visible="false" />
+    <None Include="Tools\ReleaseNotices\RNNoise-LICENSE.txt" Link="native\RNNoise-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" Visible="false" />
   </ItemGroup>
 
   <!--

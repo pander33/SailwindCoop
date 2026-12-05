@@ -21,6 +21,7 @@ namespace SailwindCoop.Net
         public string PlayerGuid = "";
         public string ModVersion = "";
         public string SelectedAvatar = ""; // avatar bundle file name chosen by this player
+        public string VoiceKey = "";
         public ModFeatures ModFeatures;
         public MemberJoinState JoinState = MemberJoinState.Handshaking;
         public int BoatIndex = -1;
@@ -40,6 +41,7 @@ namespace SailwindCoop.Net
         public int PingMs = -1;
         public int BoatIndex = -1;
         public string ModVersion = "";
+        public string VoiceKey = "";
     }
 
     /// <summary>
@@ -1031,6 +1033,7 @@ namespace SailwindCoop.Net
             session.ModVersion = ModVersions.Clean(hello.ModVersion);
             session.PlayerName = string.IsNullOrEmpty(hello.PlayerName) ? ("Player" + assigned) : hello.PlayerName;
             session.SelectedAvatar = SanitizeAvatar(hello.SelectedAvatar);
+            session.VoiceKey = DeriveSessionVoiceKey(assigned, session.PlayerGuid);
             session.JoinState = MemberJoinState.Queued;
             _playerNames[assigned] = session.PlayerName;
             _playerNames[NetRegistry.HostPlayerNetId] = PlayerName;
@@ -1242,6 +1245,7 @@ namespace SailwindCoop.Net
                 PingMs = 0,
                 BoatIndex = _hostBoatIndex,
                 ModVersion = ModVersion,
+                VoiceKey = DeriveVoiceKey(PlayerGuid, NetRegistry.HostPlayerNetId),
             });
             foreach (PeerSession session in _sessions.Values)
             {
@@ -1255,6 +1259,9 @@ namespace SailwindCoop.Net
                     PingMs = session.Peer == null ? -1 : session.Peer.RoundTripTime,   // Ping is RTT/2
                     BoatIndex = session.BoatIndex,
                     ModVersion = session.ModVersion,
+                    VoiceKey = !string.IsNullOrEmpty(session.VoiceKey)
+                        ? session.VoiceKey
+                        : DeriveVoiceKey(session.PlayerGuid, session.PlayerNetId),
                 });
             }
             members.Sort((a, b) => a.NetId.CompareTo(b.NetId));
@@ -1291,6 +1298,7 @@ namespace SailwindCoop.Net
                     PingMs = m.PingMs,
                     BoatIndex = m.BoatIndex,
                     ModVersion = m.ModVersion ?? "",
+                    VoiceKey = m.VoiceKey ?? "",
                 };
                 _playerNames[m.NetId] = m.Name ?? "";
             }
@@ -1520,6 +1528,53 @@ namespace SailwindCoop.Net
                     oversized |= s.Peer.SendWritten(writer, method);
                 }
             if (oversized) PeerExt.ReportOversized(msg.Type, len);
+        }
+
+        /// <summary>Derives an opaque, deterministic mute/volume identifier without exposing PlayerGuid to guests.</summary>
+        public static string DeriveVoiceKey(string playerGuid, uint fallbackNetId)
+            => VoiceKeyUtil.Derive(playerGuid, fallbackNetId);
+
+        private string DeriveSessionVoiceKey(uint assigned, string playerGuid)
+        {
+            if (string.IsNullOrWhiteSpace(playerGuid))
+                return DeriveVoiceKey("", assigned);
+
+            string trimmed = playerGuid.Trim();
+            string hostKey = DeriveVoiceKey(PlayerGuid, NetRegistry.HostPlayerNetId);
+            for (int ordinal = 0; ordinal <= MaxClients + 4; ordinal++)
+            {
+                string raw = ordinal == 0 ? trimmed : (trimmed + "#" + ordinal);
+                string candidate = DeriveVoiceKey(raw, assigned);
+                if (candidate == hostKey) continue;
+
+                bool inUse = false;
+                foreach (var other in _sessions.Values)
+                {
+                    if (other.HandshakeDone && other.PlayerNetId != assigned && other.VoiceKey == candidate)
+                    {
+                        inUse = true;
+                        break;
+                    }
+                }
+                if (!inUse) return candidate;
+            }
+            return DeriveVoiceKey("", assigned);
+        }
+
+        /// <summary>Host-only: relays one Unreliable voice frame to Ready peers passing an optional spatial filter.</summary>
+        public void RelayVoiceToNearbyPeers(VoiceDataMsg msg, NetPeer excludePeer, Func<uint, bool> filter)
+        {
+            if (Role != Role.Host || msg == null) return;
+            NetDataWriter writer = null;
+            foreach (var s in _sessions.Values)
+            {
+                if (s.Peer == null || s.Peer == excludePeer || !s.HandshakeDone ||
+                    s.JoinState != MemberJoinState.Ready || s.PlayerNetId == 0)
+                    continue;
+                if (filter != null && !filter(s.PlayerNetId)) continue;
+                if (writer == null) writer = Protocol.WriteShared(msg);
+                s.Peer.SendWritten(writer, DeliveryMethod.Unreliable);
+            }
         }
     }
 }

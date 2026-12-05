@@ -50,6 +50,7 @@ namespace SailwindCoop.Runtime
         public ItemCatchSync ItemCatch { get; private set; }
         public PlayerActionSoundSync PlayerSounds { get; private set; }
         public PlayerSit Sit { get; private set; }
+        internal VoiceSync Voice { get; private set; }
         internal HostBookmarks Bookmarks { get; private set; }
         internal AutoReconnectController Reconnect { get; private set; }
         internal string BookmarksPath => System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop.hosts.txt");
@@ -155,6 +156,8 @@ namespace SailwindCoop.Runtime
         public bool ModalOverlayOpen => CoopMenuOpen || AvatarMenuOpen;
         internal bool AvatarConsumedEscapeThisFrame => _avatarEscapeFrame == Time.frameCount;
         public bool AvatarTypingText => _avatarUI != null && _avatarUI.IsTypingText;
+        public bool DebugTypingText => Plugin.Cfg != null && Plugin.Cfg.EnableDebugPanel.Value && _debugPanel != null && _debugPanel.IsTypingText;
+        public bool MenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText;
         internal bool PlayingCoop => Net?.State == LinkState.Connected && GameState.playing && !GameState.currentlyLoading;
         internal bool WorldGameplayPaused => PlayingCoop && (Pause?.Active == true || HostPause?.Frozen == true);
 
@@ -242,6 +245,7 @@ namespace SailwindCoop.Runtime
             ItemCatch = new ItemCatchSync(Net) { Enabled = Plugin.Cfg.CatchThrownItems.Value };
             PlayerSounds = new PlayerActionSoundSync(Net);
             Sit = new PlayerSit();
+            Voice = new VoiceSync(Net, Players);
             Bookmarks = new HostBookmarks(m => Plugin.Logger?.LogWarning(m));
             Bookmarks.Load(BookmarksPath);
             Reconnect = new AutoReconnectController();
@@ -462,6 +466,7 @@ namespace SailwindCoop.Runtime
                 Wallet?.ClearRemoteActor(netId);
                 CrewMusic.ClearRemoteActor(netId);
                 Charts?.RemoveActor(netId);
+                Voice?.OnPeerRemoved(netId);
             };
             Net.OnPlayerLeft += netId =>
             {
@@ -481,6 +486,7 @@ namespace SailwindCoop.Runtime
                 Mods.ClearRemoteActor(netId);
                 CrewMusic.ClearRemoteActor(netId);
                 Charts?.RemoveActor(netId);
+                Voice?.OnPeerRemoved(netId);
                 Pause.Release(netId);
             };
 
@@ -617,6 +623,7 @@ namespace SailwindCoop.Runtime
             // Held items, anchors, lines and orbs read the carrier's correction for this frame.
             steps.Add(new SyncStep("Charts.TickCursors", () => Charts.TickCursors(Time.unscaledDeltaTime)));
             steps.Add(new SyncStep("Players.ApplyRemotes", () => Players.ApplyRemotes()));
+            steps.Add(new SyncStep("Voice.Tick", () => Voice.Tick(AllowVoiceKeybinds())));
             steps.Add(new SyncStep("Anchor.Tick", () => Anchor.Tick(SendDt)));
             steps.Add(new SyncStep("Anchor.ApplyRemote", () => Anchor.ApplyRemote()));
             steps.Add(new SyncStep("Mooring.Tick", () => Mooring.Tick(SendDt)));
@@ -663,7 +670,7 @@ namespace SailwindCoop.Runtime
             {
                 CoopKeybinds.Tick();
                 bool allowMenuKey = !CoopKeybinds.SuppressGameplayInput &&
-                    ((!AvatarTypingText && _gameMenu?.Typing != true) || IsFunctionKey(Plugin.Cfg.MenuKey.Value));
+                    (!MenuTypingText || IsFunctionKey(Plugin.Cfg.MenuKey.Value));
                 if (AvatarMenuOpen && Input.GetKeyDown(KeyCode.Escape))
                 {
                     _avatarEscapeFrame = Time.frameCount;
@@ -795,6 +802,7 @@ namespace SailwindCoop.Runtime
                     try { Teleport.Tick(); }
                     catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Solo boat teleport tick failed", e, ref _teleportFailures); }
                 }
+                Voice?.TickIdlePreview(AllowVoiceKeybinds());
                 return;
             }
 
@@ -825,7 +833,11 @@ namespace SailwindCoop.Runtime
             // BuildSteps runs at the end of Awake; if anything before it threw, the pipeline was never
             // built. Bail instead of throwing an uncaught NullReferenceException every single frame —
             // that would be the exact failure mode this per-step containment exists to remove.
-            if (_steps == null) return;
+            if (_steps == null)
+            {
+                Voice?.TickIdlePreview(AllowVoiceKeybinds());
+                return;
+            }
 
             _dt = Time.timeScale == 0f ? 0f : Time.deltaTime;
             for (int i = 0; i < _steps.Length; i++)
@@ -1041,6 +1053,11 @@ namespace SailwindCoop.Runtime
                     HostPause.OnState(state);
                     Env.OnPauseState(state);
                 }
+                return;
+            }
+            if (type == MsgType.VoiceData)
+            {
+                Voice?.OnRemoteVoice((VoiceDataMsg)msg, fromPeer);
                 return;
             }
             Items.BeforeReceive(type, msg);
@@ -1763,6 +1780,9 @@ namespace SailwindCoop.Runtime
 
         private static bool IsFunctionKey(KeyCode k) => k >= KeyCode.F1 && k <= KeyCode.F15;
 
+        private bool AllowVoiceKeybinds()
+            => !CoopKeybinds.SuppressGameplayInput && !MenuTypingText;
+
         private void OnDestroy()
         {
             if (Plugin.Cfg?.CoopSaveSlot != null)
@@ -1770,6 +1790,7 @@ namespace SailwindCoop.Runtime
             AvatarCatalog.FlushPending();
             _avatarUI?.Dispose();
             TeardownSession("destroy", saveClientProfile: true);
+            Voice?.Dispose();
             GameMenuPause.Reset();
             LanSearch.Stop();
             SteamLink.Shutdown();
@@ -1782,6 +1803,7 @@ namespace SailwindCoop.Runtime
             AvatarCatalog.FlushPending();
             SaveClientProfileBeforeStop("quit");
             SaveProfileAfterSession("quit");
+            Voice?.Dispose();
             LanSearch.Stop();
             Net?.Stop();
             SteamLink.Shutdown();
@@ -1824,7 +1846,11 @@ namespace SailwindCoop.Runtime
             if (_avatarUI == null)
                 _avatarUI = new AvatarSelectUI(AvatarCatalog.CurrentSelection, Players.ResolveLocalPreview, CloseAvatarMenu);
             if (_avatarUI.Visible) _avatarUI.Close();
-            else _avatarUI.Open();
+            else
+            {
+                Voice?.SetMicTest(false);
+                _avatarUI.Open();
+            }
         }
 
         public void CloseAvatarMenu()
@@ -1886,6 +1912,7 @@ namespace SailwindCoop.Runtime
             if (_leavingWorld || _waitingForOwnSave) return;
             Plugin.Logger.LogInfo("[Coop] Starting host via UI" + (steam ? " (Steam + LAN)" : ""));
             ForgetJoinAttempt();
+            Voice?.SetMicTest(false);
             TeardownSession("start-host", saveClientProfile: true);
             // Hosting a copy of a host's world makes it this player's own world.
             _inHostWorldCopy = false;
@@ -2032,6 +2059,7 @@ namespace SailwindCoop.Runtime
 
         private void BeginJoinAttempt(JoinTarget target)
         {
+            Voice?.SetMicTest(false);
             TeardownSession("start-client", saveClientProfile: true);
             if (SaveTransfer != null)
                 SaveTransfer.CoopSlot = Mathf.Clamp(Plugin.Cfg.CoopSaveSlot.Value, 0, 5);
@@ -2479,6 +2507,7 @@ namespace SailwindCoop.Runtime
             _sessionJoinTarget = null;
             _transferFailedAt = -1f;
             SaveTransfer?.Reset();
+            Voice?.StopSession();
             _linkHealth.Reset();
             _linkPeerLabel = "";
             Mods?.Reset();

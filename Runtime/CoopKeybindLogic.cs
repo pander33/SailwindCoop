@@ -276,20 +276,23 @@ namespace SailwindCoop.Runtime
     /// </summary>
     public static class CoopSettingsLogic
     {
-        public static float StepVolume(float current, int deltaSteps)
+        public static float StepVolume(float current, int deltaSteps, float maxVolume = 1f)
         {
+            if (float.IsNaN(maxVolume) || float.IsInfinity(maxVolume) || maxVolume < 0.1f) maxVolume = 1f;
             if (float.IsNaN(current) || float.IsInfinity(current)) current = 1f;
-            float clamped = current < 0f ? 0f : (current > 1f ? 1f : current);
+            float clamped = current < 0f ? 0f : (current > maxVolume ? maxVolume : current);
+            int maxSteps = Math.Max(1, (int)Math.Round(maxVolume * 10f, MidpointRounding.AwayFromZero));
             int steps = (int)Math.Round(clamped * 10f, MidpointRounding.AwayFromZero) + deltaSteps;
             if (steps < 0) steps = 0;
-            else if (steps > 10) steps = 10;
+            else if (steps > maxSteps) steps = maxSteps;
             return steps / 10f;
         }
 
-        public static string FormatVolume(float value)
+        public static string FormatVolume(float value, float maxVolume = 1f)
         {
+            if (float.IsNaN(maxVolume) || float.IsInfinity(maxVolume) || maxVolume < 0.1f) maxVolume = 1f;
             if (float.IsNaN(value) || float.IsInfinity(value)) value = 1f;
-            float clamped = value < 0f ? 0f : (value > 1f ? 1f : value);
+            float clamped = value < 0f ? 0f : (value > maxVolume ? maxVolume : value);
             if (clamped <= 0.005f) return "Muted";
             return Math.Round(clamped * 100f, MidpointRounding.AwayFromZero) + "%";
         }

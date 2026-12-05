@@ -72,6 +72,8 @@ namespace SailwindCoop.Runtime
                 new CoopKeybindEntry("dice_view", "Dice close-up", cfg.DiceViewKey, KeyCode.T, allowNone: true),
                 new CoopKeybindEntry("sit", "Sit / stand", cfg.SitKey, KeyCode.None, allowNone: true),
                 new CoopKeybindEntry("lean", "Lean / stand", cfg.LeanKey, KeyCode.None, allowNone: true),
+                new CoopKeybindEntry("voice_ptt", "Push-to-talk", cfg.PushToTalkKey, KeyCode.V, allowNone: true),
+                new CoopKeybindEntry("voice_shout", "Shout voice", cfg.VoiceShoutKey, KeyCode.None, allowNone: true),
             };
             _entryLabels = new string[_entries.Length];
             _entryKeys = new int[_entries.Length];

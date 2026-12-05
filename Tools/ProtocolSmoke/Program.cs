@@ -63,6 +63,7 @@ namespace ProtocolSmoke
             TestCargoTradeJournal(failures);
             int populated = 0, truncated = 0;
             TestChannelRouting(failures);
+            TestVoiceProtocol(failures);
             foreach (PlayerSoundKind kind in Enum.GetValues(typeof(PlayerSoundKind)))
                 CheckPopulatedMessage(new PlayerSoundMsg { ActorNetId = 3, Kind = kind, Flags = 1, Param = 42 },
                     failures, ref populated, ref truncated);
@@ -287,6 +288,12 @@ namespace ProtocolSmoke
                     X = 0.14f, Y = -0.22f, StartX = -0.05f, StartY = 0.08f,
                 },
                 new ChartCursorMsg { ActorNetId = 3, InstanceId = 101, PrefabIndex = 88, Flags = 0 },
+                new VoiceDataMsg
+                {
+                    SpeakerNetId = 7, Sequence = 42, Flags = (byte)(VoiceFlags.Shout | VoiceFlags.SpeakerUnderwater),
+                    Length = VoiceDataMsg.MaxPayloadBytes,
+                    Buffer = Enumerable.Range(0, VoiceDataMsg.MaxPayloadBytes).Select(i => (byte)(i * 3 + 1)).ToArray(),
+                },
                 new PlayerStateMsg
                 {
                     NetId = 4, Tick = 7777, Frame = CoordFrame.Boat, BoatIndex = 12,
@@ -658,13 +665,14 @@ namespace ProtocolSmoke
         private static void TestRosterVersions(List<string> failures)
         {
             var roster = new SessionRosterMsg { Revision = 5, AcceptingClients = true, Members = new[] {
-                new SessionRosterMsg.Member { NetId = 1, Name = "Host", IsHost = true, State = MemberJoinState.Ready, BoatIndex = 2, ModVersion = "0.4.4" },
-                new SessionRosterMsg.Member { NetId = 2, Name = "Guest", State = MemberJoinState.Queued, PingMs = 40, BoatIndex = -1, ModVersion = "0.4.3" } } };
+                new SessionRosterMsg.Member { NetId = 1, Name = "Host", IsHost = true, State = MemberJoinState.Ready, BoatIndex = 2, VoiceKey = "deadbeefcafebabe", ModVersion = "0.4.4" },
+                new SessionRosterMsg.Member { NetId = 2, Name = "Guest", State = MemberJoinState.Queued, PingMs = 40, BoatIndex = -1, VoiceKey = "1122334455667788", ModVersion = "0.4.3" } } };
             var writer = Protocol.Write(roster);
             var reader = new NetDataReader(writer.Data, 1, writer.Length);
             var full = Protocol.ReadBody(MsgType.SessionRoster, reader) as SessionRosterMsg;
             if (full == null || reader.AvailableBytes != 0 || full.Members.Length != 2 ||
-                full.Members[0].ModVersion != "0.4.4" || full.Members[1].ModVersion != "0.4.3" || full.Members[1].PingMs != 40)
+                full.Members[0].ModVersion != "0.4.4" || full.Members[1].ModVersion != "0.4.3" || full.Members[1].PingMs != 40 ||
+                full.Members[0].VoiceKey != "deadbeefcafebabe" || full.Members[1].VoiceKey != "1122334455667788")
                 failures.Add("SessionRosterMsg: versions round-trip");
             int tail = 2 * (2 + 5);   // two strings of five characters, each with a two-byte length
             var old = Protocol.ReadBody(MsgType.SessionRoster, new NetDataReader(writer.Data, 1, writer.Length - tail)) as SessionRosterMsg;
@@ -748,6 +756,12 @@ namespace ProtocolSmoke
             byte snapCh = PeerExt.ChannelForSend(MsgType.ControlState, 1200, 508, LiteNetLib.DeliveryMethod.Unreliable, out LiteNetLib.DeliveryMethod snapActual, out bool snapUpgraded);
             if (snapCh != PeerExt.BulkStateChannel || snapActual != LiteNetLib.DeliveryMethod.ReliableOrdered || !snapUpgraded)
                 failures.Add("ChannelForSend(ControlState, Unreliable, oversized) failed to upgrade onto BulkStateChannel");
+            byte voiceCh = PeerExt.ChannelForSend(MsgType.VoiceData, 5000, 1000, LiteNetLib.DeliveryMethod.Unreliable, out LiteNetLib.DeliveryMethod voiceActual, out bool voiceUpgraded);
+            if (voiceCh != PeerExt.InteractiveChannel || voiceActual != LiteNetLib.DeliveryMethod.Unreliable || voiceUpgraded)
+                failures.Add("ChannelForSend(VoiceData) must remain Unreliable on InteractiveChannel without upgrade");
+            byte voiceRelCh = PeerExt.ChannelForSend(MsgType.VoiceData, 120, 1000, LiteNetLib.DeliveryMethod.ReliableOrdered, out LiteNetLib.DeliveryMethod voiceRelActual, out bool voiceRelUpgraded);
+            if (voiceRelCh != PeerExt.InteractiveChannel || voiceRelActual != LiteNetLib.DeliveryMethod.Unreliable || voiceRelUpgraded)
+                failures.Add("ChannelForSend(VoiceData) must force Unreliable even if caller passes ReliableOrdered");
             foreach (MsgType t in new[] { MsgType.SaveSnapshotBegin, MsgType.SaveSnapshotChunk, MsgType.SaveSnapshotEnd })
                 if (PeerExt.ChannelFor(t) != PeerExt.FileTransferChannel)
                     failures.Add("ChannelFor(" + t + ") expected file transfer (3), got " + PeerExt.ChannelFor(t));
@@ -756,6 +770,60 @@ namespace ProtocolSmoke
                 if (PeerExt.ChannelFor(t) != PeerExt.FileTransferChannel)
                     failures.Add("ChannelFor(" + t + ") expected file transfer (3), got " + PeerExt.ChannelFor(t));
 #endif
+        }
+
+        private static void TestVoiceProtocol(List<string> failures)
+        {
+            var eob = new VoiceDataMsg { SpeakerNetId = 9, Sequence = 123, Flags = (byte)VoiceFlags.EndOfBurst, Length = 0 };
+            var eobWriter = Protocol.Write(eob);
+            var eobReader = new NetDataReader(eobWriter.Data, 1, eobWriter.Length);
+            var eobParsed = Protocol.ReadBody(MsgType.VoiceData, eobReader) as VoiceDataMsg;
+            if (eobParsed == null || eobParsed.SpeakerNetId != 9 || eobParsed.Sequence != 123 ||
+                eobParsed.Flags != (byte)VoiceFlags.EndOfBurst || eobParsed.Length != 0 || eobReader.AvailableBytes != 0)
+                failures.Add("VoiceDataMsg: 0-byte EndOfBurst round-trip failed");
+
+            byte[] partialBuf = new byte[VoiceDataMsg.MaxPayloadBytes];
+            for (int i = 0; i < 64; i++) partialBuf[i] = (byte)(255 - i);
+            var partial = new VoiceDataMsg { SpeakerNetId = 11, Sequence = 65535, Flags = (byte)VoiceFlags.Shout, Length = 64, Buffer = partialBuf };
+            var partWriter = Protocol.Write(partial);
+            var partReader = new NetDataReader(partWriter.Data, 1, partWriter.Length);
+            var partParsed = Protocol.ReadBody(MsgType.VoiceData, partReader) as VoiceDataMsg;
+            if (partParsed == null || partParsed.Length != 64 || partReader.AvailableBytes != 0 ||
+                !partParsed.Buffer.Take(64).SequenceEqual(partialBuf.Take(64)))
+                failures.Add("VoiceDataMsg: 64-byte payload round-trip failed");
+
+            var pooledReader = new NetDataReader(partWriter.Data, 1, partWriter.Length);
+            var pooledParsed = Protocol.ReadBodyPooled(MsgType.VoiceData, pooledReader) as VoiceDataMsg;
+            if (pooledParsed == null || pooledParsed.SpeakerNetId != 11 || pooledParsed.Sequence != 65535 ||
+                pooledParsed.Flags != (byte)VoiceFlags.Shout || pooledParsed.Length != 64 || pooledReader.AvailableBytes != 0 ||
+                !pooledParsed.Buffer.Take(64).SequenceEqual(partialBuf.Take(64)))
+                failures.Add("VoiceDataMsg: ReadBodyPooled 64-byte payload round-trip failed");
+
+            // Oversized length (>240) must be rejected cleanly on deserialization and clamped on serialization.
+            var tooBig = new VoiceDataMsg { SpeakerNetId = 5, Sequence = 1, Length = 300, Buffer = new byte[VoiceDataMsg.MaxPayloadBytes] };
+            var clampedWriter = Protocol.Write(tooBig);
+            var clampedReader = new NetDataReader(clampedWriter.Data, 1, clampedWriter.Length);
+            var clampedParsed = Protocol.ReadBody(MsgType.VoiceData, clampedReader) as VoiceDataMsg;
+            if (clampedParsed == null || clampedParsed.Length != VoiceDataMsg.MaxPayloadBytes)
+                failures.Add("VoiceDataMsg: Serialize did not clamp oversized length to MaxPayloadBytes");
+
+            var rawBad = new NetDataWriter();
+            rawBad.Put(5u);
+            rawBad.Put((ushort)1);
+            rawBad.Put((byte)0);
+            rawBad.Put((byte)241);
+            rawBad.Put(new byte[241]);
+            if (Protocol.ReadBody(MsgType.VoiceData, new NetDataReader(rawBad.Data, 0, rawBad.Length)) != null)
+                failures.Add("VoiceDataMsg: accepted invalid length > 240");
+            if (Protocol.ReadBodyPooled(MsgType.VoiceData, new NetDataReader(rawBad.Data, 0, rawBad.Length)) != null)
+                failures.Add("VoiceDataMsg: ReadBodyPooled accepted invalid length > 240");
+
+            string k1 = VoiceKeyUtil.Derive("abc123", 2);
+            string k2 = VoiceKeyUtil.Derive("  abc123 ", 9);
+            string k3 = VoiceKeyUtil.Derive("xyz789", 2);
+            string kFallback = VoiceKeyUtil.Derive("", 7);
+            if (k1 != k2 || k1 == k3 || string.IsNullOrEmpty(k1) || k1.Length > 32 || kFallback != "netid-7")
+                failures.Add("VoiceKeyUtil.Derive invariants failed: k1=" + k1 + " k2=" + k2 + " k3=" + k3 + " fb=" + kFallback);
         }
 
         private static void CheckPopulatedMessage(INetMessage msg, List<string> failures, ref int populated, ref int truncated)

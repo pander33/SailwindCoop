@@ -7,7 +7,8 @@ All notable user-facing changes are documented in this file.
 - Ship Shuffle 1.0.4 guests restore the host's saved berths without independently shuffling new boats.
 - Shattered Seas now checks boat files during the mod check and reuses loaded bundles after a scene reload. Covers Veil Piercer, Sloop and Sh’ba.
 - Scrambled Seas guests load the host's saved map even when local XML export is enabled. Scrambled Seas rebuilds its world references after a scene reload.
-- Worlds with Scrambled Seas or Ship Shuffle verify the region definitions or berth setting before the guest save is written. Mod sharing omits Scrambled Seas map exports, and Shattered Seas requires its original folder for automatic installation.
+- Worlds with Scrambled Seas or Ship Shuffle verify the region definitions or berth setting before the guest save is written.<!--full--> Mod sharing omits Scrambled Seas map exports, and Shattered Seas requires its original folder for automatic installation.<!--/full-->
+- Added 3D spatial proximity voice chat over LAN, VPN and Steam: push-to-talk (`V`) or open-mic voice activity detection with RNNoise noise suppression, Opus 48 kHz audio with packet-loss recovery, extended shout range, underwater muffling, microphone loopback test, and per-crewmate mute and 0–200% volume controls.
 
 ## [0.12.2] - 2026-11-28
 

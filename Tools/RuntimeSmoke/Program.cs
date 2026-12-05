@@ -1411,6 +1411,7 @@ internal static class Program
             });
             SocialAndConnectTests.Run(Test, Assert, dir);
             SailwindCoop.RuntimeSmoke.AvatarAppearanceTests.Run(Test, Assert, dir);
+            SailwindCoop.RuntimeSmoke.VoiceChatTests.Run(Test, Assert, dir);
             Test("compiled plugin DLL is up to date with project sources", VerifyPluginFreshness);
             Test("installed game contains all hot-path reflected fields and methods", VerifyGameReflectionTargets);
             Test("WorldOwned parity covers StoveHeat and MugHeat across all 4 comparison/copy paths", () => {
@@ -1647,7 +1648,7 @@ internal static class Program
         DateTime pluginUtc = File.GetLastWriteTimeUtc(pluginPath);
         string newestFile = null;
         DateTime newestUtc = DateTime.MinValue;
-        foreach (string folder in new[] { "Net", "Sync", "Runtime", "Avatar" })
+        foreach (string folder in new[] { "Net", "Sync", "Runtime", "Avatar", "Voice" })
         {
             string dir = Path.Combine(repoDir, folder);
             if (!Directory.Exists(dir)) continue;
