@@ -163,11 +163,15 @@ namespace SailwindCoop.Net
         Climate = 1u << 19,
         ThrowingHooks = 1u << 20,
         SailCustomization = 1u << 21,
+        Clothesline = 1u << 23,
         SeaLife = 1u << 24,
         MissionRework = 1u << 25,
         BetterTradeBook = 1u << 26,
         EconomicEvents = 1u << 27,
         VirtualCrewTrade = 1u << 28,
+        CrystalIslesGaff = 1u << 29,
+        BetterPorts = 1u << 30,
+        VittlesSoup = 1u << 31,
     }
 
     public enum ThrowingHookPullKind : byte { Update, Release }
@@ -580,6 +584,35 @@ namespace SailwindCoop.Net
 #endif
 
     /// <summary>BetterStoves SoupMug payload for a mug (<see cref="ShipItemBottle"/>, amount == 16).</summary>
+    public sealed class BetterPortsDockMsg : INetMessage
+    {
+        public bool Closed;
+        public MsgType Type => MsgType.BetterPortsDock;
+        public void Serialize(NetDataWriter writer) => writer.Put(Closed);
+        public void Deserialize(NetDataReader reader) => Closed = reader.GetBool();
+    }
+
+    public sealed class VittlesPourRequestMsg : INetMessage
+    {
+        public uint RequestId;
+        public int PotId, MugId;
+        public MsgType Type => MsgType.VittlesPourRequest;
+
+        public void Serialize(NetDataWriter writer)
+        {
+            writer.Put(RequestId);
+            writer.Put(PotId);
+            writer.Put(MugId);
+        }
+
+        public void Deserialize(NetDataReader reader)
+        {
+            RequestId = reader.GetUInt();
+            PotId = reader.GetInt();
+            MugId = reader.GetInt();
+        }
+    }
+
     public sealed class SoupMugStateMsg : INetMessage
     {
         public int InstanceId;

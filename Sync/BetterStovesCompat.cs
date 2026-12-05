@@ -19,6 +19,7 @@ namespace SailwindCoop.Sync
     public static class BetterStovesCompat
     {
         public const string Guid = "com.dixiecapt.sailwind.betterstoves";
+        internal const string VittlesGuid = "com.dixiecapt.sailwind.vittles";
         private const string AssemblyName = "BetterStoves";
         private const int MaxPending = 64;
         private const float PendingTimeout = 15f;
@@ -26,7 +27,9 @@ namespace SailwindCoop.Sync
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Host => Net?.Role == Role.Host;
         private static bool Active => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (Host || (Net.HostModFeatures & ModFeatures.BetterStoves) != 0);
+            (Host || (Net.HostModFeatures & Feature) != 0);
+        internal static ModFeatures Feature => !SyncEnabled ? ModFeatures.None :
+            _usesVittles ? ModFeatures.VittlesSoup : ModFeatures.BetterStoves;
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -35,6 +38,9 @@ namespace SailwindCoop.Sync
         private static MethodInfo _fillMethod;
         private static FieldInfo _fFood, _fVit, _fProt, _fHeat, _fSpoil;
         private static bool _applying;
+        private static bool _usesVittles;
+        private static uint _nextPour;
+        private static readonly OperationLedger<object> AppliedPours = new OperationLedger<object>();
 
         private struct PendingMug
         {
@@ -50,6 +56,7 @@ namespace SailwindCoop.Sync
         {
             IsInstalled = false;
             SyncEnabled = false;
+            _usesVittles = false;
             _soupMugType = null;
             _fillMethod = null;
             _fFood = _fVit = _fProt = _fHeat = _fSpoil = null;
@@ -61,7 +68,13 @@ namespace SailwindCoop.Sync
                 IsInstalled = true;
                 var asm = info.Instance != null ? info.Instance.GetType().Assembly : null;
                 asm = asm ?? AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(a => a.GetName().Name == AssemblyName);
-                _soupMugType = asm?.GetType("BetterStoves.SoupMug");
+                if (BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(VittlesGuid, out var vittles) &&
+                    vittles?.Instance != null && vittles.Instance.enabled)
+                {
+                    _usesVittles = true;
+                    _soupMugType = vittles.Instance.GetType().Assembly.GetType("Vittles.SoupMug");
+                }
+                else _soupMugType = asm?.GetType("BetterStoves.SoupMug");
                 if (_soupMugType != null)
                 {
                     _fillMethod = AccessTools.Method(_soupMugType, "Fill", new[] { typeof(ShipItemSoup), typeof(ShipItemBottle) });
@@ -71,7 +84,9 @@ namespace SailwindCoop.Sync
                     _fHeat = AccessTools.Field(_soupMugType, "heat");
                     _fSpoil = AccessTools.Field(_soupMugType, "spoil");
                 }
-                SyncEnabled = _fillMethod != null && _fFood != null && _fVit != null && _fProt != null && _fHeat != null && _fSpoil != null;
+                SyncEnabled = _fillMethod?.IsStatic == true && _fillMethod.ReturnType == typeof(void) &&
+                    _fFood?.FieldType == typeof(float) && _fVit?.FieldType == typeof(float) &&
+                    _fProt?.FieldType == typeof(float) && _fHeat?.FieldType == typeof(float) && _fSpoil?.FieldType == typeof(float);
                 if (SyncEnabled)
                     Plugin.Logger.LogInfo("[BetterStovesCompat] BetterStoves detected; SoupMug sync enabled.");
                 else
@@ -89,7 +104,9 @@ namespace SailwindCoop.Sync
             if (!SyncEnabled || _fillMethod == null) return;
             try
             {
-                harmony.Patch(_fillMethod, postfix: new HarmonyMethod(typeof(BetterStovesCompat), nameof(PostFill)));
+                harmony.Patch(_fillMethod,
+                    prefix: _usesVittles ? new HarmonyMethod(typeof(BetterStovesCompat), nameof(BeforeVittlesFill)) : null,
+                    postfix: new HarmonyMethod(typeof(BetterStovesCompat), nameof(PostFill)));
             }
             catch (Exception e)
             {
@@ -103,6 +120,8 @@ namespace SailwindCoop.Sync
             _applying = false;
             _pending.Clear();
             _nextPendingPoll = 0f;
+            _nextPour = 0;
+            AppliedPours.Clear();
         }
 
         public static void Tick()
@@ -122,14 +141,57 @@ namespace SailwindCoop.Sync
 
         private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
 
+        private static bool BeforeVittlesFill(ShipItemSoup __0, ShipItemBottle __1)
+        {
+            if (!Active || Host) return true;
+            try
+            {
+                var items = ItemSync.Instance;
+                if (items == null || !items.IsRemoteSimulationItem(__0) || !items.IsRemoteSimulationItem(__1))
+                {
+                    CoopBehaviour.Notice("The soup pot and mug must be shared before pouring.");
+                    return false;
+                }
+                var pot = __0.GetComponent<SaveablePrefab>();
+                var mug = __1.GetComponent<SaveablePrefab>();
+                if (pot == null || mug == null) return false;
+                Net.SendMod(new VittlesPourRequestMsg { RequestId = ++_nextPour, PotId = pot.instanceId,
+                    MugId = mug.instanceId }, Feature, DeliveryMethod.ReliableOrdered);
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[BetterStovesCompat] Vittles pour: " + e.Message); }
+            return false;
+        }
+
+        internal static void OnVittlesPour(VittlesPourRequestMsg msg, NetPeer peer)
+        {
+            if (!Host || !Active || !_usesVittles || (Net.FeaturesOf(peer) & Feature) == 0) return;
+            uint actor = Net.PlayerNetIdForPeer(peer);
+            if (actor == 0) return;
+            try
+            {
+                if (AppliedPours.TryGet(actor, msg.RequestId, out _)) return;
+                var items = ItemSync.Instance;
+                if (!(items?.FindByInstanceId(msg.PotId) is ShipItemSoup pot) ||
+                    !(items.FindByInstanceId(msg.MugId) is ShipItemBottle mug)) return;
+                using (var operation = ItemOperationCapture.Begin("Vittles soup", false, true, pot, mug, requiresTarget: true))
+                {
+                    if (operation == null || !operation.Before.ContainsKey(mug) ||
+                        !AppliedPours.TryBegin(actor, msg.RequestId, null, out _)) return;
+                    using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                        _fillMethod.Invoke(null, new object[] { pot, mug });
+                }
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[BetterStovesCompat] Apply Vittles pour: " + e.Message); }
+        }
+
         private static void PostFill(ShipItemBottle __1)
         {
             try
             {
-                if (_applying || !Active || __1 == null) return;
+                if (_applying || !Active || __1 == null || (_usesVittles && !Host)) return;
                 var msg = Capture(__1);
                 if (msg != null)
-                    Net.SendMod(msg, ModFeatures.BetterStoves, DeliveryMethod.ReliableOrdered);
+                    Net.SendMod(msg, Feature, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e)
             {
@@ -175,7 +237,7 @@ namespace SailwindCoop.Sync
 
         public static void OnRemote(SoupMugStateMsg msg, NetPeer fromPeer)
         {
-            if (!Active || msg == null || msg.InstanceId == 0) return;
+            if (!Active || msg == null || msg.InstanceId == 0 || (_usesVittles && Host)) return;
             if (!IsFinite(msg.FoodPerUnit) || !IsFinite(msg.VitPerUnit) || !IsFinite(msg.ProtPerUnit) ||
                 !IsFinite(msg.Heat) || !IsFinite(msg.Spoil)) return;
             try
@@ -183,7 +245,7 @@ namespace SailwindCoop.Sync
                 if (!TryApply(msg) && (_pending.ContainsKey(msg.InstanceId) || _pending.Count < MaxPending))
                     _pending[msg.InstanceId] = new PendingMug { Msg = msg, Time = Time.unscaledTime };
                 if (Host)
-                    Net.SendMod(msg, ModFeatures.BetterStoves, DeliveryMethod.ReliableOrdered, except: fromPeer);
+                    Net.SendMod(msg, Feature, DeliveryMethod.ReliableOrdered, except: fromPeer);
             }
             catch (Exception e)
             {
@@ -194,7 +256,7 @@ namespace SailwindCoop.Sync
         public static void ResyncTo(NetPeer peer)
         {
             if (!Host || !SyncEnabled || peer == null) return;
-            if ((Net.FeaturesOf(peer) & ModFeatures.BetterStoves) == 0) return;
+            if ((Net.FeaturesOf(peer) & Feature) == 0) return;
             try
             {
                 foreach (var comp in UnityEngine.Object.FindObjectsOfType(_soupMugType))

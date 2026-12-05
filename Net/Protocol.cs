@@ -47,7 +47,8 @@ namespace SailwindCoop.Net
         // 125: spyglass/mug heat details, live chart navigator cursor, and deck life 3D audio/effects.
         // 126: mid-air item catch 3D sound and hardened shared onsen entrance.
         // 127: 4-channel packet routing, paced world transfer, and hot-path stabilization/optimization.
-        public const int Version = 127;
+        // 128: Vittles pour requests, Better Ports dock phase and Dizzy.Clothesline synchronization.
+        public const int Version = 128;
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;
@@ -219,6 +220,10 @@ namespace SailwindCoop.Net
                 case MsgType.TradeSale: return new TradeSaleMsg();
                 case MsgType.TradeSaleReceipt: return new TradeSaleReceiptMsg();
                 case MsgType.SoupMugState: return new SoupMugStateMsg();
+                case MsgType.VittlesPourRequest: return new VittlesPourRequestMsg();
+                case MsgType.BetterPortsDock: return new BetterPortsDockMsg();
+                case MsgType.ClotheslineRequest: return new ClotheslineRequestMsg();
+                case MsgType.ClotheslineState: return new ClotheslineStateMsg();
                 case MsgType.BoatColorState: return new BoatColorStateMsg();
                 case MsgType.TarpState: return new TarpStateMsg();
                 case MsgType.KeepsakeState: return new KeepsakeStateMsg();

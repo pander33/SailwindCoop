@@ -249,7 +249,7 @@ namespace ProtocolSmoke
                 new BeltStateMsg { NetId = 0x12345678, Prefabs = new[] { 110, 0, 57, 0, 233 }, Lit = 0x01 },
                 new PumpStrokeMsg { BoatIndex = 30, Generation = 7, PumpIndex = 2, Rotation = 42.5f, Effort = 1.25f },
                 new MoneyOfferMsg { FromNetId = 0x12345678, ToNetId = 0x87654321, Kind = MoneyOfferKind.Take, Currency = 2, Amount = 75 },
-                new ModManifestMsg { FilesOffered = true, Features = ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets, Mods = new[] {
+                new ModManifestMsg { FilesOffered = true, Features = ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets | ModFeatures.VittlesSoup | ModFeatures.Clothesline, Mods = new[] {
                     new ModEntry { Folder = "SeaLifeMod", Complete = true,
                         Plugins = new[] { new ModPlugin { Guid = "com.example.sealife", Name = "Sea Life", Version = "1.2.0" } },
                         Files = new[] { new ModListFile { Path = "SeaLifeMod.dll", Size = 14336, Hash = SampleHash(1) },
@@ -287,6 +287,13 @@ namespace ProtocolSmoke
                     X = 0.14f, Y = -0.22f, StartX = -0.05f, StartY = 0.08f,
                 },
                 new ChartCursorMsg { ActorNetId = 3, InstanceId = 101, PrefabIndex = 88, Flags = 0 },
+                new VittlesPourRequestMsg { RequestId = 10, PotId = 101, MugId = 102 },
+                new BetterPortsDockMsg { Closed = true },
+                new ClotheslineRequestMsg { Action = ClotheslineAction.Hang, HookA = 8, HookB = 9, Item = 11, Along = 0.4f, Side = -1 },
+                new ClotheslineStateMsg { Lines = new[] { new ClotheslineStateMsg.Line
+                {
+                    HookA = 8, HookB = 9, Items = new[] { new ClotheslineStateMsg.Hung { Item = 11, Along = 0.4f, Side = -1 } },
+                } } },
                 new PlayerStateMsg
                 {
                     NetId = 4, Tick = 7777, Frame = CoordFrame.Boat, BoatIndex = 12,

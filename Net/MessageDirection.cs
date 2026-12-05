@@ -32,6 +32,8 @@ namespace SailwindCoop.Net
                 case MsgType.ClientWorldLoaded:
                 case MsgType.PauseRequest:
                 case MsgType.ItemOperationRequest:
+                case MsgType.VittlesPourRequest:
+                case MsgType.ClotheslineRequest:
                 case MsgType.WheelLockRequest:
                 case MsgType.MooringCarryRequest:
                 case MsgType.ChartRequest:
@@ -86,6 +88,8 @@ namespace SailwindCoop.Net
                 case MsgType.GameplayNotice:
                 case MsgType.HatchSnapshot:
                 case MsgType.ItemOperationResult:
+                case MsgType.BetterPortsDock:
+                case MsgType.ClotheslineState:
                 case MsgType.MooringCarryState:
                 case MsgType.ChartState:
                 case MsgType.DirtState:

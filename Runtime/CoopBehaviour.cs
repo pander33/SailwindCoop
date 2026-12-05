@@ -360,6 +360,10 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Anchor", () => AnchorPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Interactions", () => InteractionPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Mooring", () => MooringPatches.Apply(_harmony), patchFault);
+            PatchHealth.Install("Mooring Line Fix", () => MooringLineFixCompat.Install(_harmony), patchFault);
+            PatchHealth.Install("NANDCommand", () => NandCommandCompat.Install(_harmony), patchFault);
+            PatchHealth.Install("Dizzy.Clothesline", () => ClotheslineCompat.Install(_harmony), patchFault);
+            PatchHealth.Install("Better Ports", BetterPortsDockSync.Init, patchFault);
             PatchHealth.Install("Damage", () => BoatDamagePatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Lights", () => LightPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Item registry", () => ShipItemRegistry.Apply(_harmony), patchFault);
@@ -622,6 +626,8 @@ namespace SailwindCoop.Runtime
             if (SailDamageCompat.SyncEnabled) steps.Add(new SyncStep("SailDamage.Tick", SailDamageCompat.Tick));
             if (FurstMateCompat.SyncEnabled) steps.Add(new SyncStep("FurstMate.Tick", FurstMateCompat.Tick));
             if (BetterStovesCompat.SyncEnabled) steps.Add(new SyncStep("BetterStoves.Tick", BetterStovesCompat.Tick));
+            if (BetterPortsDockSync.Ready) steps.Add(new SyncStep("BetterPortsDock.Tick", BetterPortsDockSync.Tick));
+            if (ClotheslineCompat.Ready) steps.Add(new SyncStep("Clothesline.Tick", ClotheslineCompat.Tick));
             if (TentandPlankCompat.SyncEnabled) steps.Add(new SyncStep("TentandPlank.Tick", TentandPlankCompat.Tick));
             if (ThrowingHooksCompat.Ready) steps.Add(new SyncStep("ThrowingHooks.Tick", ThrowingHooksCompat.Tick));
             if (SailCustomizationCompat.Ready) steps.Add(new SyncStep("SailCustomization.Tick", SailCustomizationCompat.Tick));
@@ -1049,6 +1055,14 @@ namespace SailwindCoop.Runtime
                     PostalExpansionCompat.OnBoardRequest((PostalBoardRequestMsg)msg, fromPeer); break;
                 case MsgType.PostalBoard:
                     PostalExpansionCompat.OnBoard((PostalBoardMsg)msg); break;
+                case MsgType.ClotheslineRequest:
+                    ClotheslineCompat.OnRequest((ClotheslineRequestMsg)msg, fromPeer); break;
+                case MsgType.ClotheslineState:
+                    ClotheslineCompat.OnState((ClotheslineStateMsg)msg); break;
+                case MsgType.BetterPortsDock:
+                    BetterPortsDockSync.OnRemote((BetterPortsDockMsg)msg); break;
+                case MsgType.VittlesPourRequest:
+                    BetterStovesCompat.OnVittlesPour((VittlesPourRequestMsg)msg, fromPeer); break;
                 case MsgType.SoupMugState:
                     BetterStovesCompat.OnRemote((SoupMugStateMsg)msg, fromPeer); break;
                 case MsgType.BoatColorState:
@@ -1344,6 +1358,8 @@ namespace SailwindCoop.Runtime
                             SailDamageCompat.ResyncTo(fromPeer);
                             FurstMateCompat.ResyncTo(fromPeer);
                             BetterStovesCompat.ResyncTo(fromPeer);
+                            BetterPortsDockSync.ResyncTo(fromPeer);
+                            ClotheslineCompat.ResyncTo(fromPeer);
                             BoatColorsCompat.ResyncTo(fromPeer);
                             TentandPlankCompat.ResyncTo(fromPeer);
                             SailorsKeepsakesCompat.ResyncTo(fromPeer);
@@ -2488,6 +2504,8 @@ namespace SailwindCoop.Runtime
             PostalExpansionCompat.Reset();
             BetterTablesCompat.Reset();
             BetterStovesCompat.Reset();
+            BetterPortsDockSync.Reset();
+            ClotheslineCompat.Reset();
             BoatColorsCompat.Reset();
             TentandPlankCompat.Reset();
             SailorsKeepsakesCompat.Reset();

@@ -515,7 +515,8 @@ namespace SailwindCoop.Sync
         private const string RequiredBuildKey = "Plugin build";
         private const ModFeatures RequiredSimulationFeatures = ModFeatures.BetterFishing | ModFeatures.BetterStorm |
             ModFeatures.Climate | ModFeatures.ThrowingHooks | ModFeatures.MissionRework | ModFeatures.EconomicEvents |
-            ModFeatures.BetterTradeBook;
+            ModFeatures.BetterTradeBook | ModFeatures.CrystalIslesGaff | ModFeatures.BetterPorts | ModFeatures.VittlesSoup |
+            ModFeatures.Clothesline;
 
         private sealed class RequiredSimulation
         {
@@ -540,6 +541,10 @@ namespace SailwindCoop.Sync
             new RequiredSimulation("Mission Rework", MissionReworkCompat.Guid, ModFeatures.MissionRework),
             new RequiredSimulation("Economic Events", EconomicEventsCompat.Guid, ModFeatures.EconomicEvents),
             new RequiredSimulation("Better Trade Book", BetterTradeBookCompat.Guid, ModFeatures.BetterTradeBook),
+            new RequiredSimulation("Crystal Isles Sail Pack", WorldContentCompat.GaffPackGuid, ModFeatures.CrystalIslesGaff),
+            new RequiredSimulation("Better Ports", WorldContentCompat.BetterPortsGuid, ModFeatures.BetterPorts),
+            new RequiredSimulation("Vittles", BetterStovesCompat.VittlesGuid, ModFeatures.VittlesSoup),
+            new RequiredSimulation("Dizzy.Clothesline", ClotheslineCompat.Guid, ModFeatures.Clothesline),
         };
 
         private static bool TryRequiredSimulation(RequiredSimulation mod, out BepInEx.PluginInfo info)
@@ -553,7 +558,13 @@ namespace SailwindCoop.Sync
         }
 
         private static string BuildSignature(BepInEx.PluginInfo info)
-            => info.Metadata.Version + " " + BitConverter.ToString(ModCatalog.HashFile(info.Location)).Replace("-", "");
+        {
+            string plugin = info.Metadata.Version + " " + BitConverter.ToString(ModCatalog.HashFile(info.Location)).Replace("-", "");
+            string assets = WorldContentCompat.BuildSignature(info);
+            if (assets == null) return plugin;
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(plugin + "/" + assets))).Replace("-", "");
+        }
 
         private static string AddRequiredSimulationBuilds(List<ModSetting> settings)
         {
@@ -608,6 +619,8 @@ namespace SailwindCoop.Sync
         }
 
         private static ModFeatures LocalFeatures =>
+            WorldContentCompat.Features |
+            (ClotheslineCompat.Ready ? ModFeatures.Clothesline : ModFeatures.None) |
             (MissionReworkCompat.Ready ? ModFeatures.MissionRework : ModFeatures.None) |
             (EconomyOverhaulCompat.Present ? ModFeatures.EconomyOverhaul : ModFeatures.None) |
             (EconomyOverhaulCompat.TradeSalesOn ? ModFeatures.EconomyTradeSales : ModFeatures.None) |
@@ -617,7 +630,7 @@ namespace SailwindCoop.Sync
             (SailDamageCompat.SyncEnabled ? ModFeatures.SailDamage : ModFeatures.None) |
             (FurstMateCompat.SyncEnabled ? ModFeatures.FurstMate : ModFeatures.None) |
             (PostalExpansionCompat.SyncEnabled ? ModFeatures.PostalExpansion : ModFeatures.None) |
-            (BetterStovesCompat.SyncEnabled ? ModFeatures.BetterStoves : ModFeatures.None) |
+            BetterStovesCompat.Feature |
             (BoatColorsCompat.SyncEnabled ? ModFeatures.BoatColors : ModFeatures.None) |
             (TentandPlankCompat.SyncEnabled ? ModFeatures.TentandPlank : ModFeatures.None) |
             (SailorsKeepsakesCompat.SyncEnabled ? ModFeatures.SailorsKeepsakes : ModFeatures.None) |
