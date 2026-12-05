@@ -120,7 +120,7 @@ namespace SailwindCoop.Net
         }
 
         // Server (host) tuning, supplied by the runtime layer from config.
-        public int MaxClients = 4;
+        public int MaxClients = 10;
         public int DisconnectTimeoutMs = 5000;
         public int UpdateTimeMs = 15;
         public int PingIntervalMs = 1000;

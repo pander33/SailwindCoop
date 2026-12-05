@@ -187,7 +187,7 @@ namespace SailwindCoop
             NeedsFrameRateFix = c.Bind("Coop", "NeedsFrameRateFix", true,
                 "Normalize food-debt refill and running and swimming costs to 60 FPS during co-op.");
 
-            MaxClients = c.Bind("Server", "MaxClients", 4, "Maximum number of clients connected to the host at once (1 = single guest only). Applied on incoming connections.");
+            MaxClients = c.Bind("Server", "MaxClients", 10, "Maximum number of clients connected to the host at once (1 = single guest only). Applied on incoming connections.");
             AnnounceOnLan = c.Bind("Server", "AnnounceOnLan", true, "The host answers players of the local network who look for a game, so it appears in their co-op menu. Off = the game is joined by address only. Applied when starting the host.");
             DisconnectTimeoutMs = c.Bind("Server", "DisconnectTimeoutMs", 5000, "Timeout (ms) without packets from a peer before it is considered disconnected.");
             UpdateTimeMs = c.Bind("Server", "UpdateTimeMs", 15, "Internal network manager update interval (ms). Lower = more frequent polling/sending, higher CPU load.");
