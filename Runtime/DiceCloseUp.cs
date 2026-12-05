@@ -68,8 +68,10 @@ namespace SailwindCoop.Runtime
 			{
 				var player = CoopBehaviour.Instance.Players.LocalPlayer;
 				bool gone = table.View == null || anchor == null || !GameState.playing || GameState.currentlyLoading || GameState.inBed || GameState.sleeping || BoatCamera.on;
-				if (gone || CoopBehaviour.Instance.CoopMenuOpen || Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.F10) ||
-					Input.GetKeyDown(Plugin.Cfg.DiceViewKey.Value) ||
+				if (gone || CoopBehaviour.Instance.CoopMenuOpen ||
+					(!CoopKeybinds.SuppressGameplayInput &&
+					 (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.F10) ||
+					  (Plugin.Cfg.DiceViewKey.Value != KeyCode.None && Input.GetKeyDown(Plugin.Cfg.DiceViewKey.Value)))) ||
 					Vector3.Distance(Standing(player), enteredAt) > LeaveMetres) Exit();
 			}
 			blend = anchor == null ? 0 : Mathf.MoveTowards(blend, active ? 1 : 0, Time.unscaledDeltaTime / BlendSeconds);

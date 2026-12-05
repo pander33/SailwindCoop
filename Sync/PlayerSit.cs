@@ -537,15 +537,18 @@ namespace SailwindCoop.Sync
         public void Tick()
         {
             bool toggled = false;
-            KeyCode key = Plugin.Cfg.SitKey.Value;
-            if (key != KeyCode.None && Input.GetKeyDown(key) && EmoteAllowed())
+            if (!Runtime.CoopKeybinds.SuppressGameplayInput)
             {
-                Toggle();
-                toggled = true;
+                KeyCode key = Plugin.Cfg.SitKey.Value;
+                if (key != KeyCode.None && Input.GetKeyDown(key) && EmoteAllowed())
+                {
+                    Toggle();
+                    toggled = true;
+                }
+                KeyCode leanKey = Plugin.Cfg.LeanKey.Value;
+                if (!toggled && leanKey != KeyCode.None && Input.GetKeyDown(leanKey) && EmoteAllowed())
+                    ToggleLean();
             }
-            KeyCode leanKey = Plugin.Cfg.LeanKey.Value;
-            if (!toggled && leanKey != KeyCode.None && Input.GetKeyDown(leanKey) && EmoteAllowed())
-                ToggleLean();
 
             if (!Sitting) return;
 
@@ -587,6 +590,7 @@ namespace SailwindCoop.Sync
                 Refs.SetPlayerControl(false);
 
             bool inputFree = coop != null && !GameState.inCursorMenu && !coop.CoopMenuOpen &&
+                             !Runtime.CoopKeybinds.SuppressGameplayInput &&
                              coop.GameMenu?.WorldMenuOpen != true && !coop.WorldGameplayPaused;
             if (inputFree)
             {

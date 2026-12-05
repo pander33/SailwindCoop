@@ -692,7 +692,9 @@ namespace SailwindCoop.Sync
 			// Rested: the screen clears and he may stay in bed. A player asleep outside a bed has no
 			// bed key to get up with, so any key wakes him.
 			bool rested = PlayerNeeds.sleep >= RestedSleep;
-			if (!_recovery && !rested && !(GameState.inBed == null && Input.anyKeyDown)) return;
+			if (!_recovery && !rested &&
+			    !(GameState.inBed == null && !Runtime.CoopKeybinds.SuppressGameplayInput &&
+			      CoopBehaviour.Instance?.CoopMenuOpen != true && Input.anyKeyDown)) return;
 			Log("personal sleep ends: " + (_recovery ? "recovery done" : rested ? "rested" : "key") +
 			    " after " + _personalAge.ToString("F0") + "s");
 			EndEffects(false);

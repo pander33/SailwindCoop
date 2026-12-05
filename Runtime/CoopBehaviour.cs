@@ -649,7 +649,8 @@ namespace SailwindCoop.Runtime
             // is the sustained disk I/O this containment exists to avoid.
             try
             {
-                if (Input.GetKeyDown(Plugin.Cfg.MenuKey.Value)) _menuUI.Toggle();
+                CoopKeybinds.Tick();
+                if (!CoopKeybinds.SuppressGameplayInput && Input.GetKeyDown(Plugin.Cfg.MenuKey.Value)) _menuUI.Toggle();
             }
             catch (System.Exception e)
             {
@@ -678,9 +679,9 @@ namespace SailwindCoop.Runtime
                 else if (picked != EmoteId.None) Players.StartEmote(picked);
 
                 // Подсказка о колесе — один раз за всё время, в первой сессии, где колесо доступно.
-                if (emotesAllowed && !Plugin.Cfg.EmoteHintShown.Value && _notifications != null)
+                if (emotesAllowed && Plugin.Cfg.EmoteKey.Value != KeyCode.None && !Plugin.Cfg.EmoteHintShown.Value && _notifications != null)
                 {
-                    _notifications.Add("Hold " + Plugin.Cfg.EmoteKey.Value + " to open the gesture wheel", 10f);
+                    _notifications.Add("Hold " + CoopKeybinds.FormatKey(Plugin.Cfg.EmoteKey.Value) + " to open the gesture wheel", 10f);
                     Plugin.Cfg.EmoteHintShown.Value = true;
                 }
             }
@@ -693,9 +694,9 @@ namespace SailwindCoop.Runtime
             {
                 bool handAllowed = EmoteWheelAllowed() && !_emoteWheel.IsOpen && Players.RemoteCount > 0 && !Wallet.Shared;
                 _moneyHand.Update(Plugin.Cfg.GiveKey.Value, handAllowed, Net, Wallet, Players);
-                if (handAllowed && WalletSync.Ready && !Plugin.Cfg.GiveHintShown.Value && _notifications != null)
+                if (handAllowed && WalletSync.Ready && Plugin.Cfg.GiveKey.Value != KeyCode.None && !Plugin.Cfg.GiveHintShown.Value && _notifications != null)
                 {
-                    _notifications.Add("Look at a crewmate next to you and hold " + Plugin.Cfg.GiveKey.Value + " to hand them money", 10f);
+                    _notifications.Add("Look at a crewmate next to you and hold " + CoopKeybinds.FormatKey(Plugin.Cfg.GiveKey.Value) + " to hand them money", 10f);
                     Plugin.Cfg.GiveHintShown.Value = true;
                 }
             }
@@ -1651,6 +1652,7 @@ namespace SailwindCoop.Runtime
         /// </summary>
         private bool EmoteWheelAllowed()
         {
+            if (CoopKeybinds.SuppressGameplayInput) return false;
             if (Net == null || Net.State != LinkState.Connected || Players == null) return false;
             if (!GameState.playing || GameState.currentlyLoading || GameState.inBed != null) return false;
             if (_menuUI != null && _menuUI.Visible) return false;
@@ -2065,7 +2067,7 @@ namespace SailwindCoop.Runtime
             if (Net.Role == Role.Host)
             {
                 _steamJoinHost = 0UL;
-                Notice("You are hosting. Stop the session (" + Plugin.Cfg.MenuKey.Value + ") before joining a friend through Steam.");
+                Notice("You are hosting. Stop the session (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ") before joining a friend through Steam.");
                 return;
             }
             // From a loaded world the join leaves it first; the request waits for the title screen below.
@@ -2411,6 +2413,7 @@ namespace SailwindCoop.Runtime
 
         private void TeardownSession(string reason, bool saveClientProfile)
         {
+            CoopKeybinds.CancelCapture(playSound: false);
             if (saveClientProfile)
                 SaveClientProfileBeforeStop(reason);
             bool destroying = string.Equals(reason, "destroy", System.StringComparison.Ordinal);

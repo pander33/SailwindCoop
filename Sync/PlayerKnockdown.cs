@@ -314,7 +314,8 @@ namespace SailwindCoop.Sync
                 // Something else gave control back (the host's pause ended): the body still holds it.
                 if (Refs.charController.enabled) Refs.SetPlayerControl(false);
                 ctrl.localPosition = _placedLocal = body.localPosition;
-                if (Time.time - _downAt >= MinDownSeconds && Input.GetKeyDown(KeyCode.Space)) GetUp(place: true);
+                if (!Runtime.CoopKeybinds.SuppressGameplayInput && !GameState.inCursorMenu &&
+                    Time.time - _downAt >= MinDownSeconds && Input.GetKeyDown(KeyCode.Space)) GetUp(place: true);
             }
             catch (Exception e)
             {

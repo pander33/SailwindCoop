@@ -450,5 +450,114 @@ internal static class SocialAndConnectTests
             assert(!SitGeometry.IsBetterStandReturn(4, 0.10f, 4, 0.10f),
                 "exact tie should keep earlier candidate priority");
         });
+
+        test("CoopKeybindLogic classifies, formats, detects conflicts, and KeyCaptureState guards click/cancel frames", () => {
+            // ClassifyInput
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyEscape, true).Kind == KeyCaptureKind.Cancel, "Escape must cancel");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyEscape, false).Kind == KeyCaptureKind.Cancel, "Escape must cancel even when None disallowed");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyBackspace, true).Kind == KeyCaptureKind.Clear, "Backspace should clear when AllowNone");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyDelete, true).Kind == KeyCaptureKind.Clear, "Delete should clear when AllowNone");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyBackspace, false).Kind == KeyCaptureKind.Ignore, "Backspace must be ignored when AllowNone=false");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyDelete, false).Kind == KeyCaptureKind.Ignore, "Delete must be ignored when AllowNone=false");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyNone, true).Kind == KeyCaptureKind.Ignore, "None ignored");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyMouse0, true).Kind == KeyCaptureKind.Ignore, "Mouse0 ignored");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyMouse1, true).Kind == KeyCaptureKind.Ignore, "Mouse1 ignored");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyLeftWindows, true).Kind == KeyCaptureKind.Ignore, "LeftWindows ignored");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyRightWindows, true).Kind == KeyCaptureKind.Ignore, "RightWindows ignored");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyLeftCommand, true).Kind == KeyCaptureKind.Ignore, "LeftCommand ignored");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyRightCommand, true).Kind == KeyCaptureKind.Ignore, "RightCommand ignored");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyMenu, true).Kind == KeyCaptureKind.Ignore, "Menu ignored");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyJoystickFirst, true).Kind == KeyCaptureKind.Ignore, "JoystickButton0 ignored");
+            assert(CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyJoystickLast, true).Kind == KeyCaptureKind.Ignore, "Joystick8Button19 ignored");
+            var bindMouse2 = CoopKeybindLogic.ClassifyInput(CoopKeybindLogic.KeyMouse2, true);
+            assert(bindMouse2.Kind == KeyCaptureKind.Bind && bindMouse2.KeyCode == CoopKeybindLogic.KeyMouse2, "Mouse2 should bind");
+            var bindF8 = CoopKeybindLogic.ClassifyInput(289, false); // F8
+            assert(bindF8.Kind == KeyCaptureKind.Bind && bindF8.KeyCode == 289, "F8 should bind");
+
+            // FormatKey
+            assert(CoopKeybindLogic.FormatKey(CoopKeybindLogic.KeyNone, "None") == "---", "None format wrong");
+            assert(CoopKeybindLogic.FormatKey(CoopKeybindLogic.KeyAlpha0 + 5, "Alpha5") == "5", "Alpha5 format wrong");
+            assert(CoopKeybindLogic.FormatKey(CoopKeybindLogic.KeyKeypad0 + 2, "Keypad2") == "Num 2", "Keypad2 format wrong");
+            assert(CoopKeybindLogic.FormatKey(CoopKeybindLogic.KeyMouse2, "Mouse2") == "MMB", "Mouse2 format wrong");
+            assert(CoopKeybindLogic.FormatKey(CoopKeybindLogic.KeyMouse3, "Mouse3") == "Mouse 4", "Mouse3 format wrong");
+            assert(CoopKeybindLogic.FormatKey(CoopKeybindLogic.KeyLeftControl, "LeftControl") == "L-Ctrl", "LeftControl format wrong");
+            assert(CoopKeybindLogic.FormatKey(CoopKeybindLogic.KeyKeypadMultiply, "KeypadMultiply") == "Num *", "KeypadMultiply format wrong");
+            assert(CoopKeybindLogic.FormatKey(CoopKeybindLogic.KeyKeypadEnter, "KeypadEnter") == "Num Enter", "KeypadEnter format wrong");
+            assert(CoopKeybindLogic.FormatKey(CoopKeybindLogic.KeyLeftBracket, "LeftBracket") == "[", "LeftBracket format wrong");
+            assert(CoopKeybindLogic.FormatKey(CoopKeybindLogic.KeyBackQuote, "BackQuote") == "`", "BackQuote format wrong");
+            assert(CoopKeybindLogic.FormatKey(CoopKeybindLogic.KeyAltGr, "AltGr") == "AltGr", "AltGr format wrong");
+            assert(CoopKeybindLogic.IsSynthesizedLeftControl(CoopKeybindLogic.KeyLeftControl, true), "AltGr must suppress LeftControl");
+            assert(!CoopKeybindLogic.IsSynthesizedLeftControl(CoopKeybindLogic.KeyRightAlt, true), "AltGr must not suppress RightAlt");
+            assert(!CoopKeybindLogic.IsSynthesizedLeftControl(CoopKeybindLogic.KeyLeftControl, false), "Standalone LeftControl must bind");
+            assert(CoopKeybindLogic.FormatKey(289, "F8") == "F8", "F8 format wrong");
+
+            // FindConflict
+            string[] entryLabels = { "Co-op menu", "Gesture wheel", "Dice close-up", "Sit / stand" };
+            int[] entryKeys = { 289, 103, 116, CoopKeybindLogic.KeyNone }; // F8, G, T, None
+            string[] vanillaLabels = { "Pick up", "Throw" };
+            int[] vanillaPrimary = { 102, 116 }; // F, T
+            int[] vanillaSecondary = { CoopKeybindLogic.KeyMouse0, 103 }; // Mouse0, G
+            assert(CoopKeybindLogic.FindConflict(3, CoopKeybindLogic.KeyNone, entryLabels, entryKeys, vanillaLabels, vanillaPrimary, vanillaSecondary) == "",
+                "KeyNone must never report a conflict");
+            assert(CoopKeybindLogic.FindConflict(0, 289, entryLabels, entryKeys, vanillaLabels, vanillaPrimary, vanillaSecondary) == "",
+                "F8 has no conflict here");
+            assert(CoopKeybindLogic.FindConflict(2, 116, entryLabels, entryKeys, vanillaLabels, vanillaPrimary, vanillaSecondary) == "Also: Throw",
+                "T should conflict with vanilla primary Throw");
+            assert(CoopKeybindLogic.FindConflict(1, 103, entryLabels, entryKeys, vanillaLabels, vanillaPrimary, vanillaSecondary) == "Also: Throw",
+                "G should conflict with vanilla secondary Throw");
+            entryKeys[3] = 289;
+            assert(CoopKeybindLogic.FindConflict(0, 289, entryLabels, entryKeys, vanillaLabels, vanillaPrimary, vanillaSecondary) == "Also: Sit / stand",
+                "Co-op conflict should report sibling entry");
+            assert(CoopKeybindLogic.FindConflict(0, CoopKeybindLogic.KeyF10, entryLabels, entryKeys, vanillaLabels, vanillaPrimary, vanillaSecondary) == "Also: Pause menu",
+                "F10 should report pause menu conflict");
+
+            // KeyCaptureState
+            var cap = new KeyCaptureState();
+            assert(!cap.IsListening && !cap.ShouldSuppress(10), "initial state wrong");
+            cap.Begin(1, KeyCaptureSource.GameMenu, 10);
+            assert(cap.IsListening && cap.ActiveIndex == 1 && cap.Source == KeyCaptureSource.GameMenu &&
+                cap.ShouldSuppress(10) && cap.ShouldSuppressFor(10, KeyCaptureSource.GameMenu) &&
+                !cap.ShouldSuppressFor(10, KeyCaptureSource.CoopWindow), "begin wrong");
+            assert(!cap.TryProcess(10, 104, true, out _, out _), "same frame as click must not process key");
+            assert(cap.IsListening, "same frame ignored key should leave listening active");
+            assert(!cap.TryProcess(11, CoopKeybindLogic.KeyMouse0, true, out _, out _), "Mouse0 must be ignored while listening");
+            assert(cap.IsListening, "ignored Mouse0 must not exit listening");
+            assert(!cap.Cancel(11, KeyCaptureSource.CoopWindow), "wrong source cancel must not cancel GameMenu capture");
+            assert(cap.IsListening, "wrong source cancel broke listening");
+            assert(cap.TryProcess(11, 104, true, out int boundIdx, out KeyCaptureResult res) && boundIdx == 1 && res.Kind == KeyCaptureKind.Bind && res.KeyCode == 104,
+                "valid key on next frame did not bind");
+            assert(!cap.IsListening && cap.ShouldSuppress(11) && !cap.ShouldSuppress(12) &&
+                cap.ShouldSuppressFor(11, KeyCaptureSource.GameMenu) && !cap.ShouldSuppressFor(11, KeyCaptureSource.CoopWindow) &&
+                !cap.ShouldSuppressFor(12, KeyCaptureSource.GameMenu),
+                "EndedFrame suppression must hold on frame 11 for matching source and release on frame 12");
+
+            cap.Begin(0, KeyCaptureSource.CoopWindow, 20);
+            assert(cap.TryProcess(21, CoopKeybindLogic.KeyEscape, false, out int escIdx, out KeyCaptureResult escRes) && escIdx == 0 && escRes.Kind == KeyCaptureKind.Cancel,
+                "Escape on frame 21 did not cancel");
+            assert(!cap.IsListening && cap.ShouldSuppress(21) && !cap.ShouldSuppress(22) &&
+                cap.ShouldSuppressFor(21, KeyCaptureSource.CoopWindow),
+                "Escape cancel must suppress rest of frame 21");
+
+            // Clear via Backspace/Delete and allowNone=false guard
+            cap.Begin(2, KeyCaptureSource.GameMenu, 30);
+            assert(!cap.TryProcess(31, CoopKeybindLogic.KeyBackspace, false, out _, out _),
+                "Backspace with allowNone=false must ignore and stay listening");
+            assert(cap.IsListening, "Backspace with allowNone=false ended capture");
+            assert(cap.TryProcess(31, CoopKeybindLogic.KeyDelete, true, out int clrIdx, out KeyCaptureResult clrRes) &&
+                clrIdx == 2 && clrRes.Kind == KeyCaptureKind.Clear && clrRes.KeyCode == CoopKeybindLogic.KeyNone,
+                "Delete with allowNone=true did not clear");
+            assert(!cap.IsListening && cap.ShouldSuppress(31) && !cap.ShouldSuppress(32),
+                "Delete clear EndedFrame suppression failed");
+
+            // Begin replaces active capture cleanly
+            cap.Begin(1, KeyCaptureSource.GameMenu, 40);
+            cap.Begin(3, KeyCaptureSource.CoopWindow, 41);
+            assert(cap.IsListening && cap.ActiveIndex == 3 && cap.Source == KeyCaptureSource.CoopWindow &&
+                cap.StartedFrame == 41 && !cap.TryProcess(41, 105, true, out _, out _),
+                "Begin overwrite must update source/index/startedFrame cleanly");
+            assert(cap.TryProcess(42, CoopKeybindLogic.KeyBackspace, true, out int bsIdx, out KeyCaptureResult bsRes) &&
+                bsIdx == 3 && bsRes.Kind == KeyCaptureKind.Clear,
+                "Backspace clear after Begin overwrite failed");
+        });
     }
 }

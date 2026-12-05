@@ -58,6 +58,11 @@ namespace SailwindCoop.Runtime
         /// <returns>Выбранный в этом кадре жест или <see cref="EmoteId.None"/>.</returns>
         public EmoteId Update(KeyCode key, bool allowed)
         {
+            if (key == KeyCode.None)
+            {
+                if (_open) Close();
+                return EmoteId.None;
+            }
             if (!_open)
             {
                 if (allowed && Input.GetKeyDown(key)) Open();

@@ -24,6 +24,7 @@ namespace SailwindCoop.Runtime
         private bool _visible;
         private bool _cursorCaptured;
         private bool _openedInWorld;
+        private bool _openedOverWorldMenu;
         private bool _previousCursorVisible;
         private bool _previousMouseLookEnabled;
         private bool _previousInCursorMenu;
@@ -70,7 +71,16 @@ namespace SailwindCoop.Runtime
         internal enum Mode { Offline, Connecting, Hosting, Joined }
         private Mode _mode;
         private bool _settingsOpen;
+        private bool _controlsOpen;
         private bool _technicalSettingsOpen;
+        private bool _viewControlsOpen;
+        private string[] _viewKeyLabels;
+        private string[] _viewKeyConflicts;
+        private int _viewKeyCaptureIndex = -1;
+        private int _viewKeyRevision = -1;
+        private float _viewKeyPollAt;
+        private string _viewEmoteKeyLabel = "";
+        private string _viewMenuKeyLabel = "F8";
         private bool _viewConfirmWorldJoin;
         private bool _viewInWorld;
         private bool _viewAdvanced;
@@ -300,7 +310,7 @@ namespace SailwindCoop.Runtime
             GUILayout.Label("RESTART THE GAME TO JOIN", _alertTitle);
             GUILayout.Label("The host's mods were downloaded: " + _restartMods + ".\n" +
                             "You are NOT connected yet - new mods load only when the game starts.\n\n" +
-                            "1. Quit the game.\n2. Start it again.\n3. Open this menu (" + Plugin.Cfg.MenuKey.Value +
+                            "1. Quit the game.\n2. Start it again.\n3. Open this menu (" + _viewMenuKeyLabel +
                             ") and press Join again.", _alertText);
             GUILayout.Space(4f);
             if (GUILayout.Button("Quit game now", _button, GUILayout.Height(ButtonHeight)))
@@ -319,7 +329,7 @@ namespace SailwindCoop.Runtime
             GUI.Box(rect, GUIContent.none, _alertBox);
             GUI.Label(new Rect(rect.x + 10f, rect.y + 6f, rect.width - 20f, 24f), "RESTART THE GAME TO JOIN", _alertTitle);
             GUI.Label(new Rect(rect.x + 10f, rect.y + 30f, rect.width - 20f, 22f),
-                      "Mods from the host are installed. Quit and start the game again (" + Plugin.Cfg.MenuKey.Value +
+                      "Mods from the host are installed. Quit and start the game again (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) +
                       " for details).", _alertText);
         }
 
@@ -403,6 +413,34 @@ namespace SailwindCoop.Runtime
             _viewCrewVolume = Plugin.Cfg.CrewSoundsVolume.Value;
             _viewAutoReconnect = Plugin.Cfg.AutoReconnect.Value;
             _viewConnIndicator = Plugin.Cfg.ConnectionIndicator.Value;
+            _viewMenuKeyLabel = CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value);
+            KeyCode emoteKey = Plugin.Cfg.EmoteKey.Value;
+            _viewEmoteKeyLabel = emoteKey != KeyCode.None ? CoopKeybinds.FormatKey(emoteKey) : "";
+            _viewControlsOpen = _viewSettings && _controlsOpen;
+            if (_viewControlsOpen)
+            {
+                CoopKeybindEntry[] keyEntries = CoopKeybinds.Entries;
+                if (_viewKeyLabels == null || _viewKeyLabels.Length != keyEntries.Length)
+                {
+                    _viewKeyLabels = new string[keyEntries.Length];
+                    _viewKeyConflicts = new string[keyEntries.Length];
+                    _viewKeyRevision = -1;
+                }
+                _viewKeyCaptureIndex = CoopKeybinds.IsListening && CoopKeybinds.ActiveSource == KeyCaptureSource.CoopWindow
+                    ? CoopKeybinds.ActiveIndex
+                    : -1;
+                float now = Time.unscaledTime;
+                if (_viewKeyRevision != CoopKeybinds.Revision || now >= _viewKeyPollAt)
+                {
+                    CoopKeybinds.FillConflicts(_viewKeyLabels, _viewKeyConflicts);
+                    _viewKeyRevision = CoopKeybinds.Revision;
+                    _viewKeyPollAt = now + 0.25f;
+                }
+            }
+            else
+            {
+                _viewKeyCaptureIndex = -1;
+            }
 #if !THUNDERSTORE
             _viewUpdateVersion = UpdateChecker.HasUpdate ? (UpdateChecker.LatestVersion ?? "") : "";
             _viewUpdateUrl = UpdateChecker.ReleaseUrl ?? "";
@@ -416,6 +454,12 @@ namespace SailwindCoop.Runtime
 
         private void DrawWindow()
         {
+            if (CoopKeybinds.SuppressGameplayInput &&
+                (Event.current.type == EventType.KeyDown || Event.current.type == EventType.KeyUp))
+            {
+                GUIUtility.keyboardControl = 0;
+                Event.current.Use();
+            }
             float w = Mathf.Min(WindowWidth, Screen.width - 20f);
             float maxHeight = Mathf.Max(200f, Screen.height - 80f);
             if (Event.current.type == EventType.Layout)
@@ -578,7 +622,7 @@ namespace SailwindCoop.Runtime
                 GUILayout.Label("Or type the host's address, as shown in the host's menu. Blank means this PC.", _muted);
             }
             // Enter is the Join button: it joins only when the button would.
-            if (canJoin && steamUsable && Event.current.type == EventType.KeyDown &&
+            if (canJoin && steamUsable && !CoopKeybinds.SuppressGameplayInput && Event.current.type == EventType.KeyDown &&
                 (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter))
             {
                 Join();
@@ -1010,15 +1054,21 @@ namespace SailwindCoop.Runtime
                 _status = "Teleporting to the boat";
             }
             GUI.enabled = true;
-            GUILayout.Space(4f);
-            GUILayout.Label("Hold " + Plugin.Cfg.EmoteKey.Value + " in a session to open the gesture wheel.", _muted);
+            if (_viewEmoteKeyLabel.Length > 0)
+            {
+                GUILayout.Space(4f);
+                GUILayout.Label("Hold " + _viewEmoteKeyLabel + " in a session to open the gesture wheel.", _muted);
+            }
             GUILayout.Space(6f);
         }
 
         private void DrawSettings()
         {
             if (GUILayout.Button(_viewSettings ? "Settings   (hide)" : "Settings   (show)", _ghostButton, GUILayout.Height(26f)))
+            {
                 _settingsOpen = !_settingsOpen;
+                if (!_settingsOpen) CoopKeybinds.CancelCapture(KeyCaptureSource.CoopWindow, playSound: false);
+            }
             if (!_viewSettings) return;
 
             GUILayout.Space(4f);
@@ -1064,6 +1114,8 @@ namespace SailwindCoop.Runtime
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
             GUILayout.EndVertical();
+
+            DrawControlsSettings();
 
             GUILayout.BeginVertical(_card);
             GUILayout.BeginHorizontal();
@@ -1125,6 +1177,61 @@ namespace SailwindCoop.Runtime
                 : "Logging is off. Turn it on BEFORE reproducing a problem - nothing is written to the log until you do.",
                 _muted);
             GUILayout.Label(_debugTools ? "Debug tools are enabled." : "Debug tools are disabled in public mode.", _muted);
+            GUILayout.EndVertical();
+        }
+
+        private void DrawControlsSettings()
+        {
+            GUILayout.BeginVertical(_card);
+            if (GUILayout.Button(_viewControlsOpen ? "Controls   (hide)" : "Controls   (show)", _ghostButton, GUILayout.Height(24f)))
+            {
+                _controlsOpen = !_controlsOpen;
+                if (!_controlsOpen) CoopKeybinds.CancelCapture(KeyCaptureSource.CoopWindow);
+            }
+            if (!_viewControlsOpen || _viewKeyLabels == null)
+            {
+                GUILayout.EndVertical();
+                return;
+            }
+
+            CoopKeybindEntry[] entries = CoopKeybinds.Entries;
+            GUILayout.Space(4f);
+            for (int i = 0; i < entries.Length && i < _viewKeyLabels.Length; i++)
+            {
+                int index = i;
+                bool active = _viewKeyCaptureIndex == i;
+                string conflict = _viewKeyConflicts[i];
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(entries[i].Label, _text, GUILayout.Width(148f));
+                string btnText = active ? "Press key..." : _viewKeyLabels[i];
+                if (GUILayout.Button(btnText, active ? _primaryButton : _button, GUILayout.ExpandWidth(true), GUILayout.Height(24f)))
+                {
+                    GUIUtility.keyboardControl = 0;
+                    if (active) CoopKeybinds.CancelCapture(KeyCaptureSource.CoopWindow);
+                    else CoopKeybinds.BeginCapture(index, KeyCaptureSource.CoopWindow);
+                }
+                GUI.enabled = entries[i].AllowNone && _viewKeyLabels[i] != "---";
+                if (GUILayout.Button("x", _smallButton, GUILayout.Width(28f), GUILayout.Height(24f)))
+                {
+                    GUIUtility.keyboardControl = 0;
+                    CoopKeybinds.ClearKey(index);
+                }
+                GUI.enabled = true;
+                GUILayout.EndHorizontal();
+                if (!active && !string.IsNullOrEmpty(conflict))
+                    GUILayout.Label("   " + conflict, _notice);
+                GUILayout.Space(2f);
+            }
+
+            GUILayout.Space(3f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Esc: cancel | Backspace/Del: clear", _muted);
+            if (GUILayout.Button("Reset defaults", _smallButton, GUILayout.Width(116f), GUILayout.Height(24f)))
+            {
+                GUIUtility.keyboardControl = 0;
+                CoopKeybinds.ResetAllToDefaults();
+            }
+            GUILayout.EndHorizontal();
             GUILayout.EndVertical();
         }
 
@@ -1496,10 +1603,15 @@ namespace SailwindCoop.Runtime
             if (_visible == visible) return;
             if (visible)
             {
+                CoopKeybinds.CancelCapture(KeyCaptureSource.GameMenu, playSound: false);
                 // Transient mod cursor overlays yield back to the underlying game state before
                 // we snapshot it, so closing F8 restores gameplay instead of their cursor state.
                 _coop.Dice?.Input?.CloseUp?.Exit();
                 EmoteWheelUI.CancelActive();
+            }
+            else
+            {
+                CoopKeybinds.CancelCapture(KeyCaptureSource.CoopWindow, playSound: false);
             }
             if (!visible && ConfirmWorldJoin) _coop.CancelWorldJoin();
             if (!visible)
@@ -1514,6 +1626,7 @@ namespace SailwindCoop.Runtime
         {
             if (!_cursorCaptured) return;
             _openedInWorld = false;
+            _openedOverWorldMenu = false;
             _previousCursorVisible = true;
             _previousLockState = CursorLockMode.None;
             _previousMouseLookEnabled = false;
@@ -1527,6 +1640,7 @@ namespace SailwindCoop.Runtime
                 if (!_cursorCaptured)
                 {
                     _openedInWorld = GameState.playing && !GameState.currentlyLoading;
+                    _openedOverWorldMenu = _coop.GameMenu?.WorldMenuOpen == true;
                     _previousCursorVisible = Cursor.visible;
                     _previousLockState = Cursor.lockState;
                     _previousMouseLookEnabled = MouseLook.MouseLookIsEnabled();
@@ -1546,13 +1660,14 @@ namespace SailwindCoop.Runtime
                 {
                     _cursorCaptured = false;
                     _openedInWorld = false;
+                    _openedOverWorldMenu = false;
                     return;
                 }
 
                 // Opened from the co-op page of the game's menu: that menu still holds the cursor.
                 // Opened over an in-world vanilla cursor UI (Mission Board, Market, Shipyard, Crate UI):
                 // restore its cursor state instead of stealing the cursor back to MouseLook.
-                bool hadInWorldCursor = _openedInWorld &&
+                bool hadInWorldCursor = _openedInWorld && !_openedOverWorldMenu &&
                     (_previousInCursorMenu || (!_previousMouseLookEnabled && (_previousCursorVisible || _previousLockState == CursorLockMode.None)));
                 bool restoreGameplayInput = GameState.playing && !GameState.currentlyLoading &&
                     !(PageOpen != null && PageOpen()) && !hadInWorldCursor;
@@ -1577,6 +1692,7 @@ namespace SailwindCoop.Runtime
                 }
                 _cursorCaptured = false;
                 _openedInWorld = false;
+                _openedOverWorldMenu = false;
             }
         }
 

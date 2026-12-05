@@ -35,12 +35,13 @@ namespace SailwindCoop.Runtime
         public void Update(KeyCode key, bool allowed, CoopNet net, WalletSync wallet, PlayerSync players)
         {
             _title = _hint = "";
-            if (!allowed || !WalletSync.Ready)
+            if (key == KeyCode.None || !allowed || !WalletSync.Ready)
             {
                 Stop(wallet, players);
                 _waitRelease = false;
                 return;
             }
+            string keyLabel = CoopKeybinds.FormatKey(key);
             if (wallet.ConsumeOfferTaken())
             {
                 Stop(wallet, players);
@@ -61,7 +62,7 @@ namespace SailwindCoop.Runtime
                 if (wallet.TryGetOffer(aimed, out offeredCurrency, out offeredAmount))
                 {
                     _title = net.GetPlayerName(aimed) + " holds out " + offeredAmount + " " + PlayerGold.GetCurrencyName(offeredCurrency);
-                    _hint = "Press " + key + " to take it";
+                    _hint = "Press " + keyLabel + " to take it";
                     if (Input.GetKeyDown(key))
                     {
                         wallet.Take(aimed);
@@ -95,7 +96,7 @@ namespace SailwindCoop.Runtime
                 wallet.DropOffer();
                 players.StopEmote(EmoteId.Offer);
                 _title = "You have no " + PlayerGold.GetCurrencyName(_currency);
-                _hint = "Middle button: currency    Release " + key + ": cancel";
+                _hint = "Middle button: currency    Release " + keyLabel + ": cancel";
                 return;
             }
             float wheel = Input.mouseScrollDelta.y;
@@ -106,7 +107,7 @@ namespace SailwindCoop.Runtime
             wallet.HoldOffer(_to, _currency, _amount);
             players.SustainEmote(EmoteId.Offer);
             _title = "Holding out " + _amount + " " + PlayerGold.GetCurrencyName(_currency) + " to " + net.GetPlayerName(_to);
-            _hint = "Wheel: amount    Middle button: currency    Release " + key + ": cancel";
+            _hint = "Wheel: amount    Middle button: currency    Release " + keyLabel + ": cancel";
         }
 
         /// <summary>Lower the hand (session ended, world unloading).</summary>

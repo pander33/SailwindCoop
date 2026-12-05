@@ -16,6 +16,7 @@ namespace SailwindCoop.Runtime
         // MouseButtonPointer calls this for the cursor of the game's menus.
         public override void OnActivate()
         {
+            if (CoopBehaviour.Instance?.CoopMenuOpen == true) return;
             Action pressed = Pressed;
             if (pressed != null) PatchGuard.Run(pressed, e => Plugin.Logger.LogWarning("[GameMenu] " + e));
         }
@@ -65,6 +66,7 @@ namespace SailwindCoop.Runtime
         private readonly CoopBehaviour _coop;
         private readonly CoopMenuUI _window;
         private readonly Action _togglePause;
+        private readonly GameControlsMenuUI _controls = new GameControlsMenuUI();
 
         private StartMenu _menu;
         private GameObject _kit, _startUI, _settingsUI, _recoveryUI, _confirmQuitUI, _page, _titleEntry, _worldEntry;
@@ -81,6 +83,7 @@ namespace SailwindCoop.Runtime
         private float _bindAt, _boundAt, _refreshAt;
         private bool _broken, _layoutWarned;
         private bool _poseSyncedWhilePaused;
+        private bool _worldOpenedViaMenuPause;
         private int _failures;
 
         public GameMenuUI(CoopBehaviour coop, CoopMenuUI window)
@@ -92,7 +95,7 @@ namespace SailwindCoop.Runtime
 
         public bool Open => _place != Place.Closed;
 
-        internal bool WorldMenuOpen => GameState.playing && (_place == Place.World ||
+        internal bool WorldMenuOpen => GameState.playing && (_place == Place.World || _controls.Open ||
             (_settingsUI != null && _settingsUI.activeInHierarchy) ||
             (_recoveryUI != null && _recoveryUI.activeInHierarchy) ||
             (_confirmQuitUI != null && _confirmQuitUI.activeInHierarchy));
@@ -138,7 +141,8 @@ namespace SailwindCoop.Runtime
             // Called many times a frame: a plain try instead of a guard that allocates.
             try
             {
-                if (CoopBehaviour.Instance?.GameMenu?.Typing != true &&
+                if (!CoopKeybinds.SuppressGameplayInput &&
+                    CoopBehaviour.Instance?.GameMenu?.Typing != true &&
                     !(IsMovementKey(__0) && GameMenuPause.HoldsMovement)) return true;
             }
             catch { return true; }
@@ -194,8 +198,15 @@ namespace SailwindCoop.Runtime
 
         private bool TakeMenuKey()
         {
-            if (_place != Place.World || _page == null || !_page.activeSelf) return false;
             if (!Input.GetKeyDown("escape") && !Input.GetKeyDown("f10") && !Input.GetKeyDown(KeyCode.JoystickButton6)) return false;
+            if (CoopKeybinds.SuppressGameplayInput || _coop.CoopMenuOpen) return true;
+            if (_controls.Open && GameState.playing)
+            {
+                _controls.ClosePage(returnToSettings: false);
+                Invoke("SettingsToGame");
+                return true;
+            }
+            if (_place != Place.World || _page == null || !_page.activeSelf) return false;
             // This Escape only ended the typing (read earlier in the frame, in Update).
             if (_typingEndedFrame == Time.frameCount) return true;
             ClosePage();
@@ -214,12 +225,13 @@ namespace SailwindCoop.Runtime
             {
                 Bind();
                 if (_menu == null) { Forget(); return; }
+                _controls.Tick();
                 // Joined, or the confirmed join never left the world (its save failed): nothing to reopen for.
                 if (_coop.ClientJoined || (GameState.playing && !_coop.LeavingWorld && !_coop.SavingBeforeJoin &&
                                            !_coop.HasPendingWorldJoin && !_window.JoinConfirmationAccepted))
                     _reopenTitle = false;
                 // Not in the frame the title scene came: StartMenu.Start has to measure its logo first.
-                if (_reopenTitle && _place == Place.Closed && !GameState.playing && !GameState.currentlyLoading &&
+                if (_reopenTitle && _place == Place.Closed && !_controls.Open && !GameState.playing && !GameState.currentlyLoading &&
                     Time.unscaledTime >= _boundAt + 1f)
                 {
                     OpenTitle();
@@ -230,11 +242,13 @@ namespace SailwindCoop.Runtime
                 // A world that starts loading takes the title page with it; a world that goes takes the Escape page.
                 if (_place == Place.Title && (GameState.playing || GameState.currentlyLoading)) ClosePage();
                 // The Escape menu closed some other way than through the page: the cursor went with it.
-                if (_place == Place.World && (!inWorld || !GameState.inCursorMenu)) ClosePage();
+                if (_place == Place.World && (!inWorld || !GameState.inCursorMenu ||
+                    (_worldOpenedViaMenuPause && !GameMenuPause.HasOpenWorldMenu(_menu)))) ClosePage();
                 if (_place == Place.Closed) return;
 
-                if (_place == Place.Title && !_typing && Input.GetKeyDown(KeyCode.Escape)) Back();
-                else if (_typing) ReadTyping();
+                if (_place == Place.Title && !_typing && !_coop.CoopMenuOpen &&
+                    !CoopKeybinds.SuppressGameplayInput && Input.GetKeyDown(KeyCode.Escape)) Back();
+                else if (_typing && !_coop.CoopMenuOpen && !CoopKeybinds.SuppressGameplayInput) ReadTyping();
                 if (_place != Place.Closed && Time.unscaledTime >= _refreshAt) Refresh();
             }
             catch (Exception e) { Fail(e); }
@@ -243,6 +257,7 @@ namespace SailwindCoop.Runtime
         private void Forget()
         {
             ResetPageState();
+            _controls.Destroy();
             _pauseEntry = null;
             _settingsUI = null;
         }
@@ -251,6 +266,7 @@ namespace SailwindCoop.Runtime
         {
             _place = Place.Closed;
             _typing = false;
+            _worldOpenedViaMenuPause = false;
             _window.PageWantsLanSearch = false;
         }
 
@@ -285,7 +301,7 @@ namespace SailwindCoop.Runtime
             if (_failures < MaxFailures) return;
             _broken = true;
             Plugin.Logger.LogWarning("[GameMenu] The co-op page of the game menu is switched off after " + _failures +
-                                     " failures; the co-op window (" + Plugin.Cfg.MenuKey.Value + ") still hosts and joins");
+                                     " failures; the co-op window (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ") still hosts and joins");
         }
 
         private void Destroy()
@@ -295,9 +311,10 @@ namespace SailwindCoop.Runtime
             try
             {
                 if (_menu != null && was == Place.Title) Invoke("EnableStartMenu");
-                if (_menu != null && was == Place.World && _settingsUI != null) _settingsUI.SetActive(true);
+                if (_menu != null && (was == Place.World || _controls.Open) && _settingsUI != null) _settingsUI.SetActive(true);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[GameMenu] The game's menu page was not given back: " + e.Message); }
+            _controls.Destroy();
             foreach (GameObject made in new[] { _titleEntry, _worldEntry, _pauseEntry?.Root, _page, _kit })
                 if (made != null) UnityEngine.Object.Destroy(made);
             _titleEntry = _worldEntry = _page = _kit = null;
@@ -342,7 +359,7 @@ namespace SailwindCoop.Runtime
                 Child(recovery, "button recover") == null || Child(recovery, "button back") == null ||
                 Child(recovery, "text") == null || Child(recovery, "bg (1)") == null)
             {
-                if (!_layoutWarned) Plugin.Logger.LogWarning("[GameMenu] The game's menu is not built as expected; host and join from the co-op window (" + Plugin.Cfg.MenuKey.Value + ")");
+                if (!_layoutWarned) Plugin.Logger.LogWarning("[GameMenu] The game's menu is not built as expected; host and join from the co-op window (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ")");
                 _layoutWarned = true;
                 return false;
             }
@@ -368,6 +385,7 @@ namespace SailwindCoop.Runtime
             Fill(_pauseEntry, default(Entry));
 
             BuildPage(menu, recovery, quitButton.gameObject);
+            _controls.Bind(menu, _kit, _settingsUI, recovery, quitButton.gameObject);
             return true;
         }
 
@@ -488,10 +506,13 @@ namespace SailwindCoop.Runtime
         // Opening and closing
         // -----------------------------------------------------------------
 
+        internal static bool IsMenuAnimating(StartMenu menu)
+            => menu != null && AnimsPlaying != null && (int)AnimsPlaying.GetValue(menu) > 0;
+
         private void OpenTitle()
         {
             // The game ignores its own buttons while its menus slide; so does this one.
-            if (AnimsPlaying != null && (int)AnimsPlaying.GetValue(_menu) > 0) return;
+            if (IsMenuAnimating(_menu)) return;
             Invoke("DisableStartMenu");
             ShowPage(Place.Title);
         }
@@ -499,11 +520,13 @@ namespace SailwindCoop.Runtime
         private void OpenWorld()
         {
             _settingsUI.SetActive(false);
+            _worldOpenedViaMenuPause = _menu != null && GameMenuPause.HasOpenWorldMenu(_menu);
             ShowPage(Place.World);
         }
 
         private void ShowPage(Place place)
         {
+            if (_controls.Open) _controls.ClosePage(returnToSettings: false);
             _place = place;
             _typing = false;
             _window.ClearStatus();
@@ -792,7 +815,7 @@ namespace SailwindCoop.Runtime
             => new Entry("Who can join: " + (_window.SteamFriendsOnly ? "friends" : "anyone"),
                          () => _window.FriendsOnly(!_window.SteamFriendsOnly));
 
-        private Entry MoreOptions() => new Entry("More options (" + Plugin.Cfg.MenuKey.Value + ")", _window.Show);
+        private Entry MoreOptions() => new Entry("More options (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ")", _window.Show);
 
         private void Show(string body, List<Entry> rows, Entry primary)
         {

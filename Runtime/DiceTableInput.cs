@@ -136,7 +136,7 @@ namespace SailwindCoop.Runtime
 			var ray = new Ray(camera.transform.position, camera.transform.forward);
 			if (placing)
 			{
-				if (Input.GetKeyDown(KeyCode.Escape) || pointer.AltButtonDown()) { Clear(); return true; }
+				if ((!CoopKeybinds.SuppressGameplayInput && Input.GetKeyDown(KeyCode.Escape)) || pointer.AltButtonDown()) { Clear(); return true; }
 				yaw += Input.mouseScrollDelta.y * 15;
 				valid = Placement(ray, out Transform boat, out position, out boatIndex);
 				if (preview != null) preview.Root.SetActive(valid);
@@ -166,11 +166,12 @@ namespace SailwindCoop.Runtime
 			if (nearest == null) return false;
 			Ray physicsRay = PhysicsRay(ray, nearest.Boat, out _);
 			if (Physics.Raycast(physicsRay, out var obstacle, distance, -604165, QueryTriggerInteraction.Ignore) && obstacle.distance + .02f < distance) return false;
-			if (Input.GetKeyDown(Plugin.Cfg.DiceViewKey.Value)) { closeUp.Enter(nearest); return true; }
+			KeyCode viewKey = Plugin.Cfg.DiceViewKey.Value;
+			if (viewKey != KeyCode.None && !CoopKeybinds.SuppressGameplayInput && Input.GetKeyDown(viewKey)) { closeUp.Enter(nearest); return true; }
 			// A seated player who stepped back from the table comes close again at the cup, before anything else.
 			bool closer = Plugin.Cfg.DiceCloseUp.Value && target == CupTarget && nearest.State.Players.Any(p => p.NetId == coop.Net.MyNetId);
 			bool acted = Offer(nearest, target, "Pick up", "Use", pointer.MainButtonDown(), pointer.AltButtonDown(), closer);
-			Hint += "\n" + Plugin.Cfg.DiceViewKey.Value + ": close view";
+			if (viewKey != KeyCode.None) Hint += "\n" + CoopKeybinds.FormatKey(viewKey) + ": close view";
 			return acted;
 		}
 
@@ -179,6 +180,7 @@ namespace SailwindCoop.Runtime
 		{
 			var table = closeUp.Table;
 			if (table?.View == null || Time.timeScale <= 0) return true;
+			if (CoopKeybinds.SuppressGameplayInput) return true;
 
 			uint me = coop.Net.MyNetId;
 			var state = table.State;

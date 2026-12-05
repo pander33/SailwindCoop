@@ -1811,6 +1811,9 @@ internal static class Program
             { "Sun", new[] { "OnNewDay" } },
             { "IslandHorizon", new[] { "initialHeight" } },
             { "StartMenu", new[] { "animsPlaying", "startUI", "settingsUI", "recoveryUI", "confirmQuitUI" } },
+            { "GPButtonControlToggle", new[] { "type", "linkedToggle", "controlsMenuToEnable" } },
+            { "GPButtonKeybinding", new[] { "inputName", "input2", "controllerButton" } },
+            { "GPButtonResetKeybindings", new[] { "keybindButtons" } },
         };
         var gameMethods = new Dictionary<string, string[]>
         {
@@ -1854,7 +1857,7 @@ internal static class Program
         };
         var oculusMethods = new Dictionary<string, string[]>
         {
-            { "GameInput", new[] { "GetKeyDown(InputName)", "GetKey(InputName)", "GetKeyUp(InputName)", "GetPrimaryVertical()" } },
+            { "GameInput", new[] { "GetKeyDown(InputName)", "GetKey(InputName)", "GetKeyUp(InputName)", "GetPrimaryVertical()", "GetKeyCode(InputName,Boolean,Boolean)" } },
         };
         VerifyAssemblyMembers(Path.Combine(managedDir, "Oculus.VR.dll"), "Oculus.VR.dll", oculusFields, oculusMethods);
     }
