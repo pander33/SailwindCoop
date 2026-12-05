@@ -98,6 +98,9 @@ namespace SailwindCoop.Runtime
         private string _viewReconnectLabel = "";
         private ConnectionHint _viewFailureHint;
         private float _viewCrewVolume;
+        private float _viewEmoteVolume;
+        private float _viewMusicVolume;
+        private int _viewSaveSlot;
         private bool _viewAutoReconnect;
         private bool _viewConnIndicator;
 #if !THUNDERSTORE
@@ -416,6 +419,9 @@ namespace SailwindCoop.Runtime
                 _viewFailureHint = default(ConnectionHint);
             }
             _viewCrewVolume = Plugin.Cfg.CrewSoundsVolume.Value;
+            _viewEmoteVolume = Plugin.Cfg.EmoteVoiceVolume.Value;
+            _viewMusicVolume = Plugin.Cfg.CrewMusicVolume.Value;
+            _viewSaveSlot = Mathf.Clamp(Plugin.Cfg.CoopSaveSlot.Value, 0, 5);
             _viewAutoReconnect = Plugin.Cfg.AutoReconnect.Value;
             _viewConnIndicator = Plugin.Cfg.ConnectionIndicator.Value;
             _viewMenuKeyLabel = CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value);
@@ -705,7 +711,7 @@ namespace SailwindCoop.Runtime
                     DrawSteamAdmission();
                 }
                 GUILayout.Label("Listen interface: " + Plugin.Cfg.ListenIp.Value + "    Guests: " + Plugin.Cfg.MaxClients.Value +
-                                "    Save slot: " + Plugin.Cfg.CoopSaveSlot.Value, _muted);
+                                "    Save slot: " + CoopSettingsLogic.FormatSaveSlot(_viewSaveSlot), _muted);
             }
         }
 
@@ -727,7 +733,7 @@ namespace SailwindCoop.Runtime
             GUILayout.Label(_viewLeavesHostCopy
                 ? "You will leave this host's world. Your character's progress is saved to your guest profile; the world itself belongs to its host and is not saved here."
                 : _viewReplacesOwnSave
-                    ? "This world is in save slot " + Plugin.Cfg.CoopSaveSlot.Value + ", the slot co-op uses for a host's world. It will be saved and then REPLACED by the host's world. One copy is kept next to the save as a .bak file until the next join."
+                    ? "This world is in " + CoopSettingsLogic.FormatSaveSlot(_viewSaveSlot) + ", the slot co-op uses for a host's world. It will be saved and then REPLACED by the host's world. One copy is kept next to the save as a .bak file until the next join."
                     : "Your current world will be saved and closed before connecting. The host's world goes into its own save slot, not over this one.",
                 _viewReplacesOwnSave ? _error : _text);
             GUILayout.Label(_viewReplacesOwnSave
@@ -1094,13 +1100,22 @@ namespace SailwindCoop.Runtime
 
             GUILayout.BeginVertical(_card);
             GUILayout.Label("AUDIO & CONNECTION", _caption);
+            DrawVolumeSlider("Crew sounds", _viewCrewVolume, Plugin.Cfg.CrewSoundsVolume);
+            GUILayout.Space(2f);
+            DrawVolumeSlider("Emote shouts", _viewEmoteVolume, Plugin.Cfg.EmoteVoiceVolume);
+            GUILayout.Space(2f);
+            DrawVolumeSlider("Crew music", _viewMusicVolume, Plugin.Cfg.CrewMusicVolume);
+            GUILayout.Space(3f);
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Crew sounds", _text, GUILayout.Width(104f));
-            float nextVol = GUILayout.HorizontalSlider(_viewCrewVolume, 0f, 1f, GUILayout.ExpandWidth(true));
-            float stepped = Mathf.Round(nextVol * 20f) / 20f;
-            if (Mathf.Abs(stepped - _viewCrewVolume) >= 0.025f)
-                Plugin.Cfg.CrewSoundsVolume.Value = stepped;
-            GUILayout.Label(Mathf.RoundToInt(_viewCrewVolume * 100f) + "%", _muted, GUILayout.Width(40f));
+            GUILayout.Label("Guest save slot", _text, GUILayout.Width(104f));
+            GUI.enabled = _mode == Mode.Offline && !_coop.LeavingWorld;
+            if (GUILayout.Button("<", _smallButton, GUILayout.Width(28f), GUILayout.Height(24f)))
+                Plugin.Cfg.CoopSaveSlot.Value = CoopSettingsLogic.CycleSaveSlot(_viewSaveSlot, -1);
+            GUILayout.Label(CoopSettingsLogic.FormatSaveSlot(_viewSaveSlot), _cell, GUILayout.Width(58f), GUILayout.Height(24f));
+            if (GUILayout.Button(">", _smallButton, GUILayout.Width(28f), GUILayout.Height(24f)))
+                Plugin.Cfg.CoopSaveSlot.Value = CoopSettingsLogic.CycleSaveSlot(_viewSaveSlot, +1);
+            GUI.enabled = true;
+            GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
             GUILayout.Space(3f);
             GUILayout.BeginHorizontal();
@@ -1183,6 +1198,18 @@ namespace SailwindCoop.Runtime
                 _muted);
             GUILayout.Label(_debugTools ? "Debug tools are enabled." : "Debug tools are disabled in public mode.", _muted);
             GUILayout.EndVertical();
+        }
+
+        private void DrawVolumeSlider(string label, float current, BepInEx.Configuration.ConfigEntry<float> entry)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(label, _text, GUILayout.Width(104f));
+            float nextVol = GUILayout.HorizontalSlider(current, 0f, 1f, GUILayout.ExpandWidth(true));
+            float stepped = Mathf.Round(nextVol * 20f) / 20f;
+            if (Mathf.Abs(stepped - current) >= 0.025f)
+                entry.Value = stepped;
+            GUILayout.Label(Mathf.RoundToInt(Mathf.Clamp01(current) * 100f) + "%", _muted, GUILayout.Width(40f));
+            GUILayout.EndHorizontal();
         }
 
         private void DrawControlsSettings()
@@ -1384,6 +1411,8 @@ namespace SailwindCoop.Runtime
             JoinConfirmationAccepted = true;
         }
 
+        internal string PlayerNameField => _playerName;
+        internal void SetPlayerName(string name) => ApplyPlayerName(name);
         internal void ClearStatus() => _status = "";
 
         private void SetSteamMode(bool steam)
@@ -1543,10 +1572,10 @@ namespace SailwindCoop.Runtime
 
         private void ApplyPlayerName(string name)
         {
-            name = string.IsNullOrWhiteSpace(name) ? "Player" : name.Trim();
+            name = CoopSettingsLogic.SanitizePlayerName(name);
             // An untouched default name is replaced by the Steam persona name when Steam is in use.
             if (_steamMode && _steamReady && name == "Player" && !string.IsNullOrWhiteSpace(_steamSelf))
-                name = _steamSelf.Trim();
+                name = CoopSettingsLogic.SanitizePlayerName(_steamSelf);
             Plugin.Cfg.PlayerName.Value = name;
             _net.PlayerName = name;
             _playerName = name;

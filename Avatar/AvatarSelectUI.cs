@@ -124,6 +124,7 @@ namespace SailwindCoop.Avatar
 
         // GUI Styles
         private bool _stylesReady;
+        private Texture2D _backdropTex;
         private Texture2D _windowTex;
         private Texture2D _borderTex;
         private Texture2D _lineTex;
@@ -249,6 +250,8 @@ namespace SailwindCoop.Avatar
             float y = (Screen.height - h) * 0.5f;
             var rect = new Rect(x, y, w, h);
 
+            if (Runtime.CoopBehaviour.Instance?.CoopMenuOpen != true && _backdropTex != null)
+                GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _backdropTex, ScaleMode.StretchToFill);
             GUI.DrawTexture(new Rect(rect.x - 1f, rect.y - 1f, rect.width + 2f, rect.height + 2f), _borderTex, ScaleMode.StretchToFill);
             GUI.DrawTexture(rect, _windowTex, ScaleMode.StretchToFill);
 
@@ -277,6 +280,10 @@ namespace SailwindCoop.Avatar
             }
             _ownedTextures.Clear();
             _swatchTextures.Clear();
+            _backdropTex = null;
+            _windowTex = null;
+            _borderTex = null;
+            _lineTex = null;
             _activeColorTex = null;
             _stylesReady = false;
         }
@@ -1236,6 +1243,7 @@ namespace SailwindCoop.Avatar
             var gold = new Color(0.86f, 0.68f, 0.38f);
             var none = new RectOffset(0, 0, 0, 0);
 
+            _backdropTex = MakeSolidTex(new Color(0f, 0f, 0f, 0.45f));
             _windowTex = MakeSolidTex(new Color(0.045f, 0.040f, 0.034f, 0.98f));
             _borderTex = MakeSolidTex(new Color(0.55f, 0.43f, 0.27f, 0.95f));
             _lineTex = MakeSolidTex(new Color(0.55f, 0.43f, 0.27f, 0.55f));

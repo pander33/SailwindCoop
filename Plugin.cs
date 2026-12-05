@@ -154,6 +154,8 @@ namespace SailwindCoop
         public readonly ConfigEntry<bool> CatchThrownItems;
         public readonly ConfigEntry<bool> GiveHintShown;
         public readonly ConfigEntry<float> CrewSoundsVolume;
+        public readonly ConfigEntry<float> EmoteVoiceVolume;
+        public readonly ConfigEntry<float> CrewMusicVolume;
         public readonly ConfigEntry<KeyCode> SitKey;
         public readonly ConfigEntry<KeyCode> LeanKey;
         public readonly ConfigEntry<bool> AutoReconnect;
@@ -232,6 +234,8 @@ namespace SailwindCoop
             GiveHintShown = c.Bind("UI", "GiveHintShown", false, "The one-time on-screen hint about handing money over has been shown. Set to false to see it again.");
             EmoteHintShown = c.Bind("UI", "EmoteHintShown", false, "The one-time on-screen hint about the emote wheel has been shown. Set to false to see it again in the next session.");
             CrewSoundsVolume = c.Bind("Audio", "CrewSoundsVolume", 0.7f, "Volume multiplier for other players' steps, splashes, and action sounds (0.0 to 1.0).");
+            EmoteVoiceVolume = c.Bind("Audio", "EmoteVoiceVolume", 1.0f, "Volume multiplier for gesture voice shouts such as 'Land ho!' (0.0 to 1.0).");
+            CrewMusicVolume = c.Bind("Audio", "CrewMusicVolume", 1.0f, "Volume multiplier for musical instruments and horns played by other players (0.0 to 1.0).");
             SitKey = c.Bind("Coop", "SitKey", KeyCode.None, "Optional shortcut key to sit down or stand up (also available in the gesture wheel).");
             LeanKey = c.Bind("Coop", "LeanKey", KeyCode.None, "Optional shortcut key to lean against a railing or wall, or stand up (also available in the gesture wheel).");
             AutoReconnect = c.Bind("Network", "AutoReconnect", true, "Automatically try to reconnect when an active session drops unexpectedly.");

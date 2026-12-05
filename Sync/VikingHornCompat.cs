@@ -103,8 +103,40 @@ namespace SailwindCoop.Sync
 
         public static void Reset()
         {
+            if (_remote.Count > 0)
+            {
+                foreach (var kvp in _remote)
+                {
+                    if (kvp.Key == null) continue;
+                    var sound = kvp.Key.GetComponent<AudioSource>();
+                    if (sound != null)
+                    {
+                        if (sound.isPlaying) sound.Stop();
+                        sound.volume = ReadBaseVolume(kvp.Key);
+                    }
+                }
+            }
             _remote.Clear();
             _sentBlowing.Clear();
+        }
+
+        private static float ReadBaseVolume(ShipItem item)
+        {
+            try { return (float)_baseVolume.GetValue(item); }
+            catch { return 1f; }
+        }
+
+        private static void ApplyRemoteHornVolume(ShipItem item, AudioSource sound, float mult)
+        {
+            if (sound == null) return;
+            if (mult <= 0.001f)
+            {
+                sound.volume = 0f;
+                if (sound.isPlaying) sound.Stop();
+                return;
+            }
+            sound.volume = ReadBaseVolume(item) * mult;
+            if (!sound.isPlaying) sound.Play();
         }
 
         // Runs before HornItem clears usando at the end of ExtraLateUpdate, so it sees this frame's blowing.
@@ -123,7 +155,11 @@ namespace SailwindCoop.Sync
 
             if (__instance.held != null)
             {
-                _remote.Remove(__instance);
+                if (_remote.Remove(__instance))
+                {
+                    var sound = __instance.GetComponent<AudioSource>();
+                    if (sound != null) sound.volume = ReadBaseVolume(__instance);
+                }
                 bool blowing = false;
                 try { blowing = (bool)_using.GetValue(__instance); } catch { }
                 if (blowing != _sentBlowing.Contains(__instance) && Send(__instance, blowing))
@@ -148,20 +184,34 @@ namespace SailwindCoop.Sync
             if (!SyncEnabled) return;
             var item = ItemSync.Instance?.FindSharedItem(packet.ItemInstanceId, packet.PrefabIndex);
             if (item == null || !_hornType.IsInstanceOfType(item)) return;
-            if (item.held != null) { _remote.Remove(item); return; }
-
-            if (!packet.Playing)
+            if (item.held != null)
             {
-                if (_remote.TryGetValue(item, out var ending) && ending.Actor == packet.Actor) _remote.Remove(item);
+                if (_remote.Remove(item))
+                {
+                    var heldSound = item.GetComponent<AudioSource>();
+                    if (heldSound != null) heldSound.volume = ReadBaseVolume(item);
+                }
                 return;
             }
 
-            if (_remote.TryGetValue(item, out var current) && current.Actor == packet.Actor) return;
-            _remote[item] = new RemoteBlow { Actor = packet.Actor, Since = Time.unscaledTime };
+            if (!packet.Playing)
+            {
+                if (_remote.TryGetValue(item, out var ending) && ending.Actor == packet.Actor)
+                {
+                    _remote.Remove(item);
+                    var endSound = item.GetComponent<AudioSource>();
+                    if (endSound != null) endSound.volume = ReadBaseVolume(item);
+                }
+                return;
+            }
+
+            if (!_remote.TryGetValue(item, out var current) || current.Actor != packet.Actor)
+                _remote[item] = new RemoteBlow { Actor = packet.Actor, Since = Time.unscaledTime };
+            else
+                current.Since = Time.unscaledTime;
             var sound = item.GetComponent<AudioSource>();
             if (sound == null) return;
-            try { sound.volume = (float)_baseVolume.GetValue(item); } catch { }
-            if (!sound.isPlaying) sound.Play();
+            ApplyRemoteHornVolume(item, sound, CrewMusic.InstrumentVolume);
         }
 
         public static void ClearRemoteActor(uint actor)
@@ -175,7 +225,11 @@ namespace SailwindCoop.Sync
                 if (item != null)
                 {
                     var sound = item.GetComponent<AudioSource>();
-                    if (sound != null && sound.isPlaying) sound.Stop();
+                    if (sound != null)
+                    {
+                        if (sound.isPlaying) sound.Stop();
+                        sound.volume = ReadBaseVolume(item);
+                    }
                 }
                 _remote.Remove(item);
             }
@@ -188,19 +242,26 @@ namespace SailwindCoop.Sync
             if (_remote.Count == 0 || Time.unscaledTime < _nextTick) return;
             _nextTick = Time.unscaledTime + TickInterval;
 
+            float mult = CrewMusic.InstrumentVolume;
             _scratch.Clear();
             foreach (var kvp in _remote)
             {
                 if (kvp.Key == null || kvp.Key.held != null) { _scratch.Add(kvp.Key); continue; }
                 bool carried = ItemSync.Instance?.HeldByRemotePlayer(kvp.Key, kvp.Value.Actor) == true;
-                if (!carried && Time.unscaledTime - kvp.Value.Since > BlowGrace) _scratch.Add(kvp.Key);
+                if (!carried && Time.unscaledTime - kvp.Value.Since > BlowGrace) { _scratch.Add(kvp.Key); continue; }
+                var sound = kvp.Key.GetComponent<AudioSource>();
+                if (sound != null) ApplyRemoteHornVolume(kvp.Key, sound, mult);
             }
             foreach (var item in _scratch)
             {
                 if (item != null)
                 {
                     var sound = item.GetComponent<AudioSource>();
-                    if (sound != null && sound.isPlaying) sound.Stop();
+                    if (sound != null)
+                    {
+                        if (sound.isPlaying) sound.Stop();
+                        sound.volume = ReadBaseVolume(item);
+                    }
                 }
                 _remote.Remove(item);
             }

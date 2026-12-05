@@ -269,4 +269,59 @@ namespace SailwindCoop.Runtime
             EndedFrame = -1;
         }
     }
+
+    /// <summary>
+    /// Pure helpers for Co-op settings values (volumes, save slots, player name sanitization).
+    /// Kept free of UnityEngine/BepInEx references so Tools/RuntimeSmoke runs it directly.
+    /// </summary>
+    public static class CoopSettingsLogic
+    {
+        public static float StepVolume(float current, int deltaSteps)
+        {
+            if (float.IsNaN(current) || float.IsInfinity(current)) current = 1f;
+            float clamped = current < 0f ? 0f : (current > 1f ? 1f : current);
+            int steps = (int)Math.Round(clamped * 10f, MidpointRounding.AwayFromZero) + deltaSteps;
+            if (steps < 0) steps = 0;
+            else if (steps > 10) steps = 10;
+            return steps / 10f;
+        }
+
+        public static string FormatVolume(float value)
+        {
+            if (float.IsNaN(value) || float.IsInfinity(value)) value = 1f;
+            float clamped = value < 0f ? 0f : (value > 1f ? 1f : value);
+            if (clamped <= 0.005f) return "Muted";
+            return Math.Round(clamped * 100f, MidpointRounding.AwayFromZero) + "%";
+        }
+
+        public static int CycleSaveSlot(int currentSlot, int delta = 1)
+        {
+            int clamped = currentSlot < 0 ? 0 : (currentSlot > 5 ? 5 : currentSlot);
+            int next = (clamped + delta) % 6;
+            if (next < 0) next += 6;
+            return next;
+        }
+
+        public static string FormatSaveSlot(int slot)
+        {
+            int clamped = slot < 0 ? 0 : (slot > 5 ? 5 : slot);
+            return "Slot " + (clamped + 1);
+        }
+
+        public static string SanitizePlayerName(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "Player";
+            var sb = new System.Text.StringBuilder(Math.Min(raw.Length, 32));
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char c = raw[i];
+                if (char.IsControl(c)) continue;
+                if (sb.Length == 0 && char.IsWhiteSpace(c)) continue;
+                sb.Append(c);
+                if (sb.Length >= 32) break;
+            }
+            string clean = sb.ToString().Trim();
+            return clean.Length == 0 ? "Player" : clean;
+        }
+    }
 }

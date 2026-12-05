@@ -59,6 +59,13 @@ namespace SailwindCoop.Sync
             public KeyCode Key = KeyCode.None;
         }
 
+        private sealed class SourceScaleState
+        {
+            public float UnscaledVolume;
+            public bool Scaled;
+        }
+
+        private static readonly Dictionary<AudioSource, SourceScaleState> _sourceScales = new Dictionary<AudioSource, SourceScaleState>();
         private static readonly Dictionary<ShipItem, RemoteVoice> _remote = new Dictionary<ShipItem, RemoteVoice>();
 
         /// <summary>What we last told the crew about each held-note instrument in our own hands.</summary>
@@ -131,7 +138,9 @@ namespace SailwindCoop.Sync
             if (!SyncEnabled) return;
             try
             {
-                harmony.Patch(_strike, postfix: new HarmonyMethod(typeof(MusicModCompat), nameof(StrikePostfix)));
+                harmony.Patch(_strike,
+                    prefix: new HarmonyMethod(typeof(MusicModCompat), nameof(StrikePrefix)),
+                    postfix: new HarmonyMethod(typeof(MusicModCompat), nameof(StrikePostfix)));
                 harmony.Patch(_fluteRead,
                     prefix: new HarmonyMethod(typeof(MusicModCompat), nameof(ReadPrefix)),
                     postfix: new HarmonyMethod(typeof(MusicModCompat), nameof(FluteReadPostfix)),
@@ -149,12 +158,63 @@ namespace SailwindCoop.Sync
 
         public static void Reset()
         {
+            foreach (var kvp in _sourceScales)
+            {
+                if (kvp.Key != null && kvp.Value.Scaled)
+                    kvp.Key.volume = kvp.Value.UnscaledVolume;
+            }
+            _sourceScales.Clear();
             _remote.Clear();
             _sent.Clear();
             _applying = false;
         }
 
+        private static void RestoreItemSources(ShipItem item)
+        {
+            if (item == null || _sourceScales.Count == 0) return;
+            AudioSource[] sources = item.GetComponentsInChildren<AudioSource>(true);
+            for (int i = 0; i < sources.Length; i++)
+            {
+                AudioSource src = sources[i];
+                if (src != null && _sourceScales.TryGetValue(src, out var st) && st.Scaled)
+                {
+                    src.volume = st.UnscaledVolume;
+                    st.Scaled = false;
+                }
+            }
+        }
+
+        private static void ScaleItemSources(ShipItem item, float mult)
+        {
+            if (item == null) return;
+            AudioSource[] sources = item.GetComponentsInChildren<AudioSource>(true);
+            for (int i = 0; i < sources.Length; i++)
+            {
+                AudioSource src = sources[i];
+                if (src == null) continue;
+                if (!_sourceScales.TryGetValue(src, out var st))
+                {
+                    st = new SourceScaleState();
+                    _sourceScales[src] = st;
+                }
+                if (!st.Scaled)
+                    st.UnscaledVolume = src.volume;
+                src.volume = st.UnscaledVolume * mult;
+                st.Scaled = true;
+            }
+        }
+
         // === Sending ===
+
+        private static void StrikePrefix(ShipItem __instance)
+        {
+            try
+            {
+                if (!_applying && __instance != null && __instance.held != null)
+                    RestoreItemSources(__instance);
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); }
+        }
 
         private static void StrikePostfix(ShipItem __instance, int nota)
         {
@@ -194,6 +254,12 @@ namespace SailwindCoop.Sync
                 if (silent) _sent.Remove(__instance);
                 else _sent[__instance] = now;
             }
+            if (!inOurHands && _remote.ContainsKey(__instance))
+            {
+                float mult = CrewMusic.InstrumentVolume;
+                if (mult < 0.999f)
+                    ScaleItemSources(__instance, mult);
+            }
         }
 
         // === Receiving ===
@@ -206,12 +272,24 @@ namespace SailwindCoop.Sync
             var item = ItemSync.Instance?.FindSharedItem(packet.ItemInstanceId, packet.PrefabIndex);
             if (item == null || !_instrumentType.IsInstanceOfType(item)) return;
             // Our own hands win: the player here picked it up, and their keys drive it.
-            if (item.held != null) { _remote.Remove(item); return; }
+            if (item.held != null)
+            {
+                _remote.Remove(item);
+                RestoreItemSources(item);
+                return;
+            }
 
             if (packet.Kind == CrewNoteKind.Strike)
             {
+                float mult = CrewMusic.InstrumentVolume;
+                if (mult <= 0.001f) return;
                 _applying = true;
-                try { _strike.Invoke(item, new object[] { (int)packet.Note }); }
+                try
+                {
+                    RestoreItemSources(item);
+                    ScaleItemSources(item, mult);
+                    _strike.Invoke(item, new object[] { (int)packet.Note });
+                }
                 catch (Exception e) { Plugin.Logger.LogWarning($"[MusicCompat] Could not play a crewmate's note on {item.name}: {e.Message}"); }
                 finally { _applying = false; }
                 return;
@@ -220,7 +298,8 @@ namespace SailwindCoop.Sync
             if (!_fluteType.IsInstanceOfType(item)) return;
             if (!packet.Playing)
             {
-                if (_remote.TryGetValue(item, out var ending) && ending.Actor == packet.Actor) _remote.Remove(item);
+                if (_remote.TryGetValue(item, out var ending) && ending.Actor == packet.Actor)
+                    _remote.Remove(item);
                 return;
             }
             if (!_remote.TryGetValue(item, out var voice) || voice.Actor != packet.Actor)
@@ -242,7 +321,11 @@ namespace SailwindCoop.Sync
             _scratch.Clear();
             foreach (var kvp in _remote)
                 if (kvp.Value.Actor == actor) _scratch.Add(kvp.Key);
-            foreach (var item in _scratch) _remote.Remove(item);
+            foreach (var item in _scratch)
+            {
+                _remote.Remove(item);
+                RestoreItemSources(item);
+            }
             _scratch.Clear();
         }
 
@@ -258,7 +341,11 @@ namespace SailwindCoop.Sync
                 bool carried = ItemSync.Instance?.HeldByRemotePlayer(kvp.Key, kvp.Value.Actor) == true;
                 if (!carried && Time.unscaledTime - kvp.Value.Since > VoiceGrace) _scratch.Add(kvp.Key);
             }
-            foreach (var item in _scratch) _remote.Remove(item);
+            foreach (var item in _scratch)
+            {
+                _remote.Remove(item);
+                RestoreItemSources(item);
+            }
             _scratch.Clear();
         }
 
@@ -267,8 +354,11 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                if (_sourceScales.Count > 0 && __instance != null)
+                    RestoreItemSources(__instance);
                 if (_remote.Count == 0 || __instance == null || __instance.held != null) return;
-                if (_remote.ContainsKey(__instance)) activo = true;
+                if (_remote.ContainsKey(__instance))
+                    activo = CrewMusic.InstrumentVolume > 0.001f;
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }
         }

@@ -23,6 +23,10 @@ namespace SailwindCoop.Avatar
         {
             try
             {
+                if (Runtime.CoopBehaviour.Instance?.WorldGameplayPaused == true) return;
+                float mult = Plugin.Cfg != null ? Mathf.Clamp01(Plugin.Cfg.EmoteVoiceVolume.Value) : 1f;
+                float vol = Volume * mult;
+                if (vol <= 0.001f) return;
                 AudioClip clip = LandHo();
                 if (clip == null || avatarRoot == null) return;
 
@@ -40,7 +44,7 @@ namespace SailwindCoop.Avatar
                     src.maxDistance = 150f;   // крик с мачты должен доходить до причала
                     src.dopplerLevel = 0f;
                 }
-                src.PlayOneShot(clip, Volume);
+                src.PlayOneShot(clip, vol);
             }
             catch (Exception e)
             {
@@ -53,6 +57,9 @@ namespace SailwindCoop.Avatar
         {
             try
             {
+                float mult = Plugin.Cfg != null ? Mathf.Clamp01(Plugin.Cfg.EmoteVoiceVolume.Value) : 1f;
+                float vol = Volume * mult;
+                if (vol <= 0.001f) return;
                 AudioClip clip = LandHo();
                 if (clip == null) return;
                 if (_local == null)
@@ -63,7 +70,7 @@ namespace SailwindCoop.Avatar
                     _local.playOnAwake = false;
                     _local.spatialBlend = 0f;
                 }
-                _local.PlayOneShot(clip, Volume);
+                _local.PlayOneShot(clip, vol);
             }
             catch (Exception e)
             {

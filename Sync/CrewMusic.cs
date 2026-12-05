@@ -10,6 +10,7 @@ namespace SailwindCoop.Sync
         internal static bool SyncEnabled => VikingHornCompat.SyncEnabled || MusicModCompat.SyncEnabled;
         internal static CoopNet Net => CoopBehaviour.Instance?.Net;
         internal static bool Active => CoopBehaviour.Instance?.PlayingCoop == true;
+        internal static float InstrumentVolume => Plugin.Cfg != null ? UnityEngine.Mathf.Clamp01(Plugin.Cfg.CrewMusicVolume.Value) : 1f;
 
         internal static void Apply(Harmony harmony)
         {

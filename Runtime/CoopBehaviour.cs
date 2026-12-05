@@ -152,6 +152,8 @@ namespace SailwindCoop.Runtime
         /// <summary>Is the F8 co-op window holding the cursor?</summary>
         public bool CoopMenuOpen => _menuUI != null && _menuUI.Visible;
         public bool AvatarMenuOpen => _avatarUI != null && _avatarUI.Visible;
+        public bool ModalOverlayOpen => CoopMenuOpen || AvatarMenuOpen;
+        internal bool AvatarConsumedEscapeThisFrame => _avatarEscapeFrame == Time.frameCount;
         public bool AvatarTypingText => _avatarUI != null && _avatarUI.IsTypingText;
         internal bool PlayingCoop => Net?.State == LinkState.Connected && GameState.playing && !GameState.currentlyLoading;
         internal bool WorldGameplayPaused => PlayingCoop && (Pause?.Active == true || HostPause?.Frozen == true);
@@ -284,9 +286,13 @@ namespace SailwindCoop.Runtime
             {
                 Done = (ok, text) =>
                 {
-                    if (_menuUI == null) return;
-                    _menuUI.Status = text;
-                    if (ok) _menuUI.Visible = false;
+                    if (_menuUI != null)
+                    {
+                        _menuUI.Status = text;
+                        if (ok) _menuUI.Visible = false;
+                    }
+                    if (!ok && !CoopMenuOpen && !string.IsNullOrEmpty(text))
+                        ShowToast(text, 4f);
                 },
             };
             Shop = new ShopSync(Net);
@@ -302,7 +308,8 @@ namespace SailwindCoop.Runtime
             Shipyard = new ShipyardSync(Net, () => _clientCoopWorldLoaded);
             Shipyard.Dispatch = OnGameMessage;
             Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); Dice.InvalidateHull(id); SailCustomizationCompat.OnRemoteHullRebuild(); };
-            SaveTransfer = new SaveTransferSync(Net) { CoopSlot = Plugin.Cfg.CoopSaveSlot.Value };
+            SaveTransfer = new SaveTransferSync(Net) { CoopSlot = Mathf.Clamp(Plugin.Cfg.CoopSaveSlot.Value, 0, 5) };
+            Plugin.Cfg.CoopSaveSlot.SettingChanged += OnCoopSaveSlotChanged;
             SaveTransfer.OnSendCompleted += doneNetId => Net.SetMemberState(doneNetId, MemberJoinState.LoadingWorld);
             SaveTransfer.OnSendFailed += failedNetId =>
             {
@@ -548,6 +555,7 @@ namespace SailwindCoop.Runtime
         private float SendDt => Pause.Settling ? Time.unscaledDeltaTime : _dt;
         private float _rosterTimer;
         private CoopNotifications _notifications;
+        private int _avatarEscapeFrame = -1;
         private CoopLog.Repeat _menuFailures;
         private CoopLog.Repeat _gameMenuFailures;
         private CoopLog.Repeat _idleCleanupFailures;
@@ -655,9 +663,12 @@ namespace SailwindCoop.Runtime
             {
                 CoopKeybinds.Tick();
                 bool allowMenuKey = !CoopKeybinds.SuppressGameplayInput &&
-                    (!AvatarTypingText || IsFunctionKey(Plugin.Cfg.MenuKey.Value));
+                    ((!AvatarTypingText && _gameMenu?.Typing != true) || IsFunctionKey(Plugin.Cfg.MenuKey.Value));
                 if (AvatarMenuOpen && Input.GetKeyDown(KeyCode.Escape))
+                {
+                    _avatarEscapeFrame = Time.frameCount;
                     _avatarUI.HandleEscapeKey();
+                }
                 else if (allowMenuKey && Input.GetKeyDown(Plugin.Cfg.MenuKey.Value))
                     _menuUI.Toggle();
             }
@@ -1754,6 +1765,8 @@ namespace SailwindCoop.Runtime
 
         private void OnDestroy()
         {
+            if (Plugin.Cfg?.CoopSaveSlot != null)
+                Plugin.Cfg.CoopSaveSlot.SettingChanged -= OnCoopSaveSlotChanged;
             AvatarCatalog.FlushPending();
             _avatarUI?.Dispose();
             TeardownSession("destroy", saveClientProfile: true);
@@ -2011,9 +2024,17 @@ namespace SailwindCoop.Runtime
             return _activeJoinTarget != null;
         }
 
+        private void OnCoopSaveSlotChanged(object sender, System.EventArgs e)
+        {
+            if (SaveTransfer != null && !SaveTransfer.Receiving && !SaveTransfer.ProtectLocalSlot)
+                SaveTransfer.CoopSlot = Mathf.Clamp(Plugin.Cfg.CoopSaveSlot.Value, 0, 5);
+        }
+
         private void BeginJoinAttempt(JoinTarget target)
         {
             TeardownSession("start-client", saveClientProfile: true);
+            if (SaveTransfer != null)
+                SaveTransfer.CoopSlot = Mathf.Clamp(Plugin.Cfg.CoopSaveSlot.Value, 0, 5);
             _activeJoinTarget = target;
             _retryJoinTarget = target;
             JoinFailure = "";

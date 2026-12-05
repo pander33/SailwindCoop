@@ -559,5 +559,35 @@ internal static class SocialAndConnectTests
                 bsIdx == 3 && bsRes.Kind == KeyCaptureKind.Clear,
                 "Backspace clear after Begin overwrite failed");
         });
+
+        test("CoopSettingsLogic steps/formats volumes, cycles save slots, and sanitizes player names", () =>
+        {
+            // StepVolume & FormatVolume
+            assert(Math.Abs(CoopSettingsLogic.StepVolume(0.7f, 1) - 0.8f) < 0.001f, "StepVolume +1 failed");
+            assert(Math.Abs(CoopSettingsLogic.StepVolume(0.7f, -1) - 0.6f) < 0.001f, "StepVolume -1 failed");
+            assert(Math.Abs(CoopSettingsLogic.StepVolume(0f, -1) - 0f) < 0.001f, "StepVolume floor clamp failed");
+            assert(Math.Abs(CoopSettingsLogic.StepVolume(1f, 1) - 1f) < 0.001f, "StepVolume ceil clamp failed");
+            assert(Math.Abs(CoopSettingsLogic.StepVolume(float.NaN, -1) - 0.9f) < 0.001f, "StepVolume NaN fallback failed");
+            assert(CoopSettingsLogic.FormatVolume(0f) == "Muted", "FormatVolume 0 failed");
+            assert(CoopSettingsLogic.FormatVolume(0.004f) == "Muted", "FormatVolume near-zero failed");
+            assert(CoopSettingsLogic.FormatVolume(0.7f) == "70%", "FormatVolume 70% failed");
+            assert(CoopSettingsLogic.FormatVolume(1.5f) == "100%", "FormatVolume clamp failed");
+            assert(CoopSettingsLogic.FormatVolume(float.NaN) == "100%", "FormatVolume NaN failed");
+
+            // CycleSaveSlot & FormatSaveSlot
+            assert(CoopSettingsLogic.CycleSaveSlot(0, 1) == 1, "CycleSaveSlot 0->1 failed");
+            assert(CoopSettingsLogic.CycleSaveSlot(5, 1) == 0, "CycleSaveSlot wrap forward failed");
+            assert(CoopSettingsLogic.CycleSaveSlot(0, -1) == 5, "CycleSaveSlot wrap backward failed");
+            assert(CoopSettingsLogic.CycleSaveSlot(-3, 1) == 1 && CoopSettingsLogic.CycleSaveSlot(9, 1) == 0, "CycleSaveSlot clamp failed");
+            assert(CoopSettingsLogic.FormatSaveSlot(0) == "Slot 1" && CoopSettingsLogic.FormatSaveSlot(5) == "Slot 6", "FormatSaveSlot failed");
+            assert(CoopSettingsLogic.FormatSaveSlot(-2) == "Slot 1" && CoopSettingsLogic.FormatSaveSlot(99) == "Slot 6", "FormatSaveSlot clamp failed");
+
+            // SanitizePlayerName
+            assert(CoopSettingsLogic.SanitizePlayerName(null) == "Player", "null name fallback failed");
+            assert(CoopSettingsLogic.SanitizePlayerName("   \t\r\n ") == "Player", "whitespace name fallback failed");
+            assert(CoopSettingsLogic.SanitizePlayerName("  \u0007Captain\nHook  ") == "CaptainHook", "control/trim sanitization failed");
+            string over = new string('A', 40);
+            assert(CoopSettingsLogic.SanitizePlayerName(over).Length == 32, "32-char player name cap failed");
+        });
     }
 }
