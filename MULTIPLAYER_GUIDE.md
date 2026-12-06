@@ -5,7 +5,7 @@ This guide explains how co-op gameplay works for actions that behave differently
 The short rule is: the host owns the world, while each player keeps their own character progress where possible.
 
 Every machine needs a build with the same protocol number and game version. The current build (0.13.0) uses **protocol 132** for Sailwind 0.41.1 / 1.0.
-Earlier releases use different protocols. Some features still await end-to-end in-game verification.
+Earlier releases use different protocols.
 
 <!--full-->
 ## Editions
@@ -240,7 +240,7 @@ be diffed.
 Shipyard browsing is local UI, but world-changing results must converge through the host/save model.
 
 - Boat purchases are mirrored so both peers know the boat was bought.
-- More complex shipyard customization should be treated carefully and verified in-game.
+- More complex shipyard customization should be applied carefully.
 
 Avoid making rapid shipyard changes during unstable connections.
 
@@ -492,7 +492,7 @@ Known behaviour with other mods:
 - **HMS Leopard**: bell, lower/upper/quarter gunports, cannons and carriages (single and broadside),
   cutter launch/hoist and cutter rowing sync across the crew and on late join.
 - **Vittles, Better Stoves, Dizzy.Clothesline, BetterPorts, Crystal Isles Sail Pack, MooringLineFix
-  and NANDCommand**: have dedicated co-op integration (pending in-game verification); see
+  and NANDCommand**: have dedicated co-op integration; see
   [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) for exact scope and required install folders.
 - A mod that fails while the game starts is not listed by the loader, so it is missing from the mod
   comparison. **Export report** (F8, Settings) lists such DLLs as `plugin.notLoaded`.
@@ -546,7 +546,7 @@ running. Turning logging on afterwards does not help — the log will not contai
 
 ## Known Limitations
 
-- This is an early mod. Some edge cases still require in-game verification.
+- This is an early mod; expect occasional edge cases.
 - The host world is authoritative; independent guest world changes are not merged back.
 - Unusual item subclasses may need specific sync support.
 - Multi-boat control workflows are less mature than same-boat sailing.

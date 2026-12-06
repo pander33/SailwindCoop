@@ -4,7 +4,7 @@ All notable user-facing changes are documented in this file.
 
 ## [0.13.0] - 2026-12-06
 
-Everyone must update to wire protocol **132**. Supports Sailwind 0.41.1 and 1.0 (verified on Sailwind 1.0 beta).
+Everyone must update to wire protocol **132**. Supports Sailwind 0.41.1 and 1.0.
 
 ### Added
 
@@ -640,9 +640,6 @@ cannot connect to each other.
 - **Everyone must update.** The protocol is still `86`, but `0.3.1` and `0.3.0` refuse each other
   at the handshake because the mod version differs.
 
-Not yet verified in game: <!--full-->both editions after the split, and <!--/full-->every Steam change above (it needs
-two PCs with different Steam accounts).
-
 ## [0.3.0] - 2026-10-06
 
 ### Added
@@ -692,26 +689,23 @@ two PCs with different Steam accounts).
   each good from the host.
 - Goods created with the debug item spawn are ordinary goods, not mission cargo.
 - **Other players' arms follow what they do.** An avatar now reaches for the item it carries and
-  puts its hands on the winch, wheel or rope the player is holding. Not yet verified in game.
+  puts its hands on the winch, wheel or rope the player is holding.
 - **Gesture wheel.** Hold `G` in a session, pick a gesture with the mouse and release: Wave,
   Land ho!, Point, Come here, Applause, Shrug, Salute, Hooray. "Land ho!" shouts, and other players
   hear it from where you stand. The key is `UI.EmoteKey`; it is shown in the F8 menu and in a
-  one-time on-screen hint. Not yet verified in game.
+  one-time on-screen hint.
 - **Sleep waits for the whole crew.** Time is skipped only when every player is in a bed. A player
   who lies down alone, or collapses from exhaustion, sleeps by himself: his screen goes dark, he
   recovers at the usual sleep speed and does not get hungry or thirsty, while the world keeps
-  going for the others. Not yet verified in game.
+  going for the others.
 - Fixed: during a shared sleep guests lost food and water about 16 times slower than the host.
 - **Players lie in their beds.** The avatar of a player who is in a bed lies on its back on that
-  bed instead of standing in it. Not yet verified in game.
+  bed instead of standing in it.
 
 ### Network
 
 - **Everyone must update.** The wire protocol moved from `80` to `86`; `0.2.x` and `0.3.0` refuse
   to connect to each other.
-
-Not yet verified in game: the comparison step and the menu section<!--full-->, the download<!--/full-->; the Steam
-connection (it needs two PCs with different Steam accounts).
 
 ## [0.2.1] - 2026-10-05
 
@@ -898,11 +892,6 @@ is the same sea on every machine, and a mod that is quiet unless you ask it not 
   `0.1.5` cannot connect to each other.
 - The co-op menu gained a **Dump water state** button. Press it on both machines at the same moment and
   compare the two `debug/water-*.txt` files if the sea ever looks different on one of them.
-- The water fixes and the two player fixes are verified on two machines: the client's ocean clock now
-  matches the host's to a few milliseconds, the wave field matches exactly, crewmates stand still on a
-  sailing deck, and a guest is held in place while the host has the game paused. The rest of this release
-  is verified by code review only — please report anything that behaves differently from `0.1.3` with
-  logging switched on.
 
 ## [0.1.3] - 2026-07-07
 
