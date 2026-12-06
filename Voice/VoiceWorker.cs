@@ -58,6 +58,10 @@ namespace SailwindCoop.Voice
             public readonly StreamResampler OutResampler = new StreamResampler(VoiceNative.SampleRate, VoiceNative.SampleRate);
             public IntPtr Decoder;
             public long LastPacketTickMs;
+            public long LastDecodeTickMs;
+            public int LastRingReadIdx;
+            public long LastRingReadMoveMs;
+            public float RxNoiseFloor = 0.004f;
             public bool HadSpeech;
 
             public WorkerPeerDecoder(VoicePeerAudio shared)
@@ -97,6 +101,7 @@ namespace SailwindCoop.Voice
         private readonly float[] _resampScratch = new float[8192];
         private readonly float[] _txAccum = new float[16384];
         private int _txAccumLen;
+        private bool _wasPipelineActive;
         private readonly float[] _txFrame960 = new float[VoiceNative.FrameSamples];
         private readonly float[] _rnFrame480 = new float[VoiceNative.RnnoiseFrameSamples];
         private readonly float[] _rnScratch480 = new float[VoiceNative.RnnoiseFrameSamples];
@@ -483,6 +488,28 @@ namespace SailwindCoop.Voice
                 _pendingNetEobFlags = 0;
             }
 
+            if (!activePipeline)
+            {
+                if (_wasPipelineActive || _txAccumLen > 0 || LastInputLevel != 0f || LastVadProb != 0f)
+                {
+                    _wasPipelineActive = false;
+                    _txAccumLen = 0;
+                    _hangoverRemaining = 0;
+                    LastInputLevel = 0f;
+                    LastVadProb = 0f;
+                    IsTransmitting = false;
+                    _txResampler.Reset(_configuredRate, VoiceNative.SampleRate);
+                    _txHighPass.Reset();
+                    _txAgc.Reset();
+                    _fallbackVad.Reset();
+                    VoiceNative.ResetDenoise(_rnnoise);
+                }
+            }
+            else
+            {
+                _wasPipelineActive = true;
+            }
+
             // Drop excess lag (>250 ms) in capture rate samples.
             int maxKeep = Math.Max(256, _configuredRate / 4);
             _captureRing.TrimTo(maxKeep);
@@ -546,6 +573,28 @@ namespace SailwindCoop.Voice
                 _pendingNetEobFlags = 0;
             }
 
+            if (!activePipeline)
+            {
+                if (_wasPipelineActive || _txAccumLen > 0 || LastInputLevel != 0f || LastVadProb != 0f)
+                {
+                    _wasPipelineActive = false;
+                    _txAccumLen = 0;
+                    _hangoverRemaining = 0;
+                    LastInputLevel = 0f;
+                    LastVadProb = 0f;
+                    IsTransmitting = false;
+                    _txResampler.Reset(_configuredRate, VoiceNative.SampleRate);
+                    _txHighPass.Reset();
+                    _txAgc.Reset();
+                    _fallbackVad.Reset();
+                    VoiceNative.ResetDenoise(_rnnoise);
+                }
+            }
+            else
+            {
+                _wasPipelineActive = true;
+            }
+
             if (_pendingNetEobRepeat)
             {
                 if (_wasBurstActive || !TransmitNetwork)
@@ -596,6 +645,15 @@ namespace SailwindCoop.Voice
             else
             {
                 vadProb = _fallbackVad.Evaluate(_txFrame960, VoiceNative.FrameSamples, out _);
+                if (NoiseSuppressionEnabled)
+                {
+                    float gateGain = 0.08f + 0.92f * vadProb;
+                    if (gateGain < 0.999f)
+                    {
+                        for (int i = 0; i < VoiceNative.FrameSamples; i++)
+                            _txFrame960[i] *= gateGain;
+                    }
+                }
             }
 
             double sumSq = 0.0;
@@ -809,6 +867,7 @@ namespace SailwindCoop.Voice
                     {
                         peer.Jitter.Reset();
                         VoiceNative.ResetDecoder(peer.Decoder);
+                        peer.RxNoiseFloor = 0.004f;
                         peer.OutResampler.Reset(VoiceNative.SampleRate, peer.Shared.OutputSampleRate);
                         peer.Shared.PlaybackRing.RequestClear();
                         peer.Shared.SpeakingLevel = 0f;
@@ -822,14 +881,23 @@ namespace SailwindCoop.Voice
                 if (peer.OutResampler.DstRate != peer.Shared.OutputSampleRate)
                     peer.OutResampler.Reset(VoiceNative.SampleRate, peer.Shared.OutputSampleRate);
 
+                int curReadIdx = peer.Shared.PlaybackRing.RawReadIndex;
+                if (curReadIdx != peer.LastRingReadIdx)
+                {
+                    peer.LastRingReadIdx = curReadIdx;
+                    peer.LastRingReadMoveMs = now;
+                }
+
                 long silenceMs = now - peer.LastPacketTickMs;
                 if (silenceMs > 160 && peer.Jitter.BufferedFrames == 0 && peer.HadSpeech)
                 {
                     peer.Jitter.Reset();
                     VoiceNative.ResetDecoder(peer.Decoder);
+                    peer.RxNoiseFloor = 0.004f;
                     peer.OutResampler.Reset(VoiceNative.SampleRate, peer.Shared.OutputSampleRate);
                     peer.Shared.SpeakingLevel = 0f;
                     peer.Shared.BurstActive = false;
+                    peer.Shared.LatestFlags = 0;
                     peer.HadSpeech = false;
                 }
                 else if (silenceMs > 220 && peer.Jitter.Buffering && peer.Jitter.BufferedFrames > 0)
@@ -842,15 +910,20 @@ namespace SailwindCoop.Voice
                     peer.Jitter.Reset();
                 }
 
-                // Clear stale status once the decoded buffer empties after speech ends.
-                if (!peer.HadSpeech && peer.Shared.PlaybackRing.AvailableToRead == 0)
+                // Clear stale status once the decoded buffer empties (or if audio consumer stalled >200 ms without draining).
+                bool ringStalled = (now - peer.LastDecodeTickMs) > 200 && (now - peer.LastRingReadMoveMs) > 200;
+                bool ringDrainedOrStale = peer.Shared.PlaybackRing.AvailableToRead == 0 || ringStalled;
+                if (!peer.HadSpeech && peer.Jitter.BufferedFrames == 0 && ringDrainedOrStale)
                 {
+                    if (peer.Shared.PlaybackRing.AvailableToRead > 0)
+                        peer.Shared.PlaybackRing.RequestClear();
                     if (peer.Shared.LatestFlags != 0) peer.Shared.LatestFlags = 0;
                     if (peer.Shared.SpeakingLevel != 0f) peer.Shared.SpeakingLevel = 0f;
+                    if (peer.Shared.BurstActive) peer.Shared.BurstActive = false;
                 }
 
                 // Consume 1 jitter step normally; allow 2 steps when sender clock drifts ahead into low PlaybackRing.
-                int driftThreshold = Math.Max(4800, peer.Shared.OutputSampleRate / 12);
+                int driftThreshold = Math.Max(800, peer.Shared.OutputSampleRate / 12);
                 int maxPops = (peer.Jitter.BufferedFrames > VoiceJitterBuffer.TargetFrames + 2 &&
                                peer.Shared.PlaybackRing.AvailableToRead < driftThreshold) ? 2 : 1;
                 for (int popIdx = 0; popIdx < maxPops; popIdx++)
@@ -863,6 +936,7 @@ namespace SailwindCoop.Voice
                         if (step.ResetAfter)
                         {
                             VoiceNative.ResetDecoder(peer.Decoder);
+                            peer.RxNoiseFloor = 0.004f;
                             peer.OutResampler.Reset(VoiceNative.SampleRate, peer.Shared.OutputSampleRate);
                             peer.Shared.BurstActive = false;
                             if (peer.Shared.PlaybackRing.AvailableToRead == 0)
@@ -871,6 +945,10 @@ namespace SailwindCoop.Voice
                                 peer.Shared.LatestFlags = 0;
                             }
                             peer.HadSpeech = false;
+                        }
+                        else if (peer.Shared.PlaybackRing.AvailableToRead == 0 || ringStalled)
+                        {
+                            peer.Shared.SpeakingLevel = 0f;
                         }
                         break;
                     }
@@ -902,8 +980,25 @@ namespace SailwindCoop.Voice
                         sumSq += s * s;
                     }
                     float rms = (float)Math.Sqrt(sumSq / samples);
-                    peer.Shared.SpeakingLevel = rms * 2.5f > 1f ? 1f : rms * 2.5f;
+                    if (!(peer.RxNoiseFloor >= 0.002f && peer.RxNoiseFloor <= 0.035f))
+                        peer.RxNoiseFloor = 0.004f;
+                    if (rms < peer.RxNoiseFloor)
+                        peer.RxNoiseFloor = peer.RxNoiseFloor * 0.80f + rms * 0.20f;
+                    else if (rms < 0.04f)
+                        peer.RxNoiseFloor = peer.RxNoiseFloor * 0.96f + rms * 0.04f;
+                    if (peer.RxNoiseFloor < 0.002f) peer.RxNoiseFloor = 0.002f;
+                    else if (peer.RxNoiseFloor > 0.035f) peer.RxNoiseFloor = 0.035f;
+
+                    float speechRms = rms - peer.RxNoiseFloor * 1.8f;
+                    if (speechRms < 0f) speechRms = 0f;
+                    peer.Shared.SpeakingLevel = speechRms * 2.5f > 1f ? 1f : speechRms * 2.5f;
                     peer.Shared.LatestFlags = step.Flags;
+                    if (peer.Shared.PlaybackRing.AvailableToRead == 0)
+                    {
+                        peer.LastRingReadIdx = peer.Shared.PlaybackRing.RawReadIndex;
+                        peer.LastRingReadMoveMs = now;
+                    }
+                    peer.LastDecodeTickMs = now;
                     if (!step.ResetAfter)
                         peer.Shared.BurstActive = true;
                     peer.HadSpeech = !step.ResetAfter;
@@ -931,6 +1026,7 @@ namespace SailwindCoop.Voice
                     if (step.ResetAfter)
                     {
                         VoiceNative.ResetDecoder(peer.Decoder);
+                        peer.RxNoiseFloor = 0.004f;
                         peer.OutResampler.Reset(VoiceNative.SampleRate, peer.Shared.OutputSampleRate);
                         peer.Shared.BurstActive = false;
                         if (peer.Shared.PlaybackRing.AvailableToRead == 0)

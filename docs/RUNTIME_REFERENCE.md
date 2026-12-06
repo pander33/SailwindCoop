@@ -572,9 +572,13 @@ Domain notes:
   and `0–200%` volumes atomically in `BepInEx/config/SailwindCoop/voice_peers.txt`
   (`Voice/VoicePrefsStore.cs`). Config keys live under `[Voice]` (`VoiceEnabled`,
   `CrewVoiceVolume`, `VoiceOpenMic`, `VoiceNoiseSuppression`, `VoiceInputDevice`, `VoiceMicGain`,
-  `VoiceVadThreshold`, `PushToTalkKey`, `VoiceShoutKey`), surfaced in 3D `GameCoopSettingsUI`
-  (`Audio` + `Controls`) and `F8` (`VOICE CHAT` with `Test Mic` loopback and per-peer `CREW`
-  controls); Opus load failures degrade only `PatchHealth` `"VoiceChat"`.
+  `VoiceVadThreshold`, `PushToTalkKey`, `VoiceShoutKey`, `VoiceVisualMode`), surfaced in 3D `GameCoopSettingsUI`
+  (`Audio` + `Controls`) and `F8` (`VOICE CHAT` with `Avatar waves` `Always`/`Shout only`/`Off` and `Test Mic` loopback, plus per-peer `CREW`
+  controls); Opus load failures degrade only `PatchHealth` `"VoiceChat"`. Speaking receivers also drive
+  local zero-wire avatar feedback (`Voice/VoiceAvatarVisuals.cs`, `AvatarBodyEffects`, `PlayerSync`):
+  mouth sound-wave rings (`CoopVoiceWaves`), underwater mouth air bubbles (`CoopVoiceBubbles`), speech-driven
+  cold breath vapor, syllable head micro-nods (`NpcLocomotionDriver`, `AvatarPoseDriver`, primitive heads),
+  and free-hand cupping beside the mouth via `AvatarArmIk` while shouting.
 - **Patches:** every patch set is installed through `PatchHealth.Install`; a failed set disables
   only its feature. Only `Input origin` is mandatory. Patch bodies are wrapped by `PatchGuard`, except
   patches that run every frame or per item (`Update`, `LateUpdate`, `ExtraFixedUpdate`…): its
@@ -591,6 +595,6 @@ Domain notes:
   5 s. Historical measurements and completed optimization stages: `ОПТИМИЗАЦИЯ.md` (not in git).
 
 **Verification.** Smoke checks of 2026-12-05 (0.12.2, Protocol 128): ProtocolSmoke 122/211/36516,
-RuntimeSmoke 235/235, CompatSmoke 53/53; both editions 0 errors / 0 warnings (`scan-strings.ps1`: 0). Every game acceptance is recorded in
+RuntimeSmoke 242/242, CompatSmoke 53/53; both editions 0 errors / 0 warnings (`scan-strings.ps1`: 0). Every game acceptance is recorded in
 `СОСТОЯНИЕ.md` §3, with the list of what has not been verified in game — check it before claiming
 a subsystem works.

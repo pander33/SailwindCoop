@@ -31,9 +31,28 @@ namespace SailwindCoop.Sync
         internal ShipItem HeldItemOf(uint holderNetId)
         {
             if (holderNetId == 0) return null;
+            ShipItem best = null;
+            long bestTick = long.MinValue;
             foreach (var pair in _byItem)
-                if (pair.Value.HolderNetId == holderNetId && pair.Key != null) return pair.Key;
-            return null;
+            {
+                ItemEntry e = pair.Value;
+                ShipItem item = pair.Key;
+                if (e.HolderNetId != holderNetId || e.InventorySlot >= 0 || item == null) continue;
+                if (!item.gameObject.activeInHierarchy || _destroyingItems.Contains(item) || _hiddenVisuals.ContainsKey(item)) continue;
+                if (InPersonalInventory(item) || CrateIdOf(item) != 0 || CargoPortOf(item) >= 0) continue;
+                if (InStove(e) || IsHanging(item)) continue;
+                var irb = item.GetItemRigidbody();
+                if (irb != null && (irb.attached || irb.inStove || irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null))
+                    continue;
+
+                long tick = e.HeldSample != null ? e.HeldSample.Tick : (e.RemotePose != null ? e.RemotePose.SampleTick : e.LastTick);
+                if (best == null || tick >= bestTick)
+                {
+                    best = item;
+                    bestTick = tick;
+                }
+            }
+            return best;
         }
 
         /// <summary>Client: the item's pose and boat membership are driven by the host stream

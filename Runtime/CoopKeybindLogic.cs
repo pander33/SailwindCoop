@@ -311,6 +311,35 @@ namespace SailwindCoop.Runtime
             return "Slot " + (clamped + 1);
         }
 
+        public const int VoiceWavesOff = 0;
+        public const int VoiceWavesShoutOnly = 1;
+        public const int VoiceWavesAlways = 2;
+
+        public static int ClampVoiceWavesMode(int mode)
+        {
+            if (mode < VoiceWavesOff) return VoiceWavesOff;
+            if (mode > VoiceWavesAlways) return VoiceWavesAlways;
+            return mode;
+        }
+
+        public static int CycleVoiceWavesMode(int current, int delta = 1)
+        {
+            int clamped = ClampVoiceWavesMode(current);
+            int next = (clamped + delta) % 3;
+            if (next < 0) next += 3;
+            return next;
+        }
+
+        public static string FormatVoiceWavesMode(int mode)
+        {
+            switch (ClampVoiceWavesMode(mode))
+            {
+                case VoiceWavesOff: return "Off";
+                case VoiceWavesShoutOnly: return "Shout only";
+                default: return "Always";
+            }
+        }
+
         public static string SanitizePlayerName(string raw)
         {
             if (string.IsNullOrWhiteSpace(raw)) return "Player";

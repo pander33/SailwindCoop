@@ -196,6 +196,9 @@ namespace SailwindCoop.Sync
         public Transform RightHand => _right.Hand;
         /// <summary>Кость правого предплечья (локоть) или null.</summary>
         public Transform RightForearm => _right.Lower;
+        internal Transform RightUpper => _right.Upper;
+        internal Transform LeftUpper => _left.Upper;
+        internal Transform LeftForearm => _left.Lower;
         public bool RightUsable => _right.Usable;
         public bool LeftUsable => _left.Usable;
         public float RightWeight => _right.Weight;
@@ -297,15 +300,50 @@ namespace SailwindCoop.Sync
             Arm arm = right ? _right : _left;
             arm.Active = active;
             if (!active) return;
-            // Точка хвата и вектор жеста лежат в разных пространствах — сглаживать между ними нечего.
-            if (arm.Relative != relative) arm.HasSmoothed = false;
+            // При смене пространства переводим текущую сглаженную точку в новое, чтобы рука не дёргалась за кадр.
+            if (arm.Relative != relative)
+            {
+                if (arm.HasSmoothed && arm.Weight > 0.001f && TryConvertSmoothedSpace(arm, relative, out Vector3 converted))
+                    arm.Smoothed = converted;
+                else
+                    arm.HasSmoothed = false;
+            }
             arm.Relative = relative;
             arm.Target = target;
         }
 
+        private bool TryConvertSmoothedSpace(Arm arm, bool toRelative, out Vector3 converted)
+        {
+            converted = Vector3.zero;
+            if (!arm.Usable || _root == null) return false;
+            Vector3 a = arm.Upper.position;
+            float reach = Vector3.Distance(a, arm.Lower.position) + Vector3.Distance(arm.Lower.position, arm.Hand.position);
+            if (reach < 1e-4f) return false;
+
+            Vector3 world = arm.Relative
+                ? a + _root.right * (arm.Side * arm.Smoothed.x * reach)
+                    + _root.up * (arm.Smoothed.y * reach)
+                    + _root.forward * (arm.Smoothed.z * reach)
+                : _root.TransformPoint(arm.Smoothed);
+
+            if (toRelative)
+            {
+                Vector3 d = (world - a) / reach;
+                converted = new Vector3(
+                    Vector3.Dot(d, _root.right) * arm.Side,
+                    Vector3.Dot(d, _root.up),
+                    Vector3.Dot(d, _root.forward));
+            }
+            else
+            {
+                converted = _root.InverseTransformPoint(world);
+            }
+            return true;
+        }
+
         public void Solve()
         {
-            float dt = Mathf.Max(Time.deltaTime, 1e-4f);
+            float dt = Mathf.Max(Time.deltaTime > 0f ? Time.deltaTime : Mathf.Min(Time.unscaledDeltaTime, 0.1f), 1e-4f);
             SolveArm(_right, dt);
             SolveArm(_left, dt);
         }
@@ -319,7 +357,11 @@ namespace SailwindCoop.Sync
                 arm.Lower.localRotation = arm.LowerBind;
             }
             arm.Weight = Mathf.MoveTowards(arm.Weight, arm.Active ? 1f : 0f, dt * 6f);
-            if (arm.Weight <= 0.001f) { arm.HasSmoothed = false; return; }
+            if (arm.Weight <= 0.001f)
+            {
+                arm.HasSmoothed = false;
+                return;
+            }
 
             if (arm.Active)
             {

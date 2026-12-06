@@ -110,6 +110,7 @@ namespace SailwindCoop.Runtime
         private float _viewVoiceVolume;
         private float _viewVoiceMicGain;
         private float _viewVoiceVad;
+        private int _viewVoiceVisualMode;
         private string _viewVoiceDevice = "";
         private string[] _viewVoiceDevices = Array.Empty<string>();
         private bool _viewMicTestActive;
@@ -475,6 +476,7 @@ namespace SailwindCoop.Runtime
             _viewVoiceVolume = Plugin.Cfg.CrewVoiceVolume.Value;
             _viewVoiceMicGain = Plugin.Cfg.VoiceMicGain.Value;
             _viewVoiceVad = Plugin.Cfg.VoiceVadThreshold.Value;
+            _viewVoiceVisualMode = CoopSettingsLogic.ClampVoiceWavesMode(Plugin.Cfg.VoiceVisualMode.Value);
             _viewVoiceDevice = Plugin.Cfg.VoiceInputDevice.Value ?? "";
             _viewPttKeyLabel = CoopKeybinds.FormatKey(Plugin.Cfg.PushToTalkKey.Value);
             _viewShoutKeyLabel = CoopKeybinds.FormatKey(Plugin.Cfg.VoiceShoutKey.Value);
@@ -1343,7 +1345,7 @@ namespace SailwindCoop.Runtime
             GUILayout.Label("VOICE CHAT", _caption);
             GUILayout.FlexibleSpace();
             string stateNote = !_viewVoiceCodecReady ? "codec error"
-                : (!_viewVoiceEnabled && !_viewMicTestActive) ? "off"
+                : (!_viewVoiceEnabled && !_viewMicTestActive) ? "mic off"
                 : _viewVoiceTransmitting ? "transmitting"
                 : (_viewVoiceRnnoise && _viewVoiceNativeRnnoise) ? "Opus + RNNoise"
                 : "Opus + gate";
@@ -1352,19 +1354,24 @@ namespace SailwindCoop.Runtime
 
             GUILayout.Space(2f);
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Mode", _text, GUILayout.Width(104f));
+            GUILayout.Label("Mic mode", _text, GUILayout.Width(104f));
             if (GUILayout.Button("Push-to-Talk", _viewVoiceEnabled && !_viewVoiceOpenMic ? _tabOn : _tab, GUILayout.Height(22f)))
             {
+                GUIUtility.keyboardControl = 0;
                 Plugin.Cfg.VoiceEnabled.Value = true;
                 Plugin.Cfg.VoiceOpenMic.Value = false;
             }
             if (GUILayout.Button("Open Mic", _viewVoiceEnabled && _viewVoiceOpenMic ? _tabOn : _tab, GUILayout.Height(22f)))
             {
+                GUIUtility.keyboardControl = 0;
                 Plugin.Cfg.VoiceEnabled.Value = true;
                 Plugin.Cfg.VoiceOpenMic.Value = true;
             }
-            if (GUILayout.Button("Off", !_viewVoiceEnabled ? _tabOn : _tab, GUILayout.Width(48f), GUILayout.Height(22f)))
+            if (GUILayout.Button("Mic Off", !_viewVoiceEnabled ? _tabOn : _tab, GUILayout.Width(64f), GUILayout.Height(22f)))
+            {
+                GUIUtility.keyboardControl = 0;
                 Plugin.Cfg.VoiceEnabled.Value = false;
+            }
             GUILayout.EndHorizontal();
 
             GUILayout.Label("Keys: PTT [" + _viewPttKeyLabel + "]   Shout [" + _viewShoutKeyLabel + "]", _muted);
@@ -1377,10 +1384,16 @@ namespace SailwindCoop.Runtime
             string devLabel = string.IsNullOrEmpty(_viewVoiceDevice) ? "Default" : _viewVoiceDevice;
             if (devLabel.Length > 22) devLabel = devLabel.Substring(0, 19) + "...";
             if (GUILayout.Button("<", _smallButton, GUILayout.Width(26f), GUILayout.Height(22f)))
+            {
+                GUIUtility.keyboardControl = 0;
                 CycleMicDevice(-1);
+            }
             GUILayout.Label(devLabel, _cell, GUILayout.ExpandWidth(true), GUILayout.Height(22f));
             if (GUILayout.Button(">", _smallButton, GUILayout.Width(26f), GUILayout.Height(22f)))
+            {
+                GUIUtility.keyboardControl = 0;
                 CycleMicDevice(+1);
+            }
             GUILayout.EndHorizontal();
 
             GUILayout.Space(2f);
@@ -1388,8 +1401,31 @@ namespace SailwindCoop.Runtime
             GUILayout.Label("Noise filter", _text, GUILayout.Width(104f));
             string rnLabel = !_viewVoiceRnnoise ? "off" : _viewVoiceNativeRnnoise ? "ON (RNNoise)" : "ON (Gate)";
             if (GUILayout.Button(rnLabel, _viewVoiceRnnoise ? _tabOn : _tab, GUILayout.Width(118f), GUILayout.Height(22f)))
+            {
+                GUIUtility.keyboardControl = 0;
                 Plugin.Cfg.VoiceNoiseSuppression.Value = !_viewVoiceRnnoise;
+            }
             GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(2f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Avatar waves", _text, GUILayout.Width(104f));
+            if (GUILayout.Button("Always", _viewVoiceVisualMode == CoopSettingsLogic.VoiceWavesAlways ? _tabOn : _tab, GUILayout.Height(22f)))
+            {
+                GUIUtility.keyboardControl = 0;
+                Plugin.Cfg.VoiceVisualMode.Value = CoopSettingsLogic.VoiceWavesAlways;
+            }
+            if (GUILayout.Button("Shout only", _viewVoiceVisualMode == CoopSettingsLogic.VoiceWavesShoutOnly ? _tabOn : _tab, GUILayout.Height(22f)))
+            {
+                GUIUtility.keyboardControl = 0;
+                Plugin.Cfg.VoiceVisualMode.Value = CoopSettingsLogic.VoiceWavesShoutOnly;
+            }
+            if (GUILayout.Button("Off", _viewVoiceVisualMode == CoopSettingsLogic.VoiceWavesOff ? _tabOn : _tab, GUILayout.Width(48f), GUILayout.Height(22f)))
+            {
+                GUIUtility.keyboardControl = 0;
+                Plugin.Cfg.VoiceVisualMode.Value = CoopSettingsLogic.VoiceWavesOff;
+            }
             GUILayout.EndHorizontal();
 
             GUILayout.Space(2f);
@@ -1428,6 +1464,7 @@ namespace SailwindCoop.Runtime
             if (GUILayout.Button(_viewMicTestActive ? "Stop Test" : "Test Mic", _viewMicTestActive ? _dangerButton : _smallButton,
                 GUILayout.Width(76f), GUILayout.Height(22f)))
             {
+                GUIUtility.keyboardControl = 0;
                 _coop.Voice?.SetMicTest(!_viewMicTestActive);
             }
             GUI.enabled = true;

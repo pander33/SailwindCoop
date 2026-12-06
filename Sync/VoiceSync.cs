@@ -22,8 +22,15 @@ namespace SailwindCoop.Sync
         private readonly VoicePrefsStore _prefs;
         private readonly VoiceWorker _worker;
         private readonly Dictionary<uint, VoiceSpeaker> _speakers = new Dictionary<uint, VoiceSpeaker>();
+        private struct PeerAudioSeqState
+        {
+            public ushort Seq;
+            public float LastAt;
+        }
+
         private readonly Dictionary<uint, float> _speakingHoldUntil = new Dictionary<uint, float>();
         private readonly Dictionary<uint, float> _peerShoutUntil = new Dictionary<uint, float>();
+        private readonly Dictionary<uint, PeerAudioSeqState> _peerLatestAudioSeq = new Dictionary<uint, PeerAudioSeqState>();
         private readonly Dictionary<uint, VoicePrefsStore.Entry> _peerPrefsCache = new Dictionary<uint, VoicePrefsStore.Entry>();
         private readonly List<uint> _pruneScratch = new List<uint>();
         private readonly VoiceDataMsg _outMsg = new VoiceDataMsg { Buffer = new byte[VoiceDataMsg.MaxPayloadBytes] };
@@ -47,6 +54,7 @@ namespace SailwindCoop.Sync
         private int _clipSamples;
         private int _micReadPos;
         private bool _micStarted;
+        private bool _wasAppFocused = true;
         private float _nextMicRetryAt;
         private int _micFailCount;
         private string _micError = "";
@@ -206,9 +214,12 @@ namespace SailwindCoop.Sync
             VoicePrefsStore.Entry cur = _prefs.Get(key);
             _prefs.Set(key, muted, cur.Volume, msg => Plugin.Logger?.LogWarning(msg));
             _peerPrefsCache.Remove(netId);
-            if (_speakers.TryGetValue(netId, out VoiceSpeaker spk))
+            if (muted)
             {
-                if (muted)
+                _speakingHoldUntil.Remove(netId);
+                _peerShoutUntil.Remove(netId);
+                _peerLatestAudioSeq.Remove(netId);
+                if (_speakers.TryGetValue(netId, out VoiceSpeaker spk))
                 {
                     spk.Peer.PlaybackEnabled = 0;
                     spk.Peer.PlaybackRing.RequestClear();
@@ -222,10 +233,16 @@ namespace SailwindCoop.Sync
             VoicePrefsStore.Entry cur = _prefs.Get(key);
             _prefs.Set(key, cur.Muted, volume, msg => Plugin.Logger?.LogWarning(msg));
             _peerPrefsCache.Remove(netId);
-            if (volume <= 0.005f && _speakers.TryGetValue(netId, out VoiceSpeaker spk))
+            if (volume <= 0.005f)
             {
-                spk.Peer.PlaybackEnabled = 0;
-                spk.Peer.PlaybackRing.RequestClear();
+                _speakingHoldUntil.Remove(netId);
+                _peerShoutUntil.Remove(netId);
+                _peerLatestAudioSeq.Remove(netId);
+                if (_speakers.TryGetValue(netId, out VoiceSpeaker spk))
+                {
+                    spk.Peer.PlaybackEnabled = 0;
+                    spk.Peer.PlaybackRing.RequestClear();
+                }
             }
         }
 
@@ -234,6 +251,39 @@ namespace SailwindCoop.Sync
             if (_speakingHoldUntil.TryGetValue(netId, out float until) && Time.unscaledTime < until)
                 return true;
             return false;
+        }
+
+        public bool IsPeerAudibleEnabled(uint netId)
+        {
+            if (_disposed || netId == 0 || !CodecReady || !IsSessionWorldReady()) return false;
+            CoopConfig cfg = Plugin.Cfg;
+            if (cfg == null) return false;
+            VoicePrefsStore.Entry prefs = GetPeerPrefsCached(netId);
+            return !prefs.Muted && cfg.CrewVoiceVolume.Value * prefs.Volume > 0.005f;
+        }
+
+        public bool TryGetPeerVoiceVisual(uint netId, out float normalizedLevel, out bool shout, out bool underwater)
+        {
+            normalizedLevel = 0f;
+            shout = false;
+            underwater = false;
+            if (!IsPeerAudibleEnabled(netId))
+                return false;
+
+            if (!_speakers.TryGetValue(netId, out VoiceSpeaker spk) || spk == null || spk.IsVirtualized || !spk.IsPlaying)
+                return false;
+
+            float now = Time.unscaledTime;
+            byte flags = (byte)spk.Peer.LatestFlags;
+            bool workerShout = (flags & (byte)VoiceFlags.Shout) != 0;
+            bool activelyNormal = spk.Peer.BurstActive && !workerShout;
+            bool shoutHold = !activelyNormal && _peerShoutUntil.TryGetValue(netId, out float su) && now < su;
+            shout = !activelyNormal && (spk.IsShoutActive || workerShout || shoutHold);
+            underwater = (flags & (byte)VoiceFlags.SpeakerUnderwater) != 0;
+            normalizedLevel = VoiceAvatarVisuals.NormalizeSpeakingLevel(spk.Peer.SpeakingLevel);
+
+            bool holdActive = _speakingHoldUntil.TryGetValue(netId, out float hu) && now < hu;
+            return normalizedLevel > 0.005f || holdActive;
         }
 
         public void OnPeerRemoved(uint netId)
@@ -246,6 +296,7 @@ namespace SailwindCoop.Sync
             }
             _speakingHoldUntil.Remove(netId);
             _peerShoutUntil.Remove(netId);
+            _peerLatestAudioSeq.Remove(netId);
             _peerPrefsCache.Remove(netId);
             _worker.RemovePeer(netId);
         }
@@ -262,6 +313,7 @@ namespace SailwindCoop.Sync
             _speakers.Clear();
             _speakingHoldUntil.Clear();
             _peerShoutUntil.Clear();
+            _peerLatestAudioSeq.Clear();
             _peerPrefsCache.Clear();
             _speakerUnderwater = false;
             _listenerUnderwater = false;
@@ -326,7 +378,8 @@ namespace SailwindCoop.Sync
 
             CoopConfig cfg = Plugin.Cfg;
             bool inSession = IsSessionWorldReady();
-            bool enabled = cfg.VoiceEnabled.Value;
+            bool micEnabled = cfg.VoiceEnabled.Value;
+            bool rxEnabled = CodecReady && cfg.CrewVoiceVolume.Value > 0.005f;
             bool speakerUnderwater = false;
             bool listenerUnderwater = false;
             if (inSession)
@@ -336,7 +389,7 @@ namespace SailwindCoop.Sync
 
             ApplyWorkerConfig(cfg, inSession, allowPttInput, speakerUnderwater);
 
-            bool wantCapture = CodecReady && (MicTestActive || (enabled && inSession));
+            bool wantCapture = CodecReady && (MicTestActive || (micEnabled && inSession));
             if (wantCapture)
             {
                 EnsureAndDrainMicrophone(cfg.VoiceInputDevice.Value);
@@ -353,7 +406,7 @@ namespace SailwindCoop.Sync
                 DiscardOutbound();
 
             UpdateLoopbackSpeaker(cfg.CrewVoiceVolume.Value, listenerUnderwater);
-            UpdateRemoteSpeakers(enabled, inSession, cfg.CrewVoiceVolume.Value, listenerUnderwater);
+            UpdateRemoteSpeakers(rxEnabled, inSession, cfg.CrewVoiceVolume.Value, listenerUnderwater);
         }
 
         /// <summary>Updates remote speaker positions after LateUpdate camera/floating-origin/player settlement.</summary>
@@ -389,7 +442,7 @@ namespace SailwindCoop.Sync
             }
 
             CoopConfig cfg = Plugin.Cfg;
-            if (!cfg.VoiceEnabled.Value || !CodecReady) return;
+            if (!CodecReady) return;
             if (msg.SpeakerNetId == 0 || msg.SpeakerNetId == _net.MyNetId) return;
             VoicePrefsStore.Entry peerPrefs = GetPeerPrefsCached(msg.SpeakerNetId);
             if (peerPrefs.Muted || cfg.CrewVoiceVolume.Value * peerPrefs.Volume <= 0.005f) return;
@@ -397,19 +450,38 @@ namespace SailwindCoop.Sync
             float now = Time.unscaledTime;
             if (isEndMarker)
             {
+                bool hasEndSeq = _peerLatestAudioSeq.TryGetValue(msg.SpeakerNetId, out PeerAudioSeqState prevEndSeq);
+                if (VoiceAvatarVisuals.IsAudioSeqNewest(hasEndSeq, prevEndSeq.Seq, prevEndSeq.LastAt, msg.Sequence, now))
+                    _peerLatestAudioSeq[msg.SpeakerNetId] = new PeerAudioSeqState { Seq = msg.Sequence, LastAt = now };
+
                 if (!_speakers.TryGetValue(msg.SpeakerNetId, out VoiceSpeaker endSpk) || endSpk.Peer.PlaybackEnabled == 0)
                     return;
+                if (_peerShoutUntil.TryGetValue(msg.SpeakerNetId, out float eobSu) && eobSu > now + 0.14f)
+                    _peerShoutUntil[msg.SpeakerNetId] = now + 0.14f;
+                if (_speakingHoldUntil.TryGetValue(msg.SpeakerNetId, out float spkHu) && spkHu > now + 0.06f)
+                    _speakingHoldUntil[msg.SpeakerNetId] = now + 0.06f;
             }
             else
             {
                 if (!IsWithinCutoff(msg.SpeakerNetId, _net.MyNetId, shout, countDropOnRelay: false))
                     return;
 
-                if (shout)
-                    _peerShoutUntil[msg.SpeakerNetId] = now + 0.65f;
+                bool hasSeq = _peerLatestAudioSeq.TryGetValue(msg.SpeakerNetId, out PeerAudioSeqState prevSeq);
+                bool isNewest = VoiceAvatarVisuals.IsAudioSeqNewest(hasSeq, prevSeq.Seq, prevSeq.LastAt, msg.Sequence, now);
+                if (isNewest)
+                {
+                    _peerLatestAudioSeq[msg.SpeakerNetId] = new PeerAudioSeqState { Seq = msg.Sequence, LastAt = now };
+                    if (shout)
+                    {
+                        _peerShoutUntil[msg.SpeakerNetId] = now + 0.32f;
+                    }
+                    else if (_peerShoutUntil.TryGetValue(msg.SpeakerNetId, out float curSu) && curSu > now + 0.12f)
+                    {
+                        _peerShoutUntil[msg.SpeakerNetId] = now + 0.12f;
+                    }
+                }
 
-                bool effectiveShout = shout || (_peerShoutUntil.TryGetValue(msg.SpeakerNetId, out float su) && now < su);
-                float maxRange = effectiveShout ? VoiceSpeaker.ShoutMaxDistance : VoiceSpeaker.NormalMaxDistance;
+                float maxRange = shout ? VoiceSpeaker.ShoutMaxDistance : VoiceSpeaker.NormalMaxDistance;
                 if (!IsWithinRange(msg.SpeakerNetId, _net.MyNetId, maxRange))
                     return;
 
@@ -455,12 +527,14 @@ namespace SailwindCoop.Sync
 
         private void ApplyWorkerConfig(CoopConfig cfg, bool inSession, bool allowPttInput, bool speakerUnderwater)
         {
+            bool appFocused = Application.isFocused;
             bool openMic = cfg.VoiceOpenMic.Value;
-            bool pttHeld = allowPttInput && cfg.PushToTalkKey.Value != KeyCode.None && Input.GetKey(cfg.PushToTalkKey.Value);
-            bool shoutHeld = allowPttInput && cfg.VoiceShoutKey.Value != KeyCode.None && Input.GetKey(cfg.VoiceShoutKey.Value);
+            bool keyInput = allowPttInput && appFocused;
+            bool pttHeld = keyInput && cfg.PushToTalkKey.Value != KeyCode.None && Input.GetKey(cfg.PushToTalkKey.Value);
+            bool shoutHeld = keyInput && cfg.VoiceShoutKey.Value != KeyCode.None && Input.GetKey(cfg.VoiceShoutKey.Value);
 
-            _worker.TransmitNetwork = inSession && cfg.VoiceEnabled.Value && !MicTestActive && CodecReady;
-            _worker.LoopbackEnabled = MicTestActive && CodecReady;
+            _worker.TransmitNetwork = inSession && appFocused && cfg.VoiceEnabled.Value && !MicTestActive && CodecReady;
+            _worker.LoopbackEnabled = MicTestActive && appFocused && CodecReady;
             _worker.PushToTalkMode = !openMic;
             _worker.PushToTalkHeld = pttHeld || shoutHeld;
             _worker.ShoutActive = shoutHeld;
@@ -468,6 +542,13 @@ namespace SailwindCoop.Sync
             _worker.NoiseSuppressionEnabled = cfg.VoiceNoiseSuppression.Value;
             _worker.MicGain = cfg.VoiceMicGain.Value;
             _worker.VadThreshold = cfg.VoiceVadThreshold.Value;
+
+            if (_wasAppFocused && !appFocused)
+            {
+                _worker.ResetTxCapture();
+                _worker.Wake();
+            }
+            _wasAppFocused = appFocused;
         }
 
         private bool IsDryOnUprightBoat()
@@ -678,6 +759,11 @@ namespace SailwindCoop.Sync
 
             int writePos = Microphone.GetPosition(_activeMicDevice);
             if (writePos < 0) return;
+            if (!Application.isFocused)
+            {
+                _micReadPos = writePos;
+                return;
+            }
 
             int avail = writePos - _micReadPos;
             if (avail < 0) avail += _clipSamples;
@@ -889,7 +975,8 @@ namespace SailwindCoop.Sync
                 bool hasPos = _players != null && _players.TryGetRemoteVoiceOrigin(netId, out worldPos);
                 bool hasRemoteReal = _players != null && _players.TryGetRemoteVoiceRealPos(netId, out remoteRealPos);
                 bool workerShout = (spk.Peer.LatestFlags & (byte)VoiceFlags.Shout) != 0;
-                bool shoutHold = _peerShoutUntil.TryGetValue(netId, out float shoutUntil) && now < shoutUntil;
+                bool activelyNormal = spk.Peer.BurstActive && !workerShout;
+                bool shoutHold = !activelyNormal && _peerShoutUntil.TryGetValue(netId, out float shoutUntil) && now < shoutUntil;
                 bool shout = workerShout || shoutHold;
                 float maxRange = shout ? VoiceSpeaker.ShoutMaxDistance : VoiceSpeaker.NormalMaxDistance;
                 bool inRange = hasPos && hasLocal && hasRemoteReal && (remoteRealPos - localRealPos).sqrMagnitude < maxRange * maxRange;
@@ -900,7 +987,16 @@ namespace SailwindCoop.Sync
 
                 spk.ApplyState(worldPos, hasPos, audible, forceShoutCurve: shout, volume: finalVol, listenerUnderwater: listenerUnderwater);
 
-                if (audible && spk.IsPlaying && spk.Peer.SpeakingLevel > 0.01f)
+                if (!enabled || prefs.Muted || finalVol <= 0.005f)
+                {
+                    _peerShoutUntil.Remove(netId);
+                    _peerLatestAudioSeq.Remove(netId);
+                }
+
+                if (!audible || spk.IsVirtualized)
+                    _speakingHoldUntil.Remove(netId);
+
+                if (audible && spk.IsPlaying && VoiceAvatarVisuals.NormalizeSpeakingLevel(spk.Peer.SpeakingLevel) > 0.04f)
                 {
                     _speakingHoldUntil[netId] = now + 0.18f;
                     activeCount++;

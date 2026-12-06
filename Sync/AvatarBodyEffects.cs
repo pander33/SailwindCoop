@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using Crest;
 using HarmonyLib;
+using SailwindCoop.Voice;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
@@ -22,6 +23,10 @@ namespace SailwindCoop.Sync
         private static Material _sharedSmokeMat;
         private static Texture2D _sharedSoftTex;
         private static Material _sharedDropMat;
+        private static Texture2D _sharedWaveTex;
+        private static Material _sharedWaveMat;
+        private static Texture2D _sharedBubbleTex;
+        private static Material _sharedBubbleMat;
         private static readonly List<AvatarBodyEffects> ActiveEyeOverrides = new List<AvatarBodyEffects>();
 
         private ParticleSystem _pipeExhale;
@@ -40,6 +45,8 @@ namespace SailwindCoop.Sync
         private float _wetFactor;
 
         private ParticleSystem _coldBreath;
+        private ParticleSystem _voiceWaves;
+        private ParticleSystem _voiceBubbles;
         private float _heatProbeAt;
         private bool _nearHeatSource;
 
@@ -90,17 +97,86 @@ namespace SailwindCoop.Sync
             _oarUntil = Mathf.Max(_oarUntil, Time.unscaledTime + durationSec);
         }
 
-        public void Tick(uint netId, Transform avatarRoot, Transform body, Transform head, Quaternion headWorldRot, Transform rightHand, Transform boat, float moveSpeed = 0f, bool lying = false)
+        public void Tick(
+            uint netId,
+            Transform avatarRoot,
+            Transform body,
+            Transform head,
+            Quaternion headWorldRot,
+            Transform rightHand,
+            Transform boat,
+            float moveSpeed = 0f,
+            bool lying = false,
+            float voiceEnvelope = 0f,
+            bool voiceShout = false,
+            bool voiceUnderwater = false,
+            int voiceWaveMode = VoiceAvatarVisuals.WavesAlways)
         {
             if (avatarRoot == null) return;
 
             int layer = avatarRoot.gameObject.layer;
             Transform simSpace = boat != null ? boat : Refs.shiftingWorld;
 
-            TickExhale(avatarRoot, head, headWorldRot, layer, simSpace);
+            TickExhale(avatarRoot, body, head, headWorldRot, layer, simSpace);
             TickPipeEmber(netId, avatarRoot, head, rightHand, layer);
             TickWetDrips(avatarRoot, body, head, layer, simSpace);
-            TickColdBreath(netId, avatarRoot, head, headWorldRot, layer, simSpace, moveSpeed, lying);
+
+            float chill = ComputeCurrentChillFactor(avatarRoot);
+            bool smoking = _inhaling || Time.unscaledTime < _exhaleUntil;
+            VoiceAvatarVisuals.ComputeMouthEffects(
+                voiceEnvelope,
+                voiceShout,
+                voiceUnderwater,
+                voiceWaveMode,
+                chill,
+                smoking,
+                lying,
+                out float waveRateHz,
+                out float waveScale,
+                out float bubbleRateHz,
+                out float speechBreathRateHz);
+
+            TickColdBreath(netId, avatarRoot, body, head, headWorldRot, layer, simSpace, moveSpeed, lying, chill, smoking, voiceUnderwater, speechBreathRateHz);
+            TickVoiceWaves(avatarRoot, body, head, headWorldRot, layer, simSpace, voiceEnvelope, voiceShout, waveRateHz, waveScale);
+            TickVoiceBubbles(avatarRoot, body, head, headWorldRot, layer, simSpace, voiceShout, bubbleRateHz);
+        }
+
+        internal static bool IsHoldingTwoHandedEyeItem(uint netId)
+        {
+            if (netId == 0) return false;
+            ShipItem held = ItemSync.Instance?.HeldItemOf(netId);
+            if (held == null || held.held != null) return false;
+            if (held is ShipItemQuadrant) return true;
+            if (held is ShipItemSpyglass spy) return spy.heldRotationOffset >= -10f;
+            return false;
+        }
+
+        private static void ComputeMouthPose(
+            Transform avatarRoot,
+            Transform body,
+            Transform head,
+            Quaternion headWorldRot,
+            out Vector3 mouthPos,
+            out Quaternion faceRot)
+        {
+            faceRot = (headWorldRot.x == 0f && headWorldRot.y == 0f && headWorldRot.z == 0f && headWorldRot.w == 0f)
+                ? avatarRoot.rotation
+                : headWorldRot;
+            if (head != null)
+            {
+                Vector3 offset = head.parent != avatarRoot
+                    ? new Vector3(0f, 0.015f, 0.13f)
+                    : new Vector3(0f, -0.05f, 0.16f);
+                mouthPos = head.position + faceRot * offset;
+            }
+            else if (body != null && body != avatarRoot)
+            {
+                mouthPos = body.position + avatarRoot.up * 1.48f + faceRot * new Vector3(0f, 0f, 0.14f);
+            }
+            else
+            {
+                mouthPos = avatarRoot.position + avatarRoot.up * 0.88f + faceRot * new Vector3(0f, 0f, 0.15f);
+            }
         }
 
         public void LateTickHeldItems(
@@ -159,7 +235,7 @@ namespace SailwindCoop.Sync
                 : headWorldRot;
             Vector3 eyePos = head != null
                 ? head.position + (head.parent != avatarRoot ? faceRot * new Vector3(0f, 0.07f, 0f) : Vector3.zero)
-                : (avatarRoot.position + avatarRoot.up * 1.48f);
+                : (avatarRoot.position + avatarRoot.up * 0.94f);
 
             if (held is ShipItemSpyglass spy)
             {
@@ -260,9 +336,13 @@ namespace SailwindCoop.Sync
             _wetDrips = null;
             DestroyObj(_coldBreath);
             _coldBreath = null;
+            DestroyObj(_voiceWaves);
+            _voiceWaves = null;
+            DestroyObj(_voiceBubbles);
+            _voiceBubbles = null;
         }
 
-        private void TickExhale(Transform avatarRoot, Transform head, Quaternion headWorldRot, int layer, Transform simSpace)
+        private void TickExhale(Transform avatarRoot, Transform body, Transform head, Quaternion headWorldRot, int layer, Transform simSpace)
         {
             if (_pipeExhale == null) return;
             if (_pipeExhale.gameObject.layer != layer)
@@ -273,25 +353,21 @@ namespace SailwindCoop.Sync
             {
                 var off = _pipeExhale.emission;
                 if (off.enabled) off.enabled = false;
-                if (!_pipeExhale.isPlaying) return;
+                if (!_pipeExhale.isPlaying && _pipeExhale.particleCount == 0) return;
                 if (_pipeExhale.particleCount == 0)
                 {
                     _pipeExhale.Stop(true, ParticleSystemStopBehavior.StopEmitting);
                     return;
                 }
+                UpdateSimulationSpace(_pipeExhale, simSpace);
+                return;
             }
 
-            Quaternion faceRot = (headWorldRot.x == 0f && headWorldRot.y == 0f && headWorldRot.z == 0f && headWorldRot.w == 0f)
-                ? avatarRoot.rotation
-                : headWorldRot;
-            Vector3 mouthPos = head != null
-                ? (head.position + faceRot * new Vector3(0f, -0.05f, 0.14f))
-                : (avatarRoot.position + avatarRoot.up * 0.32f + faceRot * new Vector3(0f, 0f, 0.16f));
+            ComputeMouthPose(avatarRoot, body, head, headWorldRot, out Vector3 mouthPos, out Quaternion faceRot);
             _pipeExhale.transform.position = mouthPos;
             _pipeExhale.transform.rotation = faceRot;
 
-            var main = _pipeExhale.main;
-            SetSimulationSpace(ref main, simSpace);
+            UpdateSimulationSpace(_pipeExhale, simSpace);
 
             var emission = _pipeExhale.emission;
             if (emission.enabled != emitting)
@@ -391,7 +467,7 @@ namespace SailwindCoop.Sync
         private void TickWetDrips(Transform avatarRoot, Transform body, Transform head, int layer, Transform simSpace)
         {
             bool active = _wetFactor > 0.01f;
-            if (!active && (_wetDrips == null || !_wetDrips.isPlaying)) return;
+            if (!active && (_wetDrips == null || (!_wetDrips.isPlaying && _wetDrips.particleCount == 0))) return;
             if (_wetDrips == null)
                 EnsureWetDripsSystem(avatarRoot, layer);
             if (_wetDrips == null) return;
@@ -408,6 +484,8 @@ namespace SailwindCoop.Sync
                     _wetDrips.Stop(true, ParticleSystemStopBehavior.StopEmitting);
                     return;
                 }
+                UpdateSimulationSpace(_wetDrips, simSpace);
+                return;
             }
 
             Vector3 low = body != null ? body.position : (avatarRoot.position - avatarRoot.up * 0.50f);
@@ -415,8 +493,7 @@ namespace SailwindCoop.Sync
             _wetDrips.transform.position = Vector3.Lerp(low, high, 0.55f);
             _wetDrips.transform.rotation = avatarRoot.rotation;
 
-            var main = _wetDrips.main;
-            SetSimulationSpace(ref main, simSpace);
+            UpdateSimulationSpace(_wetDrips, simSpace);
 
             var emission = _wetDrips.emission;
             if (emission.enabled != active)
@@ -428,7 +505,7 @@ namespace SailwindCoop.Sync
                 _wetDrips.Play();
         }
 
-        private void TickColdBreath(uint netId, Transform avatarRoot, Transform head, Quaternion headWorldRot, int layer, Transform simSpace, float moveSpeed, bool lying)
+        private float ComputeCurrentChillFactor(Transform avatarRoot)
         {
             float now = Time.unscaledTime;
             if (now >= _heatProbeAt)
@@ -442,13 +519,30 @@ namespace SailwindCoop.Sync
             try { if (Sun.sun != null) night = Sun.sun.GetNightLerp(); } catch { }
             try { if (FloatingOriginManager.instance != null) latZ = FloatingOriginManager.instance.GetGlobeCoords(avatarRoot).z; } catch { }
 
-            float chill = SitGeometry.ComputeColdBreathFactor(night, GameState.rainIntensity, latZ, _wetFactor, _nearHeatSource);
-            bool smoking = _inhaling || now < _exhaleUntil;
+            return SitGeometry.ComputeColdBreathFactor(night, GameState.rainIntensity, latZ, _wetFactor, _nearHeatSource);
+        }
+
+        private void TickColdBreath(
+            uint netId,
+            Transform avatarRoot,
+            Transform body,
+            Transform head,
+            Quaternion headWorldRot,
+            int layer,
+            Transform simSpace,
+            float moveSpeed,
+            bool lying,
+            float chill,
+            bool smoking,
+            bool voiceUnderwater,
+            float speechBreathRateHz)
+        {
             float period = moveSpeed > 1.5f ? 2.4f : 3.6f;
             float phase = (Time.time + (netId * 0.71f)) % period;
-            bool emitting = chill > 0.12f && !smoking && !lying && phase < 0.95f;
+            bool idleBreath = Time.timeScale > 0f && phase < 0.95f;
+            bool emitting = !voiceUnderwater && chill > 0.12f && !smoking && !lying && (idleBreath || speechBreathRateHz > 0.01f);
 
-            if (!emitting && (_coldBreath == null || !_coldBreath.isPlaying)) return;
+            if (!emitting && (_coldBreath == null || (!_coldBreath.isPlaying && _coldBreath.particleCount == 0))) return;
             if (_coldBreath == null)
                 EnsureColdBreathSystem(avatarRoot, layer);
             if (_coldBreath == null) return;
@@ -461,29 +555,134 @@ namespace SailwindCoop.Sync
                 var off = _coldBreath.emission;
                 if (off.enabled) off.enabled = false;
                 if (_coldBreath.particleCount == 0)
+                {
                     _coldBreath.Stop(true, ParticleSystemStopBehavior.StopEmitting);
+                    return;
+                }
+                UpdateSimulationSpace(_coldBreath, simSpace);
                 return;
             }
 
-            Quaternion faceRot = (headWorldRot.x == 0f && headWorldRot.y == 0f && headWorldRot.z == 0f && headWorldRot.w == 0f)
-                ? avatarRoot.rotation
-                : headWorldRot;
-            Vector3 mouthPos = head != null
-                ? (head.position + faceRot * new Vector3(0f, -0.05f, 0.14f))
-                : (avatarRoot.position + avatarRoot.up * 0.32f + faceRot * new Vector3(0f, 0f, 0.16f));
+            ComputeMouthPose(avatarRoot, body, head, headWorldRot, out Vector3 mouthPos, out Quaternion faceRot);
             _coldBreath.transform.position = mouthPos;
             _coldBreath.transform.rotation = faceRot;
 
+            UpdateSimulationSpace(_coldBreath, simSpace);
             var main = _coldBreath.main;
-            SetSimulationSpace(ref main, simSpace);
             main.startColor = new ParticleSystem.MinMaxGradient(new Color(0.88f, 0.93f, 0.98f, 0.10f + 0.12f * chill));
 
             var emission = _coldBreath.emission;
             if (!emission.enabled) emission.enabled = true;
-            emission.rateOverTime = new ParticleSystem.MinMaxCurve(8f * chill);
+            float rate = Mathf.Max(idleBreath ? 8f * chill : 0f, speechBreathRateHz);
+            emission.rateOverTime = new ParticleSystem.MinMaxCurve(rate);
 
             if (!_coldBreath.isPlaying && _coldBreath.gameObject.activeInHierarchy)
                 _coldBreath.Play();
+        }
+
+        private void TickVoiceWaves(
+            Transform avatarRoot,
+            Transform body,
+            Transform head,
+            Quaternion headWorldRot,
+            int layer,
+            Transform simSpace,
+            float voiceEnvelope,
+            bool voiceShout,
+            float waveRateHz,
+            float waveScale)
+        {
+            bool emitting = waveRateHz > 0.01f;
+            if (!emitting && (_voiceWaves == null || (!_voiceWaves.isPlaying && _voiceWaves.particleCount == 0)))
+                return;
+            if (_voiceWaves == null)
+                EnsureVoiceWavesSystem(avatarRoot, layer);
+            if (_voiceWaves == null) return;
+
+            if (_voiceWaves.gameObject.layer != layer)
+                _voiceWaves.gameObject.layer = layer;
+
+            if (!emitting)
+            {
+                var off = _voiceWaves.emission;
+                if (off.enabled) off.enabled = false;
+                if (_voiceWaves.particleCount == 0)
+                {
+                    _voiceWaves.Stop(true, ParticleSystemStopBehavior.StopEmitting);
+                    return;
+                }
+                UpdateSimulationSpace(_voiceWaves, simSpace);
+                return;
+            }
+
+            ComputeMouthPose(avatarRoot, body, head, headWorldRot, out Vector3 mouthPos, out Quaternion faceRot);
+            _voiceWaves.transform.position = mouthPos + faceRot * new Vector3(0f, 0f, 0.04f);
+            _voiceWaves.transform.rotation = faceRot;
+
+            UpdateSimulationSpace(_voiceWaves, simSpace);
+            var main = _voiceWaves.main;
+            main.startLifetime = voiceShout ? new ParticleSystem.MinMaxCurve(0.38f, 0.46f) : new ParticleSystem.MinMaxCurve(0.30f, 0.36f);
+            main.startSpeed = voiceShout ? new ParticleSystem.MinMaxCurve(0.65f, 0.82f) : new ParticleSystem.MinMaxCurve(0.36f, 0.46f);
+            main.startSize = new ParticleSystem.MinMaxCurve(0.042f * waveScale, 0.054f * waveScale);
+            main.startColor = new ParticleSystem.MinMaxGradient(voiceShout
+                ? new Color(1f, 0.96f, 0.88f, 0.22f + 0.18f * voiceEnvelope)
+                : new Color(0.92f, 0.96f, 1f, 0.12f + 0.13f * voiceEnvelope));
+
+            var emission = _voiceWaves.emission;
+            if (!emission.enabled) emission.enabled = true;
+            emission.rateOverTime = new ParticleSystem.MinMaxCurve(waveRateHz);
+
+            if (!_voiceWaves.isPlaying && _voiceWaves.gameObject.activeInHierarchy)
+                _voiceWaves.Play();
+        }
+
+        private void TickVoiceBubbles(
+            Transform avatarRoot,
+            Transform body,
+            Transform head,
+            Quaternion headWorldRot,
+            int layer,
+            Transform simSpace,
+            bool voiceShout,
+            float bubbleRateHz)
+        {
+            bool emitting = bubbleRateHz > 0.01f;
+            if (!emitting && (_voiceBubbles == null || (!_voiceBubbles.isPlaying && _voiceBubbles.particleCount == 0)))
+                return;
+            if (_voiceBubbles == null)
+                EnsureVoiceBubblesSystem(avatarRoot, layer);
+            if (_voiceBubbles == null) return;
+
+            if (_voiceBubbles.gameObject.layer != layer)
+                _voiceBubbles.gameObject.layer = layer;
+
+            if (!emitting)
+            {
+                var off = _voiceBubbles.emission;
+                if (off.enabled) off.enabled = false;
+                if (_voiceBubbles.particleCount == 0)
+                {
+                    _voiceBubbles.Stop(true, ParticleSystemStopBehavior.StopEmitting);
+                    return;
+                }
+                UpdateSimulationSpace(_voiceBubbles, simSpace);
+                return;
+            }
+
+            ComputeMouthPose(avatarRoot, body, head, headWorldRot, out Vector3 mouthPos, out Quaternion faceRot);
+            _voiceBubbles.transform.position = mouthPos + faceRot * new Vector3(0f, 0.01f, 0.03f);
+            _voiceBubbles.transform.rotation = faceRot;
+
+            UpdateSimulationSpace(_voiceBubbles, simSpace);
+            var main = _voiceBubbles.main;
+            main.startSize = voiceShout ? new ParticleSystem.MinMaxCurve(0.022f, 0.045f) : new ParticleSystem.MinMaxCurve(0.015f, 0.032f);
+
+            var emission = _voiceBubbles.emission;
+            if (!emission.enabled) emission.enabled = true;
+            emission.rateOverTime = new ParticleSystem.MinMaxCurve(bubbleRateHz);
+
+            if (!_voiceBubbles.isPlaying && _voiceBubbles.gameObject.activeInHierarchy)
+                _voiceBubbles.Play();
         }
 
         private static bool IsNearLitStove(Vector3 pos)
@@ -506,6 +705,141 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        private void EnsureVoiceWavesSystem(Transform avatarRoot, int layer)
+        {
+            if (_voiceWaves != null || avatarRoot == null) return;
+            try
+            {
+                var go = new GameObject("CoopVoiceWaves");
+                go.layer = layer;
+                go.transform.SetParent(avatarRoot, false);
+
+                _voiceWaves = go.AddComponent<ParticleSystem>();
+                var main = _voiceWaves.main;
+                main.playOnAwake = false;
+                main.loop = true;
+                main.useUnscaledTime = true;
+                main.duration = 1.0f;
+                main.startLifetime = new ParticleSystem.MinMaxCurve(0.30f, 0.36f);
+                main.startSpeed = new ParticleSystem.MinMaxCurve(0.36f, 0.46f);
+                main.startSize = new ParticleSystem.MinMaxCurve(0.042f, 0.054f);
+                main.startColor = new ParticleSystem.MinMaxGradient(new Color(0.92f, 0.96f, 1f, 0.22f));
+                main.gravityModifier = new ParticleSystem.MinMaxCurve(0f);
+                main.maxParticles = 16;
+
+                var emission = _voiceWaves.emission;
+                emission.enabled = false;
+                emission.rateOverTime = new ParticleSystem.MinMaxCurve(0f);
+
+                var shape = _voiceWaves.shape;
+                shape.enabled = true;
+                shape.shapeType = ParticleSystemShapeType.Cone;
+                shape.angle = 7f;
+                shape.radius = 0.01f;
+
+                var sizeOverLife = _voiceWaves.sizeOverLifetime;
+                sizeOverLife.enabled = true;
+                sizeOverLife.size = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(
+                    new Keyframe(0f, 1f),
+                    new Keyframe(1f, 3.3f)));
+
+                var colOverLife = _voiceWaves.colorOverLifetime;
+                colOverLife.enabled = true;
+                var grad = new Gradient();
+                grad.SetKeys(
+                    new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                    new[]
+                    {
+                        new GradientAlphaKey(0f, 0f),
+                        new GradientAlphaKey(0.90f, 0.18f),
+                        new GradientAlphaKey(0f, 1f),
+                    });
+                colOverLife.color = new ParticleSystem.MinMaxGradient(grad);
+
+                var renderer = go.GetComponent<ParticleSystemRenderer>();
+                if (renderer != null)
+                {
+                    renderer.renderMode = ParticleSystemRenderMode.Billboard;
+                    Material mat = CreateUnlitParticleMaterial(ref _sharedWaveMat, GetWaveTexture());
+                    if (mat != null) renderer.sharedMaterial = mat;
+                    renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    renderer.receiveShadows = false;
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[AvatarBodyEffects] EnsureVoiceWavesSystem failed: " + e.Message);
+                DestroyObj(_voiceWaves);
+                _voiceWaves = null;
+            }
+        }
+
+        private void EnsureVoiceBubblesSystem(Transform avatarRoot, int layer)
+        {
+            if (_voiceBubbles != null || avatarRoot == null) return;
+            try
+            {
+                var go = new GameObject("CoopVoiceBubbles");
+                go.layer = layer;
+                go.transform.SetParent(avatarRoot, false);
+
+                _voiceBubbles = go.AddComponent<ParticleSystem>();
+                var main = _voiceBubbles.main;
+                main.playOnAwake = false;
+                main.loop = true;
+                main.useUnscaledTime = true;
+                main.duration = 1.0f;
+                main.startLifetime = new ParticleSystem.MinMaxCurve(0.45f, 0.72f);
+                main.startSpeed = new ParticleSystem.MinMaxCurve(0.10f, 0.20f);
+                main.startSize = new ParticleSystem.MinMaxCurve(0.015f, 0.032f);
+                main.startColor = new ParticleSystem.MinMaxGradient(new Color(0.86f, 0.96f, 1f, 0.52f));
+                main.gravityModifier = new ParticleSystem.MinMaxCurve(-0.12f);
+                main.maxParticles = 28;
+
+                var emission = _voiceBubbles.emission;
+                emission.enabled = false;
+                emission.rateOverTime = new ParticleSystem.MinMaxCurve(0f);
+
+                var shape = _voiceBubbles.shape;
+                shape.enabled = true;
+                shape.shapeType = ParticleSystemShapeType.Sphere;
+                shape.radius = 0.02f;
+
+                var noise = _voiceBubbles.noise;
+                noise.enabled = true;
+                noise.strength = new ParticleSystem.MinMaxCurve(0.07f);
+                noise.frequency = 2.4f;
+
+                var colOverLife = _voiceBubbles.colorOverLifetime;
+                colOverLife.enabled = true;
+                var grad = new Gradient();
+                grad.SetKeys(
+                    new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+                    new[]
+                    {
+                        new GradientAlphaKey(0f, 0f),
+                        new GradientAlphaKey(0.90f, 0.12f),
+                        new GradientAlphaKey(0f, 1f),
+                    });
+                colOverLife.color = new ParticleSystem.MinMaxGradient(grad);
+
+                var renderer = go.GetComponent<ParticleSystemRenderer>();
+                if (renderer != null)
+                {
+                    Material mat = CreateUnlitParticleMaterial(ref _sharedBubbleMat, GetBubbleTexture());
+                    if (mat != null) renderer.sharedMaterial = mat;
+                    renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                    renderer.receiveShadows = false;
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[AvatarBodyEffects] EnsureVoiceBubblesSystem failed: " + e.Message);
+                DestroyObj(_voiceBubbles);
+                _voiceBubbles = null;
+            }
+        }
+
         private void EnsureColdBreathSystem(Transform avatarRoot, int layer)
         {
             if (_coldBreath != null || avatarRoot == null) return;
@@ -519,6 +853,7 @@ namespace SailwindCoop.Sync
                 var main = _coldBreath.main;
                 main.playOnAwake = false;
                 main.loop = true;
+                main.useUnscaledTime = true;
                 main.duration = 1.0f;
                 main.startLifetime = new ParticleSystem.MinMaxCurve(0.65f, 1.05f);
                 main.startSpeed = new ParticleSystem.MinMaxCurve(0.18f, 0.32f);
@@ -696,18 +1031,26 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void SetSimulationSpace(ref ParticleSystem.MainModule main, Transform simSpace)
+        private static void UpdateSimulationSpace(ParticleSystem ps, Transform simSpace)
         {
+            if (ps == null) return;
+            var main = ps.main;
             if (simSpace != null)
             {
-                if (main.simulationSpace != ParticleSystemSimulationSpace.Custom)
+                if (main.simulationSpace != ParticleSystemSimulationSpace.Custom || main.customSimulationSpace != simSpace)
+                {
+                    if (ps.particleCount > 0)
+                        ps.Clear(true);
                     main.simulationSpace = ParticleSystemSimulationSpace.Custom;
-                if (main.customSimulationSpace != simSpace)
                     main.customSimulationSpace = simSpace;
+                }
             }
             else if (main.simulationSpace != ParticleSystemSimulationSpace.World)
             {
+                if (ps.particleCount > 0)
+                    ps.Clear(true);
                 main.simulationSpace = ParticleSystemSimulationSpace.World;
+                main.customSimulationSpace = null;
             }
         }
 
@@ -747,6 +1090,106 @@ namespace SailwindCoop.Sync
             mat.color = Color.white;
             slot = mat;
             return slot;
+        }
+
+        private static Material CreateUnlitParticleMaterial(ref Material slot, Texture2D tex)
+        {
+            if (slot != null) return slot;
+            Shader shader = Shader.Find("Sprites/Default") ?? Shader.Find("Particles/Standard Unlit");
+            if (shader == null) return null;
+
+            var mat = new Material(shader)
+            {
+                hideFlags = HideFlags.HideAndDontSave,
+                mainTexture = tex,
+                color = Color.white,
+            };
+            if (string.Equals(shader.name, "Particles/Standard Unlit", StringComparison.Ordinal))
+            {
+                mat.SetFloat("_Mode", 2f);
+                mat.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                mat.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                mat.SetInt("_ZWrite", 0);
+                mat.EnableKeyword("_ALPHABLEND_ON");
+                mat.renderQueue = 3000;
+            }
+            slot = mat;
+            return slot;
+        }
+
+        private static Texture2D GetWaveTexture()
+        {
+            if (_sharedWaveTex != null) return _sharedWaveTex;
+            const int size = 64;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                hideFlags = HideFlags.HideAndDontSave,
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear,
+            };
+            float half = (size - 1) * 0.5f;
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                float dy = (y - half) / half;
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x - half) / half;
+                    float r = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = 0f;
+                    if (r < 0.96f)
+                    {
+                        float t = Mathf.Clamp01(1f - Mathf.Abs(r - 0.74f) / 0.13f);
+                        a = t * t * (3f - 2f * t);
+                    }
+                    pixels[y * size + x] = new Color(1f, 1f, 1f, a);
+                }
+            }
+            tex.SetPixels(pixels);
+            tex.Apply();
+            _sharedWaveTex = tex;
+            return tex;
+        }
+
+        private static Texture2D GetBubbleTexture()
+        {
+            if (_sharedBubbleTex != null) return _sharedBubbleTex;
+            const int size = 32;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                hideFlags = HideFlags.HideAndDontSave,
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear,
+            };
+            float half = (size - 1) * 0.5f;
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                float dy = (y - half) / half;
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x - half) / half;
+                    float r = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = 0f;
+                    if (r < 0.90f)
+                    {
+                        float body = 0.16f * Mathf.Clamp01((0.90f - r) / 0.04f);
+                        float rimT = Mathf.Clamp01(1f - Mathf.Abs(r - 0.80f) / 0.07f);
+                        float rim = 0.85f * rimT * rimT * (3f - 2f * rimT);
+                        float sdx = dx + 0.28f;
+                        float sdy = dy - 0.28f;
+                        float sr = Mathf.Sqrt(sdx * sdx + sdy * sdy);
+                        float specT = Mathf.Clamp01(1f - sr / 0.16f);
+                        float spec = 0.95f * specT * specT * (3f - 2f * specT);
+                        a = Mathf.Max(body, Mathf.Max(rim, spec));
+                    }
+                    pixels[y * size + x] = new Color(1f, 1f, 1f, a);
+                }
+            }
+            tex.SetPixels(pixels);
+            tex.Apply();
+            _sharedBubbleTex = tex;
+            return tex;
         }
 
         private static Texture2D GetSoftTexture()

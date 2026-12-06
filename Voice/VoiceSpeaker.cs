@@ -104,7 +104,7 @@ namespace SailwindCoop.Voice
                 _go.transform.position = worldPos;
 
             bool hasQueuedAudio = Peer.PlaybackRing.AvailableToRead > 0;
-            bool shout = (Peer.LatestFlags & (byte)VoiceFlags.Shout) != 0 || forceShoutCurve || (IsShoutActive && hasQueuedAudio);
+            bool shout = (Peer.LatestFlags & (byte)VoiceFlags.Shout) != 0 || forceShoutCurve || (IsShoutActive && !Peer.BurstActive && hasQueuedAudio);
             if (!IsLoopback && shout != IsShoutActive)
             {
                 IsShoutActive = shout;
@@ -357,7 +357,7 @@ namespace SailwindCoop.Voice
                     _underwaterLpf.Reset();
                 }
 
-                int maxLagSamples = Math.Max(4800, (int)(rate * 0.16f));
+                int maxLagSamples = Math.Max(1024, (int)(rate * 0.16f));
                 if (_peer.PlaybackRing.TrimTo(maxLagSamples) > 0)
                     _fracPos = 0f;
 

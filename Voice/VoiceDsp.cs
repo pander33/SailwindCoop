@@ -40,6 +40,8 @@ namespace SailwindCoop.Voice
             return r;
         }
 
+        public int RawReadIndex => Volatile.Read(ref _readIdx);
+
         public int AvailableToRead
         {
             get

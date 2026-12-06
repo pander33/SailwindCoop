@@ -163,6 +163,7 @@ namespace SailwindCoop
         public readonly ConfigEntry<string> VoiceInputDevice;
         public readonly ConfigEntry<float> VoiceMicGain;
         public readonly ConfigEntry<float> VoiceVadThreshold;
+        public readonly ConfigEntry<int> VoiceVisualMode;
         public readonly ConfigEntry<KeyCode> PushToTalkKey;
         public readonly ConfigEntry<KeyCode> VoiceShoutKey;
         public readonly ConfigEntry<KeyCode> SitKey;
@@ -264,6 +265,9 @@ namespace SailwindCoop
             VoiceVadThreshold = c.Bind("Voice", "VoiceVadThreshold", 0.45f,
                 new ConfigDescription("Speech detection sensitivity in open-mic mode (0.1 to 0.9).",
                     new AcceptableValueRange<float>(0.1f, 0.9f)));
+            VoiceVisualMode = c.Bind("Voice", "VoiceVisualMode", 2,
+                new ConfigDescription("Mouth sound-wave effect on speaking crewmates: 0 = Off (natural head/hand/breath motion only), 1 = Shout only, 2 = Always.",
+                    new AcceptableValueRange<int>(0, 2)));
             PushToTalkKey = c.Bind("Voice", "PushToTalkKey", KeyCode.V, "Hold key to transmit voice chat when push-to-talk mode is selected.");
             VoiceShoutKey = c.Bind("Voice", "VoiceShoutKey", KeyCode.None, "Optional key to transmit at extended shouting range.");
             SitKey = c.Bind("Coop", "SitKey", KeyCode.None, "Optional shortcut key to sit down or stand up (also available in the gesture wheel).");

@@ -477,6 +477,247 @@ namespace SailwindCoop.RuntimeSmoke
                 assert(transientStore.IsMuted("netid-77") && !File.Exists(transientOnlyPath),
                     "Set on transient netid-* key flushed file to disk");
             });
+
+            test("VoiceAvatarVisuals: normalizes speaking level, rejects NaN/Inf, and smooths envelope attack/release", () =>
+            {
+                assert(VoiceAvatarVisuals.NormalizeSpeakingLevel(float.NaN) == 0f, "NaN should normalize to 0");
+                assert(VoiceAvatarVisuals.NormalizeSpeakingLevel(float.PositiveInfinity) == 0f, "+Inf should normalize to 0");
+                assert(VoiceAvatarVisuals.NormalizeSpeakingLevel(-0.5f) == 0f, "negative input should normalize to 0");
+                assert(VoiceAvatarVisuals.NormalizeSpeakingLevel(0.02f) == 0f, "noise floor should normalize to 0");
+                float mid = VoiceAvatarVisuals.NormalizeSpeakingLevel(0.285f);
+                assert(Math.Abs(mid - 0.5f) < 1e-3f, "expected 0.5 midpoint, got " + mid);
+                assert(VoiceAvatarVisuals.NormalizeSpeakingLevel(0.95f) == 1f, "loud speech should clamp to 1");
+
+                float env = VoiceAvatarVisuals.StepEnvelope(0f, 1f, 0.04f);
+                assert(env > 0.50f && env < 1f, "expected fast attack > 0.5, got " + env);
+                float released = VoiceAvatarVisuals.StepEnvelope(1f, 0f, 0.04f);
+                assert((1f - released) < env, "expected slower release than attack (attack=" + env + ", decay=" + (1f - released) + ")");
+
+                float tail = 0.01f;
+                for (int i = 0; i < 40 && tail > 0f; i++)
+                    tail = VoiceAvatarVisuals.StepEnvelope(tail, 0f, 0.05f);
+                assert(tail == 0f, "envelope release should snap to exact zero cleanly, got " + tail);
+                assert(VoiceAvatarVisuals.StepEnvelope(float.NaN, float.PositiveInfinity, float.NaN) == 0f, "NaN/Inf envelope inputs must sanitize to 0");
+            });
+
+            test("VoiceAvatarVisuals: head micro-nods stay bounded and zero at rest", () =>
+            {
+                VoiceAvatarVisuals.ComputeHeadMotion(0.01f, true, 1.2f, 0.5f, out float p0, out float r0, out float y0);
+                assert(p0 == 0f && r0 == 0f && y0 == 0f, "quiet avatar should have zero head motion");
+                VoiceAvatarVisuals.ComputeHeadMotion(float.NaN, false, 1f, 0f, out p0, out r0, out y0);
+                assert(p0 == 0f && r0 == 0f && y0 == 0f, "NaN envelope should produce zero head motion");
+                VoiceAvatarVisuals.ComputeHeadMotion(float.PositiveInfinity, false, 1f, 0f, out p0, out r0, out y0);
+                assert(p0 == 0f && r0 == 0f && y0 == 0f, "+Inf envelope should produce zero head motion");
+
+                float minP = float.MaxValue, maxP = float.MinValue;
+                for (int i = 0; i < 20; i++)
+                {
+                    float t = i * 0.07f;
+                    VoiceAvatarVisuals.ComputeHeadMotion(0.8f, false, t, 0.4f, out float pn, out float rn, out float yn);
+                    assert(pn >= -2.2f && pn <= 2.7f && Math.Abs(rn) <= 1.35f && Math.Abs(yn) <= 0.85f,
+                        "normal head motion out of bounds: " + pn + "/" + rn + "/" + yn);
+                    VoiceAvatarVisuals.ComputeHeadMotion(0.8f, true, t, 0.4f, out float ps, out float rs, out float ys);
+                    assert(ps >= -2.6f && ps <= 3.5f && Math.Abs(rs) <= 1.85f && Math.Abs(ys) <= 1.25f,
+                        "shout head motion out of bounds: " + ps + "/" + rs + "/" + ys);
+                    if (ps < minP) minP = ps;
+                    if (ps > maxP) maxP = ps;
+                }
+                assert(maxP - minP > 1.5f, "head motion did not oscillate naturally over time");
+            });
+
+            test("VoiceAvatarVisuals: shout hand hold bridges short pauses and selects a free hand", () =>
+            {
+                float silentHold = VoiceAvatarVisuals.StepShoutCupHold(0f, true, 0.01f, 0.02f);
+                assert(silentHold == 0f, "holding shout in silence from rest must stay 0, got " + silentHold);
+
+                float hold = VoiceAvatarVisuals.StepShoutCupHold(0f, true, 0.4f, 0.02f);
+                assert(Math.Abs(hold - 0.45f) < 1e-4f, "expected 0.45s hold on shout speech");
+                hold = VoiceAvatarVisuals.StepShoutCupHold(hold, true, 0.01f, 0.20f);
+                hold = VoiceAvatarVisuals.StepShoutCupHold(hold, true, 0.01f, 0.10f);
+                assert(hold > 0.10f, "expected shout cup hold to bridge 0.30s inter-word pause, got " + hold);
+
+                float drop = VoiceAvatarVisuals.StepShoutCupHold(hold, false, 0.5f, 0.05f);
+                assert(drop <= 0.071f, "stopping shout key must clamp remaining hold fast, got " + drop);
+                drop = VoiceAvatarVisuals.StepShoutCupHold(drop, false, 0.5f, 0.10f);
+                assert(drop == 0f, "hold should reach zero quickly after shout ends");
+
+                assert(VoiceAvatarVisuals.TryGetShoutCupHand(true, false, false, false, false, false, false, 15f,
+                    out bool r1, out float x1, out float y1, out float z1) && r1 && x1 < 0f && y1 > 0.2f && z1 > 0.2f,
+                    "both hands free should pick right hand beside mouth");
+                assert(VoiceAvatarVisuals.TryGetShoutCupHand(true, false, false, false, false, true, false, float.NaN,
+                    out bool r2, out float x2, out float y2, out _) && !r2 && x2 < 0f && !float.IsNaN(y2),
+                    "busy right hand should fall back to free left hand and sanitize NaN pitch");
+                assert(!VoiceAvatarVisuals.TryGetShoutCupHand(true, false, false, false, false, true, true, 0f, out _, out _, out _, out _),
+                    "both hands busy must suppress shout cup hand");
+                assert(!VoiceAvatarVisuals.TryGetShoutCupHand(true, true, false, false, false, false, false, 0f, out _, out _, out _, out _),
+                    "lying must suppress shout cup hand");
+                assert(!VoiceAvatarVisuals.TryGetShoutCupHand(true, false, true, false, false, false, false, 0f, out _, out _, out _, out _),
+                    "chartNav must suppress shout cup hand");
+                assert(!VoiceAvatarVisuals.TryGetShoutCupHand(true, false, false, true, false, false, false, 0f, out _, out _, out _, out _),
+                    "emoteActive must suppress shout cup hand");
+                assert(!VoiceAvatarVisuals.TryGetShoutCupHand(true, false, false, false, true, false, false, 0f, out _, out _, out _, out _),
+                    "two-handed eye item must suppress shout cup hand");
+                assert(!VoiceAvatarVisuals.TryGetShoutCupHand(false, false, false, false, false, false, false, 0f, out _, out _, out _, out _),
+                    "inactive shoutCup must return false");
+            });
+
+            test("VoiceAvatarVisuals: mouth effects obey wave mode, underwater bubbles, and cold speech vapor", () =>
+            {
+                VoiceAvatarVisuals.ComputeMouthEffects(0.6f, false, false, VoiceAvatarVisuals.WavesAlways, 0f, false, false,
+                    out float nRate, out float nScale, out float nBub, out float nBreath);
+                assert(nRate > 2f && nScale > 0.9f && nBub == 0f && nBreath == 0f, "Always mode above water normal failed");
+
+                VoiceAvatarVisuals.ComputeMouthEffects(0.6f, true, false, VoiceAvatarVisuals.WavesAlways, 0f, false, false,
+                    out float sRate, out float sScale, out _, out _);
+                assert(sRate > nRate && sScale > nScale, "shout waves should be stronger/faster than normal speech");
+
+                VoiceAvatarVisuals.ComputeMouthEffects(0.6f, false, false, VoiceAvatarVisuals.WavesShoutOnly, 0f, false, false,
+                    out float soNormalRate, out _, out _, out _);
+                VoiceAvatarVisuals.ComputeMouthEffects(0.6f, true, false, VoiceAvatarVisuals.WavesShoutOnly, 0f, false, false,
+                    out float soShoutRate, out _, out _, out _);
+                assert(soNormalRate == 0f && soShoutRate > 0f, "ShoutOnly should emit only on shout");
+
+                VoiceAvatarVisuals.ComputeMouthEffects(0.8f, true, false, VoiceAvatarVisuals.WavesOff, 0f, false, false,
+                    out float offRate, out _, out _, out _);
+                assert(offRate == 0f, "WavesOff must never emit waves");
+
+                VoiceAvatarVisuals.ComputeMouthEffects(0.7f, true, true, VoiceAvatarVisuals.WavesAlways, 0.9f, false, false,
+                    out float uwWave, out _, out float uwBubShout, out float uwBreath);
+                VoiceAvatarVisuals.ComputeMouthEffects(0.7f, false, true, VoiceAvatarVisuals.WavesAlways, 0.9f, false, false,
+                    out _, out _, out float uwBubNorm, out _);
+                assert(uwWave == 0f && uwBreath == 0f && uwBubShout > uwBubNorm && uwBubNorm > 0f,
+                    "underwater speech must suppress waves/cold breath and emit rising bubbles");
+
+                VoiceAvatarVisuals.ComputeMouthEffects(0.7f, false, false, VoiceAvatarVisuals.WavesOff, 0.7f, false, false,
+                    out _, out _, out _, out float coldBreath);
+                VoiceAvatarVisuals.ComputeMouthEffects(0.7f, false, false, VoiceAvatarVisuals.WavesOff, 0.7f, true, false,
+                    out _, out _, out _, out float smokingBreath);
+                VoiceAvatarVisuals.ComputeMouthEffects(0.7f, false, false, VoiceAvatarVisuals.WavesOff, 0.1f, false, false,
+                    out _, out _, out _, out float warmBreath);
+                assert(coldBreath > 0f && smokingBreath == 0f && warmBreath == 0f,
+                    "cold speech vapor mismatch (cold=" + coldBreath + ", smoking=" + smokingBreath + ", warm=" + warmBreath + ")");
+
+                VoiceAvatarVisuals.ComputeMouthEffects(0.03f, true, true, VoiceAvatarVisuals.WavesAlways, 0.9f, false, false,
+                    out float silW, out _, out float silBub, out float silBreath);
+                assert(silW == 0f && silBub == 0f && silBreath == 0f, "below-threshold envelope must not emit particles");
+
+                VoiceAvatarVisuals.ComputeMouthEffects(float.NaN, true, false, VoiceAvatarVisuals.WavesAlways, float.NaN, false, false,
+                    out float nanW, out _, out float nanBub, out float nanBreath);
+                assert(nanW == 0f && nanBub == 0f && nanBreath == 0f, "NaN inputs to ComputeMouthEffects must produce zero emission");
+
+                VoiceAvatarVisuals.ComputeMouthEffects(0.8f, false, false, VoiceAvatarVisuals.WavesAlways, 0.9f, false, true,
+                    out _, out _, out _, out float lyingBreath);
+                assert(lyingBreath == 0f, "lying must suppress cold speech vapor");
+            });
+
+            test("VoiceAvatarVisuals: AdvanceState clears shout on normal speech, preserves underwater tail, and resets when muted", () =>
+            {
+                // 1) Shout -> continuous normal speech: ShoutOnly waves & cupped hand must drop promptly without latching.
+                var st = default(VoiceAvatarVisuals.VoiceVisualState);
+                for (int i = 0; i < 4; i++)
+                {
+                    VoiceAvatarVisuals.AdvanceState(ref st, true, 0.6f, true, false, 0.02f, out bool vs, out bool vu);
+                    assert(vs && !vu && st.ShoutCupHold > 0.4f, "expected shout visuals active");
+                }
+                VoiceAvatarVisuals.AdvanceState(ref st, true, 0.6f, false, false, 0.02f, out bool vsNorm, out _);
+                assert(!vsNorm, "continuing with normal speech must clear visualShout immediately");
+                VoiceAvatarVisuals.ComputeMouthEffects(st.Envelope, vsNorm, false, VoiceAvatarVisuals.WavesShoutOnly, 0f, false, false,
+                    out float shoutOnlyRate, out _, out _, out _);
+                assert(shoutOnlyRate == 0f, "ShoutOnly mode must stop wave emission on switch to normal speech");
+                assert(st.ShoutCupHold <= 0.12f, "ShoutCupHold must clamp <= 0.12s when shout clears, got " + st.ShoutCupHold);
+                for (int i = 0; i < 6; i++)
+                    VoiceAvatarVisuals.AdvanceState(ref st, true, 0.6f, false, false, 0.025f, out _, out _);
+                assert(st.ShoutCupHold == 0f, "ShoutCupHold must finish dropping within 0.15s of normal speech, got " + st.ShoutCupHold);
+
+                // 2) Underwater utterance -> _speakingHoldUntil silence tail: rawUnderwater drops with LatestFlags=0 while level==0.
+                var uw = default(VoiceAvatarVisuals.VoiceVisualState);
+                for (int i = 0; i < 4; i++)
+                    VoiceAvatarVisuals.AdvanceState(ref uw, true, 0.7f, false, true, 0.02f, out _, out _);
+                for (int i = 0; i < 15; i++)
+                {
+                    VoiceAvatarVisuals.AdvanceState(ref uw, true, 0f, false, false, 0.02f, out _, out bool tailUw);
+                    if (uw.Envelope > 0.001f)
+                    {
+                        assert(tailUw, "underwater latch dropped before envelope decayed at step " + i + " (env=" + uw.Envelope + ")");
+                        VoiceAvatarVisuals.ComputeMouthEffects(uw.Envelope, false, tailUw, VoiceAvatarVisuals.WavesAlways, 0.9f, false, false,
+                            out float tailWave, out _, out _, out float tailCold);
+                        assert(tailWave == 0f && tailCold == 0f, "underwater tail leaked air waves or cold breath");
+                    }
+                }
+                for (int i = 0; i < 40 && uw.Envelope > 0f; i++)
+                    VoiceAvatarVisuals.AdvanceState(ref uw, true, 0f, false, false, 0.03f, out _, out _);
+                assert(uw.Envelope == 0f && !uw.LatchUnderwater && !uw.LatchShout, "latch failed to clear after decay");
+
+                // 3) Mute / voice disabled resets state immediately.
+                VoiceAvatarVisuals.AdvanceState(ref st, false, 0.8f, true, true, 0.02f, out bool mShout, out bool mUw);
+                assert(st.Envelope == 0f && st.ShoutCupHold == 0f && !mShout && !mUw && !st.LatchShout && !st.LatchUnderwater,
+                    "voiceAllowed=false must immediately zero all visual state");
+            });
+
+            test("CoopSettingsLogic: clamps, cycles, and formats voice visual modes", () =>
+            {
+                assert(CoopSettingsLogic.ClampVoiceWavesMode(-5) == CoopSettingsLogic.VoiceWavesOff, "Clamp low failed");
+                assert(CoopSettingsLogic.ClampVoiceWavesMode(1) == CoopSettingsLogic.VoiceWavesShoutOnly, "Clamp mid failed");
+                assert(CoopSettingsLogic.ClampVoiceWavesMode(99) == CoopSettingsLogic.VoiceWavesAlways, "Clamp high failed");
+                assert(CoopSettingsLogic.CycleVoiceWavesMode(2, 1) == 0, "Cycle forward wrap failed");
+                assert(CoopSettingsLogic.CycleVoiceWavesMode(0, -1) == 2, "Cycle backward wrap failed");
+                assert(CoopSettingsLogic.CycleVoiceWavesMode(1, 1) == 2, "Cycle mid->high failed");
+                assert(CoopSettingsLogic.FormatVoiceWavesMode(0) == "Off", "Format Off failed");
+                assert(CoopSettingsLogic.FormatVoiceWavesMode(1) == "Shout only", "Format Shout only failed");
+                assert(CoopSettingsLogic.FormatVoiceWavesMode(2) == "Always", "Format Always failed");
+            });
+
+            test("VoiceAvatarVisuals: Pass 2 regressions (inter-word shout pause, yaw cupping, sequence expiry)", () =>
+            {
+                // 1) Inter-word shout pause (~360 ms) with normalizedLevel=0 but rawShout=true keeps ShoutCupHold bridging and refreshes on word 2.
+                var cup = default(VoiceAvatarVisuals.VoiceVisualState);
+                for (int i = 0; i < 4; i++)
+                    VoiceAvatarVisuals.AdvanceState(ref cup, true, 0.6f, true, false, 0.02f, out _, out _);
+                assert(cup.ShoutCupHold >= 0.44f, "expected 0.45s shout hold after word 1");
+                for (int i = 0; i < 18; i++)
+                {
+                    VoiceAvatarVisuals.AdvanceState(ref cup, true, 0f, true, false, 0.02f, out _, out _);
+                    assert(cup.ShoutCupHold > 0.08f, "ShoutCupHold dropped prematurely at pause step " + i + " (hold=" + cup.ShoutCupHold + ")");
+                }
+                VoiceAvatarVisuals.AdvanceState(ref cup, true, 0.55f, true, false, 0.02f, out _, out _);
+                assert(Math.Abs(cup.ShoutCupHold - 0.45f) < 1e-4f, "word 2 failed to refresh ShoutCupHold to 0.45s");
+
+                // 2) Yaw-aware shout cup targeting tracks turned head and stays within arm reach.
+                assert(VoiceAvatarVisuals.TryGetShoutCupHand(true, false, false, false, false, false, false, 0f,
+                    out bool r0, out float x0, out _, out float z0, lookYawDeg: 0f)
+                    && r0 && Math.Abs(x0 + 0.18f) < 1e-4f && Math.Abs(z0 - 0.32f) < 1e-4f,
+                    "yaw=0 regression failed");
+                assert(VoiceAvatarVisuals.TryGetShoutCupHand(true, false, false, false, false, false, false, 0f,
+                    out bool rPos, out float xPos, out float yPos, out float zPos, lookYawDeg: 60f)
+                    && rPos && xPos > 0f && zPos < 0.20f
+                    && Math.Sqrt(xPos * xPos + yPos * yPos + zPos * zPos) < 0.85f,
+                    "yaw=+60 right-hand cupping mismatch: " + xPos + "/" + yPos + "/" + zPos);
+                assert(VoiceAvatarVisuals.TryGetShoutCupHand(true, false, false, false, false, false, false, 0f,
+                    out bool rNeg, out float xNeg, out float yNeg, out float zNeg, lookYawDeg: -60f)
+                    && rNeg && xNeg < -0.40f
+                    && Math.Sqrt(xNeg * xNeg + yNeg * yNeg + zNeg * zNeg) < 0.85f,
+                    "yaw=-60 right-hand cross-body cupping mismatch: " + xNeg + "/" + yNeg + "/" + zNeg);
+                assert(VoiceAvatarVisuals.TryGetShoutCupHand(true, false, false, false, false, true, false, 0f,
+                    out bool lPos, out float lxPos, out float lyPos, out float lzPos, lookYawDeg: 60f)
+                    && !lPos && lxPos < -0.40f
+                    && Math.Sqrt(lxPos * lxPos + lyPos * lyPos + lzPos * lzPos) < 0.85f,
+                    "yaw=+60 left-hand fallback mismatch: " + lxPos + "/" + lyPos + "/" + lzPos);
+                assert(VoiceAvatarVisuals.TryGetShoutCupHand(true, false, false, false, false, false, false, 0f,
+                    out _, out float nx, out float ny, out float nz, lookYawDeg: float.NaN)
+                    && !float.IsNaN(nx) && !float.IsNaN(ny) && !float.IsNaN(nz),
+                    "NaN lookYawDeg must sanitize cleanly");
+                assert(VoiceAvatarVisuals.TryGetShoutCupHand(true, false, false, false, false, false, false, 0f,
+                    out _, out float ix, out float iy, out float iz, lookYawDeg: float.PositiveInfinity)
+                    && !float.IsInfinity(ix) && !float.IsInfinity(iy) && !float.IsInfinity(iz),
+                    "+Inf lookYawDeg must sanitize cleanly");
+
+                // 3) Audio sequence tracking handles ushort wraparound, rejects short-window stale packets, and expires on >1s silence.
+                assert(VoiceAvatarVisuals.IsAudioSeqNewest(false, 0, 0f, 123, 1f), "first seq must be newest");
+                assert(VoiceAvatarVisuals.IsAudioSeqNewest(true, 65535, 10f, 0, 10.02f), "ushort wraparound 65535->0 must be newest");
+                assert(!VoiceAvatarVisuals.IsAudioSeqNewest(true, 100, 10f, 98, 10.05f), "stale seq within 1s must be rejected");
+                assert(VoiceAvatarVisuals.IsAudioSeqNewest(true, 100, 10f, 45100, 900f),
+                    "seq in opposite half after >1s silence must reset instead of wedging");
+            });
         }
 
         private static void RunWorkerRoundTrip(Action<bool, string> assert, bool useFallbackGate)
@@ -884,6 +1125,175 @@ namespace SailwindCoop.RuntimeSmoke
                 worker.StepOnceForTest(20);
                 assert(!worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _),
                     "Ending MicTest without _wasNetworkBurst emitted spurious network EndOfBurst");
+
+                // Inactive PTT, Mic Off / unfocused (TransmitNetwork=false), and undrained PlaybackRing (AudioListener.volume=0) checks.
+                worker.LoopbackEnabled = false;
+                worker.ClearRemotePeers(keepLoopback: false);
+                worker.ResetTxCapture();
+                worker.StepOnceForTest(25);
+                while (worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _)) { }
+
+                worker.TransmitNetwork = true;
+                worker.PushToTalkMode = true;
+                worker.PushToTalkHeld = false;
+                worker.ShoutActive = false;
+                for (int i = 0; i < 10; i++)
+                {
+                    worker.PushMicrophoneSamples(speech, speech.Length, 1);
+                    worker.StepOnceForTest(20);
+                    assert(!worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _),
+                        "Inactive PTT must never emit outbound voice packets");
+                }
+
+                worker.PushToTalkMode = false;
+                worker.NoiseSuppressionEnabled = false;
+                worker.VadThreshold = 0.20f;
+                worker.TransmitNetwork = false;
+                for (int i = 0; i < 10; i++)
+                {
+                    worker.PushMicrophoneSamples(speech, speech.Length, 1);
+                    worker.StepOnceForTest(20);
+                    assert(!worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _),
+                        "Mic Off / unfocused (TransmitNetwork=false) must never emit outbound voice packets");
+                }
+
+                VoicePeerAudio mutedOutPeer = worker.GetOrCreatePeerAudio(7);
+                mutedOutPeer.PlaybackEnabled = 1;
+                worker.TransmitNetwork = true;
+                worker.PushToTalkMode = true;
+                worker.PushToTalkHeld = true;
+                worker.ShoutActive = true;
+                for (int i = 0; i < 6; i++)
+                {
+                    worker.PushMicrophoneSamples(speech, speech.Length, 1);
+                    worker.StepOnceForTest(20);
+                    while (worker.TryDequeueOutbound(ref seq, out byte txFlags, pktBuf, out int txLen))
+                        worker.EnqueueInbound(7, (ushort)seq, txFlags, pktBuf, txLen);
+                }
+                for (int i = 0; i < 3; i++)
+                    worker.StepOnceForTest(20);
+                assert(mutedOutPeer.SpeakingLevel > 0.1f && mutedOutPeer.PlaybackRing.AvailableToRead > 0,
+                    "Expected decoded speech level and buffered audio before PTT release (lvl=" + mutedOutPeer.SpeakingLevel + ")");
+
+                worker.ShoutActive = false;
+                worker.PushToTalkHeld = false;
+                worker.PushMicrophoneSamples(silence, silence.Length, 1);
+                worker.StepOnceForTest(20);
+                while (worker.TryDequeueOutbound(ref seq, out byte endTxFlags, pktBuf, out int endTxLen))
+                    worker.EnqueueInbound(7, (ushort)seq, endTxFlags, pktBuf, endTxLen);
+                for (int i = 0; i < 5; i++)
+                    worker.StepOnceForTest(20);
+                worker.StepOnceForTest(220);
+                assert(mutedOutPeer.SpeakingLevel == 0f && mutedOutPeer.LatestFlags == 0 &&
+                       !mutedOutPeer.BurstActive && mutedOutPeer.PlaybackRing.AvailableToRead == 0,
+                    "Stale SpeakingLevel/LatestFlags lingered on undrained PlaybackRing (lvl=" + mutedOutPeer.SpeakingLevel +
+                    ", flags=" + mutedOutPeer.LatestFlags + ", avail=" + mutedOutPeer.PlaybackRing.AvailableToRead + ")");
+
+                // Active consumer playout past 200 ms must NOT be prematurely cleared by ringStalled.
+                mutedOutPeer.PlaybackRing.ClearDirect();
+                worker.PushToTalkMode = true;
+                worker.PushToTalkHeld = true;
+                worker.ShoutActive = false;
+                for (int i = 0; i < 10; i++)
+                {
+                    worker.PushMicrophoneSamples(speech, speech.Length, 1);
+                    worker.StepOnceForTest(20);
+                    while (worker.TryDequeueOutbound(ref seq, out byte f10, pktBuf, out int l10))
+                        worker.EnqueueInbound(7, (ushort)seq, f10, pktBuf, l10);
+                }
+                worker.PushToTalkHeld = false;
+                worker.PushMicrophoneSamples(silence, silence.Length, 1);
+                worker.StepOnceForTest(20);
+                while (worker.TryDequeueOutbound(ref seq, out byte fEnd, pktBuf, out int lEnd))
+                    worker.EnqueueInbound(7, (ushort)seq, fEnd, pktBuf, lEnd);
+                for (int i = 0; i < 5; i++)
+                    worker.StepOnceForTest(20);
+                var readScratch = new float[256];
+                for (int i = 0; i < 11; i++)
+                {
+                    mutedOutPeer.PlaybackRing.Read(readScratch, 0, readScratch.Length);
+                    worker.StepOnceForTest(20);
+                }
+                assert(mutedOutPeer.PlaybackRing.AvailableToRead > 0,
+                    "ringStalled cleared PlaybackRing while consumer was actively draining past 200 ms");
+                worker.StepOnceForTest(220);
+                assert(mutedOutPeer.PlaybackRing.AvailableToRead == 0 && mutedOutPeer.SpeakingLevel == 0f,
+                    "ringStalled failed to clear PlaybackRing after consumer stopped");
+
+                // Silent PTT/Shout hold in -34 dBFS room noise (Fallback gate ON and NoiseSuppression OFF) settles below visual threshold.
+                var roomNoise = new float[VoiceNative.FrameSamples];
+                for (int i = 0; i < roomNoise.Length; i++)
+                    roomNoise[i] = 0.02828f * (float)Math.Sin(2.0 * Math.PI * 310.0 * i / 48000.0);
+                bool prevFallback = VoiceNative.ForceFallbackGate;
+                float prevVad = worker.VadThreshold;
+                try
+                {
+                    VoiceNative.ForceFallbackGate = true;
+                    worker.VadThreshold = 0.45f;
+                    worker.ResetTxCapture();
+                    worker.StepOnceForTest(25);
+                    while (worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _)) { }
+
+                    worker.TransmitNetwork = true;
+                    worker.PushToTalkMode = true;
+                    worker.PushToTalkHeld = true;
+                    worker.ShoutActive = true;
+                    worker.NoiseSuppressionEnabled = true;
+                    for (int i = 0; i < 20; i++)
+                    {
+                        worker.PushMicrophoneSamples(roomNoise, roomNoise.Length, 1);
+                        worker.StepOnceForTest(20);
+                        while (worker.TryDequeueOutbound(ref seq, out byte fn1, pktBuf, out int ln1))
+                            worker.EnqueueInbound(7, (ushort)seq, fn1, pktBuf, ln1);
+                    }
+                    float normGateNoise = VoiceAvatarVisuals.NormalizeSpeakingLevel(mutedOutPeer.SpeakingLevel);
+                    assert(normGateNoise <= 0.04f,
+                        "Silent PTT in room noise with fallback gate triggered visual level (" + normGateNoise + ")");
+
+                    worker.NoiseSuppressionEnabled = false;
+                    for (int i = 0; i < 24; i++)
+                    {
+                        worker.PushMicrophoneSamples(roomNoise, roomNoise.Length, 1);
+                        worker.StepOnceForTest(20);
+                        while (worker.TryDequeueOutbound(ref seq, out byte fn2, pktBuf, out int ln2))
+                            worker.EnqueueInbound(7, (ushort)seq, fn2, pktBuf, ln2);
+                    }
+                    float normOffNoise = VoiceAvatarVisuals.NormalizeSpeakingLevel(mutedOutPeer.SpeakingLevel);
+                    assert(normOffNoise <= 0.04f,
+                        "Silent PTT in room noise with NoiseSuppression OFF triggered visual level (" + normOffNoise + ")");
+                }
+                finally
+                {
+                    VoiceNative.ForceFallbackGate = prevFallback;
+                    worker.VadThreshold = prevVad;
+                }
+
+                // Focus loss / TransmitNetwork=false clears partial _txAccum speech so refocus in silence emits 0 packets.
+                worker.PushToTalkHeld = false;
+                worker.ShoutActive = false;
+                worker.ResetTxCapture();
+                worker.StepOnceForTest(25);
+                while (worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _)) { }
+                worker.PushToTalkMode = false;
+                worker.NoiseSuppressionEnabled = false;
+                worker.VadThreshold = 0.20f;
+                worker.TransmitNetwork = true;
+                var partialSpeech = new float[750];
+                Array.Copy(speech, partialSpeech, partialSpeech.Length);
+                worker.PushMicrophoneSamples(partialSpeech, partialSpeech.Length, 1);
+                worker.StepOnceForTest(20);
+                worker.TransmitNetwork = false;
+                worker.StepOnceForTest(20);
+                assert(worker.LastInputLevel == 0f && worker.LastVadProb == 0f,
+                    "Pipeline deactivation did not clear LastInputLevel/LastVadProb");
+                while (worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _)) { }
+                worker.TransmitNetwork = true;
+                var partialSilence = new float[300];
+                worker.PushMicrophoneSamples(partialSilence, partialSilence.Length, 1);
+                worker.StepOnceForTest(20);
+                assert(!worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _),
+                    "Stale partial _txAccum speech leaked a phantom packet after TransmitNetwork toggled back on");
+                worker.PushToTalkMode = true;
 
                 // Rapid peer churn + ClearRemotePeers(keepLoopback).
                 worker.GetOrCreatePeerAudio(VoiceWorker.LoopbackNetId);

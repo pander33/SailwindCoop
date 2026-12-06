@@ -4,6 +4,7 @@ using System.Reflection;
 using SailwindCoop.Avatar;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
+using SailwindCoop.Voice;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
@@ -80,6 +81,7 @@ namespace SailwindCoop.Sync
             public SitGeometry.LeanMode LeanMode;
             public float Drunk;
             public readonly AvatarBodyEffects BodyEffects = new AvatarBodyEffects();
+            public VoiceAvatarVisuals.VoiceVisualState VoiceVisual;
             public AvatarSitDriver SitDriver;
             public Vector3 LastSampleVel;
             public float CheersAt = -99f;
@@ -138,6 +140,9 @@ namespace SailwindCoop.Sync
             public float TargetYaw;
             public float TargetDrunk;
             public float TargetChartLean;
+            public float VoicePitch;
+            public float VoiceRoll;
+            public float VoiceYaw;
             public float PhaseOffset;
 
             private bool _ready;
@@ -147,6 +152,26 @@ namespace SailwindCoop.Sync
             public void CaptureBase()
             {
                 _ready = Spine != null || Chest != null || Neck != null || Head != null;
+            }
+
+            public bool TryResolveHumanoid(Animator animator)
+            {
+                if (animator == null || !animator.isHuman) return false;
+                bool added = false;
+                try
+                {
+                    if (Head == null) { Head = animator.GetBoneTransform(HumanBodyBones.Head); added |= Head != null; }
+                    if (Neck == null) { Neck = animator.GetBoneTransform(HumanBodyBones.Neck); added |= Neck != null; }
+                    if (Spine == null) { Spine = animator.GetBoneTransform(HumanBodyBones.Spine); added |= Spine != null; }
+                    if (Chest == null)
+                    {
+                        Chest = animator.GetBoneTransform(HumanBodyBones.Chest) ?? animator.GetBoneTransform(HumanBodyBones.UpperChest);
+                        added |= Chest != null;
+                    }
+                }
+                catch { }
+                if (added) CaptureBase();
+                return added;
             }
 
             internal static void ComputeDrunkSway(float drunk, float phaseOffset, out float roll, out float pitch, out float yaw)
@@ -168,7 +193,7 @@ namespace SailwindCoop.Sync
             {
                 if (!_ready) return;
 
-                float dt = Mathf.Max(Time.deltaTime, 1e-4f);
+                float dt = Mathf.Max(Time.deltaTime > 0f ? Time.deltaTime : Mathf.Min(Time.unscaledDeltaTime, 0.1f), 1e-4f);
                 _drunk = Mathf.Lerp(_drunk, TargetDrunk, 1f - Mathf.Exp(-4f * dt));
                 _chartLean = Mathf.Lerp(_chartLean, TargetChartLean, 1f - Mathf.Exp(-8f * dt));
 
@@ -211,6 +236,26 @@ namespace SailwindCoop.Sync
                 if (Spine != null) Spine.localRotation = Spine.localRotation * Quaternion.Euler(-pitch * 0.25f, 0f, 0f);
                 if (Chest != null) Chest.localRotation = Chest.localRotation * Quaternion.Euler(-pitch * 0.35f, 0f, 0f);
                 if (Neck != null) Neck.localRotation = Neck.localRotation * Quaternion.Euler(-pitch * 0.20f, 0f, 0f);
+
+                if (Mathf.Abs(VoicePitch) > 0.01f || Mathf.Abs(VoiceRoll) > 0.01f || Mathf.Abs(VoiceYaw) > 0.01f)
+                {
+                    Quaternion voiceYawRot = Mathf.Abs(yaw) > 0.1f ? Quaternion.AngleAxis(yaw, root.up) : Quaternion.identity;
+                    Vector3 voiceRight = voiceYawRot * root.right;
+                    Vector3 voiceFwd = voiceYawRot * root.forward;
+                    float headShare = Neck != null && Head != null ? 0.65f : 1f;
+                    if (Neck != null)
+                    {
+                        float neckShare = Head != null ? 0.35f : 1f;
+                        Neck.Rotate(voiceRight, VoicePitch * neckShare, Space.World);
+                        Neck.Rotate(root.up, VoiceYaw * neckShare, Space.World);
+                    }
+                    if (Head != null)
+                    {
+                        Head.Rotate(voiceRight, VoicePitch * headShare, Space.World);
+                        Head.Rotate(root.up, VoiceYaw * headShare, Space.World);
+                        Head.Rotate(voiceFwd, VoiceRoll, Space.World);
+                    }
+                }
             }
         }
 
@@ -243,6 +288,30 @@ namespace SailwindCoop.Sync
             private float _leanBack;
             private float _leanRail;
             private float _sitDropLocal = 0.78f;
+
+            public bool BonesResolved => _resolved;
+
+            internal void CollectRigBones(List<Transform> list)
+            {
+                if (!_resolved || list == null) return;
+                AddUniqueBone(list, _spine);
+                AddUniqueBone(list, _legL);
+                AddUniqueBone(list, _legR);
+                AddUniqueBone(list, _kneeL);
+                AddUniqueBone(list, _kneeR);
+                AddUniqueBone(list, _footL);
+                AddUniqueBone(list, _footR);
+                AddUniqueBone(list, _armL);
+                AddUniqueBone(list, _armR);
+                AddUniqueBone(list, _elbowL);
+                AddUniqueBone(list, _elbowR);
+            }
+
+            private static void AddUniqueBone(List<Transform> list, Transform t)
+            {
+                if (t != null && !list.Contains(t))
+                    list.Add(t);
+            }
 
             public float SitOffsetY => -_sitDropLocal * Mathf.SmoothStep(0f, 1f, _sit)
                                        - 0.04f * Mathf.SmoothStep(0f, 1f, _leanBack)
@@ -375,7 +444,7 @@ namespace SailwindCoop.Sync
                 if (foot != null && Mathf.Abs(footPitch) > 0.01f) foot.Rotate(axis, footPitch, Space.World);
             }
 
-            private bool EnsureBones()
+            internal bool EnsureBones()
             {
                 if (_resolved) return true;
                 if (_retries >= 30) return false;
@@ -513,6 +582,9 @@ namespace SailwindCoop.Sync
             public float TargetTurn;
             public float TargetPitch;
             public float TargetYaw;
+            public float VoicePitch;
+            public float VoiceRoll;
+            public float VoiceYaw;
             public bool Ready { get; private set; }
 
             private float _speed;
@@ -577,15 +649,16 @@ namespace SailwindCoop.Sync
                 const float BreatheHz = 0.22f;     // вдохов в секунду
 
                 float dt = Mathf.Max(Time.deltaTime, 1e-4f);
+                float poseDt = Mathf.Max(Time.deltaTime > 0f ? Time.deltaTime : Mathf.Min(Time.unscaledDeltaTime, 0.1f), 1e-4f);
                 _speed = Mathf.Lerp(_speed, TargetSpeedMps, 1f - Mathf.Exp(-8f * dt));
-                float poseBlend = 1f - Mathf.Exp(-10f * dt);
+                float poseBlend = 1f - Mathf.Exp(-10f * poseDt);
                 _crouch = Mathf.Lerp(_crouch, TargetCrouch, poseBlend);
                 _sit = Mathf.Lerp(_sit, TargetSit, poseBlend);
                 _sitLedge = Mathf.Lerp(_sitLedge, TargetSitLedge, poseBlend);
                 _leanBack = Mathf.Lerp(_leanBack, TargetLeanBack, poseBlend);
                 _leanRail = Mathf.Lerp(_leanRail, TargetLeanRail, poseBlend);
                 _chartLean = Mathf.Lerp(_chartLean, TargetChartLean, poseBlend);
-                _drunk = Mathf.Lerp(_drunk, TargetDrunk, 1f - Mathf.Exp(-4f * dt));
+                _drunk = Mathf.Lerp(_drunk, TargetDrunk, 1f - Mathf.Exp(-4f * poseDt));
                 _turn = Mathf.Lerp(_turn, TargetTurn, poseBlend);
                 _pitch = Mathf.Lerp(_pitch, TargetPitch, poseBlend);
                 _yaw = Mathf.Lerp(_yaw, TargetYaw, poseBlend);
@@ -671,6 +744,26 @@ namespace SailwindCoop.Sync
                     _head.Rotate(transform.right, -_pitch * 0.4f - (inheritsLean && !inheritsCorrection ? 15f * crouchEff : 0f), Space.World);
                     _head.Rotate(transform.up, _yaw * 0.4f, Space.World);
                     if (Mathf.Abs(swayRoll) > 0.01f) _head.Rotate(transform.forward, -swayRoll * 0.25f, Space.World);
+                }
+                if (Mathf.Abs(VoicePitch) > 0.01f || Mathf.Abs(VoiceRoll) > 0.01f || Mathf.Abs(VoiceYaw) > 0.01f)
+                {
+                    float totalHeadYaw = _turn * 8f + _yaw + swayYaw;
+                    Quaternion voiceYawRot = Mathf.Abs(totalHeadYaw) > 0.1f ? Quaternion.AngleAxis(totalHeadYaw, transform.up) : Quaternion.identity;
+                    Vector3 voiceRight = voiceYawRot * transform.right;
+                    Vector3 voiceFwd = voiceYawRot * transform.forward;
+                    if (_neck != null)
+                    {
+                        float neckShare = _head != null ? 0.35f : 1f;
+                        _neck.Rotate(voiceRight, VoicePitch * neckShare, Space.World);
+                        _neck.Rotate(transform.up, VoiceYaw * neckShare, Space.World);
+                    }
+                    if (_head != null)
+                    {
+                        float headShare = _neck != null ? 0.65f : 1f;
+                        _head.Rotate(voiceRight, VoicePitch * headShare, Space.World);
+                        _head.Rotate(transform.up, VoiceYaw * headShare, Space.World);
+                        _head.Rotate(voiceFwd, VoiceRoll, Space.World);
+                    }
                 }
             }
 
@@ -812,6 +905,25 @@ namespace SailwindCoop.Sync
             public Transform IkRoot;
             public Animator IkAnimator;
             public int IkRetryFrames;
+            public int PoseRetryFrames;
+
+            private static readonly List<Transform> _animCollectScratch = new List<Transform>(16);
+            private Transform[] _animBones;
+            private Quaternion[] _animPreRots;
+            private bool _hasAnimPreRots;
+            private bool _hadSitResolved;
+            private bool _hadIkResolved;
+
+            private void Update()
+            {
+                if (!_hasAnimPreRots || _animBones == null) return;
+                for (int i = 0; i < _animBones.Length; i++)
+                {
+                    if (_animBones[i] != null)
+                        _animBones[i].localRotation = _animPreRots[i];
+                }
+                _hasAnimPreRots = false;
+            }
 
             private void LateUpdate()
             {
@@ -821,10 +933,24 @@ namespace SailwindCoop.Sync
                     Ik = AvatarArmIk.TryCreate(IkRoot, transform, IkAnimator);
                     if (Ik != null)
                     {
-                        Ik.RestoreBind = IkAnimator == null;
+                        Ik.RestoreBind = IkAnimator == null && Pose == null;
                         Plugin.Logger.LogInfo("[PlayerSync] Arm bones found after animator init: arms=" + ArmsText(Ik));
                     }
                 }
+                if (Pose != null && PoseRetryFrames > 0)
+                {
+                    PoseRetryFrames--;
+                    if (Pose.TryResolveHumanoid(IkAnimator))
+                    {
+                        if (HeadTransform == null && Pose.Head != null)
+                            HeadTransform = Pose.Head;
+                        _animBones = null;
+                        if (Pose.Head != null && Pose.Neck != null && Pose.Spine != null)
+                            PoseRetryFrames = 0;
+                    }
+                }
+                if (IkAnimator != null || Pose != null)
+                    CaptureAnimPreRots();
                 if (Offset != null) Offset.Step();
                 if (Loco != null) Loco.Step();
                 if (Sit != null) Sit.Step();
@@ -835,6 +961,52 @@ namespace SailwindCoop.Sync
                     BodyEffects.LateTickHeldItems(NetId, root, HeadTransform, HeadWorldRot, Ik, Lying, EmoteActive);
                 }
                 if (Ik != null) Ik.Solve();
+            }
+
+            private void CaptureAnimPreRots()
+            {
+                if (Sit != null && !Sit.BonesResolved)
+                    Sit.EnsureBones();
+                bool sitReady = Sit != null && Sit.BonesResolved;
+                bool ikReady = Ik != null;
+                if (_animBones == null || sitReady != _hadSitResolved || ikReady != _hadIkResolved)
+                {
+                    _animCollectScratch.Clear();
+                    if (Pose != null)
+                    {
+                        AddRigBone(Pose.Spine);
+                        AddRigBone(Pose.Chest);
+                        AddRigBone(Pose.Neck);
+                        AddRigBone(Pose.Head);
+                    }
+                    if (Sit != null)
+                        Sit.CollectRigBones(_animCollectScratch);
+                    if (Ik != null)
+                    {
+                        AddRigBone(Ik.RightUpper);
+                        AddRigBone(Ik.RightForearm);
+                        AddRigBone(Ik.LeftUpper);
+                        AddRigBone(Ik.LeftForearm);
+                    }
+                    _animBones = _animCollectScratch.ToArray();
+                    _animPreRots = new Quaternion[_animBones.Length];
+                    _animCollectScratch.Clear();
+                    _hadSitResolved = sitReady;
+                    _hadIkResolved = ikReady;
+                }
+
+                for (int i = 0; i < _animBones.Length; i++)
+                {
+                    if (_animBones[i] != null)
+                        _animPreRots[i] = _animBones[i].localRotation;
+                }
+                _hasAnimPreRots = _animBones.Length > 0;
+            }
+
+            private static void AddRigBone(Transform t)
+            {
+                if (t != null && !_animCollectScratch.Contains(t))
+                    _animCollectScratch.Add(t);
             }
         }
 
@@ -1315,9 +1487,7 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogInfo("[PlayerSync] AvatarChange NetId=" + netId + " -> '" + key +
                                       "' (recreating avatar)");
                 // Tear down the old avatar; the next PlayerState will rebuild from the new bundle.
-                existing.ActionAudio.StopAll();
-                existing.BodyEffects.Clear();
-                Object.Destroy(existing.Go);
+                DestroyRemoteAvatarGo(existing);
                 _remotes.Remove(netId);
             }
             else
@@ -1512,24 +1682,27 @@ namespace SailwindCoop.Sync
             Vector3 pos;
             Quaternion rot;
             Quaternion headRot;
-            Camera renderCamera = PickRenderCamera();
-            Transform head = renderCamera != null ? renderCamera.transform : pl;
+            bool detachedCam = false;
+            try { detachedCam = BoatCamera.on || FreeCamCompat.IsFreeCameraOn || FreeCamCompat.IsPhotoModeOpen; }
+            catch { }
+            Camera renderCamera = detachedCam ? null : PickRenderCamera();
             Quaternion bodyWorldRot = sitting && PlayerSit.Instance.TryGetBodyWorldRotation(boat, out Quaternion sitWorldRot)
                 ? sitWorldRot
                 : pl.rotation;
+            Quaternion lookWorldRot = renderCamera != null ? renderCamera.transform.rotation : bodyWorldRot;
             if (boat != null)
             {
                 frame = CoordFrame.Boat;
                 pos = boat.InverseTransformPoint(pl.position);
                 rot = Quaternion.Inverse(boat.rotation) * bodyWorldRot;
-                headRot = Quaternion.Inverse(boat.rotation) * head.rotation;
+                headRot = Quaternion.Inverse(boat.rotation) * lookWorldRot;
             }
             else
             {
                 frame = CoordFrame.World;
                 pos = CoordSpace.LocalToReal(pl.position);
                 rot = bodyWorldRot;
-                headRot = head.rotation;
+                headRot = lookWorldRot;
             }
 
             // Velocity in the same frame (reset when the frame or the hull changes).
@@ -2196,11 +2369,23 @@ namespace SailwindCoop.Sync
                 if (_remotes.TryGetValue(netId, out var a))
                 {
                     Plugin.Logger.LogInfo("[PlayerSync] NPC template captured — rebuilding avatar NetId=" + netId);
-                    a.ActionAudio.StopAll();
-                    a.BodyEffects.Clear();
-                    if (a.Go != null) Object.Destroy(a.Go);
+                    DestroyRemoteAvatarGo(a);
                     _remotes.Remove(netId);
                 }
+            }
+        }
+
+        private static void DestroyRemoteAvatarGo(RemoteAvatar a)
+        {
+            if (a == null) return;
+            a.ActionAudio.StopAll();
+            a.BodyEffects.Clear();
+            if (a.Rig != null) a.Rig.BodyEffects = null;
+            if (a.Go != null)
+            {
+                a.Go.SetActive(false);
+                Object.Destroy(a.Go);
+                a.Go = null;
             }
         }
 
@@ -2218,9 +2403,7 @@ namespace SailwindCoop.Sync
         {
             if (_remotes.TryGetValue(netId, out var a))
             {
-                a.ActionAudio.StopAll();
-                a.BodyEffects.Clear();
-                if (a.Go != null) Object.Destroy(a.Go);
+                DestroyRemoteAvatarGo(a);
                 _remotes.Remove(netId);
             }
             _remoteAvatarFile.Remove(netId);
@@ -2248,9 +2431,7 @@ namespace SailwindCoop.Sync
             BoatAuthority.Instance?.Clear();
             foreach (var a in _remotes.Values)
             {
-                a.ActionAudio.StopAll();
-                a.BodyEffects.Clear();
-                if (a.Go != null) Object.Destroy(a.Go);
+                DestroyRemoteAvatarGo(a);
             }
             _gone.Clear();
             _remotes.Clear();
@@ -2612,6 +2793,8 @@ namespace SailwindCoop.Sync
         private void ApplyAvatarPolish(RemoteAvatar a)
         {
             if (a.Go == null) return;
+            if (a.Head == null && a.PoseDriver != null && a.PoseDriver.Head != null)
+                a.Head = a.PoseDriver.Head;
 
             // Лежащий в койке лежит прямо: без шага, приседа, наклона взгляда и рук.
             bool lying = (a.Hands & PlayerStateMsg.Lying) != 0;
@@ -2657,6 +2840,48 @@ namespace SailwindCoop.Sync
                 }
             }
 
+            float rawVoiceLevel = 0f;
+            bool voiceShout = false;
+            bool voiceUnderwater = false;
+            VoiceSync voice = CoopBehaviour.Instance?.Voice;
+            bool voiceAllowed = !lying && voice != null && voice.IsPeerAudibleEnabled(a.NetId);
+            bool hasVoice = voiceAllowed && voice.TryGetPeerVoiceVisual(a.NetId, out rawVoiceLevel, out voiceShout, out voiceUnderwater);
+            float voiceDt = Mathf.Clamp(Time.unscaledDeltaTime, 1e-4f, 0.25f);
+            VoiceAvatarVisuals.AdvanceState(
+                ref a.VoiceVisual,
+                voiceAllowed,
+                hasVoice ? rawVoiceLevel : 0f,
+                voiceShout,
+                hasVoice && voiceUnderwater,
+                voiceDt,
+                out bool visualShout,
+                out bool visualUnderwater);
+
+            float voicePitch = 0f, voiceRoll = 0f, voiceYaw = 0f;
+            if (!lying && a.VoiceVisual.Envelope > 0.015f)
+            {
+                VoiceAvatarVisuals.ComputeHeadMotion(
+                    a.VoiceVisual.Envelope, visualShout, Time.unscaledTime, (a.NetId * 1.37f) % 6.283f,
+                    out voicePitch, out voiceRoll, out voiceYaw);
+            }
+
+            if (!chartNav && a.HeadDrivenByAnimator)
+            {
+                if (lying)
+                {
+                    effectiveHeadRot = a.Go.transform.rotation;
+                }
+                else
+                {
+                    float clampedHeadPitch = Mathf.Clamp(LookPitch(a), -35f, 45f);
+                    float maxHeadYaw = a.NpcLoco != null ? (a.Sitting ? 75f : 60f) : (a.Sitting ? 75f : 0f);
+                    float clampedHeadYaw = maxHeadYaw > 0f ? Mathf.Clamp(LookYaw(a), -maxHeadYaw, maxHeadYaw) : 0f;
+                    effectiveHeadRot = a.Go.transform.rotation *
+                        Quaternion.Euler(0f, clampedHeadYaw, 0f) *
+                        Quaternion.Euler(-clampedHeadPitch + voicePitch, voiceYaw, voiceRoll);
+                }
+            }
+
             ApplyAnimatorParams(a);
             ApplyLookPitch(a);
             if (a.PoseDriver != null)
@@ -2673,6 +2898,9 @@ namespace SailwindCoop.Sync
                 }
                 a.PoseDriver.TargetChartLean = chartNav ? 1f : 0f;
                 a.PoseDriver.TargetDrunk = lying ? 0f : a.Drunk;
+                a.PoseDriver.VoicePitch = voicePitch;
+                a.PoseDriver.VoiceRoll = voiceRoll;
+                a.PoseDriver.VoiceYaw = voiceYaw;
             }
             ApplyVisualOffset(a);
             if (a.SitDriver != null)
@@ -2685,9 +2913,22 @@ namespace SailwindCoop.Sync
             a.Steps.Tick(a.Go.transform, a.Hands, silent ? 0f : a.NpcTargetSpeedMps, a.LastSampleVel.y, Time.deltaTime, a.ActionAudio);
             a.ActionAudio.Tick(a.Go.transform);
             a.BodyEffects.SetWetFactor(a.Steps.WetFactor);
-            a.BodyEffects.Tick(a.NetId, a.Go.transform, a.Body, a.Head, effectiveHeadRot, a.Rig != null && a.Rig.Ik != null ? a.Rig.Ik.RightHand : null, a.RenderedPose?.Boat, silent ? 0f : a.NpcTargetSpeedMps, lying);
-
             if (a.NpcFitPending) FitNpcBody(a);
+            a.BodyEffects.Tick(
+                a.NetId,
+                a.Go.transform,
+                a.Body,
+                a.Head,
+                effectiveHeadRot,
+                a.Rig != null && a.Rig.Ik != null ? a.Rig.Ik.RightHand : null,
+                a.RenderedPose?.Boat,
+                silent ? 0f : a.NpcTargetSpeedMps,
+                lying,
+                a.VoiceVisual.Envelope,
+                visualShout,
+                visualUnderwater,
+                CoopSettingsLogic.ClampVoiceWavesMode(Plugin.Cfg.VoiceVisualMode.Value));
+
             if (a.NpcLoco != null)
             {
                 bool pureSitNpc = !lying && a.Sitting && a.LeanMode == SitGeometry.LeanMode.None;
@@ -2707,11 +2948,13 @@ namespace SailwindCoop.Sync
                 }
                 else
                 {
-                    Vector3 localLook = Quaternion.Inverse(a.Go.transform.rotation) * (a.HeadWorldRot * Vector3.forward);
                     float maxYaw = a.Sitting ? 75f : 60f;
-                    a.NpcLoco.TargetPitch = lying ? 0f : Mathf.Clamp(Mathf.Asin(Mathf.Clamp(localLook.y, -1f, 1f)) * Mathf.Rad2Deg, -35f, 45f);
-                    a.NpcLoco.TargetYaw = lying ? 0f : Mathf.Clamp(Mathf.Atan2(localLook.x, localLook.z) * Mathf.Rad2Deg, -maxYaw, maxYaw);
+                    a.NpcLoco.TargetPitch = lying ? 0f : Mathf.Clamp(LookPitch(a), -35f, 45f);
+                    a.NpcLoco.TargetYaw = lying ? 0f : Mathf.Clamp(LookYaw(a), -maxYaw, maxYaw);
                 }
+                a.NpcLoco.VoicePitch = voicePitch;
+                a.NpcLoco.VoiceRoll = voiceRoll;
+                a.NpcLoco.VoiceYaw = voiceYaw;
             }
 
             bool emoteTookHand = false;
@@ -2732,15 +2975,48 @@ namespace SailwindCoop.Sync
                     if (pose.Left) { left = leftEmote = true; leftTarget = pose.LeftArm; }
                 }
                 emoteTookHand = rightEmote || leftEmote;
+                bool rightRelative = rightEmote, leftRelative = leftEmote;
 
                 if (chartNav)
                 {
                     if (!rightEmote) { right = true; rightTarget = a.Go.transform.InverseTransformPoint(navRightW); }
                     if (!leftEmote) { left = true; leftTarget = a.Go.transform.InverseTransformPoint(navLeftW); }
                 }
+                else
+                {
+                    float cupYaw = a.NpcLoco != null
+                        ? a.NpcLoco.TargetYaw
+                        : (a.PoseDriver != null ? a.PoseDriver.TargetYaw : Mathf.Clamp(LookYaw(a), -75f, 75f));
+                    if (VoiceAvatarVisuals.TryGetShoutCupHand(
+                        a.VoiceVisual.ShoutCupHold > 0.001f,
+                        lying,
+                        chartNav,
+                        emoteTookHand,
+                        AvatarBodyEffects.IsHoldingTwoHandedEyeItem(a.NetId),
+                        right,
+                        left,
+                        LookPitch(a),
+                        out bool cupRight,
+                        out float cx,
+                        out float cy,
+                        out float cz,
+                        cupYaw))
+                    {
+                        if (cupRight)
+                        {
+                            right = rightRelative = true;
+                            rightTarget = new Vector3(cx, cy, cz);
+                        }
+                        else
+                        {
+                            left = leftRelative = true;
+                            leftTarget = new Vector3(cx, cy, cz);
+                        }
+                    }
+                }
 
-                ik.SetTarget(true, right, rightTarget, rightEmote);
-                ik.SetTarget(false, left, leftTarget, leftEmote);
+                ik.SetTarget(true, right, rightTarget, rightRelative);
+                ik.SetTarget(false, left, leftTarget, leftRelative);
                 ShowCoin(a, ik, rightEmote && a.Emote == EmoteId.Offer);
             }
 
@@ -2757,7 +3033,10 @@ namespace SailwindCoop.Sync
             if (a.Head != null && !a.HeadDrivenByAnimator && !lying)
             {
                 Quaternion localHead = Quaternion.Inverse(a.Go.transform.rotation) * effectiveHeadRot;
-                float headBlend = 1f - Mathf.Pow(0.65f, Time.deltaTime * 60f);
+                if (Mathf.Abs(voicePitch) > 0.01f || Mathf.Abs(voiceYaw) > 0.01f || Mathf.Abs(voiceRoll) > 0.01f)
+                    localHead = localHead * Quaternion.Euler(voicePitch, voiceYaw, voiceRoll);
+                float headDt = Mathf.Max(Time.unscaledDeltaTime, 1e-4f);
+                float headBlend = 1f - Mathf.Pow(0.65f, headDt * 60f);
                 a.Head.localRotation = Quaternion.Slerp(a.Head.localRotation, localHead, headBlend);
             }
 
@@ -3079,12 +3358,23 @@ namespace SailwindCoop.Sync
                                       ", IsCrouching=" + hasIsCrouching);
             }
 
-            Transform head = FindChildRecursive(model.transform, "Head");
-            if (head == null) head = FindChildRecursive(model.transform, "Neck");
-            Transform spine = FindChildRecursive(model.transform, "Spine");
-            Transform chest = FindChildRecursive(model.transform, "Spine1");
-            if (chest == null) chest = FindChildRecursive(model.transform, "Chest");
-            Transform neck = FindChildRecursive(model.transform, "Neck");
+            Transform head = null, spine = null, chest = null, neck = null;
+            if (animator != null && animator.isHuman)
+            {
+                try
+                {
+                    head = animator.GetBoneTransform(HumanBodyBones.Head);
+                    neck = animator.GetBoneTransform(HumanBodyBones.Neck);
+                    spine = animator.GetBoneTransform(HumanBodyBones.Spine);
+                    chest = animator.GetBoneTransform(HumanBodyBones.Chest);
+                    if (chest == null) chest = animator.GetBoneTransform(HumanBodyBones.UpperChest);
+                }
+                catch { }
+            }
+            if (head == null) head = FindFirstChild(model.transform, "Head", "mixamorig:Head", "Neck", "mixamorig:Neck");
+            if (neck == null) neck = FindFirstChild(model.transform, "Neck", "mixamorig:Neck");
+            if (spine == null) spine = FindFirstChild(model.transform, "Spine", "Spine_01", "mixamorig:Spine");
+            if (chest == null) chest = FindFirstChild(model.transform, "Spine1", "Chest", "Spine_02", "mixamorig:Spine1", "mixamorig:Spine2");
             var pose = model.AddComponent<AvatarPoseDriver>();
             pose.Spine = spine;
             pose.Chest = chest;
@@ -3099,7 +3389,7 @@ namespace SailwindCoop.Sync
             offsetDriver.SitDriver = sitDriver;
 
             AvatarArmIk ik = AvatarArmIk.TryCreate(go.transform, model.transform, animator);
-            if (ik != null) ik.RestoreBind = animator == null;
+            if (ik != null) ik.RestoreBind = false;
             var rig = model.AddComponent<AvatarRigDriver>();
             rig.Offset = offsetDriver;
             rig.Sit = sitDriver;
@@ -3108,6 +3398,7 @@ namespace SailwindCoop.Sync
             rig.IkRoot = go.transform;
             rig.IkAnimator = animator;
             rig.IkRetryFrames = ik == null && animator != null ? 30 : 0;
+            rig.PoseRetryFrames = animator != null && animator.isHuman && (head == null || neck == null || spine == null) ? 30 : 0;
 
             Object.DontDestroyOnLoad(go);
             Plugin.Logger.LogInfo("[PlayerSync] Created avatar.bundle avatar NetId=" + netId +
@@ -3126,7 +3417,7 @@ namespace SailwindCoop.Sync
                 Animator = animator,
                 PoseDriver = pose,
                 SitDriver = sitDriver,
-                HeadDrivenByAnimator = animator != null,
+                HeadDrivenByAnimator = animator != null || (head != null && head.parent != go.transform),
                 HasSpeedParam = hasSpeed,
                 HasTurnParam = hasTurn,
                 HasCrouchFloatParam = hasCrouchFloat,
@@ -3415,6 +3706,16 @@ namespace SailwindCoop.Sync
             if (root == null) return;
             foreach (var rb in root.GetComponentsInChildren<Rigidbody>(true))
                 if (rb != null) Object.Destroy(rb);
+        }
+
+        private Transform FindFirstChild(Transform root, params string[] names)
+        {
+            for (int i = 0; i < names.Length; i++)
+            {
+                Transform found = FindChildRecursive(root, names[i]);
+                if (found != null) return found;
+            }
+            return null;
         }
 
         private Transform FindChildRecursive(Transform root, string name)

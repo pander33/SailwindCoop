@@ -1781,7 +1781,7 @@ namespace SailwindCoop.Runtime
         private static bool IsFunctionKey(KeyCode k) => k >= KeyCode.F1 && k <= KeyCode.F15;
 
         private bool AllowVoiceKeybinds()
-            => !CoopKeybinds.SuppressGameplayInput && !MenuTypingText;
+            => Application.isFocused && !CoopKeybinds.SuppressGameplayInput && !MenuTypingText;
 
         private void OnDestroy()
         {

@@ -60,6 +60,7 @@
     <Compile Include="..\..\Voice\VoiceDsp.cs" Link="Voice\VoiceDsp.cs" />
     <Compile Include="..\..\Voice\VoiceJitterBuffer.cs" Link="Voice\VoiceJitterBuffer.cs" />
     <Compile Include="..\..\Voice\VoicePrefsStore.cs" Link="Voice\VoicePrefsStore.cs" />
+    <Compile Include="..\..\Voice\VoiceAvatarVisuals.cs" Link="Voice\VoiceAvatarVisuals.cs" />
     <Compile Include="..\..\Voice\VoiceWorker.cs" Link="Voice\VoiceWorker.cs" />
     <Compile Include="..\..\Runtime\CoopLog.cs" Link="CoopLog.cs" />
     <Compile Include="..\..\Runtime\StartupText.cs" Link="StartupText.cs" />
