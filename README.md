@@ -103,7 +103,7 @@ in the file. The ones most often changed:
 | `Network.PlayerName` | Player | Your name in the crew list |
 | `Network.Port` | 7777 | UDP port the host listens on |
 | `Server.MaxClients` | 10 | Guests allowed besides the host |
-| `Save.CoopSaveSlot` | 5 | Slot a guest writes the host's world into. **Its save is overwritten.** |
+| `Save.CoopSaveSlot` | 6 | Slot a guest writes the host's world into (`6` = dedicated hidden `slot6.save` that keeps slots 1–6 untouched; `0..5` = vanilla slots 1–6) |
 | `Economy.SharedWallet` | false | Host: the crew shares the host's wallet instead of personal wallets |
 | `Gameplay.KnockdownByItems` | true | Items thrown by other players knock you down (Space to get up) |
 | `Steam.UseSteam` | false | The co-op menu opens in Steam mode |

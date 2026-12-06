@@ -362,12 +362,17 @@ internal static class ItemReliabilityTests
             var transfer = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.SaveTransferSync");
             var load = transfer.NestedTypes.Single(type => type.Name.StartsWith("<LoadRoutine>", StringComparison.Ordinal));
             var moveNext = Method(load, "MoveNext");
+            var apply = Method(transfer, "ApplyHostSave");
             Assert(Calls(Method(save, "WorldReadPath"), "GetStagedLoadPath") &&
                 Calls(Method(save, "PreSaveGame"), "get_ProtectLocalSlot") &&
-                !Calls(Method(transfer, "ApplyHostSave"), "Commit") &&
+                !Calls(apply, "Commit") &&
+                Calls(apply, "ClampSaveSlot") &&
+                Calls(apply, "IsDedicatedCoopSlot") &&
+                Calls(moveNext, "ButtonClick") &&
+                Calls(moveNext, "Invoke") &&
                 CalledBefore(moveNext, "ValidateLoadedWorld", "Commit") &&
                 Methods(load).Any(method => method.HasBody && Calls(method, "RemoveStagedWorld")),
-                "guest slot can be committed before verification or writes can escape an unverified world");
+                "guest slot can be committed before verification, bypass dedicated slot guards, or escape an unverified world");
 
             var items = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemSync");
             var prepare = Method(items, "PrepareSealedCrate");

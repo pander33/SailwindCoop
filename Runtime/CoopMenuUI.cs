@@ -489,7 +489,7 @@ namespace SailwindCoop.Runtime
             _viewVoiceCodecReady = vs != null && vs.CodecReady;
             _viewVoiceNativeRnnoise = vs != null && vs.NativeRnnoiseReady;
             _viewVoiceError = vs != null ? (vs.StatusError ?? "") : "";
-            _viewSaveSlot = Mathf.Clamp(Plugin.Cfg.CoopSaveSlot.Value, 0, 5);
+            _viewSaveSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
             _viewAutoReconnect = Plugin.Cfg.AutoReconnect.Value;
             _viewConnIndicator = Plugin.Cfg.ConnectionIndicator.Value;
             _viewMenuKeyLabel = CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value);
@@ -819,7 +819,9 @@ namespace SailwindCoop.Runtime
                     : "Your current world will be saved and closed before connecting. The host's world goes into its own save slot, not over this one.",
                 _viewReplacesOwnSave ? _error : _text);
             GUILayout.Label(_viewReplacesOwnSave
-                ? "To keep this world, cancel and set Save/CoopSaveSlot in the config to a free slot."
+                ? (CoopSettingsLogic.IsDedicatedCoopSlot(_viewSaveSlot)
+                    ? "To keep this world, cancel and switch Guest save slot in Settings to another slot."
+                    : "To keep this world, cancel and switch Guest save slot in Settings to Co-op (Slot 7) or a free slot.")
                 : "After leaving, this world is not reopened automatically if the connection fails.", _muted);
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Cancel", _button, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight))) _coop.CancelWorldJoin();
@@ -1228,10 +1230,10 @@ namespace SailwindCoop.Runtime
             GUILayout.Space(3f);
             GUILayout.BeginHorizontal();
             GUILayout.Label("Guest save slot", _text, GUILayout.Width(104f));
-            GUI.enabled = _mode == Mode.Offline && !_coop.LeavingWorld;
+            GUI.enabled = _mode == Mode.Offline && !_coop.LeavingWorld && !_coop.SavingBeforeJoin;
             if (GUILayout.Button("<", _smallButton, GUILayout.Width(28f), GUILayout.Height(24f)))
                 Plugin.Cfg.CoopSaveSlot.Value = CoopSettingsLogic.CycleSaveSlot(_viewSaveSlot, -1);
-            GUILayout.Label(CoopSettingsLogic.FormatSaveSlot(_viewSaveSlot), _cell, GUILayout.Width(58f), GUILayout.Height(24f));
+            GUILayout.Label(CoopSettingsLogic.FormatSaveSlot(_viewSaveSlot), _cell, GUILayout.Width(116f), GUILayout.Height(24f));
             if (GUILayout.Button(">", _smallButton, GUILayout.Width(28f), GUILayout.Height(24f)))
                 Plugin.Cfg.CoopSaveSlot.Value = CoopSettingsLogic.CycleSaveSlot(_viewSaveSlot, +1);
             GUI.enabled = true;

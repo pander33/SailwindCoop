@@ -112,6 +112,8 @@ namespace SailwindCoop.Runtime
 			{
 				Put(sb, "save.receiving", coop.SaveTransfer != null && coop.SaveTransfer.Receiving);
 				Put(sb, "save.progress", coop.SaveTransfer == null ? "unknown" : coop.SaveTransfer.Progress.ToString("0.000"));
+				Put(sb, "save.coopSlot", coop.SaveTransfer == null ? "unknown" : CoopSettingsLogic.FormatSaveSlot(coop.SaveTransfer.CoopSlot));
+				Put(sb, "save.currentSlot", SaveSlots.currentSlot);
 				Put(sb, "joinPause.active", coop.Pause != null && coop.Pause.Active);
 				Put(sb, "joinPause.pending", coop.Pause == null ? 0 : coop.Pause.PendingCount);
 				Section(sb, "session", () =>
