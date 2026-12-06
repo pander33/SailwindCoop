@@ -2,15 +2,15 @@
 
 All notable user-facing changes are documented in this file.
 
-## Unreleased
+## [0.13.0] - 2026-12-06
 
-Wire protocol bumped to **132** (everyone must update to the same protocol once released).
+Everyone must update to wire protocol **132**. Supports Sailwind 0.41.1 and 1.0 (verified on Sailwind 1.0 beta).
 
 ### Added
 
 - **3D spatial proximity voice chat** over LAN, VPN and Steam: push-to-talk (`V`) or open-mic voice activity detection with RNNoise noise suppression, Opus 48 kHz audio with packet-loss recovery, extended shout range (`Voice.VoiceShoutKey`), underwater muffling, microphone loopback test, per-crewmate mute and 0–200% volume controls (`voice_peers.txt`), and speaking crewmate visuals (mouth sound-wave rings with `Always`/`Shout only`/`Off` setting, natural head micro-nods, hand-cupping shout gesture, underwater air bubbles, and cold-weather speech vapor).
 - **Modular NPC sailor customization & live 3D Character Studio:** customizable 17-slot Synty sailor outfits and whole-body/per-part colors (`outfits.txt`), default `npc:auto` without requiring `avatar.bundle`, live in-place restyling, and automatic look differentiation for colliding default/legacy NPC skins.
-- **Native 3D Escape pause menu & unified 3D Co-op Settings:** pressing Escape in a loaded world opens a native 3D pause menu (`Resume`, `Pause world`/`Resume world`, `Co-op`, `Settings`, `Quit Game`); **Co-op -> Settings** provides `General`, `Audio` (separate crew footsteps/work, emote shouts, crew instruments and voice chat levels) and `Controls` (remapping all co-op keybinds with conflict detection).
+- **Native 3D Escape pause menu & unified 3D Co-op Settings:** pressing Escape in a loaded world opens a native 3D pause menu (`Resume`, `Pause world`/`Resume world`, `Co-op`, `Settings`, `Quit Game`); **Co-op -> Settings** provides `General`, `Audio` (separate crew footsteps/work, emote shouts, crew instruments and voice chat levels) and `Controls` (remapping all co-op keybinds with conflict detection), and **End session** / **Disconnect** ask for confirmation in the 3D Co-op menu.
 - **Dedicated hidden 7th co-op save slot (`slot6.save`):** guests now write the received host world into slot 6 by default (`Save/CoopSaveSlot = 6`), keeping single-player slots 1–6 untouched (vanilla slots 1–6 remain selectable).
 - **Crew atmosphere, poses & deck life:** targeted **Sit** (`Coop/SitKey`, including pier decks, placed crates/barrels and cross-frame pier↔boat↔boat seating) and **Lean** (`Coop/LeanKey`, railing or wall/mast), `Cheers!` mug-clinking gesture, eye-level spyglass/quadrant poses, live 3D chart navigator cursor/ruler & lean, 3D crew footsteps/splashes/action sounds (axe, knife, hammer, oakum, bilge pump, oars, rod, broom, charts, rigging, mug heat, yawns/snoring/hunger), pipe smoke & embers, wet drips, drunk sway, and cold-weather breath vapor.
 - **Mid-air item catch & shared hot springs:** click Pick Up with an empty hand to catch thrown items mid-air (`Gameplay/CatchThrownItems`) instead of getting knocked over; hot springs (onsen) entrances now sync open state across late joins, prevent double payment, and display `Open`.

@@ -1,6 +1,6 @@
 # Runtime reference
 
-Current implementation: plugin 0.12.2 (working branch Protocol 132; last released: 0.12.2 / Protocol 118), Sailwind 0.41.1. The Hello handshake compares
+Current implementation: plugin 0.13.0 (Protocol 132), Sailwind 0.41.1 / 1.0. The Hello handshake compares
 the players' game versions before the host sends the world.
 Architecture and mandatory development rules: [CLAUDE.md](../CLAUDE.md).
 Verification status and the only active task list: [СОСТОЯНИЕ.md](../СОСТОЯНИЕ.md).
@@ -643,7 +643,7 @@ Domain notes:
   change. Wind orbs bind from the `WindTotemOrb.Update` prefix; the full orb search runs every
   5 s. Historical measurements and completed optimization stages: `ОПТИМИЗАЦИЯ.md` (not in git).
 
-**Verification.** Smoke checks of 2026-12-06 (0.12.2, Protocol 132): ProtocolSmoke 128/223/37444,
+**Verification.** Smoke checks of 2026-12-06 (0.13.0, Protocol 132): ProtocolSmoke 128/223/37444,
 RuntimeSmoke 248/248, CompatSmoke 53/53; both editions 0 errors / 0 warnings (`scan-strings.ps1`: 0). Every game acceptance is recorded in
 `СОСТОЯНИЕ.md` §3, with the list of what has not been verified in game — check it before claiming
 a subsystem works.
