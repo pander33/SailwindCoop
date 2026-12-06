@@ -91,6 +91,7 @@ namespace SailwindCoop.Runtime
         private float _pauseRefreshAt;
         private bool _typing;
         private int _typingEndedFrame = -1;
+        private bool _confirmEndSession;
         // A join confirmed in a world goes on from the title screen; the page is opened there again.
         private bool _reopenTitle;
         private float _bindAt, _boundAt, _refreshAt;
@@ -507,6 +508,7 @@ namespace SailwindCoop.Runtime
         {
             _place = Place.Closed;
             _typing = false;
+            _confirmEndSession = false;
             _worldOpenedViaMenuPause = false;
             _window.PageWantsLanSearch = false;
         }
@@ -944,6 +946,7 @@ namespace SailwindCoop.Runtime
             if (_settings != null && _settings.Open) _settings.ClosePage();
             _place = place;
             _typing = false;
+            _confirmEndSession = false;
             _window.ClearStatus();
             _page.SetActive(true);
             UpdateScrollLighting();
@@ -954,6 +957,7 @@ namespace SailwindCoop.Runtime
         private void Back()
         {
             if (_typing) { _typing = false; Refresh(); return; }
+            if (_confirmEndSession) { CancelEndSessionConfirm(); return; }
             Place was = _place;
             ClosePage();
             UISoundPlayer.instance?.PlayUISound(UISounds.buttonBack, 1f, 1.1f);
@@ -972,6 +976,7 @@ namespace SailwindCoop.Runtime
         {
             if (_place == Place.Closed) return;
             _typing = false;
+            _confirmEndSession = false;
             _window.PageWantsLanSearch = false;
             if (_page != null) _page.SetActive(false);
             UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
@@ -1028,6 +1033,29 @@ namespace SailwindCoop.Runtime
             _window.ConfirmJoin();
         }
 
+        private void RequestEndSessionConfirm()
+        {
+            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+            _confirmEndSession = true;
+            Refresh();
+            if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
+        }
+
+        private void CancelEndSessionConfirm()
+        {
+            UISoundPlayer.instance?.PlayUISound(UISounds.buttonBack, 1f, 1.1f);
+            _confirmEndSession = false;
+            Refresh();
+            if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
+        }
+
+        private void ConfirmEndSession()
+        {
+            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+            _confirmEndSession = false;
+            _window.EndSession("Session stopped");
+        }
+
         private void JoinTyped()
         {
             _typing = false;
@@ -1076,6 +1104,8 @@ namespace SailwindCoop.Runtime
             string body;
             CoopNet net = _coop.Net;
             CoopMenuUI.Mode mode = _window.ViewMode;
+            if (_confirmEndSession && mode != CoopMenuUI.Mode.Hosting && mode != CoopMenuUI.Mode.Joined)
+                _confirmEndSession = false;
 
 #if !THUNDERSTORE
             if (_window.ViewRestartPending)
@@ -1104,6 +1134,23 @@ namespace SailwindCoop.Runtime
                 rows.Add(new Entry("Join anyway", _coop.Mods.JoinAnyway, _window.ViewMods.CanJoinAnyway));
                 primary = new Entry("Cancel", _coop.Mods.Cancel);
             }
+            else if (_confirmEndSession)
+            {
+                if (mode == CoopMenuUI.Mode.Hosting)
+                {
+                    body = "End this co-op session?\n" +
+                           (net.PeerCount > 0
+                               ? net.PeerCount + (net.PeerCount == 1 ? " guest" : " guests") + " will be disconnected. Your world stays loaded."
+                               : "You will stop hosting. Your world stays loaded.");
+                    rows.Add(new Entry("Yes, end session", ConfirmEndSession));
+                }
+                else
+                {
+                    body = "Disconnect from " + HostName(net) + "'s session?\nYour guest profile will be saved.";
+                    rows.Add(new Entry("Yes, disconnect", ConfirmEndSession));
+                }
+                primary = new Entry("Cancel", CancelEndSessionConfirm);
+            }
             else if (mode == CoopMenuUI.Mode.Offline && _window.ViewJoinFailure.Length > 0)
             {
                 body = "Could not join " + _coop.JoinDestination + ".\n" + _window.ViewJoinFailure;
@@ -1131,7 +1178,7 @@ namespace SailwindCoop.Runtime
                 body = "You sail in " + HostName(net) + "'s world." +
                        (_window.ViewSharedWallet ? "\nThe crew spends the host's money." : "\nWallets are personal; rewards are divided.");
                 rows.Add(SettingsEntry());
-                primary = new Entry("Disconnect", () => _window.EndSession("Session stopped"));
+                primary = new Entry("Disconnect", RequestEndSessionConfirm);
             }
             else body = JoinList(rows, out primary, _place == Place.World);
 
@@ -1243,7 +1290,7 @@ namespace SailwindCoop.Runtime
                                () => _window.SharedWallet(!_window.ViewSharedWallet)));
             if (net.OverSteam) rows.Add(WhoCanJoin());
             rows.Add(SettingsEntry());
-            primary = new Entry("End session", () => _window.EndSession("Session stopped"));
+            primary = new Entry("End session", RequestEndSessionConfirm);
             string where = !net.OverSteam ? "Address: " + _window.ViewHostAddress
                          : net.SteamFriendsOnly ? "Over Steam, friends only." : "Over Steam, and on this network.";
             return "You are hosting: " + net.PeerCount + " of " + Plugin.Cfg.MaxClients.Value + " guests" +
