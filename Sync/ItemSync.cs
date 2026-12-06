@@ -105,6 +105,7 @@ namespace SailwindCoop.Sync
             public uint AppliedLocalRequest;
             public readonly ItemStateGate Gate = new ItemStateGate();
             public readonly ItemRequestOrder Requests = new ItemRequestOrder();
+            public ItemContentEpoch ContentEpoch;
             public StoveFuel Fuel;
             public bool FuelResolved;
             public SaveablePrefab Saveable;
@@ -167,6 +168,8 @@ namespace SailwindCoop.Sync
                 if (cook != null && state.HasCookable) ItemComponents.Set(cook, "currentHeat", state.CookHeat);
                 if (state.HasStove && item is ShipItemStove stove) ItemComponents.Set(stove, "currentHeat", state.StoveHeat);
                 if (state.HasMug) ItemComponents.ApplyMugHeat(item, state.MugHeat);
+                VittlesCompat.ApplyState(item, state.Vittles);
+                BetterStovesDoorCompat.Apply(item, state.OvenDoor);
                 if (item is ShipItemSoup soup && state.RecipeKind == 1) soup.currentSpoiled = state.SoupSpoiled;
             }
             catch (Exception error) { Plugin.Logger.LogWarning("[ItemSync] ApplyWorldOwned: " + error.Message); }
@@ -224,6 +227,25 @@ namespace SailwindCoop.Sync
         {
             if (instanceId == 0) return null;
             return _byInstanceId.TryGetValue(instanceId, out var entry) ? entry.Item : null;
+        }
+
+        internal bool IsTombstoned(int instanceId) => instanceId != 0 && _tombstones.Contains(instanceId);
+
+        internal ShipItem ResolveHostItem(int instanceId)
+        {
+            if (instanceId == 0) return null;
+            if (_byInstanceId.TryGetValue(instanceId, out var entry) && IsCurrentItemEntry(entry))
+                return entry.Item;
+            if (_consumeRefresh) FlushReceivedItems();
+            else RefreshItems(force: true);
+            return _byInstanceId.TryGetValue(instanceId, out entry) && IsCurrentItemEntry(entry) ? entry.Item : null;
+        }
+
+        internal void BroadcastCurrentState(int instanceId)
+        {
+            if (_net.Role != Role.Host || instanceId == 0) return;
+            if (_byInstanceId.TryGetValue(instanceId, out var entry) && entry.Item != null)
+                _net.Broadcast(BuildState(entry, _net.Clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
         internal bool IsRemoteHeld(ShipItem item)
@@ -1538,19 +1560,23 @@ namespace SailwindCoop.Sync
                 if (e.HolderNetId == actor) SetPuppet(e.Item, true);                    // keep it a clean puppet while held
             }
 
-            bool acceptClientScalars = msg.Action == ItemAction.State || msg.Action == ItemAction.Drop;
+            bool acceptClientScalars = (msg.Action == ItemAction.State || msg.Action == ItemAction.Drop) &&
+                !e.ContentEpoch.SupersedesClientScalars(actor, msg.KnownRevision);
             bool worldDrop = msg.Action == ItemAction.Drop && msg.Frame == CoordFrame.World;
             bool delayedContainerDrop = msg.Action == ItemAction.Drop && msg.CargoIndex == -2;
             bool attachedDrop = msg.Action == ItemAction.Drop && msg.Attached;
             // An interactive State is an absolute result of the player's action and is taken whole.
-            if (msg.Action == ItemAction.Drop || (msg.Action == ItemAction.State && !msg.IsInteraction))
+            if (acceptClientScalars && (msg.Action == ItemAction.Drop || (msg.Action == ItemAction.State && !msg.IsInteraction)))
                 msg.Health = KeepWorldOwned(e.Item, msg.Details, msg.Health);
             // The holder's pose stream is played from a buffer (ApplyClientHeldOnHost); a pose from
             // anyone else, and every other action, is put down at once as before.
             if (msg.Action == ItemAction.Pose && e.HolderNetId == actor)
                 BufferClientHeldPose(e, msg);
             else if (msg.Action == ItemAction.State && e.HolderNetId == actor)
-                ApplyScalarState(e.Item, msg.Amount, msg.Health, msg.Sold, msg.Nailed);
+            {
+                if (acceptClientScalars)
+                    ApplyScalarState(e.Item, msg.Amount, msg.Health, msg.Sold, msg.Nailed);
+            }
             else
                 ApplyWirePose(e.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel,
                               acceptClientScalars ? msg.Amount : FoldableState.Capture(e.Item),
@@ -1630,7 +1656,12 @@ namespace SailwindCoop.Sync
             // host has nothing newer than the report: the hand has gone on since, and the host's
             // copy of it would put back what was drunk or smoked meanwhile. The values of the
             // host's world are still taken.
-            bool ownReport = msg.RequestId != 0 && msg.Requester == _net.MyNetId && msg.RequestId == e.HolderReport && LocalHand(e.Item);
+            bool ownReport = msg.RequestId != 0 && msg.Requester == _net.MyNetId && msg.RequestId == e.HolderReport &&
+                LocalHand(e.Item) && !HasUnfinishedOperationResult(e.InstanceId);
+            if (operationResult && !locallyHeld && msg.HolderNetId == 0 &&
+                (msg.Details.CookSlot == ItemComponents.VittlesPanSlot || msg.Details.CookSlot <= ItemComponents.VittlesSoakSlotBase) &&
+                LocalHand(e.Item))
+                e.Item.held.DropItem();
             if (ownReport) ApplyWorldOwned(e.Item, msg.Details);
             else
             {
@@ -1756,6 +1787,8 @@ namespace SailwindCoop.Sync
         {
             if (actorNetId == 0) return;
             ForgetWaitingOperations(actorNetId);
+            VittlesCompat.ForgetActor(actorNetId);
+            BetterStovesCompat.ForgetActor(actorNetId);
             DiscardCargoPreparationsForActor(actorNetId);
             _crateRequestScratch.Clear();
             foreach (var pair in _pendingCrateRequests)
@@ -2611,6 +2644,7 @@ namespace SailwindCoop.Sync
                 Action = action,
                 IsInteraction = action != ItemAction.Pose && action != ItemAction.AltHeld,
                 RequestId = e.LastLocalRequest,
+                KnownRevision = e.Gate.HasState ? e.Gate.Version : 0,
                 LightOn = e.Item is ShipItemLight light && LightSync.IsOn(light),
                 Extras = Array.Empty<float>(),
                 Details = ItemComponents.Capture(e.Item),

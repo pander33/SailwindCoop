@@ -62,6 +62,10 @@ namespace SailwindCoop.Sync
         internal const string ClimateGuid = "com.raddude.climate";
         internal const string ShatteredSeasGuid = "com.TheOriginOfAllEvil.ShatteredSeas";
         internal const string ShatteredSeasSmallGuid = "com.TheOriginOfAllEvil.riverSloop";
+        internal const string BetterPortsGuid = "com.winter.betterports";
+        internal const string GaffPackGuid = "com.TheOriginOfAllEvil.S_Topsail1";
+        internal const string VittlesGuid = "com.dixiecapt.sailwind.vittles";
+        internal const string ClotheslineGuid = "com.dizzy.sailwind.clothesline";
         internal const string RegionsSection = "Shared world";
         internal const string RegionsKey = "regions.json";
 
@@ -235,7 +239,7 @@ namespace SailwindCoop.Sync
                 }
                 else
                 {
-                    diff.Detail = ShatteredSeasDifference(entry, pluginsRoot) ??
+                    diff.Detail = FixedFolderDifference(entry, pluginsRoot) ??
                         (SameDlls(entry, pluginsRoot, anchor) ? "" : "same version, different build");
                     if (diff.Detail.Length > 0) diff.Kind = ModDiffKind.Different;
                 }
@@ -288,26 +292,32 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        private static string ShatteredSeasDifference(ModEntry entry, string pluginsRoot)
+        private static string FixedFolderDifference(ModEntry entry, string pluginsRoot)
         {
             foreach (ModPlugin plugin in entry.Plugins)
             {
-                if (!TryBoatPackage(plugin.Guid, out string folder, out string bundle)) continue;
+                if (!TryFixedFolderPackage(plugin.Guid, out string folder, out string[] bundles)) continue;
+                bool boat = TryBoatPackage(plugin.Guid, out _, out _);
+                string kind = boat ? "boat bundle" : "asset bundle";
                 if (Same(plugin.Guid, ShatteredSeasGuid) && File.Exists(Path.Combine(pluginsRoot, "ClipperSaveCleaner.dll")))
                     return "ClipperSaveCleaner.dll prevents the Veil Piercer from spawning here";
+                if (!Same(entry.Folder, folder))
+                    return "the host " + (boat ? "boat " : "") + "package requires folder " + folder;
 
                 // These loaders use fixed paths under BepInEx/plugins, independent of DLL location.
-                string path = Path.Combine(pluginsRoot, folder, bundle);
-                try
+                foreach (string bundle in bundles)
                 {
-                    var local = new FileInfo(path);
-                    if (!local.Exists || local.Length == 0) return "missing boat bundle here: " + folder + "/" + bundle;
-                    if (!Same(entry.Folder, folder)) return "the host boat package requires folder " + folder;
-                    var host = Array.Find(entry.Files, file => Same(file.Path, bundle));
-                    if (host == null || host.Size == 0) return "missing boat bundle on host: " + folder + "/" + bundle;
-                    if (local.Length != host.Size || !Equal(HashFile(path), host.Hash)) return "different boat bundle: " + bundle;
+                    string path = Path.Combine(pluginsRoot, folder, bundle);
+                    try
+                    {
+                        var local = new FileInfo(path);
+                        if (!local.Exists || local.Length == 0) return "missing " + kind + " here: " + folder + "/" + bundle;
+                        var host = Array.Find(entry.Files, file => Same(file.Path, bundle));
+                        if (host == null || host.Size == 0) return "missing " + kind + " on host: " + folder + "/" + bundle;
+                        if (local.Length != host.Size || !Equal(HashFile(path), host.Hash)) return "different " + kind + ": " + bundle;
+                    }
+                    catch (Exception) { return "cannot read " + kind + " here: " + folder + "/" + bundle; }
                 }
-                catch (Exception) { return "cannot read boat bundle here: " + folder + "/" + bundle; }
             }
             return null;
         }
@@ -320,17 +330,43 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        internal static bool TryFixedFolderPackage(string guid, out string folder, out string[] bundles)
+        {
+            if (TryBoatPackage(guid, out folder, out string boatBundle))
+            {
+                bundles = new[] { boatBundle };
+                return true;
+            }
+            if (Same(guid, BetterPortsGuid))
+            {
+                folder = "Better Ports";
+                bundles = new[] { "betterports", "betterportsscenery" };
+                return true;
+            }
+            if (Same(guid, GaffPackGuid))
+            {
+                folder = "Crystal Isles Sail Pack";
+                bundles = new[] { "s_topsail_gaff_135" };
+                return true;
+            }
+            folder = null;
+            bundles = null;
+            return false;
+        }
+
         internal static string FixedFolderProblem(ModEntry entry, string pluginsRoot)
         {
             foreach (var plugin in entry.Plugins)
             {
-                if (!TryBoatPackage(plugin.Guid, out string folder, out string bundle)) continue;
-                if (!Same(entry.Folder, folder) || !Array.Exists(entry.Files, f => Same(f.Path, bundle) && f.Size > 0))
-                    return "the boat package must include " + folder + "/" + bundle;
+                if (!TryFixedFolderPackage(plugin.Guid, out string folder, out string[] bundles)) continue;
+                bool boat = TryBoatPackage(plugin.Guid, out _, out _);
+                if (!Same(entry.Folder, folder) ||
+                    !Array.TrueForAll(bundles, bundle => Array.Exists(entry.Files, f => Same(f.Path, bundle) && f.Size > 0)))
+                    return "the " + (boat ? "boat " : "") + "package must include " + folder + "/" + string.Join(", ", bundles);
                 if (pluginsRoot == null) continue;
                 string path = Path.Combine(pluginsRoot, folder);
                 if (Directory.Exists(path) || File.Exists(path))
-                    return "the required folder '" + folder + "' is occupied; install this boat mod manually";
+                    return "the required folder '" + folder + "' is occupied; install this " + (boat ? "boat mod" : "package") + " manually";
             }
             return null;
         }
@@ -443,6 +479,22 @@ namespace SailwindCoop.Sync
             new ModSettingRule("Player Home", "com.yourname.playerhome", "Claiming", "PriceOverrides", "needs a restart"),
             // Controls whether SeaLifeMod's autonomous whale spawner is disabled in favor of RandomEncounters.
             new ModSettingRule("RandomEncounters", "com.raddude.randomencounters", "Encounter Types", "Control SeaLifeMod spawns", "needs a restart"),
+            // Vittles dish capacity, portion energy, preservation and vendor spawns alter shared items and shops.
+            new ModSettingRule("Vittles", VittlesGuid, "Skillet and bowls", "Stir-fry holds", "takes effect at once"),
+            new ModSettingRule("Vittles", VittlesGuid, "Skillet and bowls", "Energy a bite", "takes effect at once"),
+            new ModSettingRule("Vittles", VittlesGuid, "Skillet and bowls", "Sell skillets beside pots", "takes effect on shop load"),
+            new ModSettingRule("Vittles", VittlesGuid, "Skillet and bowls", "Sell bowls beside mugs", "takes effect on shop load"),
+            new ModSettingRule("Vittles", VittlesGuid, "New foods for sale", "Sell peas and cabbage beside carrots", "takes effect on shop load"),
+            new ModSettingRule("Vittles", VittlesGuid, "New foods for sale", "Sell limes beside oranges", "takes effect on shop load"),
+            new ModSettingRule("Vittles", VittlesGuid, "New foods for sale", "Sell sea biscuits beside bread", "takes effect on shop load"),
+            new ModSettingRule("Vittles", VittlesGuid, "New foods for sale", "Sell the baking sheet, beef, casks, jars and coops", "takes effect on shop load"),
+            new ModSettingRule("Vittles", VittlesGuid, "Keeping", "Fruit crates open dried", "takes effect on crate unseal"),
+            new ModSettingRule("Vittles", VittlesGuid, "Shop spots (for building the mod)", "Marked shop spots", "takes effect on shop load"),
+            // Dizzy.Clothesline dimensions and vendor options alter shared line placement and shop stock.
+            new ModSettingRule("Dizzy.Clothesline", ClotheslineGuid, "Line", "Max Length", "takes effect at once"),
+            new ModSettingRule("Dizzy.Clothesline", ClotheslineGuid, "Hanging", "Item Spacing", "takes effect at once"),
+            new ModSettingRule("Dizzy.Clothesline", ClotheslineGuid, "Hanging", "Hangers", "needs a reload"),
+            new ModSettingRule("Dizzy.Clothesline", ClotheslineGuid, "Hanging", "Plants", "needs a reload"),
         };
 
         /// <summary>Settings whose host and local values both exist and differ. A setting present on

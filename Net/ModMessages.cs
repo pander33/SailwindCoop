@@ -163,11 +163,15 @@ namespace SailwindCoop.Net
         Climate = 1u << 19,
         ThrowingHooks = 1u << 20,
         SailCustomization = 1u << 21,
+        Clothesline = 1u << 23,
         SeaLife = 1u << 24,
         MissionRework = 1u << 25,
         BetterTradeBook = 1u << 26,
         EconomicEvents = 1u << 27,
         VirtualCrewTrade = 1u << 28,
+        CrystalIslesGaff = 1u << 29,
+        BetterPorts = 1u << 30,
+        VittlesSoup = 1u << 31,
     }
 
     public enum ThrowingHookPullKind : byte { Update, Release }
@@ -580,6 +584,81 @@ namespace SailwindCoop.Net
 #endif
 
     /// <summary>BetterStoves SoupMug payload for a mug (<see cref="ShipItemBottle"/>, amount == 16).</summary>
+    public sealed class BetterPortsDockMsg : INetMessage
+    {
+        public bool Closed;
+        public MsgType Type => MsgType.BetterPortsDock;
+        public void Serialize(NetDataWriter writer) => writer.Put(Closed);
+        public void Deserialize(NetDataReader reader) => Closed = reader.GetBool();
+    }
+
+    internal sealed class OvenDoorRequestMsg : INetMessage
+    {
+        internal int Stove;
+        internal bool Open;
+        public MsgType Type => MsgType.OvenDoorRequest;
+        public void Serialize(NetDataWriter writer) { writer.Put(Stove); writer.Put(Open); }
+        public void Deserialize(NetDataReader reader) { Stove = reader.GetInt(); Open = reader.GetBool(); }
+    }
+
+    internal enum VittlesAction : byte
+    {
+        Soup, Bottle, Feed, Egg, Grind, Nail, Crate, Baked, Cut, Tip, EmptyCold, OpenJar, DiscardDough,
+        TakeDryBall, TakeSoakedMeat, DiscardBrine
+    }
+
+    internal sealed class VittlesActionMsg : INetMessage
+    {
+        internal VittlesAction Action;
+        internal uint Request;
+        internal int Target, Ingredient;
+        internal Vector3 Mill;
+        public MsgType Type => MsgType.VittlesAction;
+
+        public void Serialize(NetDataWriter writer)
+        {
+            writer.Put((byte)Action);
+            writer.Put(Request);
+            writer.Put(Target);
+            writer.Put(Ingredient);
+            if (Action == VittlesAction.Grind) writer.PutVector3(Mill);
+        }
+
+        public void Deserialize(NetDataReader reader)
+        {
+            Action = (VittlesAction)reader.GetByte();
+            if (Action > VittlesAction.DiscardBrine) throw new InvalidDataException("Unknown Vittles action.");
+            Request = reader.GetUInt();
+            Target = reader.GetInt();
+            Ingredient = reader.GetInt();
+            if (Action == VittlesAction.Grind) Mill = reader.GetVector3();
+        }
+    }
+
+    public sealed class VittlesPourRequestMsg : INetMessage
+    {
+        public uint RequestId;
+        public int PotId, MugId;
+        public bool Ladle;
+        public MsgType Type => MsgType.VittlesPourRequest;
+
+        public void Serialize(NetDataWriter writer)
+        {
+            writer.Put(RequestId);
+            writer.Put(PotId);
+            writer.Put(MugId);
+            writer.Put(Ladle);
+        }
+
+        public void Deserialize(NetDataReader reader)
+        {
+            RequestId = reader.GetUInt();
+            PotId = reader.GetInt();
+            MugId = reader.GetInt();
+            Ladle = reader.GetBool();
+        }
+    }
+
     public sealed class SoupMugStateMsg : INetMessage
     {
         public int InstanceId;

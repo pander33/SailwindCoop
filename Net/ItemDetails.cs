@@ -44,6 +44,9 @@ namespace SailwindCoop.Net
         // null = ordinary item, empty = hammock taken down, otherwise the native hanging record.
         internal const int MaxHammockLength = 512;
         public string Hammock;
+        internal const int MaxVittlesData = 8192;
+        internal byte[] Vittles;
+        internal byte OvenDoor;
         public void Reset()
         {
             HasFood = false; Dried = Smoked = Salted = Spoiled = 0f; InWater = false;
@@ -60,6 +63,8 @@ namespace SailwindCoop.Net
             HasMug = false;
             MugHeat = 0f;
             Hammock = null;
+            Vittles = null;
+            OvenDoor = 0;
         }
         public void Serialize(NetDataWriter w)
         {
@@ -102,6 +107,11 @@ namespace SailwindCoop.Net
                 if (Hammock.Length > MaxHammockLength) throw new InvalidDataException("Hammock state exceeds the size limit.");
                 w.Put(Hammock);
             }
+            int vittlesLength = Vittles?.Length ?? 0;
+            if (vittlesLength > MaxVittlesData) throw new InvalidDataException("Vittles item state exceeds the size limit.");
+            w.Put((ushort)vittlesLength);
+            if (vittlesLength != 0) w.Put(Vittles, 0, vittlesLength);
+            w.Put(OvenDoor);
         }
         public void Deserialize(NetDataReader r)
         {
@@ -139,6 +149,13 @@ namespace SailwindCoop.Net
             HasSpyglass = r.GetBool(); SpyglassLowered = r.GetBool(); SpyglassZoom = ReadFinite(r);
             HasMug = r.GetBool(); MugHeat = ReadFinite(r);
             Hammock = r.GetBool() ? ReadBoundedString(r, MaxHammockLength) : null;
+            int vittlesLength = r.GetUShort();
+            if (vittlesLength > MaxVittlesData || vittlesLength > r.AvailableBytes)
+                throw new InvalidDataException("Invalid Vittles item state length.");
+            Vittles = vittlesLength != 0 ? new byte[vittlesLength] : null;
+            if (Vittles != null) r.GetBytes(Vittles, vittlesLength);
+            OvenDoor = r.GetByte();
+            if (OvenDoor > 2) throw new InvalidDataException("Invalid oven door state.");
         }
 
         private static float ReadFinite(NetDataReader r)
@@ -170,6 +187,8 @@ namespace SailwindCoop.Net
         public void TakeWorldOwned(ItemDetails own)
         {
             if (own == null) return;
+            Vittles = own.Vittles;
+            OvenDoor = own.OvenDoor;
             if (HasFood && own.HasFood) { Dried = own.Dried; Spoiled = own.Spoiled; }
             if (HasCookable && own.HasCookable) CookHeat = own.CookHeat;
             if (HasStove && own.HasStove) StoveHeat = own.StoveHeat;
@@ -219,6 +238,15 @@ namespace SailwindCoop.Net
             ScrollOpen == other.ScrollOpen && ScrollPage == other.ScrollPage && HasTotem == other.HasTotem && TotemSpent == other.TotemSpent &&
             HasSpyglass == other.HasSpyglass && SpyglassLowered == other.SpyglassLowered && SpyglassZoom.Equals(other.SpyglassZoom) &&
             HasMug == other.HasMug && (!ageing || MugHeat.Equals(other.MugHeat)) &&
-            Hammock == other.Hammock;
+            Hammock == other.Hammock && OvenDoor == other.OvenDoor && SameVittles(Vittles, other.Vittles);
+
+        private static bool SameVittles(byte[] first, byte[] second)
+        {
+            if (ReferenceEquals(first, second)) return true;
+            if (first == null || second == null || first.Length != second.Length) return false;
+            for (int i = 0; i < first.Length; i++)
+                if (first[i] != second[i]) return false;
+            return true;
+        }
     }
 }

@@ -29,6 +29,30 @@ namespace SailwindCoop.Sync
             entry.HolderReport = request.RequestId;
             _net.Broadcast(request, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
+        internal void PrepareHostItemAction(ShipItem first, ShipItem second = null)
+        {
+            if (!IsClientSession) return;
+            ClearPendingHolderReport(first);
+            if (!ReferenceEquals(second, first)) ClearPendingHolderReport(second);
+        }
+        private void ClearPendingHolderReport(ShipItem item)
+        {
+            if (item == null) return;
+            if (ReferenceEquals(_drainItem, item)) _drainItem = null;
+            if (_byItem.TryGetValue(item, out var entry)) entry.HolderReport = 0;
+        }
+        private bool HasUnfinishedOperationResult(int instanceId)
+        {
+            if (instanceId == 0 || _unfinishedResults.Count == 0) return false;
+            for (int i = 0; i < _unfinishedResults.Count; i++)
+            {
+                var changed = _unfinishedResults[i]?.Message?.Changed;
+                if (changed == null) continue;
+                for (int j = 0; j < changed.Length; j++)
+                    if (changed[j].InstanceId == instanceId) return true;
+            }
+            return false;
+        }
         private const float DrainSendInterval = 0.2f;
         private ShipItem _drainItem;
         private float _lastDrainSent;
@@ -294,7 +318,22 @@ namespace SailwindCoop.Sync
             else
             {
                 foreach (int id in dead) _tombstones.Add(id);
-                foreach (var state in changed) { state.Requester = _net.MyNetId; state.RequestId = operation; }
+                foreach (var state in changed)
+                {
+                    state.Requester = _net.MyNetId;
+                    state.RequestId = operation;
+                    if (_byInstanceId.TryGetValue(state.InstanceId, out var entry))
+                    {
+                        if (state.Revision == 0)
+                        {
+                            if (++entry.Revision == 0) ++entry.Revision;
+                            state.Revision = entry.Revision;
+                        }
+                        entry.AckRequester = _net.MyNetId;
+                        entry.AckRequest = operation;
+                        entry.ContentEpoch.Record(state.Revision, _net.MyNetId);
+                    }
+                }
                 var hull = new List<BoatDamageStateMsg>();
                 foreach (var request in damage)
                 { var state = BoatDamageSync.Instance?.OperationState(request.BoatIndex); if (state != null) hull.Add(state); }
@@ -417,8 +456,7 @@ namespace SailwindCoop.Sync
                         }
                         finally
                         {
-                            e.AckRequester = msg.Actor; e.AckRequest = msg.OperationId;
-                            changed.Add(BuildState(e, _net.Clock.ServerTick));
+                            RecordOperationChanged(e, msg.Actor, msg.OperationId, changed);
                         }
                     }
                     for (int i = 0; !sealingCrate && i < msg.Created.Length; i++)
@@ -495,10 +533,30 @@ namespace SailwindCoop.Sync
             Remember("in operation #" + msg.OperationId + " actor=" + msg.Actor + " status=" + result.Status);
         }
 
+        private void RecordOperationChanged(ItemEntry entry, uint actor, uint operationId, List<ItemStateMsg> changed)
+        {
+            entry.AckRequester = actor;
+            entry.AckRequest = operationId;
+            var updated = BuildState(entry, _net.Clock.ServerTick);
+            RecordContentEpoch(entry, updated, actor);
+            changed.Add(updated);
+        }
+
+        private static void RecordContentEpoch(ItemEntry entry, ItemStateMsg state, uint author)
+        {
+            if (state.Revision == 0)
+            {
+                if (++entry.Revision == 0) ++entry.Revision;
+                state.Revision = entry.Revision;
+            }
+            entry.ContentEpoch.Record(state.Revision, author);
+        }
+
         private void ApplyOperationChange(ItemOperationChange change, ItemEntry entry,
             ItemOperationRequestMsg request, List<ItemStateMsg> changed)
         {
             var item = entry.Item;
+            float previousWater = item is ShipItemSoup prevSoup ? prevSoup.currentWater : 0f;
             var state = BuildState(entry, _net.Clock.ServerTick);
             change.Merge(state);
             if (change.SaltTargetId != 0)
@@ -516,9 +574,7 @@ namespace SailwindCoop.Sync
                     ItemComponents.ApplyOperation(target.Item, targetState.Details,
                         new ItemOperationChange { Fields = ItemOperationFields.Salted });
                 }
-                target.AckRequester = request.Actor;
-                target.AckRequest = request.OperationId;
-                changed.Add(BuildState(target, _net.Clock.ServerTick));
+                RecordOperationChanged(target, request.Actor, request.OperationId, changed);
             }
             if (change.Has(ItemOperationFields.SoupIngredient) &&
                 HostLookup(change.IngredientId, change.IngredientPrefab)?.Item is ShipItemFood ingredient)
@@ -535,9 +591,7 @@ namespace SailwindCoop.Sync
                         throw new InvalidOperationException("Lamp fuel binding was lost");
                     state.Health += bottle.RequestOil(Math.Min(change.Values.Health, Math.Abs(state.Health - LampFull(entry))));
                     bottle.UpdateLookText();
-                    source.AckRequester = request.Actor;
-                    source.AckRequest = request.OperationId;
-                    changed.Add(BuildState(source, _net.Clock.ServerTick));
+                    RecordOperationChanged(source, request.Actor, request.OperationId, changed);
                 }
                 if (change.Has(ItemOperationFields.ReplaceCandle)) state.Health = LampFull(entry);
                 if (change.Has(ItemOperationFields.LightOn | ItemOperationFields.Health |
@@ -548,6 +602,7 @@ namespace SailwindCoop.Sync
                 ItemOperationFields.Sold | ItemOperationFields.Nailed))
                 ApplyScalarState(item, state.Amount, state.Health, state.Sold, state.Nailed);
             if (change.Has(ItemOperationChange.DetailsFields)) ItemComponents.ApplyOperation(item, state.Details, change);
+            VittlesCompat.SyncHostOperationChange(item, previousWater, change);
             if (change.Has(ItemOperationFields.Crate))
             {
                 CancelCrateRequest(entry.InstanceId);
@@ -584,7 +639,9 @@ namespace SailwindCoop.Sync
                     nails.Item.amount = remaining;
                     nails.AckRequester = msg.Actor;
                     nails.AckRequest = msg.OperationId;
-                    changed.Add(BuildState(nails, _net.Clock.ServerTick));
+                    var nailState = BuildState(nails, _net.Clock.ServerTick);
+                    RecordContentEpoch(nails, nailState, msg.Actor);
+                    changed.Add(nailState);
                 }
                 catch
                 {
@@ -954,8 +1011,7 @@ namespace SailwindCoop.Sync
             {
                 var cook = entry.Item.GetComponent<CookableFood>();
                 var trigger = cook != null ? cook.GetCurrentCookTrigger() : null;
-                if (trigger == null || trigger.stove == null || InstanceIdOf(trigger.stove) != details.CookStoveId ||
-                    Array.IndexOf(trigger.stove.slots, trigger) != details.CookSlot) return false;
+                if (trigger == null || trigger != ItemComponents.FindCookSlot(details.CookStoveId, details.CookSlot)) return false;
             }
             if (details != null && details.HasFuel && details.FuelStoveId != 0)
             {

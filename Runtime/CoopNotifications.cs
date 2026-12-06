@@ -52,6 +52,10 @@ namespace SailwindCoop.Runtime
 				case GameplayNoticeKind.SleepEnded: text = msg.ActorNetId == 0 ? "The crew woke up" : actor + " woke up"; break;
 				case GameplayNoticeKind.ItemBought: text = actor + " bought " + msg.Detail; break;
 				case GameplayNoticeKind.ItemSold: text = actor + " sold " + msg.Detail; break;
+				case GameplayNoticeKind.ActionUnavailable:
+					if (string.IsNullOrEmpty(msg.Detail)) return;
+					text = msg.Detail;
+					break;
 				default: return;
 			}
 			Add(text);

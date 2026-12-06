@@ -515,7 +515,8 @@ namespace SailwindCoop.Sync
         private const string RequiredBuildKey = "Plugin build";
         private const ModFeatures RequiredSimulationFeatures = ModFeatures.BetterFishing | ModFeatures.BetterStorm |
             ModFeatures.Climate | ModFeatures.ThrowingHooks | ModFeatures.MissionRework | ModFeatures.EconomicEvents |
-            ModFeatures.BetterTradeBook;
+            ModFeatures.BetterTradeBook | ModFeatures.CrystalIslesGaff | ModFeatures.BetterPorts | ModFeatures.VittlesSoup |
+            ModFeatures.Clothesline;
 
         private sealed class RequiredSimulation
         {
@@ -540,6 +541,10 @@ namespace SailwindCoop.Sync
             new RequiredSimulation("Mission Rework", MissionReworkCompat.Guid, ModFeatures.MissionRework),
             new RequiredSimulation("Economic Events", EconomicEventsCompat.Guid, ModFeatures.EconomicEvents),
             new RequiredSimulation("Better Trade Book", BetterTradeBookCompat.Guid, ModFeatures.BetterTradeBook),
+            new RequiredSimulation("Crystal Isles Sail Pack", WorldContentCompat.GaffPackGuid, ModFeatures.CrystalIslesGaff),
+            new RequiredSimulation("Better Ports", WorldContentCompat.BetterPortsGuid, ModFeatures.BetterPorts),
+            new RequiredSimulation("Vittles", BetterStovesCompat.VittlesGuid, ModFeatures.VittlesSoup),
+            new RequiredSimulation("Dizzy.Clothesline", ClotheslineCompat.Guid, ModFeatures.Clothesline),
         };
 
         private static bool TryRequiredSimulation(RequiredSimulation mod, out BepInEx.PluginInfo info)
@@ -553,7 +558,13 @@ namespace SailwindCoop.Sync
         }
 
         private static string BuildSignature(BepInEx.PluginInfo info)
-            => info.Metadata.Version + " " + BitConverter.ToString(ModCatalog.HashFile(info.Location)).Replace("-", "");
+        {
+            string plugin = info.Metadata.Version + " " + BitConverter.ToString(ModCatalog.HashFile(info.Location)).Replace("-", "");
+            string assets = WorldContentCompat.BuildSignature(info);
+            if (assets == null) return plugin;
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(plugin + "/" + assets))).Replace("-", "");
+        }
 
         private static string AddRequiredSimulationBuilds(List<ModSetting> settings)
         {
@@ -590,14 +601,23 @@ namespace SailwindCoop.Sync
                 }
                 if (!localPresent) return "This world requires the host's " + mod.Name + " package. Install it and restart.";
                 if ((LocalFeatures & mod.Feature) == 0) return "The local " + mod.Name + " co-op adapter did not start. Check the installed version and game log.";
-                if (!hostReady || !string.Equals(hostBuild, BuildSignature(local), StringComparison.Ordinal))
-                    return "The host and guest need matching " + mod.Name + " plugin builds. Install the host's package and restart.";
                 foreach (var diff in diffs)
                 {
                     if (diff.Kind != ModDiffKind.Same && Array.Exists(diff.Entry.Plugins,
                         plugin => string.Equals(plugin.Guid, mod.Guid, StringComparison.OrdinalIgnoreCase)))
-                        return "The host and guest need matching " + mod.Name + " packages. Install the host's package and restart.";
+                        return string.IsNullOrEmpty(diff.Detail)
+                            ? "The host and guest need matching " + mod.Name + " packages. Install the host's package and restart."
+                            : "The host and guest need matching " + mod.Name + " packages (" + diff.Detail + "). Install the host's package and restart.";
                 }
+                string localBuild;
+                try { localBuild = BuildSignature(local); }
+                catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException)
+                {
+                    Plugin.Logger.LogWarning("[Mods] Could not verify local " + mod.Name + ": " + e.Message);
+                    return "Could not verify local " + mod.Name + " (" + e.Message + "). Check the installed package and restart.";
+                }
+                if (!hostReady || !string.Equals(hostBuild, localBuild, StringComparison.Ordinal))
+                    return "The host and guest need matching " + mod.Name + " plugin builds. Install the host's package and restart.";
                 if (mod.Feature == ModFeatures.Climate)
                 {
                     string problem = ModCatalog.ClimateSettingsProblem(message.Settings, localSettings);
@@ -608,6 +628,8 @@ namespace SailwindCoop.Sync
         }
 
         private static ModFeatures LocalFeatures =>
+            WorldContentCompat.Features |
+            (ClotheslineCompat.Ready ? ModFeatures.Clothesline : ModFeatures.None) |
             (MissionReworkCompat.Ready ? ModFeatures.MissionRework : ModFeatures.None) |
             (EconomyOverhaulCompat.Present ? ModFeatures.EconomyOverhaul : ModFeatures.None) |
             (EconomyOverhaulCompat.TradeSalesOn ? ModFeatures.EconomyTradeSales : ModFeatures.None) |
@@ -617,7 +639,7 @@ namespace SailwindCoop.Sync
             (SailDamageCompat.SyncEnabled ? ModFeatures.SailDamage : ModFeatures.None) |
             (FurstMateCompat.SyncEnabled ? ModFeatures.FurstMate : ModFeatures.None) |
             (PostalExpansionCompat.SyncEnabled ? ModFeatures.PostalExpansion : ModFeatures.None) |
-            (BetterStovesCompat.SyncEnabled ? ModFeatures.BetterStoves : ModFeatures.None) |
+            BetterStovesCompat.Feature |
             (BoatColorsCompat.SyncEnabled ? ModFeatures.BoatColors : ModFeatures.None) |
             (TentandPlankCompat.SyncEnabled ? ModFeatures.TentandPlank : ModFeatures.None) |
             (SailorsKeepsakesCompat.SyncEnabled ? ModFeatures.SailorsKeepsakes : ModFeatures.None) |

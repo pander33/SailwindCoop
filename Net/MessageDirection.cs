@@ -32,6 +32,10 @@ namespace SailwindCoop.Net
                 case MsgType.ClientWorldLoaded:
                 case MsgType.PauseRequest:
                 case MsgType.ItemOperationRequest:
+                case MsgType.VittlesPourRequest:
+                case MsgType.VittlesAction:
+                case MsgType.OvenDoorRequest:
+                case MsgType.ClotheslineRequest:
                 case MsgType.WheelLockRequest:
                 case MsgType.MooringCarryRequest:
                 case MsgType.ChartRequest:
@@ -86,6 +90,8 @@ namespace SailwindCoop.Net
                 case MsgType.GameplayNotice:
                 case MsgType.HatchSnapshot:
                 case MsgType.ItemOperationResult:
+                case MsgType.SoupMugState:
+                case MsgType.ClotheslineState:
                 case MsgType.MooringCarryState:
                 case MsgType.ChartState:
                 case MsgType.DirtState:
@@ -133,7 +139,6 @@ namespace SailwindCoop.Net
                 case MsgType.CrewNote:
                 case MsgType.HookAttachment:
                 case MsgType.SailDamage:
-                case MsgType.SoupMugState:
                 case MsgType.BoatColorState:
                 case MsgType.TarpState:
                 case MsgType.KeepsakeState:
@@ -146,6 +151,7 @@ namespace SailwindCoop.Net
                 case MsgType.PlayerSound:
                 case MsgType.ChartCursor:
                 case MsgType.VoiceData:
+                case MsgType.BetterPortsDock:
                     return MsgFlow.Both;
 
                 default:

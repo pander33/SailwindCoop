@@ -60,6 +60,7 @@ namespace ProtocolSmoke
             TestRosterVersions(failures);
             TestDeckForceBatches(failures);
             TestOperationFieldMerge(failures);
+            TestVittlesState(failures);
             TestCargoTradeJournal(failures);
             int populated = 0, truncated = 0;
             TestChannelRouting(failures);
@@ -250,7 +251,7 @@ namespace ProtocolSmoke
                 new BeltStateMsg { NetId = 0x12345678, Prefabs = new[] { 110, 0, 57, 0, 233 }, Lit = 0x01 },
                 new PumpStrokeMsg { BoatIndex = 30, Generation = 7, PumpIndex = 2, Rotation = 42.5f, Effort = 1.25f },
                 new MoneyOfferMsg { FromNetId = 0x12345678, ToNetId = 0x87654321, Kind = MoneyOfferKind.Take, Currency = 2, Amount = 75 },
-                new ModManifestMsg { FilesOffered = true, Features = ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets, Mods = new[] {
+                new ModManifestMsg { FilesOffered = true, Features = ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets | ModFeatures.VittlesSoup | ModFeatures.Clothesline, Mods = new[] {
                     new ModEntry { Folder = "SeaLifeMod", Complete = true,
                         Plugins = new[] { new ModPlugin { Guid = "com.example.sealife", Name = "Sea Life", Version = "1.2.0" } },
                         Files = new[] { new ModListFile { Path = "SeaLifeMod.dll", Size = 14336, Hash = SampleHash(1) },
@@ -294,6 +295,22 @@ namespace ProtocolSmoke
                     Length = VoiceDataMsg.MaxPayloadBytes,
                     Buffer = Enumerable.Range(0, VoiceDataMsg.MaxPayloadBytes).Select(i => (byte)(i * 3 + 1)).ToArray(),
                 },
+                new VittlesPourRequestMsg { RequestId = 10, PotId = 101, MugId = 102 },
+                new BetterPortsDockMsg { Closed = true },
+                new VittlesActionMsg { Action = VittlesAction.Grind, Request = 41, Target = 103,
+                    Mill = new UnityEngine.Vector3(10, 4, -20) },
+                new VittlesActionMsg { Action = VittlesAction.Cut, Request = 42, Target = 103, Ingredient = 104 },
+                new VittlesActionMsg { Action = VittlesAction.TakeDryBall, Request = 44, Target = 105 },
+                new VittlesActionMsg { Action = VittlesAction.TakeSoakedMeat, Request = 45, Target = 105 },
+                new VittlesActionMsg { Action = VittlesAction.DiscardBrine, Request = 46, Target = 105 },
+                new VittlesPourRequestMsg { RequestId = 43, PotId = 106, MugId = 107, Ladle = true },
+                new OvenDoorRequestMsg { Stove = 102, Open = true },
+                new ItemStateMsg { Details = new ItemDetails { Vittles = new byte[] { 1, 0, 0, 0, 19, 255 }, OvenDoor = 2 } },
+                new ClotheslineRequestMsg { Action = ClotheslineAction.Hang, HookA = 8, HookB = 9, Item = 11, Along = 0.4f, Side = -1 },
+                new ClotheslineStateMsg { Lines = new[] { new ClotheslineStateMsg.Line
+                {
+                    HookA = 8, HookB = 9, Items = new[] { new ClotheslineStateMsg.Hung { Item = 11, Along = 0.4f, Side = -1 } },
+                } } },
                 new PlayerStateMsg
                 {
                     NetId = 4, Tick = 7777, Frame = CoordFrame.Boat, BoatIndex = 12,
@@ -395,6 +412,29 @@ namespace ProtocolSmoke
                 failures.Add("Deck force: burst playback did not preserve the force, torque and release tail");
         }
 
+        private static void TestVittlesState(List<string> failures)
+        {
+            var host = new ItemDetails { Vittles = new byte[] { 1, 2 }, OvenDoor = 2 };
+            var incoming = new ItemDetails { Vittles = new byte[] { 1, 3 }, OvenDoor = 1 };
+            if (host.Equals(incoming, ageing: false))
+                failures.Add("ItemDetails: changed Vittles state and oven phase must be published.");
+            incoming.TakeWorldOwned(host);
+            if (!incoming.Equals(host))
+                failures.Add("ItemDetails: a guest hand report overwrote host-owned Vittles or oven state.");
+            incoming.Reset();
+            if (incoming.Vittles != null || incoming.OvenDoor != 0)
+                failures.Add("ItemDetails: the next item reused another item's Vittles or oven state.");
+            if (MessageDirection.Of(MsgType.VittlesAction) != MsgFlow.ToHost ||
+                MessageDirection.Of(MsgType.VittlesPourRequest) != MsgFlow.ToHost ||
+                MessageDirection.Of(MsgType.OvenDoorRequest) != MsgFlow.ToHost ||
+                MessageDirection.Of(MsgType.SoupMugState) != MsgFlow.ToClient)
+                failures.Add("Vittles and Better Stoves: requests and results have different authorities.");
+            byte voiceId = (byte)MsgType.VoiceData;
+            byte pourId = (byte)MsgType.VittlesPourRequest;
+            if (voiceId != 160 || pourId != 166)
+                failures.Add("MsgType 160 must belong to VoiceData and 166 to VittlesPourRequest.");
+        }
+
         private static void TestOperationFieldMerge(List<string> failures)
         {
             var before = new ItemStateMsg { Details = new ItemDetails { HasFood = true, Spoiled = .2f } };
@@ -481,6 +521,14 @@ namespace ProtocolSmoke
             var writer = Protocol.Write(invalid);
             if (Protocol.ReadBody(invalid.Type, new NetDataReader(writer.Data, 1, writer.Length)) != null)
                 failures.Add("ItemOperationChange: accepted an unknown field bit");
+
+            var badVittles = new NetDataWriter();
+            badVittles.Put((byte)(VittlesAction.DiscardBrine + 1));
+            badVittles.Put(1u);
+            badVittles.Put(2);
+            badVittles.Put(0);
+            if (Protocol.ReadBody(MsgType.VittlesAction, new NetDataReader(badVittles.Data, 0, badVittles.Length)) != null)
+                failures.Add("VittlesActionMsg: accepted an unknown action");
         }
 
         private static void TestCargoTradeJournal(List<string> failures)

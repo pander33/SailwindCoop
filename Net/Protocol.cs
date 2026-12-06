@@ -47,8 +47,13 @@ namespace SailwindCoop.Net
         // 125: spyglass/mug heat details, live chart navigator cursor, and deck life 3D audio/effects.
         // 126: mid-air item catch 3D sound and hardened shared onsen entrance.
         // 127: 4-channel packet routing, paced world transfer, and hot-path stabilization/optimization.
-        // 128: spatial proximity voice frames (VoiceData 160) and SessionRoster VoiceKey.
-        public const int Version = 128;
+        // 128: spatial proximity voice frames (VoiceData 160) and SessionRoster VoiceKey (main),
+        // plus Vittles pour requests, Better Ports dock phase and Dizzy.Clothesline synchronization (mod-compat).
+        // 129: host Vittles recipes, per-item Vittles state and Better Stoves oven doors and ladling.
+        // 130: KnownRevision on ItemRequest, ActionUnavailable notice, and VittlesPourRequest moved to 166.
+        // 131: BetterPortsDock bidirectional shipyard occupancy, extended VittlesAction cases, soaking-slot CookSlot encoding, and MaxSettings 192.
+        // 132: merged main (VoiceData 160, SessionRoster VoiceKey) and dev/mod-compatibility (161-166, Vittles/BetterStoves/Clothesline/BetterPorts).
+        public const int Version = 132;
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;
@@ -228,6 +233,12 @@ namespace SailwindCoop.Net
                 case MsgType.TradeSale: return new TradeSaleMsg();
                 case MsgType.TradeSaleReceipt: return new TradeSaleReceiptMsg();
                 case MsgType.SoupMugState: return new SoupMugStateMsg();
+                case MsgType.VittlesPourRequest: return new VittlesPourRequestMsg();
+                case MsgType.VittlesAction: return new VittlesActionMsg();
+                case MsgType.OvenDoorRequest: return new OvenDoorRequestMsg();
+                case MsgType.BetterPortsDock: return new BetterPortsDockMsg();
+                case MsgType.ClotheslineRequest: return new ClotheslineRequestMsg();
+                case MsgType.ClotheslineState: return new ClotheslineStateMsg();
                 case MsgType.BoatColorState: return new BoatColorStateMsg();
                 case MsgType.TarpState: return new TarpStateMsg();
                 case MsgType.KeepsakeState: return new KeepsakeStateMsg();

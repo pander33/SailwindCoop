@@ -142,4 +142,77 @@ namespace SailwindCoop.Sync
             return true;
         }
     }
+
+    /// <summary>Host: tracks the latest non-ageing content revision authored by the host or another
+    /// player so a holder's Drop or hand report built from an older revision preserves the newer contents.</summary>
+    internal struct ItemContentEpoch
+    {
+        private uint _revision;
+        private uint _author;
+
+        internal void Record(uint revision, uint author)
+        {
+            if (revision == 0 || author == 0) return;
+            _revision = revision;
+            _author = author;
+        }
+
+        internal bool SupersedesClientScalars(uint actor, uint knownRevision)
+            => _revision != 0 && _author != actor &&
+               (knownRevision == 0 || unchecked((int)(_revision - knownRevision)) > 0);
+    }
+
+    internal sealed class PendingItemStateQueue<T>
+    {
+        private struct Entry
+        {
+            internal T State;
+            internal float Time;
+        }
+
+        private readonly int _capacity;
+        private readonly float _timeout;
+        private readonly Dictionary<int, Entry> _entries = new Dictionary<int, Entry>();
+        private readonly List<int> _scratch = new List<int>();
+
+        internal PendingItemStateQueue(int capacity, float timeout)
+        {
+            _capacity = capacity;
+            _timeout = timeout;
+        }
+
+        internal int Count => _entries.Count;
+
+        internal void Clear()
+        {
+            _entries.Clear();
+            _scratch.Clear();
+        }
+
+        internal bool Remove(int instanceId) => _entries.Remove(instanceId);
+
+        internal void Receive(int instanceId, T state, float now, Func<T, bool> tryApply)
+        {
+            if (instanceId == 0) return;
+            if (tryApply(state))
+            {
+                _entries.Remove(instanceId);
+                return;
+            }
+            if (_entries.ContainsKey(instanceId) || _entries.Count < _capacity)
+                _entries[instanceId] = new Entry { State = state, Time = now };
+        }
+
+        internal void Drain(float now, Func<T, bool> tryApply)
+        {
+            if (_entries.Count == 0) return;
+            _scratch.Clear();
+            foreach (var kv in _entries)
+                if (now - kv.Value.Time > _timeout || tryApply(kv.Value.State))
+                    _scratch.Add(kv.Key);
+            for (int i = 0; i < _scratch.Count; i++)
+                _entries.Remove(_scratch[i]);
+            _scratch.Clear();
+        }
+    }
 }
