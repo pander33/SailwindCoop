@@ -1,6 +1,6 @@
 # Runtime reference
 
-Current implementation: plugin 0.12.2, Protocol 128, Sailwind 0.41.1. The Hello handshake compares
+Current implementation: plugin 0.12.2 (working branch Protocol 132; last released: 0.12.2 / Protocol 118), Sailwind 0.41.1. The Hello handshake compares
 the players' game versions before the host sends the world.
 Architecture and mandatory development rules: [CLAUDE.md](../CLAUDE.md).
 Verification status and the only active task list: [СОСТОЯНИЕ.md](../СОСТОЯНИЕ.md).
@@ -233,6 +233,13 @@ Domain notes:
   A guest that cannot resolve a newly shared item leaves the session with a prefab diagnostic.
   The game's normal loader reads a staged file during join. The guest slot is committed after
   the load and world checks succeed. A rejected or cancelled load discards the staged file.
+  `Save/CoopSaveSlot` defaults to `6` (`slot6.save`, a dedicated hidden 7th co-op slot outside
+  vanilla slots `0..5` so single-player saves are never overwritten; `0..5` remain selectable).
+  For slots outside `SaveSlots.slotsActive[0..5]`, `SaveTransferSync` starts the load directly
+  through `StartMenu.LoadGame(0)` with an early check before writing `.join` and rolls back
+  `slotsActive` on late scene init. Protocol 127 hardens `AtomicSaveFile` with OS/AV lock retries
+  (`RetryIo`), `FlushFileBuffers`, `.prev` swap, backup rollback before `File.Replace`, off-thread
+  save compression (`Task.Run`) before `Pause.Hold`, and paced chunk sending (`TickSend`).
 - **Mods:** after `HelloAck` the host sends `ModManifest` (107) and starts the world transfer only on
   the client's `ModSyncResult` (108); member state `CheckingMods`. A client with the same mods answers
   by itself; otherwise the F8 **Mods** section offers Download / Join anyway / Cancel. Files are
@@ -244,10 +251,16 @@ Domain notes:
   differences can be accepted in the Mods section. Config section `Mods` (`ShareMods` is on by
   default). The pure parts (`ModPathRules`, `ModCatalog`, `ModTransfer`) are covered by RuntimeSmoke.
   `ModManifest` also carries the host's values of `ModCatalog.SimulationSettings` (config entries of
-  other mods that change the shared world, read through each plugin's `Config` by section and key);
+  other mods that change the shared world, read through each plugin's `Config` by section and key;
+  `ModLimits.MaxSettings = 192` in Protocol 131 to cover all 67 rules plus build signatures and
+  `regions.json` without truncation);
   the client lists differing ones in the Mods section and the log. A setting goes on
   that list only when it changes what both machines simulate; reasons per mod in `MOD_COMPAT_PLAN.md`.
-  The Shattered Seas entries compare boat bundles at their fixed loader paths. The snapshot
+  Fixed-folder bundle validation (`ModCatalog.TryFixedFolderPackage` / `FixedFolderProblem` and
+  `WorldContentCompat.BuildSignature`) covers `Shattered Seas` (`ShatteredSeasExpansion`,
+  `Shattered Seas Small`), `Better Ports` (`betterports`, `betterportsscenery`), and `Crystal Isles
+  Sail Pack` (`s_topsail_gaff_135`), verifying bundle presence and hashes before the guest slot is
+  written. The snapshot
   descriptor records the host's registered Veil Piercer, Sh’ba and Sloop packages with their
   plugin versions and bundle hashes. A missing, changed or unregistered required boat blocks
   the join before the guest slot is written, including after Join anyway. The Sh’ba rope at
@@ -258,8 +271,10 @@ Domain notes:
   manual installation. Scrambled Seas map exports and their backups are excluded from manifests.
 - **Other mods:** HarmonyX runs every prefix and every postfix even when one prefix skipped the
   original, so another mod's postfix still runs on a method our prefix skips (and the reverse).
-  `InteractionSync` hooks only game-assembly button types: a mod's own `GoPointerButton` override acts
-  on the local machine only. Shipyard Expansion's per-sail data (`modData["SEboatSails.{sceneIndex}"]`)
+  `InteractionSync` hooks only game-assembly button types, and `InteractionPolicy.Local` explicitly
+  lists mod `GoPointerButton` classes (`HearthDoorLeaf`, `HearthOvenDoor`, `HearthOvenMouth`,
+  `GRPart`, `VittlesButton`, `CoopHatch`, `MillButton`, `ClotheslineLine`, `PortLadder`) so their
+  own adapters own their networking. Shipyard Expansion's per-sail data (`modData["SEboatSails.{sceneIndex}"]`)
   travels in `RefitBody.ModRig` and is applied through SE's `SailDataManager` by reflection
   (`Sync/ShipyardExpansionRig.cs`). `NpcBoatPatches.PostUpdateKinematic` (last postfix) keeps a
   driven body kinematic against Towable Boats' sleep postfix. `AnchorThrow` adds Anchor
@@ -347,6 +362,25 @@ Domain notes:
   state present in the loaded save. A newer attachment replaces pending work for its item
   or hook. Postal acceptance preserves quantity and price. A successful drop-off reply
   starts the dialogue while the area still exists, even if the letter has left the trigger.
+- **Vittles, Better Stoves, Clothesline, BetterPorts, Gaff Pack, MooringLineFix, NANDCommand (Protocols 128–132):**
+  `VittlesCompat` + `VittlesItemState` + `BetterStovesCompat` use `VittlesAction` (`164`),
+  `OvenDoorRequest` (`165`), and `VittlesPourRequest` (`166`), plus `KnownRevision` on `ItemRequest`,
+  `GameplayNoticeKind.ActionUnavailable`, and `ItemComponents.VittlesSoakSlotBase = -10` for soaking
+  salt meat slots. Host-authoritative handlers cover cutting, skillet/bowl cooking, dry dough and
+  cooked rice balls (`TakeDryBall`), soaking salt meat and brine tipping (`TakeSoakedMeat`,
+  `DiscardBrine`), pot/mug pours and boiler ladling, oven doors, baking, mills, jars, casks, sealed
+  food crate appearance restore (`SyncCrateAppearance`), and poultry feeding / egg collection;
+  `ItemSync.ApplyOperationChange` calls `VittlesCompat.SyncHostOperationChange` to keep bowl drinks
+  and empty jars/bowls in sync. 10 Vittles simulation/shop settings are checked at join.
+  `ClotheslineCompat` uses `ClotheslineRequest` (`162`) and `ClotheslineState` (`163`) to relay
+  tie, untie, hang, release and spread actions and send snapshots on join/change, checking 4 settings.
+  `BetterPortsDockSync` uses bidirectional `BetterPortsDock` (`161`, `MsgFlow.Both`) so host
+  `_remoteInDock` (cleared in `ClearRemoteActor` on `OnPlayerLeft`) and local Fort Aestrin dry-dock
+  occupancy (`< 1500f` radius guard) keep the dock closed and drained while any player is inside.
+  `WorldContentCompat` validates Better Ports and Crystal Isles Sail Pack (`s_topsail_gaff_135` +
+  Shipyard Expansion) bundles; `MooringLineFixCompat` suspends the guest's upstream mooring restore
+  cache while co-op applies the rope stream; `NandCommandCompat` restricts world-mutating console
+  commands to the host while keeping local/read-only commands available.
 - **Needs FPS:** in a loaded co-op world, normalize the two food-debt refill steps by unscaled
   frame time and the movement drain by the inverse of scaled frame time. All co-op players
   consume 70% of the usual food and water through passive and movement drain, including food
@@ -436,15 +470,28 @@ Domain notes:
   `PlayerState` (`Hands` flags plus `HandR`/`HandL`, in the frame of the transmitted player pose).
   The receiver's `AvatarArmIk` is a two-bone solver. An avatar has one `LateUpdate`
   (`AvatarRigDriver`): model offset, then gait/look bones, then arm IK — keep that order.
-- **Crew sounds:** `Sync/StepSignal.cs`, `Sync/PlayerSteps.cs`. The sender packs what it stands on
-  (the clip set its own `FootstepsAudio` chose) and "in water" into the free bits of
-  `PlayerState.Hands` (bits 3-5 and 6; no new field, the wire format is the same). The receiver
-  counts steps itself from `MoveSpeed` (`StepCadence`, the game's rule: one step per
-  `stepLength`, one on landing) and plays the game's own clips on a 3D source on the avatar; the
-  swim loop follows the speed in water. While the game has character control switched off
-  (shop, map table, bed) the sender keeps the last ground, so getting control back is not heard
-  as a landing. The volume is taken from the level the player hears its own steps at
-  (`StepSounds.OwnStepGain`). No config switch.
+- **Crew sounds, poses, atmosphere & item catch:** `Sync/StepSignal.cs`, `Sync/PlayerSteps.cs`,
+  `Sync/PlayerActionAudio.cs`, `Sync/PlayerSit.cs`, `Sync/SitGeometry.cs`, `Sync/AvatarBodyEffects.cs`,
+  `Sync/ItemCatchSync.cs`. The sender packs ground type and water bits into `PlayerState.Hands`
+  (no new fields) for local step cadence and splash detection (`SplashDetector`), while discrete 3D
+  action sounds (eating, drinking, pouring, pipe, axe, knife, hammer, oakum, bilge pump, oars,
+  fishing rod, broom, charts, rigging, mug heat, yawns/snoring/hunger, item catch, onsen coins)
+  travel as `PlayerSoundMsg` (`158`), scaled by `[Audio]` `CrewSoundsVolume`, `EmoteVoiceVolume` and
+  `CrewMusicVolume`. Targeted sitting (`Sit` / `SitLedge`, including pier decks, placed items and
+  cross-frame shore↔boat↔boat seating via `BoatLocator.FindAllBoats`) and leaning (`SitLeanBack` /
+  `SitLeanRail`), drunk sway (`Alcohol`), eye-level spyglass/quadrant poses, and live 3D chart
+  navigator cursors (`ChartCursorMsg` `159`, `ChartLean`) drive remote avatar rigs and `AvatarBodyEffects`
+  (pipe smoke/embers, wet drips, cold breath vapor, hot mug steam). `ItemCatchSync` opens a `0.28 s`
+  empty-hand `PickUp` window (`Gameplay/CatchThrownItems`) to catch thrown `ShipItem`s mid-air and
+  cancel knockdown. Modular NPC sailor customization (`Avatar/NpcAppearance.cs`, `NpcSkinLibrary.cs`,
+  `AvatarOutfitStore.cs`, `NpcPreviewStudio.cs`) defaults to `npc:auto` without `avatar.bundle`,
+  renders a live `Layer 30` 3D Character Studio, restyles avatars in place, and differentiates
+  colliding default/legacy NPC skins by `NetId` (see `AVATAR_PIPELINE.md`).
+- **4-channel packet routing (Protocol 127):** `PeerExt.ChannelFor` / `ChannelForSend` splits
+  traffic across 4 LiteNetLib channels (`Interactive = 0`, `Market = 1`, `BulkState = 2`,
+  `FileTransfer = 3`, `512 KB` socket buffers, Steam `MtuOverride = 1150`) to eliminate HoL
+  blocking from dirt textures, market snapshots and world-save chunks; `NetTrafficStats` tracks
+  zero-allocation per-`MsgType` counters for `DebugPanel` and `CoopReport`.
 - **Lying in bed:** `PlayerState` flag `Lying` (same byte as `Hands`) plus `LieHead`/`LieDir`, the
   head point and the head-to-feet direction in the frame of `Pos` (boat or real space). The sender takes
   them from `GameState.inBed`; the receiver's `AvatarVisualOffsetDriver` lays the model on its back.
@@ -507,20 +554,22 @@ Domain notes:
   `onPostRender`. On the fall the GoPointer prefix (`InputScopePatches`) drops the held item and
   releases the held button once, then skips the pointer while the player lies. Space gets up. Others see the `Lying` flag (`PlayerSync.LocalLying`).
   Config `Gameplay/KnockdownByItems`.
-- **Co-op in the game's menu:** `Runtime/GameMenuUI.cs`. The game's menus are 3D
+- **Co-op in the game's menu:** `Runtime/GameMenuUI.cs`, `Runtime/GameCoopSettingsUI.cs`,
+  `Runtime/CoopKeybinds.cs`, `Runtime/CoopKeybindLogic.cs`. The game's menus are 3D
   `StartMenuButton`s (a `GoPointerButton`) with `TextMesh` labels, clicked through
   `MouseButtonPointer` (`OnActivate()`). Copies of them, with the script swapped for
-  `CoopMenuButton`, make a **Co-op** button under Settings on the title screen, one in the right
-  column of the Escape menu (shown only in a world) and the page `coop UI`, a copy of the recovery
-  page: text, five rows, a primary button, back. The page is refilled from `CoopMenuUI`'s snapshot
-  (`RefreshView`) and acts through its methods, so hosting and joining stay in one place; it
-  answers the join's questions itself, and an automatic `CoopMenuUI.Visible = true` does not open
-  the F8 window over it (`PageOpen`). A prefix of `StartMenu.LateUpdate` turns Escape on the world
-  page into closing the page and the game's menu (`SettingsToGame`). In a world without a
-  session the page lists games to join as on the title screen, with Host this world as its
-  primary button. While an address is typed, `GameInput.GetKeyDown/GetKey/GetKeyUp` (in
-  Oculus.VR, hooked by name) read nothing, so F and C do not act in the game. Places on the page were
-  measured in game 0.39; a menu built differently leaves only the F8 window.
+  `CoopMenuButton`, build a **Co-op** button under Settings on the title screen, a native 3D pause
+  menu (`coop pause UI`) on `Esc`/`F10` in a loaded world (**Resume**, dynamic **Pause world** /
+  **Resume world**, **Co-op**, vanilla **Settings**, **Quit Game**), the `coop UI` session/join page
+  (with LAN discovery, recent/pinned `HostBookmarks`, **Join again**, **Join by address**,
+  **Settings**, and **More (F8)**), and the unified 3D `Co-op Settings` page (`General` / `Audio` /
+  `Controls` tabs with night-adapted parchment tinting, `Player name`, Avatar Character Studio,
+  host money mode, guest save slot `Co-op (Slot 7)` / `Slot 1..6`, auto-reconnect, link warnings,
+  teleport to boat, separate crew/voice audio sliders, and conflict-checked co-op keybinds).
+  `coop UI` acts through `CoopMenuUI`'s methods and answers join prompts itself (`PageOpen` keeps
+  F8 closed). While typing an address or player name, `GameInput.GetKeyDown/GetKey/GetKeyUp` are
+  suppressed. Places on the page were measured in game 0.39–0.41.1; a menu built differently leaves
+  only the F8 window.
 - **Version mismatch:** builds with different protocol numbers cannot play together, and the join
   failure says which side must update. `CoopNet.OnConnectionRequest` reads the connection key
   itself; for another protocol it refuses with `RejectMsg` `ProtocolMismatch`
@@ -594,7 +643,7 @@ Domain notes:
   change. Wind orbs bind from the `WindTotemOrb.Update` prefix; the full orb search runs every
   5 s. Historical measurements and completed optimization stages: `ОПТИМИЗАЦИЯ.md` (not in git).
 
-**Verification.** Smoke checks of 2026-12-05 (0.12.2, Protocol 128): ProtocolSmoke 122/211/36516,
-RuntimeSmoke 242/242, CompatSmoke 53/53; both editions 0 errors / 0 warnings (`scan-strings.ps1`: 0). Every game acceptance is recorded in
+**Verification.** Smoke checks of 2026-12-06 (0.12.2, Protocol 132): ProtocolSmoke 128/223/37444,
+RuntimeSmoke 248/248, CompatSmoke 53/53; both editions 0 errors / 0 warnings (`scan-strings.ps1`: 0). Every game acceptance is recorded in
 `СОСТОЯНИЕ.md` §3, with the list of what has not been verified in game — check it before claiming
 a subsystem works.

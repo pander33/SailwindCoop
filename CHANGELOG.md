@@ -4,11 +4,39 @@ All notable user-facing changes are documented in this file.
 
 ## Unreleased
 
-- Ship Shuffle 1.0.4 guests restore the host's saved berths without independently shuffling new boats.
-- Shattered Seas now checks boat files during the mod check and reuses loaded bundles after a scene reload. Covers Veil Piercer, Sloop and Sh’ba.
-- Scrambled Seas guests load the host's saved map even when local XML export is enabled. Scrambled Seas rebuilds its world references after a scene reload.
-- Worlds with Scrambled Seas or Ship Shuffle verify the region definitions or berth setting before the guest save is written.<!--full--> Mod sharing omits Scrambled Seas map exports, and Shattered Seas requires its original folder for automatic installation.<!--/full-->
-- Added 3D spatial proximity voice chat over LAN, VPN and Steam: push-to-talk (`V`) or open-mic voice activity detection with RNNoise noise suppression, Opus 48 kHz audio with packet-loss recovery, extended shout range, underwater muffling, microphone loopback test, per-crewmate mute and 0–200% volume controls, and speaking crewmate visuals (mouth sound-wave rings with `Always`/`Shout only`/`Off` setting, natural head micro-nods, hand-cupping shout gesture, underwater air bubbles, and cold-weather speech vapor).
+Wire protocol bumped to **132** (everyone must update to the same protocol once released).
+
+### Added
+
+- **3D spatial proximity voice chat** over LAN, VPN and Steam: push-to-talk (`V`) or open-mic voice activity detection with RNNoise noise suppression, Opus 48 kHz audio with packet-loss recovery, extended shout range (`Voice.VoiceShoutKey`), underwater muffling, microphone loopback test, per-crewmate mute and 0–200% volume controls (`voice_peers.txt`), and speaking crewmate visuals (mouth sound-wave rings with `Always`/`Shout only`/`Off` setting, natural head micro-nods, hand-cupping shout gesture, underwater air bubbles, and cold-weather speech vapor).
+- **Modular NPC sailor customization & live 3D Character Studio:** customizable 17-slot Synty sailor outfits and whole-body/per-part colors (`outfits.txt`), default `npc:auto` without requiring `avatar.bundle`, live in-place restyling, and automatic look differentiation for colliding default/legacy NPC skins.
+- **Native 3D Escape pause menu & unified 3D Co-op Settings:** pressing Escape in a loaded world opens a native 3D pause menu (`Resume`, `Pause world`/`Resume world`, `Co-op`, `Settings`, `Quit Game`); **Co-op -> Settings** provides `General`, `Audio` (separate crew footsteps/work, emote shouts, crew instruments and voice chat levels) and `Controls` (remapping all co-op keybinds with conflict detection).
+- **Dedicated hidden 7th co-op save slot (`slot6.save`):** guests now write the received host world into slot 6 by default (`Save/CoopSaveSlot = 6`), keeping single-player slots 1–6 untouched (vanilla slots 1–6 remain selectable).
+- **Crew atmosphere, poses & deck life:** targeted **Sit** (`Coop/SitKey`, including pier decks, placed crates/barrels and cross-frame pier↔boat↔boat seating) and **Lean** (`Coop/LeanKey`, railing or wall/mast), `Cheers!` mug-clinking gesture, eye-level spyglass/quadrant poses, live 3D chart navigator cursor/ruler & lean, 3D crew footsteps/splashes/action sounds (axe, knife, hammer, oakum, bilge pump, oars, rod, broom, charts, rigging, mug heat, yawns/snoring/hunger), pipe smoke & embers, wet drips, drunk sway, and cold-weather breath vapor.
+- **Mid-air item catch & shared hot springs:** click Pick Up with an empty hand to catch thrown items mid-air (`Gameplay/CatchThrownItems`) instead of getting knocked over; hot springs (onsen) entrances now sync open state across late joins, prevent double payment, and display `Open`.
+- **Connection convenience & diagnostics:** recent/pinned host bookmarks (`SailwindCoop.hosts.txt`), automatic reconnect on unexpected drops (`Network/AutoReconnect`), failure hints, compact link-health warning banner (`Network/ConnectionIndicator`),<!--full--> optional GitHub update check (`Updates/CheckForUpdates`),<!--/full--> and per-message traffic counters in Debug / Export report.
+
+### Changed
+
+- Increased default `Server.MaxClients` from `4` to `10` (up to 10 guests plus the host).
+- Upgraded item operations to field-level delta requests merged on the host against live state (drinks, ingredient spoilage, lamp oil, candles, additive salt consumption, durable cargo trade checkpoints).
+- Hardened join compatibility checks before writing the guest slot (`PrefabsDirectory` slot/type validation, required boat/world checks, staged temporary load).
+
+### Mod Compatibility
+
+- **Vittles 1.0.70-beta & Better Stoves 1.0.20:** host-authoritative cutting, skillet/bowl cooking, dry dough and cooked rice balls, soaking salt meat & brine tipping, pot/mug pours and boiler ladling, oven doors, baking, mills, jars, casks, food crate sealing/labeling, poultry feeding & egg collection, late-join item state sync, and 10 shared simulation/shop settings checked at join.
+- **Dizzy.Clothesline 0.3.22:** tie, untie, hang, release and spread sync with late-join snapshots and 4 settings checked at join.
+- **BetterPorts:** fixed-folder bundle verification (`Better Ports/`) and bidirectional Fort Aestrin dry-dock occupancy sync.
+- **Crystal Isles Sail Pack (Gaff Pack), MooringLineFix & NANDCommand:** bundle/sail-135 validation, suspended guest mooring restore cache, and host-restricted world-mutating console commands.
+- **BetterTradeBook, Economic Events & Virtual Crew:** host-staged bulk/cart trades with separate co-op checkpoints, synchronized port event schedules, and guest bail/supercargo relays with per-world crew profiles.
+- **Better Fishing, Better Storm, Climate, Hanging Hammocks, Alarm Clock, TimeScale, Throwing Hooks, Sail Customization, Sea Life, Terra Incognita, HelmVR, Mission Rework, Economy Overhaul 1.2.2 & Sailor's Keepsakes 1.1.0:** dedicated adapters, shared settings checks, and live pole-height sync.
+- **Ship Shuffle 1.0.4, Shattered Seas & Scrambled Seas:** guests restore saved berths and embedded maps without local XML export conflicts, bundles reuse across scene reloads, and required boat/region checks run before writing the guest slot.<!--full--> Mod sharing omits Scrambled Seas map exports, and Shattered Seas requires its original folder for automatic installation.<!--/full-->
+
+### Performance & Stability
+
+- Added 4-channel LiteNetLib packet routing (`Interactive`, `Market`, `BulkState`, `FileTransfer`), paced world-save chunk delivery, Steam MTU tuning (`1150`) and 512 KB socket buffers.
+- Hardened atomic save writes with OS/antivirus lock retries, `FlushFileBuffers`, `.prev` swap, backup rollback and off-thread save compression before pausing the world.
+- Reduced hot-path GC allocations and CPU time across item puppets, instruments, raycasts, control states, audio lookups and inactive compat adapters.
 
 ## [0.12.2] - 2026-11-28
 

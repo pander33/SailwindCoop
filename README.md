@@ -3,34 +3,44 @@
 [![Version](https://img.shields.io/github/v/release/pander33/SailwindCoop?label=version&color=blue)](https://github.com/pander33/SailwindCoop/releases/latest)
 [![Game](https://img.shields.io/badge/game-Sailwind%200.41.1-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
 [![BepInEx](https://img.shields.io/badge/BepInEx-5.x-orange)](https://github.com/BepInEx/BepInEx/releases)
-[![Players](https://img.shields.io/badge/players-2--5-brightgreen)](#features)
+[![Players](https://img.shields.io/badge/players-2--11-brightgreen)](#features)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-A co-op multiplayer mod for Sailwind: sail one world together with up to four friends, over a
+A co-op multiplayer mod for Sailwind: sail one world together with up to ten friends, over a
 local network, a VPN, or Steam.
 
-**Current Version:** 0.12.2
-**Wire Protocol:** 118. Every machine needs a build with protocol 118.
+**Current Version:** 0.12.2 (development branch; last public release: 0.12.2 / protocol 118)
+**Wire Protocol:** 132. Every machine needs a build with protocol 132.
 **Requirements:** BepInEx 5.x, Sailwind 0.41.1
 
 The mod is in early development (v0.12.2). Expect bugs, and please report them.
 
 ## Features
 
-- **One shared world:** the host's save is sent to every guest; boats, items, weather, waves and
-  the time of day run on the host, so everyone sees the same sea under the same hull.
+- **One shared world:** the host's save is sent to every guest into a dedicated hidden co-op slot
+  (`slot6.save` by default, leaving single-player slots 1–6 untouched); boats, items, weather,
+  waves and the time of day run on the host, so everyone sees the same sea under the same hull.
 - **Sail together:** sails, winches, rudder, anchor, mooring, hatches, pumps and repairs work
   from any player's hands.
-- **Shared items:** cargo, food, cooking, lamps, crates, fishing, instruments and foraged
-  mushrooms and coconuts are the same for the whole crew.
+- **Shared items & interactions:** cargo, food, cooking, hatchet chopping, lamps, crates, fishing,
+  eye-level spyglasses and quadrants, live 3D chart plotting, and foraged mushrooms and coconuts are
+  shared across the crew. Catch items thrown by crewmates mid-air instead of getting knocked over.
 - **Missions and money:** delivery rewards are split, or the crew shares one wallet; money can
   be handed from player to player (hold **H**).
-- **Sleep:** rest alone in a bed, or skip time together when the whole crew is asleep.
-- **Crewmates you can see:** avatars that walk, swim, lie in bed and hold what they carry, with
-  footsteps, belt items and burning lanterns; a gesture wheel (hold **G**).
-- **Deck dice:** a folding dice table for 2–5 players, with optional coin stakes.
-- **Join from the game's own menu:** **Co-op** on the title screen joins, **Co-op** in the
-  Escape menu hosts; games on your local network are listed by themselves.
+- **Sleep and hot springs:** rest alone in a bed, skip time together when the whole crew is asleep,
+  or pay once to open hot springs for everyone.
+- **3D proximity voice chat:** talk over LAN, VPN or Steam using push-to-talk (**V**) or open mic
+  with RNNoise noise suppression, Opus 48 kHz audio, extended shout range, underwater muffling,
+  per-crewmate mute/volume controls and optional speaking visuals on avatars.
+- **Crewmates you can see and hear:** customizable modular NPC sailors with a live 3D Character
+  Studio (no `avatar.bundle` required), automatic look differentiation, walking/swimming/sitting/
+  leaning/bed poses, 3D footsteps, splashes and work sounds, pipe smoke, cold breath vapor, belt
+  items, burning lanterns and a gesture wheel (hold **G**).
+- **Deck dice:** a folding dice table for 2–5 players (Three Rounds and Liar's Dice), with optional
+  coin stakes.
+- **Native 3D Co-op & pause menus:** **Co-op** on the title screen joins (with recent/pinned hosts
+  and automatic LAN discovery); **Escape** opens a native 3D pause menu with **Pause world** /
+  **Resume world**, **Co-op** and **Co-op Settings** (`General`, `Audio`, `Controls`).
 
 Guest character progress (needs, belt, money) is kept in a local co-op profile on each guest's
 machine. Gameplay details are in [MULTIPLAYER_GUIDE.md](MULTIPLAYER_GUIDE.md); mods with co-op
@@ -79,8 +89,9 @@ Do not mix a manual install with a mod manager profile.
 
 **Join:** on the title screen choose **Co-op**. A game on your local network appears under
 **Games on this network**; otherwise type the host's address (`ip` or `ip:port`) and press
-**Join**. The host's world is sent to you and loaded into the co-op save slot (slot 5 by
-default; **a world of your own in that slot is replaced**). Joining from a loaded world saves it
+**Join**. The host's world is sent to you and loaded into a dedicated hidden co-op save slot
+(`slot6.save` by default, so your single-player slots 1–6 stay untouched; vanilla slots 1–6
+remain selectable in **Co-op -> Settings -> General**). Joining from a loaded world saves it
 first and asks before leaving.
 
 **Leave:** **Escape** -> **Co-op** -> **Disconnect**, or **F8** -> **Disconnect**.
@@ -106,9 +117,14 @@ in the file. The ones most often changed:
 | `Save.CoopSaveSlot` | 6 | Slot a guest writes the host's world into (`6` = dedicated hidden `slot6.save` that keeps slots 1–6 untouched; `0..5` = vanilla slots 1–6) |
 | `Economy.SharedWallet` | false | Host: the crew shares the host's wallet instead of personal wallets |
 | `Gameplay.KnockdownByItems` | true | Items thrown by other players knock you down (Space to get up) |
+| `Gameplay.CatchThrownItems` | true | Click Pick Up with an empty hand to catch a thrown item mid-air |
+| `Audio.CrewSoundsVolume` | 0.7 | Volume for other players' footsteps, splashes and work sounds |
+| `Voice.VoiceEnabled` | true | Enable 3D spatial proximity voice chat |
+| `Voice.PushToTalkKey` | V | Hold key to talk in push-to-talk voice mode |
+| `Network.AutoReconnect` | true | Automatically try to reconnect after an unexpected drop |
 | `Steam.UseSteam` | false | The co-op menu opens in Steam mode |
 | `Steam.FriendsOnly` | false | Steam host: only Steam friends may join, and the LAN port is closed |
-| `UI.MenuKey` / `EmoteKey` / `GiveKey` | F8 / G / H | Co-op menu, gesture wheel, handing money |
+| `UI.MenuKey` / `EmoteKey` / `GiveKey` | F8 / G / H | Co-op menu, gesture wheel, handing money (also editable in **Co-op -> Settings -> Controls**) |
 
 ## Troubleshooting
 
@@ -117,7 +133,10 @@ in the file. The ones most often changed:
 - **The mod does not start:** check that BepInEx is installed (a `BepInEx/LogOutput.log` appears
   after a start) and that `SailwindCoop.dll` is in `BepInEx/plugins/SailwindCoop/`. If a notice
   appears on screen at start, it reports the game version or the startup error.
-- **Other players have no model:** `avatar.bundle` must be next to `SailwindCoop.dll`.
+- **Other players appear as simple capsules:** modular NPC sailors (`npc:auto`) load automatically
+  once the world's shared NPC template is ready, with no extra file needed. For custom Unity
+  models, place `avatar.bundle` next to `SailwindCoop.dll` and pick it in **Avatar** (Character
+  Studio).
 - **Lag:** prefer a wired connection; the host's machine matters most.
 - **Reporting a bug:** press **F8** -> **Settings** -> **Logging** before reproducing the
   problem, then attach `BepInEx/LogOutput.log` (or **Export report**) and say which version each

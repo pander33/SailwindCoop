@@ -4,8 +4,7 @@ This guide explains how co-op gameplay works for actions that behave differently
 
 The short rule is: the host owns the world, while each player keeps their own character progress where possible.
 
-Every machine needs a build with the same protocol number and game version. The current build (0.12.2) uses **protocol 118** for Sailwind 0.41.1.
-Update the host and every guest to 0.12.2 for hatchet and mooring sync.
+Every machine needs a build with the same protocol number and game version. The current development build (0.12.2) uses **protocol 132** for Sailwind 0.41.1 (last public release: 0.12.2 / protocol 118).
 Earlier releases use different protocols. Some features still await end-to-end in-game verification.
 
 <!--full-->
@@ -21,13 +20,14 @@ for example `Sailwind Co-op 0.12.2 (Thunderstore)`. Sections below that apply to
 
 ## Session Model
 
-- The host loads the real world save.
-- The game's own menu has the session too. On the title screen, **Co-op** (under **Settings**) opens a page with the games on this network, **Join again**, **Join by address** (click it, type the address or Steam ID, press Enter; Ctrl+V pastes) and **Network: LAN/Steam**. In a loaded world, **Co-op** in the Escape menu (right column) has **Host this world** and the same join list (a player whose session ended joins again from there); while a session runs the same page shows it and has **End session** or **Disconnect**. Questions of a join (mods, leaving a loaded world, a failed attempt) are answered on that page. **More options (F8)** opens the co-op window for the name, port and the rest.
+- The host loads the real world save. Up to ten guests plus the host (`Server.MaxClients = 10` by default) can play together.
+- The game's own 3D menus integrate the session directly. On the title screen, **Co-op** (under **Settings**) opens a page with the games on this network, recent/pinned hosts (`SailwindCoop.hosts.txt`), **Join again**, **Join by address** (click it, type the address or Steam ID, press Enter; Ctrl+V pastes), **Network: LAN/Steam**, and **Settings**. In a loaded world, **Escape** opens a native 3D pause menu with **Resume**, **Pause world** / **Resume world** (during an active session), **Co-op**, **Settings** (vanilla game settings), and **Quit Game**. Inside **Co-op**, **Settings** opens a three-tab 3D settings screen (**General** for player name, Avatar Character Studio, host money mode, guest save slot, auto-reconnect, link warnings and teleport to boat; **Audio** for separate crew footsteps/work, emote shouts, crew instruments and voice chat levels; **Controls** for remapping all co-op keybinds with conflict checking). Questions of a join (mods, leaving a loaded world, a failed attempt) are answered on the **Co-op** page, and **More (F8)** opens the full co-op overlay window.
 - Open F8 in a loaded world and press **Host a game**: the session opens at once with the remembered settings (port and Steam admission are under **Advanced settings**). At the title screen the button says that a save must be loaded first. The session card has **Copy address** / **Copy Steam ID** and **End session**.
 - In a co-op world, opening or closing the Escape menu leaves the simulation running at its
-  current rate. Use **Pause world** / **Resume world** below **Co-op** in Escape or in the F8
+  current rate. Use **Pause world** / **Resume world** in the Escape pause menu or in the F8
   window. Any player can resume a pause set by another player. The world can still briefly stop
   while a guest loads or after the host teleports.
+- If a live session drops unexpectedly, **Auto-reconnect** (`Network.AutoReconnect`, on by default) retries automatically; a deliberate host shutdown or kick does not trigger auto-reconnect. When latency, packet loss or silence spikes, a compact warning banner appears (`Network.ConnectionIndicator`).
 - On the LAN tab, **Games on this network** lists the games hosted on the same local network, each with its own **Join**; the list fills and empties by itself while the menu is open. A host that is not listed (another network, a VPN that does not pass broadcasts, a firewall, a host on 0.4.3 or older) is joined by address. A host turns the listing off with `AnnounceOnLan = false` under `[Server]`.
 - To join, the same screen has the **Join** field for a LAN address (on the Steam tab: the friends list and **Host ID**), optionally including a port (`192.168.1.4:7777` or `[::1]:7777`), then **Join** or Enter. Steam friends advertising a session have an enabled Join button; merely playing Sailwind is not a hosted session.
 - From a loaded world, every join source asks for confirmation. Personal worlds are saved and checked before leaving (**Save and join**); failure stops the transition. A host's world copy is not saved as your personal world (**Leave and join**; only your guest profile is written). By default (`Save/CoopSaveSlot = 6`), the host's world goes into a dedicated hidden 7th slot (`slot6.save`) so your single-player slots 1–6 are never overwritten; if you pointed `CoopSaveSlot` at a vanilla slot (`0..5`) that holds your own world, it is saved and then replaced by the host's world, with one `.bak` copy left next to it, and the confirmation warns about it. A repeated request to join the host you are already with changes nothing. Cancel before leaving changes no world; after leaving, your old scene cannot be restored automatically.
@@ -107,10 +107,12 @@ Supported item behavior includes:
 
 - pickup and drop;
 - carrying items in hand;
-- throwing;
+- throwing, knockdown (`Gameplay.KnockdownByItems`), and mid-air catching (`Gameplay.CatchThrownItems`: click Pick Up with an empty hand as a thrown item flies within reach to catch it instead of getting knocked over);
 - placing or hanging items;
 - moving items while the boat is underway;
-- item amount and health for many consumables/tools;
+- hatchet chopping into firewood and compound tool/consumable operations (cutting, salting, elixirs, oakum, oil, candles, tobacco);
+- item amount, heat, steam and health for many consumables/tools;
+- spyglass zoom/folding and quadrant eye-level poses, plus live 3D chart navigator cursor/ruler on map tables;
 - crates and crate unsealing;
 - cargo carrier membership;
 - fishing rod cast visuals, rod hook state, and caught fish authoring;
@@ -218,6 +220,9 @@ Any player can pause or resume the shared world from Escape or F8. During a paus
 open the menu to resume. A brief automatic pause can also occur while a new player receives the
 host's world.
 
+Hot springs (onsen) entrances are also shared: once any player pays to open an entrance, it opens
+for the whole crew (including late joiners) and displays **Open** to prevent double payment.
+
 ## Sea, Waves, And Weather
 
 The sea is host-authoritative and identical on every machine.
@@ -256,22 +261,52 @@ Best current practice: use one main boat for normal co-op sailing, and test ding
 
 ## Avatars And Skins
 
-- Open the F8 co-op menu, open **Settings** and press `Avatar`.
-- Skin changes are sent during the session.
-- The included `avatar.bundle` is the default fallback.
-- NPC-style skins can appear if the game has loaded suitable NPC models on that machine.
+- Open **Co-op -> Settings -> General -> Avatar** (or **F8 -> Settings -> Avatar**) to launch the
+  live 3D Character Studio (`Customize`, `Outfits`, and `Bundles & NPCs`).
+- By default (`npc:auto`), Sailwind Co-op builds modular NPC sailors from the game's own Synty
+  character parts — no `avatar.bundle` is required. Players with colliding default looks are
+  automatically differentiated, while custom outfits (`npc:custom|...`) stay exact so a crew can
+  wear matching uniforms.
+- Customize 17 body, hair and clothing slots plus whole-body and per-part colors, and save/load
+  presets in `BepInEx/config/SailwindCoop/outfits.txt`.
+- Custom Unity `avatar.bundle` models remain supported if placed next to `SailwindCoop.dll`.
+- Skin and color changes update live on other players in place during a session.
 
-### Gestures
+### Gestures, Sitting, And Deck Atmosphere
 
 - Hold `G` during a session to open the gesture wheel, move the mouse to a gesture and release.
   Release in the middle, or press `Esc`, to cancel.
-- Gestures: Wave, Land ho!, Point, Come here, Applause, Shrug, Salute, Hooray. The ninth sector,
-  **Dice table**, is not a gesture: it sets up a dice table (see below). "Land ho!" and
-  "Point" aim where you are looking; "Land ho!" also shouts, and others hear it from your position.
-- Walking ends a gesture. You do not see your own gesture: the game is first person.
-- The key is `UI.EmoteKey` in the config file. Change it if `G` is bound to something else.
-- A hint with the key appears once, the first time the wheel is available. The F8 menu shows the
-  key as well.
+- Gestures include Wave, Land ho!, Point, Come here, Applause, Shrug, Salute, Hooray, **Cheers!**
+  (clinks mugs/bottles with a nearby crewmate), **Sit**, **Lean**, and **Dice table** (sets up a
+  deck dice table; see below). "Land ho!" and "Point" aim where you are looking; "Land ho!" also
+  shouts in 3D space.
+- **Sit** (`Coop.SitKey` or the gesture wheel) seats you where you look — on the deck, benches,
+  gunwales, piers, or placed barrels and crates, including across pier and neighboring boat decks.
+- **Lean** (`Coop.LeanKey` or the gesture wheel) leans against railings/gunwales or back against a
+  wall or mast while keeping your hands free for a pipe or mug.
+- Crewmates also display 3D footsteps, splashes and work/tool sounds (adjustable in **Co-op ->
+  Settings -> Audio**), pipe smoke and glowing embers, wet drips after climbing out of the water,
+  drunk sway, and cold-weather breath vapor.
+- Walking or pressing `Space` ends a gesture, sit or lean. Keys can be remapped in **Co-op ->
+  Settings -> Controls** or in `com.sailwind.coop.cfg`.
+
+## Proximity Voice Chat
+
+Spatial 3D voice chat works over LAN, VPN and Steam in every build without external servers.
+
+- **Talk modes:** **Push-to-Talk** (default, hold `V` / `Voice.PushToTalkKey`) or **Open Mic**
+  with voice activity detection (`Voice.VoiceOpenMic`). Switch modes, pick a microphone, toggle
+  **RNNoise** neural noise suppression, adjust **Mic gain** and **Open-mic gate**, or verify your
+  input locally with **Test Mic** under **F8 -> Settings -> VOICE CHAT** (key sliders are also in
+  **Co-op -> Settings -> Audio** and **Controls**).
+- **3D range & acoustics:** normal voice carries up to ~55 m; holding the optional **Shout** key
+  (`Voice.VoiceShoutKey`) extends range up to ~120 m with a focused shout tone and a free-hand
+  cupping gesture. Diving underwater muffles speech on both the speaker and listener sides.
+- **Per-crewmate controls:** mute or scale any crewmate from `0%` to `200%` in the F8 **CREW**
+  list; preferences persist in `BepInEx/config/SailwindCoop/voice_peers.txt`.
+- **Speaking visuals:** speaking crewmates show subtle head micro-nods, cold-weather speech vapor,
+  underwater air bubbles when speaking submerged, and optional mouth sound-wave rings
+  (`Voice.VoiceVisualMode`: `Always`, `Shout only`, or `Off`).
 
 ### Deck Dice
 
@@ -437,8 +472,11 @@ have the same value. The joining player sees the ones that differ in the F8 **Mo
 | Anchor Improvements | `[Options] Resize brig anchor` | Changes the brig's anchor windlass |
 | Economy Overhaul | `[Traders] Visible traders` | Hides the game's NPC ships and sails its own traders |
 
-Everything else in these mods, and the whole of NAND Tweaks and Sail Collision Fix, may differ
-between players.
+Additional shared-world settings (such as **Vittles**, **Better Stoves**, **Dizzy.Clothesline**,
+**Climate**, **SimpleTides**, **Tent and Plank**, **Boat Colors**, **Player Home**, **Ship Shuffle**,
+**Scrambled Seas**, and **Terra Incognita**) are also checked automatically at join; see
+[MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) for the complete list. Purely local settings may
+differ between players.
 
 Known behaviour with other mods:
 
@@ -451,9 +489,11 @@ Known behaviour with other mods:
   towed boats stay driven by the host during a shared sleep.
 - **Sail Collision Fix**: a rig the host builds with it reaches everyone; a player without it just
   cannot build the same rig at a shipyard.
-- **HMS Leopard**: its own controls (bell, cannons, gunports, the cutter and its oars) are not
-  synchronized: they act only for the player who uses them, and rowing the cutter is not supported
-  for guests.
+- **HMS Leopard**: bell, lower/upper/quarter gunports, cannons and carriages (single and broadside),
+  cutter launch/hoist and cutter rowing sync across the crew and on late join.
+- **Vittles, Better Stoves, Dizzy.Clothesline, BetterPorts, Crystal Isles Sail Pack, MooringLineFix
+  and NANDCommand**: have dedicated co-op integration (pending in-game verification); see
+  [MOD_COMPATIBILITY.md](MOD_COMPATIBILITY.md) for exact scope and required install folders.
 - A mod that fails while the game starts is not listed by the loader, so it is missing from the mod
   comparison. **Export report** (F8, Settings) lists such DLLs as `plugin.notLoaded`.
 
