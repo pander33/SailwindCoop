@@ -88,7 +88,7 @@ namespace SailwindCoop.Sync
         public void OnSnapshot(VesselHandoverSnapshotMsg snapshot, Action<INetMessage, DeliveryMethod> sendReliable)
         {
             if (snapshot == null || sendReliable == null) return;
-            if (_authority.HasBubbleAssignment && snapshot.NewEpoch < _authority.ActiveBubbleEpoch)
+            if (_authority.HasBubbleAssignment && !_authority.SimulatesBoat(snapshot.BoatIndex))
                 return;
 
             _pendingTakeovers.Add(new PendingTakeover

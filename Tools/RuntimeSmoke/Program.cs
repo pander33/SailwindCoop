@@ -1630,6 +1630,18 @@ internal static class Program
                 Assert(!ctx.IsBubbleLeader && !ctx.SimulatesBoat(12) && ctx.DrivesRemoteBoat(12) && !ctx.SimulatesItem(500, 19),
                     "demotion to member should slave boats");
 
+                // Switching to a newly spawned bubble resets per-bubble epoch (e.g. Epoch 5 -> Bubble 8 Epoch 1 on Split)
+                bool switchedBubble = ctx.ApplyBubbleAssign(bubbleId: 8, bubbleEpoch: 1, leaderNetId: 3, localNetId: 3,
+                    simulatedBoats: new ushort[] { 20 }, slavedBoats: null, isDedicatedClient: true);
+                Assert(switchedBubble && ctx.ActiveBubbleId == 8 && ctx.ActiveBubbleEpoch == 1 && ctx.IsBubbleLeader && ctx.SimulatesBoat(20),
+                    "cross-bubble assign must accept fresh BubbleEpoch=1");
+
+                // Stale same-bubble epoch rejected without mutating authority/leader
+                bool staleAccepted = ctx.ApplyBubbleAssign(bubbleId: 8, bubbleEpoch: 0, leaderNetId: 99, localNetId: 3,
+                    simulatedBoats: null, slavedBoats: new ushort[] { 20 }, isDedicatedClient: true);
+                Assert(!staleAccepted && ctx.ActiveBubbleEpoch == 1 && ctx.IsBubbleLeader && ctx.SimulatesBoat(20),
+                    "stale same-bubble ApplyBubbleAssign must return false and preserve state");
+
                 ctx.Reset();
                 Assert(!ctx.HasBubbleAssignment && !ctx.IsDedicatedClient && ctx.ActiveBubbleId == 0, "reset clears bubble assignment");
             });
@@ -2711,6 +2723,9 @@ internal static class Program
             Assert(synthSave.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "DeriveWorldGuid") &&
                    synthSave.Body.Instructions.Any(i => Equals(i.Operand, DiceJournal.SaveKey)),
                 "SynthesizeSaveContainer must derive deterministic world GUID into modData[DiceJournal.SaveKey]");
+            Assert(!synthSave.Body.Instructions.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_8) &&
+                   synthSave.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "Copy"),
+                "SynthesizeSaveContainer must clamp/copy playerReputation and playerCurrency instead of allocating 8-slot arrays");
 
             var bubbles = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BubbleClientController");
             var bubbleTick = bubbles.Methods.Single(m => m.Name == "Tick");
@@ -2723,13 +2738,28 @@ internal static class Program
             Assert(farIdx >= 0 && cpIdx > farIdx,
                 "BubbleClientController.Tick must emit SendFarBoatStatesNow before SendCheckpointNow early return");
             var bubbleAssign = bubbles.Methods.Single(m => m.Name == "OnBubbleAssign");
+            Assert(bubbleAssign.ReturnType.FullName == "System.Boolean",
+                "BubbleClientController.OnBubbleAssign must return bool to guard stale epochs");
             Assert(bubbleAssign.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "OnLeaderNetIdChanged"),
                 "BubbleClientController.OnBubbleAssign must notify OnLeaderNetIdChanged");
+            Assert(bubbles.Methods.Any(m => m.Name == "HasMember"),
+                "BubbleClientController must expose HasMember");
+            var dedSession = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.DedicatedClientSession");
+            var acceptedPeerMsg = dedSession.Methods.Single(m => m.Name == "IsAcceptedBubblePeerMessage");
+            Assert(acceptedPeerMsg.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "HasMember"),
+                "DedicatedClientSession.IsAcceptedBubblePeerMessage must filter parted bubble peers via HasMember");
 
             var farBoats = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.FarBoatRenderer");
             var farTick = farBoats.Methods.Single(m => m.Name == "Tick");
             Assert(farTick.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "ApplyCompactSails"),
                 "FarBoatRenderer.Tick must apply SailUnrollCompact sail silhouette state");
+
+            var boatsSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BoatSync");
+            Assert(boatsSync.Methods.Any(m => m.Name == "SnapDetachedAnchorIfStretched"),
+                "BoatSync must define SnapDetachedAnchorIfStretched");
+            var promoLeader = boatsSync.Methods.Single(m => m.Name == "PromoteToDynamicLeader");
+            Assert(promoLeader.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "SnapDetachedAnchorIfStretched"),
+                "BoatSync.PromoteToDynamicLeader must snap stretched detached anchors before dynamic handover");
 
             var mooring = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.MooringSync");
             Assert(mooring.Methods.Any(m => m.Name == "ResetClientResync"),

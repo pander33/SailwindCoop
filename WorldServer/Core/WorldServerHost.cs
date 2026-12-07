@@ -153,6 +153,14 @@ namespace SailwindCoop.WorldServer
                 if (Checkpoints.TryLoadLatestValid(out WorldDatabase loadedDb, out checkpointReceipts, out GenerationManifest loadedManifest))
                 {
                     Database = loadedDb;
+                    // ClockMs resets to 0 on every process start; clear per-process runtime vessel state
+                    // so fresh checkpoints aren't rejected against an earlier process's LastCheckpointTick.
+                    foreach (var vessel in Database.Vessels.Values)
+                    {
+                        vessel.LastCheckpointTick = 0L;
+                        vessel.AssignedBubbleId = 0u;
+                        vessel.SimState = VesselSimState.Parked;
+                    }
                     checkpointOpId = loadedManifest.LastOperationId;
                     for (int i = 0; i < checkpointReceipts.Count; i++)
                         Receipts.Add(checkpointReceipts[i]);
@@ -456,7 +464,7 @@ namespace SailwindCoop.WorldServer
                 if (Protocol.ReadBody(MsgType.FarBoatState, fbReader) is FarBoatStateMsg fb &&
                     session.Stage == PeerJoinStage.Playing &&
                     session.Routing.IsBubbleLeader &&
-                    IsFinite(fb.RealPos) &&
+                    IsReasonablePos(fb.RealPos) &&
                     IsFinite(fb.Rot) &&
                     IsFinite(fb.RealVel) &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble fbBubble) &&
@@ -642,7 +650,7 @@ namespace SailwindCoop.WorldServer
                 case AvatarChangeMsg avatarChange:
                     if (session.Stage != PeerJoinStage.Playing) break;
                     string bundle = avatarChange.BundleFile ?? "";
-                    if (bundle.Length > 256) bundle = bundle.Substring(0, 256);
+                    if (bundle.Length > BubbleWire.MaxAvatarChars) bundle = "npc:auto";
                     avatarChange.BundleFile = bundle;
                     avatarChange.NetId = session.NetId;
                     if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord avatarPr))
@@ -1203,7 +1211,7 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < cp.Vessels.Length; i++)
             {
                 VesselCheckpointDto dto = cp.Vessels[i];
-                if (!IsFinite(dto.RealPos) || !IsFinite(dto.Rot) || !IsFinite(dto.LinearVel) || !IsFinite(dto.AngularVel) ||
+                if (!IsReasonablePos(dto.RealPos) || !IsFinite(dto.Rot) || !IsFinite(dto.LinearVel) || !IsFinite(dto.AngularVel) ||
                     !IsFinite(dto.RudderInput) || !IsFinite(dto.Anchor.CurrentLength) ||
                     !IsFinite(dto.Damage.HullDamage) || !IsFinite(dto.Damage.WaterLevel) || !IsFinite(dto.Damage.Oakum) ||
                     !AreFloatsFinite(dto.RopeLengths) || !AreMooringsFinite(dto.Moorings))
@@ -1285,7 +1293,7 @@ namespace SailwindCoop.WorldServer
         private void ApplyHandoverSnapshotToDb(VesselHandoverSnapshotMsg snap)
         {
             if (snap == null ||
-                !IsFinite(snap.RealPos) ||
+                !IsReasonablePos(snap.RealPos) ||
                 !IsFinite(snap.Rot) ||
                 !IsFinite(snap.LinearVel) ||
                 !IsFinite(snap.AngularVel) ||
@@ -1383,6 +1391,8 @@ namespace SailwindCoop.WorldServer
             {
                 return;
             }
+            if (!IsReasonablePos(realPos))
+                return;
             session.Routing.RealPos = realPos;
         }
 
@@ -1970,9 +1980,11 @@ namespace SailwindCoop.WorldServer
             };
         }
 
+        internal const float MaxWorldCoord = 2000000f;
         internal static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
         internal static bool IsFinite(Vector3 v) => IsFinite(v.x) && IsFinite(v.y) && IsFinite(v.z);
         internal static bool IsFinite(Quaternion q) => IsFinite(q.x) && IsFinite(q.y) && IsFinite(q.z) && IsFinite(q.w);
+        public static bool IsReasonablePos(Vector3 v) => IsFinite(v) && Math.Abs(v.x) <= MaxWorldCoord && Math.Abs(v.y) <= MaxWorldCoord && Math.Abs(v.z) <= MaxWorldCoord;
 
         private static bool AreFloatsFinite(float[] values)
         {

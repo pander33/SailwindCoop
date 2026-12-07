@@ -61,7 +61,7 @@ namespace SailwindCoop.Sync
             return IsBubbleLeader;
         }
 
-        public void ApplyBubbleAssign(
+        public bool ApplyBubbleAssign(
             uint bubbleId,
             uint bubbleEpoch,
             uint leaderNetId,
@@ -70,7 +70,8 @@ namespace SailwindCoop.Sync
             ushort[] slavedBoats,
             bool isDedicatedClient)
         {
-            if (_hasBubbleAssignment && bubbleEpoch < _activeBubbleEpoch) return;
+            if (_hasBubbleAssignment && bubbleId == _activeBubbleId && bubbleEpoch < _activeBubbleEpoch)
+                return false;
 
             _hasBubbleAssignment = true;
             _isDedicatedClient = isDedicatedClient;
@@ -92,6 +93,7 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < slavedBoats.Length; i++)
                     _slavedBoats.Add(slavedBoats[i]);
             }
+            return true;
         }
 
         public void Reset()

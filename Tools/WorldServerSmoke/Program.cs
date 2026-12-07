@@ -67,6 +67,7 @@ internal static class Program
             Test("Review Cycles 2-3 hardening: FarBoatState horizon relay, Dice Presence/Paused Remove refund, displaced baseline revision, bubble merge dice baseline, and owner reconnect recovery", () => TestReviewCycle2And3Hardening(tempRoot));
             Test("Blocks 1-4 compat sidecars, pinning/required mods, WorldAdmin token auth, and LAN beacon reply", () => TestBlocks1To4ModSidecarsLanAndAdmin(tempRoot));
             Test("Cycle 1 hardening: ModCapabilityMap clamping, PublicEndpoint, SharedWallet default, ThrowHook/Postal/SailDmg/GameplayNotice unicast, EconomyAuthority failover, and FullWorldExport", () => TestCycle1HardeningAndCompatSecurity(tempRoot));
+            Test("Live acceptance regressions: staggered split timers & stale LastCheckpointTick reset on restart", () => TestRestartResetsStaleLastCheckpointTick(tempRoot));
         }
         finally
         {
@@ -91,6 +92,26 @@ internal static class Program
         string srv = SteamJoinLink.FormatServer("127.0.0.1", 7777);
         Assert(SteamJoinLink.TryParseTarget(srv, out JoinLinkTarget t) && t.Kind == JoinLinkTargetKind.DedicatedServer && t.Host == "127.0.0.1" && t.Port == 7777,
             "SteamJoinLink srv parse failed");
+
+        string longAvatar = "npc:custom|" + new string('a', 2048 - "npc:custom|".Length);
+        var hello = new HelloExtMsg
+        {
+            ProtocolVersion = Protocol.Version,
+            RequestedMode = 1,
+            WorldId = "w",
+            PlayerName = "Skipper",
+            Avatar = longAvatar,
+            GameBuild = "1.0",
+        };
+        var writer = Protocol.Write(hello);
+        var reader = new NetDataReader(writer.Data, 0, writer.Length);
+        var msgType = (MsgType)reader.GetByte();
+        var decoded = Protocol.ReadBody(msgType, reader) as HelloExtMsg;
+        Assert(msgType == MsgType.HelloExt && decoded != null && decoded.Avatar == longAvatar,
+            "HelloExtMsg 2048-char avatar round-trip failed");
+        Assert(!WorldServerHost.IsReasonablePos(new Vector3(2.89e10f, 0f, 0f)) &&
+               WorldServerHost.IsReasonablePos(new Vector3(-50000f, 10f, -30000f)),
+            "WorldServerHost.IsReasonablePos must reject astronomical physics-explosion coordinates");
     }
 
     private static void TestIdentity(string tempRoot)
@@ -307,6 +328,29 @@ internal static class Program
         clusterer.Step(21000, players, vessels);
         ClusterStepResult afterSplit = clusterer.Step(31500, players, vessels);
         Assert(afterSplit.Bubbles.Count == 2, "Expected split after 10s > 1350m without hard edges");
+
+        // Staggered cross-cut split timers must NOT ping-pong livelock
+        var stagCluster = new BubbleClusterer();
+        var stagPlayers = new List<ClusterPlayerInput>
+        {
+            new ClusterPlayerInput { NetId = 2, PlayerId = p1, RealPos = new Vector3(0f, 0f, 0f), AboardBoatIndex = 1 },
+            new ClusterPlayerInput { NetId = 3, PlayerId = p2, RealPos = new Vector3(200f, 0f, 0f), AboardBoatIndex = 0 },
+        };
+        var stagVessels = new List<ClusterVesselInput>
+        {
+            new ClusterVesselInput { VesselId = Guid.NewGuid(), BoatIndex = 1, RealPos = new Vector3(0f, 0f, 0f) },
+            new ClusterVesselInput { VesselId = Guid.NewGuid(), BoatIndex = 2, RealPos = new Vector3(200f, 0f, 0f) },
+        };
+        ClusterStepResult stagInit = stagCluster.Step(0, stagPlayers, stagVessels);
+        Assert(stagInit.Bubbles.Count == 1, "Staggered test initial merge failed");
+        stagVessels[1] = new ClusterVesselInput { VesselId = stagVessels[1].VesselId, BoatIndex = 2, RealPos = new Vector3(-8000f, 0f, 0f) };
+        stagCluster.Step(1000, stagPlayers, stagVessels);
+        stagPlayers[1] = new ClusterPlayerInput { NetId = 3, PlayerId = p2, RealPos = new Vector3(-8000f, 0f, 0f), AboardBoatIndex = 2 };
+        ClusterStepResult stagRes = null;
+        for (long t = 1250; t <= 12500; t += 250)
+            stagRes = stagCluster.Step(t, stagPlayers, stagVessels);
+        Assert(stagRes != null && stagRes.Bubbles.Count == 2,
+            "Staggered cross-cut split timers livelocked instead of splitting into 2 bubbles");
 
         // Prewarm (2400/2800) + Horizon (6500/7500) + Transitive chain A(0)-B(700)-C(1400)
         var chainPlayers = new List<ClusterPlayerInput>
@@ -2884,5 +2928,94 @@ internal static class Program
         public void SendRawEnvelope(uint peerSessionId, byte channel, DeliveryMethod method, uint bubbleId, uint bubbleEpoch, uint senderNetId, MsgType innerType, ArraySegment<byte> innerPayload) { }
         public void SendRawDirect(uint peerSessionId, byte channel, DeliveryMethod method, MsgType msgType, ArraySegment<byte> payload) { }
         public void DisconnectPeer(uint peerSessionId, RejectReason reason, string detail) { }
+    }
+
+    private static void TestRestartResetsStaleLastCheckpointTick(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "restart-tick-world");
+        ClientIdentity id = IdentityCrypto.GenerateIdentity();
+        var cfg = new ServerConfig { WorldId = "restart-tick-world", Port = 0 };
+
+        ushort targetBoatIdx;
+        using (var host1 = new WorldServerHost(worldDir, new NullTransport(), cfg))
+        {
+            VesselRecord v = host1.Database.AddStarterVessel(101, new Vector3(10f, 0f, 10f));
+            targetBoatIdx = v.BoatIndex;
+            v.LastCheckpointTick = 60000L;
+            PlayerRecord p = host1.Database.GetOrCreatePlayer(id.PlayerId, "RestartSkipper", "npc:auto|r");
+            p.SupportKind = SupportAnchorKind.Shore;
+            p.SupportPos = new Vector3(10f, 0f, 10f);
+            host1.DrainAndSave();
+        }
+
+        var cap = new CapturingTransport();
+        using (var host2 = new WorldServerHost(worldDir, cap, cfg))
+        {
+            Assert(host2.Database.TryGetVesselByBoatIndex(targetBoatIdx, out VesselRecord loadedVessel), "Expected vessel " + targetBoatIdx + " after restart");
+            Assert(loadedVessel.LastCheckpointTick == 0L,
+                "Expected LastCheckpointTick to reset to 0 on restart, got " + loadedVessel.LastCheckpointTick);
+
+            void SendMsg(uint sid, INetMessage m)
+            {
+                var w = new NetDataWriter();
+                m.Serialize(w);
+                byte[] b = w.CopyData();
+                host2.OnPacketReceived(sid, PeerExt.ChannelFor(m.Type), DeliveryMethod.ReliableOrdered, m.Type, new ArraySegment<byte>(b, 0, b.Length));
+            }
+
+            host2.Tick(50L);
+            host2.OnPeerConnected(70u, "203.0.113.70:5000");
+            SendMsg(70u, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 0,
+                WorldId = cfg.WorldId,
+                PlayerName = "RestartSkipper",
+                Avatar = "npc:auto|r",
+                IdentityPubKey = id.PublicKey,
+            });
+            var ack0 = cap.Sent.Last(p => p.SessionId == 70u && p.Msg is HelloExtAckMsg a && a.Mode == 0).Msg as HelloExtAckMsg;
+            byte[] hash = IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, cfg.WorldId, id.PublicKey, ack0.ChallengeOrAck);
+            SendMsg(70u, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 1,
+                WorldId = cfg.WorldId,
+                PlayerName = "RestartSkipper",
+                Avatar = "npc:auto|r",
+                IdentityPubKey = id.PublicKey,
+                AuthSignature = IdentityCrypto.Sign(id.PrivateKey, hash),
+                CachedTemplateSha256 = host2.Checkpoints.TemplateSha256,
+            });
+            SendMsg(70u, new TemplateRequestMsg { TemplateSha256 = host2.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+            SendMsg(70u, new ClientBootstrapReadyMsg { SessionId = 70u, AppliedBaselineTick = 0, SceneLoadOk = true });
+            var barrier = cap.Sent.Last(p => p.SessionId == 70u && p.Msg is CatchUpBarrierMsg).Msg as CatchUpBarrierMsg;
+            SendMsg(70u, new CatchUpAckMsg { SubscriptionId = barrier.SubscriptionId, LastSeq = barrier.Seq });
+
+            ActiveBubble bubble = host2.Clusterer.CurrentBubbles.Values.Single();
+            Assert(bubble.SimulatedBoatIndices.Contains(targetBoatIdx), "Expected vessel " + targetBoatIdx + " simulated in bubble after restart");
+
+            SendMsg(70u, new BubbleCheckpointMsg
+            {
+                BubbleId = bubble.BubbleId,
+                BubbleEpoch = bubble.BubbleEpoch,
+                Tick = 500L,
+                Vessels = new[]
+                {
+                    new VesselCheckpointDto
+                    {
+                        VesselId = loadedVessel.VesselId,
+                        BoatIndex = targetBoatIdx,
+                        Generation = loadedVessel.Generation,
+                        RealPos = new Vector3(123f, 1.5f, -456f),
+                        Rot = Quaternion.identity,
+                    }
+                },
+                SettledItems = Array.Empty<SettledItemPoseDto>(),
+            });
+
+            Assert(Math.Abs(loadedVessel.RealPos.x - 123f) < 0.01f && loadedVessel.LastCheckpointTick == 500L,
+                "Expected post-restart BubbleCheckpoint (Tick=500) to be accepted instead of dropped by stale LastCheckpointTick");
+        }
     }
 }

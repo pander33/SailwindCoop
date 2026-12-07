@@ -728,6 +728,27 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        internal static void SnapDetachedAnchorIfStretched(Transform hull, Transform body)
+        {
+            if (hull == null) return;
+            RopeControllerAnchor anchorCtrl = hull.GetComponentInChildren<RopeControllerAnchor>(true);
+            if (anchorCtrl == null || anchorCtrl.joint == null) return;
+            Transform anchorTr = anchorCtrl.joint.transform;
+            Vector3 refPos = anchorCtrl.transform.position;
+            float maxReach = Mathf.Max(75f, anchorCtrl.maxLength + 25f);
+            Vector3 anchorBasis = body != null ? body.position : hull.position;
+            if ((anchorTr.position - anchorBasis).sqrMagnitude > maxReach * maxReach)
+            {
+                anchorTr.position = refPos;
+                Rigidbody anchorRb = anchorCtrl.joint.GetComponent<Rigidbody>();
+                if (anchorRb != null && !anchorRb.isKinematic)
+                {
+                    anchorRb.velocity = Vector3.zero;
+                    anchorRb.angularVelocity = Vector3.zero;
+                }
+            }
+        }
+
         private void RestoreClientBoat(ClientBoat cb)
         {
             if (cb == null) return;
@@ -737,6 +758,7 @@ namespace SailwindCoop.Sync
             {
                 if (cb.Rb != null && cb.OwnsBody)
                 {
+                    SnapDetachedAnchorIfStretched(cb.Boat, cb.Rb.transform);
                     cb.Rb.isKinematic = cb.PrevKinematic;
                     cb.Rb.interpolation = cb.PrevInterp;
                     // The hull was never moved inside the body, so body and hull are still one. A body
@@ -992,6 +1014,7 @@ namespace SailwindCoop.Sync
                     if (sw is Behaviour swBeh) swBeh.enabled = true;
                 }
 
+                SnapDetachedAnchorIfStretched(boat, body);
                 rb.isKinematic = false;
                 rb.interpolation = RigidbodyInterpolation.Interpolate;
                 rb.velocity = linVel;

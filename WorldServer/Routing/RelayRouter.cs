@@ -255,7 +255,7 @@ namespace SailwindCoop.WorldServer
         public int PeerCount => _peersById.Count;
         public Func<LanHost> LanHostProvider { get; set; }
 
-        public LiteNetLibWorldTransport(int updateTimeMs = 15, int disconnectTimeoutMs = 15000, int mtuOverride = 0)
+        public LiteNetLibWorldTransport(int updateTimeMs = 15, int disconnectTimeoutMs = 45000, int mtuOverride = 0)
         {
             _net = new NetManager(this)
             {

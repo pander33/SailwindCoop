@@ -236,8 +236,10 @@ namespace SailwindCoop.Runtime
             _ownsSteamClientRelay = overSteam;
             _steamHostId = steamHostId;
             _publishedDedicatedServer = false;
-            _playerName = string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName.Trim();
-            _avatar = avatar ?? "";
+            string trimmedName = string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName.Trim();
+            _playerName = trimmedName.Length > 128 ? trimmedName.Substring(0, 128) : trimmedName;
+            string rawAvatar = avatar ?? "";
+            _avatar = rawAvatar.Length > BubbleWire.MaxAvatarChars ? "npc:auto" : rawAvatar;
             _coopSlot = CoopSettingsLogic.ClampSaveSlot(coopSlot);
             _passcode = passcode ?? "";
             _cachedCapabilities = CollectCapabilitiesWithRuntimeFlags();
@@ -259,7 +261,7 @@ namespace SailwindCoop.Runtime
             {
                 ChannelsCount = PeerExt.ChannelCount,
                 UpdateTime = 15,
-                DisconnectTimeout = 15000,
+                DisconnectTimeout = 45000,
                 AutoRecycle = false,
                 UnconnectedMessagesEnabled = false,
             };
@@ -706,7 +708,8 @@ namespace SailwindCoop.Runtime
                     break;
 
                 case BubbleAssignMsg assign:
-                    Bubbles.OnBubbleAssign(assign, AssignedNetId, isDedicatedClient: true);
+                    if (Bubbles.OnBubbleAssign(assign, AssignedNetId, isDedicatedClient: true))
+                        WaveSlewer.Clear();
                     break;
 
                 case BubblePrewarmMsg prewarm:
@@ -793,8 +796,24 @@ namespace SailwindCoop.Runtime
                         }
                         break;
                     }
+                    if (_authority.HasBubbleAssignment && !IsAcceptedBubblePeerMessage(msg))
+                        break;
                     OnGameMessage?.Invoke(type, msg, peer);
                     break;
+            }
+        }
+
+        private bool IsAcceptedBubblePeerMessage(INetMessage msg)
+        {
+            switch (msg)
+            {
+                case PlayerStateMsg ps: return Bubbles.HasMember(ps.NetId);
+                case BeltStateMsg bs: return Bubbles.HasMember(bs.NetId);
+                case PlayerSoundMsg snd: return Bubbles.HasMember(snd.ActorNetId);
+                case ChartCursorMsg cc: return Bubbles.HasMember(cc.ActorNetId);
+                case CrewNoteMsg cn: return Bubbles.HasMember(cn.Actor);
+                case VoiceDataMsg vd: return Bubbles.HasMember(vd.SpeakerNetId);
+                default: return true;
             }
         }
 

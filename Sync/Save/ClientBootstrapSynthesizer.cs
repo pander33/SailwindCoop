@@ -341,9 +341,22 @@ namespace SailwindCoop.Sync
 
             PlayerRecord player = bootstrap.Player ?? new PlayerRecord();
             container.playerGold = 0;
-            container.playerCurrency = (int[])(player.Currencies ?? new int[4]).Clone();
-            container.currentCurrency = player.CurrentCurrency;
-            container.playerReputation = (int[])(player.Reputation ?? new int[8]).Clone();
+            int curLen = (container.playerCurrency != null && container.playerCurrency.Length > 0)
+                ? container.playerCurrency.Length
+                : 4;
+            var cur = new int[curLen];
+            if (player.Currencies != null)
+                Array.Copy(player.Currencies, cur, Math.Min(curLen, player.Currencies.Length));
+            container.playerCurrency = cur;
+            container.currentCurrency = curLen > 0 ? Math.Max(0, Math.Min(curLen - 1, player.CurrentCurrency)) : 0;
+
+            int repLen = (container.playerReputation != null && container.playerReputation.Length > 0)
+                ? container.playerReputation.Length
+                : 4;
+            var rep = new int[repLen];
+            if (player.Reputation != null)
+                Array.Copy(player.Reputation, rep, Math.Min(repLen, player.Reputation.Length));
+            container.playerReputation = rep;
             container.food = player.Food;
             container.water = player.Water;
             container.sleep = player.Sleep;

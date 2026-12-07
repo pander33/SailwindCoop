@@ -273,8 +273,11 @@ namespace SailwindCoop.Sync
         private static byte[] BuildNeutralTemplateBytes(byte[] rawSourceBytes, SaveContainer source)
         {
             SaveContainer clone = ClientBootstrapSynthesizer.DeserializeOrCreateTemplate(rawSourceBytes);
+            int curLen = (clone.playerCurrency != null && clone.playerCurrency.Length > 0) ? clone.playerCurrency.Length : 4;
+            int repLen = (clone.playerReputation != null && clone.playerReputation.Length > 0) ? clone.playerReputation.Length : 4;
             clone.playerGold = 0;
-            clone.playerCurrency = new int[4];
+            clone.playerCurrency = new int[curLen];
+            clone.playerReputation = new int[repLen];
             if (clone.savedPrefabs != null)
                 clone.savedPrefabs.RemoveAll(CoopProfile.IsPersonalBelt);
 

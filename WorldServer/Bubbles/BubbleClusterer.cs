@@ -320,8 +320,8 @@ namespace SailwindCoop.WorldServer
                         }
                         else
                         {
-                            // Sustained >= SplitHoldMs beyond 1350 m: break edge
-                            _splitTimersMs.Remove(pk);
+                            // Sustained >= SplitHoldMs beyond 1350 m: keep edge broken until
+                            // nodes either re-approach (<= SplitMeters) or leave the same bubble.
                         }
                     }
                 }

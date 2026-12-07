@@ -8,6 +8,7 @@ namespace SailwindCoop.Net
     internal static class BubbleWire
     {
         public const int MaxSmallStringChars = 256;
+        public const int MaxAvatarChars = 2048;
         public const int MaxHashChars = 128;
         public const int MaxErrorChars = 512;
         public const int MaxChunkBytes = 65536;
@@ -142,7 +143,7 @@ namespace SailwindCoop.Net
             w.Put(RequestedMode);
             BubbleWire.PutBoundedString(w, WorldId, 128);
             BubbleWire.PutBoundedString(w, PlayerName, 128);
-            BubbleWire.PutBoundedString(w, Avatar, 128);
+            BubbleWire.PutBoundedString(w, Avatar, BubbleWire.MaxAvatarChars);
             BubbleWire.PutBytesInt(w, IdentityPubKey, 64);
             BubbleWire.PutBytesInt(w, AuthSignature, 128);
             BubbleWire.PutBytesInt(w, SteamTicketOpt, 2048);
@@ -162,7 +163,7 @@ namespace SailwindCoop.Net
             RequestedMode = r.GetByte();
             WorldId = BubbleWire.ReadBoundedString(r, 128);
             PlayerName = BubbleWire.ReadBoundedString(r, 128);
-            Avatar = BubbleWire.ReadBoundedString(r, 128);
+            Avatar = BubbleWire.ReadBoundedString(r, BubbleWire.MaxAvatarChars);
             IdentityPubKey = BubbleWire.ReadBytesInt(r, 64);
             AuthSignature = BubbleWire.ReadBytesInt(r, 128);
             SteamTicketOpt = BubbleWire.ReadBytesInt(r, 2048);

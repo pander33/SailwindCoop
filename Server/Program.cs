@@ -64,7 +64,7 @@ namespace SailwindCoop.Server
             if (!string.IsNullOrEmpty(bindOverride)) cfg.BindAddress = bindOverride;
             if (maxClientsOverride.HasValue) cfg.MaxClients = maxClientsOverride.Value;
 
-            using (var transport = new LiteNetLibWorldTransport(15, 15000))
+            using (var transport = new LiteNetLibWorldTransport(15, 45000))
             {
                 if (!transport.Start(cfg.BindAddress, smokeBoot ? 0 : cfg.Port, cfg.MaxClients))
                 {

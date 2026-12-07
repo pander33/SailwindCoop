@@ -20,6 +20,7 @@ namespace SailwindCoop.Sync
             public Vector3 RealVel;
             public float RecvUnscaledTime;
             public Transform TargetTransform;
+            public Transform Hull;
             public Rigidbody Rb;
             public bool TookPhysics;
             public bool PrevKinematic;
@@ -132,9 +133,11 @@ namespace SailwindCoop.Sync
                 Vector3 localPos = CoordSpace.RealToLocal(entry.RealPos + entry.RealVel * age);
                 Transform target = rb != null ? rb.transform : boat;
                 entry.TargetTransform = target;
+                entry.Hull = boat;
                 target.SetPositionAndRotation(
                     Vector3.Lerp(target.position, localPos, Mathf.Clamp01(dt * 6f)),
                     Quaternion.Slerp(target.rotation, entry.Rot, Mathf.Clamp01(dt * 6f)));
+                BoatSync.SnapDetachedAnchorIfStretched(boat, target);
             }
 
             for (int i = 0; i < _stale.Count; i++)
@@ -162,6 +165,7 @@ namespace SailwindCoop.Sync
             entry.TookPhysics = false;
             if (entry.Rb != null)
             {
+                BoatSync.SnapDetachedAnchorIfStretched(entry.Hull, entry.TargetTransform);
                 entry.Rb.isKinematic = entry.PrevKinematic;
                 entry.Rb.interpolation = entry.PrevInterp;
             }
@@ -170,6 +174,7 @@ namespace SailwindCoop.Sync
             entry.Rb = null;
             entry.PhysSwitcher = null;
             entry.TargetTransform = null;
+            entry.Hull = null;
         }
 
         private static void ApplyCompactSails(Transform boat, byte[] compact)

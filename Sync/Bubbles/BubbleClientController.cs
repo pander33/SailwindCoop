@@ -52,6 +52,8 @@ namespace SailwindCoop.Sync
             }
         }
 
+        public bool HasMember(uint netId) => netId != 0u && _currentMembers.Contains(netId);
+
         public BubbleClientController(CoopSessionContext authority, BoatSync boats)
         {
             _authority = authority ?? throw new ArgumentNullException(nameof(authority));
@@ -80,18 +82,21 @@ namespace SailwindCoop.Sync
             }
         }
 
-        public void OnBubbleAssign(BubbleAssignMsg msg, uint localNetId, bool isDedicatedClient)
+        public bool OnBubbleAssign(BubbleAssignMsg msg, uint localNetId, bool isDedicatedClient)
         {
-            if (msg == null) return;
+            if (msg == null) return false;
 
-            _authority.ApplyBubbleAssign(
+            if (!_authority.ApplyBubbleAssign(
                 msg.BubbleId,
                 msg.BubbleEpoch,
                 msg.LeaderNetId,
                 localNetId,
                 msg.SimulatedBoatIndices,
                 msg.SlavedBoatIndices,
-                isDedicatedClient);
+                isDedicatedClient))
+            {
+                return false;
+            }
 
             var prevSimulated = _simulatedBoats.Count > 0 ? new List<ushort>(_simulatedBoats) : null;
             _simulatedBoats.Clear();
@@ -188,6 +193,7 @@ namespace SailwindCoop.Sync
                 " Reason=" + msg.Reason +
                 " Sim=" + _simulatedBoats.Count +
                 " Slave=" + (msg.SlavedBoatIndices != null ? msg.SlavedBoatIndices.Length : 0));
+            return true;
         }
 
         public bool TryDispatchEnvelope(

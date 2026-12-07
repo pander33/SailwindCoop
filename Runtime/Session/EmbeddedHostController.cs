@@ -127,7 +127,7 @@ namespace SailwindCoop.Runtime
                 ServerConfig cfg = PrepareServerConfig(targetWorldDir, port, enableSteam, worldName, overrideConfig, ownerIdentity);
                 AdminToken = cfg.AdminToken ?? "";
 
-                _transport = new LiteNetLibWorldTransport(updateTimeMs: 15, disconnectTimeoutMs: 15000, mtuOverride: enableSteam ? 1150 : 0)
+                _transport = new LiteNetLibWorldTransport(updateTimeMs: 15, disconnectTimeoutMs: 45000, mtuOverride: enableSteam ? 1150 : 0)
                 {
                     LanHostProvider = () => BuildLanHostInfo(Plugin.Version),
                 };
