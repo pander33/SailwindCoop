@@ -374,7 +374,6 @@ namespace SailwindCoop.Runtime
         /// moves clear of the player's head so toggling free-cam never clips inside the head mesh.
         /// </summary>
         public static bool ShouldShowLocalThirdPersonAvatar(
-            bool enabled,
             bool playing,
             bool loading,
             bool hasBody,
@@ -382,7 +381,7 @@ namespace SailwindCoop.Runtime
             bool freeCamOrPhotoOn,
             bool cameraFarFromHead)
         {
-            if (!enabled || !playing || loading || !hasBody) return false;
+            if (!playing || loading || !hasBody) return false;
             if (boatCamOn) return true;
             return freeCamOrPhotoOn && cameraFarFromHead;
         }

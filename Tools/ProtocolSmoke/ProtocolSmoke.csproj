@@ -15,33 +15,33 @@
   <ItemGroup>
     <Compile Include="..\..\Net\BoatGenerationQueue.cs" Link="Net\BoatGenerationQueue.cs" />
     <Compile Include="..\..\Net\BoatGenerationBook.cs" Link="Net\BoatGenerationBook.cs" />
-    <Compile Include="..\..\Net\RefitMessages.cs" Link="Net\RefitMessages.cs" />
-    <Compile Include="..\..\Net\ItemDetails.cs" Link="Net\ItemDetails.cs" />
-    <Compile Include="..\..\Net\ChartMessages.cs" Link="Net\ChartMessages.cs" />
-    <Compile Include="..\..\Net\DirtMessages.cs" Link="Net\DirtMessages.cs" />
-    <Compile Include="..\..\Net\OrbMessages.cs" Link="Net\OrbMessages.cs" />
-    <Compile Include="..\..\Net\InstrumentMessages.cs" Link="Net\InstrumentMessages.cs" />
-    <Compile Include="..\..\Net\ItemOperationMessages.cs" Link="Net\ItemOperationMessages.cs" />
-    <Compile Include="..\..\Net\ItemOperationChange.cs" Link="Net\ItemOperationChange.cs" />
-    <Compile Include="..\..\Net\Messages.cs" Link="Net\Messages.cs" />
-    <Compile Include="..\..\Net\DiceMessages.cs" Link="Net\DiceMessages.cs" />
+    <Compile Include="..\..\Net\Messages\RefitMessages.cs" Link="Net\Messages\RefitMessages.cs" />
+    <Compile Include="..\..\Net\Messages\ItemDetails.cs" Link="Net\Messages\ItemDetails.cs" />
+    <Compile Include="..\..\Net\Messages\ChartMessages.cs" Link="Net\Messages\ChartMessages.cs" />
+    <Compile Include="..\..\Net\Messages\DirtMessages.cs" Link="Net\Messages\DirtMessages.cs" />
+    <Compile Include="..\..\Net\Messages\OrbMessages.cs" Link="Net\Messages\OrbMessages.cs" />
+    <Compile Include="..\..\Net\Messages\InstrumentMessages.cs" Link="Net\Messages\InstrumentMessages.cs" />
+    <Compile Include="..\..\Net\Messages\ItemOperationMessages.cs" Link="Net\Messages\ItemOperationMessages.cs" />
+    <Compile Include="..\..\Net\Messages\ItemOperationChange.cs" Link="Net\Messages\ItemOperationChange.cs" />
+    <Compile Include="..\..\Net\Messages\Messages.cs" Link="Net\Messages\Messages.cs" />
+    <Compile Include="..\..\Net\Messages\DiceMessages.cs" Link="Net\Messages\DiceMessages.cs" />
     <Compile Include="..\..\Net\ModManifest.cs" Link="Net\ModManifest.cs" />
     <Compile Include="..\..\Net\ModVersions.cs" Link="Net\ModVersions.cs" />
-    <Compile Include="..\..\Net\ModMessages.cs" Link="Net\ModMessages.cs" />
-    <Compile Include="..\..\Net\ClotheslineMessages.cs" Link="Net\ClotheslineMessages.cs" />
-    <Compile Include="..\..\Net\SailPaintMessage.cs" Link="Net\SailPaintMessage.cs" />
-    <Compile Include="..\..\Net\SeaLifeMessages.cs" Link="Net\SeaLifeMessages.cs" />
-    <Compile Include="..\..\Net\EconomicEventsMessages.cs" Link="Net\EconomicEventsMessages.cs" />
-    <Compile Include="..\..\Net\TradePurchaseMessage.cs" Link="Net\TradePurchaseMessage.cs" />
-    <Compile Include="..\..\Net\SocialMessages.cs" Link="Net\SocialMessages.cs" />
+    <Compile Include="..\..\Net\Messages\ModMessages.cs" Link="Net\Messages\ModMessages.cs" />
+    <Compile Include="..\..\Net\Messages\ClotheslineMessages.cs" Link="Net\Messages\ClotheslineMessages.cs" />
+    <Compile Include="..\..\Net\Messages\SailPaintMessage.cs" Link="Net\Messages\SailPaintMessage.cs" />
+    <Compile Include="..\..\Net\Messages\SeaLifeMessages.cs" Link="Net\Messages\SeaLifeMessages.cs" />
+    <Compile Include="..\..\Net\Messages\EconomicEventsMessages.cs" Link="Net\Messages\EconomicEventsMessages.cs" />
+    <Compile Include="..\..\Net\Messages\TradePurchaseMessage.cs" Link="Net\Messages\TradePurchaseMessage.cs" />
+    <Compile Include="..\..\Net\Messages\SocialMessages.cs" Link="Net\Messages\SocialMessages.cs" />
     <Compile Include="..\..\Net\Protocol.cs" Link="Net\Protocol.cs" />
     <Compile Include="..\..\Net\MessageDirection.cs" Link="Net\MessageDirection.cs" />
     <Compile Include="..\..\Net\WorldPauseReason.cs" Link="Net\WorldPauseReason.cs" />
     <Compile Include="..\..\Net\VoiceFlags.cs" Link="Net\VoiceFlags.cs" />
     <Compile Include="..\..\Net\NetRegistry.cs" Link="Net\NetRegistry.cs" />
-    <Compile Include="..\..\Sync\SleepTransitionState.cs" Link="Sync\SleepTransitionState.cs" />
-    <Compile Include="..\..\Sync\DeckForceTimeline.cs" Link="Sync\DeckForceTimeline.cs" />
-    <Compile Include="..\..\Sync\CargoTradeJournal.cs" Link="Sync\CargoTradeJournal.cs" />
+    <Compile Include="..\..\Sync\World\SleepTransitionState.cs" Link="Sync\World\SleepTransitionState.cs" />
+    <Compile Include="..\..\Sync\Boats\DeckForceTimeline.cs" Link="Sync\Boats\DeckForceTimeline.cs" />
+    <Compile Include="..\..\Sync\Economy\CargoTradeJournal.cs" Link="Sync\Economy\CargoTradeJournal.cs" />
   </ItemGroup>
 
   <ItemGroup>

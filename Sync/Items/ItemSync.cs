@@ -273,7 +273,6 @@ namespace SailwindCoop.Sync
 
         private GoPointer _gp;
         private readonly HashSet<int> _rejectedPoseLogged = new HashSet<int>();
-        private FieldInfo _fHeldItem;
         private static FieldInfo _fBoatCachedItems;
         private static FieldInfo _fShipItemCurrentBoatCollider;
         private static FieldInfo _fShipItemCurrentlyStayedEmbarkCol;
@@ -455,8 +454,9 @@ namespace SailwindCoop.Sync
             _sendTimer %= interval;
 
             long tick = _net.Clock.ServerTick;
-            foreach (var e in _items)
+            for (int i = 0; i < _items.Count; i++)
             {
+                var e = _items[i];
                 if (e.Item == null) continue;
                 ResolveComponents(e);
                 if (!HasStableIdentity(e.Item, e.Saveable)) continue;
@@ -465,12 +465,12 @@ namespace SailwindCoop.Sync
                 e.HostMoving = hostHeld || freeMoving;
                 if (hostHeld || freeMoving)
                 {
-                    _net.Broadcast(BuildState(e, tick), LiteNetLib.DeliveryMethod.Unreliable);
+                    _net.Broadcast(BuildStateReusable(e, tick), LiteNetLib.DeliveryMethod.Unreliable);
                     e.WasActive = true;
                 }
                 else if (e.WasActive && e.HolderNetId == 0)
                 {
-                    _net.Broadcast(BuildState(e, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);   // final resting pose
+                    _net.Broadcast(BuildStateReusable(e, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);   // final resting pose
                     e.WasActive = false;
                 }
             }
@@ -555,9 +555,11 @@ namespace SailwindCoop.Sync
 
         private static bool IsMoving(ShipItem item)
         {
+            if (item == null) return false;
             try
             {
-                var body = item != null && item.GetItemRigidbody() != null ? item.GetItemRigidbody().GetBody() : null;
+                var irb = item.GetItemRigidbody();
+                var body = irb != null ? irb.GetBody() : null;
                 return body != null && body.velocity.sqrMagnitude > 0.0025f;   // > 0.05 m/s
             }
             catch { return false; }
@@ -590,6 +592,7 @@ namespace SailwindCoop.Sync
 
             int frame = Time.frameCount;
             var boats = Runtime.CoopBehaviour.Instance?.Boats;
+            Transform worldRoot = FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null;
             for (int i = 0; i < _items.Count; i++)
             {
                 var e = _items[i];
@@ -614,11 +617,12 @@ namespace SailwindCoop.Sync
                 // another collider and vanish. The last received pose is boat-local, so a settled item
                 // keeps riding the boat after the host stops streaming it.
                 bool held = e.HolderNetId != 0;
-                UpdateSolidCargo(e, held);
+                ItemRigidbody irb = e.Item.GetItemRigidbody();
+                UpdateSolidCargo(e, held, irb);
                 PrepareForRemotePose(e.Item, held);   // layer 2 while in a hand, else 0
-                SetPuppet(e, true);
-                bool poseSettled = ApplyItemPose(e, boats, localNow, serverNow, out Transform settledBoat, out bool settledWorld);
-                MoveProxyToItem(e.Item, kinematic: true, Vector3.zero);
+                SetPuppet(e, true, irb);
+                bool poseSettled = ApplyItemPose(e, boats, worldRoot, localNow, serverNow, out Transform settledBoat, out bool settledWorld);
+                MoveProxyToItem(e.Item, kinematic: true, Vector3.zero, irb);
                 if (!held && poseSettled && e.PuppetApplied && settledBoat != null && e.Item.transform.parent == settledBoat)
                 {
                     e.PuppetSettled = true;
@@ -649,17 +653,19 @@ namespace SailwindCoop.Sync
             double localNow = _net.Clock.LocalTimeMs;
             double serverNow = localNow + _net.Clock.OffsetMs;
             var boats = Runtime.CoopBehaviour.Instance?.Boats;
-            foreach (var e in _items)
+            Transform worldRoot = FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null;
+            for (int i = 0; i < _items.Count; i++)
             {
+                var e = _items[i];
                 if (e.Item == null || e.HeldSample == null || !e.Net.HasData) continue;
                 if (e.HolderNetId == 0 || e.HolderNetId == _net.MyNetId) continue;
                 if (InStove(e)) continue;
-                ApplyItemPose(e, boats, localNow, serverNow, out _, out _);
+                ApplyItemPose(e, boats, worldRoot, localNow, serverNow, out _, out _);
                 MoveProxyToItem(e.Item, kinematic: true, Vector3.zero);
             }
         }
 
-        private bool ApplyItemPose(ItemEntry e, BoatSync boats, double localNow, double serverNow, out Transform settledBoat, out bool settledWorld)
+        private bool ApplyItemPose(ItemEntry e, BoatSync boats, Transform worldRoot, double localNow, double serverNow, out Transform settledBoat, out bool settledWorld)
         {
             settledBoat = null;
             settledWorld = false;
@@ -670,7 +676,6 @@ namespace SailwindCoop.Sync
                 PlayerSync.ApplyCarriedPose(e.HeldPose, target, e.HolderNetId, localNow, serverNow);
                 return false;
             }
-            Transform worldRoot = FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null;
             bool freeRemote = e.InventorySlot < 0 && e.RemotePose != null &&
                 e.RemotePose.CrateId == 0 && e.RemotePose.CargoPort < 0 && !e.RemotePose.Attached &&
                 e.Item.gameObject.activeInHierarchy;
@@ -762,9 +767,9 @@ namespace SailwindCoop.Sync
         private static bool SolidCargo(ShipItem item)
             => item != null && item.held == null && _solidCargo.Contains(item);
 
-        private void UpdateSolidCargo(ItemEntry e, bool held)
+        private void UpdateSolidCargo(ItemEntry e, bool held, ItemRigidbody irb)
         {
-            if (!held && e.InventorySlot < 0 && IsCargo(e) && FreeProxy(e)) _solidCargo.Add(e.Item);
+            if (!held && e.InventorySlot < 0 && IsCargo(e) && FreeProxy(e, irb)) _solidCargo.Add(e.Item);
             else _solidCargo.Remove(e.Item);
         }
 
@@ -779,11 +784,10 @@ namespace SailwindCoop.Sync
             => item.big || item is ShipItemCrate || item.GetComponent<Good>() != null;
 
         /// <summary>A proxy the game would keep solid: not in a belt slot, a crate, a stove.</summary>
-        private static bool FreeProxy(ItemEntry e)
+        private static bool FreeProxy(ItemEntry e, ItemRigidbody irb)
         {
             var item = e.Item;
             if (!item.gameObject.activeInHierarchy || InStove(e)) return false;
-            var irb = item.GetItemRigidbody();
             return irb != null && !irb.inStove && irb.GetCurrentBox() == null && irb.GetCurrentInventorySlot() == null;
         }
 
@@ -865,7 +869,7 @@ namespace SailwindCoop.Sync
         /// <see cref="ApplyRemote"/>: avoids collider hierarchy scans and reflection on already-puppeted
         /// items whose puppet/solid/probe/wall-attach flags and rigidbody state have not changed.
         /// </summary>
-        private static void SetPuppet(ItemEntry e, bool puppet)
+        private static void SetPuppet(ItemEntry e, bool puppet, ItemRigidbody preloadedIrb = null)
         {
             if (e == null || e.Item == null) return;
             var item = e.Item;
@@ -877,7 +881,7 @@ namespace SailwindCoop.Sync
             }
             try
             {
-                var irb = item.GetItemRigidbody();
+                var irb = preloadedIrb != null ? preloadedIrb : item.GetItemRigidbody();
                 var body = irb != null ? irb.GetBody() : null;
                 if (irb != null && body != null)
                 {
@@ -982,6 +986,25 @@ namespace SailwindCoop.Sync
         /// <summary>Client: the wall check of the item in the local hand (see <see cref="HeldItemProbe"/>).</summary>
         private static readonly HeldItemProbe HeldProbe = new HeldItemProbe();
 
+        private static AccessTools.FieldRef<PickupableItemCollisionChecker, List<Collider>> _refColCheckerCollidedCols;
+        private static bool _colCheckerRefTried;
+
+        private static List<Collider> GetCollidedCols(PickupableItemCollisionChecker checker)
+        {
+            if (checker == null) return null;
+            if (!_colCheckerRefTried)
+            {
+                _colCheckerRefTried = true;
+                try { _refColCheckerCollidedCols = AccessTools.FieldRefAccess<PickupableItemCollisionChecker, List<Collider>>("collidedCols"); }
+                catch { _refColCheckerCollidedCols = null; }
+            }
+            if (_refColCheckerCollidedCols != null)
+                return _refColCheckerCollidedCols(checker);
+            if (_fColCheckerCollidedCols == null)
+                _fColCheckerCollidedCols = typeof(PickupableItemCollisionChecker).GetField("collidedCols", BindingFlags.NonPublic | BindingFlags.Instance);
+            return _fColCheckerCollidedCols != null ? _fColCheckerCollidedCols.GetValue(checker) as List<Collider> : null;
+        }
+
         /// <summary>Forget what the item's collision checker touched. A puppet's colliders are off and a
         /// disabled collider sends no OnTriggerExit, so the list would keep its walls for good.</summary>
         internal static void ClearCollisionChecker(ShipItem item)
@@ -989,9 +1012,7 @@ namespace SailwindCoop.Sync
             if (item == null || item.colChecker == null) return;
             item.colChecker.collisions = 0;
             item.colChecker.allowObstructedDropping = true;
-            if (_fColCheckerCollidedCols == null)
-                _fColCheckerCollidedCols = typeof(PickupableItemCollisionChecker).GetField("collidedCols", BindingFlags.NonPublic | BindingFlags.Instance);
-            var list = _fColCheckerCollidedCols != null ? _fColCheckerCollidedCols.GetValue(item.colChecker) as System.Collections.IList : null;
+            var list = GetCollidedCols(item.colChecker);
             list?.Clear();
         }
 
@@ -1001,11 +1022,15 @@ namespace SailwindCoop.Sync
         internal static void PruneCollisionChecker(ShipItem item)
         {
             if (item == null || item.colChecker == null) return;
-            if (_fColCheckerCollidedCols == null)
-                _fColCheckerCollidedCols = typeof(PickupableItemCollisionChecker).GetField("collidedCols", BindingFlags.NonPublic | BindingFlags.Instance);
-            if (!(_fColCheckerCollidedCols?.GetValue(item.colChecker) is List<Collider> list)) return;
-            list.RemoveAll(col => col == null || !col.enabled || !col.gameObject.activeInHierarchy ||
-                                  (col.attachedRigidbody != null && !col.attachedRigidbody.detectCollisions));
+            var list = GetCollidedCols(item.colChecker);
+            if (list == null) return;
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                var col = list[i];
+                if (col == null || !col.enabled || !col.gameObject.activeInHierarchy ||
+                    (col.attachedRigidbody != null && !col.attachedRigidbody.detectCollisions))
+                    list.RemoveAt(i);
+            }
             item.colChecker.collisions = list.Count;
         }
 
@@ -2685,6 +2710,15 @@ namespace SailwindCoop.Sync
         private ItemStateMsg BuildState(ItemEntry e, long tick)
             => BuildStateInto(e, tick, new ItemStateMsg(), allowReuse: false);
 
+        /// <summary>Zero-allocation steady-state builder for immediate synchronous broadcasts: reuses
+        /// <see cref="_extraScratch"/> whenever semantic state is unchanged, detaching it only when
+        /// <see cref="ItemEntry.LastSemantic"/> takes ownership.</summary>
+        private ItemStateMsg BuildStateReusable(ItemEntry e, long tick)
+        {
+            var scratch = _extraScratch ?? (_extraScratch = new ItemStateMsg());
+            return BuildStateInto(e, tick, scratch, allowReuse: true);
+        }
+
         private ItemStateMsg BuildStateInto(ItemEntry e, long tick, ItemStateMsg state, bool allowReuse)
         {
             ResolveComponents(e);
@@ -3353,11 +3387,11 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        private static void MoveProxyToItem(ShipItem item, bool kinematic, Vector3 vel)
+        private static void MoveProxyToItem(ShipItem item, bool kinematic, Vector3 vel, ItemRigidbody preloadedProxy = null)
         {
             try
             {
-                var proxy = item != null ? item.GetItemRigidbody() : null;
+                var proxy = preloadedProxy != null ? preloadedProxy : (item != null ? item.GetItemRigidbody() : null);
                 var body = proxy != null ? proxy.GetBody() : null;
                 if (proxy == null || body == null) return;
                 bool solid = kinematic && SolidCargo(item);
@@ -3379,10 +3413,7 @@ namespace SailwindCoop.Sync
                 // then cost the physics/transform scene nothing each frame.
                 var pt = proxy.transform;
                 if (!kinematic || (pt.position - pos).sqrMagnitude > 1e-8f || Quaternion.Angle(pt.rotation, rot) > 0.01f)
-                {
-                    pt.position = pos;
-                    pt.rotation = rot;
-                }
+                    pt.SetPositionAndRotation(pos, rot);
                 bool sleepingCargo = !kinematic && HoldsSleepingCargo(item);
                 bool wasKinematic = body.isKinematic;
                 if (sleepingCargo) FreezeCargoBody(body, deferRelease: true);
@@ -3414,6 +3445,8 @@ namespace SailwindCoop.Sync
             catch { }
         }
 
+        private static readonly List<BoatEmbarkCollider> _embarkColScratch = new List<BoatEmbarkCollider>(4);
+
         private static void EnsureBoatParentState(ShipItem item, ushort boatIndex)
         {
             if (item == null) return;
@@ -3423,15 +3456,22 @@ namespace SailwindCoop.Sync
                 if (boat == null) return;
 
                 BoatEmbarkCollider embark = null;
-                foreach (var candidate in boat.GetComponentsInChildren<BoatEmbarkCollider>(true))
+                _embarkColScratch.Clear();
+                try
                 {
-                    if (candidate != null && candidate.transform.parent == boat)
+                    boat.GetComponentsInChildren(true, _embarkColScratch);
+                    for (int i = 0; i < _embarkColScratch.Count; i++)
                     {
-                        embark = candidate;
-                        break;
+                        var candidate = _embarkColScratch[i];
+                        if (candidate != null && candidate.transform.parent == boat)
+                        {
+                            embark = candidate;
+                            break;
+                        }
+                        if (embark == null) embark = candidate;
                     }
-                    if (embark == null) embark = candidate;
                 }
+                finally { _embarkColScratch.Clear(); }
                 if (embark == null || embark.walkCollider == null) return;
 
                 Transform prevBoat = item.currentActualBoat;
@@ -4494,8 +4534,7 @@ namespace SailwindCoop.Sync
                 if (e.Item == null) continue;
                 // Other callers of BuildState (operation capture, pose stream) advance the revision too,
                 // so compare with the revision this pass last sent rather than with the value before the call.
-                var scratch = _extraScratch ?? (_extraScratch = new ItemStateMsg());
-                var state = BuildStateInto(e, tick, scratch, allowReuse: true);
+                var state = BuildStateReusable(e, tick);
                 if (e.Revision != e.SentRevision) { e.SentRevision = e.Revision; _net.Broadcast(state, LiteNetLib.DeliveryMethod.Unreliable); e.SemanticActive = true; }
                 else if (e.SemanticActive) { _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered); e.SemanticActive = false; }
             }
@@ -4511,9 +4550,7 @@ namespace SailwindCoop.Sync
                 if (vrPointer != null) return vrPointer.GetHeldItem();
                 if (_gp == null) _gp = UnityEngine.Object.FindObjectOfType<GoPointer>();
                 if (_gp == null) return null;
-                if (_fHeldItem == null)
-                    _fHeldItem = typeof(GoPointer).GetField("heldItem", BindingFlags.NonPublic | BindingFlags.Instance);
-                return _fHeldItem != null ? _fHeldItem.GetValue(_gp) as PickupableItem : null;
+                return _gp.GetHeldItem();
             }
             catch { return null; }
         }
@@ -5787,7 +5824,6 @@ namespace SailwindCoop.Sync
             _visualPointer = null;
             _gp = null;
             _rejectedPoseLogged.Clear();
-            _fHeldItem = null;
             _refreshTimer = 0f;
             _sendTimer = 0f;
             _heldPoseTimer = 0f;

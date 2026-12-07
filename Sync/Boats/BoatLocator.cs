@@ -22,8 +22,9 @@ namespace SailwindCoop.Sync
         /// <summary>Ownership refresh interval; picks up purchases made without our event.</summary>
         public const float CacheSeconds = 1f;
 
-        /// <summary>The hulls are searched again at least this often even without a change seen.</summary>
-        public const float HullRescanSeconds = 30f;
+        /// <summary>The hulls are searched again at least this often even without a change seen.
+        /// RegistryChanged, HullsDestroyed, and Invalidate() already trigger immediate rebuilds on scene/purchase changes.</summary>
+        public const float HullRescanSeconds = 120f;
 
         /// <summary>A boat of the registry with its hulls, ordered by path. Rebuilt only when the
         /// registry or a hull changes; ownership is read from <see cref="Saveable"/> each refresh.</summary>
@@ -54,12 +55,18 @@ namespace SailwindCoop.Sync
         private static readonly List<Transform> _owned = new List<Transform>();
         private static readonly List<Transform> _all = new List<Transform>();
         private static readonly List<Entry> _ownedScratch = new List<Entry>();
+        private static readonly List<Entry> _lastOwned = new List<Entry>();
+        private static bool _lastHadBoats;
         private static readonly List<KeyValuePair<string, Transform>> _hullScratch =
             new List<KeyValuePair<string, Transform>>();
+        private static readonly List<BoatEmbarkCollider> _embarkScratch = new List<BoatEmbarkCollider>(4);
+        private static readonly System.Comparison<Entry> CompareOwned = (a, b) =>
+            a.Purchasable != b.Purchasable ? (a.Purchasable ? 1 : -1) : a.Id.CompareTo(b.Id);
+        private static readonly System.Comparison<KeyValuePair<string, Transform>> CompareHullPaths = (a, b) =>
+            string.CompareOrdinal(a.Key, b.Key);
         private static float _cacheStamp = float.NegativeInfinity;
         private static bool _haveScan;
         private static int _setEpoch;
-        private static string _lastSignature = "";
 
         /// <summary>Owned boats in the same order on every peer. Shared cache — do not modify.</summary>
         public static List<Transform> FindBoats()
@@ -201,11 +208,7 @@ namespace SailwindCoop.Sync
             }
             else _hullsValid = false;
             // Non-purchasable boats first, then by id.
-            _ownedScratch.Sort((a, b) =>
-            {
-                if (a.Purchasable != b.Purchasable) return a.Purchasable ? 1 : -1;
-                return a.Id.CompareTo(b.Id);
-            });
+            _ownedScratch.Sort(CompareOwned);
             for (int i = 0; i < _ownedScratch.Count; i++) _owned.Add(_ownedScratch[i].Boat);
 
             // Empty registry = scene not loaded yet; do not cache.
@@ -214,15 +217,30 @@ namespace SailwindCoop.Sync
             _cacheStamp = Time.unscaledTime;
 
             // Activity is left out so hiding a distant boat does not bump the epoch.
-            string sig = Signature(withActivity: false);
-            if (sig != _lastSignature)
+            // Compare owned (Id, Boat) directly without allocating a StringBuilder every second.
+            bool hadBoats = _byId.Count > 0;
+            if (OwnedSetChanged(hadBoats))
             {
+                _lastHadBoats = hadBoats;
+                _lastOwned.Clear();
+                for (int i = 0; i < _ownedScratch.Count; i++) _lastOwned.Add(_ownedScratch[i]);
                 _setEpoch++;
-                _lastSignature = sig;
-                if (_byId.Count > 0)
+                if (hadBoats)
                     Plugin.Logger.LogInfo("[BoatLocator] Boats: " + _byId.Count + " saveable, owned " +
                                           Signature(withActivity: true));
             }
+        }
+
+        private static bool OwnedSetChanged(bool hadBoats)
+        {
+            if (hadBoats != _lastHadBoats || _ownedScratch.Count != _lastOwned.Count) return true;
+            for (int i = 0; i < _ownedScratch.Count; i++)
+            {
+                if (_ownedScratch[i].Id != _lastOwned[i].Id ||
+                    !ReferenceEquals(_ownedScratch[i].Boat, _lastOwned[i].Boat))
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>The game fills its fixed registry array as objects register, so the array is the same
@@ -263,17 +281,24 @@ namespace SailwindCoop.Sync
 
                 // Include inactive: distant boats are deactivated by the game.
                 _hullScratch.Clear();
-                foreach (var col in so.GetComponentsInChildren<BoatEmbarkCollider>(true))
+                _embarkScratch.Clear();
+                try
                 {
-                    if (col == null || col.transform.parent == null) continue;
-                    Transform hull = col.transform.parent;
-                    bool dup = false;
-                    for (int k = 0; k < _hullScratch.Count; k++)
-                        if (_hullScratch[k].Value == hull) { dup = true; break; }
-                    if (!dup) _hullScratch.Add(new KeyValuePair<string, Transform>(PathOf(hull), hull));
+                    so.GetComponentsInChildren(true, _embarkScratch);
+                    for (int c = 0; c < _embarkScratch.Count; c++)
+                    {
+                        var col = _embarkScratch[c];
+                        if (col == null || col.transform.parent == null) continue;
+                        Transform hull = col.transform.parent;
+                        bool dup = false;
+                        for (int k = 0; k < _hullScratch.Count; k++)
+                            if (_hullScratch[k].Value == hull) { dup = true; break; }
+                        if (!dup) _hullScratch.Add(new KeyValuePair<string, Transform>(PathOf(hull), hull));
+                    }
                 }
+                finally { _embarkScratch.Clear(); }
                 if (_hullScratch.Count == 0) continue;
-                _hullScratch.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
+                _hullScratch.Sort(CompareHullPaths);
 
                 var boat = new BoatHulls
                 {

@@ -10,50 +10,50 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <Compile Include="..\..\Net\BoatGenerationQueue.cs" Link="Net\BoatGenerationQueue.cs" />
     <Compile Include="..\..\Net\BoatGenerationBook.cs" Link="Net\BoatGenerationBook.cs" />
-    <Compile Include="..\..\Sync\AtomicSaveFile.cs" Link="AtomicSaveFile.cs" />
-    <Compile Include="..\..\Sync\DiceGame.cs" Link="DiceGame.cs" />
-    <Compile Include="..\..\Sync\LiarDiceGame.cs" Link="LiarDiceGame.cs" />
-    <Compile Include="..\..\Sync\DiceJournal.cs" Link="DiceJournal.cs" />
-    <Compile Include="..\..\Sync\DogPurchaseJournal.cs" Link="DogPurchaseJournal.cs" />
-    <Compile Include="..\..\Sync\TradeSaleJournal.cs" Link="TradeSaleJournal.cs" />
-    <Compile Include="..\..\Sync\SailRepairQueue.cs" Link="SailRepairQueue.cs" />
+    <Compile Include="..\..\Sync\Save\AtomicSaveFile.cs" Link="AtomicSaveFile.cs" />
+    <Compile Include="..\..\Sync\Dice\DiceGame.cs" Link="DiceGame.cs" />
+    <Compile Include="..\..\Sync\Dice\LiarDiceGame.cs" Link="LiarDiceGame.cs" />
+    <Compile Include="..\..\Sync\Dice\DiceJournal.cs" Link="DiceJournal.cs" />
+    <Compile Include="..\..\Sync\Economy\DogPurchaseJournal.cs" Link="DogPurchaseJournal.cs" />
+    <Compile Include="..\..\Sync\Economy\TradeSaleJournal.cs" Link="TradeSaleJournal.cs" />
+    <Compile Include="..\..\Sync\Boats\SailRepairQueue.cs" Link="SailRepairQueue.cs" />
     <Compile Include="..\..\Net\ModManifest.cs" Link="Net\ModManifest.cs" />
     <Compile Include="..\..\Net\ModVersions.cs" Link="Net\ModVersions.cs" />
-    <Compile Include="..\..\Net\LanDiscovery.cs" Link="Net\LanDiscovery.cs" />
-    <Compile Include="..\..\Sync\ModCatalog.cs" Link="ModCatalog.cs" />
-    <Compile Include="..\..\Sync\JoinWorldManifest.cs" Link="JoinWorldManifest.cs" />
-    <Compile Include="..\..\Sync\ModTransfer.cs" Link="ModTransfer.cs" />
-    <Compile Include="..\..\Sync\SaveCompression.cs" Link="SaveCompression.cs" />
-    <Compile Include="..\..\Sync\WalletShare.cs" Link="WalletShare.cs" />
-    <Compile Include="..\..\Runtime\PatchGuard.cs" Link="PatchGuard.cs" />
-    <Compile Include="..\..\Runtime\PatchHookCatalog.cs" Link="PatchHookCatalog.cs" />
-    <Compile Include="..\..\Runtime\PatchHealth.cs" Link="PatchHealth.cs" />
-    <Compile Include="..\..\Sync\InteractionActionCatalog.cs" Link="InteractionActionCatalog.cs" />
-    <Compile Include="..\..\Sync\InteractionContext.cs" Link="InteractionContext.cs" />
-    <Compile Include="..\..\Sync\DeferredToggle.cs" Link="DeferredToggle.cs" />
-    <Compile Include="..\..\Sync\PendingMooringState.cs" Link="PendingMooringState.cs" />
-    <Compile Include="..\..\Sync\OperationLedger.cs" Link="OperationLedger.cs" />
-    <Compile Include="..\..\Sync\ItemAuthoring.cs" Link="ItemAuthoring.cs" />
-    <Compile Include="..\..\Sync\ItemResultProgress.cs" Link="ItemResultProgress.cs" />
-    <Compile Include="..\..\Sync\ItemStateGate.cs" Link="ItemStateGate.cs" />
-    <Compile Include="..\..\Sync\ItemAgeing.cs" Link="ItemAgeing.cs" />
-    <Compile Include="..\..\Net\ItemDetails.cs" Link="Net\ItemDetails.cs" />
-    <Compile Include="..\..\Sync\SessionCounters.cs" Link="SessionCounters.cs" />
-    <Compile Include="..\..\Sync\ChangeStream.cs" Link="ChangeStream.cs" />
-    <Compile Include="..\..\Sync\ChunkAccumulator.cs" Link="ChunkAccumulator.cs" />
-    <Compile Include="..\..\Sync\SnapshotBuffer.cs" Link="SnapshotBuffer.cs" />
-    <Compile Include="..\..\Sync\SupportHistory.cs" Link="SupportHistory.cs" />
-    <Compile Include="..\..\Sync\ModCompatMath.cs" Link="ModCompatMath.cs" />
+    <Compile Include="..\..\Net\Transport\LanDiscovery.cs" Link="Net\Transport\LanDiscovery.cs" />
+    <Compile Include="..\..\Sync\Mods\ModCatalog.cs" Link="ModCatalog.cs" />
+    <Compile Include="..\..\Sync\Save\JoinWorldManifest.cs" Link="JoinWorldManifest.cs" />
+    <Compile Include="..\..\Sync\Mods\ModTransfer.cs" Link="ModTransfer.cs" />
+    <Compile Include="..\..\Sync\Save\SaveCompression.cs" Link="SaveCompression.cs" />
+    <Compile Include="..\..\Sync\Economy\WalletShare.cs" Link="WalletShare.cs" />
+    <Compile Include="..\..\Runtime\Diagnostics\PatchGuard.cs" Link="PatchGuard.cs" />
+    <Compile Include="..\..\Runtime\Diagnostics\PatchHookCatalog.cs" Link="PatchHookCatalog.cs" />
+    <Compile Include="..\..\Runtime\Diagnostics\PatchHealth.cs" Link="PatchHealth.cs" />
+    <Compile Include="..\..\Sync\World\InteractionActionCatalog.cs" Link="InteractionActionCatalog.cs" />
+    <Compile Include="..\..\Sync\World\InteractionContext.cs" Link="InteractionContext.cs" />
+    <Compile Include="..\..\Sync\Core\DeferredToggle.cs" Link="DeferredToggle.cs" />
+    <Compile Include="..\..\Sync\Boats\PendingMooringState.cs" Link="PendingMooringState.cs" />
+    <Compile Include="..\..\Sync\Items\OperationLedger.cs" Link="OperationLedger.cs" />
+    <Compile Include="..\..\Sync\Items\ItemAuthoring.cs" Link="ItemAuthoring.cs" />
+    <Compile Include="..\..\Sync\Items\ItemResultProgress.cs" Link="ItemResultProgress.cs" />
+    <Compile Include="..\..\Sync\Items\ItemStateGate.cs" Link="ItemStateGate.cs" />
+    <Compile Include="..\..\Sync\Items\ItemAgeing.cs" Link="ItemAgeing.cs" />
+    <Compile Include="..\..\Net\Messages\ItemDetails.cs" Link="Net\Messages\ItemDetails.cs" />
+    <Compile Include="..\..\Sync\Core\SessionCounters.cs" Link="SessionCounters.cs" />
+    <Compile Include="..\..\Sync\Core\ChangeStream.cs" Link="ChangeStream.cs" />
+    <Compile Include="..\..\Sync\Core\ChunkAccumulator.cs" Link="ChunkAccumulator.cs" />
+    <Compile Include="..\..\Sync\Core\SnapshotBuffer.cs" Link="SnapshotBuffer.cs" />
+    <Compile Include="..\..\Sync\Core\SupportHistory.cs" Link="SupportHistory.cs" />
+    <Compile Include="..\..\Sync\Compat\ModCompatMath.cs" Link="ModCompatMath.cs" />
     <Compile Include="..\..\Net\NetClock.cs" Link="Net\NetClock.cs" />
-    <Compile Include="..\..\Sync\PlayerPlaybackClock.cs" Link="PlayerPlaybackClock.cs" />
-    <Compile Include="..\..\Sync\PoseSupportOrder.cs" Link="PoseSupportOrder.cs" />
-    <Compile Include="..\..\Sync\InstrumentRevisionQueue.cs" Link="InstrumentRevisionQueue.cs" />
-    <Compile Include="..\..\Sync\InstrumentRequestEpoch.cs" Link="InstrumentRequestEpoch.cs" />
-    <Compile Include="..\..\Sync\HingePlayback.cs" Link="HingePlayback.cs" />
-    <Compile Include="..\..\Sync\PumpVisualMotion.cs" Link="PumpVisualMotion.cs" />
-    <Compile Include="..\..\Sync\AnchorStateGate.cs" Link="AnchorStateGate.cs" />
-    <Compile Include="..\..\Sync\SharedSleepTiming.cs" Link="SharedSleepTiming.cs" />
-    <Compile Include="..\..\Sync\WorldPauseClock.cs" Link="WorldPauseClock.cs" />
+    <Compile Include="..\..\Sync\Players\PlayerPlaybackClock.cs" Link="PlayerPlaybackClock.cs" />
+    <Compile Include="..\..\Sync\Players\PoseSupportOrder.cs" Link="PoseSupportOrder.cs" />
+    <Compile Include="..\..\Sync\Items\InstrumentRevisionQueue.cs" Link="InstrumentRevisionQueue.cs" />
+    <Compile Include="..\..\Sync\Items\InstrumentRequestEpoch.cs" Link="InstrumentRequestEpoch.cs" />
+    <Compile Include="..\..\Sync\Boats\HingePlayback.cs" Link="HingePlayback.cs" />
+    <Compile Include="..\..\Sync\Boats\PumpVisualMotion.cs" Link="PumpVisualMotion.cs" />
+    <Compile Include="..\..\Sync\Boats\AnchorStateGate.cs" Link="AnchorStateGate.cs" />
+    <Compile Include="..\..\Sync\World\SharedSleepTiming.cs" Link="SharedSleepTiming.cs" />
+    <Compile Include="..\..\Sync\Core\WorldPauseClock.cs" Link="WorldPauseClock.cs" />
     <Compile Include="..\..\Net\WorldPauseReason.cs" Link="Net\WorldPauseReason.cs" />
     <Compile Include="..\..\Net\VoiceFlags.cs" Link="Net\VoiceFlags.cs" />
     <Compile Include="..\..\Voice\VoiceNative.cs" Link="Voice\VoiceNative.cs" />
@@ -62,23 +62,23 @@
     <Compile Include="..\..\Voice\VoicePrefsStore.cs" Link="Voice\VoicePrefsStore.cs" />
     <Compile Include="..\..\Voice\VoiceAvatarVisuals.cs" Link="Voice\VoiceAvatarVisuals.cs" />
     <Compile Include="..\..\Voice\VoiceWorker.cs" Link="Voice\VoiceWorker.cs" />
-    <Compile Include="..\..\Runtime\CoopLog.cs" Link="CoopLog.cs" />
-    <Compile Include="..\..\Runtime\StartupText.cs" Link="StartupText.cs" />
-    <Compile Include="..\..\Sync\StepSignal.cs" Link="StepSignal.cs" />
-    <Compile Include="..\..\Sync\SplashDetector.cs" Link="SplashDetector.cs" />
-    <Compile Include="..\..\Sync\SitGeometry.cs" Link="SitGeometry.cs" />
-    <Compile Include="..\..\Sync\ItemCatchGeometry.cs" Link="ItemCatchGeometry.cs" />
-    <Compile Include="..\..\Sync\WinchCrank.cs" Link="WinchCrank.cs" />
-    <Compile Include="..\..\Net\LinkHealthMonitor.cs" Link="Net\LinkHealthMonitor.cs" />
-    <Compile Include="..\..\Net\DatagramTunnel.cs" Link="Net\DatagramTunnel.cs" />
-    <Compile Include="..\..\Net\LagRelay.cs" Link="Net\LagRelay.cs" />
-    <Compile Include="..\..\Net\SteamJoinLink.cs" Link="Net\SteamJoinLink.cs" />
-    <Compile Include="..\..\Runtime\JoinPreferences.cs" Link="JoinPreferences.cs" />
-    <Compile Include="..\..\Runtime\HostBookmarks.cs" Link="HostBookmarks.cs" />
-    <Compile Include="..\..\Runtime\AutoReconnect.cs" Link="AutoReconnect.cs" />
-    <Compile Include="..\..\Runtime\ConnectionHints.cs" Link="ConnectionHints.cs" />
-    <Compile Include="..\..\Runtime\UpdateVersionCheck.cs" Link="UpdateVersionCheck.cs" />
-    <Compile Include="..\..\Runtime\CoopKeybindLogic.cs" Link="CoopKeybindLogic.cs" />
+    <Compile Include="..\..\Runtime\Diagnostics\CoopLog.cs" Link="CoopLog.cs" />
+    <Compile Include="..\..\Runtime\UI\StartupText.cs" Link="StartupText.cs" />
+    <Compile Include="..\..\Sync\Players\StepSignal.cs" Link="StepSignal.cs" />
+    <Compile Include="..\..\Sync\Players\SplashDetector.cs" Link="SplashDetector.cs" />
+    <Compile Include="..\..\Sync\Players\SitGeometry.cs" Link="SitGeometry.cs" />
+    <Compile Include="..\..\Sync\Items\ItemCatchGeometry.cs" Link="ItemCatchGeometry.cs" />
+    <Compile Include="..\..\Sync\Boats\WinchCrank.cs" Link="WinchCrank.cs" />
+    <Compile Include="..\..\Net\Transport\LinkHealthMonitor.cs" Link="Net\Transport\LinkHealthMonitor.cs" />
+    <Compile Include="..\..\Net\Transport\DatagramTunnel.cs" Link="Net\Transport\DatagramTunnel.cs" />
+    <Compile Include="..\..\Net\Transport\LagRelay.cs" Link="Net\Transport\LagRelay.cs" />
+    <Compile Include="..\..\Net\Transport\SteamJoinLink.cs" Link="Net\Transport\SteamJoinLink.cs" />
+    <Compile Include="..\..\Runtime\Session\JoinPreferences.cs" Link="JoinPreferences.cs" />
+    <Compile Include="..\..\Runtime\Session\HostBookmarks.cs" Link="HostBookmarks.cs" />
+    <Compile Include="..\..\Runtime\Session\AutoReconnect.cs" Link="AutoReconnect.cs" />
+    <Compile Include="..\..\Runtime\Session\ConnectionHints.cs" Link="ConnectionHints.cs" />
+    <Compile Include="..\..\Runtime\Session\UpdateVersionCheck.cs" Link="UpdateVersionCheck.cs" />
+    <Compile Include="..\..\Runtime\UI\CoopKeybindLogic.cs" Link="CoopKeybindLogic.cs" />
     <Compile Include="..\..\Avatar\NpcAppearance.cs" Link="Avatar\NpcAppearance.cs" />
     <Compile Include="..\..\Avatar\AvatarOutfitStore.cs" Link="Avatar\AvatarOutfitStore.cs" />
     <Reference Include="LiteNetLib"><HintPath>..\..\libs\LiteNetLib.dll</HintPath></Reference>

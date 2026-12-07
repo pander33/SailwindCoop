@@ -273,11 +273,11 @@ public static class CompatChecks {
  }
 }
 '@
-$sources = @('Sync/MarketSync.cs', 'Sync/FinancedCargoSync.cs', 'Sync/OfficeStateSync.cs') | ForEach-Object {
+$sources = @('Sync/Economy/MarketSync.cs', 'Sync/Economy/FinancedCargoSync.cs', 'Sync/Economy/OfficeStateSync.cs') | ForEach-Object {
     [regex]::Replace((Get-Content (Join-Path $repo $_) -Raw), '(?m)^using [^\r\n]+;\r?\n', '')
 }
 # Execute the actual finance entry guards, without loading native Unity objects.
-$compat = Get-Content (Join-Path $repo 'Sync/EconomyOverhaulCompat.cs') -Raw
+$compat = Get-Content (Join-Path $repo 'Sync/Compat/EconomyOverhaulCompat.cs') -Raw
 function Get-ProductionMethod([string]$source, [string]$signature) {
     $start = $source.IndexOf($signature, [StringComparison]::Ordinal)
     if ($start -lt 0) { throw "Missing production guard: $signature" }
@@ -294,9 +294,9 @@ $guards = foreach ($signature in @('private static bool RefuseFinancedUnseal(', 
     Get-ProductionMethod $compat $signature
 }
 $guardSource = 'namespace SailwindCoop.Sync { internal static partial class EconomyOverhaulCompat {' + ($guards -join "`n") + '}}'
-$boat = Get-Content (Join-Path $repo 'Sync/BoatSync.cs') -Raw
+$boat = Get-Content (Join-Path $repo 'Sync/Boats/BoatSync.cs') -Raw
 $boatSource = 'namespace SailwindCoop.Sync { public sealed partial class BoatSync {' + (Get-ProductionMethod $boat 'public void OnBoatState(') + (Get-ProductionMethod $boat 'public void ReleaseBoat(') + '}}'
-$items = Get-Content (Join-Path $repo 'Sync/ItemPatches.cs') -Raw
+$items = Get-Content (Join-Path $repo 'Sync/Items/ItemPatches.cs') -Raw
 $itemSource = 'namespace SailwindCoop.Sync { public static partial class ItemPatches {' + (Get-ProductionMethod $items 'private static bool PreUnseal(') + '}}'
 Add-Type -TypeDefinition ($stub + ($sources -join "`n") + $guardSource + $boatSource + $itemSource) -IgnoreWarnings -WarningAction SilentlyContinue
 [CompatChecks]::Run()

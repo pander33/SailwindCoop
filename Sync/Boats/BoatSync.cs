@@ -71,6 +71,8 @@ namespace SailwindCoop.Sync
         private readonly CoopNet _net;
         private readonly Dictionary<ushort, HostBoat> _hostBoats = new Dictionary<ushort, HostBoat>();
         private readonly Dictionary<ushort, ClientBoat> _clientBoats = new Dictionary<ushort, ClientBoat>();
+        private readonly HashSet<ushort> _refreshSeen = new HashSet<ushort>();
+        private readonly List<ushort> _refreshRemove = new List<ushort>();
 
         private readonly HashSet<ushort> _warnedUnknown = new HashSet<ushort>();
         private float _sendTimer;
@@ -355,8 +357,7 @@ namespace SailwindCoop.Sync
 
             if (cb.Rb == null)
             {
-                cb.Boat.position = hullPos;
-                cb.Boat.rotation = hullRot;
+                cb.Boat.SetPositionAndRotation(hullPos, hullRot);
                 return;
             }
             if (!TryClaimBody(cb)) return;
@@ -511,14 +512,14 @@ namespace SailwindCoop.Sync
             var boats = BoatLocator.FindBoats();
             if (!BoatLocator.IndicesAuthoritative && _hostBoats.Count == 0) return;
 
-            var seen = new HashSet<ushort>();
+            _refreshSeen.Clear();
             for (int i = 0; i < boats.Count; i++)
             {
                 var boat = boats[i];
                 if (boat == null) continue;
                 ushort idx = BoatLocator.IndexOf(boat);
                 if (idx == BoatLocator.NoBoat) continue;
-                seen.Add(idx);
+                _refreshSeen.Add(idx);
 
                 if (!_hostBoats.TryGetValue(idx, out var hb))
                 {
@@ -544,14 +545,17 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            var remove = new List<ushort>();
+            _refreshRemove.Clear();
             foreach (var kv in _hostBoats)
-                if (!seen.Contains(kv.Key)) remove.Add(kv.Key);
-            foreach (ushort idx in remove)
+                if (!_refreshSeen.Contains(kv.Key)) _refreshRemove.Add(kv.Key);
+            for (int i = 0; i < _refreshRemove.Count; i++)
             {
+                ushort idx = _refreshRemove[i];
                 _net.Registry.Remove(_hostBoats[idx].NetId);
                 _hostBoats.Remove(idx);
             }
+            _refreshSeen.Clear();
+            _refreshRemove.Clear();
         }
 
         // -----------------------------------------------------------------
@@ -782,6 +786,10 @@ namespace SailwindCoop.Sync
             return found;
         }
 
+        private static System.Reflection.FieldInfo _physPausedField;
+        private static System.Reflection.PropertyInfo _physPausedProp;
+        private static bool _physPausedResolved;
+
         private void TrySetPhysicsPaused(ClientBoat cb, bool paused, bool restore = false)
         {
             try
@@ -789,18 +797,22 @@ namespace SailwindCoop.Sync
                 if (cb == null || cb.Boat == null) return;
                 if (FindSwitcher(cb) == null) return;
 
-                var field = _physSwitcherType.GetField("paused");
-                var prop = field == null ? _physSwitcherType.GetProperty("paused") : null;
-                if (field == null && prop == null) return;
+                if (!_physPausedResolved)
+                {
+                    _physPausedResolved = true;
+                    _physPausedField = _physSwitcherType.GetField("paused");
+                    _physPausedProp = _physPausedField == null ? _physSwitcherType.GetProperty("paused") : null;
+                }
+                if (_physPausedField == null && _physPausedProp == null) return;
 
                 if (!restore)
-                    cb.PrevPaused = field != null
-                        ? (bool)field.GetValue(cb.PhysSwitcher)
-                        : (bool)prop.GetValue(cb.PhysSwitcher, null);
+                    cb.PrevPaused = _physPausedField != null
+                        ? (bool)_physPausedField.GetValue(cb.PhysSwitcher)
+                        : (bool)_physPausedProp.GetValue(cb.PhysSwitcher, null);
 
                 bool target = restore ? cb.PrevPaused : paused;
-                if (field != null) field.SetValue(cb.PhysSwitcher, target);
-                else prop.SetValue(cb.PhysSwitcher, target, null);
+                if (_physPausedField != null) _physPausedField.SetValue(cb.PhysSwitcher, target);
+                else _physPausedProp.SetValue(cb.PhysSwitcher, target, null);
             }
             catch (Exception e)
             {
