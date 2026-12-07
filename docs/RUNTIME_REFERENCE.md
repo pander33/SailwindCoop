@@ -36,6 +36,11 @@ and quick-release are supported.
 
 Domain notes:
 
+- **Winch cranks:** rope length (`RopeController.currentLength`) is authoritative; winch crank angles
+  are never sent over the wire. Each machine derives handle rotation locally from length changes
+  (`Sync/Boats/ControlsWinches.cs`, `Sync/Boats/WinchCrank.cs`) with exponential smoothing (~50 ms),
+  skipping drives while locally held, syncing `lastAngle` via reflection, and resetting accumulation
+  on length jumps > 0.25 (rollup/refit/load).
 - **Bilge pump:** actual movement and effort travel through the host. Pump visuals use the
   saveable hull index, including unowned hulls; the host applies pumping to water on owned hulls.
 - **Hatches:** `HatchState`/`HatchOpen` with deferred application after an interaction; a one-time
@@ -255,7 +260,7 @@ Domain notes:
   `ModLimits.MaxSettings = 192` in Protocol 131 to cover all 67 rules plus build signatures and
   `regions.json` without truncation);
   the client lists differing ones in the Mods section and the log. A setting goes on
-  that list only when it changes what both machines simulate; reasons per mod in `MOD_COMPAT_PLAN.md`.
+  that list only when it changes what both machines simulate.
   Fixed-folder bundle validation (`ModCatalog.TryFixedFolderPackage` / `FixedFolderProblem` and
   `WorldContentCompat.BuildSignature`) covers `Shattered Seas` (`ShatteredSeasExpansion`,
   `Shattered Seas Small`), `Better Ports` (`betterports`, `betterportsscenery`), and `Crystal Isles
@@ -297,8 +302,8 @@ Domain notes:
   fresh process uses the host seed during the staged load and compares the generated
   island layout before committing the slot and advertising its world as ready.
   Patch sets that name another mod's types are installed from `CoopBehaviour.Start`, not `Awake`:
-  the loader may start this plugin before that mod. Economy Overhaul (`Sync/EconomyOverhaulCompat.cs`,
-  `ECONOMY_OVERHAUL_PLAN.md`): finance is the host's (on a client its daily loan and rental processing
+  the loader may start this plugin before that mod. Economy Overhaul (`Sync/Compat/EconomyOverhaulCompat.cs`):
+  finance is the host's (on a client its daily loan and rental processing
   is skipped, loan/rental/repay/bankruptcy entry points refuse, `Loans.Debit` does nothing, and
   `Loans.Use` refuses cargo in the host's current financed-id list; unseal and sale guards run before
   their relays/EO trade prefixes); its trade book (`BulkTrade.Execute`) creates and destroys goods past our
@@ -464,7 +469,10 @@ Domain notes:
   on its buffered timeline in `Update` after the boats and before the held objects. When extrapolation
   has run out, the avatar can blend a correction of up to 2.5 m, including after a long render frame.
   Nearby support changes carry the remaining correction into the new frame. Held poses use the
-  carrier's correction for the current frame.
+  carrier's correction for the current frame. `SupportHistory<T>` and `SupportPoseBuffer` preserve
+  up to 128 out-of-order support-frame transitions (shore ↔ boat and boat A → B → A) without
+  rewinding played frames or blocking relay to third observers; fishing-rod handoff restores the
+  latest fish/line/body snapshot and timers before resuming native callbacks.
 - **Avatar arms:** `Sync/PlayerHands.cs`. The sender's `LocalHandProbe` reads
   the held item and the held control from its own `GoPointer` and puts grip points into
   `PlayerState` (`Hands` flags plus `HandR`/`HandL`, in the frame of the transmitted player pose).
@@ -543,9 +551,6 @@ Domain notes:
   Keep atlas indexing consistent with its 1024 × 128 layout. Roll/cup animation, writing/coin
   sounds, placement feedback and the close-up HUD are local presentation; changing them alone
   does not require wire changes. Close-up input has separate normal/Liar paths; verify both.
-  The completed visual plan is archived under
-  docs/archive/2026-11-08-cleanup/DICE_IMPROVEMENT_PLAN.md; its Protocol 96 claims describe
-  that historical change, not the current protocol.
 - **Knocked over by an item:** `Sync/PlayerKnockdown.cs`. The hit player's own machine decides,
   from the poses of free items it already has (`ItemSync.CollectLoose`), measuring each item's
   velocity in its parent's frame; no message. The fallen player is a capsule `Rigidbody` next to
@@ -640,8 +645,8 @@ Domain notes:
   search when the hook is missing; its check against that search, `Verify`, is compiled only in
   Debug). Temporary checks and measurements go under `#if DEBUG`, never into Release. `BoatLocator` caches the hulls of each registry boat and
   rereads only ownership once a second; call `BoatLocator.Invalidate()` when a boat's hulls
-  change. Wind orbs bind from the `WindTotemOrb.Update` prefix; the full orb search runs every
-  5 s. Historical measurements and completed optimization stages: `ОПТИМИЗАЦИЯ.md` (not in git).
+  change. Wind orbs bind from the `WindTotemOrb.Update` prefix, running a full orb scan only on
+  world join, additive scene load, pending waiting orbs, or when the hook is absent.
 
 **Verification.** Smoke checks of 2026-12-06 (0.13.0, Protocol 132): ProtocolSmoke 128/223/37444,
 RuntimeSmoke 248/248, CompatSmoke 53/53; both editions 0 errors / 0 warnings (`scan-strings.ps1`: 0). Every game acceptance is recorded in
