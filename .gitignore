@@ -126,8 +126,10 @@ DESIGN.md
 /GAME_INTERACTIONS.md
 /INTERACTION_RULES.md
 /README.md
-/.omo
-/.opencode/skills/sailwind-coop-devconsole/SKILL.md
+/.agents/
+/.claude/
+/.codex/
+/docs/TOOLING.md
 /docs/README.md
 /docs/COOP_FEATURES_AND_MULTIBOAT_PLAN.md
 /docs/DEDICATED_MULTIPLAYER_DESIGN.md

@@ -17,12 +17,20 @@ dotnet build Tools/DevConsole/DevConsole.csproj -c Release
 
 ## Use
 
+```powershell
+# PowerShell (recommended on Windows — avoids Bash quote escaping)
+pwsh Tools/DevConsole/devrun.ps1 'CoopBehaviour.Instance.Net.Role'
+pwsh Tools/DevConsole/devrun.ps1 -Port 7779 'Dev.All<ShipItem>().Length'
+pwsh Tools/DevConsole/devrun.ps1 -File snippet.cs
+curl.exe http://127.0.0.1:7778/status
+curl.exe -H "X-DevConsole: 1" -X POST http://127.0.0.1:7778/reset
+```
+
 ```bash
+# Git Bash alternative
 Tools/DevConsole/devrun.sh 'CoopBehaviour.Instance.Net.Role'
 Tools/DevConsole/devrun.sh -p 7779 'Dev.All<ShipItem>().Length'
 Tools/DevConsole/devrun.sh -f snippet.cs
-curl http://127.0.0.1:7778/status
-curl -H "X-DevConsole: 1" -X POST http://127.0.0.1:7778/reset
 ```
 
 The port is 7778. If it is busy, the next free one up to 7787 is taken — so with two copies of the
