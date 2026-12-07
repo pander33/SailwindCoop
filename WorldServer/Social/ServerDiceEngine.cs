@@ -16,6 +16,7 @@ namespace SailwindCoop.WorldServer
             public uint TableId;
             public uint BubbleId;
             public ushort BoatIndex;
+            public Guid OwnerPlayerId;
             public uint Epoch = 1;
             public uint Revision;
             public bool StakesPaid;
@@ -49,12 +50,15 @@ namespace SailwindCoop.WorldServer
                         TableId = req.TableId,
                         BubbleId = bubbleId,
                         BoatIndex = req.BoatIndex,
+                        OwnerPlayerId = playerId,
                     };
                     table.Game.Phase = DicePhase.Lobby;
                     _tables[req.TableId] = table;
                 }
 
                 DiceGame g = table.Game;
+                int actorSeat = FindSeat(g, playerId);
+                bool canConfigureInLobby = g.Phase == DicePhase.Lobby && (actorSeat >= 0 || table.OwnerPlayerId == playerId);
                 switch (req.Action)
                 {
                     case DiceAction.Place:
@@ -68,27 +72,35 @@ namespace SailwindCoop.WorldServer
                         return true;
 
                     case DiceAction.SetMode:
-                        if (!g.SetMode((byte)req.Mask)) return false;
+                        if (!canConfigureInLobby || !g.SetMode((byte)req.Mask)) return false;
                         table.Revision++;
                         return true;
 
                     case DiceAction.SetStake:
-                        if (!g.SetStake(req.Stake, (byte)req.Mask)) return false;
+                        if (!canConfigureInLobby || !g.SetStake(req.Stake, (byte)req.Mask)) return false;
                         table.Revision++;
                         return true;
 
                     case DiceAction.Ready:
                     {
-                        int seatIdx = FindSeat(g, playerId);
-                        if (seatIdx < 0 || !g.SetReady(seatIdx, req.Flag)) return false;
+                        if (actorSeat < 0 || !g.SetReady(actorSeat, req.Flag)) return false;
                         table.Revision++;
                         return true;
                     }
 
                     case DiceAction.Start:
-                        if (g.Phase != DicePhase.Lobby || g.Seats.Count < 2) return false;
-                        if (g.Stake > 0 && _economy != null && !CollectStakes(g, req.TableId, nowUtcMs))
+                        if (playerId != table.OwnerPlayerId || actorSeat < 0 || g.Phase != DicePhase.Lobby || g.Seats.Count < 2)
                             return false;
+                        if (g.Stake > 0)
+                        {
+                            for (int i = 0; i < g.Seats.Count; i++)
+                            {
+                                if (g.Seats[i].Identity != playerId && !g.Seats[i].Ready)
+                                    return false;
+                            }
+                            if (_economy != null && !CollectStakes(g, req.TableId, nowUtcMs))
+                                return false;
+                        }
                         table.StakesPaid = g.Stake > 0;
                         if (!g.Start(() => (byte)_rng.Next(1, 7))) return false;
                         table.Revision++;
@@ -96,19 +108,23 @@ namespace SailwindCoop.WorldServer
 
                     case DiceAction.Roll:
                     {
+                        if (actorSeat < 0 || actorSeat != g.Seat) return false;
                         byte[] rollFaces = { (byte)_rng.Next(1, 7), (byte)_rng.Next(1, 7), (byte)_rng.Next(1, 7) };
                         if (!g.Roll(rollFaces, nowUtcMs)) return false;
-                        if (!g.Advance(nowUtcMs + DiceGame.RollDurationMs + 1)) { }
+                        g.Advance(nowUtcMs + DiceGame.RollDurationMs + 1);
+                        if (g.Phase == DicePhase.Completed) SettleWinners(table, nowUtcMs);
                         table.Revision++;
                         return true;
                     }
 
                     case DiceAction.SetHeldMask:
+                        if (actorSeat < 0 || actorSeat != g.Seat) return false;
                         if (!g.SetHeld(req.Mask)) return false;
                         table.Revision++;
                         return true;
 
                     case DiceAction.Bank:
+                        if (actorSeat < 0 || actorSeat != g.Seat) return false;
                         if (!g.Bank()) return false;
                         if (g.Phase == DicePhase.Completed) SettleWinners(table, nowUtcMs);
                         table.Revision++;
@@ -116,7 +132,6 @@ namespace SailwindCoop.WorldServer
 
                     case DiceAction.LiarBid:
                     {
-                        int actorSeat = FindSeat(g, playerId);
                         if (actorSeat < 0 || actorSeat != g.Seat) return false;
                         if (!LiarDiceGame.CanRaise(req.Stake, req.Mask, g.Liar.Quantity, g.Liar.Face, g.Liar.TotalDice))
                             return false;
@@ -127,7 +142,6 @@ namespace SailwindCoop.WorldServer
 
                     case DiceAction.LiarChallenge:
                     {
-                        int actorSeat = FindSeat(g, playerId);
                         if (actorSeat < 0 || actorSeat != g.Seat) return false;
                         if (!g.LiarChallenge()) return false;
                         if (g.Phase == DicePhase.Completed) SettleWinners(table, nowUtcMs);
@@ -136,7 +150,7 @@ namespace SailwindCoop.WorldServer
                     }
 
                     case DiceAction.LiarNext:
-                        if (!g.LiarNext(() => (byte)_rng.Next(1, 7))) return false;
+                        if (actorSeat < 0 || !g.LiarNext(() => (byte)_rng.Next(1, 7))) return false;
                         table.Revision++;
                         return true;
 
@@ -277,10 +291,12 @@ namespace SailwindCoop.WorldServer
             if (!table.StakesPaid || table.Game.Stake == 0 || _economy == null) return;
             table.StakesPaid = false;
             DiceGame g = table.Game;
-            int pot = g.Stake * g.Seats.Count;
+            long potLong = (long)g.Stake * g.Seats.Count;
+            int pot = potLong > int.MaxValue ? int.MaxValue : (int)potLong;
             int[] winners = g.Winners();
             if (winners.Length == 0) return;
             int share = pot / winners.Length;
+            int remainder = pot - share * winners.Length;
             for (int i = 0; i < winners.Length; i++)
             {
                 int seat = winners[i];
@@ -288,7 +304,7 @@ namespace SailwindCoop.WorldServer
                     g.Seats[seat].Identity,
                     Guid.NewGuid(),
                     g.StakeCurrency,
-                    share,
+                    share + (i == 0 ? remainder : 0),
                     nowUtcMs);
             }
         }

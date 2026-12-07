@@ -14,6 +14,17 @@ namespace SailwindCoop.Runtime
         /// on the next frame.</summary>
         private void TickJoinFlow()
         {
+            if (_sessionIsDedicated && _activeJoinTarget != null && IsDedicatedPlaying)
+            {
+                JoinTarget joinedDed = _activeJoinTarget;
+                _activeJoinTarget = null;
+                _retryJoinTarget = null;
+                _retryJoinIsDedicated = false;
+                _sessionJoinTarget = joinedDed;
+                JoinFailure = "";
+                Reconnect.Cancel();
+                if (_menuUI != null) _menuUI.Visible = false;
+            }
             if (Net.Role == Role.Client && Items.SharedPrefabSessionProblem is string prefabProblem)
             {
                 bool joining = _activeJoinTarget != null;
@@ -378,6 +389,8 @@ namespace SailwindCoop.Runtime
 
         private void BeginJoinAttempt(JoinTarget target)
         {
+            _sessionIsDedicated = false;
+            _retryJoinIsDedicated = false;
             Voice?.SetMicTest(false);
             TeardownSession("start-client", saveClientProfile: true);
             if (SaveTransfer != null)
@@ -410,6 +423,9 @@ namespace SailwindCoop.Runtime
         {
             _activeJoinTarget = null;
             _retryJoinTarget = null;
+            _retryJoinIsDedicated = false;
+            _sessionIsDedicated = false;
+            _dedicatedPasscode = "";
             JoinFailure = "";
         }
 
@@ -569,6 +585,51 @@ namespace SailwindCoop.Runtime
         private static readonly System.Reflection.MethodInfo DedicatedStartMenuLoadMethod =
             typeof(StartMenu).GetMethod("LoadGame", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public, null, new[] { typeof(int) }, null);
 
+        private bool _sessionIsDedicated;
+        private bool _retryJoinIsDedicated;
+        private string _dedicatedPasscode = "";
+        private bool _dedicatedWorldLoadCancelled;
+        private bool _dedicatedSlotSaved;
+        private int _dedicatedSavedPrevSlot;
+        private int _dedicatedSavedTargetSlot;
+        private bool _dedicatedSavedSlotActive;
+        private bool _dedicatedSavedHasSlotFlag;
+
+        private void RestoreDedicatedSlotState()
+        {
+            if (!_dedicatedSlotSaved) return;
+            _dedicatedSlotSaved = false;
+            SaveSlots.currentSlot = _dedicatedSavedPrevSlot;
+            if (_dedicatedSavedHasSlotFlag &&
+                SaveSlots.slotsActive != null &&
+                _dedicatedSavedTargetSlot >= 0 &&
+                _dedicatedSavedTargetSlot < SaveSlots.slotsActive.Length)
+            {
+                SaveSlots.slotsActive[_dedicatedSavedTargetSlot] = _dedicatedSavedSlotActive;
+            }
+        }
+
+        private void HandleDedicatedDisconnected(string reason)
+        {
+            _dedicatedWorldLoadCancelled = true;
+            bool wasInWorld = _clientCoopWorldLoaded;
+            if (_clientCoopWorldLoaded)
+            {
+                SaveClientProfileBeforeStop("dedicated-disconnected");
+                _clientCoopWorldLoaded = false;
+            }
+            bool hadActiveAttempt = _activeJoinTarget != null;
+            _activeJoinTarget = null;
+            TeardownSession("dedicated-disconnected", saveClientProfile: false);
+            if (!GameState.playing && !GameState.currentlyLoading)
+                RestoreDedicatedSlotState();
+            string msg = !string.IsNullOrEmpty(reason) ? reason : "Disconnected from dedicated server.";
+            if (hadActiveAttempt || !wasInWorld)
+                JoinFailure = msg;
+            Notice(msg);
+            if (_menuUI != null) _menuUI.Visible = true;
+        }
+
         public void StartDedicatedClientSession(string host, int port, string passcode = "")
         {
             if (string.IsNullOrWhiteSpace(host) || port < 1 || port > 65535)
@@ -582,6 +643,12 @@ namespace SailwindCoop.Runtime
             if (RequestWorldJoin(() => StartDedicatedClientSession(host, port, passcode), target)) return;
 
             TeardownSession("start-dedicated", saveClientProfile: true);
+            _activeJoinTarget = target;
+            _retryJoinTarget = target;
+            _retryJoinIsDedicated = true;
+            _sessionIsDedicated = true;
+            _dedicatedPasscode = passcode ?? "";
+            _dedicatedWorldLoadCancelled = false;
             _sessionJoinTarget = target;
             JoinFailure = "";
             ClearNotice();
@@ -589,8 +656,9 @@ namespace SailwindCoop.Runtime
             _clientCoopWorldLoaded = false;
 
             int coopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
-            if (Dedicated == null || !Dedicated.Connect(target.Address, target.Port, Net.PlayerName, AvatarCatalog.CurrentSelection, coopSlot, passcode))
+            if (Dedicated == null || !Dedicated.Connect(target.Address, target.Port, Net.PlayerName, AvatarCatalog.CurrentSelection, coopSlot, _dedicatedPasscode))
             {
+                _activeJoinTarget = null;
                 JoinFailure = Dedicated?.LastError ?? "Could not start dedicated client connection.";
                 Notice(JoinFailure);
                 return;
@@ -609,13 +677,25 @@ namespace SailwindCoop.Runtime
             }
 
             slot = CoopSettingsLogic.ClampSaveSlot(slot);
+            if (!_dedicatedSlotSaved)
+            {
+                _dedicatedSlotSaved = true;
+                _dedicatedSavedPrevSlot = SaveSlots.currentSlot;
+                _dedicatedSavedTargetSlot = slot;
+                _dedicatedSavedHasSlotFlag = SaveSlots.slotsActive != null && slot >= 0 && slot < SaveSlots.slotsActive.Length;
+                _dedicatedSavedSlotActive = _dedicatedSavedHasSlotFlag && SaveSlots.slotsActive[slot];
+            }
+            _dedicatedWorldLoadCancelled = false;
             SaveSlots.currentSlot = slot;
-            if (SaveSlots.slotsActive != null && slot >= 0 && slot < SaveSlots.slotsActive.Length)
-                SaveSlots.slotsActive[slot] = true;
+            if (_dedicatedSavedHasSlotFlag) SaveSlots.slotsActive[slot] = true;
 
             for (float t = 0f; !GameState.currentlyLoading && t < 15f; t += Time.unscaledDeltaTime)
             {
-                if (Dedicated == null || !Dedicated.IsActive) yield break;
+                if (_dedicatedWorldLoadCancelled || Dedicated == null || !Dedicated.IsActive)
+                {
+                    RestoreDedicatedSlotState();
+                    yield break;
+                }
                 var menu = UnityEngine.Object.FindObjectOfType<StartMenu>();
                 int anims = 0;
                 if (menu != null && DedicatedStartMenuAnimsField != null)
@@ -644,21 +724,39 @@ namespace SailwindCoop.Runtime
 
             for (float t = 0f; !GameState.playing && t < 60f; t += Time.unscaledDeltaTime)
             {
-                if (Dedicated == null || !Dedicated.IsActive) yield break;
+                if (_dedicatedWorldLoadCancelled || Dedicated == null || !Dedicated.IsActive)
+                {
+                    while (GameState.currentlyLoading) yield return null;
+                    RestoreDedicatedSlotState();
+                    if (GameState.playing)
+                    {
+                        _inHostWorldCopy = false;
+                        _clientCoopWorldLoaded = false;
+                        Guarded("Returning to title after cancelled dedicated join", ReloadGameScenes);
+                    }
+                    yield break;
+                }
                 yield return null;
             }
 
-            if (GameState.playing && !GameState.currentlyLoading)
+            if (GameState.playing && !GameState.currentlyLoading && !_dedicatedWorldLoadCancelled && Dedicated != null && Dedicated.IsActive)
             {
                 _inHostWorldCopy = true;
                 _clientCoopWorldLoaded = true;
-                Dedicated?.NotifyWorldSceneLoaded();
+                Dedicated.NotifyWorldSceneLoaded();
             }
             else
             {
+                while (GameState.currentlyLoading) yield return null;
+                RestoreDedicatedSlotState();
                 Dedicated?.Stop("Bootstrap world load timed out.", failed: true);
+                _activeJoinTarget = null;
+                _inHostWorldCopy = false;
+                _clientCoopWorldLoaded = false;
                 JoinFailure = "Dedicated world load timed out.";
                 Notice(JoinFailure);
+                if (GameState.playing)
+                    Guarded("Returning to title after dedicated load timeout", ReloadGameScenes);
                 if (_menuUI != null) _menuUI.Visible = true;
             }
         }
@@ -668,8 +766,11 @@ namespace SailwindCoop.Runtime
         {
             var target = _retryJoinTarget;
             if (target == null) return;
+            bool retryDedicated = _retryJoinIsDedicated;
+            string dedPass = _dedicatedPasscode;
             DisconnectSession("retry");
-            if (target.Transport == JoinTransport.Steam) StartSteamClientSession(ulong.Parse(target.Address));
+            if (retryDedicated) StartDedicatedClientSession(target.Address, target.Port, dedPass);
+            else if (target.Transport == JoinTransport.Steam) StartSteamClientSession(ulong.Parse(target.Address));
             else StartClientSession(target.Address, target.Port);
         }
 
@@ -678,6 +779,8 @@ namespace SailwindCoop.Runtime
         {
             DisconnectSession("back");
             _retryJoinTarget = null;
+            _retryJoinIsDedicated = false;
+            _dedicatedPasscode = "";
         }
 
         // The game has no way back to its title screen, and the host's world is loaded through that
@@ -898,6 +1001,7 @@ namespace SailwindCoop.Runtime
             catch (System.Exception e) { Plugin.Logger.LogWarning("[Coop] Recovery ports not cleared: " + e.Message); }
             ForgetCargoCarriers();
             _inHostWorldCopy = false;
+            _dedicatedSlotSaved = false;
             _menuUI?.WorldLeft();
             Dice.WorldChanging();
             Teleport?.Clear();
@@ -967,6 +1071,8 @@ namespace SailwindCoop.Runtime
                 SaveClientProfileBeforeStop(reason);
             bool destroying = string.Equals(reason, "destroy", System.StringComparison.Ordinal);
             _sessionJoinTarget = null;
+            _sessionIsDedicated = false;
+            _dedicatedWorldLoadCancelled = true;
             _transferFailedAt = -1f;
             SaveTransfer?.Reset();
             Voice?.StopSession();

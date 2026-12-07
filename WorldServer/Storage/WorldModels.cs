@@ -48,6 +48,7 @@ namespace SailwindCoop.WorldServer
         ItemDelete = 14,
         WorldAdmin = 15,
         MissionAbandon = 16,
+        PlayerCreate = 17,
     }
 
     public sealed class VesselRecord

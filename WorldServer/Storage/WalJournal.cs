@@ -78,6 +78,7 @@ namespace SailwindCoop.WorldServer
         {
             var list = new List<OperationReceiptRecord>(_map.Count);
             foreach (var rec in _map.Values) list.Add(rec.Clone());
+            list.Sort((a, b) => a.OperationId.CompareTo(b.OperationId));
             return list;
         }
     }
@@ -115,6 +116,7 @@ namespace SailwindCoop.WorldServer
         {
             var allValid = new List<WalRecord>();
             replayRecords = new List<WalRecord>();
+            LastOperationId = checkpointLastOpId;
             TruncatedTailBytes = 0;
 
             List<KeyValuePair<int, string>> segments = DiscoverSegments();
@@ -129,7 +131,8 @@ namespace SailwindCoop.WorldServer
             {
                 string path = segments[s].Value;
                 bool isLast = s == segments.Count - 1;
-                ScanSegment(path, isLast, allValid);
+                if (!ScanSegment(path, isLast, allValid) && !isLast)
+                    break;
             }
 
             for (int i = 0; i < allValid.Count; i++)
@@ -201,7 +204,7 @@ namespace SailwindCoop.WorldServer
             return list;
         }
 
-        private void ScanSegment(string path, bool truncateOnBadTail, List<WalRecord> output)
+        private bool ScanSegment(string path, bool truncateOnBadTail, List<WalRecord> output)
         {
             using (var fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
             {
@@ -232,20 +235,33 @@ namespace SailwindCoop.WorldServer
                     validEnd += HeaderBytes + payloadLen;
                 }
 
-                if (truncateOnBadTail && validEnd < fileLen)
+                bool clean = validEnd == fileLen;
+                if (truncateOnBadTail && !clean)
                 {
                     TruncatedTailBytes += fileLen - validEnd;
                     fs.SetLength(validEnd);
                     fs.Flush(true);
                 }
+                return clean;
             }
         }
 
         private void OpenSegment(int index)
         {
             string path = Path.Combine(_operationsDir, index.ToString("D6", CultureInfo.InvariantCulture) + ".journal");
-            _stream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, 4096, FileOptions.WriteThrough);
-            _stream.Seek(0, SeekOrigin.End);
+            FileStream opened = null;
+            try
+            {
+                opened = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, 4096, FileOptions.WriteThrough);
+                opened.Seek(0, SeekOrigin.End);
+                _stream = opened;
+            }
+            catch
+            {
+                opened?.Dispose();
+                _stream = null;
+                throw;
+            }
         }
 
         private static byte[] EncodeBody(WalRecord rec)

@@ -236,10 +236,12 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogError("[SavePatches] Save recovery failed: " + e); }
         }
 
-        /// <summary>True while we are a connected guest — saving the host's world locally is suppressed.</summary>
+        /// <summary>True while we are a connected guest or dedicated client — saving the world locally is suppressed.</summary>
         private static bool GuestConnected()
         {
-            var net = CoopBehaviour.Instance != null ? CoopBehaviour.Instance.Net : null;
+            var coop = CoopBehaviour.Instance;
+            if (coop != null && coop.IsDedicatedActive) return true;
+            var net = coop != null ? coop.Net : null;
             return net != null && net.Role == Role.Client && net.State == LinkState.Connected;
         }
 

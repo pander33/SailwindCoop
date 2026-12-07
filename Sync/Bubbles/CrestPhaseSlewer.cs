@@ -24,6 +24,7 @@ namespace SailwindCoop.Sync
 
         public void BeginPrewarm(BubblePrewarmMsg msg)
         {
+            _hasTargetWindWeight = false;
             if (msg == null || msg.PhasesWindAndInertia == null || msg.PhasesWindAndInertia.Length == 0)
                 return;
 
@@ -40,7 +41,8 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt, CrestWaterSync water)
         {
-            if (!IsActive || _leaderPhases == null || water == null || dt <= 0f) return;
+            if (!IsActive || _leaderPhases == null || water == null || dt <= 0f || Time.timeScale <= 0f) return;
+            if (GameState.waitingForShift || CoordSpace.ShiftingThisFrame) return;
 
             var fom = FloatingOriginManager.instance;
             if (fom == null) return;
@@ -56,6 +58,7 @@ namespace SailwindCoop.Sync
 
             int offset = 0;
             float worstErr = 0f;
+            bool anySlewed = false;
 
             for (int i = 0; i < sets.Length; i++)
             {
@@ -65,28 +68,37 @@ namespace SailwindCoop.Sync
                 int count = set._phases.Length;
                 if (offset + count > _leaderPhases.Length) break;
 
-                CrestPhaseMath.SlewPhaseArray(
-                    set._phases,
-                    _leaderPhases,
-                    offset,
-                    count,
-                    set._wavelengths,
-                    set._angleDegs,
-                    set._windDirectionAngle,
-                    deltaX,
-                    deltaZ,
-                    dt,
-                    CrestPhaseMath.DefaultMaxSlewRadPerSec,
-                    out float setErr);
+                if (set._wavelengths != null && set._angleDegs != null &&
+                    set._wavelengths.Length >= count && set._angleDegs.Length >= count)
+                {
+                    int slewed = CrestPhaseMath.SlewPhaseArray(
+                        set._phases,
+                        _leaderPhases,
+                        offset,
+                        count,
+                        set._wavelengths,
+                        set._angleDegs,
+                        set._windDirectionAngle,
+                        deltaX,
+                        deltaZ,
+                        dt,
+                        CrestPhaseMath.DefaultMaxSlewRadPerSec,
+                        out float setErr);
 
-                if (setErr > worstErr) worstErr = setErr;
+                    if (slewed > 0)
+                    {
+                        anySlewed = true;
+                        if (setErr > worstErr) worstErr = setErr;
+                    }
+                }
                 offset += count;
             }
 
             if (_hasTargetWindWeight && sets[0] != null)
                 sets[0]._weight = Mathf.MoveTowards(sets[0]._weight, _targetWindWeight, MaxWeightSlewPerSec * dt);
 
-            MaxErrorRad = worstErr;
+            if (anySlewed)
+                MaxErrorRad = worstErr;
         }
 
         public void Clear()

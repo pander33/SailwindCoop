@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -35,6 +36,7 @@ namespace SailwindCoop.Runtime
         private readonly CoopSessionContext _authority;
         private readonly BoatSync _boats;
         private readonly CrestWaterSync _crestWater;
+        private readonly NetClock _clock;
 
         private NetManager _net;
         private NetPeer _serverPeer;
@@ -47,6 +49,9 @@ namespace SailwindCoop.Runtime
         private string _lastKnownTemplateSha = "";
         private uint _subscriptionId;
         private uint _maxBarrierSeq;
+        private readonly HashSet<uint> _receivedBarrierSeqs = new HashSet<uint>();
+        private bool _worldSceneLoaded;
+        private long _helloSendLocalTick;
         private float _timeSyncTimer;
         private bool _stopping;
         private bool _disposed;
@@ -75,15 +80,16 @@ namespace SailwindCoop.Runtime
         public Action<int, SpawnGrantMsg> OnWorldLoadRequested;
         public Action<string> OnDisconnected;
 
-        public DedicatedClientSession(CoopSessionContext authority, BoatSync boats, CrestWaterSync crestWater)
+        public DedicatedClientSession(CoopSessionContext authority, BoatSync boats, CrestWaterSync crestWater, NetClock clock = null)
         {
             _authority = authority ?? throw new ArgumentNullException(nameof(authority));
             _boats = boats;
             _crestWater = crestWater;
+            _clock = clock;
 
             Bootstrap = new ClientBootstrapSynthesizer();
             Bubbles = new BubbleClientController(_authority, _boats);
-            Handovers = new VesselHandoverClient(_authority, _boats);
+            Handovers = new VesselHandoverClient(_authority, _boats, Bubbles);
             FarBoats = new FarBoatRenderer(_authority);
             WaveSlewer = new CrestPhaseSlewer();
         }
@@ -169,10 +175,14 @@ namespace SailwindCoop.Runtime
                 {
                     Bubbles.Tick(dt, ServerTick, Send);
                     _timeSyncTimer += dt;
-                    if (_timeSyncTimer >= 2f)
+                    if (_timeSyncTimer >= 1f)
                     {
                         _timeSyncTimer = 0f;
-                        Send(new TimeSyncMsg { ClientSendTick = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() }, DeliveryMethod.Unreliable);
+                        Send(new TimeSyncMsg
+                        {
+                            IsReply = false,
+                            ClientSendTick = _clock != null ? _clock.LocalTick : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        }, DeliveryMethod.Unreliable);
                     }
                 }
             }
@@ -182,6 +192,27 @@ namespace SailwindCoop.Runtime
         {
             if (State != DedicatedClientState.WaitingCatchUp && State != DedicatedClientState.LoadingBootstrap)
                 return;
+
+            _worldSceneLoaded = true;
+            TryCompleteCatchUp();
+        }
+
+        private void TryCompleteCatchUp()
+        {
+            if (State != DedicatedClientState.WaitingCatchUp && State != DedicatedClientState.LoadingBootstrap)
+                return;
+            if (!_worldSceneLoaded || PendingSpawnGrant == null)
+                return;
+
+            uint[] requiredBarriers = PendingSpawnGrant.CatchUpBarrierSeq;
+            if (requiredBarriers != null)
+            {
+                for (int i = 0; i < requiredBarriers.Length; i++)
+                {
+                    if (!_receivedBarrierSeqs.Contains(requiredBarriers[i]))
+                        return;
+                }
+            }
 
             uint subId = _subscriptionId != 0u ? _subscriptionId : 1u;
             Send(new CatchUpAckMsg
@@ -198,10 +229,7 @@ namespace SailwindCoop.Runtime
         {
             if (msg == null || _serverPeer == null || _serverPeer.ConnectionState != ConnectionState.Connected)
                 return;
-            NetDataWriter w = Protocol.Write(msg);
-            byte ch = PeerExt.ChannelFor(msg.Type);
-            if (ch >= PeerExt.ChannelCount) ch = PeerExt.InteractiveChannel;
-            _serverPeer.Send(w, ch, method);
+            PeerExt.Send(_serverPeer, msg, method);
         }
 
         public void Stop(string reason, bool failed = false)
@@ -232,11 +260,20 @@ namespace SailwindCoop.Runtime
                 Handovers.Clear();
                 FarBoats.Clear();
                 WaveSlewer.Clear();
+                _boats?.Clear();
+                _crestWater?.Clear();
                 _authority.Reset();
+                _clock?.Reset();
 
+                WorldId = "";
+                SessionId = 0UL;
+                AssignedNetId = 0u;
+                ServerTick = 0L;
                 PendingSpawnGrant = null;
                 _subscriptionId = 0u;
                 _maxBarrierSeq = 0u;
+                _receivedBarrierSeqs.Clear();
+                _worldSceneLoaded = false;
 
                 State = failed ? DedicatedClientState.Failed : DedicatedClientState.Idle;
             }
@@ -265,26 +302,17 @@ namespace SailwindCoop.Runtime
         {
             _serverPeer = peer;
             State = DedicatedClientState.Handshaking;
-            _sentCachedSha = _lastKnownTemplateSha ?? "";
-
-            byte[] hash = IdentityCrypto.BuildHelloSignaturePayload(
-                Protocol.Version,
-                "",
-                _identity.PublicKey,
-                Array.Empty<byte>());
-            byte[] sig = IdentityCrypto.Sign(_identity.PrivateKey, hash);
+            _sentCachedSha = "";
+            _helloSendLocalTick = _clock != null ? _clock.LocalTick : 0L;
 
             Send(new HelloExtMsg
             {
                 ProtocolVersion = Protocol.Version,
-                RequestedMode = 1,
+                RequestedMode = 0,
                 WorldId = "",
                 PlayerName = _playerName,
                 Avatar = _avatar,
                 IdentityPubKey = _identity.PublicKey,
-                AuthSignature = sig,
-                SteamTicketOpt = string.IsNullOrEmpty(_passcode) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(_passcode),
-                CachedTemplateSha256 = _sentCachedSha,
                 GameBuild = Application.version ?? "",
             }, DeliveryMethod.ReliableOrdered);
         }
@@ -324,16 +352,61 @@ namespace SailwindCoop.Runtime
             switch (msg)
             {
                 case HelloExtAckMsg ack:
+                    if (ack.Mode == 0)
+                    {
+                        if (string.IsNullOrEmpty(ack.WorldId) || ack.ChallengeOrAck == null || ack.ChallengeOrAck.Length != 32)
+                        {
+                            LastError = "Dedicated server returned an invalid handshake challenge.";
+                            Stop("invalid-challenge", failed: true);
+                            OnDisconnected?.Invoke(LastError);
+                            break;
+                        }
+
+                        WorldId = ack.WorldId;
+                        _lastKnownTemplateSha = ack.TemplateSha256 ?? "";
+                        _sentCachedSha = Bootstrap.HasCachedTemplate(_lastKnownTemplateSha, out _) ? _lastKnownTemplateSha : "";
+                        _helloSendLocalTick = _clock != null ? _clock.LocalTick : 0L;
+
+                        byte[] hash = IdentityCrypto.BuildHelloSignaturePayload(
+                            Protocol.Version,
+                            ack.WorldId,
+                            _identity.PublicKey,
+                            ack.ChallengeOrAck);
+                        byte[] sig = IdentityCrypto.Sign(_identity.PrivateKey, hash);
+
+                        Send(new HelloExtMsg
+                        {
+                            ProtocolVersion = Protocol.Version,
+                            RequestedMode = 1,
+                            WorldId = ack.WorldId,
+                            PlayerName = _playerName,
+                            Avatar = _avatar,
+                            IdentityPubKey = _identity.PublicKey,
+                            AuthSignature = sig,
+                            SteamTicketOpt = string.IsNullOrEmpty(_passcode) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(_passcode),
+                            CachedTemplateSha256 = _sentCachedSha,
+                            GameBuild = Application.version ?? "",
+                        }, DeliveryMethod.ReliableOrdered);
+                        break;
+                    }
+
                     WorldId = ack.WorldId ?? "";
                     SessionId = ack.SessionId;
                     AssignedNetId = ack.AssignedNetId;
                     PlayerId = ack.PlayerId;
-                    ServerTick = ack.ServerTick;
+                    _clock?.OnReply(_helloSendLocalTick, ack.ServerTick);
+                    ServerTick = _clock != null ? _clock.ServerTick : ack.ServerTick;
                     AllowSteamFriendJoin = (ack.ServerFlags & (uint)HelloExtServerFlags.AllowSteamFriendJoin) != 0u;
                     _lastKnownTemplateSha = ack.TemplateSha256 ?? "";
 
                     Bootstrap.OnHelloExtAck(ack, Send, _sentCachedSha);
                     State = Bootstrap.TemplateReady ? DedicatedClientState.LoadingBootstrap : DedicatedClientState.FetchingTemplate;
+
+                    Send(new TimeSyncMsg
+                    {
+                        IsReply = false,
+                        ClientSendTick = _clock != null ? _clock.LocalTick : 0L,
+                    }, DeliveryMethod.Unreliable);
 
                     if (AllowSteamFriendJoin && SteamLink.Ready && !string.IsNullOrEmpty(Host) && Port > 0)
                         SteamLink.PublishDedicatedServer(Host, Port, true);
@@ -344,31 +417,55 @@ namespace SailwindCoop.Runtime
                     break;
 
                 case TemplateEndMsg tEnd:
+                    if (State != DedicatedClientState.FetchingTemplate)
+                        break;
                     Bootstrap.OnTemplateEnd(tEnd);
-                    if (!string.IsNullOrEmpty(Bootstrap.LastError))
+                    if (!string.IsNullOrEmpty(Bootstrap.LastError) || !Bootstrap.TemplateReady)
                     {
-                        LastError = Bootstrap.LastError;
+                        LastError = string.IsNullOrEmpty(Bootstrap.LastError) ? "Failed to verify world template." : Bootstrap.LastError;
                         Stop("template-failed", failed: true);
                         OnDisconnected?.Invoke(LastError);
                     }
                     else
                     {
                         State = DedicatedClientState.LoadingBootstrap;
+                        Send(new TemplateRequestMsg
+                        {
+                            TemplateSha256 = string.IsNullOrEmpty(_lastKnownTemplateSha) ? (tEnd.TemplateSha256 ?? "") : _lastKnownTemplateSha,
+                            ResumeChunkIndex = -1,
+                        }, DeliveryMethod.ReliableOrdered);
                     }
                     break;
 
                 case JoinBootstrapBeginMsg jbBegin:
+                    if (!Bootstrap.TemplateReady)
+                    {
+                        LastError = "Dedicated server sent world bootstrap before template was ready.";
+                        Stop("bootstrap-without-template", failed: true);
+                        OnDisconnected?.Invoke(LastError);
+                        break;
+                    }
                     State = DedicatedClientState.LoadingBootstrap;
                     Bootstrap.OnJoinBootstrapBegin(jbBegin);
                     break;
 
                 case JoinBootstrapChunkMsg jbChunk:
+                    if (!Bootstrap.TemplateReady)
+                        break;
                     Bootstrap.OnJoinBootstrapChunk(jbChunk);
                     break;
 
                 case JoinBootstrapEndMsg jbEnd:
+                    if (!Bootstrap.TemplateReady)
+                    {
+                        LastError = "Dedicated server finished world bootstrap before template was ready.";
+                        Stop("bootstrap-without-template", failed: true);
+                        OnDisconnected?.Invoke(LastError);
+                        break;
+                    }
                     if (Bootstrap.OnJoinBootstrapEnd(jbEnd, _coopSlot, Send))
                     {
+                        Bubbles.RegisterBootstrapVessels(Bootstrap.LastBootstrap);
                         State = DedicatedClientState.WaitingCatchUp;
                     }
                     else
@@ -384,6 +481,7 @@ namespace SailwindCoop.Runtime
                     break;
 
                 case BubblePrewarmMsg prewarm:
+                    Bubbles.RegisterPrewarmVessels(prewarm.IncomingVessels);
                     WaveSlewer.BeginPrewarm(prewarm);
                     break;
 
@@ -405,7 +503,9 @@ namespace SailwindCoop.Runtime
 
                 case CatchUpBarrierMsg barrier:
                     _subscriptionId = barrier.SubscriptionId;
+                    _receivedBarrierSeqs.Add(barrier.Seq);
                     if (barrier.Seq > _maxBarrierSeq) _maxBarrierSeq = barrier.Seq;
+                    TryCompleteCatchUp();
                     break;
 
                 case SpawnGrantMsg spawnGrant:
@@ -421,7 +521,9 @@ namespace SailwindCoop.Runtime
                     break;
 
                 case TimeSyncMsg tSync:
-                    ServerTick = tSync.ServerTick;
+                    if (tSync.IsReply && _clock != null)
+                        _clock.OnReply(tSync.ClientSendTick, tSync.ServerTick);
+                    ServerTick = _clock != null ? _clock.ServerTick : tSync.ServerTick;
                     break;
 
                 case RejectMsg reject:

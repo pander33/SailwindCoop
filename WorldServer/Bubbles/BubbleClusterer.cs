@@ -276,12 +276,14 @@ namespace SailwindCoop.WorldServer
                 _grid.Add(i, nodes[i].Pos.x, nodes[i].Pos.z);
 
             var activeSplitPairs = new HashSet<PairKey>();
-            _grid.ForEachNeighborCandidatePair((i, j) =>
+            var visitedPairs = new HashSet<PairKey>();
+
+            void EvaluatePair(int i, int j)
             {
                 Node a = nodes[i];
                 Node b = nodes[j];
                 PairKey pk = PairKey.Create(a.StableKey, b.StableKey);
-                if (hardConnectedPairs.Contains(pk)) return;
+                if (!visitedPairs.Add(pk) || hardConnectedPairs.Contains(pk)) return;
 
                 bool samePrev = _prevNodeBubble.TryGetValue(a.StableKey, out uint prevA) &&
                                 _prevNodeBubble.TryGetValue(b.StableKey, out uint prevB) &&
@@ -323,7 +325,35 @@ namespace SailwindCoop.WorldServer
                         }
                     }
                 }
-            });
+            }
+
+            _grid.ForEachNeighborCandidatePair(EvaluatePair);
+
+            // 2a. Also evaluate pairs from the same previous bubble that jumped beyond the 2000 m grid stencil
+            if (_prevNodeBubble.Count > 0)
+            {
+                var prevBubbleGroups = new Dictionary<uint, List<int>>();
+                for (int i = 0; i < totalNodes; i++)
+                {
+                    if (_prevNodeBubble.TryGetValue(nodes[i].StableKey, out uint prevId) && prevId != 0u)
+                    {
+                        if (!prevBubbleGroups.TryGetValue(prevId, out List<int> list))
+                        {
+                            list = new List<int>();
+                            prevBubbleGroups[prevId] = list;
+                        }
+                        list.Add(i);
+                    }
+                }
+                foreach (var group in prevBubbleGroups.Values)
+                {
+                    for (int aIdx = 0; aIdx < group.Count; aIdx++)
+                    {
+                        for (int bIdx = aIdx + 1; bIdx < group.Count; bIdx++)
+                            EvaluatePair(group[aIdx], group[bIdx]);
+                    }
+                }
+            }
 
             // 2b. Prune stale split timers for pairs that stayed in same bubble beyond 2000 m grid or dispersed
             var staleKeys = new List<PairKey>();
@@ -563,6 +593,7 @@ namespace SailwindCoop.WorldServer
             }
 
             // 5. Compute independent visibility rings (Prewarm 2400/2800 m, Horizon 6500/7500 m)
+            // using minimum distance to any player or simulated vessel inside the bubble.
             var nextPrewarmPairs = new HashSet<ulong>();
             var nextHorizonPairs = new HashSet<ulong>();
 
@@ -575,7 +606,26 @@ namespace SailwindCoop.WorldServer
                     if (result.BoatToBubbleId.TryGetValue(v.BoatIndex, out uint ownerBubble) && ownerBubble == bubble.BubbleId)
                         continue;
 
-                    float dist = (v.RealPos - bubble.Centroid).magnitude;
+                    float bestSq = float.MaxValue;
+                    for (int m = 0; m < bubble.MemberNetIds.Count; m++)
+                    {
+                        if (playerIndexByNetId.TryGetValue(bubble.MemberNetIds[m], out int pIdx))
+                        {
+                            float sq = (v.RealPos - players[pIdx].RealPos).sqrMagnitude;
+                            if (sq < bestSq) bestSq = sq;
+                        }
+                    }
+                    for (int sb = 0; sb < bubble.SimulatedBoatIndices.Count; sb++)
+                    {
+                        if (vesselIndexByBoat.TryGetValue(bubble.SimulatedBoatIndices[sb], out int vNodeIdx))
+                        {
+                            float sq = (v.RealPos - vessels[vNodeIdx - pCount].RealPos).sqrMagnitude;
+                            if (sq < bestSq) bestSq = sq;
+                        }
+                    }
+                    float dist = bestSq < float.MaxValue
+                        ? (float)Math.Sqrt(bestSq)
+                        : (v.RealPos - bubble.Centroid).magnitude;
                     ulong pairId = ((ulong)bubble.BubbleId << 16) | v.BoatIndex;
 
                     float prewarmCut = _prevPrewarmPairs.Contains(pairId) ? PrewarmExitMeters : PrewarmEnterMeters;

@@ -497,6 +497,17 @@ namespace SailwindCoop.Sync
             return body;
         }
 
+        internal static void ClearCooldown(BoatHorizon horizon)
+        {
+            if (horizon == null) return;
+            try
+            {
+                if (_cooldownRef != null) _cooldownRef(horizon) = 0f;
+                else if (_cooldownField != null) _cooldownField.SetValue(horizon, 0f);
+            }
+            catch { }
+        }
+
         private static void PostUpdateKinematic(BoatHorizon __instance)
         {
             try
@@ -505,8 +516,11 @@ namespace SailwindCoop.Sync
                 Transform parent = __instance.transform.parent;
                 Rigidbody body = CachedBody(parent);
                 if (body == null || body.isKinematic) return;
-                var boats = Runtime.CoopBehaviour.Instance?.Boats;
-                if ((boats != null && boats.DrivesBody(body)) || BetterNpcBoatsCompat.IsSlaved(parent))
+                var coop = Runtime.CoopBehaviour.Instance;
+                var boats = coop?.Boats;
+                if ((boats != null && boats.DrivesBody(body)) ||
+                    (coop?.Dedicated != null && coop.Dedicated.FarBoats.DrivesBody(parent)) ||
+                    BetterNpcBoatsCompat.IsSlaved(parent))
                     body.isKinematic = true;
             }
             catch (Exception e)
@@ -522,11 +536,14 @@ namespace SailwindCoop.Sync
             {
                 if (__instance == null) return true;
                 var coop = Runtime.CoopBehaviour.Instance;
-                if (coop == null || coop.Net == null || coop.Net.Role != Role.Client || coop.Net.State != LinkState.Connected) return true;
+                if (coop == null) return true;
+                bool clientOrDed = (coop.Net != null && coop.Net.Role == Role.Client && coop.Net.State == LinkState.Connected) || coop.IsDedicatedPlaying;
+                if (!clientOrDed) return true;
                 // BoatHorizon висит на дочернем объекте: корпус с Rigidbody — его родитель.
                 Transform body = __instance.transform.parent;
                 var sync = NpcBoatSync.Instance;
                 if ((sync != null && sync.IsSlaved(body)) || BetterNpcBoatsCompat.IsSlaved(body)) return false;
+                if (coop.Dedicated != null && coop.Dedicated.FarBoats.DrivesBody(body)) return false;
                 // Лодка игроков у клиента: её тело ведёт BoatSync, кинематика — его.
                 var boats = coop.Boats;
                 var rb = CachedBody(body);

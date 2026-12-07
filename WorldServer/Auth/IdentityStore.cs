@@ -106,7 +106,7 @@ namespace SailwindCoop.WorldServer
                     Buffer.BlockCopy(created.PublicKey, 0, check, 32, 32);
                     bw.Write(Crc32.Compute(check));
                 }
-            }, preserveBackup: true);
+            }, preserveBackup: false);
             return created;
         }
 
@@ -436,14 +436,46 @@ namespace SailwindCoop.WorldServer
     {
         private readonly HashSet<string> _whitelist;
         private readonly HashSet<string> _blacklist;
+        private readonly HashSet<string> _admins;
         private readonly string _passcode;
+        private readonly string _adminToken;
         private readonly Dictionary<Guid, string> _steamBindings = new Dictionary<Guid, string>();
 
         public IdentityStore(ServerConfig config)
         {
             _whitelist = new HashSet<string>(config?.WhitelistIds ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
             _blacklist = new HashSet<string>(config?.BlacklistIds ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+            _admins = new HashSet<string>(config?.AdminIds ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
             _passcode = config?.Passcode ?? "";
+            _adminToken = config?.AdminToken ?? "";
+        }
+
+        public void GrantAdmin(string playerOrPubKey)
+        {
+            if (!string.IsNullOrWhiteSpace(playerOrPubKey))
+                _admins.Add(playerOrPubKey.Trim());
+        }
+
+        public bool IsAdmin(Guid playerId, string pubKeyHex = "", string suppliedToken = "")
+        {
+            if (playerId != Guid.Empty &&
+                (_admins.Contains(playerId.ToString("N")) || _admins.Contains(playerId.ToString("D"))))
+                return true;
+            if (!string.IsNullOrEmpty(pubKeyHex) && _admins.Contains(pubKeyHex))
+                return true;
+            if (!string.IsNullOrEmpty(_adminToken) && !string.IsNullOrEmpty(suppliedToken))
+                return FixedTimeEqualsUtf8(_adminToken, suppliedToken);
+            return false;
+        }
+
+        private static bool FixedTimeEqualsUtf8(string a, string b)
+        {
+            byte[] ba = Encoding.UTF8.GetBytes(a);
+            byte[] bb = Encoding.UTF8.GetBytes(b);
+            if (ba.Length != bb.Length) return false;
+            int diff = 0;
+            for (int i = 0; i < ba.Length; i++) diff |= ba[i] ^ bb[i];
+            return diff == 0;
         }
 
         public void Ban(string playerOrSteamId)
@@ -496,11 +528,18 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
 
-            if (!string.IsNullOrEmpty(worldId) && !string.IsNullOrEmpty(hello.WorldId) &&
-                !string.Equals(hello.WorldId, worldId, StringComparison.Ordinal))
+            if (!string.IsNullOrEmpty(worldId) &&
+                (string.IsNullOrEmpty(hello.WorldId) || !string.Equals(hello.WorldId, worldId, StringComparison.Ordinal)))
             {
                 rejectReason = RejectReason.WorldMismatch;
                 detail = "WorldId mismatch.";
+                return false;
+            }
+
+            if (serverChallenge == null || serverChallenge.Length != 32)
+            {
+                rejectReason = RejectReason.SessionLocked;
+                detail = "Missing challenge nonce.";
                 return false;
             }
 

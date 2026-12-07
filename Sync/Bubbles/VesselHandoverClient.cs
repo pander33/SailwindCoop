@@ -13,7 +13,7 @@ namespace SailwindCoop.Sync
     /// </summary>
     public sealed class VesselHandoverClient
     {
-        private const float MaxItemsWaitSec = 0.5f;
+        private const float MaxItemsWaitSec = 3.0f;
 
         private sealed class PendingTakeover
         {
@@ -24,12 +24,14 @@ namespace SailwindCoop.Sync
 
         private readonly CoopSessionContext _authority;
         private readonly BoatSync _boats;
+        private readonly BubbleClientController _bubbles;
         private readonly List<PendingTakeover> _pendingTakeovers = new List<PendingTakeover>();
 
-        public VesselHandoverClient(CoopSessionContext authority, BoatSync boats)
+        public VesselHandoverClient(CoopSessionContext authority, BoatSync boats, BubbleClientController bubbles = null)
         {
             _authority = authority ?? throw new ArgumentNullException(nameof(authority));
             _boats = boats;
+            _bubbles = bubbles;
         }
 
         public void OnFreeze(VesselHandoverFreezeMsg freeze, long serverTick, Action<INetMessage, DeliveryMethod> sendReliable)
@@ -118,6 +120,11 @@ namespace SailwindCoop.Sync
                 }
 
                 BoatLocalItems localItems = boat.GetComponent<BoatLocalItems>() ?? boat.GetComponentInParent<BoatLocalItems>();
+                if (localItems != null && !localItems.SafeToEnableBoatPhysics())
+                {
+                    BoatHorizon horizon = boat.GetComponentInChildren<BoatHorizon>(true) ?? boat.GetComponentInParent<BoatHorizon>();
+                    if (horizon != null) NpcBoatPatches.ClearCooldown(horizon);
+                }
                 bool ready = localItems == null || localItems.SafeToEnableBoatPhysics() || item.WaitElapsed >= MaxItemsWaitSec;
                 if (!ready) continue;
 
@@ -139,8 +146,9 @@ namespace SailwindCoop.Sync
             long serverTick,
             Action<INetMessage, DeliveryMethod> sendReliable)
         {
+            _bubbles?.NotifyHandoverPromoted(snap.BoatIndex);
             _boats?.PromoteToDynamicLeader(snap.BoatIndex, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel);
-            BubbleClientController.ApplyBoatSubsystems(boat, snap.RopeLengths, snap.RudderInput, snap.WheelLocked, snap.Damage);
+            BubbleClientController.ApplyBoatSubsystems(boat, snap.RopeLengths, snap.RudderInput, snap.WheelLocked, snap.Anchor, snap.Damage);
 
             sendReliable(new VesselHandoverCommitMsg
             {

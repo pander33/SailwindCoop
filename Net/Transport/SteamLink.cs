@@ -12,10 +12,14 @@ namespace SailwindCoop.Net
     {
         public ulong Id;
         public string Name;
-        /// <summary>The friend is hosting a co-op session.</summary>
+        /// <summary>The friend is hosting a co-op session or playing on a dedicated server.</summary>
         public bool Hosting;
-        /// <summary>The hosted session uses this build's protocol.</summary>
+        /// <summary>The session uses this build's protocol.</summary>
         public bool SameVersion;
+        /// <summary>True when the friend is on a dedicated WorldServer rather than hosting P2P.</summary>
+        public bool IsDedicated;
+        public string DedicatedHost;
+        public int DedicatedPort;
     }
 
     /// <summary>
@@ -303,13 +307,46 @@ namespace SailwindCoop.Net
             foreach (Friend friend in SteamFriends.GetFriends())
             {
                 if (!friend.IsPlayingThisGame) continue;
-                string presence = friend.GetRichPresence(PresenceKey);
+                string presence = friend.GetRichPresence(PresenceKey) ?? "";
+                string connect = friend.GetRichPresence(ConnectKey) ?? "";
+                bool isDedicated = false;
+                string dedHost = "";
+                int dedPort = 0;
+                string versionToken = presence;
+
+                int pipeIdx = presence.IndexOf('|');
+                if (pipeIdx >= 0)
+                {
+                    versionToken = presence.Substring(0, pipeIdx);
+                    string suffix = presence.Substring(pipeIdx + 1);
+                    if (suffix.StartsWith("srv:", StringComparison.Ordinal))
+                    {
+                        isDedicated = true;
+                        if (SteamJoinLink.TryParseTarget(suffix.Substring(4), out JoinLinkTarget parsed) &&
+                            parsed.Kind == JoinLinkTargetKind.DedicatedServer)
+                        {
+                            dedHost = parsed.Host;
+                            dedPort = parsed.Port;
+                        }
+                    }
+                }
+                if (!isDedicated && SteamJoinLink.TryParseTarget(connect, out JoinLinkTarget connTarget) &&
+                    connTarget.Kind == JoinLinkTargetKind.DedicatedServer)
+                {
+                    isDedicated = true;
+                    dedHost = connTarget.Host;
+                    dedPort = connTarget.Port;
+                }
+
                 list.Add(new SteamFriendInfo
                 {
                     Id = friend.Id,
                     Name = friend.Name ?? "",
-                    Hosting = !string.IsNullOrEmpty(presence),
-                    SameVersion = presence == mine,
+                    Hosting = !string.IsNullOrEmpty(versionToken),
+                    SameVersion = versionToken == mine,
+                    IsDedicated = isDedicated,
+                    DedicatedHost = dedHost,
+                    DedicatedPort = dedPort,
                 });
             }
             list.Sort((a, b) => a.Hosting != b.Hosting
@@ -379,10 +416,13 @@ namespace SailwindCoop.Net
 
         public static void PublishDedicated(string host, int port, bool open)
         {
-            SteamFriends.SetRichPresence(PresenceKey, open ? Protocol.Version.ToString() : "");
-            SteamFriends.SetRichPresence(ConnectKey, open && !string.IsNullOrWhiteSpace(host) && port > 0 && port <= 65535
+            string connect = open && !string.IsNullOrWhiteSpace(host) && port > 0 && port <= 65535
                 ? SteamJoinLink.FormatServer(host, port)
+                : "";
+            SteamFriends.SetRichPresence(PresenceKey, !string.IsNullOrEmpty(connect)
+                ? (Protocol.Version.ToString() + "|srv:" + connect)
                 : "");
+            SteamFriends.SetRichPresence(ConnectKey, connect);
         }
 
         public static ulong TakeJoinRequest()

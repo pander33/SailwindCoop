@@ -117,7 +117,7 @@ namespace SailwindCoop.Sync
         private bool ShouldSlaveBoat(ushort index) => Auth != null && Auth.HasBubbleAssignment ? Auth.DrivesRemoteBoat(index) : _net.Role == Role.Client;
         private bool SessionConnected =>
             (_net != null && _net.State == LinkState.Connected) ||
-            (Runtime.CoopBehaviour.Instance?.Dedicated?.IsConnected == true);
+            (Runtime.CoopBehaviour.Instance?.IsDedicatedPlaying == true);
 
         private void EmitBoatState(BoatStateMsg msg, LiteNetLib.DeliveryMethod method)
         {
@@ -148,6 +148,7 @@ namespace SailwindCoop.Sync
             if (!IsAuthoringAny) return;
             if (!SessionConnected) return;
             if (!CoordSpace.Ready) return;
+            if (!InWorld()) return;
 
             RefreshHostBoats(dt);
             if (_hostBoats.Count == 0) return;
@@ -512,9 +513,9 @@ namespace SailwindCoop.Sync
 
         public Transform GetBoatByIndex(ushort index)
         {
-            if (_net.Role == Role.Client && _clientBoats.TryGetValue(index, out var cb) && cb.Boat != null)
+            if ((_net.Role == Role.Client || ShouldSlaveBoat(index)) && _clientBoats.TryGetValue(index, out var cb) && cb.Boat != null)
                 return cb.Boat;
-            if (_net.Role == Role.Host && _hostBoats.TryGetValue(index, out var hb) && hb.Boat != null)
+            if ((_net.Role == Role.Host || IsAuthoringAny) && _hostBoats.TryGetValue(index, out var hb) && hb.Boat != null)
                 return hb.Boat;
             return BoatLocator.FindByIndex(index);
         }
@@ -585,7 +586,7 @@ namespace SailwindCoop.Sync
 
         public void RefreshOwnedBoats()
         {
-            if (_net.Role != Role.Host) return;
+            if (!IsAuthoringAny) return;
             BoatLocator.Invalidate();
             _refreshTimer = 1f;
             RefreshHostBoats(0f);
@@ -910,9 +911,21 @@ namespace SailwindCoop.Sync
                 playerLocalRot = Quaternion.Inverse(boat.rotation) * player.rotation;
             }
 
-            ClientBoat cb = EnsureClientBoat(boatIndex, (uint)(boatIndex + 10000), boat);
-            cb.Rb = FindBody(boat);
-            cb.OwnsBody = false;
+            if (_clientBoats.TryGetValue(boatIndex, out ClientBoat cb))
+            {
+                if (cb.Boat != boat)
+                {
+                    RestoreClientBoat(cb);
+                    cb = new ClientBoat { Index = boatIndex, Boat = boat };
+                    _clientBoats[boatIndex] = cb;
+                }
+            }
+            else
+            {
+                cb = new ClientBoat { Index = boatIndex, Boat = boat };
+                _clientBoats[boatIndex] = cb;
+            }
+            if (cb.Rb == null) cb.Rb = FindBody(boat);
             cb.HaveLastRot = false;
             cb.Velocity = linVel;
             cb.AngularVelocity = angVel;
@@ -950,7 +963,20 @@ namespace SailwindCoop.Sync
 
             Vector3 targetLocalPos = CoordSpace.RealToLocal(realPos);
             Rigidbody rb = FindBody(boat);
+            bool bodyDrivenByOther = false;
             if (rb != null)
+            {
+                foreach (var other in _clientBoats.Values)
+                {
+                    if (other.Engaged && other.OwnsBody && other.Rb == rb)
+                    {
+                        bodyDrivenByOther = true;
+                        break;
+                    }
+                }
+            }
+
+            if (rb != null && !bodyDrivenByOther)
             {
                 Transform body = rb.transform;
                 Vector3 hullOffset = Quaternion.Inverse(body.rotation) * (boat.position - body.position);
@@ -958,12 +984,20 @@ namespace SailwindCoop.Sync
                 Quaternion bodyRot = rot * Quaternion.Inverse(hullInBody);
                 body.SetPositionAndRotation(targetLocalPos - bodyRot * hullOffset, bodyRot);
 
+                if (_physSwitcherType == null)
+                    _physSwitcherType = Type.GetType("BoatPhysicsSwitcher, Assembly-CSharp");
+                if (_physSwitcherType != null)
+                {
+                    Component sw = rb.GetComponent(_physSwitcherType) ?? boat.GetComponentInChildren(_physSwitcherType);
+                    if (sw is Behaviour swBeh) swBeh.enabled = true;
+                }
+
                 rb.isKinematic = false;
                 rb.interpolation = RigidbodyInterpolation.Interpolate;
                 rb.velocity = linVel;
                 rb.angularVelocity = angVel;
             }
-            else
+            else if (rb == null)
             {
                 boat.SetPositionAndRotation(targetLocalPos, rot);
             }

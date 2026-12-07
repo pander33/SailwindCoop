@@ -18,6 +18,7 @@ namespace SailwindCoop.WorldServer
         public string WorldStateSha256 = "";
         public string ProfilesSha256 = "";
         public string MarketsSha256 = "";
+        public string SidecarsSha256 = "";
         public string TemplateSha256 = "";
 
         public string ToJson()
@@ -32,6 +33,7 @@ namespace SailwindCoop.WorldServer
                 { "WorldStateSha256", WorldStateSha256 ?? "" },
                 { "ProfilesSha256", ProfilesSha256 ?? "" },
                 { "MarketsSha256", MarketsSha256 ?? "" },
+                { "SidecarsSha256", SidecarsSha256 ?? "" },
                 { "TemplateSha256", TemplateSha256 ?? "" },
             };
             return SimpleJson.SerializeObject(dict);
@@ -50,6 +52,7 @@ namespace SailwindCoop.WorldServer
             m.WorldStateSha256 = SimpleJson.GetString(map, "WorldStateSha256", "");
             m.ProfilesSha256 = SimpleJson.GetString(map, "ProfilesSha256", "");
             m.MarketsSha256 = SimpleJson.GetString(map, "MarketsSha256", "");
+            m.SidecarsSha256 = SimpleJson.GetString(map, "SidecarsSha256", "");
             m.TemplateSha256 = SimpleJson.GetString(map, "TemplateSha256", "");
             return m;
         }
@@ -97,10 +100,10 @@ namespace SailwindCoop.WorldServer
             _lockStream.Flush(true);
         }
 
-        public void EnsureTemplate(byte[] initialBytes = null)
+        public void EnsureTemplate(byte[] initialBytes = null, bool overwrite = false)
         {
             string templatePath = Path.Combine(_worldDir, "template.save");
-            if (!File.Exists(templatePath))
+            if (overwrite || !File.Exists(templatePath))
             {
                 byte[] seed = initialBytes ?? Encoding.UTF8.GetBytes("SW_NEUTRAL_TEMPLATE_V1\n");
                 WriteFileDurable(templatePath, seed);
@@ -136,6 +139,8 @@ namespace SailwindCoop.WorldServer
             WriteFileDurable(Path.Combine(genDir, "profiles.bin"), profilesBytes);
             WriteFileDurable(Path.Combine(genDir, "markets.bin"), marketsBytes);
 
+            byte[] sidecarsBytes = SerializeSidecars(snapshot.Sidecars);
+            WriteFileDurable(Path.Combine(sidecarDir, "sidecars.pack"), sidecarsBytes);
             foreach (var kv in snapshot.Sidecars)
             {
                 string safeName = SanitizeFileName(kv.Key) + ".bin";
@@ -152,6 +157,7 @@ namespace SailwindCoop.WorldServer
                 WorldStateSha256 = ComputeSha256Hex(worldBytes),
                 ProfilesSha256 = ComputeSha256Hex(profilesBytes),
                 MarketsSha256 = ComputeSha256Hex(marketsBytes),
+                SidecarsSha256 = ComputeSha256Hex(sidecarsBytes),
                 TemplateSha256 = _templateSha256,
             };
 
@@ -160,14 +166,13 @@ namespace SailwindCoop.WorldServer
             WriteFileDurable(Path.Combine(genDir, "manifest.json"), jsonBytes);
 
             // Preserve the last validated pointer before switching current.manifest.
-            if (File.Exists(_currentManifestPath))
+            if (File.Exists(_currentManifestPath) &&
+                TryLoadFromManifestPointer(_currentManifestPath, out _, out _, out _))
             {
                 try
                 {
                     byte[] prevBytes = File.ReadAllBytes(_currentManifestPath);
-                    GenerationManifest prevCheck = GenerationManifest.FromJson(Encoding.UTF8.GetString(prevBytes));
-                    if (prevCheck.Generation > 0)
-                        AtomicSaveFile.Write(_previousManifestPath, s => s.Write(prevBytes, 0, prevBytes.Length), preserveBackup: true);
+                    AtomicSaveFile.Write(_previousManifestPath, s => s.Write(prevBytes, 0, prevBytes.Length), preserveBackup: false);
                 }
                 catch
                 {
@@ -175,7 +180,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length), preserveBackup: true);
+            AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length), preserveBackup: false);
             _nextGeneration = gen + 1;
             return manifest;
         }
@@ -243,10 +248,27 @@ namespace SailwindCoop.WorldServer
                     !string.Equals(ComputeSha256Hex(marketsBytes), manifest.MarketsSha256, StringComparison.OrdinalIgnoreCase))
                     return false;
 
+                string sidecarPackPath = Path.Combine(genDir, "sidecars", "sidecars.pack");
+                Dictionary<string, byte[]> loadedSidecars = null;
+                if (!string.IsNullOrEmpty(manifest.SidecarsSha256))
+                {
+                    if (!File.Exists(sidecarPackPath))
+                        return false;
+                    byte[] sidecarsBytes = File.ReadAllBytes(sidecarPackPath);
+                    if (!string.Equals(ComputeSha256Hex(sidecarsBytes), manifest.SidecarsSha256, StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    loadedSidecars = DeserializeSidecars(sidecarsBytes);
+                }
+
                 var loaded = new WorldDatabase();
                 loaded.LoadWorldState(worldBytes);
                 receipts = loaded.LoadProfiles(profilesBytes);
                 loaded.LoadMarkets(marketsBytes);
+                if (loadedSidecars != null)
+                {
+                    foreach (var kv in loadedSidecars)
+                        loaded.Sidecars[kv.Key] = kv.Value;
+                }
                 db = loaded;
                 return true;
             }
@@ -254,6 +276,55 @@ namespace SailwindCoop.WorldServer
             {
                 return false;
             }
+        }
+
+        private static byte[] SerializeSidecars(Dictionary<string, byte[]> sidecars)
+        {
+            using (var ms = new MemoryStream(256))
+            using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
+            {
+                if (sidecars == null || sidecars.Count == 0)
+                {
+                    bw.Write(0);
+                    return ms.ToArray();
+                }
+
+                var keys = new List<string>(sidecars.Keys);
+                keys.Sort(StringComparer.Ordinal);
+                bw.Write(keys.Count);
+                for (int i = 0; i < keys.Count; i++)
+                {
+                    string key = keys[i];
+                    byte[] payload = sidecars[key] ?? Array.Empty<byte>();
+                    bw.Write(key ?? "");
+                    bw.Write(payload.Length);
+                    if (payload.Length > 0) bw.Write(payload);
+                }
+                return ms.ToArray();
+            }
+        }
+
+        private static Dictionary<string, byte[]> DeserializeSidecars(byte[] bytes)
+        {
+            var dict = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            if (bytes == null || bytes.Length < 4) return dict;
+            using (var ms = new MemoryStream(bytes, false))
+            using (var br = new BinaryReader(ms, Encoding.UTF8, true))
+            {
+                int count = br.ReadInt32();
+                if (count < 0 || count > 4096)
+                    throw new InvalidDataException("Invalid sidecar count: " + count);
+                for (int i = 0; i < count; i++)
+                {
+                    string key = br.ReadString();
+                    int len = br.ReadInt32();
+                    if (len < 0 || len > 32 * 1024 * 1024 || ms.Position + len > ms.Length)
+                        throw new InvalidDataException("Invalid sidecar length: " + len);
+                    byte[] payload = len == 0 ? Array.Empty<byte>() : br.ReadBytes(len);
+                    dict[key] = payload;
+                }
+            }
+            return dict;
         }
 
         private static void WriteFileDurable(string path, byte[] bytes)

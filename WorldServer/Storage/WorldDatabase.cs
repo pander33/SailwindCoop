@@ -239,26 +239,32 @@ namespace SailwindCoop.WorldServer
             if (player.SupportKind == SupportAnchorKind.Vessel && Vessels.TryGetValue(player.SupportVesselId, out var sv))
                 spawnPos = sv.RealPos;
 
+            var vesselsSorted = new List<VesselRecord>(Vessels.Values);
+            vesselsSorted.Sort((a, b) =>
+            {
+                int cmp = a.BoatIndex.CompareTo(b.BoatIndex);
+                return cmp != 0 ? cmp : a.VesselId.CompareTo(b.VesselId);
+            });
+
             var localItems = new List<ItemRecord>();
             foreach (var item in Items.Values)
             {
                 if (item.Placement == ItemPlacementKind.Tombstone) continue;
+                if (item.Placement == ItemPlacementKind.PlayerHand)
+                {
+                    if (item.HolderPlayerId == playerId)
+                        localItems.Add(item);
+                    continue;
+                }
                 if (item.Placement == ItemPlacementKind.PlayerBelt && item.HolderPlayerId == playerId)
                 {
                     localItems.Add(item);
                     continue;
                 }
-                if (item.Placement == ItemPlacementKind.VesselDeck)
-                {
-                    if (Vessels.TryGetValue(item.VesselId, out var iv) &&
-                        (iv.RealPos - spawnPos).sqrMagnitude <= 3000f * 3000f)
-                        localItems.Add(item);
-                }
-                else if ((item.LocalPos - spawnPos).sqrMagnitude <= 3000f * 3000f)
-                {
+                if (TryResolveItemRelevance(item, playerId, spawnPos))
                     localItems.Add(item);
-                }
             }
+            localItems.Sort((a, b) => a.ItemId.CompareTo(b.ItemId));
 
             return JoinBootstrapCodec.Encode(new JoinBootstrapData
             {
@@ -269,9 +275,38 @@ namespace SailwindCoop.WorldServer
                 TimeOfDay = TimeOfDay,
                 DomainRevision = DomainRevision,
                 Player = player,
-                Vessels = new List<VesselRecord>(Vessels.Values),
+                Vessels = vesselsSorted,
                 Items = localItems,
             });
+        }
+
+        private bool TryResolveItemRelevance(ItemRecord item, Guid playerId, Vector3 spawnPos)
+        {
+            ItemRecord cur = item;
+            for (int depth = 0; depth < 8 && cur != null; depth++)
+            {
+                if (cur.Placement == ItemPlacementKind.Tombstone)
+                    return false;
+                if (cur.Placement == ItemPlacementKind.PlayerHand || cur.Placement == ItemPlacementKind.PlayerBelt)
+                    return cur.HolderPlayerId == playerId;
+                if (cur.Placement == ItemPlacementKind.VesselDeck)
+                    return Vessels.TryGetValue(cur.VesselId, out var iv) && (iv.RealPos - spawnPos).sqrMagnitude <= 3000f * 3000f;
+                if ((cur.Placement == ItemPlacementKind.Container || cur.Placement == ItemPlacementKind.Fixture) && cur.ParentItemId != 0)
+                {
+                    if (Items.TryGetValue(cur.ParentItemId, out ItemRecord parent))
+                    {
+                        cur = parent;
+                        continue;
+                    }
+                    if (cur.VesselId != Guid.Empty && Vessels.TryGetValue(cur.VesselId, out var cv))
+                        return (cv.RealPos - spawnPos).sqrMagnitude <= 3000f * 3000f;
+                    return false;
+                }
+                if (cur.VesselId != Guid.Empty && Vessels.TryGetValue(cur.VesselId, out var ov))
+                    return (ov.RealPos - spawnPos).sqrMagnitude <= 3000f * 3000f;
+                return (cur.LocalPos - spawnPos).sqrMagnitude <= 3000f * 3000f;
+            }
+            return false;
         }
 
         public byte[] BuildJoinBootstrapCompressed(Guid playerId, long baselineTick, out int rawBytes, out uint rawCrc32)
@@ -298,18 +333,30 @@ namespace SailwindCoop.WorldServer
                 bw.Write(NextItemId);
                 bw.Write(NextBoatIndex);
 
-                bw.Write(Vessels.Count);
-                foreach (var v in Vessels.Values) WriteVessel(bw, v);
-
-                bw.Write(Items.Count);
-                foreach (var item in Items.Values) WriteItem(bw, item);
-
-                bw.Write(Sidecars.Count);
-                foreach (var kv in Sidecars)
+                var vessels = new List<VesselRecord>(Vessels.Values);
+                vessels.Sort((a, b) =>
                 {
-                    bw.Write(kv.Key);
-                    bw.Write(kv.Value.Length);
-                    if (kv.Value.Length > 0) bw.Write(kv.Value);
+                    int cmp = a.BoatIndex.CompareTo(b.BoatIndex);
+                    return cmp != 0 ? cmp : a.VesselId.CompareTo(b.VesselId);
+                });
+                bw.Write(vessels.Count);
+                for (int i = 0; i < vessels.Count; i++) WriteVessel(bw, vessels[i]);
+
+                var items = new List<ItemRecord>(Items.Values);
+                items.Sort((a, b) => a.ItemId.CompareTo(b.ItemId));
+                bw.Write(items.Count);
+                for (int i = 0; i < items.Count; i++) WriteItem(bw, items[i]);
+
+                var sidecarKeys = new List<string>(Sidecars.Keys);
+                sidecarKeys.Sort(StringComparer.Ordinal);
+                bw.Write(sidecarKeys.Count);
+                for (int i = 0; i < sidecarKeys.Count; i++)
+                {
+                    string key = sidecarKeys[i];
+                    byte[] val = Sidecars[key] ?? Array.Empty<byte>();
+                    bw.Write(key);
+                    bw.Write(val.Length);
+                    if (val.Length > 0) bw.Write(val);
                 }
                 return ms.ToArray();
             }
@@ -334,7 +381,7 @@ namespace SailwindCoop.WorldServer
 
                 Vessels.Clear();
                 VesselByBoatIndex.Clear();
-                int vCount = br.ReadInt32();
+                int vCount = ReadCheckedCount(br, 65536, 64);
                 for (int i = 0; i < vCount; i++)
                 {
                     var v = ReadVessel(br);
@@ -343,7 +390,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 Items.Clear();
-                int iCount = br.ReadInt32();
+                int iCount = ReadCheckedCount(br, 1000000, 32);
                 for (int i = 0; i < iCount; i++)
                 {
                     var item = ReadItem(br);
@@ -351,12 +398,11 @@ namespace SailwindCoop.WorldServer
                 }
 
                 Sidecars.Clear();
-                int sCount = br.ReadInt32();
+                int sCount = ReadCheckedCount(br, 65536, 6);
                 for (int i = 0; i < sCount; i++)
                 {
                     string key = br.ReadString();
-                    int len = br.ReadInt32();
-                    byte[] blob = len > 0 ? br.ReadBytes(len) : Array.Empty<byte>();
+                    byte[] blob = ReadCheckedBytes(br, 16 * 1024 * 1024);
                     Sidecars[key] = blob;
                 }
             }
@@ -368,27 +414,35 @@ namespace SailwindCoop.WorldServer
             using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
             {
                 bw.Write(0x50524F31u); // "PRO1"
-                bw.Write(Players.Count);
-                foreach (var p in Players.Values) WritePlayer(bw, p);
+                var players = new List<PlayerRecord>(Players.Values);
+                players.Sort((a, b) => a.PlayerId.CompareTo(b.PlayerId));
+                bw.Write(players.Count);
+                for (int i = 0; i < players.Count; i++) WritePlayer(bw, players[i]);
 
-                bw.Write(Crews.Count);
-                foreach (var c in Crews.Values)
+                var crews = new List<CrewRecord>(Crews.Values);
+                crews.Sort((a, b) => a.CrewId.CompareTo(b.CrewId));
+                bw.Write(crews.Count);
+                for (int i = 0; i < crews.Count; i++)
                 {
+                    var c = crews[i];
                     WriteGuid(bw, c.CrewId);
                     bw.Write(c.Name ?? "");
                     bw.Write(c.UseSharedTreasury);
-                    for (int i = 0; i < 4; i++) bw.Write(c.Treasury[i]);
+                    for (int n = 0; n < 4; n++) bw.Write(c.Treasury[n]);
                     bw.Write(c.MemberPlayerIds.Count);
-                    for (int i = 0; i < c.MemberPlayerIds.Count; i++) WriteGuid(bw, c.MemberPlayerIds[i]);
+                    for (int n = 0; n < c.MemberPlayerIds.Count; n++) WriteGuid(bw, c.MemberPlayerIds[n]);
                     bw.Write(c.OwnedVesselIds.Count);
-                    for (int i = 0; i < c.OwnedVesselIds.Count; i++) WriteGuid(bw, c.OwnedVesselIds[i]);
+                    for (int n = 0; n < c.OwnedVesselIds.Count; n++) WriteGuid(bw, c.OwnedVesselIds[n]);
                     bw.Write(c.ActiveContracts.Count);
-                    for (int i = 0; i < c.ActiveContracts.Count; i++) WriteGuid(bw, c.ActiveContracts[i]);
+                    for (int n = 0; n < c.ActiveContracts.Count; n++) WriteGuid(bw, c.ActiveContracts[n]);
                 }
 
-                bw.Write(Contracts.Count);
-                foreach (var ct in Contracts.Values)
+                var contracts = new List<ContractRecord>(Contracts.Values);
+                contracts.Sort((a, b) => a.ContractId.CompareTo(b.ContractId));
+                bw.Write(contracts.Count);
+                for (int i = 0; i < contracts.Count; i++)
                 {
+                    var ct = contracts[i];
                     WriteGuid(bw, ct.ContractId);
                     bw.Write(ct.OriginPortId);
                     bw.Write(ct.DestinationPortId);
@@ -404,7 +458,7 @@ namespace SailwindCoop.WorldServer
                     bw.Write(ct.Completed);
                     bw.Write(ct.Abandoned);
                     bw.Write(ct.CargoItemIds.Count);
-                    for (int i = 0; i < ct.CargoItemIds.Count; i++) bw.Write(ct.CargoItemIds[i]);
+                    for (int n = 0; n < ct.CargoItemIds.Count; n++) bw.Write(ct.CargoItemIds[n]);
                 }
 
                 int rCount = receipts != null ? receipts.Count : 0;
@@ -438,7 +492,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("Invalid profiles.bin magic.");
 
                 Players.Clear();
-                int pCount = br.ReadInt32();
+                int pCount = ReadCheckedCount(br, 100000, 64);
                 for (int i = 0; i < pCount; i++)
                 {
                     var p = ReadPlayer(br);
@@ -449,7 +503,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 Crews.Clear();
-                int cCount = br.ReadInt32();
+                int cCount = ReadCheckedCount(br, 100000, 32);
                 for (int i = 0; i < cCount; i++)
                 {
                     var c = new CrewRecord
@@ -459,17 +513,17 @@ namespace SailwindCoop.WorldServer
                         UseSharedTreasury = br.ReadBoolean(),
                     };
                     for (int n = 0; n < 4; n++) c.Treasury[n] = br.ReadInt32();
-                    int mLen = br.ReadInt32();
+                    int mLen = ReadCheckedCount(br, 10000, 16);
                     for (int n = 0; n < mLen; n++) c.MemberPlayerIds.Add(ReadGuid(br));
-                    int vLen = br.ReadInt32();
+                    int vLen = ReadCheckedCount(br, 10000, 16);
                     for (int n = 0; n < vLen; n++) c.OwnedVesselIds.Add(ReadGuid(br));
-                    int kLen = br.ReadInt32();
+                    int kLen = ReadCheckedCount(br, 10000, 16);
                     for (int n = 0; n < kLen; n++) c.ActiveContracts.Add(ReadGuid(br));
                     Crews[c.CrewId] = c;
                 }
 
                 Contracts.Clear();
-                int ctCount = br.ReadInt32();
+                int ctCount = ReadCheckedCount(br, 100000, 32);
                 for (int i = 0; i < ctCount; i++)
                 {
                     var ct = new ContractRecord
@@ -489,12 +543,12 @@ namespace SailwindCoop.WorldServer
                         Completed = br.ReadBoolean(),
                         Abandoned = br.ReadBoolean(),
                     };
-                    int itemLen = br.ReadInt32();
+                    int itemLen = ReadCheckedCount(br, 10000, 4);
                     for (int n = 0; n < itemLen; n++) ct.CargoItemIds.Add(br.ReadUInt32());
                     Contracts[ct.ContractId] = ct;
                 }
 
-                int rCount = br.ReadInt32();
+                int rCount = ReadCheckedCount(br, 500000, 40);
                 for (int i = 0; i < rCount; i++)
                 {
                     var rec = new OperationReceiptRecord
@@ -507,8 +561,7 @@ namespace SailwindCoop.WorldServer
                         DomainRevision = br.ReadUInt32(),
                         UtcMs = br.ReadInt64(),
                     };
-                    int len = br.ReadInt32();
-                    rec.ResultPayload = len > 0 ? br.ReadBytes(len) : Array.Empty<byte>();
+                    rec.ResultPayload = ReadCheckedBytes(br, 1024 * 1024);
                     receipts.Add(rec);
                 }
             }
@@ -538,9 +591,12 @@ namespace SailwindCoop.WorldServer
                     bw.Write(ev.Amount);
                 }
 
-                bw.Write(Markets.Count);
-                foreach (var p in Markets.Values)
+                var markets = new List<PortMarketRecord>(Markets.Values);
+                markets.Sort((a, b) => a.PortId.CompareTo(b.PortId));
+                bw.Write(markets.Count);
+                for (int m = 0; m < markets.Count; m++)
                 {
+                    var p = markets[m];
                     bw.Write(p.PortId);
                     bw.Write(p.PortRevision);
                     bw.Write(p.OfferSeedDay);
@@ -595,13 +651,13 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("Invalid markets.bin magic.");
 
                 int fxDay = br.ReadInt32();
-                int rCount = br.ReadInt32();
+                int rCount = ReadCheckedCount(br, 64, 8);
                 double[] rates = new double[rCount];
                 for (int i = 0; i < rCount; i++) rates[i] = br.ReadDouble();
                 CurrencyRates = new CurrencyRatesDto { FxDay = fxDay, Rates = rates };
 
                 ActiveEvents.Clear();
-                int eCount = br.ReadInt32();
+                int eCount = ReadCheckedCount(br, 10000, 24);
                 for (int i = 0; i < eCount; i++)
                 {
                     ActiveEvents.Add(new ActiveEventsDto
@@ -616,7 +672,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 Markets.Clear();
-                int mCount = br.ReadInt32();
+                int mCount = ReadCheckedCount(br, 4096, 16);
                 for (int i = 0; i < mCount; i++)
                 {
                     var p = new PortMarketRecord
@@ -627,7 +683,7 @@ namespace SailwindCoop.WorldServer
                         WorldPos = ReadVec3(br),
                     };
 
-                    int gCount = br.ReadInt32();
+                    int gCount = ReadCheckedCount(br, 4096, 16);
                     for (int n = 0; n < gCount; n++)
                     {
                         p.Goods.Add(new MarketGoodsDto
@@ -639,7 +695,7 @@ namespace SailwindCoop.WorldServer
                         });
                     }
 
-                    int sCount = br.ReadInt32();
+                    int sCount = ReadCheckedCount(br, 4096, 16);
                     for (int n = 0; n < sCount; n++)
                     {
                         p.Shelves.Add(new ShopShelfState
@@ -655,7 +711,7 @@ namespace SailwindCoop.WorldServer
                         });
                     }
 
-                    int bCount = br.ReadInt32();
+                    int bCount = ReadCheckedCount(br, 1024, 24);
                     for (int n = 0; n < bCount; n++)
                     {
                         p.BoatListings.Add(new BoatListingRecord
@@ -746,7 +802,7 @@ namespace SailwindCoop.WorldServer
                 LinearVel = ReadVec3(br),
                 AngularVel = ReadVec3(br),
             };
-            int rCount = br.ReadInt32();
+            int rCount = ReadCheckedCount(br, 1024, 4);
             v.RopeLengths = rCount == 0 ? Array.Empty<float>() : new float[rCount];
             for (int i = 0; i < rCount; i++) v.RopeLengths[i] = br.ReadSingle();
 
@@ -756,7 +812,7 @@ namespace SailwindCoop.WorldServer
             v.AnchorHeld = br.ReadBoolean();
             v.AnchorLength = br.ReadSingle();
 
-            int mCount = br.ReadInt32();
+            int mCount = ReadCheckedCount(br, 256, 12);
             for (int i = 0; i < mCount; i++)
             {
                 v.Moorings.Add(new MooringLinkDto
@@ -775,11 +831,11 @@ namespace SailwindCoop.WorldServer
             v.WaterLevel = br.ReadSingle();
             v.Oakum = br.ReadSingle();
 
-            int pCount = br.ReadInt32();
+            int pCount = ReadCheckedCount(br, 1024, 4);
             v.PartLayout = pCount == 0 ? Array.Empty<int>() : new int[pCount];
             for (int i = 0; i < pCount; i++) v.PartLayout[i] = br.ReadInt32();
 
-            int cCount = br.ReadInt32();
+            int cCount = ReadCheckedCount(br, 1024, 4);
             v.HullColors = cCount == 0 ? Array.Empty<int>() : new int[cCount];
             for (int i = 0; i < cCount; i++) v.HullColors[i] = br.ReadInt32();
 
@@ -901,8 +957,31 @@ namespace SailwindCoop.WorldServer
             return p;
         }
 
+        private static int ReadCheckedCount(BinaryReader br, int maxCount, int minBytesPerItem)
+        {
+            int count = br.ReadInt32();
+            long remaining = br.BaseStream.CanSeek ? (br.BaseStream.Length - br.BaseStream.Position) : int.MaxValue;
+            if (count < 0 || count > maxCount || (minBytesPerItem > 0 && (long)count * minBytesPerItem > remaining))
+                throw new InvalidDataException("Binary count exceeds bounds: " + count);
+            return count;
+        }
+
+        private static byte[] ReadCheckedBytes(BinaryReader br, int maxBytes)
+        {
+            int len = br.ReadInt32();
+            long remaining = br.BaseStream.CanSeek ? (br.BaseStream.Length - br.BaseStream.Position) : int.MaxValue;
+            if (len < 0 || len > maxBytes || len > remaining)
+                throw new InvalidDataException("Binary byte length exceeds bounds: " + len);
+            return len == 0 ? Array.Empty<byte>() : br.ReadBytes(len);
+        }
+
         private static void WriteGuid(BinaryWriter bw, Guid g) => bw.Write(g.ToByteArray());
-        private static Guid ReadGuid(BinaryReader br) => new Guid(br.ReadBytes(16));
+        private static Guid ReadGuid(BinaryReader br)
+        {
+            byte[] b = br.ReadBytes(16);
+            if (b.Length != 16) throw new EndOfStreamException("Truncated Guid.");
+            return new Guid(b);
+        }
         private static void WriteVec3(BinaryWriter bw, Vector3 v) { bw.Write(v.x); bw.Write(v.y); bw.Write(v.z); }
         private static Vector3 ReadVec3(BinaryReader br) => new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
         private static void WriteQuat(BinaryWriter bw, Quaternion q) { bw.Write(q.x); bw.Write(q.y); bw.Write(q.z); bw.Write(q.w); }

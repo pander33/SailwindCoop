@@ -94,6 +94,8 @@ namespace SailwindCoop.WorldServer
 
                 if (sender.Currencies[currencyIndex] < amount)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient funds.");
+                if ((long)receiver.Currencies[currencyIndex] + amount > int.MaxValue)
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Recipient currency overflow.");
 
                 byte[] facts = EncodeFacts(bw =>
                 {
@@ -157,7 +159,7 @@ namespace SailwindCoop.WorldServer
                 if (buyer.Currencies[shelf.CurrencyIndex] < shelf.Price)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient funds.");
 
-                uint newItemId = _db.AllocateItemId();
+                uint newItemId = PeekNextItemId();
                 allocatedItemId = newItemId;
 
                 byte[] facts = EncodeFacts(bw =>
@@ -232,10 +234,12 @@ namespace SailwindCoop.WorldServer
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Boat berth not found.");
                 if (listing.Purchased)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Boat already purchased.");
+                if (listing.CurrencyIndex < 0 || listing.CurrencyIndex >= 4)
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Invalid listing currency.");
                 if (buyer.Currencies[listing.CurrencyIndex] < listing.Price)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient funds.");
 
-                ushort boatIdx = _db.AllocateBoatIndex();
+                ushort boatIdx = PeekNextBoatIndex();
                 allocatedBoatIndex = boatIdx;
                 vesselId = listing.VesselId != Guid.Empty ? listing.VesselId : Guid.NewGuid();
                 Guid targetVesselId = vesselId;
@@ -371,7 +375,10 @@ namespace SailwindCoop.WorldServer
                         return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Cargo item missing or already consumed.");
                 }
 
-                int totalPayout = payoutPerItem * itemIds.Length;
+                long totalLong = (long)payoutPerItem * itemIds.Length;
+                if (totalLong > int.MaxValue || (long)seller.Currencies[currencyIndex] + totalLong > int.MaxValue)
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Payout currency overflow.");
+                int totalPayout = (int)totalLong;
                 byte[] facts = EncodeFacts(bw =>
                 {
                     bw.Write((byte)5);
@@ -426,6 +433,17 @@ namespace SailwindCoop.WorldServer
                         byte[] cb = new byte[16];
                         Buffer.BlockCopy(cached.ResultPayload, 0, cb, 0, 16);
                         contractId = new Guid(cb);
+                        if (cached.ResultPayload.Length >= 20)
+                        {
+                            int cnt = BitConverter.ToInt32(cached.ResultPayload, 16);
+                            if (cnt > 0 && cached.ResultPayload.Length >= 20 + cnt * 4)
+                            {
+                                var cachedIds = new uint[cnt];
+                                for (int i = 0; i < cnt; i++)
+                                    cachedIds[i] = BitConverter.ToUInt32(cached.ResultPayload, 20 + i * 4);
+                                spawnedCargoIds = cachedIds;
+                            }
+                        }
                     }
                     return cached;
                 }
@@ -440,8 +458,7 @@ namespace SailwindCoop.WorldServer
 
                 contractId = Guid.NewGuid();
                 Guid cid = contractId;
-                uint[] ids = new uint[goodCount];
-                for (int i = 0; i < goodCount; i++) ids[i] = _db.AllocateItemId();
+                uint[] ids = PeekNextItemIds(goodCount);
                 spawnedCargoIds = ids;
 
                 byte[] facts = EncodeFacts(bw =>
@@ -611,8 +628,9 @@ namespace SailwindCoop.WorldServer
 
                 if (currencyIndex < 0 || currencyIndex >= 4 || !_db.Players.TryGetValue(playerId, out PlayerRecord p))
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Unknown player or currency.");
-                if (p.Currencies[currencyIndex] + deltaAmount < 0)
-                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient funds for stake.");
+                long nextBalance = (long)p.Currencies[currencyIndex] + deltaAmount;
+                if (nextBalance < 0 || nextBalance > int.MaxValue)
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient or overflowing balance for stake.");
 
                 byte[] facts = EncodeFacts(bw =>
                 {
@@ -632,6 +650,41 @@ namespace SailwindCoop.WorldServer
                     facts,
                     payload,
                     opId => ApplyBalanceDelta(playerId, currencyIndex, deltaAmount, opId));
+            }
+        }
+
+        public PlayerRecord EnsurePlayerCreated(Guid playerId, string name, string avatar, long nowUtcMs)
+        {
+            lock (_txLock)
+            {
+                if (_db.Players.TryGetValue(playerId, out PlayerRecord existing))
+                {
+                    if (!string.IsNullOrEmpty(name)) existing.Name = name;
+                    if (!string.IsNullOrEmpty(avatar)) existing.Avatar = avatar;
+                    return existing;
+                }
+
+                ulong nextOpId = Math.Max(_wal.LastOperationId, _db.LastOperationId) + 1;
+                byte[] facts = EncodeFacts(bw =>
+                {
+                    bw.Write((byte)10);
+                    bw.Write(playerId.ToByteArray());
+                    bw.Write(name ?? "");
+                    bw.Write(avatar ?? "");
+                });
+                _wal.Append(new WalRecord
+                {
+                    OperationId = nextOpId,
+                    OpKind = (ushort)WalOpKind.PlayerCreate,
+                    PlayerId = playerId,
+                    ClientRequestGuid = Guid.Empty,
+                    UtcMs = nowUtcMs,
+                    Facts = facts,
+                });
+
+                PlayerRecord created = _db.GetOrCreatePlayer(playerId, name, avatar);
+                AdvanceOp(nextOpId);
+                return created;
             }
         }
 
@@ -769,6 +822,15 @@ namespace SailwindCoop.WorldServer
                             int cur = br.ReadInt32();
                             int delta = br.ReadInt32();
                             ApplyBalanceDelta(pid, cur, delta, record.OperationId);
+                            break;
+                        }
+                        case 10:
+                        {
+                            Guid pid = new Guid(br.ReadBytes(16));
+                            string pName = br.ReadString();
+                            string pAvatar = br.ReadString();
+                            _db.GetOrCreatePlayer(pid, pName, pAvatar);
+                            AdvanceOp(record.OperationId);
                             break;
                         }
                     }
@@ -1006,8 +1068,10 @@ namespace SailwindCoop.WorldServer
                     contract.Completed = true;
                     if (_db.Players.TryGetValue(playerId, out PlayerRecord p))
                     {
-                        p.Currencies[contract.CurrencyIndex] += contract.TotalPrice;
-                        p.Reputation[contract.DestinationPortId % 8] += 10;
+                        if (contract.CurrencyIndex >= 0 && contract.CurrencyIndex < 4)
+                            p.Currencies[contract.CurrencyIndex] += contract.TotalPrice;
+                        int repIdx = ((contract.DestinationPortId % 8) + 8) % 8;
+                        p.Reputation[repIdx] += 10;
                     }
                     if (_db.Crews.TryGetValue(contract.CrewId, out CrewRecord crew))
                         crew.ActiveContracts.Remove(contractId);
@@ -1076,6 +1140,37 @@ namespace SailwindCoop.WorldServer
                     return port.BoatListings[i];
             }
             return null;
+        }
+
+        private uint PeekNextItemId()
+        {
+            uint candidate = _db.NextItemId == 0 ? 1u : _db.NextItemId;
+            while (_db.Items.ContainsKey(candidate) || candidate == 0) candidate++;
+            return candidate;
+        }
+
+        private uint[] PeekNextItemIds(int count)
+        {
+            var result = new uint[count];
+            uint candidate = _db.NextItemId == 0 ? 1u : _db.NextItemId;
+            for (int i = 0; i < count; i++)
+            {
+                while (_db.Items.ContainsKey(candidate) || candidate == 0) candidate++;
+                result[i] = candidate++;
+            }
+            return result;
+        }
+
+        private ushort PeekNextBoatIndex()
+        {
+            ushort candidate = _db.NextBoatIndex;
+            if (candidate == 0 || candidate == ushort.MaxValue) candidate = 1;
+            while (_db.VesselByBoatIndex.ContainsKey(candidate) || candidate == 0 || candidate == ushort.MaxValue)
+            {
+                candidate++;
+                if (candidate == 0 || candidate == ushort.MaxValue) candidate = 1;
+            }
+            return candidate;
         }
 
         private static byte[] EncodeFacts(Action<BinaryWriter> write)

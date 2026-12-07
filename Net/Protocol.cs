@@ -166,8 +166,8 @@ namespace SailwindCoop.Net
                 else if (pooledNpcBoat) ((NpcBoatStateMsg)msg).DeserializeInto(r);
                 else msg.Deserialize(r);
                 // LiteNetLib getters can read beyond the logical packet length when the
-                // pooled backing array is larger; do not accept those stale buffer bytes.
-                if (r.AvailableBytes < 0) throw new System.IO.InvalidDataException("Read past packet boundary");
+                // pooled backing array is larger; reject both underflow and unconsumed trailing bytes.
+                if (r.AvailableBytes != 0) throw new System.IO.InvalidDataException("Invalid packet payload boundary (remaining=" + r.AvailableBytes + ")");
             }
             catch (Exception e)
             {

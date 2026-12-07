@@ -175,7 +175,10 @@ namespace SailwindCoop.Runtime
         public bool AvatarTypingText => _avatarUI != null && _avatarUI.IsTypingText;
         public bool DebugTypingText => Plugin.Cfg != null && Plugin.Cfg.EnableDebugPanel.Value && _debugPanel != null && _debugPanel.IsTypingText;
         public bool MenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText;
-        internal bool PlayingCoop => (Net?.State == LinkState.Connected || Dedicated?.State == DedicatedClientState.Playing) && GameState.playing && !GameState.currentlyLoading;
+        internal bool IsDedicatedActive => Dedicated != null && Dedicated.IsActive;
+        internal bool IsDedicatedPlaying => Dedicated != null && Dedicated.State == DedicatedClientState.Playing;
+        internal bool IsMultiplayerConnected => (Net != null && Net.State == LinkState.Connected) || IsDedicatedPlaying;
+        internal bool PlayingCoop => (Net?.State == LinkState.Connected || IsDedicatedPlaying) && GameState.playing && !GameState.currentlyLoading;
         internal bool WorldGameplayPaused => PlayingCoop && (Pause?.Active == true || HostPause?.Frozen == true);
 
         public bool OverlayVisible
@@ -358,16 +361,17 @@ namespace SailwindCoop.Runtime
             Pause = new JoinPause();
             HostPause = new HostPauseSync(Net);
             Pause.Changed += () => Net.Broadcast(CaptureWorldPause(), LiteNetLib.DeliveryMethod.ReliableOrdered);
-            Dedicated = new DedicatedClientSession(Authority, Boats, CrestWater)
+            Dedicated = new DedicatedClientSession(Authority, Boats, CrestWater, Net.Clock)
             {
                 OnGameMessage = DispatchDedicatedMessage,
                 OnWorldLoadRequested = (slot, grant) => StartCoroutine(LoadDedicatedBootstrapWorld(slot, grant)),
-                OnDisconnected = reason =>
-                {
-                    if (!string.IsNullOrEmpty(reason)) Notice(reason);
-                    JoinFailure = reason ?? "";
-                    if (_menuUI != null) _menuUI.Visible = true;
-                },
+                OnDisconnected = HandleDedicatedDisconnected,
+            };
+            Dedicated.Bubbles.OnMemberDeparted = netId =>
+            {
+                Players?.RemoveRemote(netId);
+                Belts?.PlayerLeft(netId);
+                Voice?.OnPeerRemoved(netId);
             };
 
             // F3 — intercept the game's interaction layer so a client's clicks reach the host.
@@ -555,7 +559,7 @@ namespace SailwindCoop.Runtime
 
         private void FixedUpdate()
         {
-            if (Net.State == LinkState.Idle && Net.Role == Role.None) return;
+            if (!IsMultiplayerConnected) return;
             try { Interactions?.ApplyForces(Time.fixedDeltaTime); }
             catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Applying guest deck forces failed", e, ref _forceFailures); }
             try { ThrowingHooksCompat.HostFixedUpdate(); }
@@ -638,11 +642,16 @@ namespace SailwindCoop.Runtime
             if (VirtualCrewCompat.IsInstalled) steps.Add(new SyncStep("VirtualCrew.Tick", VirtualCrewCompat.Tick));
             // Сразу за Env: именно он держит последний известный timeScale хоста.
             steps.Add(new SyncStep("HostPause.Tick", () => HostPause.Tick(Env, Net.Role == Role.Host && Pause.Active)));
-            steps.Add(new SyncStep("CrestWater.TickHost", () => { if (Net.Role == Role.Host) CrestWater.TickHost(Net); }));
+            steps.Add(new SyncStep("CrestWater.TickHost", () =>
+            {
+                if (Net.Role == Role.Host) CrestWater.TickHost(Net);
+                else if (IsDedicatedPlaying && Authority != null && Authority.HasBubbleAssignment && Authority.IsBubbleLeader)
+                    CrestWater.TickHost(Net, (msg, m) => Dedicated?.Send(msg, m));
+            }));
             // Замер воды нужен только для WaterDump (Debug-панель) в активной сессии.
             steps.Add(new SyncStep("CrestWater.TickProbe", () =>
             {
-                if (Net.State != LinkState.Connected || !GameState.playing || !Plugin.Cfg.EnableDebugPanel.Value) return;
+                if (!IsMultiplayerConnected || !GameState.playing || !Plugin.Cfg.EnableDebugPanel.Value) return;
                 var t = Players.LocalBoat ?? Players.ResolveLocalPlayerBodyNow();
                 if (t != null) CrestWater.TickProbe(t.position);
             }));
@@ -913,7 +922,7 @@ namespace SailwindCoop.Runtime
         private bool EmoteWheelAllowed()
         {
             if (CoopKeybinds.SuppressGameplayInput) return false;
-            if (Net == null || Net.State != LinkState.Connected || Players == null) return false;
+            if (!IsMultiplayerConnected || Players == null) return false;
             if (!GameState.playing || GameState.currentlyLoading || GameState.inBed != null) return false;
             if (_menuUI != null && _menuUI.Visible) return false;
             return _emoteWheel.IsOpen || !GameState.inCursorMenu;
@@ -1022,6 +1031,7 @@ namespace SailwindCoop.Runtime
             SaveProfileAfterSession("quit");
             Voice?.Dispose();
             LanSearch.Stop();
+            Dedicated?.Stop("quit", failed: false);
             Net?.Stop();
             SteamLink.Shutdown();
         }

@@ -219,7 +219,9 @@ namespace SailwindCoop.Runtime
                 SteamFriendInfo friend = _friends[i];
                 GUILayout.BeginHorizontal(i % 2 == 0 ? _rowAlt : _row);
                 GUILayout.Label(friend.Name, _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true));
-                GUILayout.Label(!friend.Hosting ? "in game" : friend.SameVersion ? "hosting" : "hosting, other version",
+                GUILayout.Label(!friend.Hosting ? "in game"
+                    : friend.IsDedicated ? (friend.SameVersion ? "dedicated server" : "dedicated, other version")
+                    : (friend.SameVersion ? "hosting" : "hosting, other version"),
                                 friend.Hosting && friend.SameVersion ? _cellGood : _cell, GUILayout.Width(136f));
 #if !THUNDERSTORE
                 GUI.enabled = friend.Hosting && PatchHealth.Blocker == null && !_restartPending && !_coop.HasPendingWorldJoin;
@@ -228,8 +230,17 @@ namespace SailwindCoop.Runtime
 #endif
                 if (GUILayout.Button("Join", _smallButton, GUILayout.Width(KickColumn - 4f), GUILayout.Height(20f)))
                 {
-                    _steamJoinId = friend.Id.ToString();
-                    JoinSteamFromField();
+                    if (friend.IsDedicated && !string.IsNullOrEmpty(friend.DedicatedHost) && friend.DedicatedPort > 0)
+                    {
+                        ApplyPlayerName(_playerName);
+                        _coop.StartDedicatedClientSession(friend.DedicatedHost, friend.DedicatedPort);
+                        _status = "Joining dedicated server " + friend.DedicatedHost + ":" + friend.DedicatedPort;
+                    }
+                    else
+                    {
+                        _steamJoinId = friend.Id.ToString();
+                        JoinSteamFromField();
+                    }
                 }
                 GUI.enabled = true;
                 GUILayout.EndHorizontal();

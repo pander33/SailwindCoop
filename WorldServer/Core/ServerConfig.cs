@@ -257,6 +257,8 @@ namespace SailwindCoop.WorldServer
         public int ReceiptRetentionCount = 16384;
         public int ReceiptRetentionHours = 24;
         public string Passcode = "";
+        public string AdminToken = "";
+        public List<string> AdminIds = new List<string>();
         public List<string> WhitelistIds = new List<string>();
         public List<string> BlacklistIds = new List<string>();
 
@@ -287,6 +289,8 @@ namespace SailwindCoop.WorldServer
                 { "ReceiptRetentionCount", ReceiptRetentionCount },
                 { "ReceiptRetentionHours", ReceiptRetentionHours },
                 { "Passcode", Passcode ?? "" },
+                { "AdminToken", AdminToken ?? "" },
+                { "AdminIds", AdminIds ?? new List<string>() },
                 { "WhitelistIds", WhitelistIds ?? new List<string>() },
                 { "BlacklistIds", BlacklistIds ?? new List<string>() },
             };
@@ -320,6 +324,8 @@ namespace SailwindCoop.WorldServer
             cfg.ReceiptRetentionCount = SimpleJson.GetInt(map, "ReceiptRetentionCount", cfg.ReceiptRetentionCount);
             cfg.ReceiptRetentionHours = SimpleJson.GetInt(map, "ReceiptRetentionHours", cfg.ReceiptRetentionHours);
             cfg.Passcode = SimpleJson.GetString(map, "Passcode", cfg.Passcode);
+            cfg.AdminToken = SimpleJson.GetString(map, "AdminToken", cfg.AdminToken);
+            cfg.AdminIds = SimpleJson.GetStringList(map, "AdminIds");
             cfg.WhitelistIds = SimpleJson.GetStringList(map, "WhitelistIds");
             cfg.BlacklistIds = SimpleJson.GetStringList(map, "BlacklistIds");
             return cfg;
@@ -349,7 +355,7 @@ namespace SailwindCoop.WorldServer
         public void Save(string path)
         {
             byte[] bytes = Encoding.UTF8.GetBytes(ToJson());
-            AtomicSaveFile.Write(path, s => s.Write(bytes, 0, bytes.Length), preserveBackup: true);
+            AtomicSaveFile.Write(path, s => s.Write(bytes, 0, bytes.Length), preserveBackup: false);
         }
     }
 }

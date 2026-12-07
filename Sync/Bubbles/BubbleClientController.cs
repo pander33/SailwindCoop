@@ -4,6 +4,7 @@ using LiteNetLib;
 using LiteNetLib.Utils;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
+using SailwindCoop.WorldServer;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
@@ -19,8 +20,13 @@ namespace SailwindCoop.Sync
         private readonly CoopSessionContext _authority;
         private readonly BoatSync _boats;
         private readonly List<ushort> _simulatedBoats = new List<ushort>();
+        private readonly HashSet<ushort> _slavedBoats = new HashSet<ushort>();
+        private readonly Dictionary<ushort, float> _pendingHandoverReleaseAt = new Dictionary<ushort, float>();
+        private readonly Dictionary<ushort, Guid> _vesselIdsByBoat = new Dictionary<ushort, Guid>();
+        private readonly HashSet<uint> _currentMembers = new HashSet<uint>();
         private float _checkpointTimer;
 
+        public Action<uint> OnMemberDeparted;
         public uint CurrentEnvelopeSenderNetId { get; private set; }
         public long CheckpointsSent { get; private set; }
         public long EnvelopesAccepted { get; private set; }
@@ -30,6 +36,28 @@ namespace SailwindCoop.Sync
         {
             _authority = authority ?? throw new ArgumentNullException(nameof(authority));
             _boats = boats;
+        }
+
+        public void RegisterBootstrapVessels(JoinBootstrapData bootstrap)
+        {
+            if (bootstrap == null || bootstrap.Vessels == null) return;
+            for (int i = 0; i < bootstrap.Vessels.Count; i++)
+            {
+                VesselRecord vr = bootstrap.Vessels[i];
+                if (vr != null && vr.VesselId != Guid.Empty)
+                    _vesselIdsByBoat[vr.BoatIndex] = vr.VesselId;
+            }
+        }
+
+        public void RegisterPrewarmVessels(VesselManifestDto[] vessels)
+        {
+            if (vessels == null) return;
+            for (int i = 0; i < vessels.Length; i++)
+            {
+                VesselManifestDto v = vessels[i];
+                if (v != null && v.VesselId != Guid.Empty)
+                    _vesselIdsByBoat[v.BoatIndex] = v.VesselId;
+            }
         }
 
         public void OnBubbleAssign(BubbleAssignMsg msg, uint localNetId, bool isDedicatedClient)
@@ -45,16 +73,82 @@ namespace SailwindCoop.Sync
                 msg.SlavedBoatIndices,
                 isDedicatedClient);
 
+            var prevSimulated = _simulatedBoats.Count > 0 ? new List<ushort>(_simulatedBoats) : null;
             _simulatedBoats.Clear();
+            var nextSimulated = new HashSet<ushort>();
             if (msg.SimulatedBoatIndices != null)
             {
                 for (int i = 0; i < msg.SimulatedBoatIndices.Length; i++)
                 {
                     ushort boatIdx = msg.SimulatedBoatIndices[i];
                     _simulatedBoats.Add(boatIdx);
-                    _boats?.DisengageSlave(boatIdx);
+                    nextSimulated.Add(boatIdx);
+                    if (msg.Reason != BubbleAssignReason.Spawn && _slavedBoats.Contains(boatIdx))
+                    {
+                        // Wait for VesselHandoverSnapshot + BoatLocalItems unpack before dropping slave hold.
+                        if (!_pendingHandoverReleaseAt.ContainsKey(boatIdx))
+                            _pendingHandoverReleaseAt[boatIdx] = Time.unscaledTime;
+                    }
+                    else
+                    {
+                        _pendingHandoverReleaseAt.Remove(boatIdx);
+                        _boats?.DisengageSlave(boatIdx);
+                    }
                 }
             }
+
+            var nextSlaved = new HashSet<ushort>();
+            if (msg.SlavedBoatIndices != null)
+            {
+                for (int i = 0; i < msg.SlavedBoatIndices.Length; i++)
+                {
+                    nextSlaved.Add(msg.SlavedBoatIndices[i]);
+                    _pendingHandoverReleaseAt.Remove(msg.SlavedBoatIndices[i]);
+                }
+            }
+            foreach (ushort prevSlave in _slavedBoats)
+            {
+                if (!nextSimulated.Contains(prevSlave) && !nextSlaved.Contains(prevSlave))
+                {
+                    _pendingHandoverReleaseAt.Remove(prevSlave);
+                    _boats?.DisengageSlave(prevSlave);
+                }
+            }
+            if (prevSimulated != null)
+            {
+                for (int i = 0; i < prevSimulated.Count; i++)
+                {
+                    ushort prevSim = prevSimulated[i];
+                    if (!nextSimulated.Contains(prevSim) && !nextSlaved.Contains(prevSim))
+                    {
+                        _pendingHandoverReleaseAt.Remove(prevSim);
+                        _boats?.DisengageSlave(prevSim);
+                    }
+                }
+            }
+            _slavedBoats.Clear();
+            foreach (ushort s in nextSlaved) _slavedBoats.Add(s);
+
+            var nextMembers = new HashSet<uint>();
+            if (msg.MemberNetIds != null)
+            {
+                for (int i = 0; i < msg.MemberNetIds.Length; i++)
+                {
+                    if (msg.MemberNetIds[i] != 0u)
+                        nextMembers.Add(msg.MemberNetIds[i]);
+                }
+            }
+            if (_currentMembers.Count > 0 && OnMemberDeparted != null)
+            {
+                foreach (uint prevId in _currentMembers)
+                {
+                    if (prevId != localNetId && !nextMembers.Contains(prevId))
+                        OnMemberDeparted(prevId);
+                }
+            }
+            _currentMembers.Clear();
+            foreach (uint memberId in nextMembers)
+                _currentMembers.Add(memberId);
 
             Plugin.Logger?.LogInfo("[Bubble] Assign BubbleId=" + msg.BubbleId +
                 " Epoch=" + msg.BubbleEpoch +
@@ -107,6 +201,25 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt, long serverTick, Action<INetMessage, DeliveryMethod> sendReliable)
         {
+            if (_pendingHandoverReleaseAt.Count > 0)
+            {
+                float now = Time.unscaledTime;
+                List<ushort> releaseNow = null;
+                foreach (var kv in _pendingHandoverReleaseAt)
+                {
+                    if (now - kv.Value >= 3.5f)
+                        (releaseNow ?? (releaseNow = new List<ushort>())).Add(kv.Key);
+                }
+                if (releaseNow != null)
+                {
+                    for (int i = 0; i < releaseNow.Count; i++)
+                    {
+                        _pendingHandoverReleaseAt.Remove(releaseNow[i]);
+                        _boats?.DisengageSlave(releaseNow[i]);
+                    }
+                }
+            }
+
             if (sendReliable == null || !_authority.HasBubbleAssignment || !_authority.IsBubbleLeader)
                 return;
 
@@ -116,6 +229,8 @@ namespace SailwindCoop.Sync
 
             SendCheckpointNow(serverTick, sendReliable);
         }
+
+        internal void NotifyHandoverPromoted(ushort boatIndex) => _pendingHandoverReleaseAt.Remove(boatIndex);
 
         public void SendCheckpointNow(long serverTick, Action<INetMessage, DeliveryMethod> sendReliable)
         {
@@ -131,9 +246,10 @@ namespace SailwindCoop.Sync
                 Transform boat = _boats != null ? _boats.GetBoatByIndex(idx) : BoatLocator.FindByIndex(idx);
                 if (boat == null) continue;
 
-                VesselCheckpointDto dto = CaptureVesselCheckpoint(idx, boat, _boats);
+                _vesselIdsByBoat.TryGetValue(idx, out Guid vesselId);
+                VesselCheckpointDto dto = CaptureVesselCheckpoint(idx, boat, _boats, vesselId);
                 vessels.Add(dto);
-                CaptureSettledItems(boat, settledItems);
+                CaptureSettledItems(boat, vesselId, settledItems);
             }
 
             if (vessels.Count == 0 && settledItems.Count == 0) return;
@@ -150,7 +266,7 @@ namespace SailwindCoop.Sync
             CheckpointsSent++;
         }
 
-        internal static VesselCheckpointDto CaptureVesselCheckpoint(ushort boatIndex, Transform boat, BoatSync boatSync)
+        internal static VesselCheckpointDto CaptureVesselCheckpoint(ushort boatIndex, Transform boat, BoatSync boatSync, Guid vesselId = default)
         {
             Vector3 realPos = CoordSpace.LocalToReal(boat.position);
             Quaternion rot = boat.rotation;
@@ -169,7 +285,7 @@ namespace SailwindCoop.Sync
 
             return new VesselCheckpointDto
             {
-                VesselId = Guid.Empty,
+                VesselId = vesselId,
                 BoatIndex = boatIndex,
                 Generation = BoatGenerationBook.Session.Get(boatIndex),
                 RealPos = realPos,
@@ -230,6 +346,7 @@ namespace SailwindCoop.Sync
             float[] ropeLengths,
             float rudderInput,
             bool wheelLocked,
+            AnchorSnapshotDto anchor,
             BoatDamageDto damage)
         {
             if (boat == null) return;
@@ -251,6 +368,24 @@ namespace SailwindCoop.Sync
             if (wheel != null)
                 ControlsSync.ApplyWheelDirect(wheel, rudderInput, wheelLocked);
 
+            if (anchor != null)
+            {
+                RopeControllerAnchor anchorRope = boat.GetComponentInChildren<RopeControllerAnchor>(true);
+                if (anchorRope != null)
+                {
+                    anchorRope.currentLength = anchor.CurrentLength;
+                    anchorRope.changed = true;
+                }
+                Anchor anc = anchorRope != null && anchorRope.joint != null
+                    ? anchorRope.joint.GetComponent<Anchor>()
+                    : boat.GetComponentInChildren<Anchor>(true);
+                if (anc != null)
+                {
+                    Rigidbody ancRb = anc.GetComponent<Rigidbody>();
+                    if (ancRb != null) ancRb.isKinematic = anchor.Set;
+                }
+            }
+
             BoatDamage dmg = boat.GetComponentInParent<BoatDamage>() ?? boat.GetComponentInChildren<BoatDamage>(true);
             if (dmg != null && damage != null)
             {
@@ -260,7 +395,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void CaptureSettledItems(Transform boat, List<SettledItemPoseDto> dest)
+        private static void CaptureSettledItems(Transform boat, Guid vesselId, List<SettledItemPoseDto> dest)
         {
             SaveablePrefab[] prefabs = boat.GetComponentsInChildren<SaveablePrefab>(true);
             if (prefabs == null) return;
@@ -274,7 +409,7 @@ namespace SailwindCoop.Sync
                 dest.Add(new SettledItemPoseDto
                 {
                     ItemId = (uint)data.instanceId,
-                    VesselId = Guid.Empty,
+                    VesselId = vesselId,
                     LocalPos = data.position,
                     LocalRot = data.rotation,
                     Nailed = data.isNailed,
@@ -288,6 +423,10 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             _simulatedBoats.Clear();
+            _slavedBoats.Clear();
+            _pendingHandoverReleaseAt.Clear();
+            _vesselIdsByBoat.Clear();
+            _currentMembers.Clear();
             _checkpointTimer = 0f;
             CurrentEnvelopeSenderNetId = 0u;
         }

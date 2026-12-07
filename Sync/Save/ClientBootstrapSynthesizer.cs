@@ -75,14 +75,12 @@ namespace SailwindCoop.Sync
             {
                 _cachedTemplateBytes = cached;
                 Plugin.Logger?.LogInfo("[Bootstrap] Template cache hit: " + _expectedTemplateSha);
-                if (!string.Equals(sentCachedSha, _expectedTemplateSha, StringComparison.OrdinalIgnoreCase))
+                // Always signal cache-hit readiness over FileTransferChannel so Channel 0 ack precedes Channel 2 bootstrap.
+                send(new TemplateRequestMsg
                 {
-                    send(new TemplateRequestMsg
-                    {
-                        TemplateSha256 = _expectedTemplateSha,
-                        ResumeChunkIndex = -1,
-                    }, DeliveryMethod.ReliableOrdered);
-                }
+                    TemplateSha256 = _expectedTemplateSha,
+                    ResumeChunkIndex = -1,
+                }, DeliveryMethod.ReliableOrdered);
                 return;
             }
 
@@ -198,6 +196,7 @@ namespace SailwindCoop.Sync
             if (_bootstrapChunks.Count < _bootstrapChunkCount || _bootstrapTotalBytes <= 0)
             {
                 LastError = "Incomplete bootstrap chunks";
+                SendBootstrapFailure(send);
                 return false;
             }
 
@@ -208,6 +207,7 @@ namespace SailwindCoop.Sync
                 if (!_bootstrapChunks.TryGetValue(i, out byte[] chunk) || offset + chunk.Length > packed.Length)
                 {
                     LastError = "Invalid bootstrap chunk #" + i;
+                    SendBootstrapFailure(send);
                     return false;
                 }
                 Buffer.BlockCopy(chunk, 0, packed, offset, chunk.Length);
@@ -215,29 +215,66 @@ namespace SailwindCoop.Sync
             }
             _bootstrapChunks.Clear();
 
-            byte[] raw = packed.Length < _bootstrapRawBytes
-                ? SaveCompression.Unpack(packed, _bootstrapRawBytes)
-                : packed;
+            byte[] raw;
+            try
+            {
+                raw = packed.Length < _bootstrapRawBytes
+                    ? SaveCompression.Unpack(packed, _bootstrapRawBytes)
+                    : packed;
+            }
+            catch (Exception e)
+            {
+                LastError = "Bootstrap decompression failed: " + e.Message;
+                SendBootstrapFailure(send);
+                return false;
+            }
 
             if (Crc32.Compute(raw) != _bootstrapCrc32)
             {
                 LastError = "Bootstrap CRC-32 mismatch";
+                SendBootstrapFailure(send);
                 return false;
             }
 
-            JoinBootstrapData decoded = JoinBootstrapCodec.Decode(raw);
-            LastBootstrap = decoded;
-
-            byte[] synthesized = SynthesizeSaveBytes(_cachedTemplateBytes, decoded);
+            JoinBootstrapData decoded;
             try
             {
-                int slot = CoopSettingsLogic.ClampSaveSlot(coopSlot);
-                string slotPath = SaveSlots.GetSlotSavePath(slot);
-                AtomicSaveFile.Write(slotPath, s => s.Write(synthesized, 0, synthesized.Length));
+                decoded = JoinBootstrapCodec.Decode(raw);
             }
             catch (Exception e)
             {
-                Plugin.Logger?.LogWarning("[Bootstrap] Slot staging skipped (non-game test or IO error): " + e.Message);
+                LastError = "Bootstrap decode failed: " + e.Message;
+                SendBootstrapFailure(send);
+                return false;
+            }
+            LastBootstrap = decoded;
+
+            byte[] synthesized = SynthesizeSaveBytes(_cachedTemplateBytes, decoded);
+            bool unityAvailable = false;
+            try
+            {
+                unityAvailable = !string.IsNullOrEmpty(UnityEngine.Application.persistentDataPath);
+            }
+            catch
+            {
+                unityAvailable = false;
+            }
+
+            if (unityAvailable)
+            {
+                try
+                {
+                    int slot = CoopSettingsLogic.ClampSaveSlot(coopSlot);
+                    string slotPath = SaveSlots.GetSlotSavePath(slot);
+                    AtomicSaveFile.Write(slotPath, s => s.Write(synthesized, 0, synthesized.Length));
+                }
+                catch (Exception e)
+                {
+                    LastError = "Failed to stage dedicated world slot: " + e.Message;
+                    Plugin.Logger?.LogError("[Bootstrap] " + LastError);
+                    SendBootstrapFailure(send);
+                    return false;
+                }
             }
 
             AppliedBaselineTick = _bootstrapBaselineTick;
@@ -251,6 +288,17 @@ namespace SailwindCoop.Sync
                 Error = "",
             }, DeliveryMethod.ReliableOrdered);
             return true;
+        }
+
+        private void SendBootstrapFailure(Action<INetMessage, DeliveryMethod> send)
+        {
+            send?.Invoke(new ClientBootstrapReadyMsg
+            {
+                SessionId = _bootstrapSessionId,
+                AppliedBaselineTick = 0L,
+                SceneLoadOk = false,
+                Error = LastError ?? "Bootstrap failed",
+            }, DeliveryMethod.ReliableOrdered);
         }
 
         public static SaveContainer SynthesizeSaveContainer(byte[] templateBytes, JoinBootstrapData bootstrap)
@@ -276,11 +324,31 @@ namespace SailwindCoop.Sync
             var vesselSceneMap = new Dictionary<Guid, int>();
             if (container.savedObjects != null)
             {
-                for (int i = 0; i < bootstrap.Vessels.Count && i < container.savedObjects.Count; i++)
+                var objsBySceneIndex = new Dictionary<int, List<SaveObjectData>>();
+                var usedObjs = new HashSet<SaveObjectData>();
+                for (int i = 0; i < container.savedObjects.Count; i++)
+                {
+                    SaveObjectData existingObj = container.savedObjects[i];
+                    if (existingObj == null || existingObj.sceneIndex < 0) continue;
+                    if (!objsBySceneIndex.TryGetValue(existingObj.sceneIndex, out List<SaveObjectData> bucket))
+                    {
+                        bucket = new List<SaveObjectData>();
+                        objsBySceneIndex[existingObj.sceneIndex] = bucket;
+                    }
+                    bucket.Add(existingObj);
+                }
+
+                for (int i = 0; i < bootstrap.Vessels.Count; i++)
                 {
                     VesselRecord vr = bootstrap.Vessels[i];
-                    SaveObjectData obj = container.savedObjects[i];
+                    SaveObjectData obj = null;
+                    if (vr.PrefabIndex >= 0)
+                        obj = TakeUnusedObject(objsBySceneIndex, vr.PrefabIndex, usedObjs);
+                    if (obj == null && vr.BoatIndex > 0)
+                        obj = TakeUnusedObject(objsBySceneIndex, vr.BoatIndex, usedObjs);
                     if (obj == null) continue;
+
+                    usedObjs.Add(obj);
                     obj.position = vr.RealPos;
                     obj.rotation = vr.Rot;
                     vesselSceneMap[vr.VesselId] = obj.sceneIndex;
@@ -323,6 +391,19 @@ namespace SailwindCoop.Sync
                 new BinaryFormatter().Serialize(ms, container);
                 return ms.ToArray();
             }
+        }
+
+        private static SaveObjectData TakeUnusedObject(Dictionary<int, List<SaveObjectData>> byScene, int sceneKey, HashSet<SaveObjectData> usedObjs)
+        {
+            if (!byScene.TryGetValue(sceneKey, out List<SaveObjectData> bucket))
+                return null;
+            for (int i = 0; i < bucket.Count; i++)
+            {
+                SaveObjectData candidate = bucket[i];
+                if (!usedObjs.Contains(candidate))
+                    return candidate;
+            }
+            return null;
         }
 
         internal static SaveContainer DeserializeOrCreateTemplate(byte[] templateBytes)

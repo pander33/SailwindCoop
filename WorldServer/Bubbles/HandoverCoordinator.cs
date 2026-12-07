@@ -64,7 +64,14 @@ namespace SailwindCoop.WorldServer
             long nowMs)
         {
             if (_activeByBoat.TryGetValue(boatIndex, out PendingHandover prev))
+            {
+                if (prev.OldLeaderNetId != 0u && prev.OldLeaderNetId != newLeaderNetId)
+                {
+                    if (prev.OldLeaderNetId != oldLeaderNetId && prev.Stage == HandoverStage.FreezeSent)
+                        oldLeaderNetId = prev.OldLeaderNetId;
+                }
                 _activeById.Remove(prev.HandoverId);
+            }
 
             uint id = _nextHandoverId++;
             if (_nextHandoverId == 0) _nextHandoverId = 1;
@@ -106,6 +113,7 @@ namespace SailwindCoop.WorldServer
             forwardMsg = null;
             if (snapshot == null) return false;
             if (!_activeById.TryGetValue(snapshot.HandoverId, out PendingHandover pending)) return false;
+            if (pending.Stage != HandoverStage.FreezeSent) return false;
             if (pending.OldLeaderNetId != senderNetId || pending.NewEpoch != snapshot.NewEpoch) return false;
             if (pending.BoatIndex != snapshot.BoatIndex) return false;
 
@@ -140,10 +148,15 @@ namespace SailwindCoop.WorldServer
             if (handoverTimeoutMs <= 0) handoverTimeoutMs = 1500;
 
             var due = new List<PendingHandover>();
+            var staleCommit = new List<PendingHandover>();
             foreach (var h in _activeById.Values)
             {
                 if (h.Stage == HandoverStage.FreezeSent && nowMs - h.StartedAtMs >= handoverTimeoutMs)
                     due.Add(h);
+                else if ((h.Stage == HandoverStage.SnapshotForwarded || h.Stage == HandoverStage.FailedOver) &&
+                         h.SnapshotAtMs > 0 &&
+                         nowMs - h.SnapshotAtMs >= (long)handoverTimeoutMs * 2L)
+                    staleCommit.Add(h);
             }
 
             for (int i = 0; i < due.Count; i++)
@@ -153,6 +166,12 @@ namespace SailwindCoop.WorldServer
                 h.SnapshotAtMs = nowMs;
                 VesselHandoverSnapshotMsg snap = SynthesizeFromDatabase(h, db);
                 synthesized.Add(new KeyValuePair<uint, VesselHandoverSnapshotMsg>(h.NewLeaderNetId, snap));
+            }
+            for (int i = 0; i < staleCommit.Count; i++)
+            {
+                PendingHandover h = staleCommit[i];
+                _activeById.Remove(h.HandoverId);
+                _activeByBoat.Remove(h.BoatIndex);
             }
             return synthesized;
         }
@@ -184,6 +203,14 @@ namespace SailwindCoop.WorldServer
                         continue;
                     }
                     h.NewLeaderNetId = replacement;
+                    if (h.Stage == HandoverStage.SnapshotForwarded || h.Stage == HandoverStage.FailedOver)
+                    {
+                        h.Stage = HandoverStage.FailedOver;
+                        h.SnapshotAtMs = nowMs;
+                        VesselHandoverSnapshotMsg snap = SynthesizeFromDatabase(h, db);
+                        synthesized.Add(new KeyValuePair<uint, VesselHandoverSnapshotMsg>(h.NewLeaderNetId, snap));
+                        continue;
+                    }
                 }
 
                 if (h.OldLeaderNetId == lostLeaderNetId && h.Stage == HandoverStage.FreezeSent)

@@ -978,8 +978,15 @@ namespace SailwindCoop.Runtime
             }
             if (GUILayout.Button("Technical details (show)", _ghostButton, GUILayout.Height(24f))) _technicalSettingsOpen = !_technicalSettingsOpen;
             if (_viewAdvanced)
-                GUILayout.Label("State: " + _net.State + "    Transport: " + (_net.OverSteam ? "Steam" : "LAN") +
-                                "    Host: " + _net.HostLabel + "    Detail: " + _net.LastDisconnectReason, _muted);
+            {
+                bool isDedFail = _coop.Dedicated != null && _coop.Dedicated.State == DedicatedClientState.Failed;
+                string diagState = isDedFail ? ("Dedicated:" + _coop.Dedicated.State) : _net.State.ToString();
+                string diagTransport = isDedFail ? "Dedicated UDP" : (_net.OverSteam ? "Steam" : "LAN");
+                string diagHost = isDedFail ? _coop.JoinDestination : _net.HostLabel;
+                string diagDetail = isDedFail ? (_coop.Dedicated.LastError ?? "") : _net.LastDisconnectReason;
+                GUILayout.Label("State: " + diagState + "    Transport: " + diagTransport +
+                                "    Host: " + diagHost + "    Detail: " + diagDetail, _muted);
+            }
         }
 
         private void DrawAutoReconnect()
@@ -1067,6 +1074,9 @@ namespace SailwindCoop.Runtime
 
         private GUIStyle StatePill()
         {
+            if (_viewDedicatedPlaying) return _pillGood;
+            if (_viewDedicatedActive) return _pillBusy;
+            if (_coop.Dedicated != null && _coop.Dedicated.State == DedicatedClientState.Failed) return _pillBad;
             switch (_net.State)
             {
                 case LinkState.Connected: return _pillGood;

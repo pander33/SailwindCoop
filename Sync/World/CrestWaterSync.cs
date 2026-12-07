@@ -211,9 +211,21 @@ namespace SailwindCoop.Sync
             _provider._deltaTime = step;
         }
 
+        private void ResetRemoteAtmosphere()
+        {
+            _directionSeeded = false;
+            _haveHostTime = false;
+            _hostTimeScale = 1f;
+            _slewError = 0f;
+            _haveHostInputs = false;
+            _hostDistanceToLand = 0f;
+            _hostEyesClosed = false;
+        }
+
         /// <summary>Вернуть Crest его собственное время. Безопасно вызывать повторно.</summary>
         public void Remove()
         {
+            ResetRemoteAtmosphere();
             if (!_installed) return;
             _installed = false;
             try
@@ -421,10 +433,10 @@ namespace SailwindCoop.Sync
             catch { return null; }
         }
 
-        /// <summary>Хост, раз в кадр: переотправить фазы, если пора.</summary>
-        public void TickHost(Net.CoopNet net)
+        /// <summary>Хост / BubbleLeader, раз в кадр: переотправить фазы, если пора.</summary>
+        public void TickHost(Net.CoopNet net, Action<Net.INetMessage, LiteNetLib.DeliveryMethod> sendOverride = null)
         {
-            if (net == null || net.State != Net.LinkState.Connected) return;
+            if (sendOverride == null && (net == null || net.State != Net.LinkState.Connected)) return;
             if (Time.unscaledTime - _phaseSendStamp < PhaseResendSec) return;
             var updater = Updater();
             if (updater == null) return;
@@ -436,7 +448,10 @@ namespace SailwindCoop.Sync
                 var msg = new Net.WavePhasesMsg { Sets = new float[sets.Length][] };
                 for (int i = 0; i < sets.Length; i++)
                     msg.Sets[i] = sets[i] != null ? sets[i]._phases : null;
-                net.Broadcast(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                if (sendOverride != null)
+                    sendOverride(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                else
+                    net.Broadcast(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e)
             {
@@ -548,13 +563,11 @@ namespace SailwindCoop.Sync
                 _provider = null;
             }
             _updater = null;
-            _directionSeeded = false;
             _wavesFailed = false;
             _failed = false;
-            _haveHostTime = false;
-            _hostTimeScale = 1f;
-            _slewError = 0f;
-            _haveHostInputs = false;
+            ResetRemoteAtmosphere();
+            PhasesApplied = false;
+            _phaseSendStamp = float.NegativeInfinity;
             for (int i = 0; i < 9; i++) { _probeValid[i] = false; _probeHeights[i] = 0f; }
         }
 

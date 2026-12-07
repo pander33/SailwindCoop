@@ -19,8 +19,16 @@ namespace SailwindCoop.Sync
             public Quaternion Rot;
             public Vector3 RealVel;
             public float RecvUnscaledTime;
+            public Transform TargetTransform;
+            public Rigidbody Rb;
+            public bool TookPhysics;
+            public bool PrevKinematic;
+            public RigidbodyInterpolation PrevInterp;
+            public Behaviour PhysSwitcher;
+            public bool PrevSwitcherEnabled;
         }
 
+        private static System.Type _physSwitcherType;
         private readonly IAuthorityContext _authority;
         private readonly Dictionary<ushort, FarEntry> _entries = new Dictionary<ushort, FarEntry>();
         private readonly List<ushort> _stale = new List<ushort>();
@@ -32,12 +40,27 @@ namespace SailwindCoop.Sync
 
         public int ActiveCount => _entries.Count;
 
+        public bool DrivesBody(Transform body)
+        {
+            if (body == null || _entries.Count == 0) return false;
+            foreach (var entry in _entries.Values)
+            {
+                if (entry.TargetTransform == body || (entry.Rb != null && entry.Rb.transform == body))
+                    return true;
+            }
+            return false;
+        }
+
         public void OnFarBoatState(FarBoatStateMsg msg)
         {
             if (msg == null) return;
             if (_authority != null && (_authority.SimulatesBoat(msg.BoatIndex) || _authority.DrivesRemoteBoat(msg.BoatIndex)))
             {
-                _entries.Remove(msg.BoatIndex);
+                if (_entries.TryGetValue(msg.BoatIndex, out FarEntry existing))
+                {
+                    RestorePhysics(existing);
+                    _entries.Remove(msg.BoatIndex);
+                }
                 return;
             }
 
@@ -75,27 +98,85 @@ namespace SailwindCoop.Sync
                 Transform boat = BoatLocator.FindByIndex(entry.BoatIndex);
                 if (boat == null) continue;
 
-                Rigidbody rb = boat.GetComponent<Rigidbody>() ?? boat.GetComponentInParent<Rigidbody>();
-                if (rb != null && !rb.isKinematic)
+                Rigidbody rb = FindBody(boat);
+                if (!entry.TookPhysics && rb != null)
+                {
+                    entry.Rb = rb;
+                    entry.PrevKinematic = rb.isKinematic;
+                    entry.PrevInterp = rb.interpolation;
+                    entry.PhysSwitcher = FindSwitcher(rb, boat);
+                    if (entry.PhysSwitcher != null)
+                    {
+                        entry.PrevSwitcherEnabled = entry.PhysSwitcher.enabled;
+                        entry.PhysSwitcher.enabled = false;
+                    }
                     rb.isKinematic = true;
+                    rb.interpolation = RigidbodyInterpolation.None;
+                    entry.TookPhysics = true;
+                }
 
                 float age = Mathf.Clamp(now - entry.RecvUnscaledTime, 0f, 1.5f);
                 Vector3 localPos = CoordSpace.RealToLocal(entry.RealPos + entry.RealVel * age);
                 Transform target = rb != null ? rb.transform : boat;
+                entry.TargetTransform = target;
                 target.SetPositionAndRotation(
                     Vector3.Lerp(target.position, localPos, Mathf.Clamp01(dt * 6f)),
                     Quaternion.Slerp(target.rotation, entry.Rot, Mathf.Clamp01(dt * 6f)));
             }
 
             for (int i = 0; i < _stale.Count; i++)
-                _entries.Remove(_stale[i]);
+            {
+                if (_entries.TryGetValue(_stale[i], out FarEntry gone))
+                {
+                    RestorePhysics(gone);
+                    _entries.Remove(_stale[i]);
+                }
+            }
             _stale.Clear();
         }
 
         public void Clear()
         {
+            foreach (var entry in _entries.Values)
+                RestorePhysics(entry);
             _entries.Clear();
             _stale.Clear();
+        }
+
+        private static void RestorePhysics(FarEntry entry)
+        {
+            if (entry == null || !entry.TookPhysics) return;
+            entry.TookPhysics = false;
+            if (entry.Rb != null)
+            {
+                entry.Rb.isKinematic = entry.PrevKinematic;
+                entry.Rb.interpolation = entry.PrevInterp;
+            }
+            if (entry.PhysSwitcher != null)
+                entry.PhysSwitcher.enabled = entry.PrevSwitcherEnabled;
+            entry.Rb = null;
+            entry.PhysSwitcher = null;
+            entry.TargetTransform = null;
+        }
+
+        private static Rigidbody FindBody(Transform hull)
+        {
+            for (Transform t = hull; t != null; t = t.parent)
+            {
+                Rigidbody rb = t.GetComponent<Rigidbody>();
+                if (rb != null) return rb;
+            }
+            return null;
+        }
+
+        private static Behaviour FindSwitcher(Rigidbody rb, Transform boat)
+        {
+            if (_physSwitcherType == null)
+                _physSwitcherType = System.Type.GetType("BoatPhysicsSwitcher, Assembly-CSharp");
+            if (_physSwitcherType == null) return null;
+            Component found = rb != null ? rb.GetComponent(_physSwitcherType) : null;
+            if (found == null && boat != null) found = boat.GetComponentInChildren(_physSwitcherType, true);
+            return found as Behaviour;
         }
     }
 }

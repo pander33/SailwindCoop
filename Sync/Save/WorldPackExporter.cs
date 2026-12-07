@@ -58,11 +58,41 @@ namespace SailwindCoop.Sync
             var boatByScene = new Dictionary<int, Guid>();
             if (source.savedObjects != null)
             {
+                var reservedBoatIndices = new HashSet<ushort>();
+                // Pass 1: reserve explicit positive scene indices so fallback allocations cannot collide.
+                for (int i = 0; i < source.savedObjects.Count; i++)
+                {
+                    SaveObjectData obj = source.savedObjects[i];
+                    if (obj != null && obj.sceneIndex > 0 && obj.sceneIndex < ushort.MaxValue)
+                        reservedBoatIndices.Add((ushort)obj.sceneIndex);
+                }
+
+                var assignedDirect = new HashSet<ushort>();
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
                     SaveObjectData obj = source.savedObjects[i];
                     if (obj == null) continue;
-                    ushort boatIdx = db.AllocateBoatIndex();
+
+                    ushort boatIdx;
+                    if (obj.sceneIndex > 0 && obj.sceneIndex < ushort.MaxValue && assignedDirect.Add((ushort)obj.sceneIndex))
+                    {
+                        boatIdx = (ushort)obj.sceneIndex;
+                    }
+                    else
+                    {
+                        int attempts = 0;
+                        do
+                        {
+                            if (++attempts > ushort.MaxValue)
+                                throw new InvalidOperationException("Exhausted boat indices while exporting save world.");
+                            boatIdx = db.AllocateBoatIndex();
+                        }
+                        while (reservedBoatIndices.Contains(boatIdx) || db.VesselByBoatIndex.ContainsKey(boatIdx));
+                        reservedBoatIndices.Add(boatIdx);
+                    }
+
+                    if (boatIdx >= db.NextBoatIndex)
+                        db.NextBoatIndex = (ushort)Math.Min(ushort.MaxValue - 1, boatIdx + 1);
                     var vessel = new VesselRecord
                     {
                         VesselId = Guid.NewGuid(),
@@ -75,7 +105,8 @@ namespace SailwindCoop.Sync
                     };
                     db.Vessels[vessel.VesselId] = vessel;
                     db.VesselByBoatIndex[boatIdx] = vessel.VesselId;
-                    boatByScene[obj.sceneIndex] = vessel.VesselId;
+                    if (!boatByScene.ContainsKey(obj.sceneIndex))
+                        boatByScene[obj.sceneIndex] = vessel.VesselId;
                 }
             }
 
@@ -117,7 +148,7 @@ namespace SailwindCoop.Sync
             using (var cp = new CheckpointWriter(targetWorldDir))
             {
                 cp.AcquireWorldLock();
-                cp.EnsureTemplate(neutralTemplate);
+                cp.EnsureTemplate(neutralTemplate, overwrite: true);
                 return cp.WriteCheckpoint(db.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
             }
         }
@@ -153,7 +184,7 @@ namespace SailwindCoop.Sync
                 byte[] bootstrapRaw = db.BuildJoinBootstrapRaw(firstPlayer, db.ServerTick);
                 JoinBootstrapData bootstrap = JoinBootstrapCodec.Decode(bootstrapRaw);
                 byte[] saveBytes = ClientBootstrapSynthesizer.SynthesizeSaveBytes(cp.TemplateBytes, bootstrap);
-                AtomicSaveFile.Write(outputSavePath, s => s.Write(saveBytes, 0, saveBytes.Length), preserveBackup: true);
+                AtomicSaveFile.Write(outputSavePath, s => s.Write(saveBytes, 0, saveBytes.Length), preserveBackup: false);
             }
         }
 

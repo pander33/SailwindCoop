@@ -92,6 +92,23 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        private static bool IsPeerPersonalBroadcast(MsgType type)
+        {
+            switch (type)
+            {
+                case MsgType.PlayerState:
+                case MsgType.RodState:
+                case MsgType.BeltState:
+                case MsgType.CrewNote:
+                case MsgType.PlayerSound:
+                case MsgType.ChartCursor:
+                case MsgType.ThrowingHookPull:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         public int RelayBubbleBroadcast(
             PeerEndpointInfo sender,
             ActiveBubble bubble,
@@ -101,22 +118,17 @@ namespace SailwindCoop.WorldServer
             DeliveryMethod method)
         {
             if (sender == null || bubble == null || peersByNetId == null ||
-                sender.BubbleId == 0 || sender.BubbleId != bubble.BubbleId ||
-                bubble.LeaderNetId != sender.NetId)
+                sender.BubbleId == 0 || sender.BubbleId != bubble.BubbleId)
+            {
+                DroppedInvalidAuthority++;
+                return 0;
+            }
+
+            if (bubble.LeaderNetId != sender.NetId && !IsPeerPersonalBroadcast(msgType))
             {
                 // Non-leaders or stale peers cannot inject authoritative BubbleMembers state.
-                if (msgType == MsgType.BoatState || msgType == MsgType.ControlState ||
-                    msgType == MsgType.AnchorState || msgType == MsgType.MooringState ||
-                    msgType == MsgType.BoatDamageState || msgType == MsgType.NpcBoatState)
-                {
-                    DroppedInvalidAuthority++;
-                    return 0;
-                }
-                if (bubble == null || sender == null || sender.BubbleId == 0 || sender.BubbleId != bubble.BubbleId)
-                {
-                    DroppedInvalidAuthority++;
-                    return 0;
-                }
+                DroppedInvalidAuthority++;
+                return 0;
             }
 
             byte channel = PeerExt.ChannelFor(msgType);
@@ -230,6 +242,7 @@ namespace SailwindCoop.WorldServer
         private readonly NetManager _net;
         private readonly Dictionary<uint, NetPeer> _peersById = new Dictionary<uint, NetPeer>();
         private readonly Dictionary<int, uint> _peerIdsByLiteId = new Dictionary<int, uint>();
+        private readonly Dictionary<int, long> _pendingAcceptTicks = new Dictionary<int, long>();
         private uint _nextSessionId = 1;
         private bool _disposed;
 
@@ -278,12 +291,11 @@ namespace SailwindCoop.WorldServer
 
         public void SendToPeer(uint peerSessionId, byte channel, DeliveryMethod method, INetMessage msg)
         {
-            if (!_peersById.TryGetValue(peerSessionId, out NetPeer peer)) return;
+            if (msg == null || !_peersById.TryGetValue(peerSessionId, out NetPeer peer)) return;
             var w = new NetDataWriter();
             w.Put((byte)msg.Type);
             msg.Serialize(w);
-            byte resolvedChannel = channel < PeerExt.ChannelCount ? channel : PeerExt.ChannelFor(msg.Type);
-            peer.Send(w, resolvedChannel, method);
+            SendChecked(peer, w, msg.Type, channel, method);
         }
 
         public void SendRawEnvelope(
@@ -296,6 +308,7 @@ namespace SailwindCoop.WorldServer
             MsgType innerType,
             ArraySegment<byte> innerPayload)
         {
+            if (innerPayload.Count < 0 || innerPayload.Count > BubbleWire.MaxEnvelopeBytes) return;
             if (!_peersById.TryGetValue(peerSessionId, out NetPeer peer)) return;
             var w = new NetDataWriter();
             w.Put((byte)MsgType.RelayStampedEnvelope);
@@ -306,8 +319,7 @@ namespace SailwindCoop.WorldServer
             w.Put(innerPayload.Count);
             if (innerPayload.Count > 0 && innerPayload.Array != null)
                 w.Put(innerPayload.Array, innerPayload.Offset, innerPayload.Count);
-            byte resolvedChannel = channel < PeerExt.ChannelCount ? channel : PeerExt.InteractiveChannel;
-            peer.Send(w, resolvedChannel, method);
+            SendChecked(peer, w, MsgType.RelayStampedEnvelope, channel, method);
         }
 
         public void SendRawDirect(
@@ -317,13 +329,34 @@ namespace SailwindCoop.WorldServer
             MsgType msgType,
             ArraySegment<byte> payload)
         {
+            if (payload.Count < 0 || payload.Count > BubbleWire.MaxEnvelopeBytes) return;
             if (!_peersById.TryGetValue(peerSessionId, out NetPeer peer)) return;
             var w = new NetDataWriter();
             w.Put((byte)msgType);
             if (payload.Count > 0 && payload.Array != null)
                 w.Put(payload.Array, payload.Offset, payload.Count);
-            byte resolvedChannel = channel < PeerExt.ChannelCount ? channel : PeerExt.ChannelFor(msgType);
-            peer.Send(w, resolvedChannel, method);
+            SendChecked(peer, w, msgType, channel, method);
+        }
+
+        private static void SendChecked(NetPeer peer, NetDataWriter writer, MsgType msgType, byte preferredChannel, DeliveryMethod method)
+        {
+            if (peer == null || peer.ConnectionState != ConnectionState.Connected || writer == null) return;
+            if (writer.Length > BubbleWire.MaxEnvelopeBytes) return;
+            try
+            {
+                int maxSingle = peer.GetMaxSinglePacketSize(DeliveryMethod.Unreliable);
+                if (msgType == MsgType.VoiceData && writer.Length > maxSingle)
+                    return;
+
+                byte channel = PeerExt.ChannelForSend(msgType, writer.Length, maxSingle, method, out DeliveryMethod actualMethod, out bool upgraded);
+                if (!upgraded && preferredChannel < PeerExt.ChannelCount)
+                    channel = preferredChannel;
+                peer.Send(writer, channel, actualMethod);
+            }
+            catch
+            {
+                // Transient peer disconnect or MTU socket race must not throw out of the server loop.
+            }
         }
 
         public void DisconnectPeer(uint peerSessionId, RejectReason reason, string detail)
@@ -337,21 +370,43 @@ namespace SailwindCoop.WorldServer
                     Detail = detail ?? "",
                 });
             }
-            peer.Disconnect();
+            try { peer.Disconnect(); } catch { }
+        }
+
+        private void PrunePendingAccepts()
+        {
+            if (_pendingAcceptTicks.Count == 0) return;
+            int now = Environment.TickCount;
+            List<int> expired = null;
+            foreach (var kv in _pendingAcceptTicks)
+            {
+                if (unchecked((uint)(now - kv.Value)) > 15000u)
+                    (expired ?? (expired = new List<int>())).Add(kv.Key);
+            }
+            if (expired != null)
+            {
+                for (int i = 0; i < expired.Count; i++)
+                    _pendingAcceptTicks.Remove(expired[i]);
+            }
         }
 
         void INetEventListener.OnConnectionRequest(ConnectionRequest request)
         {
-            if (_peersById.Count >= _maxClients)
+            PrunePendingAccepts();
+            int inflight = Math.Max(_peersById.Count, _net.ConnectedPeersCount) + _pendingAcceptTicks.Count;
+            if (_peersById.Count >= _maxClients || _net.ConnectedPeersCount >= _maxClients || inflight >= _maxClients + 8)
             {
                 request.Reject();
                 return;
             }
-            request.AcceptIfKey(ConnectionKey);
+            NetPeer accepted = request.AcceptIfKey(ConnectionKey);
+            if (accepted != null)
+                _pendingAcceptTicks[accepted.Id] = Environment.TickCount;
         }
 
         void INetEventListener.OnPeerConnected(NetPeer peer)
         {
+            _pendingAcceptTicks.Remove(peer.Id);
             uint id = _nextSessionId++;
             if (_nextSessionId == 0) _nextSessionId = 1;
             _peersById[id] = peer;
@@ -361,6 +416,7 @@ namespace SailwindCoop.WorldServer
 
         void INetEventListener.OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
         {
+            _pendingAcceptTicks.Remove(peer.Id);
             if (_peerIdsByLiteId.TryGetValue(peer.Id, out uint id))
             {
                 _peerIdsByLiteId.Remove(peer.Id);
@@ -379,6 +435,8 @@ namespace SailwindCoop.WorldServer
                 MsgType type = (MsgType)reader.GetByte();
                 int offset = reader.Position;
                 int count = reader.AvailableBytes;
+                if (count > BubbleWire.MaxEnvelopeBytes)
+                    return;
                 byte[] copy = count > 0 ? new byte[count] : Array.Empty<byte>();
                 if (count > 0) Buffer.BlockCopy(reader.RawData, offset, copy, 0, count);
                 PacketReceived?.Invoke(sessionId, channelNumber, deliveryMethod, type, new ArraySegment<byte>(copy, 0, count));

@@ -87,7 +87,7 @@ namespace SailwindCoop.Server
 
                     if (smokeBoot)
                     {
-                        long baseMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                        long baseMs = host.ClockMs;
                         for (int t = 0; t < 5; t++)
                             host.Tick(baseMs + t * 50L);
                         Console.WriteLine("[SailwindCoop.Server] Smoke status: " + host.ExecuteAdminCommand("status"));
@@ -158,7 +158,7 @@ namespace SailwindCoop.Server
                     Console.WriteLine("[Admin] " + reply);
                 }
 
-                host.Tick(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                host.Tick(host.ClockMs);
 
                 int spentMs = (int)(sw.ElapsedMilliseconds - startMs);
                 int waitMs = stepMs - spentMs;

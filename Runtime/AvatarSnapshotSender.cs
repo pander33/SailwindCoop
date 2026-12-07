@@ -42,7 +42,7 @@ namespace SailwindCoop.Runtime
             {
                 Plugin.Logger.ReportError("[Coop] Updating local belt failed", e, ref _localBeltFailures);
             }
-            if (Owner.Net != null && Owner.Net.State == LinkState.Idle && Owner.Net.Role == Role.None) return;
+            if (Owner == null || !Owner.IsMultiplayerConnected) return;
             try { Owner.Belts?.LatePlace(); }
             catch (System.Exception e)
             {

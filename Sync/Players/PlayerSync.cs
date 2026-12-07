@@ -566,7 +566,9 @@ namespace SailwindCoop.Sync
 
         internal void SendLocalPose(float unscaledDt)
         {
-            if (_net.State != LinkState.Connected) return;
+            var ded = CoopBehaviour.Instance?.Dedicated;
+            bool dedicatedPlaying = ded != null && ded.State == DedicatedClientState.Playing;
+            if (_net.State != LinkState.Connected && !dedicatedPlaying) return;
             if (GameState.currentlyLoading)
             {
                 _haveLast = false;
@@ -673,7 +675,7 @@ namespace SailwindCoop.Sync
             }
 
             var msg = _outboundPose;
-            msg.NetId = _net.MyNetId;
+            msg.NetId = dedicatedPlaying ? ded.AssignedNetId : _net.MyNetId;
             msg.Tick = tick;
             msg.Frame = frame;
             msg.BoatIndex = boatIndex;
@@ -694,7 +696,10 @@ namespace SailwindCoop.Sync
             msg.Emote = (byte)_emote;
             msg.EmoteTick = _emote != EmoteId.None ? _emoteTick : 0L;
             msg.Alcohol = GameState.playing ? (byte)Mathf.Clamp(Mathf.RoundToInt(PlayerNeeds.alcohol), 0, 100) : (byte)0;
-            _net.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);
+            if (dedicatedPlaying)
+                ded.Send(msg, LiteNetLib.DeliveryMethod.Unreliable);
+            else
+                _net.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);
         }
 
         /// <summary>
@@ -991,7 +996,10 @@ namespace SailwindCoop.Sync
             }
 
             // Never render ourselves.
-            if (msg.NetId == _net.MyNetId) return;
+            uint myNetId = CoopBehaviour.Instance?.Dedicated?.IsActive == true
+                ? CoopBehaviour.Instance.Dedicated.AssignedNetId
+                : _net.MyNetId;
+            if (msg.NetId == 0 || msg.NetId == myNetId) return;
             // A pose relayed just before the player left may arrive after the roster that dropped them.
             if (_gone.Contains(msg.NetId)) return;
 
