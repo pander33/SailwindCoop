@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using SailwindCoop.Avatar;
+using SailwindCoop.Runtime;
 
 namespace SailwindCoop.RuntimeSmoke
 {
@@ -266,6 +267,49 @@ namespace SailwindCoop.RuntimeSmoke
                 assert(NpcAppearance.IsAutoKey("npc:auto|", out ulong zeroSeed, out bool hasEmptySeed) &&
                        zeroSeed == 0UL && !hasEmptySeed,
                     "unseeded npc:auto| should be detected with hasExplicitSeed=false");
+            });
+
+            test("CoopSettingsLogic.ShouldShowLocalThirdPersonAvatar gates BoatCamera and FreeCam/PhotoMode visibility cleanly", () =>
+            {
+                assert(CoopSettingsLogic.ShouldShowLocalThirdPersonAvatar(
+                    enabled: true, playing: true, loading: false, hasBody: true,
+                    boatCamOn: true, freeCamOrPhotoOn: false, cameraFarFromHead: false),
+                    "BoatCamera third-person should always show local avatar");
+
+                assert(!CoopSettingsLogic.ShouldShowLocalThirdPersonAvatar(
+                    enabled: true, playing: true, loading: false, hasBody: true,
+                    boatCamOn: false, freeCamOrPhotoOn: false, cameraFarFromHead: true),
+                    "first-person must never show local avatar");
+
+                assert(!CoopSettingsLogic.ShouldShowLocalThirdPersonAvatar(
+                    enabled: true, playing: true, loading: false, hasBody: true,
+                    boatCamOn: false, freeCamOrPhotoOn: true, cameraFarFromHead: false),
+                    "free-cam / photo mode must stay hidden while camera is still at head");
+
+                assert(CoopSettingsLogic.ShouldShowLocalThirdPersonAvatar(
+                    enabled: true, playing: true, loading: false, hasBody: true,
+                    boatCamOn: false, freeCamOrPhotoOn: true, cameraFarFromHead: true),
+                    "free-cam / photo mode should show local avatar once camera moves clear of head");
+
+                assert(!CoopSettingsLogic.ShouldShowLocalThirdPersonAvatar(
+                    enabled: false, playing: true, loading: false, hasBody: true,
+                    boatCamOn: true, freeCamOrPhotoOn: true, cameraFarFromHead: true),
+                    "disabled config must hide local avatar");
+
+                assert(!CoopSettingsLogic.ShouldShowLocalThirdPersonAvatar(
+                    enabled: true, playing: false, loading: false, hasBody: true,
+                    boatCamOn: true, freeCamOrPhotoOn: true, cameraFarFromHead: true),
+                    "main menu (not playing) must hide local avatar");
+
+                assert(!CoopSettingsLogic.ShouldShowLocalThirdPersonAvatar(
+                    enabled: true, playing: true, loading: true, hasBody: true,
+                    boatCamOn: true, freeCamOrPhotoOn: true, cameraFarFromHead: true),
+                    "loading screen must hide local avatar");
+
+                assert(!CoopSettingsLogic.ShouldShowLocalThirdPersonAvatar(
+                    enabled: true, playing: true, loading: false, hasBody: false,
+                    boatCamOn: true, freeCamOrPhotoOn: true, cameraFarFromHead: true),
+                    "missing playerObserver body must hide local avatar");
             });
         }
     }

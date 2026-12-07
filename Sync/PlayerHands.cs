@@ -348,6 +348,19 @@ namespace SailwindCoop.Sync
             SolveArm(_left, dt);
         }
 
+        public void SnapToTargets()
+        {
+            SnapArm(_right);
+            SnapArm(_left);
+        }
+
+        private static void SnapArm(Arm arm)
+        {
+            arm.Weight = arm.Active ? 1f : 0f;
+            arm.Smoothed = arm.Target;
+            arm.HasSmoothed = arm.Active;
+        }
+
         private void SolveArm(Arm arm, float dt)
         {
             if (!arm.Usable) return;

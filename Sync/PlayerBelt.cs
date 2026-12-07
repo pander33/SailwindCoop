@@ -60,6 +60,9 @@ namespace SailwindCoop.Sync
         }
 
         private readonly Dictionary<uint, View> _views = new Dictionary<uint, View>();
+        private readonly View _localView = new View();
+        private float _localScanTimer;
+        private bool _localWasVisible;
         private readonly int[] _scanPrefabs = new int[BeltStateMsg.Slots];
         private readonly BeltStateMsg _outboundMsg = new BeltStateMsg();
 
@@ -91,20 +94,56 @@ namespace SailwindCoop.Sync
             }
         }
 
+        /// <summary>
+        /// Mirrors the local player's belt items onto the local third-person avatar while it is
+        /// visible (both in co-op and solo). Uses visual meshes only — lantern lights stay off
+        /// so the player's own belt lantern light is not doubled.
+        /// </summary>
+        public void LatePlaceLocal(float dt)
+        {
+            var avatar = _players.LocalAvatarObject();
+            if (avatar == null)
+            {
+                _localWasVisible = false;
+                if (_localView.Avatar == null && _localView.Root != null)
+                    Destroy(_localView);
+                return;
+            }
+
+            bool forceScan = !_localWasVisible || avatar != _localView.Avatar || _localView.Root == null;
+            _localWasVisible = true;
+            _localScanTimer += dt;
+            if (forceScan || _localScanTimer >= ScanSeconds)
+            {
+                _localScanTimer = 0f;
+                if (GameState.playing)
+                {
+                    ScanLocalSlots(_scanPrefabs, out byte lit, out _);
+                    bool changed = _localView.Lit != lit;
+                    for (int i = 0; i < BeltStateMsg.Slots; i++)
+                    {
+                        if (_localView.Prefabs[i] != _scanPrefabs[i])
+                        {
+                            _localView.Prefabs[i] = _scanPrefabs[i];
+                            changed = true;
+                        }
+                    }
+                    _localView.Lit = lit;
+                    if (changed) _localView.Dirty = true;
+                }
+            }
+
+            PlaceViewForAvatar(avatar, _localView, "local", enableLights: false);
+            PositionRootForAvatar(avatar, _players.LocalAvatarBody(), _localView);
+        }
+
         // ---------------------------------------------------------------- local belt
 
-        private void SendLocal(float dt)
+        private static void ScanLocalSlots(int[] prefabs, out byte lit, out bool any)
         {
-            _scanTimer += dt;
-            _repeatTimer += dt;
-            if (_scanTimer < ScanSeconds) return;
-            _scanTimer = 0f;
-            if (!GameState.playing) return;
-
-            var prefabs = _scanPrefabs;
             Array.Clear(prefabs, 0, prefabs.Length);
-            byte lit = 0;
-            bool any = false;
+            lit = 0;
+            any = false;
             var slots = GPButtonInventorySlot.inventorySlots;
             for (int i = 0; i < BeltStateMsg.Slots && slots != null && i < slots.Length; i++)
             {
@@ -116,6 +155,18 @@ namespace SailwindCoop.Sync
                 any = true;
                 if (item is ShipItemLight && item.amount >= 1f && item.health > 0f) lit |= (byte)(1 << i);
             }
+        }
+
+        private void SendLocal(float dt)
+        {
+            _scanTimer += dt;
+            _repeatTimer += dt;
+            if (_scanTimer < ScanSeconds) return;
+            _scanTimer = 0f;
+            if (!GameState.playing) return;
+
+            var prefabs = _scanPrefabs;
+            ScanLocalSlots(prefabs, out byte lit, out bool any);
 
             bool changed = !_sentOnce || lit != _sentLit;
             for (int i = 0; i < BeltStateMsg.Slots && !changed; i++) changed = prefabs[i] != _sentPrefabs[i];
@@ -171,9 +222,13 @@ namespace SailwindCoop.Sync
 
         private void PlaceView(uint netId, View view)
         {
+            PlaceViewForAvatar(_players.RemoteAvatarObject(netId), view, "NetId=" + netId, enableLights: true);
+        }
+
+        private void PlaceViewForAvatar(GameObject avatar, View view, string label, bool enableLights)
+        {
             try
             {
-                var avatar = _players.RemoteAvatarObject(netId);
                 if (avatar != view.Avatar || view.Root == null)
                 {
                     // A new model (the player changed avatar, or came back into range): start over.
@@ -183,7 +238,7 @@ namespace SailwindCoop.Sync
                     view.Dirty = true;
                     if (avatar == null) return;
                     view.Hips = FindHips(avatar.transform, out string anchor);
-                    Plugin.Logger.LogInfo("[PlayerBelt] NetId=" + netId + " '" + avatar.name + "': belt at " + anchor);
+                    Plugin.Logger.LogInfo("[PlayerBelt] " + label + " '" + avatar.name + "': belt at " + anchor);
                     view.Root = new GameObject("CoopBelt");
                     view.Root.layer = avatar.layer;
                     view.Root.transform.SetParent(avatar.transform, false);
@@ -192,12 +247,12 @@ namespace SailwindCoop.Sync
                 if (view.Dirty)
                 {
                     view.Dirty = false;
-                    for (int i = 0; i < BeltStateMsg.Slots; i++) Fill(view, i, avatar.layer);
+                    for (int i = 0; i < BeltStateMsg.Slots; i++) Fill(view, i, avatar.layer, enableLights);
                 }
             }
             catch (Exception e)
             {
-                Plugin.Logger.LogWarning("[PlayerBelt] NetId=" + netId + ": " + e.Message);
+                Plugin.Logger.LogWarning("[PlayerBelt] " + label + ": " + e.Message);
                 Destroy(view);
                 view.Avatar = null;
             }
@@ -205,9 +260,12 @@ namespace SailwindCoop.Sync
 
         private void PositionRoot(uint netId, View view)
         {
-            if (view.Root == null) return;
-            var avatar = _players.RemoteAvatarObject(netId);
-            if (avatar == null) return;
+            PositionRootForAvatar(_players.RemoteAvatarObject(netId), _players.RemoteAvatarBody(netId), view);
+        }
+
+        private static void PositionRootForAvatar(GameObject avatar, Transform body, View view)
+        {
+            if (view.Root == null || avatar == null) return;
 
             if (view.Hips == null && view.HipsRetries < 30)
             {
@@ -215,7 +273,6 @@ namespace SailwindCoop.Sync
                 view.HipsRetries++;
             }
 
-            Transform body = _players.RemoteAvatarBody(netId);
             Transform basis = body != null ? body : avatar.transform;
 
             // Meters, whatever the model's scale; at the hips, turned with the body.
@@ -226,7 +283,7 @@ namespace SailwindCoop.Sync
             root.rotation = basis.rotation;
         }
 
-        private static void Fill(View view, int slot, int layer)
+        private static void Fill(View view, int slot, int layer, bool enableLights)
         {
             int prefab = view.Prefabs[slot];
             var copy = view.Slots[slot];
@@ -251,7 +308,7 @@ namespace SailwindCoop.Sync
             }
             if (copy == null) return;
             bool lit = (view.Lit & (1 << slot)) != 0;
-            if (copy.Light != null) copy.Light.enabled = lit;
+            if (copy.Light != null) copy.Light.enabled = enableLights && lit;
             if (copy.Paper != null && copy.PaperOn != null && copy.PaperOff != null)
                 copy.Paper.sharedMaterial = lit ? copy.PaperOn : copy.PaperOff;
         }
@@ -423,6 +480,13 @@ namespace SailwindCoop.Sync
         {
             foreach (var view in _views.Values) Destroy(view);
             _views.Clear();
+            Destroy(_localView);
+            _localView.Avatar = null;
+            _localView.Dirty = true;
+            Array.Clear(_localView.Prefabs, 0, _localView.Prefabs.Length);
+            _localView.Lit = 0;
+            _localScanTimer = 0f;
+            _localWasVisible = false;
             _sentOnce = false;
             _scanTimer = _repeatTimer = 0f;
             Array.Clear(_sentPrefabs, 0, _sentPrefabs.Length);

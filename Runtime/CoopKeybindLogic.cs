@@ -367,5 +367,24 @@ namespace SailwindCoop.Runtime
             string clean = sb.ToString().Trim();
             return clean.Length == 0 ? "Player" : clean;
         }
+
+        /// <summary>
+        /// Pure visibility predicate for the local player's third-person avatar.
+        /// BoatCamera is always third-person; FreeCam/PhotoMode only show the avatar once the camera
+        /// moves clear of the player's head so toggling free-cam never clips inside the head mesh.
+        /// </summary>
+        public static bool ShouldShowLocalThirdPersonAvatar(
+            bool enabled,
+            bool playing,
+            bool loading,
+            bool hasBody,
+            bool boatCamOn,
+            bool freeCamOrPhotoOn,
+            bool cameraFarFromHead)
+        {
+            if (!enabled || !playing || loading || !hasBody) return false;
+            if (boatCamOn) return true;
+            return freeCamOrPhotoOn && cameraFarFromHead;
+        }
     }
 }

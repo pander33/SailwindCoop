@@ -515,6 +515,7 @@ namespace SailwindCoop.Runtime
             _menuUI.PageOpen = () => _gameMenu.Open;
 
             BuildSteps();
+            gameObject.AddComponent<LocalAvatarUpdater>().Owner = this;
             gameObject.AddComponent<AvatarSnapshotSender>().Owner = this;
             StartCoroutine(AfterPhysicsSteps());
         }

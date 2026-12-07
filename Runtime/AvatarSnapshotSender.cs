@@ -3,6 +3,26 @@ using UnityEngine;
 
 namespace SailwindCoop.Runtime
 {
+    // Runs after PlayerControllerMirror.LateUpdate (order 0) so playerObserver has this frame's
+    // final position/rotation, and before AvatarRigDriver.LateUpdate (order 100) so locomotion,
+    // sitting, lying, and arm IK apply cleanly on the same frame.
+    [DefaultExecutionOrder(50)]
+    internal sealed class LocalAvatarUpdater : MonoBehaviour
+    {
+        internal CoopBehaviour Owner;
+        private CoopLog.Repeat _failures;
+
+        private void LateUpdate()
+        {
+            if (Owner == null || !Owner.isActiveAndEnabled) return;
+            try { Owner.Players?.UpdateLocalThirdPersonAvatar(); }
+            catch (System.Exception e)
+            {
+                Plugin.Logger.ReportError("[Coop] Updating local third-person avatar failed", e, ref _failures);
+            }
+        }
+    }
+
     // PlayerControllerMirror copies the controller pose to the observer in LateUpdate.
     // Put only the sender after it so boat, item and remote avatar updates keep their order.
     [DefaultExecutionOrder(10000)]
@@ -11,11 +31,17 @@ namespace SailwindCoop.Runtime
         internal CoopBehaviour Owner;
         private CoopLog.Repeat _failures;
         private CoopLog.Repeat _beltFailures;
+        private CoopLog.Repeat _localBeltFailures;
         private CoopLog.Repeat _voiceFailures;
 
         private void LateUpdate()
         {
             if (Owner == null || !Owner.isActiveAndEnabled) return;
+            try { Owner.Belts?.LatePlaceLocal(Time.unscaledDeltaTime); }
+            catch (System.Exception e)
+            {
+                Plugin.Logger.ReportError("[Coop] Updating local belt failed", e, ref _localBeltFailures);
+            }
             if (Owner.Net != null && Owner.Net.State == LinkState.Idle && Owner.Net.Role == Role.None) return;
             try { Owner.Belts?.LatePlace(); }
             catch (System.Exception e)
