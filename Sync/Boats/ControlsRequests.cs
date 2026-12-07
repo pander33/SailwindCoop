@@ -194,6 +194,18 @@ namespace SailwindCoop.Sync
             var mi = typeof(GPButtonSteeringWheel).GetMethod("ApplyRudderRotation", BindingFlags.NonPublic | BindingFlags.Instance);
             mi?.Invoke(wheel, null);
         }
+        internal bool IsRemotelySimulatedWheel(GPButtonSteeringWheel wheel)
+        {
+            if (wheel == null || !SessionGateway.IsGameplayConnected(_net)) return false;
+            if (_fleet != null)
+            {
+                foreach (var c in _fleet.Values)
+                    if (Array.IndexOf(c._wheels, wheel) >= 0)
+                        return SessionGateway.DrivesRemoteBoat(_net, c._boatId);
+                return false;
+            }
+            return Array.IndexOf(_wheels, wheel) >= 0 && SessionGateway.DrivesRemoteBoat(_net, _boatId);
+        }
         internal void NotifyWheelInput(GPButtonSteeringWheel wheel)
         {
             if (InteractionContext.Suppressed || !SessionGateway.IsGameplayConnected(_net)) return;

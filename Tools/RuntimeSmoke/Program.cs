@@ -2843,6 +2843,25 @@ internal static class Program
             var snapshot = menu.Methods.Single(m => m.Name == "Snapshot");
             Assert(snapshot.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_viewIsBubbleHosting"),
                 "CoopMenuUI.Snapshot must update _viewIsBubbleHosting");
+
+            var setPlayerName = menu.Methods.Single(m => m.Name == "SetPlayerName");
+            Assert(setPlayerName.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsDedicatedActive") &&
+                   setPlayerName.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsBubbleHosting"),
+                "CoopMenuUI.SetPlayerName must block edits during Dedicated and Bubble Host sessions");
+
+            var settingsUi = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.GameCoopSettingsUI");
+            foreach (string mName in new[] { "OnPlayerNamePressed", "CommitNameDraft", "RefreshGeneral" })
+            {
+                var m = settingsUi.Methods.Single(x => x.Name == mName);
+                Assert(m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsDedicatedActive") &&
+                       m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsBubbleHosting"),
+                    "GameCoopSettingsUI." + mName + " must guard player name edits during Dedicated and Bubble Host sessions");
+            }
+
+            var inputScope = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.InputScopePatches");
+            var presentWheel = inputScope.Methods.Single(m => m.Name == "PresentWheel");
+            Assert(presentWheel.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsRemotelySimulatedWheel"),
+                "InputScopePatches.PresentWheel must delegate to ControlsSync.IsRemotelySimulatedWheel for Bubble/P2P parity");
         }
     }
 

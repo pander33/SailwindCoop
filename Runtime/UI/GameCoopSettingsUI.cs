@@ -605,7 +605,7 @@ namespace SailwindCoop.Runtime
         private void OnPlayerNamePressed()
         {
             CoopKeybinds.CancelCapture(KeyCaptureSource.GameMenu, playSound: false);
-            if (_coop.Net.Role != Role.None)
+            if (_coop.Net.Role != Role.None || _coop.IsDedicatedActive || _coop.IsBubbleHosting)
             {
                 _typingName = false;
                 return;
@@ -750,7 +750,7 @@ namespace SailwindCoop.Runtime
         private void CommitNameDraft()
         {
             _typingName = false;
-            if (_coop.Net.Role != Role.None) return;
+            if (_coop.Net.Role != Role.None || _coop.IsDedicatedActive || _coop.IsBubbleHosting) return;
             _window.SetPlayerName(_nameDraft);
         }
 
@@ -812,7 +812,7 @@ namespace SailwindCoop.Runtime
 
         private void RefreshGeneral()
         {
-            bool canEditName = _coop.Net.Role == Role.None;
+            bool canEditName = _coop.Net.Role == Role.None && !_coop.IsDedicatedActive && !_coop.IsBubbleHosting;
             if (!canEditName && _typingName)
                 _typingName = false;
 

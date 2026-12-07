@@ -153,7 +153,7 @@ namespace SailwindCoop.Runtime
         internal string PlayerNameField => _playerName;
         internal void SetPlayerName(string name)
         {
-            if (_net.Role != Role.None) return;
+            if (_net.Role != Role.None || _coop.IsDedicatedActive || _coop.IsBubbleHosting) return;
             ApplyPlayerName(name);
         }
         internal void ClearStatus() => _status = "";
