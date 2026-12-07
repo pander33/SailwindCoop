@@ -6,6 +6,7 @@ Architecture and mandatory development rules: [CLAUDE.md](../CLAUDE.md).
 Verification status and the only active task list: [СОСТОЯНИЕ.md](../СОСТОЯНИЕ.md).
 Protocol numbers within subsystem descriptions identify when a feature was introduced.
 Paths inside code spans are relative to the repository root.
+Proposed dedicated mode and per-module design are in [Dedicated multiplayer](dedicated/README.md).
 
 **Client trust.** The host fully trusts connected
 clients. Do not add eligibility checks or numeric checks of request values. The only checks are the
