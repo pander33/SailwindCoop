@@ -69,6 +69,7 @@
     <Compile Include="..\..\Sync\Players\SitGeometry.cs" Link="SitGeometry.cs" />
     <Compile Include="..\..\Sync\World\AudioOcclusionMath.cs" Link="AudioOcclusionMath.cs" />
     <Compile Include="..\..\Sync\Items\ItemCatchGeometry.cs" Link="ItemCatchGeometry.cs" />
+    <Compile Include="..\..\Sync\Items\ItemStreamPolicy.cs" Link="ItemStreamPolicy.cs" />
     <Compile Include="..\..\Sync\Boats\WinchCrank.cs" Link="WinchCrank.cs" />
     <Compile Include="..\..\Net\Transport\LinkHealthMonitor.cs" Link="Net\Transport\LinkHealthMonitor.cs" />
     <Compile Include="..\..\Net\Transport\DatagramTunnel.cs" Link="Net\Transport\DatagramTunnel.cs" />

@@ -402,6 +402,19 @@ namespace SailwindCoop.Sync
             }
         }
 
+        public void CollectOccupiedBoats(HashSet<ushort> into)
+        {
+            if (into == null) return;
+            int localBoat = LocalBoatIndex;
+            if (localBoat >= 0 && localBoat != BoatLocator.NoBoat)
+                into.Add((ushort)localBoat);
+            foreach (var a in _remotes.Values)
+            {
+                if (a.HasPoseFrame && a.LastPoseFrame == CoordFrame.Boat && a.LastPoseBoatIndex != BoatLocator.NoBoat)
+                    into.Add(a.LastPoseBoatIndex);
+            }
+        }
+
         private static Vector3 GetAvatarShiftedHeadLocal(RemoteAvatar a)
         {
             Vector3 rawLocal = a.Head != null

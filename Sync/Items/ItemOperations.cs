@@ -332,6 +332,16 @@ namespace SailwindCoop.Sync
                         entry.AckRequester = _net.MyNetId;
                         entry.AckRequest = operation;
                         entry.ContentEpoch.Record(state.Revision, _net.MyNetId);
+                        ZeroInactiveStateVelocity(entry, state);
+                        RecordHostSentPose(entry, state, clearDeferredFar: true);
+                    }
+                }
+                foreach (var creation in created)
+                {
+                    if (creation.State != null && _byInstanceId.TryGetValue(creation.State.InstanceId, out var createdEntry))
+                    {
+                        ZeroInactiveStateVelocity(createdEntry, creation.State);
+                        RecordHostSentPose(createdEntry, creation.State, clearDeferredFar: true);
                     }
                 }
                 var hull = new List<BoatDamageStateMsg>();
@@ -482,7 +492,10 @@ namespace SailwindCoop.Sync
                         finally
                         {
                             RefreshItems(force: true);
-                            var state = BuildState(_byItem[item], _net.Clock.ServerTick);
+                            var createdEntry = _byItem[item];
+                            var state = BuildState(createdEntry, _net.Clock.ServerTick);
+                            ZeroInactiveStateVelocity(createdEntry, state);
+                            RecordHostSentPose(createdEntry, state, clearDeferredFar: true);
                             created.Add(new CreatedItemState { LocalId = creation.LocalId, State = state });
                         }
                     }
@@ -538,6 +551,8 @@ namespace SailwindCoop.Sync
             entry.AckRequester = actor;
             entry.AckRequest = operationId;
             var updated = BuildState(entry, _net.Clock.ServerTick);
+            ZeroInactiveStateVelocity(entry, updated);
+            RecordHostSentPose(entry, updated, clearDeferredFar: true);
             RecordContentEpoch(entry, updated, actor);
             changed.Add(updated);
         }
@@ -640,6 +655,8 @@ namespace SailwindCoop.Sync
                     nails.AckRequester = msg.Actor;
                     nails.AckRequest = msg.OperationId;
                     var nailState = BuildState(nails, _net.Clock.ServerTick);
+                    ZeroInactiveStateVelocity(nails, nailState);
+                    RecordHostSentPose(nails, nailState, clearDeferredFar: true);
                     RecordContentEpoch(nails, nailState, msg.Actor);
                     changed.Add(nailState);
                 }
@@ -701,7 +718,11 @@ namespace SailwindCoop.Sync
                 if (creation.State.Frame == CoordFrame.Boat)
                     EnsureBoatParentState(item, creation.State.BoatIndex);
                 RefreshItems(force: true);
-                return new CreatedItemState { LocalId = creation.LocalId, State = BuildState(_byItem[item], _net.Clock.ServerTick) };
+                var sealedEntry = _byItem[item];
+                var sealedState = BuildState(sealedEntry, _net.Clock.ServerTick);
+                ZeroInactiveStateVelocity(sealedEntry, sealedState);
+                RecordHostSentPose(sealedEntry, sealedState, clearDeferredFar: true);
+                return new CreatedItemState { LocalId = creation.LocalId, State = sealedState };
             }
             catch
             {

@@ -176,6 +176,7 @@ namespace SailwindCoop.Sync
             var state = BuildState(entry, _net.Clock.ServerTick);
             state.Requester = actor;
             state.RequestId = request.RequestId;
+            RecordHostSentPose(entry, state, clearDeferredFar: true);
             _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Remember("crate #" + entry.Index + "->" + request.CrateId + " " + status + " actor=" + actor);
         }
@@ -353,7 +354,10 @@ namespace SailwindCoop.Sync
             }
             else
             {
-                _net.Broadcast(BuildState(e, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                if (target.nailed) e.WasActive = false;
+                var state = BuildState(e, tick);
+                RecordHostSentPose(e, state, clearDeferredFar: true);
+                _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("nail(host) #" + e.Index + "=" + target.nailed);
             }
         }
@@ -390,7 +394,9 @@ namespace SailwindCoop.Sync
             }
             else
             {
-                _net.Broadcast(BuildState(e, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                var state = BuildState(e, tick);
+                RecordHostSentPose(e, state, clearDeferredFar: true);
+                _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("rod-hook(host) #" + e.Index + "=" + (attached ? 1 : 0));
             }
         }
@@ -417,7 +423,9 @@ namespace SailwindCoop.Sync
             else
             {
                 CancelCrateRequest(e.InstanceId);
-                _net.Broadcast(BuildState(e, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                var state = BuildState(e, tick);
+                RecordHostSentPose(e, state, clearDeferredFar: true);
+                _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("crate(host) #" + e.Index + "->" + CrateIdOf(item));
             }
         }
@@ -495,7 +503,11 @@ namespace SailwindCoop.Sync
             if (_net.Role == Role.Client)
                 _net.Broadcast(BuildRequest(e, ItemAction.Cargo, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);
             else
-                _net.Broadcast(BuildState(e, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+            {
+                var state = BuildState(e, tick);
+                RecordHostSentPose(e, state, clearDeferredFar: true);
+                _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            }
             Remember("out cargo #" + e.Index + " port=" + port);
         }
 
@@ -681,7 +693,9 @@ namespace SailwindCoop.Sync
             if (_net.Role == Role.Client && IsGuestOnlyPrefab(e.PrefabIndex)) return;
             if (_net.Role == Role.Host)
             {
-                _net.Broadcast(BuildState(e, _net.Clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                var state = BuildState(e, _net.Clock.ServerTick);
+                RecordHostSentPose(e, state, clearDeferredFar: true);
+                _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("state(host) #" + e.Index + " '" + item.name + "' " + reason);
                 return;
             }

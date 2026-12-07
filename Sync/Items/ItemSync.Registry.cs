@@ -52,7 +52,7 @@ namespace SailwindCoop.Sync
             if (peer == null) _net.Broadcast(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             else peer.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             if (peer == null || !e.HasHostSentPose || (!e.WasActive && e.HostSentFrame != state.Frame))
-                RecordHostSentPose(e, state);
+                RecordHostSentPose(e, state, clearDeferredFar: peer == null);
         }
 
         private void BroadcastDespawn(ItemEntry e)
@@ -510,6 +510,8 @@ namespace SailwindCoop.Sync
                     e.Fuel = null;
                     e.CrateInv = null;
                     e.Mug = null;
+                    e.Floater = null;
+                    e.FloaterResolved = false;
                     e.LampResolved = false;
                     e.CargoResolved = false;
                     e.PuppetApplied = false;
@@ -534,7 +536,12 @@ namespace SailwindCoop.Sync
             }
 
             // Host: items that appeared after load (caught fish, cooked food, crate contents) -> spawn.
-            foreach (var e in newlyAdded) BroadcastSpawn(e);
+            foreach (var e in newlyAdded)
+            {
+                if (e.Item != null && e.HolderNetId == 0 && !LocalHand(e.Item) && e.Item.currentActualBoat == null)
+                    e.HostMovingUntil = Mathf.Max(e.HostMovingUntil, Time.time + 0.75f);
+                BroadcastSpawn(e);
+            }
         }
 
         private ItemEntry NewItemEntry(ShipItem item, int instanceId, int prefabIndex)
