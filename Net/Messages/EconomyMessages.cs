@@ -1,0 +1,701 @@
+using LiteNetLib.Utils;
+using UnityEngine;
+
+namespace SailwindCoop.Net
+{
+    /// <summary>Which shop transaction a <see cref="ShopRequestMsg"/> asks the host to perform.</summary>
+    public enum ShopKind : byte
+    {
+        Buy = 0,   // client buys an unsold shop item (host gold pays; item handed to the client)
+        Sell = 1,  // client sells a held item (host gold credited; item destroyed)
+    }
+
+    /// <summary>Why a <see cref="ShopResultMsg"/> reports failure.</summary>
+    public enum ShopFailReason : byte
+    {
+        None = 0,
+        NotEnoughMoney = 1,
+        ItemNotFound = 2,
+        ShopNotFound = 3,
+    }
+
+    /// <summary>
+    /// Client -> host: perform a shop transaction. The keeper is named by a stable
+    /// <see cref="ShopLocator"/> index. For a Buy the unsold item is addressed by prefab +
+    /// real-space position (unsold shop items aren't save-registered, but sit at fixed
+    /// identical positions on both peers). For a Sell the held item carries its instanceId.
+    /// </summary>
+    public sealed class ShopRequestMsg : INetMessage
+    {
+        public ShopKind Kind;
+        public ushort KeeperIndex;
+        public int InstanceId;     // Sell: the held item's id (0 for Buy)
+        public int PrefabIndex;    // Buy: which good to match in the keeper's stock
+        public Vector3 RealPos;    // Buy: real-space position to disambiguate identical-prefab stock
+
+        public MsgType Type => MsgType.ShopRequest;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put((byte)Kind);
+            w.Put(KeeperIndex);
+            w.Put(InstanceId);
+            w.Put(PrefabIndex);
+            w.PutVector3(RealPos);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            Kind = (ShopKind)r.GetByte();
+            KeeperIndex = r.GetUShort();
+            InstanceId = r.GetInt();
+            PrefabIndex = r.GetInt();
+            RealPos = r.GetVector3();
+        }
+    }
+
+    /// <summary>Host -> client: outcome of a shop transaction (for a client-side notification).</summary>
+    public sealed class ShopResultMsg : INetMessage
+    {
+        public ShopKind Kind;
+        public bool Ok;
+        public ShopFailReason Reason;
+        public int InstanceId;     // Buy ok: the host's stable id for the bought item, for the client to adopt
+
+        public MsgType Type => MsgType.ShopResult;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put((byte)Kind);
+            w.Put(Ok);
+            w.Put((byte)Reason);
+            w.Put(InstanceId);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            Kind = (ShopKind)r.GetByte();
+            Ok = r.GetBool();
+            Reason = (ShopFailReason)r.GetByte();
+            InstanceId = r.GetInt();
+        }
+    }
+
+    /// <summary>One active mission, mirroring the game's <c>SaveMissionData</c> (stable port/prefab
+    /// indices). The slot is <see cref="MissionIndex"/> (0..4).</summary>
+    public struct MissionEntry
+    {
+        public byte MissionIndex;
+        public int OriginPort;
+        public int DestinationPort;
+        public int GoodPrefabIndex;
+        public int GoodCount;
+        public int TotalPrice;
+        public float InsuranceLevel;
+        public float Distance;
+        public int DeliveredGoods;
+        public int DueDay;
+        /// <summary>Economy Overhaul's mission modifiers (its MissionModifier flags); 0 without that mod.</summary>
+        public int ModModifiers;
+        /// <summary>Bit 0: the Economy Overhaul fields are set. Bit 1: the offer came from the world tab.</summary>
+        public byte ModFlags;
+        /// <summary>Economy Overhaul 1.2.0: the offer's crate count when fewer were chosen with the
+        /// board's arrows (its record's <c>offered</c>); 0 for a mission taken whole.</summary>
+        public int ModOffered;
+        public byte PostalKind, PostalTab;
+        public string PostalLetterId;
+
+        internal void WritePostal(NetDataWriter w)
+        {
+            w.Put(PostalKind); w.Put(PostalTab); w.Put(PostalLetterId ?? "");
+        }
+
+        internal void ReadPostal(NetDataReader r)
+        {
+            PostalKind = r.GetByte(); PostalTab = r.GetByte();
+            string id = r.GetString(512);
+            PostalLetterId = id.Length == 0 ? null : id;
+        }
+    }
+
+    /// <summary>Host → client: the full shared mission journal (read-only mirror). Slots not listed are
+    /// empty on the client. Built from <c>PlayerMissions.missions[i].PrepareSaveData()</c>.</summary>
+    public sealed class MissionJournalMsg : INetMessage
+    {
+        public MissionEntry[] Missions = System.Array.Empty<MissionEntry>();
+
+        public MsgType Type => MsgType.MissionJournal;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put((byte)Missions.Length);
+            for (int i = 0; i < Missions.Length; i++)
+            {
+                var m = Missions[i];
+                w.Put(m.MissionIndex);
+                w.Put(m.OriginPort); w.Put(m.DestinationPort); w.Put(m.GoodPrefabIndex);
+                w.Put(m.GoodCount); w.Put(m.TotalPrice); w.Put(m.InsuranceLevel);
+                w.Put(m.Distance); w.Put(m.DeliveredGoods); w.Put(m.DueDay);
+                w.Put(m.ModModifiers); w.Put(m.ModFlags); w.Put(m.ModOffered);
+                m.WritePostal(w);
+            }
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            int n = r.GetByte();
+            if (n * 50 > r.AvailableBytes)
+                throw new System.IO.InvalidDataException("Truncated mission journal entries");
+            Missions = new MissionEntry[n];
+            for (int i = 0; i < n; i++)
+            {
+                Missions[i] = new MissionEntry
+                {
+                    MissionIndex = r.GetByte(),
+                    OriginPort = r.GetInt(),
+                    DestinationPort = r.GetInt(),
+                    GoodPrefabIndex = r.GetInt(),
+                    GoodCount = r.GetInt(),
+                    TotalPrice = r.GetInt(),
+                    InsuranceLevel = r.GetFloat(),
+                    Distance = r.GetFloat(),
+                    DeliveredGoods = r.GetInt(),
+                    DueDay = r.GetInt(),
+                    ModModifiers = r.GetInt(),
+                    ModFlags = r.GetByte(),
+                    ModOffered = r.GetInt(),
+                };
+                Missions[i].ReadPostal(r);
+            }
+        }
+    }
+
+    /// <summary>Host → client: a mission delivery just paid out on the host; credit the same amount to the
+    /// client's own wallet (separate-money model — the reward is duplicated to both players).</summary>
+    public sealed class MissionRewardMsg : INetMessage
+    {
+        public int Region;
+        public int Amount;
+        public int OriginRegion = -1;
+        public int DestinationRegion = -1;
+        public int RepAmount;
+        public int GoodPrefabIndex;
+        public string DestinationName = "";
+        public int ExpectedReward;
+        public bool PostalLetter;
+        public int PostalOriginRep, PostalDestinationRep;
+
+        public MsgType Type => MsgType.MissionReward;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(Region);
+            w.Put(Amount);
+            w.Put(OriginRegion);
+            w.Put(DestinationRegion);
+            w.Put(RepAmount);
+            w.Put(GoodPrefabIndex);
+            w.Put(DestinationName ?? "");
+            w.Put(ExpectedReward);
+            w.Put(PostalLetter);
+            w.Put(PostalOriginRep);
+            w.Put(PostalDestinationRep);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            Region = r.GetInt();
+            Amount = r.GetInt();
+            OriginRegion = r.GetInt();
+            DestinationRegion = r.GetInt();
+            RepAmount = r.GetInt();
+            GoodPrefabIndex = r.GetInt();
+            DestinationName = r.GetString();
+            ExpectedReward = r.GetInt();
+            PostalLetter = r.GetBool();
+            PostalOriginRep = r.GetInt();
+            PostalDestinationRep = r.GetInt();
+        }
+    }
+
+    /// <summary>
+    /// One player gives money from their own wallet to another. The giver has already taken the amount
+    /// out of its wallet; the receiver adds it. A client sends it to the host, which credits itself or
+    /// passes it on. <see cref="Returned"/> marks money coming back to the giver because the receiver
+    /// was not there to take it.
+    /// </summary>
+    public sealed class MoneyTransferMsg : INetMessage
+    {
+        public uint FromNetId;
+        public uint ToNetId;
+        public byte Currency;
+        public int Amount;
+        public bool Returned;
+
+        public MsgType Type => MsgType.MoneyTransfer;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(FromNetId);
+            w.Put(ToNetId);
+            w.Put(Currency);
+            w.Put(Amount);
+            w.Put(Returned);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            FromNetId = r.GetUInt();
+            ToNetId = r.GetUInt();
+            Currency = r.GetByte();
+            Amount = r.GetInt();
+            Returned = r.GetBool();
+        }
+    }
+
+    /// <summary>
+    /// Host → one client. With <see cref="Shared"/> the crew uses the host's wallet: Currency is its
+    /// balance and <see cref="AckSeq"/> the last <see cref="WalletDeltaMsg"/> of this client that the
+    /// balance already includes. Without it the client goes back to its own wallet.
+    /// </summary>
+    public sealed class WalletStateMsg : INetMessage
+    {
+        public const int MaxCurrencies = 16;
+
+        public bool Shared;
+        public uint AckSeq;
+        public int[] Currency = new int[0];
+
+        public MsgType Type => MsgType.WalletState;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(Shared);
+            w.Put(AckSeq);
+            WalletWire.Put(w, Currency);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            Shared = r.GetBool();
+            AckSeq = r.GetUInt();
+            Currency = WalletWire.Get(r);
+        }
+    }
+
+    /// <summary>Client → host: a change the client made to the shared wallet, per currency.</summary>
+    public sealed class WalletDeltaMsg : INetMessage
+    {
+        public uint Seq;
+        public int[] Delta = new int[0];
+
+        public MsgType Type => MsgType.WalletDelta;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(Seq);
+            WalletWire.Put(w, Delta);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            Seq = r.GetUInt();
+            Delta = WalletWire.Get(r);
+        }
+    }
+
+    internal static class WalletWire
+    {
+        public static void Put(NetDataWriter w, int[] values)
+        {
+            int count = values != null ? System.Math.Min(values.Length, WalletStateMsg.MaxCurrencies) : 0;
+            w.Put((byte)count);
+            for (int i = 0; i < count; i++) w.Put(values[i]);
+        }
+
+        public static int[] Get(NetDataReader r)
+        {
+            int count = r.GetByte();
+            if (count > WalletStateMsg.MaxCurrencies) throw new System.FormatException("wallet currency count " + count);
+            var values = new int[count];
+            for (int i = 0; i < count; i++) values[i] = r.GetInt();
+            return values;
+        }
+    }
+
+    /// <summary>
+    /// A shop item was bought from its shelf. Every machine has its own copy of the shop's stock, so
+    /// the others take the item at the same shelf place off sale; the bought item itself reaches them
+    /// as an ordinary shared item. <see cref="Pos"/> is the shelf place in real space.
+    /// </summary>
+    public sealed class ShopTakenMsg : INetMessage
+    {
+        public int PrefabIndex;
+        public Vector3 Pos;
+
+        public MsgType Type => MsgType.ShopTaken;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(PrefabIndex);
+            w.PutVector3(Pos);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            PrefabIndex = r.GetInt();
+            Pos = r.GetVector3();
+        }
+    }
+
+    public enum MoneyOfferKind : byte
+    {
+        Offer = 0,      // the giver holds out Amount of Currency to ToNetId; repeated while it lasts
+        Withdraw = 1,   // the giver lowered the hand
+        Take = 2,       // ToNetId is the giver: FromNetId takes what that giver is offering
+    }
+
+    /// <summary>
+    /// Money handed over in person. An offer moves no money: the giver shows what it holds out, and
+    /// when the other player takes it the giver sends an ordinary <see cref="MoneyTransferMsg"/>.
+    /// </summary>
+    public sealed class MoneyOfferMsg : INetMessage
+    {
+        public uint FromNetId;
+        public uint ToNetId;
+        public MoneyOfferKind Kind;
+        public byte Currency;
+        public int Amount;
+
+        public MsgType Type => MsgType.MoneyOffer;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(FromNetId);
+            w.Put(ToNetId);
+            w.Put((byte)Kind);
+            w.Put(Currency);
+            w.Put(Amount);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            FromNetId = r.GetUInt();
+            ToNetId = r.GetUInt();
+            Kind = (MoneyOfferKind)r.GetByte();
+            Currency = r.GetByte();
+            Amount = r.GetInt();
+        }
+    }
+
+    /// <summary>Client → host: accept this exact mission. The mission OFFER list is generated from
+    /// per-player state (reputation/prices) and can differ between machines, so we send the full spec
+    /// (a <see cref="MissionEntry"/>) and the host accepts it directly rather than an offer-list index.</summary>
+    public sealed class MissionAcceptMsg : INetMessage
+    {
+        public MissionEntry Mission;
+
+        public MsgType Type => MsgType.MissionAccept;
+
+        public void Serialize(NetDataWriter w)
+        {
+            var m = Mission;
+            w.Put(m.OriginPort); w.Put(m.DestinationPort); w.Put(m.GoodPrefabIndex);
+            w.Put(m.GoodCount); w.Put(m.TotalPrice); w.Put(m.InsuranceLevel);
+            w.Put(m.Distance); w.Put(m.DueDay);
+            w.Put(m.ModModifiers); w.Put(m.ModFlags); w.Put(m.ModOffered);
+            m.WritePostal(w);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            Mission = new MissionEntry
+            {
+                OriginPort = r.GetInt(),
+                DestinationPort = r.GetInt(),
+                GoodPrefabIndex = r.GetInt(),
+                GoodCount = r.GetInt(),
+                TotalPrice = r.GetInt(),
+                InsuranceLevel = r.GetFloat(),
+                Distance = r.GetFloat(),
+                DueDay = r.GetInt(),
+                ModModifiers = r.GetInt(),
+                ModFlags = r.GetByte(),
+                ModOffered = r.GetInt(),
+            };
+            Mission.ReadPostal(r);
+        }
+    }
+
+    /// <summary>Client → host: abandon the mission in the given shared journal slot.</summary>
+    public sealed class MissionAbandonMsg : INetMessage
+    {
+        public byte MissionIndex;
+
+        public MsgType Type => MsgType.MissionAbandon;
+
+        public void Serialize(NetDataWriter w) { w.Put(MissionIndex); }
+        public void Deserialize(NetDataReader r) { MissionIndex = r.GetByte(); }
+    }
+
+    /// <summary>Client -> host: a mission good was carried to a port or delivered from a staging area.</summary>
+    public sealed class MissionDeliverMsg : INetMessage
+    {
+        public int InstanceId;
+        public int PrefabIndex;
+        public int PortIndex;
+        public bool PostalDropOff;
+        public uint RequestId;
+        public bool StagedCargo;
+
+        public MsgType Type => MsgType.MissionDeliver;
+
+        public void Serialize(NetDataWriter w) { w.Put(InstanceId); w.Put(PrefabIndex); w.Put(PortIndex); w.Put(PostalDropOff); w.Put(RequestId); w.Put(StagedCargo); }
+        public void Deserialize(NetDataReader r) { InstanceId = r.GetInt(); PrefabIndex = r.GetInt(); PortIndex = r.GetInt(); PostalDropOff = r.GetBool(); RequestId = r.GetUInt(); StagedCargo = r.GetBool(); }
+    }
+
+    /// <summary>Host -> client: notification text for that delivery.</summary>
+    public sealed class MissionDeliverResultMsg : INetMessage
+    {
+        public bool Delivered;
+        public string Text = "";
+        public uint RequestId;
+
+        public MsgType Type => MsgType.MissionDeliverResult;
+
+        public void Serialize(NetDataWriter w) { w.Put(Delivered); w.Put(Text ?? ""); w.Put(RequestId); }
+        public void Deserialize(NetDataReader r) { Delivered = r.GetBool(); Text = r.GetString(); RequestId = r.GetUInt(); }
+    }
+
+    /// <summary>One port's market in an <see cref="EconomyStateMsg"/>: the stock of every good and the
+    /// capacity bonus (NaN when the port has none).</summary>
+    public struct MarketPort
+    {
+        public short Port;
+        public float Bonus;
+        public float[] Supply;
+    }
+
+    /// <summary>One demand event of Economy Overhaul: a port short of a good another port makes.</summary>
+    public struct MarketEvent
+    {
+        public int Id;
+        public short Demand, Producer, Good;
+        public int StartDay;
+        public float Amount, Added;
+    }
+
+    /// <summary>
+    /// Host → one client: the host's markets, which with Economy Overhaul are the crew's markets. Holds
+    /// only what changed since the last state sent to that client, and everything now and then.
+    /// <see cref="AckSeq"/> is the last <see cref="EconomyDeltaMsg"/> of this client already counted.
+    /// </summary>
+    public sealed class EconomyStateMsg : INetMessage
+    {
+        public const int MaxPorts = 512, MaxGoods = 1024, MaxEvents = 64, MaxDoubles = 64;
+
+        public uint AckSeq;
+        public bool VanillaStock;
+        public bool HasFx;
+        public int FxDay;
+        public double[] Rates = new double[0], Basis = new double[0], Smooth = new double[0], Closes = new double[0];
+        public bool HasDemand;
+        public MarketEvent[] Events = new MarketEvent[0];
+        public MarketPort[] Ports = new MarketPort[0];
+
+        public MsgType Type => MsgType.EconomyState;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(AckSeq);
+            w.Put(VanillaStock);
+            w.Put(HasFx);
+            if (HasFx)
+            {
+                w.Put(FxDay);
+                EconomyWire.PutDoubles(w, Rates);
+                EconomyWire.PutDoubles(w, Basis);
+                EconomyWire.PutDoubles(w, Smooth);
+                EconomyWire.PutDoubles(w, Closes);
+            }
+            w.Put(HasDemand);
+            if (HasDemand)
+            {
+                int events = Events != null ? System.Math.Min(Events.Length, MaxEvents) : 0;
+                w.Put((byte)events);
+                for (int i = 0; i < events; i++)
+                {
+                    var e = Events[i];
+                    w.Put(e.Id); w.Put(e.Demand); w.Put(e.Producer); w.Put(e.Good);
+                    w.Put(e.StartDay); w.Put(e.Amount); w.Put(e.Added);
+                }
+            }
+            int ports = Ports != null ? System.Math.Min(Ports.Length, MaxPorts) : 0;
+            w.Put((ushort)ports);
+            for (int i = 0; i < ports; i++)
+            {
+                var p = Ports[i];
+                w.Put(p.Port);
+                w.Put(p.Bonus);
+                int goods = p.Supply != null ? System.Math.Min(p.Supply.Length, MaxGoods) : 0;
+                w.Put((ushort)goods);
+                for (int g = 0; g < goods; g++) w.Put(p.Supply[g]);
+            }
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            AckSeq = r.GetUInt();
+            VanillaStock = r.GetBool();
+            HasFx = r.GetBool();
+            if (HasFx)
+            {
+                FxDay = r.GetInt();
+                Rates = EconomyWire.GetDoubles(r);
+                Basis = EconomyWire.GetDoubles(r);
+                Smooth = EconomyWire.GetDoubles(r);
+                Closes = EconomyWire.GetDoubles(r);
+            }
+            HasDemand = r.GetBool();
+            if (HasDemand)
+            {
+                int events = r.GetByte();
+                if (events > MaxEvents || events * 22 > r.AvailableBytes)
+                    throw new System.IO.InvalidDataException("demand event count " + events);
+                Events = new MarketEvent[events];
+                for (int i = 0; i < events; i++)
+                    Events[i] = new MarketEvent
+                    {
+                        Id = r.GetInt(), Demand = r.GetShort(), Producer = r.GetShort(), Good = r.GetShort(),
+                        StartDay = r.GetInt(), Amount = r.GetFloat(), Added = r.GetFloat(),
+                    };
+            }
+            int ports = r.GetUShort();
+            if (ports > MaxPorts || ports * 8 > r.AvailableBytes)
+                throw new System.IO.InvalidDataException("market port count " + ports);
+            Ports = new MarketPort[ports];
+            for (int i = 0; i < ports; i++)
+            {
+                var p = new MarketPort { Port = r.GetShort(), Bonus = r.GetFloat() };
+                int goods = r.GetUShort();
+                if (goods > MaxGoods || goods * sizeof(float) > r.AvailableBytes)
+                    throw new System.IO.InvalidDataException("market good count " + goods);
+                p.Supply = new float[goods];
+                for (int g = 0; g < goods; g++) p.Supply[g] = r.GetFloat();
+                Ports[i] = p;
+            }
+        }
+    }
+
+    /// <summary>One good's stock change at one port, made by a client's own trade.</summary>
+    public struct MarketChange
+    {
+        public short Port, Good;
+        public float Delta;
+    }
+
+    /// <summary>
+    /// Client → host: what one of the client's trades did to the markets (stock per good) and to
+    /// Economy Overhaul's currencies: the pressure its goods and shop trades queued for the next
+    /// midnight, and a booth exchange's move of the live rates. Empty arrays when unchanged.
+    /// </summary>
+    public sealed class EconomyDeltaMsg : INetMessage
+    {
+        public const int MaxChanges = 4096;
+
+        public uint Seq;
+        public MarketChange[] Changes = new MarketChange[0];
+        public double[] Cargo = new double[0], Shops = new double[0], Rates = new double[0];
+
+        public MsgType Type => MsgType.EconomyDelta;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(Seq);
+            int count = Changes != null ? System.Math.Min(Changes.Length, MaxChanges) : 0;
+            w.Put((ushort)count);
+            for (int i = 0; i < count; i++)
+            {
+                w.Put(Changes[i].Port);
+                w.Put(Changes[i].Good);
+                w.Put(Changes[i].Delta);
+            }
+            EconomyWire.PutDoubles(w, Cargo);
+            EconomyWire.PutDoubles(w, Shops);
+            EconomyWire.PutDoubles(w, Rates);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            Seq = r.GetUInt();
+            int count = r.GetUShort();
+            if (count > MaxChanges || count * 8 > r.AvailableBytes)
+                throw new System.IO.InvalidDataException("market change count " + count);
+            Changes = new MarketChange[count];
+            for (int i = 0; i < count; i++)
+                Changes[i] = new MarketChange { Port = r.GetShort(), Good = r.GetShort(), Delta = r.GetFloat() };
+            Cargo = EconomyWire.GetDoubles(r);
+            Shops = EconomyWire.GetDoubles(r);
+            Rates = EconomyWire.GetDoubles(r);
+        }
+    }
+
+    public sealed class FinancedCargoMsg : INetMessage
+    {
+        public bool Enabled;
+        public int[] InstanceIds = new int[0];
+        public MsgType Type => MsgType.FinancedCargo;
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(Enabled);
+            w.Put(InstanceIds.Length);
+            foreach (int id in InstanceIds) w.Put(id);
+        }
+        public void Deserialize(NetDataReader r)
+        {
+            Enabled = r.GetBool();
+            int count = r.GetInt();
+            if (count < 0 || count > r.AvailableBytes / sizeof(int)) throw new System.FormatException("financed cargo count " + count);
+            InstanceIds = new int[count];
+            for (int i = 0; i < count; i++) InstanceIds[i] = r.GetInt();
+        }
+    }
+
+    /// <summary>Host -> client: Economy Overhaul 1.2.0's trade offices, as named fields of its
+    /// <c>OfficeState</c> (built and read in <c>Sync/EconomyOverhaulCompat.Office.cs</c>). The transport
+    /// only carries the bytes.</summary>
+    public sealed class OfficeStateMsg : INetMessage
+    {
+        public const int MaxBytes = 64 * 1024;
+        public byte[] Data = new byte[0];
+        public MsgType Type => MsgType.OfficeState;
+        public void Serialize(NetDataWriter w) { w.Put(Data.Length); w.Put(Data); }
+        public void Deserialize(NetDataReader r)
+        {
+            int count = r.GetInt();
+            if (count < 0 || count > MaxBytes || count > r.AvailableBytes) throw new System.FormatException("office state " + count + " bytes");
+            Data = new byte[count];
+            r.GetBytes(Data, count);
+        }
+    }
+
+    internal static class EconomyWire
+    {
+        public static void PutDoubles(NetDataWriter w, double[] values)
+        {
+            int count = values != null ? System.Math.Min(values.Length, EconomyStateMsg.MaxDoubles) : 0;
+            w.Put((byte)count);
+            for (int i = 0; i < count; i++) w.Put(values[i]);
+        }
+
+        public static double[] GetDoubles(NetDataReader r)
+        {
+            int count = r.GetByte();
+            if (count > EconomyStateMsg.MaxDoubles || count * sizeof(double) > r.AvailableBytes)
+                throw new System.IO.InvalidDataException("double count " + count);
+            var values = new double[count];
+            for (int i = 0; i < count; i++) values[i] = r.GetDouble();
+            return values;
+        }
+    }
+}

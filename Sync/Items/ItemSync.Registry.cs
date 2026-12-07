@@ -1,0 +1,1160 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.Sync
+{
+    public sealed partial class ItemSync
+    {
+        // -----------------------------------------------------------------
+        // Lifecycle: spawn/despawn (host authoritative)
+        // -----------------------------------------------------------------
+
+        private static readonly FieldInfo FarLodFlag = typeof(ShipItem).GetField("farLod");
+        private static readonly FieldInfo FarLodTemplate = typeof(RefsDirectory).GetField("LODtemplateFar");
+
+        private void BroadcastSpawn(ItemEntry e, LiteNetLib.NetPeer peer = null, bool snapshot = false)
+        {
+            if (e == null || e.Item == null || _operationApplying || e.Item == _authoringItem ||
+                _pendingAuthored.ContainsKey(e.Item) || _destroyingItems.Contains(e.Item)) return;
+            var state = BuildState(e, _net.Clock.ServerTick);
+            CoordFrame frame = state.Frame; ushort boatIndex = state.BoatIndex;
+            Vector3 pos = state.Pos, vel = state.Vel; Quaternion rot = state.Rot;
+            var msg = new SpawnObjectMsg
+            {
+                AuthorRequester = e.AuthorRequester, AuthorRequestId = e.AuthorRequestId,
+                IsBaselineItem = _baselineItems.Contains(e.Item),
+                FarLod = FarLodFlag?.GetValue(e.Item) is true,
+                Kind = (byte)NetObjKind.Item,
+                Revision = state.Revision, Tick = state.Tick,
+                Requester = state.Requester, RequestId = state.RequestId,
+                LightOn = state.LightOn, Extras = state.Extras, Details = state.Details, Attached = state.Attached,
+                InstanceId = e.InstanceId,
+                PrefabIndex = e.PrefabIndex,
+                Frame = frame,
+                BoatIndex = boatIndex,
+                Pos = pos,
+                Rot = rot,
+                Vel = vel,
+                HolderNetId = state.HolderNetId,
+                Amount = state.Amount,
+                Health = e.Item.health,
+                Sold = e.Item.sold,
+                Nailed = e.Item.nailed,
+                CrateId = CrateIdOf(e.Item),
+                CargoPort = CargoPortOf(e.Item),
+                InventorySlot = state.InventorySlot,
+                IsSnapshot = snapshot,
+                MissionIndex = MissionIndexOf(e.Item),
+            };
+            if (peer == null) _net.Broadcast(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            else peer.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+
+        }
+
+        private void BroadcastDespawn(ItemEntry e)
+        {
+            if (e == null) return;
+            _tombstones.Add(e.InstanceId);
+            _net.Registry.Remove(e.NetId);
+            if (e.Item != null)
+            {
+                _localHeld.Remove(e.Item);
+                _authoredIdentity.Remove(e.Item);
+                _baselineItems.Remove(e.Item);
+                _hiddenVisuals.Remove(e.Item);
+                _hostHeldFromBelt.Remove(e.Item);
+                CancelPendingDynamic(e.Item);
+            }
+            if (_operationApplying) return;
+            _net.Broadcast(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = e.InstanceId },
+                           LiteNetLib.DeliveryMethod.ReliableOrdered);
+
+        }
+
+        // A far boat or house keeps its items in a cache: waiting for those is the normal case.
+        private const string WaitsInCache = "in the cache of a boat or house that is not loaded here";
+
+        /// <summary>
+        /// Host items that still have no local counterpart: one line per cause, not per item — a far
+        /// boat alone can hold dozens. Only a cause other than the cache is a warning.
+        /// </summary>
+        private void ReportSpawnWait(List<SpawnObjectMsg> waiting)
+        {
+            var cached = CachedLocalItemIds();
+            var causes = new Dictionary<string, List<int>>();
+            foreach (var spawn in waiting)
+            {
+                string cause = SpawnWaitReason(spawn, cached);
+                if (!causes.TryGetValue(cause, out var ids)) causes[cause] = ids = new List<int>();
+                ids.Add(spawn.InstanceId);
+            }
+            foreach (var pair in causes)
+            {
+                string text = "[ItemSync] role=Client " + pair.Value.Count + " host item(s) without a local counterpart after " +
+                              SpawnWait.ReportAfter + " s, still waiting: " + pair.Key + " (ids " +
+                              string.Join(", ", pair.Value.GetRange(0, Math.Min(8, pair.Value.Count))) +
+                              (pair.Value.Count > 8 ? ", ..." : "") + ")";
+                if (pair.Key == WaitsInCache) Plugin.Logger.LogInfo(text); else Plugin.Logger.LogWarning(text);
+            }
+        }
+
+        private string SpawnWaitReason(SpawnObjectMsg msg, HashSet<int> cached)
+        {
+            bool local = _byInstanceId.TryGetValue(msg.InstanceId, out var entry) && entry.Item != null;
+            if (local && entry.PrefabIndex != msg.PrefabIndex) return "the local item with the same id has another prefab";
+            if (!local && cached.Contains(msg.InstanceId)) return WaitsInCache;
+            if (_saveIdentity.Contains(msg.InstanceId, msg.PrefabIndex))
+                return !local ? "in the save, but neither loaded nor cached on this machine"
+                     : !ItemComponents.SaveLoaded(entry.Item) ? "saved state has not finished loading"
+                     : "the local copy is still being created by this player";
+            if (msg.AuthorRequester == _net.MyNetId && msg.AuthorRequestId != 0) return "the item this player created is gone";
+            return "could not be created";
+        }
+
+        private static HashSet<int> CachedLocalItemIds()
+        {
+            var ids = new HashSet<int>();
+            try
+            {
+                if (_fBoatCachedItems == null)
+                    _fBoatCachedItems = typeof(BoatLocalItems).GetField("cachedItems", BindingFlags.NonPublic | BindingFlags.Instance);
+                if (_fBoatCachedItems == null) return ids;
+                foreach (var localItems in UnityEngine.Object.FindObjectsOfType<BoatLocalItems>())
+                {
+                    var list = _fBoatCachedItems.GetValue(localItems) as List<SavePrefabData>;
+                    if (list == null) continue;
+                    foreach (var data in list) if (data != null) ids.Add(data.instanceId);
+                }
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] Failed to read cached items: " + e.Message); }
+            return ids;
+        }
+
+        public void OnSpawnObject(SpawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
+        {
+            if (_net.Role != Role.Client || msg.Kind != (byte)NetObjKind.Item) return;
+            if (TryDeferCargoTradeSpawn(msg)) return;
+            if (_tombstones.Contains(msg.InstanceId) || _localClaimed.Contains(msg.InstanceId)) return;
+            if (_pendingClientItems.TakeSoldBeforeBind(msg.AuthorRequester, _net.MyNetId, msg.AuthorRequestId,
+                msg.PrefabIndex, msg.InstanceId, out bool durableSale))
+            {
+                // This is the receipt for a purchase already sold locally. Suppress the echo before
+                // binding or spawning. A journalled sale already names the original author.
+                _tombstones.Add(msg.InstanceId);
+                _pendingSpawns.Remove(msg.InstanceId);
+                _pendingStates.Remove(msg.InstanceId);
+                _spawnWait.Remove(msg.InstanceId);
+                if (!durableSale) SendSold(msg.InstanceId, msg.PrefabIndex);
+                return;
+            }
+            if (!_baselineReady) { _pendingSpawns[msg.InstanceId] = msg; return; }
+            using (InteractionContext.Begin(InteractionSource.Baseline))
+            {
+                var e = ResolveClient(msg.InstanceId, msg.PrefabIndex, msg.Frame, msg.BoatIndex, msg.Pos,
+                    msg.Amount, msg.Health, msg.Sold, msg.Nailed, allowSpawn: true,
+                    authorRequestId: msg.AuthorRequester == _net.MyNetId ? msg.AuthorRequestId : 0,
+                    baseline: msg.IsBaselineItem && msg.AuthorRequestId == 0);
+                if (_localClaimed.Contains(msg.InstanceId))
+                {
+                    _pendingSpawns.Remove(msg.InstanceId);
+                    _pendingStates.Remove(msg.InstanceId);
+                    _spawnWait.Remove(msg.InstanceId);
+                    return;
+                }
+                if (e == null || e.Item == null) { _pendingSpawns[msg.InstanceId] = msg; return; }
+                if (msg.FarLod) ApplyFarLod(e.Item);
+                // Before the state: applying it rebuilds the look text, which reads the mission.
+                ApplyMissionIndex(e.Item, msg.InstanceId, msg.MissionIndex);
+                OnItemState(new ItemStateMsg {
+                    InstanceId = msg.InstanceId, PrefabIndex = msg.PrefabIndex,
+                    Revision = msg.Revision, Tick = msg.Tick, Requester = msg.Requester, RequestId = msg.RequestId,
+                    Frame = msg.Frame, BoatIndex = msg.BoatIndex, Pos = msg.Pos, Rot = msg.Rot, Vel = msg.Vel,
+                    HolderNetId = msg.HolderNetId, Amount = msg.Amount, Health = msg.Health, Sold = msg.Sold,
+                    Nailed = msg.Nailed, CrateId = msg.CrateId, CargoPort = msg.CargoPort,
+                    InventorySlot = msg.InventorySlot, Attached = msg.Attached, LightOn = msg.LightOn, Extras = msg.Extras, Details = msg.Details
+                }, fromPeer);
+                ItemStateMsg waiting;
+                if (_pendingStates.TryGetValue(msg.InstanceId, out waiting))
+                    if (TryApplyItemState(waiting) == ItemApplyStatus.Applied) _pendingStates.Remove(msg.InstanceId);
+                _pendingSpawns.Remove(msg.InstanceId);
+                _spawnWait.Remove(msg.InstanceId);
+            }
+            // Lifecycle notices are emitted by the originating domain, never by manifests/echoes.
+        }
+
+        private static void ApplyFarLod(ShipItem item)
+        {
+            if (FarLodFlag == null || FarLodFlag.GetValue(item) is true) return;
+            FarLodFlag.SetValue(item, true);
+            // A new item's coroutine reads farLod when it creates the group. A matching item
+            // from the world save may already have built its group with the standard template.
+            var group = item.GetComponent<LODGroup>();
+            var refs = RefsDirectory.instance;
+            if (group == null || refs == null || !(FarLodTemplate?.GetValue(refs) is LODGroup template) || template == null) return;
+            var levels = template.GetLODs();
+            if (levels.Length == 0) return;
+            levels[0].renderers = new[] { item.GetComponent<Renderer>() };
+            group.SetLODs(levels);
+        }
+
+        public void OnDespawnObject(DespawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
+        {
+            if (_net.Role != Role.Client) return;
+            if (msg.Kind != (byte)NetObjKind.Item) return;
+            // InstanceId == 0 is the end of the host's item manifest (see SendManifest), not an item.
+            if (msg.InstanceId == 0)
+            {
+                // Only a packet from the host ends a manifest; an operation result replays despawns
+                // through this method with no peer, and a zero id there must not clear the world.
+                if (fromPeer == null) return;
+                try { PruneUnsharedItems(); }
+                catch (Exception ex) { Plugin.Logger.LogError("[ItemSync] role=Client removing leftover items failed: " + ex); }
+                return;
+            }
+            _tombstones.Add(msg.InstanceId);
+            _pendingStates.Remove(msg.InstanceId);
+            _pendingSpawns.Remove(msg.InstanceId);
+            _spawnWait.Remove(msg.InstanceId);
+            _pendingMissionGoods.Remove(msg.InstanceId);
+            // Our own copy may already sit in a BoatLocalItems cache (we left the boat's or house's range
+            // before the host did). The host brings the item back under a NEW id, so a cached entry with
+            // this one would respawn as a ghost next to it.
+            RemoveCachedLocalItem(msg.InstanceId);
+            // We claimed this item into our own belt — the despawn is the host dropping its shared copy in
+            // response. Keep our local (now player-local) item; just untrack it. Other peers destroy theirs.
+            if (_localClaimed.Remove(msg.InstanceId))
+            {
+                if (_byInstanceId.TryGetValue(msg.InstanceId, out var claimed))
+                {
+                    _items.Remove(claimed);
+                    _byInstanceId.Remove(msg.InstanceId);
+                    _net.Registry.Remove(claimed.NetId);
+                    if (claimed.Item != null)
+                    {
+                        _byItem.Remove(claimed.Item);
+                        _localHeld.Remove(claimed.Item);
+                        _baselineItems.Remove(claimed.Item);
+                        RestoreHiddenVisualsOnly(claimed.Item, restoreScale: false);
+                        _solidCargo.Remove(claimed.Item);
+                    }
+                }
+
+                return;
+            }
+
+            if (!_byInstanceId.TryGetValue(msg.InstanceId, out var e))
+            {
+
+                return;
+            }
+            DestroyClientEntry(e, msg.InstanceId);
+        }
+
+        /// <summary>
+        /// Client: the host finished naming its items (manifest end). The host's set is the whole shared
+        /// world, so a local item it did not name is a leftover — most visibly after a join from an
+        /// already loaded world, where our old copies used to stay next to the host's. Items in the belt
+        /// or without a stable identity are not in <c>_items</c> and are never touched.
+        /// </summary>
+        private void PruneUnsharedItems()
+        {
+            if (!_baselineReady) return;
+            RefreshItems(force: true);
+            var leftovers = new List<ItemEntry>();
+            foreach (var e in _items)
+            {
+                if (e.Item == null || _hostIds.Contains(e.InstanceId)) continue;
+                // Still on its way to a host id: a spawn that could not be resolved yet, an item we are
+                // authoring, or one in our hand.
+                if (_pendingSpawns.ContainsKey(e.InstanceId) || _pendingStates.ContainsKey(e.InstanceId) ||
+                    _localClaimed.Contains(e.InstanceId) || _pendingClientItems.Contains(e.Item) ||
+                    IsOperationCreated(e.Item) || e.Item == _pendingHeldItem || e.Item.held != null ||
+                    _localHeld.ContainsKey(e.Item)) continue;
+                leftovers.Add(e);
+            }
+            foreach (var e in leftovers)
+            {
+                RemoveCachedLocalItem(e.InstanceId);
+                // Destroy lands at the end of the frame; keep a rescan before that from finding it again.
+                _destroyingItems.Add(e.Item);
+                DestroyClientEntry(e, e.InstanceId);
+            }
+            // No host save was loaded in this session, so the world and its item caches are left over
+            // from an earlier one. A cached item of a far boat or house would come back later under an
+            // id the host no longer uses. After a normal join the caches hold the host's own save items
+            // and are matched through _saveIdentity when they load — those must stay.
+            int cached = _saveIdentity.Count == 0 ? RemoveCachedItemsNotShared() : 0;
+            Plugin.Logger.LogInfo("[ItemSync] role=Client host manifest complete: " + _hostIds.Count +
+                                  " host items, removed " + leftovers.Count + " local and " + cached +
+                                  " cached items the host does not have");
+        }
+
+        /// <summary>Client: drop every cached far-boat/house item whose id the host has not named.</summary>
+        private int RemoveCachedItemsNotShared()
+        {
+            int removed = 0;
+            try
+            {
+                if (_fBoatCachedItems == null)
+                    _fBoatCachedItems = typeof(BoatLocalItems).GetField("cachedItems", BindingFlags.NonPublic | BindingFlags.Instance);
+                if (_fBoatCachedItems == null) return 0;
+                foreach (var localItems in UnityEngine.Object.FindObjectsOfType<BoatLocalItems>())
+                {
+                    var list = _fBoatCachedItems.GetValue(localItems) as List<SavePrefabData>;
+                    if (list == null) continue;
+                    for (int i = list.Count - 1; i >= 0; i--)
+                    {
+                        if (list[i] != null && _hostIds.Contains(list[i].instanceId)) continue;
+                        list.RemoveAt(i);
+                        removed++;
+                    }
+                    if (list.Count == 0) _fBoatCachedItems.SetValue(localItems, null);
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[ItemSync] role=Client failed to clear stale cached items: " + e.Message);
+            }
+            return removed;
+        }
+
+        private void DestroyClientEntry(ItemEntry e, int instanceId)
+        {
+            var item = e.Item;
+            if (item != null) ItemComponents.RemoveBindings(item);
+            _net.Registry.Remove(e.NetId);
+            _items.Remove(e);
+            _byInstanceId.Remove(instanceId);
+            if (item != null)
+            {
+                _destroyingItems.Add(item);
+                _byItem.Remove(item);
+                _localHeld.Remove(item);
+                _authoredIdentity.Remove(item);
+                _baselineItems.Remove(item);
+                _hiddenVisuals.Remove(item);
+                _pendingBeltWithdrawals.Remove(item);
+                _droppedBeforeBind.Remove(item);
+                _solidCargo.Remove(item);
+                _puppetAwaitingStart.Remove(item);
+                if (_pendingHeldItem == item) _pendingHeldItem = null;
+                // Like vanilla DestroyItem: a destroyed prefab left in SaveLoadManager.currentPrefabs makes
+                // BoatLocalItems.CacheCurrentItems throw on it every frame once we leave its boat or house.
+                try { item.GetComponent<SaveablePrefab>()?.Unregister(); }
+                catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] Despawn unregister id=" + instanceId + ": " + ex.Message); }
+                UnityEngine.Object.Destroy(item.gameObject);
+            }
+
+        }
+
+        private void RefreshItems(float dt)
+        {
+            _refreshTimer += dt;
+            if (_refreshTimer < 2f && _items.Count > 0) return;
+            _refreshTimer = 0f;
+            RefreshItems(force: true);
+        }
+
+        /// <summary>Collections of one <see cref="RefreshItems(bool)"/> pass, kept between passes so a pass
+        /// allocates nothing new. A nested pass (a broadcast inside the pass calling back) gets its own.</summary>
+        private sealed class RefreshBuffers
+        {
+            public readonly Dictionary<int, ItemEntry> Prev = new Dictionary<int, ItemEntry>();
+            public readonly Dictionary<int, ShipItem> Alive = new Dictionary<int, ShipItem>();
+            public readonly List<OrderedItem> Ordered = new List<OrderedItem>();
+            public readonly List<ItemEntry> NewlyAdded = new List<ItemEntry>();
+            public readonly List<ShipItem> Scene = new List<ShipItem>();
+
+            public void Clear() { Prev.Clear(); Alive.Clear(); Ordered.Clear(); NewlyAdded.Clear(); Scene.Clear(); }
+        }
+
+        /// <summary>An item of the pass with its save identity read once.</summary>
+        private struct OrderedItem
+        {
+            public ShipItem Item;
+            public int InstanceId;
+            public int PrefabIndex;
+        }
+
+        private readonly RefreshBuffers _refreshBuffers = new RefreshBuffers();
+        private int _refreshDepth;
+
+        private void RefreshItems(bool force)
+        {
+            var buffers = _refreshDepth == 0 ? _refreshBuffers : new RefreshBuffers();
+            buffers.Clear();
+            _refreshDepth++;
+            try { RefreshItems(buffers); }
+            finally { _refreshDepth--; buffers.Clear(); }
+        }
+
+        private static void PruneDestroyedKeys<TValue>(Dictionary<ShipItem, TValue> map)
+        {
+            if (map.Count == 0) return;
+            List<ShipItem> dead = null;
+            foreach (var key in map.Keys)
+                if (key == null) (dead ?? (dead = new List<ShipItem>())).Add(key);
+            if (dead != null)
+                for (int i = 0; i < dead.Count; i++) map.Remove(dead[i]);
+        }
+
+        private void RefreshItems(RefreshBuffers buffers)
+        {
+            // Previously-known entries (carry live ShipItem refs; a destroyed item reads Unity-null).
+            var prev = buffers.Prev;
+            foreach (var kv in _byInstanceId) prev.Add(kv.Key, kv.Value);
+            _pendingClientItems.Prune(item => item != null);
+            _destroyingItems.RemoveWhere(IsNullShipItem);
+            if (_baselineItems.Count > 0) _baselineItems.RemoveWhere(IsNullShipItem);
+            if (_hostHeldFromBelt.Count > 0) _hostHeldFromBelt.RemoveWhere(IsNullShipItem);
+            if (_pendingBeltWithdrawals.Count > 0) _pendingBeltWithdrawals.RemoveWhere(IsNullShipItem);
+            if (_droppedBeforeBind.Count > 0) _droppedBeforeBind.RemoveWhere(IsNullShipItem);
+            PruneDestroyedKeys(_localHeld);
+            PruneDestroyedKeys(_authoredIdentity);
+            PruneDestroyedKeys(_hiddenVisuals);
+
+            // Alive set = previously-known still-alive (covers items that went temporarily inactive,
+            // e.g. inside a crate, which FindObjectsOfType skips) + everything found this scan.
+            var alive = buffers.Alive;
+            foreach (var kv in prev)
+                if (kv.Value.Item != null && !_destroyingItems.Contains(kv.Value.Item) && HasStableIdentity(kv.Value.Item)) alive[kv.Key] = kv.Value.Item;   // Unity-null filters destroyed
+            ShipItemRegistry.Snapshot(buffers.Scene);
+            foreach (var item in buffers.Scene)
+            {
+                if (item == null || _destroyingItems.Contains(item)) continue;
+                var saveable = item.GetComponent<SaveablePrefab>();
+                // 0.41.1 registers floating finds during spawn. Older or modded spawners can still leave them without an id.
+                if (_net.Role == Role.Host && item.sold && saveable != null && saveable.prefabIndex > 0 &&
+                    saveable.instanceId == 0 && FarLodFlag?.GetValue(item) is true && !InPersonalInventory(item))
+                    saveable.RegisterToSave();
+                if (!HasStableIdentity(item, saveable)) continue;
+                int id = saveable.instanceId;
+                if (_net.Role == Role.Host && (_tombstones.Contains(id) ||
+                    (alive.TryGetValue(id, out var other) && other != item)))
+                {
+                    do { id = UnityEngine.Random.Range(1, int.MaxValue); }
+                    while (_tombstones.Contains(id) || alive.ContainsKey(id) || prev.ContainsKey(id));
+                    saveable.instanceId = id;
+                    // A new id is a new shared item (it came back from the host's belt): the client
+                    // that once authored this object no longer waits for it, and a spawn still naming
+                    // that client's request would never be created there.
+                    _authoredIdentity.Remove(item);
+                }
+                alive[id] = item;
+            }
+
+            // Establish the baseline once the local item set stops growing (save load finished).
+            // Before that we never broadcast spawn/despawn or create copies — both peers are still
+            // loading the same save and any "new" item is just a late-loaded shared one.
+            if (alive.Count != _baselineCount)
+            {
+                _baselineCount = alive.Count;
+                _baselineChangedAt = Time.unscaledTime;
+            }
+            if (!_baselineReady && (!GameState.playing || GameState.currentlyLoading)) _baselineChangedAt = Time.unscaledTime;
+            if (!_baselineReady && ItemBaseline.Ready(GameState.playing, GameState.currentlyLoading,
+                _baselineCount, Time.unscaledTime - _baselineChangedAt, SettleSeconds))
+            {
+                _baselineReady = true;
+                foreach (var item in alive.Values)
+                    if (!_pendingClientItems.Contains(item) && !IsOperationCreated(item)) _baselineItems.Add(item);
+                // Client just finished loading its own world — ask the host for its full item set so we
+                // can match/remap our copies to host ids (and spawn whatever we're missing).
+                if (_net.Role == Role.Client) SendReadyPing();
+            }
+
+            // Host: an item that was known but is no longer alive was destroyed/consumed -> despawn.
+            if (_net.Role == Role.Host && _baselineReady)
+            {
+                foreach (var kv in prev)
+                    if (!alive.ContainsKey(kv.Key)) BroadcastDespawn(kv.Value);
+            }
+
+            // Ordered by instance id: the index is the item's address in messages. The ids are read
+            // once per item here, not on every comparison.
+            var ordered = buffers.Ordered;
+            foreach (var item in alive.Values)
+            {
+                var s = item.GetComponent<SaveablePrefab>();
+                ordered.Add(new OrderedItem { Item = item, InstanceId = s != null ? s.instanceId : 0, PrefabIndex = s != null ? s.prefabIndex : 0 });
+            }
+            ordered.Sort(CompareOrdered);
+
+            _items.Clear();
+            _byItem.Clear();
+            _byInstanceId.Clear();
+
+            var newlyAdded = buffers.NewlyAdded;
+            for (int i = 0; i < ordered.Count && i <= ushort.MaxValue; i++)
+            {
+                var item = ordered[i].Item;
+                int instanceId = ordered[i].InstanceId;
+                int prefabIndex = ordered[i].PrefabIndex;
+                prev.TryGetValue(instanceId, out var e);
+                bool isNew = e == null;
+                if (isNew) e = NewItemEntry(item, instanceId, prefabIndex);
+                e.Index = (ushort)i;
+                e.InstanceId = instanceId;
+                e.PrefabIndex = prefabIndex;
+                if (e.Item != item)
+                {
+                    e.FuelResolved = false;
+                    e.ComponentsResolved = false;
+                    e.Saveable = null;
+                    e.Food = null;
+                    e.Cook = null;
+                    e.Fuel = null;
+                    e.CrateInv = null;
+                    e.Mug = null;
+                    e.LampResolved = false;
+                    e.CargoResolved = false;
+                    e.PuppetApplied = false;
+                    e.PuppetSettled = false;
+                    e.AppliedRemoteState = null;
+                    e.RemotePose = null;
+                    ResetItemPose(e);
+                }
+                e.Item = item;
+                if (_net.Role == Role.Host && _authoredIdentity.TryGetValue(item, out var author))
+                { e.AuthorRequester = author.Key; e.AuthorRequestId = author.Value; }
+                e.Net.InterpDelayMs = InterpDelayMs;
+                _items.Add(e);
+                _byItem[item] = e;
+                _byInstanceId[instanceId] = e;
+                _net.Registry.RegisterFixed(e.NetId, NetObjKind.Item, NetRegistry.HostAuthority, item);
+                if (isNew)
+                {
+                    if (_net.Role == Role.Host && _baselineReady) newlyAdded.Add(e);
+                    if (_net.Role == Role.Client) _nextPendingStateRetry = 0f;
+                }
+            }
+
+            // Host: items that appeared after load (caught fish, cooked food, crate contents) -> spawn.
+            foreach (var e in newlyAdded) BroadcastSpawn(e);
+        }
+
+        private ItemEntry NewItemEntry(ShipItem item, int instanceId, int prefabIndex)
+        {
+            var entry = new ItemEntry { InstanceId = instanceId, PrefabIndex = prefabIndex, NetId = NetIdFor(instanceId) };
+            if (_localHeld.TryGetValue(item, out var holder)) entry.HolderNetId = holder;
+            return entry;
+        }
+
+        /// <summary>Client: host id of an item the local player carries.</summary>
+        public bool TryGetLocallyHeldKey(ShipItem item, out int instanceId, out int prefabIndex)
+        {
+            instanceId = 0;
+            prefabIndex = 0;
+            if (_net.Role != Role.Client || item == null) return false;
+            RefreshItems(force: false);
+            if (!_byItem.TryGetValue(item, out var e) || e.HolderNetId != _net.MyNetId) return false;
+            if (!_hostIds.Contains(e.InstanceId)) return false;
+            instanceId = e.InstanceId;
+            prefabIndex = e.PrefabIndex;
+            return true;
+        }
+
+        /// <summary>Host: find own item by id, null if gone.</summary>
+        public ShipItem HostFindItem(int instanceId, int prefabIndex)
+        {
+            if (_net.Role != Role.Host) return null;
+            RefreshItems(force: true);
+            var e = HostLookup(instanceId, prefabIndex);
+            return e != null ? e.Item : null;
+        }
+        internal bool TrySharedIdentity(ShipItem item, out int id, out int prefab)
+        {
+            id = prefab = 0;
+            if (!_byItem.TryGetValue(item, out var entry)) return false;
+            if (_net.Role == Role.Client && !_hostIds.Contains(entry.InstanceId)) return false;
+            id = entry.InstanceId; prefab = entry.PrefabIndex; return true;
+        }
+        internal ShipItem FindSharedItem(int id, int prefab)
+        {
+            if (_net.Role == Role.Client && !_hostIds.Contains(id)) return null;
+            return HostLookup(id, prefab)?.Item;
+        }
+        internal IEnumerable<MapChart> SharedMaps()
+        {
+            foreach (var entry in _items)
+                if (entry.Item is ShipItemFoldable foldable && foldable.mapChart != null &&
+                    (_net.Role == Role.Host || _hostIds.Contains(entry.InstanceId))) yield return foldable.mapChart;
+        }
+
+        /// <summary>Host: rescan on the next Tick (Destroy is deferred to end of frame).</summary>
+        public void HostRefreshNextTick()
+        {
+            if (_net.Role == Role.Host) _refreshTimer = 2f;
+        }
+
+        /// <summary>Host: look up one of its own items by id (host is the id authority — no matching).</summary>
+        private ItemEntry HostLookup(int instanceId, int prefabIndex)
+        {
+            if (instanceId <= 0 || prefabIndex <= 0) return null;
+            if (_byInstanceId.TryGetValue(instanceId, out var e) && e.PrefabIndex == prefabIndex) return e;
+            return null;
+        }
+
+        private static ShipItem FindLiveItem(int instanceId, int prefabIndex)
+        {
+            if (instanceId <= 0 || prefabIndex <= 0) return null;
+            foreach (var item in ShipItemRegistry.Active())
+            {
+                if (item == null) continue;
+                var saveable = item.GetComponent<SaveablePrefab>();
+                if (saveable != null && saveable.instanceId == instanceId && saveable.prefabIndex == prefabIndex)
+                    return item;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Client: resolve a host item id to a local entry. If we already track it, return it. Otherwise
+        /// (once our own world has loaded) match it to one of our still-loaded items by prefab + position
+        /// and adopt the host's id (RemapLocalItem); if there's no local candidate, spawn it. This is the
+        /// host-authoritative identity bridge — no destroy, and only genuinely-missing items are created.
+        /// </summary>
+        private ItemEntry ResolveClient(int instanceId, int prefabIndex, CoordFrame frame, ushort boatIndex,
+                                         Vector3 wirePos, float amount, float health, bool sold, bool nailed,
+                                         bool allowSpawn, uint authorRequestId = 0, bool baseline = false)
+        {
+            if (instanceId <= 0 || prefabIndex <= 0 || _tombstones.Contains(instanceId)) return null;
+            if (allowSpawn && !CanReceiveSharedPrefab(prefabIndex)) return null;
+            bool shared = _hostIds.Contains(instanceId);
+            if (shared && _byInstanceId.TryGetValue(instanceId, out var known))
+            {
+                if (known.PrefabIndex != prefabIndex)
+                {
+                    Plugin.Logger.LogWarning("[ItemSync] id=" + instanceId + " prefab mismatch local=" +
+                                             known.PrefabIndex + ", wire=" + prefabIndex);
+                    return null;
+                }
+                return known;
+            }
+
+            if (!_baselineReady) return null;   // wait until our own save items are loaded
+
+            if (_saveIdentity.Contains(instanceId, prefabIndex))
+            {
+                if (!_byInstanceId.TryGetValue(instanceId, out var saved) || saved.PrefabIndex != prefabIndex ||
+                    saved.Item == null || _pendingClientItems.Contains(saved.Item) || IsOperationCreated(saved.Item)) return null;
+                if (!ItemComponents.SaveLoaded(saved.Item)) return null;
+                _baselineItems.Remove(saved.Item);
+                _hostIds.Add(instanceId);
+                return saved;
+            }
+
+            var pending = _pendingClientItems.Resolve(_net.MyNetId, _net.MyNetId, authorRequestId, prefabIndex, instanceId);
+            if (pending != null)
+            {
+                bool wasPendingHeld = pending == _pendingHeldItem;
+                bool wasBeltWithdrawal = _pendingBeltWithdrawals.Contains(pending);
+                bool wasDroppedBeforeBind = _droppedBeforeBind.Contains(pending);
+
+                if (InPersonalInventory(pending))
+                {
+                    // Re-belted before host SpawnObject arrived: immediately claim/consume the new host id
+                    // so the local belt item survives without spawning a shared duplicate.
+                    if (wasPendingHeld) _pendingHeldItem = null;
+                    _pendingBeltWithdrawals.Remove(pending);
+                    _droppedBeforeBind.Remove(pending);
+                    RemapLocalItem(pending, instanceId);
+                    _pendingClientItems.Bind(authorRequestId, instanceId);
+                    _hostIds.Remove(instanceId);
+                    _localClaimed.Add(instanceId);
+                    _localHeld.Remove(pending);
+                    _net.Broadcast(new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = instanceId, PrefabIndex = prefabIndex },
+                                   LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    Remember("out claim->belt (re-belted before bind) id=" + instanceId);
+                    return null;
+                }
+
+                bool oldIdCollision = _byInstanceId.TryGetValue(InstanceIdOf(pending), out var previous) && previous.Item != pending;
+                RemapLocalItem(pending, instanceId);
+                _hostIds.Add(instanceId);
+                var fr = BindClientSpawn(pending, instanceId, prefabIndex, allowIncremental: !oldIdCollision);
+                if (fr != null && fr.Item == pending) _pendingClientItems.Bind(authorRequestId, instanceId);
+                if (fr != null && fr.Item != null)
+                {
+                    if (wasPendingHeld) _pendingHeldItem = null;
+                    _pendingBeltWithdrawals.Remove(pending);
+                    _droppedBeforeBind.Remove(pending);
+                    if (LocalHand(pending))
+                    {
+                        fr.HolderNetId = _net.MyNetId;
+                        _localHeld[fr.Item] = _net.MyNetId;
+                        SetPuppet(fr.Item, true);
+                        SendRequest(fr, ItemAction.Pickup, reliable: true);
+                        if (wasBeltWithdrawal)
+                            SendRequest(fr, ItemAction.State, reliable: true);
+                    }
+                    else if (wasDroppedBeforeBind || wasPendingHeld)
+                    {
+                        _localHeld.Remove(fr.Item);
+                        fr.InventorySlot = -1;
+                        if (wasBeltWithdrawal)
+                            SendRequest(fr, ItemAction.State, reliable: true);
+                        bool placedAttach = IsProxyAttached(fr.Item);
+                        if (placedAttach) MoveItemToProxy(fr.Item);
+                        if (LocalPlayerBoat(resolveNow: true) == null)
+                            EnsureWorldParentState(fr.Item);
+                        if (placedAttach) SetProxyAttached(fr.Item, true);
+                        var dropMsg = BuildRequest(fr, ItemAction.Drop, _net.Clock.ServerTick);
+                        dropMsg.Attached = placedAttach;
+                        if (placedAttach) dropMsg.Vel = Vector3.zero;
+                        _net.Broadcast(dropMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                        fr.HolderNetId = _net.MyNetId;  // keep ApplyRemote off until the host sends the free state
+                        ResetItemPose(fr);
+                        SetPuppet(fr.Item, true);
+                        Remember("out drop (before bind) #" + fr.Index + " '" + fr.Item.name + "'");
+                    }
+                }
+                return fr;
+            }
+
+            // Our own request: wait for the item it created, but only while that request and its item
+            // still exist here. A request we no longer hold (an older author mark) or whose item is
+            // gone leaves an ordinary host item, created below like any other.
+            if (authorRequestId != 0 && _pendingClientItems.Awaits(authorRequestId, item => item != null)) return null;
+
+            // A local item already carries this host id and prefab: we joined from a loaded world (a
+            // rejoin without going through the main menu), where our copies kept the ids the host gave
+            // them last time. Take it as the host's item instead of spawning a second one beside it.
+            if (_byInstanceId.TryGetValue(instanceId, out var same) && same.PrefabIndex == prefabIndex &&
+                same.Item != null && !_pendingClientItems.Contains(same.Item) && !IsOperationCreated(same.Item))
+            {
+                _baselineItems.Remove(same.Item);
+                _hostIds.Add(instanceId);
+                return same;
+            }
+
+            // No local match. Only spawn for FREE items (allowSpawn): a held item's pose is the holder's
+            // hand, so position matching can't work — defer; once it's dropped we match/spawn at rest.
+            if (!allowSpawn) return null;
+
+            // The host's copy is the one we create now; a copy of the same id waiting in a far boat's
+            // or house's cache would otherwise load beside it later.
+            RemoveCachedLocalItem(instanceId);
+            var spawned = SpawnClientItem(instanceId, prefabIndex, frame, boatIndex, wirePos,
+                                          Quaternion.identity, amount, health, sold, nailed);
+            if (spawned == null) return null;
+            _hostIds.Add(instanceId);
+            var bound = BindClientSpawn(spawned, instanceId, prefabIndex);
+            return bound != null && bound.PrefabIndex == prefabIndex ? bound : null;
+        }
+
+        private ItemEntry BindClientSpawn(ShipItem item, int id, int prefab, bool allowIncremental = true)
+        {
+            // Bind the identity now so the next packet can reference it. The batch only delays
+            // sorting the local index, which does not identify the item on the wire.
+            if (_receivingClientLifecycle && allowIncremental && _items.Count <= ushort.MaxValue &&
+                item.gameObject.activeInHierarchy && !_destroyingItems.Contains(item) &&
+                !_byInstanceId.ContainsKey(id) && !_byItem.ContainsKey(item))
+            {
+                var save = item.GetComponent<SaveablePrefab>();
+                if (HasStableIdentity(item, save) && save.instanceId == id && save.prefabIndex == prefab)
+                {
+                    var entry = NewItemEntry(item, id, prefab);
+                    entry.Item = item;
+                    entry.Index = (ushort)_items.Count;
+                    entry.Net.InterpDelayMs = InterpDelayMs;
+                    _items.Add(entry);
+                    _byItem.Add(item, entry);
+                    _byInstanceId.Add(id, entry);
+                    _net.Registry.RegisterFixed(entry.NetId, NetObjKind.Item, NetRegistry.HostAuthority, item);
+                    _nextPendingStateRetry = 0f;
+                    _clientIndexDirty = true;
+                    return entry;
+                }
+            }
+            RefreshItems(force: true);
+            return _byInstanceId.TryGetValue(id, out var found) ? found : null;
+        }
+
+        /// <summary>Reassign a live local item's instanceId to the host's, keeping engine dedup/caches sane.</summary>
+        private void RemapLocalItem(ShipItem local, int hostId)
+        {
+            var saveable = local != null ? local.GetComponent<SaveablePrefab>() : null;
+            if (saveable == null) return;
+            ReleaseUnsharedCollision(hostId, local);
+            int oldId = saveable.instanceId;
+            if (oldId == hostId) return;
+
+            try
+            {
+                if (SaveablePrefab.existingInstanceIds != null)
+                {
+                    SaveablePrefab.existingInstanceIds.Remove(oldId);
+                    if (!SaveablePrefab.existingInstanceIds.Contains(hostId))
+                        SaveablePrefab.existingInstanceIds.Add(hostId);
+                }
+            }
+            catch { }
+
+            RemoveCachedLocalItem(oldId);   // drop stale BoatLocalItems cache entry so streaming won't re-add old id
+            saveable.instanceId = hostId;
+            RetargetCrateContents(local, oldId, hostId);
+
+            if (_byInstanceId.TryGetValue(oldId, out var old))
+            {
+                _items.Remove(old);
+                _byInstanceId.Remove(oldId);
+                if (old.Item != null) _byItem.Remove(old.Item);
+                _net.Registry.Remove(old.NetId);
+            }
+        }
+
+        /// <summary>Contents name their crate by its instanceId (<c>SaveablePrefab.currentCrateId</c>).
+        /// When a crate takes the host's id, items already inside still carry the old one, and a
+        /// crate action from this client would then name a crate the host does not have.</summary>
+        private void RetargetCrateContents(ShipItem crate, int oldId, int newId)
+        {
+            if (oldId == 0 || oldId == newId) return;
+            var inventory = crate != null ? crate.GetComponent<CrateInventory>() : null;
+            if (inventory == null) return;
+            try
+            {
+                foreach (var entry in _items)
+                {
+                    var sv = entry.Item != null ? entry.Item.GetComponent<SaveablePrefab>() : null;
+                    if (sv != null && sv.currentCrateId == oldId) sv.currentCrateId = newId;
+                }
+                if (inventory.containedItems != null)
+                    foreach (var item in inventory.containedItems)
+                    {
+                        var sv = item != null ? item.GetComponent<SaveablePrefab>() : null;
+                        if (sv != null && sv.currentCrateId == oldId) sv.currentCrateId = newId;
+                    }
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] RetargetCrateContents: " + e.Message); }
+        }
+
+        private void ReleaseUnsharedCollision(int hostId, ShipItem target)
+        {
+            if (_hostIds.Contains(hostId) || !_byInstanceId.TryGetValue(hostId, out var collision) || collision.Item == target) return;
+            int replacement;
+            do { replacement = UnityEngine.Random.Range(1, int.MaxValue); }
+            while (_hostIds.Contains(replacement) || _byInstanceId.ContainsKey(replacement) || _tombstones.Contains(replacement));
+            RemapLocalItem(collision.Item, replacement);
+            RefreshItems(force: true);
+        }
+
+        /// <summary>Host: send a SpawnObject for every replicated item so a freshly-ready client can match/spawn.</summary>
+        private void SendManifest(LiteNetLib.NetPeer peer)
+        {
+            if (_net.Role != Role.Host || _net.PlayerNetIdForPeer(peer) == 0) return;
+            int n = 0;
+            foreach (var e in _items)
+            {
+                if (e.Item == null || !ShouldReplicate(e.Item)) continue;
+                BroadcastSpawn(e, peer, snapshot: true);
+                n++;
+            }
+            // Manifest end (InstanceId == 0, same sentinel idea as the ready ping): the client now knows
+            // the whole host set and drops local items that are not in it.
+            peer.Send(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = 0 },
+                      LiteNetLib.DeliveryMethod.ReliableOrdered);
+            Plugin.Logger.LogInfo("[ItemSync] Item manifest sent: " + n + " items");
+        }
+
+        /// <summary>Client: ask the host for the full item set (InstanceId == 0 sentinel) once we're loaded.</summary>
+        private void SendReadyPing()
+        {
+            if (_net.Role != Role.Client) return;
+            _net.Broadcast(new ItemRequestMsg { Action = ItemAction.Pose, InstanceId = 0, PrefabIndex = 0 },
+                           LiteNetLib.DeliveryMethod.ReliableOrdered);
+        }
+
+        private static bool ShouldReplicate(ShipItem item)
+        {
+            if (item == null) return false;
+            return HasStableIdentity(item);
+        }
+
+        private bool IsCurrentItemEntry(ItemEntry entry)
+        {
+            if (entry == null || entry.Item == null || _destroyingItems.Contains(entry.Item)) return false;
+            var saveable = entry.Item.GetComponent<SaveablePrefab>();
+            return HasStableIdentity(entry.Item, saveable) &&
+                saveable.instanceId == entry.InstanceId && saveable.prefabIndex == entry.PrefabIndex;
+        }
+
+        private static bool HasStableIdentity(ShipItem item)
+            => item != null && HasStableIdentity(item, item.GetComponent<SaveablePrefab>());
+
+        private static bool HasStableIdentity(ShipItem item, SaveablePrefab saveable)
+        {
+            // Personal belt items (slots 0..4) are PLAYER-LOCAL: each player owns its own belt, persisted via
+            // CoopProfile. They are excluded from the shared/host-authoritative item set so they never leak
+            // across peers. The host's RefreshItems diff turns the belt-in/out transitions into despawn/spawn.
+            return saveable != null && saveable.instanceId > 0 && saveable.prefabIndex > 0 && item.sold
+                   && !InPersonalInventory(item);
+        }
+
+        private static int CompareOrdered(OrderedItem a, OrderedItem b)
+        {
+            int ai = a.InstanceId;
+            int bi = b.InstanceId;
+            if (ai != 0 && bi != 0 && ai != bi) return ai.CompareTo(bi);
+            if (ai != bi) return bi.CompareTo(ai);
+            return string.CompareOrdinal(BoatLocator.PathOf(a.Item.transform), BoatLocator.PathOf(b.Item.transform));
+        }
+
+        internal ShipItemStove FindTrackedStove(int id)
+        {
+            if (_byInstanceId.TryGetValue(id, out var entry) && entry.Item is ShipItemStove stove &&
+                stove != null && stove.gameObject.activeInHierarchy && InstanceIdOf(stove) == id)
+                return stove;
+            return null;
+        }
+
+        private static int InstanceIdOf(ShipItem item)
+        {
+            var s = item != null ? item.GetComponent<SaveablePrefab>() : null;
+            return s != null ? s.instanceId : 0;
+        }
+
+        private static int MissionIndexOf(ShipItem item)
+        {
+            var good = item != null ? item.GetComponent<Good>() : null;
+            if (good == null) return -1;
+            int index = good.GetMissionIndex();
+            if (index < 0 || MissionNamesProduct(item, index)) return index;
+            // A Good made without IslandMarket.SpawnGood (a mod's purchase, for one) keeps the prefab's
+            // serialized slot, usually 0. A slot whose mission carries another product cannot be this
+            // item's mission: the item is ordinary stock, here and on every machine it goes to.
+            good.RegisterAsMissionless();
+            try { item.UpdateLookText(); } catch { }
+            return -1;
+        }
+
+        /// <summary>False only when the mission in <paramref name="index"/> is known and carries a
+        /// different product; an unknown slot is left to the journal (<see cref="ApplyMissionIndex"/>).</summary>
+        private static bool MissionNamesProduct(ShipItem item, int index)
+        {
+            var missions = PlayerMissions.missions;
+            var mission = missions != null && index < missions.Length ? missions[index] : null;
+            var expected = mission != null && mission.goodPrefab != null ? mission.goodPrefab.GetComponent<SaveablePrefab>() : null;
+            var actual = item != null ? item.GetComponent<SaveablePrefab>() : null;
+            return expected == null || actual == null || expected.prefabIndex == actual.prefabIndex;
+        }
+
+        /// <summary>Client: give a good the mission slot the host's copy has. A Good prefab carries slot 0,
+        /// so without this every good created during the session reads as cargo of mission 0.</summary>
+        private void ApplyMissionIndex(ShipItem item, int instanceId, int missionIndex)
+        {
+            var good = item != null ? item.GetComponent<Good>() : null;
+            if (good == null) return;
+            try
+            {
+                _pendingMissionGoods.Remove(instanceId);
+                if (missionIndex < 0) { good.RegisterAsMissionless(); return; }
+                var missions = PlayerMissions.missions;
+                var mission = missions != null && missionIndex < missions.Length ? missions[missionIndex] : null;
+                if (mission == null)
+                {
+                    // The journal has not brought this mission yet. ShipItem.UpdateLookText dereferences
+                    // the slot, so the good stays plain until the mission is there (same as a vanilla load).
+                    good.RegisterAsMissionless();
+                    _pendingMissionGoods[instanceId] = missionIndex;
+                    return;
+                }
+                if (!MissionNamesProduct(item, missionIndex))
+                {
+                    bool changed = good.GetMissionIndex() != -1;
+                    good.RegisterAsMissionless();
+                    if (changed) item.UpdateLookText();
+                    return;
+                }
+                if (good.GetMissionIndex() == missionIndex) return;
+                ItemComponents.Set(good, "missionIndex", missionIndex);
+                ItemComponents.Set(good, "dueDay", mission.dueDay);
+                item.UpdateLookText();
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger.LogWarning("[ItemSync] role=Client mission slot " + missionIndex + " for item id=" +
+                                         instanceId + " not applied: " + ex.Message);
+            }
+        }
+
+        private void RetryMissionGoods()
+        {
+            var missions = PlayerMissions.missions;
+            if (missions == null) return;
+            List<int> ready = null;
+            foreach (var pair in _pendingMissionGoods)
+            {
+                bool gone = !_byInstanceId.TryGetValue(pair.Key, out var e) || e.Item == null;
+                if (gone || (pair.Value < missions.Length && missions[pair.Value] != null))
+                    (ready ?? (ready = new List<int>())).Add(pair.Key);
+            }
+            if (ready == null) return;
+            foreach (int id in ready)
+            {
+                int slot = _pendingMissionGoods[id];
+                _pendingMissionGoods.Remove(id);
+                if (_byInstanceId.TryGetValue(id, out var e) && e.Item != null) ApplyMissionIndex(e.Item, id, slot);
+            }
+        }
+
+        private static int CrateIdOf(ShipItem item)
+        {
+            var s = item != null ? item.GetComponent<SaveablePrefab>() : null;
+            return s != null ? s.currentCrateId : 0;
+        }
+
+        // GetCurrentInventorySlot() returns portIndex+100 while the item is stored in a port cargo carrier
+        // (currentCargoCarrier is private); other inventory slots are < 100. So slot >= 100 → cargo.
+        private static int CargoPortOf(ShipItem item)
+        {
+            if (item == null) return -1;
+            try { int slot = item.GetCurrentInventorySlot(); return slot >= 100 ? slot - 100 : -1; }
+            catch { return -1; }
+        }
+
+        private static int PrefabIndexOf(ShipItem item)
+        {
+            var s = item != null ? item.GetComponent<SaveablePrefab>() : null;
+            return s != null ? s.prefabIndex : 0;
+        }
+
+        private static string PoseLabel(CoordFrame frame, ushort boatIndex, Vector3 pos)
+        {
+            return "frame=" + frame + " boat=" + boatIndex + " pos=" + pos.ToString("F2");
+        }
+
+        private ShipItem SpawnClientItem(int instanceId, int prefabIndex, CoordFrame frame, ushort boatIndex,
+                                         Vector3 wirePos, Quaternion wireRot, float amount, float health, bool sold, bool nailed)
+        {
+            try
+            {
+                if (!_baselineReady) return null;   // don't create until our own save items are loaded
+                if (instanceId <= 0 || prefabIndex <= 0) return null;
+                if (_hostIds.Contains(instanceId) && _byInstanceId.ContainsKey(instanceId)) return _byInstanceId[instanceId].Item;
+                ReleaseUnsharedCollision(instanceId, null);
+                var dir = PrefabsDirectory.instance;
+                if (dir == null || dir.directory == null || prefabIndex <= 0 || prefabIndex >= dir.directory.Length)
+                    return null;
+                var prefab = dir.directory[prefabIndex];
+                if (prefab == null) return null;
+
+                Vector3 pos;
+                Quaternion rot;
+                Transform boatParent = null;
+                if (frame == CoordFrame.Boat)
+                {
+                    boatParent = BoatLocator.FindByIndex(boatIndex);
+                    if (boatParent == null) return null;
+                    pos = boatParent.TransformPoint(wirePos);
+                    rot = boatParent.rotation * wireRot;
+                }
+                else
+                {
+                    pos = CoordSpace.Ready ? CoordSpace.RealToLocal(wirePos) : wirePos;
+                    rot = wireRot;
+                }
+
+                var go = boatParent != null
+                    ? UnityEngine.Object.Instantiate(prefab, pos, rot, boatParent)
+                    : UnityEngine.Object.Instantiate(prefab, pos, rot);
+                var saveable = go.GetComponent<SaveablePrefab>();
+                var item = go.GetComponent<ShipItem>();
+                if (saveable == null || item == null)
+                {
+                    UnityEngine.Object.Destroy(go);
+                    return null;
+                }
+                DisableTemplateMeshCollider(item);
+                saveable.instanceId = instanceId;
+                saveable.prefabIndex = prefabIndex;
+                item.sold = sold;
+                item.nailed = nailed;
+                item.amount = amount;
+                item.health = health;
+                SailorsKeepsakesCompat.OnScalarStateApplied(item);
+                if (boatParent != null && item.transform.parent != boatParent) item.transform.parent = boatParent;
+                RemoveCachedLocalItem(instanceId);
+                return item;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[ItemSync] Failed to create client item id=" +
+                                         instanceId + ": " + e.Message);
+                return null;
+            }
+        }
+
+        private void RemoveCachedLocalItem(int instanceId) => TryRemoveCachedLocalItem(instanceId, -1, out _);
+
+        private bool TryRemoveCachedLocalItem(int instanceId, int prefabIndex, out bool removed)
+        {
+            removed = false;
+            if (instanceId <= 0) return false;
+            try
+            {
+                if (_fBoatCachedItems == null)
+                    _fBoatCachedItems = typeof(BoatLocalItems).GetField("cachedItems", BindingFlags.NonPublic | BindingFlags.Instance);
+                if (_fBoatCachedItems == null) return false;
+
+                var caches = _receivingClientLifecycle
+                    ? _receiveBoatCaches ?? (_receiveBoatCaches = UnityEngine.Object.FindObjectsOfType<BoatLocalItems>())
+                    : UnityEngine.Object.FindObjectsOfType<BoatLocalItems>();
+                foreach (var localItems in caches)
+                {
+                    if (localItems == null) continue;
+                    var list = _fBoatCachedItems.GetValue(localItems) as List<SavePrefabData>;
+                    if (list == null) continue;
+                    for (int i = list.Count - 1; i >= 0; i--)
+                    {
+                        if (list[i] != null && list[i].instanceId == instanceId &&
+                            (prefabIndex < 0 || list[i].prefabIndex == prefabIndex))
+                        {
+                            list.RemoveAt(i);
+                            removed = true;
+                        }
+                    }
+                    if (list.Count == 0) _fBoatCachedItems.SetValue(localItems, null);
+                }
+                return true;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[ItemSync] Failed to remove cached item id=" + instanceId + ": " + e.Message);
+            }
+            return false;
+        }
+
+        private static uint NetIdFor(int instanceId)
+        {
+            unchecked
+            {
+                return 0x40000000u | ((uint)instanceId & 0x3fffffffu);
+            }
+        }
+
+        private static Transform ParentBoat(Transform t)
+        {
+            while (t != null)
+            {
+                if (t.GetComponent<BoatEmbarkCollider>() != null && t.parent != null)
+                    return t.parent;
+                t = t.parent;
+            }
+            return null;
+        }
+
+        private void Remember(string text)
+        {
+            _last = text;
+            _lastEventTick = _net.Clock.ServerTick;
+            if (text != null &&
+                text.IndexOf("Pose", StringComparison.OrdinalIgnoreCase) < 0 &&
+                text.IndexOf("held ", StringComparison.OrdinalIgnoreCase) < 0)
+                Plugin.Logger.LogInfo("[ItemSync] " + text);
+        }
+    }
+}

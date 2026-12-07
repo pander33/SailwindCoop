@@ -1,0 +1,355 @@
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+using UnityEngine;
+
+namespace SailwindCoop.Runtime
+{
+    public sealed partial class CoopMenuUI
+    {
+        private void RefreshSteamView()
+        {
+            if (!Plugin.Cfg.TransportChosen.Value)
+            {
+                _steamModeWanted = SteamLink.EnsureReady();
+                Plugin.Cfg.UseSteam.Value = _steamModeWanted;
+                Plugin.Cfg.TransportChosen.Value = true;
+            }
+            _steamMode = _steamModeWanted;
+            // Snapshotted for the layout: the admission row adds controls to the hosting screen.
+            _hostingOverSteam = _net.Role == Role.Host && _net.OverSteam;
+            _steamFriendsOnly = Plugin.Cfg.SteamFriendsOnly.Value;
+            if (!_steamMode) return;
+            // Steam is started only here: on the first frame the menu is shown in Steam mode.
+            if (!_steamInitTried)
+            {
+                _steamInitTried = true;
+                SteamLink.EnsureReady();
+                _friendsRefreshAt = 0f;
+            }
+            _steamReady = SteamLink.Ready;
+            _steamError = SteamLink.Error;
+            _steamFriendsOnly = Plugin.Cfg.SteamFriendsOnly.Value;
+            if (!_steamReady || Time.realtimeSinceStartup < _friendsRefreshAt) return;
+            _friendsRefreshAt = Time.realtimeSinceStartup + 2f;
+            _steamMyId = SteamLink.MyId;
+            _steamSelf = SteamLink.MyName;
+            _friends = SteamLink.FriendsInGame();
+        }
+
+        /// <summary>A join started outside the menu ("Join Game" in Steam): show it as the menu's own.</summary>
+        public void ShowSteamJoin(ulong hostId)
+        {
+            _steamModeWanted = true;
+            _steamJoinId = hostId.ToString();
+            _status = "Joining through Steam: " + (string.IsNullOrEmpty(_net.HostLabel) ? _steamJoinId : _net.HostLabel);
+            Visible = true;
+        }
+
+        // -----------------------------------------------------------------
+        // The co-op page of the game's own menu (GameMenuUI): the same session, read from the same
+        // snapshot and changed by the same actions as this window.
+        // -----------------------------------------------------------------
+
+        internal void RefreshView() => Snapshot();
+        internal Mode ViewMode => _mode;
+        internal bool ViewInWorld => _viewInWorld;
+        internal bool ViewConfirmWorldJoin => _viewConfirmWorldJoin;
+        internal bool ViewLeavesHostCopy => _viewLeavesHostCopy;
+        internal bool ViewModsPrompt => _viewModsPrompt;
+        internal Sync.ModSyncView ViewMods => _modView;
+#if !THUNDERSTORE
+        internal bool ViewRestartPending => _restartPending;
+#endif
+        internal string ViewJoinFailure => _viewJoinFailure;
+        internal string ViewSavedTarget => _viewSavedTarget;
+        internal string ViewHostAddress => _viewHostAddress;
+        internal LanHost[] ViewLanHosts => _viewLanHosts;
+        internal SavedHostEntry[] ViewBookmarks => _viewBookmarks;
+        internal bool ViewSharedWallet => _sharedWallet;
+        internal bool SteamMode => _steamMode;
+        internal bool SteamReady => _steamReady;
+        internal string SteamError => _steamError;
+        internal bool SteamFriendsOnly => _steamFriendsOnly;
+        internal SteamFriendInfo[] SteamFriends => _friends;
+        /// <summary>The last line the session has for the player: an error, a notice or a status.</summary>
+        internal string ViewMessage => _viewError.Length > 0 ? _viewError : _viewNotice.Length > 0 ? _viewNotice : _viewStatus;
+        /// <summary>What the join field holds: the host's address on the LAN, its Steam ID over Steam.</summary>
+        internal string JoinField
+        {
+            get => _steamMode ? _steamJoinId : _joinIp;
+            set { if (_steamMode) _steamJoinId = value ?? ""; else _joinIp = value ?? ""; }
+        }
+
+        internal void Show() => SetVisible(true);
+        internal void JoinFromField() => Join();
+        internal void JoinLan(LanHost host) => JoinLanHost(host);
+        internal void JoinSaved() => JoinSavedTarget();
+        internal void JoinBookmark(SavedHostEntry entry)
+        {
+            if (entry == null) return;
+            ApplyPlayerName(_playerName);
+            JoinTarget target = entry.ToTarget(_net.PlayerName);
+            if (target.Transport == JoinTransport.Steam)
+            {
+                _steamJoinId = target.Address;
+                _steamModeWanted = true;
+                Plugin.Cfg.UseSteam.Value = true;
+                Plugin.Cfg.SteamJoinId.Value = target.Address;
+            }
+            else
+            {
+                bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
+                _joinIp = ownPort ? target.Address : JoinPreferences.FormatEndpoint(target.Address, target.Port);
+                _steamModeWanted = false;
+                Plugin.Cfg.UseSteam.Value = false;
+                Plugin.Cfg.JoinIp.Value = _joinIp;
+            }
+            _coop.JoinTargetDirect(target);
+            _status = "Joining " + target.Label;
+        }
+
+        internal void HostWorld() => StartHost();
+        internal void UseSteam(bool steam) => SetSteamMode(steam);
+        internal void FriendsOnly(bool friendsOnly) => SetSteamFriendsOnly(friendsOnly);
+        internal void SharedWallet(bool shared) => SetSharedWallet(shared);
+
+        internal void JoinFriend(SteamFriendInfo friend)
+        {
+            _steamJoinId = friend.Id.ToString();
+            JoinSteamFromField();
+        }
+
+        internal void ToggleAccepting()
+        {
+            _net.SetAcceptingClients(!_net.AcceptingClients);
+            _status = _net.AcceptingClients ? "Session open" : "Session locked";
+        }
+
+        internal void EndSession(string status)
+        {
+            _coop.DisconnectSession("menu");
+            _status = status;
+        }
+
+        internal void CopyHostAddress()
+        {
+            if (_hostingOverSteam) { GUIUtility.systemCopyBuffer = _steamMyId.ToString(); _status = "Your Steam ID is in the clipboard"; }
+            else { GUIUtility.systemCopyBuffer = JoinPreferences.EndpointOf(_viewHostAddress); _status = "LAN address copied"; }
+        }
+
+        internal void ConfirmJoin()
+        {
+            ConfirmWorldJoin = false;
+            JoinConfirmationAccepted = true;
+        }
+
+        internal string PlayerNameField => _playerName;
+        internal void SetPlayerName(string name) => ApplyPlayerName(name);
+        internal void ClearStatus() => _status = "";
+
+        private void SetSteamMode(bool steam)
+        {
+            _steamModeWanted = steam;
+            Plugin.Cfg.UseSteam.Value = steam;
+            Plugin.Cfg.TransportChosen.Value = true;
+            if (steam) _steamInitTried = false;
+        }
+
+        /// <summary>
+        /// Who a Steam host lets in. Both choices are always visible, and the row is drawn before
+        /// hosting and during it: the rule applies to a running session at once.
+        /// </summary>
+        private void DrawSteamAdmission()
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Who can join", _muted, GUILayout.Width(CaptionWidth));
+            if (GUILayout.Button("Friends only", _steamFriendsOnly ? _tabOn : _tab, GUILayout.Width(96f), GUILayout.Height(22f)))
+                SetSteamFriendsOnly(true);
+            if (GUILayout.Button("Anyone", _steamFriendsOnly ? _tab : _tabOn, GUILayout.Width(70f), GUILayout.Height(22f)))
+                SetSteamFriendsOnly(false);
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            GUILayout.Label(_steamFriendsOnly ? "Steam friends only; joining by IP is refused."
+                                              : "Anyone who knows your Steam ID, and LAN players by IP.", _muted);
+        }
+
+        private void SetSteamFriendsOnly(bool friendsOnly)
+        {
+            if (_steamFriendsOnly == friendsOnly) return;
+            Plugin.Cfg.SteamFriendsOnly.Value = friendsOnly;
+            _net.SetSteamFriendsOnly(friendsOnly);   // a running Steam session follows at once
+            _status = friendsOnly ? "Hosting accepts Steam friends only; the LAN port is closed"
+                                  : "Hosting accepts anyone: by Steam ID and on the LAN port";
+        }
+
+        /// <summary>
+        /// Our own Steam ID with a copy button. Drawn before hosting and during it: a guest who is
+        /// not a friend joins by this number.
+        /// </summary>
+        private void DrawSteamSelf()
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("You: " + _steamSelf + " (" + _steamMyId + ")", _muted);
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("Copy Steam ID", _smallButton, GUILayout.Width(110f), GUILayout.Height(22f)))
+            {
+                GUIUtility.systemCopyBuffer = _steamMyId.ToString();
+                _status = "Your Steam ID is in the clipboard";
+            }
+            GUILayout.EndHorizontal();
+        }
+
+        private void DrawSteam(bool canJoin)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Host ID", _muted, GUILayout.Width(CaptionWidth));
+            GUI.SetNextControlName("CoopMenuField_SteamJoinId");
+            _steamJoinId = GUILayout.TextField(_steamJoinId, 20, _textField, GUILayout.Height(FieldHeight));
+            GUI.enabled = canJoin;
+            if (GUILayout.Button("Join", _primaryButton, GUILayout.Width(70f), GUILayout.Height(FieldHeight))) JoinSteamFromField();
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+
+            GUILayout.Label(_friends.Length == 0
+                ? "No Steam friends are in Sailwind right now. A friend not listed here can still be joined by Host ID."
+                : "Steam friends in Sailwind:", _muted);
+            int rows = Mathf.Min(_friends.Length, MaxFriendRows);
+            for (int i = 0; i < rows; i++)
+            {
+                SteamFriendInfo friend = _friends[i];
+                GUILayout.BeginHorizontal(i % 2 == 0 ? _rowAlt : _row);
+                GUILayout.Label(friend.Name, _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true));
+                GUILayout.Label(!friend.Hosting ? "in game" : friend.SameVersion ? "hosting" : "hosting, other version",
+                                friend.Hosting && friend.SameVersion ? _cellGood : _cell, GUILayout.Width(136f));
+#if !THUNDERSTORE
+                GUI.enabled = friend.Hosting && PatchHealth.Blocker == null && !_restartPending && !_coop.HasPendingWorldJoin;
+#else
+                GUI.enabled = friend.Hosting && PatchHealth.Blocker == null && !_coop.HasPendingWorldJoin;
+#endif
+                if (GUILayout.Button("Join", _smallButton, GUILayout.Width(KickColumn - 4f), GUILayout.Height(20f)))
+                {
+                    _steamJoinId = friend.Id.ToString();
+                    JoinSteamFromField();
+                }
+                GUI.enabled = true;
+                GUILayout.EndHorizontal();
+            }
+        }
+
+        private void JoinSteamFromField()
+        {
+            if (!JoinPreferences.TryParseSteam(_steamJoinId, _playerName, out JoinTarget target))
+            {
+                _status = "Enter the Steam ID of the host (17 digits) or pick a friend";
+                return;
+            }
+            ApplyPlayerName(target.PlayerName);
+            _steamJoinId = target.Address;
+            Plugin.Cfg.SteamJoinId.Value = target.Address;
+            ulong hostId = ulong.Parse(target.Address);
+            _coop.StartSteamClientSession(hostId);
+            _status = "Joining over Steam: " + _coop.JoinDestination;
+        }
+
+        private void Join()
+        {
+            if (_steamMode)
+            {
+                JoinSteamFromField();
+                return;
+            }
+            if (!JoinPreferences.TryParseLan(_joinIp, _port, _playerName, out JoinTarget target))
+            {
+                _status = "Enter an IP address or a host name, and a port from 1 to 65535";
+                return;
+            }
+            ApplyPlayerName(target.PlayerName);
+            // The Port field is also the port this player hosts on. A port typed into the address
+            // belongs to that host alone and stays in the address.
+            bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
+            _joinIp = ownPort ? target.Address : target.Label;
+            Plugin.Cfg.JoinIp.Value = _joinIp;
+            if (ownPort) Plugin.Cfg.Port.Value = target.Port;
+            _coop.StartClientSession(target.Address, target.Port);
+            _status = "Joining " + target.Label;
+        }
+
+        private void JoinSavedTarget()
+        {
+            if (Plugin.Cfg.LastJoinWasSteam.Value)
+            {
+                if (!JoinPreferences.TryParseSteam(Plugin.Cfg.LastJoinSteamId.Value, _playerName, out JoinTarget target))
+                {
+                    _status = "The saved Steam join target is invalid";
+                    return;
+                }
+                _steamJoinId = target.Address;
+                _steamModeWanted = true;
+                ApplyPlayerName(target.PlayerName);
+                _coop.StartSteamClientSession(ulong.Parse(target.Address));
+                _status = "Joining over Steam: " + _coop.JoinDestination;
+                return;
+            }
+            string address = Plugin.Cfg.LastJoinAddress.Value;
+            int port = Plugin.Cfg.LastJoinPort.Value;
+            if (string.IsNullOrWhiteSpace(address) ||
+                !JoinPreferences.TryParseLan(address, port.ToString(), _playerName, out JoinTarget lanTarget))
+            {
+                _status = "The saved LAN join target is invalid";
+                return;
+            }
+            ApplyPlayerName(lanTarget.PlayerName);
+            _coop.StartClientSession(lanTarget.Address, lanTarget.Port);
+            _status = "Joining " + lanTarget.Label;
+        }
+
+        private void ApplyPlayerName(string name)
+        {
+            name = CoopSettingsLogic.SanitizePlayerName(name);
+            // An untouched default name is replaced by the Steam persona name when Steam is in use.
+            if (_steamMode && _steamReady && name == "Player" && !string.IsNullOrWhiteSpace(_steamSelf))
+                name = CoopSettingsLogic.SanitizePlayerName(_steamSelf);
+            Plugin.Cfg.PlayerName.Value = name;
+            _net.PlayerName = name;
+            _playerName = name;
+        }
+
+        private bool TryApplyConnectionFields(out int port)
+        {
+            port = 0;
+            string ip = string.IsNullOrWhiteSpace(_joinIp) ? "127.0.0.1" : _joinIp.Trim();
+            if (!int.TryParse(_port, out port) || port < 1 || port > 65535)
+            {
+                _status = "Invalid port";
+                return false;
+            }
+
+            string name = string.IsNullOrWhiteSpace(_playerName) ? "Player" : _playerName.Trim();
+            // An untouched default name is replaced by the Steam persona name when Steam is in use.
+            if (_steamMode && _steamReady && name == "Player" && !string.IsNullOrWhiteSpace(_steamSelf))
+                name = _steamSelf.Trim();
+            Plugin.Cfg.JoinIp.Value = ip;
+            Plugin.Cfg.Port.Value = port;
+            Plugin.Cfg.PlayerName.Value = name;
+            _net.PlayerName = name;
+            _joinIp = ip;
+            _port = port.ToString();
+            _playerName = name;
+            return true;
+        }
+
+        private string StateText()
+        {
+            switch (_net.State)
+            {
+                case LinkState.Idle: return "OFFLINE";
+                case LinkState.Connecting: return "CONNECTING";
+                case LinkState.Handshaking: return "HANDSHAKE";
+                case LinkState.Connected: return _net.Role == Role.Host ? "HOSTING" : "CONNECTED";
+                case LinkState.Rejected: return "REJECTED";
+                case LinkState.Failed: return "FAILED";
+                default: return _net.State.ToString().ToUpperInvariant();
+            }
+        }
+    }
+}

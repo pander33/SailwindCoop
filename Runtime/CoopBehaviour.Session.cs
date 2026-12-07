@@ -1,0 +1,903 @@
+using System.Collections;
+using HarmonyLib;
+using SailwindCoop.Avatar;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+using UnityEngine;
+
+namespace SailwindCoop.Runtime
+{
+    public sealed partial class CoopBehaviour
+    {
+        /// <summary>Ends a join attempt one way or the other, and starts a confirmed join from a
+        /// loaded world. Every step forgets its trigger before acting, so a throw cannot repeat it
+        /// on the next frame.</summary>
+        private void TickJoinFlow()
+        {
+            if (Net.Role == Role.Client && Items.SharedPrefabSessionProblem is string prefabProblem)
+            {
+                bool joining = _activeJoinTarget != null;
+                _activeJoinTarget = null;
+                Reconnect.Cancel();
+                TeardownSession("shared-prefab-missing", saveClientProfile: true);
+                if (joining) JoinFailure = prefabProblem;
+                Notice(prefabProblem + " Disconnected from co-op.");
+                if (_menuUI != null) _menuUI.Visible = true;
+                return;
+            }
+            if (_activeJoinTarget != null && ClientJoined)
+            {
+                JoinTarget joined = _activeJoinTarget;
+                _activeJoinTarget = null;
+                _retryJoinTarget = null;
+                _sessionJoinTarget = joined;
+                JoinFailure = "";
+                Reconnect.Cancel();
+                if (_menuUI != null) _menuUI.Visible = false;
+                SaveSuccessfulJoin(joined);
+                Bookmarks.RecordSuccess(joined, ResolveHostDisplayName(joined), System.DateTimeOffset.UtcNow.ToUnixTimeSeconds(), BookmarksPath);
+            }
+            if (_activeJoinTarget != null && (Net.State == LinkState.Failed || Net.State == LinkState.Rejected))
+            {
+                string reason = !string.IsNullOrEmpty(Net.LastError) ? Net.LastError
+                    : !string.IsNullOrEmpty(Net.LastDisconnectReason) ? Net.LastDisconnectReason
+                    : "The connection ended before your world was ready.";
+                bool rejected = Net.State == LinkState.Rejected;
+                _activeJoinTarget = null;
+                TeardownSession("join-failed", saveClientProfile: false);
+                if (!rejected && Reconnect.Active && Reconnect.OnAttemptFailed(Time.unscaledTime))
+                {
+                    JoinFailure = "";
+                    Notice("Reconnect attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + " failed. Retrying...");
+                }
+                else
+                {
+                    Reconnect.Cancel();
+                    JoinFailure = reason;
+                    if (_menuUI != null) _menuUI.Visible = true;
+                }
+            }
+
+            if (_activeJoinTarget == null && SaveTransfer.DiscardLoadedWorld && !GameState.currentlyLoading)
+            {
+                if (Guarded("Returning to the title screen", ReloadGameScenes))
+                    SaveTransfer.DiscardLoadedWorld = false;
+            }
+
+            if (Reconnect.Active && Net.Role == Role.None && !_leavingWorld && !_waitingForOwnSave &&
+                _pendingWorldJoin == null && !GameState.currentlyLoading &&
+                !SaveTransfer.ProtectLocalSlot && !SaveTransfer.LoadingHostWorld)
+            {
+                if (GameState.playing && !_inHostWorldCopy)
+                    Reconnect.Cancel();
+                else if (Reconnect.Tick(Time.unscaledTime, out JoinTarget reconnectTarget))
+                    StartReconnectAttempt(reconnectTarget);
+            }
+
+            // The host's world was not received or not loaded: the link is up, but this attempt has
+            // nowhere to go. The host is told by a reliable message, which a stop in the same frame
+            // would cut off; hence the short wait before the session is closed.
+            if (_activeJoinTarget != null && SaveTransfer.Failed)
+            {
+                float now = Time.realtimeSinceStartup;
+                if (_transferFailedAt < 0f) _transferFailedAt = now;
+                else if (now - _transferFailedAt >= 0.5f)
+                {
+                    string reason = string.IsNullOrEmpty(LastNotice)
+                        ? "The host's world could not be received or loaded." : LastNotice;
+                    _activeJoinTarget = null;
+                    _transferFailedAt = -1f;
+                    Plugin.Logger.LogWarning("[Coop] Join stopped: the host's world was not received or loaded");
+                    TeardownSession("join-failed", saveClientProfile: true);
+                    if (Reconnect.Active && Reconnect.OnAttemptFailed(Time.unscaledTime))
+                    {
+                        JoinFailure = "";
+                        Notice("Reconnect attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + " failed. Retrying...");
+                    }
+                    else
+                    {
+                        Reconnect.Cancel();
+                        JoinFailure = reason;
+                        if (_menuUI != null) _menuUI.Visible = true;
+                    }
+                }
+            }
+            else _transferFailedAt = -1f;
+
+            if (_pendingWorldJoin != null && _menuUI != null && _menuUI.JoinConfirmationAccepted)
+            {
+                System.Action join = _pendingWorldJoin;
+                _pendingWorldJoin = null;
+                _pendingJoinTarget = null;
+                _menuUI.JoinConfirmationAccepted = false;
+                BeginWorldJoin(join);
+            }
+        }
+
+        /// <summary>The host closed the session, removed this player, or the link dropped. The
+        /// transport then reports Failed and keeps the Client role, and most of <c>Sync/</c> tells a
+        /// guest by the role alone: left like that, every action of the player went on as a request
+        /// to a host that was gone, so nothing in the world answered. The session is closed here the
+        /// way the Disconnect button closes it, which hands the world back to the local game, and
+        /// the player is told why. An attempt that never became a session is not this case: it ends
+        /// in <see cref="TickJoinFlow"/> with its own screen.</summary>
+        private void EndLostSession()
+        {
+            if (Net.Role != Role.Client) return;
+            if (Net.State != LinkState.Failed && Net.State != LinkState.Rejected) return;
+            if (_activeJoinTarget != null || JoinFailure.Length > 0) return;
+
+            JoinTarget lostTarget = _sessionJoinTarget;
+            bool rejected = Net.State == LinkState.Rejected;
+            string discReason = Net.LastDisconnectReason ?? "";
+            string host = lostTarget != null ? lostTarget.Label : Net.HostLabel;
+            string detail = Net.LastError ?? "";
+            string reason =
+                !string.IsNullOrEmpty(discReason) ? discReason
+                : detail.IndexOf("RemoteConnectionClose", System.StringComparison.OrdinalIgnoreCase) >= 0 ? "the host closed the session"
+                : detail.IndexOf("Timeout", System.StringComparison.OrdinalIgnoreCase) >= 0 ? "the connection to the host was lost"
+                : detail.Length > 0 ? detail : "the connection ended";
+            Plugin.Logger.LogWarning("[Coop] Session lost (" + Net.State + "): " + detail);
+            TeardownSession("session-lost", saveClientProfile: true);
+
+            if (lostTarget != null && AutoReconnectController.ShouldAutoReconnect(
+                Plugin.Cfg.AutoReconnect.Value, true, false, rejected, discReason, detail))
+            {
+                Reconnect.Arm(lostTarget, Plugin.Cfg.AutoReconnectAttempts.Value, Plugin.Cfg.AutoReconnectDelaySec.Value, Time.unscaledTime);
+                string reconnectText = "Connection to " + host + " lost. Reconnecting automatically...";
+                Notice(reconnectText);
+                _notifications?.Add(reconnectText, 8f);
+                if (_menuUI != null) _menuUI.Visible = true;
+                return;
+            }
+
+            string text = "Session" + (string.IsNullOrEmpty(host) ? "" : " with " + host) + " ended: " + reason + ".";
+            Notice(text + (_inHostWorldCopy && GameState.playing
+                ? " You are still in a copy of the host's world and can go on playing alone; your character's progress is kept in your guest profile."
+                : ""));
+            _notifications?.Add(text, 12f);
+            if (_menuUI != null) _menuUI.Visible = true;
+        }
+
+        private string ResolveHostDisplayName(JoinTarget target)
+        {
+            foreach (var member in Net.RosterRaw)
+                if (member.IsHost && !string.IsNullOrWhiteSpace(member.Name)) return member.Name.Trim();
+            if (target != null && target.Transport == JoinTransport.Steam && ulong.TryParse(target.Address, out ulong sid))
+            {
+                string steamName = SteamLink.NameOf(sid);
+                if (!string.IsNullOrWhiteSpace(steamName)) return steamName.Trim();
+            }
+            return target != null ? (target.HostName ?? "") : "";
+        }
+
+        private static void SaveSuccessfulJoin(JoinTarget target)
+        {
+            Plugin.Cfg.LastJoinWasSteam.Value = target.Transport == JoinTransport.Steam;
+            if (target.Transport == JoinTransport.Lan)
+            {
+                Plugin.Cfg.LastJoinAddress.Value = target.Address;
+                Plugin.Cfg.LastJoinPort.Value = target.Port;
+            }
+            else
+            {
+                // Steam may not know the name yet; an older one of the same host is better than none.
+                string name = target.HostName.Length > 0 ? target.HostName : SteamLink.NameOf(ulong.Parse(target.Address));
+                if (!string.IsNullOrEmpty(name)) Plugin.Cfg.LastJoinPlayerName.Value = name;
+                else if (Plugin.Cfg.LastJoinSteamId.Value != target.Address) Plugin.Cfg.LastJoinPlayerName.Value = "";
+                Plugin.Cfg.LastJoinSteamId.Value = target.Address;
+            }
+        }
+
+        private static bool SessionBlocked()
+        {
+            if (PatchHealth.Blocker == null) return false;
+            Plugin.Logger.LogError("[Coop] role=None session refused: required patch set absent: " + PatchHealth.Blocker);
+            Notice("Co-op is unavailable with this game version: " + PatchHealth.Blocker + ". See BepInEx/LogOutput.log.");
+            return true;
+        }
+
+        /// <summary>Mods downloaded in this run are not loaded yet: a new join would only offer them
+        /// again. The menu shows the restart notice; this keeps every join path behind it.</summary>
+        private bool RestartPending()
+        {
+#if !THUNDERSTORE
+            if (!Mods.RestartRequired) return false;
+            Plugin.Logger.LogWarning("[Coop] role=None join refused: mods were installed, the game must be restarted first");
+            if (_menuUI != null) _menuUI.Visible = true;
+            return true;
+#else
+            return false;
+#endif
+        }
+
+        private static void NoticeFaultedPatchSets()
+        {
+            if (PatchHealth.FaultedSets != null)
+                Notice("Not synced in this session (patch failed): " + (PatchHealth.DegradedSets ?? PatchHealth.FaultedSets) + ". See BepInEx/LogOutput.log.");
+            else if (PatchHealth.DegradedSets != null)
+                Notice("Partial sync in this session (incomplete patches): " + PatchHealth.DegradedSets + ". See BepInEx/LogOutput.log.");
+        }
+
+        public void StartHostSession(int port, bool steam = false)
+        {
+            if (SessionBlocked()) return;
+            Reconnect.Cancel();
+            if (!GameState.playing || GameState.currentlyLoading)
+            {
+                Notice("Load a save or start a new game, then open a co-op session.");
+                return;
+            }
+            if (_leavingWorld || _waitingForOwnSave) return;
+            Plugin.Logger.LogInfo("[Coop] Starting host via UI" + (steam ? " (Steam + LAN)" : ""));
+            ForgetJoinAttempt();
+            Voice?.SetMicTest(false);
+            TeardownSession("start-host", saveClientProfile: true);
+            // Hosting a copy of a host's world makes it this player's own world.
+            _inHostWorldCopy = false;
+            // A notice describes one past attempt; carrying it into a new session tells the player to
+            // fix something that is no longer true.
+            ClearNotice();
+            AvatarCatalog.FlushPending();
+            if (steam) Net.StartSteamHost(port, Plugin.Cfg.SteamFriendsOnly.Value);
+            else
+            Net.StartHost(port);
+            if (Net.Role == Role.Host)
+            {
+                _sessionGen++;
+                GameMenuPause.HandOffToSession();
+                Mods.BeginHost();
+            }
+            NoticeFaultedPatchSets();
+        }
+
+        internal JoinTarget FailedJoinTarget => _retryJoinTarget;
+
+        public void StartClientSession(string ip, int port)
+        {
+            if (!JoinPreferences.TryParseLan(ip, port.ToString(), Net.PlayerName, out JoinTarget target)) { Notice("Invalid LAN address or port."); return; }
+            if (SessionBlocked() || RestartPending()) return;
+            Reconnect.Cancel();
+            if (AlreadyJoining(target)) return;
+            if (RequestWorldJoin(() => StartClientSession(ip, port), target)) return;
+            BeginJoinAttempt(target);
+            AvatarCatalog.FlushPending();
+            Plugin.Logger.LogInfo("[Coop] Joining via UI to " + target.Label);
+            // A host name is resolved by the transport, and a name that does not resolve throws.
+            try { Net.StartClient(target.Address, target.Port); }
+            catch (System.Exception e)
+            {
+                Plugin.Logger.LogWarning("[Coop] Join not started: " + e.Message);
+                FailJoinAttempt("Could not reach " + target.Label + ": " + e.Message);
+                return;
+            }
+            NoticeFaultedPatchSets();
+        }
+
+        internal void JoinTargetDirect(JoinTarget target)
+        {
+            if (target == null) return;
+            Reconnect.Cancel();
+            if (target.Transport == JoinTransport.Steam)
+            {
+                if (!SteamLink.EnsureReady())
+                {
+                    Notice("Cannot join through Steam: " + SteamLink.Error);
+                    return;
+                }
+                if (ulong.TryParse(target.Address, out ulong steamId))
+                    StartSteamClientSession(steamId);
+            }
+            else
+            {
+                StartClientSession(target.Address, target.Port);
+            }
+        }
+
+        internal void TriggerReconnectNow()
+        {
+            if (!Reconnect.Active) return;
+            Reconnect.TriggerNow(Time.unscaledTime);
+        }
+
+        internal void CancelReconnect()
+        {
+            if (!Reconnect.Active && _activeJoinTarget == null) return;
+            Reconnect.Cancel();
+            if (_activeJoinTarget != null) DisconnectSession("reconnect-cancelled");
+            else ClearNotice();
+        }
+
+        private void StartReconnectAttempt(JoinTarget target)
+        {
+            if (target == null || SessionBlocked() || RestartPending())
+            {
+                Reconnect.Cancel();
+                return;
+            }
+            if (GameState.playing && !_inHostWorldCopy && !GameState.currentlyLoading && !_leavingWorld)
+            {
+                Reconnect.Cancel();
+                return;
+            }
+            if (GameState.playing && _inHostWorldCopy)
+            {
+                BeginWorldJoin(() => ConnectReconnectDirect(target));
+                return;
+            }
+            ConnectReconnectDirect(target);
+        }
+
+        private void ConnectReconnectDirect(JoinTarget target)
+        {
+            if (!Reconnect.Active || target == null) return;
+            if (target.Transport == JoinTransport.Steam)
+            {
+                if (!SteamLink.EnsureReady() || !ulong.TryParse(target.Address, out ulong hostId))
+                {
+                    _retryJoinTarget = target;
+                    FailJoinAttempt("Cannot join through Steam: " + SteamLink.Error);
+                    return;
+                }
+                BeginJoinAttempt(target);
+                Plugin.Logger.LogInfo("[Coop] Auto-reconnecting over Steam to " + hostId + " (attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + ")");
+                Net.StartSteamClient(hostId);
+                return;
+            }
+            BeginJoinAttempt(target);
+            Plugin.Logger.LogInfo("[Coop] Auto-reconnecting to " + target.Label + " (attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + ")");
+            try { Net.StartClient(target.Address, target.Port); }
+            catch (System.Exception e)
+            {
+                Plugin.Logger.LogWarning("[Coop] Reconnect attempt not started: " + e.Message);
+                FailJoinAttempt("Could not reach " + target.Label + ": " + e.Message);
+            }
+        }
+
+        /// <summary>A join asked for while one is running. The same host again is a repeated click or
+        /// a repeated Steam callback and changes nothing; while an attempt is still on its way nothing
+        /// else is started either. Only a session that is up can be left for another host.</summary>
+        private bool AlreadyJoining(JoinTarget target)
+        {
+            if (Net.Role != Role.Client) return false;
+            if (Net.State != LinkState.Connecting && Net.State != LinkState.Handshaking && Net.State != LinkState.Connected) return false;
+            JoinTarget current = _activeJoinTarget ?? _sessionJoinTarget;
+            if (target.SameHost(current))
+            {
+                if (_sessionJoinTarget != null) Notice("You are already in this session.");
+                return true;
+            }
+            return _activeJoinTarget != null;
+        }
+
+        private void OnCoopSaveSlotChanged(object sender, System.EventArgs e)
+        {
+            if (SaveTransfer != null && !SaveTransfer.Receiving && !SaveTransfer.ProtectLocalSlot)
+                SaveTransfer.CoopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
+        }
+
+        private void BeginJoinAttempt(JoinTarget target)
+        {
+            Voice?.SetMicTest(false);
+            TeardownSession("start-client", saveClientProfile: true);
+            if (SaveTransfer != null)
+                SaveTransfer.CoopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
+            _activeJoinTarget = target;
+            _retryJoinTarget = target;
+            JoinFailure = "";
+            ClearNotice();
+            _clientProfileSavedOnShutdown = false;
+            _clientCoopWorldLoaded = false;
+            Mods.BeginClient();
+        }
+
+        private void FailJoinAttempt(string reason)
+        {
+            _activeJoinTarget = null;
+            TeardownSession("join-failed", saveClientProfile: true);
+            if (Reconnect.Active && Reconnect.OnAttemptFailed(Time.unscaledTime))
+            {
+                JoinFailure = "";
+                Notice("Reconnect attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + " failed. Retrying...");
+                return;
+            }
+            Reconnect.Cancel();
+            JoinFailure = reason;
+            if (_menuUI != null) _menuUI.Visible = true;
+        }
+
+        private void ForgetJoinAttempt()
+        {
+            _activeJoinTarget = null;
+            _retryJoinTarget = null;
+            JoinFailure = "";
+        }
+
+        /// <summary>What a Steam join request needs before it becomes a join: Steam itself, the Steam
+        /// mode in the menu, and the persona name in place of an untouched default one.</summary>
+        private bool PrepareSteamRequest(ulong host)
+        {
+            if (!SteamLink.EnsureReady())
+            {
+                Notice("Cannot join through Steam: " + SteamLink.Error);
+                return false;
+            }
+            Plugin.Cfg.UseSteam.Value = true;
+            Plugin.Cfg.SteamJoinId.Value = host.ToString();
+            // The same rule as the menu's Join: an untouched default name becomes the Steam name.
+            string persona = SteamLink.MyName;
+            if (Net.PlayerName == "Player" && !string.IsNullOrWhiteSpace(persona)) Net.PlayerName = persona.Trim();
+            return true;
+        }
+
+        // "Join Game" in the Steam friends list, or an accepted Steam invite. Steam gives the host's id
+        // to a running game through a callback, and to a game it starts as command line arguments.
+        private const float SteamStartDelay = 3f;      // let the game finish its own start-up first
+        private const float SteamJoinPatience = 120f;  // how long a request waits for the title screen
+        private bool _steamStartChecked;
+        private ulong _steamJoinHost;
+        private float _steamJoinSince;
+        private float _steamJoinNextTry;
+        private CoopLog.Repeat _steamJoinFailures;
+
+        private void TickSteamJoin()
+        {
+            float now = Time.realtimeSinceStartup;
+            if (!_steamStartChecked && now >= SteamStartDelay)
+            {
+                _steamStartChecked = true;
+                ulong launched = SteamJoinLink.Parse(System.Environment.GetCommandLineArgs());
+                if (launched != 0UL)
+                {
+                    Plugin.Logger.LogInfo("[Coop] Started by Steam to join " + launched);
+                    _steamJoinHost = launched;
+                    _steamJoinSince = now;
+                }
+                // Steam can deliver a join request only to a game that talks to it. A player who uses
+                // the Steam mode gets that from the start, not from the first opening of the menu.
+                if (launched != 0UL || Plugin.Cfg.UseSteam.Value) SteamLink.EnsureReady();
+            }
+
+            ulong asked = SteamLink.TakeJoinRequest();
+            if (asked != 0UL)
+            {
+                _steamJoinHost = asked;
+                _steamJoinSince = now;
+                _steamJoinNextTry = 0f;
+            }
+            if (_steamJoinHost == 0UL || now < _steamJoinNextTry) return;
+            _steamJoinNextTry = now + 1f;
+
+            ulong host = _steamJoinHost;
+            if (Net.Role == Role.Host)
+            {
+                _steamJoinHost = 0UL;
+                Notice("You are hosting. Stop the session (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ") before joining a friend through Steam.");
+                return;
+            }
+            // From a loaded world the join leaves it first; the request waits for the title screen below.
+            if (GameState.playing && !GameState.currentlyLoading && !_leavingWorld)
+            {
+                // The confirmation in the menu takes the request over; after it the join goes on by
+                // itself, so everything the title screen branch below prepares is prepared here.
+                _steamJoinHost = 0UL;
+                if (!PrepareSteamRequest(host)) return;
+                Plugin.Logger.LogInfo("[Coop] Joining " + host + " on a request from Steam, from a loaded world");
+                StartSteamClientSession(host);
+                return;
+            }
+            if (_leavingWorld || GameState.currentlyLoading) return;
+            // A game started by Steam is still on its way to the title screen.
+            if (UnityEngine.Object.FindObjectOfType<StartMenu>() == null)
+            {
+                if (now - _steamJoinSince > SteamJoinPatience)
+                {
+                    _steamJoinHost = 0UL;
+                    Notice("The Steam join request expired before the main menu appeared. Join from the co-op menu.");
+                }
+                return;
+            }
+
+            _steamJoinHost = 0UL;
+            if (!PrepareSteamRequest(host)) return;
+            Plugin.Logger.LogInfo("[Coop] Joining " + host + " on a request from Steam");
+            StartSteamClientSession(host);
+            // Not started when co-op is blocked or a restart is pending; that case has its own notice.
+            if (_menuUI != null && Net.Role == Role.Client) _menuUI.ShowSteamJoin(host);
+        }
+
+        public void StartSteamClientSession(ulong hostSteamId)
+        {
+            if (hostSteamId == 0UL) { Notice("Invalid Steam host ID."); return; }
+            if (SessionBlocked() || RestartPending()) return;
+            Reconnect.Cancel();
+            var target = new JoinTarget(JoinTransport.Steam, hostSteamId.ToString(), 0, Net.PlayerName, SteamLink.NameOf(hostSteamId));
+            if (AlreadyJoining(target)) return;
+            if (RequestWorldJoin(() => StartSteamClientSession(hostSteamId), target)) return;
+            BeginJoinAttempt(target);
+            AvatarCatalog.FlushPending();
+            Plugin.Logger.LogInfo("[Coop] Joining via UI over Steam to " + hostSteamId);
+            Net.StartSteamClient(hostSteamId);
+            NoticeFaultedPatchSets();
+        }
+
+        /// <summary>Repeats the attempt that failed, through the same path as the first one.</summary>
+        public void RetryJoin()
+        {
+            var target = _retryJoinTarget;
+            if (target == null) return;
+            DisconnectSession("retry");
+            if (target.Transport == JoinTransport.Steam) StartSteamClientSession(ulong.Parse(target.Address));
+            else StartClientSession(target.Address, target.Port);
+        }
+
+        /// <summary>Back on the failure screen: the attempt is over and nothing is repeated.</summary>
+        public void DismissJoinFailure()
+        {
+            DisconnectSession("back");
+            _retryJoinTarget = null;
+        }
+
+        // The game has no way back to its title screen, and the host's world is loaded through that
+        // screen. A join from a loaded world therefore starts the game's scenes over, exactly as the
+        // game starts them itself, and repeats the join from the title screen.
+        private bool _leavingWorld;
+        public bool LeavingWorld => _leavingWorld;
+        public bool SavingBeforeJoin => _waitingForOwnSave;
+
+        /// <summary>True when the join was put off until the title screen is back.</summary>
+        private bool RequestWorldJoin(System.Action join, JoinTarget target)
+        {
+            if (_leavingWorld || _waitingForOwnSave || _pendingWorldJoin != null) return true;
+            if (!GameState.playing && !GameState.currentlyLoading) return false;
+            if (GameState.currentlyLoading)
+            {
+                Notice("The world is still loading. Join when it has finished.");
+                return true;
+            }
+            _pendingWorldJoin = join;
+            _pendingJoinTarget = target;
+            if (_menuUI != null)
+            {
+                _menuUI.ConfirmWorldJoin = true;
+                _menuUI.Visible = true;
+            }
+            return true;
+        }
+
+        public void CancelWorldJoin()
+        {
+            _pendingWorldJoin = null;
+            _pendingJoinTarget = null;
+            _steamJoinHost = 0UL;
+            if (_menuUI != null) _menuUI.ConfirmWorldJoin = false;
+            if (_menuUI != null) _menuUI.JoinConfirmationAccepted = false;
+            Notice("Join cancelled. Your world was not changed.");
+        }
+
+        private void BeginWorldJoin(System.Action join)
+        {
+            // A host's copy belongs to its host: nothing of it is saved, only the guest's profile.
+            if (!_inHostWorldCopy)
+            {
+                SaveOwnWorldBeforeJoin(join);
+                return;
+            }
+            _leavingWorld = true;
+            StartCoroutine(LeaveWorld(join));
+        }
+
+        private IEnumerator LeaveWorld(System.Action join)
+        {
+            if (!Guarded("Leaving the world", PrepareToLeaveWorld))
+            {
+                Reconnect.Cancel();
+                _leavingWorld = false;
+                GameMenuPause.ReturnToSolo();
+                yield break;
+            }
+            yield return null;
+            for (float t = 0f; t < 10f && SaveTransferSync.HostSaveBusy(); t += Time.unscaledDeltaTime) yield return null;
+
+            if (!Guarded("Returning to the title screen", ReloadGameScenes))
+            {
+                Reconnect.Cancel();
+                _leavingWorld = false;
+                GameMenuPause.ReturnToSolo();
+                yield break;
+            }
+
+            bool title = false;
+            for (float t = 0f; t < 90f && !title; t += Time.unscaledDeltaTime)
+            {
+                yield return null;
+                title = UnityEngine.Object.FindObjectOfType<StartMenu>() != null;
+            }
+            _leavingWorld = false;
+            if (!title)
+            {
+                Reconnect.Cancel();
+                Notice("Could not return to the title screen. Restart the game, then join.");
+                Plugin.Logger.LogError("[Coop] The title screen did not appear within 90 s after leaving the world");
+                yield break;
+            }
+            Plugin.Logger.LogInfo("[Coop] Back on the title screen, joining");
+            ClearNotice();
+            if (join != null) Guarded("Join after leaving the world", join);
+        }
+
+        private void SaveOwnWorldBeforeJoin(System.Action join)
+        {
+            if (SaveLoadManager.instance == null || !SaveLoadManager.readyToSave || GameState.inBed != null || GameState.currentShipyard)
+            {
+                CancelWorldJoin();
+                Notice("Cannot save this world now. Leave bed/shipyard and try again; your world is unchanged.");
+                return;
+            }
+            string path;
+            System.DateTime before;
+            long oldLength;
+            try
+            {
+                if (SaveTransferSync.HostSaveBusy())
+                {
+                    CancelWorldJoin();
+                    Notice("A save is already in progress. Wait for it to finish, then try joining again.");
+                    return;
+                }
+                path = SaveSlots.GetCurrentSavePath();
+                before = System.IO.File.Exists(path) ? System.IO.File.GetLastWriteTimeUtc(path) : System.DateTime.MinValue;
+                oldLength = System.IO.File.Exists(path) ? new System.IO.FileInfo(path).Length : -1;
+                GameMenuPause.BeginOwnSaveHold();
+                SaveLoadManager.instance.SaveGame(compressed: true);
+            }
+            catch (System.Exception e)
+            {
+                GameMenuPause.EndOwnSaveHold(restorePause: true);
+                CancelWorldJoin();
+                Notice("Could not start saving your world: " + e.Message + ". Your world was not left.");
+                return;
+            }
+            _waitingForOwnSave = true;
+            StartCoroutine(CompleteOwnSave(path, before, oldLength, join));
+        }
+
+        private IEnumerator CompleteOwnSave(string path, System.DateTime before, long oldLength, System.Action join)
+        {
+            bool written = false;
+            try
+            {
+                bool started = false;
+                for (float t = 0f; t < 10f; t += Time.unscaledDeltaTime)
+                {
+                    if (SaveTransferSync.HostSaveBusy()) { started = true; break; }
+                    yield return null;
+                }
+                if (started)
+                {
+                    for (float t = 0f; t < 30f && SaveTransferSync.HostSaveBusy(); t += Time.unscaledDeltaTime) yield return null;
+                    if (SaveTransferSync.HostSaveBusy()) started = false;
+                }
+                if (started && !SavePatches.CurrentSlotSaveFailed)
+                {
+                    try
+                    {
+                        var info = new System.IO.FileInfo(path);
+                        written = info.Exists && info.Length > 0 &&
+                                  (info.LastWriteTimeUtc > before || info.Length != oldLength) &&
+                                  AtomicSaveFile.LooksLikeValidSaveFile(path);
+                    }
+                    catch (System.Exception e) { written = false; Plugin.Logger.LogError("[Coop] Save verification failed: " + e); }
+                }
+            }
+            finally
+            {
+                _waitingForOwnSave = false;
+                GameMenuPause.EndOwnSaveHold(restorePause: !written);
+            }
+            if (!written)
+            {
+                _leavingWorld = false;
+                CancelWorldJoin();
+                Notice("Your world could not be confirmed saved. The join stopped and the current world remains open.");
+                yield break;
+            }
+            _leavingWorld = true;
+            StartCoroutine(LeaveWorld(join));
+        }
+
+        private static bool Guarded(string what, System.Action action)
+        {
+            try { action(); return true; }
+            catch (System.Exception e)
+            {
+                Plugin.Logger.LogError("[Coop] " + what + " failed: " + e);
+                Notice(what + " failed: " + e.Message);
+                return false;
+            }
+        }
+
+        private void PrepareToLeaveWorld()
+        {
+            Plugin.Logger.LogInfo("[Coop] Leaving the loaded world to join a session");
+            TeardownSession("leave-world", saveClientProfile: true);
+            SaveProfileAfterSession("leave-world");
+            Notice("Leaving this world to join...");
+        }
+
+        // The game sets these while a world runs and never clears them, because it never leaves a world.
+        private void ReloadGameScenes()
+        {
+            Time.timeScale = 1f;
+            GameMenuPause.Reset();
+            GameState.playing = GameState.justStarted = GameState.currentlyLoading = GameState.loadingBoatLocalItems = false;
+            GameState.changingStartRegion = GameState.recovering = false;
+            GameState.loadingScenes = 0;
+            GameState.inBed = null;
+            GameState.sleeping = GameState.eyesFullyClosed = GameState.justWokeUp = GameState.sleepingInTavern = GameState.waitingForShift = false;
+            GameState.currentBoat = GameState.lastBoat = GameState.lastOwnedBoat = null;
+            GameState.indoors = GameState.onRatlines = GameState.clickedRatlines = GameState.holdingSunCompass = false;
+            GameState.currentShipyard = null; GameState.shipyardUpdatingOrder = false;
+            GameState.lastVisitedPort = null; GameState.currentHouse = null;
+            GameState.inPortMissionList = GameState.wasInSettingsMenu = false;
+            GameState.loadedCargoIntoCart = GameState.unloadedCargoFromCart = false;
+            GameState.inCursorMenu = _menuUI != null && _menuUI.Visible;
+            BoatCamera.on = false;
+            // Left set, the autosave of the new scene would write the title screen over the current slot:
+            // its timer starts at zero and only this flag holds it back when the game starts.
+            SaveLoadManager.readyToSave = false;
+            // Lists the game only ever adds to; the entries of the old scene are destroyed objects.
+            TraderBoat.traderBoats?.Clear();
+            try
+            {
+                var ports = AccessTools.Field(typeof(Recovery), "ports")?.GetValue(null) as System.Collections.IList;
+                ports?.Clear();
+            }
+            catch (System.Exception e) { Plugin.Logger.LogWarning("[Coop] Recovery ports not cleared: " + e.Message); }
+            ForgetCargoCarriers();
+            _inHostWorldCopy = false;
+            _menuUI?.WorldLeft();
+            Dice.WorldChanging();
+            Teleport?.Clear();
+            ItemCatch?.Clear();
+            Knockdown.Clear();
+            Sit?.Clear();
+            // With playing cleared, the old scene's island loaders would start loading their islands
+            // in this frame's LateUpdate and be destroyed before counting those loads off, leaving
+            // GameState.loadingScenes above zero for good. The game's recovery (passed out, the
+            // Recover button) waits for it to reach zero and would wait for ever.
+            foreach (var island in UnityEngine.Object.FindObjectsOfType<IslandHorizon>()) island.enabled = false;
+            // Scene 0 is the game's own first scene; it loads the sea, the title screen comes with it.
+            UnityEngine.SceneManagement.SceneManager.LoadScene(0);
+        }
+
+        // CargoCarrier subscribes to the day change and never unsubscribes; the game never needed to.
+        private static void ForgetCargoCarriers()
+        {
+            try
+            {
+                var field = AccessTools.Field(typeof(Sun), "OnNewDay");
+                var handlers = field?.GetValue(null) as System.Delegate;
+                if (handlers == null) return;
+                var kept = handlers;
+                foreach (var handler in handlers.GetInvocationList())
+                    if (handler.Target is CargoCarrier) kept = System.Delegate.Remove(kept, handler);
+                field.SetValue(null, kept);
+            }
+            catch (System.Exception e) { Plugin.Logger.LogWarning("[Coop] Day handlers not cleared: " + e.Message); }
+        }
+
+        /// <summary>
+        /// Host: send the current value of every change-only stream again, reliably, on the next
+        /// tick — the controls, anchor, mooring and damage of each boat, the storms and the
+        /// instruments. What a client asks for with <c>ResyncRequest</c>, for all of them at once.
+        /// </summary>
+        internal void ResendBoatState()
+        {
+            if (Net == null || Net.Role != Role.Host) return;
+            foreach (var boat in BoatLocator.FindBoats())
+            {
+                if (boat == null) continue;
+                ushort index = BoatLocator.IndexOf(boat);
+                Controls.Resync(index);
+                Anchor.Resync(index);
+                Mooring.Resync(index);
+                Damage.Resync(index);
+            }
+            Storms.Resync();
+            Items.ResyncInstruments();
+        }
+
+        public void DisconnectSession(string reason)
+        {
+            if (reason != "retry") Reconnect.Cancel();
+            _activeJoinTarget = null;
+            JoinFailure = "";
+            Plugin.Logger.LogInfo("[Coop] Disconnect via UI: " + reason);
+            TeardownSession("disconnect:" + reason, saveClientProfile: true);
+        }
+
+        private void TeardownSession(string reason, bool saveClientProfile)
+        {
+            CoopKeybinds.CancelCapture(playSound: false);
+            if (saveClientProfile)
+                SaveClientProfileBeforeStop(reason);
+            bool destroying = string.Equals(reason, "destroy", System.StringComparison.Ordinal);
+            _sessionJoinTarget = null;
+            _transferFailedAt = -1f;
+            SaveTransfer?.Reset();
+            Voice?.StopSession();
+            _linkHealth.Reset();
+            _linkPeerLabel = "";
+            Mods?.Reset();
+            Pause?.Clear();
+            // An in-flight StreamSaveToClient is now pointless (its peer is going away) and must not
+            // leave the queue slot held for the next session.
+            _sessionGen++;
+            ResetJoinStreaming();
+            Net?.Stop();
+            Teleport?.Clear();
+            Dice?.Clear();
+            ItemCatch?.Clear();
+            Knockdown?.Clear();
+            Sit?.Clear();
+            PlayerSounds?.Clear();
+            _notifications?.Clear();
+            Shipyard?.Clear();
+            Missions?.Clear();
+            Wallet?.Clear();
+            Markets?.Clear();
+            FinancedCargo?.Clear();
+            Offices?.Clear();
+            CrewMusic.Clear();
+            CargoTradeCapture.Reset();
+            HooksHangMoreCompat.Reset();
+            SailDamageCompat.Reset();
+            FurstMateCompat.Reset();
+            PostalExpansionCompat.Reset();
+            BetterTablesCompat.Reset();
+            BetterStovesCompat.Reset();
+            VittlesCompat.Reset();
+            BetterPortsDockSync.Reset();
+            ClotheslineCompat.Reset();
+            BoatColorsCompat.Reset();
+            TentandPlankCompat.Reset();
+            SailorsKeepsakesCompat.Reset();
+            PlayerHomeCompat.Reset();
+            BetterNpcBoatsCompat.Reset();
+            RandomEncountersCompat.Reset();
+            EconomicEventsCompat.Reset();
+            VirtualCrewCompat.Reset();
+            SeaLifeCompat.Reset();
+            LeopardCompat.Reset();
+            ThrowingHooksCompat.Reset();
+            SailCustomizationCompat.Reset();
+            Sleep?.Clear();
+            OriginCatchUp.ForgetHostOffset();
+            Shop?.Clear();
+            Forage?.Clear();
+            Belts?.Clear();
+            WindTotem?.Clear();
+            HouseDoors?.Clear();
+            Interactions?.Clear();
+            Items?.Clear();
+            Charts?.Clear();
+            Dirt?.Clear();
+            Lights?.Clear();
+            Damage?.Clear();
+            Mooring?.Clear();
+            Anchor?.Clear();
+            Controls?.Clear();
+            Env?.Clear();
+            Storms?.Clear();
+            HostPause?.Clear();
+            CrestWater?.Clear();
+            NpcBoats?.Clear();
+            Boats?.Clear();
+            BoatAuthority.Instance?.Clear();
+            Players?.Clear();
+            _rosterTimer = 0f;
+            if (!destroying && !_leavingWorld) GameMenuPause.ReturnToSolo();
+        }
+    }
+}

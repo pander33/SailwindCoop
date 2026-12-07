@@ -1,0 +1,1145 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.Sync
+{
+    public sealed partial class ItemSync
+    {
+        public void NotifyPickup(GoPointer pointer, PickupableItem pickup)
+        {
+            if (InteractionContext.Suppressed) return;
+            if (ItemOperationCapture.Absorb()) return;
+            if (_net.State != LinkState.Connected) return;
+            var item = pickup as ShipItem;
+            if (item == null) return;
+            CancelPendingDynamic(item);
+            _droppedBeforeBind.Remove(item);
+            if (pointer != null && pointer.GetHeldItem() == item) InstrumentPickedUp(item);
+            if (_net.Role == Role.Host && _pendingCrateRequests.Count != 0)
+                CancelCrateRequest(InstanceIdOf(item));
+            if (_net.Role != Role.Client) return;
+            if (pointer != null) _gp = pointer;   // HeldItem() reads _gp
+            RefreshItems(force: true);
+            if (!_byItem.TryGetValue(item, out var e))
+            {
+                // Not synced (no stable id / not sold): the host keeps its copy where it lay.
+                Remember("local pickup NOT tracked '" + item.name + "' id=" + InstanceIdOf(item) +
+                         " prefab=" + PrefabIndexOf(item) + " sold=" + item.sold);
+                return;
+            }
+
+            if (IsGuestOnlyPrefab(e.PrefabIndex)) return;
+            PrepareLocalPickupPose(pointer, item);
+            // Taken off a hook that holds it only on the host: this copy has the host's attached flag
+            // but no joint, and the game's OnPickup clears the flags only through a joint. Left set,
+            // the drop below reads it as a wall attach and the item hangs in the air for everyone.
+            ClearStaleHangFlags(item);
+            _solidCargo.Remove(item); // the hand's proxy is the probe's now; ApplyRemote re-adds it once free
+            SetPuppet(item, true);    // client-held items are visual only; no collision/boat push
+            e.HolderNetId = _net.MyNetId;
+            ResetItemPose(e);
+            _localHeld[item] = _net.MyNetId;
+            // A player-local item (just withdrawn from our belt) has no host id yet — don't send a Pickup the
+            // host can't resolve. OnLocalInventory(slot<0) re-authors it; the deferred Pickup follows the remap.
+            if (!_hostIds.Contains(e.InstanceId) || _localClaimed.Contains(e.InstanceId))
+            {
+                Remember("local pickup (player-local, waiting for authoring) '" + item.name + "'");
+                return;
+            }
+            SendRequest(e, ItemAction.Pickup, reliable: true);
+            Remember("out pickup #" + e.Index + " '" + item.name + "'");
+        }
+
+        private void PreparePendingBeforeBindDrop(ShipItem item)
+        {
+            _droppedBeforeBind.Add(item);
+            RestoreLocalInventoryVisual(item, inInventory: false);
+            bool placedAttach = IsProxyAttached(item);
+            if (placedAttach) MoveItemToProxy(item);
+            if (LocalPlayerBoat(resolveNow: true) == null)
+                EnsureWorldParentState(item);
+            if (placedAttach) SetProxyAttached(item, true);
+            if (!placedAttach && ReferenceEquals(_seenHeld, item) && _seenHeldFrame == Time.frameCount)
+                item.transform.rotation = _seenHeldRot;
+            if (!placedAttach)
+                MoveProxyToItem(item, kinematic: true, Vector3.zero);
+        }
+
+        public void NotifyDrop(GoPointer pointer, PickupableItem pickup, Vector3 throwVelocity, bool surfacePlaced = false)
+        {
+            if (InteractionContext.Suppressed) return;
+            if (ItemOperationCapture.Absorb()) return;
+            if (_net.State != LinkState.Connected) return;
+            var item = pickup as ShipItem;
+            if (item == null) return;
+            if (_net.Role == Role.Client && IsGuestOnlyPrefab(PrefabIndexOf(item))) return;
+            if (_pendingHeldItem == item) _pendingHeldItem = null;
+            if (_rowingOar?.Item == item) FlushOarStroke();
+            if (_suppressNextDrop.Remove(item))
+            {
+                Remember("local drop suppressed '" + item.name + "'");
+                return;
+            }
+
+            int personalSlot = PersonalInventorySlotOf(item);
+            if (personalSlot >= 0)
+            {
+                // Item dropped into a personal belt slot → it becomes player-local (see ClaimItemToBelt).
+                ClaimItemToBelt(item, personalSlot);
+                return;
+            }
+
+            RefreshItems(force: true);
+            if (!_byItem.TryGetValue(item, out var e))
+            {
+                if (_net.Role == Role.Client && _pendingClientItems.Contains(item))
+                    PreparePendingBeforeBindDrop(item);
+                _localHeld.Remove(item);
+                return;
+            }
+
+            if (_net.Role == Role.Client && (!_hostIds.Contains(e.InstanceId) || _localClaimed.Contains(e.InstanceId)))
+            {
+                if (_pendingClientItems.Contains(item))
+                    PreparePendingBeforeBindDrop(item);
+                _localHeld.Remove(item);
+                return;
+            }
+
+            _localHeld.Remove(item);
+            e.InventorySlot = -1;
+            if (surfacePlaced)
+                e.DropWithoutProxyVelocity = true;
+
+            if (_net.Role == Role.Client)
+            {
+                RestoreLocalInventoryVisual(item, inInventory: false);
+                // F-place (wall/surface attach): vanilla OnDrop just teleported the PROXY to the attach
+                // pose and set ItemRigidbody.attached. Read the flag before EnsureWorldParentState (its
+                // ExitBoat clears it) and adopt the proxy's pose so the wire carries the attach point,
+                // not the stale hand pose.
+                bool placedAttach = IsProxyAttached(item);
+                if (placedAttach) MoveItemToProxy(item);
+                if (LocalPlayerBoat(resolveNow: true) == null)
+                    EnsureWorldParentState(item);
+                // The game drops from inside GoPointer.LateUpdate, right after it turned the item to
+                // the pointer: a mug or a bowl is then tilted by the pitch of the camera, and its
+                // own ExtraLateUpdate, which holds it upright, has not run and will not (it is no
+                // longer held). The game goes on from the proxy, which has the upright pose; a held
+                // item here is a puppet with a stale proxy, so the pose the player saw is put back.
+                if (!placedAttach && ReferenceEquals(_seenHeld, item) && _seenHeldFrame == Time.frameCount)
+                    item.transform.rotation = _seenHeldRot;
+                if (!placedAttach)
+                    MoveProxyToItem(item, kinematic: true, Vector3.zero);
+                var msg = BuildRequest(e, ItemAction.Drop, _net.Clock.ServerTick);
+                msg.Attached = placedAttach;
+                if (placedAttach)
+                {
+                    msg.Vel = Vector3.zero;   // BuildPose saw the hand→wall teleport as a velocity spike
+                }
+                else if (e.DropWithoutProxyVelocity)
+                {
+                    msg.Vel = Vector3.zero;
+                    msg.CargoIndex = -2; // sentinel: drop immediately after inventory/cargo withdraw
+                }
+                else if (throwVelocity.sqrMagnitude > 0.0001f)
+                {
+                    // T-throw: the item was a kinematic puppet while held, so vanilla's deferred
+                    // ThrowItemAfterDelay impulse never lands on the body (RealItemVelocity is ~0 here).
+                    // Send the throw velocity we computed from the pointer (world axes) in the wire frame.
+                    msg.Vel = WorldToFrameAxes(msg.Frame, msg.BoatIndex, throwVelocity);
+                }
+                e.DropWithoutProxyVelocity = false;
+                e.ForceWorldPoseUntilDrop = false;
+                _net.Broadcast(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                e.HolderNetId = _net.MyNetId;  // keep ApplyRemote off until the host sends the free state
+                ResetItemPose(e);
+                SetPuppet(item, true);    // wait for the host's authoritative free pose
+                Remember("out drop #" + e.Index + " '" + item.name + "' " + PoseLabel(msg.Frame, msg.BoatIndex, msg.Pos));
+            }
+            else if (_net.Role == Role.Host)
+            {
+                e.HostMoving = true;
+                e.HostMovingUntil = Time.time + 0.25f;
+                // Host dropped: send exactly one reliable free-state so clients stop following the hand,
+                // place the item at the release point and resume local physics with the throw impulse.
+                e.HolderNetId = 0;
+                // The host's own copy may still be a puppet from when a client carried it (a lantern
+                // a client hung on a hook keeps that state while hanging): its ItemRigidbody is off,
+                // so the game would never make it fall. The host's drop gives it back to the game.
+                SetPuppet(item, false);
+                // F-place: only the proxy is at the attach pose yet — adopt it so the broadcast carries
+                // the wall pose instead of the hand pose (vanilla would sync the visual next FixedUpdate).
+                bool placedAttach = IsProxyAttached(item);
+                if (placedAttach) MoveItemToProxy(item);
+                // The same tilt the client's drop puts back (see above): the release happens right after
+                // the item was turned to the camera's pitch. The host's own game goes on from the proxy,
+                // whose rotation is upright, but this one state carried the tilt, and every client
+                // resumed its local physics from it — a mug the host set down fell over and spilled on
+                // the clients only. Send the rotation the host is about to show.
+                else UprightFromProxy(item);
+                var state = BuildState(e, _net.Clock.ServerTick);
+                state.HolderNetId = 0;
+                if (placedAttach)
+                {
+                    state.Vel = Vector3.zero;
+                }
+                else
+                {
+                    Vector3 rbVel = RealItemVelocity(item);   // proxy body → walk-copy axes
+                    if (rbVel.sqrMagnitude > 0.0001f)
+                        state.Vel = state.Frame == CoordFrame.Boat ? ProxyToBoatAxes(item, rbVel) : rbVel;
+                    else if (throwVelocity.sqrMagnitude > 0.0001f)   // T-throw impulse hasn't hit the body yet
+                        state.Vel = WorldToFrameAxes(state.Frame, state.BoatIndex, throwVelocity);
+                }
+                _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                Remember("out drop(host) #" + e.Index + " '" + item.name + "'");
+            }
+        }
+
+        public void OnItemRequest(ItemRequestMsg msg, LiteNetLib.NetPeer fromPeer)
+        {
+            if (_net.Role == Role.Client)
+            {
+                if (msg.Action == ItemAction.AltActivate)
+                {
+                    RefreshItems(force: false);
+                    var visual = ResolveClient(msg.InstanceId, msg.PrefabIndex, msg.Frame, msg.BoatIndex, msg.Pos,
+                                               msg.Amount, msg.Health, msg.Sold, msg.Nailed, allowSpawn: false);
+                    if (visual != null && visual.Item is ShipItemBroom)
+                        PulseBroom(visual.Item);
+                }
+                return;
+            }
+            if (_net.Role != Role.Host) return;
+
+            uint actor = _net.PlayerNetIdForPeer(fromPeer);
+            if (actor == 0) return;
+            // Ready-ping (InstanceId == 0): a client finished loading and asks for the full item set so
+            // it can match/remap its own copies to host ids. Reply with a SpawnObject for every item.
+            if (msg.InstanceId == 0)
+            {
+                // Charts and dirt textures are not pushed here: the client asks for each map and each
+                // surface when it binds it, and pushing them as well sent every texture twice.
+                RefreshItems(force: true);
+                SendManifest(fromPeer);
+                return;
+            }
+
+            bool pose = msg.Action == ItemAction.Pose;
+            bool consume = msg.Action == ItemAction.Consume;
+            var e = pose || consume ? HostLookup(msg.InstanceId, msg.PrefabIndex) : null;
+            if (consume && e != null && _destroyingItems.Contains(e.Item)) return;
+            if (!IsCurrentItemEntry(e))
+            {
+                if (_consumeRefresh) FlushReceivedItems();
+                else RefreshItems(force: true);
+                e = HostLookup(msg.InstanceId, msg.PrefabIndex);
+            }
+            if (e == null || e.Item == null)
+            {
+                Remember("reject req id=" + msg.InstanceId + " prefab=" + msg.PrefabIndex);
+                return;
+            }
+
+            bool continuous = pose || msg.Action == ItemAction.AltHeld;
+            if (pose ? !e.Requests.AcceptPose(actor, msg.RequestId, msg.Tick) :
+                !e.Requests.Accept(actor, msg.RequestId, continuous))
+            {
+                if (pose) ReceiveHistoricalHeldPose(e, msg, actor);
+                return;
+            }
+            if (!pose) CancelPendingDynamic(e.Item);
+            if (msg.Action == ItemAction.Crate || msg.Action == ItemAction.Pickup || consume)
+                CancelCrateRequest(e.InstanceId);
+            if (!continuous && !(msg.Action == ItemAction.State && e.HolderNetId == actor)) ClearClientHeldPose(e);
+            if (!continuous && msg.Action != ItemAction.Crate && msg.RequestId != 0)
+            { e.AckRequester = actor; e.AckRequest = msg.RequestId; }
+            if (consume)
+            {
+                // The client ate/consumed the item. The eater's PlayerNeeds is personal and already
+                // applied on the client; the host only owns the shared lifecycle, so it just destroys
+                // its authoritative copy. RefreshItems then diffs it gone and broadcasts DespawnObject.
+                var ce = HostLookup(msg.InstanceId, msg.PrefabIndex);
+                if (ce != null && ce.Item != null)
+                {
+                    var item = ce.Item;
+                    _localHeld.Remove(item);
+                    _authoredIdentity.Remove(item);
+                    _baselineItems.Remove(item);
+                    _hiddenVisuals.Remove(item);
+                    _hostHeldFromBelt.Remove(item);
+                    CancelPendingDynamic(item);
+                    var previous = _consumingItem;
+                    _consumingItem = item;
+                    try { item.DestroyItem(); }
+                    catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] Consume destroy: " + ex.Message); }
+                    finally { _consumingItem = previous; }
+                    _consumeRefresh = true;
+                    if (!_receivingBatch) FlushReceivedItems();
+                    Remember("in consume #" + ce.Index + " actor=" + actor);
+                }
+                else Remember("reject consume id=" + msg.InstanceId);
+                return;
+            }
+
+            if (msg.Action == ItemAction.RodHook)
+            {
+                // Крючок удочки поставлен/потерян на машине держащего (attach/DetachHook — симуляция
+                // рыбалки бежит только там). Хост принимает результат (health = наличие крючка),
+                // обновляет визуал и рассылает ItemState — покоящаяся удочка иначе не стримится.
+                var rodEntry = HostLookup(msg.InstanceId, msg.PrefabIndex);
+                var rrod = rodEntry != null ? rodEntry.Item as ShipItemFishingRod : null;
+                if (rrod != null)
+                {
+                    rrod.health = msg.Health;
+                    InvokeRodUpdateHook(rrod);
+                    _net.Broadcast(BuildState(rodEntry, _net.Clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    Remember("in rod-hook #" + rodEntry.Index + " health=" + msg.Health + " actor=" + actor);
+                }
+                else Remember("reject rod-hook id=" + msg.InstanceId);
+                return;
+            }
+
+            if (msg.Action == ItemAction.Nail)
+            {
+                // The client (un)nailed a TARGET item (chosen by its own pointer) with a hammer. The
+                // hammer's vanilla replay would aim the HOST's pointer at the wrong thing, so instead
+                // we apply the only authoritative result — target.nailed — directly and broadcast it.
+                var ne = HostLookup(msg.InstanceId, msg.PrefabIndex);
+                if (ne != null && ne.Item != null)
+                {
+                    ne.Item.nailed = msg.Nailed;
+                    _net.Broadcast(BuildState(ne, _net.Clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    Remember("in nail #" + ne.Index + "=" + msg.Nailed + " actor=" + actor);
+                }
+                else Remember("reject nail id=" + msg.InstanceId);
+                return;
+            }
+
+            if (msg.Action == ItemAction.Crate)
+            {
+                var status = TryApplyCrateMembership(e.Item, msg.CrateId);
+                if (status == ItemApplyStatus.Pending)
+                    _pendingCrateRequests[e.InstanceId] = new PendingCrateRequest
+                    { Item = e.Item, Message = msg, Actor = actor, Peer = fromPeer, Deadline = Time.unscaledTime + 2f };
+                else
+                    SendCrateResult(e, msg, actor, status);
+                return;
+            }
+
+            if (msg.Action == ItemAction.Unseal)
+            {
+                // Client unsealed a crate. Item creation is host-only, so the host runs the vanilla unseal
+                // (authoring the contained items with host ids + currentCrateId); RefreshItems then
+                // broadcasts the new items, and we push the crate's new amount explicitly.
+                var ce = HostLookup(msg.InstanceId, msg.PrefabIndex);
+                var crate = ce != null ? ce.Item as ShipItemCrate : null;
+                if (crate != null)
+                {
+                    // UnsealCrate ends by opening the crate window (OpenAfterDelay) — on this machine, in
+                    // front of the host's camera. The window belongs to the client that unsealed it.
+                    var unsealed = crate.GetComponent<CrateInventory>();
+                    if (unsealed != null)
+                    {
+                        if (_remoteUnsealed.Count > 0 && Time.frameCount > _remoteUnsealedLast) _remoteUnsealed.Clear();
+                        _remoteUnsealedLast = Time.frameCount + RemoteUnsealFrames;
+                        _remoteUnsealed[unsealed] = _remoteUnsealedLast;
+                    }
+                    // The seal break is the unsealing player's interface sound; on the host it played
+                    // in front of the host's camera.
+                    try { WithoutUiSound(UISounds.crateSealBreak, crate.UnsealCrate); }   // amount decrements synchronously; items insert next frame (coroutine)
+                    catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] UnsealCrate: " + ex.Message); }
+                    // Broadcast the crate's new amount now. The contained items are authored across the next
+                    // frames (InsertItem coroutine sets currentCrateId); the periodic RefreshItems then
+                    // broadcasts them as SpawnObject WITH their CrateId — so we deliberately don't force a
+                    // refresh here, which would send them before they're marked as crate contents.
+                    if (ce != null) _net.Broadcast(BuildState(ce, _net.Clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    Remember("in unseal crate #" + (ce != null ? ce.Index.ToString() : "?") + " actor=" + actor);
+                }
+                else Remember("reject unseal id=" + msg.InstanceId);
+                return;
+            }
+
+            if (msg.Action == ItemAction.Cargo)
+            {
+                // Client loaded/unloaded a port carrier with its OWN wallet (vanilla ran locally). Mirror
+                // only the physical membership on the host's copy (no wallet) and broadcast the new state.
+                var ge = HostLookup(msg.InstanceId, msg.PrefabIndex);
+                if (ge != null && ge.Item != null)
+                {
+                    ApplyCargoMembership(ge.Item, msg.CargoPort);
+                    if (msg.CargoPort >= 0)
+                    {
+                        ge.HolderNetId = 0;   // stored item is held by nobody
+                        _localHeld.Remove(ge.Item);
+                        RestoreHiddenVisualsOnly(ge.Item);
+                    }
+                    else
+                    {
+                        // Выгрузка. Ваниль зовёт PickUpItem ВНУТРИ WithdrawItem, поэтому Pickup приходит
+                        // РАНЬШЕ этого Cargo-запроса — ждать его нельзя, он уже обработан. Cargo-запрос сам
+                        // несёт позу руки (PrepareLocalWithdrawPickup), применяем её сразу: иначе предмет
+                        // «проявляется» на месте старой парковки в телеге (для перевезённого груза — порт
+                        // погрузки, за километры) и висит там до первого Pose.
+                        ge.HolderNetId = actor;
+                        _localHeld[ge.Item] = actor;
+                        EnterRemoteHeldVisual(ge.Item, "host cargo out #" + ge.Index);
+                        ApplyWirePose(ge.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
+                                      FoldableState.Capture(ge.Item), ge.Item.health, ge.Item.sold, ge.Item.nailed, held: true);
+                    }
+                    _net.Broadcast(BuildState(ge, _net.Clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    Remember("in cargo #" + ge.Index + "->" + msg.CargoPort + " actor=" + actor);
+                }
+                else Remember("reject cargo id=" + msg.InstanceId);
+                return;
+            }
+
+            if (msg.Action == ItemAction.Inventory)
+            {
+                // Personal belt slots are per-player UI. Do not insert a guest item into the host's own
+                // belt; keep the authoritative copy hidden/kinematic until the guest withdraws it.
+                var ie = HostLookup(msg.InstanceId, msg.PrefabIndex);
+                if (ie != null && ie.Item != null)
+                {
+                    ie.InventorySlot = msg.InventorySlot;
+                    if (msg.InventorySlot >= 0)
+                    {
+                        ie.HolderNetId = actor;
+                        _localHeld[ie.Item] = actor;
+                        EnterRemoteInventoryHidden(ie.Item, "host inventory in #" + ie.Index);
+                    }
+                    else
+                    {
+                        // Fallback for the old inventory-out path: do not leave the hidden belt puppet
+                        // parked at its slot while waiting for a later Pickup/Pose. The request already
+                        // carries the client's hand pose, so reveal and move the host copy immediately.
+                        ie.InventorySlot = -1;
+                        ie.HolderNetId = actor;
+                        _localHeld[ie.Item] = actor;
+                        EnterRemoteHeldVisual(ie.Item, "host inventory out #" + ie.Index);
+                        ApplyWirePose(ie.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
+                                      FoldableState.Capture(ie.Item), ie.Item.health, ie.Item.sold, ie.Item.nailed, held: true);
+                    }
+
+                    var invState = BuildState(ie, _net.Clock.ServerTick);
+                    invState.InventorySlot = ie.InventorySlot;
+                    _net.Broadcast(invState, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    Remember("in inventory #" + ie.Index + " slot=" + msg.InventorySlot + " actor=" + actor);
+                }
+                else Remember("reject inventory id=" + msg.InstanceId);
+                return;
+            }
+
+            if (msg.Action == ItemAction.AltHeld || msg.Action == ItemAction.AltActivate)
+            {
+                // The client holds the item and triggered an alt action whose effect is
+                // authoritative (hammer nail/repair, oar rowing, eat/drink). Replay the same
+                // handler on the host's copy so its game logic — and the resulting state sync —
+                // is the source of truth. The host doesn't physically hold the item, so we point
+                // its 'held' at the host pointer for the duration so handlers gated on being held
+                // still run, then restore it.
+                ReplayHeldAction(e, msg.Action, actor);
+                if (msg.Action == ItemAction.AltActivate && e.Item is ShipItemBroom)
+                {
+                    PulseBroom(e.Item);
+                    _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                }
+                var afterAction = BuildState(e, _net.Clock.ServerTick);
+                // AltActivate carries the acknowledgement of a pending request; AltHeld is a stream.
+                _net.Broadcast(afterAction, msg.Action == ItemAction.AltActivate
+                    ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
+                if (msg.Action != ItemAction.AltHeld) Remember("in " + msg.Action + " #" + e.Index + " actor=" + actor);
+                return;
+            }
+
+            if (msg.Action == ItemAction.LampHook)
+            {
+                if (ItemComponents.InStove(e.Item)) return;
+                var hookEntry = HostLookup(msg.CrateId, msg.CargoIndex);
+                var hook = hookEntry != null ? hookEntry.Item as ShipItemLampHook : FindLiveItem(msg.CrateId, msg.CargoIndex) as ShipItemLampHook;
+                if (hook != null && e.Item != null && e.Item.GetComponent<HangableItem>() != null)
+                {
+                    e.InventorySlot = -1;
+                    e.HolderNetId = 0;
+                    _localHeld.Remove(e.Item);
+                    e.Item.held = null;
+                    RestoreHiddenVisualsOnly(e.Item);
+                    SetProxyAttached(e.Item, false);
+                    ApplyWirePose(e.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
+                                  FoldableState.Capture(e.Item), e.Item.health, e.Item.sold, e.Item.nailed, held: false);
+                    // A repeated request finds the item already hanging; that counts as hung.
+                    var hangableItem = e.Item.GetComponent<HangableItem>();
+                    bool hung = hangableItem.IsHanging();
+                    try { if (!hung) hung = hook.OnItemClick(e.Item) && hangableItem.IsHanging(); }
+                    catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] LampHook replay: " + ex.Message); }
+                    if (!hung)
+                    {
+                        // The hook is occupied here (its joint is on this machine only, so the client
+                        // could not see it). The item stays where the client released it, free; the
+                        // state tells the client it does not hang.
+                        ClearStaleHangFlags(e.Item);
+                        EnterFreeDynamic(e.Item, msg.Frame, Vector3.zero, "host lamp-hook occupied #" + e.Index);
+                        var freeState = BuildState(e, _net.Clock.ServerTick);
+                        freeState.HolderNetId = 0;
+                        freeState.Attached = false;
+                        _net.Broadcast(freeState, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                        Remember("reject lamp-hook #" + e.Index + " hook=" + msg.CrateId + " occupied, actor=" + actor);
+                        return;
+                    }
+                    SnapHangableToHook(e.Item, hook);
+                    MoveProxyToItem(e.Item, kinematic: true, Vector3.zero);
+                    SetProxyAttached(e.Item, true);
+                    RestoreInteractableLayer(e.Item);
+                    SetRootCollider(e.Item, true);
+                    try
+                    {
+                        var irb = e.Item.GetItemRigidbody();
+                        var body = irb != null ? irb.GetBody() : null;
+                        if (body != null) body.detectCollisions = true;   // MoveProxyToItem(kinematic) turned it off
+                    }
+                    catch { }
+                    var hookState = BuildState(e, _net.Clock.ServerTick);
+                    hookState.HolderNetId = 0;
+                    hookState.Attached = true;
+                    _net.Broadcast(hookState, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    Remember("in lamp-hook #" + e.Index + " -> hook=" + msg.CrateId + " actor=" + actor);
+                }
+                else
+                {
+                    if (e.Item != null)
+                    {
+                        e.InventorySlot = -1;
+                        e.HolderNetId = 0;
+                        _localHeld.Remove(e.Item);
+                        e.Item.held = null;
+                        ApplyWirePose(e.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
+                                      FoldableState.Capture(e.Item), e.Item.health, e.Item.sold, e.Item.nailed, held: false);
+                        ClearStaleHangFlags(e.Item);
+                        EnterFreeDynamic(e.Item, msg.Frame, Vector3.zero, "host lamp-hook missing #" + e.Index);
+                        var freeState = BuildState(e, _net.Clock.ServerTick);
+                        freeState.HolderNetId = 0;
+                        freeState.Attached = false;
+                        _net.Broadcast(freeState, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    }
+                    Remember("reject lamp-hook item=" + msg.InstanceId + " hook=" + msg.CrateId);
+                }
+                return;
+            }
+
+            if (msg.Action == ItemAction.Pickup)
+            {
+                e.InventorySlot = -1;
+                e.HolderNetId = actor;
+                _localHeld[e.Item] = actor;
+                SetProxyAttached(e.Item, false);   // vanilla OnPickup ran only on the client's copy
+                HangingHammocksCompat.Apply(e.Item, "");
+                DisconnectHangable(e.Item);
+                ItemComponents.ClearCookBinding(e.Item);
+                ItemComponents.ApplyInstruments(e.Item, msg.Details);
+                // Выгрузка из телеги/крейта: ваниль зовёт PickUpItem ВНУТРИ WithdrawItem, поэтому этот
+                // Pickup приходит РАНЬШЕ Cargo/Crate-запроса. Зеркалим членство прямо из запроса
+                // (идемпотентно), иначе state уйдёт со старым CargoPort/CrateId и клиент по эху засунет
+                // только что выданный в руку предмет обратно в carrier/крейт.
+                ApplyCrateMembership(e.Item, msg.CrateId);
+                ApplyCargoMembership(e.Item, msg.CargoPort);
+            }
+            else if (msg.Action == ItemAction.Drop)
+            {
+                e.InventorySlot = -1;
+                e.HolderNetId = 0;
+                _localHeld.Remove(e.Item);
+                e.Item.held = null;
+            }
+            else
+            {
+                if (e.HolderNetId == actor) SetPuppet(e.Item, true);                    // keep it a clean puppet while held
+            }
+
+            bool acceptClientScalars = (msg.Action == ItemAction.State || msg.Action == ItemAction.Drop) &&
+                !e.ContentEpoch.SupersedesClientScalars(actor, msg.KnownRevision);
+            bool worldDrop = msg.Action == ItemAction.Drop && msg.Frame == CoordFrame.World;
+            bool delayedContainerDrop = msg.Action == ItemAction.Drop && msg.CargoIndex == -2;
+            bool attachedDrop = msg.Action == ItemAction.Drop && msg.Attached;
+            // An interactive State is an absolute result of the player's action and is taken whole.
+            if (acceptClientScalars && (msg.Action == ItemAction.Drop || (msg.Action == ItemAction.State && !msg.IsInteraction)))
+                msg.Health = KeepWorldOwned(e.Item, msg.Details, msg.Health);
+            // The holder's pose stream is played from a buffer (ApplyClientHeldOnHost); a pose from
+            // anyone else, and every other action, is put down at once as before.
+            if (msg.Action == ItemAction.Pose && e.HolderNetId == actor)
+                BufferClientHeldPose(e, msg);
+            else if (msg.Action == ItemAction.State && e.HolderNetId == actor)
+            {
+                if (acceptClientScalars)
+                    ApplyScalarState(e.Item, msg.Amount, msg.Health, msg.Sold, msg.Nailed);
+            }
+            else
+                ApplyWirePose(e.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel,
+                              acceptClientScalars ? msg.Amount : FoldableState.Capture(e.Item),
+                              acceptClientScalars ? msg.Health : e.Item.health,
+                              acceptClientScalars ? msg.Sold : e.Item.sold, acceptClientScalars ? msg.Nailed : e.Item.nailed,
+                              e.HolderNetId != 0 || worldDrop || delayedContainerDrop || attachedDrop || HangingHammocksCompat.IsHung(e.Item));
+            if (acceptClientScalars)
+            {
+                ItemComponents.Apply(e.Item, msg.Details);
+                if (e.Item is ShipItemLight light) LightSync.ApplyState(light, msg.LightOn, msg.Health);
+            }
+            if (msg.Action == ItemAction.Pickup)
+                EnterRemoteHeldVisual(e.Item, "host pickup #" + e.Index);
+            else if (msg.Action == ItemAction.Drop)
+            {
+                if (attachedDrop)
+                    EnterAttachedStatic(e.Item, msg.Frame, "host place #" + e.Index);
+                else if (delayedContainerDrop)
+                    ScheduleFreeDynamic(e.Item, msg.Frame, msg.Vel, "host delayed drop #" + e.Index);
+                else
+                    EnterFreeDynamic(e.Item, msg.Frame, msg.Vel, "host drop #" + e.Index);
+            }
+            var state = BuildState(e, _net.Clock.ServerTick);
+            if (msg.Action != ItemAction.Pose && msg.Action != ItemAction.State && state.HolderNetId == actor)
+                state.PoseTick = msg.Tick;
+            // On drop, BuildState's velocity is derived from the position history and spikes because the
+            // transform just teleported to the drop point — use the client's real rigidbody velocity
+            // instead, or the dropped item would be flung off the ship on every receiver.
+            if (msg.Action == ItemAction.Drop) state.Vel = msg.Vel;
+            // A holder's resting pose arrives reliably and is relayed the same way: no later packet would repair it.
+            _net.Broadcast(state, msg.Action == ItemAction.Pose && _net.ReceivingUnreliable
+                ? LiteNetLib.DeliveryMethod.Unreliable : LiteNetLib.DeliveryMethod.ReliableOrdered);
+            if (msg.Action != ItemAction.Pose && msg.IsInteraction)
+                Remember("in " + msg.Action + " #" + e.Index + " actor=" + actor + " " + PoseLabel(msg.Frame, msg.BoatIndex, msg.Pos));
+        }
+
+        public void OnItemState(ItemStateMsg msg, LiteNetLib.NetPeer fromPeer)
+        {
+            if (TryApplyItemState(msg) != ItemApplyStatus.Applied) QueueState(msg);
+        }
+        private ItemApplyStatus TryApplyItemState(ItemStateMsg msg, bool operationResult = false)
+        {
+            if (_net.Role != Role.Client || _tombstones.Contains(msg.InstanceId)) return ItemApplyStatus.Applied;
+            if (!_hostIds.Contains(msg.InstanceId) || !_byInstanceId.TryGetValue(msg.InstanceId, out var e) || e.Item == null)
+                return WaitForItemState(msg, "item identity");
+            if (e.PrefabIndex != msg.PrefabIndex) return WaitForItemState(msg, "prefab mismatch");
+            var accepted = e.Gate.CaptureSnapshot();
+            long gateTick = e.RemotePose != null && SameHeldAttachment(e.RemotePose, msg)
+                ? Math.Max(msg.SampleTick, e.RemotePose.SampleTick) : msg.SampleTick;
+            if (!accepted.Receive(msg.Revision, gateTick, msg.Requester, msg.RequestId, _net.MyNetId, out bool semantic, out bool pose))
+            {
+                if (!e.Gate.Pending && msg.Revision == e.Gate.Version && e.RemotePose != null &&
+                    msg.SampleTick < e.RemotePose.SampleTick && SameHeldAttachment(e.RemotePose, msg) && !LocalHand(e.Item))
+                    e.HeldPose.Push(msg.SampleTick, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel);
+                return ItemApplyStatus.Applied;
+            }
+            bool locallyHeld = msg.HolderNetId == _net.MyNetId && HeldItem() == e.Item;
+            if (!operationResult && !semantic && !locallyHeld && msg.HolderNetId != _net.MyNetId &&
+                e.AppliedLocalRequest == e.LastLocalRequest && !ItemComponents.HasPendingBinding(e.Item) &&
+                ItemSemanticState.Equal(e.AppliedRemoteState, msg))
+            {
+                if (pose) PushRemoteItemPose(e, msg);
+                e.Gate.Commit(accepted);
+                return ItemApplyStatus.Applied;
+            }
+            if (!ItemComponents.BindingsReady(e.Item, msg.Details, out var stoveTargets))
+                return WaitForItemState(msg, "stove binding");
+            if (!locallyHeld && (msg.CrateId != 0 || msg.CargoPort >= 0) && !MembershipTargetsReady(e.Item, msg))
+                return WaitForItemState(msg, "container target");
+            // The writes below can partially succeed before a container or binding fails.
+            e.AppliedRemoteState = null;
+            e.PuppetSettled = false;
+            e.HolderNetId = msg.HolderNetId;
+            e.InventorySlot = msg.InventorySlot;
+            // Every accepted revision is complete; no individual metadata field bypasses ordering.
+            // The one exception is an item this hand reports (SendHolderReport), for as long as the
+            // host has nothing newer than the report: the hand has gone on since, and the host's
+            // copy of it would put back what was drunk or smoked meanwhile. The values of the
+            // host's world are still taken.
+            bool ownReport = msg.RequestId != 0 && msg.Requester == _net.MyNetId && msg.RequestId == e.HolderReport &&
+                LocalHand(e.Item) && !HasUnfinishedOperationResult(e.InstanceId);
+            if (operationResult && !locallyHeld && msg.HolderNetId == 0 &&
+                (msg.Details.CookSlot == ItemComponents.VittlesPanSlot || msg.Details.CookSlot <= ItemComponents.VittlesSoakSlotBase) &&
+                LocalHand(e.Item))
+                e.Item.held.DropItem();
+            if (ownReport) ApplyWorldOwned(e.Item, msg.Details);
+            else
+            {
+                ApplyScalarState(e.Item, msg.Amount, msg.Health, msg.Sold, msg.Nailed);
+                ItemComponents.Apply(e.Item, msg.Details, stoveTargets);
+                if (e.Item is ShipItemLight light) LightSync.ApplyState(light, msg.LightOn, msg.Health);
+            }
+            if (!locallyHeld)
+            {
+                var crate = TryApplyCrateMembership(e.Item, msg.CrateId);
+                if (crate != ItemApplyStatus.Applied) return WaitForItemState(msg, "crate apply", crate);
+                var cargo = TryApplyCargoMembership(e.Item, msg.CargoPort);
+                if (cargo != ItemApplyStatus.Applied) return WaitForItemState(msg, "cargo apply", cargo);
+                SetProxyAttached(e.Item, msg.Attached);
+                // The host refused a hook this client hung the item on (occupied there), or another
+                // player took it: a joint made by this machine's own hook click must not stay.
+                if (!msg.Attached && msg.HolderNetId != _net.MyNetId) DisconnectHangable(e.Item);
+            }
+            if (ItemComponents.HasPendingBinding(e.Item)) return WaitForItemState(msg, "binding apply");
+            // The call below switches the root collider back on, which a log in a stove must not have.
+            if (!InStove(e)) SetRemoteInventoryVisual(e.Item, hidden: msg.InventorySlot >= 0 && msg.HolderNetId != _net.MyNetId);
+            if (!locallyHeld && pose) PushRemoteItemPose(e, msg);
+            e.AppliedRemoteState = ownReport || locallyHeld ? null : msg;
+            e.AppliedLocalRequest = e.LastLocalRequest;
+            e.Gate.Commit(accepted);
+            return ItemApplyStatus.Applied;
+        }
+
+        private void PushRemoteItemPose(ItemEntry e, ItemStateMsg msg)
+        {
+            e.PuppetSettled = false;
+            var previous = e.RemotePose;
+            if (previous != null && msg.SampleTick < previous.SampleTick && SameHeldAttachment(previous, msg))
+            {
+                e.HeldPose.Push(msg.SampleTick, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel);
+                return;
+            }
+            bool frameChanged = previous == null || previous.Frame != msg.Frame ||
+                (msg.Frame == CoordFrame.Boat && previous.BoatIndex != msg.BoatIndex);
+            bool attachmentChanged = previous == null || previous.HolderNetId != msg.HolderNetId ||
+                previous.InventorySlot != msg.InventorySlot || previous.CrateId != msg.CrateId ||
+                previous.CargoPort != msg.CargoPort || previous.Attached != msg.Attached ||
+                previous.Nailed != msg.Nailed ||
+                previous.Details?.CookStoveId != msg.Details?.CookStoveId ||
+                previous.Details?.CookSlot != msg.Details?.CookSlot ||
+                previous.Details?.FuelStoveId != msg.Details?.FuelStoveId ||
+                previous.Details?.FuelInserted != msg.Details?.FuelInserted;
+            if (!attachmentChanged && frameChanged && msg.HolderNetId != 0)
+                e.Net.Clear();
+            else if (frameChanged || attachmentChanged) ResetItemPose(e);
+            if (frameChanged) ConfigureNetFrame(e, msg.Frame, msg.BoatIndex);
+            if (msg.HolderNetId == 0 && msg.Frame == CoordFrame.World &&
+                (e.FreePlayback != null || msg.Vel.sqrMagnitude > 0.0001f || (!frameChanged && Quaternion.Angle(previous.Rot, msg.Rot) > 0.1f)))
+            {
+                e.FreePlayback ??= new PlayerPlaybackClock();
+                double localNow = _net.Clock.LocalTimeMs;
+                e.FreePlayback.Observe(msg.SampleTick, localNow + _net.Clock.OffsetMs, localNow);
+            }
+            e.RemotePose = msg;
+            if (msg.HolderNetId != 0) e.HeldPose.Push(msg.SampleTick, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel);
+            e.Net.Push(msg.SampleTick, msg.Pos, msg.Rot, msg.Vel);
+        }
+
+        private static bool SameHeldAttachment(ItemStateMsg a, ItemStateMsg b)
+            => a.HolderNetId != 0 && a.HolderNetId == b.HolderNetId && a.Requester == b.Requester && a.RequestId == b.RequestId &&
+               a.InventorySlot == b.InventorySlot && a.CrateId == b.CrateId && a.CargoPort == b.CargoPort &&
+               a.Attached == b.Attached && a.Nailed == b.Nailed &&
+               a.Details?.CookStoveId == b.Details?.CookStoveId && a.Details?.CookSlot == b.Details?.CookSlot &&
+               a.Details?.FuelStoveId == b.Details?.FuelStoveId && a.Details?.FuelInserted == b.Details?.FuelInserted;
+
+        private void ReceiveHistoricalHeldPose(ItemEntry e, ItemRequestMsg msg, uint actor)
+        {
+            var latest = e.HeldSample;
+            if (latest == null || e.HolderNetId != actor || latest.RequestId != msg.RequestId ||
+                msg.Tick >= latest.Tick || !e.Requests.Accept(actor, msg.RequestId, true)) return;
+            // Another peer may still need a sample this host has already played.
+            // Local playout decides only whether to display it, not whether to relay it.
+            e.HeldPose.Push(msg.Tick, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel);
+            // Preserve current semantic fields and the newest source pose. Only the outgoing
+            // sample uses the historical coordinates; never temporarily overwrite HeldSample.
+            var state = BuildState(e, _net.Clock.ServerTick);
+            state.PoseTick = msg.Tick; state.Frame = msg.Frame; state.BoatIndex = msg.BoatIndex;
+            state.Pos = msg.Pos; state.Rot = msg.Rot; state.Vel = msg.Vel;
+            _net.Broadcast(state, _net.ReceivingUnreliable ? LiteNetLib.DeliveryMethod.Unreliable : LiteNetLib.DeliveryMethod.ReliableOrdered);
+        }
+
+#if DEBUG
+        private float _nextPendingReport;
+        private readonly Dictionary<string, int> _pendingAttemptsByReason = new Dictionary<string, int>();
+#endif
+        private ItemApplyStatus WaitForItemState(ItemStateMsg msg, string reason, ItemApplyStatus status = ItemApplyStatus.Pending)
+        {
+#if DEBUG
+            _pendingAttemptsByReason.TryGetValue(reason, out int attempts);
+            _pendingAttemptsByReason[reason] = attempts + 1;
+            float now = Time.unscaledTime;
+            if (now >= _nextPendingReport)
+            {
+                _nextPendingReport = now + 2f;
+                var summary = new System.Text.StringBuilder();
+                foreach (var count in _pendingAttemptsByReason)
+                    summary.Append(count.Key).Append('=').Append(count.Value).Append(' ');
+                Plugin.Logger.LogInfo("[ItemSync] Waiting for " + reason + " id=" + msg.InstanceId +
+                    " pending=" + _pendingStates.Count + " sampleAgeMs=" + (_net.Clock.ServerTick - msg.Tick) +
+                    " attempts: " + summary);
+                _pendingAttemptsByReason.Clear();
+            }
+#endif
+            return status;
+        }
+
+        private void QueueState(ItemStateMsg msg)
+        {
+            ItemStateMsg previous;
+            if (!_pendingStates.TryGetValue(msg.InstanceId, out previous) ||
+                unchecked((int)(msg.Revision - previous.Revision)) > 0 ||
+                (msg.Revision == previous.Revision &&
+                    (msg.SampleTick > previous.SampleTick || (msg.SampleTick == previous.SampleTick && msg.Tick > previous.Tick))))
+                _pendingStates[msg.InstanceId] = msg;
+        }
+
+        public void ClearRemoteActor(uint actorNetId)
+        {
+            if (actorNetId == 0) return;
+            ForgetWaitingOperations(actorNetId);
+            VittlesCompat.ForgetActor(actorNetId);
+            BetterStovesCompat.ForgetActor(actorNetId);
+            DiscardCargoPreparationsForActor(actorNetId);
+            _crateRequestScratch.Clear();
+            foreach (var pair in _pendingCrateRequests)
+                if (pair.Value.Actor == actorNetId) _crateRequestScratch.Add(pair.Key);
+            foreach (int id in _crateRequestScratch) _pendingCrateRequests.Remove(id);
+            _crateRequestScratch.Clear();
+
+            int released = 0;
+            foreach (var e in _items)
+            {
+                if (e == null) continue;
+                e.Requests.RemoveActor(actorNetId);
+                if (e.Item == null || e.HolderNetId != actorNetId) continue;
+
+                CancelPendingDynamic(e.Item);
+                e.HolderNetId = 0;
+                e.InventorySlot = -1;
+                if (_net.Role == Role.Host) ClearClientHeldPose(e);
+                _localHeld.Remove(e.Item);
+                ReleaseRemoteActorItem(e.Item);
+
+                if (_net.Role == Role.Host && _net.State == LinkState.Connected)
+                    _net.Broadcast(BuildState(e, _net.Clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                released++;
+            }
+
+            if (released > 0)
+            {
+                Remember("released actor " + actorNetId + " items=" + released);
+                Plugin.Logger.LogInfo("[ItemSync] Released " + released + " item(s) held by player " + actorNetId);
+            }
+        }
+
+        private ShipItem _seenHeld;
+        private Quaternion _seenHeldRot;
+        private int _seenHeldFrame = -1;
+        private void SendLocalHeldPose(float dt)
+        {
+            if (_net.Role != Role.Client || _net.State != LinkState.Connected) return;
+            var held = HeldItem() as ShipItem;
+            // Every frame, not at the pose rate: what the player saw last frame, after every
+            // LateUpdate (see NotifyDrop).
+            _seenHeld = held; _seenHeldFrame = Time.frameCount;
+            if (held != null) _seenHeldRot = held.transform.rotation;
+            float interval = 1f / Mathf.Max(1f, HeldPoseHz);
+            _heldPoseTimer += dt;
+            if (_heldPoseTimer < interval) return;
+            _heldPoseTimer %= interval;
+
+            if (held != null) StreamLocalPose(held);
+
+            // Items the local player tucked into a personal belt slot (GPButtonInventorySlot) are no longer
+            // pointer-held — vanilla parents them to a slot transform on the body. Without continuing to
+            // stream their pose the host puppet would freeze at the pickup spot ("hangs in the air"). Keep
+            // them riding the client's avatar by streaming the belt-local pose every tick; the host already
+            // thinks the actor holds them (set at Pickup), so the Pose updates keep applying.
+            // Also streams an item in hand that HeldItem() missed (it may read a different GoPointer).
+            if (_localHeld.Count > 0)
+            {
+                _poseScratch.Clear();
+                foreach (var kv in _localHeld)
+                    if (kv.Value == _net.MyNetId) _poseScratch.Add(kv.Key);
+                foreach (var it in _poseScratch)
+                {
+                    if (it == null || it == held) continue;
+                    if (InPersonalInventory(it) || it.held != null) StreamLocalPose(it);
+                }
+            }
+        }
+
+        /// <summary>Send one unreliable Pose for a locally-carried item (hand or belt).</summary>
+        private void StreamLocalPose(ShipItem item)
+        {
+            if (!_byItem.TryGetValue(item, out var e) || !IsCurrentItemEntry(e))
+            {
+                RefreshItems(force: false);
+                if (!_byItem.TryGetValue(item, out e)) return;
+            }
+            if (IsGuestOnlyPrefab(e.PrefabIndex)) return;
+            _localHeld[item] = _net.MyNetId;
+            if (!InPersonalInventory(item))
+                SetPuppet(item, true);    // hand-held items stay visual/kinematic; belt slots need vanilla ItemRigidbody
+            else
+                RestoreLocalInventoryVisual(item, inInventory: true);
+            if (!_hostIds.Contains(e.InstanceId)) return;
+            // The pose is boat-local on deck: an item held still (or parked on the belt) sends nothing.
+            var msg = BuildRequest(e, ItemAction.Pose, _net.Clock.ServerTick);
+            bool changed = e.SentPose == null || e.SentPose.Frame != msg.Frame || e.SentPose.BoatIndex != msg.BoatIndex ||
+                (e.SentPose.Pos - msg.Pos).sqrMagnitude > 1e-6f || Quaternion.Angle(e.SentPose.Rot, msg.Rot) > 0.1f;
+            var mode = e.PoseStream.Next(changed);
+            if (mode == StreamSend.None) return;
+            e.SentPose = msg;
+            _net.Broadcast(msg, mode == StreamSend.Reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
+        }
+
+        private void SendRequest(ItemEntry e, ItemAction action, bool reliable)
+        {
+            if (e == null || e.Item == null) return;
+            if (_net.Role == Role.Client && !_hostIds.Contains(e.InstanceId)) return;
+            var msg = BuildRequest(e, action, _net.Clock.ServerTick);
+            _net.Broadcast(msg, reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
+        }
+
+        private ItemRequestMsg BuildRequest(ItemEntry e, ItemAction action, long tick)
+        {
+            if (action != ItemAction.Pose && action != ItemAction.AltHeld)
+            {
+                if (++_nextRequest == 0) ++_nextRequest;
+                e.LastLocalRequest = _nextRequest;
+                e.Gate.Begin(_nextRequest);
+                if (LocalHand(e.Item)) LocalPlayerBoat(resolveNow: true);
+            }
+            BuildPose(e.Item, tick, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot, out Vector3 vel);
+            // On drop/throw the meaningful velocity is the impulse Sailwind just applied to the
+            // item's physics proxy, not the smoothed hand motion — read it straight off the body
+            // so the host launches the throw authoritatively. The proxy simulates in the boat's
+            // walk copy, so re-express it in the wire frame's axes.
+            if (action == ItemAction.Drop)
+            {
+                Vector3 rbVel = RealItemVelocity(e.Item);
+                if (rbVel.sqrMagnitude > 0.0001f)
+                    vel = frame == CoordFrame.Boat ? ProxyToBoatAxes(e.Item, rbVel) : rbVel;
+            }
+            return new ItemRequestMsg
+            {
+                Action = action,
+                IsInteraction = action != ItemAction.Pose && action != ItemAction.AltHeld,
+                RequestId = e.LastLocalRequest,
+                KnownRevision = e.Gate.HasState ? e.Gate.Version : 0,
+                LightOn = e.Item is ShipItemLight light && LightSync.IsOn(light),
+                Extras = Array.Empty<float>(),
+                Details = ItemComponents.Capture(e.Item),
+                Index = e.Index,
+                InstanceId = e.InstanceId,
+                PrefabIndex = e.PrefabIndex,
+                Tick = tick,
+                Frame = frame,
+                BoatIndex = boatIndex,
+                Pos = pos,
+                Rot = rot,
+                Vel = vel,
+                Amount = FoldableState.Capture(e.Item),
+                Health = e.Item.health,
+                Sold = e.Item.sold,
+                Nailed = e.Item.nailed,
+                CrateId = CrateIdOf(e.Item),
+                CargoPort = CargoPortOf(e.Item),
+                InventorySlot = PersonalInventorySlotOf(e.Item),
+                Attached = IsProxyAttached(e.Item),
+            };
+        }
+
+        private static void ResolveComponents(ItemEntry e)
+        {
+            if (e.ComponentsResolved) return;
+            e.ComponentsResolved = true;
+            e.Saveable = e.Item.GetComponent<SaveablePrefab>();
+            e.Food = e.Item.GetComponent<FoodState>();
+            e.Cook = e.Item.GetComponent<CookableFood>();
+            e.CrateInv = e.Item.GetComponent<CrateInventory>();
+            e.Mug = e.Item.GetComponent<Mug>();
+            if (!e.FuelResolved) { e.Fuel = e.Item.GetComponent<StoveFuel>(); e.FuelResolved = true; }
+        }
+
+        private ItemStateMsg _extraScratch;
+
+        private ItemStateMsg BuildState(ItemEntry e, long tick)
+            => BuildStateInto(e, tick, new ItemStateMsg(), allowReuse: false);
+
+        /// <summary>Zero-allocation steady-state builder for immediate synchronous broadcasts: reuses
+        /// <see cref="_extraScratch"/> whenever semantic state is unchanged, detaching it only when
+        /// <see cref="ItemEntry.LastSemantic"/> takes ownership.</summary>
+        private ItemStateMsg BuildStateReusable(ItemEntry e, long tick)
+        {
+            var scratch = _extraScratch ?? (_extraScratch = new ItemStateMsg());
+            return BuildStateInto(e, tick, scratch, allowReuse: true);
+        }
+
+        private ItemStateMsg BuildStateInto(ItemEntry e, long tick, ItemStateMsg state, bool allowReuse)
+        {
+            ResolveComponents(e);
+            BuildPose(e.Item, tick, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot, out Vector3 vel);
+            // The host shows a client's held item delayed (ApplyClientHeldOnHost); what it sends is the
+            // holder's own last sample, so the other clients do not get that delay on top of theirs.
+            var held = e.HeldSample;
+            if (held != null && e.HolderNetId != 0 && e.HolderNetId != _net.MyNetId)
+            { frame = held.Frame; boatIndex = held.BoatIndex; pos = held.Pos; rot = held.Rot; vel = held.Vel; }
+            else held = null;
+            uint holder = e.HolderNetId != 0 ? e.HolderNetId : (LocalHand(e.Item) ? _net.MyNetId : 0);
+            int inventorySlot = PersonalInventorySlotOf(e.Item);
+            if (inventorySlot < 0) inventorySlot = e.InventorySlot;
+            state.Requester = e.AckRequester;
+            state.RequestId = e.AckRequest;
+            state.LightOn = e.Item is ShipItemLight light && LightSync.IsOn(light);
+            state.Extras = Array.Empty<float>();
+            if (state.Details == null) state.Details = new ItemDetails();
+            ItemComponents.CaptureInto(e.Item, state.Details, e.Food, e.Cook, e.Fuel, e.Mug, mugResolved: true);
+            state.Index = e.Index;
+            state.InstanceId = e.InstanceId;
+            state.PrefabIndex = e.PrefabIndex;
+            state.Tick = tick;
+            state.PoseTick = held?.Tick ?? long.MinValue;
+            state.Frame = frame;
+            state.BoatIndex = boatIndex;
+            state.Pos = pos;
+            state.Rot = rot;
+            state.Vel = vel;
+            state.HolderNetId = holder;
+            state.Amount = FoldableState.Capture(e.Item);
+            state.Health = e.Item.health;
+            state.Sold = e.Item.sold;
+            state.Nailed = e.Item.nailed;
+            state.CrateId = CrateIdOf(e.Item);
+            state.CargoPort = CargoPortOf(e.Item);
+            state.InventorySlot = inventorySlot;
+            state.Attached = IsProxyAttached(e.Item);
+            // A new revision is what makes SendExtraState send the item. Drying, spoiling, a burning
+            // log and a burning lamp move every frame, so compared exactly every such item in the
+            // world was sent twice a second for the whole session.
+            if (!ItemSemanticState.Settled(e.LastSemantic, state, LampFull(e)))
+            {
+                if (++e.Revision == 0) ++e.Revision;
+                e.LastSemantic = state;
+                if (allowReuse && ReferenceEquals(state, _extraScratch)) _extraScratch = null;
+            }
+            state.Revision = e.Revision;
+            e.InstrumentEpoch.Observe(state.Revision, state.Requester, state.RequestId);
+            return state;
+        }
+
+        private void BuildPose(ShipItem item, long tick, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot, out Vector3 vel)
+        {
+            _byItem.TryGetValue(item, out var e);
+            bool forceWorld = e != null && e.ForceWorldPoseUntilDrop;
+            Transform boat = forceWorld
+                ? null
+                : (LocalHand(item)
+                    ? LocalPlayerBoat()
+                    : (item.currentActualBoat != null ? item.currentActualBoat : ParentBoat(item.transform)));
+            // The frame follows the INDEX, not the transform. A boat whose index is not currently
+            // resolvable (BoatLocator withholds them while the boat set is still moving) cannot be used
+            // as a frame at all: the receiver addresses the frame by index, so a Boat-frame pose carrying
+            // NoBoat is a boat-LOCAL coordinate with nothing to map it through. ConfigureNetFrame's
+            // fallback then passed it straight into world space, and a deck-local (2, 1, -5) resolves to
+            // the floating origin — i.e. every item on the boat jumps to the local player's feet.
+            // Falling back to world frame instead only costs the item its rigid attachment to the deck
+            // for the ~0.2 s of the settling window (it drifts by the boat's travel, then snaps back),
+            // matching what PlayerSync already does with the local avatar.
+            boatIndex = boat != null ? BoatLocator.IndexOf(boat) : BoatLocator.NoBoat;
+            if (boatIndex != BoatLocator.NoBoat)
+            {
+                frame = CoordFrame.Boat;
+                pos = boat.InverseTransformPoint(item.transform.position);
+                rot = Quaternion.Inverse(boat.rotation) * item.transform.rotation;
+            }
+            else
+            {
+                frame = CoordFrame.World;
+                pos = CoordSpace.Ready ? CoordSpace.LocalToReal(item.transform.position) : item.transform.position;
+                rot = item.transform.rotation;
+            }
+
+            // Velocity must be in the SAME frame as the wire pos (boat-local axes for Boat frame, real
+            // space for World): receivers extrapolate pos + vel*dt in that frame, and on drop the host
+            // feeds it into the item's physics proxy, which simulates inside the boat's STATIC walk copy.
+            // Real-space history here used to leak the boat's world speed into items dropped while sailing
+            // (the item slid forward across the deck at the ship's speed).
+            vel = Vector3.zero;
+            if (e != null)
+            {
+                if (e.HaveLast && e.LastFrame == frame && e.LastBoatIndex == boatIndex)
+                {
+                    float secs = (tick - e.LastTick) / 1000f;
+                    if (secs > 0.0001f) vel = (pos - e.LastPos) / secs;
+                }
+                e.LastPos = pos;
+                e.LastTick = tick;
+                e.LastFrame = frame;
+                e.LastBoatIndex = boatIndex;
+                e.HaveLast = true;
+            }
+        }
+
+        private static Transform LocalPlayerBoat(bool resolveNow = false)
+        {
+            try
+            {
+                var players = Runtime.CoopBehaviour.Instance?.Players;
+                if (players == null) return null;
+                return resolveNow ? players.ResolveLocalBoatNow() : players.LocalBoat;
+            }
+            catch { return null; }
+        }
+
+        private void ApplyWirePose(ShipItem item, CoordFrame frame, ushort boatIndex, Vector3 pos, Quaternion rot, Vector3 vel, float amount, float health, bool sold, bool nailed, bool held)
+        {
+            if (item == null) return;
+            // A late pose of a log already put into a stove would take it out of the stove again.
+            if (ItemComponents.InStove(item)) { ApplyScalarState(item, amount, health, sold, nailed); return; }
+            Vector3 worldPos;
+            Quaternion worldRot;
+            if (frame == CoordFrame.Boat)
+            {
+                Transform boat = BoatLocator.FindByIndex(boatIndex);
+                if (boat == null) return;
+                worldPos = boat.TransformPoint(pos);
+                worldRot = boat.rotation * rot;
+            }
+            else
+            {
+                worldPos = CoordSpace.Ready ? CoordSpace.RealToLocal(pos) : pos;
+                worldRot = rot;
+            }
+
+            item.transform.position = worldPos;
+            item.transform.rotation = worldRot;
+            item.transform.localScale = Vector3.one;
+            if (frame == CoordFrame.Boat)
+                EnsureBoatParentState(item, boatIndex);
+            else
+                EnsureWorldParentState(item);
+            ApplyScalarState(item, amount, health, sold, nailed);
+            // Host simulates authoritatively (never a client here): drop → dynamic, held → kinematic puppet.
+            MoveProxyToItem(item, kinematic: held, vel);
+        }
+
+        private void ApplyScalarState(ShipItem item, float amount, float health, bool sold, bool nailed)
+        {
+            if (item == null) return;
+            bool localOwnedAmount = _net.Role == Role.Client && item.held != null &&
+                (item is ShipItemFoldable || SailorsKeepsakesCompat.IsLanternPost(item));
+            if (localOwnedAmount) amount = item.amount; // Do not undo a fresh local fold or height tweak with an old host echo.
+            bool amountChanged = !item.amount.Equals(amount);
+            item.amount = amount;
+            item.health = health;
+            item.sold = sold;
+            item.nailed = nailed;
+            // У удочки health = наличие крючка; ваниль обновляет hookVisuals только из своих методов
+            // (OnItemClick/DetachHook/OnLoad), поэтому после сетевого health зовём UpdateHook сами —
+            // иначе удочка «выглядит без крючка», хотя health уже 1 (и наоборот).
+            if (item is ShipItemFishingRod fr) InvokeRodUpdateHook(fr);
+            if (item is ShipItemFoldable foldable && !localOwnedAmount) FoldableState.Apply(foldable, amount);
+            if (amountChanged && !localOwnedAmount) SailorsKeepsakesCompat.OnScalarStateApplied(item);
+        }
+
+        private static readonly MethodInfo RodUpdateHookMethod = typeof(ShipItemFishingRod).GetMethod(
+            "UpdateHook", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static void InvokeRodUpdateHook(ShipItemFishingRod rod)
+        {
+            try { RodUpdateHookMethod?.Invoke(rod, null); }
+            catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] Fishing rod UpdateHook: " + ex.Message); }
+        }
+    }
+}

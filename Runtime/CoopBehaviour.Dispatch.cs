@@ -1,0 +1,672 @@
+using System.Collections;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+using UnityEngine;
+
+namespace SailwindCoop.Runtime
+{
+    public sealed partial class CoopBehaviour
+    {
+        private int _gateExpiries, _oversizedPackets;
+
+        private void OnGameMessage(MsgType type, INetMessage msg, LiteNetLib.NetPeer fromPeer)
+        {
+            // Pause control stays live through other subsystems' buffering windows.
+            if (type == MsgType.PauseRequest)
+            {
+                if (Net.Role == Role.Host && CanUseWorldPause) Pause.SetManual(((PauseRequestMsg)msg).Paused);
+                return;
+            }
+            if (type == MsgType.PauseState)
+            {
+                if (Net.Role == Role.Client)
+                {
+                    var state = (PauseStateMsg)msg;
+                    HostPause.OnState(state);
+                    Env.OnPauseState(state);
+                }
+                return;
+            }
+            if (type == MsgType.VoiceData)
+            {
+                Voice?.OnRemoteVoice((VoiceDataMsg)msg, fromPeer);
+                return;
+            }
+            Items.BeforeReceive(type, msg);
+            if (Shipyard.Defer(type, msg, fromPeer)) return;
+            switch (type)
+            {
+                case MsgType.CrewNote:
+                    CrewMusic.Receive((CrewNoteMsg)msg, fromPeer); break;
+                case MsgType.HookAttachment:
+                    HooksHangMoreCompat.OnRemoteAttachment((HookAttachmentMsg)msg, fromPeer); break;
+                case MsgType.SailDamage:
+                    SailDamageCompat.OnRemote((SailDamageMsg)msg, fromPeer); break;
+                case MsgType.PetState:
+                case MsgType.PetRequest:
+                    FurstMateCompat.Receive((PetMessage)msg, fromPeer); break;
+                case MsgType.PostalBoardRequest:
+                    PostalExpansionCompat.OnBoardRequest((PostalBoardRequestMsg)msg, fromPeer); break;
+                case MsgType.PostalBoard:
+                    PostalExpansionCompat.OnBoard((PostalBoardMsg)msg); break;
+                case MsgType.ClotheslineRequest:
+                    ClotheslineCompat.OnRequest((ClotheslineRequestMsg)msg, fromPeer); break;
+                case MsgType.ClotheslineState:
+                    ClotheslineCompat.OnState((ClotheslineStateMsg)msg); break;
+                case MsgType.BetterPortsDock:
+                    BetterPortsDockSync.OnRemote((BetterPortsDockMsg)msg, fromPeer); break;
+                case MsgType.OvenDoorRequest:
+                    BetterStovesDoorCompat.OnRequest((OvenDoorRequestMsg)msg, fromPeer); break;
+                case MsgType.VittlesAction:
+                    VittlesCompat.OnAction((VittlesActionMsg)msg, fromPeer); break;
+                case MsgType.VittlesPourRequest:
+                    BetterStovesCompat.OnVittlesPour((VittlesPourRequestMsg)msg, fromPeer); break;
+                case MsgType.SoupMugState:
+                    BetterStovesCompat.OnRemote((SoupMugStateMsg)msg, fromPeer); break;
+                case MsgType.BoatColorState:
+                    BoatColorsCompat.OnRemote((BoatColorStateMsg)msg, fromPeer); break;
+                case MsgType.TarpState:
+                    TentandPlankCompat.OnRemote((TarpStateMsg)msg, fromPeer); break;
+                case MsgType.KeepsakeState:
+                    SailorsKeepsakesCompat.OnRemote((KeepsakeStateMsg)msg, fromPeer); break;
+                case MsgType.PlayerHomeState:
+                    PlayerHomeCompat.OnRemote((PlayerHomeStateMsg)msg, fromPeer); break;
+                case MsgType.FishingBoatState:
+                    BetterNpcBoatsCompat.OnRemote((FishingBoatStateMsg)msg); break;
+                case MsgType.EncounterState:
+                    RandomEncountersCompat.OnRemote((EncounterStateMsg)msg); break;
+                case MsgType.SeaLife:
+                    SeaLifeCompat.Receive((SeaLifeMsg)msg); break;
+                case MsgType.LeopardState:
+                    LeopardCompat.OnRemote((LeopardStateMsg)msg, fromPeer); break;
+                case MsgType.AlarmClockState:
+                    AlarmClockCompat.OnRemote((AlarmClockStateMsg)msg, fromPeer); break;
+                case MsgType.EconomicEventsState:
+                    EconomicEventsCompat.OnRemote((EconomicEventsStateMsg)msg, fromPeer); break;
+                case MsgType.ThrowingHookPull:
+                    ThrowingHooksCompat.OnPull((ThrowingHookPullMsg)msg, fromPeer); break;
+                case MsgType.SailPaint:
+                    SailCustomizationCompat.Receive((SailPaintMsg)msg, fromPeer); break;
+                case MsgType.DiceRequest:
+                case MsgType.DiceState:
+                case MsgType.DiceResult:
+                case MsgType.DiceBaseline:
+                case MsgType.DiceJournal:
+                    Dice.Receive(msg, fromPeer); break;
+                case MsgType.ModManifest:
+                    Mods.OnManifest((ModManifestMsg)msg); break;
+                case MsgType.ModSyncResult:
+                    Mods.OnResult((ModSyncResultMsg)msg, fromPeer); break;
+#if !THUNDERSTORE
+                case MsgType.ModFileRequest:
+                    Mods.OnFileRequest((ModFileRequestMsg)msg, fromPeer); break;
+                case MsgType.ModFileChunk:
+                    Mods.OnFileChunk((ModFileChunkMsg)msg); break;
+                case MsgType.ModFileEnd:
+                    Mods.OnFileEnd((ModFileEndMsg)msg); break;
+#endif
+                case MsgType.PlayerState:
+                    Players.OnPlayerState((PlayerStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.SessionRoster:
+                    // Handled in CoopNet.
+                    break;
+                case MsgType.BoatState:
+                    Boats.OnBoatState((BoatStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.EnvState:
+                    Env.OnEnvState((EnvStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.ControlState:
+                    Controls.OnControlState((ControlStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.AnchorState:
+                    Anchor.OnAnchorState((AnchorStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.AnchorRequest:
+                    Anchor.OnAnchorRequest((AnchorRequestMsg)msg, fromPeer);
+                    break;
+                case MsgType.MooringState:
+                    Mooring.OnMooringState((MooringStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.BoatDamageState:
+                    Damage.OnDamageState((BoatDamageStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.MooringRequest:
+                    Mooring.OnMooringRequest((MooringRequestMsg)msg, fromPeer);
+                    break;
+                case MsgType.SteerRequest:
+                    Controls.OnSteerRequest((SteerRequestMsg)msg, fromPeer);
+                    break;
+                case MsgType.ControlRequest:
+                    Controls.OnControlRequest((ControlRequestMsg)msg, fromPeer);
+                    break;
+                case MsgType.ControlEvent:
+                    Interactions.OnControlEvent((ControlEventMsg)msg, fromPeer);
+                    break;
+                case MsgType.HatchSnapshot:
+                    Interactions.OnHatchSnapshot((HatchSnapshotMsg)msg, fromPeer);
+                    break;
+                case MsgType.PumpStroke:
+                    Damage.OnPumpStroke((PumpStrokeMsg)msg, fromPeer);
+                    break;
+                case MsgType.DamageRequest:
+                    Damage.OnDamageRequest((DamageRequestMsg)msg, fromPeer);
+                    break;
+                case MsgType.PushRequest:
+                    Interactions.OnPushRequest((PushRequestMsg)msg, fromPeer);
+                    break;
+                case MsgType.OarStroke:
+                    Interactions.OnOarStroke((OarStrokeMsg)msg, fromPeer);
+                    break;
+                case MsgType.LightState:
+                    Lights.OnLightState((LightStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.LightRequest:
+                    Lights.OnLightRequest((LightRequestMsg)msg, fromPeer);
+                    break;
+                case MsgType.ItemOperationRequest:
+                    Items.OnOperationRequest((ItemOperationRequestMsg)msg, fromPeer); break;
+                case MsgType.ItemOperationResult:
+                    Items.OnOperationResult((ItemOperationResultMsg)msg, fromPeer); break;
+                case MsgType.WheelLockRequest:
+                    Controls.OnWheelLockRequest((WheelLockRequestMsg)msg, fromPeer); break;
+                case MsgType.MooringCarryRequest:
+                    Mooring.OnCarryRequest((MooringCarryRequestMsg)msg, fromPeer); break;
+                case MsgType.MooringCarryState:
+                    Mooring.OnCarryState((MooringCarryStateMsg)msg, fromPeer); break;
+                case MsgType.InstrumentRequest:
+                    Items.OnInstrumentRequest((InstrumentRequestMsg)msg, fromPeer); break;
+                case MsgType.InstrumentState:
+                    Items.OnInstrumentState((InstrumentStateMsg)msg, fromPeer); break;
+                case MsgType.OrbRequest:
+                    WindTotem.OnOrbRequest((OrbRequestMsg)msg, fromPeer); break;
+                case MsgType.HouseDoor:
+                    HouseDoors.OnHouseDoor((HouseDoorMsg)msg, fromPeer); break;
+                case MsgType.OrbState:
+                    WindTotem.OnOrbState((OrbStateMsg)msg, fromPeer); break;
+                case MsgType.DirtRequest:
+                    Dirt.OnRequest((DirtRequestMsg)msg, fromPeer); break;
+                case MsgType.DirtState:
+                    Dirt.OnState((DirtStateMsg)msg, fromPeer); break;
+                case MsgType.ChartRequest:
+                    Charts.OnRequest((ChartRequestMsg)msg, fromPeer); break;
+                case MsgType.ChartState:
+                    Charts.OnState((ChartStateMsg)msg, fromPeer); break;
+                case MsgType.ChartCursor:
+                    Charts.OnCursor((ChartCursorMsg)msg, fromPeer); break;
+                case MsgType.ItemState:
+                    Items.OnItemState((ItemStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.ItemRequest:
+                    Items.OnItemRequest((ItemRequestMsg)msg, fromPeer);
+                    break;
+                case MsgType.SpawnObject:
+                    Items.OnSpawnObject((SpawnObjectMsg)msg, fromPeer);
+                    break;
+                case MsgType.DespawnObject:
+                    Items.OnDespawnObject((DespawnObjectMsg)msg, fromPeer);
+                    break;
+                case MsgType.ItemExtra:
+                    Items.OnItemExtraState((ItemExtraStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.WindRequest:
+                    WindTotem.OnWindRequest((WindRequestMsg)msg, fromPeer);
+                    break;
+                case MsgType.FishCatch:
+                    Items.OnFishCatch((FishCatchMsg)msg, fromPeer);
+                    break;
+                case MsgType.RodState:
+                    Items.OnRodState((RodStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.WavePhases:
+                    CrestWater.OnWavePhases((WavePhasesMsg)msg);
+                    break;
+                case MsgType.NpcBoatState:
+                    NpcBoats.OnNpcBoatState((NpcBoatStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.StormState:
+                    Storms.OnStormState((StormStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.ClimateState:
+                    Storms.OnClimateState((ClimateStateMsg)msg);
+                    break;
+                case MsgType.SleepState:
+                    Sleep.OnSleepState((SleepStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.SleepRequest:
+                    Sleep.OnSleepRequest((SleepRequestMsg)msg, fromPeer);
+                    break;
+                case MsgType.SleepPresence:
+                    Sleep.OnSleepPresence((SleepPresenceMsg)msg, fromPeer);
+                    break;
+                case MsgType.MissionJournal:
+                    Missions.OnMissionJournal((MissionJournalMsg)msg, fromPeer);
+                    break;
+                case MsgType.MissionReward:
+                    Missions.OnMissionReward((MissionRewardMsg)msg, fromPeer);
+                    break;
+                case MsgType.MoneyTransfer:
+                    Wallet.OnMoneyTransfer((MoneyTransferMsg)msg, fromPeer);
+                    break;
+                case MsgType.MoneyOffer:
+                    Wallet.OnMoneyOffer((MoneyOfferMsg)msg, fromPeer);
+                    break;
+                case MsgType.WalletState:
+                    Wallet.OnWalletState((WalletStateMsg)msg);
+                    break;
+                case MsgType.WalletDelta:
+                    Wallet.OnWalletDelta((WalletDeltaMsg)msg, fromPeer);
+                    break;
+                case MsgType.EconomyState:
+                    Markets.OnEconomyState((EconomyStateMsg)msg);
+                    break;
+                case MsgType.FinancedCargo:
+                    FinancedCargo.Receive((FinancedCargoMsg)msg);
+                    break;
+                case MsgType.OfficeState:
+                    Offices.Receive((OfficeStateMsg)msg);
+                    break;
+                case MsgType.TradeSale:
+                    Items.OnTradeSale((TradeSaleMsg)msg, fromPeer);
+                    break;
+                case MsgType.TradePurchase:
+                    Items.OnTradePurchase((TradePurchaseMsg)msg, fromPeer);
+                    break;
+                case MsgType.TradeSaleReceipt:
+                    Items.OnTradeSaleReceipt((TradeSaleReceiptMsg)msg, fromPeer);
+                    break;
+                case MsgType.EconomyDelta:
+                    Markets.OnEconomyDelta((EconomyDeltaMsg)msg, fromPeer);
+                    break;
+                case MsgType.ShopTaken:
+                    Shop.OnShopTaken((ShopTakenMsg)msg, fromPeer);
+                    break;
+                case MsgType.ForageTaken:
+                    Forage.OnForageTaken((ForageTakenMsg)msg, fromPeer);
+                    break;
+                case MsgType.BeltState:
+                    Belts.OnBeltState((BeltStateMsg)msg, fromPeer);
+                    break;
+                case MsgType.MissionAccept:
+                    Missions.OnMissionAccept((MissionAcceptMsg)msg, fromPeer);
+                    break;
+                case MsgType.MissionAbandon:
+                    Missions.OnMissionAbandon((MissionAbandonMsg)msg, fromPeer);
+                    break;
+                case MsgType.ResyncRequest:
+                    if (Net.Role == Role.Host && Net.PlayerNetIdForPeer(fromPeer) != 0)
+                    {
+                        var resync = (ResyncRequestMsg)msg;
+                        switch (resync.Domain)
+                        {
+                            case ResyncDomain.Controls: Controls.Resync(resync.BoatIndex); break;
+                            case ResyncDomain.Anchor: Anchor.Resync(resync.BoatIndex); break;
+                            case ResyncDomain.Mooring: Mooring.Resync(resync.BoatIndex); break;
+                            case ResyncDomain.Damage: Damage.Resync(resync.BoatIndex); break;
+                            // Orbs are not resent here: a client asks for each orb when it binds it.
+                            case ResyncDomain.World: Storms.Resync(); Items.ResyncInstruments(); EconomicEventsCompat.ResyncTo(fromPeer); break;
+                        }
+                    }
+                    break;
+                case MsgType.MissionDeliver:
+                    Missions.OnMissionDeliver((MissionDeliverMsg)msg, fromPeer);
+                    break;
+                case MsgType.MissionDeliverResult:
+                    Missions.OnMissionDeliverResult((MissionDeliverResultMsg)msg, fromPeer);
+                    break;
+                case MsgType.RefitRequest:
+                    Shipyard.OnRefitRequest((RefitRequestMsg)msg, fromPeer); break;
+                case MsgType.RefitState:
+                    Shipyard.OnRefitState((RefitStateMsg)msg, fromPeer); break;
+                case MsgType.BoatPurchase:
+                    Shipyard.OnBoatPurchase((BoatPurchaseMsg)msg, fromPeer);
+                    break;
+                case MsgType.AvatarChange:
+                    HandleAvatarChange((AvatarChangeMsg)msg, fromPeer);
+                    break;
+                case MsgType.PlayerSound:
+                    PlayerSounds.OnMessage((PlayerSoundMsg)msg, fromPeer);
+                    break;
+                case MsgType.SaveSnapshotBegin:
+                    SaveTransfer.OnBegin((SaveSnapshotBeginMsg)msg);
+                    break;
+                case MsgType.SaveSnapshotChunk:
+                    SaveTransfer.OnChunk((SaveSnapshotChunkMsg)msg);
+                    break;
+                case MsgType.SaveSnapshotEnd:
+                    SaveTransfer.OnEnd((SaveSnapshotEndMsg)msg);
+                    break;
+                case MsgType.ClientWorldLoaded:
+                    if (Net.Role == Role.Host)
+                    {
+                        uint netId = Net.PlayerNetIdForPeer(fromPeer);
+                        Plugin.Logger.LogInfo("[Coop] Client NetId=" + netId + " loaded world: " +
+                                              (((ClientWorldLoadedMsg)msg).Ok ? "ok" : "with error"));
+                        Net.SetMemberState(netId, ((ClientWorldLoadedMsg)msg).Ok
+                            ? MemberJoinState.Ready
+                            : MemberJoinState.Failed);
+                        if (((ClientWorldLoadedMsg)msg).Ok && netId != 0)
+                        {
+                            Shipyard.SendBaseline(fromPeer);
+                            FinancedCargo.SendBaseline(fromPeer);
+                            Offices.SendBaseline(fromPeer);
+                            Items.SendTradeSaleBaseline(fromPeer);
+                            HooksHangMoreCompat.ResyncTo(fromPeer);
+                            SailDamageCompat.ResyncTo(fromPeer);
+                            FurstMateCompat.ResyncTo(fromPeer);
+                            BetterStovesCompat.ResyncTo(fromPeer);
+                            BetterPortsDockSync.ResyncTo(fromPeer);
+                            ClotheslineCompat.ResyncTo(fromPeer);
+                            BoatColorsCompat.ResyncTo(fromPeer);
+                            TentandPlankCompat.ResyncTo(fromPeer);
+                            SailorsKeepsakesCompat.ResyncTo(fromPeer);
+                            PlayerHomeCompat.ResyncTo(fromPeer);
+                            RandomEncountersCompat.ResyncTo(fromPeer);
+                            SeaLifeCompat.ResyncTo(fromPeer);
+                            LeopardCompat.ResyncTo(fromPeer);
+                            AlarmClockCompat.ResyncTo(fromPeer);
+                            EconomicEventsCompat.ResyncTo(fromPeer);
+                            SailCustomizationCompat.ResyncTo(fromPeer);
+                            Interactions.SendInitialHatches(fromPeer);
+                            Sleep.SendBaseline(fromPeer);
+                            Missions.SendBaseline(fromPeer);
+                            HouseDoors.SendBaseline(fromPeer);
+                            Dice.SendBaseline(netId);
+                            Net.BroadcastNotice(GameplayNoticeKind.PlayerReady, netId);
+                        }
+                        Pause.Release(netId);
+                        if (((ClientWorldLoadedMsg)msg).Ok && netId != 0)
+                            Net.SendToPlayer(netId, CaptureWorldPause(), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    }
+                    break;
+            }
+        }
+
+        /// <summary>True while one join owns the host: from taking the queue slot until the transfer
+        /// coroutine finishes. See <see cref="JoinInFlight"/> for the other half of the window.</summary>
+        private bool _streamingSave;
+
+        /// <summary>The host is writing its world for a joining client; the game cannot save with
+        /// its clock stopped, so nothing else may stop it now.</summary>
+        public bool SavingForJoin => _streamingSave;
+        private float _streamingSaveDeadline;
+
+        /// <summary>
+        /// Ownership token for the queue slot. A coroutine may still be running long after the slot was
+        /// force-released (teardown, timeout) — without this, its <c>finally</c> would land later and
+        /// clear the slot belonging to a *different*, still-active join, letting two of them run the
+        /// "save the world while the clock may be stopped" path at once.
+        /// </summary>
+        private int _streamingSaveEpoch;
+        private int _sessionGen;
+
+        /// <summary>Ceiling on how long one join may hold the queue. Generous: the inner routine can
+        /// legitimately spend 15 s waiting for a save window plus 10 s for the write, then transfer.</summary>
+        private const float StreamSaveTimeoutSec = 60f;
+
+        private bool StreamQueueAborted(LiteNetLib.NetPeer peer, int sessionGen) =>
+            Net == null || Net.Role != Role.Host || sessionGen != _sessionGen ||
+            peer == null || peer.ConnectionState != LiteNetLib.ConnectionState.Connected;
+
+        private bool AbortIfSaveStopped(LiteNetLib.NetPeer peer, uint netId, int sessionGen, int epoch)
+        {
+            if (StreamQueueAborted(peer, sessionGen)) return true;
+            if (_streamingSaveEpoch == epoch) return false;
+            Plugin.Logger.LogWarning("[Coop] Save transfer for NetId=" + netId +
+                                     " timed out or was superseded - disconnecting client");
+            Net.SetMemberState(netId, MemberJoinState.Failed);
+            Net.DisconnectPlayer(netId, "World transfer timed out.", kicked: false);
+            return true;
+        }
+
+        /// <summary>
+        /// Is a join still occupying the host? True while the save is being produced/sent, and then
+        /// while the join-freeze is up.
+        ///
+        /// The freeze half matters as much as the transfer half, and used to be missing: the flag was
+        /// dropped the instant the bytes went out, but <see cref="Pause"/> stays held until that client
+        /// reports <c>ClientWorldLoaded</c> — up to 120 s. A second joiner sailed straight through the
+        /// queue and called <c>SaveGame</c> with <c>timeScale == 0</c>, which is the very deadlock this
+        /// serialization exists to prevent. <see cref="JoinPause"/> already owns that window (it has its
+        /// own timeout, is refcounted per client and is cleared on teardown), so asking it is both
+        /// correct and free of new lifetime state.
+        ///
+        /// The transfer half self-expires: a coroutine killed mid-flight (scene teardown, the object
+        /// going away) may never run its <c>finally</c>, and a flag stuck true used to mean every future
+        /// join in the process hung forever on the wait below — silently, with logging off.
+        /// </summary>
+        private bool JoinInFlight()
+        {
+            if (_streamingSave && Time.realtimeSinceStartup >= _streamingSaveDeadline)
+            {
+                Plugin.Logger.LogWarning("[Coop] Save-stream slot was never released within " +
+                                         StreamSaveTimeoutSec + " s - clearing it so joins keep working");
+                ResetJoinStreaming();
+            }
+            return _streamingSave || (SaveTransfer != null && SaveTransfer.Sending) || (Pause != null && Pause.Technical);
+        }
+
+        /// <summary>Teardown: drop the queue slot so a later session does not inherit a stuck join.</summary>
+        private void ResetJoinStreaming()
+        {
+            _streamingSave = false;
+            _streamingSaveDeadline = 0f;
+            _streamingSaveEpoch++;
+        }
+
+        /// <summary>
+        /// Serializes joins. With MaxClients &gt; 1 two clients can hand-shake moments apart, and the two
+        /// coroutines then interleave: client A takes the join-freeze (<c>timeScale = 0</c>) while
+        /// client B is still waiting for a save window and asks the game to save — the exact "save while
+        /// the clock is stopped" deadlock the ordering fix below was meant to remove. B would burn its
+        /// 15 s + 10 s waits and then the pause's 120 s safety timeout. One at a time.
+        ///
+        /// <c>yield return null</c> resumes on the next frame regardless of <c>timeScale</c>, so this
+        /// wait still progresses while the host is frozen for the client ahead in the queue.
+        /// </summary>
+        private IEnumerator StreamSaveToClient(LiteNetLib.NetPeer peer, uint netId)
+        {
+            int sessionGen = _sessionGen;
+            if (StreamQueueAborted(peer, sessionGen)) yield break;
+            if (JoinInFlight())
+                Plugin.Logger.LogInfo("[Coop] NetId=" + netId + " is queued behind another join");
+            Net.SetMemberState(netId, MemberJoinState.Queued);
+            while (JoinInFlight())
+            {
+                // A peer that gives up or a session that ends while queued must not keep the next one waiting.
+                if (StreamQueueAborted(peer, sessionGen))
+                {
+                    if (Net != null && Net.Role == Role.Host && sessionGen == _sessionGen)
+                        Plugin.Logger.LogWarning("[Coop] Client NetId=" + netId + " left while queued for the world transfer");
+                    yield break;
+                }
+                yield return null;
+            }
+            if (StreamQueueAborted(peer, sessionGen)) yield break;
+
+            _streamingSave = true;
+            Net.SetMemberState(netId, MemberJoinState.ReceivingWorld);
+            _streamingSaveDeadline = Time.realtimeSinceStartup + StreamSaveTimeoutSec;
+            int epoch = ++_streamingSaveEpoch;
+            try { yield return StreamSaveToClientInner(peer, netId, epoch, sessionGen); }
+            finally { if (_streamingSaveEpoch == epoch) _streamingSave = false; }
+        }
+
+        /// <summary>
+        /// Host side: when a client finishes the handshake, save the host's world fresh (so the client
+        /// gets the up-to-date economy/objects/position), then stream the save file to that client.
+        ///
+        /// The join hold begins after the save is on disk, covering the window from snapshot
+        /// transmission to the client entering the world. If a manual pause overlaps the save,
+        /// it may finish under that pause; a blocked save waits for a player to resume.
+        /// </summary>
+        private IEnumerator StreamSaveToClientInner(LiteNetLib.NetPeer peer, uint netId, int epoch, int sessionGen)
+        {
+            // Give the handshake a frame to settle.
+            yield return null;
+            if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
+
+            if (!GameState.playing)
+            {
+                // Without a loaded world SaveSlots.currentSlot points at an arbitrary slot —
+                // never stream that to a client.
+                Plugin.Logger.LogError("[Coop] Host is not in-game (save not loaded) - world was not sent to client. " +
+                                       "Load a save before accepting clients.");
+                Notice("Client rejected: this host has no world loaded. Load a save, then host again.");
+                Net.SetMemberState(netId, MemberJoinState.Failed);
+                Net.DisconnectPlayer(netId, "Host has no world loaded.", kicked: false);
+                yield break;
+            }
+
+            FurstMateCompat.PrepareHostSave(peer);
+            Items.PrepareTradeSaleWorld(peer);
+            while (Plugin.Cfg.ForceHostSaveOnJoin.Value && SaveLoadManager.instance != null)
+            {
+                if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
+                // SaveGame silently refuses while busy / in bed / in shipyard / not ready — wait for a
+                // window where it can run, then verify it really started (DoSaveGame flips its private
+                // 'busy' flag synchronously inside the SaveGame call).
+                bool started = false;
+                for (float t = 0f; !started && t < 15f; t += Time.unscaledDeltaTime)
+                {
+                    if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
+                    if (SaveLoadManager.readyToSave && !SaveTransferSync.HostSaveBusy() &&
+                        !GameState.inBed && !GameState.currentShipyard)
+                    {
+                        try { SaveLoadManager.instance.SaveGame(compressed: true); }
+                        catch (System.Exception e)
+                        {
+                            Plugin.Logger.LogWarning("[Coop] Forced host save failed: " + e.Message);
+                            break;
+                        }
+                        started = SaveTransferSync.HostSaveBusy();
+                    }
+                    if (!started) yield return null;
+                }
+
+                if (started)
+                {
+                    // Wait for DoSaveGame to finish writing the file (timeout guards a stuck save).
+                    for (float t = 0f; SaveTransferSync.HostSaveBusy() && t < 10f; t += Time.unscaledDeltaTime)
+                    {
+                        if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
+                        yield return null;
+                    }
+                    if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
+                    yield return new WaitForEndOfFrame();
+                    if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
+                    if (!SaveTransferSync.HostSaveBusy()) break;
+                }
+
+                if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
+                if (!Pause.Manual)
+                {
+                    Plugin.Logger.LogWarning("[Coop] Could not finish a fresh save for the joining player - using the last save on disk");
+                    break;
+                }
+
+                Notice("A player is waiting for a save. Resume the world to let them join.");
+                Net.SetMemberState(netId, MemberJoinState.WaitingForResume);
+                while (Pause.Manual)
+                {
+                    if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
+                    _streamingSaveDeadline = Time.realtimeSinceStartup + StreamSaveTimeoutSec;
+                    yield return null;
+                }
+                if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
+                Net.SetMemberState(netId, MemberJoinState.ReceivingWorld);
+            }
+
+            if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
+            if (SavePatches.CurrentSlotSaveFailed)
+            {
+                Notice("The last save failed. Save this world again before a player can join.");
+                Net.SetMemberState(netId, MemberJoinState.Failed);
+                Net.DisconnectPlayer(netId, "The host's last save failed.", kicked: false);
+                yield break;
+            }
+            byte[] bytes = SaveTransferSync.ReadHostSaveBytes();
+            // Length check matters as much as null: SendSaveTo silently returns on an empty array, and
+            // with the pause taken just below that would freeze the host until the 120 s safety timeout,
+            // because no client would ever report ClientWorldLoaded.
+            if (bytes == null || bytes.Length == 0)
+            {
+                Plugin.Logger.LogError("[Coop] No host save available to send to client (" +
+                                       (bytes == null ? "unreadable" : "empty file") + ")");
+                Notice("Could not read this host's save file - the world was not sent to the client.");
+                Net.SetMemberState(netId, MemberJoinState.Failed);
+                Net.DisconnectPlayer(netId, "Host could not read its save file.", kicked: false);
+                yield break;
+            }
+            if (peer == null || peer.ConnectionState != LiteNetLib.ConnectionState.Connected)
+            {
+                Plugin.Logger.LogWarning("[Coop] Client disconnected before save transfer");
+                yield break;
+            }
+            // Commit point. Everything above is read-only; below we freeze the host and put bytes on the
+            // wire. If the session was torn down or our slot was force-released while we waited for the
+            // save (up to 25 s of yields), do neither — a freeze taken here would have no client left to
+            // release it and would sit until the 120 s safety timeout.
+            if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
+
+            if (!SaveTransfer.TryPrepareWorldCompatibility(out byte[] worldCompatibility, out string compatibilityProblem))
+            {
+                Notice(compatibilityProblem);
+                Net.SetMemberState(netId, MemberJoinState.Failed);
+                Net.DisconnectPlayer(netId, compatibilityProblem, kicked: false);
+                yield break;
+            }
+
+            // Compress off the main thread BEFORE freezing the world for other connected players.
+            _streamingSaveDeadline = Time.realtimeSinceStartup + StreamSaveTimeoutSec;
+            var packTask = System.Threading.Tasks.Task.Run(() => SaveCompression.Pack(bytes));
+            while (!packTask.IsCompleted)
+            {
+                if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
+                yield return null;
+            }
+            if (packTask.IsFaulted)
+            {
+                var ex = packTask.Exception;
+                Plugin.Logger.LogWarning("[SaveTransfer] Save compression faulted: " + (ex?.GetBaseException().Message ?? "unknown error"));
+            }
+            if (peer == null || peer.ConnectionState != LiteNetLib.ConnectionState.Connected)
+            {
+                Plugin.Logger.LogWarning("[Coop] Client disconnected while preparing save transfer");
+                yield break;
+            }
+            if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
+            byte[] packed = packTask.Status == System.Threading.Tasks.TaskStatus.RanToCompletion ? packTask.Result : null;
+
+            bool held = false;
+            try
+            {
+                // The snapshot is ready and about to go out — freeze now so items/anchor/moorings/waves
+                // still match it by the time the client is standing in the world.
+                if (Plugin.Cfg.PauseHostOnJoin.Value && GameState.playing)
+                {
+                    Pause.Hold(netId);
+                    held = true;
+                }
+
+                SaveTransfer.SendSaveTo(peer, netId, bytes, packed, worldCompatibility);
+            }
+            catch (System.Exception e)
+            {
+                Plugin.Logger.LogError("[SaveTransfer] Starting world transfer failed for NetId=" + netId + ": " + e);
+                SaveTransfer?.ClearRemoteActor(netId);
+                if (held) Pause.Release(netId);
+                Notice("World transfer failed: " + e.Message);
+                Net.SetMemberState(netId, MemberJoinState.Failed);
+                Net.DisconnectPlayer(netId, "Host could not start the world transfer.", kicked: false);
+            }
+        }
+
+        private void HandleAvatarChange(AvatarChangeMsg msg, LiteNetLib.NetPeer fromPeer)
+        {
+            Plugin.Logger.LogInfo("[Coop] AvatarChange NetId=" + msg.NetId + " -> '" + msg.BundleFile + "'");
+            Players.ApplyAvatarChange(msg.NetId, msg.BundleFile);
+        }
+    }
+}
