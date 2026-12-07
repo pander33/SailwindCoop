@@ -128,6 +128,17 @@ internal static class TunnelTests
             Assert(SteamJoinLink.Parse(SteamJoinLink.Token + " 12345") == 0, "not a SteamID64");
             Assert(SteamJoinLink.Parse(SteamJoinLink.Token + " -7656119800000000") == 0, "a signed number");
             Assert(SteamJoinLink.Parse(SteamJoinLink.Token + " 7656119800000000x") == 0, "trailing text");
+
+            string dedicated = SteamJoinLink.FormatServer("play.sailwind.example", 7777);
+            Assert(SteamJoinLink.TryParseTarget(dedicated, out var srvTarget) &&
+                   srvTarget.Kind == JoinLinkTargetKind.DedicatedServer &&
+                   srvTarget.Host == "play.sailwind.example" &&
+                   srvTarget.Port == 7777, "dedicated server join link parse");
+            Assert(SteamJoinLink.Parse(dedicated) == 0UL, "legacy SteamID parse ignores srv target");
+            Assert(SteamJoinLink.TryParseTarget(new[] { "Sailwind.exe", SteamJoinLink.Token, "srv:[2001:db8::1]:28015" }, out var v6) &&
+                   v6.Kind == JoinLinkTargetKind.DedicatedServer && v6.Host == "2001:db8::1" && v6.Port == 28015, "IPv6 server link");
+            Assert(!SteamJoinLink.TryParseTarget(SteamJoinLink.Token + " srv:bad host:7777", out _), "rejects whitespace in host");
+            Assert(!SteamJoinLink.TryParseTarget(SteamJoinLink.Token + " srv:example.com:99999", out _), "rejects invalid port");
         });
 
         test("tunnel carries a LiteNetLib session over a lossy relay next to a direct LAN client", () => {

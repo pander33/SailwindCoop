@@ -56,6 +56,7 @@
 
   <ItemGroup>
     <Compile Remove="Tools\**\*.cs" />
+    <Compile Remove="Server\**\*.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(Edition)'=='Thunderstore'">
@@ -86,6 +87,9 @@
          Provided by Unity Mono at runtime, so do not copy. -->
     <Reference Include="netstandard">
       <HintPath>$(ManagedDir)\netstandard.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="System.Numerics">
       <Private>false</Private>
     </Reference>
 

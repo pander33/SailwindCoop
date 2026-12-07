@@ -323,7 +323,118 @@ namespace ProtocolSmoke
                     HandR = new UnityEngine.Vector3(0.25f, 0.1f, 0.55f),
                     Emote = 12, EmoteTick = 7500,
                     Alcohol = 65,
-                }
+                },
+                new HelloExtMsg
+                {
+                    ProtocolVersion = Protocol.Version, RequestedMode = 1, WorldId = "archipelago-alpha",
+                    PlayerName = "Navigator", Avatar = "avatar2.bundle",
+                    IdentityPubKey = Enumerable.Range(0, 32).Select(i => (byte)(i + 1)).ToArray(),
+                    AuthSignature = Enumerable.Range(0, 64).Select(i => (byte)(255 - i)).ToArray(),
+                    SteamTicketOpt = new byte[] { 10, 20, 30 },
+                    CachedTemplateSha256 = "0123456789abcdef0123456789abcdef",
+                    Capabilities = new[] { new ModCapabilityEntry { Guid = "com.example.mod", Version = "1.0.0", FeatureFlags = 7u } },
+                    GameBuild = "1.0-beta",
+                },
+                new HelloExtAckMsg
+                {
+                    Mode = 1, WorldId = "archipelago-alpha", SessionId = 9876543210UL, AssignedNetId = 14,
+                    PlayerId = Guid.NewGuid(), ServerTick = 42000L,
+                    ChallengeOrAck = new byte[] { 1, 2, 3, 4 },
+                    TemplateSha256 = "fedcba9876543210", TemplateRawBytes = 654321,
+                    ServerFlags = (uint)HelloExtServerFlags.AllowSteamFriendJoin,
+                },
+                new TemplateRequestMsg { TemplateSha256 = "deadbeef", ResumeChunkIndex = 3 },
+                new TemplateChunkMsg { ChunkIndex = 3, Data = new byte[] { 9, 8, 7, 6, 5 } },
+                new TemplateEndMsg { Ok = true, TemplateSha256 = "deadbeef", Error = "" },
+                new JoinBootstrapBeginMsg { SessionId = 1234UL, BaselineTick = 50000L, TotalBytes = 12000, ChunkCount = 2, RawBytes = 40000, PayloadCrc32 = 0x12345678u },
+                new JoinBootstrapChunkMsg { SessionId = 1234UL, ChunkIndex = 1, Data = new byte[] { 4, 5, 6, 7 } },
+                new JoinBootstrapEndMsg { SessionId = 1234UL, BaselineTick = 50000L, Ok = true, Error = "" },
+                new ClientBootstrapReadyMsg { SessionId = 1234UL, AppliedBaselineTick = 50000L, SceneLoadOk = true, Error = "" },
+                new SpawnGrantMsg
+                {
+                    BubbleId = 11, BubbleEpoch = 3, LeaderNetId = 2, SupportKind = 1, VesselId = Guid.NewGuid(),
+                    BoatIndex = 15, Generation = 4,
+                    PosePos = new UnityEngine.Vector3(1f, 2f, 3f),
+                    PoseRot = new UnityEngine.Quaternion(0f, 0.5f, 0f, 0.8660254f),
+                    CatchUpBarrierSeq = new uint[] { 10, 20, 30 },
+                },
+                new CatchUpBarrierMsg { SubscriptionId = 77, ChannelIndex = 2, Seq = 44 },
+                new CatchUpAckMsg { SubscriptionId = 77, LastSeq = 44 },
+                new BubbleAssignMsg
+                {
+                    BubbleId = 11, BubbleEpoch = 4, LeaderNetId = 3, Reason = BubbleAssignReason.Merge,
+                    MemberNetIds = new uint[] { 3, 4, 5 },
+                    SimulatedBoatIndices = new ushort[] { 15, 22 },
+                    SlavedBoatIndices = new ushort[] { 30 },
+                },
+                new FarBoatStateMsg
+                {
+                    BoatIndex = 22, Generation = 2, Tick = 8888L,
+                    RealPos = new UnityEngine.Vector3(1000f, 0.2f, -3000f),
+                    Rot = new UnityEngine.Quaternion(0f, 0.7071f, 0f, 0.7071f),
+                    RealVel = new UnityEngine.Vector3(3.5f, 0f, -1.2f),
+                    SailUnrollCompact = new byte[] { 100, 50, 0 },
+                },
+                new BubblePrewarmMsg
+                {
+                    TargetLeaderNetId = 3, LeaderOriginStepsX = 12, LeaderOriginStepsZ = -8,
+                    IncomingVessels = new[]
+                    {
+                        new VesselManifestDto
+                        {
+                            VesselId = Guid.NewGuid(), BoatIndex = 22, Generation = 2, PrefabIndex = 2,
+                            RealPos = new UnityEngine.Vector3(1500f, 0f, -1000f),
+                            Rot = UnityEngine.Quaternion.identity,
+                            PartLayout = new[] { 1, 2, 3 }, HullColors = new[] { 0, 5, 12 },
+                            DeckItems = new[] { new ItemManifestDto { ItemId = 500, PrefabIndex = 88, LocalPos = new UnityEngine.Vector3(0.5f, 1f, 0.2f), LocalRot = UnityEngine.Quaternion.identity, Nailed = true, ItemRevision = 3, Health = 100f, Amount = 1f } },
+                        },
+                    },
+                    Cycle = new WaveCycleDto { ServerTick = 9999L, CurrentTime = 12.5f, DistanceToLand = 400f, WindWeight = 0.75f, WindDir = new UnityEngine.Vector3(1f, 0f, 0f) },
+                    PhasesWindAndInertia = new[] { 1.1f, 2.2f, 3.3f },
+                },
+                new VesselHandoverFreezeMsg { HandoverId = 91, NewBubbleId = 11, NewEpoch = 5, NewLeaderNetId = 3, BoatIndices = new ushort[] { 22 } },
+                new VesselHandoverSnapshotMsg
+                {
+                    HandoverId = 91, NewEpoch = 5, BoatIndex = 22, Generation = 2, Tick = 10050L,
+                    RealPos = new UnityEngine.Vector3(900f, 0.1f, -50f), Rot = UnityEngine.Quaternion.identity,
+                    LinearVel = new UnityEngine.Vector3(2f, 0f, 0f), AngularVel = new UnityEngine.Vector3(0f, 0.05f, 0f),
+                    RopeLengths = new[] { 0.4f, 0.8f }, RudderInput = -0.25f, WheelLocked = true,
+                    Anchor = new AnchorSnapshotDto { Set = true, Held = false, CurrentLength = 12.5f },
+                    Moorings = new[] { new MooringLinkDto { MooringIndex = 1, IsVesselTarget = true, TargetDockId = -1, TargetBoatIndex = 15, TargetCleatIndex = 2, SpringLength = 6.5f, IsActive = true } },
+                    Damage = new BoatDamageDto { HullDamage = 0.1f, WaterLevel = 0.02f, Oakum = 0.9f },
+                    LiveItems = new[] { new DeckItemPoseDto { ItemId = 500, PrefabIndex = 88, LocalPos = new UnityEngine.Vector3(0.1f, 0.2f, 0.3f), LocalRot = UnityEngine.Quaternion.identity, LinearVel = UnityEngine.Vector3.zero, AngularVel = UnityEngine.Vector3.zero, ItemRevision = 4 } },
+                },
+                new VesselHandoverCommitMsg { HandoverId = 91, NewEpoch = 5, BoatIndex = 22, EngagedAtTick = 10055L },
+                new BubbleCheckpointMsg
+                {
+                    BubbleId = 11, BubbleEpoch = 5, Tick = 11000L,
+                    Vessels = new[]
+                    {
+                        new VesselCheckpointDto
+                        {
+                            VesselId = Guid.NewGuid(), BoatIndex = 22, Generation = 2,
+                            RealPos = new UnityEngine.Vector3(910f, 0f, -45f), Rot = UnityEngine.Quaternion.identity,
+                            LinearVel = UnityEngine.Vector3.zero, AngularVel = UnityEngine.Vector3.zero,
+                            RopeLengths = new[] { 0.5f }, RudderInput = 0f, WheelLocked = false,
+                            Anchor = new AnchorSnapshotDto { Set = false, Held = false, CurrentLength = 0f },
+                            Moorings = Array.Empty<MooringLinkDto>(),
+                            Damage = new BoatDamageDto { HullDamage = 0f, WaterLevel = 0f, Oakum = 1f },
+                        },
+                    },
+                    SettledItems = new[] { new SettledItemPoseDto { ItemId = 501, VesselId = Guid.NewGuid(), LocalPos = new UnityEngine.Vector3(0f, 0.5f, 0f), LocalRot = UnityEngine.Quaternion.identity, Nailed = false, ItemRevision = 2, Health = 95f, Amount = 1f } },
+                },
+                new MarketQueryMsg { RequestId = 12, PortId = 5, LastKnownPortRevision = 88 },
+                new MarketSnapshotMsg
+                {
+                    RequestId = 12, PortId = 5, PortRevision = 89,
+                    Goods = new[] { new MarketGoodsDto { GoodId = 101, Supply = 18.5f, BasePrice = 40f, CurrentPrice = 52f } },
+                    CurrencyRates = new CurrencyRatesDto { Rates = new[] { 1.0, 0.25, 0.5, 2.0 }, FxDay = 15 },
+                    Events = new[] { new ActiveEventsDto { EventId = 3, PortId = 5, GoodId = 101, StartDay = 14, EndDay = 18, Amount = 25f } },
+                },
+                new OperationReceiptMsg { OperationId = 9001UL, ClientRequestGuid = Guid.NewGuid(), Status = (byte)OperationReceiptStatus.Applied, DomainRevision = 42, ResultPayload = new byte[] { 1, 2, 3 } },
+                new RelayStampedEnvelopeMsg { BubbleId = 11, BubbleEpoch = 5, TrueSenderNetId = 4, InnerMsgType = MsgType.SteerRequest, InnerPayload = new byte[] { 7, 8, 9, 10 } },
+                new BubbleControlEnvelopeMsg { SubType = 42, Payload = new byte[] { 11, 12, 13 } },
+                new WorldAdminEnvelopeMsg { SubType = (ushort)WorldAdminSubType.StatusQuery, Payload = new byte[] { 1, 0, 2 } },
             })
                 CheckPopulatedMessage(msg, failures, ref populated, ref truncated);
 
@@ -584,7 +695,9 @@ namespace ProtocolSmoke
                 }
                 if (flow == MsgFlow.None) { failures.Add("MessageDirection: " + type + " has no direction"); continue; }
                 // Nothing but the handshake itself may be read from a peer that has not finished it.
-                bool session = type == MsgType.Hello || type == MsgType.HelloAck || type == MsgType.Reject || type == MsgType.Disconnect;
+                bool session = type == MsgType.Hello || type == MsgType.HelloAck ||
+                               type == MsgType.HelloExt || type == MsgType.HelloExtAck ||
+                               type == MsgType.Reject || type == MsgType.Disconnect;
                 if (!session && (MessageDirection.Accept(type, true, false) || MessageDirection.Accept(type, false, false)))
                     failures.Add("MessageDirection: " + type + " accepted before handshake");
                 if (!session && flow == MsgFlow.ToHost && (!MessageDirection.Accept(type, true, true) || MessageDirection.Accept(type, false, true)))
@@ -597,11 +710,20 @@ namespace ProtocolSmoke
             if (!MessageDirection.Accept(MsgType.Hello, true, false) || MessageDirection.Accept(MsgType.Hello, true, true) ||
                 MessageDirection.Accept(MsgType.Hello, false, false))
                 failures.Add("MessageDirection: Hello is a single host-side handshake step");
+            if (!MessageDirection.Accept(MsgType.HelloExt, true, false) || MessageDirection.Accept(MsgType.HelloExt, true, true) ||
+                MessageDirection.Accept(MsgType.HelloExt, false, false))
+                failures.Add("MessageDirection: HelloExt is a single server-side handshake step");
             if (MessageDirection.Accept(MsgType.HelloAck, true, true) || !MessageDirection.Accept(MsgType.HelloAck, false, false) ||
+                MessageDirection.Accept(MsgType.HelloExtAck, true, true) || !MessageDirection.Accept(MsgType.HelloExtAck, false, false) ||
                 MessageDirection.Accept(MsgType.Reject, true, false) || !MessageDirection.Accept(MsgType.Reject, false, false))
-                failures.Add("MessageDirection: HelloAck/Reject are host replies");
+                failures.Add("MessageDirection: HelloAck/HelloExtAck/Reject are host/server replies");
             if (MessageDirection.Accept((MsgType)250, true, true) || MessageDirection.Accept((MsgType)250, false, true))
                 failures.Add("MessageDirection: unknown type accepted");
+            if (!MessageDirection.IsBubbleLeaderRequest(MsgType.SteerRequest) ||
+                !MessageDirection.IsBubbleLeaderRequest(MsgType.ItemRequest) ||
+                MessageDirection.IsBubbleLeaderRequest(MsgType.MarketQuery) ||
+                MessageDirection.IsBubbleLeaderRequest(MsgType.BubbleCheckpoint))
+                failures.Add("MessageDirection: IsBubbleLeaderRequest classification mismatch");
         }
 
         /// <summary>A count field larger than the remaining payload must be refused before the
@@ -708,6 +830,19 @@ namespace ProtocolSmoke
             pet.Put((ushort)100); pet.Put((byte)1);
             if (Protocol.ReadBody(MsgType.PetState, new NetDataReader(pet.Data, 0, pet.Length)) != null)
                 failures.Add("PetStateMsg: byte length beyond payload accepted");
+            var helloExtBad = new NetDataWriter();
+            helloExtBad.Put(Protocol.Version); helloExtBad.Put((byte)1); helloExtBad.Put("w"); helloExtBad.Put("p"); helloExtBad.Put("a");
+            helloExtBad.Put(int.MaxValue);
+            if (Protocol.ReadBody(MsgType.HelloExt, new NetDataReader(helloExtBad.Data, 0, helloExtBad.Length)) != null)
+                failures.Add("HelloExtMsg: oversized pubkey length accepted");
+            var assignBad = new NetDataWriter();
+            assignBad.Put(1u); assignBad.Put(2u); assignBad.Put(3u); assignBad.Put((byte)0); assignBad.Put(ushort.MaxValue);
+            if (Protocol.ReadBody(MsgType.BubbleAssign, new NetDataReader(assignBad.Data, 0, assignBad.Length)) != null)
+                failures.Add("BubbleAssignMsg: oversized member count accepted");
+            var relayBad = new NetDataWriter();
+            relayBad.Put(1u); relayBad.Put(2u); relayBad.Put(3u); relayBad.Put((byte)MsgType.SteerRequest); relayBad.Put(BubbleWire.MaxEnvelopeBytes + 1);
+            if (Protocol.ReadBody(MsgType.RelayStampedEnvelope, new NetDataReader(relayBad.Data, 0, relayBad.Length)) != null)
+                failures.Add("RelayStampedEnvelopeMsg: oversized payload accepted");
         }
 
         /// <summary>The mod versions sit after the members: a roster without them is a valid roster
@@ -812,9 +947,15 @@ namespace ProtocolSmoke
             byte voiceRelCh = PeerExt.ChannelForSend(MsgType.VoiceData, 120, 1000, LiteNetLib.DeliveryMethod.ReliableOrdered, out LiteNetLib.DeliveryMethod voiceRelActual, out bool voiceRelUpgraded);
             if (voiceRelCh != PeerExt.InteractiveChannel || voiceRelActual != LiteNetLib.DeliveryMethod.Unreliable || voiceRelUpgraded)
                 failures.Add("ChannelForSend(VoiceData) must force Unreliable even if caller passes ReliableOrdered");
-            foreach (MsgType t in new[] { MsgType.SaveSnapshotBegin, MsgType.SaveSnapshotChunk, MsgType.SaveSnapshotEnd })
+            foreach (MsgType t in new[] { MsgType.SaveSnapshotBegin, MsgType.SaveSnapshotChunk, MsgType.SaveSnapshotEnd, MsgType.TemplateRequest, MsgType.TemplateChunk, MsgType.TemplateEnd })
                 if (PeerExt.ChannelFor(t) != PeerExt.FileTransferChannel)
                     failures.Add("ChannelFor(" + t + ") expected file transfer (3), got " + PeerExt.ChannelFor(t));
+            foreach (MsgType t in new[] { MsgType.MarketQuery, MsgType.MarketSnapshot, MsgType.OperationReceipt })
+                if (PeerExt.ChannelFor(t) != PeerExt.MarketChannel)
+                    failures.Add("ChannelFor(" + t + ") expected market (1), got " + PeerExt.ChannelFor(t));
+            foreach (MsgType t in new[] { MsgType.JoinBootstrapBegin, MsgType.JoinBootstrapChunk, MsgType.JoinBootstrapEnd, MsgType.FarBoatState, MsgType.BubbleCheckpoint })
+                if (PeerExt.ChannelFor(t) != PeerExt.BulkStateChannel)
+                    failures.Add("ChannelFor(" + t + ") expected bulk (2), got " + PeerExt.ChannelFor(t));
 #if !THUNDERSTORE
             foreach (MsgType t in new[] { MsgType.ModFileRequest, MsgType.ModFileChunk, MsgType.ModFileEnd })
                 if (PeerExt.ChannelFor(t) != PeerExt.FileTransferChannel)
@@ -1079,7 +1220,10 @@ namespace ProtocolSmoke
             if (a != null && b != null && a.GetType() == b.GetType() &&
                 (a is ItemDetails || a is CreatedItemState || a is ControlEpoch || a is ChartMark || a is NetSailConfiguration || a is SleepAddress || a is INetMessage ||
                   a is ModEntry || a is ModPlugin || a is ModListFile || a is ModSetting || a is DicePlayerData || a is MarketPort ||
-                  a is SailDamageEntry || a is SeaLifePose || a is TradePurchaseLine))
+                  a is SailDamageEntry || a is SeaLifePose || a is TradePurchaseLine ||
+                  a is ModCapabilityEntry || a is ItemManifestDto || a is VesselManifestDto || a is WaveCycleDto ||
+                  a is AnchorSnapshotDto || a is MooringLinkDto || a is BoatDamageDto || a is DeckItemPoseDto ||
+                  a is VesselCheckpointDto || a is SettledItemPoseDto || a is MarketGoodsDto || a is CurrencyRatesDto || a is ActiveEventsDto))
                 return a.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance).All(f => Equal(f.GetValue(a), f.GetValue(b)));
             return object.Equals(a, b);
         }

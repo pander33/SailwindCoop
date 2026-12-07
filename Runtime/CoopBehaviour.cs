@@ -61,6 +61,9 @@ namespace SailwindCoop.Runtime
         /// <summary>Applies the local movement lock while co-op holds the world.</summary>
         public HostPauseSync HostPause { get; private set; }
 
+        /// <summary>Distinguishes world ownership from active bubble physics authority.</summary>
+        public CoopSessionContext Authority { get; private set; }
+
         private WorldPauseReason WorldPauseReasons => Net.Role == Role.Host ? Pause.Reasons : HostPause.Reasons;
         internal bool ManualWorldPaused => (WorldPauseReasons & WorldPauseReason.Manual) != 0;
         internal bool CanUseWorldPause => GameState.playing && !GameState.currentlyLoading &&
@@ -239,6 +242,7 @@ namespace SailwindCoop.Runtime
             };
 
             Net.PlayerGuid = CoopIdentity.Load(System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop")).ToString("N");
+            Authority = new CoopSessionContext(() => Net != null && Net.Role == Role.Host);
             Dice = new DiceSync(Net) { AllowStakes = Plugin.Cfg.DiceStakes.Value };
             Knockdown = new PlayerKnockdown(Net) { Enabled = Plugin.Cfg.KnockdownByItems.Value };
             ItemCatch = new ItemCatchSync(Net) { Enabled = Plugin.Cfg.CatchThrownItems.Value };

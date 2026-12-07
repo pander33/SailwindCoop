@@ -893,6 +893,7 @@ namespace SailwindCoop.Runtime
             Env?.Clear();
             Storms?.Clear();
             HostPause?.Clear();
+            Authority?.Reset();
             CrestWater?.Clear();
             NpcBoats?.Clear();
             Boats?.Clear();

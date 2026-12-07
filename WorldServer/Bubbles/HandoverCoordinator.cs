@@ -1,0 +1,255 @@
+using System;
+using System.Collections.Generic;
+using SailwindCoop.Net;
+
+namespace SailwindCoop.WorldServer
+{
+    public enum HandoverStage : byte
+    {
+        FreezeSent = 0,
+        SnapshotForwarded = 1,
+        Committed = 2,
+        FailedOver = 3,
+    }
+
+    public sealed class PendingHandover
+    {
+        public uint HandoverId;
+        public Guid VesselId;
+        public ushort BoatIndex;
+        public uint NewBubbleId;
+        public uint NewEpoch;
+        public uint OldLeaderNetId;
+        public uint NewLeaderNetId;
+        public HandoverStage Stage;
+        public long StartedAtMs;
+        public long SnapshotAtMs;
+    }
+
+    /// <summary>
+    /// Coordinates Freeze -> Snapshot -> Commit vessel ownership transfers and executes
+    /// 1500 ms Leader Failover from the latest BubbleCheckpoint / DB state if an old leader disappears.
+    /// </summary>
+    public sealed class HandoverCoordinator
+    {
+        private readonly Dictionary<ushort, PendingHandover> _activeByBoat = new Dictionary<ushort, PendingHandover>();
+        private readonly Dictionary<uint, PendingHandover> _activeById = new Dictionary<uint, PendingHandover>();
+        private uint _nextHandoverId = 1;
+
+        public int ActiveCount => _activeById.Count;
+
+        public bool HasActiveHandover(ushort boatIndex) => _activeByBoat.ContainsKey(boatIndex);
+
+        public void CollectHardDependencyEdges(List<HardDependencyEdge> edges)
+        {
+            if (edges == null) return;
+            foreach (var h in _activeByBoat.Values)
+            {
+                edges.Add(new HardDependencyEdge
+                {
+                    Kind = HardDependencyKind.ActiveHandover,
+                    BoatIndexA = h.BoatIndex,
+                    PlayerNetId = h.NewLeaderNetId,
+                });
+            }
+        }
+
+        public VesselHandoverFreezeMsg BeginHandover(
+            ushort boatIndex,
+            Guid vesselId,
+            uint newBubbleId,
+            uint newEpoch,
+            uint oldLeaderNetId,
+            uint newLeaderNetId,
+            long nowMs)
+        {
+            if (_activeByBoat.TryGetValue(boatIndex, out PendingHandover prev))
+                _activeById.Remove(prev.HandoverId);
+
+            uint id = _nextHandoverId++;
+            if (_nextHandoverId == 0) _nextHandoverId = 1;
+
+            var entry = new PendingHandover
+            {
+                HandoverId = id,
+                VesselId = vesselId,
+                BoatIndex = boatIndex,
+                NewBubbleId = newBubbleId,
+                NewEpoch = newEpoch,
+                OldLeaderNetId = oldLeaderNetId,
+                NewLeaderNetId = newLeaderNetId,
+                Stage = HandoverStage.FreezeSent,
+                StartedAtMs = nowMs,
+            };
+
+            _activeByBoat[boatIndex] = entry;
+            _activeById[id] = entry;
+
+            return new VesselHandoverFreezeMsg
+            {
+                HandoverId = id,
+                NewBubbleId = newBubbleId,
+                NewEpoch = newEpoch,
+                NewLeaderNetId = newLeaderNetId,
+                BoatIndices = new[] { boatIndex },
+            };
+        }
+
+        public bool OnSnapshotReceived(
+            uint senderNetId,
+            VesselHandoverSnapshotMsg snapshot,
+            long nowMs,
+            out uint forwardToLeaderNetId,
+            out VesselHandoverSnapshotMsg forwardMsg)
+        {
+            forwardToLeaderNetId = 0u;
+            forwardMsg = null;
+            if (snapshot == null) return false;
+            if (!_activeById.TryGetValue(snapshot.HandoverId, out PendingHandover pending)) return false;
+            if (pending.OldLeaderNetId != senderNetId || pending.NewEpoch != snapshot.NewEpoch) return false;
+            if (pending.BoatIndex != snapshot.BoatIndex) return false;
+
+            pending.Stage = HandoverStage.SnapshotForwarded;
+            pending.SnapshotAtMs = nowMs;
+            forwardToLeaderNetId = pending.NewLeaderNetId;
+            forwardMsg = snapshot;
+            return true;
+        }
+
+        public bool OnCommitReceived(uint senderNetId, VesselHandoverCommitMsg commit, out PendingHandover completed)
+        {
+            completed = null;
+            if (commit == null) return false;
+            if (!_activeById.TryGetValue(commit.HandoverId, out PendingHandover pending)) return false;
+            if (pending.NewLeaderNetId != senderNetId || pending.NewEpoch != commit.NewEpoch) return false;
+            if (pending.BoatIndex != commit.BoatIndex) return false;
+
+            pending.Stage = HandoverStage.Committed;
+            completed = pending;
+            _activeById.Remove(pending.HandoverId);
+            _activeByBoat.Remove(pending.BoatIndex);
+            return true;
+        }
+
+        public List<KeyValuePair<uint, VesselHandoverSnapshotMsg>> PollTimeouts(
+            long nowMs,
+            int handoverTimeoutMs,
+            WorldDatabase db)
+        {
+            var synthesized = new List<KeyValuePair<uint, VesselHandoverSnapshotMsg>>();
+            if (handoverTimeoutMs <= 0) handoverTimeoutMs = 1500;
+
+            var due = new List<PendingHandover>();
+            foreach (var h in _activeById.Values)
+            {
+                if (h.Stage == HandoverStage.FreezeSent && nowMs - h.StartedAtMs >= handoverTimeoutMs)
+                    due.Add(h);
+            }
+
+            for (int i = 0; i < due.Count; i++)
+            {
+                PendingHandover h = due[i];
+                h.Stage = HandoverStage.FailedOver;
+                h.SnapshotAtMs = nowMs;
+                VesselHandoverSnapshotMsg snap = SynthesizeFromDatabase(h, db);
+                synthesized.Add(new KeyValuePair<uint, VesselHandoverSnapshotMsg>(h.NewLeaderNetId, snap));
+            }
+            return synthesized;
+        }
+
+        public List<KeyValuePair<uint, VesselHandoverSnapshotMsg>> HandleLeaderDisconnected(
+            uint lostLeaderNetId,
+            long nowMs,
+            WorldDatabase db,
+            Func<ushort, uint> replacementLeaderSelector)
+        {
+            var synthesized = new List<KeyValuePair<uint, VesselHandoverSnapshotMsg>>();
+            var affected = new List<PendingHandover>();
+            foreach (var h in _activeById.Values)
+            {
+                if (h.OldLeaderNetId == lostLeaderNetId || h.NewLeaderNetId == lostLeaderNetId)
+                    affected.Add(h);
+            }
+
+            for (int i = 0; i < affected.Count; i++)
+            {
+                PendingHandover h = affected[i];
+                if (h.NewLeaderNetId == lostLeaderNetId)
+                {
+                    uint replacement = replacementLeaderSelector != null ? replacementLeaderSelector(h.BoatIndex) : 0u;
+                    if (replacement == 0u)
+                    {
+                        _activeById.Remove(h.HandoverId);
+                        _activeByBoat.Remove(h.BoatIndex);
+                        continue;
+                    }
+                    h.NewLeaderNetId = replacement;
+                }
+
+                if (h.OldLeaderNetId == lostLeaderNetId && h.Stage == HandoverStage.FreezeSent)
+                {
+                    h.Stage = HandoverStage.FailedOver;
+                    h.SnapshotAtMs = nowMs;
+                    VesselHandoverSnapshotMsg snap = SynthesizeFromDatabase(h, db);
+                    synthesized.Add(new KeyValuePair<uint, VesselHandoverSnapshotMsg>(h.NewLeaderNetId, snap));
+                }
+            }
+            return synthesized;
+        }
+
+        public static VesselHandoverSnapshotMsg SynthesizeFromDatabase(PendingHandover handover, WorldDatabase db)
+        {
+            VesselRecord vessel = null;
+            if (db != null) db.TryGetVesselByBoatIndex(handover.BoatIndex, out vessel);
+
+            var liveItems = new List<DeckItemPoseDto>();
+            if (vessel != null && db != null)
+            {
+                foreach (var item in db.Items.Values)
+                {
+                    if (item.Placement == ItemPlacementKind.VesselDeck && item.VesselId == vessel.VesselId)
+                    {
+                        liveItems.Add(new DeckItemPoseDto
+                        {
+                            ItemId = item.ItemId,
+                            PrefabIndex = item.PrefabIndex,
+                            LocalPos = item.LocalPos,
+                            LocalRot = item.LocalRot,
+                            ItemRevision = item.ItemRevision,
+                        });
+                    }
+                }
+            }
+
+            return new VesselHandoverSnapshotMsg
+            {
+                HandoverId = handover.HandoverId,
+                NewEpoch = handover.NewEpoch,
+                BoatIndex = handover.BoatIndex,
+                Generation = vessel != null ? vessel.Generation : 1u,
+                Tick = db != null ? db.ServerTick : 0L,
+                RealPos = vessel != null ? vessel.RealPos : default(UnityEngine.Vector3),
+                Rot = vessel != null ? vessel.Rot : UnityEngine.Quaternion.identity,
+                LinearVel = vessel != null ? vessel.LinearVel : default(UnityEngine.Vector3),
+                AngularVel = vessel != null ? vessel.AngularVel : default(UnityEngine.Vector3),
+                RopeLengths = vessel != null ? (float[])vessel.RopeLengths.Clone() : Array.Empty<float>(),
+                RudderInput = vessel != null ? vessel.RudderInput : 0f,
+                WheelLocked = vessel != null && vessel.WheelLocked,
+                Anchor = new AnchorSnapshotDto
+                {
+                    Set = vessel != null && vessel.AnchorSet,
+                    Held = vessel != null && vessel.AnchorHeld,
+                    CurrentLength = vessel != null ? vessel.AnchorLength : 0f,
+                },
+                Moorings = vessel != null ? vessel.Moorings.ToArray() : Array.Empty<MooringLinkDto>(),
+                Damage = new BoatDamageDto
+                {
+                    HullDamage = vessel != null ? vessel.HullDamage : 0f,
+                    WaterLevel = vessel != null ? vessel.WaterLevel : 0f,
+                    Oakum = vessel != null ? vessel.Oakum : 1f,
+                },
+                LiveItems = liveItems.ToArray(),
+            };
+        }
+    }
+}

@@ -1,0 +1,679 @@
+using System;
+using System.Collections.Generic;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public enum HardDependencyKind : byte
+    {
+        PlayerAboard = 1,
+        TowOrMooring = 2,
+        ThrownItemFlight = 3,
+        ActiveHandover = 4,
+        SharedDrydock = 5,
+    }
+
+    public struct ClusterPlayerInput
+    {
+        public uint NetId;
+        public Guid PlayerId;
+        public Guid CrewId;
+        public Vector3 RealPos;
+        public Vector3 RealVel;
+        public ushort AboardBoatIndex; // 0 or ushort.MaxValue when ashore / swimming
+        public float RttP95Ms;
+        public float JitterMs;
+        public float LossRate;
+        public bool IsLoadingOrTeleporting;
+        public bool DegradedHost;
+    }
+
+    public struct ClusterVesselInput
+    {
+        public Guid VesselId;
+        public ushort BoatIndex;
+        public Guid OwnerCrewId;
+        public Vector3 RealPos;
+        public Vector3 RealVel;
+    }
+
+    public struct HardDependencyEdge
+    {
+        public HardDependencyKind Kind;
+        public ushort BoatIndexA;
+        public ushort BoatIndexB;
+        public uint PlayerNetId;
+    }
+
+    public sealed class ActiveBubble
+    {
+        public uint BubbleId;
+        public uint BubbleEpoch;
+        public uint LeaderNetId;
+        public List<uint> MemberNetIds = new List<uint>();
+        public List<ushort> SimulatedBoatIndices = new List<ushort>();
+        public List<ushort> PrewarmBoatIndices = new List<ushort>();
+        public List<ushort> HorizonBoatIndices = new List<ushort>();
+        public Vector3 Centroid;
+    }
+
+    public sealed class BubbleTransition
+    {
+        public uint BubbleId;
+        public uint BubbleEpoch;
+        public uint LeaderNetId;
+        public BubbleAssignReason Reason;
+        public uint[] MemberNetIds = Array.Empty<uint>();
+        public ushort[] SimulatedBoatIndices = Array.Empty<ushort>();
+    }
+
+    public sealed class ClusterStepResult
+    {
+        public readonly List<ActiveBubble> Bubbles = new List<ActiveBubble>();
+        public readonly List<ushort> ParkedBoatIndices = new List<ushort>();
+        public readonly List<ushort> AwakenedBoatIndices = new List<ushort>();
+        public readonly List<BubbleTransition> Transitions = new List<BubbleTransition>();
+        public readonly Dictionary<ushort, uint> BoatToBubbleId = new Dictionary<ushort, uint>();
+        public readonly Dictionary<uint, uint> PlayerToBubbleId = new Dictionary<uint, uint>();
+    }
+
+    /// <summary>
+    /// 4 Hz spatial-hash + Union-Find bubble clusterer with hysteresis rings:
+    /// - Merge threshold: clamp(900 + v_closing * 4, 900, 1100) m
+    /// - Split threshold: > 1350 m sustained >= 10 s with 0 HardDependencyEdges
+    /// - Prewarm ring: 2400 m enter / 2800 m exit
+    /// - Horizon ring: 6500 m enter / 7500 m exit
+    /// </summary>
+    public sealed class BubbleClusterer
+    {
+        public const float MergeBaseMeters = 900f;
+        public const float MergeMaxMeters = 1100f;
+        public const float MergeLookaheadSeconds = 4.0f;
+        public const float SplitMeters = 1350f;
+        public const long SplitHoldMs = 10000L;
+        public const float PrewarmEnterMeters = 2400f;
+        public const float PrewarmExitMeters = 2800f;
+        public const float HorizonEnterMeters = 6500f;
+        public const float HorizonExitMeters = 7500f;
+
+        private struct Node
+        {
+            public bool IsPlayer;
+            public int PlayerInputIndex;
+            public int VesselInputIndex;
+            public ulong StableKey;
+            public Vector3 Pos;
+            public Vector3 Vel;
+        }
+
+        private sealed class UnionFind
+        {
+            private readonly int[] _parent;
+            private readonly int[] _rank;
+
+            public UnionFind(int n)
+            {
+                _parent = new int[n];
+                _rank = new int[n];
+                for (int i = 0; i < n; i++) _parent[i] = i;
+            }
+
+            public int Find(int x)
+            {
+                while (_parent[x] != x)
+                {
+                    _parent[x] = _parent[_parent[x]];
+                    x = _parent[x];
+                }
+                return x;
+            }
+
+            public void Union(int a, int b)
+            {
+                int ra = Find(a);
+                int rb = Find(b);
+                if (ra == rb) return;
+                if (_rank[ra] < _rank[rb]) { _parent[ra] = rb; }
+                else if (_rank[ra] > _rank[rb]) { _parent[rb] = ra; }
+                else { _parent[rb] = ra; _rank[ra]++; }
+            }
+        }
+
+        private struct PairKey : IEquatable<PairKey>
+        {
+            public ulong A;
+            public ulong B;
+
+            public static PairKey Create(ulong k1, ulong k2)
+                => k1 <= k2 ? new PairKey { A = k1, B = k2 } : new PairKey { A = k2, B = k1 };
+
+            public bool Equals(PairKey other) => A == other.A && B == other.B;
+            public override bool Equals(object obj) => obj is PairKey other && Equals(other);
+            public override int GetHashCode() => A.GetHashCode() ^ (B.GetHashCode() * 397);
+        }
+
+        private readonly SpatialGrid _grid = new SpatialGrid(SpatialGrid.DefaultCellSize);
+        private readonly Dictionary<ulong, uint> _prevNodeBubble = new Dictionary<ulong, uint>();
+        private readonly Dictionary<uint, ActiveBubble> _prevBubbles = new Dictionary<uint, ActiveBubble>();
+        private readonly Dictionary<PairKey, long> _splitTimersMs = new Dictionary<PairKey, long>();
+        private readonly HashSet<ulong> _prevPrewarmPairs = new HashSet<ulong>();
+        private readonly HashSet<ulong> _prevHorizonPairs = new HashSet<ulong>();
+        private readonly HashSet<ushort> _prevAwakeBoats = new HashSet<ushort>();
+        private uint _nextBubbleId = 1;
+
+        public IReadOnlyDictionary<uint, ActiveBubble> CurrentBubbles => _prevBubbles;
+
+        public static float ComputeMergeRadius(Vector3 posA, Vector3 velA, Vector3 posB, Vector3 velB)
+        {
+            Vector3 diff = posB - posA;
+            float dist = diff.magnitude;
+            if (dist <= 0.001f) return MergeBaseMeters;
+            Vector3 dir = diff / dist;
+            float closing = -Vector3.Dot(velB - velA, dir);
+            if (closing <= 0f) return MergeBaseMeters;
+            float radius = MergeBaseMeters + closing * MergeLookaheadSeconds;
+            if (radius > MergeMaxMeters) return MergeMaxMeters;
+            return radius < MergeBaseMeters ? MergeBaseMeters : radius;
+        }
+
+        public ClusterStepResult Step(
+            long nowMs,
+            IReadOnlyList<ClusterPlayerInput> players,
+            IReadOnlyList<ClusterVesselInput> vessels,
+            IReadOnlyList<HardDependencyEdge> hardEdges = null,
+            bool forceFailoverTick = false)
+        {
+            var result = new ClusterStepResult();
+            int pCount = players != null ? players.Count : 0;
+            int vCount = vessels != null ? vessels.Count : 0;
+            int totalNodes = pCount + vCount;
+
+            if (totalNodes == 0)
+            {
+                _prevNodeBubble.Clear();
+                _prevBubbles.Clear();
+                _splitTimersMs.Clear();
+                return result;
+            }
+
+            var nodes = new Node[totalNodes];
+            var playerIndexByNetId = new Dictionary<uint, int>(pCount);
+            var vesselIndexByBoat = new Dictionary<ushort, int>(vCount);
+
+            for (int i = 0; i < pCount; i++)
+            {
+                var p = players[i];
+                nodes[i] = new Node
+                {
+                    IsPlayer = true,
+                    PlayerInputIndex = i,
+                    VesselInputIndex = -1,
+                    StableKey = 0x1000000000000000UL | p.NetId,
+                    Pos = p.RealPos,
+                    Vel = p.RealVel,
+                };
+                playerIndexByNetId[p.NetId] = i;
+            }
+
+            for (int i = 0; i < vCount; i++)
+            {
+                var v = vessels[i];
+                int idx = pCount + i;
+                nodes[idx] = new Node
+                {
+                    IsPlayer = false,
+                    PlayerInputIndex = -1,
+                    VesselInputIndex = i,
+                    StableKey = 0x2000000000000000UL | v.BoatIndex,
+                    Pos = v.RealPos,
+                    Vel = v.RealVel,
+                };
+                vesselIndexByBoat[v.BoatIndex] = idx;
+            }
+
+            var uf = new UnionFind(totalNodes);
+            var hardConnectedPairs = new HashSet<PairKey>();
+
+            // 1. Apply hard dependency edges (player aboard boat, tow/mooring, thrown item, handover, drydock)
+            for (int i = 0; i < pCount; i++)
+            {
+                ushort aboard = players[i].AboardBoatIndex;
+                if (aboard != 0 && aboard != ushort.MaxValue && vesselIndexByBoat.TryGetValue(aboard, out int vIdx))
+                {
+                    uf.Union(i, vIdx);
+                    hardConnectedPairs.Add(PairKey.Create(nodes[i].StableKey, nodes[vIdx].StableKey));
+                }
+            }
+
+            if (hardEdges != null)
+            {
+                for (int i = 0; i < hardEdges.Count; i++)
+                {
+                    HardDependencyEdge edge = hardEdges[i];
+                    if (edge.PlayerNetId != 0 &&
+                        playerIndexByNetId.TryGetValue(edge.PlayerNetId, out int pIdx) &&
+                        edge.BoatIndexA != 0 &&
+                        vesselIndexByBoat.TryGetValue(edge.BoatIndexA, out int vIdxA))
+                    {
+                        uf.Union(pIdx, vIdxA);
+                        hardConnectedPairs.Add(PairKey.Create(nodes[pIdx].StableKey, nodes[vIdxA].StableKey));
+                    }
+
+                    if (edge.BoatIndexA != 0 && edge.BoatIndexB != 0 &&
+                        vesselIndexByBoat.TryGetValue(edge.BoatIndexA, out int nA) &&
+                        vesselIndexByBoat.TryGetValue(edge.BoatIndexB, out int nB))
+                    {
+                        uf.Union(nA, nB);
+                        hardConnectedPairs.Add(PairKey.Create(nodes[nA].StableKey, nodes[nB].StableKey));
+                    }
+                }
+            }
+
+            // 2. Spatial hash for candidate proximity pairs
+            _grid.Clear();
+            for (int i = 0; i < totalNodes; i++)
+                _grid.Add(i, nodes[i].Pos.x, nodes[i].Pos.z);
+
+            var activeSplitPairs = new HashSet<PairKey>();
+            _grid.ForEachNeighborCandidatePair((i, j) =>
+            {
+                Node a = nodes[i];
+                Node b = nodes[j];
+                PairKey pk = PairKey.Create(a.StableKey, b.StableKey);
+                if (hardConnectedPairs.Contains(pk)) return;
+
+                bool samePrev = _prevNodeBubble.TryGetValue(a.StableKey, out uint prevA) &&
+                                _prevNodeBubble.TryGetValue(b.StableKey, out uint prevB) &&
+                                prevA != 0u && prevA == prevB;
+
+                float dist = (a.Pos - b.Pos).magnitude;
+                if (!samePrev)
+                {
+                    float rMerge = ComputeMergeRadius(a.Pos, a.Vel, b.Pos, b.Vel);
+                    if (dist <= rMerge)
+                    {
+                        uf.Union(i, j);
+                        _splitTimersMs.Remove(pk);
+                    }
+                }
+                else
+                {
+                    activeSplitPairs.Add(pk);
+                    if (dist <= SplitMeters)
+                    {
+                        _splitTimersMs.Remove(pk);
+                        uf.Union(i, j);
+                    }
+                    else
+                    {
+                        if (!_splitTimersMs.TryGetValue(pk, out long startedMs))
+                        {
+                            _splitTimersMs[pk] = nowMs;
+                            uf.Union(i, j);
+                        }
+                        else if (nowMs - startedMs < SplitHoldMs)
+                        {
+                            uf.Union(i, j);
+                        }
+                        else
+                        {
+                            // Sustained >= SplitHoldMs beyond 1350 m: break edge
+                            _splitTimersMs.Remove(pk);
+                        }
+                    }
+                }
+            });
+
+            // 2b. Prune stale split timers for pairs that stayed in same bubble beyond 2000 m grid or dispersed
+            var staleKeys = new List<PairKey>();
+            foreach (var kv in _splitTimersMs)
+            {
+                if (!activeSplitPairs.Contains(kv.Key))
+                    staleKeys.Add(kv.Key);
+            }
+            for (int i = 0; i < staleKeys.Count; i++) _splitTimersMs.Remove(staleKeys[i]);
+
+            // 3. Collect components from UnionFind roots
+            var compPlayers = new Dictionary<int, List<int>>();
+            var compVessels = new Dictionary<int, List<int>>();
+            var compRoots = new List<int>();
+            var rootSeen = new HashSet<int>();
+
+            for (int i = 0; i < totalNodes; i++)
+            {
+                int root = uf.Find(i);
+                if (rootSeen.Add(root))
+                {
+                    compRoots.Add(root);
+                    compPlayers[root] = new List<int>();
+                    compVessels[root] = new List<int>();
+                }
+                if (nodes[i].IsPlayer) compPlayers[root].Add(nodes[i].PlayerInputIndex);
+                else compVessels[root].Add(nodes[i].VesselInputIndex);
+            }
+
+            // Determine Parked vs Awake for 0-player vessel components (Prewarm ring 2400/2800 m keeps vessels awake)
+            var newAwakeBoats = new HashSet<ushort>();
+            for (int r = 0; r < compRoots.Count; r++)
+            {
+                int root = compRoots[r];
+                List<int> cp = compPlayers[root];
+                List<int> cv = compVessels[root];
+
+                if (cp.Count == 0 && cv.Count > 0)
+                {
+                    bool nearAnyPlayer = false;
+                    for (int vi = 0; vi < cv.Count && !nearAnyPlayer; vi++)
+                    {
+                        var ves = vessels[cv[vi]];
+                        float wakeThreshold = _prevAwakeBoats.Contains(ves.BoatIndex) ? PrewarmExitMeters : PrewarmEnterMeters;
+                        float wakeSq = wakeThreshold * wakeThreshold;
+                        for (int pi = 0; pi < pCount; pi++)
+                        {
+                            if ((players[pi].RealPos - ves.RealPos).sqrMagnitude <= wakeSq)
+                            {
+                                nearAnyPlayer = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (!nearAnyPlayer)
+                    {
+                        for (int vi = 0; vi < cv.Count; vi++)
+                            result.ParkedBoatIndices.Add(vessels[cv[vi]].BoatIndex);
+                        continue;
+                    }
+                }
+
+                // If 0 players but awakened by nearby Prewarm player, attach it to nearest player component for leadership
+                if (cp.Count == 0 && cv.Count > 0)
+                {
+                    float bestSq = float.MaxValue;
+                    int bestRoot = -1;
+                    for (int vi = 0; vi < cv.Count; vi++)
+                    {
+                        Vector3 vPos = vessels[cv[vi]].RealPos;
+                        for (int or = 0; or < compRoots.Count; or++)
+                        {
+                            int candidateRoot = compRoots[or];
+                            List<int> candPlayers = compPlayers[candidateRoot];
+                            for (int pi = 0; pi < candPlayers.Count; pi++)
+                            {
+                                float sq = (players[candPlayers[pi]].RealPos - vPos).sqrMagnitude;
+                                if (sq < bestSq)
+                                {
+                                    bestSq = sq;
+                                    bestRoot = candidateRoot;
+                                }
+                            }
+                        }
+                    }
+                    if (bestRoot >= 0)
+                    {
+                        // Prewarm-awakened vessel enters target player's component only once merged, otherwise keep tracked below
+                        for (int vi = 0; vi < cv.Count; vi++)
+                            newAwakeBoats.Add(vessels[cv[vi]].BoatIndex);
+                        continue;
+                    }
+                }
+
+                for (int vi = 0; vi < cv.Count; vi++)
+                    newAwakeBoats.Add(vessels[cv[vi]].BoatIndex);
+            }
+
+            foreach (ushort b in newAwakeBoats)
+            {
+                if (!_prevAwakeBoats.Contains(b)) result.AwakenedBoatIndices.Add(b);
+            }
+
+            // 4. Build active bubbles for every component containing >= 1 player
+            var nextBubbles = new Dictionary<uint, ActiveBubble>();
+            var usedPrevIds = new HashSet<uint>();
+            var nextNodeBubble = new Dictionary<ulong, uint>();
+
+            // Rank candidate components by size so primary component inherits old BubbleId on splits
+            compRoots.Sort((ra, rb) =>
+                (compPlayers[rb].Count + compVessels[rb].Count).CompareTo(compPlayers[ra].Count + compVessels[ra].Count));
+
+            for (int r = 0; r < compRoots.Count; r++)
+            {
+                int root = compRoots[r];
+                List<int> cp = compPlayers[root];
+                if (cp.Count == 0) continue;
+                List<int> cv = compVessels[root];
+
+                uint bubbleId = ResolveInheritedBubbleId(cp, cv, players, vessels, usedPrevIds, out bool isNewSpawn);
+                _prevBubbles.TryGetValue(bubbleId, out ActiveBubble prevBubble);
+
+                // Count crew-owned ships per crew in this bubble
+                var crewShipCounts = new Dictionary<Guid, int>();
+                for (int vi = 0; vi < cv.Count; vi++)
+                {
+                    Guid crew = vessels[cv[vi]].OwnerCrewId;
+                    if (crew != Guid.Empty)
+                    {
+                        crewShipCounts.TryGetValue(crew, out int c);
+                        crewShipCounts[crew] = c + 1;
+                    }
+                }
+
+                uint prevLeader = prevBubble != null ? prevBubble.LeaderNetId : 0u;
+                var candidates = new List<LeaderCandidate>(cp.Count);
+                for (int pi = 0; pi < cp.Count; pi++)
+                {
+                    ClusterPlayerInput p = players[cp[pi]];
+                    int ownedCount = p.CrewId != Guid.Empty && crewShipCounts.TryGetValue(p.CrewId, out int cnt) ? cnt : 0;
+                    candidates.Add(new LeaderCandidate
+                    {
+                        NetId = p.NetId,
+                        PlayerId = p.PlayerId,
+                        CrewId = p.CrewId,
+                        RttP95Ms = p.RttP95Ms,
+                        JitterMs = p.JitterMs,
+                        LossRate = p.LossRate,
+                        OwnedVesselsInBubble = ownedCount,
+                        IsCurrentLeader = prevLeader == p.NetId && !forceFailoverTick,
+                        IsLoadingOrTeleporting = p.IsLoadingOrTeleporting,
+                        DegradedHost = p.DegradedHost,
+                    });
+                }
+
+                uint leaderNetId = LeaderElection.SelectLeader(candidates);
+
+                var bubble = new ActiveBubble
+                {
+                    BubbleId = bubbleId,
+                    LeaderNetId = leaderNetId,
+                };
+
+                Vector3 sumPos = Vector3.zero;
+                for (int pi = 0; pi < cp.Count; pi++)
+                {
+                    ClusterPlayerInput p = players[cp[pi]];
+                    bubble.MemberNetIds.Add(p.NetId);
+                    result.PlayerToBubbleId[p.NetId] = bubbleId;
+                    nextNodeBubble[nodes[cp[pi]].StableKey] = bubbleId;
+                    sumPos += p.RealPos;
+                }
+                for (int vi = 0; vi < cv.Count; vi++)
+                {
+                    ClusterVesselInput v = vessels[cv[vi]];
+                    bubble.SimulatedBoatIndices.Add(v.BoatIndex);
+                    result.BoatToBubbleId[v.BoatIndex] = bubbleId;
+                    nextNodeBubble[nodes[pCount + cv[vi]].StableKey] = bubbleId;
+                    sumPos += v.RealPos;
+                }
+                bubble.MemberNetIds.Sort();
+                bubble.SimulatedBoatIndices.Sort();
+                bubble.Centroid = sumPos / (cp.Count + cv.Count);
+
+                bool changed = prevBubble == null ||
+                               prevBubble.LeaderNetId != bubble.LeaderNetId ||
+                               !SequencesEqual(prevBubble.MemberNetIds, bubble.MemberNetIds) ||
+                               !SequencesEqual(prevBubble.SimulatedBoatIndices, bubble.SimulatedBoatIndices);
+
+                bubble.BubbleEpoch = prevBubble == null
+                    ? 1u
+                    : (changed ? prevBubble.BubbleEpoch + 1u : prevBubble.BubbleEpoch);
+
+                if (changed)
+                {
+                    BubbleAssignReason reason;
+                    if (isNewSpawn)
+                    {
+                        reason = BubbleAssignReason.Spawn;
+                    }
+                    else if (prevBubble == null)
+                    {
+                        reason = BubbleAssignReason.Split;
+                    }
+                    else if (prevBubble.LeaderNetId != bubble.LeaderNetId &&
+                             !bubble.MemberNetIds.Contains(prevBubble.LeaderNetId))
+                    {
+                        reason = BubbleAssignReason.Failover;
+                    }
+                    else if (bubble.SimulatedBoatIndices.Count > prevBubble.SimulatedBoatIndices.Count)
+                    {
+                        reason = BubbleAssignReason.Merge;
+                    }
+                    else if (bubble.SimulatedBoatIndices.Count < prevBubble.SimulatedBoatIndices.Count)
+                    {
+                        reason = BubbleAssignReason.Split;
+                    }
+                    else
+                    {
+                        reason = BubbleAssignReason.MemberChange;
+                    }
+
+                    result.Transitions.Add(new BubbleTransition
+                    {
+                        BubbleId = bubble.BubbleId,
+                        BubbleEpoch = bubble.BubbleEpoch,
+                        LeaderNetId = bubble.LeaderNetId,
+                        Reason = reason,
+                        MemberNetIds = bubble.MemberNetIds.ToArray(),
+                        SimulatedBoatIndices = bubble.SimulatedBoatIndices.ToArray(),
+                    });
+                }
+
+                nextBubbles[bubbleId] = bubble;
+                result.Bubbles.Add(bubble);
+            }
+
+            // 5. Compute independent visibility rings (Prewarm 2400/2800 m, Horizon 6500/7500 m)
+            var nextPrewarmPairs = new HashSet<ulong>();
+            var nextHorizonPairs = new HashSet<ulong>();
+
+            for (int b = 0; b < result.Bubbles.Count; b++)
+            {
+                ActiveBubble bubble = result.Bubbles[b];
+                for (int vi = 0; vi < vCount; vi++)
+                {
+                    ClusterVesselInput v = vessels[vi];
+                    if (result.BoatToBubbleId.TryGetValue(v.BoatIndex, out uint ownerBubble) && ownerBubble == bubble.BubbleId)
+                        continue;
+
+                    float dist = (v.RealPos - bubble.Centroid).magnitude;
+                    ulong pairId = ((ulong)bubble.BubbleId << 16) | v.BoatIndex;
+
+                    float prewarmCut = _prevPrewarmPairs.Contains(pairId) ? PrewarmExitMeters : PrewarmEnterMeters;
+                    if (dist <= prewarmCut)
+                    {
+                        bubble.PrewarmBoatIndices.Add(v.BoatIndex);
+                        nextPrewarmPairs.Add(pairId);
+                    }
+
+                    float horizonCut = _prevHorizonPairs.Contains(pairId) ? HorizonExitMeters : HorizonEnterMeters;
+                    if (dist <= horizonCut)
+                    {
+                        bubble.HorizonBoatIndices.Add(v.BoatIndex);
+                        nextHorizonPairs.Add(pairId);
+                    }
+                }
+            }
+
+            _prevNodeBubble.Clear();
+            foreach (var kv in nextNodeBubble) _prevNodeBubble[kv.Key] = kv.Value;
+            _prevBubbles.Clear();
+            foreach (var kv in nextBubbles) _prevBubbles[kv.Key] = kv.Value;
+            _prevPrewarmPairs.Clear();
+            foreach (ulong p in nextPrewarmPairs) _prevPrewarmPairs.Add(p);
+            _prevHorizonPairs.Clear();
+            foreach (ulong h in nextHorizonPairs) _prevHorizonPairs.Add(h);
+            _prevAwakeBoats.Clear();
+            foreach (ushort a in newAwakeBoats) _prevAwakeBoats.Add(a);
+
+            return result;
+        }
+
+        private uint ResolveInheritedBubbleId(
+            List<int> cp,
+            List<int> cv,
+            IReadOnlyList<ClusterPlayerInput> players,
+            IReadOnlyList<ClusterVesselInput> vessels,
+            HashSet<uint> usedPrevIds,
+            out bool isBrandNew)
+        {
+            var voteCounts = new Dictionary<uint, int>();
+            for (int i = 0; i < cp.Count; i++)
+            {
+                ulong key = 0x1000000000000000UL | players[cp[i]].NetId;
+                if (_prevNodeBubble.TryGetValue(key, out uint prev) && prev != 0u && !usedPrevIds.Contains(prev))
+                {
+                    voteCounts.TryGetValue(prev, out int c);
+                    voteCounts[prev] = c + 2; // weight players slightly higher
+                }
+            }
+            for (int i = 0; i < cv.Count; i++)
+            {
+                ulong key = 0x2000000000000000UL | vessels[cv[i]].BoatIndex;
+                if (_prevNodeBubble.TryGetValue(key, out uint prev) && prev != 0u && !usedPrevIds.Contains(prev))
+                {
+                    voteCounts.TryGetValue(prev, out int c);
+                    voteCounts[prev] = c + 1;
+                }
+            }
+
+            uint chosen = 0u;
+            int bestVotes = -1;
+            foreach (var kv in voteCounts)
+            {
+                if (kv.Value > bestVotes || (kv.Value == bestVotes && kv.Key < chosen))
+                {
+                    chosen = kv.Key;
+                    bestVotes = kv.Value;
+                }
+            }
+
+            if (chosen != 0u)
+            {
+                usedPrevIds.Add(chosen);
+                isBrandNew = false;
+                return chosen;
+            }
+
+            isBrandNew = true;
+            while (_nextBubbleId == 0u || _prevBubbles.ContainsKey(_nextBubbleId) || usedPrevIds.Contains(_nextBubbleId))
+                _nextBubbleId++;
+            uint fresh = _nextBubbleId++;
+            usedPrevIds.Add(fresh);
+            return fresh;
+        }
+
+        private static bool SequencesEqual(List<uint> a, List<uint> b)
+        {
+            if (a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+
+        private static bool SequencesEqual(List<ushort> a, List<ushort> b)
+        {
+            if (a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+    }
+}

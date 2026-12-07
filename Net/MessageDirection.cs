@@ -16,6 +16,12 @@ namespace SailwindCoop.Net
             switch (type)
             {
                 case MsgType.Hello:
+                case MsgType.HelloExt:
+                case MsgType.TemplateRequest:
+                case MsgType.ClientBootstrapReady:
+                case MsgType.CatchUpAck:
+                case MsgType.BubbleCheckpoint:
+                case MsgType.MarketQuery:
                 case MsgType.ControlRequest:
                 case MsgType.SteerRequest:
                 case MsgType.MooringRequest:
@@ -118,6 +124,20 @@ namespace SailwindCoop.Net
                 case MsgType.EncounterState:
                 case MsgType.SeaLife:
                 case MsgType.ClimateState:
+                case MsgType.HelloExtAck:
+                case MsgType.TemplateChunk:
+                case MsgType.TemplateEnd:
+                case MsgType.JoinBootstrapBegin:
+                case MsgType.JoinBootstrapChunk:
+                case MsgType.JoinBootstrapEnd:
+                case MsgType.SpawnGrant:
+                case MsgType.CatchUpBarrier:
+                case MsgType.BubbleAssign:
+                case MsgType.BubblePrewarm:
+                case MsgType.VesselHandoverFreeze:
+                case MsgType.MarketSnapshot:
+                case MsgType.OperationReceipt:
+                case MsgType.RelayStampedEnvelope:
                     return MsgFlow.ToClient;
 
                 // Relayed by the host to the other clients, or genuinely sent by either side.
@@ -152,6 +172,11 @@ namespace SailwindCoop.Net
                 case MsgType.ChartCursor:
                 case MsgType.VoiceData:
                 case MsgType.BetterPortsDock:
+                case MsgType.FarBoatState:
+                case MsgType.VesselHandoverSnapshot:
+                case MsgType.VesselHandoverCommit:
+                case MsgType.BubbleControlEnvelope:
+                case MsgType.WorldAdminEnvelope:
                     return MsgFlow.Both;
 
                 default:
@@ -159,22 +184,102 @@ namespace SailwindCoop.Net
             }
         }
 
-        /// <param name="receiverIsHost">Role of the machine that received the packet.</param>
-        /// <param name="senderHandshaked">Host: the peer finished Hello. Client: the packet came
-        /// from the host peer and HelloAck has already been applied.</param>
+        /// <summary>
+        /// True when a message represents a physical deck/interaction request targeting the current BubbleLeader
+        /// (routed via RelayStampedEnvelope by WorldServer).
+        /// </summary>
+        public static bool IsBubbleLeaderRequest(MsgType type)
+        {
+            switch (type)
+            {
+                case MsgType.ControlRequest:
+                case MsgType.SteerRequest:
+                case MsgType.MooringRequest:
+                case MsgType.DamageRequest:
+                case MsgType.PushRequest:
+                case MsgType.WheelLockRequest:
+                case MsgType.MooringCarryRequest:
+                case MsgType.DirtRequest:
+                case MsgType.AnchorRequest:
+                case MsgType.PumpStroke:
+                case MsgType.OarStroke:
+                case MsgType.LightRequest:
+                case MsgType.OrbRequest:
+                case MsgType.InstrumentRequest:
+                case MsgType.ItemRequest:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <summary>
+        /// True when a message is a bubble simulation state frame broadcast from BubbleLeader to BubbleMembers.
+        /// </summary>
+        public static bool IsBubbleBroadcastState(MsgType type)
+        {
+            switch (type)
+            {
+                case MsgType.BoatState:
+                case MsgType.ControlState:
+                case MsgType.AnchorState:
+                case MsgType.MooringState:
+                case MsgType.BoatDamageState:
+                case MsgType.NpcBoatState:
+                case MsgType.EnvState:
+                case MsgType.HatchSnapshot:
+                case MsgType.MooringCarryState:
+                case MsgType.DirtState:
+                case MsgType.WavePhases:
+                case MsgType.PlayerState:
+                case MsgType.ItemState:
+                case MsgType.LightState:
+                case MsgType.RodState:
+                case MsgType.BeltState:
+                case MsgType.CrewNote:
+                case MsgType.PlayerSound:
+                case MsgType.ChartCursor:
+                case MsgType.ControlEvent:
+                case MsgType.ThrowingHookPull:
+                case MsgType.HookAttachment:
+                case MsgType.BubbleControlEnvelope:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        /// <param name="receiverIsHost">Role of the machine that received the packet (true = Host / WorldServer).</param>
+        /// <param name="senderHandshaked">Host: the peer finished Hello/HelloExt. Client: the packet came
+        /// from the host/server peer and HelloAck/HelloExtAck has already been applied.</param>
         public static bool Accept(MsgType type, bool receiverIsHost, bool senderHandshaked)
         {
             MsgFlow flow = Of(type);
             switch (type)
             {
                 // A second Hello would allocate a second NetId for the same peer.
-                case MsgType.Hello: return receiverIsHost && !senderHandshaked;
+                case MsgType.Hello:
+                case MsgType.HelloExt:
+                    return receiverIsHost && !senderHandshaked;
                 case MsgType.HelloAck:
-                case MsgType.Reject: return !receiverIsHost;
+                case MsgType.HelloExtAck:
+                case MsgType.Reject:
+                    return !receiverIsHost;
                 case MsgType.Disconnect: return true;
             }
             if (!senderHandshaked || flow == MsgFlow.None) return false;
             return flow == MsgFlow.Both || flow == (receiverIsHost ? MsgFlow.ToHost : MsgFlow.ToClient);
+        }
+
+        /// <summary>
+        /// Server-side receive gate that admits BubbleLeader-originated state streams
+        /// (<see cref="IsBubbleBroadcastState"/>) while keeping legacy <see cref="Accept"/> intact.
+        /// </summary>
+        public static bool AcceptOnWorldServer(MsgType type, bool senderHandshaked, bool senderIsBubbleLeader)
+        {
+            if (senderHandshaked && senderIsBubbleLeader && IsBubbleBroadcastState(type))
+                return true;
+            return Accept(type, receiverIsHost: true, senderHandshaked: senderHandshaked);
         }
     }
 }

@@ -1604,6 +1604,35 @@ internal static class Program
                 Assert(s == 0f, "smoothing did not settle to exact zero for filter bypass");
             });
             Test("WorldAudioOcclusion uses non-alloc raycasts and keeps AudioLowPassFilter off VoiceSpeaker", VerifyAudioOcclusionWiring);
+            Test("CoopSessionContext supports legacy Role fallback and bubble leader/member transitions", () => {
+                bool legacyHost = true;
+                var ctx = new CoopSessionContext(() => legacyHost);
+                Assert(ctx.IsWorldAuthority && ctx.IsBubbleLeader && !ctx.IsDedicatedClient, "legacy host authority");
+                Assert(ctx.SimulatesBoat(10) && !ctx.DrivesRemoteBoat(10) && ctx.SimulatesItem(1, 10), "legacy host simulates");
+                legacyHost = false;
+                Assert(!ctx.IsWorldAuthority && !ctx.IsBubbleLeader && !ctx.SimulatesBoat(10) && ctx.DrivesRemoteBoat(10), "legacy client slaves");
+
+                ctx.ApplyBubbleAssign(bubbleId: 7, bubbleEpoch: 4, leaderNetId: 3, localNetId: 3,
+                    simulatedBoats: new ushort[] { 12, 19 }, slavedBoats: null, isDedicatedClient: true);
+                Assert(ctx.IsDedicatedClient && !ctx.IsWorldAuthority && ctx.IsBubbleLeader && ctx.ActiveBubbleId == 7 && ctx.ActiveBubbleEpoch == 4,
+                    "dedicated leader mode");
+                Assert(ctx.SimulatesBoat(12) && ctx.SimulatesBoat(19) && !ctx.SimulatesBoat(25), "simulated boats subset");
+                Assert(!ctx.DrivesRemoteBoat(12) && ctx.SimulatesItem(500, 19) && ctx.SimulatesItem(501, ushort.MaxValue), "leader items");
+
+                // Stale epoch must be ignored
+                ctx.ApplyBubbleAssign(bubbleId: 7, bubbleEpoch: 3, leaderNetId: 9, localNetId: 3,
+                    simulatedBoats: null, slavedBoats: new ushort[] { 12 }, isDedicatedClient: true);
+                Assert(ctx.ActiveBubbleEpoch == 4 && ctx.SimulatesBoat(12), "stale BubbleAssign must be dropped");
+
+                // Newer epoch transitions local node to BubbleMember
+                ctx.ApplyBubbleAssign(bubbleId: 7, bubbleEpoch: 5, leaderNetId: 9, localNetId: 3,
+                    simulatedBoats: null, slavedBoats: new ushort[] { 12, 19 }, isDedicatedClient: true);
+                Assert(!ctx.IsBubbleLeader && !ctx.SimulatesBoat(12) && ctx.DrivesRemoteBoat(12) && !ctx.SimulatesItem(500, 19),
+                    "demotion to member should slave boats");
+
+                ctx.Reset();
+                Assert(!ctx.HasBubbleAssignment && !ctx.IsDedicatedClient && ctx.ActiveBubbleId == 0, "reset clears bubble assignment");
+            });
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");
