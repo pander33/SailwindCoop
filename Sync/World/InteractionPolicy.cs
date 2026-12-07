@@ -81,6 +81,12 @@ namespace SailwindCoop.Sync
                 "ClotheslineLine",
                 // Better Ports ladders: local player climb only.
                 "PortLadder",
+                // Sailwind Radio physical controls: handled via RadioSync guest events / RadioCompat.
+                "RadioPowerButton", "RadioActionButton", "RadioVolumeKnob",
+                // Custom Paintings 3D picker UI: personal UI only.
+                "MenuButton",
+                // Voyage Recorder local voyage/race board UI: personal UI only.
+                "BoardButton", "CapitalBoardButton",
             };
 
         // PickupableItems that are actually shared ship mechanisms handled by a dedicated sync

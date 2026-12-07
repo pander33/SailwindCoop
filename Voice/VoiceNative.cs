@@ -15,13 +15,17 @@ namespace SailwindCoop.Voice
     {
         public const int SampleRate = 48000;
         public const int Channels = 1;
+        public const int StereoChannels = 2;
         public const int FrameSamples = 960;
+        public const int StereoFrameFloats = FrameSamples * StereoChannels;
         public const int RnnoiseFrameSamples = 480;
         public const int MaxPacketBytes = 240;
+        public const int MaxMusicPacketBytes = 400;
         public const float RnnoiseScale = 32768f;
         public const float RnnoiseInvScale = 1f / 32768f;
 
         private const int OpusApplicationVoip = 2048;
+        private const int OpusApplicationAudio = 2049;
         private const int OpusSetBitrateRequest = 4002;
         private const int OpusSetComplexityRequest = 4010;
         private const int OpusSetInbandFecRequest = 4012;
@@ -29,9 +33,12 @@ namespace SailwindCoop.Voice
         private const int OpusSetSignalRequest = 4024;
         private const int OpusResetState = 4028;
         private const int OpusSignalVoice = 3001;
+        private const int OpusSignalMusic = 3002;
         private const int OpusBitrateBps = 32000;
+        private const int OpusMusicBitrateBps = 64000;
         private const int OpusComplexity = 8;
         private const int OpusExpectedLossPerc = 10;
+        private const int OpusMusicExpectedLossPerc = 5;
 
         private static readonly object LoadLock = new object();
         private static bool _opusAttempted;
@@ -303,6 +310,104 @@ namespace SailwindCoop.Voice
             if (!OpusReady || decoder == IntPtr.Zero) return;
             try { NativeOpus.opus_decoder_destroy(decoder); }
             catch { }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static bool CreateStereoMusicEncoder(out IntPtr encoder, out string error)
+        {
+            encoder = IntPtr.Zero;
+            EnsureLoaded();
+            if (!OpusReady)
+            {
+                error = OpusError;
+                return false;
+            }
+            try
+            {
+                IntPtr ptr = NativeOpus.opus_encoder_create(SampleRate, StereoChannels, OpusApplicationAudio, out int errCode);
+                if (ptr == IntPtr.Zero || errCode != 0)
+                {
+                    if (ptr != IntPtr.Zero) NativeOpus.opus_encoder_destroy(ptr);
+                    error = "opus_encoder_create (stereo) failed (" + errCode + ")";
+                    return false;
+                }
+
+                NativeOpus.opus_encoder_ctl_int(ptr, OpusSetSignalRequest, OpusSignalMusic);
+                NativeOpus.opus_encoder_ctl_int(ptr, OpusSetBitrateRequest, OpusMusicBitrateBps);
+                NativeOpus.opus_encoder_ctl_int(ptr, OpusSetComplexityRequest, OpusComplexity);
+                NativeOpus.opus_encoder_ctl_int(ptr, OpusSetInbandFecRequest, 1);
+                NativeOpus.opus_encoder_ctl_int(ptr, OpusSetPacketLossPercRequest, OpusMusicExpectedLossPerc);
+                encoder = ptr;
+                error = "";
+                return true;
+            }
+            catch (Exception e)
+            {
+                error = "Stereo Opus encoder init failed: " + e.Message;
+                return false;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static int EncodeStereoFloat(IntPtr encoder, float[] pcm1920, byte[] dst, int maxBytes)
+        {
+            if (!OpusReady || encoder == IntPtr.Zero) return -1;
+            if (pcm1920 == null || pcm1920.Length < StereoFrameFloats || dst == null || maxBytes <= 0 || maxBytes > dst.Length)
+                return -1;
+            for (int i = 0; i < StereoFrameFloats; i++)
+            {
+                float s = pcm1920[i];
+                if (float.IsNaN(s) || float.IsInfinity(s))
+                    pcm1920[i] = 0f;
+            }
+            return NativeOpus.opus_encode_float(encoder, pcm1920, FrameSamples, dst, maxBytes);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static bool CreateStereoDecoder(out IntPtr decoder, out string error)
+        {
+            decoder = IntPtr.Zero;
+            EnsureLoaded();
+            if (!OpusReady)
+            {
+                error = OpusError;
+                return false;
+            }
+            try
+            {
+                IntPtr ptr = NativeOpus.opus_decoder_create(SampleRate, StereoChannels, out int errCode);
+                if (ptr == IntPtr.Zero || errCode != 0)
+                {
+                    if (ptr != IntPtr.Zero) NativeOpus.opus_decoder_destroy(ptr);
+                    error = "opus_decoder_create (stereo) failed (" + errCode + ")";
+                    return false;
+                }
+                decoder = ptr;
+                error = "";
+                return true;
+            }
+            catch (Exception e)
+            {
+                error = "Stereo Opus decoder init failed: " + e.Message;
+                return false;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static int DecodeStereoFloat(IntPtr decoder, byte[] data, int len, float[] pcm1920, bool fec)
+        {
+            if (!OpusReady || decoder == IntPtr.Zero) return -1;
+            if (pcm1920 == null || pcm1920.Length < StereoFrameFloats || len < 0 || (len > 0 && (data == null || len > data.Length)))
+                return -1;
+            return NativeOpus.opus_decode_float(decoder, data, len, pcm1920, FrameSamples, fec ? 1 : 0);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static int DecodeStereoPlc(IntPtr decoder, float[] pcm1920)
+        {
+            if (!OpusReady || decoder == IntPtr.Zero) return -1;
+            if (pcm1920 == null || pcm1920.Length < StereoFrameFloats) return -1;
+            return NativeOpus.opus_decode_float_raw(decoder, IntPtr.Zero, 0, pcm1920, FrameSamples, 0);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]

@@ -625,6 +625,8 @@ namespace SailwindCoop.Sync
             EnsureWorldParentState(item);
         }
 
+        internal void RefreshNow() => RefreshItems(force: true);
+
         private void RefreshItems(float dt)
         {
             _refreshTimer += dt;

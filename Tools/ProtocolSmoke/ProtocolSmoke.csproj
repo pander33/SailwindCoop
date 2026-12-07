@@ -39,6 +39,8 @@
     <Compile Include="..\..\Net\Messages\EconomicEventsMessages.cs" Link="Net\Messages\EconomicEventsMessages.cs" />
     <Compile Include="..\..\Net\Messages\TradePurchaseMessage.cs" Link="Net\Messages\TradePurchaseMessage.cs" />
     <Compile Include="..\..\Net\Messages\SocialMessages.cs" Link="Net\Messages\SocialMessages.cs" />
+    <Compile Include="..\..\Net\Messages\RadioMessages.cs" Link="Net\Messages\RadioMessages.cs" />
+    <Compile Include="..\..\Net\Messages\CustomPaintingsMessages.cs" Link="Net\Messages\CustomPaintingsMessages.cs" />
     <Compile Include="..\..\Net\Protocol.cs" Link="Net\Protocol.cs" />
     <Compile Include="..\..\Net\MessageDirection.cs" Link="Net\MessageDirection.cs" />
     <Compile Include="..\..\Net\WorldPauseReason.cs" Link="Net\WorldPauseReason.cs" />

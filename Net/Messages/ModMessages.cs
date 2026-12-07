@@ -138,40 +138,42 @@ namespace SailwindCoop.Net
     }
 
     [Flags]
-    public enum ModFeatures : uint
+    public enum ModFeatures : ulong
     {
         None = 0,
-        EconomyOverhaul = 1,
-        SharedMarkets = 2,
-        ShipyardExpansion = 4,
-        HooksHangMore = 8,
-        SailDamage = 16,
-        FurstMate = 32,
-        PostalExpansion = 64,
-        EconomyTradeSales = 128,
-        BetterStoves = 256,
-        BoatColors = 512,
-        TentandPlank = 1024,
-        SailorsKeepsakes = 2048,
-        PlayerHome = 4096,
-        BetterNpcBoats = 8192,
-        RandomEncounters = 16384,
-        Leopard = 32768,
-        BetterFishing = 1u << 16,
-        BetterStorm = 1u << 17,
-        AlarmClock = 1u << 18,
-        Climate = 1u << 19,
-        ThrowingHooks = 1u << 20,
-        SailCustomization = 1u << 21,
-        Clothesline = 1u << 23,
-        SeaLife = 1u << 24,
-        MissionRework = 1u << 25,
-        BetterTradeBook = 1u << 26,
-        EconomicEvents = 1u << 27,
-        VirtualCrewTrade = 1u << 28,
-        CrystalIslesGaff = 1u << 29,
-        BetterPorts = 1u << 30,
-        VittlesSoup = 1u << 31,
+        EconomyOverhaul = 1UL << 0,
+        SharedMarkets = 1UL << 1,
+        ShipyardExpansion = 1UL << 2,
+        HooksHangMore = 1UL << 3,
+        SailDamage = 1UL << 4,
+        FurstMate = 1UL << 5,
+        PostalExpansion = 1UL << 6,
+        EconomyTradeSales = 1UL << 7,
+        BetterStoves = 1UL << 8,
+        BoatColors = 1UL << 9,
+        TentandPlank = 1UL << 10,
+        SailorsKeepsakes = 1UL << 11,
+        PlayerHome = 1UL << 12,
+        BetterNpcBoats = 1UL << 13,
+        RandomEncounters = 1UL << 14,
+        Leopard = 1UL << 15,
+        BetterFishing = 1UL << 16,
+        BetterStorm = 1UL << 17,
+        AlarmClock = 1UL << 18,
+        Climate = 1UL << 19,
+        ThrowingHooks = 1UL << 20,
+        SailCustomization = 1UL << 21,
+        SailwindRadio = 1UL << 22,
+        Clothesline = 1UL << 23,
+        SeaLife = 1UL << 24,
+        MissionRework = 1UL << 25,
+        BetterTradeBook = 1UL << 26,
+        EconomicEvents = 1UL << 27,
+        VirtualCrewTrade = 1UL << 28,
+        CrystalIslesGaff = 1UL << 29,
+        BetterPorts = 1UL << 30,
+        VittlesSoup = 1UL << 31,
+        CustomPaintings = 1UL << 32,
     }
 
     public enum ThrowingHookPullKind : byte { Update, Release }
@@ -444,7 +446,7 @@ namespace SailwindCoop.Net
                 w.Put(Clip(setting.Key));
                 w.Put(Clip(setting.Value));
             }
-            w.Put((uint)Features);
+            w.Put((ulong)Features);
         }
 
         public void Deserialize(NetDataReader r)
@@ -495,7 +497,7 @@ namespace SailwindCoop.Net
                     Key = r.GetString(ModLimits.MaxTextChars),
                     Value = r.GetString(ModLimits.MaxTextChars),
                 };
-            Features = (ModFeatures)r.GetUInt();
+            Features = (ModFeatures)r.GetULong();
         }
 
         private static string Clip(string text)
@@ -524,8 +526,8 @@ namespace SailwindCoop.Net
 
         public MsgType Type => MsgType.ModSyncResult;
 
-        public void Serialize(NetDataWriter w) { w.Put((byte)Decision); w.Put(Missing); w.Put(Different); w.Put((uint)Features); }
-        public void Deserialize(NetDataReader r) { Decision = (ModSyncDecision)r.GetByte(); Missing = r.GetByte(); Different = r.GetByte(); Features = (ModFeatures)r.GetUInt(); }
+        public void Serialize(NetDataWriter w) { w.Put((byte)Decision); w.Put(Missing); w.Put(Different); w.Put((ulong)Features); }
+        public void Deserialize(NetDataReader r) { Decision = (ModSyncDecision)r.GetByte(); Missing = r.GetByte(); Different = r.GetByte(); Features = (ModFeatures)r.GetULong(); }
     }
 
 #if !THUNDERSTORE

@@ -35,6 +35,15 @@ Unless noted as **client-side / local only**, every player in a session should i
 | **HelmVR** (0.11.0) | Bridges VR hand pointers and rotary grabs (`VrHandInteractor`, `VrRotaryController`) into `ControlsSync`, `ItemSync`, `PlayerHands` and `InputScopePatches`, guarding against dual-hand held-item conflicts. | Optional per player. |
 | **Mission Rework** | Relays guest deliveries from the port staging area (`MissionPatches.portLists`) through `MissionSync` (`StagedCargo`). | Requires matching loaded builds on host and guests when enabled (enforced at join). |
 
+### Added in 0.13.0 (Protocol 133)
+
+| Mod | What Sailwind Co-op syncs / handles | Notes |
+|---|---|---|
+| **Sailwind Radio** (`local.sailwind.radio`, 1.7.3) | `SailwindCoop.CoopStatus` (`InSession`, `IsCaptain`), `RadioPowerButton`/`RadioActionButton`/`RadioVolumeKnob` in `InteractionPolicy.Local`, host-authoritative device/playback state and stack chains (`RadioState` 167, `RadioRequest` 168), guest action/knob/stack/unstack forwarding, late-join track metadata (`Title`/`Artist`/`Album`), and real-time 48 kHz stereo Opus audio streaming (`RadioAudio` 169 via `RadioAudioWorker`). Shop stalls sync natively via `ShopSync`. | Optional for clients (`ModFeatures.SailwindRadio`), though all players need the mod to see/hear radios. |
+| **Custom Paintings** (`com.skeptic043.sailwind.custompaintings`, 0.2.4) | `MenuButton` in `InteractionPolicy.Local`, runtime attachment of `PaintingPicture` on newly spawned/bought paintings (plus `Store` fallback for distant boats), suppression of client `RandomPictures`, host-authoritative image selection/slideshow/fit/rotation/filter/background sync (`PaintingState` 170), and SHA-256 cached 1024 px downscaled JPEG/PNG chunk transfer over `FileTransferChannel` (`PaintingImageRequest` 171, `PaintingImageChunk` 172). | Optional (`ModFeatures.CustomPaintings`); synced images cache locally under `BepInEx/cache/SailwindCoop/Paintings`. |
+| **New Beginnings** (`com.skeptic043.sailwind.newbeginnings`, 1.9.1) | Releases the host's startup `OffshoreHold` whenever a remote guest boards the held starter boat; excluded from `ModSync` (`BuiltInExcludes`) because it only configures initial game starts. | Host-only / per-player start modifier; guests need not install it. |
+| **Voyage Recorder** (`com.skeptic043.sailwind.voyagerecorder`, 0.4.7) | `BoardButton` and `CapitalBoardButton` in `InteractionPolicy.Local`, and seeds a deterministic 12-hex-char `GameId` derived from `DiceJournal.SaveKey` during guest `LoadModData` so host and guests record matching voyage histories; excluded from `ModSync` (`BuiltInExcludes`). | Optional per player; all players record independently under the shared world `GameId`. |
+
 ### Added in earlier releases (0.7–0.10)
 
 | Mod | What Sailwind Co-op syncs / handles | Notes |
@@ -90,6 +99,11 @@ These mods were audited against Sailwind Co-op's sources and need no adapter:
 - **Save Cleaner** (`0.4.1`) — cleans invalid entries from `SaveContainer` on load; safe in co-op without an adapter.
 - **Deep Ports** (`0.3`) — deterministic startup harbor terrain/mesh swap; compatible when installed in `BepInEx/plugins/Deep Ports/` on every player (hardcoded asset bundle path).
 - **ModSaveBackups** (`1.2.0`) — sidecar backup library for `SailwindModdingHelper.ModSave`; safe by itself, though sidecar files are not streamed with the world save (each consumer mod needs its own adapter, such as `Player Home`).
+- **Drop Safety** (`0.1.3`) — personal drop/pickup safety guards; excluded from `ModSync` (`BuiltInExcludes`).
+- **Easy Sweeper** (`0.1.5`) — personal junk sweep QoL mod; excluded from `ModSync` (`BuiltInExcludes`).
+- **Receipt Alert** (`0.1.2`) — local UI notification for printed merchant receipts; excluded from `ModSync` (`BuiltInExcludes`).
+- **HelmVR** (`0.4.1`) — personal VR hand/knob integration (`HelmVRCompat` bridges active inputs into co-op); excluded from `ModSync` (`BuiltInExcludes`) so non-VR players can join VR hosts.
+- **Scrambled Seas World Generator** — `ModCatalog.IsScrambledSeasExport` ignores `scrambled-seas-*.xml` / `.json` exported map files during Scrambled Seas manifest checks.
 
 ---
 

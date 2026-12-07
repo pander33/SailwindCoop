@@ -53,7 +53,8 @@ namespace SailwindCoop.Net
         // 130: KnownRevision on ItemRequest, ActionUnavailable notice, and VittlesPourRequest moved to 166.
         // 131: BetterPortsDock bidirectional shipyard occupancy, extended VittlesAction cases, soaking-slot CookSlot encoding, and MaxSettings 192.
         // 132: merged main (VoiceData 160, SessionRoster VoiceKey) and dev/mod-compatibility (161-166, Vittles/BetterStoves/Clothesline/BetterPorts).
-        public const int Version = 132;
+        // 133: 64-bit ModFeatures, Sailwind Radio state/requests/stereo Opus audio (167-169), and Custom Paintings state/chunked picture transfer (170-172).
+        public const int Version = 133;
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;
@@ -103,6 +104,8 @@ namespace SailwindCoop.Net
         [System.ThreadStatic]
         private static VoiceDataMsg _voiceScratch;
         [System.ThreadStatic]
+        private static RadioAudioMsg _radioAudioScratch;
+        [System.ThreadStatic]
         private static BoatStateMsg _boatStateScratch;
         [System.ThreadStatic]
         private static EnvStateMsg _envStateScratch;
@@ -117,6 +120,7 @@ namespace SailwindCoop.Net
             => msg != null && (
                ReferenceEquals(msg, _controlStateScratch)
             || ReferenceEquals(msg, _voiceScratch)
+            || ReferenceEquals(msg, _radioAudioScratch)
             || ReferenceEquals(msg, _boatStateScratch)
             || ReferenceEquals(msg, _envStateScratch)
             || ReferenceEquals(msg, _timeSyncScratch)
@@ -132,7 +136,7 @@ namespace SailwindCoop.Net
         private static INetMessage ReadBodyInternal(MsgType type, NetDataReader r, bool usePool)
         {
             INetMessage msg = null;
-            bool pooledControl = false, pooledVoice = false, pooledNpcBoat = false;
+            bool pooledControl = false, pooledVoice = false, pooledRadioAudio = false, pooledNpcBoat = false;
             if (usePool)
             {
                 switch (type)
@@ -144,6 +148,10 @@ namespace SailwindCoop.Net
                     case MsgType.VoiceData:
                         pooledVoice = true;
                         msg = _voiceScratch ?? (_voiceScratch = new VoiceDataMsg());
+                        break;
+                    case MsgType.RadioAudio:
+                        pooledRadioAudio = true;
+                        msg = _radioAudioScratch ?? (_radioAudioScratch = new RadioAudioMsg());
                         break;
                     case MsgType.BoatState:
                         msg = _boatStateScratch ?? (_boatStateScratch = new BoatStateMsg());
@@ -169,6 +177,7 @@ namespace SailwindCoop.Net
             {
                 if (pooledControl) ((ControlStateMsg)msg).DeserializeInto(r);
                 else if (pooledVoice) ((VoiceDataMsg)msg).DeserializeInto(r);
+                else if (pooledRadioAudio) ((RadioAudioMsg)msg).DeserializeInto(r);
                 else if (pooledNpcBoat) ((NpcBoatStateMsg)msg).DeserializeInto(r);
                 else msg.Deserialize(r);
                 // LiteNetLib getters can read beyond the logical packet length when the
@@ -279,6 +288,12 @@ namespace SailwindCoop.Net
                 case MsgType.VittlesAction: return new VittlesActionMsg();
                 case MsgType.OvenDoorRequest: return new OvenDoorRequestMsg();
                 case MsgType.BetterPortsDock: return new BetterPortsDockMsg();
+                case MsgType.RadioState: return new RadioStateMsg();
+                case MsgType.RadioRequest: return new RadioRequestMsg();
+                case MsgType.RadioAudio: return new RadioAudioMsg();
+                case MsgType.PaintingState: return new PaintingStateMsg();
+                case MsgType.PaintingImageRequest: return new PaintingImageRequestMsg();
+                case MsgType.PaintingImageChunk: return new PaintingImageChunkMsg();
                 case MsgType.ClotheslineRequest: return new ClotheslineRequestMsg();
                 case MsgType.ClotheslineState: return new ClotheslineStateMsg();
                 case MsgType.BoatColorState: return new BoatColorStateMsg();
@@ -401,6 +416,8 @@ namespace SailwindCoop.Net
                 case MsgType.SaveSnapshotBegin:
                 case MsgType.SaveSnapshotChunk:
                 case MsgType.SaveSnapshotEnd:
+                case MsgType.PaintingImageRequest:
+                case MsgType.PaintingImageChunk:
 #if !THUNDERSTORE
                 case MsgType.ModFileRequest:
                 case MsgType.ModFileChunk:
@@ -451,8 +468,8 @@ namespace SailwindCoop.Net
         internal static byte ChannelForSend(MsgType type, int payloadLength, int maxSinglePacketSize, DeliveryMethod method,
             out DeliveryMethod actual, out bool upgraded)
         {
-            // Voice frames must stay strictly Unreliable on InteractiveChannel and never upgrade or block.
-            if (type == MsgType.VoiceData)
+            // Voice and radio audio frames must stay strictly Unreliable on InteractiveChannel and never upgrade or block.
+            if (type == MsgType.VoiceData || type == MsgType.RadioAudio)
             {
                 upgraded = false;
                 actual = DeliveryMethod.Unreliable;
@@ -470,7 +487,7 @@ namespace SailwindCoop.Net
         private static bool SendWritten(this NetPeer peer, NetDataWriter writer, DeliveryMethod method, MsgType type)
         {
             int maxSingle = peer.GetMaxSinglePacketSize(DeliveryMethod.Unreliable);
-            if (type == MsgType.VoiceData && writer.Length > maxSingle)
+            if ((type == MsgType.VoiceData || type == MsgType.RadioAudio) && writer.Length > maxSingle)
                 return false;
             byte channel = ChannelForSend(type, writer.Length, maxSingle, method, out DeliveryMethod actual, out bool upgraded);
             peer.Send(writer, channel, actual);

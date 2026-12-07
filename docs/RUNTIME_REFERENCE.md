@@ -1,6 +1,6 @@
 # Runtime reference
 
-Current implementation: plugin 0.13.0 (Protocol 132), Sailwind 0.41.1 / 1.0. The Hello handshake compares
+Current implementation: plugin 0.13.0 (Protocol 133), Sailwind 0.41.1 / 1.0. The Hello handshake compares
 the players' game versions before the host sends the world.
 Architecture and mandatory development rules: [CLAUDE.md](../CLAUDE.md).
 Verification status and the only active task list: [СОСТОЯНИЕ.md](../СОСТОЯНИЕ.md).
@@ -386,6 +386,26 @@ Domain notes:
   Shipyard Expansion) bundles; `MooringLineFixCompat` suspends the guest's upstream mooring restore
   cache while co-op applies the rope stream; `NandCommandCompat` restricts world-mutating console
   commands to the host while keeping local/read-only commands available.
+- **Sailwind Radio, Custom Paintings, New Beginnings, Voyage Recorder (Protocol 133):**
+  `SailwindCoop.CoopStatus` exposes `InSession` (true during client world loading as well) and
+  `IsCaptain`. `ModFeatures` is widened to `ulong` with `SailwindRadio = 1UL << 22` and
+  `CustomPaintings = 1UL << 32`. `InteractionPolicy.Local` includes `RadioPowerButton`,
+  `RadioActionButton`, `RadioVolumeKnob`, `MenuButton`, `BoardButton`, and `CapitalBoardButton`.
+  `ModSync.BuiltInExcludes` excludes `HelmVR`, `DropSafety`, `EasySweeper`, `ReceiptAlert`,
+  `VoyageRecorder`, and `NewBeginnings`, while `ModCatalog.IsScrambledSeasExport` skips
+  `scrambled-seas-*.xml`/`.json` map exports.
+  `RadioCompat` + `RadioAudioWorker` implement `RadioSync` (`ApiVersion == 1`) with host
+  state/stack snapshots (`RadioState = 167`), guest action/30 Hz knob/stack requests
+  (`RadioRequest = 168`), local `ItemSync.RefreshNow()` on stack/unstack, and 48 kHz stereo
+  Opus streaming over pooled strict-`Unreliable` `InteractiveChannel` frames (`RadioAudio = 169`)
+  using `Stopwatch`-paced 20 ms TX frames (80 ms prime lead) and FEC/PLC RX recovery.
+  `CustomPaintingsCompat` syncs `PaintingState` (`170`), `PaintingImageRequest` (`171`), and
+  `PaintingImageChunk` (`172`, chunked on `FileTransferChannel`), attaching `PaintingPicture`
+  at runtime (with `Store` fallback for distant boats), suppressing guest `RandomPictures`,
+  and caching 1024 px downscaled JPEG/PNG assets by SHA-256 under `BepInEx/cache/SailwindCoop/Paintings`.
+  `NewBeginningsCompat` releases host `OffshoreHold` when a remote guest boards the held
+  starter boat, and `VoyageRecorderCompat` seeds a deterministic 12-hex-char `GameId` from
+  `DiceJournal.SaveKey` during guest `LoadModData`.
 - **Needs FPS:** in a loaded co-op world, normalize the two food-debt refill steps by unscaled
   frame time and the movement drain by the inverse of scaled frame time. All co-op players
   consume 70% of the usual food and water through passive and movement drain, including food
@@ -649,7 +669,7 @@ Domain notes:
   change. Wind orbs bind from the `WindTotemOrb.Update` prefix, running a full orb scan only on
   world join, additive scene load, pending waiting orbs, or when the hook is absent.
 
-**Verification.** Smoke checks of 2026-12-06 (0.13.0, Protocol 132): ProtocolSmoke 128/223/37444,
-RuntimeSmoke 248/248, CompatSmoke 53/53; both editions 0 errors / 0 warnings (`scan-strings.ps1`: 0). Every game acceptance is recorded in
+**Verification.** Smoke checks of 2026-12-07 (0.13.0, Protocol 133): ProtocolSmoke 134/233/38196,
+RuntimeSmoke 264/264, CompatSmoke 53/53; both editions 0 errors / 0 warnings (`scan-strings.ps1`: 0). Every game acceptance is recorded in
 `СОСТОЯНИЕ.md` §3, with the list of what has not been verified in game — check it before claiming
 a subsystem works.

@@ -89,6 +89,11 @@ namespace SailwindCoop.Runtime
                 Voice?.OnRemoteVoice((VoiceDataMsg)msg, fromPeer);
                 return;
             }
+            if (type == MsgType.RadioAudio)
+            {
+                RadioCompat.OnAudio((RadioAudioMsg)msg, fromPeer);
+                return;
+            }
             Items.BeforeReceive(type, msg);
             if (Shipyard.Defer(type, msg, fromPeer)) return;
             switch (type)
@@ -144,6 +149,16 @@ namespace SailwindCoop.Runtime
                     ThrowingHooksCompat.OnPull((ThrowingHookPullMsg)msg, fromPeer); break;
                 case MsgType.SailPaint:
                     SailCustomizationCompat.Receive((SailPaintMsg)msg, fromPeer); break;
+                case MsgType.RadioState:
+                    RadioCompat.OnState((RadioStateMsg)msg, fromPeer); break;
+                case MsgType.RadioRequest:
+                    RadioCompat.OnRequest((RadioRequestMsg)msg, fromPeer); break;
+                case MsgType.PaintingState:
+                    CustomPaintingsCompat.OnState((PaintingStateMsg)msg, fromPeer); break;
+                case MsgType.PaintingImageRequest:
+                    CustomPaintingsCompat.OnImageRequest((PaintingImageRequestMsg)msg, fromPeer); break;
+                case MsgType.PaintingImageChunk:
+                    CustomPaintingsCompat.OnImageChunk((PaintingImageChunkMsg)msg, fromPeer); break;
                 case MsgType.DiceRequest:
                 case MsgType.DiceState:
                 case MsgType.DiceResult:
@@ -426,6 +441,8 @@ namespace SailwindCoop.Runtime
                             AlarmClockCompat.ResyncTo(fromPeer);
                             EconomicEventsCompat.ResyncTo(fromPeer);
                             SailCustomizationCompat.ResyncTo(fromPeer);
+                            RadioCompat.ResyncTo(fromPeer);
+                            CustomPaintingsCompat.ResyncTo(fromPeer);
                             Interactions.SendInitialHatches(fromPeer);
                             Sleep.SendBaseline(fromPeer);
                             Missions.SendBaseline(fromPeer);

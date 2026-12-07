@@ -457,6 +457,10 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Sea Life", () => SeaLifeCompat.Install(_harmony), patchFault);
             PatchHealth.Install("HelmVR", () => HelmVRCompat.Install(_harmony), patchFault);
             PatchHealth.Install("HMS Leopard", () => { LeopardCompat.Init(); LeopardCompat.ApplyPatches(_harmony); }, patchFault);
+            PatchHealth.Install("Sailwind Radio", () => RadioCompat.Install(_harmony), patchFault);
+            PatchHealth.Install("Custom Paintings", () => CustomPaintingsCompat.Install(_harmony), patchFault);
+            PatchHealth.Install("New Beginnings", NewBeginningsCompat.Install, patchFault);
+            PatchHealth.Install("Voyage Recorder", () => VoyageRecorderCompat.Install(_harmony), patchFault);
             PatchHealth.Install("Recovery", () => RecoveryPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Missions", () => MissionPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Mission Rework", () => MissionReworkCompat.Install(_harmony), patchFault);
@@ -512,6 +516,7 @@ namespace SailwindCoop.Runtime
                 CrewMusic.ClearRemoteActor(netId);
                 Charts?.RemoveActor(netId);
                 Voice?.OnPeerRemoved(netId);
+                CustomPaintingsCompat.ClearRemoteActor(netId);
             };
             Net.OnPlayerLeft += netId =>
             {
@@ -533,6 +538,7 @@ namespace SailwindCoop.Runtime
                 CrewMusic.ClearRemoteActor(netId);
                 Charts?.RemoveActor(netId);
                 Voice?.OnPeerRemoved(netId);
+                CustomPaintingsCompat.ClearRemoteActor(netId);
                 Pause.Release(netId);
             };
 
@@ -614,6 +620,7 @@ namespace SailwindCoop.Runtime
         private CoopLog.Repeat _gameMenuFailures;
         private CoopLog.Repeat _idleCleanupFailures;
         private CoopLog.Repeat _teleportFailures;
+        private CoopLog.Repeat _paintingsIdleFailures;
         private CoopLog.Repeat _pollFailures;
 
         /// <summary>
@@ -691,6 +698,9 @@ namespace SailwindCoop.Runtime
             if (TentandPlankCompat.SyncEnabled) steps.Add(new SyncStep("TentandPlank.Tick", TentandPlankCompat.Tick));
             if (ThrowingHooksCompat.Ready) steps.Add(new SyncStep("ThrowingHooks.Tick", ThrowingHooksCompat.Tick));
             if (SailCustomizationCompat.Ready) steps.Add(new SyncStep("SailCustomization.Tick", SailCustomizationCompat.Tick));
+            if (RadioCompat.Ready) steps.Add(new SyncStep("Radio.Tick", () => RadioCompat.Tick(_dt)));
+            if (CustomPaintingsCompat.Ready) steps.Add(new SyncStep("CustomPaintings.Tick", CustomPaintingsCompat.Tick));
+            if (NewBeginningsCompat.Ready) steps.Add(new SyncStep("NewBeginnings.Tick", NewBeginningsCompat.Tick));
             if (PlayerHomeCompat.SyncEnabled) steps.Add(new SyncStep("PlayerHome.Tick", PlayerHomeCompat.Tick));
             if (BetterNpcBoatsCompat.SyncEnabled) steps.Add(new SyncStep("BetterNpcBoats.Tick", () => BetterNpcBoatsCompat.Tick(_dt)));
             if (RandomEncountersCompat.SyncEnabled) steps.Add(new SyncStep("RandomEncounters.Tick", RandomEncountersCompat.Tick));
@@ -853,6 +863,11 @@ namespace SailwindCoop.Runtime
                 {
                     try { Teleport.Tick(); }
                     catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Solo boat teleport tick failed", e, ref _teleportFailures); }
+                }
+                if (CustomPaintingsCompat.Ready && GameState.playing && !GameState.currentlyLoading)
+                {
+                    try { CustomPaintingsCompat.TickIdle(); }
+                    catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Idle custom paintings tick failed", e, ref _paintingsIdleFailures); }
                 }
                 Voice?.TickIdlePreview(AllowVoiceKeybinds());
                 return;
@@ -1021,6 +1036,7 @@ namespace SailwindCoop.Runtime
             AvatarCatalog.FlushPending();
             _avatarUI?.Dispose();
             TeardownSession("destroy", saveClientProfile: true);
+            RadioCompat.Shutdown();
             Voice?.Dispose();
             GameMenuPause.Reset();
             LanSearch.Stop();
@@ -1034,6 +1050,7 @@ namespace SailwindCoop.Runtime
             AvatarCatalog.FlushPending();
             SaveClientProfileBeforeStop("quit");
             SaveProfileAfterSession("quit");
+            RadioCompat.Shutdown();
             Voice?.Dispose();
             LanSearch.Stop();
             Net?.Stop();

@@ -12,6 +12,14 @@ namespace SailwindCoop.Net
         EndOfBurst = 1 << 2,
     }
 
+    [System.Flags]
+    public enum RadioAudioFlags : byte
+    {
+        None = 0,
+        Discontinuity = 1 << 0,
+        EndOfStream = 1 << 1,
+    }
+
     internal static class VoiceKeyUtil
     {
         /// <summary>
