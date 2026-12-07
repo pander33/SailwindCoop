@@ -1604,6 +1604,49 @@ internal static class Program
                 Assert(s == 0f, "smoothing did not settle to exact zero for filter bypass");
             });
             Test("WorldAudioOcclusion uses non-alloc raycasts and keeps AudioLowPassFilter off VoiceSpeaker", VerifyAudioOcclusionWiring);
+            Test("BilgeWaterVisualMath matches vanilla level, quadratic scale, sunk decay, and hinge anchor alignment", () => {
+                Assert(!BilgeWaterVisualMath.IsRendererEnabled(0f), "0 water enabled renderer");
+                Assert(!BilgeWaterVisualMath.IsRendererEnabled(0.02f), "0.02 water enabled renderer");
+                Assert(!BilgeWaterVisualMath.IsRendererEnabled(-0.1f), "negative effective water enabled renderer");
+                Assert(BilgeWaterVisualMath.IsRendererEnabled(0.0201f), "0.0201 water did not enable renderer");
+                Assert(Math.Abs(BilgeWaterVisualMath.EffectiveLevel(0.4f, false, 0.9f) - 0.4f) < 1e-6f,
+                    "non-sunk hull used sunkTime");
+
+                Assert(Math.Abs(BilgeWaterVisualMath.ConnectedAnchorY(2.5f, 1.2f, 0f) - 1.3f) < 1e-6f, "empty anchorY");
+                Assert(Math.Abs(BilgeWaterVisualMath.ConnectedAnchorY(2.5f, 1.2f, 0.5f) - 1.9f) < 1e-6f, "half-flooded anchorY");
+                Assert(Math.Abs(BilgeWaterVisualMath.ConnectedAnchorY(2.5f, 1.2f, 1f) - 2.5f) < 1e-6f, "full anchorY");
+                BilgeWaterVisualMath.ComputeLocalScale(0.5f, 0.2f, 0.4f, out float sx, out float sy, out float sz);
+                Assert(Math.Abs(sx - 0.8f) < 1e-6f && Math.Abs(sy - 0.85f) < 1e-6f && Math.Abs(sz - 1f) < 1e-6f,
+                    "quadratic scale mismatch at 0.5: " + sx + "," + sy + "," + sz);
+
+                float sunkLevel = BilgeWaterVisualMath.EffectiveLevel(1.0f, true, 0.35f);
+                Assert(Math.Abs(sunkLevel - 0.65f) < 1e-6f && BilgeWaterVisualMath.IsRendererEnabled(sunkLevel),
+                    "sunk decay effective level mismatch");
+                float sunkHidden = BilgeWaterVisualMath.EffectiveLevel(1.0f, true, 0.98f);
+                Assert(!BilgeWaterVisualMath.IsRendererEnabled(sunkHidden), "decayed sunk water stayed visible at 0.02");
+                float sunkBelowZero = BilgeWaterVisualMath.EffectiveLevel(1.0f, true, 1.25f);
+                BilgeWaterVisualMath.ComputeLocalScale(sunkBelowZero, 0.2f, 0.4f, out sx, out sy, out sz);
+                Assert(Math.Abs(sx - 0.2f) < 1e-6f && Math.Abs(sy - 0.4f) < 1e-6f && Math.Abs(sz - 1f) < 1e-6f,
+                    "negative sunk effective level did not clamp scale at minScale");
+
+                BilgeWaterVisualMath.AlignedWorldPosition(
+                    10f, 3.2f, -4f,
+                    9.5f, 2.0f, -3.5f,
+                    9.75f, 2.3f, -3.2f,
+                    out float wx, out float wy, out float wz);
+                Assert(Math.Abs(wx - 9.75f) < 1e-6f && Math.Abs(wy - 2.9f) < 1e-6f && Math.Abs(wz - (-4.3f)) < 1e-6f,
+                    "non-zero anchor alignment mismatch: " + wx + "," + wy + "," + wz);
+
+                Assert(!BilgeWaterVisualMath.IsRendererEnabled(float.NaN), "NaN water must keep renderer disabled");
+                BilgeWaterVisualMath.ComputeLocalScale(float.NaN, 0.25f, 0.35f, out sx, out sy, out sz);
+                Assert(Math.Abs(sx - 0.25f) < 1e-6f && Math.Abs(sy - 0.35f) < 1e-6f && Math.Abs(sz - 1f) < 1e-6f,
+                    "NaN water scale mismatch: " + sx + "," + sy + "," + sz);
+                BilgeWaterVisualMath.ComputeLocalScale(1.75f, 0.25f, 0.35f, out sx, out sy, out sz);
+                Assert(Math.Abs(sx - 1f) < 1e-6f && Math.Abs(sy - 1f) < 1e-6f && Math.Abs(sz - 1f) < 1e-6f,
+                    "over-full water scale did not clamp at 1: " + sx + "," + sy + "," + sz);
+            });
+            Test("BoatDamageSync drives kinematic client bilge water visuals while ControlsSync keeps all HingeJoint nodes",
+                VerifyBilgeWaterVisualSyncWiring);
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");
@@ -2007,6 +2050,7 @@ internal static class Program
             { "ShipItemQuadrant", new[] { "inspecting" } },
             { "ShipItemSpyglass", new[] { "currentZoom" } },
             { "BilgePump", new[] { "audio" } },
+            { "BoatDamageWater", new[] { "damage", "heightRange", "minScale", "minScaleY", "joint", "renderer", "body", "anchor", "sunkTime" } },
             { "BoatPhysicsSwitcher", new[] { "paused" } },
             { "TouchRotateHandle", new[] { "debugGrabbed", "grabbable" } },
             { "RudderNew", new[] { "currentAngle" } },
@@ -2141,6 +2185,71 @@ internal static class Program
             Assert(teardown.Body.Instructions.Any(i => i.Operand is MethodReference m &&
                 m.DeclaringType.FullName == "SailwindCoop.Sync.WorldAudioOcclusion" && m.Name == "Clear"),
                 "TeardownSession must clear WorldAudioOcclusion caches");
+        }
+    }
+
+    private static void VerifyBilgeWaterVisualSyncWiring()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var damageSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BoatDamageSync");
+            Assert(damageSync.Fields.Any(f => f.Name == "_waters" && f.FieldType.FullName == "BoatDamageWater[]"),
+                "BoatDamageSync must cache BoatDamageWater[] in _waters");
+
+            var tick = damageSync.Methods.Single(m => m.Name == "Tick");
+            Assert(tick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SyncClientWaterVisuals"),
+                "BoatDamageSync.Tick must invoke SyncClientWaterVisuals");
+
+            var onDamageState = damageSync.Methods.Single(m => m.Name == "OnDamageState");
+            Assert(onDamageState.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SyncClientWaterVisuals"),
+                "BoatDamageSync.OnDamageState must invoke SyncClientWaterVisuals");
+
+            var syncWater = damageSync.Methods.Single(m => m.Name == "SyncClientWaterVisuals");
+            var waterCalls = syncWater.Body.Instructions
+                .Select(i => i.Operand as MethodReference)
+                .Where(m => m != null)
+                .ToArray();
+
+            foreach (string mathMethod in new[] { "EffectiveLevel", "ConnectedAnchorY", "ComputeLocalScale", "IsRendererEnabled", "AlignedWorldPosition" })
+                Assert(waterCalls.Any(m => m.DeclaringType.FullName == "SailwindCoop.Sync.BilgeWaterVisualMath" && m.Name == mathMethod),
+                    "SyncClientWaterVisuals must use BilgeWaterVisualMath." + mathMethod);
+            Assert(waterCalls.Any(m => m.DeclaringType.FullName == "SailwindCoop.Sync.BoatSync" && m.Name == "Drives"),
+                "SyncClientWaterVisuals must gate on BoatSync.Drives");
+            Assert(waterCalls.Any(m => m.DeclaringType.FullName == "UnityEngine.Rigidbody" && m.Name == "get_isKinematic"),
+                "SyncClientWaterVisuals must gate on Rigidbody.isKinematic");
+            Assert(!waterCalls.Any(m => m.DeclaringType.FullName == "System.Reflection.FieldInfo" &&
+                    (m.Name == "GetValue" || m.Name == "SetValue")),
+                "SyncClientWaterVisuals must use FieldRef helpers instead of FieldInfo.GetValue/SetValue");
+            Assert(!waterCalls.Any(m => m.Name == "GetComponent" || m.Name == "GetComponentsInChildren"),
+                "SyncClientWaterVisuals must use cached _waters instead of per-frame GetComponent scans");
+            Assert(!syncWater.Body.Instructions.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Box),
+                "SyncClientWaterVisuals must remain boxing-free on per-frame updates");
+            Assert(!damageSync.Methods.Concat(damageSync.NestedTypes.SelectMany(nt => nt.Methods))
+                    .Where(m => m.HasBody)
+                    .SelectMany(m => m.Body.Instructions)
+                    .Any(i => i.Operand is MethodReference mr && mr.Name == "GetComponentInParent"),
+                "BoatDamageSync must walk parent transforms manually so deactivated distant boats resolve BoatDamage");
+
+            var damagePatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BoatDamagePatches");
+            var postClientUpdate = damagePatches.Methods.Single(m => m.Name == "PostClientUpdate");
+            Assert(postClientUpdate.Body.Instructions.Any(i => i.Operand is FieldReference fr &&
+                    fr.DeclaringType.FullName == "BoatDamage" && fr.Name == "sunk"),
+                "BoatDamagePatches.PostClientUpdate must restore host-authoritative BoatDamage.sunk");
+
+            var controlsSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ControlsSync");
+            var refreshNodes = controlsSync.Methods.Single(m => m.Name == "RefreshNodes");
+            var refreshCalls = refreshNodes.Body.Instructions
+                .Select(i => i.Operand as MethodReference)
+                .Where(m => m != null)
+                .ToArray();
+            Assert(refreshCalls.Any(m => m.Name == "GetComponentsInChildren" &&
+                    m is GenericInstanceMethod gim && gim.GenericArguments.Any(a => a.FullName == "UnityEngine.HingeJoint")),
+                "ControlsSync.RefreshNodes must still capture all HingeJoint nodes");
+            bool mentionsWater = refreshNodes.Body.Instructions.Any(i =>
+                (i.Operand is TypeReference tr && tr.FullName == "BoatDamageWater") ||
+                (i.Operand is MemberReference mr && (mr.DeclaringType?.FullName == "BoatDamageWater" ||
+                    (mr is GenericInstanceMethod gim && gim.GenericArguments.Any(a => a.FullName == "BoatDamageWater")))));
+            Assert(!mentionsWater, "ControlsSync.RefreshNodes must leave BoatDamageWater HingeJoints in _nodes");
         }
     }
 
