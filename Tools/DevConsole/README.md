@@ -13,6 +13,8 @@ of the `SailwindCoop` plugin folder that gets packed. Delete that folder to remo
 
 ```bash
 dotnet build Tools/DevConsole/DevConsole.csproj -c Release
+# Or build to an isolated directory without touching the game folder:
+dotnet build Tools/DevConsole/DevConsole.csproj -c Release -p:OutputPath=bin\DevConsole\
 ```
 
 ## Use
@@ -67,7 +69,7 @@ DLL as its body. This needs the .NET SDK and `curl` on the machine.
 | `Dev.One<T>()`, `Dev.All<T>()` | active objects of a type |
 | `Dev.AllLoaded<T>()` | also inactive objects and assets |
 | `Dev.Type("Name")` | a type by short or full name |
-| `Dev.Get(obj, "field")`, `Dev.Set(obj, "field", value)` | a field or property, private or not; pass a `Type` for a static one |
+| `Dev.Get(obj, "field")`, `Dev.Get<T>(obj, "field")`, `Dev.TryGet(obj, "field", out val)`, `Dev.Set(obj, "field", value)` | reads or writes a field or property, private or not; pass a `Type` for a static one |
 | `Dev.Call(obj, "Method", args)` | calls a method, private or not |
 | `Dev.Dump(obj)` | all instance fields, inherited private ones included |
 | `Dev.Path(component)` | the transform path from the scene root |
@@ -97,6 +99,27 @@ Tools/DevConsole/devrun.sh -p 7779 'Dev.Needs(water: 100)'
 Values are percentages from 0 to 100, with 100 meaning full, rested or hydrated. Each argument
 is optional. Changes apply once to the local player in the selected game instance. Normal
 consumption and debt mechanics continue, so setting water to 0 can trigger recovery.
+
+## Automated Co-op Smoke (`run-coop-smoke.ps1`)
+
+`Tools/DevConsole/run-coop-smoke.ps1` compiles C# probes with Roslyn `csc.dll` and executes them against running Host (`-HostPort 7778`) and optional Client (`-CheckClient -ClientPort 7779`) game instances:
+
+- **Offline snippet compile check (no running game required):**
+  - `-CompileCheckOnly` — compiles all embedded verification snippets against `Managed\*.dll`, `SailwindCoop.dll` (`-PluginDllPath`), and `SailwindCoopDevConsole.dll` (`-DevConsoleDllPath`) without making HTTP requests.
+- **Live co-op verification switches (non-destructive / reversible):**
+  - Always runs the Session / Clock / `PatchHealth` / `NetTrafficStats` / roster readiness probe.
+  - `-ExerciseBoats` — checks `BoatCount`, boat names/indices, client slaved `Rigidbody.isKinematic` and `BoatPhysicsSwitcher` state, rope lengths, hinge node counts, wheel inputs/locks, anchor set state, mooring counts, and `BoatDamage` parity.
+  - `-ExerciseItems` — checks `ItemSync` map consistency, zero null/destroyed `_byInstanceId` entries, client loose puppet kinematic proxies, shared item ID parity, and `PlayerBelt` views for active remote peers.
+  - `-ExercisePlayersAndAudio` — checks `RemoteCount == ReadyPeerCount`, avatar camera-visible layers and renderers, finite `[0..1]` `WorldAudioOcclusion` trackers, `VoiceSync` codec/worker health, and reversible `Pause` / `PlayerSit` toggles.
+  - `-ExerciseEconomy` — checks active `PlayerMissions` slots/data and `WalletSync.Shared` agreement.
+  - `-ExercisePauseAndSit` — exercises reversible world pause and `PlayerSit` transitions only.
+  - `-ExerciseAll` — enables all live suites above (`-ExercisePauseAndSit`, `-ExerciseBoats`, `-ExerciseItems`, `-ExercisePlayersAndAudio`, `-ExerciseEconomy`).
+
+Example offline compile verification:
+
+```powershell
+pwsh -NoProfile -File Tools/DevConsole/run-coop-smoke.ps1 -CompileCheckOnly -PluginDllPath "bin\Full\SailwindCoop.dll" -DevConsoleDllPath "bin\DevConsole\SailwindCoopDevConsole.dll"
+```
 
 ## Safety
 

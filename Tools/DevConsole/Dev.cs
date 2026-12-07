@@ -39,37 +39,79 @@ namespace SailwindCoop.DevConsole
             return null;
         }
 
+        private static BindingFlags MemberFlags(object target) =>
+            ((target is Type) ? BindingFlags.Static : (BindingFlags.Instance | BindingFlags.Static)) |
+            BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+
+        private static PropertyInfo FindProperty(Type type, string name, BindingFlags flags)
+        {
+            foreach (var p in type.GetProperties(flags))
+                if (p.Name == name && p.GetIndexParameters().Length == 0)
+                    return p;
+            return null;
+        }
+
         /// <summary>Reads a field or property by name, private or not. Pass a <see cref="System.Type"/>
         /// as <paramref name="target"/> for a static member.</summary>
         public static object Get(object target, string name)
         {
+            BindingFlags flags = MemberFlags(target);
             for (Type type = TypeOf(target); type != null; type = type.BaseType)
             {
-                var field = type.GetField(name, Any);
+                var field = type.GetField(name, flags);
                 if (field != null) return field.GetValue(field.IsStatic ? null : target);
-                var property = type.GetProperty(name, Any);
-                if (property != null) return property.GetValue(property.GetGetMethod(true).IsStatic ? null : target, null);
+                var property = FindProperty(type, name, flags);
+                var getter = property?.GetGetMethod(true);
+                if (getter != null)
+                    return property.GetValue(getter.IsStatic ? null : target, null);
             }
             throw new MissingMemberException(TypeOf(target).Name, name);
         }
 
-        public static void Set(object target, string name, object value)
+        /// <summary>Typed wrapper around <see cref="Get(object, string)"/>.</summary>
+        public static T Get<T>(object target, string name) => (T)Get(target, name);
+
+        /// <summary>Attempts to read a field or readable property by name without throwing when missing.</summary>
+        public static bool TryGet(object target, string name, out object value)
         {
+            if (target == null) { value = null; return false; }
+            BindingFlags flags = MemberFlags(target);
             for (Type type = TypeOf(target); type != null; type = type.BaseType)
             {
-                var field = type.GetField(name, Any);
+                var field = type.GetField(name, flags);
+                if (field != null) { value = field.GetValue(field.IsStatic ? null : target); return true; }
+                var property = FindProperty(type, name, flags);
+                var getter = property?.GetGetMethod(true);
+                if (getter != null)
+                {
+                    value = property.GetValue(getter.IsStatic ? null : target, null);
+                    return true;
+                }
+            }
+            value = null;
+            return false;
+        }
+
+        public static void Set(object target, string name, object value)
+        {
+            BindingFlags flags = MemberFlags(target);
+            for (Type type = TypeOf(target); type != null; type = type.BaseType)
+            {
+                var field = type.GetField(name, flags);
                 if (field != null) { field.SetValue(field.IsStatic ? null : target, value); return; }
-                var property = type.GetProperty(name, Any);
-                if (property != null && property.GetSetMethod(true) != null)
-                { property.SetValue(property.GetSetMethod(true).IsStatic ? null : target, value, null); return; }
+                var property = FindProperty(type, name, flags);
+                var setter = property?.GetSetMethod(true);
+                if (setter != null)
+                { property.SetValue(setter.IsStatic ? null : target, value, null); return; }
             }
             throw new MissingMemberException(TypeOf(target).Name, name);
         }
 
         public static object Call(object target, string name, params object[] args)
         {
+            BindingFlags flags = MemberFlags(target);
             for (Type type = TypeOf(target); type != null; type = type.BaseType)
-                foreach (var method in type.GetMethods(Any | BindingFlags.DeclaredOnly))
+                foreach (var method in type.GetMethods(flags))
                     if (method.Name == name && method.GetParameters().Length == (args?.Length ?? 0))
                         return method.Invoke(method.IsStatic ? null : target, args);
             throw new MissingMethodException(TypeOf(target).Name, name);
