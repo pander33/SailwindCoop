@@ -38,31 +38,28 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            string key = ResolveBundleKey(AvatarCatalog.CurrentSelection);
-            if (NpcAppearance.IsNpcKey(key))
+            string key = ResolveAvatarKey(AvatarCatalog.CurrentSelection);
+            if (_localAvatar.NpcLoco != null && _localAvatar.Body != null && NpcSkinLibrary.CanBuild)
             {
-                if (_localAvatar.NpcLoco != null && _localAvatar.Body != null && NpcSkinLibrary.CanBuild)
+                if (ResolveLocalPreview(key, out NpcAppearance resolved, out bool isLegacy,
+                        out string legacyKey, out uint tintId, out string sig))
                 {
-                    if (ResolveLocalPreview(key, out NpcAppearance resolved, out bool isLegacy,
-                            out string legacyKey, out uint tintId, out string sig))
+                    _localAvatarKey = key;
+                    if (string.Equals(_localAvatar.AppliedAvatarSignature, sig, System.StringComparison.Ordinal))
+                        return;
+                    if (TryApplyResolvedNpcInPlace(_localAvatar, resolved, isLegacy, legacyKey, tintId, sig))
                     {
-                        _localAvatarKey = key;
-                        if (string.Equals(_localAvatar.AppliedAvatarSignature, sig, System.StringComparison.Ordinal))
-                            return;
-                        if (TryApplyResolvedNpcInPlace(_localAvatar, resolved, isLegacy, legacyKey, tintId, sig))
-                        {
-                            Plugin.Logger.LogInfo("[PlayerSync] Restyled local third-person NPC avatar in place");
-                            return;
-                        }
+                        Plugin.Logger.LogInfo("[PlayerSync] Restyled local third-person NPC avatar in place");
+                        return;
                     }
                 }
-                else if (_localAvatar.NpcLoco == null && !NpcSkinLibrary.CanBuild && NpcAppearance.IsNpcKey(_localAvatarKey))
-                {
-                    // Fallback avatar is already waiting for an NPC template; remember the updated key
-                    // without tearing down and recreating the fallback on every slider change.
-                    _localAvatarKey = key;
-                    return;
-                }
+            }
+            else if (_localAvatar.NpcLoco == null && !NpcSkinLibrary.CanBuild)
+            {
+                // Fallback avatar is already waiting for an NPC template; remember the updated key
+                // without tearing down and recreating the fallback on every slider change.
+                _localAvatarKey = key;
+                return;
             }
 
             if (!string.Equals(_localAvatarKey, key, System.StringComparison.Ordinal))
@@ -169,7 +166,7 @@ namespace SailwindCoop.Sync
             bool newlyCreated = false;
             if (_localAvatar == null || _localAvatar.Go == null)
             {
-                string key = ResolveBundleKey(AvatarCatalog.CurrentSelection);
+                string key = ResolveAvatarKey(AvatarCatalog.CurrentSelection);
                 _localAvatar = CreateLocalAvatar(key);
                 if (_localAvatar == null || _localAvatar.Go == null) return;
                 newlyCreated = true;
@@ -195,14 +192,10 @@ namespace SailwindCoop.Sync
                 int visibleLayer = PickVisibleLayer();
                 if (a.Go.layer != visibleLayer)
                     SetLayerRecursive(root, visibleLayer);
-                a.Rig?.RestoreAnimPreRots();
                 if (!a.Go.activeSelf)
                     a.Go.SetActive(true);
             }
             _localAvatarVisible = true;
-
-            if (a.Head == null && a.PoseDriver != null && a.PoseDriver.Head != null)
-                a.Head = a.PoseDriver.Head;
 
             bool hasLocalAnim = false;
             float moveSpeed = sitting ? 0f : LocalDeckSpeed(out hasLocalAnim);
@@ -216,7 +209,6 @@ namespace SailwindCoop.Sync
             {
                 a.AnimMoving = true;
             }
-            a.AnimTargetSpeed = a.AnimMoving ? 3f : 0f;
             a.NpcTargetSpeedMps = a.AnimMoving ? Mathf.Clamp(moveSpeed, 0f, 6f) : 0f;
             a.AnimTargetCrouch = crouch ? 1f : 0f;
             a.AnimTargetTurn = Mathf.Abs(turnRate) < 15f ? 0f : Mathf.Clamp(turnRate / 180f, -1f, 1f);
@@ -277,39 +269,7 @@ namespace SailwindCoop.Sync
                 offset.LieUp = boat;
             }
 
-            if (justActivated)
-            {
-                a.AnimSpeed = a.Sitting ? 0f : a.AnimTargetSpeed;
-                a.AnimTurn = a.Sitting ? 0f : a.AnimTargetTurn;
-                a.AnimCrouch = a.Sitting ? 0f : a.AnimTargetCrouch;
-            }
-            ApplyAnimatorParams(a);
-            if (justActivated && a.Animator != null)
-                a.Animator.Update(0f);
-
-            ApplyLookPitch(a);
-            if (a.PoseDriver != null)
-            {
-                if (lying)
-                {
-                    a.PoseDriver.TargetPitch = 0f;
-                    a.PoseDriver.TargetYaw = 0f;
-                }
-                a.PoseDriver.TargetChartLean = 0f;
-                a.PoseDriver.TargetDrunk = lying ? 0f : a.Drunk;
-                a.PoseDriver.VoicePitch = 0f;
-                a.PoseDriver.VoiceRoll = 0f;
-                a.PoseDriver.VoiceYaw = 0f;
-            }
-
             ApplyVisualOffset(a);
-            if (a.SitDriver != null)
-            {
-                bool pureSit = a.Sitting && a.LeanMode == SitGeometry.LeanMode.None && !lying;
-                a.SitDriver.TargetSit = pureSit;
-                a.SitDriver.TargetLedge = pureSit && a.SittingLedge;
-                a.SitDriver.TargetLean = (a.Sitting && !lying) ? a.LeanMode : SitGeometry.LeanMode.None;
-            }
 
             if (a.NpcLoco != null)
             {
@@ -373,7 +333,7 @@ namespace SailwindCoop.Sync
                 a.Rig.EmoteActive = emoteTookHand;
             }
 
-            if (a.Head != null && !a.HeadDrivenByAnimator && !lying)
+            if (a.Head != null && !a.SkeletalHead && !lying)
             {
                 Quaternion localHead = Quaternion.Inverse(root.rotation) * lookWorldRot;
                 a.Head.localRotation = localHead;

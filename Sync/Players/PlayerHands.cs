@@ -160,9 +160,8 @@ namespace SailwindCoop.Sync
     }
 
     /// <summary>
-    /// Двухкостный IK рук удалённого аватара. Вызывается из LateUpdate после того, как Animator
-    /// или процедурная походка выставили кости в этом кадре: оба пути каждый кадр пишут плечо и
-    /// локоть заново, поэтому поворот от IK не накапливается.
+    /// Двухкостный IK рук аватара. Вызывается из LateUpdate после того, как процедурная походка
+    /// выставила кости в этом кадре (плечо и локоть сбрасываются каждый кадр, поэтому поворот от IK не накапливается).
     /// </summary>
     internal sealed class AvatarArmIk
     {
@@ -214,11 +213,11 @@ namespace SailwindCoop.Sync
         /// Находит кости рук; null, если у модели нет ни одной целой руки. Не бросает: сбой здесь
         /// не должен ломать создание аватара, которое повторяется на каждый входящий PlayerState.
         /// </summary>
-        public static AvatarArmIk TryCreate(Transform root, Transform model, Animator animator)
+        public static AvatarArmIk TryCreate(Transform root, Transform model)
         {
             try
             {
-                AvatarArmIk ik = Create(root, model, animator);
+                AvatarArmIk ik = Create(root, model);
                 if (ik == null) return null;
                 Capture(ik._right);
                 Capture(ik._left);
@@ -238,21 +237,11 @@ namespace SailwindCoop.Sync
             arm.LowerBind = arm.Lower.localRotation;
         }
 
-        private static AvatarArmIk Create(Transform root, Transform model, Animator animator)
+        private static AvatarArmIk Create(Transform root, Transform model)
         {
             var ik = new AvatarArmIk(root, model);
-            bool human = animator != null && animator.isHuman;
-            if (human)
-            {
-                ik._right.Upper = animator.GetBoneTransform(HumanBodyBones.RightUpperArm);
-                ik._right.Lower = animator.GetBoneTransform(HumanBodyBones.RightLowerArm);
-                ik._right.Hand = animator.GetBoneTransform(HumanBodyBones.RightHand);
-                ik._left.Upper = animator.GetBoneTransform(HumanBodyBones.LeftUpperArm);
-                ik._left.Lower = animator.GetBoneTransform(HumanBodyBones.LeftLowerArm);
-                ik._left.Hand = animator.GetBoneTransform(HumanBodyBones.LeftHand);
-            }
-            if (!ik._right.Usable) FindByName(model, ik._right, "R", "Right");
-            if (!ik._left.Usable) FindByName(model, ik._left, "L", "Left");
+            FindByName(model, ik._right, "R", "Right");
+            FindByName(model, ik._left, "L", "Left");
             return ik._right.Usable || ik._left.Usable ? ik : null;
         }
 

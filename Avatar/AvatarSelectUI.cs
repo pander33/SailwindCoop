@@ -9,7 +9,7 @@ namespace SailwindCoop.Avatar
     /// Full 2-column IMGUI Character Studio and Avatar Selector.
     /// Left column renders a live 3D rotating NPC preview (via NpcPreviewStudio) with turntable & framing controls.
     /// Right column provides modular Body/Head, Clothes/Gear, whole-body & per-part RGB/Palette Colors,
-    /// saved Outfits (outfits.txt), and AssetBundle / captured World NPC lists.
+    /// saved Outfits (outfits.txt), and captured World NPC lists.
     /// All state displayed on screen is snapshotted once per EventType.Layout so Repaint always matches Layout.
     /// </summary>
     public sealed class AvatarSelectUI : IDisposable
@@ -28,7 +28,7 @@ namespace SailwindCoop.Avatar
 
         private const int TabCustomize = 0;
         private const int TabOutfits = 1;
-        private const int TabBundles = 2;
+        private const int TabWorldNpcs = 2;
 
         private const int SubBody = 0;
         private const int SubGear = 1;
@@ -88,13 +88,11 @@ namespace SailwindCoop.Avatar
         private bool _viewCanBuild;
         private bool _viewIsAuto;
         private bool _viewIsCustom;
-        private bool _viewIsBundle;
         private bool _viewIsLegacyNpc;
         private string _viewCurrentSelection = "";
         private string _viewCurrentLabel = "";
         private NpcPreviewStudio.FramingMode _viewFraming;
         private bool _viewHasStudioTex;
-        private string _viewBundleMissingNote = "";
 
         private NpcAppearance _viewDisplayApp = NpcAppearance.Default();
         private bool _viewEffectiveFemale;
@@ -118,7 +116,6 @@ namespace SailwindCoop.Avatar
 
         private bool _viewOutfitsLoadFailed;
         private AvatarOutfitStore.OutfitEntry[] _viewOutfits = new AvatarOutfitStore.OutfitEntry[0];
-        private AvatarCatalog.Entry[] _viewBundles = new AvatarCatalog.Entry[0];
         private AvatarCatalog.Entry[] _viewWorldNpcs = new AvatarCatalog.Entry[0];
         private string _viewStatus = "";
 
@@ -142,18 +139,11 @@ namespace SailwindCoop.Avatar
         private GUIStyle _primaryButtonStyle;
         private GUIStyle _dangerButtonStyle;
         private GUIStyle _smallButtonStyle;
-        private GUIStyle _ghostButtonStyle;
         private GUIStyle _tabStyle;
         private GUIStyle _tabOnStyle;
         private GUIStyle _fieldStyle;
         private GUIStyle _stepValueStyle;
         private GUIStyle _swatchStyle;
-        private GUIStyle _swatchSelectedStyle;
-
-        public AvatarSelectUI(string currentSelection)
-            : this(currentSelection, null, null)
-        {
-        }
 
         public AvatarSelectUI(string currentSelection, PreviewResolver previewResolver, Action onBack = null)
         {
@@ -172,6 +162,7 @@ namespace SailwindCoop.Avatar
             SyncDraftFromSelection(AvatarCatalog.CurrentSelection, force: true);
             Visible = true;
             _isTypingText = false;
+            TickLate(Time.unscaledTime);
         }
 
         public void Close()
@@ -212,8 +203,8 @@ namespace SailwindCoop.Avatar
             if (!NpcSkinLibrary.CanBuild)
                 NpcSkinLibrary.Scan(force: false);
 
-            string sel = AvatarCatalog.CurrentSelection;
-            if (!NpcSkinLibrary.CanBuild || !NpcAppearance.IsNpcKey(sel))
+            string sel = NpcAppearance.NormalizeNpcSelection(AvatarCatalog.CurrentSelection);
+            if (!NpcSkinLibrary.CanBuild)
             {
                 if (_studio.IsActive) _studio.Close();
                 return;
@@ -225,7 +216,15 @@ namespace SailwindCoop.Avatar
                 bool shown = isLegacy
                     ? _studio.ShowLegacyKey(legacyKey, tintId, sig)
                     : _studio.ShowAppearance(resolved, sig);
+                if (!shown && isLegacy && NpcSkinLibrary.CanBuild)
+                {
+                    ulong fbSeed = NpcAppearance.ComputeIdentitySeed("", legacyKey);
+                    shown = _studio.ShowAppearance(
+                        NpcAppearance.FromSeed(fbSeed),
+                        "fallback:" + fbSeed.ToString("x16", CultureInfo.InvariantCulture));
+                }
                 if (shown) _studio.RenderNow(unscaledTime);
+                else if (_studio.IsActive) _studio.Close();
             }
             else if (_studio.IsActive)
             {
@@ -290,15 +289,13 @@ namespace SailwindCoop.Avatar
 
         private void Snapshot()
         {
-            string sel = AvatarCatalog.CurrentSelection;
+            string sel = NpcAppearance.NormalizeNpcSelection(AvatarCatalog.CurrentSelection);
             _viewCurrentSelection = sel;
             _viewCurrentLabel = AvatarCatalog.DisplayNameFor(sel);
             _viewCanBuild = NpcSkinLibrary.CanBuild;
             _viewIsAuto = NpcAppearance.IsAutoKey(sel, out _, out _);
             _viewIsCustom = NpcAppearance.IsCustomKey(sel);
             _viewIsLegacyNpc = !_viewIsAuto && !_viewIsCustom && NpcAppearance.IsNpcKey(sel);
-            _viewIsBundle = !NpcAppearance.IsNpcKey(sel);
-            _viewBundleMissingNote = (_viewIsBundle && !AvatarCatalog.IsAvailable(sel)) ? "(bundle file not found)" : "";
 
             SyncDraftFromSelection(sel, force: false);
 
@@ -316,7 +313,7 @@ namespace SailwindCoop.Avatar
             _viewMainTab = _mainTab;
             _viewSubTab = _subTab;
             _viewFraming = _studio.Framing;
-            _viewHasStudioTex = _viewCanBuild && !_viewIsBundle && _studio.IsActive && _studio.Texture != null;
+            _viewHasStudioTex = _viewCanBuild && _studio.IsActive && _studio.Texture != null;
 
             _viewHasFemaleRig = !_viewCanBuild || (NpcSkinLibrary.GetGroupCount("Female_03_Torso") > 0 &&
                                                    NpcSkinLibrary.GetGroupCount("Female_Head_All_Elements") > 0);
@@ -347,16 +344,11 @@ namespace SailwindCoop.Avatar
             _viewOutfitsLoadFailed = AvatarCatalog.Outfits.LoadFailed;
             _viewOutfits = AvatarCatalog.Outfits.Outfits.ToArray();
 
-            var bundles = new List<AvatarCatalog.Entry>();
-            var npcs = new List<AvatarCatalog.Entry>();
             var entries = AvatarCatalog.Entries;
+            var npcs = new AvatarCatalog.Entry[entries.Count];
             for (int i = 0; i < entries.Count; i++)
-            {
-                if (entries[i].IsNpc) npcs.Add(entries[i]);
-                else bundles.Add(entries[i]);
-            }
-            _viewBundles = bundles.ToArray();
-            _viewWorldNpcs = npcs.ToArray();
+                npcs[i] = entries[i];
+            _viewWorldNpcs = npcs;
 
             _viewStatus = Time.unscaledTime <= _statusUntil ? _statusMessage : "";
         }
@@ -462,19 +454,6 @@ namespace SailwindCoop.Avatar
                     GUI.DrawTexture(vpRect, _studio.Texture, ScaleMode.ScaleToFit, false);
                 }
             }
-            else if (_viewIsBundle)
-            {
-                GUILayout.FlexibleSpace();
-                GUILayout.Label("AssetBundle Active", _captionStyle);
-                GUILayout.Space(4f);
-                GUILayout.Label(_viewCurrentSelection, _textStyle);
-                if (_viewBundleMissingNote.Length > 0)
-                    GUILayout.Label(_viewBundleMissingNote, _warnStyle);
-                GUILayout.Space(6f);
-                GUILayout.Label("Custom .bundle prefabs render directly in multiplayer.", _mutedStyle);
-                GUILayout.Label("Click Auto Sailor or Customize to edit a modular NPC look.", _mutedStyle);
-                GUILayout.FlexibleSpace();
-            }
             else
             {
                 GUILayout.FlexibleSpace();
@@ -579,8 +558,8 @@ namespace SailwindCoop.Avatar
                 _mainTab = TabCustomize;
             if (GUILayout.Button("Outfits (" + _viewOutfits.Length + ")", _viewMainTab == TabOutfits ? _tabOnStyle : _tabStyle, GUILayout.Height(28f)))
                 _mainTab = TabOutfits;
-            if (GUILayout.Button("Bundles & NPCs", _viewMainTab == TabBundles ? _tabOnStyle : _tabStyle, GUILayout.Height(28f)))
-                _mainTab = TabBundles;
+            if (GUILayout.Button("World NPCs (" + _viewWorldNpcs.Length + ")", _viewMainTab == TabWorldNpcs ? _tabOnStyle : _tabStyle, GUILayout.Height(28f)))
+                _mainTab = TabWorldNpcs;
             GUILayout.EndHorizontal();
             GUILayout.Space(6f);
 
@@ -590,7 +569,7 @@ namespace SailwindCoop.Avatar
             else if (_viewMainTab == TabOutfits)
                 DrawOutfitsTab();
             else
-                DrawBundlesTab();
+                DrawWorldNpcsTab();
             GUILayout.EndVertical();
 
             GUILayout.EndVertical();
@@ -901,7 +880,7 @@ namespace SailwindCoop.Avatar
                 if (tex != null)
                     GUI.DrawTexture(new Rect(r.x + 1f, r.y + 1f, r.width - 2f, r.height - 2f), tex, ScaleMode.StretchToFill);
             }
-            if (GUI.Button(r, sw.Selected ? "\u2713" : "", sw.Selected ? _swatchSelectedStyle : _swatchStyle))
+            if (GUI.Button(r, sw.Selected ? "\u2713" : "", _swatchStyle))
             {
                 SetEditedColor(sw.Color, oneBasedPaletteIndex, immediate: true);
                 _hexSyncTag = "";
@@ -959,7 +938,7 @@ namespace SailwindCoop.Avatar
                 for (int i = 0; i < _viewOutfits.Length; i++)
                 {
                     AvatarOutfitStore.OutfitEntry entry = _viewOutfits[i];
-                    bool active = string.Equals(entry.Key, _viewCurrentSelection, StringComparison.Ordinal);
+                    bool active = string.Equals(entry.Key, _viewCurrentSelection, StringComparison.OrdinalIgnoreCase);
                     GUILayout.BeginHorizontal();
                     GUILayout.Label((active ? "\u2713 " : "") + entry.Name, _textStyle, GUILayout.ExpandWidth(true));
                     if (GUILayout.Button("Wear", active ? _tabOnStyle : _buttonStyle, GUILayout.Width(64f), GUILayout.Height(24f)))
@@ -989,10 +968,10 @@ namespace SailwindCoop.Avatar
             GUILayout.EndScrollView();
         }
 
-        private void DrawBundlesTab()
+        private void DrawWorldNpcsTab()
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label("AssetBundles come from the mod folder; NPC skins come from nearby islands.", _mutedStyle);
+            GUILayout.Label("NPC appearances captured from loaded ports and nearby islands.", _mutedStyle);
             if (GUILayout.Button("Refresh", _smallButtonStyle, GUILayout.Width(74f), GUILayout.Height(24f)))
             {
                 AvatarCatalog.Scan();
@@ -1001,26 +980,8 @@ namespace SailwindCoop.Avatar
             GUILayout.EndHorizontal();
             GUILayout.Space(4f);
 
-            _tabScrolls[TabBundles] = GUILayout.BeginScrollView(_tabScrolls[TabBundles], GUILayout.ExpandHeight(true));
+            _tabScrolls[TabWorldNpcs] = GUILayout.BeginScrollView(_tabScrolls[TabWorldNpcs], GUILayout.ExpandHeight(true));
 
-            GUILayout.Label("ASSET BUNDLES", _captionStyle);
-            for (int i = 0; i < _viewBundles.Length; i++)
-            {
-                AvatarCatalog.Entry e = _viewBundles[i];
-                bool selected = string.Equals(e.FileName, _viewCurrentSelection, StringComparison.OrdinalIgnoreCase);
-                GUILayout.BeginHorizontal();
-                GUILayout.Label((e.Exists ? "\u25cf " : "\u25cb ") + e.DisplayName + (e.Exists ? "" : " (missing)"),
-                    e.Exists ? _textStyle : _mutedStyle, GUILayout.ExpandWidth(true));
-                if (e.Exists && GUILayout.Button(selected ? "Selected" : "Select",
-                    selected ? _tabOnStyle : _buttonStyle, GUILayout.Width(84f), GUILayout.Height(24f)))
-                {
-                    AvatarCatalog.SetSelection(e.FileName, immediateBroadcast: true, Time.unscaledTime);
-                }
-                GUILayout.EndHorizontal();
-                GUILayout.Space(2f);
-            }
-
-            GUILayout.Space(8f);
             GUILayout.Label("CAPTURED WORLD NPCS (" + _viewWorldNpcs.Length + ")", _captionStyle);
             if (_viewWorldNpcs.Length == 0)
             {
@@ -1031,16 +992,16 @@ namespace SailwindCoop.Avatar
                 for (int i = 0; i < _viewWorldNpcs.Length; i++)
                 {
                     AvatarCatalog.Entry e = _viewWorldNpcs[i];
-                    bool selected = string.Equals(e.FileName, _viewCurrentSelection, StringComparison.OrdinalIgnoreCase);
+                    bool selected = string.Equals(e.Key, _viewCurrentSelection, StringComparison.OrdinalIgnoreCase);
                     GUILayout.BeginHorizontal();
                     GUILayout.Label((selected ? "\u2713 " : "") + e.DisplayName, _textStyle, GUILayout.ExpandWidth(true));
                     if (GUILayout.Button("Use NPC", selected ? _tabOnStyle : _smallButtonStyle, GUILayout.Width(72f), GUILayout.Height(24f)))
                     {
-                        AvatarCatalog.SetSelection(e.FileName, immediateBroadcast: true, Time.unscaledTime);
+                        AvatarCatalog.SetSelection(e.Key, immediateBroadcast: true, Time.unscaledTime);
                     }
                     if (GUILayout.Button("Customize", _smallButtonStyle, GUILayout.Width(84f), GUILayout.Height(24f)))
                     {
-                        if (NpcSkinLibrary.TryExtractAppearance(e.FileName, out NpcAppearance extracted))
+                        if (NpcSkinLibrary.TryExtractAppearance(e.Key, out NpcAppearance extracted))
                         {
                             ApplyDraft(extracted, immediate: true);
                             _mainTab = TabCustomize;
@@ -1116,7 +1077,13 @@ namespace SailwindCoop.Avatar
         private string BuildSaveableCurrentKey()
         {
             if (_viewIsCustom) return _draft.ToCustomKey();
-            if (_viewIsLegacyNpc) return _viewCurrentSelection;
+            if (_viewIsLegacyNpc)
+            {
+                if (NpcSkinLibrary.CanBuild && NpcSkinLibrary.TryExtractAppearance(_viewCurrentSelection, out NpcAppearance extracted))
+                    return extracted.ToCustomKey();
+                if (NpcAppearance.IsLegacyNpcKey(_viewCurrentSelection))
+                    return _viewCurrentSelection;
+            }
             return _viewDisplayApp.ToCustomKey();
         }
 
@@ -1137,12 +1104,11 @@ namespace SailwindCoop.Avatar
             tintId = 0;
             sig = "";
 
-            string clean = NpcAppearance.SanitizeSelection(selection);
-            if (!NpcAppearance.IsNpcKey(clean)) return false;
+            string clean = NpcAppearance.NormalizeNpcSelection(selection);
 
             if (NpcAppearance.IsAutoKey(clean, out ulong seed, out bool hasSeed))
             {
-                ulong effective = hasSeed ? seed : NpcAppearance.ComputeIdentitySeed("", "Player");
+                ulong effective = hasSeed ? seed : NpcAppearance.DefaultUnseededAutoSeed;
                 resolved = NpcAppearance.FromSeed(effective);
                 sig = "auto:" + effective.ToString("x16", CultureInfo.InvariantCulture);
                 return true;
@@ -1176,8 +1142,11 @@ namespace SailwindCoop.Avatar
                 _draft = parsed;
             else if (NpcSkinLibrary.TryExtractAppearance(s, out NpcAppearance extracted))
                 _draft = extracted;
+            else if (ResolveSelectionForStudio(s, out NpcAppearance resolved, out bool isLegacy, out string legacyKey, out _, out _) &&
+                     !isLegacy && resolved != null)
+                _draft = resolved.Clone();
             else if (NpcAppearance.IsAutoKey(s, out ulong seed, out bool hasSeed))
-                _draft = NpcAppearance.FromSeed(hasSeed ? seed : NpcAppearance.ComputeIdentitySeed("", "Player"));
+                _draft = NpcAppearance.FromSeed(hasSeed ? seed : NpcAppearance.DefaultUnseededAutoSeed);
             else if (force)
                 _draft = NpcAppearance.Default();
         }
@@ -1334,14 +1303,13 @@ namespace SailwindCoop.Avatar
                 active = { background = redHover, textColor = Color.white },
             };
             _smallButtonStyle = new GUIStyle(_buttonStyle) { fontSize = 11 };
-            _ghostButtonStyle = new GUIStyle(_buttonStyle)
+            _tabStyle = new GUIStyle(_buttonStyle)
             {
                 fontSize = 11,
                 normal = { background = ghost, textColor = sand },
                 hover = { background = warm, textColor = cream },
                 active = { background = warm, textColor = cream },
             };
-            _tabStyle = new GUIStyle(_ghostButtonStyle);
             _tabOnStyle = new GUIStyle(_primaryButtonStyle) { fontSize = 11 };
             _fieldStyle = new GUIStyle(GUI.skin.textField)
             {
@@ -1363,10 +1331,6 @@ namespace SailwindCoop.Avatar
                 alignment = TextAnchor.MiddleCenter,
                 fontSize = 11,
                 fontStyle = FontStyle.Bold,
-                normal = { background = transparent, textColor = Color.white },
-            };
-            _swatchSelectedStyle = new GUIStyle(_swatchStyle)
-            {
                 normal = { background = transparent, textColor = Color.white },
             };
         }

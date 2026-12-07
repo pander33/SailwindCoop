@@ -262,15 +262,16 @@ Best current practice: use one main boat for normal co-op sailing, and test ding
 ## Avatars And Skins
 
 - Open **Co-op -> Settings -> General -> Avatar** (or **F8 -> Settings -> Avatar**) to launch the
-  live 3D Character Studio (`Customize`, `Outfits`, and `Bundles & NPCs`).
+  live 3D Character Studio (`Customize`, `Outfits`, and `World NPCs`).
 - By default (`npc:auto`), Sailwind Co-op builds modular NPC sailors from the game's own Synty
-  character parts — no `avatar.bundle` is required. Players with colliding default looks are
-  automatically differentiated, while custom outfits (`npc:custom|...`) stay exact so a crew can
-  wear matching uniforms.
+  character parts, so every player sees the exact same crew appearances without external asset
+  files. Players with colliding default looks are automatically differentiated, while custom outfits
+  (`npc:custom|...`) stay exact so a crew can wear matching uniforms.
 - Customize 17 body, hair and clothing slots plus whole-body and per-part colors, and save/load
   presets in `BepInEx/config/SailwindCoop/outfits.txt`.
-- Custom Unity `avatar.bundle` models remain supported if placed next to `SailwindCoop.dll`.
-- Skin and color changes update live on other players in place during a session.
+- Skin and color changes update live on other players in place during a session. If the game's
+  shared NPC template has not loaded yet, players temporarily appear as a simple capsule proxy until
+  the template is captured.
 
 ### Gestures, Sitting, And Deck Atmosphere
 
@@ -357,8 +358,6 @@ on the part of the table you are looking at.
   itself, and `UI.DiceViewKey` changes the key.
 - Players who do not sit down see the table, the rolls and the score like everyone else.
 - If the table looks wrong, turn off `Dice.LitMaterials` in the config file.
-
-If a selected NPC skin is not available on the other machine yet, the remote player may temporarily appear with the default avatar until the skin can be built.
 
 ## Saving And Guest Progress
 

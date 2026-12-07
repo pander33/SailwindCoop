@@ -907,7 +907,20 @@ namespace SailwindCoop.Avatar
         }
 
         public static bool IsLegacyNpcKey(string selection)
-            => IsNpcKey(selection) && !IsCustomKey(selection) && !IsAutoKey(selection, out _, out _);
+        {
+            if (!IsNpcKey(selection) || IsCustomKey(selection) || IsAutoKey(selection, out _, out _))
+                return false;
+            string body = selection.Substring(KeyPrefix.Length);
+            int sep = body.IndexOf('|');
+            if (sep < 0) return false;
+            for (int i = sep + 1; i < body.Length; i++)
+            {
+                char ch = body[i];
+                if (ch != ',' && !char.IsWhiteSpace(ch))
+                    return true;
+            }
+            return false;
+        }
 
         public static bool TryParseCustomKey(string selection, out NpcAppearance appearance)
         {
@@ -929,9 +942,23 @@ namespace SailwindCoop.Avatar
             }
             string trimmed = sb.ToString().Trim();
             if (trimmed.Length == 0) return "";
-            if (trimmed.Length > MaxAvatarKeyChars) return AutoKey;
+            if (trimmed.Length > MaxAvatarKeyChars) return IsNpcKey(trimmed) ? AutoKey : "";
             return trimmed;
         }
+
+        /// <summary>
+        /// Sanitizes a local or wire avatar key and migrates any empty, malformed, or legacy
+        /// non-NPC value (such as old <c>avatar.bundle</c> selections) to <see cref="AutoKey"/>.
+        /// </summary>
+        public static string NormalizeNpcSelection(string raw)
+        {
+            string clean = SanitizeSelection(raw);
+            if (IsAutoKey(clean, out _, out _) || IsCustomKey(clean) || IsLegacyNpcKey(clean))
+                return clean;
+            return AutoKey;
+        }
+
+        public static ulong DefaultUnseededAutoSeed => ComputeIdentitySeed("", "Player");
 
         // ---- Identity seeding & peer collision resolution -------------------------------------------
 
@@ -1044,21 +1071,21 @@ namespace SailwindCoop.Avatar
             out uint legacyCollisionTintId,
             out string signature)
         {
-            string key = SanitizeSelection(targetKey);
-            if (string.IsNullOrEmpty(key)) key = AutoKey;
+            string key = NormalizeNpcSelection(targetKey);
 
             if (IsAutoKey(key, out ulong seed, out bool hasExplicitSeed))
             {
-                if (!hasExplicitSeed) seed = ComputeIdentitySeed("", "");
+                if (!hasExplicitSeed) seed = DefaultUnseededAutoSeed;
                 bool collides = false;
                 if (sessionPeers != null && targetNetId != 0)
                 {
                     foreach (var kv in sessionPeers)
                     {
                         if (kv.Key == 0 || kv.Key >= targetNetId) continue;
-                        if (IsAutoKey(kv.Value, out ulong otherSeed, out bool otherExplicit))
+                        string otherKey = NormalizeNpcSelection(kv.Value);
+                        if (IsAutoKey(otherKey, out ulong otherSeed, out bool otherExplicit))
                         {
-                            if (!otherExplicit) otherSeed = ComputeIdentitySeed("", "");
+                            if (!otherExplicit) otherSeed = DefaultUnseededAutoSeed;
                             if (otherSeed == seed) { collides = true; break; }
                         }
                     }
@@ -1088,7 +1115,7 @@ namespace SailwindCoop.Avatar
                 foreach (var kv in sessionPeers)
                 {
                     if (kv.Key == 0 || kv.Key >= targetNetId) continue;
-                    string other = SanitizeSelection(kv.Value);
+                    string other = NormalizeNpcSelection(kv.Value);
                     if (IsLegacyNpcKey(other) && string.Equals(other, key, StringComparison.OrdinalIgnoreCase))
                     {
                         legacyCollisionTintId = targetNetId;

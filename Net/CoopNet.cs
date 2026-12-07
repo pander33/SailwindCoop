@@ -20,7 +20,7 @@ namespace SailwindCoop.Net
         public string PlayerName = "";
         public string PlayerGuid = "";
         public string ModVersion = "";
-        public string SelectedAvatar = ""; // avatar bundle file name chosen by this player
+        public string SelectedAvatar = ""; // NPC appearance wire key chosen by this player
         public string VoiceKey = "";
         public ModFeatures ModFeatures;
         public MemberJoinState JoinState = MemberJoinState.Handshaking;
@@ -1032,7 +1032,10 @@ namespace SailwindCoop.Net
             session.PlayerGuid = hello.PlayerGuid;
             session.ModVersion = ModVersions.Clean(hello.ModVersion);
             session.PlayerName = string.IsNullOrEmpty(hello.PlayerName) ? ("Player" + assigned) : hello.PlayerName;
-            session.SelectedAvatar = SanitizeAvatar(hello.SelectedAvatar);
+            string helloAvatar = SanitizeAvatar(hello.SelectedAvatar);
+            if (SailwindCoop.Avatar.NpcAppearance.IsAutoKey(helloAvatar, out _, out bool helloHasSeed) && !helloHasSeed)
+                helloAvatar = SailwindCoop.Avatar.NpcAppearance.FormatAutoWireKey(hello.PlayerGuid, session.PlayerName);
+            session.SelectedAvatar = helloAvatar;
             session.VoiceKey = DeriveSessionVoiceKey(assigned, session.PlayerGuid);
             session.JoinState = MemberJoinState.Queued;
             _playerNames[assigned] = session.PlayerName;
@@ -1091,9 +1094,8 @@ namespace SailwindCoop.Net
 
         /// <summary>
         /// Host: the other half of <see cref="SendKnownAvatarsTo"/> — tell the clients already in
-        /// the session which avatar the newly accepted client chose. Hello reaches only the host,
-        /// so without this an earlier guest never learns the newcomer's choice and builds the
-        /// default avatar (a primitive when avatar.bundle is absent).
+        /// the session which avatar appearance the newly accepted client chose. Hello reaches only
+        /// the host, so without this an earlier guest never learns the newcomer's choice.
         /// </summary>
         private void AnnounceAvatarToOthers(PeerSession session)
         {
@@ -1362,12 +1364,12 @@ namespace SailwindCoop.Net
         // Avatar change (both sides)
         // -----------------------------------------------------------------
 
-        /// <summary>Called by the client to tell the host (and other clients) the local player
-        /// switched avatar bundle. The host rebroadcasts to everyone except the originator.</summary>
+        /// <summary>Called by the client or host to announce that the local player switched
+        /// avatar appearance. The host rebroadcasts to everyone except the originator.</summary>
         public void SendAvatarChange(string bundleFile)
         {
             if (string.IsNullOrWhiteSpace(bundleFile)) return;
-            string wire = bundleFile.Trim();
+            string wire = SanitizeAvatar(bundleFile);
             if (SailwindCoop.Avatar.NpcAppearance.IsAutoKey(wire, out _, out bool hasSeed) && !hasSeed)
                 wire = SailwindCoop.Avatar.NpcAppearance.FormatAutoWireKey(PlayerGuid, PlayerName);
             wire = SanitizeAvatar(wire);
@@ -1387,6 +1389,8 @@ namespace SailwindCoop.Net
                 if (!_sessions.TryGetValue(peer.Id, out var s) || !s.HandshakeDone ||
                     s.PlayerNetId == 0 || msg.NetId != s.PlayerNetId)
                     return;
+                if (SailwindCoop.Avatar.NpcAppearance.IsAutoKey(msg.BundleFile, out _, out bool hasSeed) && !hasSeed)
+                    msg.BundleFile = SailwindCoop.Avatar.NpcAppearance.FormatAutoWireKey(s.PlayerGuid, s.PlayerName);
                 s.SelectedAvatar = msg.BundleFile ?? "";
                 RelayExcept(msg, peer, DeliveryMethod.ReliableOrdered);
             }
@@ -1402,7 +1406,7 @@ namespace SailwindCoop.Net
 
         private static string SanitizeAvatar(string raw)
         {
-            return SailwindCoop.Avatar.NpcAppearance.SanitizeSelection(raw);
+            return SailwindCoop.Avatar.NpcAppearance.NormalizeNpcSelection(raw);
         }
 
         // -----------------------------------------------------------------

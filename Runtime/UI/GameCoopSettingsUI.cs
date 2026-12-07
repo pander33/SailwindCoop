@@ -605,6 +605,11 @@ namespace SailwindCoop.Runtime
         private void OnPlayerNamePressed()
         {
             CoopKeybinds.CancelCapture(KeyCaptureSource.GameMenu, playSound: false);
+            if (_coop.Net.Role != Role.None)
+            {
+                _typingName = false;
+                return;
+            }
             if (_typingName)
             {
                 CommitNameDraft();
@@ -745,6 +750,7 @@ namespace SailwindCoop.Runtime
         private void CommitNameDraft()
         {
             _typingName = false;
+            if (_coop.Net.Role != Role.None) return;
             _window.SetPlayerName(_nameDraft);
         }
 
@@ -806,6 +812,10 @@ namespace SailwindCoop.Runtime
 
         private void RefreshGeneral()
         {
+            bool canEditName = _coop.Net.Role == Role.None;
+            if (!canEditName && _typingName)
+                _typingName = false;
+
             string playerName = _window.PlayerNameField ?? Plugin.Cfg.PlayerName.Value ?? "Player";
             if (_typingName)
             {
@@ -814,7 +824,7 @@ namespace SailwindCoop.Runtime
             }
             else
             {
-                SetButton(_nameBtn, _nameText, Clip(playerName, 20), _baseButtonColor, true);
+                SetButton(_nameBtn, _nameText, Clip(playerName, 20), _baseButtonColor, canEditName);
             }
 
             SetButton(_avatarBtn, _avatarText, Clip(AvatarCatalog.DisplayNameFor(AvatarCatalog.CurrentSelection), 20), _baseButtonColor, true);

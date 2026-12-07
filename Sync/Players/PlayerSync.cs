@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.IO;
 using System.Reflection;
 using SailwindCoop.Avatar;
 using SailwindCoop.Net;
@@ -22,8 +21,6 @@ namespace SailwindCoop.Sync
             public GameObject Go;
             public Transform Body;
             public Transform Head;
-            public Animator Animator;
-            public AvatarPoseDriver PoseDriver;
             public readonly List<PoseSegment> Poses = new List<PoseSegment>();
             public readonly SupportHistory<PlayerPoseSample> History = new SupportHistory<PlayerPoseSample>(m => m.Tick,
                 (a, b) => a.Frame == b.Frame && (a.Frame != CoordFrame.Boat || a.BoatIndex == b.BoatIndex));
@@ -35,11 +32,7 @@ namespace SailwindCoop.Sync
             public int PlaybackFrame = -1;
             public double PlaybackTick;
             public Quaternion HeadWorldRot = Quaternion.identity;
-            public bool HeadDrivenByAnimator;
-            public float AnimSpeed;
-            public float AnimTurn;
-            public float AnimCrouch;
-            public float AnimTargetSpeed;
+            public bool SkeletalHead;
             public float NpcTargetSpeedMps;
             public float AnimTargetTurn;
             public float AnimTargetCrouch;
@@ -53,18 +46,11 @@ namespace SailwindCoop.Sync
             public long LastPoseTick;
             public bool WaitingForFirstPose;
             public bool HasAnimSnapshot;
-            public bool HasSpeedParam;
-            public bool HasTurnParam;
-            public bool HasCrouchFloatParam;
-            public bool HasCrouchBoolParam;
-            public bool HasIsCrouchingParam;
             public float VisualOffsetY;
             public NpcLocomotionDriver NpcLoco;   // procedural gait for NPC-skin avatars (no Animator)
             public bool NpcFitPending;            // one-time feet-on-deck fit awaiting valid bounds
             public AvatarRigDriver Rig;           // owns the arm IK; null on the primitive fallback
             public string AppliedAvatarSignature; // resolved NPC signature currently rendered (for in-place restyle & collision refresh)
-            public bool AppliedNpcFemale;
-            public bool AppliedNpcLegacy;
             public byte Hands;                    // PlayerStateMsg.HandRight / HandLeft / Lying / Sitting, StepSignal bits
             public readonly AvatarStepAudio Steps = new AvatarStepAudio();
             public readonly AvatarActionAudio ActionAudio = new AvatarActionAudio();
@@ -87,7 +73,6 @@ namespace SailwindCoop.Sync
             public float Drunk;
             public readonly AvatarBodyEffects BodyEffects = new AvatarBodyEffects();
             public VoiceAvatarVisuals.VoiceVisualState VoiceVisual;
-            public AvatarSitDriver SitDriver;
             public Vector3 LastSampleVel;
             public float CheersAt = -99f;
             public Vector3 PlacedZeroLocal;
@@ -137,13 +122,10 @@ namespace SailwindCoop.Sync
         }
         private readonly CoopNet _net;
         private readonly Dictionary<uint, RemoteAvatar> _remotes = new Dictionary<uint, RemoteAvatar>();
-        // Per-file bundle cache so two players can use different avatar*.bundle at the same time.
-        private readonly Dictionary<string, AssetBundle> _bundleCache = new Dictionary<string, AssetBundle>();
-        private readonly Dictionary<string, GameObject> _prefabCache = new Dictionary<string, GameObject>();
-        // netId -> bundle file name the remote player chose (default = avatar.bundle).
+        // netId -> NPC appearance wire key the remote player chose (default = npc:auto).
         private readonly Dictionary<uint, string> _remoteAvatarFile = new Dictionary<uint, string>();
         // netId -> next retry time (realtime) for players whose NPC skin could not be built yet
-        // (no template captured) and who are temporarily shown with the fallback bundle avatar.
+        // (no template captured) and who are temporarily shown with the primitive fallback avatar.
         private readonly Dictionary<uint, float> _npcRetryAt = new Dictionary<uint, float>();
         private const float NpcRetrySec = 5f;
         private struct CachedVoiceOrigin
@@ -227,10 +209,6 @@ namespace SailwindCoop.Sync
         private Vector3 _filterSubjectRealPos;
         private float _filterNow;
         private static readonly RaycastHit[] _surfaceHits = new RaycastHit[128];
-        private static readonly int AnimSpeedHash = Animator.StringToHash("Speed");
-        private static readonly int AnimTurnHash = Animator.StringToHash("Turn");
-        private static readonly int AnimCrouchHash = Animator.StringToHash("Crouch");
-        private static readonly int AnimIsCrouchingHash = Animator.StringToHash("IsCrouching");
         private static readonly HarmonyLib.AccessTools.FieldRef<PlayerCrouching, bool> RefCrouching = InitCrouchingRef();
         private static readonly FieldInfo CrouchingField =
             typeof(PlayerCrouching).GetField("crouching", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -380,14 +358,7 @@ namespace SailwindCoop.Sync
                            ", Crouch " + best.AnimTargetCrouch.ToString("0.0") +
                            ", Look " + best.NpcLoco.TargetPitch.ToString("0.0") + "/" +
                            best.NpcLoco.TargetYaw.ToString("0.0") + HandsText(best);
-                if (best.Animator == null) return "—";
-                return "Speed " + best.AnimSpeed.ToString("0.00") +
-                       " -> " + best.AnimTargetSpeed.ToString("0.0") +
-                       ", Turn " + best.AnimTurn.ToString("0.00") +
-                       ", Crouch " + best.AnimCrouch.ToString("0.00") +
-                       " -> " + best.AnimTargetCrouch.ToString("0.0") +
-                       ", param " + (best.HasCrouchFloatParam ? "float" : best.HasCrouchBoolParam ? "bool" : best.HasIsCrouchingParam ? "IsCrouching" : "NO") +
-                       ", moving " + (best.AnimMoving ? "YES" : "—") + HandsText(best);
+                return "primitive fallback";
             }
         }
 
@@ -1404,7 +1375,6 @@ namespace SailwindCoop.Sync
                 {
                     avatar.AnimMoving = true;
                 }
-                avatar.AnimTargetSpeed = avatar.AnimMoving ? 3f : 0f;
                 avatar.NpcTargetSpeedMps = avatar.AnimMoving ? Mathf.Clamp(blendedSpeed, 0f, 6f) : 0f;
                 avatar.AnimTargetTurn = Mathf.Abs(blendedTurn) < 15f ? 0f : Mathf.Clamp(blendedTurn / 180f, -1f, 1f);
             }
@@ -1447,9 +1417,9 @@ namespace SailwindCoop.Sync
 
         /// <summary>
         /// Players whose chosen NPC skin could not be built at avatar-creation time (no template)
-        /// are shown with the fallback bundle avatar. Periodically re-scan for a template and,
-        /// once one is available, tear the fallback down so the next PlayerState rebuilds it
-        /// with the proper NPC skin.
+        /// are shown with the temporary primitive fallback avatar. Periodically re-scan for a
+        /// template and, once one is available, tear the fallback down so the next PlayerState
+        /// rebuilds it with the proper NPC skin.
         /// </summary>
         private void RetryPendingNpcSkins()
         {
@@ -1603,10 +1573,6 @@ namespace SailwindCoop.Sync
             _distantPruneScratch.Clear();
             _handProbe.Clear();
             _emote = EmoteId.None;
-            foreach (var b in _bundleCache.Values)
-                if (b != null) b.Unload(false);
-            _bundleCache.Clear();
-            _prefabCache.Clear();
         }
 
         // -----------------------------------------------------------------
@@ -1932,8 +1898,6 @@ namespace SailwindCoop.Sync
         private void ApplyAvatarPolish(RemoteAvatar a)
         {
             if (a.Go == null) return;
-            if (a.Head == null && a.PoseDriver != null && a.PoseDriver.Head != null)
-                a.Head = a.PoseDriver.Head;
 
             // Лежащий в койке лежит прямо: без шага, приседа, наклона взгляда и рук.
             bool lying = (a.Hands & PlayerStateMsg.Lying) != 0;
@@ -2004,7 +1968,7 @@ namespace SailwindCoop.Sync
                     out voicePitch, out voiceRoll, out voiceYaw);
             }
 
-            if (!chartNav && a.HeadDrivenByAnimator)
+            if (!chartNav && a.SkeletalHead)
             {
                 if (lying)
                 {
@@ -2013,42 +1977,15 @@ namespace SailwindCoop.Sync
                 else
                 {
                     float clampedHeadPitch = Mathf.Clamp(LookPitch(a), -35f, 45f);
-                    float maxHeadYaw = a.NpcLoco != null ? (a.Sitting ? 75f : 60f) : (a.Sitting ? 75f : 0f);
-                    float clampedHeadYaw = maxHeadYaw > 0f ? Mathf.Clamp(LookYaw(a), -maxHeadYaw, maxHeadYaw) : 0f;
+                    float maxHeadYaw = a.Sitting ? 75f : 60f;
+                    float clampedHeadYaw = Mathf.Clamp(LookYaw(a), -maxHeadYaw, maxHeadYaw);
                     effectiveHeadRot = a.Go.transform.rotation *
                         Quaternion.Euler(0f, clampedHeadYaw, 0f) *
                         Quaternion.Euler(-clampedHeadPitch + voicePitch, voiceYaw, voiceRoll);
                 }
             }
 
-            ApplyAnimatorParams(a);
-            ApplyLookPitch(a);
-            if (a.PoseDriver != null)
-            {
-                if (lying)
-                {
-                    a.PoseDriver.TargetPitch = 0f;
-                    a.PoseDriver.TargetYaw = 0f;
-                }
-                else if (chartNav)
-                {
-                    a.PoseDriver.TargetPitch = navPitch;
-                    a.PoseDriver.TargetYaw = navYaw;
-                }
-                a.PoseDriver.TargetChartLean = chartNav ? 1f : 0f;
-                a.PoseDriver.TargetDrunk = lying ? 0f : a.Drunk;
-                a.PoseDriver.VoicePitch = voicePitch;
-                a.PoseDriver.VoiceRoll = voiceRoll;
-                a.PoseDriver.VoiceYaw = voiceYaw;
-            }
             ApplyVisualOffset(a);
-            if (a.SitDriver != null)
-            {
-                bool pureSit = a.Sitting && a.LeanMode == SitGeometry.LeanMode.None && !lying;
-                a.SitDriver.TargetSit = pureSit;
-                a.SitDriver.TargetLedge = pureSit && a.SittingLedge;
-                a.SitDriver.TargetLean = (a.Sitting && !lying) ? a.LeanMode : SitGeometry.LeanMode.None;
-            }
             Vector3 occAnchor = GetAvatarShiftedHeadLocal(a);
             float voiceOccRange = voice != null ? voice.GetPeerOcclusionRange(a.NetId) : 0f;
             float crewOccRange = Plugin.Cfg.CrewSoundsVolume.Value > 0.001f ? 25f : 0f;
@@ -2138,9 +2075,7 @@ namespace SailwindCoop.Sync
                 }
                 else if (a.VoiceVisual.ShoutCupHold > 0.001f)
                 {
-                    float cupYaw = a.NpcLoco != null
-                        ? a.NpcLoco.TargetYaw
-                        : (a.PoseDriver != null ? a.PoseDriver.TargetYaw : Mathf.Clamp(LookYaw(a), -75f, 75f));
+                    float cupYaw = a.NpcLoco != null ? a.NpcLoco.TargetYaw : 0f;
                     if (VoiceAvatarVisuals.TryGetShoutCupHand(
                         true,
                         lying,
@@ -2184,7 +2119,7 @@ namespace SailwindCoop.Sync
                 a.Rig.EmoteActive = emoteTookHand;
             }
 
-            if (a.Head != null && !a.HeadDrivenByAnimator && !lying)
+            if (a.Head != null && !a.SkeletalHead && !lying)
             {
                 Quaternion localHead = Quaternion.Inverse(a.Go.transform.rotation) * effectiveHeadRot;
                 if (Mathf.Abs(voicePitch) > 0.01f || Mathf.Abs(voiceYaw) > 0.01f || Mathf.Abs(voiceRoll) > 0.01f)
@@ -2204,13 +2139,6 @@ namespace SailwindCoop.Sync
                 };
             }
 
-        }
-
-        private void ApplyLookPitch(RemoteAvatar a)
-        {
-            if (a.PoseDriver == null) return;
-            a.PoseDriver.TargetPitch = Mathf.Clamp(LookPitch(a), -35f, 45f);
-            a.PoseDriver.TargetYaw = a.Sitting ? Mathf.Clamp(LookYaw(a), -75f, 75f) : 0f;
         }
 
         /// <summary>Наклон взгляда удалённого игрока относительно его корпуса, градусы (вверх — плюс).</summary>
@@ -2236,24 +2164,6 @@ namespace SailwindCoop.Sync
             a.Body.localRotation = Quaternion.identity;
         }
 
-        private void ApplyAnimatorParams(RemoteAvatar a)
-        {
-            if (a.Animator == null) return;
-
-            float dt = Mathf.Max(Time.deltaTime, 0.0001f);
-            float targetSpeed = a.Sitting ? 0f : a.AnimTargetSpeed;
-            float targetCrouch = a.Sitting ? 0f : a.AnimTargetCrouch;
-            a.AnimSpeed = Mathf.Lerp(a.AnimSpeed, targetSpeed, 1f - Mathf.Exp(-12f * dt));
-            a.AnimTurn = Mathf.Lerp(a.AnimTurn, a.Sitting ? 0f : a.AnimTargetTurn, 1f - Mathf.Exp(-10f * dt));
-            a.AnimCrouch = Mathf.Lerp(a.AnimCrouch, targetCrouch, 1f - Mathf.Exp(-12f * dt));
-
-            if (a.HasSpeedParam) a.Animator.SetFloat(AnimSpeedHash, a.AnimSpeed);
-            if (a.HasTurnParam) a.Animator.SetFloat(AnimTurnHash, a.AnimTurn);
-            if (a.HasCrouchFloatParam) a.Animator.SetFloat(AnimCrouchHash, a.AnimCrouch);
-            if (a.HasCrouchBoolParam) a.Animator.SetBool(AnimCrouchHash, targetCrouch > 0.5f);
-            if (a.HasIsCrouchingParam) a.Animator.SetBool(AnimIsCrouchingHash, targetCrouch > 0.5f);
-        }
-
         private void UpdateAnimatorTargets(RemoteAvatar a, in PlayerPoseSample msg)
         {
             // Предпочитаем скорость, снятую у отправителя относительно опоры. Вывод из Vel остаётся
@@ -2271,9 +2181,6 @@ namespace SailwindCoop.Sync
                 speed = planarVel.magnitude;
             }
 
-            // Feed the animator an intent value, not raw metres/sec. This matches simple
-            // controllers where Speed=0 is idle and Speed around 3 is run, and avoids
-            // half-blends after the walk clip was removed.
             if (a.AnimMoving)
             {
                 if (speed < 0.08f) a.AnimMoving = false;
@@ -2282,7 +2189,6 @@ namespace SailwindCoop.Sync
             {
                 if (speed > 0.18f) a.AnimMoving = true;
             }
-            a.AnimTargetSpeed = a.AnimMoving ? 3f : 0f;
             a.NpcTargetSpeedMps = a.AnimMoving ? Mathf.Clamp(speed, 0f, 6f) : 0f;
             a.AnimTargetCrouch = msg.Crouch ? 1f : 0f;
 

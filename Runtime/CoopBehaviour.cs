@@ -453,7 +453,7 @@ namespace SailwindCoop.Runtime
             {
                 Plugin.Logger.LogInfo("[Coop] Client ready: " + s.PlayerName +
                                       ", avatar=" + (string.IsNullOrEmpty(s.SelectedAvatar) ? "(default)" : s.SelectedAvatar));
-                // Remember the bundle file this client wants; used when their first PlayerState arrives.
+                // Remember the NPC appearance key this client chose; used when their first PlayerState arrives.
                 Players.RegisterRemoteAvatarFile(s.PlayerNetId, s.SelectedAvatar);
                 s.Peer.Send(CaptureWorldPause(), LiteNetLib.DeliveryMethod.ReliableOrdered);
                 // The world transfer starts when the client answers the mod list (Mods.HostProceed).

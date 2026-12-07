@@ -276,10 +276,12 @@ namespace SailwindCoop.Sync
             Transform basis = body != null ? body : avatar.transform;
 
             // Meters, whatever the model's scale; at the hips, turned with the body.
+            // Without a hip bone (temporary primitive fallback), anchor at waist level (~0.20 m
+            // below the character controller center on avatar.transform).
             Transform root = view.Root.transform;
             Vector3 lossy = avatar.transform.lossyScale;
             root.localScale = new Vector3(1f / Mathf.Max(0.01f, lossy.x), 1f / Mathf.Max(0.01f, lossy.y), 1f / Mathf.Max(0.01f, lossy.z));
-            root.position = view.Hips != null ? view.Hips.position : basis.position + basis.up * FallbackHeight;
+            root.position = view.Hips != null ? view.Hips.position : (avatar.transform.position - avatar.transform.up * FallbackWaistDrop);
             root.rotation = basis.rotation;
         }
 
@@ -427,29 +429,22 @@ namespace SailwindCoop.Sync
             part.localScale = new Vector3(s.x / Mathf.Max(1e-4f, o.x), s.y / Mathf.Max(1e-4f, o.y), s.z / Mathf.Max(1e-4f, o.z));
         }
 
-        // The game's NPC rig (Synty) names the pelvis "Hips"; a custom avatar.bundle model may be a
-        // humanoid with another naming, a Mixamo rig, or have no skeleton at all. Without a bone the
-        // copies go a fixed height above the model root, which stands at the player's feet.
-        private static readonly string[] HipNames = { "Hips", "mixamorig:Hips", "Pelvis", "pelvis", "Spine_01", "Spine" };
+        // The game's NPC rig (Synty) names the pelvis "Hips". Without a skeleton (temporary
+        // primitive fallback) the copies go a fixed height above the model root.
+        private static readonly string[] HipNames = { "Hips", "Pelvis", "pelvis", "Spine_01", "Spine" };
 
         private static Transform FindHips(Transform avatar, out string anchor)
         {
-            var animator = avatar.GetComponentInChildren<Animator>(true);
-            if (animator != null && animator.isHuman)
-            {
-                Transform bone = animator.GetBoneTransform(HumanBodyBones.Hips);
-                if (bone != null) { anchor = "humanoid bone '" + bone.name + "'"; return bone; }
-            }
             foreach (string name in HipNames)
             {
                 Transform bone = FindDeep(avatar, name);
                 if (bone != null) { anchor = "bone '" + name + "'"; return bone; }
             }
-            anchor = FallbackHeight + " m above the model root (no hip bone)";
+            anchor = FallbackWaistDrop + " m below the avatar root (no hip bone)";
             return null;
         }
 
-        private const float FallbackHeight = 0.95f;
+        private const float FallbackWaistDrop = 0.20f;
 
         private static Transform FindDeep(Transform root, string name)
         {

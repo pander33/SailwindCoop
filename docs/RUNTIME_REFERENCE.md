@@ -492,9 +492,10 @@ Domain notes:
   (pipe smoke/embers, wet drips, cold breath vapor, hot mug steam). `ItemCatchSync` opens a `0.28 s`
   empty-hand `PickUp` window (`Gameplay/CatchThrownItems`) to catch thrown `ShipItem`s mid-air and
   cancel knockdown. Modular NPC sailor customization (`Avatar/NpcAppearance.cs`, `NpcSkinLibrary.cs`,
-  `AvatarOutfitStore.cs`, `NpcPreviewStudio.cs`) defaults to `npc:auto` without `avatar.bundle`,
-  renders a live `Layer 30` 3D Character Studio, restyles avatars in place, and differentiates
-  colliding default/legacy NPC skins by `NetId` (see `AVATAR_PIPELINE.md`).
+  `AvatarOutfitStore.cs`, `NpcPreviewStudio.cs`) uses game-native Synty NPC skins exclusively
+  (`npc:auto` by default, migrating any legacy non-NPC selection), renders a live `Layer 30` 3D
+  Character Studio, restyles avatars in place, and differentiates colliding default/legacy NPC skins
+  by `NetId` (see `AVATAR_PIPELINE.md`).
 - **4-channel packet routing (Protocol 127):** `PeerExt.ChannelFor` / `ChannelForSend` splits
   traffic across 4 LiteNetLib channels (`Interactive = 0`, `Market = 1`, `BulkState = 2`,
   `FileTransfer = 3`, `512 KB` socket buffers, Steam `MtuOverride = 1150`) to eliminate HoL
@@ -631,7 +632,7 @@ Domain notes:
   controls); Opus load failures degrade only `PatchHealth` `"VoiceChat"`. Speaking receivers also drive
   local zero-wire avatar feedback (`Voice/VoiceAvatarVisuals.cs`, `AvatarBodyEffects`, `PlayerSync`):
   mouth sound-wave rings (`CoopVoiceWaves`), underwater mouth air bubbles (`CoopVoiceBubbles`), speech-driven
-  cold breath vapor, syllable head micro-nods (`NpcLocomotionDriver`, `AvatarPoseDriver`, primitive heads),
+  cold breath vapor, syllable head micro-nods (`NpcLocomotionDriver` and temporary primitive fallback heads),
   and free-hand cupping beside the mouth via `AvatarArmIk` while shouting.
 - **Patches:** every patch set is installed through `PatchHealth.Install`; a failed set disables
   only its feature. Only `Input origin` is mandatory. Patch bodies are wrapped by `PatchGuard`, except

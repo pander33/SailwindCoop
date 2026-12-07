@@ -151,14 +151,14 @@ namespace SailwindCoop.Net
     }
 
     /// <summary>
-    /// Sent when a player switches to a different avatar bundle file. The host
-    /// rebroadcasts it to other clients so they can rebuild that player's
-    /// remote avatar from the new bundle.
+    /// Sent when a player switches to a different NPC avatar appearance. The host
+    /// rebroadcasts it to other clients so they can restyle or rebuild that player's
+    /// remote avatar.
     /// </summary>
     public sealed class AvatarChangeMsg : INetMessage
     {
         public uint NetId;                  // the player whose avatar changed
-        public string BundleFile = "";      // e.g. "avatar1.bundle"
+        public string BundleFile = "";      // NPC appearance wire key (field name kept for wire clarity)
 
         public MsgType Type => MsgType.AvatarChange;
 

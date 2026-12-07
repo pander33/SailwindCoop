@@ -136,16 +136,6 @@ namespace SailwindCoop.Avatar
             return _index.GroupPaths.TryGetValue(groupName, out List<string> list) ? list.Count : 0;
         }
 
-        public static GameObject BuildModel(string key)
-        {
-            if (!IsNpcKey(key)) return null;
-            if (NpcAppearance.IsAutoKey(key, out ulong seed, out bool hasSeed))
-                return BuildModel(NpcAppearance.FromSeed(hasSeed ? seed : NpcAppearance.ComputeIdentitySeed("", "")));
-            if (NpcAppearance.TryParseCustomKey(key, out NpcAppearance custom))
-                return BuildModel(custom);
-            return BuildLegacyModel(key, collisionTintId: 0);
-        }
-
         public static GameObject BuildModel(NpcAppearance appearance)
         {
             if (appearance == null) return null;

@@ -69,7 +69,6 @@ namespace SailwindCoop
         internal new static Runtime.CoopLog Logger { get; private set; }
 
         internal static CoopConfig Cfg { get; private set; }
-        internal static string AvatarBundlePath => Path.Combine(Path.GetDirectoryName(Instance.Info.Location), "avatar.bundle");
 
         private void Awake()
         {

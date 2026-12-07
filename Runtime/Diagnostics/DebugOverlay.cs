@@ -1,5 +1,4 @@
 using System.Reflection;
-using SailwindCoop.Avatar;
 using SailwindCoop.Net;
 using UnityEngine;
 
@@ -53,7 +52,6 @@ namespace SailwindCoop.Runtime
                 if (d >= 0f) Line("Avatar distance", d.ToString("0.0") + " m");
                 //Line("Animation", coop.Players.NearestRemoteAnim);
                 //Line("Crouch", coop.Players.LocalCrouchText);
-                //Line("Model", AvatarCatalog.CurrentSelection + " (" + AvatarCatalog.Entries.Count + " bundles)");
 
                 //if (coop.Boats != null)
                 //{

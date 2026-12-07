@@ -144,7 +144,11 @@ namespace SailwindCoop.Runtime
         }
 
         internal string PlayerNameField => _playerName;
-        internal void SetPlayerName(string name) => ApplyPlayerName(name);
+        internal void SetPlayerName(string name)
+        {
+            if (_net.Role != Role.None) return;
+            ApplyPlayerName(name);
+        }
         internal void ClearStatus() => _status = "";
 
         private void SetSteamMode(bool steam)
@@ -309,9 +313,12 @@ namespace SailwindCoop.Runtime
             // An untouched default name is replaced by the Steam persona name when Steam is in use.
             if (_steamMode && _steamReady && name == "Player" && !string.IsNullOrWhiteSpace(_steamSelf))
                 name = CoopSettingsLogic.SanitizePlayerName(_steamSelf);
+            string prev = _net.PlayerName;
             Plugin.Cfg.PlayerName.Value = name;
             _net.PlayerName = name;
             _playerName = name;
+            if (!string.Equals(prev, name, System.StringComparison.Ordinal))
+                _coop.Players?.OnLocalSelectionChanged();
         }
 
         private bool TryApplyConnectionFields(out int port)
@@ -328,6 +335,7 @@ namespace SailwindCoop.Runtime
             // An untouched default name is replaced by the Steam persona name when Steam is in use.
             if (_steamMode && _steamReady && name == "Player" && !string.IsNullOrWhiteSpace(_steamSelf))
                 name = _steamSelf.Trim();
+            string prev = _net.PlayerName;
             Plugin.Cfg.JoinIp.Value = ip;
             Plugin.Cfg.Port.Value = port;
             Plugin.Cfg.PlayerName.Value = name;
@@ -335,6 +343,8 @@ namespace SailwindCoop.Runtime
             _joinIp = ip;
             _port = port.ToString();
             _playerName = name;
+            if (!string.Equals(prev, name, System.StringComparison.Ordinal))
+                _coop.Players?.OnLocalSelectionChanged();
             return true;
         }
 

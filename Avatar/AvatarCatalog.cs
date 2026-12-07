@@ -7,23 +7,19 @@ using BepInEx;
 namespace SailwindCoop.Avatar
 {
     /// <summary>
-    /// Discovers available avatar bundles and world NPC skins, manages saved custom crew outfits
-    /// (outfits.txt), persists selected_avatar.txt (defaulting to npc:auto when no avatar.bundle is present),
+    /// Discovers captured world NPC skins, manages saved custom crew outfits (outfits.txt),
+    /// persists selected_avatar.txt (defaulting to npc:auto and migrating legacy selections),
     /// and debounces live editor updates before sending over the network.
     /// </summary>
     public static class AvatarCatalog
     {
-        public const string DefaultBundleFile = "avatar.bundle";
         private const string SelectionFile = "selected_avatar.txt";
         private const float DebounceSec = 0.25f;
 
         public sealed class Entry
         {
-            public string FileName;    // e.g. "avatar1.bundle", "npc:auto", or "npc:..."
+            public string Key;         // e.g. "npc:<Mat>|<Part1>,..."
             public string DisplayName;
-            public string FullPath;
-            public bool Exists;
-            public bool IsNpc;
         }
 
         public static IReadOnlyList<Entry> Entries => _entries;
@@ -39,7 +35,6 @@ namespace SailwindCoop.Avatar
         private static float _flushAt;
 
         public static string OutfitsPath => _outfitsPath;
-        public static bool HasDefaultBundle => HasDefaultBundleFile();
 
         public static void Initialize()
         {
@@ -72,53 +67,13 @@ namespace SailwindCoop.Avatar
             var found = new List<Entry>();
             try
             {
-                if (!string.IsNullOrEmpty(_modDir) && Directory.Exists(_modDir))
-                {
-                    foreach (string path in Directory.GetFiles(_modDir, "avatar*.bundle", SearchOption.TopDirectoryOnly))
-                    {
-                        var fi = new FileInfo(path);
-                        found.Add(new Entry
-                        {
-                            FileName = fi.Name,
-                            DisplayName = MakeBundleDisplayName(fi.Name),
-                            FullPath = fi.FullName,
-                            Exists = true,
-                        });
-                    }
-                }
-            }
-            catch (Exception e)
-            {
-                Plugin.Logger?.LogWarning("[AvatarCatalog] Folder scan error: " + e.Message);
-            }
-
-            found = found
-                .OrderBy(e => e.FileName, StringComparer.OrdinalIgnoreCase)
-                .ToList();
-
-            if (!found.Any(e => string.Equals(e.FileName, DefaultBundleFile, StringComparison.OrdinalIgnoreCase)))
-            {
-                found.Insert(0, new Entry
-                {
-                    FileName = DefaultBundleFile,
-                    DisplayName = MakeBundleDisplayName(DefaultBundleFile),
-                    FullPath = string.IsNullOrEmpty(_modDir) ? "" : Path.Combine(_modDir, DefaultBundleFile),
-                    Exists = !string.IsNullOrEmpty(_modDir) && File.Exists(Path.Combine(_modDir, DefaultBundleFile)),
-                });
-            }
-
-            try
-            {
                 NpcSkinLibrary.Scan();
                 foreach (var s in NpcSkinLibrary.Skins)
                 {
                     found.Add(new Entry
                     {
-                        FileName = s.Key,
+                        Key = s.Key,
                         DisplayName = s.DisplayName,
-                        FullPath = "",
-                        Exists = NpcSkinLibrary.CanBuild,
-                        IsNpc = true,
                     });
                 }
             }
@@ -128,61 +83,42 @@ namespace SailwindCoop.Avatar
             }
 
             _entries = found;
-            Plugin.Logger?.LogInfo("[AvatarCatalog] Bundles found: " + _entries.Count(e => !e.IsNpc) +
-                ", NPC skins: " + _entries.Count(e => e.IsNpc) +
+            Plugin.Logger?.LogInfo("[AvatarCatalog] NPC skins: " + _entries.Count +
                 ", outfits: " + Outfits.Outfits.Count);
         }
 
         public static string DisplayNameFor(string selection)
         {
-            if (string.IsNullOrWhiteSpace(selection))
-                return HasDefaultBundleFile() ? DefaultBundleFile : "Auto Sailor";
+            string key = NpcAppearance.NormalizeNpcSelection(selection);
 
-            if (NpcAppearance.IsAutoKey(selection, out _, out _))
+            if (NpcAppearance.IsAutoKey(key, out _, out _))
                 return "Auto Sailor";
 
-            if (NpcAppearance.IsCustomKey(selection))
-            {
-                string outfitName = Outfits.FindNameForKey(selection);
-                return !string.IsNullOrEmpty(outfitName) ? "Outfit: " + outfitName : "Custom Sailor";
-            }
+            string outfitName = Outfits.FindNameForKey(key);
+            if (!string.IsNullOrEmpty(outfitName))
+                return "Outfit: " + outfitName;
 
-            var e = _entries.FirstOrDefault(x => string.Equals(x.FileName, selection, StringComparison.OrdinalIgnoreCase));
-            if (e != null) return e.IsNpc ? e.DisplayName : e.FileName;
-            return NpcAppearance.IsNpcKey(selection) ? "NPC Skin" : selection;
+            if (NpcAppearance.IsCustomKey(key))
+                return "Custom Sailor";
+
+            var e = _entries.FirstOrDefault(x => string.Equals(x.Key, key, StringComparison.OrdinalIgnoreCase));
+            if (e != null) return e.DisplayName;
+            return "NPC Skin";
         }
 
         public static string WireSelection(string playerGuid, string playerName)
         {
-            string sel = string.IsNullOrWhiteSpace(CurrentSelection)
-                ? (HasDefaultBundleFile() ? DefaultBundleFile : NpcAppearance.AutoKey)
-                : CurrentSelection.Trim();
+            string sel = NpcAppearance.NormalizeNpcSelection(CurrentSelection);
 
             if (NpcAppearance.IsAutoKey(sel, out _, out bool hasSeed) && !hasSeed)
                 return NpcAppearance.FormatAutoWireKey(playerGuid, playerName);
 
-            return NpcAppearance.SanitizeSelection(sel);
-        }
-
-        public static string ResolvePath(string fileName)
-        {
-            if (string.IsNullOrEmpty(_modDir) || string.IsNullOrEmpty(fileName)) return "";
-            if (NpcAppearance.IsNpcKey(fileName) || fileName.IndexOf(':') >= 0) return "";
-            if (fileName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return "";
-            string path = Path.Combine(_modDir, fileName);
-            return File.Exists(path) ? path : "";
-        }
-
-        public static bool IsAvailable(string fileName)
-        {
-            if (string.IsNullOrEmpty(fileName)) return false;
-            if (NpcAppearance.IsNpcKey(fileName)) return NpcSkinLibrary.CanBuild;
-            return !string.IsNullOrEmpty(ResolvePath(fileName));
+            return sel;
         }
 
         public static void SetSelection(string selection, bool immediateBroadcast = true, float unscaledNow = 0f)
         {
-            string normalized = NormalizeLocalSelection(selection);
+            string normalized = NpcAppearance.NormalizeNpcSelection(selection);
             if (string.Equals(CurrentSelection, normalized, StringComparison.Ordinal))
             {
                 if (immediateBroadcast)
@@ -242,17 +178,6 @@ namespace SailwindCoop.Avatar
             Outfits.Load(_outfitsPath, msg => Plugin.Logger?.LogWarning(msg));
         }
 
-        private static string NormalizeLocalSelection(string raw)
-        {
-            if (string.IsNullOrWhiteSpace(raw))
-                return HasDefaultBundleFile() ? DefaultBundleFile : NpcAppearance.AutoKey;
-            string s = NpcAppearance.SanitizeSelection(raw);
-            return string.IsNullOrEmpty(s) ? (HasDefaultBundleFile() ? DefaultBundleFile : NpcAppearance.AutoKey) : s;
-        }
-
-        private static bool HasDefaultBundleFile()
-            => !string.IsNullOrEmpty(_modDir) && File.Exists(Path.Combine(_modDir, DefaultBundleFile));
-
         private static void InvokeSelectionChanged()
         {
             try { OnSelectionChanged?.Invoke(CurrentSelection); }
@@ -263,19 +188,27 @@ namespace SailwindCoop.Avatar
         {
             try
             {
-                string fallback = HasDefaultBundleFile() ? DefaultBundleFile : NpcAppearance.AutoKey;
-                if (string.IsNullOrEmpty(_modDir)) { CurrentSelection = fallback; return; }
+                if (string.IsNullOrEmpty(_modDir)) { CurrentSelection = NpcAppearance.AutoKey; return; }
                 string path = Path.Combine(_modDir, SelectionFile);
-                if (!File.Exists(path)) { CurrentSelection = fallback; return; }
+                if (!File.Exists(path)) { CurrentSelection = NpcAppearance.AutoKey; return; }
                 string raw = File.ReadAllText(path).Trim();
-                string sanitized = string.IsNullOrEmpty(raw) ? "" : NpcAppearance.SanitizeSelection(raw);
-                CurrentSelection = string.IsNullOrEmpty(sanitized) ? fallback : sanitized;
-                Plugin.Logger?.LogInfo("[AvatarCatalog] Loaded selection: " + CurrentSelection);
+                CurrentSelection = NpcAppearance.NormalizeNpcSelection(raw);
+                if (!string.IsNullOrEmpty(raw) && !string.Equals(raw, CurrentSelection, StringComparison.Ordinal))
+                {
+                    string preview = raw.Length > 64 ? (raw.Substring(0, 64) + "...") : raw;
+                    preview = NpcAppearance.SanitizeSelection(preview);
+                    Plugin.Logger?.LogInfo("[AvatarCatalog] Migrated legacy selection '" + preview + "' -> " + CurrentSelection);
+                    SaveSelection();
+                }
+                else
+                {
+                    Plugin.Logger?.LogInfo("[AvatarCatalog] Loaded selection: " + CurrentSelection);
+                }
             }
             catch (Exception e)
             {
                 Plugin.Logger?.LogWarning("[AvatarCatalog] Failed to read selection: " + e.Message);
-                CurrentSelection = HasDefaultBundleFile() ? DefaultBundleFile : NpcAppearance.AutoKey;
+                CurrentSelection = NpcAppearance.AutoKey;
             }
         }
 
@@ -291,16 +224,6 @@ namespace SailwindCoop.Avatar
             {
                 Plugin.Logger?.LogWarning("[AvatarCatalog] Failed to save selection: " + e.Message);
             }
-        }
-
-        private static string MakeBundleDisplayName(string fileName)
-        {
-            if (string.IsNullOrEmpty(fileName)) return "(unknown)";
-            string core = Path.GetFileNameWithoutExtension(fileName);
-            if (string.Equals(core, "avatar", StringComparison.OrdinalIgnoreCase)) return "Default (avatar.bundle)";
-            if (core.StartsWith("avatar", StringComparison.OrdinalIgnoreCase) && core.Length > 6)
-                return core.Substring(6).TrimStart('-', '_', ' ', '.');
-            return core;
         }
     }
 }
