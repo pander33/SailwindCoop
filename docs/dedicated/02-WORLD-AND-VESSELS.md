@@ -1,66 +1,115 @@
-# 02. Мир, пузыри симуляции и суда
+# 02. Мир, физика пузырей, Crest и передача судов
 
-[Карта проекта](README.md) · [Протокол и демон](01-SESSION.md) · [Предметы и палуба](03-PLAYERS-AND-ITEMS.md) · [Правила рассылки](07-PROXIMITY-REPLICATION.md)
+[Карта проекта](README.md) · [Сессия и протокол](01-SESSION.md) · [Игроки и предметы](03-PLAYERS-AND-ITEMS.md) · [Кластеризация и граничные случаи](07-PROXIMITY-REPLICATION.md)
 
-## Почему физика вынесена в клиентские пузыри (факты движка)
+## Доказанные байткодом ограничения ванильного движка
 
-Декомпиляция `Assembly-CSharp.dll` и `Crest.dll` (см. [реестр фактов](06-TRACEABILITY.md)) выявила жёсткие однопользовательские инварианты ванильного движка:
+Декомпиляция установленной сборки `Sailwind 1.0-beta` (`Assembly-CSharp.dll` и `Crest.dll`) объясняет, почему физику нельзя централизовать в одном процессе `Sailwind.exe` для нескольких архипелагов одновременно и какие именно пороги обязана соблюдать пузырьковая модель:
 
-1. **Океан Crest привязан к одной камере и одному берегу.** `SimSettingsAnimatedWaves` создаёт GPU-провайдер `QueryDisplacements` (`ComputeShaderQueries`) и `QueryFlow`, которые читают клипмап-текстуры `_LD_TexArray_AnimatedWaves` вокруг единственного `OceanRenderer.Instance.Viewpoint`. За пределами клипмапы (десятки километров) детальных волн нет. Переход на `GerstnerWavesCPU` берёт лишь один `ShapeGerstnerBatched` из трёх и теряет GPU-карту глубин `LodDataMgrSeaFloorDepth`, дающую 95% затухания волн на мелководье бухт (`_attenuationInShallows = 0.95`). Кроме того, `OceanUpdaterCrest.DCTInertiaUpdate` масштабирует инерционные волны глобальным `GameState.distanceToLand` одного игрока.
-2. **Глобальный ветер и регион.** `Wind.SetNewWindTarget` и `GetCurrentTradeWind` считают статический вектор `Wind.currentWind` от координат одного `Refs.observerMirror`, одного региона `Weather.instance` и одного `WeatherStorms.currentStormDistance`, а `BoatWind.FixedUpdate` и паруса читают `Wind.currentWind` напрямую.
-3. **Плавающее начало координат и `float32` PhysX.** В `FloatingOriginManager` `1° = 9000 м`; между архипелагами 60–200+ км. Движок держит около `(0,0,0)` один `shifterObject`. На удалении в 100+ км в 32-битном `float` теряют устойчивость шарниры парусов/руля (`HingeJoint`), якорный `ConfigurableJoint`, пружины швартовых и палубные прокси `ItemRigidbody`.
-4. **Стриминг островов и кэш палубы.** `IslandHorizon.LateUpdate` грузит аддитивную сцену по единственному `islandIndex` в `Refs.islands[islandIndex]` и опускает остров по Y (до `-20 м` / `-500 м`) относительно одной камеры. `BoatLocalItems` спавнит палубные предметы по `closeToPlayer` и требует `rigidbody.isKinematic == true` в момент материализации кэша.
-
-Внутри радиуса **~2–2,5 км** вокруг одного ведущего клиента все эти механизмы работают штатно и уже поддержаны текущим кодом мода (`CoordSpace`, `OriginCatchUp`, `CrestWaterSync`, `BoatSync`, `BoatActivityPatches`). Поэтому физический мир делится на **динамические пузыри симуляции (`Simulation Bubbles`)** вокруг реальных экипажей.
-
-## Модель пузырей симуляции и припаркованных судов
-
-`.NET`-сервер ведёт глобальную карту всех судов (`VesselId`) и подключённых игроков в `real-space`:
-
-| Состояние судна на сервере | Кто считает физику | Что происходит с объектом |
+| Компонент движка | Точный факт из байткода | Последствие для архитектуры |
 |---|---|---|
-| **`Simulated(BubbleId, BubbleEpoch, LeaderNetId)`** | Клиент `LeaderNetId` в своём локальном `PhysX` и `Crest` | Ведущий клиент держит `Rigidbody.isKinematic = false`, считает волны, ветер, паруса, якорь, швартовы и палубные предметы, публикует `BoatState` участникам пузыря и периодический `BubbleCheckpoint` серверу |
-| **`Slaved` (на клиентах `BubbleMember`)** | Тот же `LeaderNetId` пузыря | У ведомых клиентов этого пузыря `Rigidbody.isKinematic = true`, корпус и шарниры интерполируются через `NetTransform` (`BoatSync`), скорость восстанавливается после шага физики для пены, звука и вымпельного ветра |
-| **`HorizonGhost` (у соседнего пузыря в `2,5–8 км`)** | Владелец своего соседнего пузыря | Клиент видит дальний кинематический силуэт чужого корпуса и парусов по редкому потоку `FarBoatState` (~1–2 Гц) без загрузки чужих палубных предметов, голоса и прокси |
-| **`Parked` (в радиусе пузыря 0 игроков)** | Никто (заморожено на `.NET`-сервере) | Когда последний игрок покидает район (вышел из игры или уплыл на другой лодке дальше порога выгрузки), ведущий перед закрытием пузыря фиксирует на сервере финальный `BubbleCheckpoint` (точные `real-space` координаты, швартовы, якорь, длину снастей, трюм и палубный груз). Лодка безопасно ждёт на сервере до появления любого игрока в её радиусе |
+| `Crest.SimSettingsAnimatedWaves`, `Crest.QueryDisplacements` | По умолчанию `_collisionSource = ComputeShaderQueries` (`_maxQueryCount = 4096`). `QueryDisplacements` семплирует GPU-текстуру `_LD_TexArray_AnimatedWaves` и `QueryFlow` вокруг единственного `OceanRenderer.Instance.Viewpoint`. Запасной `GerstnerWavesCPU` берёт один `FindObjectOfType<ShapeGerstnerBatched>()` и не учитывает GPU-карту глубин `LodDataMgrSeaFloorDepth` (`_attenuationInShallows = 0.95f`) | Без GPU Crest в бухтах не гасятся волны; на одном `Viewpoint` нельзя считать воду в двух архипелагах за 150 км. Значит, у каждого активного пузыря должен быть свой клиентский `BubbleLeader` с родным GPU Crest |
+| `OceanUpdaterCrest.DCTInertiaUpdate` | Масштабирует амплитуду инерционных волн глобальным `GameState.distanceToLand` и `GameState.eyesFullyClosed`, читает глобальный `Wind.currentWind` | В открытом море и в бухте нужны независимые экземпляры `OceanUpdaterCrest`; сближение пузырей должно заранее свести эти параметры |
+| `Wind.SetNewWindTarget` / `GetCurrentTradeWind`, `BoatWind` | Статический вектор `Wind.currentWind` считается от координат одного `Refs.observerMirror`, одного `Weather.instance.currentRegion` и одного `WeatherStorms.currentStormDistance` | Локальный ветер должен считаться на `BubbleLeader` в зоне своего пузыря, а глобальные блуждающие штормы координирует `.NET`-сервер |
+| `FloatingOriginManager` | Масштаб глобуса `1° = 9000 м` (`GetGlobeCoords`), весь мир `float32` сдвигается вокруг одного `shifterObject`. `ShapeGerstnerBatched.SetOrigin(-shiftVector)` компенсирует сдвиг, добавляя `Vector3.Dot(newOrigin, k_i)` к `_phases[i]` | Физические тела должны всегда находиться в пределах `~1–2 км` от `(0,0,0)` своего `BubbleLeader`, иначе `HingeJoint`/`ConfigurableJoint`/`ItemRigidbody` деградируют от `float32` |
+| `IslandHorizon` | `islandLoadDistance = 1800f`, `fullyEmergedDistance = 1000f`. Начиная с `1000 м` (`InverseLerp(1000f, 2250f, distance)`), остров плавно опускается по Y до `maxDrop = -20 м` / `sunkHeight = -500 м` относительно `player.position` | Чтобы все корабли в одном общем пузыре стояли на одной физической высоте пирса/дна без смещения берега, радиус слияния пузыря **обязан быть ≤ 1000 м** (выбрано `R_merge = 900 м`) |
+| `BoatHorizon.DistanceCheck` и `UpdateKinematic` | Жёстко зашито: `closeToPlayer = (distanceToPlayer <= 1000f || GameState.currentBoat == transform)`. Если `closeToPlayer == false`, `BoatHorizon.UpdateKinematic` принудительно включает `rigidbody.isKinematic = true`, а `BoatLocalItems.Update` вызывает `CacheItemsOnOutOfRange()` и уничтожает живые палубные предметы! | Вторая лодка на расстоянии `900..1350 м` от `BubbleLeader` (при буксировке или гистерезисе разделения) уйдёт в кинематику и уничтожит палубные ящики, если не поставить Harmony-патч на `BoatHorizon.DistanceCheck`! |
+| `BoatLocalItems.SpawnCachedItems` и `SafeToEnableBoatPhysics` | Спавн кэшированных палубных вещей требует `rigidbody.isKinematic == true`, а `SafeToEnableBoatPhysics()` возвращает `true` только спустя `10` кадров `FixedUpdate` после `itemsLoaded = true` | При слиянии пузырей будущий `BubbleLeader` обязан получить манифест и заспавнить кэш входящей лодки в фазе `BubblePrewarm` **в кинематическом состоянии минимум за 10+ FixedUpdate до передачи динамики** |
+| `BoatMass.Update` и `BoatDamage.DailyDamage` | `BoatMass.Update` проверяет `if (GameState.lastBoat != base.transform) return;`, а `UpdateMass()` прибавляет `160f` только в позиции `Refs.observerMirror` для `GameState.currentBoat`. `BoatDamage.DailyDamage` аналогично срабатывает только для `GameState.lastBoat` | На `BubbleLeader`, ведущем 2+ лодки одного пузыря, нужны Harmony-патчи на `BoatMass` (суммирование всех членов экипажа на борту по позам `BoatAuthority`) и `BoatDamage` (износ и заливание всех судов пузыря) |
 
-Заморозка пустых зон (`Parked`) решает сразу две задачи: серверу не нужен Unity/GPU при пустом онлайне, а оставленный без присмотра корабль не унесёт в скалы и не затопит штормом, пока капитан не в сети.
+## Состояния судна и калиброванные пространственные кольца
 
-### Загрузка островов и начало координат внутри пузыря
+Каждое судно (`VesselId`, `BoatIndex`) в БД `.NET`-сервера и в локальных сценах клиентов находится в одном из четырёх состояний:
 
-- Каждый клиент управляет своим локальным `FloatingOriginManager` и `IslandHorizon` вокруг собственного наблюдателя — никаких серверных подмен высоты острова не требуется.
-- Когда в одном пузыре (`< 2,5 км`) находятся два судна, расстояние между ведущим `BubbleLeader` и ведомым `BubbleMember` меньше порога вертикального опускания `IslandHorizon` (`fullyEmergedDistance = 1000 м` с плавным началом около `1–2,25 км`): для портовых операций и швартовки в пределах бухты оба клиента видят остров на одной канонической отметке `initialHeight` и с загруженной аддитивной сценой порта. На ведущем клиенте `BoatActivityPatches` дополнительно удерживает активность второго корпуса и запрещает преждевременный `CacheItemsOnOutOfRange`, пока судном владеет пузырь.
-- Сдвиг `FloatingOrigin` у `BubbleLeader` проходит штатно в его локальном кадре без глобального `JoinPause`: сетевые координаты уходят в `real-space`, а при мгновенном прыжке `OriginCatchUp` блокирует только локальную стабилизацию самого телепортировавшегося клиента.
+```text
+  [0..900 м]               [900..2400 м]             [2400..6500 м]            [> 6500 м / 0 игроков]
+  Общий пузырь             Подготовка (Prewarm)      Дальний горизонт          Изоляция / Парковка
++--------------+         +--------------------+    +--------------------+    +------------------------+
+|  Simulated   | <-----> |  Свой BubbleLeader |    |   HorizonGhost     |    |         Parked         |
+|  (на Leader) | Handover| + кинемат. заготовка|    | (FarBoatState 1-2Гц|    | (заморожено на БД      |
+|  Slaved (на  |         | + сведение Crest   |    |  без палубного кэша|    |  сервера с финал.      |
+|  Member)     |         |   волн и фаз       |    |  и без голоса)     |    |  BubbleCheckpoint)     |
++--------------+         +--------------------+    +--------------------+    +------------------------+
+```
 
-## Море, календарь и погода
+Точные пороговые радиусы между центрами ближайших активных объектов двух пузырей (всегда с гистерезисом выхода больше входа):
 
-| Механика | Как разделяется между `.NET`-сервером и пузырём | Проверка |
+| Зона / событие | Порог входа | Порог выхода (гистерезис) | Назначение и содержимое |
+|---|---|---|---|
+| **Горизонт (`Horizon`)** | `R_horizon_enter = 6500 м` | `R_horizon_exit = 7500 м` | Сервер включает передачу `FarBoatState` (`1–2 Гц`): корпус, курс, паруса в подзорную трубу. Предметы, аватары и голос не шлются |
+| **Прогрев (`Prewarm`)** | `R_prewarm_enter = 2400 м` | `R_prewarm_exit = 2800 м` | Сервер рассылает `BubblePrewarm`: будущий `BubbleLeader` готовит входящий корпус в `isKinematic = true` и материализует `BoatLocalItems`; ведомая сторона запускает плавную подтяжку времени, веса и `_phases` волн `CrestWaterSync` |
+| **Слияние (`Merge`)** | `R_merge = clamp(900 + v_closing * 4.0, 900, 1100)` м | `R_split = 1350 м` и удержание `>= 10 с` при `0` блокировок | На `<= 900 м` оба корабля уже внутри `1000 м` горизонта островов, но ещё за ~60+ секунд до контакта на крейсерской скорости 12 узлов. Происходит `VesselHandover` в единый `BubbleId` |
+| **Голос (`Voice`)** | `70 м` обычная / `135 м` крик (`Shout`) | Реле внутри `BubbleId` | `VoiceData` ретранслируется только внутри общего пузыря и только слушателям в радиусе голоса |
+
+### Обязательные Harmony-патчи на стороне клиента (`Sync/Boats/BoatActivityPatches.cs`)
+
+Помимо уже существующего патча `BoatHorizonPerformanceSwitcher.SetHidden`, в `BoatActivityPatches` добавляются три целевых перехвата:
+1. **`BoatHorizon.DistanceCheck` (Postfix):** если `BubbleAuthority.SimulatesLocally(boatIndex)` или `BoatSync.DrivesBody(rb)`, выставлять `closeToPlayer = true`, блокируя `UpdateKinematic()` и `BoatLocalItems.CacheItemsOnOutOfRange()` во всём диапазоне до `1350+ м` (и при буксировке).
+2. **`BoatMass.Update` / `UpdateMass`:** если `BubbleAuthority.SimulatesLocally(boatIndex)` для судна, которое сейчас не является `GameState.lastBoat`, принудительно пересчитывать массу/центровку по всем `ItemRigidbody` на палубе и по всем игрокам этого судна из кэша `BoatAuthority` (`160f * leverArm` за каждого человека на палубе вместо одного `Refs.observerMirror`).
+3. **`BoatDamage.DailyDamage` и `WaveSplashZone`:** разрешать ежедневный износ и заливание волной для всех судов, которые локально симулирует текущий `BubbleLeader` (а на `BubbleMember` подавлять для ведомых корпусов).
+
+## Инвариантное по origin сведение волн `CrestWaterSync` перед сближением
+
+Фундаментальный факт из [ShapeGerstnerBatched.SetOrigin](../../Sync/World/CrestWaterSync.cs#L380-L390):
+В `Crest` волна в мировой сдвинутой точке $\mathbf{x}_{\text{local}}$ вычисляется как $\sin(\mathbf{k}_i \cdot \mathbf{x}_{\text{local}} + \varphi_i + \omega_i t)$. Так как для одной и той же физической точки океана $\mathbf{x}_{\text{real}}$ локальные координаты на машинах $A$ и $B$ связаны с их текущими смещениями `FloatingOriginManager.instance.outCurrentOffset` ($\mathbf{o}_A, \mathbf{o}_B$):
+$$\mathbf{x}_{\text{local}, A} = \mathbf{x}_{\text{real}} + \mathbf{o}_A, \qquad \mathbf{x}_{\text{local}, B} = \mathbf{x}_{\text{real}} + \mathbf{o}_B$$
+то для точного совпадения высоты волны в каждой точке океана при разных смещениях начала координат (что абсолютно неизбежно на дистанции `900..2400 м`, когда одна машина пересекла границу шага `shiftDistance`, а вторая ещё нет!) целевая фаза каждого волнового компонента $i$ на клиенте $B$ обязана вычисляться так:
+$$\mathbf{k}_i = \frac{2\pi}{\lambda_i} \Big(\cos(\theta_{\text{wind}} + \alpha_i),\; 0,\; \sin(\theta_{\text{wind}} + \alpha_i)\Big)$$
+$$\varphi_{i,\text{target}}^{(B)} = \operatorname{Repeat}\Big(\varphi_i^{(A)} + \mathbf{k}_i \cdot (\mathbf{o}_A - \mathbf{o}_B),\; 2\pi\Big)$$
+
+**Почему нельзя делать жёсткий `Array.Copy` фаз на динамической лодке в фазе `Prewarm` (`900..2400 м`):**
+Пока $B$ ещё не передал владение лодкой и её `Rigidbody` динамический, мгновенная перезапись `_phases` сдвинет гребень волны на 2–3 метра за 1 кадр, подбросив лодку и груз в воздух. Поэтому в кольце `Prewarm`:
+1. Будущий ведомый $B$ вычисляет $\varphi_{i,\text{target}}^{(B)}$ по формуле выше для всех трёх наборов (`windWaves`, `inertiaWaves[0]`, `inertiaWaves[1]`).
+2. Вычисляет кратчайшую угловую ошибку на окружности:
+   $$\Delta \varphi_i = \operatorname{Repeat}\big(\varphi_{i,\text{target}}^{(B)} - \varphi_{i,\text{local}}^{(B)} + \pi,\; 2\pi\big) - \pi$$
+3. Плавно подтягивает локальную фазу с ограниченной угловой скоростью (`MaxPhaseSlewRadPerSec = 0.35f` рад/с — занимает ~3–9 секунд, полностью незаметно для экипажа):
+   $$\varphi_{i,\text{local}}^{(B)} \leftarrow \operatorname{Repeat}\Big(\varphi_{i,\text{local}}^{(B)} + \operatorname{Clamp}(\Delta \varphi_i,\; -0.35\,\Delta t,\; +0.35\,\Delta t),\; 2\pi\Big)$$
+4. Параллельно `CrestWaterSync` подтягивает `CurrentTime` (`±10%` шага), `currentMult` и эффективный `distanceToLand` / `windWaves._weight` со скоростью `<= 0.15/с`. К моменту достижения `R_merge = 900 м` расхождение поверхности океана между $A$ и $B$ меньше **1 мм**, а переход в ведомый кинематический режим проходит без малейшего скачка палубы.
+
+## Протокол передачи владения судном (`VesselHandover` и `Leader Failover`)
+
+Переключение физического владельца судна проходит по строгой 5-шаговой машине состояний, защищённой монотонной эпохой пузыря `BubbleEpoch`:
+
+```text
+WorldServer                   OldOwner (B1)                       NewLeader (A1)
+     |                              |                                    |
+     |-- VesselHandoverFreeze ----->|                                    |
+     |   (HandoverId, NewEpoch)     | 1. На границе FixedUpdate снимает  |
+     |                              |    VesselHandoverSnapshot          |
+     |                              | 2. Включает BoatSync.EngageSlave   |
+     |<-- VesselHandoverSnapshot ---|    (isKinematic=true, SyncTransf.) |
+     |                              |                                    |
+     |-- BubbleAssign(NewEpoch) --->| (остальным участникам пузыря)      |
+     |-- VesselHandoverSnapshot ---------------------------------------->|
+     |                                                                   | 3. Ждёт itemsLoaded==true
+     |                                                                   | 4. Ставит позу, скорости,
+     |                                                                   |    тросы, руль, якоря;
+     |                                                                   |    isKinematic=false + SyncTransf.
+     |<-- VesselHandoverCommit ------------------------------------------|
+     |-- VesselHandoverCommit ----->| (разрешает поток BoatState NewEpoch)|
+```
+
+### Содержимое `VesselHandoverSnapshot` и инварианты применения
+- **Тело и движение:** `RealPos`, `Rot`, `LinearVel` (`rb.velocity`), `AngularVel` (`rb.angularVelocity`), точный `ServerTick`.
+- **Органы управления:** массив всех `RopeController.currentLength` (шкоты, фалы, рифы, порядок привязки по `BoatIndex` и `Generation`), `GPButtonSteeringWheel.currentInput` и `locked`.
+- **Якорь и швартовы:** флаг `Anchor.set`, `isHeld`, длина якорного конца `currentLength`, список швартовых (`DockId` или `TargetVesselId`, индекс кнехта, длина пружины).
+- **Повреждения и палуба:** `waterLevel`, `hullDamage`, `oakum`, а также локальные позы тех свободных `ShipItem`, которые двигались/бросались в последнюю секунду и ещё не перешли в `PuppetSettled`.
+- **Сохранение кадра игрока при переходе в кинематику на `B1`:** перед выставлением `isKinematic = true` `B1` фиксирует локальную позицию игрока относительно палубы (`boat.InverseTransformPoint(player.position)`), применяет первую позу и сразу вызывает `Physics.SyncTransforms()`, чтобы коллайдер палубы не отстал на один кадр `FixedUpdate` и персонаж не провалился в трюм (тот же проверенный паттерн, что в [BoatSync.cs](../../Sync/Boats/BoatSync.cs#L608-L658)).
+- **Переключение на `A1`:** `A1` включает `BoatPhysicsSwitcher.enabled = true`, сбрасывает `paused = false`, включает `rb.isKinematic = false`, `rb.interpolation = RigidbodyInterpolation.Interpolate`, выставляет `rb.velocity = LinearVel`, `rb.angularVelocity = AngularVel`, применяет длины канатов (без запуска `QuickRelease`) и вызывает `Physics.SyncTransforms()`.
+
+### Аварийный перехват (`Leader Failover`) и спящие суда (`Parked`)
+1. **Таймаут handover / обрыв связи (`1500 мс`):** если `OldOwner` (при слиянии) или действующий `BubbleLeader` (при обрыве игры `Alt+F4`) не отвечает дольше `1500 мс` / закрыл сокет, `.NET`-сервер увеличивает `BubbleEpoch`, выбирает нового лидера из оставшихся участников пузыря и сам формирует `VesselHandoverSnapshot` из последнего принятого `BubbleCheckpoint` (свежестью `<= 1,5 с`) плюс всех подтверждённых WAL-мутаций после него.
+2. **Парковка судна (`Parked`):** когда последний игрок уплывает за `R_split` (на другой лодке) или отключается от сервера, перед закрытием пузыря `BubbleLeader` отправляет финальный `BubbleCheckpoint` (при аварийном выходе берётся последний сохраненный `BubbleCheckpoint`). Сервер переводит судно в `Parked`: все `real-space` координаты, швартовы, якорь и груз сохранены в БД; при входе любого игрока в радиус `2400 м` от `Parked` судна оно пробуждается в новом пузыре.
+
+## Поведение подсистем судна внутри пузыря
+
+| Подсистема | Поведение на `BubbleLeader` / `BubbleMember` | Сохранение на `WorldServer` |
 |---|---|---|
-| Календарь, время суток, солнце и луна (`EnvironmentSync`) | `.NET`-сервер ведёт единые мировые часы (`GameDay`, `TimeOfDay`, `TimeScale = 1`). Все пузыри живут в одном времени суток и одном дне | Вход в середине дня, рестарт сервера, совпадение времени у двух удалённых архипелагов |
-| Глобальная карта штормов и ветровых эпох (`WeatherStormSync`) | `.NET`-сервер двигает координаты блуждающих штормов (`WanderingStorm`) в `real-space` по детерминированному расписанию и рассылает компактный `StormState`. Внутри каждого пузыря ведущий рассчитывает локальный ветер и погоду своей точки карты и транслирует `EnvState` ведомым своего пузыря | Шторм накрывает экипаж A в Изумрудном архипелаге, в то время как у экипажа B в Аль-Анкхе ясно и тихо |
-| Океан Crest и фазы волн (`CrestWaterSync`) | Пока пузыри далеки — у каждого ведущего свой родной GPU Crest и свои `_phases` (с честным затуханием волн в его бухте). В зоне упреждения (`2,5–6 км`) будущий ведомый заранее получает от будущего ведущего время океана и `WavePhases` и плавно подтягивает часы (`slew` до 10% шага без скачка назад), чтобы к моменту слияния на `~2 км` поверхность воды уже совпадала | Подход двух лодок с открытого моря и у входа в порт без визуальной ступеньки воды |
-
-## Передача владения судном (`Bubble Handover`)
-
-Переключение физики корпуса между клиентами — ключевой технический узел архитектуры. Оно используется в трёх случаях: **слияние пузырей при сближении**, **разделение при расхождении** и **миграция лидера при выходе/обрыве ведущего**.
-
-1. **Подготовка на подходе (`2,5–6 км`).** Сервер видит сближение пузырей A и B, выбирает будущего лидера объединённого пузыря (по стабильности связи, RTT и нагрузке, например `A1`) и присылает `A1` манифест судна B (`VesselId`, `Generation`, `Refit`, палубные предметы), чтобы `A1` заранее создал или обновил корпус B в кинематическом режиме и материализовал его палубный кэш (`BoatLocalItems` на кинематическом теле без фриза физики). Одновременно `B1` подтягивает `CrestWaterSync` к `A1`.
-2. **Барьер слияния (`~2,0 км`, до любого контакта корпусов или швартовых).**
-   - Сервер выпускает `BubbleMerge(NewBubbleId, NewEpoch, Leader = A1, HandoverVessels = [B])`.
-   - `B1` немедленно снимает финальный `VesselHandoverSnapshot` лодки B (`realPos`, `rot`, линейная `velocity`, `angularVelocity`, длины всех `RopeController`, `currentInput` и `locked` руля, состояние якоря/швартовых, уровень воды/пробоин), переводит свою копию лодки B в `isKinematic = true` (`BoatSync` ведомый режим) и отправляет пакет серверу.
-   - Сервер фиксирует снимок в БД и пересылает `A1`. `A1` применяет точные координаты, снасти и скорости к готовому корпусу B, включает `isKinematic = false` и начинает рассылать `BoatState` с `NewEpoch`. Пакеты со старым `BubbleEpoch` игнорируются всеми сторонами.
-3. **Разделение (`> 3,0 км` с гистерезисом + минимум 10 с без общих связей).** Если между лодками нет общего буксира/швартова и на борту B нет игроков из экипажа A, сервер выпускает `BubbleSplit`: `A1` отдаёт финальный `VesselHandoverSnapshot` лодки B и переводит её у себя в `HorizonGhost`, а `B1` выставляет полученные скорости и возвращает `isKinematic = false`.
-4. **Аварийный перехват (`Leader Failover`).** Если `A1` обрывает связь или закрывает игру посреди общего пузыря, сервер не закрывает сессию: он увеличивает `BubbleEpoch`, назначает `Leader = B1` и передаёт ему последний `BubbleCheckpoint` (возраст обычно `0,5–2 с` плюс последние подтверждённые операции). `B1` переводит суда пузыря в локальную физику (`isKinematic = false`) и продолжает симуляцию без перезагрузки сцены.
-
-## Механики судна внутри пузыря
-
-| Модуль | Как работает в пузыре | Постоянное хранение на `.NET`-сервере |
-|---|---|---|
-| `BoatSync`, `ControlsSync` | Полностью переиспользуют текущий протокол: `BubbleMember` шлёт `ControlRequest`/`SteerRequest` → сервер пересылает `BubbleLeader` → `BubbleLeader` крутит `RopeController`/`Rudder` и шлёт `BoatState`/`ControlState` | Позиция, курс, скорости, длины всех снастей и положение штурвала входят в `BubbleCheckpoint` |
-| `AnchorSync`, `MooringSync` | Ведущий пузыря держит физические `ConfigurableJoint` якоря и пружины швартовых к каноническим `DockId` причала. Буксирный трос между двумя лодками запрещает `BubbleSplit`, удерживая оба корпуса у одного `BubbleLeader` | Состояние `isSet`, длина каната, `DockId` кнехта или `TargetVesselId` сохраняются на сервере; при пробуждении из `Parked` связи восстанавливаются до снятия кинематики |
-| `BoatDamageSync`, `BilgePumpSync`, `BoatMass` | `BubbleLeader` считает пробоины, воду в трюме, откачку помпой/ведром и массу груза для всех активных лодок своего пузыря (патчи снимают привязку ванильных `BoatDamage`/`BoatMass` только к `lastBoat` ведущего) | Пробоины, вода, износ корпуса и парусов фиксируются в `BubbleCheckpoint` и при операциях ремонта |
-| `DirtSync`, `InteractionSync` (люки, двери кают) | Состояние люков и штрихи грязи синхронизируются внутри пузыря и при входе в него | Положение люков и сжатое состояние чистоты/текстуры хранятся за `VesselId + Generation` на сервере (сервер хранит байты блоба без обращения к GPU) |
-| `NpcBoatSync` | Ведущий пузыря симулирует NPC-лодки своего региона и транслирует `NpcBoatState` участникам пузыря | Маршрутный прогресс или детерминированное расписание по мировым часам, чтобы при смене лидера NPC не телепортировались |
-| `BoatTeleport`, `ShipyardSync`, `ShipyardRefitSync` | Телепорт на свою лодку в другом архипелаге переводит игрока в целевой пузырь (или будит `Parked` лодку в новый пузырь). Предпросмотр верфи локален у покупателя; подтверждённый `Refit` проходит через серверную транзакцию, поднимает `Generation` корпуса и рассылается участникам пузыря | Владение `VesselId`, схема деталей/парусов и `Generation` атомарно записываются в БД `.NET`-сервера вместе со списанием валюты |
-
-Ссылки на код: [снимки лодок](../../Sync/Boats/BoatSync.cs), [активация дальних корпусов](../../Sync/Boats/BoatActivityPatches.cs), [обработчик швартовых](../../Sync/Boats/MooringDockRequests.cs), [синхронизация Crest](../../Sync/World/CrestWaterSync.cs), [подхват origin](../../Sync/Core/OriginCatchUp.cs).
+| `ControlsSync` | `BubbleMember` шлёт `ControlRequest`/`SteerRequest`/`WheelLockRequest` (`ToBubbleLeader`); лидер применяет к `RopeController`/`Rudder` и шлёт `ControlState` участникам пузыря | Текущие длины всех канатов и состояние замка штурвала входят в `BubbleCheckpoint` |
+| `AnchorSync` | Лидер держит физику `Anchor` и его `ConfigurableJoint`, решая `canPull` и `SetAnchor()`; ведомые держат копию кинематичной | Состояние `set` и длина якорного троса хранятся за `VesselId` в БД сервера |
+| `MooringSync`, `MooringCarrySync` | Пружины к причалу (`DockId`) и переносимый конец верёвки в руках считаются лидером пузыря. **Буксирный канат между двумя судами ставит жёсткую блокировку разделения пузыря (`HardDependencyEdge`)**, удерживая оба корпуса у одного лидера | Связи `(DockId / TargetVesselId, Length)` хранятся в БД и перепривязываются до включения динамики |
+| `BoatDamageSync`, `BilgePumpSync` | Лидер считает удары, заливание и откачку помпой/ведром для всех судов пузыря | `waterLevel`, `hullDamage`, `oakum` входят в `BubbleCheckpoint` и операции ремонта |
+| `DirtSync` | Мазки и очистка поверхностей транслируются по `BulkState` внутри пузыря; сервер кэширует сжатый PNG-блоб грязи по `VesselId + Generation` без чтения GPU | Блобы грязи входят в `world-state.bin` и `JoinBootstrapDto` |
+| `NpcBoatSync` | Лидер пузыря симулирует ближайших к пузырю NPC-торговцев; маршрутный прогресс синхронизируется в `BubbleCheckpoint`, чтобы при смене лидера AI-лодки не телепортировались | Глобальные таблицы маршрутов NPC хранятся на сервере |
+| `ShipyardSync`, `ShipyardRefitSync` | Предпросмотр заказа локален у заказчика. Подтверждённый `Refit` исполняется транзакцией на `.NET`-сервере, поднимает `Generation` судна и рассылает `RefitState` текущему пузырю для пересборки одного корпуса | Компоновка корпуса, парусов, цвета и `Generation` хранятся в БД сервера |
+| `BoatTeleport` | Телепорт F8 на свою лодку в другом архипелаге запрашивает сервер; сервер снимает игрока с прежнего пузыря и переводит в пузырь целевой лодки (пробуждая её из `Parked` при необходимости) | Обновляет опорный `VesselId` профиля и пересчитывает подписки |
