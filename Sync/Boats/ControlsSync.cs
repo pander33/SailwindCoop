@@ -198,8 +198,10 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt)
         {
-            if (_net.Role != Role.Host || _net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsConnected(_net)) return;
             if (_fleet != null) { foreach (var c in _fleet.Values) c.Tick(dt); return; }
+            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
+            if (_kinematicSaved.Count > 0) RestoreKinematic();
 
             RefreshNodes();
             // Before the send decisions: a crank follows the local length changes of the whole frame.
@@ -258,7 +260,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < ropeEpochs.Length; i++) ropeEpochs[i] = _ropeTracks[i].Capture(lens[i]);
             for (int i = 0; i < wheelEpochs.Length; i++) { locks[i] = _wheels[i] != null && Locked(_wheels[i]); wheelEpochs[i] = _wheelTracks[i].Capture(inputs[i], locks[i]); }
             state.BoatIndex = _boatId; state.LayoutHash = _layoutHash; state.Generation = 0; state.Tick = _net.Clock.ServerTick; state.Reconcile = reconcile;
-            if (peer != null) { peer.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered); return; }
+            if (peer != null) { SessionGateway.Send(_net, peer, state, LiteNetLib.DeliveryMethod.ReliableOrdered); return; }
             if (periodic)
             {
                 // Nothing moved and nothing was acknowledged since the last packet: stay silent.
@@ -270,25 +272,26 @@ namespace SailwindCoop.Sync
             // Swap scratch and sent buffers so _sentState retains the transmitted values with zero allocations.
             _scratchState = _sentState;
             _sentState = state;
-            _net.Broadcast(state, reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
+            SessionGateway.Send(_net, state, reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
         }
 
         public void OnControlState(ControlStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
             if (_fleet != null)
             {
-                if (!GameState.playing || GameState.currentlyLoading || !_net.IsHostPeer(fromPeer)) return;
+                if (!GameState.playing || GameState.currentlyLoading || !SessionGateway.IsFromServerOrHost(_net, fromPeer)) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "ControlsSync")) c.OnControlState(msg, fromPeer);
                 return;
             }
-            if (_net.Role != Role.Client) return;
+            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
 
             RefreshNodes();
 
             bool freshPose = msg.Tick >= _lastStateTick;
             if (freshPose) _lastStateTick = msg.Tick;
             var held = HeldButton();
+            uint myNetId = SessionGateway.LocalNetId(_net);
             // Each part applies on its own: a count mismatch in one must not stop the others.
             bool ropesMatch = msg.Lengths.Length == _ropes.Length && msg.RopeEpochs.Length == _ropes.Length;
             bool wheelsMatch = msg.WheelInputs.Length == _wheels.Length && msg.WheelLocks.Length == _wheels.Length && msg.WheelEpochs.Length == _wheels.Length;
@@ -297,7 +300,7 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < _wheels.Length; i++)
                 {
                     var wheel = _wheels[i];
-                    if (wheel == null || _wheelDirty[i] || !_wheelTracks[i].Receive(msg.WheelEpochs[i], msg.Tick, _net.MyNetId)) continue;
+                    if (wheel == null || _wheelDirty[i] || !_wheelTracks[i].Receive(msg.WheelEpochs[i], msg.Tick, myNetId)) continue;
                     _hostWheelInput[i] = msg.WheelInputs[i];
                     _hostWheelLocked[i] = msg.WheelLocks[i];
                     if (WheelHeld(wheel))
@@ -326,7 +329,7 @@ namespace SailwindCoop.Sync
                     {
                         var rc = _ropes[i];
                         if (rc == null) continue;
-                        if (_ropeDirty[i] || !_ropeTracks[i].Receive(msg.RopeEpochs[i], msg.Tick, _net.MyNetId)) continue;
+                        if (_ropeDirty[i] || !_ropeTracks[i].Receive(msg.RopeEpochs[i], msg.Tick, myNetId)) continue;
                         _hostLen[i] = msg.Lengths[i];
                         if (IsLocalRopeHeld(rc, held))
                         {
@@ -375,8 +378,9 @@ namespace SailwindCoop.Sync
         /// </summary>
         public void ApplyClient(float dt)
         {
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsConnected(_net)) return;
             if (_fleet != null) { foreach (var c in _fleet.Values) c.ApplyClient(dt); return; }
+            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
 
             AskResync();
             GoPointerButton heldBtn = HeldButton();
@@ -543,7 +547,7 @@ namespace SailwindCoop.Sync
                 if (wheel == null || !_wheelDirty[idx]) continue;
                 float input = _wheelInput[idx];
                 _wheelHostPending[idx] = false;
-                _net.Broadcast(new SteerRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)idx,
+                SessionGateway.Send(_net, new SteerRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)idx,
                     Input = input, RequestId = Request(_wheelTracks[idx]) }, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 _steerLastSent[idx] = input; _wheelDirty[idx] = false;
             }
@@ -554,19 +558,19 @@ namespace SailwindCoop.Sync
         {
             if (_fleet != null)
             {
-                if (!GameState.playing || GameState.currentlyLoading) return;
-                if (_net.Role != Role.Host || _net.PlayerNetIdForPeer(fromPeer) == 0) return;
+                if (!SessionGateway.IsConnected(_net) || !GameState.playing || GameState.currentlyLoading) return;
+                if (SessionGateway.SenderNetId(_net, fromPeer) == 0) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "ControlsSync")) c.OnSteerRequest(msg, fromPeer);
                 return;
             }
-            if (_net.Role != Role.Host) return;
+            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
             RefreshNodes();
             int i = msg.Index;
             if (i < 0 || i >= _wheels.Length) return;
             var wheel = _wheels[i];
             if (wheel == null) return;
-            uint actor = _net.PlayerNetIdForPeer(fromPeer);
+            uint actor = SessionGateway.SenderNetId(_net, fromPeer);
             if (actor == 0 || !_wheelTracks[i].Requests.Accept(actor, msg.RequestId, false)) return;
             try
             {
@@ -686,7 +690,7 @@ namespace SailwindCoop.Sync
                         req.WinchRotation = winch.transform.localRotation;
                     }
 
-                    _net.Broadcast(req, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(_net, req, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     if (!rc.currentLength.Equals(_lastSentLen[i]))
                         RememberControlRequest(i, rc.currentLength, req.HasWinchRotation, incoming: false);
                     _lastSentLen[i] = rc.currentLength;
@@ -703,19 +707,19 @@ namespace SailwindCoop.Sync
         {
             if (_fleet != null)
             {
-                if (!GameState.playing || GameState.currentlyLoading) return;
-                if (_net.Role != Role.Host || _net.PlayerNetIdForPeer(fromPeer) == 0) return;
+                if (!SessionGateway.IsConnected(_net) || !GameState.playing || GameState.currentlyLoading) return;
+                if (SessionGateway.SenderNetId(_net, fromPeer) == 0) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "ControlsSync")) c.OnControlRequest(msg, fromPeer);
                 return;
             }
-            if (_net.Role != Role.Host) return;
+            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
             RefreshNodes();
             int i = msg.Index;
             if (i < 0 || i >= _ropes.Length) return;
             var rc = _ropes[i];
             if (rc == null) return;
-            uint actor = _net.PlayerNetIdForPeer(fromPeer);
+            uint actor = SessionGateway.SenderNetId(_net, fromPeer);
             if (actor == 0 || !_ropeTracks[i].Requests.Accept(actor, msg.RequestId, false)) return;
 
             // F3: the host applies client input and broadcasts the resulting state. The crank pose
@@ -740,13 +744,14 @@ namespace SailwindCoop.Sync
 
         internal void NotifyLocalWinchChanged(GPButtonRopeWinch winch)
         {
-            if (InteractionContext.Suppressed || _net.Role != Role.Client || _net.State != LinkState.Connected) return;
+            if (InteractionContext.Suppressed || !SessionGateway.IsConnected(_net)) return;
             if (_fleet != null)
             {
                 foreach (var context in _fleet.Values)
                     if (System.Array.IndexOf(context._winches, winch) >= 0) { context.NotifyLocalWinchChanged(winch); return; }
                 return;
             }
+            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
             RefreshNodes();
             int index = winch == null ? -1 : System.Array.IndexOf(_ropes, winch.rope);
             if (index >= 0) { _ropeDirty[index] = true; _ropeHostPending[index] = false; }

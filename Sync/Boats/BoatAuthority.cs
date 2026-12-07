@@ -25,7 +25,8 @@ namespace SailwindCoop.Sync
 
         public void Record(PlayerStateMsg msg, NetPeer peer)
         {
-            uint actor = _net.PlayerNetIdForPeer(peer);
+            if (SessionGateway.IsDedicatedPlaying && !SessionGateway.IsFromServerOrHost(_net, peer)) return;
+            uint actor = SessionGateway.IsDedicatedPlaying ? msg.NetId : _net.PlayerNetIdForPeer(peer);
             if (actor == 0 || actor != msg.NetId || !Finite(msg.Pos)) return;
             if (msg.Frame != CoordFrame.Boat && msg.Frame != CoordFrame.World) return;
             _poses[actor] = new Pose { Boat = msg.BoatIndex, Frame = msg.Frame, Pos = msg.Pos, Received = Time.unscaledTime };
@@ -33,7 +34,7 @@ namespace SailwindCoop.Sync
 
         public bool AnyActorNear(Transform boat, float radius)
         {
-            if (_net.Role != Role.Host || boat == null || !Finite(radius) || !CoordSpace.Ready) return false;
+            if ((!SessionGateway.IsP2PHost(_net) && !SessionGateway.IsBubbleLeader(_net)) || boat == null || !Finite(radius) || !CoordSpace.Ready) return false;
             foreach (var pose in _poses.Values)
             {
                 if (Time.unscaledTime - pose.Received > 5f) continue; // Smooth activity through brief packet loss.

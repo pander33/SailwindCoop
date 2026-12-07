@@ -69,15 +69,15 @@ namespace SailwindCoop.Sync
             return at >= 0 && id.IndexOf('/', at + step.Length) < 0;
         }
         private void SendWaitingDock(MooringRequestMsg msg, uint actor)
-            => _net.Broadcast(new MooringStateMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = msg.Index,
+            => SessionGateway.Send(_net, new MooringStateMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = msg.Index,
                 Kind = msg.Kind, DockId = msg.DockId, DockReal = msg.DockReal, LengthSq = msg.LengthSq,
                 RequesterNetId = actor, RequestId = msg.RequestId, StateAvailable = false, Outcome = MooringOutcome.WaitingForDock }, DeliveryMethod.ReliableOrdered);
         private void SendMissingObject(MooringRequestMsg msg, uint actor)
-            => _net.Broadcast(new MooringStateMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = msg.Index,
+            => SessionGateway.Send(_net, new MooringStateMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = msg.Index,
                 RequesterNetId = actor, RequestId = msg.RequestId, StateAvailable = false, Outcome = MooringOutcome.MissingObject }, DeliveryMethod.ReliableOrdered);
         private void RetryDockRequests()
         {
-            if (_net.Role != Role.Host || _net.State != LinkState.Connected || _dockRequests.Count == 0) return;
+            if (!SessionGateway.SimulatesBoat(_net, _boatId) || !SessionGateway.IsConnected(_net) || _dockRequests.Count == 0) return;
             if (Time.unscaledTime < _nextDockRetry) return;
             _nextDockRetry = Time.unscaledTime + DockRetrySeconds;
             _dockRetryScratch.Clear();
@@ -97,7 +97,7 @@ namespace SailwindCoop.Sync
         {
             // The only Moor request of a client throw: its dock trigger is suppressed (SuppressCarryTrigger),
             // so the local MoorTo runs later, while the host state is applied, and sends nothing.
-            if (_net.Role == Role.Client && InteractionContext.HasInput && !InteractionContext.Suppressed)
+            if (SessionGateway.DrivesRemoteBoat(_net, _boatId) && InteractionContext.HasInput && !InteractionContext.Suppressed)
                 NotifyLocalMoor(rope, dock);
         }
     }

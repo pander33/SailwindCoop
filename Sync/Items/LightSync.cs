@@ -56,12 +56,12 @@ namespace SailwindCoop.Sync
         }
 
         public void Tick(float dt)
-        { if (_net.State == LinkState.Connected) RefreshLights(dt); }
+        { if (SessionGateway.IsConnected(_net)) RefreshLights(dt); }
         public void NotifyLocalLightChanged(ShipItemLight light)
         {
             if (InteractionContext.Suppressed || ItemOperationCapture.Absorb() || light == null) return;
             ItemSync.Instance?.NotifyItemStateChanged(light, "light-change");
-            if (_net.State == LinkState.Connected) Remember("light '" + light.name + "' " + (IsOn(light) ? "on" : "off"));
+            if (SessionGateway.IsConnected(_net)) Remember("light '" + light.name + "' " + (IsOn(light) ? "on" : "off"));
         }
         // Retain registered message slots; Protocol 64 sends all light state through item identity/revision.
         public void OnLightRequest(LightRequestMsg msg, LiteNetLib.NetPeer fromPeer) { }

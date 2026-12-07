@@ -60,14 +60,14 @@ namespace SailwindCoop.Sync
             float effort = input * Time.deltaTime;
             float multiplier = handle.damage.waterLevel > 0f ? 0.75f : 2.25f;
             pump.OutRotation += effort * 1.4f * handle.rotationSpeed * multiplier;
-            if (_net.Role == Role.Client) pump.OutEffort += effort;
+            if (!SessionGateway.SimulatesBoat(_net, pump.BoatIndex)) pump.OutEffort += effort;
         }
 
         internal void Receive(PumpStrokeMsg msg, NetPeer peer)
         {
             if (!Ready) return;
-            bool host = _net.Role == Role.Host;
-            if (host ? _net.PlayerNetIdForPeer(peer) == 0 : !_net.IsHostPeer(peer)) return;
+            bool simulates = SessionGateway.SimulatesBoat(_net, msg.BoatIndex);
+            if (simulates ? SessionGateway.SenderNetId(_net, peer) == 0 : !SessionGateway.IsFromServerOrHost(_net, peer)) return;
 
             var boat = BoatLocator.FindByIndex(msg.BoatIndex);
             if (boat == null) return;
@@ -75,16 +75,16 @@ namespace SailwindCoop.Sync
             if (msg.PumpIndex >= hull.Pumps.Length) return;
             var pump = hull.Pumps[msg.PumpIndex];
             if (pump.Handle == null) return;
-            if (!host)
+            if (!simulates)
             {
-                pump.GuestMotion.Add(msg.Rotation);
+                if (!IsLocallyHeld(pump.Handle)) pump.GuestMotion.Add(msg.Rotation);
                 return;
             }
 
             pump.InRotation += msg.Rotation;
             if (BoatLocator.FindBoats().Contains(boat)) pump.InEffort += msg.Effort;
             msg.Effort = 0f;
-            _net.RelayExcept(msg, peer, DeliveryMethod.ReliableOrdered);
+            SessionGateway.RelayBubbleOrP2P(_net, msg, peer, DeliveryMethod.ReliableOrdered);
         }
 
         internal void Tick(float dt)
@@ -97,8 +97,7 @@ namespace SailwindCoop.Sync
             _sendTimer += dt;
             bool send = _sendTimer >= SendInterval;
             if (send) _sendTimer %= SendInterval;
-            bool guest = _net.Role == Role.Client;
-            float blend = guest ? 0f : 1f - Mathf.Exp(-dt / SendInterval);
+            float blendRate = 1f - Mathf.Exp(-dt / SendInterval);
             foreach (var pump in _bindings.Values)
             {
                 var handle = pump.Handle;
@@ -107,6 +106,8 @@ namespace SailwindCoop.Sync
                     DestroyPumpAudio(pump);
                     continue;
                 }
+                bool guest = !SessionGateway.SimulatesBoat(_net, pump.BoatIndex);
+                float blend = guest ? 0f : blendRate;
                 float step;
                 if (guest) step = pump.GuestMotion.Advance(dt);
                 else
@@ -124,7 +125,7 @@ namespace SailwindCoop.Sync
                     pump.InEffort = 0f;
                 }
                 if (!send || (pump.OutRotation == 0f && pump.OutEffort == 0f)) continue;
-                _net.Broadcast(new PumpStrokeMsg
+                SessionGateway.Send(_net, new PumpStrokeMsg
                 {
                     BoatIndex = pump.BoatIndex, Generation = BoatGenerationBook.Session.Get(pump.BoatIndex),
                     PumpIndex = pump.Index, Rotation = pump.OutRotation, Effort = pump.OutEffort
@@ -133,7 +134,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private bool Ready => _net.State == LinkState.Connected && GameState.playing && !GameState.currentlyLoading;
+        private bool Ready => SessionGateway.IsConnected(_net) && GameState.playing && !GameState.currentlyLoading;
 
         private Hull ResolveHull(ushort id, Transform boat)
         {

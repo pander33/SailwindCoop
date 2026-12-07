@@ -66,10 +66,10 @@ namespace SailwindCoop.Sync
             string id = Identity(orb.transform), parent = Identity(orb.totem);
             if (_orbs.TryGetValue(id, out var carry)) { carry.Orb = orb; carry.Quiet = false; _orbByInstance[orb] = carry; return carry; }
             carry = new Carry { Orb = orb, Id = id, Parent = parent, OriginalLayer = orb.held != null ? 0 : orb.gameObject.layer };
-            carry.Pose.InterpDelayMs = carry.ParentPose.InterpDelayMs = _net.Role == Role.Host ? 0 : 100;
+            carry.Pose.InterpDelayMs = carry.ParentPose.InterpDelayMs = SessionGateway.IsBubbleLeader(_net) ? 0 : 100;
             _orbs[id] = carry; _orbByInstance[orb] = carry;
-            if (_net.Role == Role.Host) SendOrbState(carry, true);
-            else if (_net.Role == Role.Client) _net.Broadcast(new OrbRequestMsg { OrbId = id, ParentId = parent, Action = OrbAction.Baseline }, DeliveryMethod.ReliableOrdered);
+            if (SessionGateway.IsBubbleLeader(_net)) SendOrbState(carry, true);
+            else if (SessionGateway.IsBubbleMember(_net)) SessionGateway.Send(_net, new OrbRequestMsg { OrbId = id, ParentId = parent, Action = OrbAction.Baseline }, DeliveryMethod.ReliableOrdered);
             return carry;
         }
         private Carry FindBound(string id, string parent)
@@ -85,13 +85,13 @@ namespace SailwindCoop.Sync
         private static bool Local(WindTotemOrb orb) => orb != null && orb.held != null && orb.held.GetHeldItem() == orb;
         internal void NotifyOrb(WindTotemOrb orb, bool held)
         {
-            if (InteractionContext.Suppressed || _net.State != LinkState.Connected || !CoordSpace.Ready) return;
+            if (InteractionContext.Suppressed || !SessionGateway.IsConnected(_net) || !CoordSpace.Ready) return;
             var carry = BindOrb(orb); if (carry == null) return;
-            RestoreOrb(carry); carry.Holder = held ? _net.MyNetId : 0; carry.Pose.Clear(); carry.ParentPose.Clear(); carry.Quiet = false;
+            RestoreOrb(carry); carry.Holder = held ? SessionGateway.LocalNetId(_net) : 0; carry.Pose.Clear(); carry.ParentPose.Clear(); carry.Quiet = false;
             carry.RemoteHeldPose = null;
             orb.gameObject.layer = held ? 2 : carry.OriginalLayer;
-            if (_net.Role == Role.Client) SendOrbRequest(carry, held ? OrbAction.Pickup : OrbAction.Drop);
-            else if (_net.Role == Role.Host) SendOrbState(carry, true);
+            if (SessionGateway.IsBubbleMember(_net)) SendOrbRequest(carry, held ? OrbAction.Pickup : OrbAction.Drop);
+            else if (SessionGateway.IsBubbleLeader(_net)) SendOrbState(carry, true);
             LastOrbAction = "out orb " + (held ? "pickup" : "drop") + " " + carry.Id;
         }
         private void CaptureOrb(Carry carry, OrbBody body)
@@ -120,13 +120,13 @@ namespace SailwindCoop.Sync
             }
             else carry.RequestStream.Sent(true);
             carry.SentRequest = msg;
-            _net.Broadcast(msg, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+            SessionGateway.Send(_net, msg, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
         }
         private void SendOrbState(Carry carry, bool reliable, bool periodic = false)
         {
-            var msg = new OrbStateMsg { Revision = ++carry.Revision, Holder = Local(carry.Orb) ? _net.MyNetId : carry.Holder,
+            var msg = new OrbStateMsg { Revision = ++carry.Revision, Holder = Local(carry.Orb) ? SessionGateway.LocalNetId(_net) : carry.Holder,
                 Requester = carry.AckActor, RequestId = carry.AckRequest };
-            CaptureOrb(carry, msg); _net.Broadcast(msg, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+            CaptureOrb(carry, msg); SessionGateway.Send(_net, msg, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
             if (!periodic) carry.Stream.Sent(reliable);
             carry.SentState = msg;
         }
@@ -139,12 +139,12 @@ namespace SailwindCoop.Sync
         private void StreamOrb(Carry carry)
         {
             var probe = _orbProbe; CaptureOrb(carry, probe);
-            var mode = carry.Stream.Next(OrbChanged(carry.SentState, probe, Local(carry.Orb) ? _net.MyNetId : carry.Holder));
+            var mode = carry.Stream.Next(OrbChanged(carry.SentState, probe, Local(carry.Orb) ? SessionGateway.LocalNetId(_net) : carry.Holder));
             if (mode != StreamSend.None) SendOrbState(carry, mode == StreamSend.Reliable, periodic: true);
         }
         private void TickOrbs(float dt)
         {
-            if (_net.State != LinkState.Connected || !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready) { _orbScanDue = true; return; }
+            if (!SessionGateway.IsConnected(_net) || !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready) { _orbScanDue = true; return; }
             _orbTimer += dt;
             bool needPeriodic = _waitingOrbs.Count > 0 || !OrbCarryPatches.UpdateHooked;
             if (needPeriodic) _orbScan += dt;
@@ -162,11 +162,14 @@ namespace SailwindCoop.Sync
             bool send = _orbTimer >= 1f / 15f; if (send) _orbTimer = 0;
             double localNow = _net.Clock.LocalTimeMs;
             double serverNow = localNow + _net.Clock.OffsetMs;
+            bool isLeader = SessionGateway.IsBubbleLeader(_net);
+            bool isMember = SessionGateway.IsBubbleMember(_net);
             foreach (var carry in _orbs.Values)
             {
                 if (carry.Orb == null || carry.Orb.totem == null) continue;
-                if (Local(carry.Orb)) RestoreOrb(carry);
-                else if (!carry.Gate.Pending && carry.Pose.HasData && (_net.Role == Role.Client || carry.Holder != 0))
+                carry.Pose.InterpDelayMs = carry.ParentPose.InterpDelayMs = isLeader ? 0 : 100;
+                if (Local(carry.Orb) || (isLeader && carry.Holder == 0)) RestoreOrb(carry);
+                else if (!carry.Gate.Pending && carry.Pose.HasData && (isMember || carry.Holder != 0))
                 {
                     SlaveOrb(carry);
                     PlayerSync.ApplyCarriedPose(carry.Pose, carry.Orb.transform, carry.Holder, localNow, serverNow);
@@ -175,17 +178,17 @@ namespace SailwindCoop.Sync
                     OrbVisual(carry);
                 }
                 if (!send) continue;
-                if (_net.Role == Role.Host) StreamOrb(carry);
-                else if (_net.Role == Role.Client && Local(carry.Orb)) SendOrbRequest(carry, OrbAction.Pose);
+                if (isLeader) StreamOrb(carry);
+                else if (isMember && Local(carry.Orb)) SendOrbRequest(carry, OrbAction.Pose);
             }
         }
         public void OnOrbRequest(OrbRequestMsg msg, NetPeer peer)
         {
-            if (_net.Role != Role.Host) return;
-            uint actor = _net.PlayerNetIdForPeer(peer); if (actor == 0) return;
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
+            uint actor = SessionGateway.SenderNetId(_net, peer); if (actor == 0) return;
             var carry = FindOrb(msg.OrbId, msg.ParentId);
             if (carry == null)
-            { peer.Send(new OrbStateMsg { OrbId = msg.OrbId, ParentId = msg.ParentId, Missing = true, Requester = actor, RequestId = msg.RequestId }, DeliveryMethod.ReliableOrdered); return; }
+            { SessionGateway.Send(_net, peer, new OrbStateMsg { OrbId = msg.OrbId, ParentId = msg.ParentId, Missing = true, Requester = actor, RequestId = msg.RequestId }, DeliveryMethod.ReliableOrdered); return; }
             if (msg.Action == OrbAction.Baseline) { SendOrbState(carry, true); return; }
             if (msg.Action == OrbAction.Pose ? !carry.Order.AcceptPose(actor, msg.RequestId, msg.Tick) :
                 !carry.Order.Accept(actor, msg.RequestId, false)) return;
@@ -209,10 +212,11 @@ namespace SailwindCoop.Sync
         }
         public void OnOrbState(OrbStateMsg msg, NetPeer peer)
         {
-            if (_net.Role != Role.Client || !_net.IsHostPeer(peer)) return;
+            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsFromServerOrHost(_net, peer)) return;
             var carry = FindOrb(msg.OrbId, msg.ParentId);
+            uint myNetId = SessionGateway.LocalNetId(_net);
             if (msg.Missing)
-            { carry?.Gate.Cancel(msg.Requester, msg.RequestId, _net.MyNetId); Plugin.Logger.LogWarning("[WindTotemSync] missing host orb=" + msg.OrbId + " parent=" + msg.ParentId + " request=" + msg.RequestId); return; }
+            { carry?.Gate.Cancel(msg.Requester, msg.RequestId, myNetId); Plugin.Logger.LogWarning("[WindTotemSync] missing host orb=" + msg.OrbId + " parent=" + msg.ParentId + " request=" + msg.RequestId); return; }
             if (carry == null)
             {
                 if (!_waitingOrbs.TryGetValue(msg.OrbId, out var previous) || unchecked((int)(msg.Revision - previous.Revision)) > 0) _waitingOrbs[msg.OrbId] = msg;
@@ -222,7 +226,7 @@ namespace SailwindCoop.Sync
         }
         private void ReceiveOrb(Carry carry, OrbStateMsg msg)
         {
-            if (!carry.Gate.Receive(msg.Revision, msg.Tick, msg.Requester, msg.RequestId, _net.MyNetId, out var semantic, out var pose) || Local(carry.Orb)) return;
+            if (!carry.Gate.Receive(msg.Revision, msg.Tick, msg.Requester, msg.RequestId, SessionGateway.LocalNetId(_net), out var semantic, out var pose) || Local(carry.Orb)) return;
             if (carry.Holder != msg.Holder) { carry.Pose.Clear(); carry.ParentPose.Clear(); }
             carry.Holder = msg.Holder; SlaveOrb(carry); BufferOrb(carry, msg, msg.Tick);
         }
@@ -254,13 +258,13 @@ namespace SailwindCoop.Sync
         }
         internal bool RemoteOrb(WindTotemOrb orb)
         {
-            if (_net.State != LinkState.Connected || Local(orb)) return false;
+            if (!SessionGateway.IsConnected(_net) || Local(orb)) return false;
             var carry = BindOrb(orb);
-            return carry != null && (_net.Role == Role.Client || carry.Holder != 0);
+            return carry != null && (SessionGateway.IsBubbleMember(_net) || carry.Holder != 0);
         }
         public void ClearRemoteActor(uint actor)
         {
-            if (_net.Role != Role.Host || actor == 0) return;
+            if (!SessionGateway.IsBubbleLeader(_net) || actor == 0) return;
             foreach (var carry in _orbs.Values)
             {
                 if (carry.Holder != actor) continue;
@@ -275,7 +279,7 @@ namespace SailwindCoop.Sync
                 }
                 if (Local(carry.Orb))
                 {
-                    carry.Holder = _net.MyNetId;
+                    carry.Holder = SessionGateway.LocalNetId(_net);
                     RestoreOrb(carry);
                     if (CoordSpace.Ready) SendOrbState(carry, true);
                     continue;

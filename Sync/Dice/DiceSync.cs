@@ -32,6 +32,7 @@ namespace SailwindCoop.Sync
 		private string journalPath = "";
 		private DiceJournal journal;
 		private bool worldLoaded;
+		private bool _dedicatedBaselineAsked;
 		private bool journalDirty, journalFailed;
 		private float nextJournalRetry;
 		public bool AllowStakes;
@@ -53,6 +54,7 @@ namespace SailwindCoop.Sync
 			if (journalDirty && journal != null) SaveJournal();
 			foreach (var table in tables.Values) table.View?.Dispose();
 			tables.Clear(); ledger.Clear(); identities.Clear(); Input.Clear(); worldLoaded = false;
+			_dedicatedBaselineAsked = false;
 			clock.Running = false; clock.ElapsedAtAnchorMs = 0; clock.AnchorServerTick = net.Clock.ServerTick; clock.Epoch = Guid.NewGuid();
 			journal = null; journalPath = ""; JournalText = NoHistory;
 			journalDirty = journalFailed = false; nextJournalRetry = 0;
@@ -60,14 +62,20 @@ namespace SailwindCoop.Sync
 		public void Tick()
 		{
 			bool loaded = GameState.playing && !GameState.currentlyLoading;
-			if (net.Role == Role.None || net.State != LinkState.Connected || !loaded)
+			if (!SessionGateway.IsConnected(net) || !loaded)
 			{
+				_dedicatedBaselineAsked = false;
 				if (worldLoaded) Clear();
 				return;
 			}
 			worldLoaded = true;
+			if (SessionGateway.IsDedicatedPlaying && !_dedicatedBaselineAsked)
+			{
+				_dedicatedBaselineAsked = true;
+				SessionGateway.Send(net, new DiceRequestMsg { Action = DiceAction.RequestBaseline }, DeliveryMethod.ReliableOrdered);
+			}
 			long tick = net.Clock.ServerTick;
-			if (net.Role == Role.Host)
+			if (SessionGateway.IsP2PHost(net))
 			{
 				EnsureJournal();
 				if (journalDirty && Time.realtimeSinceStartup >= nextJournalRetry) SaveJournal();
@@ -93,7 +101,7 @@ namespace SailwindCoop.Sync
 				{
 					table.View?.Dispose(); table.View = null; continue;
 				}
-				if (table.Boat != null && table.Boat != boat && net.Role == Role.Host)
+				if (table.Boat != null && table.Boat != boat && SessionGateway.IsP2PHost(net))
 				{
 					table.Game.Phase = DicePhase.Cancelled; table.Game.Fold(clock.Elapsed(tick)); Publish(table);
 				}
@@ -167,7 +175,7 @@ namespace SailwindCoop.Sync
 		}
 		public void InvalidateHull(ushort boat)
 		{
-			if (net.Role != Role.Host) return;
+			if (!SessionGateway.IsP2PHost(net)) return;
 			foreach (var table in tables.Values.Where(t => t.State.BoatIndex == boat))
 			{
 				table.Game.Phase = DicePhase.Cancelled; table.Game.Fold(clock.Elapsed(net.Clock.ServerTick)); Publish(table);
@@ -175,7 +183,7 @@ namespace SailwindCoop.Sync
 		}
 		public void PlayerLeft(uint id)
 		{
-			if (net.Role != Role.Host) return;
+			if (!SessionGateway.IsP2PHost(net)) return;
 			identities.Remove(id);
 			foreach (var table in tables.Values.ToArray())
 			{
@@ -202,7 +210,7 @@ namespace SailwindCoop.Sync
 		}
 		public void SendBaseline(uint id)
 		{
-			if (net.Role != Role.Host) return;
+			if (!SessionGateway.IsP2PHost(net)) return;
 			Guid identity = IdentityOf(id);
 			foreach (var table in tables.Values)
 			{
@@ -215,8 +223,8 @@ namespace SailwindCoop.Sync
 		}
 		public void Receive(INetMessage message, NetPeer peer)
 		{
-			if (net.Role == Role.Host && message is DiceRequestMsg request) { ApplyRequest(request, net.PlayerNetIdForPeer(peer)); return; }
-			if (net.Role != Role.Client) return;
+			if (SessionGateway.IsP2PHost(net) && message is DiceRequestMsg request) { ApplyRequest(request, net.PlayerNetIdForPeer(peer)); return; }
+			if (!SessionGateway.IsP2PClientOrDedicated(net)) return;
 			if (message is DiceStateMsg state)
 			{
 				bool known = tables.TryGetValue(state.TableId, out var existing);
@@ -249,8 +257,8 @@ namespace SailwindCoop.Sync
 				MatchId = state?.MatchId ?? "", Mask = mask, Flag = flag, BoatIndex = boat,
 				X = position.x, Y = position.y, Z = position.z, Yaw = yaw, Stake = stake
 			};
-			if (net.Role == Role.Host) ApplyRequest(request, net.MyNetId);
-			else net.Broadcast(request, DeliveryMethod.ReliableOrdered);
+			if (SessionGateway.IsP2PHost(net)) ApplyRequest(request, SessionGateway.LocalNetId(net));
+			else SessionGateway.Send(net, request, DeliveryMethod.ReliableOrdered);
 		}
 		private void ApplyRequest(DiceRequestMsg request, uint actor)
 		{
@@ -375,10 +383,12 @@ namespace SailwindCoop.Sync
 		// already arrives completed (a late join) is not a reason to pay.
 		private void Settle(DiceStateMsg state)
 		{
+			if (SessionGateway.IsDedicatedActive) return;
 			if (state.Stake == 0 || WalletSync.Instance == null || state.Players.Length == 0) return;
 			int best = state.Players.Max(p => p.Scores.Sum());
 			var winners = state.Players.Where(p => p.Scores.Sum() == best).ToArray();
-			if (winners.Length == state.Players.Length || winners.Any(p => p.NetId == net.MyNetId) || !state.Players.Any(p => p.NetId == net.MyNetId)) return;
+			uint myNetId = SessionGateway.LocalNetId(net);
+			if (winners.Length == state.Players.Length || winners.Any(p => p.NetId == myNetId) || !state.Players.Any(p => p.NetId == myNetId)) return;
 			int share = state.Stake / winners.Length;
 			foreach (var winner in winners)
 			{

@@ -207,6 +207,17 @@ namespace SailwindCoop.Net
                 case MsgType.OrbRequest:
                 case MsgType.InstrumentRequest:
                 case MsgType.ItemRequest:
+                case MsgType.ItemOperationRequest:
+                case MsgType.ChartRequest:
+                case MsgType.WindRequest:
+                case MsgType.FishCatch:
+                case MsgType.ResyncRequest:
+                case MsgType.TradeSale:
+                case MsgType.TradePurchase:
+                case MsgType.RefitRequest:
+                case MsgType.MissionAccept:
+                case MsgType.MissionAbandon:
+                case MsgType.MissionDeliver:
                     return true;
                 default:
                     return false;
@@ -243,6 +254,20 @@ namespace SailwindCoop.Net
                 case MsgType.ThrowingHookPull:
                 case MsgType.HookAttachment:
                 case MsgType.BubbleControlEnvelope:
+                case MsgType.SpawnObject:
+                case MsgType.DespawnObject:
+                case MsgType.ItemExtra:
+                case MsgType.ItemOperationResult:
+                case MsgType.InstrumentState:
+                case MsgType.OrbState:
+                case MsgType.ChartState:
+                case MsgType.StormState:
+                case MsgType.TradeSaleReceipt:
+                case MsgType.RefitState:
+                case MsgType.MissionJournal:
+                case MsgType.MissionReward:
+                case MsgType.MissionDeliverResult:
+                case MsgType.PumpStroke:
                     return true;
                 default:
                     return false;

@@ -114,12 +114,14 @@ namespace SailwindCoop.Sync
             var self = Instance;
             if (self == null || btn == null) return false;
             if (self._fleet != null)
-                foreach (var context in self._fleet.Existing) if (context._replaying) return false;
-            if (self._net.Role != Role.Client || self._net.State != LinkState.Connected) return false;
+                foreach (var existing in self._fleet.Existing) if (existing._replaying) return false;
+            if (!SessionGateway.IsConnected(self._net)) return false;
+            var context = self._fleet != null ? self.ForButton(btn) : self;
+            if (context != null ? SessionGateway.SimulatesBoat(self._net, context._boatId) : SessionGateway.IsP2PHost(self._net)) return false;
             // The real hatch awaits the host; the click postfix starts a visual preview.
             // Harmony still runs the postfix when this prefix skips the original method.
             // A hatch outside the owned fleet has no host replay, so it stays a local toggle.
-            if (btn is GPButtonTrapdoor) return self.ForButton(btn) != null;
+            if (btn is GPButtonTrapdoor) return context != null;
             if (InteractionPolicy.Classify(btn) != InteractPolicy.HostOnly) return false;
 
             self.Remember("block(host-only) '" + ButtonLabel(btn) + "'");
@@ -138,7 +140,7 @@ namespace SailwindCoop.Sync
         {
             var self = Instance;
             if (self == null || btn == null) return false;
-            if (self._net.State != LinkState.Connected || !IsPushButton(btn)) return false;
+            if (!SessionGateway.IsConnected(self._net) || !IsPushButton(btn)) return false;
             if (!(self.HeldItem() is ShipItem item) || !ItemSync.IsCargo(item))
             {
                 if (ReferenceEquals(_lastBlockedPushBtn, btn)) _lastBlockedPushBtn = null;
@@ -169,15 +171,15 @@ namespace SailwindCoop.Sync
                 _hatchPreview.Tick();
                 return;
             }
-            if (_net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsConnected(_net)) return;
             RefreshButtons();
-            if (_net.Role == Role.Client) ApplyHatchTargets();
-            else if (_net.Role == Role.Host && !_sentInitialHatches)
+            if (SessionGateway.DrivesRemoteBoat(_net, _boatId)) ApplyHatchTargets();
+            else if (SessionGateway.SimulatesBoat(_net, _boatId) && !_sentInitialHatches)
             {
                 SendInitialHatches();
                 _sentInitialHatches = true;
             }
-            if (_net.Role == Role.Client && _push.Seconds > 0f &&
+            if (SessionGateway.DrivesRemoteBoat(_net, _boatId) && _push.Seconds > 0f &&
                 Time.fixedTime - _lastPushFixedTime >= 2f * Time.fixedDeltaTime - 0.0001f) FlushPush();
         }
 
@@ -251,7 +253,7 @@ namespace SailwindCoop.Sync
             if (InteractionContext.Suppressed) return;
             if (_fleet != null) { ForButton(btn)?.NotifyLocalInteract(btn, kind); return; }
             if (_replaying || !InteractionContext.HasInput) return;
-            if ((_net.Role != Role.Client && _net.Role != Role.Host) || _net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsConnected(_net)) return;
             if (btn == null) return;
             if (InteractionPolicy.Classify(btn) != InteractPolicy.Shared) return;  // only SHARED is forwarded
             if (IsExcluded(btn, kind)) return;
@@ -264,12 +266,12 @@ namespace SailwindCoop.Sync
                 // Only the no-argument overload toggles a hatch. GoPointer also calls
                 // the empty pointer overload during the same click; don't send it twice.
                 if (kind != InteractKind.ActivateNoArg) return;
-                if (_net.Role == Role.Host) { SendHatchState(hatch, idx); return; }
+                if (SessionGateway.SimulatesBoat(_net, _boatId)) { SendHatchState(hatch, idx); return; }
                 try { if (!Instance._hatchPreview.Begin(hatch)) return; }
                 catch (Exception e) { Plugin.Logger.LogWarning("[HatchPreview] " + e.Message); }
             }
 
-            _net.Broadcast(new ControlEventMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)idx, Kind = kind },
+            SessionGateway.Send(_net, new ControlEventMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)idx, Kind = kind },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             Remember("out " + kind + " #" + idx + " '" + ButtonLabel(btn) + "'");
         }
@@ -282,20 +284,20 @@ namespace SailwindCoop.Sync
         {
             if (_fleet != null)
             {
-                if (_net.IsHostPeer(fromPeer) && msg.Kind == InteractKind.HatchState)
+                if (!SessionGateway.SimulatesBoat(_net, msg.BoatIndex) && SessionGateway.IsFromServerOrHost(_net, fromPeer) && msg.Kind == InteractKind.HatchState)
                 {
                     QueueHatchState(msg.BoatIndex, msg.LayoutHash, msg.Index, msg.HatchOpen, interaction: true);
                     return;
                 }
                 if (!GameState.playing || GameState.currentlyLoading) return;
-                if (_net.Role == Role.Host)
-                { if (_net.PlayerNetIdForPeer(fromPeer) == 0) return; }
-                else if (!_net.IsHostPeer(fromPeer)) return;
+                bool simulates = SessionGateway.SimulatesBoat(_net, msg.BoatIndex);
+                if (simulates ? SessionGateway.SenderNetId(_net, fromPeer) == 0 : !SessionGateway.IsFromServerOrHost(_net, fromPeer)) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "InteractionSync")) c.OnControlEvent(msg, fromPeer);
                 return;
             }
-            if (_net.Role != Role.Host && !(_net.Role == Role.Client && _net.IsHostPeer(fromPeer))) return;
+            bool simChild = SessionGateway.SimulatesBoat(_net, _boatId);
+            if (!simChild && !(SessionGateway.DrivesRemoteBoat(_net, _boatId) && SessionGateway.IsFromServerOrHost(_net, fromPeer))) return;
             RefreshButtons();
 
             int i = msg.Index;
@@ -304,7 +306,7 @@ namespace SailwindCoop.Sync
             if (btn == null) return;
             if (btn is GPButtonTrapdoor hatch)
             {
-                if (_net.Role == Role.Client)
+                if (!simChild)
                 {
                     if (msg.Kind != InteractKind.HatchState) return;
                     ReceiveHatchTarget((ushort)i, msg.HatchOpen, interaction: true);
@@ -340,9 +342,9 @@ namespace SailwindCoop.Sync
                 }
                 _replaying = true;
                 mi.Invoke(btn, invokeArgs);
-                if (_net.Role == Role.Host)
+                if (simChild)
                 {
-                    _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    SessionGateway.RelayBubbleOrP2P(_net, msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 }
             }
             catch (Exception e)
@@ -360,28 +362,29 @@ namespace SailwindCoop.Sync
         {
             var state = new ControlEventMsg { BoatIndex = _boatId, LayoutHash = _layoutHash,
                 Index = (ushort)index, Kind = InteractKind.HatchState, HatchOpen = hatch.IsOpen() };
-            if (peer == null) _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            if (peer == null) SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
             else peer.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
         /// <summary>One baseline for a joining peer or newly bound hull; no interaction is invented.</summary>
         public void SendInitialHatches(LiteNetLib.NetPeer peer = null)
         {
-            if (_net.Role != Role.Host || _net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsConnected(_net)) return;
             if (_fleet != null) { foreach (var c in _fleet.Values) c.SendInitialHatches(peer); return; }
+            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
             for (int i = 0; i < _buttons.Length; i++)
             {
                 if (!(_buttons[i] is GPButtonTrapdoor hatch)) continue;
                 var state = new HatchSnapshotMsg { BoatIndex = _boatId, LayoutHash = _layoutHash,
                     Index = (ushort)i, Open = hatch.IsOpen() };
-                if (peer == null) _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                if (peer == null) SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 else peer.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
         }
 
         public void OnHatchSnapshot(HatchSnapshotMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (!_net.IsHostPeer(fromPeer)) return;
+            if (!SessionGateway.IsFromServerOrHost(_net, fromPeer) || SessionGateway.SimulatesBoat(_net, msg.BoatIndex)) return;
             QueueHatchState(msg.BoatIndex, msg.LayoutHash, msg.Index, msg.Open, interaction: false);
         }
 
@@ -440,12 +443,12 @@ namespace SailwindCoop.Sync
             if (_fleet != null)
             {
                 if (!GameState.playing || GameState.currentlyLoading) return;
-                if (_net.Role != Role.Host || _net.PlayerNetIdForPeer(fromPeer) == 0) return;
+                if (!SessionGateway.SimulatesBoat(_net, msg.BoatIndex) || SessionGateway.SenderNetId(_net, fromPeer) == 0) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "InteractionSync")) c.OnPushRequest(msg, fromPeer);
                 return;
             }
-            if (_net.Role != Role.Host) return;
+            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
             RefreshButtons();
 
             int i = msg.Index;
@@ -465,14 +468,14 @@ namespace SailwindCoop.Sync
                 : PushTargetBody(btn);
             if (body == null) return;
 
-            Instance._forces.Enqueue(_net.PlayerNetIdForPeer(fromPeer), _boundBoat, body, msg);
+            Instance._forces.Enqueue(SessionGateway.SenderNetId(_net, fromPeer), _boundBoat, body, msg);
             RememberPush("in #" + i + " '" + (dockPush ? "dock" : ButtonLabel(btn)) + "'");
         }
 
         internal void OnOarStroke(OarStrokeMsg msg, LiteNetLib.NetPeer peer)
         {
-            if (_net.Role != Role.Host || !GameState.playing || GameState.currentlyLoading) return;
-            uint actor = _net.PlayerNetIdForPeer(peer);
+            if (!SessionGateway.SimulatesBoat(_net, msg.BoatIndex) || !GameState.playing || GameState.currentlyLoading) return;
+            uint actor = SessionGateway.SenderNetId(_net, peer);
             if (actor == 0) return;
             var hull = BoatLocator.FindByIndex(msg.BoatIndex);
             if (hull == null) return;
@@ -484,7 +487,7 @@ namespace SailwindCoop.Sync
 
         internal void ApplyForces(float dt)
         {
-            if (_net.Role != Role.Host || _net.State != LinkState.Connected || !GameState.playing || GameState.currentlyLoading) return;
+            if (!SessionGateway.IsConnected(_net) || (!SessionGateway.IsP2PHost(_net) && !SessionGateway.IsBubbleLeader(_net)) || !GameState.playing || GameState.currentlyLoading) return;
             _forces.Apply(dt);
         }
 
@@ -517,7 +520,7 @@ namespace SailwindCoop.Sync
 
         internal void CapturePush(GoPointerButton button, Rigidbody body, Vector3 force, Vector3 point)
         {
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected || !GameState.playing ||
+            if (!SessionGateway.IsConnected(_net) || !GameState.playing ||
                 GameState.currentlyLoading || InteractionContext.Suppressed || force.sqrMagnitude == 0f) return;
             InteractionSync context;
             ushort index;
@@ -534,7 +537,7 @@ namespace SailwindCoop.Sync
                 if (context == null || !context._index.TryGetValue(button, out int found)) return;
                 index = (ushort)found;
             }
-            if (context == null || context._boundBoat == null) return;
+            if (context == null || context._boundBoat == null || !SessionGateway.DrivesRemoteBoat(_net, context._boatId)) return;
             if (context._pushIndex != index) context.FlushPush();
             context._pushIndex = index;
             context._lastPushFixedTime = Time.fixedTime;
@@ -547,11 +550,11 @@ namespace SailwindCoop.Sync
         /// nothing; it goes to the host like a dock push: the boat's own context, no button index.</summary>
         internal void CaptureBodyPush(Rigidbody body, Vector3 force, Vector3 point)
         {
-            if (_fleet == null || body == null || _net.Role != Role.Client || _net.State != LinkState.Connected ||
+            if (_fleet == null || body == null || !SessionGateway.IsConnected(_net) ||
                 !GameState.playing || GameState.currentlyLoading || InteractionContext.Suppressed || force.sqrMagnitude == 0f) return;
             foreach (var context in _fleet.Values)
             {
-                if (context._boundBoat == null || BoatForceBody(context._boundBoat) != body) continue;
+                if (context._boundBoat == null || BoatForceBody(context._boundBoat) != body || !SessionGateway.DrivesRemoteBoat(_net, context._boatId)) continue;
                 if (context._pushIndex != ushort.MaxValue) context.FlushPush();
                 context._pushIndex = ushort.MaxValue;
                 context._lastPushFixedTime = Time.fixedTime;
@@ -566,7 +569,7 @@ namespace SailwindCoop.Sync
             if (_push.Seconds <= 0f) return;
             var msg = new PushRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = _pushIndex };
             _push.Write(msg);
-            _net.Broadcast(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             _push = default;
             RememberPush("out #" + _pushIndex);
         }

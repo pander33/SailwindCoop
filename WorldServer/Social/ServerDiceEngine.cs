@@ -17,6 +17,8 @@ namespace SailwindCoop.WorldServer
             public uint BubbleId;
             public ushort BoatIndex;
             public Guid OwnerPlayerId;
+            public uint OwnerNetId;
+            public float X, Y, Z, Yaw;
             public uint Epoch = 1;
             public uint Revision;
             public bool StakesPaid;
@@ -27,6 +29,7 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<uint, TableSession> _tables = new Dictionary<uint, TableSession>();
         private readonly EconomyEngine _economy;
         private readonly Random _rng;
+        private uint _nextTableId = 1;
 
         public ServerDiceEngine(EconomyEngine economy, int? seed = null)
         {
@@ -35,14 +38,68 @@ namespace SailwindCoop.WorldServer
         }
 
         public bool HandleRequest(Guid playerId, uint playerNetId, string playerName, uint bubbleId, DiceRequestMsg req, long nowUtcMs)
+            => HandleRequest(playerId, playerNetId, playerName, bubbleId, req, nowUtcMs, out _);
+
+        public bool HandleRequest(Guid playerId, uint playerNetId, string playerName, uint bubbleId, DiceRequestMsg req, long nowUtcMs, out uint resolvedTableId)
         {
+            resolvedTableId = 0;
             if (req == null) return false;
             lock (_diceLock)
             {
                 TableSession table;
+                if (req.Action == DiceAction.Place)
+                {
+                    TableSession oldOwned = null;
+                    foreach (var existing in _tables.Values)
+                    {
+                        if (existing.OwnerPlayerId == playerId)
+                        {
+                            oldOwned = existing;
+                            break;
+                        }
+                    }
+                    if (oldOwned != null)
+                    {
+                        if (DiceGame.InProgress(oldOwned.Game.Phase) || oldOwned.Game.Phase == DicePhase.Paused)
+                            return false;
+                        if (oldOwned.StakesPaid && _economy != null)
+                            RefundStakes(oldOwned, nowUtcMs);
+                        _tables.Remove(oldOwned.TableId);
+                    }
+
+                    uint tid = req.TableId;
+                    if (tid == 0)
+                    {
+                        do
+                        {
+                            tid = _nextTableId++;
+                            if (_nextTableId == 0) _nextTableId = 1;
+                        }
+                        while (tid == 0 || _tables.ContainsKey(tid));
+                    }
+
+                    table = new TableSession
+                    {
+                        TableId = tid,
+                        BubbleId = bubbleId,
+                        BoatIndex = req.BoatIndex,
+                        OwnerPlayerId = playerId,
+                        OwnerNetId = playerNetId,
+                        X = req.X,
+                        Y = req.Y,
+                        Z = req.Z,
+                        Yaw = req.Yaw,
+                    };
+                    table.Game.Phase = DicePhase.Lobby;
+                    _tables[tid] = table;
+                    table.Revision++;
+                    resolvedTableId = tid;
+                    return true;
+                }
+
                 if (!_tables.TryGetValue(req.TableId, out table))
                 {
-                    if (req.Action != DiceAction.Place && req.Action != DiceAction.Join)
+                    if (req.Action != DiceAction.Join)
                         return false;
 
                     table = new TableSession
@@ -51,25 +108,40 @@ namespace SailwindCoop.WorldServer
                         BubbleId = bubbleId,
                         BoatIndex = req.BoatIndex,
                         OwnerPlayerId = playerId,
+                        OwnerNetId = playerNetId,
                     };
                     table.Game.Phase = DicePhase.Lobby;
                     _tables[req.TableId] = table;
                 }
 
+                resolvedTableId = table.TableId;
                 DiceGame g = table.Game;
                 int actorSeat = FindSeat(g, playerId);
                 bool canConfigureInLobby = g.Phase == DicePhase.Lobby && (actorSeat >= 0 || table.OwnerPlayerId == playerId);
                 switch (req.Action)
                 {
-                    case DiceAction.Place:
-                        table.Revision++;
-                        return true;
-
                     case DiceAction.Join:
                         if (!g.Join(playerId, playerNetId, string.IsNullOrEmpty(playerName) ? "Player" : playerName))
                             return false;
                         table.Revision++;
                         return true;
+
+                    case DiceAction.Leave:
+                    {
+                        if (actorSeat < 0) return false;
+                        if (g.Phase == DicePhase.Lobby)
+                        {
+                            if (!g.Leave(actorSeat)) return false;
+                        }
+                        else
+                        {
+                            if (!g.Cancel()) return false;
+                            if (table.StakesPaid && _economy != null)
+                                RefundStakes(table, nowUtcMs);
+                        }
+                        table.Revision++;
+                        return true;
+                    }
 
                     case DiceAction.SetMode:
                         if (!canConfigureInLobby || !g.SetMode((byte)req.Mask)) return false;
@@ -154,6 +226,37 @@ namespace SailwindCoop.WorldServer
                         table.Revision++;
                         return true;
 
+                    case DiceAction.Pause:
+                        if (actorSeat < 0 || !g.Pause()) return false;
+                        table.Revision++;
+                        return true;
+
+                    case DiceAction.ResumeReady:
+                        if (actorSeat < 0 || !g.SetResumeReady(actorSeat, req.Flag)) return false;
+                        table.Revision++;
+                        return true;
+
+                    case DiceAction.CancelVote:
+                        if (actorSeat < 0 || !g.VoteCancel(actorSeat)) return false;
+                        if (g.Phase == DicePhase.Cancelled && table.StakesPaid && _economy != null)
+                            RefundStakes(table, nowUtcMs);
+                        table.Revision++;
+                        return true;
+
+                    case DiceAction.Remove:
+                        if (playerId != table.OwnerPlayerId || DiceGame.InProgress(g.Phase) || g.Phase == DicePhase.Paused)
+                            return false;
+                        if (table.StakesPaid && _economy != null)
+                            RefundStakes(table, nowUtcMs);
+                        g.Phase = DicePhase.Removed;
+                        table.Revision++;
+                        return true;
+
+                    case DiceAction.Rematch:
+                        if (actorSeat < 0 || !g.Rematch()) return false;
+                        table.Revision++;
+                        return true;
+
                     default:
                         return false;
                 }
@@ -208,8 +311,13 @@ namespace SailwindCoop.WorldServer
                     RollHeldMask = g.RollHeldMask,
                     Stake = g.Stake,
                     StakeCurrency = g.StakeCurrency,
+                    OwnerNetId = table.OwnerNetId,
                     StakesAllowed = true,
                     BoatIndex = table.BoatIndex,
+                    X = table.X,
+                    Y = table.Y,
+                    Z = table.Z,
+                    Yaw = table.Yaw,
                     MatchId = g.MatchId.ToString("N"),
                     LiarSeat = g.Liar.BidSeat < 0 ? (byte)0 : (byte)g.Liar.BidSeat,
                     LiarLoser = g.Liar.Loser < 0 ? (byte)255 : (byte)g.Liar.Loser,
@@ -225,28 +333,87 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        public void HandlePlayerDisconnected(Guid playerId, long nowUtcMs)
+        public uint[] GetBubbleTableIds(uint bubbleId)
         {
+            lock (_diceLock)
+            {
+                var ids = new List<uint>();
+                foreach (var kv in _tables)
+                {
+                    if (kv.Value.BubbleId == bubbleId && kv.Value.Game.Phase != DicePhase.Removed)
+                        ids.Add(kv.Key);
+                }
+                return ids.ToArray();
+            }
+        }
+
+        public bool TryGetTableInfo(uint tableId, out uint bubbleId, out List<Guid> seatPlayerIds)
+        {
+            lock (_diceLock)
+            {
+                seatPlayerIds = null;
+                bubbleId = 0;
+                if (!_tables.TryGetValue(tableId, out TableSession table))
+                    return false;
+                bubbleId = table.BubbleId;
+                seatPlayerIds = new List<Guid>(table.Game.Seats.Count);
+                for (int i = 0; i < table.Game.Seats.Count; i++)
+                    seatPlayerIds.Add(table.Game.Seats[i].Identity);
+                return true;
+            }
+        }
+
+        public void PurgeIfRemoved(uint tableId)
+        {
+            lock (_diceLock)
+            {
+                if (_tables.TryGetValue(tableId, out TableSession table) && table.Game.Phase == DicePhase.Removed)
+                    _tables.Remove(tableId);
+            }
+        }
+
+        public List<uint> HandlePlayerDisconnected(Guid playerId, long nowUtcMs)
+            => HandlePlayerDisconnected(playerId, nowUtcMs, out _);
+
+        public List<uint> HandlePlayerDisconnected(Guid playerId, long nowUtcMs, out List<Guid> refundedPlayerIds)
+        {
+            var affectedTables = new List<uint>();
+            refundedPlayerIds = new List<Guid>();
             lock (_diceLock)
             {
                 foreach (var table in _tables.Values)
                 {
                     int idx = FindSeat(table.Game, playerId);
-                    if (idx < 0) continue;
-                    if (table.Game.Phase == DicePhase.Lobby)
+                    if (idx < 0 && table.OwnerPlayerId != playerId) continue;
+                    bool changed = false;
+                    if (idx >= 0)
                     {
-                        table.Game.Leave(idx);
+                        if (table.Game.Phase == DicePhase.Lobby)
+                        {
+                            table.Game.Leave(idx);
+                            changed = true;
+                        }
+                        else if (DiceGame.InProgress(table.Game.Phase))
+                        {
+                            table.Game.Seats[idx].Connected = false;
+                            table.Game.Cancel();
+                            if (table.StakesPaid && _economy != null)
+                            {
+                                for (int s = 0; s < table.Game.Seats.Count; s++)
+                                    refundedPlayerIds.Add(table.Game.Seats[s].Identity);
+                                RefundStakes(table, nowUtcMs);
+                            }
+                            changed = true;
+                        }
                     }
-                    else if (DiceGame.InProgress(table.Game.Phase))
+                    if (changed)
                     {
-                        table.Game.Seats[idx].Connected = false;
-                        table.Game.Cancel();
-                        if (table.StakesPaid && _economy != null)
-                            RefundStakes(table, nowUtcMs);
+                        table.Revision++;
+                        affectedTables.Add(table.TableId);
                     }
-                    table.Revision++;
                 }
             }
+            return affectedTables;
         }
 
         private bool CollectStakes(DiceGame g, uint tableId, long nowUtcMs)

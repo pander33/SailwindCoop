@@ -79,7 +79,7 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt)
         {
-            if (_net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsConnected(_net)) return;
             if (_fleet != null)
             {
                 _pumpSync.Tick(dt);
@@ -88,8 +88,8 @@ namespace SailwindCoop.Sync
             }
             RefreshBoat();
 
-            if (_net.Role == Role.Host) SendSnapshot(dt);
-            else if (_net.Role == Role.Client) AskResync();
+            if (SessionGateway.SimulatesBoat(_net, _boatId)) SendSnapshot(dt);
+            else if (SessionGateway.DrivesRemoteBoat(_net, _boatId)) AskResync();
         }
 
         internal void RecordPumpStroke(BilgePump pump, float input)
@@ -102,12 +102,12 @@ namespace SailwindCoop.Sync
         {
             if (_fleet != null)
             {
-                if (!GameState.playing || GameState.currentlyLoading || !_net.IsHostPeer(fromPeer)) return;
+                if (!GameState.playing || GameState.currentlyLoading || !SessionGateway.IsFromServerOrHost(_net, fromPeer)) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "BoatDamageSync")) c.OnDamageState(msg, fromPeer);
                 return;
             }
-            if (_net.Role != Role.Client) return;
+            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
             bool changed, pose;
             if (!_stateGate.Receive(msg.Revision, msg.Tick, 0, 0, 0, out changed, out pose)) return;
             RefreshBoat();
@@ -131,10 +131,10 @@ namespace SailwindCoop.Sync
             }
             var request = new DamageRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Action = action, Amount = amount };
             if (ItemOperationCapture.Damage(request)) return;
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected) return;
+            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId) || !SessionGateway.IsConnected(_net)) return;
             if (amount <= 0.00001f) return;
 
-            _net.Broadcast(request,
+            SessionGateway.Send(_net, request,
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             RememberRepair("out " + action + " +" + amount.ToString("0.000"));
         }
@@ -144,12 +144,12 @@ namespace SailwindCoop.Sync
             if (_fleet != null)
             {
                 if (!GameState.playing || GameState.currentlyLoading) return;
-                if (_net.Role != Role.Host || _net.PlayerNetIdForPeer(fromPeer) == 0) return;
+                if (!SessionGateway.SimulatesBoat(_net, msg.BoatIndex) || SessionGateway.SenderNetId(_net, fromPeer) == 0) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "BoatDamageSync")) c.OnDamageRequest(msg, fromPeer);
                 return;
             }
-            if (_net.Role != Role.Host) return;
+            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
             RefreshBoat();
             if (_damage == null) return;
 
@@ -183,7 +183,7 @@ namespace SailwindCoop.Sync
         {
             if (_resyncAsked || !GameState.playing || GameState.currentlyLoading) return;
             _resyncAsked = true;
-            _net.Broadcast(new ResyncRequestMsg { BoatIndex = _boatId, Domain = ResyncDomain.Damage }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, new ResyncRequestMsg { BoatIndex = _boatId, Domain = ResyncDomain.Damage }, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
         /// <summary>The state is sent on change; this often it also goes out unchanged, so a copy
         /// that came apart from the host's for any reason does not stay so.</summary>
@@ -252,7 +252,7 @@ namespace SailwindCoop.Sync
             _sentWater = state.WaterLevel; _sentHull = state.HullDamage; _sentOakum = state.Oakum;
             _sentIntake = state.WaterIntakeChunk; _sentSunk = state.Sunk;
             _refreshTimer = 0f;
-            _net.Broadcast(state, reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
+            SessionGateway.Send(_net, state, reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
         }
 
         private void RefreshBoat()

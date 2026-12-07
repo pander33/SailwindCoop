@@ -62,6 +62,7 @@ internal static class Program
             Test("Persistence & Cluster hardening: WAL OpId continuity, sidecars reload, Prewarm emission, handover commit timeout, and Dice turns", () => TestPersistenceAndClusterHardening(tempRoot));
             Test("Cycle 2 hardening: 2-phase challenge HelloExt, oversized unreliable upgrade, PlayerCreate WAL replay, Dice R3 settlement, >2000m cluster hold, NewLeader handover failover", () => TestCycle2Hardening(tempRoot));
             Test("Cycle 3 integration: StreamingTemplate >30s deadline resilience, empty-VesselId deck item preservation, and Prewarm wave state propagation", () => TestCycle3Integration(tempRoot));
+            Test("Block 1 gameplay sync parity: BubbleLeader requests, dual-role ControlEvent/PumpStroke, bubble broadcasts, WalletDelta/MoneyTransfer WAL, and Dice Place/Start/Leave", () => TestGameplaySyncParity(tempRoot));
         }
         finally
         {
@@ -1609,6 +1610,230 @@ internal static class Program
                 "Expected BubblePrewarmMsg.Cycle to attach cached leader Crest wave cycle");
             Assert(prewarm.LeaderOriginStepsX == 1 && prewarm.LeaderOriginStepsZ == -2,
                 "Expected LeaderOriginStepsX=1, LeaderOriginStepsZ=-2, got " + prewarm.LeaderOriginStepsX + "," + prewarm.LeaderOriginStepsZ);
+        }
+    }
+
+    private static void TestGameplaySyncParity(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "gp-parity");
+        ClientIdentity id1 = IdentityCrypto.GenerateIdentity();
+        ClientIdentity id2 = IdentityCrypto.GenerateIdentity();
+        var cap = new CapturingTransport();
+        var cfg = new ServerConfig { WorldId = "gp-world", Port = 0 };
+        Guid player1Id = id1.PlayerId;
+        Guid player2Id = id2.PlayerId;
+        Guid leaderPlayerId;
+        Guid memberPlayerId;
+        int l0;
+        int m0;
+
+        using (var host = new WorldServerHost(worldDir, cap, cfg))
+        {
+            PlayerRecord p1 = host.Database.GetOrCreatePlayer(player1Id, "LeaderCandidate", "");
+            p1.SupportKind = SupportAnchorKind.Shore;
+            p1.SupportPos = new Vector3(0f, 0f, 0f);
+            p1.Currencies[0] = 100;
+            PlayerRecord p2 = host.Database.GetOrCreatePlayer(player2Id, "MemberCandidate", "");
+            p2.SupportKind = SupportAnchorKind.Shore;
+            p2.SupportPos = new Vector3(15f, 0f, 0f);
+            p2.Currencies[0] = 100;
+
+            host.OnPeerConnected(30u, "203.0.113.30:5000");
+            host.OnPeerConnected(31u, "203.0.113.31:5001");
+
+            void SendMsg(uint sid, INetMessage m)
+            {
+                var w = new NetDataWriter();
+                m.Serialize(w);
+                byte[] b = w.CopyData();
+                host.OnPacketReceived(sid, PeerExt.ChannelFor(m.Type), DeliveryMethod.ReliableOrdered, m.Type, new ArraySegment<byte>(b, 0, b.Length));
+            }
+
+            void Auth(uint sid, ClientIdentity cid, string name)
+            {
+                SendMsg(sid, new HelloExtMsg
+                {
+                    ProtocolVersion = Protocol.Version,
+                    RequestedMode = 0,
+                    WorldId = cfg.WorldId,
+                    PlayerName = name,
+                    IdentityPubKey = cid.PublicKey,
+                });
+                var ack0 = cap.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode == 0).Msg as HelloExtAckMsg;
+                Assert(ack0 != null && ack0.ChallengeOrAck.Length == 32, "Expected 32-byte challenge in HelloExtAck");
+                byte[] hash = IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, cfg.WorldId, cid.PublicKey, ack0.ChallengeOrAck);
+                SendMsg(sid, new HelloExtMsg
+                {
+                    ProtocolVersion = Protocol.Version,
+                    RequestedMode = 1,
+                    WorldId = cfg.WorldId,
+                    PlayerName = name,
+                    IdentityPubKey = cid.PublicKey,
+                    AuthSignature = IdentityCrypto.Sign(cid.PrivateKey, hash),
+                    CachedTemplateSha256 = host.Checkpoints.TemplateSha256,
+                });
+                SendMsg(sid, new TemplateRequestMsg { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+                SendMsg(sid, new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = 0, SceneLoadOk = true });
+                var barrier = cap.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is CatchUpBarrierMsg).Msg as CatchUpBarrierMsg;
+                Assert(barrier != null, "Expected CatchUpBarrier for session " + sid);
+                SendMsg(sid, new CatchUpAckMsg { SubscriptionId = barrier.SubscriptionId, LastSeq = barrier.Seq });
+            }
+
+            Auth(30u, id1, "LeaderCandidate");
+            Auth(31u, id2, "MemberCandidate");
+            Assert(host.PlayingCount == 2 && host.Clusterer.CurrentBubbles.Count == 1,
+                "Expected 2 Playing peers in 1 bubble");
+
+            uint net30 = (cap.Sent.First(p => p.SessionId == 30u && p.Msg is HelloExtAckMsg a && a.Mode != 0).Msg as HelloExtAckMsg).AssignedNetId;
+            uint net31 = (cap.Sent.First(p => p.SessionId == 31u && p.Msg is HelloExtAckMsg a && a.Mode != 0).Msg as HelloExtAckMsg).AssignedNetId;
+            uint leaderNetId = host.Clusterer.CurrentBubbles.Values.First().LeaderNetId;
+            bool thirtyIsLeader = leaderNetId == net30;
+            uint leaderSid = thirtyIsLeader ? 30u : 31u;
+            uint memberSid = thirtyIsLeader ? 31u : 30u;
+            uint memberNetId = thirtyIsLeader ? net31 : net30;
+            leaderPlayerId = thirtyIsLeader ? player1Id : player2Id;
+            memberPlayerId = thirtyIsLeader ? player2Id : player1Id;
+
+            // (a) Member -> Leader RelayStampedEnvelopeMsg forwarding
+            cap.Sent.Clear();
+            SendMsg(memberSid, new ItemOperationRequestMsg { OperationId = 1u });
+            SendMsg(memberSid, new ChartRequestMsg { InstanceId = 201, PrefabIndex = 1, RequestId = 2u, Action = ChartAction.Baseline });
+            SendMsg(memberSid, new ResyncRequestMsg { BoatIndex = 0, Domain = ResyncDomain.World });
+            SendMsg(memberSid, new ControlEventMsg { BoatIndex = 0, LayoutHash = 1u, Generation = 1u, Index = 2, Kind = InteractKind.Activate });
+            SendMsg(memberSid, new PumpStrokeMsg { BoatIndex = 0, Generation = 1u, PumpIndex = 0, Rotation = 1.25f, Effort = 0.5f });
+
+            foreach (MsgType expectedType in new[]
+            {
+                MsgType.ItemOperationRequest,
+                MsgType.ChartRequest,
+                MsgType.ResyncRequest,
+                MsgType.ControlEvent,
+                MsgType.PumpStroke,
+            })
+            {
+                Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg env &&
+                                         env.InnerMsgType == expectedType && env.TrueSenderNetId == memberNetId),
+                    "Expected leader to receive RelayStampedEnvelope for " + expectedType);
+                Assert(!cap.Sent.Any(p => p.SessionId == memberSid && p.Msg is RelayStampedEnvelopeMsg env &&
+                                          env.InnerMsgType == expectedType),
+                    "Member must not receive echoed RelayStampedEnvelope for " + expectedType);
+            }
+
+            // (b) Leader -> Member bubble broadcasts & non-leader broadcast block
+            cap.Sent.Clear();
+            SendMsg(leaderSid, new ControlEventMsg { BoatIndex = 0, LayoutHash = 1u, Generation = 1u, Index = 3, Kind = InteractKind.HatchState, HatchOpen = true });
+            SendMsg(leaderSid, new PumpStrokeMsg { BoatIndex = 0, Generation = 1u, PumpIndex = 1, Rotation = 2.0f, Effort = 0.75f });
+            SendMsg(leaderSid, new SpawnObjectMsg { InstanceId = 101, PrefabIndex = 5, Frame = CoordFrame.Boat, BoatIndex = 0, Pos = new Vector3(1f, 2f, 3f), Rot = Quaternion.identity, Vel = Vector3.zero });
+            SendMsg(leaderSid, new DespawnObjectMsg { Kind = 0, InstanceId = 101 });
+            SendMsg(leaderSid, new ChartStateMsg { InstanceId = 201, PrefabIndex = 1, Revision = 1u, Requester = leaderNetId, RequestId = 2u, Chunk = 0, Chunks = 1, Marks = Array.Empty<ChartMark>() });
+            SendMsg(leaderSid, new StormStateMsg { Pos = new[] { new Vector3(10f, 0f, 20f) }, Active = new[] { true }, Distance = 100f, Revision = 1u, Tick = 10L });
+
+            Assert(cap.Sent.Any(p => p.SessionId == memberSid && p.Msg is ControlEventMsg ce && ce.Index == 3 && ce.HatchOpen), "Expected member to receive ControlEventMsg");
+            Assert(cap.Sent.Any(p => p.SessionId == memberSid && p.Msg is PumpStrokeMsg ps && ps.PumpIndex == 1 && Math.Abs(ps.Effort - 0.75f) < 0.001f), "Expected member to receive PumpStrokeMsg");
+            Assert(cap.Sent.Any(p => p.SessionId == memberSid && p.Msg is SpawnObjectMsg so && so.InstanceId == 101), "Expected member to receive SpawnObjectMsg");
+            Assert(cap.Sent.Any(p => p.SessionId == memberSid && p.Msg is DespawnObjectMsg dso && dso.InstanceId == 101), "Expected member to receive DespawnObjectMsg");
+            Assert(cap.Sent.Any(p => p.SessionId == memberSid && p.Msg is ChartStateMsg cs && cs.InstanceId == 201), "Expected member to receive ChartStateMsg");
+            Assert(cap.Sent.Any(p => p.SessionId == memberSid && p.Msg is StormStateMsg ss && ss.Tick == 10L), "Expected member to receive StormStateMsg");
+            Assert(!cap.Sent.Any(p => p.SessionId == leaderSid), "Leader must not receive self-echoed bubble broadcasts");
+
+            long prevDrops = host.RejectedByDirectionGateCount;
+            cap.Sent.Clear();
+            SendMsg(memberSid, new SpawnObjectMsg { InstanceId = 102, PrefabIndex = 5, Frame = CoordFrame.Boat, BoatIndex = 0, Pos = Vector3.zero, Rot = Quaternion.identity, Vel = Vector3.zero });
+            Assert(host.RejectedByDirectionGateCount > prevDrops && !cap.Sent.Any(p => p.Msg is SpawnObjectMsg),
+                "Non-leader SpawnObjectMsg must be blocked at direction gate");
+
+            // (c) World / social bubble relays
+            cap.Sent.Clear();
+            SendMsg(memberSid, new HouseDoorMsg { Door = 42, Open = true });
+            SendMsg(memberSid, new ShopTakenMsg { PrefabIndex = 7, Pos = new Vector3(10f, 1f, 20f) });
+            SendMsg(memberSid, new ForageTakenMsg { Spawner = 3, Cooldown = 12f });
+            SendMsg(memberSid, new AvatarChangeMsg { NetId = 99999u, BundleFile = "sailor_a" });
+
+            Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is HouseDoorMsg hd && hd.Door == 42 && hd.Open), "Expected leader to receive HouseDoorMsg");
+            Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is ShopTakenMsg st && st.PrefabIndex == 7), "Expected leader to receive ShopTakenMsg");
+            Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is ForageTakenMsg ft && ft.Spawner == 3 && Math.Abs(ft.Cooldown - 12f) < 0.001f), "Expected leader to receive ForageTakenMsg");
+            Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is AvatarChangeMsg ac && ac.NetId == memberNetId && ac.BundleFile == "sailor_a"),
+                "Expected leader to receive AvatarChangeMsg with stamped NetId");
+            Assert(host.Database.Players[memberPlayerId].Avatar == "sailor_a", "Expected member PlayerRecord.Avatar to persist");
+
+            // (d) WalletDeltaMsg + MoneyTransferMsg WAL persistence
+            l0 = host.Database.Players[leaderPlayerId].Currencies[0];
+            m0 = host.Database.Players[memberPlayerId].Currencies[0];
+            SendMsg(memberSid, new WalletDeltaMsg { Seq = 1, Delta = new[] { 200, 0, 0, 0 } });
+            SendMsg(memberSid, new WalletDeltaMsg { Seq = 1, Delta = new[] { 200, 0, 0, 0 } });
+            Assert(host.Database.Players[memberPlayerId].Currencies[0] == m0 + 200,
+                "Expected WalletDeltaMsg idempotence to apply Seq=1 once");
+
+            cap.Sent.Clear();
+            SendMsg(memberSid, new MoneyTransferMsg { FromNetId = 12345u, ToNetId = leaderNetId, Currency = 0, Amount = 60 });
+            Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is MoneyTransferMsg mt && mt.FromNetId == memberNetId && !mt.Returned && mt.Amount == 60),
+                "Expected leader to receive non-returned MoneyTransferMsg");
+            Assert(host.Database.Players[memberPlayerId].Currencies[0] == m0 + 140 &&
+                   host.Database.Players[leaderPlayerId].Currencies[0] == l0 + 60,
+                "Expected MoneyTransferMsg balances m0+140 and l0+60");
+
+            // (e) DiceRequestMsg Place/Join/Start/Leave + checkpoint durability
+            cap.Sent.Clear();
+            SendMsg(leaderSid, new DiceRequestMsg { Action = DiceAction.Place, TableId = 0, BoatIndex = 0, X = 1f, Y = 2f, Z = 3f, Yaw = 45f });
+            var placedState = cap.Sent.LastOrDefault(p => p.SessionId == leaderSid && p.Msg is DiceStateMsg).Msg as DiceStateMsg;
+            var memberPlacedState = cap.Sent.LastOrDefault(p => p.SessionId == memberSid && p.Msg is DiceStateMsg).Msg as DiceStateMsg;
+            var leaderBase = cap.Sent.LastOrDefault(p => p.SessionId == leaderSid && p.Msg is DiceBaselineMsg).Msg as DiceBaselineMsg;
+            var memberBase = cap.Sent.LastOrDefault(p => p.SessionId == memberSid && p.Msg is DiceBaselineMsg).Msg as DiceBaselineMsg;
+            Assert(placedState != null && placedState.TableId > 0 && placedState.OwnerNetId == leaderNetId, "Expected auto-allocated Dice TableId > 0");
+            Assert(memberPlacedState != null && memberPlacedState.TableId == placedState.TableId, "Expected member to receive placed DiceStateMsg");
+            uint tid = placedState.TableId;
+            Assert(leaderBase != null && leaderBase.Tables.Contains(tid) && memberBase != null && memberBase.Tables.Contains(tid),
+                "Expected both peers to receive DiceBaseline containing tid");
+
+            SendMsg(leaderSid, new DiceRequestMsg { Action = DiceAction.Join, TableId = tid, BoatIndex = 0 });
+            SendMsg(memberSid, new DiceRequestMsg { Action = DiceAction.Join, TableId = tid, BoatIndex = 0 });
+            SendMsg(leaderSid, new DiceRequestMsg { Action = DiceAction.SetMode, TableId = tid, Mask = 1 });
+            SendMsg(leaderSid, new DiceRequestMsg { Action = DiceAction.SetStake, TableId = tid, Stake = 25, Mask = 0 });
+            SendMsg(memberSid, new DiceRequestMsg { Action = DiceAction.Ready, TableId = tid, Flag = true });
+
+            cap.Sent.Clear();
+            SendMsg(leaderSid, new DiceRequestMsg { Action = DiceAction.Start, TableId = tid });
+            Assert(host.Database.Players[leaderPlayerId].Currencies[0] == l0 + 35 &&
+                   host.Database.Players[memberPlayerId].Currencies[0] == m0 + 115,
+                "Expected Start to debit 25 stake from both players");
+
+            var lWalletStart = cap.Sent.LastOrDefault(p => p.SessionId == leaderSid && p.Msg is WalletStateMsg).Msg as WalletStateMsg;
+            var mWalletStart = cap.Sent.LastOrDefault(p => p.SessionId == memberSid && p.Msg is WalletStateMsg).Msg as WalletStateMsg;
+            Assert(lWalletStart != null && !lWalletStart.Shared && lWalletStart.Currency[0] == l0 + 35, "Expected leader WalletState after Start");
+            Assert(mWalletStart != null && !mWalletStart.Shared && mWalletStart.Currency[0] == m0 + 115, "Expected member WalletState after Start");
+
+            var lDiceStart = cap.Sent.LastOrDefault(p => p.SessionId == leaderSid && p.Msg is DiceStateMsg).Msg as DiceStateMsg;
+            var mDiceStart = cap.Sent.LastOrDefault(p => p.SessionId == memberSid && p.Msg is DiceStateMsg).Msg as DiceStateMsg;
+            Assert(lDiceStart != null &&
+                   lDiceStart.LiarHands.Take(5).All(f => f >= 1 && f <= 6) &&
+                   lDiceStart.LiarHands.Skip(5).Take(5).All(f => f == 0),
+                "Expected leader viewer DiceState to expose only seat 0 hands");
+            Assert(mDiceStart != null &&
+                   mDiceStart.LiarHands.Take(5).All(f => f == 0) &&
+                   mDiceStart.LiarHands.Skip(5).Take(5).All(f => f >= 1 && f <= 6),
+                "Expected member viewer DiceState to expose only seat 1 hands");
+
+            cap.Sent.Clear();
+            SendMsg(memberSid, new DiceRequestMsg { Action = DiceAction.Leave, TableId = tid });
+            Assert(host.Database.Players[leaderPlayerId].Currencies[0] == l0 + 60 &&
+                   host.Database.Players[memberPlayerId].Currencies[0] == m0 + 140,
+                "Expected active Leave to refund stakes to l0+60 and m0+140");
+            var lWalletRefund = cap.Sent.LastOrDefault(p => p.SessionId == leaderSid && p.Msg is WalletStateMsg).Msg as WalletStateMsg;
+            var mWalletRefund = cap.Sent.LastOrDefault(p => p.SessionId == memberSid && p.Msg is WalletStateMsg).Msg as WalletStateMsg;
+            Assert(lWalletRefund != null && lWalletRefund.Currency[0] == l0 + 60 &&
+                   mWalletRefund != null && mWalletRefund.Currency[0] == m0 + 140,
+                "Expected both peers to receive refunded WalletStateMsg");
+
+            host.DrainAndSave();
+        }
+
+        using (var cpCheck = new CheckpointWriter(worldDir))
+        {
+            Assert(cpCheck.TryLoadLatestValid(out WorldDatabase reloaded, out _, out _),
+                "Expected gp-parity checkpoint reload to succeed");
+            Assert(reloaded.Players[leaderPlayerId].Currencies[0] == l0 + 60 &&
+                   reloaded.Players[memberPlayerId].Currencies[0] == m0 + 140,
+                "Expected WAL/checkpoint balances to survive DrainAndSave");
         }
     }
 

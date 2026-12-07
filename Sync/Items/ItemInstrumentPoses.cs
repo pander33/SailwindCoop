@@ -139,7 +139,7 @@ namespace SailwindCoop.Sync
         private static bool LocalHand(ShipItem item) => item?.held != null && item.held.GetHeldItem() == item;
         private Instrument BindInstrument(ItemEntry entry)
         {
-            if (entry?.Item == null || !HasInstrument(entry.Item) || (_net.Role == Role.Client && !_hostIds.Contains(entry.InstanceId))) return null;
+            if (entry?.Item == null || !HasInstrument(entry.Item) || (SessionGateway.IsBubbleMember(_net) && !_hostIds.Contains(entry.InstanceId))) return null;
             if (_instruments.TryGetValue(entry.InstanceId, out var previous) && previous.Item == entry.Item &&
                 previous.Joint != null && previous.Body != null) return previous;
             if (previous != null) RestoreInstrument(previous);
@@ -171,16 +171,16 @@ namespace SailwindCoop.Sync
         }
         internal bool RemoteInstrument(ShipItem item)
         {
-            if (_net.State != LinkState.Connected || !HasInstrument(item) || LocalHand(item) || !_byItem.TryGetValue(item, out var entry)) return false;
-            return (_net.Role == Role.Client && _hostIds.Contains(entry.InstanceId)) ||
-                (_net.Role == Role.Host && entry.HolderNetId != 0 && entry.HolderNetId != _net.MyNetId);
+            if (!SessionGateway.IsConnected(_net) || !HasInstrument(item) || LocalHand(item) || !_byItem.TryGetValue(item, out var entry)) return false;
+            return (SessionGateway.IsBubbleMember(_net) && _hostIds.Contains(entry.InstanceId)) ||
+                (SessionGateway.IsBubbleLeader(_net) && entry.HolderNetId != 0 && entry.HolderNetId != SessionGateway.LocalNetId(_net));
         }
         // Native callbacks can run between a root action and the next 15 Hz send pass.
         // Complete authority transfer before letting them simulate the child.
         internal bool SuppressInstrumentSimulation(ShipItem item)
         {
             bool remote = RemoteInstrument(item);
-            if (_net.State == LinkState.Connected && HasInstrument(item) && _byItem.TryGetValue(item, out var entry))
+            if (SessionGateway.IsConnected(_net) && HasInstrument(item) && _byItem.TryGetValue(item, out var entry))
             {
                 var child = BindInstrument(entry);
                 if (child != null)
@@ -302,7 +302,7 @@ namespace SailwindCoop.Sync
         {
             ResetInstrumentOptionalFields(msg);
             msg.InstanceId = entry.InstanceId; msg.PrefabIndex = entry.PrefabIndex; msg.RequestId = entry.LastLocalRequest; msg.Tick = _net.Clock.ServerTick;
-            msg.ParentRevision = _net.Role == Role.Host ? entry.Revision : entry.Gate.Version;
+            msg.ParentRevision = SessionGateway.IsBubbleLeader(_net) ? entry.Revision : entry.Gate.Version;
             msg.RealPos = CoordSpace.LocalToReal(child.Joint.transform.position); msg.Rot = child.Joint.transform.rotation;
             msg.Velocity = child.Body.velocity; msg.Kinematic = child.Body.isKinematic;
             msg.BodyActive = child.Body.gameObject.activeSelf;
@@ -371,7 +371,7 @@ namespace SailwindCoop.Sync
         private void SendInstrument(ItemEntry entry, Instrument child, bool final, bool periodic = false)
         {
             bool reliable = final;
-            if (_net.Role == Role.Client)
+            if (SessionGateway.IsBubbleMember(_net))
             {
                 var request = NextRequestMsg(child, final); CaptureInstrument(entry, child, request);
                 if (periodic)
@@ -382,7 +382,7 @@ namespace SailwindCoop.Sync
                 }
                 else child.Stream.Sent(final);
                 child.Sent = request;
-                _net.Broadcast(request, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable); return;
+                SessionGateway.Send(_net, request, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable); return;
             }
             var state = NextStateMsg(child, final);
             CaptureInstrument(entry, child, state);
@@ -395,7 +395,7 @@ namespace SailwindCoop.Sync
             else child.Stream.Sent(final);
             state.Revision = ++child.Revision; child.Sent = state;
             child.Resend = false;
-            _net.Broadcast(state, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+            SessionGateway.Send(_net, state, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
         }
         private static bool InstrumentChanged(InstrumentBody a, InstrumentBody b)
             => a == null || a.ParentRevision != b.ParentRevision || a.RequestId != b.RequestId ||
@@ -415,10 +415,10 @@ namespace SailwindCoop.Sync
         }
         internal void InstrumentFinal(ShipItem item)
         {
-            if (InteractionContext.Suppressed || _net.State != LinkState.Connected || !CoordSpace.Ready || !HasInstrument(item)) return;
+            if (InteractionContext.Suppressed || !SessionGateway.IsConnected(_net) || !CoordSpace.Ready || !HasInstrument(item)) return;
             if (!_byItem.TryGetValue(item, out var entry)) return;
             var child = BindInstrument(entry); if (child == null) return;
-            if (_net.Role == Role.Client && !LocalHand(item)) return; // Drop uses its separate final hook below.
+            if (SessionGateway.IsBubbleMember(_net) && !LocalHand(item)) return; // Drop uses its separate final hook below.
             SendInstrument(entry, child, true);
         }
         private void InstrumentPickedUp(ShipItem item)
@@ -432,11 +432,11 @@ namespace SailwindCoop.Sync
         }
         internal void InstrumentDropped(ShipItem item)
         {
-            if (InteractionContext.Suppressed || _net.State != LinkState.Connected || !CoordSpace.Ready || !HasInstrument(item)) return;
+            if (InteractionContext.Suppressed || !SessionGateway.IsConnected(_net) || !CoordSpace.Ready || !HasInstrument(item)) return;
             if (!_byItem.TryGetValue(item, out var entry)) return;
             var child = BindInstrument(entry); if (child == null) return;
             SendInstrument(entry, child, true);
-            if (_net.Role == Role.Client) SlaveInstrument(child);
+            if (SessionGateway.IsBubbleMember(_net)) SlaveInstrument(child);
         }
         private void TickInstruments(float dt)
         {
@@ -464,7 +464,7 @@ namespace SailwindCoop.Sync
                 bool remote = RemoteInstrument(child.Item);
                 if (remote) SlaveInstrument(child); else RestoreInstrument(child, child.Latest);
                 if (!remote && child.Slaved) continue; // A binding wait must not publish the stale local simulation.
-                if (_net.Role == Role.Host)
+                if (SessionGateway.IsBubbleLeader(_net))
                 {
                     if (!remote) SendInstrument(entry, child, false, periodic: true);
                     else if (child.Resend && child.Latest != null && child.SampleHolder == entry.HolderNetId)
@@ -474,18 +474,18 @@ namespace SailwindCoop.Sync
                         CopyInstrument(child.Latest, resend);
                         resend.ParentRevision = entry.Revision;
                         resend.Revision = ++child.Revision;
-                        _net.Broadcast(resend, DeliveryMethod.ReliableOrdered);
+                        SessionGateway.Send(_net, resend, DeliveryMethod.ReliableOrdered);
                         child.Resend = false;
                     }
                 }
-                else if (_net.Role == Role.Client && LocalHand(child.Item)) SendInstrument(entry, child, false, periodic: true);
+                else if (SessionGateway.IsBubbleMember(_net) && LocalHand(child.Item)) SendInstrument(entry, child, false, periodic: true);
             }
         }
         private readonly List<int> _expiredInstruments = new List<int>();
 
         internal void ApplyRemoteInstruments()
         {
-            if (_net.State != LinkState.Connected || !CoordSpace.Ready || !GameState.playing || GameState.currentlyLoading) return;
+            if (!SessionGateway.IsConnected(_net) || !CoordSpace.Ready || !GameState.playing || GameState.currentlyLoading) return;
             if (Time.timeScale <= 0f || CoopBehaviour.Instance?.WorldGameplayPaused == true)
             {
                 foreach (var pair in _instruments)
@@ -540,8 +540,8 @@ namespace SailwindCoop.Sync
         }
         public void OnInstrumentRequest(InstrumentRequestMsg msg, NetPeer peer)
         {
-            if (_net.Role != Role.Host) return;
-            uint actor = _net.PlayerNetIdForPeer(peer); if (actor == 0) return;
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
+            uint actor = SessionGateway.SenderNetId(_net, peer); if (actor == 0) return;
             var entry = HostLookup(msg.InstanceId, msg.PrefabIndex); var child = BindInstrument(entry);
             if (child == null || !entry.Requests.Accept(actor, msg.RequestId, true)) return;
             uint parentRevision = BuildState(entry, _net.Clock.ServerTick).Revision;
@@ -563,7 +563,7 @@ namespace SailwindCoop.Sync
                 child.Body.isKinematic = msg.Kinematic;
                 if (!msg.Kinematic) child.Body.velocity = msg.Velocity;
             }
-            _net.Broadcast(state, _net.ReceivingUnreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, state, _net.ReceivingUnreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
         }
         private static void CopyInstrument(InstrumentBody source, InstrumentBody target)
         {
@@ -578,7 +578,7 @@ namespace SailwindCoop.Sync
         }
         public void OnInstrumentState(InstrumentStateMsg msg, NetPeer peer)
         {
-            if (_net.Role != Role.Client || !_net.IsHostPeer(peer) || _tombstones.Contains(msg.InstanceId)) return;
+            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsFromServerOrHost(_net, peer) || _tombstones.Contains(msg.InstanceId)) return;
             if (!_byInstanceId.TryGetValue(msg.InstanceId, out var entry) || BindInstrument(entry) == null)
             { if (!_waitingInstruments.TryGetValue(msg.InstanceId, out var old) || unchecked((int)(msg.Revision - old.Revision)) > 0) _waitingInstruments[msg.InstanceId] = msg; return; }
             ReceiveInstrument(entry, BindInstrument(entry), msg);
@@ -586,7 +586,7 @@ namespace SailwindCoop.Sync
         private void ReceiveInstrument(ItemEntry entry, Instrument child, InstrumentStateMsg msg)
         {
             if (entry.PrefabIndex != msg.PrefabIndex || LocalHand(child.Item) || unchecked((int)(msg.ParentRevision - entry.Gate.Version)) < 0) return;
-            if (!child.Gate.Receive(msg.Revision, msg.Tick, 0, 0, _net.MyNetId, out var semantic, out var pose)) return;
+            if (!child.Gate.Receive(msg.Revision, msg.Tick, 0, 0, SessionGateway.LocalNetId(_net), out var semantic, out var pose)) return;
             SlaveInstrument(child);
             child.Pending.Enqueue(msg);
             ApplyPendingInstrumentSamples(entry, child);

@@ -39,15 +39,15 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>A session is up: forage spots are kept in step.</summary>
-        internal bool Active => _net.Role != Role.None && _net.State == LinkState.Connected;
-        internal bool IsGuest => _net.Role == Role.Client;
+        internal bool Active => SessionGateway.IsConnected(_net);
+        internal bool IsGuest => SessionGateway.IsP2PClientOrDedicated(_net);
 
         /// <summary>The local player took the item of a forage spot (called after the game's Update).</summary>
         internal void OnLocalTaken(int spawner, ShipItem item)
         {
             if (!Active) return;
             if (!ForagePatches.TryGetCooldown(spawner, out float cooldown)) return;
-            _net.Broadcast(new ForageTakenMsg { Spawner = spawner, Cooldown = cooldown },
+            SessionGateway.Send(_net, new ForageTakenMsg { Spawner = spawner, Cooldown = cooldown },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             if (item != null) ItemSync.Instance?.NotifyClientAuthored(item);
             Log("took spot=" + spawner + " cooldown=" + cooldown.ToString("0") +
@@ -58,8 +58,8 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_net.Role == Role.Host) _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
-                if (_net.Role == Role.Client) _receivedTakes[msg.Spawner] = msg.Cooldown;
+                if (SessionGateway.IsP2PHost(_net)) _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                if (IsGuest) _receivedTakes[msg.Spawner] = msg.Cooldown;
                 if (!ForagePatches.SetCooldown(msg.Spawner, msg.Cooldown))
                 {
                     Plugin.Logger.LogInfo("[ForageSync] role=" + _net.Role + " no spot " + msg.Spawner);
@@ -79,7 +79,7 @@ namespace SailwindCoop.Sync
         /// </summary>
         internal void AfterSaveLoaded()
         {
-            if (_net.Role != Role.Client || _receivedTakes.Count == 0) return;
+            if (!IsGuest || _receivedTakes.Count == 0) return;
             int applied = 0;
             foreach (var take in _receivedTakes)
                 if (ForagePatches.SetCooldown(take.Key, take.Value)) applied++;

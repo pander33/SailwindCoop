@@ -33,6 +33,8 @@ namespace SailwindCoop.Sync
 
         public uint LeaderNetId => _leaderNetId;
 
+        public uint LocalNetId => _localNetId;
+
         public bool HasBubbleAssignment => _hasBubbleAssignment;
 
         public bool IsBubbleLeader =>

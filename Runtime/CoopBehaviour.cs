@@ -372,7 +372,17 @@ namespace SailwindCoop.Runtime
                 Players?.RemoveRemote(netId);
                 Belts?.PlayerLeft(netId);
                 Voice?.OnPeerRemoved(netId);
+                Items?.ClearRemoteActor(netId);
+                Interactions?.ClearForceActor(netId);
+                Anchor?.ClearRemoteActor(netId);
+                Mooring?.ClearRemoteActor(netId);
+                WindTotem?.ClearRemoteActor(netId);
+                Wallet?.ClearRemoteActor(netId);
+                BoatAuthority.Instance?.ClearActor(netId);
+                CrewMusic.ClearRemoteActor(netId);
+                Charts?.RemoveActor(netId);
             };
+            Dedicated.Bubbles.OnLeaderChanged = isLeader => Items?.OnBubbleAuthorityChanged(isLeader);
 
             // F3 — intercept the game's interaction layer so a client's clicks reach the host.
             _harmony = new Harmony(Plugin.Guid);
@@ -380,7 +390,7 @@ namespace SailwindCoop.Runtime
             // and an oversized snapshot used to fail every send.
             ItemStateGate.Expired = request =>
             {
-                if (Net.Role == Role.Client && Plugin.Logger.ShouldReport(ref _gateExpiries))
+                if (SessionGateway.IsBubbleMember(Net) && Plugin.Logger.ShouldReport(ref _gateExpiries))
                     Plugin.Logger.LogWarning("[Coop] role=Client request #" + request + " got no host reply within " +
                         ItemStateGate.PendingTimeoutMs + " ms; host state is accepted again (occurrence #" + _gateExpiries + ")");
             };
@@ -534,6 +544,11 @@ namespace SailwindCoop.Runtime
             AvatarCatalog.OnSelectionChanged += newFile =>
             {
                 Players?.OnLocalSelectionChanged();
+                if (IsDedicatedPlaying)
+                {
+                    Dedicated.Send(new AvatarChangeMsg { NetId = Dedicated.AssignedNetId, BundleFile = newFile ?? "" }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    return;
+                }
                 if (Net.State != LinkState.Connected) return;
                 Net.SendAvatarChange(newFile);
             };

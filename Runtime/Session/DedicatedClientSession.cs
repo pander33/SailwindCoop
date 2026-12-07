@@ -65,6 +65,7 @@ namespace SailwindCoop.Runtime
         public DedicatedClientState State { get; private set; } = DedicatedClientState.Idle;
         public bool IsActive => State != DedicatedClientState.Idle && State != DedicatedClientState.Failed;
         public bool IsConnected => _serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected;
+        public bool IsServerPeer(NetPeer peer) => peer != null && ReferenceEquals(peer, _serverPeer);
         public string Host { get; private set; } = "";
         public int Port { get; private set; }
         public string WorldId { get; private set; } = "";

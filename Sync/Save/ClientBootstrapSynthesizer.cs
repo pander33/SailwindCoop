@@ -380,6 +380,7 @@ namespace SailwindCoop.Sync
                     unchecked((int)item.ItemId)));
             }
             container.savedPrefabs = rebuiltPrefabs;
+            ItemSync.Instance?.SetSaveBaseline(container.savedPrefabs);
             return container;
         }
 

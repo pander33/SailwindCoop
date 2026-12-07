@@ -23,9 +23,9 @@ namespace SailwindCoop.Sync
         public void Resync(ushort boat) { var context = _fleet?.Get(boat); if (context != null) context._stream.Reset(); }
         private void AskResync()
         {
-            if (_resyncAsked || _net.State != LinkState.Connected || !GameState.playing || GameState.currentlyLoading) return;
+            if (_resyncAsked || !SessionGateway.IsConnected(_net) || !GameState.playing || GameState.currentlyLoading) return;
             _resyncAsked = true;
-            _net.Broadcast(new ResyncRequestMsg { BoatIndex = _boatId, Domain = ResyncDomain.Controls }, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, new ResyncRequestMsg { BoatIndex = _boatId, Domain = ResyncDomain.Controls }, DeliveryMethod.ReliableOrdered);
         }
         private static bool Differs(ControlStateMsg a, ControlStateMsg b)
         {
@@ -132,23 +132,24 @@ namespace SailwindCoop.Sync
         }
         internal void NotifyWheelInput(GPButtonSteeringWheel wheel)
         {
-            if (InteractionContext.Suppressed || _net.Role != Role.Client || _net.State != LinkState.Connected) return;
+            if (InteractionContext.Suppressed || !SessionGateway.IsConnected(_net)) return;
             if (_fleet != null)
             { foreach (var c in _fleet.Values) if (Array.IndexOf(c._wheels, wheel) >= 0) { c.NotifyWheelInput(wheel); return; } return; }
+            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
             int i = Array.IndexOf(_wheels, wheel); if (i < 0) return;
             _wheelDirty[i] = true; _wheelInput[i] = wheel.currentInput; _wheelHostPending[i] = false;
         }
         internal void NotifyWheelLock(GPButtonSteeringWheel wheel)
         {
-            if (InteractionContext.Suppressed || _net.State != LinkState.Connected) return;
+            if (InteractionContext.Suppressed || !SessionGateway.IsConnected(_net)) return;
             if (_fleet != null)
             { foreach (var c in _fleet.Values) if (Array.IndexOf(c._wheels, wheel) >= 0) { c.NotifyWheelLock(wheel); return; } return; }
             int i = Array.IndexOf(_wheels, wheel); if (i < 0) return;
-            if (_net.Role == Role.Host) SendState(null, false, true);
-            else if (_net.Role == Role.Client)
+            if (SessionGateway.SimulatesBoat(_net, _boatId)) SendState(null, false, true);
+            else if (SessionGateway.DrivesRemoteBoat(_net, _boatId))
             {
                 _wheelDirty[i] = false; _wheelInput[i] = wheel.currentInput; _wheelHostPending[i] = false;
-                _net.Broadcast(new WheelLockRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)i,
+                SessionGateway.Send(_net, new WheelLockRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)i,
                     Locked = Locked(wheel), Input = wheel.currentInput, RequestId = Request(_wheelTracks[i]) }, DeliveryMethod.ReliableOrdered);
             }
         }
@@ -156,15 +157,15 @@ namespace SailwindCoop.Sync
         {
             if (_fleet != null)
             {
-                if (!GameState.playing || GameState.currentlyLoading || _net.Role != Role.Host || _net.PlayerNetIdForPeer(peer) == 0) return;
+                if (!SessionGateway.IsConnected(_net) || !GameState.playing || GameState.currentlyLoading || SessionGateway.SenderNetId(_net, peer) == 0) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "ControlsSync")) c.OnWheelLockRequest(msg, peer);
                 return;
             }
-            if (_net.Role != Role.Host) return;
+            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
             RefreshNodes(); int i = msg.Index;
             if (i >= _wheels.Length || _wheels[i] == null) return;
-            uint actor = _net.PlayerNetIdForPeer(peer);
+            uint actor = SessionGateway.SenderNetId(_net, peer);
             if (actor == 0 || !_wheelTracks[i].Requests.Accept(actor, msg.RequestId, false)) return;
             using (InteractionContext.Begin(InteractionSource.RemoteApply)) ApplyWheel(_wheels[i], msg.Input, msg.Locked);
             _wheelTracks[i].Acknowledge(actor, msg.RequestId);

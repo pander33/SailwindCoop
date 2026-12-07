@@ -25,12 +25,26 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<ushort, Guid> _vesselIdsByBoat = new Dictionary<ushort, Guid>();
         private readonly HashSet<uint> _currentMembers = new HashSet<uint>();
         private float _checkpointTimer;
+        private bool _hadLeaderState;
+        private bool _lastIsLeader;
 
         public Action<uint> OnMemberDeparted;
+        public Action<bool> OnLeaderChanged;
         public uint CurrentEnvelopeSenderNetId { get; private set; }
         public long CheckpointsSent { get; private set; }
         public long EnvelopesAccepted { get; private set; }
         public long EnvelopesRejected { get; private set; }
+        internal int OtherMemberCount
+        {
+            get
+            {
+                int count = 0;
+                uint localId = _authority.LocalNetId;
+                foreach (uint id in _currentMembers)
+                    if (id != 0u && id != localId) count++;
+                return count;
+            }
+        }
 
         public BubbleClientController(CoopSessionContext authority, BoatSync boats)
         {
@@ -150,6 +164,14 @@ namespace SailwindCoop.Sync
             foreach (uint memberId in nextMembers)
                 _currentMembers.Add(memberId);
 
+            bool isLeader = _authority.IsBubbleLeader;
+            if (!_hadLeaderState || _lastIsLeader != isLeader)
+            {
+                _hadLeaderState = true;
+                _lastIsLeader = isLeader;
+                OnLeaderChanged?.Invoke(isLeader);
+            }
+
             Plugin.Logger?.LogInfo("[Bubble] Assign BubbleId=" + msg.BubbleId +
                 " Epoch=" + msg.BubbleEpoch +
                 " Leader=" + msg.LeaderNetId +
@@ -197,6 +219,15 @@ namespace SailwindCoop.Sync
             {
                 CurrentEnvelopeSenderNetId = prevSender;
             }
+        }
+
+        internal void RunWithEnvelopeSender(uint senderNetId, Action callback)
+        {
+            if (callback == null) return;
+            uint prevSender = CurrentEnvelopeSenderNetId;
+            CurrentEnvelopeSenderNetId = senderNetId;
+            try { callback(); }
+            finally { CurrentEnvelopeSenderNetId = prevSender; }
         }
 
         public void Tick(float dt, long serverTick, Action<INetMessage, DeliveryMethod> sendReliable)
@@ -428,6 +459,8 @@ namespace SailwindCoop.Sync
             _vesselIdsByBoat.Clear();
             _currentMembers.Clear();
             _checkpointTimer = 0f;
+            _hadLeaderState = false;
+            _lastIsLeader = false;
             CurrentEnvelopeSenderNetId = 0u;
         }
     }

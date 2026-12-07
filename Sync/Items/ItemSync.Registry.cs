@@ -49,8 +49,8 @@ namespace SailwindCoop.Sync
                 IsSnapshot = snapshot,
                 MissionIndex = MissionIndexOf(e.Item),
             };
-            if (peer == null) _net.Broadcast(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
-            else peer.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            if (peer == null) SessionGateway.Send(_net, msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            else SessionGateway.Send(_net, peer, msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             if (peer == null || !e.HasHostSentPose || (!e.WasActive && e.HostSentFrame != state.Frame))
                 RecordHostSentPose(e, state);
         }
@@ -70,7 +70,7 @@ namespace SailwindCoop.Sync
                 CancelPendingDynamic(e.Item);
             }
             if (_operationApplying) return;
-            _net.Broadcast(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = e.InstanceId },
+            SessionGateway.Send(_net, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = e.InstanceId },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
 
         }
@@ -111,7 +111,7 @@ namespace SailwindCoop.Sync
                 return !local ? "in the save, but neither loaded nor cached on this machine"
                      : !ItemComponents.SaveLoaded(entry.Item) ? "saved state has not finished loading"
                      : "the local copy is still being created by this player";
-            if (msg.AuthorRequester == _net.MyNetId && msg.AuthorRequestId != 0) return "the item this player created is gone";
+            if (msg.AuthorRequester == SessionGateway.LocalNetId(_net) && msg.AuthorRequestId != 0) return "the item this player created is gone";
             return "could not be created";
         }
 
@@ -136,10 +136,11 @@ namespace SailwindCoop.Sync
 
         public void OnSpawnObject(SpawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Client || msg.Kind != (byte)NetObjKind.Item) return;
+            if (!SessionGateway.IsBubbleMember(_net) || msg.Kind != (byte)NetObjKind.Item) return;
             if (TryDeferCargoTradeSpawn(msg)) return;
             if (_tombstones.Contains(msg.InstanceId) || _localClaimed.Contains(msg.InstanceId)) return;
-            if (_pendingClientItems.TakeSoldBeforeBind(msg.AuthorRequester, _net.MyNetId, msg.AuthorRequestId,
+            uint myNetId = SessionGateway.LocalNetId(_net);
+            if (_pendingClientItems.TakeSoldBeforeBind(msg.AuthorRequester, myNetId, msg.AuthorRequestId,
                 msg.PrefabIndex, msg.InstanceId, out bool durableSale))
             {
                 // This is the receipt for a purchase already sold locally. Suppress the echo before
@@ -156,7 +157,7 @@ namespace SailwindCoop.Sync
             {
                 var e = ResolveClient(msg.InstanceId, msg.PrefabIndex, msg.Frame, msg.BoatIndex, msg.Pos,
                     msg.Amount, msg.Health, msg.Sold, msg.Nailed, allowSpawn: true,
-                    authorRequestId: msg.AuthorRequester == _net.MyNetId ? msg.AuthorRequestId : 0,
+                    authorRequestId: msg.AuthorRequester == myNetId ? msg.AuthorRequestId : 0,
                     baseline: msg.IsBaselineItem && msg.AuthorRequestId == 0);
                 if (_localClaimed.Contains(msg.InstanceId))
                 {
@@ -203,7 +204,7 @@ namespace SailwindCoop.Sync
 
         public void OnDespawnObject(DespawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Client) return;
+            if (!SessionGateway.IsBubbleMember(_net)) return;
             if (msg.Kind != (byte)NetObjKind.Item) return;
             // InstanceId == 0 is the end of the host's item manifest (see SendManifest), not an item.
             if (msg.InstanceId == 0)
@@ -422,18 +423,20 @@ namespace SailwindCoop.Sync
             var alive = buffers.Alive;
             foreach (var kv in prev)
                 if (kv.Value.Item != null && !_destroyingItems.Contains(kv.Value.Item) && HasStableIdentity(kv.Value.Item)) alive[kv.Key] = kv.Value.Item;   // Unity-null filters destroyed
+            bool isLeader = SessionGateway.IsBubbleLeader(_net);
+            bool isMember = SessionGateway.IsBubbleMember(_net);
             ShipItemRegistry.Snapshot(buffers.Scene);
             foreach (var item in buffers.Scene)
             {
                 if (item == null || _destroyingItems.Contains(item)) continue;
                 var saveable = item.GetComponent<SaveablePrefab>();
                 // 0.41.1 registers floating finds during spawn. Older or modded spawners can still leave them without an id.
-                if (_net.Role == Role.Host && item.sold && saveable != null && saveable.prefabIndex > 0 &&
+                if (isLeader && item.sold && saveable != null && saveable.prefabIndex > 0 &&
                     saveable.instanceId == 0 && FarLodFlag?.GetValue(item) is true && !InPersonalInventory(item))
                     saveable.RegisterToSave();
                 if (!HasStableIdentity(item, saveable)) continue;
                 int id = saveable.instanceId;
-                if (_net.Role == Role.Host && (_tombstones.Contains(id) ||
+                if (isLeader && (_tombstones.Contains(id) ||
                     (alive.TryGetValue(id, out var other) && other != item)))
                 {
                     do { id = UnityEngine.Random.Range(1, int.MaxValue); }
@@ -464,11 +467,11 @@ namespace SailwindCoop.Sync
                     if (!_pendingClientItems.Contains(item) && !IsOperationCreated(item)) _baselineItems.Add(item);
                 // Client just finished loading its own world — ask the host for its full item set so we
                 // can match/remap our copies to host ids (and spawn whatever we're missing).
-                if (_net.Role == Role.Client) SendReadyPing();
+                if (isMember) SendReadyPing();
             }
 
             // Host: an item that was known but is no longer alive was destroyed/consumed -> despawn.
-            if (_net.Role == Role.Host && _baselineReady)
+            if (isLeader && _baselineReady)
             {
                 foreach (var kv in prev)
                     if (!alive.ContainsKey(kv.Key)) BroadcastDespawn(kv.Value);
@@ -519,7 +522,7 @@ namespace SailwindCoop.Sync
                     ResetItemPose(e);
                 }
                 e.Item = item;
-                if (_net.Role == Role.Host && _authoredIdentity.TryGetValue(item, out var author))
+                if (isLeader && _authoredIdentity.TryGetValue(item, out var author))
                 { e.AuthorRequester = author.Key; e.AuthorRequestId = author.Value; }
                 e.Net.InterpDelayMs = InterpDelayMs;
                 _items.Add(e);
@@ -528,8 +531,8 @@ namespace SailwindCoop.Sync
                 _net.Registry.RegisterFixed(e.NetId, NetObjKind.Item, NetRegistry.HostAuthority, item);
                 if (isNew)
                 {
-                    if (_net.Role == Role.Host && _baselineReady) newlyAdded.Add(e);
-                    if (_net.Role == Role.Client) _nextPendingStateRetry = 0f;
+                    if (isLeader && _baselineReady) newlyAdded.Add(e);
+                    if (isMember) _nextPendingStateRetry = 0f;
                 }
             }
 
@@ -549,9 +552,9 @@ namespace SailwindCoop.Sync
         {
             instanceId = 0;
             prefabIndex = 0;
-            if (_net.Role != Role.Client || item == null) return false;
+            if (!SessionGateway.IsBubbleMember(_net) || item == null) return false;
             RefreshItems(force: false);
-            if (!_byItem.TryGetValue(item, out var e) || e.HolderNetId != _net.MyNetId) return false;
+            if (!_byItem.TryGetValue(item, out var e) || e.HolderNetId != SessionGateway.LocalNetId(_net)) return false;
             if (!_hostIds.Contains(e.InstanceId)) return false;
             instanceId = e.InstanceId;
             prefabIndex = e.PrefabIndex;
@@ -561,7 +564,7 @@ namespace SailwindCoop.Sync
         /// <summary>Host: find own item by id, null if gone.</summary>
         public ShipItem HostFindItem(int instanceId, int prefabIndex)
         {
-            if (_net.Role != Role.Host) return null;
+            if (!SessionGateway.IsBubbleLeader(_net)) return null;
             RefreshItems(force: true);
             var e = HostLookup(instanceId, prefabIndex);
             return e != null ? e.Item : null;
@@ -570,25 +573,25 @@ namespace SailwindCoop.Sync
         {
             id = prefab = 0;
             if (!_byItem.TryGetValue(item, out var entry)) return false;
-            if (_net.Role == Role.Client && !_hostIds.Contains(entry.InstanceId)) return false;
+            if (SessionGateway.IsBubbleMember(_net) && !_hostIds.Contains(entry.InstanceId)) return false;
             id = entry.InstanceId; prefab = entry.PrefabIndex; return true;
         }
         internal ShipItem FindSharedItem(int id, int prefab)
         {
-            if (_net.Role == Role.Client && !_hostIds.Contains(id)) return null;
+            if (SessionGateway.IsBubbleMember(_net) && !_hostIds.Contains(id)) return null;
             return HostLookup(id, prefab)?.Item;
         }
         internal IEnumerable<MapChart> SharedMaps()
         {
             foreach (var entry in _items)
                 if (entry.Item is ShipItemFoldable foldable && foldable.mapChart != null &&
-                    (_net.Role == Role.Host || _hostIds.Contains(entry.InstanceId))) yield return foldable.mapChart;
+                    (SessionGateway.IsBubbleLeader(_net) || _hostIds.Contains(entry.InstanceId))) yield return foldable.mapChart;
         }
 
         /// <summary>Host: rescan on the next Tick (Destroy is deferred to end of frame).</summary>
         public void HostRefreshNextTick()
         {
-            if (_net.Role == Role.Host) _refreshTimer = 2f;
+            if (SessionGateway.IsBubbleLeader(_net)) _refreshTimer = 2f;
         }
 
         /// <summary>Host: look up one of its own items by id (host is the id authority — no matching).</summary>
@@ -648,7 +651,8 @@ namespace SailwindCoop.Sync
                 return saved;
             }
 
-            var pending = _pendingClientItems.Resolve(_net.MyNetId, _net.MyNetId, authorRequestId, prefabIndex, instanceId);
+            uint myNetId = SessionGateway.LocalNetId(_net);
+            var pending = _pendingClientItems.Resolve(myNetId, myNetId, authorRequestId, prefabIndex, instanceId);
             if (pending != null)
             {
                 bool wasPendingHeld = pending == _pendingHeldItem;
@@ -667,7 +671,7 @@ namespace SailwindCoop.Sync
                     _hostIds.Remove(instanceId);
                     _localClaimed.Add(instanceId);
                     _localHeld.Remove(pending);
-                    _net.Broadcast(new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = instanceId, PrefabIndex = prefabIndex },
+                    SessionGateway.Send(_net, new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = instanceId, PrefabIndex = prefabIndex },
                                    LiteNetLib.DeliveryMethod.ReliableOrdered);
                     Remember("out claim->belt (re-belted before bind) id=" + instanceId);
                     return null;
@@ -685,8 +689,8 @@ namespace SailwindCoop.Sync
                     _droppedBeforeBind.Remove(pending);
                     if (LocalHand(pending))
                     {
-                        fr.HolderNetId = _net.MyNetId;
-                        _localHeld[fr.Item] = _net.MyNetId;
+                        fr.HolderNetId = myNetId;
+                        _localHeld[fr.Item] = myNetId;
                         SetPuppet(fr.Item, true);
                         SendRequest(fr, ItemAction.Pickup, reliable: true);
                         if (wasBeltWithdrawal)
@@ -706,8 +710,8 @@ namespace SailwindCoop.Sync
                         var dropMsg = BuildRequest(fr, ItemAction.Drop, _net.Clock.ServerTick);
                         dropMsg.Attached = placedAttach;
                         if (placedAttach) dropMsg.Vel = Vector3.zero;
-                        _net.Broadcast(dropMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
-                        fr.HolderNetId = _net.MyNetId;  // keep ApplyRemote off until the host sends the free state
+                        SessionGateway.Send(_net, dropMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                        fr.HolderNetId = myNetId;  // keep ApplyRemote off until the host sends the free state
                         ResetItemPose(fr);
                         SetPuppet(fr.Item, true);
                         Remember("out drop (before bind) #" + fr.Index + " '" + fr.Item.name + "'");
@@ -846,7 +850,7 @@ namespace SailwindCoop.Sync
         /// <summary>Host: send a SpawnObject for every replicated item so a freshly-ready client can match/spawn.</summary>
         private void SendManifest(LiteNetLib.NetPeer peer)
         {
-            if (_net.Role != Role.Host || _net.PlayerNetIdForPeer(peer) == 0) return;
+            if (!SessionGateway.IsBubbleLeader(_net) || SessionGateway.SenderNetId(_net, peer) == 0) return;
             int n = 0;
             foreach (var e in _items)
             {
@@ -856,7 +860,7 @@ namespace SailwindCoop.Sync
             }
             // Manifest end (InstanceId == 0, same sentinel idea as the ready ping): the client now knows
             // the whole host set and drops local items that are not in it.
-            peer.Send(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = 0 },
+            SessionGateway.Send(_net, peer, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = 0 },
                       LiteNetLib.DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[ItemSync] Item manifest sent: " + n + " items");
         }
@@ -864,8 +868,8 @@ namespace SailwindCoop.Sync
         /// <summary>Client: ask the host for the full item set (InstanceId == 0 sentinel) once we're loaded.</summary>
         private void SendReadyPing()
         {
-            if (_net.Role != Role.Client) return;
-            _net.Broadcast(new ItemRequestMsg { Action = ItemAction.Pose, InstanceId = 0, PrefabIndex = 0 },
+            if (!SessionGateway.IsBubbleMember(_net)) return;
+            SessionGateway.Send(_net, new ItemRequestMsg { Action = ItemAction.Pose, InstanceId = 0, PrefabIndex = 0 },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 

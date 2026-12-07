@@ -34,7 +34,7 @@ namespace SailwindCoop.Sync
         public void Tick(float dt)
         {
             TickOrbs(dt);
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected)
+            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net))
             {
                 _active = false;
                 return;
@@ -61,7 +61,7 @@ namespace SailwindCoop.Sync
             var mode = _windStream.Next(!_haveSentWind || (wind - _sentWind).sqrMagnitude > 1e-8f);
             if (mode == StreamSend.None) return;
             _sentWind = wind; _haveSentWind = true;
-            _net.Broadcast(new WindRequestMsg { Wind = wind, OrbId = carry.Id, RequestId = carry.Request },
+            SessionGateway.Send(_net, new WindRequestMsg { Wind = wind, OrbId = carry.Id, RequestId = carry.Request },
                 mode == StreamSend.Reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
         }
         private readonly ChangeStream _windStream = new ChangeStream();
@@ -70,8 +70,8 @@ namespace SailwindCoop.Sync
 
         public void OnWindRequest(WindRequestMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Host) return;
-            uint actor = _net.PlayerNetIdForPeer(fromPeer); if (actor == 0) return;
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
+            uint actor = SessionGateway.SenderNetId(_net, fromPeer); if (actor == 0) return;
             var carry = FindOrb(msg.OrbId);
             if (carry == null || !carry.Order.Accept(actor, msg.RequestId, true)) return;
             var wind = global::Wind.instance;

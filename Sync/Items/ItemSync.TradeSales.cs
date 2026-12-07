@@ -12,11 +12,12 @@ namespace SailwindCoop.Sync
         private float _nextTradeRetry;
         private bool _tradeProfileDirty;
 
-        private bool CanSendTradeSales => _net.Role == Role.Client && _net.State == LinkState.Connected &&
+        private bool CanSendTradeSales => SessionGateway.IsBubbleMember(_net) && SessionGateway.IsConnected(_net) &&
             _tradeWorld != Guid.Empty && (BetterTradeBookCompat.Ready || (EconomyOverhaulCompat.TradeSalesOn &&
-            (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0));
+            (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0)));
 
-        private bool PeerTrades(NetPeer peer) => (_net.FeaturesOf(peer) & ModFeatures.VirtualCrewTrade) != 0 ||
+        private bool PeerTrades(NetPeer peer) => SessionGateway.IsDedicatedPlaying ||
+            (_net.FeaturesOf(peer) & ModFeatures.VirtualCrewTrade) != 0 ||
             (EconomyOverhaulCompat.TradeSalesOn && (_net.FeaturesOf(peer) & ModFeatures.EconomyTradeSales) != 0);
 
         private static Guid HostTradeWorld()
@@ -32,7 +33,7 @@ namespace SailwindCoop.Sync
 
         internal void SendTradeSaleBaseline(NetPeer peer)
         {
-            if (PeerTrades(peer))
+            if (SessionGateway.IsP2PHost(_net) && PeerTrades(peer))
                 peer.Send(new TradeSaleReceiptMsg { World = HostTradeWorld() }, DeliveryMethod.ReliableOrdered);
         }
 
@@ -96,18 +97,22 @@ namespace SailwindCoop.Sync
                 var sale = entry.Value;
                 if (sale.World != _tradeWorld) continue;
                 TombstoneClientSoldInstance(sale.Instance);
-                _net.SendMod(new TradeSaleMsg
+                var saleMsg = new TradeSaleMsg
                 {
                     World = sale.World, Sale = entry.Key, Author = sale.Author,
                     Instance = sale.Instance, Prefab = sale.Prefab,
-                }, (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0 && EconomyOverhaulCompat.TradeSalesOn
-                    ? ModFeatures.EconomyTradeSales : ModFeatures.VirtualCrewTrade, DeliveryMethod.ReliableOrdered);
+                };
+                if (SessionGateway.IsDedicatedPlaying)
+                    SessionGateway.Send(_net, saleMsg, DeliveryMethod.ReliableOrdered);
+                else
+                    _net.SendMod(saleMsg, (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0 && EconomyOverhaulCompat.TradeSalesOn
+                        ? ModFeatures.EconomyTradeSales : ModFeatures.VirtualCrewTrade, DeliveryMethod.ReliableOrdered);
             }
         }
 
         internal void OnTradeSale(TradeSaleMsg msg, NetPeer peer)
         {
-            if (_net.Role != Role.Host || !PeerTrades(peer) || msg.Sale == Guid.Empty) return;
+            if (!SessionGateway.IsBubbleLeader(_net) || (!SessionGateway.IsDedicatedPlaying && !PeerTrades(peer)) || msg.Sale == Guid.Empty) return;
             Guid world = HostTradeWorld();
             if (msg.World != world) return;
             var data = GameState.modData;
@@ -118,7 +123,7 @@ namespace SailwindCoop.Sync
                 if (msg.Author != Guid.Empty) TradeSaleJournal.RecordAuthor(data, world, msg.Author, -1);
                 TradeSaleJournal.Complete(data, world, msg.Sale);
             }
-            peer.Send(new TradeSaleReceiptMsg { World = world, Sale = msg.Sale }, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, peer, new TradeSaleReceiptMsg { World = world, Sale = msg.Sale }, DeliveryMethod.ReliableOrdered);
         }
 
         private bool ConsumeTradedItem(int id, int prefab)
@@ -128,7 +133,7 @@ namespace SailwindCoop.Sync
             {
                 if (!TryRemoveCachedLocalItem(id, prefab, out bool removed)) return false;
                 if (removed)
-                    _net.Broadcast(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = id }, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(_net, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = id }, DeliveryMethod.ReliableOrdered);
                 return true;
             }
             if (_destroyingItems.Contains(item)) return true;
@@ -145,8 +150,10 @@ namespace SailwindCoop.Sync
 
         internal void OnTradeSaleReceipt(TradeSaleReceiptMsg msg, NetPeer fromPeer)
         {
-            if (_net.Role != Role.Client || msg.World == Guid.Empty ||
-                (!HostCargoTrade && ((_net.HostModFeatures & ModFeatures.EconomyTradeSales) == 0 || !EconomyOverhaulCompat.TradeSalesOn))) return;
+            bool allowEconomyOverhaul = EconomyOverhaulCompat.TradeSalesOn &&
+                (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0);
+            if (!SessionGateway.IsBubbleMember(_net) || msg.World == Guid.Empty ||
+                (!HostCargoTrade && !allowEconomyOverhaul)) return;
             if (msg.Sale == Guid.Empty)
             {
                 _tradeWorld = msg.World;

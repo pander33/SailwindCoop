@@ -462,7 +462,7 @@ namespace SailwindCoop.Sync
                 return false;
             }
 
-            if (_net.Role == Role.Host)
+            if (SessionGateway.IsBubbleLeader(_net))
             {
                 try
                 {
@@ -498,7 +498,7 @@ namespace SailwindCoop.Sync
 
         private bool CanCatchNow(CoopBehaviour coop)
         {
-            if (!Enabled || _net.State != LinkState.Connected || !CoordSpace.Ready ||
+            if (!Enabled || !SessionGateway.IsConnected(_net) || !CoordSpace.Ready ||
                 !GameState.playing || GameState.currentlyLoading)
                 return false;
             if (Refs.charController == null || GameState.inCursorMenu || GameState.inBed != null ||

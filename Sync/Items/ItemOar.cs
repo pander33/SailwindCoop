@@ -14,13 +14,14 @@ namespace SailwindCoop.Sync
 
         internal void CaptureOarStroke(ShipItemOar oar)
         {
-            if (InteractionContext.Suppressed || ItemOperationCapture.Absorb() || _net.Role != Role.Client ||
-                _net.State != LinkState.Connected || oar == null || !LocalHand(oar) || Time.deltaTime <= 0f ||
+            if (InteractionContext.Suppressed || ItemOperationCapture.Absorb() || !SessionGateway.IsConnected(_net) ||
+                oar == null || !LocalHand(oar) || Time.deltaTime <= 0f ||
                 !_byItem.TryGetValue(oar, out var entry) || !_hostIds.Contains(entry.InstanceId)) return;
             Transform hull = GameState.currentBoat;
             ushort boat = BoatLocator.IndexOf(hull);
             var body = InteractionSync.BoatForceBody(hull);
-            if (boat == BoatLocator.NoBoat || body == null || oar.waterPos == null) return;
+            if (boat == BoatLocator.NoBoat || body == null || oar.waterPos == null ||
+                !SessionGateway.DrivesRemoteBoat(_net, boat)) return;
 
             if (_rowingOar != entry || _rowingBoat != boat) FlushOarStroke();
             _rowingOar = entry;
@@ -35,7 +36,7 @@ namespace SailwindCoop.Sync
             if (_rowingOar == null || _oarForce.Seconds <= 0f) return;
             var msg = new OarStrokeMsg { BoatIndex = _rowingBoat, InstanceId = _rowingOar.InstanceId, PrefabIndex = _rowingOar.PrefabIndex };
             _oarForce.Write(msg);
-            _net.Broadcast(msg, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, msg, DeliveryMethod.ReliableOrdered);
             ClearOarStroke();
         }
 

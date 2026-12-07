@@ -41,6 +41,7 @@ namespace SailwindCoop.WorldServer
         public long LoadingStartedMs;
         public uint NextBarrierSeq = 1;
         public uint CatchUpBarrierMaxSeq;
+        public uint LastWalletDeltaSeq;
         public readonly Queue<KeyValuePair<byte, INetMessage>> CatchUpQueue = new Queue<KeyValuePair<byte, INetMessage>>();
 
         public int PingMs = 20;
@@ -275,7 +276,19 @@ namespace SailwindCoop.WorldServer
 
                 // Release held items back to LastConfirmedSupport (prevent duplication or lost cargo on Alt+F4).
                 Database.ReleaseDisconnectedPlayerHands(session.PlayerId);
-                Dice.HandlePlayerDisconnected(session.PlayerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                List<uint> affectedTables = Dice.HandlePlayerDisconnected(session.PlayerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out List<Guid> refundedPlayers);
+                for (int i = 0; i < refundedPlayers.Count; i++)
+                {
+                    if (_onlineSessionByPlayerId.TryGetValue(refundedPlayers[i], out uint rSessId) &&
+                        _sessionsById.TryGetValue(rSessId, out WorldClientSession rSess) &&
+                        rSess.Stage == PeerJoinStage.Playing)
+                        SendPersonalWalletSnapshot(rSess);
+                }
+                for (int i = 0; i < affectedTables.Count; i++)
+                {
+                    if (Dice.TryGetTableInfo(affectedTables[i], out uint dBubbleId, out _))
+                        BroadcastDiceTableState(dBubbleId, affectedTables[i], syncSeatedWallets: false);
+                }
 
                 if (session.NetId != 0u)
                 {
@@ -325,6 +338,20 @@ namespace SailwindCoop.WorldServer
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble voiceBubble))
                 {
                     Router.RelayVoice(session.Routing, voiceBubble, _routingByNetId, payload);
+                }
+                return;
+            }
+
+            // Dual-role bubble messages: BubbleLeader broadcasts state, non-leader forwards stamped request to BubbleLeader
+            if (handshaked && (type == MsgType.ControlEvent || type == MsgType.PumpStroke))
+            {
+                if (session.Stage == PeerJoinStage.Playing &&
+                    Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble dualBubble))
+                {
+                    if (session.Routing.IsBubbleLeader)
+                        Router.RelayBubbleBroadcast(session.Routing, dualBubble, _routingByNetId, type, payload, method);
+                    else
+                        Router.ForwardToBubbleLeader(session.Routing, dualBubble, _routingByNetId, type, payload, method);
                 }
                 return;
             }
@@ -531,6 +558,91 @@ namespace SailwindCoop.WorldServer
                     HandleShopRequest(session, shopReq, wallNowMs);
                     break;
 
+                case AvatarChangeMsg avatarChange:
+                    if (session.Stage != PeerJoinStage.Playing) break;
+                    string bundle = avatarChange.BundleFile ?? "";
+                    if (bundle.Length > 256) bundle = bundle.Substring(0, 256);
+                    avatarChange.BundleFile = bundle;
+                    avatarChange.NetId = session.NetId;
+                    if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord avatarPr))
+                        avatarPr.Avatar = bundle;
+                    BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, avatarChange);
+                    break;
+
+                case HouseDoorMsg houseDoor:
+                    if (session.Stage == PeerJoinStage.Playing)
+                        BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, houseDoor);
+                    break;
+
+                case ShopTakenMsg shopTaken:
+                    if (session.Stage == PeerJoinStage.Playing && IsFinite(shopTaken.Pos))
+                        BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, shopTaken);
+                    break;
+
+                case ForageTakenMsg forageTaken:
+                    if (session.Stage == PeerJoinStage.Playing && IsFinite(forageTaken.Cooldown))
+                        BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, forageTaken);
+                    break;
+
+                case BoatPurchaseMsg boatPurchase:
+                    if (session.Stage == PeerJoinStage.Playing && boatPurchase.Owned && boatPurchase.SceneIndex >= 0)
+                    {
+                        foreach (var other in _sessionsById.Values)
+                        {
+                            if (other.SessionId != session.SessionId && other.Stage == PeerJoinStage.Playing)
+                                _transport.SendToPeer(other.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, boatPurchase);
+                        }
+                    }
+                    break;
+
+                case MoneyOfferMsg offer:
+                    if (session.Stage != PeerJoinStage.Playing) break;
+                    offer.FromNetId = session.NetId;
+                    if (offer.ToNetId != 0 && offer.ToNetId != session.NetId &&
+                        _sessionsByNetId.TryGetValue(offer.ToNetId, out WorldClientSession offerTarget) &&
+                        offerTarget.Stage == PeerJoinStage.Playing &&
+                        offerTarget.Routing.BubbleId == session.Routing.BubbleId)
+                    {
+                        _transport.SendToPeer(offerTarget.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, offer);
+                    }
+                    break;
+
+                case MoneyTransferMsg xfer:
+                    if (session.Stage != PeerJoinStage.Playing) break;
+                    xfer.FromNetId = session.NetId;
+                    xfer.Returned = false;
+                    if (xfer.Amount > 0 && xfer.Currency < 4 && xfer.ToNetId != 0 && xfer.ToNetId != session.NetId &&
+                        _sessionsByNetId.TryGetValue(xfer.ToNetId, out WorldClientSession rxSess) &&
+                        rxSess.Stage == PeerJoinStage.Playing)
+                    {
+                        OperationReceiptMsg rec = Economy.TransferWallet(session.PlayerId, rxSess.PlayerId, Guid.NewGuid(), xfer.Currency, xfer.Amount, wallNowMs);
+                        if (rec.Status == (byte)OperationReceiptStatus.Applied)
+                        {
+                            _transport.SendToPeer(rxSess.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, xfer);
+                            break;
+                        }
+                    }
+                    xfer.Returned = true;
+                    _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, xfer);
+                    break;
+
+                case WalletDeltaMsg wDelta:
+                    if (session.Stage != PeerJoinStage.Playing || wDelta.Delta == null || wDelta.Seq <= session.LastWalletDeltaSeq)
+                        break;
+                    session.LastWalletDeltaSeq = wDelta.Seq;
+                    int deltaCount = Math.Min(4, wDelta.Delta.Length);
+                    for (int c = 0; c < deltaCount; c++)
+                    {
+                        if (wDelta.Delta[c] == 0) continue;
+                        Guid reqGuid = BuildDeterministicWalletGuid(session.PlayerId, session.SubscriptionId, wDelta.Seq, c);
+                        Economy.ApplyBalanceAdjustment(session.PlayerId, reqGuid, c, wDelta.Delta[c], wallNowMs);
+                    }
+                    break;
+
+                case DiceRequestMsg diceReq:
+                    HandleDiceRequest(session, diceReq, wallNowMs);
+                    break;
+
                 case TimeSyncMsg tSync:
                     _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable, new TimeSyncMsg
                     {
@@ -602,6 +714,123 @@ namespace SailwindCoop.WorldServer
             _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, shopReceipt);
             if (shopReceipt.Status == (byte)OperationReceiptStatus.Applied)
                 EnqueueEconomyReceiptToLoadingPeers(session.SessionId, shopReceipt);
+        }
+
+        private void HandleDiceRequest(WorldClientSession session, DiceRequestMsg diceReq, long wallNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing ||
+                !IsFinite(diceReq.X) || !IsFinite(diceReq.Y) || !IsFinite(diceReq.Z) || !IsFinite(diceReq.Yaw))
+                return;
+
+            if (diceReq.Action == DiceAction.RequestBaseline)
+            {
+                uint[] tableIds = Dice.GetBubbleTableIds(session.Routing.BubbleId);
+                uint maxRev = 1;
+                for (int i = 0; i < tableIds.Length; i++)
+                {
+                    DiceStateMsg st = Dice.BuildStateForViewer(tableIds[i], session.PlayerId);
+                    if (st == null) continue;
+                    if (st.Revision > maxRev) maxRev = st.Revision;
+                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, st);
+                }
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new DiceBaselineMsg
+                {
+                    Revision = maxRev,
+                    Tables = tableIds,
+                });
+                return;
+            }
+
+            if (Dice.HandleRequest(session.PlayerId, session.NetId, session.PlayerName, session.Routing.BubbleId, diceReq, wallNowMs, out uint tableId) &&
+                tableId != 0)
+            {
+                bool syncWallets =
+                    diceReq.Action == DiceAction.Start ||
+                    diceReq.Action == DiceAction.Roll ||
+                    diceReq.Action == DiceAction.Bank ||
+                    diceReq.Action == DiceAction.LiarChallenge ||
+                    diceReq.Action == DiceAction.CancelVote ||
+                    diceReq.Action == DiceAction.Remove ||
+                    diceReq.Action == DiceAction.Leave;
+                BroadcastDiceTableState(session.Routing.BubbleId, tableId, syncWallets, sendBaseline: diceReq.Action == DiceAction.Place);
+                Dice.PurgeIfRemoved(tableId);
+            }
+            else
+            {
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new DiceResultMsg
+                {
+                    RequestId = diceReq.RequestId,
+                    Result = DiceResultKind.ResyncNeeded,
+                });
+            }
+        }
+
+        private void BroadcastDiceTableState(uint bubbleId, uint tableId, bool syncSeatedWallets, bool sendBaseline = false)
+        {
+            List<Guid> seatedPlayers = null;
+            if (syncSeatedWallets)
+                Dice.TryGetTableInfo(tableId, out _, out seatedPlayers);
+
+            uint[] baselineIds = sendBaseline ? Dice.GetBubbleTableIds(bubbleId) : null;
+            if (Clusterer.CurrentBubbles.TryGetValue(bubbleId, out ActiveBubble bubble))
+            {
+                for (int i = 0; i < bubble.MemberNetIds.Count; i++)
+                {
+                    if (!_sessionsByNetId.TryGetValue(bubble.MemberNetIds[i], out WorldClientSession mSess) ||
+                        mSess.Stage != PeerJoinStage.Playing)
+                        continue;
+
+                    DiceStateMsg view = Dice.BuildStateForViewer(tableId, mSess.PlayerId);
+                    if (view == null) continue;
+                    _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, view);
+                    if (sendBaseline && baselineIds != null)
+                    {
+                        _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new DiceBaselineMsg
+                        {
+                            Revision = view.Revision,
+                            Tables = baselineIds,
+                        });
+                    }
+                }
+            }
+
+            if (syncSeatedWallets && seatedPlayers != null)
+            {
+                for (int i = 0; i < seatedPlayers.Count; i++)
+                {
+                    if (_onlineSessionByPlayerId.TryGetValue(seatedPlayers[i], out uint sId) &&
+                        _sessionsById.TryGetValue(sId, out WorldClientSession seatSess) &&
+                        seatSess.Stage == PeerJoinStage.Playing)
+                    {
+                        SendPersonalWalletSnapshot(seatSess);
+                    }
+                }
+            }
+        }
+
+        private void SendPersonalWalletSnapshot(WorldClientSession target)
+        {
+            if (target == null || !Database.Players.TryGetValue(target.PlayerId, out PlayerRecord pr))
+                return;
+            _transport.SendToPeer(target.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, new WalletStateMsg
+            {
+                Shared = false,
+                AckSeq = target.LastWalletDeltaSeq,
+                Currency = (int[])(pr.Currencies ?? new int[4]).Clone(),
+            });
+        }
+
+        private static Guid BuildDeterministicWalletGuid(Guid playerId, uint subId, uint seq, int currencyIdx)
+        {
+            byte[] bytes = playerId.ToByteArray();
+            bytes[0] ^= (byte)(subId & 0xFF);
+            bytes[1] ^= (byte)((subId >> 8) & 0xFF);
+            bytes[2] ^= (byte)(seq & 0xFF);
+            bytes[3] ^= (byte)((seq >> 8) & 0xFF);
+            bytes[4] ^= (byte)((seq >> 16) & 0xFF);
+            bytes[5] ^= (byte)((seq >> 24) & 0xFF);
+            bytes[6] ^= (byte)(currencyIdx & 0xFF);
+            return new Guid(bytes);
         }
 
         private void EnqueueEconomyReceiptToLoadingPeers(uint excludeSessionId, OperationReceiptMsg receipt)
