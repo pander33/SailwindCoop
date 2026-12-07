@@ -1500,6 +1500,9 @@ internal static class Program
                     "zero-RTT sample mismatch: offset=" + zeroClock.OffsetMs + ", rtt=" + zeroClock.RttMs);
             });
             Test("CoopNet has zero references to UnityEngine.Time", VerifyCoopNetUnityFreeClock);
+            Test("Net layer stays isolated from Unity scene objects and Assembly-CSharp", VerifyNetLayerIsolation);
+            Test("Hot-path pooling and cached reflection invariants stay wired", VerifyHotPathOptimizationInvariants);
+            Test("Pooled receive types cannot be deferred without cloning", VerifyPooledDeferSafety);
             Test("production reliable channel routing and actor cargo cleanup invariants are wired", VerifyReliableAndActorInvariants);
             Test("OperationLedger enforces 1024 FIFO cap and evicts oldest entries", () => {
                 var ledger = new OperationLedger<string>();
@@ -1693,6 +1696,144 @@ internal static class Program
                         mr.DeclaringType.FullName == "UnityEngine.Time")
                         Assert(false, "CoopNet." + method.Name + " references UnityEngine.Time." + mr.Name);
                 }
+            }
+        }
+    }
+
+    private static void VerifyNetLayerIsolation()
+    {
+        var forbiddenUnityTypes = new HashSet<string>
+        {
+            "UnityEngine.GameObject",
+            "UnityEngine.Transform",
+            "UnityEngine.Component",
+            "UnityEngine.MonoBehaviour",
+            "UnityEngine.Rigidbody",
+            "UnityEngine.Collider",
+            "UnityEngine.Camera",
+        };
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            foreach (var type in plugin.MainModule.Types)
+            {
+                if (type.Namespace != "SailwindCoop.Net") continue;
+                foreach (var method in AllMethods(type))
+                {
+                    if (!method.HasBody) continue;
+                    foreach (var instr in method.Body.Instructions)
+                    {
+                        if (instr.Operand is MemberReference mr && mr.DeclaringType != null)
+                        {
+                            string decl = mr.DeclaringType.FullName;
+                            Assert(!forbiddenUnityTypes.Contains(decl),
+                                type.Name + "." + method.Name + " leaks Unity scene type " + decl);
+                            string scope = mr.DeclaringType.Scope != null ? mr.DeclaringType.Scope.Name : "";
+                            Assert(scope != "Assembly-CSharp" && scope != "Assembly-CSharp.dll",
+                                type.Name + "." + method.Name + " leaks Assembly-CSharp type " + decl);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void VerifyHotPathOptimizationInvariants()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var protocol = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.Protocol");
+            foreach (string scratch in new[]
+            {
+                "_controlStateScratch", "_voiceScratch", "_boatStateScratch",
+                "_envStateScratch", "_timeSyncScratch", "_npcBoatStateScratch"
+            })
+                Assert(protocol.Fields.Any(f => f.Name == scratch), "Protocol missing pooled scratch field " + scratch);
+
+            var readBody = protocol.Methods.Single(m => m.Name == "ReadBodyInternal");
+            Assert(readBody.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.Name == "NpcBoatStateMsg" && mr.Name == "DeserializeInto"),
+                "Protocol.ReadBodyInternal does not call NpcBoatStateMsg.DeserializeInto");
+
+            var crest = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.CrestWaterSync");
+            foreach (string mName in new[] { "Capture", "ApplyRemote" })
+            {
+                var method = crest.Methods.Single(m => m.Name == mName);
+                Assert(!method.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                        mr.DeclaringType.FullName == "System.Reflection.FieldInfo" &&
+                        (mr.Name == "GetValue" || mr.Name == "SetValue")),
+                    "CrestWaterSync." + mName + " calls FieldInfo.GetValue/SetValue directly instead of typed FieldRef helpers");
+            }
+
+            var npc = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.NpcBoatSync");
+            var hostEntry = npc.NestedTypes.Single(t => t.Name == "HostEntry");
+            Assert(hostEntry.Fields.Any(f => f.Name == "Rb"), "NpcBoatSync.HostEntry must cache Rigidbody");
+
+            var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            var sendHeld = items.Methods.Single(m => m.Name == "SendHeldFromBelt");
+            Assert(sendHeld.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_heldFromBeltScratch"),
+                "ItemSync.SendHeldFromBelt must reuse _heldFromBeltScratch");
+
+            var itemTick = items.Methods.Single(m => m.Name == "Tick");
+            Assert(itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "PeekWirePose") &&
+                   itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RecordHostSentPose"),
+                "ItemSync.Tick must filter resting item jitter via PeekWirePose and RecordHostSentPose");
+
+            var isMoving = items.Methods.Single(m => m.Name == "IsMoving");
+            Assert(!isMoving.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "sold"),
+                "ItemSync.IsMoving must not reject owned items (ShipItem.sold == true means player-owned)");
+
+            var sendExtra = items.Methods.Single(m => m.Name == "SendExtraState");
+            Assert(sendExtra.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "BuildSemanticProbe"),
+                "ItemSync.SendExtraState must probe semantic state without BuildPose on unchanged items");
+
+            var anchor = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.AnchorSync");
+            var anchorTick = anchor.Methods.Single(m => m.Name == "Tick");
+            Assert(anchorTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "CaptureStateInto"),
+                "AnchorSync.Tick must probe via reusable CaptureStateInto");
+            var anchorCapture = anchor.Methods.Single(m => m.Name == "CaptureStateInto");
+            Assert(anchorCapture.Body.Instructions.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld &&
+                    i.Operand is FieldReference fr && fr.Name == "Generation"),
+                "AnchorSync.CaptureStateInto must reset Generation = 0 on reused AnchorStateMsg so shipyard refit increments take effect");
+
+            var mooring = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.MooringSync");
+            var sendCarry = mooring.Methods.Single(m => m.Name == "SendCarryState");
+            Assert(sendCarry.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_outboundState"),
+                "MooringSync.SendCarryState must reuse _outboundState");
+            Assert(sendCarry.Body.Instructions.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld &&
+                    i.Operand is FieldReference fr && fr.Name == "Generation"),
+                "MooringSync.SendCarryState must reset Generation = 0 on reused _outboundState so shipyard refit increments take effect");
+
+            var controlTrack = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ControlTrack");
+            var captureTrack = controlTrack.Methods.Single(m => m.Name == "Capture");
+            Assert(captureTrack.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "Abs"),
+                "ControlTrack.Capture must apply epsilon threshold via Math.Abs");
+        }
+    }
+
+    private static void VerifyPooledDeferSafety()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var protocol = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.Protocol");
+            var refit = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShipyardSync");
+            var defer = refit.Methods.Single(m => m.Name == "Defer");
+
+            // Every pooled message type in Protocol must either NOT implement IBoatLayoutMessage
+            // or be explicitly cloned before ShipyardRefitSync.Defer queues it.
+            var pooledTypes = protocol.Fields
+                .Where(f => f.Name.EndsWith("Scratch", StringComparison.Ordinal))
+                .Select(f => f.FieldType.Resolve())
+                .Where(t => t != null)
+                .ToList();
+            Assert(pooledTypes.Count >= 6, "expected at least 6 pooled message scratch fields");
+            foreach (var msgType in pooledTypes)
+            {
+                bool isLayout = msgType.Interfaces.Any(i => i.InterfaceType.FullName == "SailwindCoop.Net.IBoatLayoutMessage");
+                if (!isLayout) continue;
+                bool clonedInDefer = defer.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName == msgType.FullName && mr.Name == "Clone");
+                Assert(clonedInDefer,
+                    "Pooled message " + msgType.Name + " implements IBoatLayoutMessage but is not cloned in ShipyardRefitSync.Defer");
             }
         }
     }

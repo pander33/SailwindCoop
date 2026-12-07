@@ -98,9 +98,17 @@ namespace SailwindCoop.Sync
             carry.Sent = true; carry.SentPos = msg.Pos; carry.SentRot = msg.Rot; carry.SentFrame = msg.Frame;
             _net.Broadcast(msg, DeliveryMethod.ReliableOrdered);
         }
+        private readonly MooringCarryStateMsg _outboundState = new MooringCarryStateMsg();
+
         private void SendCarryState(Carry carry, bool reliable, bool periodic = false)
         {
-            var msg = new MooringCarryStateMsg { Revision = carry.Revision = SessionCounters.NextRevision(), Requester = carry.AckActor, RequestId = carry.AckRequest };
+            var msg = _outboundState;
+            msg.Generation = 0;
+            msg.Action = MooringCarryAction.Pickup;
+            msg.Revision = carry.Revision = SessionCounters.NextRevision();
+            msg.Requester = carry.AckActor;
+            msg.RequestId = carry.AckRequest;
+            msg.Vel = Vector3.zero;
             CaptureCarry(carry, msg); _net.Broadcast(msg, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
             if (!periodic) carry.Stream.Sent(reliable);
             carry.Sent = true; carry.SentPos = msg.Pos; carry.SentRot = msg.Rot; carry.SentFrame = msg.Frame; carry.SentHolder = msg.HolderNetId;
@@ -111,9 +119,15 @@ namespace SailwindCoop.Sync
         /// resting pose. A part lying still, held or not, sends nothing.</summary>
         private void StreamCarry(Carry carry)
         {
-            var probe = _probe; CaptureCarry(carry, probe);
-            bool changed = !carry.Sent || probe.Frame != carry.SentFrame || probe.HolderNetId != carry.SentHolder ||
-                (probe.Pos - carry.SentPos).sqrMagnitude > 1e-4f || Quaternion.Angle(probe.Rot, carry.SentRot) > 0.1f;
+            var probe = _probe;
+            probe.Vel = Vector3.zero;
+            CaptureCarry(carry, probe);
+            bool unheld = probe.HolderNetId == 0 && carry.SentHolder == 0;
+            bool mooredEndpoint = carry.Sent && unheld && !probe.LinkPending && carry.Part == 0 && _bm.ropes[carry.Index].IsMoored();
+            float posEpsSq = unheld ? 4e-4f : 1e-4f;
+            float rotEpsDeg = unheld ? 0.5f : 0.1f;
+            bool changed = !mooredEndpoint && (!carry.Sent || probe.Frame != carry.SentFrame || probe.HolderNetId != carry.SentHolder ||
+                (probe.Pos - carry.SentPos).sqrMagnitude > posEpsSq || Quaternion.Angle(probe.Rot, carry.SentRot) > rotEpsDeg);
             var mode = carry.Stream.Next(changed);
             if (mode != StreamSend.None) SendCarryState(carry, mode == StreamSend.Reliable, periodic: true);
         }

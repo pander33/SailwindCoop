@@ -70,16 +70,39 @@ namespace SailwindCoop.Sync
         }
         private static readonly FieldInfo WavesUpField =
             typeof(OceanUpdaterCrest).GetField("wavesUp", BindingFlags.NonPublic | BindingFlags.Instance);
+        private static readonly HarmonyLib.AccessTools.FieldRef<OceanUpdaterCrest, int> WavesUpRef =
+            InitFieldRef<OceanUpdaterCrest, int>("wavesUp");
         private static readonly FieldInfo WavesDownField =
             typeof(OceanUpdaterCrest).GetField("wavesDown", BindingFlags.NonPublic | BindingFlags.Instance);
+        private static readonly HarmonyLib.AccessTools.FieldRef<OceanUpdaterCrest, int> WavesDownRef =
+            InitFieldRef<OceanUpdaterCrest, int>("wavesDown");
         private static readonly FieldInfo TargetInertiaAngleField =
             typeof(OceanUpdaterCrest).GetField("targetInertiaAngle", BindingFlags.NonPublic | BindingFlags.Instance);
+        private static readonly HarmonyLib.AccessTools.FieldRef<OceanUpdaterCrest, float> TargetInertiaAngleRef =
+            InitFieldRef<OceanUpdaterCrest, float>("targetInertiaAngle");
         private static readonly FieldInfo WindWavesField =
             typeof(OceanUpdaterCrest).GetField("windWaves", BindingFlags.NonPublic | BindingFlags.Instance);
+        private static readonly HarmonyLib.AccessTools.FieldRef<OceanUpdaterCrest, ShapeGerstnerBatched> WindWavesRef =
+            InitFieldRef<OceanUpdaterCrest, ShapeGerstnerBatched>("windWaves");
         private static readonly FieldInfo InertiaWavesField =
             typeof(OceanUpdaterCrest).GetField("inertiaWaves", BindingFlags.NonPublic | BindingFlags.Instance);
+        private static readonly HarmonyLib.AccessTools.FieldRef<OceanUpdaterCrest, ShapeGerstnerBatched[]> InertiaWavesRef =
+            InitFieldRef<OceanUpdaterCrest, ShapeGerstnerBatched[]>("inertiaWaves");
         private static readonly FieldInfo TimerField =
             typeof(OceanUpdaterCrest).GetField("timer", BindingFlags.NonPublic | BindingFlags.Instance);
+        private static readonly HarmonyLib.AccessTools.FieldRef<OceanUpdaterCrest, float> TimerRef =
+            InitFieldRef<OceanUpdaterCrest, float>("timer");
+
+        private static float GetCurrentMult(OceanUpdaterCrest u) => CurrentMultRef != null ? CurrentMultRef(u) : (float)CurrentMultField.GetValue(u);
+        private static void SetCurrentMult(OceanUpdaterCrest u, float v) { if (CurrentMultRef != null) CurrentMultRef(u) = v; else CurrentMultField.SetValue(u, v); }
+        private static int GetWavesUp(OceanUpdaterCrest u) => WavesUpRef != null ? WavesUpRef(u) : (int)WavesUpField.GetValue(u);
+        private static void SetWavesUp(OceanUpdaterCrest u, int v) { if (WavesUpRef != null) WavesUpRef(u) = v; else WavesUpField.SetValue(u, v); }
+        private static void SetWavesDown(OceanUpdaterCrest u, int v) { if (WavesDownRef != null) WavesDownRef(u) = v; else WavesDownField.SetValue(u, v); }
+        private static float GetTargetInertiaAngle(OceanUpdaterCrest u) => TargetInertiaAngleRef != null ? TargetInertiaAngleRef(u) : (float)TargetInertiaAngleField.GetValue(u);
+        private static void SetTargetInertiaAngle(OceanUpdaterCrest u, float v) { if (TargetInertiaAngleRef != null) TargetInertiaAngleRef(u) = v; else TargetInertiaAngleField.SetValue(u, v); }
+        private static ShapeGerstnerBatched GetWindWaves(OceanUpdaterCrest u) => WindWavesRef != null ? WindWavesRef(u) : (ShapeGerstnerBatched)WindWavesField.GetValue(u);
+        private static ShapeGerstnerBatched[] GetInertiaWaves(OceanUpdaterCrest u) => InertiaWavesRef != null ? InertiaWavesRef(u) : (ShapeGerstnerBatched[])InertiaWavesField.GetValue(u);
+        private static void ResetUpdaterTimer(OceanUpdaterCrest u) { if (TimerRef != null) TimerRef(u) = 0f; else if (TimerField != null) TimerField.SetValue(u, 0f); }
 
         // --- часы ---------------------------------------------------------------------
         private TimeProviderCustom _provider;
@@ -243,10 +266,10 @@ namespace SailwindCoop.Sync
 
                 msg.HasCrest = true;
                 msg.CrestOceanTime = ocean.CurrentTime;
-                msg.CrestCurrentMult = (float)CurrentMultField.GetValue(updater);
-                msg.CrestWavesUp = (byte)Mathf.Clamp((int)WavesUpField.GetValue(updater), 0, 1);
-                msg.CrestTargetInertiaAngle = (float)TargetInertiaAngleField.GetValue(updater);
-                var windWaves = (ShapeGerstnerBatched)WindWavesField.GetValue(updater);
+                msg.CrestCurrentMult = GetCurrentMult(updater);
+                msg.CrestWavesUp = (byte)Mathf.Clamp(GetWavesUp(updater), 0, 1);
+                msg.CrestTargetInertiaAngle = GetTargetInertiaAngle(updater);
+                var windWaves = GetWindWaves(updater);
                 msg.CrestWindWavesWeight = windWaves != null ? windWaves._weight : 0f;
                 msg.CrestDistanceToLand = GameState.distanceToLand;
                 msg.CrestEyesClosed = GameState.eyesFullyClosed;
@@ -300,22 +323,22 @@ namespace SailwindCoop.Sync
             {
                 // Апдейтер клиента НЕ глушим: пусть считает веса сам из синхронного состояния цикла.
                 int hostUp = msg.CrestWavesUp == 0 ? 0 : 1;
-                TargetInertiaAngleField.SetValue(updater, msg.CrestTargetInertiaAngle);
+                SetTargetInertiaAngle(updater, msg.CrestTargetInertiaAngle);
 
-                int localUp = (int)WavesUpField.GetValue(updater);
+                int localUp = GetWavesUp(updater);
                 bool flipped = localUp != hostUp;
                 bool needImmediateUpdate = flipped || !_directionSeeded;
                 if (flipped)
                 {
-                    WavesUpField.SetValue(updater, hostUp);
-                    WavesDownField.SetValue(updater, 1 - hostUp);
+                    SetWavesUp(updater, hostUp);
+                    SetWavesDown(updater, 1 - hostUp);
                 }
                 // Направление пишем на переключении набора (ваниль делает это в DCTInertiaNewCycle,
                 // когда вес набора равен нулю, — там смена не видна) и один раз при первом снапшоте,
                 // иначе до первого переключения клиент гнал бы волну в свою сторону.
                 if (needImmediateUpdate)
                 {
-                    var inertiaWaves = (ShapeGerstnerBatched[])InertiaWavesField.GetValue(updater);
+                    var inertiaWaves = GetInertiaWaves(updater);
                     if (inertiaWaves != null && inertiaWaves.Length > hostUp && inertiaWaves[hostUp] != null)
                         inertiaWaves[hostUp]._windDirectionAngle = -msg.CrestTargetInertiaAngle;
                     _directionSeeded = true;
@@ -331,17 +354,17 @@ namespace SailwindCoop.Sync
                     0f, 0.999f);
                 if (!needImmediateUpdate)
                 {
-                    float localMult = (float)CurrentMultField.GetValue(updater);
+                    float localMult = GetCurrentMult(updater);
                     if (agedMult < localMult && localMult - agedMult < 0.05f)
                         agedMult = Mathf.Min(localMult, 0.999f);
                 }
-                CurrentMultField.SetValue(updater, agedMult);
-                if (needImmediateUpdate && TimerField != null)
-                    TimerField.SetValue(updater, 0f);
+                SetCurrentMult(updater, agedMult);
+                if (needImmediateUpdate)
+                    ResetUpdaterTimer(updater);
 
                 // Вес ветровых волн — не присваиванием: снапшоты идут 4 Гц, а жёсткая запись видна
                 // как ступенька на поверхности. MoveTowards ограничивает скорость изменения.
-                var windWaves = (ShapeGerstnerBatched)WindWavesField.GetValue(updater);
+                var windWaves = GetWindWaves(updater);
                 if (windWaves != null)
                     windWaves._weight = Mathf.MoveTowards(windWaves._weight, msg.CrestWindWavesWeight, 0.25f);
             }

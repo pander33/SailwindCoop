@@ -2174,10 +2174,11 @@ namespace SailwindCoop.Sync
             if (_renderCam != null && _renderCam.isActiveAndEnabled && now < _renderCamAt) return _renderCam;
             Camera main = Camera.main;
             if (main != null) { _renderCam = main; _renderCamAt = now + 0.5f; return main; }
-            _renderCam = null;
             Camera best = null;
             foreach (var c in Camera.allCameras)
                 if (c.enabled && c.targetTexture == null && (best == null || c.depth > best.depth)) best = c;
+            _renderCam = best;
+            _renderCamAt = now + 0.5f;
             return best;
         }
     }

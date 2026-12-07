@@ -195,6 +195,8 @@ namespace SailwindCoop.Sync
                     else if (throwVelocity.sqrMagnitude > 0.0001f)   // T-throw impulse hasn't hit the body yet
                         state.Vel = WorldToFrameAxes(state.Frame, state.BoatIndex, throwVelocity);
                 }
+                RecordHostSentPose(e, state);
+                e.WasActive = false;
                 _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("out drop(host) #" + e.Index + " '" + item.name + "'");
             }
@@ -391,7 +393,10 @@ namespace SailwindCoop.Sync
                         ApplyWirePose(ge.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
                                       FoldableState.Capture(ge.Item), ge.Item.health, ge.Item.sold, ge.Item.nailed, held: true);
                     }
-                    _net.Broadcast(BuildState(ge, _net.Clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    var cargoState = BuildState(ge, _net.Clock.ServerTick);
+                    RecordHostSentPose(ge, cargoState);
+                    ge.WasActive = false;
+                    _net.Broadcast(cargoState, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     Remember("in cargo #" + ge.Index + "->" + msg.CargoPort + " actor=" + actor);
                 }
                 else Remember("reject cargo id=" + msg.InstanceId);
@@ -427,6 +432,8 @@ namespace SailwindCoop.Sync
 
                     var invState = BuildState(ie, _net.Clock.ServerTick);
                     invState.InventorySlot = ie.InventorySlot;
+                    RecordHostSentPose(ie, invState);
+                    ie.WasActive = false;
                     _net.Broadcast(invState, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     Remember("in inventory #" + ie.Index + " slot=" + msg.InventorySlot + " actor=" + actor);
                 }
@@ -486,6 +493,8 @@ namespace SailwindCoop.Sync
                         var freeState = BuildState(e, _net.Clock.ServerTick);
                         freeState.HolderNetId = 0;
                         freeState.Attached = false;
+                        RecordHostSentPose(e, freeState);
+                        e.WasActive = false;
                         _net.Broadcast(freeState, LiteNetLib.DeliveryMethod.ReliableOrdered);
                         Remember("reject lamp-hook #" + e.Index + " hook=" + msg.CrateId + " occupied, actor=" + actor);
                         return;
@@ -505,6 +514,8 @@ namespace SailwindCoop.Sync
                     var hookState = BuildState(e, _net.Clock.ServerTick);
                     hookState.HolderNetId = 0;
                     hookState.Attached = true;
+                    RecordHostSentPose(e, hookState);
+                    e.WasActive = false;
                     _net.Broadcast(hookState, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     Remember("in lamp-hook #" + e.Index + " -> hook=" + msg.CrateId + " actor=" + actor);
                 }
@@ -523,6 +534,8 @@ namespace SailwindCoop.Sync
                         var freeState = BuildState(e, _net.Clock.ServerTick);
                         freeState.HolderNetId = 0;
                         freeState.Attached = false;
+                        RecordHostSentPose(e, freeState);
+                        e.WasActive = false;
                         _net.Broadcast(freeState, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     }
                     Remember("reject lamp-hook item=" + msg.InstanceId + " hook=" + msg.CrateId);
@@ -605,6 +618,8 @@ namespace SailwindCoop.Sync
             // transform just teleported to the drop point — use the client's real rigidbody velocity
             // instead, or the dropped item would be flung off the ship on every receiver.
             if (msg.Action == ItemAction.Drop) state.Vel = msg.Vel;
+            RecordHostSentPose(e, state);
+            if (msg.Action == ItemAction.Drop) e.WasActive = false;
             // A holder's resting pose arrives reliably and is relayed the same way: no later packet would repair it.
             _net.Broadcast(state, msg.Action == ItemAction.Pose && _net.ReceivingUnreliable
                 ? LiteNetLib.DeliveryMethod.Unreliable : LiteNetLib.DeliveryMethod.ReliableOrdered);
@@ -810,7 +825,12 @@ namespace SailwindCoop.Sync
                 ReleaseRemoteActorItem(e.Item);
 
                 if (_net.Role == Role.Host && _net.State == LinkState.Connected)
-                    _net.Broadcast(BuildState(e, _net.Clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                {
+                    var releasedState = BuildState(e, _net.Clock.ServerTick);
+                    RecordHostSentPose(e, releasedState);
+                    e.WasActive = false;
+                    _net.Broadcast(releasedState, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                }
                 released++;
             }
 
@@ -954,8 +974,19 @@ namespace SailwindCoop.Sync
 
         private ItemStateMsg _extraScratch;
 
+        private static void RecordHostSentPose(ItemEntry e, ItemStateMsg state)
+        {
+            if (e == null || state == null) return;
+            e.HasHostSentPose = true;
+            e.HostSentFrame = state.Frame;
+            e.HostSentBoatIndex = state.BoatIndex;
+            e.HostSentPos = state.Pos;
+            e.HostSentRot = state.Rot;
+            e.HostSentHolder = state.HolderNetId;
+        }
+
         private ItemStateMsg BuildState(ItemEntry e, long tick)
-            => BuildStateInto(e, tick, new ItemStateMsg(), allowReuse: false);
+            => BuildStateInto(e, tick, new ItemStateMsg(), allowReuse: false, includePose: true);
 
         /// <summary>Zero-allocation steady-state builder for immediate synchronous broadcasts: reuses
         /// <see cref="_extraScratch"/> whenever semantic state is unchanged, detaching it only when
@@ -963,19 +994,43 @@ namespace SailwindCoop.Sync
         private ItemStateMsg BuildStateReusable(ItemEntry e, long tick)
         {
             var scratch = _extraScratch ?? (_extraScratch = new ItemStateMsg());
-            return BuildStateInto(e, tick, scratch, allowReuse: true);
+            return BuildStateInto(e, tick, scratch, allowReuse: true, includePose: true);
         }
 
-        private ItemStateMsg BuildStateInto(ItemEntry e, long tick, ItemStateMsg state, bool allowReuse)
+        private ItemStateMsg BuildSemanticProbe(ItemEntry e, long tick)
         {
-            ResolveComponents(e);
+            var scratch = _extraScratch ?? (_extraScratch = new ItemStateMsg());
+            return BuildStateInto(e, tick, scratch, allowReuse: true, includePose: false);
+        }
+
+        private void PopulateStatePose(ItemEntry e, long tick, ItemStateMsg state)
+        {
             BuildPose(e.Item, tick, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot, out Vector3 vel);
-            // The host shows a client's held item delayed (ApplyClientHeldOnHost); what it sends is the
-            // holder's own last sample, so the other clients do not get that delay on top of theirs.
             var held = e.HeldSample;
             if (held != null && e.HolderNetId != 0 && e.HolderNetId != _net.MyNetId)
-            { frame = held.Frame; boatIndex = held.BoatIndex; pos = held.Pos; rot = held.Rot; vel = held.Vel; }
+            {
+                frame = held.Frame; boatIndex = held.BoatIndex; pos = held.Pos; rot = held.Rot; vel = held.Vel;
+            }
             else held = null;
+            state.PoseTick = held?.Tick ?? long.MinValue;
+            state.Frame = frame;
+            state.BoatIndex = boatIndex;
+            state.Pos = pos;
+            state.Rot = rot;
+            state.Vel = vel;
+        }
+
+        private ItemStateMsg BuildStateInto(ItemEntry e, long tick, ItemStateMsg state, bool allowReuse, bool includePose = true)
+        {
+            ResolveComponents(e);
+            if (includePose)
+            {
+                PopulateStatePose(e, tick, state);
+            }
+            else
+            {
+                state.PoseTick = long.MinValue;
+            }
             uint holder = e.HolderNetId != 0 ? e.HolderNetId : (LocalHand(e.Item) ? _net.MyNetId : 0);
             int inventorySlot = PersonalInventorySlotOf(e.Item);
             if (inventorySlot < 0) inventorySlot = e.InventorySlot;
@@ -989,12 +1044,6 @@ namespace SailwindCoop.Sync
             state.InstanceId = e.InstanceId;
             state.PrefabIndex = e.PrefabIndex;
             state.Tick = tick;
-            state.PoseTick = held?.Tick ?? long.MinValue;
-            state.Frame = frame;
-            state.BoatIndex = boatIndex;
-            state.Pos = pos;
-            state.Rot = rot;
-            state.Vel = vel;
             state.HolderNetId = holder;
             state.Amount = FoldableState.Capture(e.Item);
             state.Health = e.Item.health;
@@ -1016,6 +1065,30 @@ namespace SailwindCoop.Sync
             state.Revision = e.Revision;
             e.InstrumentEpoch.Observe(state.Revision, state.Requester, state.RequestId);
             return state;
+        }
+
+        private static void PeekWirePose(ItemEntry e, ShipItem item, bool localHeld,
+            out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot)
+        {
+            bool forceWorld = e != null && e.ForceWorldPoseUntilDrop;
+            Transform boat = forceWorld
+                ? null
+                : (localHeld
+                    ? LocalPlayerBoat()
+                    : (item.currentActualBoat != null ? item.currentActualBoat : ParentBoat(item.transform)));
+            boatIndex = boat != null ? BoatLocator.IndexOf(boat) : BoatLocator.NoBoat;
+            if (boatIndex != BoatLocator.NoBoat)
+            {
+                frame = CoordFrame.Boat;
+                pos = boat.InverseTransformPoint(item.transform.position);
+                rot = Quaternion.Inverse(boat.rotation) * item.transform.rotation;
+            }
+            else
+            {
+                frame = CoordFrame.World;
+                pos = CoordSpace.Ready ? CoordSpace.LocalToReal(item.transform.position) : item.transform.position;
+                rot = item.transform.rotation;
+            }
         }
 
         private void BuildPose(ShipItem item, long tick, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot, out Vector3 vel)

@@ -102,9 +102,23 @@ namespace SailwindCoop.Net
         private static ControlStateMsg _controlStateScratch;
         [System.ThreadStatic]
         private static VoiceDataMsg _voiceScratch;
+        [System.ThreadStatic]
+        private static BoatStateMsg _boatStateScratch;
+        [System.ThreadStatic]
+        private static EnvStateMsg _envStateScratch;
+        [System.ThreadStatic]
+        private static TimeSyncMsg _timeSyncScratch;
+        [System.ThreadStatic]
+        private static NpcBoatStateMsg _npcBoatStateScratch;
 
         internal static bool IsPooledScratch(INetMessage msg)
-            => ReferenceEquals(msg, _controlStateScratch) || ReferenceEquals(msg, _voiceScratch);
+            => msg != null && (
+               ReferenceEquals(msg, _controlStateScratch)
+            || ReferenceEquals(msg, _voiceScratch)
+            || ReferenceEquals(msg, _boatStateScratch)
+            || ReferenceEquals(msg, _envStateScratch)
+            || ReferenceEquals(msg, _timeSyncScratch)
+            || ReferenceEquals(msg, _npcBoatStateScratch));
 
         public static INetMessage ReadBody(MsgType type, NetDataReader r)
             => ReadBodyInternal(type, r, usePool: false);
@@ -114,20 +128,42 @@ namespace SailwindCoop.Net
 
         private static INetMessage ReadBodyInternal(MsgType type, NetDataReader r, bool usePool)
         {
-            INetMessage msg;
-            bool pooledControl = usePool && type == MsgType.ControlState;
-            bool pooledVoice = usePool && type == MsgType.VoiceData;
-            if (pooledControl)
-                msg = _controlStateScratch ?? (_controlStateScratch = new ControlStateMsg());
-            else if (pooledVoice)
-                msg = _voiceScratch ?? (_voiceScratch = new VoiceDataMsg());
-            else
-                msg = Create(type);
+            INetMessage msg = null;
+            bool pooledControl = false, pooledVoice = false, pooledNpcBoat = false;
+            if (usePool)
+            {
+                switch (type)
+                {
+                    case MsgType.ControlState:
+                        pooledControl = true;
+                        msg = _controlStateScratch ?? (_controlStateScratch = new ControlStateMsg());
+                        break;
+                    case MsgType.VoiceData:
+                        pooledVoice = true;
+                        msg = _voiceScratch ?? (_voiceScratch = new VoiceDataMsg());
+                        break;
+                    case MsgType.BoatState:
+                        msg = _boatStateScratch ?? (_boatStateScratch = new BoatStateMsg());
+                        break;
+                    case MsgType.EnvState:
+                        msg = _envStateScratch ?? (_envStateScratch = new EnvStateMsg());
+                        break;
+                    case MsgType.TimeSync:
+                        msg = _timeSyncScratch ?? (_timeSyncScratch = new TimeSyncMsg());
+                        break;
+                    case MsgType.NpcBoatState:
+                        pooledNpcBoat = true;
+                        msg = _npcBoatStateScratch ?? (_npcBoatStateScratch = new NpcBoatStateMsg());
+                        break;
+                }
+            }
+            if (msg == null) msg = Create(type);
             if (msg == null) return null;
             try
             {
                 if (pooledControl) ((ControlStateMsg)msg).DeserializeInto(r);
                 else if (pooledVoice) ((VoiceDataMsg)msg).DeserializeInto(r);
+                else if (pooledNpcBoat) ((NpcBoatStateMsg)msg).DeserializeInto(r);
                 else msg.Deserialize(r);
                 // LiteNetLib getters can read beyond the logical packet length when the
                 // pooled backing array is larger; do not accept those stale buffer bytes.

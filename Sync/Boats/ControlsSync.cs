@@ -482,7 +482,7 @@ namespace SailwindCoop.Sync
             var previous = _rotBuf[_rotBuf.Count - 2].Rots;
             var latest = _rotBuf[_rotBuf.Count - 1].Rots;
             for (int i = 0; i < latest.Length; i++)
-                if (Quaternion.Angle(previous[i], latest[i]) > 0.05f) return false;
+                if (Quaternion.Angle(previous[i], latest[i]) > 0.3f) return false;
             return true;
         }
 

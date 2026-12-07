@@ -760,7 +760,8 @@ namespace SailwindCoop.Net
         }
 
         public long Tick;
-        public Entry[] Boats = new Entry[0];
+        public Entry[] Boats = System.Array.Empty<Entry>();
+        private Entry[][] _pool;
 
         public MsgType Type => MsgType.NpcBoatState;
 
@@ -783,16 +784,34 @@ namespace SailwindCoop.Net
             }
         }
 
-        public void Deserialize(NetDataReader r)
+        public void Deserialize(NetDataReader r) => ReadEntries(r, reusePool: false);
+
+        internal void DeserializeInto(NetDataReader r) => ReadEntries(r, reusePool: true);
+
+        private void ReadEntries(NetDataReader r, bool reusePool)
         {
             Tick = r.GetLong();
             int count = r.GetByte();
             if (count * 50 > r.AvailableBytes)
                 throw new System.IO.InvalidDataException("Truncated NPC boat entries");
-            Boats = new Entry[count];
+            Entry[] entries;
+            if (count == 0)
+            {
+                entries = System.Array.Empty<Entry>();
+            }
+            else if (reusePool && count <= MaxPerPacket)
+            {
+                if (_pool == null) _pool = new Entry[MaxPerPacket + 1][];
+                entries = _pool[count] ?? (_pool[count] = new Entry[count]);
+            }
+            else
+            {
+                entries = new Entry[count];
+            }
+            Boats = entries;
             for (int i = 0; i < count; i++)
             {
-                Boats[i] = new Entry
+                entries[i] = new Entry
                 {
                     Index = r.GetUShort(),
                     RealPos = r.GetVector3(),
