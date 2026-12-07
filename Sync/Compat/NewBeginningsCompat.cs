@@ -45,7 +45,7 @@ namespace SailwindCoop.Sync
         {
             if (!Ready) return;
             var coop = CoopBehaviour.Instance;
-            if (coop == null || !coop.PlayingCoop || coop.Net?.Role != Role.Host) return;
+            if (coop == null || !coop.PlayingCoop || !SessionGateway.IsHostOrBubbleLeader(coop.Net)) return;
 
             float now = Time.unscaledTime;
             if (now < _nextCheckAt) return;
@@ -87,7 +87,7 @@ namespace SailwindCoop.Sync
                     }
                 }
 
-                if (boarded)
+                if (boarded && SessionGateway.SimulatesBoat(coop.Net, matchedId))
                 {
                     _removeActive.Invoke(null, null);
                     Plugin.Logger.LogInfo("[NewBeginningsCompat] Released offshore hold because a crewmate boarded boat #" + matchedId);

@@ -45,10 +45,11 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_net.Role == Role.None || _net.State != LinkState.Connected) return "No active session";
+                if (!SessionGateway.IsConnected(_net)) return "No active session";
                 if (Shared) return "The crew shares one wallet";
                 if (!Ready || currency < 0 || currency >= CurrencyCount) return "Your wallet is not loaded yet";
-                if (toNetId == _net.MyNetId) return "Pick another player";
+                uint myNetId = SessionGateway.LocalNetId(_net);
+                if (toNetId == myNetId) return "Pick another player";
                 if (amount <= 0) return "Enter an amount above zero";
                 string unit = PlayerGold.GetCurrencyName(currency);
                 if (PlayerGold.currency[currency] < amount)
@@ -56,10 +57,12 @@ namespace SailwindCoop.Sync
 
                 var msg = new MoneyTransferMsg
                 {
-                    FromNetId = _net.MyNetId, ToNetId = toNetId, Currency = (byte)currency, Amount = amount,
+                    FromNetId = myNetId, ToNetId = toNetId, Currency = (byte)currency, Amount = amount,
                 };
                 PlayerGold.currency[currency] -= amount;
-                if (_net.Role == Role.Host)
+                if (SessionGateway.IsDedicatedPlaying && _dedicatedBaseline != null && currency < _dedicatedBaseline.Length)
+                    _dedicatedBaseline[currency] -= amount;
+                if (SessionGateway.IsP2PHost(_net))
                 {
                     if (!_net.SendToPlayer(toNetId, msg, DeliveryMethod.ReliableOrdered))
                     {
@@ -69,8 +72,8 @@ namespace SailwindCoop.Sync
                 }
                 else
                 {
-                    _net.Broadcast(msg, DeliveryMethod.ReliableOrdered);
-                    MissionSync.Instance?.SaveGuestProfileNow("money given");
+                    SessionGateway.Send(_net, msg, DeliveryMethod.ReliableOrdered);
+                    if (!SessionGateway.IsDedicatedPlaying) MissionSync.Instance?.SaveGuestProfileNow("money given");
                 }
                 Remember("gave " + amount + " " + unit + " to " + _net.GetPlayerName(toNetId) + " (" + toNetId + ")");
                 return null;
@@ -86,8 +89,8 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_net.Role == Role.Host) HostRoute(msg, fromPeer);
-                else if (_net.Role == Role.Client) Receive(msg);
+                if (SessionGateway.IsP2PHost(_net)) HostRoute(msg, fromPeer);
+                else if (SessionGateway.IsP2PClientOrDedicated(_net)) Receive(msg);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[Wallet] OnMoneyTransfer: " + e); }
         }
@@ -125,9 +128,9 @@ namespace SailwindCoop.Sync
             }
             if (Credit(msg, false)) return;
             // No wallet here yet: hand it back through the host as a gift to the giver.
-            _net.Broadcast(new MoneyTransferMsg
+            SessionGateway.Send(_net, new MoneyTransferMsg
             {
-                FromNetId = _net.MyNetId, ToNetId = msg.FromNetId, Currency = msg.Currency, Amount = msg.Amount,
+                FromNetId = SessionGateway.LocalNetId(_net), ToNetId = msg.FromNetId, Currency = msg.Currency, Amount = msg.Amount,
             }, DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogWarning("[Wallet] role=Client no wallet, sent back " + msg.Amount + " cur=" + msg.Currency +
                                      " to " + msg.FromNetId);
@@ -138,6 +141,8 @@ namespace SailwindCoop.Sync
             int currency = msg.Currency;
             if (!Ready || currency >= CurrencyCount) return false;
             PlayerGold.currency[currency] += msg.Amount;
+            if (SessionGateway.IsDedicatedPlaying && _dedicatedBaseline != null && currency < _dedicatedBaseline.Length)
+                _dedicatedBaseline[currency] += msg.Amount;
             string unit = PlayerGold.GetCurrencyName(currency);
             string text = returned
                 ? _net.GetPlayerName(msg.ToNetId) + " could not take your " + msg.Amount + " " + unit + ". The money is back in your wallet."
@@ -147,7 +152,7 @@ namespace SailwindCoop.Sync
             if (!returned) { try { UISoundPlayer.instance?.PlayGoldSound(); } catch { } }
             Remember((returned ? "got back " : "received ") + msg.Amount + " " + unit +
                      (returned ? " (to " + msg.ToNetId + ")" : " from " + _net.GetPlayerName(msg.FromNetId) + " (" + msg.FromNetId + ")"));
-            if (_net.Role == Role.Client) MissionSync.Instance?.SaveGuestProfileNow("money received");
+            if (!SessionGateway.IsDedicatedPlaying && _net.Role == Role.Client) MissionSync.Instance?.SaveGuestProfileNow("money received");
             return true;
         }
 
@@ -235,20 +240,20 @@ namespace SailwindCoop.Sync
 
         private void SendOffer(MoneyOfferKind kind, uint toNetId, int currency, int amount)
         {
-            if (_net.Role == Role.None || _net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsConnected(_net)) return;
             var msg = new MoneyOfferMsg
             {
-                FromNetId = _net.MyNetId, ToNetId = toNetId, Kind = kind, Currency = (byte)currency, Amount = amount,
+                FromNetId = SessionGateway.LocalNetId(_net), ToNetId = toNetId, Kind = kind, Currency = (byte)currency, Amount = amount,
             };
-            if (_net.Role == Role.Host) _net.SendToPlayer(toNetId, msg, DeliveryMethod.ReliableOrdered);
-            else _net.Broadcast(msg, DeliveryMethod.ReliableOrdered);
+            if (SessionGateway.IsP2PHost(_net)) _net.SendToPlayer(toNetId, msg, DeliveryMethod.ReliableOrdered);
+            else SessionGateway.Send(_net, msg, DeliveryMethod.ReliableOrdered);
         }
 
         public void OnMoneyOffer(MoneyOfferMsg msg, NetPeer fromPeer)
         {
             try
             {
-                if (_net.Role == Role.Host)
+                if (SessionGateway.IsP2PHost(_net))
                 {
                     uint from = _net.PlayerNetIdForPeer(fromPeer);
                     if (from == 0) return;
@@ -259,7 +264,7 @@ namespace SailwindCoop.Sync
                         return;
                     }
                 }
-                else if (_net.Role != Role.Client) return;
+                else if (!SessionGateway.IsP2PClientOrDedicated(_net)) return;
 
                 switch (msg.Kind)
                 {
@@ -314,6 +319,7 @@ namespace SailwindCoop.Sync
         // Client
         private int[] _personal;          // own money, set aside while the host's wallet is used
         private int[] _synced;            // the wallet as of the last look at it
+        private int[] _dedicatedBaseline;
         private uint _seq;
         private WalletStateMsg _waiting;  // arrived before the wallet existed
         private readonly List<KeyValuePair<uint, int[]>> _pending = new List<KeyValuePair<uint, int[]>>();
@@ -321,7 +327,7 @@ namespace SailwindCoop.Sync
         private Runtime.CoopLog.Repeat _tickFailures;
 
         /// <summary>The crew uses the host's wallet right now.</summary>
-        public bool Shared => _net.Role == Role.Host ? _hostShared : _personal != null;
+        public bool Shared => SessionGateway.IsP2PHost(_net) ? _hostShared : (!SessionGateway.IsDedicatedPlaying && _personal != null);
 
         /// <summary>
         /// What a guest's profile must store as its money: the wallet set aside, not the shared
@@ -336,8 +342,9 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_net.State != LinkState.Connected) return;
-                if (_net.Role == Role.Host) TickHost();
+                if (!SessionGateway.IsConnected(_net)) return;
+                if (SessionGateway.IsDedicatedPlaying) TickDedicated();
+                else if (_net.Role == Role.Host) TickHost();
                 else if (_net.Role == Role.Client) TickClient();
             }
             catch (Exception e) { Plugin.Logger.ReportError("[Wallet] Tick failed", e, ref _tickFailures); }
@@ -407,6 +414,13 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                if (SessionGateway.IsDedicatedPlaying)
+                {
+                    if (msg == null || msg.Shared || msg.Currency == null) return;
+                    if (Ready) ApplyDedicatedSnapshot(msg.Currency);
+                    else _waiting = msg;
+                    return;
+                }
                 if (_net.Role != Role.Client) return;
                 if (!msg.Shared)
                 {
@@ -421,6 +435,40 @@ namespace SailwindCoop.Sync
                 else _waiting = msg;
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[Wallet] OnWalletState: " + e); }
+        }
+
+        private void TickDedicated()
+        {
+            if (!Ready) return;
+            if (_waiting != null)
+            {
+                WalletStateMsg waiting = _waiting;
+                _waiting = null;
+                if (!waiting.Shared && waiting.Currency != null)
+                    ApplyDedicatedSnapshot(waiting.Currency);
+            }
+            int[] wallet = PlayerGold.currency;
+            if (_dedicatedBaseline == null)
+            {
+                _dedicatedBaseline = (int[])wallet.Clone();
+                return;
+            }
+            if (Same(wallet, _dedicatedBaseline)) return;
+            var delta = new int[wallet.Length];
+            for (int i = 0; i < wallet.Length; i++)
+                delta[i] = wallet[i] - (i < _dedicatedBaseline.Length ? _dedicatedBaseline[i] : 0);
+            _dedicatedBaseline = (int[])wallet.Clone();
+            _seq++;
+            SessionGateway.Send(_net, new WalletDeltaMsg { Seq = _seq, Delta = delta }, DeliveryMethod.ReliableOrdered);
+        }
+
+        private void ApplyDedicatedSnapshot(int[] currency)
+        {
+            int[] wallet = PlayerGold.currency;
+            if (wallet == null || currency == null) return;
+            int count = Math.Min(wallet.Length, currency.Length);
+            for (int i = 0; i < count; i++) wallet[i] = currency[i];
+            _dedicatedBaseline = (int[])wallet.Clone();
         }
 
         private void TickClient()
@@ -493,7 +541,7 @@ namespace SailwindCoop.Sync
 
         internal void ApplyCargoTradeDelta(int[] delta)
         {
-            if (_net.Role != Role.Host || delta.Length == 0 || !Ready) return;
+            if (!SessionGateway.IsBubbleLeader(_net) || delta.Length == 0 || !Ready) return;
             for (int i = 0; i < delta.Length && i < PlayerGold.currency.Length; i++)
                 PlayerGold.currency[i] += delta[i];
         }
@@ -564,6 +612,7 @@ namespace SailwindCoop.Sync
         {
             RestorePersonal();
             _waiting = null;
+            _dedicatedBaseline = null;
             _seq = 0;
             _hostShared = false;
             _hostSent = null;

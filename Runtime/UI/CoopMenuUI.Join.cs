@@ -115,6 +115,13 @@ namespace SailwindCoop.Runtime
 
         internal void JoinFriend(SteamFriendInfo friend)
         {
+            if (friend.IsDedicated && !string.IsNullOrEmpty(friend.DedicatedHost) && friend.DedicatedPort > 0)
+            {
+                ApplyPlayerName(_playerName);
+                _coop.StartDedicatedClientSession(friend.DedicatedHost, friend.DedicatedPort);
+                _status = "Joining dedicated server " + friend.DedicatedHost + ":" + friend.DedicatedPort;
+                return;
+            }
             _steamJoinId = friend.Id.ToString();
             JoinSteamFromField();
         }
@@ -146,7 +153,7 @@ namespace SailwindCoop.Runtime
         internal string PlayerNameField => _playerName;
         internal void SetPlayerName(string name)
         {
-            if (_net.Role != Role.None) return;
+            if (_net.Role != Role.None || _coop.IsDedicatedActive || _coop.IsBubbleHosting) return;
             ApplyPlayerName(name);
         }
         internal void ClearStatus() => _status = "";
@@ -223,18 +230,13 @@ namespace SailwindCoop.Runtime
                 SteamFriendInfo friend = _friends[i];
                 GUILayout.BeginHorizontal(i % 2 == 0 ? _rowAlt : _row);
                 GUILayout.Label(friend.Name, _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true));
-                GUILayout.Label(!friend.Hosting ? "in game" : friend.SameVersion ? "hosting" : "hosting, other version",
+                GUILayout.Label(!friend.Hosting ? "in game"
+                    : friend.IsDedicated ? (friend.SameVersion ? "dedicated server" : "dedicated, other version")
+                    : (friend.SameVersion ? "hosting" : "hosting, other version"),
                                 friend.Hosting && friend.SameVersion ? _cellGood : _cell, GUILayout.Width(136f));
-#if !THUNDERSTORE
-                GUI.enabled = friend.Hosting && PatchHealth.Blocker == null && !_restartPending && !_coop.HasPendingWorldJoin;
-#else
-                GUI.enabled = friend.Hosting && PatchHealth.Blocker == null && !_coop.HasPendingWorldJoin;
-#endif
+                GUI.enabled = canJoin && friend.Hosting && !_coop.HasPendingWorldJoin;
                 if (GUILayout.Button("Join", _smallButton, GUILayout.Width(KickColumn - 4f), GUILayout.Height(20f)))
-                {
-                    _steamJoinId = friend.Id.ToString();
-                    JoinSteamFromField();
-                }
+                    JoinFriend(friend);
                 GUI.enabled = true;
                 GUILayout.EndHorizontal();
             }
@@ -278,8 +280,25 @@ namespace SailwindCoop.Runtime
             _status = "Joining " + target.Label;
         }
 
+        private void JoinDedicated()
+        {
+            if (!JoinPreferences.TryParseLan(_joinIp, _port, _playerName, out JoinTarget target))
+            {
+                _status = "Enter an IP address or a host name, and a port from 1 to 65535";
+                return;
+            }
+            ApplyPlayerName(target.PlayerName);
+            bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
+            _joinIp = ownPort ? target.Address : target.Label;
+            Plugin.Cfg.JoinIp.Value = _joinIp;
+            if (ownPort) Plugin.Cfg.Port.Value = target.Port;
+            _coop.StartDedicatedClientSession(target.Address, target.Port);
+            _status = "Joining dedicated server " + target.Label;
+        }
+
         private void JoinSavedTarget()
         {
+            bool dedicated = Plugin.Cfg.LastJoinWasDedicated.Value;
             if (Plugin.Cfg.LastJoinWasSteam.Value)
             {
                 if (!JoinPreferences.TryParseSteam(Plugin.Cfg.LastJoinSteamId.Value, _playerName, out JoinTarget target))
@@ -290,8 +309,18 @@ namespace SailwindCoop.Runtime
                 _steamJoinId = target.Address;
                 _steamModeWanted = true;
                 ApplyPlayerName(target.PlayerName);
-                _coop.StartSteamClientSession(ulong.Parse(target.Address));
-                _status = "Joining over Steam: " + _coop.JoinDestination;
+                if (dedicated)
+                {
+                    int dedPort = Plugin.Cfg.LastJoinPort.Value > 0 ? Plugin.Cfg.LastJoinPort.Value : Plugin.Cfg.Port.Value;
+                    string steamHost = "steam:" + target.Address;
+                    _coop.StartDedicatedClientSession(steamHost, dedPort);
+                    _status = "Joining dedicated server " + steamHost + ":" + dedPort;
+                }
+                else
+                {
+                    _coop.StartSteamClientSession(ulong.Parse(target.Address));
+                    _status = "Joining over Steam: " + _coop.JoinDestination;
+                }
                 return;
             }
             string address = Plugin.Cfg.LastJoinAddress.Value;
@@ -303,8 +332,16 @@ namespace SailwindCoop.Runtime
                 return;
             }
             ApplyPlayerName(lanTarget.PlayerName);
-            _coop.StartClientSession(lanTarget.Address, lanTarget.Port);
-            _status = "Joining " + lanTarget.Label;
+            if (dedicated)
+            {
+                _coop.StartDedicatedClientSession(lanTarget.Address, lanTarget.Port);
+                _status = "Joining dedicated server " + lanTarget.Label;
+            }
+            else
+            {
+                _coop.StartClientSession(lanTarget.Address, lanTarget.Port);
+                _status = "Joining " + lanTarget.Label;
+            }
         }
 
         private void ApplyPlayerName(string name)
@@ -346,20 +383,6 @@ namespace SailwindCoop.Runtime
             if (!string.Equals(prev, name, System.StringComparison.Ordinal))
                 _coop.Players?.OnLocalSelectionChanged();
             return true;
-        }
-
-        private string StateText()
-        {
-            switch (_net.State)
-            {
-                case LinkState.Idle: return "OFFLINE";
-                case LinkState.Connecting: return "CONNECTING";
-                case LinkState.Handshaking: return "HANDSHAKE";
-                case LinkState.Connected: return _net.Role == Role.Host ? "HOSTING" : "CONNECTED";
-                case LinkState.Rejected: return "REJECTED";
-                case LinkState.Failed: return "FAILED";
-                default: return _net.State.ToString().ToUpperInvariant();
-            }
         }
     }
 }

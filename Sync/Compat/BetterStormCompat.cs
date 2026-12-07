@@ -138,6 +138,10 @@ namespace SailwindCoop.Sync
                     if (!match) continue;
 
                     Vector3 position = msg.Pos[hostVanillaCount + i];
+                    if (float.IsNaN(position.x) || float.IsInfinity(position.x) ||
+                        float.IsNaN(position.y) || float.IsInfinity(position.y) ||
+                        float.IsNaN(position.z) || float.IsInfinity(position.z))
+                        continue;
                     if ((position - track.LastPosition).sqrMagnitude > RelocationDistanceSquared) track.Pose.Clear();
                     track.LastPosition = position;
                     track.Pose.InterpDelayMs = interpolationMs;
@@ -226,7 +230,7 @@ namespace SailwindCoop.Sync
         }
 
         private bool RemoteStateCurrent => _remoteMask != 0 && _weather != null && _weather == WeatherStorms.instance &&
-            _net.Role == Role.Client && _net.State == LinkState.Connected && !GameState.currentlyLoading;
+            SessionGateway.IsBubbleMember(_net) && !GameState.currentlyLoading;
 
         private static bool IsEnabled(ushort mask, int id) => (mask & (1 << id)) != 0;
 

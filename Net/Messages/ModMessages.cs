@@ -137,45 +137,7 @@ namespace SailwindCoop.Net
         }
     }
 
-    [Flags]
-    public enum ModFeatures : ulong
-    {
-        None = 0,
-        EconomyOverhaul = 1UL << 0,
-        SharedMarkets = 1UL << 1,
-        ShipyardExpansion = 1UL << 2,
-        HooksHangMore = 1UL << 3,
-        SailDamage = 1UL << 4,
-        FurstMate = 1UL << 5,
-        PostalExpansion = 1UL << 6,
-        EconomyTradeSales = 1UL << 7,
-        BetterStoves = 1UL << 8,
-        BoatColors = 1UL << 9,
-        TentandPlank = 1UL << 10,
-        SailorsKeepsakes = 1UL << 11,
-        PlayerHome = 1UL << 12,
-        BetterNpcBoats = 1UL << 13,
-        RandomEncounters = 1UL << 14,
-        Leopard = 1UL << 15,
-        BetterFishing = 1UL << 16,
-        BetterStorm = 1UL << 17,
-        AlarmClock = 1UL << 18,
-        Climate = 1UL << 19,
-        ThrowingHooks = 1UL << 20,
-        SailCustomization = 1UL << 21,
-        SailwindRadio = 1UL << 22,
-        Clothesline = 1UL << 23,
-        SeaLife = 1UL << 24,
-        MissionRework = 1UL << 25,
-        BetterTradeBook = 1UL << 26,
-        EconomicEvents = 1UL << 27,
-        VirtualCrewTrade = 1UL << 28,
-        CrystalIslesGaff = 1UL << 29,
-        BetterPorts = 1UL << 30,
-        VittlesSoup = 1UL << 31,
-        CustomPaintings = 1UL << 32,
-    }
-
+    // ModFeatures is declared in Net/ModManifest.cs so headless tools compile without UnityEngine.
     public enum ThrowingHookPullKind : byte { Update, Release }
 
     public sealed class ThrowingHookPullMsg : INetMessage

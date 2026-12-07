@@ -46,7 +46,7 @@ namespace SailwindCoop.Sync
         private static bool AllowWorldMutation()
         {
             var net = CoopBehaviour.Instance?.Net;
-            return !_ready || net?.Role != Role.Client || net.State != LinkState.Connected;
+            return !_ready || !SessionGateway.IsClientOrDedicatedActive(net);
         }
 
         private static bool BeforeTieWaiting(ref int __result)

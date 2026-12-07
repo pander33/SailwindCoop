@@ -96,20 +96,17 @@ namespace SailwindCoop.Sync
         /// <summary>The local player bought the item of this shelf place: the others take theirs off sale.</summary>
         public void OnShelfBought(int prefabIndex, Vector3 realPlace)
         {
-            if (_net.Role == Role.None || _net.State != LinkState.Connected) return;
-            RecordHostTaken(prefabIndex, realPlace);
-            _net.Broadcast(new ShopTakenMsg { PrefabIndex = prefabIndex, Pos = realPlace }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            if (!SessionGateway.IsGameplayConnected(_net)) return;
+            if (SessionGateway.IsBubbleLeader(_net)) RecordHostTaken(prefabIndex, realPlace);
+            SessionGateway.Send(_net, new ShopTakenMsg { PrefabIndex = prefabIndex, Pos = realPlace }, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
         public void OnShopTaken(ShopTakenMsg msg, LiteNetLib.NetPeer fromPeer)
         {
             try
             {
-                if (_net.Role == Role.Host)
-                {
-                    RecordHostTaken(msg.PrefabIndex, msg.Pos);
-                    _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
-                }
+                if (SessionGateway.IsBubbleLeader(_net)) RecordHostTaken(msg.PrefabIndex, msg.Pos);
+                if (SessionGateway.IsP2PHost(_net)) _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 ShipItem match = null;
                 ShopArea matchArea = null;
                 float best = ShelfTolerance;

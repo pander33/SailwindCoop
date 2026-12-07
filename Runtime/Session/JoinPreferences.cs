@@ -17,24 +17,28 @@ namespace SailwindCoop.Runtime
         public readonly string PlayerName;
         /// <summary>Steam: the host's display name when it is known; empty otherwise.</summary>
         public readonly string HostName;
+        public readonly bool IsDedicated;
 
-        public JoinTarget(JoinTransport transport, string address, int port, string playerName, string hostName = "")
+        public JoinTarget(JoinTransport transport, string address, int port, string playerName, string hostName = "", bool isDedicated = false)
         {
             Transport = transport;
             Address = address ?? "";
             Port = port;
             PlayerName = playerName;
             HostName = hostName ?? "";
+            IsDedicated = isDedicated;
         }
 
         /// <summary>What the player is shown: where this join goes.</summary>
-        public string Label => Transport == JoinTransport.Steam
-            ? (HostName.Length > 0 ? HostName : "Steam " + Address)
-            : JoinPreferences.FormatEndpoint(Address, Port);
+        public string Label => (IsDedicated ? "[Dedicated] " : "") +
+            (Transport == JoinTransport.Steam
+                ? (HostName.Length > 0 ? HostName : "Steam " + Address)
+                : JoinPreferences.FormatEndpoint(Address, Port));
 
         public bool SameHost(JoinTarget other)
         {
             return other != null && Transport == other.Transport && Port == other.Port &&
+                   IsDedicated == other.IsDedicated &&
                    string.Equals(Address, other.Address, StringComparison.OrdinalIgnoreCase);
         }
     }

@@ -23,7 +23,7 @@ namespace SailwindCoop.Sync
             internal readonly ItemStateGate Gate = new ItemStateGate();
             internal readonly List<KeyValuePair<Rigidbody, bool>> Frozen = new List<KeyValuePair<Rigidbody, bool>>();
         }
-        private sealed class Packet { internal MsgType Type; internal INetMessage Message; internal NetPeer Peer; }
+        private sealed class Packet { internal MsgType Type; internal INetMessage Message; internal NetPeer Peer; internal uint EnvelopeSenderNetId; }
         private readonly Dictionary<ushort, Hull> _hulls = new Dictionary<ushort, Hull>();
         private readonly BoatGenerationQueue<Packet> _waiting = new BoatGenerationQueue<Packet>();
         private readonly List<Packet> _refitWaiting = new List<Packet>();
@@ -37,9 +37,9 @@ namespace SailwindCoop.Sync
         internal bool ReadingActual, Confirming;
         public Action<ushort> RebuildHull;
         public Action<MsgType, INetMessage, NetPeer> Dispatch;
-        private bool Connected => _net.State == LinkState.Connected;
+        private bool Connected => SessionGateway.IsConnected(_net);
         private bool RefitWorldReady => Connected && GameState.playing && !GameState.currentlyLoading &&
-            (_net.Role != Role.Client || _guestWorldLoaded());
+            (SessionGateway.IsP2PHost(_net) || SessionGateway.IsDedicatedPlaying || _guestWorldLoaded());
         internal static bool Suspended(ushort id) => Instance != null && Instance._hulls.TryGetValue(id, out var hull) &&
             (hull.Editing || Time.frameCount < hull.ReadyFrame);
         private Hull Bind(ushort id)
@@ -147,7 +147,7 @@ namespace SailwindCoop.Sync
             var hull = Bind(ResolveHull(editor.GetCurrentBoat().transform)); if (hull == null) return;
             var result = Capture(hull); result.Repair = repair; result.Clean = clean;
             if (fault) result.Outcome = RefitOutcome.PartialFault;
-            if (_net.Role == Role.Host)
+            if (SessionGateway.IsBubbleLeader(_net))
             {
                 result.Generation = BoatGenerationBook.Session.Next(hull.Id); hull.Committed = result;
                 ScheduleRebuild(hull); BroadcastRefit(result);
@@ -158,8 +158,8 @@ namespace SailwindCoop.Sync
                 request.CleanedSurfaces = cleanedSurfaces.ToArray();
                 if (++_nextRefit == 0) ++_nextRefit;
                 hull.Gate.Begin(_nextRefit); request.RequestId = _nextRefit;
-                if ((_net.HostModFeatures & ModFeatures.ShipyardExpansion) == 0) request.ModRig = "";
-                _net.Broadcast(request, DeliveryMethod.ReliableOrdered);
+                if (!SessionGateway.IsDedicatedPlaying && (_net.HostModFeatures & ModFeatures.ShipyardExpansion) == 0) request.ModRig = "";
+                SessionGateway.Send(_net, request, DeliveryMethod.ReliableOrdered);
             }
             Plugin.Logger.LogInfo("[Shipyard] committed boat=" + hull.Id + " request=" + _nextRefit + " repair=" + repair + " clean=" + clean);
         }
@@ -184,15 +184,15 @@ namespace SailwindCoop.Sync
 
         private void BroadcastRefit(RefitStateMsg state)
         {
-            if (string.IsNullOrEmpty(state.ModRig)) _net.Broadcast(state, DeliveryMethod.ReliableOrdered);
+            if (SessionGateway.IsDedicatedPlaying || string.IsNullOrEmpty(state.ModRig)) SessionGateway.Send(_net, state, DeliveryMethod.ReliableOrdered);
             else _net.BroadcastForFeature(ModFeatures.ShipyardExpansion, state, WithoutModRig(state));
         }
 
         private void SendRefit(NetPeer peer, RefitStateMsg state)
         {
-            if (!string.IsNullOrEmpty(state.ModRig) && (_net.FeaturesOf(peer) & ModFeatures.ShipyardExpansion) == 0)
+            if (!SessionGateway.IsDedicatedPlaying && !string.IsNullOrEmpty(state.ModRig) && (_net.FeaturesOf(peer) & ModFeatures.ShipyardExpansion) == 0)
                 state = WithoutModRig(state);
-            peer.Send(state, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, peer, state, DeliveryMethod.ReliableOrdered);
         }
         private void ScheduleRebuild(Hull hull)
         {
@@ -270,20 +270,20 @@ namespace SailwindCoop.Sync
         }
         public void OnRefitRequest(RefitRequestMsg message, NetPeer peer)
         {
-            if (_net.Role != Role.Host) return;
-            uint actor = _net.PlayerNetIdForPeer(peer); if (actor == 0) return;
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
+            uint actor = SessionGateway.SenderNetId(_net, peer); if (actor == 0) return;
             Hull hull;
             try { hull = Bind(message.BoatIndex); }
             catch (Exception error)
             {
                 Report("host refit bind boat=" + message.BoatIndex, error);
-                peer.Send(new RefitStateMsg { BoatIndex = message.BoatIndex, Requester = actor, RequestId = message.RequestId,
+                SessionGateway.Send(_net, peer, new RefitStateMsg { BoatIndex = message.BoatIndex, Requester = actor, RequestId = message.RequestId,
                     Outcome = RefitOutcome.PartialFault }, DeliveryMethod.ReliableOrdered); return;
             }
-            if (hull == null) { peer.Send(new RefitStateMsg { BoatIndex = message.BoatIndex, Requester = actor,
+            if (hull == null) { SessionGateway.Send(_net, peer, new RefitStateMsg { BoatIndex = message.BoatIndex, Requester = actor,
                 RequestId = message.RequestId, Outcome = RefitOutcome.MissingObject }, DeliveryMethod.ReliableOrdered); return; }
             if (message.Baseline) { SendRefit(peer, hull.Committed); return; }
-            if (Suspended(hull.Id)) { _refitWaiting.Add(new Packet { Type = message.Type, Message = message, Peer = peer }); return; }
+            if (Suspended(hull.Id)) { _refitWaiting.Add(new Packet { Type = message.Type, Message = message, Peer = peer, EnvelopeSenderNetId = SessionGateway.IsDedicatedPlaying ? actor : 0u }); return; }
             var result = new RefitStateMsg { BoatIndex = hull.Id, Requester = actor, RequestId = message.RequestId };
             if (!_refits.TryBegin(actor, message.RequestId, result, out var previous)) { SendRefit(peer, previous); return; }
             result.Outcome = RefitOutcome.PartialFault;
@@ -306,27 +306,28 @@ namespace SailwindCoop.Sync
                     actual.RequestId = message.RequestId; actual.Outcome = result.Outcome; Copy(actual, result);
                     hull.Committed = result; BroadcastRefit(result);
                 }
-                catch (Exception error) { Report("refit result capture boat=" + hull.Id, error); result.Generation = 0; peer.Send(result, DeliveryMethod.ReliableOrdered); }
+                catch (Exception error) { Report("refit result capture boat=" + hull.Id, error); result.Generation = 0; SessionGateway.Send(_net, peer, result, DeliveryMethod.ReliableOrdered); }
                 finally { ScheduleRebuild(hull); }
             }
         }
         public void OnRefitState(RefitStateMsg message, NetPeer peer)
         {
-            if (_net.Role != Role.Client || !_net.IsHostPeer(peer)) return;
+            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsFromServerOrHost(_net, peer)) return;
             if (!RefitWorldReady)
             {
                 _refitWaiting.Add(new Packet { Type = message.Type, Message = message, Peer = peer });
                 return;
             }
+            uint myNetId = SessionGateway.LocalNetId(_net);
             if (message.Outcome == RefitOutcome.MissingObject || message.Generation == 0)
             {
-                if (_hulls.TryGetValue(message.BoatIndex, out var previous)) previous.Gate.Cancel(message.Requester, message.RequestId, _net.MyNetId);
+                if (_hulls.TryGetValue(message.BoatIndex, out var previous)) previous.Gate.Cancel(message.Requester, message.RequestId, myNetId);
                 Plugin.Logger.LogWarning("[Shipyard] host result boat=" + message.BoatIndex + " request=" + message.RequestId + " outcome=" + message.Outcome);
                 return;
             }
             var hull = Bind(message.BoatIndex);
             if (hull == null) { _refitWaiting.Add(new Packet { Type = message.Type, Message = message, Peer = peer }); return; }
-            if (!hull.Gate.Receive(message.Generation, 0, message.Requester, message.RequestId, _net.MyNetId, out _, out _)) return;
+            if (!hull.Gate.Receive(message.Generation, 0, message.Requester, message.RequestId, myNetId, out _, out _)) return;
             if (hull.Editing) { hull.Deferred = message; return; }
             hull.Deferred = message; // A Unity bind/apply fault keeps the full result retryable.
             PatchGuard.Run(() => Install(hull, message), e => Report("client refit boat=" + hull.Id, e));
@@ -394,7 +395,7 @@ namespace SailwindCoop.Sync
                     coalesce |= ((uint)carry.Index << 8) | ((uint)carry.Part << 24);
                 if (message is ControlStateMsg cs && Protocol.IsPooledScratch(cs))
                     message = cs.Clone();
-                _waiting.Add(indexed.LayoutBoat, indexed.LayoutGeneration, new Packet { Type = type, Message = message, Peer = peer }, coalesce);
+                _waiting.Add(indexed.LayoutBoat, indexed.LayoutGeneration, new Packet { Type = type, Message = message, Peer = peer, EnvelopeSenderNetId = SessionGateway.IsDedicatedPlaying ? SessionGateway.SenderNetId(_net, peer) : 0u }, coalesce);
                 return true;
             }
             return false;
@@ -418,8 +419,15 @@ namespace SailwindCoop.Sync
                     var current = packet;
                     PatchGuard.Run(() =>
                     {
-                        if (current.Message is RefitRequestMsg request) OnRefitRequest(request, current.Peer);
-                        else OnRefitState((RefitStateMsg)current.Message, current.Peer);
+                        void ApplyPacket()
+                        {
+                            if (current.Message is RefitRequestMsg request) OnRefitRequest(request, current.Peer);
+                            else OnRefitState((RefitStateMsg)current.Message, current.Peer);
+                        }
+                        if (SessionGateway.IsDedicatedPlaying && current.EnvelopeSenderNetId != 0)
+                            CoopBehaviour.Instance.Dedicated.Bubbles.RunWithEnvelopeSender(current.EnvelopeSenderNetId, ApplyPacket);
+                        else
+                            ApplyPacket();
                     }, e => Report("queued refit " + current.Type, e));
                 }
             }
@@ -447,7 +455,12 @@ namespace SailwindCoop.Sync
                     {
                         var packet = _readyWaiting[i];
                         if (packet.Peer != null && packet.Peer.ConnectionState == ConnectionState.Connected)
-                            Dispatch?.Invoke(packet.Type, packet.Message, packet.Peer);
+                        {
+                            if (SessionGateway.IsDedicatedPlaying && packet.EnvelopeSenderNetId != 0)
+                                CoopBehaviour.Instance.Dedicated.Bubbles.RunWithEnvelopeSender(packet.EnvelopeSenderNetId, () => Dispatch?.Invoke(packet.Type, packet.Message, packet.Peer));
+                            else
+                                Dispatch?.Invoke(packet.Type, packet.Message, packet.Peer);
+                        }
                     }
                     _readyWaiting.Clear();
                 }
@@ -455,7 +468,7 @@ namespace SailwindCoop.Sync
         }
         public void SendBaseline(NetPeer peer)
         {
-            if (_net.Role != Role.Host) return;
+            if (!SessionGateway.IsP2PHost(_net)) return;
             var objects = SaveLoadManager.instance != null ? SaveLoadManager.instance.GetCurrentObjects() : null;
             if (objects != null)
             {

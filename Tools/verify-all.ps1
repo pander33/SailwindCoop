@@ -3,8 +3,8 @@
     Runs the full local build and smoke-test verification pipeline for SailwindCoop.
 .DESCRIPTION
     Builds Debug (unless -SkipDebug), Thunderstore (+ scan-strings), Full Release
-    (always last so BepInEx/plugins holds the Full DLL), and DevConsole, then runs
-    ProtocolSmoke, RuntimeSmoke, CompatSmoke, and git diff --check.
+    (always last so BepInEx/plugins holds the Full DLL), DevConsole, SailwindCoop.Server,
+    then runs ProtocolSmoke, RuntimeSmoke, WorldServerSmoke, CompatSmoke, and git diff --check.
     Note: smoke tests run on .NET Framework / stubs; gameplay still requires in-game Unity Mono verification.
 #>
 [CmdletBinding()]
@@ -62,12 +62,20 @@ try {
         dotnet build Tools\DevConsole\DevConsole.csproj -c Release --nologo
     }
 
+    Invoke-Step 'Build Server (Release)' {
+        dotnet build Server\SailwindCoop.Server.csproj -c Release --nologo
+    }
+
     Invoke-Step 'ProtocolSmoke' {
         dotnet run --project Tools\ProtocolSmoke\ProtocolSmoke.csproj -c Release --nologo
     }
 
     Invoke-Step 'RuntimeSmoke' {
         dotnet run --project Tools\RuntimeSmoke\RuntimeSmoke.csproj -c Release --nologo
+    }
+
+    Invoke-Step 'WorldServerSmoke' {
+        dotnet run --project Tools\WorldServerSmoke\WorldServerSmoke.csproj -c Release --nologo
     }
 
     Invoke-Step 'CompatSmoke' {

@@ -83,10 +83,8 @@ namespace SailwindCoop.Sync
         {
             get
             {
-                var coop = CoopBehaviour.Instance;
-                var net = coop?.Net;
-                return net != null && net.Role == Role.Client && net.State == LinkState.Connected &&
-                       !coop.ClientAwaitingWorldSync;
+                var net = CoopBehaviour.Instance?.Net;
+                return SessionGateway.IsGameplayConnected(net) && !SessionGateway.IsEconomyAuthority(net);
             }
         }
 
@@ -339,8 +337,8 @@ namespace SailwindCoop.Sync
 
         internal static void OnGuestWorldLoaded(CoopNet net)
         {
-            if (net.Role != Role.Client || net.State != LinkState.Connected || !Present ||
-                (net.HostModFeatures & ModFeatures.EconomyOverhaul) != 0) return;
+            if (!SessionGateway.IsP2PClientOrDedicated(net) || !Present ||
+                SessionGateway.HasRemoteModFeature(net, ModFeatures.EconomyOverhaul)) return;
             // Vanilla preserves modData in the save. The guest can load old EO records even
             // though its host has no active loans or mission modifiers to send.
             ClearSettledLoans(null);

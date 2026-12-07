@@ -41,15 +41,20 @@ namespace SailwindCoop.Sync
             {
                 var coop = CoopBehaviour.Instance;
                 if (coop == null) return;
-                bool guestWorld = coop.Net?.Role == Role.Client || coop.SaveTransfer?.LoadingHostWorld == true;
+                bool guestWorld = SessionGateway.IsGuestWorld(coop.Net);
                 if (!guestWorld || GameState.modData == null) return;
 
                 if (GameState.modData.TryGetValue(Guid, out string existing) && !string.IsNullOrWhiteSpace(existing))
                     return;
-                if (!GameState.modData.TryGetValue(DiceJournal.SaveKey, out string journalId) || string.IsNullOrWhiteSpace(journalId))
+                string seed = null;
+                if (GameState.modData.TryGetValue(DiceJournal.SaveKey, out string journalId) && !string.IsNullOrWhiteSpace(journalId))
+                    seed = journalId;
+                else if (coop.IsDedicatedActive && !string.IsNullOrWhiteSpace(coop.Dedicated?.WorldId))
+                    seed = coop.Dedicated.WorldId;
+                if (string.IsNullOrWhiteSpace(seed))
                     return;
 
-                GameState.modData[Guid] = DeriveGameId(journalId);
+                GameState.modData[Guid] = DeriveGameId(seed);
             }
             catch (Exception e)
             {

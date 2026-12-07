@@ -9,6 +9,9 @@ namespace SailwindCoop.Runtime
     {
         private int _gateExpiries, _oversizedPackets;
 
+        internal void DispatchDedicatedMessage(MsgType type, INetMessage msg, LiteNetLib.NetPeer fromPeer)
+            => OnGameMessage(type, msg, fromPeer);
+
         private void OnGameMessage(MsgType type, INetMessage msg, LiteNetLib.NetPeer fromPeer)
         {
             // Pause control stays live through other subsystems' buffering windows.
@@ -20,7 +23,7 @@ namespace SailwindCoop.Runtime
             }
             if (type == MsgType.PauseState)
             {
-                if (Net.Role == Role.Client && !ClientAwaitingWorldSync)
+                if ((Net.Role == Role.Client && !ClientAwaitingWorldSync) || IsDedicatedPlaying)
                 {
                     var state = (PauseStateMsg)msg;
                     HostPause.OnState(state);
@@ -367,7 +370,7 @@ namespace SailwindCoop.Runtime
                     Missions.OnMissionAbandon((MissionAbandonMsg)msg, fromPeer);
                     break;
                 case MsgType.ResyncRequest:
-                    if (Net.Role == Role.Host && Net.PlayerNetIdForPeer(fromPeer) != 0)
+                    if (SessionGateway.IsBubbleLeader(Net) && SessionGateway.SenderNetId(Net, fromPeer) != 0)
                     {
                         var resync = (ResyncRequestMsg)msg;
                         switch (resync.Domain)
@@ -377,7 +380,15 @@ namespace SailwindCoop.Runtime
                             case ResyncDomain.Mooring: Mooring.Resync(resync.BoatIndex); break;
                             case ResyncDomain.Damage: Damage.Resync(resync.BoatIndex); break;
                             // Orbs are not resent here: a client asks for each orb when it binds it.
-                            case ResyncDomain.World: Storms.Resync(); Items.ResyncInstruments(); EconomicEventsCompat.ResyncTo(fromPeer); break;
+                            case ResyncDomain.World:
+                                Storms.Resync();
+                                Items.ResyncInstruments();
+                                Missions.Resync();
+                                HouseDoors.Resync();
+                                Interactions.SendInitialHatches();
+                                Items.SendTradeSaleBaseline(fromPeer);
+                                if (SessionGateway.IsP2PHost(Net)) EconomicEventsCompat.ResyncTo(fromPeer);
+                                break;
                         }
                     }
                     break;

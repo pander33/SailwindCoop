@@ -92,8 +92,7 @@ namespace SailwindCoop.Sync
         }
 
         private static bool IsClient =>
-            Runtime.CoopBehaviour.Instance?.PlayingCoop == true &&
-            Runtime.CoopBehaviour.Instance.Net.Role == Role.Client;
+            ItemSync.Instance?.IsClientSession == true;
 
         private static void PreCutContainer(out HashSet<ShipItemStoveFuel> __state)
         {

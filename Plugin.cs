@@ -143,6 +143,7 @@ namespace SailwindCoop
         public readonly ConfigEntry<string> LastJoinSteamId;
         public readonly ConfigEntry<int> LastJoinPort;
         public readonly ConfigEntry<bool> LastJoinWasSteam;
+        public readonly ConfigEntry<bool> LastJoinWasDedicated;
         public readonly ConfigEntry<string> LastJoinPlayerName;
         public readonly ConfigEntry<bool> TransportChosen;
 
@@ -237,6 +238,7 @@ namespace SailwindCoop
             LastJoinSteamId = c.Bind("Join", "LastSteamId", "", "Steam ID of the last successfully joined host.");
             LastJoinPort = c.Bind("Join", "LastPort", 0, "Port of the last successfully joined LAN host.");
             LastJoinWasSteam = c.Bind("Join", "LastWasSteam", false, "Transport of the last successfully joined host.");
+            LastJoinWasDedicated = c.Bind("Join", "LastWasDedicated", false, "Whether the last successfully joined target was a dedicated or bubble server.");
             LastJoinPlayerName = c.Bind("Join", "LastPlayerName", "", "Steam display name of the last successfully joined Steam host, shown on the Join again button.");
             EnableLogging = c.Bind("Debug", "EnableLogging", false, "Write this mod's diagnostics to BepInEx/LogOutput.log. Off by default: a normal session stays silent and costs no disk I/O. Hard errors are still written even when this is off, but only a handful of lines - just enough to show that something broke. Toggle in-game from the co-op menu (F8 -> Logging); turn it on BEFORE reproducing a problem, otherwise the log will contain nothing useful about the mod.");
             EnableDebugPanel = c.Bind("Debug", "EnableDebugPanel", false, "Developer/test panel for gold/spawn/reputation/world tools. Keep false for public builds.");

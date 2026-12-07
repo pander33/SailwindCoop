@@ -64,7 +64,7 @@ namespace SailwindCoop.Sync
             if (_body != null) { TickDown(); return; }
             var coop = CoopBehaviour.Instance;
             Transform player = coop?.Players?.LocalPlayer;
-            if (!Enabled || _net.State != LinkState.Connected || !CoordSpace.Ready || !GameState.playing ||
+            if (!Enabled || !SessionGateway.IsConnected(_net) || !CoordSpace.Ready || !GameState.playing ||
                 GameState.currentlyLoading || player == null || coop.Items == null)
             {
                 _tracks.Clear(); _held = null;
@@ -299,7 +299,7 @@ namespace SailwindCoop.Sync
                     return;
                 }
                 if (CoopBehaviour.Instance?.HostPause?.Frozen == true) return;
-                if (_net.State != LinkState.Connected || !GameState.playing || GameState.currentlyLoading || Held())
+                if (!SessionGateway.IsConnected(_net) || !GameState.playing || GameState.currentlyLoading || Held())
                 {
                     GetUp(place: true);
                     return;

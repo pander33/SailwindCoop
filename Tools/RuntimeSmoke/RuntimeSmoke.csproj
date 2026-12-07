@@ -11,6 +11,7 @@
     <Compile Include="..\..\Net\BoatGenerationQueue.cs" Link="Net\BoatGenerationQueue.cs" />
     <Compile Include="..\..\Net\BoatGenerationBook.cs" Link="Net\BoatGenerationBook.cs" />
     <Compile Include="..\..\Sync\Save\AtomicSaveFile.cs" Link="AtomicSaveFile.cs" />
+    <Compile Include="..\..\Sync\Save\TradeWorldIdentity.cs" Link="TradeWorldIdentity.cs" />
     <Compile Include="..\..\Sync\Dice\DiceGame.cs" Link="DiceGame.cs" />
     <Compile Include="..\..\Sync\Dice\LiarDiceGame.cs" Link="LiarDiceGame.cs" />
     <Compile Include="..\..\Sync\Dice\DiceJournal.cs" Link="DiceJournal.cs" />
@@ -53,6 +54,9 @@
     <Compile Include="..\..\Sync\Boats\BilgeWaterVisualMath.cs" Link="BilgeWaterVisualMath.cs" />
     <Compile Include="..\..\Sync\Boats\PumpVisualMotion.cs" Link="PumpVisualMotion.cs" />
     <Compile Include="..\..\Sync\Boats\AnchorStateGate.cs" Link="AnchorStateGate.cs" />
+    <Compile Include="..\..\Sync\Bubbles\IAuthorityContext.cs" Link="IAuthorityContext.cs" />
+    <Compile Include="..\..\Sync\Bubbles\CoopSessionContext.cs" Link="CoopSessionContext.cs" />
+    <Compile Include="..\..\Sync\Bubbles\CrestPhaseMath.cs" Link="CrestPhaseMath.cs" />
     <Compile Include="..\..\Sync\World\SharedSleepTiming.cs" Link="SharedSleepTiming.cs" />
     <Compile Include="..\..\Sync\Core\WorldPauseClock.cs" Link="WorldPauseClock.cs" />
     <Compile Include="..\..\Net\WorldPauseReason.cs" Link="Net\WorldPauseReason.cs" />

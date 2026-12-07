@@ -1,0 +1,30 @@
+#!/bin/sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+cd "$SCRIPT_DIR"
+
+BIN_PATH="$SCRIPT_DIR/SailwindCoop.Server"
+DLL_PATH="$SCRIPT_DIR/SailwindCoop.Server.dll"
+
+if [ -f "$BIN_PATH" ]; then
+    if [ ! -x "$BIN_PATH" ]; then
+        chmod +x "$BIN_PATH" 2>/dev/null || {
+            echo "[SailwindCoop.Server] Error: '$BIN_PATH' is not executable and chmod +x failed." >&2
+            exit 1
+        }
+    fi
+    exec "$BIN_PATH" "$@"
+fi
+
+if [ -f "$DLL_PATH" ]; then
+    if ! command -v dotnet >/dev/null 2>&1; then
+        echo "[SailwindCoop.Server] Error: .NET 8 runtime ('dotnet') was not found in PATH." >&2
+        echo "Install .NET 8 Runtime or use a self-contained server package." >&2
+        exit 1
+    fi
+    exec dotnet "$DLL_PATH" "$@"
+fi
+
+echo "[SailwindCoop.Server] Error: Neither '$BIN_PATH' nor '$DLL_PATH' was found." >&2
+exit 1

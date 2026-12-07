@@ -21,10 +21,11 @@ namespace SailwindCoop.Sync
         private const string AssemblyName = "AdornosMod";
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => Net?.Role == Role.Host;
-        private static bool Client => Net?.Role == Role.Client;
-        private static bool Active => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (Host || (Net.HostModFeatures & ModFeatures.SailorsKeepsakes) != 0);
+        private static bool Host => SessionGateway.IsP2PHost(Net);
+        private static bool StormHost => SessionGateway.IsHostOrBubbleLeader(Net);
+        private static bool Client => SessionGateway.IsBubbleMember(Net);
+        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
+            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.SailorsKeepsakes));
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -250,7 +251,7 @@ namespace SailwindCoop.Sync
                 if (slot < 0) return;
                 int hid = IdOf(__instance), iid = IdOf(item);
                 if (hid == 0 || iid == 0) return;
-                Net.SendMod(new KeepsakeStateMsg { Kind = KeepsakeKind.RackAttach, HolderInstanceId = hid, ItemInstanceId = iid, Slot = (sbyte)slot },
+                SessionGateway.SendMod(Net, new KeepsakeStateMsg { Kind = KeepsakeKind.RackAttach, HolderInstanceId = hid, ItemInstanceId = iid, Slot = (sbyte)slot },
                     ModFeatures.SailorsKeepsakes, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] PostEspaderoClick: " + e.Message); }
@@ -351,7 +352,7 @@ namespace SailwindCoop.Sync
                 if (_applying || !Active || !__result || __instance == null || !(__0 is ShipItem item)) return;
                 int hid = IdOf(__instance), iid = IdOf(item);
                 if (hid == 0 || iid == 0) return;
-                Net.SendMod(new KeepsakeStateMsg { Kind = KeepsakeKind.RackAttach, HolderInstanceId = hid, ItemInstanceId = iid, Slot = 0 },
+                SessionGateway.SendMod(Net, new KeepsakeStateMsg { Kind = KeepsakeKind.RackAttach, HolderInstanceId = hid, ItemInstanceId = iid, Slot = 0 },
                     ModFeatures.SailorsKeepsakes, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] PostSoporteClick: " + e.Message); }
@@ -393,7 +394,7 @@ namespace SailwindCoop.Sync
                 if (_applying || !Active || !__result || __instance == null || !(__0 is ShipItem item)) return;
                 int hid = IdOf(__instance), iid = IdOf(item);
                 if (hid == 0 || iid == 0) return;
-                Net.SendMod(new KeepsakeStateMsg { Kind = KeepsakeKind.RackAttach, HolderInstanceId = hid, ItemInstanceId = iid, Slot = 0 },
+                SessionGateway.SendMod(Net, new KeepsakeStateMsg { Kind = KeepsakeKind.RackAttach, HolderInstanceId = hid, ItemInstanceId = iid, Slot = 0 },
                     ModFeatures.SailorsKeepsakes, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] PostLamparaClick: " + e.Message); }
@@ -489,7 +490,7 @@ namespace SailwindCoop.Sync
         private static void SendDetach(int holderId, int itemId, sbyte slot)
         {
             if (holderId == 0) return;
-            Net.SendMod(new KeepsakeStateMsg { Kind = KeepsakeKind.RackDetach, HolderInstanceId = holderId, ItemInstanceId = itemId, Slot = slot },
+            SessionGateway.SendMod(Net, new KeepsakeStateMsg { Kind = KeepsakeKind.RackDetach, HolderInstanceId = holderId, ItemInstanceId = itemId, Slot = slot },
                 ModFeatures.SailorsKeepsakes, DeliveryMethod.ReliableOrdered);
         }
 
@@ -564,7 +565,7 @@ namespace SailwindCoop.Sync
             var sp = item.GetComponent<SaveablePrefab>();
             if (sp == null || !CoordSpace.Ready) return;
             Vector3 real = CoordSpace.LocalToReal(item.transform.position);
-            Net.SendMod(new KeepsakeStateMsg { Kind = KeepsakeKind.TreasureTaken, ItemInstanceId = sp.prefabIndex, X = real.x, Y = real.y, Z = real.z },
+            SessionGateway.SendMod(Net, new KeepsakeStateMsg { Kind = KeepsakeKind.TreasureTaken, ItemInstanceId = sp.prefabIndex, X = real.x, Y = real.y, Z = real.z },
                 ModFeatures.SailorsKeepsakes, DeliveryMethod.ReliableOrdered);
         }
 
@@ -594,7 +595,7 @@ namespace SailwindCoop.Sync
                 int hid = IdOf(__instance);
                 if (hid == 0) return;
                 bool lit = (bool)_pIncensoEncendido.GetValue(__instance, null);
-                Net.SendMod(new KeepsakeStateMsg { Kind = KeepsakeKind.IncenseToggle, HolderInstanceId = hid, Flag = lit },
+                SessionGateway.SendMod(Net, new KeepsakeStateMsg { Kind = KeepsakeKind.IncenseToggle, HolderInstanceId = hid, Flag = lit },
                     ModFeatures.SailorsKeepsakes, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] PostIncensoAlternar: " + e.Message); }
@@ -608,7 +609,7 @@ namespace SailwindCoop.Sync
                 var cam = Camera.main;
                 if (cam == null || !CoordSpace.Ready) return true;
                 Vector3 real = CoordSpace.LocalToReal(cam.transform.position);
-                Net.SendMod(new KeepsakeStateMsg { Kind = KeepsakeKind.MjolnirStorm, X = real.x, Y = real.y, Z = real.z },
+                SessionGateway.SendMod(Net, new KeepsakeStateMsg { Kind = KeepsakeKind.MjolnirStorm, X = real.x, Y = real.y, Z = real.z },
                     ModFeatures.SailorsKeepsakes, DeliveryMethod.ReliableOrdered);
                 // No local cooldown yet: the host answers with the result and the cooldown starts only on success.
                 __result = false;
@@ -680,7 +681,7 @@ namespace SailwindCoop.Sync
                 {
                     if (msg.Kind == KeepsakeKind.MjolnirStorm)
                     {
-                        if (Host)
+                        if (StormHost && !msg.Flag && msg.HolderInstanceId == 0)
                         {
                             bool ok = false;
                             var at = new Vector3(msg.X, msg.Y, msg.Z);
@@ -688,12 +689,15 @@ namespace SailwindCoop.Sync
                             catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] Mjolnir storm: " + e.Message); }
                             // The summoner gets the result (cooldown) and the effect; everyone else only the
                             // effect. The storm itself reaches everyone through WeatherStormSync.
-                            fromPeer?.Send(new KeepsakeStateMsg { Kind = KeepsakeKind.MjolnirStorm, Flag = ok, HolderInstanceId = 1, X = msg.X, Y = msg.Y, Z = msg.Z },
+                            SessionGateway.ReplyMod(Net, fromPeer, new KeepsakeStateMsg { Kind = KeepsakeKind.MjolnirStorm, Flag = ok, HolderInstanceId = 1, X = msg.X, Y = msg.Y, Z = msg.Z },
                                 DeliveryMethod.ReliableOrdered);
                             if (ok)
                             {
-                                Net.SendMod(new KeepsakeStateMsg { Kind = KeepsakeKind.MjolnirStorm, Flag = true, X = msg.X, Y = msg.Y, Z = msg.Z },
-                                    ModFeatures.SailorsKeepsakes, DeliveryMethod.ReliableOrdered, except: fromPeer);
+                                if (StormHost)
+                                {
+                                    SessionGateway.SendMod(Net, new KeepsakeStateMsg { Kind = KeepsakeKind.MjolnirStorm, Flag = true, X = msg.X, Y = msg.Y, Z = msg.Z },
+                                        ModFeatures.SailorsKeepsakes, DeliveryMethod.ReliableOrdered, except: fromPeer);
+                                }
                                 PlayStormFx(at);
                             }
                         }
@@ -719,7 +723,7 @@ namespace SailwindCoop.Sync
                 finally { _applying = false; }
 
                 if (Host)
-                    Net.SendMod(msg, ModFeatures.SailorsKeepsakes, DeliveryMethod.ReliableOrdered, except: fromPeer);
+                    SessionGateway.SendMod(Net, msg, ModFeatures.SailorsKeepsakes, DeliveryMethod.ReliableOrdered, except: fromPeer);
             }
             catch (Exception e)
             {
@@ -780,11 +784,11 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_applying || !__result || !Host || !Active || !CoordSpace.Ready) return;
+                if (_applying || !__result || !StormHost || !Active || !CoordSpace.Ready) return;
                 var cam = Camera.main;
                 if (cam == null) return;
                 Vector3 real = CoordSpace.LocalToReal(cam.transform.position);
-                Net.SendMod(new KeepsakeStateMsg { Kind = KeepsakeKind.MjolnirStorm, Flag = true, X = real.x, Y = real.y, Z = real.z },
+                SessionGateway.SendMod(Net, new KeepsakeStateMsg { Kind = KeepsakeKind.MjolnirStorm, Flag = true, X = real.x, Y = real.y, Z = real.z },
                     ModFeatures.SailorsKeepsakes, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[SailorsKeepsakesCompat] PostLlamarTormenta: " + e.Message); }
@@ -851,7 +855,7 @@ namespace SailwindCoop.Sync
         public static void ResyncTo(NetPeer peer)
         {
             if (!Host || !SyncEnabled || peer == null) return;
-            if ((Net.FeaturesOf(peer) & ModFeatures.SailorsKeepsakes) == 0) return;
+            if (!SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.SailorsKeepsakes)) return;
             try
             {
                 if (_fTodos != null && _fPuestas != null && _fTodos.GetValue(null) is IEnumerable esps)

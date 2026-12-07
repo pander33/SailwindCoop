@@ -462,7 +462,7 @@ namespace SailwindCoop.Sync
                 return false;
             }
 
-            if (_net.Role == Role.Host)
+            if (SessionGateway.IsBubbleLeader(_net))
             {
                 try
                 {

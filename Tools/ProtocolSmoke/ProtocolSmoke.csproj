@@ -23,7 +23,9 @@
     <Compile Include="..\..\Net\Messages\InstrumentMessages.cs" Link="Net\Messages\InstrumentMessages.cs" />
     <Compile Include="..\..\Net\Messages\ItemOperationMessages.cs" Link="Net\Messages\ItemOperationMessages.cs" />
     <Compile Include="..\..\Net\Messages\ItemOperationChange.cs" Link="Net\Messages\ItemOperationChange.cs" />
+    <Compile Include="..\..\Net\Primitives\Crc32.cs" Link="Net\Primitives\Crc32.cs" />
     <Compile Include="..\..\Net\Messages\Messages.cs" Link="Net\Messages\Messages.cs" />
+    <Compile Include="..\..\Net\Messages\BubbleMessages.cs" Link="Net\Messages\BubbleMessages.cs" />
     <Compile Include="..\..\Net\Messages\PlayerMessages.cs" Link="Net\Messages\PlayerMessages.cs" />
     <Compile Include="..\..\Net\Messages\BoatMessages.cs" Link="Net\Messages\BoatMessages.cs" />
     <Compile Include="..\..\Net\Messages\ItemMessages.cs" Link="Net\Messages\ItemMessages.cs" />

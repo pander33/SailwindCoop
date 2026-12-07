@@ -21,9 +21,9 @@ namespace SailwindCoop.Sync
         private const string AssemblyName = "BoatColors";
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => Net?.Role == Role.Host;
-        private static bool Active => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (Host || (Net.HostModFeatures & ModFeatures.BoatColors) != 0);
+        private static bool Host => SessionGateway.IsP2PHost(Net);
+        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
+            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.BoatColors));
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -127,7 +127,7 @@ namespace SailwindCoop.Sync
                 // BoatColors' EnterBoat postfix loads the boat's colours into its config sliders, whose
                 // SettingChanged calls UpdateColor with the colour already shown.
                 if (!__state.Known || Same(__state.Before, __1)) return;
-                Net.SendMod(new BoatColorStateMsg
+                SessionGateway.SendMod(Net, new BoatColorStateMsg
                 {
                     Key = __0,
                     R = __1.r,
@@ -153,7 +153,7 @@ namespace SailwindCoop.Sync
                 if (mat == null) return;
                 Color c = mat.color;
                 if (!__state.Known || Same(__state.Before, c)) return;   // already the default colour
-                Net.SendMod(new BoatColorStateMsg { Key = __0, R = c.r, G = c.g, B = c.b, A = c.a },
+                SessionGateway.SendMod(Net, new BoatColorStateMsg { Key = __0, R = c.r, G = c.g, B = c.b, A = c.a },
                     ModFeatures.BoatColors, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e)
@@ -176,7 +176,7 @@ namespace SailwindCoop.Sync
                 finally { _applying = false; }
 
                 if (Host)
-                    Net.SendMod(msg, ModFeatures.BoatColors, DeliveryMethod.ReliableOrdered, except: fromPeer);
+                    SessionGateway.SendMod(Net, msg, ModFeatures.BoatColors, DeliveryMethod.ReliableOrdered, except: fromPeer);
             }
             catch (Exception e)
             {
@@ -187,7 +187,7 @@ namespace SailwindCoop.Sync
         public static void ResyncTo(NetPeer peer)
         {
             if (!Host || !SyncEnabled || peer == null) return;
-            if ((Net.FeaturesOf(peer) & ModFeatures.BoatColors) == 0) return;
+            if (!SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.BoatColors)) return;
             try
             {
                 var dict = _boatMats.GetValue(null) as IDictionary;

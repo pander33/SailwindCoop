@@ -30,6 +30,7 @@ namespace SailwindCoop.Sync
         // One smooth shift is pending for about two seconds; a sailing boat does not cover a
         // second step in that time.
         private const float TriggerSteps = 2f;
+        private const float MaxWorldCoord = 2000000f;
 
         private static MethodInfo _mShift;
         private static FloatingOriginManager _stuck;
@@ -92,6 +93,10 @@ namespace SailwindCoop.Sync
             // overshoot it when the next packet is late.
             Vector3 p = shifter.position;
             Vector3 real = m.ShiftingPosToRealPos(p);
+            if (float.IsNaN(p.x) || float.IsInfinity(p.x) || float.IsNaN(p.z) || float.IsInfinity(p.z) ||
+                float.IsNaN(real.x) || float.IsInfinity(real.x) || float.IsNaN(real.z) || float.IsInfinity(real.z) ||
+                Mathf.Abs(real.x) > MaxWorldCoord || Mathf.Abs(real.z) > MaxWorldCoord)
+                return false;
             bool settled = _lastRealFrame == Time.frameCount - 1 && (real - _lastReal).sqrMagnitude < step * step;
             _lastReal = real;
             _lastRealFrame = Time.frameCount;

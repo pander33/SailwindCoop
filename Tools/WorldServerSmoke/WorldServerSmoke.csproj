@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <DefineConstants>$(DefineConstants);HEADLESS_SERVER</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Server\SailwindCoop.Server.csproj" />
+    <Reference Include="LiteNetLib">
+      <HintPath>..\..\libs\LiteNetLib.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

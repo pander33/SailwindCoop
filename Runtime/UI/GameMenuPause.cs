@@ -23,8 +23,9 @@ namespace SailwindCoop.Runtime
             {
                 var coop = CoopBehaviour.Instance;
                 var net = coop?.Net;
-                return net != null && net.Role != Role.None && net.State == LinkState.Connected &&
-                       (net.Role != Role.Client || !coop.ClientAwaitingWorldSync);
+                return (net != null && net.Role != Role.None && net.State == LinkState.Connected &&
+                        (net.Role != Role.Client || !coop.ClientAwaitingWorldSync)) ||
+                       coop?.IsDedicatedActive == true;
             }
         }
 

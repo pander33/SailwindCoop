@@ -101,7 +101,8 @@ namespace SailwindCoop.Sync
 
         public void TickHost()
         {
-            if (_net.Role != Role.Host || _net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsBubbleLeader(_net) || !SessionGateway.IsConnected(_net)) return;
+            if (_client.Count > 0) ReleaseSlavedBoats();
 
             // На паузе хоста мир стоит, ИИ не считается и клиент всё равно заморожен
             // (см. HostPauseSync) — гнать keepalive в это время незачем.
@@ -139,7 +140,7 @@ namespace SailwindCoop.Sync
                 _batch.CopyTo(arr);
                 _outboundNpc.Tick = _net.Clock.ServerTick;
                 _outboundNpc.Boats = arr;
-                _net.Broadcast(_outboundNpc, LiteNetLib.DeliveryMethod.Unreliable);
+                SessionGateway.Send(_net, _outboundNpc, LiteNetLib.DeliveryMethod.Unreliable);
             }
             catch (Exception e)
             {
@@ -205,7 +206,7 @@ namespace SailwindCoop.Sync
 
         public void OnNpcBoatState(NpcBoatStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Client || msg == null || msg.Boats == null) return;
+            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsFromServerOrHost(_net, fromPeer) || msg == null || msg.Boats == null) return;
             if (!InWorld()) return;
 
             try
@@ -311,7 +312,7 @@ namespace SailwindCoop.Sync
         /// <summary>Ведём корпуса. Отдельным шагом кадра, потому что снапшоты приходят реже кадров.</summary>
         public void ApplyRemote()
         {
-            if (_net.Role != Role.Client || _client.Count == 0) return;
+            if (!SessionGateway.IsBubbleMember(_net) || _client.Count == 0) return;
             if (!InWorld() || !CoordSpace.Ready || Time.timeScale <= 0.0001f) return;
 
             double localNow = _net.Clock.LocalTimeMs;
@@ -338,7 +339,7 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        public void Clear()
+        private void ReleaseSlavedBoats()
         {
             foreach (var cb in _client.Values)
             {
@@ -351,11 +352,16 @@ namespace SailwindCoop.Sync
                 catch { }
             }
             _client.Clear();
+            _engagedLogged = -1;
+        }
+
+        public void Clear()
+        {
+            ReleaseSlavedBoats();
             _sent.Clear();
             _batch.Clear();
             _rotateStart = 0;
             _sendStamp = float.NegativeInfinity;
-            _engagedLogged = -1;
             NpcBoatLocator.Invalidate();
         }
     }
@@ -454,7 +460,7 @@ namespace SailwindCoop.Sync
 
                 var coop = Runtime.CoopBehaviour.Instance;
                 if (coop == null || coop.Net == null) return;
-                if (coop.Net.Role != Role.Host || coop.Net.State != LinkState.Connected) return;
+                if (!SessionGateway.IsBubbleLeader(coop.Net) || !SessionGateway.IsConnected(coop.Net)) return;
                 if (coop.Players == null) return;
 
                 _remotePositions.Clear();
@@ -497,6 +503,17 @@ namespace SailwindCoop.Sync
             return body;
         }
 
+        internal static void ClearCooldown(BoatHorizon horizon)
+        {
+            if (horizon == null) return;
+            try
+            {
+                if (_cooldownRef != null) _cooldownRef(horizon) = 0f;
+                else if (_cooldownField != null) _cooldownField.SetValue(horizon, 0f);
+            }
+            catch { }
+        }
+
         private static void PostUpdateKinematic(BoatHorizon __instance)
         {
             try
@@ -505,8 +522,11 @@ namespace SailwindCoop.Sync
                 Transform parent = __instance.transform.parent;
                 Rigidbody body = CachedBody(parent);
                 if (body == null || body.isKinematic) return;
-                var boats = Runtime.CoopBehaviour.Instance?.Boats;
-                if ((boats != null && boats.DrivesBody(body)) || BetterNpcBoatsCompat.IsSlaved(parent))
+                var coop = Runtime.CoopBehaviour.Instance;
+                var boats = coop?.Boats;
+                if ((boats != null && boats.DrivesBody(body)) ||
+                    (coop?.Dedicated != null && coop.Dedicated.FarBoats.DrivesBody(parent)) ||
+                    BetterNpcBoatsCompat.IsSlaved(parent))
                     body.isKinematic = true;
             }
             catch (Exception e)
@@ -522,11 +542,14 @@ namespace SailwindCoop.Sync
             {
                 if (__instance == null) return true;
                 var coop = Runtime.CoopBehaviour.Instance;
-                if (coop == null || coop.Net == null || coop.Net.Role != Role.Client || coop.Net.State != LinkState.Connected) return true;
+                if (coop == null) return true;
+                bool clientOrDed = (coop.Net != null && coop.Net.Role == Role.Client && coop.Net.State == LinkState.Connected) || coop.IsDedicatedPlaying;
+                if (!clientOrDed) return true;
                 // BoatHorizon висит на дочернем объекте: корпус с Rigidbody — его родитель.
                 Transform body = __instance.transform.parent;
                 var sync = NpcBoatSync.Instance;
                 if ((sync != null && sync.IsSlaved(body)) || BetterNpcBoatsCompat.IsSlaved(body)) return false;
+                if (coop.Dedicated != null && coop.Dedicated.FarBoats.DrivesBody(body)) return false;
                 // Лодка игроков у клиента: её тело ведёт BoatSync, кинематика — его.
                 var boats = coop.Boats;
                 var rb = CachedBody(body);

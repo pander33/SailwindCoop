@@ -36,8 +36,7 @@ namespace SailwindCoop.Sync
             Instance = this;
         }
 
-        private bool Connected => _net.State == LinkState.Connected &&
-            (_net.Role != Role.Client || Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true);
+        private bool Connected => SessionGateway.IsGameplayConnected(_net);
 
         public void Tick(float dt)
         {
@@ -66,31 +65,43 @@ namespace SailwindCoop.Sync
                 if (!_keys.TryGetValue(door, out key)) return;
             }
             _targets[key] = open;
-            _net.Broadcast(new HouseDoorMsg { Door = key, Open = open }, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, new HouseDoorMsg { Door = key, Open = open }, DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[HouseDoorSync] role=" + _net.Role + " out door=" + key + " open=" + open);
         }
 
         public void OnHouseDoor(HouseDoorMsg msg, NetPeer fromPeer)
         {
-            if (_net.Role == Role.Host)
+            if (SessionGateway.IsP2PHost(_net))
             {
                 if (_net.PlayerNetIdForPeer(fromPeer) == 0) return;
                 _targets[msg.Door] = msg.Open;
                 _net.Broadcast(msg, DeliveryMethod.ReliableOrdered);
             }
-            else if (_net.IsHostPeer(fromPeer)) _targets[msg.Door] = msg.Open;
+            else if (SessionGateway.IsFromServerOrHost(_net, fromPeer)) _targets[msg.Door] = msg.Open;
         }
 
         /// <summary>Host: current open/closed state of every scanned door so fresh joins and fast reconnects converge.</summary>
         public void SendBaseline(NetPeer peer)
         {
-            if (_net.Role != Role.Host || peer == null) return;
+            if (!SessionGateway.IsP2PHost(_net) || peer == null) return;
             Scan();
             foreach (var pair in _doors)
             {
                 if (pair.Value == null) continue;
                 bool open = _targets.TryGetValue(pair.Key, out bool target) ? target : pair.Value.IsOpen();
                 peer.Send(new HouseDoorMsg { Door = pair.Key, Open = open }, DeliveryMethod.ReliableOrdered);
+            }
+        }
+
+        public void Resync()
+        {
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
+            Scan();
+            foreach (var pair in _doors)
+            {
+                if (pair.Value == null) continue;
+                bool open = _targets.TryGetValue(pair.Key, out bool target) ? target : pair.Value.IsOpen();
+                if (open) SessionGateway.Send(_net, new HouseDoorMsg { Door = pair.Key, Open = true }, DeliveryMethod.ReliableOrdered);
             }
         }
 

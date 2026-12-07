@@ -88,9 +88,7 @@ namespace SailwindCoop.Sync
         private float _lastCursorSendAt;
         private float _cursorRetrySendAt;
         public string LastAction { get; private set; } = "—";
-        private bool IsConnectedSession =>
-            _net.State == LinkState.Connected &&
-            (_net.Role != Role.Client || CoopBehaviour.Instance?.ClientAwaitingWorldSync != true);
+        private bool IsConnectedSession => SessionGateway.IsGameplayConnected(_net);
 
         public ChartSync(CoopNet net) { _net = net; Instance = this; }
         internal void Prepare(MapChart map) { if (IsConnectedSession) Bind(map); }
@@ -128,9 +126,9 @@ namespace SailwindCoop.Sync
             }
             _documents[id] = doc;
             _byMap[map] = doc;
-            if (_net.Role == Role.Host) Send(doc, null);
-            else if (_net.Role == Role.Client)
-                _net.Broadcast(new ChartRequestMsg { InstanceId = id, PrefabIndex = prefab, Action = ChartAction.Baseline }, DeliveryMethod.ReliableOrdered);
+            if (SessionGateway.IsBubbleLeader(_net)) Send(doc, null);
+            else if (SessionGateway.IsBubbleMember(_net))
+                SessionGateway.Send(_net, new ChartRequestMsg { InstanceId = id, PrefabIndex = prefab, Action = ChartAction.Baseline }, DeliveryMethod.ReliableOrdered);
             return doc;
         }
         public void Tick(float dt)
@@ -151,7 +149,7 @@ namespace SailwindCoop.Sync
             _mapScratch.Clear();
         }
         private ulong NewMark()
-        { if (++_nextMark == 0) ++_nextMark; return ((ulong)_net.MyNetId << 32) | _nextMark; }
+        { if (++_nextMark == 0) ++_nextMark; return ((ulong)SessionGateway.LocalNetId(_net) << 32) | _nextMark; }
         internal void NotifyChanged(MapChart map, Dictionary<object, ChartMark> before)
         {
             if (InteractionContext.Suppressed || !IsConnectedSession || map == null || before == null) return;
@@ -178,11 +176,11 @@ namespace SailwindCoop.Sync
         }
         private void Submit(Document doc, ChartAction action, ChartMark mark)
         {
-            if (_net.Role == Role.Host)
+            if (SessionGateway.IsBubbleLeader(_net))
             { Update(doc, action, mark); Send(doc, null); return; }
-            if (_net.Role != Role.Client) return;
+            if (!SessionGateway.IsBubbleMember(_net)) return;
             if (++_nextRequest == 0) ++_nextRequest; doc.Gate.Begin(_nextRequest);
-            _net.Broadcast(new ChartRequestMsg { InstanceId = doc.Id, PrefabIndex = doc.Prefab, RequestId = _nextRequest, Action = action, Mark = mark }, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, new ChartRequestMsg { InstanceId = doc.Id, PrefabIndex = doc.Prefab, RequestId = _nextRequest, Action = action, Mark = mark }, DeliveryMethod.ReliableOrdered);
         }
         private static bool Update(Document doc, ChartAction action, ChartMark mark)
         {
@@ -196,12 +194,12 @@ namespace SailwindCoop.Sync
         }
         public void OnRequest(ChartRequestMsg msg, NetPeer peer)
         {
-            if (_net.Role != Role.Host) return;
-            uint actor = _net.PlayerNetIdForPeer(peer); if (actor == 0) return;
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
+            uint actor = SessionGateway.SenderNetId(_net, peer); if (actor == 0) return;
             var item = ItemSync.Instance.HostFindItem(msg.InstanceId, msg.PrefabIndex) as ShipItemFoldable;
             var doc = item != null ? Bind(item.mapChart) : null;
             if (doc == null)
-            { peer.Send(new ChartStateMsg { InstanceId = msg.InstanceId, PrefabIndex = msg.PrefabIndex, Requester = actor, RequestId = msg.RequestId, Missing = true }, DeliveryMethod.ReliableOrdered); return; }
+            { SessionGateway.Send(_net, peer, new ChartStateMsg { InstanceId = msg.InstanceId, PrefabIndex = msg.PrefabIndex, Requester = actor, RequestId = msg.RequestId, Missing = true }, DeliveryMethod.ReliableOrdered); return; }
             if (msg.Action == ChartAction.Baseline) { Send(doc, peer); return; }
             if (doc.Operations.TryBegin(actor, msg.RequestId, msg, out var previous) && Update(doc, msg.Action, msg.Mark))
             { Replace(doc, doc.Marks.Values.OrderBy(m => m.Order).ToArray()); LastAction = "in chart map=" + doc.Id + " actor=" + actor; }
@@ -216,17 +214,18 @@ namespace SailwindCoop.Sync
             {
                 var msg = new ChartStateMsg { InstanceId = doc.Id, PrefabIndex = doc.Prefab, Revision = doc.Revision, Requester = actor,
                     RequestId = request, Chunk = (ushort)i, Chunks = (ushort)chunks, Marks = marks.Skip(i * 128).Take(128).ToArray() };
-                if (peer == null) _net.Broadcast(msg, DeliveryMethod.ReliableOrdered); else peer.Send(msg, DeliveryMethod.ReliableOrdered);
+                if (peer == null) SessionGateway.Send(_net, msg, DeliveryMethod.ReliableOrdered); else SessionGateway.Send(_net, peer, msg, DeliveryMethod.ReliableOrdered);
             }
         }
         public void OnState(ChartStateMsg msg, NetPeer peer)
         {
-            if (_net.Role != Role.Client || !_net.IsHostPeer(peer)) return;
+            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsFromServerOrHost(_net, peer)) return;
+            uint myNetId = SessionGateway.LocalNetId(_net);
             if (_documents.TryGetValue(msg.InstanceId, out var doc))
             {
                 if (msg.Missing) { Apply(doc, msg, Array.Empty<ChartMark>()); _incoming.Remove(msg.InstanceId); return; }
                 if (doc.Prefab != msg.PrefabIndex || unchecked((int)(msg.Revision - doc.Gate.Version)) < 0) return;
-                if (doc.Gate.Pending && (msg.Requester != _net.MyNetId || msg.RequestId != doc.Gate.PendingRequest)) return;
+                if (doc.Gate.Pending && (msg.Requester != myNetId || msg.RequestId != doc.Gate.PendingRequest)) return;
             }
             if (!_incoming.TryGetValue(msg.InstanceId, out var incoming)) _incoming[msg.InstanceId] = incoming = new Incoming();
             string key = msg.Revision + ":" + msg.Requester + ":" + msg.RequestId;
@@ -240,13 +239,14 @@ namespace SailwindCoop.Sync
         }
         private void Apply(Document doc, ChartStateMsg msg, ChartMark[] marks)
         {
+            uint myNetId = SessionGateway.LocalNetId(_net);
             if (msg.Missing)
             {
                 // Clear the matching technical failure without inventing replacement chart contents.
-                doc.Gate.Cancel(msg.Requester, msg.RequestId, _net.MyNetId);
+                doc.Gate.Cancel(msg.Requester, msg.RequestId, myNetId);
                 Plugin.Logger.LogWarning("[ChartSync] Missing host map id=" + msg.InstanceId + " request=" + msg.RequestId); return;
             }
-            if (!doc.Gate.Receive(msg.Revision, msg.Revision, msg.Requester, msg.RequestId, _net.MyNetId, out var changed, out var pose)) return;
+            if (!doc.Gate.Receive(msg.Revision, msg.Revision, msg.Requester, msg.RequestId, myNetId, out var changed, out var pose)) return;
             doc.Revision = msg.Revision; doc.Marks.Clear(); foreach (var mark in marks) doc.Marks[mark.Id] = mark;
             Replace(doc, marks);
         }
@@ -307,7 +307,7 @@ namespace SailwindCoop.Sync
         public void OnCursor(ChartCursorMsg msg, NetPeer peer)
         {
             if (msg == null || !IsConnectedSession) return;
-            if (_net.Role == Role.Host)
+            if (SessionGateway.IsP2PHost(_net))
             {
                 uint actor = _net.PlayerNetIdForPeer(peer);
                 if (actor == 0) return;
@@ -317,12 +317,12 @@ namespace SailwindCoop.Sync
                     : DeliveryMethod.Unreliable;
                 _net.RelayExcept(msg, peer, relayMode);
             }
-            else if (!_net.IsHostPeer(peer))
+            else if (!SessionGateway.IsFromServerOrHost(_net, peer))
             {
                 return;
             }
 
-            if (msg.ActorNetId == 0 || msg.ActorNetId == _net.MyNetId) return;
+            if (msg.ActorNetId == 0 || msg.ActorNetId == SessionGateway.LocalNetId(_net)) return;
             if ((msg.Flags & ChartCursorMsg.Active) == 0)
             {
                 RemoveActor(msg.ActorNetId);
@@ -467,7 +467,7 @@ namespace SailwindCoop.Sync
 
             var msg = new ChartCursorMsg
             {
-                ActorNetId = _net.MyNetId,
+                ActorNetId = SessionGateway.LocalNetId(_net),
                 InstanceId = mapId,
                 PrefabIndex = prefab,
                 Flags = flags,
@@ -476,15 +476,15 @@ namespace SailwindCoop.Sync
                 StartX = start.x,
                 StartY = start.y,
             };
-            _net.Broadcast(msg, becameActive || toolChanged ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+            SessionGateway.Send(_net, msg, becameActive || toolChanged ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
         }
 
         private void SendCursorOff()
         {
             _localCursorActive = false;
-            _net.Broadcast(new ChartCursorMsg
+            SessionGateway.Send(_net, new ChartCursorMsg
             {
-                ActorNetId = _net.MyNetId,
+                ActorNetId = SessionGateway.LocalNetId(_net),
                 InstanceId = _localCursorMapId,
                 PrefabIndex = _localCursorPrefab,
                 Flags = 0,

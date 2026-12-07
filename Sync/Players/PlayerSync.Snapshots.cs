@@ -13,7 +13,9 @@ namespace SailwindCoop.Sync
 
         internal void SendLocalPose(float unscaledDt)
         {
-            if (_net.State != LinkState.Connected) return;
+            var ded = CoopBehaviour.Instance?.Dedicated;
+            bool dedicatedPlaying = ded != null && ded.State == DedicatedClientState.Playing;
+            if (_net.State != LinkState.Connected && !dedicatedPlaying) return;
             if (GameState.currentlyLoading)
             {
                 _haveLast = false;
@@ -127,7 +129,7 @@ namespace SailwindCoop.Sync
             }
 
             var msg = _outboundPose;
-            msg.NetId = _net.MyNetId;
+            msg.NetId = dedicatedPlaying ? ded.AssignedNetId : _net.MyNetId;
             msg.Tick = tick;
             msg.Frame = frame;
             msg.BoatIndex = boatIndex;
@@ -163,7 +165,9 @@ namespace SailwindCoop.Sync
             _haveSentPose = true;
             _lastPoseSentAt = unscaledNow;
 
-            if (_net.Role == Role.Host)
+            if (dedicatedPlaying)
+                ded.Send(msg, LiteNetLib.DeliveryMethod.Unreliable);
+            else if (_net.Role == Role.Host)
                 SendPoseToClients(msg, excludePeer: null);
             else
                 _net.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);

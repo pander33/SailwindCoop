@@ -36,8 +36,8 @@ namespace SailwindCoop.Sync
             // cached enumeration before anything addresses a boat by index.
             BoatLocator.Invalidate();
             if (sceneIndex >= 0) _ownership[sceneIndex] = true;
-            if (_net.State != LinkState.Connected || sceneIndex < 0) return;
-            _net.Broadcast(new BoatPurchaseMsg { SceneIndex = sceneIndex }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            if (!SessionGateway.IsConnected(_net) || sceneIndex < 0) return;
+            SessionGateway.Send(_net, new BoatPurchaseMsg { SceneIndex = sceneIndex }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[ShipyardSync] out boat purchase sceneIndex=" + sceneIndex);
         }
 
@@ -56,7 +56,7 @@ namespace SailwindCoop.Sync
                 var boat = so != null ? so.GetComponent<PurchasableBoat>() : null;
                 if (!msg.Owned)
                 {
-                    if (_net.Role == Role.Host) return; // only the host's world gives a boat back
+                    if (SessionGateway.IsP2PHost(_net)) return; // only the host's world gives a boat back
                     // Only a real change: the join baseline lists every boat the host does not own.
                     if (so == null || !so.extraSetting) return;
                     Unown(so, boat);
@@ -71,7 +71,7 @@ namespace SailwindCoop.Sync
                     boat.LoadAsPurchased();   // extraSetting = true + hide for-sale UI, no money charged
                     // The native helper only sets the flag when the for-sale UI has been registered.
                     so.extraSetting = true;
-                    if (_net.Role == Role.Host)
+                    if (SessionGateway.IsP2PHost(_net))
                         EconomyOverhaulCompat.CompleteRemoteBuyback(boat);
                     Plugin.Logger.LogInfo("[ShipyardSync] in boat purchase sceneIndex=" + msg.SceneIndex + " marked");
                 }
@@ -87,7 +87,7 @@ namespace SailwindCoop.Sync
                 _ownership[msg.SceneIndex] = true;
 
                 // Host relays a client's purchase to any other clients (2-player needs nothing more).
-                if (_net.Role == Role.Host)
+                if (SessionGateway.IsP2PHost(_net))
                     _net.Broadcast(new BoatPurchaseMsg { SceneIndex = msg.SceneIndex }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[ShipyardSync] OnBoatPurchase: " + e.Message); }
@@ -106,7 +106,7 @@ namespace SailwindCoop.Sync
 
         private void TickOwnership(float dt)
         {
-            if (_net.Role != Role.Host || _net.State != LinkState.Connected || !EconomyOverhaulCompat.Present ||
+            if (!SessionGateway.IsP2PHost(_net) || !EconomyOverhaulCompat.Present ||
                 !GameState.playing || GameState.currentlyLoading) return;
             _ownershipTimer += dt;
             if (_ownershipTimer < 1f) return;

@@ -14,6 +14,7 @@ namespace SailwindCoop.Runtime
         public string Address = "";
         public int Port;
         public string HostName = "";
+        public bool IsDedicated;
         public bool Pinned;
         public long LastUsedUnix;
 
@@ -21,17 +22,18 @@ namespace SailwindCoop.Runtime
         {
             get
             {
+                string suffix = IsDedicated ? " (Dedicated)" : "";
                 if (!string.IsNullOrWhiteSpace(HostName))
                 {
                     string name = HostName.Trim();
                     return Transport == JoinTransport.Steam
-                        ? name + " (Steam)"
-                        : name + " (" + JoinPreferences.FormatEndpoint(Address, Port) + ")";
+                        ? name + " (Steam" + (IsDedicated ? ", Dedicated" : "") + ")"
+                        : name + " (" + JoinPreferences.FormatEndpoint(Address, Port) + (IsDedicated ? ", Dedicated" : "") + ")";
                 }
 
                 return Transport == JoinTransport.Steam
-                    ? "Steam " + Address
-                    : JoinPreferences.FormatEndpoint(Address, Port);
+                    ? "Steam " + Address + suffix
+                    : JoinPreferences.FormatEndpoint(Address, Port) + suffix;
             }
         }
 
@@ -41,12 +43,13 @@ namespace SailwindCoop.Runtime
 
         public JoinTarget ToTarget(string playerName)
         {
-            return new JoinTarget(Transport, Address, Port, playerName, HostName);
+            return new JoinTarget(Transport, Address, Port, playerName, HostName, IsDedicated);
         }
 
-        public bool Matches(JoinTransport transport, string address, int port)
+        public bool Matches(JoinTransport transport, string address, int port, bool isDedicated = false)
         {
             return Transport == transport &&
+                   IsDedicated == isDedicated &&
                    (transport == JoinTransport.Steam || Port == port) &&
                    string.Equals(Address, address ?? "", StringComparison.OrdinalIgnoreCase);
         }
@@ -118,12 +121,12 @@ namespace SailwindCoop.Runtime
             if (target == null || string.IsNullOrWhiteSpace(target.Address)) return;
 
             string address = target.Address.Trim();
-            int port = target.Transport == JoinTransport.Steam ? 0 : target.Port;
+            int port = target.Transport == JoinTransport.Steam && !target.IsDedicated ? 0 : target.Port;
             string resolvedName = !string.IsNullOrWhiteSpace(hostName)
                 ? hostName.Trim()
                 : (!string.IsNullOrWhiteSpace(target.HostName) ? target.HostName.Trim() : "");
 
-            SavedHostEntry existing = FindEntry(target.Transport, address, port);
+            SavedHostEntry existing = FindEntry(target.Transport, address, port, target.IsDedicated);
             if (existing != null)
             {
                 existing.LastUsedUnix = nowUnix;
@@ -138,6 +141,7 @@ namespace SailwindCoop.Runtime
                     Address = address,
                     Port = port,
                     HostName = resolvedName,
+                    IsDedicated = target.IsDedicated,
                     Pinned = false,
                     LastUsedUnix = nowUnix
                 });
@@ -148,9 +152,9 @@ namespace SailwindCoop.Runtime
             if (savePath != null) Save(savePath);
         }
 
-        public bool TogglePin(JoinTransport transport, string address, int port, string savePath = null)
+        public bool TogglePin(JoinTransport transport, string address, int port, string savePath = null, bool isDedicated = false)
         {
-            SavedHostEntry entry = FindEntry(transport, address, port);
+            SavedHostEntry entry = FindEntry(transport, address, port, isDedicated);
             if (entry == null) return false;
 
             entry.Pinned = !entry.Pinned;
@@ -163,12 +167,12 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
-        public bool Remove(JoinTransport transport, string address, int port, string savePath = null)
+        public bool Remove(JoinTransport transport, string address, int port, string savePath = null, bool isDedicated = false)
         {
             bool removed = false;
             for (int i = _entries.Count - 1; i >= 0; i--)
             {
-                if (_entries[i].Matches(transport, address, port))
+                if (_entries[i].Matches(transport, address, port, isDedicated))
                 {
                     _entries.RemoveAt(i);
                     removed = true;
@@ -187,12 +191,12 @@ namespace SailwindCoop.Runtime
             return _snapshot ?? (_snapshot = _entries.ToArray());
         }
 
-        private SavedHostEntry FindEntry(JoinTransport transport, string address, int port)
+        private SavedHostEntry FindEntry(JoinTransport transport, string address, int port, bool isDedicated = false)
         {
             string normalized = (address ?? "").Trim();
             for (int i = 0; i < _entries.Count; i++)
             {
-                if (_entries[i].Matches(transport, normalized, port))
+                if (_entries[i].Matches(transport, normalized, port, isDedicated))
                     return _entries[i];
             }
             return null;
@@ -202,7 +206,7 @@ namespace SailwindCoop.Runtime
         {
             if (incoming == null || string.IsNullOrWhiteSpace(incoming.Address)) return;
 
-            SavedHostEntry existing = FindEntry(incoming.Transport, incoming.Address, incoming.Port);
+            SavedHostEntry existing = FindEntry(incoming.Transport, incoming.Address, incoming.Port, incoming.IsDedicated);
             if (existing == null)
             {
                 _entries.Add(incoming);
@@ -308,7 +312,7 @@ namespace SailwindCoop.Runtime
                 for (int i = 0; i < _entries.Count; i++)
                 {
                     SavedHostEntry e = _entries[i];
-                    writer.Write(LineVersion);
+                    writer.Write(e.IsDedicated ? "v2" : LineVersion);
                     writer.Write('|');
                     writer.Write(e.Pinned ? '1' : '0');
                     writer.Write('|');
@@ -320,7 +324,16 @@ namespace SailwindCoop.Runtime
                     writer.Write('|');
                     writer.Write(e.LastUsedUnix.ToString(CultureInfo.InvariantCulture));
                     writer.Write('|');
-                    writer.WriteLine(Escape(e.HostName));
+                    if (e.IsDedicated)
+                    {
+                        writer.Write(Escape(e.HostName));
+                        writer.Write("|D");
+                        writer.WriteLine();
+                    }
+                    else
+                    {
+                        writer.WriteLine(Escape(e.HostName));
+                    }
                 }
                 writer.Flush();
             }
@@ -347,8 +360,11 @@ namespace SailwindCoop.Runtime
         {
             entry = null;
             List<string> fields = SplitFields(line);
-            if (fields.Count != 7) return false;
-            if (!string.Equals(fields[0], LineVersion, StringComparison.Ordinal)) return false;
+            bool isV2 = fields.Count == 8 && string.Equals(fields[0], "v2", StringComparison.Ordinal);
+            bool isV1 = fields.Count == 7 && string.Equals(fields[0], LineVersion, StringComparison.Ordinal);
+            if (!isV1 && !isV2) return false;
+
+            bool isDedicated = isV2 && string.Equals(fields[7], "D", StringComparison.OrdinalIgnoreCase);
 
             bool pinned;
             if (fields[1] == "1") pinned = true;
@@ -374,7 +390,7 @@ namespace SailwindCoop.Runtime
             else
             {
                 if (port < 0 || port > 65535) return false;
-                port = 0;
+                if (!isDedicated) port = 0;
             }
 
             long lastUsedUnix;
@@ -387,6 +403,7 @@ namespace SailwindCoop.Runtime
                 Address = address,
                 Port = port,
                 HostName = Unescape(fields[6]),
+                IsDedicated = isDedicated,
                 Pinned = pinned,
                 LastUsedUnix = lastUsedUnix
             };

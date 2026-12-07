@@ -33,11 +33,21 @@ namespace SailwindCoop.Sync
             context._hingesMoving = false;
             context._lastHingeEvalAt = 0f;
         }
+        /// <summary>Client: allow resync request to fire again after bubble/leader transitions.</summary>
+        public void ResetClientResync()
+        {
+            if (_fleet != null)
+            {
+                foreach (var c in _fleet.Values) c.ResetClientResync();
+                return;
+            }
+            _resyncAsked = false;
+        }
         private void AskResync()
         {
-            if (_resyncAsked || _net.State != LinkState.Connected || Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true || !GameState.playing || GameState.currentlyLoading) return;
+            if (_resyncAsked || !SessionGateway.IsGameplayConnected(_net) || !GameState.playing || GameState.currentlyLoading) return;
             _resyncAsked = true;
-            _net.Broadcast(new ResyncRequestMsg { BoatIndex = _boatId, Domain = ResyncDomain.Controls }, DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, new ResyncRequestMsg { BoatIndex = _boatId, Domain = ResyncDomain.Controls }, DeliveryMethod.ReliableOrdered);
         }
         private static bool InputsOrEpochsDiffer(ControlStateMsg a, ControlStateMsg b)
         {
@@ -170,27 +180,52 @@ namespace SailwindCoop.Sync
             if (_miApplyRudder == null) throw new MissingMethodException("GPButtonSteeringWheel", "ApplyRudderRotation");
             _miApplyRudder.Invoke(wheel, null);
         }
+        internal static void ApplyWheelDirect(GPButtonSteeringWheel wheel, float input, bool locked)
+        {
+            if (wheel == null) return;
+            wheel.currentInput = input;
+            if (WheelLockedRef != null) WheelLockedRef(wheel) = locked;
+            else if (WheelLocked != null) WheelLocked.SetValue(wheel, locked);
+            if (ApplyRudderDelegate != null)
+            {
+                ApplyRudderDelegate(wheel);
+                return;
+            }
+            var mi = typeof(GPButtonSteeringWheel).GetMethod("ApplyRudderRotation", BindingFlags.NonPublic | BindingFlags.Instance);
+            mi?.Invoke(wheel, null);
+        }
+        internal bool IsRemotelySimulatedWheel(GPButtonSteeringWheel wheel)
+        {
+            if (wheel == null || !SessionGateway.IsGameplayConnected(_net)) return false;
+            if (_fleet != null)
+            {
+                foreach (var c in _fleet.Values)
+                    if (Array.IndexOf(c._wheels, wheel) >= 0)
+                        return SessionGateway.DrivesRemoteBoat(_net, c._boatId);
+                return false;
+            }
+            return Array.IndexOf(_wheels, wheel) >= 0 && SessionGateway.DrivesRemoteBoat(_net, _boatId);
+        }
         internal void NotifyWheelInput(GPButtonSteeringWheel wheel)
         {
-            if (InteractionContext.Suppressed || _net.Role != Role.Client || _net.State != LinkState.Connected ||
-                Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true) return;
+            if (InteractionContext.Suppressed || !SessionGateway.IsGameplayConnected(_net)) return;
             if (_fleet != null)
             { foreach (var c in _fleet.Values) if (Array.IndexOf(c._wheels, wheel) >= 0) { c.NotifyWheelInput(wheel); return; } return; }
+            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
             int i = Array.IndexOf(_wheels, wheel); if (i < 0) return;
             _wheelDirty[i] = true; _wheelInput[i] = wheel.currentInput; _wheelHostPending[i] = false;
         }
         internal void NotifyWheelLock(GPButtonSteeringWheel wheel)
         {
-            if (InteractionContext.Suppressed || _net.State != LinkState.Connected ||
-                (_net.Role == Role.Client && Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true)) return;
+            if (InteractionContext.Suppressed || !SessionGateway.IsGameplayConnected(_net)) return;
             if (_fleet != null)
             { foreach (var c in _fleet.Values) if (Array.IndexOf(c._wheels, wheel) >= 0) { c.NotifyWheelLock(wheel); return; } return; }
             int i = Array.IndexOf(_wheels, wheel); if (i < 0) return;
-            if (_net.Role == Role.Host) SendState(null, false, true);
-            else if (_net.Role == Role.Client)
+            if (SessionGateway.SimulatesBoat(_net, _boatId)) SendState(null, false, true);
+            else if (SessionGateway.DrivesRemoteBoat(_net, _boatId))
             {
                 _wheelDirty[i] = false; _wheelInput[i] = wheel.currentInput; _wheelHostPending[i] = false;
-                _net.Broadcast(new WheelLockRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)i,
+                SessionGateway.Send(_net, new WheelLockRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)i,
                     Locked = Locked(wheel), Input = wheel.currentInput, RequestId = Request(_wheelTracks[i]) }, DeliveryMethod.ReliableOrdered);
             }
         }
@@ -198,15 +233,15 @@ namespace SailwindCoop.Sync
         {
             if (_fleet != null)
             {
-                if (!GameState.playing || GameState.currentlyLoading || _net.Role != Role.Host || _net.PlayerNetIdForPeer(peer) == 0) return;
+                if (!SessionGateway.IsConnected(_net) || !GameState.playing || GameState.currentlyLoading || SessionGateway.SenderNetId(_net, peer) == 0) return;
                 var c = _fleet.Get(msg.BoatIndex);
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "ControlsSync")) c.OnWheelLockRequest(msg, peer);
                 return;
             }
-            if (_net.Role != Role.Host) return;
+            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
             RefreshNodes(); int i = msg.Index;
             if (i >= _wheels.Length || _wheels[i] == null) return;
-            uint actor = _net.PlayerNetIdForPeer(peer);
+            uint actor = SessionGateway.SenderNetId(_net, peer);
             if (actor == 0 || !_wheelTracks[i].Requests.Accept(actor, msg.RequestId, false)) return;
             using (InteractionContext.Begin(InteractionSource.RemoteApply)) ApplyWheel(_wheels[i], msg.Input, msg.Locked);
             _wheelTracks[i].Acknowledge(actor, msg.RequestId);

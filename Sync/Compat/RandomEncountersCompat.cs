@@ -28,14 +28,13 @@ namespace SailwindCoop.Sync
         private const string AssemblyName = "RandomEncounters";
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => Net?.Role == Role.Host;
+        private static bool Host => SessionGateway.IsHostOrBubbleLeader(Net);
         // True during world load (when SaveLoadManager.LoadModData triggers LoadEncounter before PlayingCoop flips true).
-        private static bool ClientInSession => SyncEnabled && Net?.Role == Role.Client &&
-            (Net.State == LinkState.Connected || Net.State == LinkState.Handshaking || Net.State == LinkState.Connecting);
-        private static bool ClientActive => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            !Host && (Net.HostModFeatures & ModFeatures.RandomEncounters) != 0;
-        private static bool Active => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (Host || (Net.HostModFeatures & ModFeatures.RandomEncounters) != 0);
+        private static bool ClientInSession => SyncEnabled && SessionGateway.IsClientOrDedicatedActive(Net) && !Host;
+        private static bool ClientActive => SyncEnabled && SessionGateway.CanReceiveClientModState(Net) &&
+            !Host && SessionGateway.HasRemoteModFeature(Net, ModFeatures.RandomEncounters);
+        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
+            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.RandomEncounters));
 
         private static readonly Crest.SampleHeightHelper _heightHelper = new Crest.SampleHeightHelper();
 
@@ -242,6 +241,8 @@ namespace SailwindCoop.Sync
             _clientFogMuted = false;
         }
 
+        public static void OnAuthorityChanged() => Reset();
+
         private static bool PreClientSkip() => !ClientInSession;
         private static bool PreClientLoadEncounter() => !ClientInSession;
         private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
@@ -277,7 +278,7 @@ namespace SailwindCoop.Sync
 
                 Vector3 real = CoordSpace.LocalToReal(pos);
                 bool isHull = ReferenceEquals(__1, AssetHull());
-                Net.SendMod(new EncounterStateMsg
+                SessionGateway.SendMod(Net, new EncounterStateMsg
                 {
                     Kind = EncounterSyncKind.WreckageSpawn,
                     Flag = isHull,
@@ -303,7 +304,7 @@ namespace SailwindCoop.Sync
                 var go = list[__0] as GameObject;
                 if (go == null) return;
                 Vector3 real = CoordSpace.LocalToReal(go.transform.position);
-                Net.SendMod(new EncounterStateMsg
+                SessionGateway.SendMod(Net, new EncounterStateMsg
                 {
                     Kind = EncounterSyncKind.WhaleSpawn,
                     Index = (byte)__0,
@@ -324,7 +325,7 @@ namespace SailwindCoop.Sync
             try
             {
                 if (!Active || !Host) return;
-                Net.SendMod(new EncounterStateMsg
+                SessionGateway.SendMod(Net, new EncounterStateMsg
                 {
                     Kind = EncounterSyncKind.WhaleSpawn,
                     Index = 255,
@@ -359,7 +360,7 @@ namespace SailwindCoop.Sync
                     _hostFogActive = fogActive;
                     _hostFogClearing = fogClearing;
                     float density = _fCurFogDensity != null ? (float)_fCurFogDensity.GetValue(null) : 0f;
-                    Net.SendMod(new EncounterStateMsg
+                    SessionGateway.SendMod(Net, new EncounterStateMsg
                     {
                         Kind = EncounterSyncKind.DenseFog,
                         Flag = fogActive,
@@ -375,7 +376,7 @@ namespace SailwindCoop.Sync
                 {
                     _hostBonanzaActive = bonanzaActive;
                     float rem = bonanza != null && _pTimeRemaining != null ? (float)_pTimeRemaining.GetValue(bonanza, null) : 0f;
-                    Net.SendMod(new EncounterStateMsg
+                    SessionGateway.SendMod(Net, new EncounterStateMsg
                     {
                         Kind = EncounterSyncKind.FishingBonanza,
                         Flag = bonanzaActive,
@@ -388,7 +389,7 @@ namespace SailwindCoop.Sync
                 if (stormPhase != _hostStormPhase)
                 {
                     _hostStormPhase = stormPhase;
-                    Net.SendMod(new EncounterStateMsg
+                    SessionGateway.SendMod(Net, new EncounterStateMsg
                     {
                         Kind = EncounterSyncKind.IntenseStorm,
                         Index = stormPhase,
@@ -428,7 +429,9 @@ namespace SailwindCoop.Sync
 
         public static void OnRemote(EncounterStateMsg msg)
         {
-            if (!ClientActive || msg == null) return;
+            bool serverPush = SyncEnabled && SessionGateway.IsServerPushInDedicated(Net) &&
+                              SessionGateway.HasRemoteModFeature(Net, ModFeatures.RandomEncounters);
+            if ((!ClientActive && !serverPush) || msg == null) return;
             try
             {
                 switch (msg.Kind)
@@ -463,8 +466,8 @@ namespace SailwindCoop.Sync
 
         public static void ResyncTo(NetPeer peer)
         {
-            if (!Host || !SyncEnabled || peer == null) return;
-            if ((Net.FeaturesOf(peer) & ModFeatures.RandomEncounters) == 0) return;
+            if (!SessionGateway.IsP2PHost(Net) || !SyncEnabled || peer == null) return;
+            if (!SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.RandomEncounters)) return;
             try
             {
                 peer.Send(new EncounterStateMsg { Kind = EncounterSyncKind.ClearAll }, DeliveryMethod.ReliableOrdered);

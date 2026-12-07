@@ -36,17 +36,17 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt)
         {
-            if (_net.Role != Role.Host || _net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsBubbleLeader(_net) || !SessionGateway.IsConnected(_net)) return;
             // The signature is a string, a list and an array: built 4 times a second, not every frame.
             _checkTimer += Time.unscaledDeltaTime;   // also while the host's world is held (timeScale 0)
             if (_lastSig != null && _checkTimer < CheckSeconds) return;
             _checkTimer = 0f;
-            bool includeMod = EconomyOverhaulCompat.Present && _net.HasModPeer(ModFeatures.EconomyOverhaul);
+            bool includeMod = EconomyOverhaulCompat.Present && (SessionGateway.IsDedicatedPlaying || _net.HasModPeer(ModFeatures.EconomyOverhaul));
             string sig = BuildSignature(includeMod, out var entries);
             if (sig == _lastSig) return;
             _lastSig = sig;
             var journal = new MissionJournalMsg { Missions = entries };
-            if (includeMod)
+            if (includeMod && !SessionGateway.IsDedicatedPlaying)
             {
                 var vanilla = (MissionEntry[])entries.Clone();
                 for (int i = 0; i < vanilla.Length; i++)
@@ -57,15 +57,17 @@ namespace SailwindCoop.Sync
                 }
                 _net.BroadcastForFeature(ModFeatures.EconomyOverhaul, journal, new MissionJournalMsg { Missions = vanilla });
             }
-            else _net.Broadcast(journal, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            else SessionGateway.Send(_net, journal, LiteNetLib.DeliveryMethod.ReliableOrdered);
             MissionText = entries.Length + " missions (host)";
         }
+
+        public void Resync() => _lastSig = null;
 
         /// <summary>Host: the journal for one client whose world has just loaded. The broadcast in
         /// <see cref="Tick"/> is change-only, and the load replaces whatever arrived before it.</summary>
         public void SendBaseline(LiteNetLib.NetPeer peer)
         {
-            if (_net.Role != Role.Host || peer == null) return;
+            if (!SessionGateway.IsP2PHost(_net) || peer == null) return;
             BuildSignature((_net.FeaturesOf(peer) & ModFeatures.EconomyOverhaul) != 0, out var entries);
             peer.Send(new MissionJournalMsg { Missions = entries }, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
@@ -134,7 +136,7 @@ namespace SailwindCoop.Sync
 
         public void OnMissionJournal(MissionJournalMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Client) return;
+            if (!SessionGateway.IsBubbleMember(_net)) return;
             // Always applied: the host sends only a change or the post-load baseline, and a world load
             // may have replaced the local journal since the previous one.
             ApplyJournal(msg.Missions);
@@ -167,7 +169,7 @@ namespace SailwindCoop.Sync
                     }
                     catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] mission " + e.MissionIndex + ": " + ex.Message); }
                 }
-                if ((_net.HostModFeatures & ModFeatures.EconomyOverhaul) != 0)
+                if (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyOverhaul) != 0)
                     EconomyOverhaulCompat.MirrorRecords(entries);
                 Plugin.Logger.LogInfo("[MissionSync] journal mirrored: " + entries.Length + " missions");
             }
@@ -207,14 +209,14 @@ namespace SailwindCoop.Sync
                 return true;
             }
             // Economy Overhaul rolls modifiers per offer object on this machine; the host builds a new one.
-            if ((_net.HostModFeatures & ModFeatures.EconomyOverhaul) != 0 &&
+            if ((SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyOverhaul) != 0) &&
                 EconomyOverhaulCompat.ReadOffer(mission, out int modifiers, out bool world, out int offered))
             {
                 entry.ModModifiers = modifiers;
                 entry.ModFlags = (byte)(1 | (world ? 2 : 0));
                 entry.ModOffered = offered;
             }
-            _net.Broadcast(new MissionAcceptMsg { Mission = entry }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, new MissionAcceptMsg { Mission = entry }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[MissionSync] out accept dest=" + d.destinationPort + " good=" + d.goodPrefabIndex);
             return true;
         }
@@ -224,20 +226,20 @@ namespace SailwindCoop.Sync
         {
             if (!IsConnectedClient) return false;
             if (missionIndex < 0 || missionIndex >= Slots) return false;
-            _net.Broadcast(new MissionAbandonMsg { MissionIndex = (byte)missionIndex }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, new MissionAbandonMsg { MissionIndex = (byte)missionIndex }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[MissionSync] out abandon slot=" + missionIndex);
             return true;
         }
 
         public void OnMissionAccept(MissionAcceptMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Host) return;
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
             try
             {
                 var e = msg.Mission;
                 bool postal = e.PostalKind != PostalExpansionCompat.KindNone || e.PostalTab == 2;
                 if (postal && (!PostalExpansionCompat.SyncEnabled ||
-                    (_net.FeaturesOf(fromPeer) & ModFeatures.PostalExpansion) == 0)) return;
+                    (!SessionGateway.IsDedicatedPlaying && (_net.FeaturesOf(fromPeer) & ModFeatures.PostalExpansion) == 0))) return;
                 var data = new SaveMissionData(-1, e.OriginPort, e.DestinationPort, e.GoodPrefabIndex,
                     e.GoodCount, e.TotalPrice, e.InsuranceLevel, e.Distance, 0, e.DueDay);
                 var mission = postal
@@ -259,7 +261,7 @@ namespace SailwindCoop.Sync
 
         public void OnMissionAbandon(MissionAbandonMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Host) return;
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
             try
             {
                 int idx = msg.MissionIndex;
@@ -281,10 +283,7 @@ namespace SailwindCoop.Sync
         private int _lastDeliverId;
         private float _lastDeliverAt;
 
-        public bool IsConnectedClient =>
-            _net.Role == Role.Client &&
-            _net.State == LinkState.Connected &&
-            Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true;
+        public bool IsConnectedClient => SessionGateway.IsBubbleMember(_net) && SessionGateway.IsGameplayConnected(_net);
 
         /// <summary>Client: forward a delivery from the relevant vanilla or mod interaction.</summary>
         public bool RequestDeliver(ShipItem item, int portIndex, bool postalDropOff = false, uint requestId = 0,
@@ -300,7 +299,7 @@ namespace SailwindCoop.Sync
             if (id == _lastDeliverId && Time.realtimeSinceStartup - _lastDeliverAt < 1f) return false;
             _lastDeliverId = id;
             _lastDeliverAt = Time.realtimeSinceStartup;
-            _net.Broadcast(new MissionDeliverMsg { InstanceId = id, PrefabIndex = prefab, PortIndex = portIndex,
+            SessionGateway.Send(_net, new MissionDeliverMsg { InstanceId = id, PrefabIndex = prefab, PortIndex = portIndex,
                            PostalDropOff = postalDropOff, RequestId = requestId, StagedCargo = stagedCargo },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[MissionSync] out deliver item=" + id + " port=" + portIndex);
@@ -309,8 +308,8 @@ namespace SailwindCoop.Sync
 
         public void OnMissionDeliver(MissionDeliverMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Host) return;
-            if (msg.StagedCargo && (msg.PostalDropOff || (_net.FeaturesOf(fromPeer) & ModFeatures.MissionRework) == 0)) return;
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
+            if (msg.StagedCargo && (msg.PostalDropOff || (!SessionGateway.IsDedicatedPlaying && (_net.FeaturesOf(fromPeer) & ModFeatures.MissionRework) == 0))) return;
             if (!msg.PostalDropOff && msg.StagedCargo != MissionReworkCompat.HostUsesStaging) return;
             try
             {
@@ -331,7 +330,7 @@ namespace SailwindCoop.Sync
                 if (mission.destinationPort == port)
                 {
                     bool letter = PostalExpansionCompat.IsLetter(item.GetComponent<SaveablePrefab>());
-                    if (msg.PostalDropOff != letter || (letter &&
+                    if (msg.PostalDropOff != letter || (letter && !SessionGateway.IsDedicatedPlaying &&
                         (_net.FeaturesOf(fromPeer) & ModFeatures.PostalExpansion) == 0))
                     {
                         if (msg.PostalDropOff) ReplyDelivery(fromPeer, msg, false, "This letter cannot be delivered here.");
@@ -359,13 +358,13 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void ReplyDelivery(LiteNetLib.NetPeer peer, MissionDeliverMsg request, bool delivered, string text)
-            => peer?.Send(new MissionDeliverResultMsg { Delivered = delivered, Text = text, RequestId = request.RequestId },
+        private void ReplyDelivery(LiteNetLib.NetPeer peer, MissionDeliverMsg request, bool delivered, string text)
+            => SessionGateway.Send(_net, peer, new MissionDeliverResultMsg { Delivered = delivered, Text = text, RequestId = request.RequestId },
                           LiteNetLib.DeliveryMethod.ReliableOrdered);
 
         public void OnMissionDeliverResult(MissionDeliverResultMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Client) return;
+            if (!SessionGateway.IsBubbleMember(_net)) return;
             try
             {
                 if (msg.RequestId != 0 && !PostalExpansionCompat.CompleteLetterDelivery(msg.RequestId, msg.Delivered)) return;
@@ -382,8 +381,29 @@ namespace SailwindCoop.Sync
         /// </summary>
         public void ForwardReward(MissionRewardMsg reward)
         {
-            if (_net.Role != Role.Host || _net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsBubbleLeader(_net) || !SessionGateway.IsConnected(_net)) return;
             if (reward == null || (reward.Amount <= 0 && !reward.PostalLetter) || reward.Region < 0) return;
+            if (SessionGateway.IsDedicatedPlaying)
+            {
+                int others = Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles?.OtherMemberCount ?? 0;
+                if (others <= 0) return;
+                int dedPlayers = others + 1;
+                int dedTotal = reward.Amount;
+                int dedEach = WalletShare.Each(dedTotal, dedPlayers);
+                int dedHostKeeps = WalletShare.HostKeeps(dedTotal, dedPlayers);
+                if (dedEach > 0 && PlayerGold.currency != null && reward.Region < PlayerGold.currency.Length)
+                {
+                    PlayerGold.currency[reward.Region] -= dedTotal - dedHostKeeps;
+                    try { MoneyNotification.instance?.PlayNotif(dedHostKeeps, reward.Region); } catch { }
+                }
+                reward.Amount = dedEach;
+                reward.ExpectedReward = WalletShare.Each(reward.ExpectedReward, dedPlayers);
+                SessionGateway.Send(_net, reward, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                Plugin.Logger.LogInfo("[MissionSync] out reward (dedicated) region=" + reward.Region + " total=" + dedTotal +
+                                      " players=" + dedPlayers + " each=" + dedEach + " hostKeeps=" + dedHostKeeps +
+                                      " rep=" + reward.RepAmount);
+                return;
+            }
             uint[] guests = _net.ReadyClientIds();
             if (guests.Length == 0) return;
             if (WalletSync.Instance != null && WalletSync.Instance.Shared)
@@ -417,7 +437,7 @@ namespace SailwindCoop.Sync
 
         public void OnMissionReward(MissionRewardMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Client) return;
+            if (!SessionGateway.IsBubbleMember(_net)) return;
             try
             {
                 if (PlayerGold.currency != null && msg.Region >= 0 && msg.Region < PlayerGold.currency.Length &&
@@ -467,7 +487,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (IsConnectedClient)
+                if (!SessionGateway.IsDedicatedPlaying && _net.Role == Role.Client && SessionGateway.IsGameplayConnected(_net))
                 {
                     CoopProfile.SaveFromGame();
                     Plugin.Logger.LogInfo("[MissionSync] client profile saved: " + reason);

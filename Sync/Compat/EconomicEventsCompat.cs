@@ -63,11 +63,11 @@ namespace SailwindCoop.Sync
         }
 
         private static HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(EconomicEventsCompat), name);
-        private static bool BeforeUpdate() => !Ready || Net?.Role != Role.Client || _appliedRevision == 0;
-        private static bool BeforeSave() => !Ready || Net?.Role != Role.Client || _appliedRevision == 0;
+        private static bool BeforeUpdate() => !Ready || !SessionGateway.IsP2PClientOrDedicated(Net) || _appliedRevision == 0;
+        private static bool BeforeSave() => !Ready || !SessionGateway.IsP2PClientOrDedicated(Net) || _appliedRevision == 0;
         private static void BeforeLoad()
         {
-            if (Ready && Net?.Role == Role.Client)
+            if (Ready && SessionGateway.IsP2PClientOrDedicated(Net))
                 PatchGuard.Run(RestoreOriginal, Report);
         }
         private static void AfterUpdate() => _dirty = true;
@@ -75,11 +75,12 @@ namespace SailwindCoop.Sync
 
         internal static void Tick()
         {
-            if (!Ready || Net?.State != LinkState.Connected || !GameState.playing || GameState.currentlyLoading) return;
+            if (!Ready || !SessionGateway.IsConnected(Net) || !GameState.playing || GameState.currentlyLoading) return;
             PatchGuard.Run(() =>
             {
-                if (Net.Role == Role.Host && _dirty) CaptureAndSend();
-                if (Net.Role == Role.Client && _appliedRevision != _receivedRevision) ApplyReceived();
+                if ((SessionGateway.IsP2PHost(Net) || (SessionGateway.IsDedicatedPlaying && SessionGateway.IsBubbleLeader(Net) && _receivedRevision == 0)) && _dirty)
+                    CaptureAndSend();
+                if (SessionGateway.IsP2PClientOrDedicated(Net) && _appliedRevision != _receivedRevision) ApplyReceived();
             }, Report);
         }
 
@@ -116,7 +117,7 @@ namespace SailwindCoop.Sync
             if (_hostRevision != 0 && changed.Count == 0) return;
             uint previousRevision = _hostRevision++;
             _host = current;
-            Net.SendMod(new EconomicEventsStateMsg
+            SessionGateway.SendMod(Net, new EconomicEventsStateMsg
             {
                 Revision = _hostRevision, BaseRevision = previousRevision, Full = previousRevision == 0,
                 Entries = changed.OrderBy(entry => entry.Port).ToArray(),
@@ -125,7 +126,7 @@ namespace SailwindCoop.Sync
 
         internal static void ResyncTo(NetPeer peer)
         {
-            if (!Ready || Net?.Role != Role.Host || (Net.FeaturesOf(peer) & ModFeatures.EconomicEvents) == 0) return;
+            if (!Ready || !SessionGateway.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.EconomicEvents)) return;
             PatchGuard.Run(() =>
             {
                 if (_dirty) CaptureAndSend();
@@ -138,10 +139,16 @@ namespace SailwindCoop.Sync
             }, Report);
         }
 
+        internal static void OnAuthorityChanged()
+        {
+            _requested = false;
+            _dirty = true;
+        }
+
         internal static void OnRemote(EconomicEventsStateMsg message, NetPeer peer)
         {
-            if (!Ready || Net?.IsHostPeer(peer) != true || message.Revision < _receivedRevision ||
-                (Net.HostModFeatures & ModFeatures.EconomicEvents) == 0) return;
+            if (!Ready || !SessionGateway.CanReceiveClientModState(Net) || !SessionGateway.IsFromServerOrHost(Net, peer) ||
+                message.Revision < _receivedRevision || !SessionGateway.HasRemoteModFeature(Net, ModFeatures.EconomicEvents)) return;
             if (message.Full)
             {
                 Received.Clear();
@@ -153,7 +160,7 @@ namespace SailwindCoop.Sync
                 if (!_requested)
                 {
                     _requested = true;
-                    Net.Broadcast(new ResyncRequestMsg { Domain = ResyncDomain.World }, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(Net, new ResyncRequestMsg { Domain = ResyncDomain.World }, DeliveryMethod.ReliableOrdered);
                 }
                 return;
             }

@@ -21,23 +21,31 @@ namespace SailwindCoop.Sync
 
         public void Tick()
         {
-            if (_net.Role != Role.Host || _net.State != LinkState.Connected || !EconomyOverhaulCompat.Present ||
+            if (!SessionGateway.IsEconomyAuthority(_net) || !EconomyOverhaulCompat.Present ||
                 !GameState.playing || GameState.currentlyLoading) return;
             if (Time.unscaledTime < _checkAt) return;
             _checkAt = Time.unscaledTime + CheckSeconds;
+            if (SessionGateway.IsDedicatedPlaying)
+            {
+                var data = Read();
+                if (data == null || Same(data, _sent)) return;
+                _sent = data;
+                SessionGateway.SendMod(_net, new OfficeStateMsg { Data = data }, ModFeatures.EconomyOverhaul, DeliveryMethod.ReliableOrdered);
+                return;
+            }
             var ready = _net.ReadyClientIds(ModFeatures.EconomyOverhaul);
             if (ready.Length == 0) return;
-            var data = Read();
-            if (data == null || Same(data, _sent)) return;
-            _sent = data;
-            var msg = new OfficeStateMsg { Data = data };
+            var p2pData = Read();
+            if (p2pData == null || Same(p2pData, _sent)) return;
+            _sent = p2pData;
+            var msg = new OfficeStateMsg { Data = p2pData };
             foreach (uint id in ready) _net.SendToPlayer(id, msg, DeliveryMethod.ReliableOrdered);
         }
 
         public void SendBaseline(NetPeer peer)
         {
-            if (_net.Role != Role.Host || peer == null || !EconomyOverhaulCompat.Present ||
-                (_net.FeaturesOf(peer) & ModFeatures.EconomyOverhaul) == 0) return;
+            if (!SessionGateway.IsP2PHost(_net) || peer == null || !EconomyOverhaulCompat.Present ||
+                !SessionGateway.HasPeerModFeature(_net, peer, ModFeatures.EconomyOverhaul)) return;
             var data = Read();
             if (data == null) return;
             peer.Send(new OfficeStateMsg { Data = data }, DeliveryMethod.ReliableOrdered);
@@ -54,8 +62,9 @@ namespace SailwindCoop.Sync
 
         public void Receive(OfficeStateMsg msg)
         {
-            if (_net.Role != Role.Client || msg == null || !EconomyOverhaulCompat.Present ||
-                (_net.HostModFeatures & ModFeatures.EconomyOverhaul) == 0) return;
+            if ((!SessionGateway.IsDedicatedCatchingUp && SessionGateway.IsEconomyAuthority(_net)) ||
+                !SessionGateway.CanReceiveClientModState(_net) || msg == null || !EconomyOverhaulCompat.Present ||
+                !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul)) return;
             EconomyOverhaulCompat.WriteOffice(msg.Data);
         }
 

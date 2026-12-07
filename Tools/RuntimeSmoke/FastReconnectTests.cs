@@ -217,12 +217,23 @@ internal static class FastReconnectTests
             Assert(completedIdx >= 0 && prepIdx > completedIdx && Calls(handleFast, "NotifyHostLoaded"),
                 "HandleFastResumeBegin must invoke OnFastResumeCompleted before PrepareInPlaceRejoin and NotifyHostLoaded");
 
+            var sessionGateway = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SessionGateway");
+            var sgSend3 = sessionGateway.Methods.Single(m => m.Name == "Send" && m.Parameters.Count == 3);
+            Assert(Calls(Method(sessionGateway, "IsAwaitingWorldSync"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(sessionGateway, "IsGameplayConnected"), "IsAwaitingWorldSync") &&
+                Calls(Method(sessionGateway, "IsP2PClientOrDedicated"), "IsAwaitingWorldSync") &&
+                Calls(Method(sessionGateway, "IsBubbleMember"), "IsAwaitingWorldSync") &&
+                Calls(Method(sessionGateway, "DrivesRemoteBoat"), "IsAwaitingWorldSync") &&
+                Calls(Method(sessionGateway, "CanReceiveClientModState"), "IsP2PClientOrDedicated") &&
+                Calls(sgSend3, "Broadcast"),
+                "SessionGateway gameplay predicates must gate P2P clients on !IsAwaitingWorldSync and route Send to Broadcast");
+
             Assert(Calls(Method(coop, "get_PlayingCoop"), "get_ClientAwaitingWorldSync") &&
                 Calls(Method(coop, "Update"), "get_ClientAwaitingWorldSync") &&
                 Calls(Method(coop, "FixedUpdate"), "get_ClientAwaitingWorldSync") &&
                 Calls(Method(coop, "OnGameMessage"), "get_ClientAwaitingWorldSync") &&
                 Calls(Method(avatarSender, "LateUpdate"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(items, "get_IsClientSession"), "get_ClientAwaitingWorldSync") &&
+                GatesAwaitingWorldSync(Method(items, "get_IsClientSession")) &&
                 items.Methods.Where(m => m.Name == "RefreshItems" && m.HasBody).Any(m => Calls(m, "get_ClientAwaitingWorldSync")),
                 "ClientAwaitingWorldSync must gate pre-resume gameplay sync across runtime and ItemSync");
             Assert(Calls(Method(items, "OnItemRequest"), "CanPeerExchangeItems"),
@@ -246,7 +257,7 @@ internal static class FastReconnectTests
                 Calls(prepRejoin, "ReassignBeltIdsAndReconcileShared") &&
                 Calls(releaseHands, "FindObjectsOfType") &&
                 AllMethods(items).Any(m => m.HasBody && Calls(m, "UnStickyClick") && Calls(m, "Unclick") && Calls(m, "OnUnactivate")) &&
-                Calls(reassignBelt, "Broadcast"),
+                (Calls(reassignBelt, "Broadcast") || Calls(reassignBelt, "Send")),
                 "PrepareInPlaceRejoin must preserve host IDs, release held items/controls, and reassign/reconcile belt items");
             Assert(Method(items, "SendManifest").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_tombstones"),
                 "ItemSync.SendManifest must replay host _tombstones");
@@ -307,10 +318,10 @@ internal static class FastReconnectTests
                 "DestroyClientEntry must detach items from CrateInventory/CargoCarrier and ApplyScalarState must refresh resealed crates");
             Assert(Calls(Method(windTotem, "RemoteOrb"), "get_IsConnectedSession") &&
                 Calls(Method(windTotem, "NotifyOrb"), "get_IsConnectedSession") &&
-                Calls(Method(windTotem, "get_IsConnectedSession"), "get_ClientAwaitingWorldSync") &&
+                GatesAwaitingWorldSync(Method(windTotem, "get_IsConnectedSession")) &&
                 Calls(Method(charts, "Prepare"), "get_IsConnectedSession") &&
                 Calls(Method(charts, "NotifyChanged"), "get_IsConnectedSession") &&
-                Calls(Method(charts, "get_IsConnectedSession"), "get_ClientAwaitingWorldSync"),
+                GatesAwaitingWorldSync(Method(charts, "get_IsConnectedSession")),
                 "WindTotemSync/OrbCarrySync and ChartSync must gate pre-resume hooks on !ClientAwaitingWorldSync");
             var detach = Method(items, "DetachFromContainersBeforeDestroy");
             var releaseHeld = Method(items, "ReleaseHeldFromPointer");
@@ -322,17 +333,17 @@ internal static class FastReconnectTests
                 CalledBefore(releaseHeld, "OnDrop", "DropItem"),
                 "DetachFromContainersBeforeDestroy must clean up containers/UIs and call OnDrop before DropItem");
             Assert(Calls(Method(coop, "HandleFastResumeCompleted"), "EndSoloSleepForRejoin") &&
-                Calls(Method(sleep, "get_Connected"), "get_ClientAwaitingWorldSync") &&
+                GatesAwaitingWorldSync(Method(sleep, "get_Connected")) &&
                 Calls(Method(sleepPatches, "PreWakeUp"), "get_OwnsSleep"),
                 "SleepSync and SleepPatches must allow vanilla solo wake-up and clean solo sleep on fast resume");
-            Assert(Calls(Method(anchor, "get_Connected"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(bilge, "get_Ready"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(houseDoors, "get_Connected"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(forageSync, "get_Active"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(controls, "NotifyWheelInput"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(controls, "NotifyLocalWinchChanged"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(mooring, "NotifyLocal"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(interactions, "NotifyLocalInteract"), "get_ClientAwaitingWorldSync") &&
+            Assert(GatesAwaitingWorldSync(Method(anchor, "get_Connected")) &&
+                GatesAwaitingWorldSync(Method(bilge, "get_Ready")) &&
+                GatesAwaitingWorldSync(Method(houseDoors, "get_Connected")) &&
+                GatesAwaitingWorldSync(Method(forageSync, "get_Active")) &&
+                GatesAwaitingWorldSync(Method(controls, "NotifyWheelInput")) &&
+                GatesAwaitingWorldSync(Method(controls, "NotifyLocalWinchChanged")) &&
+                GatesAwaitingWorldSync(Method(mooring, "NotifyLocal")) &&
+                GatesAwaitingWorldSync(Method(interactions, "NotifyLocalInteract")) &&
                 Calls(Method(windTotem, "Clear"), "Reset"),
                 "Gameplay Harmony hooks must stay gated during ClientAwaitingWorldSync and WindTotemSync.Clear must reset stream");
             Assert(Calls(Method(gameMenuPause, "get_InSession"), "get_ClientAwaitingWorldSync") &&
@@ -345,13 +356,13 @@ internal static class FastReconnectTests
                 Calls(detach, "RemoveJoint") &&
                 Calls(detach, "TakeOutOfCooker"),
                 "DetachFromContainersBeforeDestroy must disconnect HangableItem / ShipItemLampHook joints and StoveCookTrigger occupants");
-            Assert(Calls(Method(recoveryPatches, "get_InSession"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(missions, "get_IsConnectedClient"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(interactions, "ShouldBlockLocally"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(vittles, "get_Guest"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(clothesline, "get_Guest"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(economyCompat, "get_IsClient"), "get_ClientAwaitingWorldSync") &&
-                Calls(Method(nandCompat, "BeforeSharedCommand"), "get_ClientAwaitingWorldSync"),
+            Assert(GatesAwaitingWorldSync(Method(recoveryPatches, "get_InSession")) &&
+                GatesAwaitingWorldSync(Method(missions, "get_IsConnectedClient")) &&
+                GatesAwaitingWorldSync(Method(interactions, "ShouldBlockLocally")) &&
+                GatesAwaitingWorldSync(Method(vittles, "get_Guest")) &&
+                GatesAwaitingWorldSync(Method(clothesline, "get_Guest")) &&
+                GatesAwaitingWorldSync(Method(economyCompat, "get_IsClient")) &&
+                GatesAwaitingWorldSync(Method(nandCompat, "BeforeSharedCommand")),
                 "Remaining recovery, mission, interaction, and mod-compat client guards must check !ClientAwaitingWorldSync");
             var endSoloSleep = Method(sleep, "EndSoloSleepForRejoin");
             Assert(endSoloSleep.Body.Instructions.Count(i =>
@@ -369,6 +380,13 @@ internal static class FastReconnectTests
     private static MethodDefinition Method(TypeDefinition type, string name) => type.Methods.Single(m => m.Name == name);
     private static bool Calls(MethodDefinition method, string name) => method.Body.Instructions.Any(i =>
         i.Operand is MethodReference called && called.Name == name);
+    private static bool GatesAwaitingWorldSync(MethodDefinition method) =>
+        Calls(method, "get_ClientAwaitingWorldSync") ||
+        Calls(method, "IsAwaitingWorldSync") ||
+        Calls(method, "IsGameplayConnected") ||
+        Calls(method, "IsBubbleMember") ||
+        Calls(method, "IsP2PClientOrDedicated") ||
+        Calls(method, "CanReceiveClientModState");
     private static IEnumerable<MethodDefinition> AllMethods(TypeDefinition type) =>
         type.Methods.Concat(type.NestedTypes.SelectMany(AllMethods));
     private static bool CalledBefore(MethodDefinition method, string first, string second)

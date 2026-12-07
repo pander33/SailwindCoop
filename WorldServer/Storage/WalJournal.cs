@@ -1,0 +1,384 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using SailwindCoop.Net;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed class WalRecord
+    {
+        public ulong OperationId;
+        public ushort OpKind;
+        public Guid PlayerId;
+        public Guid ClientRequestGuid;
+        public long UtcMs;
+        public byte[] Facts = Array.Empty<byte>();
+        public byte[] Receipt = Array.Empty<byte>();
+    }
+
+    public sealed class ReceiptCache
+    {
+        private struct Key : IEquatable<Key>
+        {
+            public Guid PlayerId;
+            public Guid RequestGuid;
+
+            public bool Equals(Key other) => PlayerId == other.PlayerId && RequestGuid == other.RequestGuid;
+            public override bool Equals(object obj) => obj is Key other && Equals(other);
+            public override int GetHashCode() => PlayerId.GetHashCode() ^ (RequestGuid.GetHashCode() << 2);
+        }
+
+        private readonly int _capacity;
+        private readonly long _retentionMs;
+        private readonly Dictionary<Key, OperationReceiptRecord> _map = new Dictionary<Key, OperationReceiptRecord>();
+        private readonly LinkedList<Key> _fifo = new LinkedList<Key>();
+
+        public ReceiptCache(int capacity = 16384, int retentionHours = 24)
+        {
+            _capacity = Math.Max(64, capacity);
+            _retentionMs = (long)Math.Max(1, retentionHours) * 3600L * 1000L;
+        }
+
+        public int Count => _map.Count;
+
+        public bool TryGet(Guid playerId, Guid requestGuid, long nowUtcMs, out OperationReceiptRecord receipt)
+        {
+            receipt = null;
+            if (requestGuid == Guid.Empty) return false;
+            var key = new Key { PlayerId = playerId, RequestGuid = requestGuid };
+            if (!_map.TryGetValue(key, out OperationReceiptRecord existing))
+                return false;
+            if (_retentionMs > 0 && existing.UtcMs > 0 && nowUtcMs - existing.UtcMs > _retentionMs)
+                return false;
+            receipt = existing;
+            return true;
+        }
+
+        public void Add(OperationReceiptRecord receipt)
+        {
+            if (receipt == null || receipt.ClientRequestGuid == Guid.Empty) return;
+            var key = new Key { PlayerId = receipt.PlayerId, RequestGuid = receipt.ClientRequestGuid };
+            if (_map.ContainsKey(key))
+            {
+                _map[key] = receipt;
+                return;
+            }
+            while (_map.Count >= _capacity && _fifo.First != null)
+            {
+                Key oldest = _fifo.First.Value;
+                _fifo.RemoveFirst();
+                _map.Remove(oldest);
+            }
+            _map[key] = receipt;
+            _fifo.AddLast(key);
+        }
+
+        public List<OperationReceiptRecord> Snapshot()
+        {
+            var list = new List<OperationReceiptRecord>(_map.Count);
+            foreach (var rec in _map.Values) list.Add(rec.Clone());
+            list.Sort((a, b) => a.OperationId.CompareTo(b.OperationId));
+            return list;
+        }
+    }
+
+    /// <summary>
+    /// Durable binary Write-Ahead Log using Magic 0x53574F50 ("SWOP"), CRC-32 checksums,
+    /// FileOptions.WriteThrough + Flush(true), segment rotation, and startup tail truncation.
+    /// </summary>
+    public sealed class WalJournal : IDisposable
+    {
+        public const uint Magic = 0x53574F50u;
+        public const int HeaderBytes = 12;
+        public const int MinBodyBytes = 58;
+        public const int MaxRecordBytes = 4 * 1024 * 1024;
+
+        private readonly string _operationsDir;
+        private readonly int _rotateBytes;
+        private int _currentSegmentIndex = 1;
+        private FileStream _stream;
+        private bool _disposed;
+
+        public ulong LastOperationId { get; private set; }
+        public long TruncatedTailBytes { get; private set; }
+
+        public WalJournal(string worldDir, int rotateBytes = 16 * 1024 * 1024)
+        {
+            if (string.IsNullOrWhiteSpace(worldDir))
+                throw new ArgumentException("World directory must not be empty.", nameof(worldDir));
+            _operationsDir = Path.Combine(worldDir, "operations");
+            _rotateBytes = Math.Max(4096, rotateBytes);
+            Directory.CreateDirectory(_operationsDir);
+        }
+
+        public List<WalRecord> OpenAndScan(ulong checkpointLastOpId, out List<WalRecord> replayRecords)
+        {
+            var allValid = new List<WalRecord>();
+            replayRecords = new List<WalRecord>();
+            LastOperationId = checkpointLastOpId;
+            TruncatedTailBytes = 0;
+
+            List<KeyValuePair<int, string>> segments = DiscoverSegments();
+            if (segments.Count == 0)
+            {
+                _currentSegmentIndex = 1;
+                OpenSegment(_currentSegmentIndex);
+                return allValid;
+            }
+
+            for (int s = 0; s < segments.Count; s++)
+            {
+                string path = segments[s].Value;
+                bool isLast = s == segments.Count - 1;
+                if (!ScanSegment(path, isLast, allValid) && !isLast)
+                    break;
+            }
+
+            for (int i = 0; i < allValid.Count; i++)
+            {
+                WalRecord rec = allValid[i];
+                if (rec.OperationId > LastOperationId) LastOperationId = rec.OperationId;
+                if (rec.OperationId > checkpointLastOpId) replayRecords.Add(rec);
+            }
+
+            _currentSegmentIndex = segments[segments.Count - 1].Key;
+            OpenSegment(_currentSegmentIndex);
+            if (_stream.Length >= _rotateBytes)
+            {
+                _stream.Dispose();
+                _currentSegmentIndex++;
+                OpenSegment(_currentSegmentIndex);
+            }
+            return allValid;
+        }
+
+        public ulong Append(WalRecord record)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(WalJournal));
+            if (_stream == null) OpenSegment(_currentSegmentIndex);
+
+            if (record.OperationId == 0)
+                record.OperationId = LastOperationId + 1;
+
+            byte[] body = EncodeBody(record);
+            if (body.Length > MaxRecordBytes)
+                throw new InvalidDataException("WAL record exceeds maximum frame size.");
+
+            byte[] frame = new byte[HeaderBytes + body.Length];
+            WriteUInt32LE(frame, 0, Magic);
+            WriteUInt32LE(frame, 4, (uint)body.Length);
+            WriteUInt32LE(frame, 8, Crc32.Compute(body));
+            Buffer.BlockCopy(body, 0, frame, HeaderBytes, body.Length);
+
+            if (_stream.Length > 0 && _stream.Length + frame.Length > _rotateBytes)
+            {
+                _stream.Flush(true);
+                _stream.Dispose();
+                _currentSegmentIndex++;
+                OpenSegment(_currentSegmentIndex);
+            }
+
+            _stream.Write(frame, 0, frame.Length);
+            _stream.Flush(true);
+            LastOperationId = Math.Max(LastOperationId, record.OperationId);
+            return record.OperationId;
+        }
+
+        public static string SegmentPath(string worldDir, int segmentIndex)
+        {
+            return Path.Combine(worldDir, "operations", segmentIndex.ToString("D6", CultureInfo.InvariantCulture) + ".journal");
+        }
+
+        private List<KeyValuePair<int, string>> DiscoverSegments()
+        {
+            string[] files = Directory.GetFiles(_operationsDir, "*.journal");
+            var list = new List<KeyValuePair<int, string>>(files.Length);
+            for (int i = 0; i < files.Length; i++)
+            {
+                string stem = Path.GetFileNameWithoutExtension(files[i]);
+                if (int.TryParse(stem, NumberStyles.None, CultureInfo.InvariantCulture, out int idx) && idx > 0)
+                    list.Add(new KeyValuePair<int, string>(idx, files[i]));
+            }
+            list.Sort((a, b) => a.Key.CompareTo(b.Key));
+            return list;
+        }
+
+        private bool ScanSegment(string path, bool truncateOnBadTail, List<WalRecord> output)
+        {
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+            {
+                long validEnd = 0;
+                long fileLen = fs.Length;
+                byte[] header = new byte[HeaderBytes];
+
+                while (validEnd + HeaderBytes <= fileLen)
+                {
+                    fs.Position = validEnd;
+                    if (!ReadExact(fs, header, HeaderBytes)) break;
+
+                    uint magic = ReadUInt32LE(header, 0);
+                    uint payloadLen = ReadUInt32LE(header, 4);
+                    uint expectedCrc = ReadUInt32LE(header, 8);
+
+                    if (magic != Magic || payloadLen < MinBodyBytes || payloadLen > MaxRecordBytes)
+                        break;
+                    if (validEnd + HeaderBytes + payloadLen > fileLen)
+                        break;
+
+                    byte[] body = new byte[payloadLen];
+                    if (!ReadExact(fs, body, (int)payloadLen)) break;
+                    if (Crc32.Compute(body) != expectedCrc) break;
+                    if (!TryDecodeBody(body, out WalRecord record)) break;
+
+                    output.Add(record);
+                    validEnd += HeaderBytes + payloadLen;
+                }
+
+                bool clean = validEnd == fileLen;
+                if (truncateOnBadTail && !clean)
+                {
+                    TruncatedTailBytes += fileLen - validEnd;
+                    fs.SetLength(validEnd);
+                    fs.Flush(true);
+                }
+                return clean;
+            }
+        }
+
+        private void OpenSegment(int index)
+        {
+            string path = Path.Combine(_operationsDir, index.ToString("D6", CultureInfo.InvariantCulture) + ".journal");
+            FileStream opened = null;
+            try
+            {
+                opened = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, 4096, FileOptions.WriteThrough);
+                opened.Seek(0, SeekOrigin.End);
+                _stream = opened;
+            }
+            catch
+            {
+                opened?.Dispose();
+                _stream = null;
+                throw;
+            }
+        }
+
+        private static byte[] EncodeBody(WalRecord rec)
+        {
+            byte[] facts = rec.Facts ?? Array.Empty<byte>();
+            byte[] receipt = rec.Receipt ?? Array.Empty<byte>();
+            byte[] buf = new byte[MinBodyBytes + facts.Length + receipt.Length];
+            int o = 0;
+            WriteUInt64LE(buf, o, rec.OperationId); o += 8;
+            WriteUInt16LE(buf, o, rec.OpKind); o += 2;
+            Buffer.BlockCopy(rec.PlayerId.ToByteArray(), 0, buf, o, 16); o += 16;
+            Buffer.BlockCopy(rec.ClientRequestGuid.ToByteArray(), 0, buf, o, 16); o += 16;
+            WriteUInt64LE(buf, o, (ulong)rec.UtcMs); o += 8;
+            WriteUInt32LE(buf, o, (uint)facts.Length); o += 4;
+            if (facts.Length > 0)
+            {
+                Buffer.BlockCopy(facts, 0, buf, o, facts.Length);
+                o += facts.Length;
+            }
+            WriteUInt32LE(buf, o, (uint)receipt.Length); o += 4;
+            if (receipt.Length > 0)
+            {
+                Buffer.BlockCopy(receipt, 0, buf, o, receipt.Length);
+            }
+            return buf;
+        }
+
+        private static bool TryDecodeBody(byte[] body, out WalRecord rec)
+        {
+            rec = null;
+            if (body == null || body.Length < MinBodyBytes) return false;
+            int o = 0;
+            ulong opId = ReadUInt64LE(body, o); o += 8;
+            ushort opKind = ReadUInt16LE(body, o); o += 2;
+            byte[] pBytes = new byte[16];
+            Buffer.BlockCopy(body, o, pBytes, 0, 16); o += 16;
+            byte[] rBytes = new byte[16];
+            Buffer.BlockCopy(body, o, rBytes, 0, 16); o += 16;
+            long utcMs = (long)ReadUInt64LE(body, o); o += 8;
+            uint factsLen = ReadUInt32LE(body, o); o += 4;
+            if (factsLen > body.Length - o - 4) return false;
+            byte[] facts = factsLen == 0 ? Array.Empty<byte>() : new byte[factsLen];
+            if (factsLen > 0)
+            {
+                Buffer.BlockCopy(body, o, facts, 0, (int)factsLen);
+                o += (int)factsLen;
+            }
+            uint receiptLen = ReadUInt32LE(body, o); o += 4;
+            if (receiptLen != body.Length - o) return false;
+            byte[] receipt = receiptLen == 0 ? Array.Empty<byte>() : new byte[receiptLen];
+            if (receiptLen > 0)
+                Buffer.BlockCopy(body, o, receipt, 0, (int)receiptLen);
+
+            rec = new WalRecord
+            {
+                OperationId = opId,
+                OpKind = opKind,
+                PlayerId = new Guid(pBytes),
+                ClientRequestGuid = new Guid(rBytes),
+                UtcMs = utcMs,
+                Facts = facts,
+                Receipt = receipt,
+            };
+            return true;
+        }
+
+        private static bool ReadExact(Stream s, byte[] buf, int count)
+        {
+            int total = 0;
+            while (total < count)
+            {
+                int read = s.Read(buf, total, count - total);
+                if (read <= 0) return false;
+                total += read;
+            }
+            return true;
+        }
+
+        private static void WriteUInt16LE(byte[] b, int o, ushort v)
+        {
+            b[o] = (byte)v;
+            b[o + 1] = (byte)(v >> 8);
+        }
+
+        private static void WriteUInt32LE(byte[] b, int o, uint v)
+        {
+            b[o] = (byte)v;
+            b[o + 1] = (byte)(v >> 8);
+            b[o + 2] = (byte)(v >> 16);
+            b[o + 3] = (byte)(v >> 24);
+        }
+
+        private static void WriteUInt64LE(byte[] b, int o, ulong v)
+        {
+            WriteUInt32LE(b, o, (uint)v);
+            WriteUInt32LE(b, o + 4, (uint)(v >> 32));
+        }
+
+        private static ushort ReadUInt16LE(byte[] b, int o)
+            => (ushort)(b[o] | (b[o + 1] << 8));
+
+        private static uint ReadUInt32LE(byte[] b, int o)
+            => (uint)(b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24));
+
+        private static ulong ReadUInt64LE(byte[] b, int o)
+            => ReadUInt32LE(b, o) | ((ulong)ReadUInt32LE(b, o + 4) << 32);
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (_stream != null)
+            {
+                try { _stream.Flush(true); } catch { }
+                _stream.Dispose();
+                _stream = null;
+            }
+        }
+    }
+}

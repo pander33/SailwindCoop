@@ -846,7 +846,7 @@ namespace SailwindCoop.Runtime
                     _pauseBody.text = "Hosting co-op (" + _coop.Net.PeerCount + "/" + Plugin.Cfg.MaxClients.Value + " guests)" +
                                       (_coop.WorldGameplayPaused ? "\nWorld paused" : "");
                 }
-                else if (_coop.Net.Role == Role.Client && _coop.Net.State == LinkState.Connected)
+                else if ((_coop.Net.Role == Role.Client && _coop.Net.State == LinkState.Connected) || _coop.IsDedicatedPlaying)
                 {
                     _pauseBody.text = "Sailing with " + HostName(_coop.Net) +
                                       (_coop.WorldGameplayPaused ? "\nWorld paused" : "");
@@ -1307,7 +1307,7 @@ namespace SailwindCoop.Runtime
 
         private Entry Network()
             => new Entry("Network: " + (_window.SteamMode ? "Steam" : "LAN"), () => _window.UseSteam(!_window.SteamMode),
-                         _coop.Net.Role == Role.None);
+                         _coop.Net.Role == Role.None && !_coop.IsDedicatedActive);
 
         private Entry WhoCanJoin()
             => new Entry("Who can join: " + (_window.SteamFriendsOnly ? "friends" : "anyone"),
