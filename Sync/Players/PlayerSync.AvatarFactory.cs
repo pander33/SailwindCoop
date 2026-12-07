@@ -169,6 +169,7 @@ namespace SailwindCoop.Sync
             SetLayerRecursive(a.Body, a.Go.layer);
             a.AppliedAvatarSignature = sig;
             a.NpcFitPending = true;
+            a.NpcFitReadyFrame = Time.frameCount + 1;
             return true;
         }
 
@@ -398,7 +399,7 @@ namespace SailwindCoop.Sync
                                   ", scale=" + model.transform.localScale.x.ToString("F2") +
                                   ", loco=" + loco.Ready +
                                   ", arms=" + ArmsText(ik));
-            return new RemoteAvatar
+            var avatar = new RemoteAvatar
             {
                 NetId = isLocal ? 0u : netId,
                 Go = go,
@@ -411,9 +412,12 @@ namespace SailwindCoop.Sync
                 VisualOffsetY = verticalOffset,
                 NpcLoco = loco,
                 NpcFitPending = true,
+                NpcFitReadyFrame = Time.frameCount + 1,
                 Rig = rig,
                 AppliedAvatarSignature = sig,
             };
+            rig.OwnerAvatar = avatar;
+            return avatar;
         }
 
         private static string ArmsText(AvatarArmIk ik)
@@ -428,11 +432,17 @@ namespace SailwindCoop.Sync
         /// поэтому фиксированный оффсет сам по себе не гарантирует ноги на палубе.
         /// Отложено до валидных bounds (первые кадры они пустые).
         /// </summary>
+        private static readonly List<Renderer> FitRenderersScratch = new List<Renderer>(16);
+
         private void FitNpcBody(RemoteAvatar a)
         {
             try
             {
                 if (a.Body == null || a.Go == null) { a.NpcFitPending = false; return; }
+                if (Time.frameCount < a.NpcFitReadyFrame) return;
+                if (StepSignal.Swims(a.Hands)) return;
+                if (a.NetId != 0u && (!a.HasLastRecvSample || StepSignal.Ground(a.Hands) == StepGround.None))
+                    return;
                 var drv = a.Body.GetComponent<AvatarVisualOffsetDriver>();
                 // Wait until upright and stationary so crouching/sitting/lying blends or leg lift do not bake into VisualOffsetY.
                 if (a.Sitting || (a.Hands & (PlayerStateMsg.Sitting | PlayerStateMsg.Lying)) != 0 ||
@@ -440,20 +450,38 @@ namespace SailwindCoop.Sync
                     (drv != null && !drv.IsStandingUpright))
                     return;
 
-                var rends = a.Body.GetComponentsInChildren<Renderer>();
-                if (rends.Length == 0) { a.NpcFitPending = false; return; }
+                FitRenderersScratch.Clear();
+                a.Body.GetComponentsInChildren(false, FitRenderersScratch);
+                if (FitRenderersScratch.Count == 0) { a.NpcFitPending = false; return; }
 
                 Bounds wb = default(Bounds);
                 bool hasBounds = false;
-                for (int i = 0; i < rends.Length; i++)
+                for (int i = 0; i < FitRenderersScratch.Count; i++)
                 {
-                    Renderer r = rends[i];
+                    Renderer r = FitRenderersScratch[i];
                     if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
-                    Bounds b = r.bounds;
+                    var smr = r as SkinnedMeshRenderer;
+                    bool prevOffscreen = false;
+                    if (smr != null)
+                    {
+                        prevOffscreen = smr.updateWhenOffscreen;
+                        if (!prevOffscreen) smr.updateWhenOffscreen = true;
+                    }
+                    Bounds b;
+                    try
+                    {
+                        b = r.bounds;
+                    }
+                    finally
+                    {
+                        if (smr != null && !prevOffscreen)
+                            smr.updateWhenOffscreen = false;
+                    }
                     if (b.size.sqrMagnitude < 0.0001f) continue;
                     if (!hasBounds) { wb = b; hasBounds = true; }
                     else wb.Encapsulate(b);
                 }
+                FitRenderersScratch.Clear();
                 if (!hasBounds || wb.size.y < 0.5f) return; // bounds ещё не готовы — повторим в следующем кадре
 
                 float feetLocalY = a.Go.transform.InverseTransformPoint(
@@ -470,6 +498,7 @@ namespace SailwindCoop.Sync
             }
             catch (System.Exception e)
             {
+                FitRenderersScratch.Clear();
                 a.NpcFitPending = false;
                 Plugin.Logger.LogWarning("[PlayerSync] FitNpcBody: " + e.Message);
             }

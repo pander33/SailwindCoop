@@ -1430,6 +1430,7 @@ namespace SailwindCoop.Sync
         public void NotifyLocal(PlayerSoundKind kind, byte flags = 0, byte param = 0)
         {
             if (kind == PlayerSoundKind.None) return;
+            CoopBehaviour.Instance?.Players?.NotifyLocalActionVisual(kind, flags, param);
             if (_net == null || CoopBehaviour.Instance?.PlayingCoop != true) return;
 
             int idx = (int)kind;
@@ -1477,8 +1478,13 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (CoopBehaviour.Instance?.PlayingCoop != true)
+                if (CoopBehaviour.Instance?.PlayingCoop != true &&
+                    CoopBehaviour.Instance?.Players?.LocalAvatarObject() == null)
                 {
+                    if (_wasPipeInhaling)
+                        CoopBehaviour.Instance?.Players?.NotifyLocalActionVisual(PlayerSoundKind.PipeInhale, 0);
+                    if (_wasRodReeling)
+                        CoopBehaviour.Instance?.Players?.NotifyLocalActionVisual(PlayerSoundKind.RodReel, 0);
                     _wasPipeInhaling = false;
                     _wasPipeSparking = false;
                     _wasRodReeling = false;

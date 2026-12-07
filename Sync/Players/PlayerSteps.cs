@@ -174,17 +174,25 @@ namespace SailwindCoop.Sync
                 if (!Ready() || _controller == null) return 0;
 
                 bool inWater = PlayerSwimming.swimming || PlayerSwimming.inShallowWater;
+                var kd = Runtime.CoopBehaviour.Instance?.Knockdown;
+                if (kd != null && kd.Down && kd.TryLying(out _, out _))
+                    return StepSignal.PackKnockdown(inWater);
                 // The game takes character control away in a shop, at a map table, in a bed. The
                 // player has not left the ground then: keep the last ground, or the others would
                 // hear a landing each time control comes back.
                 if (!_controller.enabled) return StepSignal.Pack(_heldGround, inWater);
 
                 StepGround ground = StepGround.None;
-                if (_controller.isGrounded && (CurrentClipsRef != null || CurrentClips != null))
+                if (_controller.isGrounded)
                 {
-                    object current = CurrentClipsRef != null ? CurrentClipsRef(_source) : CurrentClips.GetValue(_source);
-                    for (int i = 1; current != null && i < Clips.Length; i++)
-                        if (ReferenceEquals(current, Clips[i])) { ground = (StepGround)i; break; }
+                    if (CurrentClipsRef != null || CurrentClips != null)
+                    {
+                        object current = CurrentClipsRef != null ? CurrentClipsRef(_source) : CurrentClips.GetValue(_source);
+                        for (int i = 1; current != null && i < Clips.Length; i++)
+                            if (ReferenceEquals(current, Clips[i])) { ground = (StepGround)i; break; }
+                    }
+                    if (ground == StepGround.None)
+                        ground = _heldGround != StepGround.None ? _heldGround : StepGround.Wood;
                 }
 
                 _heldGround = ground;
@@ -214,9 +222,11 @@ namespace SailwindCoop.Sync
         private AudioLowPassFilter _stepsFilter, _swimFilter;
         private bool _failed;
 
+        private float _lastPhaseStepAt = -99f;
+
         public float WetFactor => _wet.WetFactor;
 
-        public void Tick(Transform avatar, byte hands, float speed, float verticalVel, float dt, AvatarActionAudio actionAudio = null, float occlusion = 0f)
+        public void Tick(Transform avatar, byte hands, float speed, float verticalVel, float dt, AvatarActionAudio actionAudio = null, float occlusion = 0f, bool? visualStepTriggered = null)
         {
             if (_failed || avatar == null) return;
             try
@@ -229,7 +239,20 @@ namespace SailwindCoop.Sync
                 StepGround ground = StepSignal.Ground(hands);
                 _wet.Advance(inWater, dt);
                 bool stepped = false;
-                if (_cadence.Advance(ground, speed, dt, StepSounds.StepLength, StepSounds.MaxSpeed))
+                bool cadenceStep = _cadence.Advance(ground, visualStepTriggered.HasValue ? 0f : speed, dt, StepSounds.StepLength, StepSounds.MaxSpeed);
+                if (cadenceStep)
+                    _lastPhaseStepAt = Time.unscaledTime;
+                bool phaseStep = false;
+                if (!cadenceStep && visualStepTriggered == true && ground != StepGround.None)
+                {
+                    float now = Time.unscaledTime;
+                    if (now - _lastPhaseStepAt >= 0.14f)
+                    {
+                        _lastPhaseStepAt = now;
+                        phaseStep = true;
+                    }
+                }
+                if (cadenceStep || phaseStep)
                 {
                     AudioClip clip = (_wet.IsWet && ground != StepGround.None ? StepSounds.Pick(StepGround.Wet) : null) ?? StepSounds.Pick(ground);
                     if (clip != null && crewScale > 0.001f)

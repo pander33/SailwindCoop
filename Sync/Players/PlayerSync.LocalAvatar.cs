@@ -16,6 +16,9 @@ namespace SailwindCoop.Sync
         private double _localAvatarLastYawTimeMs;
         private bool _localAvatarHaveYaw;
         private bool _localAvatarVisible;
+        private Quaternion _localFirstPersonHeadLocalRot = Quaternion.identity;
+        private bool _hasLocalFirstPersonHeadRot;
+        private readonly AvatarActionOverlays _localActionOverlays = new AvatarActionOverlays();
         private const float LocalAvatarFreeCamShowDist = 0.55f;
         private const float LocalAvatarFreeCamHideDist = 0.45f;
 
@@ -27,6 +30,20 @@ namespace SailwindCoop.Sync
             => _localAvatar != null && _localAvatar.Go != null && _localAvatar.Go.activeInHierarchy
                 ? (_localAvatar.Body != null ? _localAvatar.Body : _localAvatar.Go.transform)
                 : null;
+
+        public void NotifyLocalActionVisual(PlayerSoundKind kind, byte flags = 0, byte param = 0)
+        {
+            _localActionOverlays.Notify((byte)kind, flags, param, Time.unscaledTime);
+            if (_localAvatar != null)
+            {
+                if (kind == PlayerSoundKind.PipeInhale)
+                    _localAvatar.BodyEffects.SetPipeInhale((flags & 1) != 0);
+                else if (kind == PlayerSoundKind.PipeExhale && _localAvatar.Go != null)
+                    _localAvatar.BodyEffects.TriggerPipeExhale(_localAvatar.Go.transform, Mathf.Clamp(param / 25f, 0.25f, 5.5f));
+                else if (kind == PlayerSoundKind.OarRow)
+                    _localAvatar.BodyEffects.TriggerOarStroke();
+            }
+        }
 
         private void RefreshLocalAvatarAppearance()
         {
@@ -56,8 +73,6 @@ namespace SailwindCoop.Sync
             }
             else if (_localAvatar.NpcLoco == null && !NpcSkinLibrary.CanBuild)
             {
-                // Fallback avatar is already waiting for an NPC template; remember the updated key
-                // without tearing down and recreating the fallback on every slider change.
                 _localAvatarKey = key;
                 return;
             }
@@ -74,6 +89,9 @@ namespace SailwindCoop.Sync
             _localNpcRetryAt = 0f;
             _localAvatarVisible = false;
             _localAvatarHaveYaw = false;
+            _localFirstPersonHeadLocalRot = Quaternion.identity;
+            _hasLocalFirstPersonHeadRot = false;
+            _localActionOverlays.Clear();
         }
 
         private float SampleLocalAvatarTurnRate(bool available)
@@ -96,6 +114,50 @@ namespace SailwindCoop.Sync
             _localAvatarLastYawTimeMs = nowMs;
             _localAvatarHaveYaw = true;
             return rate;
+        }
+
+        private static void SampleLocalDeckVelocity(
+            out bool available,
+            out float speedMps,
+            out float forwardMps,
+            out float strafeMps,
+            out float vertMps)
+        {
+            available = false;
+            speedMps = forwardMps = strafeMps = vertMps = 0f;
+            CharacterController cc;
+            try { cc = Refs.charController; }
+            catch { return; }
+            if (cc == null) return;
+            available = true;
+            if (!cc.enabled) return;
+
+            Vector3 v = cc.velocity;
+            Vector3 local = Quaternion.Inverse(cc.transform.rotation) * v;
+            forwardMps = local.z;
+            strafeMps = local.x;
+            vertMps = local.y;
+            speedMps = Mathf.Sqrt(forwardMps * forwardMps + strafeMps * strafeMps);
+        }
+
+        private Quaternion ResolveLocalHeadLookRotation(Transform body, Quaternion bodyWorldRot, bool sitting)
+        {
+            try
+            {
+                bool isVr = GameState.VREnabled || HelmVRCompat.IsVrActive;
+                if (!isVr)
+                {
+                    // On desktop, Refs.ovrCameraRig always holds the player's true head pitch/yaw (even at 0° horizon)
+                    // while BoatCamera or FreeCam reparents/moves CenterEyeAnchor.
+                    Transform headRig = Refs.ovrCameraRig;
+                    if (headRig != null)
+                        return headRig.rotation;
+                }
+            }
+            catch { }
+            if (_hasLocalFirstPersonHeadRot && body != null)
+                return body.rotation * _localFirstPersonHeadLocalRot;
+            return sitting && body != null ? body.rotation : bodyWorldRot;
         }
 
         /// <summary>
@@ -128,7 +190,16 @@ namespace SailwindCoop.Sync
             catch { }
 
             bool cameraFarFromHead = false;
-            if (!boatCamOn && freeCamOrPhotoOn && body != null)
+            if (!boatCamOn && !freeCamOrPhotoOn && playing && !loading && body != null)
+            {
+                Camera fpCam = PickRenderCamera();
+                if (fpCam != null)
+                {
+                    _localFirstPersonHeadLocalRot = Quaternion.Inverse(body.rotation) * fpCam.transform.rotation;
+                    _hasLocalFirstPersonHeadRot = true;
+                }
+            }
+            else if (!boatCamOn && freeCamOrPhotoOn && body != null)
             {
                 Camera cam = PickRenderCamera();
                 if (cam != null)
@@ -175,12 +246,12 @@ namespace SailwindCoop.Sync
             RemoteAvatar a = _localAvatar;
             bool sitting = PlayerSit.Instance?.Sitting == true;
             bool lying = LocalLyingWorld(out Vector3 lieHeadWorld, out Vector3 lieDirWorld);
-            Transform boat = (sitting || lying) ? CurrentBoat() : null;
+            Transform boat = CurrentBoat();
             bool crouch = sitting ? false : IsLocalCrouching();
             Quaternion bodyWorldRot = sitting && PlayerSit.Instance.TryGetBodyWorldRotation(boat, out Quaternion sitWorldRot)
                 ? sitWorldRot
                 : body.rotation;
-            Quaternion lookWorldRot = bodyWorldRot;
+            Quaternion lookWorldRot = ResolveLocalHeadLookRotation(body, bodyWorldRot, sitting);
 
             Transform root = a.Go.transform;
             root.position = body.position;
@@ -194,11 +265,15 @@ namespace SailwindCoop.Sync
                     SetLayerRecursive(root, visibleLayer);
                 if (!a.Go.activeSelf)
                     a.Go.SetActive(true);
+                if (a.NpcFitPending)
+                    a.NpcFitReadyFrame = Mathf.Max(a.NpcFitReadyFrame, Time.frameCount + 1);
             }
             _localAvatarVisible = true;
 
             bool hasLocalAnim = false;
-            float moveSpeed = sitting ? 0f : LocalDeckSpeed(out hasLocalAnim);
+            float moveSpeed = 0f, fwdMps = 0f, strafeMps = 0f, vertMps = 0f;
+            if (!sitting)
+                SampleLocalDeckVelocity(out hasLocalAnim, out moveSpeed, out fwdMps, out strafeMps, out vertMps);
             float turnRate = sitting ? 0f : SampleLocalAvatarTurnRate(hasLocalAnim);
 
             if (a.AnimMoving)
@@ -209,7 +284,14 @@ namespace SailwindCoop.Sync
             {
                 a.AnimMoving = true;
             }
-            a.NpcTargetSpeedMps = a.AnimMoving ? Mathf.Clamp(moveSpeed, 0f, 6f) : 0f;
+
+            float activeScale = a.AnimMoving && moveSpeed > 1e-4f
+                ? Mathf.Clamp(moveSpeed, 0f, 6f) / moveSpeed
+                : 0f;
+            a.NpcTargetSpeedMps = moveSpeed * activeScale;
+            a.NpcTargetForwardMps = fwdMps * activeScale;
+            a.NpcTargetStrafeMps = strafeMps * activeScale;
+            a.NpcTargetVertMps = vertMps;
             a.AnimTargetCrouch = crouch ? 1f : 0f;
             a.AnimTargetTurn = Mathf.Abs(turnRate) < 15f ? 0f : Mathf.Clamp(turnRate / 180f, -1f, 1f);
 
@@ -232,7 +314,7 @@ namespace SailwindCoop.Sync
             catch { }
             a.Drunk = drunk;
 
-            long nowTick = _net != null ? _net.Clock.ServerTick : 0L;
+            long nowTick = _net != null ? _net.Clock.ServerTick : (long)(Time.unscaledTime * 1000f);
             if (_emote != EmoteId.None)
             {
                 float emoteSecs = (nowTick - _emoteTick) / 1000f;
@@ -241,8 +323,8 @@ namespace SailwindCoop.Sync
                     _emote = EmoteId.None;
             }
 
-            _handProbe.Sample(body);
-            byte hands = 0;
+            _handProbe.Sample(body.position, bodyWorldRot);
+            byte hands = StepSounds.SampleLocal();
             Vector3 handR = Vector3.zero, handL = Vector3.zero;
             if (_handProbe.HasRight && ToHandLocal(_handProbe.RightWorld, body.position, bodyWorldRot, out handR))
                 hands |= PlayerStateMsg.HandRight;
@@ -253,6 +335,10 @@ namespace SailwindCoop.Sync
             a.Hands = hands;
             a.HandR = handR;
             a.HandL = handL;
+
+            bool chartNav = false;
+            try { chartNav = !lying && !sitting && MapTableCamera.instance != null && MapTableCamera.instance.currentMap != null; }
+            catch { }
 
             AvatarVisualOffsetDriver offset = a.Rig != null ? a.Rig.Offset : null;
             if (offset != null)
@@ -274,17 +360,41 @@ namespace SailwindCoop.Sync
             if (a.NpcLoco != null)
             {
                 bool pureSitNpc = !lying && a.Sitting && a.LeanMode == SitGeometry.LeanMode.None;
-                a.NpcLoco.TargetSpeedMps = (lying || a.Sitting) ? 0f : a.NpcTargetSpeedMps;
+                bool inWater = StepSignal.Swims(a.Hands);
+                bool ccGrounded = true;
+                try
+                {
+                    CharacterController cc = Refs.charController;
+                    if (cc != null && cc.enabled) ccGrounded = cc.isGrounded;
+                }
+                catch { }
+                bool grounded = ccGrounded || StepSignal.Ground(a.Hands) != StepGround.None;
+                bool knockedDown = lying && (CoopBehaviour.Instance?.Knockdown?.Down == true || StepSignal.IsKnockedDown(a.Hands));
+                ShipItem localHeld = ItemSync.Instance?.LocalHeldItem;
+                ComputeDeckTilt(boat, root, out float deckRoll, out float deckPitch);
+
+                a.NpcLoco.SetPlanarVelocity(
+                    (lying || a.Sitting) ? 0f : a.NpcTargetForwardMps,
+                    (lying || a.Sitting) ? 0f : a.NpcTargetStrafeMps);
+                a.NpcLoco.TargetVerticalMps = (lying || a.Sitting) ? 0f : a.NpcTargetVertMps;
+                a.NpcLoco.InWater = !lying && inWater;
+                a.NpcLoco.Grounded = lying || a.Sitting || grounded;
+                a.NpcLoco.Lying = lying;
+                a.NpcLoco.KnockedDown = knockedDown;
+                a.NpcLoco.DeckRollDeg = deckRoll;
+                a.NpcLoco.DeckPitchDeg = deckPitch;
+                a.NpcLoco.TargetCarryHeavy = (!lying && !a.Sitting && localHeld != null && localHeld.big) ? 1f : 0f;
+                a.NpcLoco.ActionOverlays = _localActionOverlays;
                 a.NpcLoco.TargetCrouch = (lying || a.Sitting) ? 0f : a.AnimTargetCrouch;
                 a.NpcLoco.TargetSit = pureSitNpc ? 1f : 0f;
                 a.NpcLoco.TargetSitLedge = (pureSitNpc && a.SittingLedge) ? 1f : 0f;
                 a.NpcLoco.TargetLeanBack = (!lying && a.Sitting && a.LeanMode == SitGeometry.LeanMode.Back) ? 1f : 0f;
                 a.NpcLoco.TargetLeanRail = (!lying && a.Sitting && a.LeanMode == SitGeometry.LeanMode.Rail) ? 1f : 0f;
-                a.NpcLoco.TargetChartLean = 0f;
+                a.NpcLoco.TargetChartLean = chartNav ? 1f : 0f;
                 a.NpcLoco.TargetDrunk = lying ? 0f : a.Drunk;
                 a.NpcLoco.TargetTurn = (lying || a.Sitting) ? 0f : a.AnimTargetTurn;
-                float maxYaw = a.Sitting ? 75f : 60f;
-                a.NpcLoco.TargetPitch = lying ? 0f : Mathf.Clamp(LookPitch(a), -35f, 45f);
+                float maxYaw = a.Sitting ? 75f : 65f;
+                a.NpcLoco.TargetPitch = lying ? 0f : (chartNav ? -28f : Mathf.Clamp(LookPitch(a), -38f, 48f));
                 a.NpcLoco.TargetYaw = lying ? 0f : Mathf.Clamp(LookYaw(a), -maxYaw, maxYaw);
                 a.NpcLoco.VoicePitch = 0f;
                 a.NpcLoco.VoiceRoll = 0f;
@@ -299,43 +409,94 @@ namespace SailwindCoop.Sync
 
             if (a.NpcFitPending) FitNpcBody(a);
 
+            Quaternion effectiveHeadRot = root.rotation;
+            if (!lying)
+            {
+                float maxHeadYaw = a.Sitting ? 75f : 65f;
+                float clampedPitch = chartNav ? -28f : Mathf.Clamp(LookPitch(a), -38f, 48f);
+                float clampedYaw = Mathf.Clamp(LookYaw(a), -maxHeadYaw, maxHeadYaw);
+                effectiveHeadRot = root.rotation * Quaternion.Euler(-clampedPitch, clampedYaw, 0f);
+            }
+
+            a.BodyEffects.Tick(
+                0u,
+                root,
+                a.Body,
+                a.Head,
+                effectiveHeadRot,
+                a.Rig != null && a.Rig.Ik != null ? a.Rig.Ik.RightHand : null,
+                boat,
+                a.NpcTargetSpeedMps,
+                lying,
+                0f,
+                false,
+                false,
+                Voice.VoiceAvatarVisuals.WavesOff);
+
+            bool suppressHandsForLie = lying || (offset != null && offset.LieBlend > 0.25f);
             bool emoteTookHand = false;
+            bool showOfferCoin = false;
             AvatarArmIk ik = a.Rig != null ? a.Rig.Ik : null;
             if (ik != null)
             {
-                bool right = !lying && (a.Hands & PlayerStateMsg.HandRight) != 0;
-                bool left = !lying && (a.Hands & PlayerStateMsg.HandLeft) != 0;
+                bool right = !suppressHandsForLie && (a.Hands & PlayerStateMsg.HandRight) != 0;
+                bool left = !suppressHandsForLie && (a.Hands & PlayerStateMsg.HandLeft) != 0;
                 Vector3 rightTarget = a.HandR, leftTarget = a.HandL;
                 bool rightEmote = false, leftEmote = false;
+                bool rightHasWrist = false, leftHasWrist = false;
+                AvatarPoseMath.BoneEuler rightWrist = default, leftWrist = default;
 
                 EmotePose emotePose;
-                if (!lying && _emote != EmoteId.None &&
+                if (!suppressHandsForLie && _emote != EmoteId.None &&
                     EmoteCatalog.Evaluate(_emote, (nowTick - _emoteTick) / 1000f, LookPitch(a), out emotePose))
                 {
-                    if (emotePose.Right) { right = rightEmote = true; rightTarget = emotePose.RightArm; }
-                    if (emotePose.Left) { left = leftEmote = true; leftTarget = emotePose.LeftArm; }
+                    if (emotePose.Right)
+                    {
+                        right = rightEmote = true;
+                        rightTarget = emotePose.RightArm;
+                        rightHasWrist = emotePose.HasRightWrist;
+                        rightWrist = emotePose.RightWrist;
+                    }
+                    if (emotePose.Left)
+                    {
+                        left = leftEmote = true;
+                        leftTarget = emotePose.LeftArm;
+                        leftHasWrist = emotePose.HasLeftWrist;
+                        leftWrist = emotePose.LeftWrist;
+                    }
+                    ik.SetBodyAccent(in emotePose.SpineAdd, in emotePose.HeadAdd, emotePose.ShrugLift);
+                }
+                else
+                {
+                    ik.ClearBodyAccent();
                 }
                 emoteTookHand = rightEmote || leftEmote;
 
-                ik.SetTarget(true, right, rightTarget, rightEmote);
-                ik.SetTarget(false, left, leftTarget, leftEmote);
+                ik.SetTarget(true, right, rightTarget, rightEmote, smooth: rightEmote, rightHasWrist, rightWrist);
+                ik.SetTarget(false, left, leftTarget, leftEmote, smooth: leftEmote, leftHasWrist, leftWrist);
                 if (justActivated) ik.SnapToTargets();
-                ShowCoin(a, ik, rightEmote && _emote == EmoteId.Offer);
+                showOfferCoin = rightEmote && _emote == EmoteId.Offer;
             }
 
             if (a.Rig != null)
             {
+                a.Rig.OwnerAvatar = a;
                 a.Rig.NetId = 0u;
-                a.Rig.BodyEffects = null;
+                a.Rig.BodyEffects = a.BodyEffects;
                 a.Rig.HeadTransform = a.Head;
-                a.Rig.HeadWorldRot = lookWorldRot;
+                a.Rig.HeadWorldRot = effectiveHeadRot;
                 a.Rig.Lying = lying;
                 a.Rig.EmoteActive = emoteTookHand;
+                a.Rig.ShowOfferCoin = showOfferCoin;
+            }
+            else if (a.Coin != null)
+            {
+                ShowCoin(a, null, false);
             }
 
             if (a.Head != null && !a.SkeletalHead && !lying)
             {
-                Quaternion localHead = Quaternion.Inverse(root.rotation) * lookWorldRot;
+                Quaternion localHead = Quaternion.Inverse(root.rotation) * effectiveHeadRot;
                 a.Head.localRotation = localHead;
             }
         }

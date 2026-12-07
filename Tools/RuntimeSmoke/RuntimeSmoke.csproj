@@ -67,6 +67,8 @@
     <Compile Include="..\..\Sync\Players\StepSignal.cs" Link="StepSignal.cs" />
     <Compile Include="..\..\Sync\Players\SplashDetector.cs" Link="SplashDetector.cs" />
     <Compile Include="..\..\Sync\Players\SitGeometry.cs" Link="SitGeometry.cs" />
+    <Compile Include="..\..\Sync\Players\AvatarPoseMath.cs" Link="AvatarPoseMath.cs" />
+    <Compile Include="..\..\Sync\Players\AvatarActionOverlays.cs" Link="AvatarActionOverlays.cs" />
     <Compile Include="..\..\Sync\World\AudioOcclusionMath.cs" Link="AudioOcclusionMath.cs" />
     <Compile Include="..\..\Sync\Items\ItemCatchGeometry.cs" Link="ItemCatchGeometry.cs" />
     <Compile Include="..\..\Sync\Items\ItemStreamPolicy.cs" Link="ItemStreamPolicy.cs" />

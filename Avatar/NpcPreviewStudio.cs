@@ -1,5 +1,5 @@
 using System;
-using System.Collections.Generic;
+using SailwindCoop.Sync;
 using UnityEngine;
 
 namespace SailwindCoop.Avatar
@@ -7,7 +7,7 @@ namespace SailwindCoop.Avatar
     /// <summary>
     /// Isolated offscreen 3D studio for the character editor and catalog preview.
     /// Places a single cloned NPC prefab far below the playable ocean on reserved Layer 30,
-    /// drives procedural idle breathing on captured rest-pose bones, and renders on demand
+    /// drives calibrated Synty locomotion/posture/emote previews, and renders on demand
     /// from LateUpdate into a RenderTexture sized to the UI viewport.
     /// </summary>
     public sealed class NpcPreviewStudio : IDisposable
@@ -16,6 +16,15 @@ namespace SailwindCoop.Avatar
         {
             FullBody = 0,
             HeadAndHat = 1,
+        }
+
+        public enum PreviewMotion
+        {
+            Idle = 0,
+            Walk = 1,
+            Run = 2,
+            Sit = 3,
+            Wave = 4,
         }
 
         public const int PreviewLayer = 30; // Sailwind uses layers 0..27; 28..31 are unused.
@@ -30,12 +39,6 @@ namespace SailwindCoop.Avatar
         private const int MaxHeight = 1600;
         private const int HeightStep = 64;
 
-        private sealed class BoneRestPose
-        {
-            public Transform Bone;
-            public Quaternion LocalRot;
-        }
-
         private readonly Func<bool> _isOwnerVisible;
 
         private GameObject _root;
@@ -44,13 +47,11 @@ namespace SailwindCoop.Avatar
         private RenderTexture _rt;
         private GameObject _model;
 
-        private readonly List<BoneRestPose> _restBones = new List<BoneRestPose>(12);
-        private Transform _spine1;
-        private Transform _spine2;
-        private Transform _neck;
+        private SyntyRigMap _rigMap;
+        private AvatarArmIk _armIk;
+        private AvatarPoseMath.LocomotionState _locoState;
+        private float _lastPreviewTime = -1f;
         private Transform _head;
-        private Transform _shoulderL;
-        private Transform _shoulderR;
         private Transform _footL;
         private Transform _footR;
 
@@ -60,6 +61,7 @@ namespace SailwindCoop.Avatar
         private bool _activeIsLegacy;
         private float _yawDegrees = 14f;
         private FramingMode _framing = FramingMode.FullBody;
+        private PreviewMotion _motion = PreviewMotion.Idle;
         private bool _disposed;
 
         private float _modelHeight = 1.75f;
@@ -81,6 +83,12 @@ namespace SailwindCoop.Avatar
         {
             get => _framing;
             set => _framing = value;
+        }
+
+        public PreviewMotion Motion
+        {
+            get => _motion;
+            set => _motion = value;
         }
 
         public float YawDegrees
@@ -240,10 +248,19 @@ namespace SailwindCoop.Avatar
 
             if (_model != null)
             {
-                if (!_hasRendererBounds && _boundsDirty) MeasureBoundsFromPose();
+                // Measure exact skinned bounds in neutral rest pose before applying turntable yaw or gait,
+                // forcing SkinnedMeshRenderer offscreen bounds evaluation so camera zoom never drifts or pops.
+                if (_boundsDirty)
+                {
+                    if (_turntable != null) _turntable.localRotation = Quaternion.identity;
+                    RestoreRestPose();
+                    MeasureBoundsFromRenderers();
+                    if (!_hasRendererBounds) MeasureBoundsFromPose();
+                }
+
                 if (_turntable != null)
                     _turntable.localRotation = Quaternion.Euler(0f, _yawDegrees, 0f);
-                ApplyIdlePose(unscaledTime);
+                ApplyPreviewPose(unscaledTime);
             }
 
             UpdateCameraFraming();
@@ -257,16 +274,6 @@ namespace SailwindCoop.Avatar
             finally
             {
                 RenderSettings.fog = prevFog;
-            }
-
-            // Capture exact skinned bounds in neutral facing pose so turntable angle never shifts camera zoom.
-            if (_model != null && _boundsDirty)
-            {
-                if (_turntable != null) _turntable.localRotation = Quaternion.identity;
-                RestoreRestPose();
-                MeasureBoundsFromRenderers();
-                if (_turntable != null) _turntable.localRotation = Quaternion.Euler(0f, _yawDegrees, 0f);
-                ApplyIdlePose(unscaledTime);
             }
         }
 
@@ -405,83 +412,112 @@ namespace SailwindCoop.Avatar
         private void CacheIdleBones(Transform modelRoot)
         {
             ClearBoneCache();
-            _spine1 = FindChildRecursive(modelRoot, "Spine_01");
-            _spine2 = FindChildRecursive(modelRoot, "Spine_02");
-            _neck = FindChildRecursive(modelRoot, "Neck");
-            _head = FindChildRecursive(modelRoot, "Head");
-            _shoulderL = FindChildRecursive(modelRoot, "Shoulder_L");
-            _shoulderR = FindChildRecursive(modelRoot, "Shoulder_R");
-            _footL = FindChildRecursive(modelRoot, "Foot_L");
-            _footR = FindChildRecursive(modelRoot, "Foot_R");
-
-            RegisterRestBone(_spine1);
-            RegisterRestBone(_spine2);
-            RegisterRestBone(_neck);
-            RegisterRestBone(_head);
-            RegisterRestBone(_shoulderL);
-            RegisterRestBone(_shoulderR);
+            _rigMap = SyntyRigMap.Capture(modelRoot);
+            _armIk = AvatarArmIk.TryCreate(_turntable != null ? _turntable : modelRoot, modelRoot);
+            _locoState = default;
+            _lastPreviewTime = -1f;
+            _head = _rigMap != null && _rigMap.Head.Valid ? _rigMap.Head.Transform : FindChildRecursive(modelRoot, "Head");
+            _footL = _rigMap != null && _rigMap.FootL.Valid ? _rigMap.FootL.Transform : FindChildRecursive(modelRoot, "Foot_L");
+            _footR = _rigMap != null && _rigMap.FootR.Valid ? _rigMap.FootR.Transform : FindChildRecursive(modelRoot, "Foot_R");
         }
 
         private void ClearBoneCache()
         {
-            _restBones.Clear();
-            _spine1 = _spine2 = _neck = _head = _shoulderL = _shoulderR = _footL = _footR = null;
-        }
-
-        private void RegisterRestBone(Transform bone)
-        {
-            if (bone == null) return;
-            _restBones.Add(new BoneRestPose { Bone = bone, LocalRot = bone.localRotation });
+            _rigMap = null;
+            _armIk = null;
+            _locoState = default;
+            _lastPreviewTime = -1f;
+            _head = _footL = _footR = null;
         }
 
         private void RestoreRestPose()
         {
-            for (int i = 0; i < _restBones.Count; i++)
-            {
-                BoneRestPose b = _restBones[i];
-                if (b.Bone != null) b.Bone.localRotation = b.LocalRot;
-            }
+            _rigMap?.ResetAll();
+            if (_model != null)
+                _model.transform.localPosition = new Vector3(0f, _groundOffsetY, 0f);
         }
 
-        private void ApplyIdlePose(float unscaledTime)
+        private void ApplyPreviewPose(float unscaledTime)
         {
-            RestoreRestPose();
-            if (_model == null) return;
+            if (_model == null || _rigMap == null) return;
 
-            Transform m = _model.transform;
-            float breathe = Mathf.Sin(unscaledTime * (2f * Mathf.PI * 0.24f));
-            float sway = Mathf.Sin(unscaledTime * 0.65f);
-            float look = Mathf.Sin(unscaledTime * 0.43f);
+            float dt;
+            if (_lastPreviewTime < 0f || unscaledTime < _lastPreviewTime)
+            {
+                dt = 1f / 60f;
+                _lastPreviewTime = unscaledTime;
+            }
+            else
+            {
+                float rawDt = unscaledTime - _lastPreviewTime;
+                if (rawDt > 1e-5f)
+                {
+                    dt = Mathf.Clamp(rawDt, 0f, 0.08f);
+                    _lastPreviewTime = unscaledTime;
+                }
+                else
+                {
+                    dt = 0f;
+                }
+            }
 
-            if (_spine1 != null)
+            float fwdMps = _motion == PreviewMotion.Walk ? 2.05f
+                         : _motion == PreviewMotion.Run ? 4.45f
+                         : 0f;
+            bool sit = _motion == PreviewMotion.Sit;
+            bool idleLook = _motion == PreviewMotion.Idle;
+
+            var inp = new AvatarPoseMath.LocomotionInputs
             {
-                _spine1.Rotate(m.right, 1.3f * breathe, Space.World);
-                _spine1.Rotate(m.up, 1.8f * sway, Space.World);
-            }
-            if (_spine2 != null)
+                ForwardMps = fwdMps,
+                StrafeMps = 0f,
+                VerticalMps = 0f,
+                TurnNorm = 0f,
+                LookPitchDeg = idleLook ? 1.4f * Mathf.Sin(unscaledTime * 0.55f) : 0f,
+                LookYawDeg = idleLook ? 3.4f * Mathf.Sin(unscaledTime * 0.43f) : 0f,
+                TargetSit = sit ? 1f : 0f,
+                TargetSitLedge = sit ? 1f : 0f,
+                Grounded = true,
+                HipHeightM = _rigMap.HipHeightAboveSolesM,
+                ThighLenM = _rigMap.ThighLengthM,
+                ShinLenM = _rigMap.ShinLengthM,
+                TimeSec = unscaledTime,
+                PhaseOffset = 0f,
+            };
+
+            AvatarPoseMath.FullBodyPose pose = AvatarPoseMath.Evaluate(ref _locoState, in inp, dt, dt);
+            _rigMap.ApplyPose(in pose);
+
+            // When seated in FullBody framing, soften vertical drop so the figure stays centered in the viewport
+            float rootYScale = (_framing == FramingMode.FullBody && _locoState.Sit > 0.01f) ? 0.42f : 1f;
+            _model.transform.localPosition = new Vector3(
+                pose.RootOffset.X,
+                _groundOffsetY + pose.RootOffset.Y * rootYScale,
+                pose.RootOffset.Z);
+
+            if (_armIk != null)
             {
-                _spine2.Rotate(m.right, 1.0f * breathe, Space.World);
+                if (_motion == PreviewMotion.Wave &&
+                    EmoteCatalog.Evaluate(EmoteId.Wave, unscaledTime % 2.65f, 0f, out EmotePose ep))
+                {
+                    _armIk.SetBodyAccent(in ep.SpineAdd, in ep.HeadAdd, ep.ShrugLift);
+                    _armIk.SetTarget(true, ep.Right, ep.RightArm, relative: true, smooth: true, ep.HasRightWrist, ep.RightWrist);
+                    _armIk.SetTarget(false, false, Vector3.zero);
+                }
+                else
+                {
+                    _armIk.ClearBodyAccent();
+                    _armIk.SetTarget(true, false, Vector3.zero);
+                    _armIk.SetTarget(false, false, Vector3.zero);
+                }
+                _armIk.Solve(dt);
             }
-            if (_neck != null)
-            {
-                _neck.Rotate(m.up, -1.0f * sway, Space.World);
-            }
-            if (_head != null)
-            {
-                _head.Rotate(m.up, 3.2f * look - 0.8f * sway, Space.World);
-                _head.Rotate(m.right, 1.1f * Mathf.Sin(unscaledTime * 0.55f), Space.World);
-            }
-            if (_shoulderL != null)
-                _shoulderL.Rotate(m.forward, 1.1f * breathe, Space.World);
-            if (_shoulderR != null)
-                _shoulderR.Rotate(m.forward, -1.1f * breathe, Space.World);
         }
 
         private void MeasureBoundsFromPose()
         {
             if (_model == null || _root == null) return;
 
-            // Estimate immediately from skeleton transforms so frame 0 framing never jumps.
             if (_head != null && (_footL != null || _footR != null))
             {
                 float footWorldY = _footL != null && _footR != null
@@ -523,7 +559,23 @@ namespace SailwindCoop.Avatar
             {
                 Renderer r = rends[i];
                 if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
-                Bounds b = r.bounds;
+                var smr = r as SkinnedMeshRenderer;
+                bool prevOffscreen = false;
+                if (smr != null)
+                {
+                    prevOffscreen = smr.updateWhenOffscreen;
+                    if (!prevOffscreen) smr.updateWhenOffscreen = true;
+                }
+                Bounds b;
+                try
+                {
+                    b = r.bounds;
+                }
+                finally
+                {
+                    if (smr != null && !prevOffscreen)
+                        smr.updateWhenOffscreen = false;
+                }
                 if (b.size.sqrMagnitude < 0.0001f || b.size.y > 10f) continue;
                 if (!has) { wb = b; has = true; }
                 else wb.Encapsulate(b);

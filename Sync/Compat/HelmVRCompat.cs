@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Linq.Expressions;
 using System.Reflection;
 using BepInEx.Bootstrap;
 using HarmonyLib;
@@ -14,6 +15,11 @@ namespace SailwindCoop.Sync
         private static IDictionary _rotaryGrabs;
         private static PropertyInfo _rigInstance, _vrActive, _interactor;
         private static FieldInfo _left, _right, _pointer;
+        private static Func<object> _rigInstanceGetter;
+        private static Func<object, bool> _vrActiveGetter;
+        private static Func<object, object> _interactorGetter;
+        private static Func<object, GoPointer> _leftPointerGetter;
+        private static Func<object, GoPointer> _rightPointerGetter;
         private static bool _ready;
 
         internal static void Install(Harmony harmony)
@@ -49,13 +55,100 @@ namespace SailwindCoop.Sync
             var beltActivate = AccessTools.Method(typeof(GPButtonInventorySlot), "OnActivate", pointerArgs);
             if (beltActivate != null)
                 harmony.Patch(beltActivate, prefix: Callback(nameof(AllowCrateWithdrawal), Priority.First));
+            BuildFastAccessors(rig, interactor, hand);
             _ready = true;
+        }
+
+        private static void BuildFastAccessors(Type rigType, Type interactorType, Type handType)
+        {
+            try
+            {
+                _rigInstanceGetter = Expression.Lambda<Func<object>>(
+                    Expression.Convert(Expression.Property(null, _rigInstance), typeof(object))).Compile();
+
+                ParameterExpression rigParam = Expression.Parameter(typeof(object), "rig");
+                UnaryExpression typedRig = Expression.Convert(rigParam, rigType);
+                _vrActiveGetter = Expression.Lambda<Func<object, bool>>(
+                    Expression.Property(typedRig, _vrActive), rigParam).Compile();
+                _interactorGetter = Expression.Lambda<Func<object, object>>(
+                    Expression.Convert(Expression.Property(typedRig, _interactor), typeof(object)), rigParam).Compile();
+
+                ParameterExpression interParam = Expression.Parameter(typeof(object), "inter");
+                UnaryExpression typedInter = Expression.Convert(interParam, interactorType);
+                MemberExpression leftSlot = Expression.Field(typedInter, _left);
+                MemberExpression rightSlot = Expression.Field(typedInter, _right);
+                _leftPointerGetter = Expression.Lambda<Func<object, GoPointer>>(
+                    Expression.Condition(
+                        Expression.Equal(Expression.Convert(leftSlot, typeof(object)), Expression.Constant(null)),
+                        Expression.Constant(null, typeof(GoPointer)),
+                        Expression.Field(Expression.Convert(leftSlot, handType), _pointer)),
+                    interParam).Compile();
+                _rightPointerGetter = Expression.Lambda<Func<object, GoPointer>>(
+                    Expression.Condition(
+                        Expression.Equal(Expression.Convert(rightSlot, typeof(object)), Expression.Constant(null)),
+                        Expression.Constant(null, typeof(GoPointer)),
+                        Expression.Field(Expression.Convert(rightSlot, handType), _pointer)),
+                    interParam).Compile();
+            }
+            catch
+            {
+                _rigInstanceGetter = null;
+                _vrActiveGetter = null;
+                _interactorGetter = null;
+                _leftPointerGetter = null;
+                _rightPointerGetter = null;
+            }
         }
 
         private static HarmonyMethod Callback(string name, int priority = Priority.Normal) =>
             new HarmonyMethod(typeof(HelmVRCompat), name) { priority = priority };
 
         internal static bool IsGrabbed(GoPointerButton button) => _ready && button != null && _rotaryGrabs.Contains(button);
+
+        internal static bool IsVrActive
+        {
+            get
+            {
+                if (!_ready) return false;
+                try
+                {
+                    object rig = _rigInstanceGetter != null ? _rigInstanceGetter() : _rigInstance.GetValue(null, null);
+                    if (!(rig is UnityEngine.Object instance) || instance == null) return false;
+                    return _vrActiveGetter != null ? _vrActiveGetter(rig) : (_vrActive.GetValue(rig, null) is true);
+                }
+                catch (Exception e)
+                {
+                    Report(e);
+                    return false;
+                }
+            }
+        }
+
+        internal static GoPointerButton FirstGrabbedControl()
+        {
+            if (!_ready || _rotaryGrabs == null || _rotaryGrabs.Count == 0) return null;
+            try
+            {
+                IDictionaryEnumerator enumerator = _rotaryGrabs.GetEnumerator();
+                try
+                {
+                    while (enumerator.MoveNext())
+                    {
+                        if (enumerator.Key is GoPointerButton button && button != null)
+                            return button;
+                    }
+                }
+                finally
+                {
+                    (enumerator as IDisposable)?.Dispose();
+                }
+            }
+            catch (Exception e)
+            {
+                Report(e);
+            }
+            return null;
+        }
 
         internal static GoPointer HoldingPointer()
         {
@@ -72,17 +165,48 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal static GoPointer InteractingPointer(Func<GoPointer, bool> hasActiveButton)
+        {
+            try
+            {
+                if (!TryGetHands(out var left, out var right)) return null;
+                if (right != null && right.GetHeldItem() != null) return right;
+                if (left != null && left.GetHeldItem() != null) return left;
+                if (hasActiveButton != null)
+                {
+                    if (right != null && hasActiveButton(right)) return right;
+                    if (left != null && hasActiveButton(left)) return left;
+                }
+                return null;
+            }
+            catch (Exception e)
+            {
+                Report(e);
+                return null;
+            }
+        }
+
         internal static bool TryGetHands(out GoPointer left, out GoPointer right)
         {
             left = right = null;
             if (!_ready) return false;
-            object rig = _rigInstance.GetValue(null, null);
-            if (!(rig is UnityEngine.Object instance) || instance == null || !(_vrActive.GetValue(rig, null) is true)) return false;
-            object interactor = _interactor.GetValue(rig, null);
+            object rig = _rigInstanceGetter != null ? _rigInstanceGetter() : _rigInstance.GetValue(null, null);
+            if (!(rig is UnityEngine.Object instance) || instance == null) return false;
+            bool vrOn = _vrActiveGetter != null ? _vrActiveGetter(rig) : (_vrActive.GetValue(rig, null) is true);
+            if (!vrOn) return false;
+            object interactor = _interactorGetter != null ? _interactorGetter(rig) : _interactor.GetValue(rig, null);
             if (interactor == null) return false;
-            object leftHand = _left.GetValue(interactor), rightHand = _right.GetValue(interactor);
-            if (leftHand != null) left = _pointer.GetValue(leftHand) as GoPointer;
-            if (rightHand != null) right = _pointer.GetValue(rightHand) as GoPointer;
+            if (_leftPointerGetter != null && _rightPointerGetter != null)
+            {
+                left = _leftPointerGetter(interactor);
+                right = _rightPointerGetter(interactor);
+            }
+            else
+            {
+                object leftHand = _left.GetValue(interactor), rightHand = _right.GetValue(interactor);
+                if (leftHand != null) left = _pointer.GetValue(leftHand) as GoPointer;
+                if (rightHand != null) right = _pointer.GetValue(rightHand) as GoPointer;
+            }
             return true;
         }
 

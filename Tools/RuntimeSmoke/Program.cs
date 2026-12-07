@@ -1411,6 +1411,7 @@ internal static class Program
             });
             SocialAndConnectTests.Run(Test, Assert, dir);
             SailwindCoop.RuntimeSmoke.AvatarAppearanceTests.Run(Test, Assert, dir);
+            SailwindCoop.RuntimeSmoke.AvatarAnimationTests.Run(Test, Assert);
             SailwindCoop.RuntimeSmoke.VoiceChatTests.Run(Test, Assert, dir);
             Test("compiled plugin DLL is up to date with project sources", VerifyPluginFreshness);
             Test("installed game contains all hot-path reflected fields and methods", VerifyGameReflectionTargets);

@@ -1,0 +1,344 @@
+using System;
+using SailwindCoop.Sync;
+
+namespace SailwindCoop.RuntimeSmoke
+{
+    internal static class AvatarAnimationTests
+    {
+        public static void Run(Action<string, Action> test, Action<bool, string> assert)
+        {
+            test("AvatarPoseMath.ExtractPlanarVelocity recovers 360-degree forward/back/strafe and guards unlatched world-frame boat drift", () =>
+            {
+                AvatarPoseMath.ExtractPlanarVelocity(true, 2.5f, 0f, -2.5f, isBoatFrame: true, out float backFwd, out float backStr);
+                assert(Math.Abs(backFwd - (-2.5f)) < 1e-4f && Math.Abs(backStr) < 1e-4f, "backward walk velocity not recovered");
+
+                AvatarPoseMath.ExtractPlanarVelocity(true, 2.0f, 1.6f, 1.2f, isBoatFrame: true, out float diagFwd, out float diagStr);
+                assert(Math.Abs(diagFwd - 1.2f) < 1e-3f && Math.Abs(diagStr - 1.6f) < 1e-3f, "diagonal strafe velocity distorted");
+
+                // Unlatched world-frame fallback on a fast boat (planar Vel = 9 m/s, deck MoveSpeed = 1.5 m/s) -> safe pure forward
+                AvatarPoseMath.ExtractPlanarVelocity(true, 1.5f, 8.0f, 4.0f, isBoatFrame: false, out float safeFwd, out float safeStr);
+                assert(Math.Abs(safeFwd - 1.5f) < 1e-4f && Math.Abs(safeStr) < 1e-4f,
+                    "unlatched world-frame ship drift leaked into strafe direction");
+            });
+
+            test("AvatarPoseMath gait transitions cleanly across idle, walk, run, backward, strafe, and turn-in-place", () =>
+            {
+                var state = default(AvatarPoseMath.LocomotionState);
+                var inp = new AvatarPoseMath.LocomotionInputs
+                {
+                    Grounded = true,
+                    HipHeightM = 0.92f,
+                    ThighLenM = 0.42f,
+                    ShinLenM = 0.42f,
+                };
+
+                // Idle breathing pitches spine sagittally without NaNs
+                var idle = AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
+                AssertFinitePose(in idle, assert, "idle");
+
+                // Walk forward -> triggers both left and right footstep contacts
+                inp.ForwardMps = 2.0f;
+                int leftSteps = 0, rightSteps = 0;
+                AvatarPoseMath.FullBodyPose walkPeak = default;
+                float maxWalkElbow = 0f;
+                for (int i = 0; i < 120; i++)
+                {
+                    inp.TimeSec += 1f / 60f;
+                    walkPeak = AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
+                    AssertFinitePose(in walkPeak, assert, "walk");
+                    if (state.SteppedLeft) leftSteps++;
+                    if (state.SteppedRight) rightSteps++;
+                    maxWalkElbow = Math.Max(maxWalkElbow, Math.Abs(walkPeak.ForearmL.Pitch));
+                }
+                assert(leftSteps >= 2 && rightSteps >= 2, $"expected alternating footstep triggers during walk (L={leftSteps}, R={rightSteps})");
+
+                // Sprint run -> higher forward spine lean & stronger pumped elbow flexion than walk
+                inp.ForwardMps = 4.8f;
+                float maxRunElbow = 0f;
+                float avgRunSpinePitch = 0f;
+                for (int i = 0; i < 90; i++)
+                {
+                    inp.TimeSec += 1f / 60f;
+                    var runPose = AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
+                    AssertFinitePose(in runPose, assert, "run");
+                    maxRunElbow = Math.Max(maxRunElbow, Math.Abs(runPose.ForearmL.Pitch));
+                    if (i >= 30) avgRunSpinePitch += (runPose.Spine1.Pitch + runPose.Spine2.Pitch);
+                }
+                avgRunSpinePitch /= 60f;
+                assert(maxRunElbow > maxWalkElbow + 25f, $"run elbow flexion ({maxRunElbow:F1}) should exceed walk ({maxWalkElbow:F1})");
+                assert(avgRunSpinePitch > 6.5f, $"run should lean torso forward ({avgRunSpinePitch:F1} deg)");
+
+                // Backward walk reverses phase progression cleanly
+                inp.ForwardMps = -1.8f;
+                inp.StrafeMps = 0f;
+                for (int i = 0; i < 30; i++) AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
+                float phaseBefore = state.Phase;
+                AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
+                float backwardDelta = AvatarPoseMath.RepeatTwoPi(phaseBefore - state.Phase);
+                assert(backwardDelta > 0.01f && backwardDelta < 0.5f, "backward walk did not reverse gait phase");
+
+                // Diagonal right strafe twists pelvis right (+Yaw) while counter-twisting spine left (-Yaw)
+                inp.ForwardMps = 1.2f;
+                inp.StrafeMps = 1.8f;
+                float sumHipYaw = 0f, sumSpineCounter = 0f;
+                for (int i = 0; i < 90; i++)
+                {
+                    inp.TimeSec += 1f / 60f;
+                    var strPose = AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
+                    if (i >= 30)
+                    {
+                        sumHipYaw += strPose.Hips.Yaw;
+                        sumSpineCounter += (strPose.Spine1.Yaw + strPose.Spine2.Yaw);
+                    }
+                }
+                assert(sumHipYaw / 60f > 10f && sumSpineCounter / 60f < -8f,
+                    "diagonal strafe did not twist pelvis with counter-rotated chest");
+
+                // Stationary turn-in-place produces alternating foot shuffle lift
+                inp.ForwardMps = 0f;
+                inp.StrafeMps = 0f;
+                inp.TurnNorm = 0.75f;
+                float maxShuffleKnee = 0f;
+                for (int i = 0; i < 90; i++)
+                {
+                    inp.TimeSec += 1f / 60f;
+                    var turnPose = AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
+                    if (i >= 30) maxShuffleKnee = Math.Max(maxShuffleKnee, turnPose.ShinL.Pitch);
+                }
+                assert(maxShuffleKnee > 8f, $"turn-in-place did not lift feet ({maxShuffleKnee:F1} deg)");
+
+                // Paused game (dt = 0, poseDt = 0) freezes gait phase and never triggers footsteps
+                inp.ForwardMps = 2.4f;
+                inp.TurnNorm = 0f;
+                AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
+                float pausedPhase = state.Phase;
+                for (int i = 0; i < 120; i++)
+                {
+                    var pausedPose = AvatarPoseMath.Evaluate(ref state, in inp, 0f, 0f);
+                    AssertFinitePose(in pausedPose, assert, "paused");
+                    assert(!state.SteppedLeft && !state.SteppedRight, "paused frame triggered a footstep");
+                }
+                assert(Math.Abs(state.Phase - pausedPhase) < 1e-6f, "paused frame drifted gait phase");
+                float twoPi = (float)(Math.PI * 2.0);
+                assert(AvatarPoseMath.RepeatTwoPi(-1e-8f) < twoPi && AvatarPoseMath.RepeatTwoPi(-1e-8f) == 0f,
+                    "RepeatTwoPi(-1e-8f) must wrap into [0, TwoPi) without returning TwoPi");
+            });
+
+            test("AvatarPoseMath crouch keeps soles flat on deck and sit/lean/lie/knockdown produce valid postures", () =>
+            {
+                var state = default(AvatarPoseMath.LocomotionState);
+                var inp = new AvatarPoseMath.LocomotionInputs
+                {
+                    Grounded = true,
+                    TargetCrouch = 1f,
+                    HipHeightM = 0.92f,
+                    ThighLenM = 0.42f,
+                    ShinLenM = 0.42f,
+                };
+                state.Snap(in inp);
+                var crouch = AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
+                float netFootWorldPitchL = crouch.ThighL.Pitch + crouch.ShinL.Pitch + crouch.FootL.Pitch;
+                float netFootWorldPitchR = crouch.ThighR.Pitch + crouch.ShinR.Pitch + crouch.FootR.Pitch;
+                assert(Math.Abs(netFootWorldPitchL) < 0.5f && Math.Abs(netFootWorldPitchR) < 0.5f,
+                    $"crouched soles should stay parallel to deck (net pitch L={netFootWorldPitchL:F2}, R={netFootWorldPitchR:F2})");
+                assert(crouch.RootOffset.Y < -0.30f && crouch.RootOffset.Y > -0.45f,
+                    $"unexpected crouch drop {crouch.RootOffset.Y:F3} m");
+
+                // Sit drop matches SitGeometry.ComputeSitDrop
+                inp.TargetCrouch = 0f;
+                inp.TargetSit = 1f;
+                inp.TargetSitLedge = 1f;
+                state.Snap(in inp);
+                var sitLedge = AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
+                float expectedDrop = SitGeometry.ComputeSitDrop(0.92f);
+                assert(Math.Abs(sitLedge.RootOffset.Y - (-expectedDrop)) < 0.02f,
+                    $"seated root drop {sitLedge.RootOffset.Y:F3} did not match SitGeometry {-expectedDrop:F3}");
+
+                // StepSignal knockdown code preserves Ground() == StepGround.None for wire backwards compatibility
+                byte kdBits = StepSignal.PackKnockdown(inWater: false);
+                assert(StepSignal.IsKnockedDown(kdBits), "PackKnockdown should decode as knocked down");
+                assert(StepSignal.Ground(kdBits) == StepGround.None, "PackKnockdown must decode as StepGround.None for step audio & old peers");
+
+                inp.Lying = true;
+                inp.KnockedDown = false;
+                var bedPose = AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
+                inp.KnockedDown = true;
+                var kdPose = AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
+                assert(Math.Abs(kdPose.UpperArmR.Roll) > Math.Abs(bedPose.UpperArmR.Roll) + 25f,
+                    "knockdown pose should sprawl arms wider than peaceful bed sleep");
+
+                // Smooth wake-up blend (Lying=false, LyingBlend=0.5) interpolates between lying and standing
+                inp.Lying = false;
+                inp.TargetSit = 0f;
+                inp.TargetSitLedge = 0f;
+                inp.LyingBlend = 0.5f;
+                state.Snap(in inp);
+                var halfWake = AvatarPoseMath.Evaluate(ref state, in inp, 1f / 60f, 1f / 60f);
+                AssertFinitePose(in halfWake, assert, "halfWake");
+                assert(Math.Abs(halfWake.UpperArmR.Roll) > 10f && Math.Abs(halfWake.UpperArmR.Roll) < Math.Abs(kdPose.UpperArmR.Roll) - 5f,
+                    "LyingBlend=0.5 should smoothly blend limbs between lying and standing");
+            });
+
+            test("AvatarPoseMath swimming, airborne jump, landing spring, and sea-legs counter-lean behave physically", () =>
+            {
+                // Deep-water treading vs active swimming + dive pitch
+                var swimState = default(AvatarPoseMath.LocomotionState);
+                var swimInp = new AvatarPoseMath.LocomotionInputs
+                {
+                    InWater = true,
+                    Grounded = false,
+                    ForwardMps = 0f,
+                };
+                swimState.Snap(in swimInp);
+                var tread = AvatarPoseMath.Evaluate(ref swimState, in swimInp, 1f / 60f, 1f / 60f);
+                assert(tread.BodyPitchDeg >= 8f && tread.BodyPitchDeg <= 20f, $"unexpected tread body pitch {tread.BodyPitchDeg:F1}");
+
+                swimInp.ForwardMps = 2.0f;
+                swimState.Snap(in swimInp);
+                var swimSurface = AvatarPoseMath.Evaluate(ref swimState, in swimInp, 1f / 60f, 1f / 60f);
+                assert(swimSurface.BodyPitchDeg > 55f, $"active swimming should pitch horizontally ({swimSurface.BodyPitchDeg:F1})");
+                assert(swimSurface.Neck.Pitch + swimSurface.Head.Pitch < -40f, "swimmer head should counter-pitch up to see ahead");
+
+                swimInp.LookPitchDeg = -35f; // diving downward
+                swimState.Snap(in swimInp);
+                var swimDive = AvatarPoseMath.Evaluate(ref swimState, in swimInp, 1f / 60f, 1f / 60f);
+                assert(swimDive.BodyPitchDeg > swimSurface.BodyPitchDeg + 8f, "diving downward should steepen forward swim pitch");
+
+                // Backward swimming stays upright rather than pitching face-down forward
+                swimInp.ForwardMps = -1.6f;
+                swimInp.LookPitchDeg = 0f;
+                swimState.Snap(in swimInp);
+                var swimBack = AvatarPoseMath.Evaluate(ref swimState, in swimInp, 1f / 60f, 1f / 60f);
+                assert(swimBack.BodyPitchDeg < 20f, $"backward swim should stay upright, got pitch={swimBack.BodyPitchDeg:F1}");
+
+                // Airborne jump -> touchdown landing spring compression -> critically damped return to 0
+                var jumpState = default(AvatarPoseMath.LocomotionState);
+                var jumpInp = new AvatarPoseMath.LocomotionInputs { Grounded = true };
+                jumpState.Snap(in jumpInp);
+
+                jumpInp.Grounded = false;
+                jumpInp.VerticalMps = -2.8f;
+                for (int i = 0; i < 15; i++)
+                    AvatarPoseMath.Evaluate(ref jumpState, in jumpInp, 1f / 60f, 1f / 60f);
+                assert(jumpState.AirBlend > 0.6f, "airborne pose did not engage during fall");
+
+                jumpInp.Grounded = true;
+                jumpInp.VerticalMps = 0f;
+                float peakDrop = 0f;
+                for (int i = 0; i < 40; i++)
+                {
+                    var landPose = AvatarPoseMath.Evaluate(ref jumpState, in jumpInp, 1f / 60f, 1f / 60f);
+                    AssertFinitePose(in landPose, assert, "landing");
+                    if (i == 0)
+                        assert(!jumpState.SteppedLeft && !jumpState.SteppedRight,
+                            "landing touchdown must not synthesize phase step on top of StepCadence landing");
+                    peakDrop = Math.Max(peakDrop, jumpState.LandingPos);
+                }
+                assert(peakDrop > 0.025f && peakDrop <= 0.16f, $"landing spring did not compress on impact (peak={peakDrop:F3} m)");
+                assert(jumpState.LandingPos < 0.002f, $"landing spring did not settle cleanly ({jumpState.LandingPos:F4} m)");
+
+                // Snap resets LastAirVertMps so stale pre-reactivation fall velocity never leaks into a small hop
+                jumpState.LastAirVertMps = -5.5f;
+                jumpState.Snap(in jumpInp);
+                assert(jumpState.LastAirVertMps == 0f, "LocomotionState.Snap must reset LastAirVertMps");
+
+                // Sea-legs: positive deck roll produces negative spine counter-roll
+                var seaState = default(AvatarPoseMath.LocomotionState);
+                var seaInp = new AvatarPoseMath.LocomotionInputs { Grounded = true, DeckRollDeg = 14f, DeckPitchDeg = 10f };
+                seaState.Snap(in seaInp);
+                var seaPose = AvatarPoseMath.Evaluate(ref seaState, in seaInp, 1f / 60f, 1f / 60f);
+                assert(seaPose.Spine1.Roll + seaPose.Spine2.Roll < -3.0f, "sea-legs did not counter-lean against deck roll");
+                assert(seaPose.Spine1.Pitch + seaPose.Spine2.Pitch < -2.0f, "sea-legs did not counter-lean against deck pitch");
+            });
+
+            test("AvatarPoseMath.ComputeWheelRimGrips is C0-continuous, symmetric at neutral 0 deg, periodic mod 3960 deg, and never drops both hands", () =>
+            {
+                AvatarPoseMath.ComputeWheelRimGrips(0f, out float r0, out float l0, out float rLift0, out float lLift0);
+                assert(rLift0 == 0f && lLift0 == 0f, $"both hands should grip rim firmly at neutral 0 deg (rLift={rLift0}, lLift={lLift0})");
+                assert(Math.Abs(r0 + l0) < 0.01f && r0 > 45f && r0 < 65f, $"expected symmetric 10-and-2 grip at 0 deg (R={r0:F1}, L={l0:F1})");
+
+                for (float sample = -180f; sample <= 180f; sample += 17.5f)
+                {
+                    AvatarPoseMath.ComputeWheelRimGrips(sample, out float ra, out float la, out float rla, out float lla);
+                    AvatarPoseMath.ComputeWheelRimGrips(sample + 3960f, out float rb, out float lb, out float rlb, out float llb);
+                    assert(Math.Abs(ra - rb) < 1e-3f && Math.Abs(la - lb) < 1e-3f &&
+                           Math.Abs(rla - rlb) < 1e-4f && Math.Abs(lla - llb) < 1e-4f,
+                        $"3960-deg LCM wheel wrap seam mismatch at {sample} deg");
+                }
+
+                AvatarPoseMath.ComputeWheelRimGrips(-720f, out float prevR, out float prevL, out _, out _);
+                for (float deg = -719.5f; deg <= 720f; deg += 0.5f)
+                {
+                    AvatarPoseMath.ComputeWheelRimGrips(deg, out float r, out float l, out float rLift, out float lLift);
+                    assert(Math.Abs(r - prevR) < 2.6f, $"right wheel hand jumped discontinuously at {deg} deg ({prevR:F1} -> {r:F1})");
+                    assert(Math.Abs(l - prevL) < 2.6f, $"left wheel hand jumped discontinuously at {deg} deg ({prevL:F1} -> {l:F1})");
+                    assert(r > l + 35f, $"helmsman hands crossed over at {deg} deg (R={r:F1}, L={l:F1})");
+                    assert(!(rLift > 0.01f && lLift > 0.01f), $"both hands released the steering wheel simultaneously at {deg} deg");
+                    prevR = r;
+                    prevL = l;
+                }
+
+                // Adaptive arm pole stays finite and shifts forward/upward on overhead reaches
+                var lowPole = AvatarPoseMath.ComputeAdaptiveArmPole(1f, 0.1f, -0.8f, 0.4f);
+                var highPole = AvatarPoseMath.ComputeAdaptiveArmPole(1f, 0.1f, 0.9f, 0.2f);
+                assert(highPole.Z > lowPole.Z + 0.4f && highPole.Y > lowPole.Y + 0.4f,
+                    "adaptive arm pole did not shift forward/upward for overhead target");
+            });
+
+            test("AvatarActionOverlays drives one-shots, sustained eating/pipe/reel loops, and alternating rigging climb steps", () =>
+            {
+                var ov = new AvatarActionOverlays();
+
+                ov.Notify(AvatarActionOverlays.KindDrink, 0, 0, 10.0f);
+                assert(ov.Evaluate(10.5f, 0f, 0f, lying: false, emoteActive: false, out var drink) &&
+                       drink.Active && drink.RightHand && drink.OverridesHeldItem && drink.HasRightWrist && drink.HeadAdd.Pitch < -8f,
+                    "Drink overlay did not raise right hand to mouth with OverridesHeldItem and tilt head back");
+                assert(!ov.Evaluate(10.5f, 0f, 0f, lying: true, emoteActive: false, out _),
+                    "Overlays must stay off while lying");
+                assert(!ov.Evaluate(12.0f, 0f, 0f, lying: false, emoteActive: false, out _),
+                    "Drink one-shot did not expire after duration");
+
+                // Pipe inhale loop cancelled immediately by PipeExhale one-shot
+                ov.Notify(AvatarActionOverlays.KindPipeInhale, 1, 0, 20.0f);
+                assert(ov.Evaluate(21.0f, 0f, 0f, false, false, out var inhale) && inhale.RightHand, "PipeInhale loop not active");
+                ov.Notify(AvatarActionOverlays.KindPipeExhale, 0, 30, 21.2f);
+                assert(ov.Evaluate(21.5f, 0f, 0f, false, false, out var exhale) && exhale.HeadAdd.Pitch < -2f, "PipeExhale did not replace inhale");
+                assert(!ov.Evaluate(24.0f, 0f, 0f, false, false, out _), "PipeInhale remained stuck after PipeExhale finished");
+
+                // Rigging climb alternates leading knee lift on consecutive steps
+                ov.Notify(AvatarActionOverlays.KindRiggingClimb, 0, 0, 30.0f);
+                assert(ov.Evaluate(30.34f, 0f, 0f, false, false, out var climb1) && climb1.HasClimbLegs, "first climb step missing");
+                ov.Notify(AvatarActionOverlays.KindRiggingClimb, 0, 0, 31.0f);
+                assert(ov.Evaluate(31.34f, 0f, 0f, false, false, out var climb2) && climb2.HasClimbLegs, "second climb step missing");
+                assert((climb1.ShinLAdd.Pitch > 10f) != (climb2.ShinLAdd.Pitch > 10f),
+                    "consecutive RiggingClimb events did not alternate left/right leg lift");
+
+                // BroomSweep adds torso/head sway while leaving both hands anchored to the 3D broom shaft
+                ov.Notify(AvatarActionOverlays.KindBroomSweep, 0, 0, 40.0f);
+                assert(ov.Evaluate(40.2f, 0f, 0f, false, false, out var sweep) &&
+                       sweep.Active && !sweep.LeftHand && !sweep.RightHand && Math.Abs(sweep.SpineAdd.Yaw) > 2f,
+                    "BroomSweep should drive torso/head sway without detaching hands from the 3D broom");
+
+                // Tool & eating overlays carry 1-handed props; yawn wrist ramps smoothly from 0 at start
+                ov.Notify(AvatarActionOverlays.KindAxeSwing, 0, 0, 50.0f);
+                assert(ov.Evaluate(50.25f, 0f, 0f, false, false, out var axe) && axe.RightHand && axe.OverridesHeldItem,
+                    "AxeSwing must set OverridesHeldItem so held axe swings with the arm");
+                ov.Notify(AvatarActionOverlays.KindEatLoop, 1, 0, 60.0f);
+                assert(ov.Evaluate(60.2f, 0f, 0f, false, false, out var eat) && eat.RightHand && eat.OverridesHeldItem,
+                    "EatLoop must set OverridesHeldItem so held food rises to mouth");
+                ov.Notify(AvatarActionOverlays.KindSleepBreath, 0, 0, 70.0f);
+                assert(ov.Evaluate(70.001f, 0f, 0f, false, false, out var yawnStart) && Math.Abs(yawnStart.RightWrist.Yaw) < 1f,
+                    "Awake yawn wrist must ramp smoothly from 0 deg at start");
+            });
+        }
+
+        private static void AssertFinitePose(in AvatarPoseMath.FullBodyPose p, Action<bool, string> assert, string label)
+        {
+            assert(!float.IsNaN(p.RootOffset.X) && !float.IsNaN(p.RootOffset.Y) && !float.IsNaN(p.RootOffset.Z) &&
+                   !float.IsNaN(p.BodyPitchDeg) && !float.IsNaN(p.Hips.Pitch) && !float.IsNaN(p.Spine1.Pitch) &&
+                   !float.IsNaN(p.Head.Yaw) && !float.IsNaN(p.ThighL.Pitch) && !float.IsNaN(p.ShinL.Pitch) &&
+                   !float.IsNaN(p.FootL.Pitch) && !float.IsNaN(p.UpperArmR.Pitch) && !float.IsNaN(p.ForearmR.Pitch),
+                "NaN detected in FullBodyPose (" + label + ")");
+        }
+    }
+}

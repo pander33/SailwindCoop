@@ -807,10 +807,18 @@ namespace SailwindCoop.Runtime
                     try { Sleep.TickPendingCleanup(); }
                     catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Cleaning up idle sleep state failed", e, ref _idleCleanupFailures); }
                 }
-                if (GameState.playing && !GameState.currentlyLoading && Teleport != null)
+                if (GameState.playing && !GameState.currentlyLoading)
                 {
-                    try { Teleport.Tick(); }
-                    catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Solo boat teleport tick failed", e, ref _teleportFailures); }
+                    if (Teleport != null)
+                    {
+                        try { Teleport.Tick(); }
+                        catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Solo boat teleport tick failed", e, ref _teleportFailures); }
+                    }
+                    if (PlayerSounds != null)
+                    {
+                        try { PlayerSounds.Tick(); }
+                        catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Solo player action visual tick failed", e, ref _idleCleanupFailures); }
+                    }
                 }
                 Voice?.TickIdlePreview(AllowVoiceKeybinds());
                 return;

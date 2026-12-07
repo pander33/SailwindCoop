@@ -18,6 +18,14 @@ namespace SailwindCoop.Sync
         private static readonly FieldInfo PipeSmokeField = AccessTools.Field(typeof(ShipItemPipe), "smokeParticles");
         private static readonly FieldInfo QuadInspectField = AccessTools.Field(typeof(ShipItemQuadrant), "inspecting");
         private static readonly FieldInfo SpyZoomField = AccessTools.Field(typeof(ShipItemSpyglass), "currentZoom");
+        private static readonly AccessTools.FieldRef<ShipItemQuadrant, bool> QuadInspectRef = InitFieldRef<ShipItemQuadrant, bool>("inspecting");
+        private static readonly AccessTools.FieldRef<ShipItemSpyglass, float> SpyZoomRef = InitFieldRef<ShipItemSpyglass, float>("currentZoom");
+
+        private static AccessTools.FieldRef<T, TField> InitFieldRef<T, TField>(string name)
+        {
+            try { return AccessTools.FieldRefAccess<T, TField>(name); }
+            catch { return null; }
+        }
 
 
         private static Material _sharedSmokeMat;
@@ -143,12 +151,21 @@ namespace SailwindCoop.Sync
 
         internal static bool IsHoldingTwoHandedEyeItem(uint netId)
         {
-            if (netId == 0) return false;
-            ShipItem held = ItemSync.Instance?.HeldItemOf(netId);
-            if (held == null || held.held != null) return false;
+            ShipItem held = netId == 0u ? ItemSync.Instance?.LocalHeldItem : ItemSync.Instance?.HeldItemOf(netId);
+            if (held == null || (netId != 0u && held.held != null)) return false;
             if (held is ShipItemQuadrant) return true;
             if (held is ShipItemSpyglass spy) return spy.heldRotationOffset >= -10f;
             return false;
+        }
+
+        internal static bool CanShiftRemoteHeldItem(uint netId)
+        {
+            if (netId == 0u) return false;
+            ShipItem held = ItemSync.Instance?.HeldItemOf(netId);
+            if (held == null || held.held != null || held.big) return false;
+            if (held is ShipItemFishingRod || held is ShipItemChipLog || held is ShipItemOar || held is ShipItemBroom)
+                return false;
+            return true;
         }
 
         private static void ComputeMouthPose(
@@ -179,7 +196,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        public void LateTickHeldItems(
+        public bool LateTickHeldItems(
             uint netId,
             Transform avatarRoot,
             Transform head,
@@ -189,13 +206,49 @@ namespace SailwindCoop.Sync
             bool emoteActive)
         {
             RestoreEyePoseInternal(removeFromList: true);
-            if (avatarRoot == null || netId == 0) return;
+            if (avatarRoot == null) return false;
+
+            if (netId == 0)
+            {
+                if (lying || emoteActive || ik == null) return false;
+                ShipItem localHeld = ItemSync.Instance?.LocalHeldItem;
+                if (localHeld == null) return false;
+                if (localHeld is ShipItemSpyglass localSpy)
+                {
+                    if (localSpy.heldRotationOffset < -10f) return false;
+                    float zoom = 0f;
+                    try
+                    {
+                        if (SpyZoomRef != null) zoom = Mathf.Clamp01(SpyZoomRef(localSpy));
+                        else if (SpyZoomField != null) zoom = Mathf.Clamp01((float)SpyZoomField.GetValue(localSpy));
+                    }
+                    catch { }
+                    Quaternion sRot = localSpy.transform.rotation;
+                    Vector3 sPos = localSpy.transform.position;
+                    Vector3 rightWorld = sPos - sRot * new Vector3(0f, 0.015f, 0.04f);
+                    Vector3 leftWorld = sPos + sRot * new Vector3(-0.02f, -0.02f, 0.14f + 0.06f * zoom);
+                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false, smooth: false);
+                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false, smooth: false);
+                    return true;
+                }
+                if (localHeld is ShipItemQuadrant localQuad)
+                {
+                    Quaternion qRot = localQuad.transform.rotation;
+                    Vector3 qPos = localQuad.transform.position;
+                    Vector3 rightWorld = qPos + qRot * new Vector3(0.04f, -0.03f, -0.02f);
+                    Vector3 leftWorld = qPos + qRot * new Vector3(-0.05f, -0.02f, 0.02f);
+                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false, smooth: false);
+                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false, smooth: false);
+                    return true;
+                }
+                return false;
+            }
 
             ShipItem held = ItemSync.Instance?.HeldItemOf(netId);
             if (held == null || held.held != null)
             {
                 _oarWakeAccum = 0f;
-                return;
+                return false;
             }
 
             if (held is ShipItemOar oar)
@@ -224,11 +277,11 @@ namespace SailwindCoop.Sync
                         oar.wakeParticles.Emit(Mathf.Min(emit, 4));
                     }
                 }
-                return;
+                return false;
             }
 
             _oarWakeAccum = 0f;
-            if (lying || emoteActive) return;
+            if (lying || emoteActive) return false;
 
             Quaternion faceRot = (headWorldRot.x == 0f && headWorldRot.y == 0f && headWorldRot.z == 0f && headWorldRot.w == 0f)
                 ? avatarRoot.rotation
@@ -239,11 +292,12 @@ namespace SailwindCoop.Sync
 
             if (held is ShipItemSpyglass spy)
             {
-                if (spy.heldRotationOffset < -10f) return;
+                if (spy.heldRotationOffset < -10f) return false;
                 float zoom = 0f;
                 try
                 {
-                    if (SpyZoomField != null) zoom = Mathf.Clamp01((float)SpyZoomField.GetValue(spy));
+                    if (SpyZoomRef != null) zoom = Mathf.Clamp01(SpyZoomRef(spy));
+                    else if (SpyZoomField != null) zoom = Mathf.Clamp01((float)SpyZoomField.GetValue(spy));
                 }
                 catch { }
                 SaveEyePose(spy);
@@ -254,16 +308,18 @@ namespace SailwindCoop.Sync
                 {
                     Vector3 rightWorld = spyPos - faceRot * new Vector3(0f, 0.015f, 0.04f);
                     Vector3 leftWorld = spyPos + faceRot * new Vector3(-0.02f, -0.02f, 0.14f + 0.06f * zoom);
-                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false);
-                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false);
+                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false, smooth: false);
+                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false, smooth: false);
                 }
+                return true;
             }
             else if (held is ShipItemQuadrant quad)
             {
                 bool inspecting = false;
                 try
                 {
-                    if (QuadInspectField != null) inspecting = (bool)QuadInspectField.GetValue(quad);
+                    if (QuadInspectRef != null) inspecting = QuadInspectRef(quad);
+                    else if (QuadInspectField != null) inspecting = (bool)QuadInspectField.GetValue(quad);
                 }
                 catch { }
                 SaveEyePose(quad);
@@ -276,10 +332,27 @@ namespace SailwindCoop.Sync
                 {
                     Vector3 rightWorld = quadPos + faceRot * new Vector3(0.04f, -0.03f, -0.02f);
                     Vector3 leftWorld = quadPos + faceRot * new Vector3(-0.05f, -0.02f, 0.02f);
-                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false);
-                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false);
+                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false, smooth: false);
+                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false, smooth: false);
                 }
+                return true;
             }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Moves a remote 1-handed held prop (pipe, elixir, bottle, oakum) along with an active right-hand
+        /// action overlay trajectory (e.g. raising pipe/elixir to lips) and restores it before physics/net ticks.
+        /// </summary>
+        public void ApplyOverlayHeldItemShift(uint netId, Vector3 worldShift)
+        {
+            if (_inEyeOverrides || worldShift.sqrMagnitude <= 1e-6f || !CanShiftRemoteHeldItem(netId))
+                return;
+            ShipItem held = ItemSync.Instance?.HeldItemOf(netId);
+            if (held == null) return;
+            SaveEyePose(held);
+            held.transform.position += worldShift;
         }
 
         private void SaveEyePose(ShipItem item)
@@ -386,7 +459,7 @@ namespace SailwindCoop.Sync
             if ((_inhaling || _emberIntensity > 0.01f) && now >= _pipeProbeAt)
             {
                 _pipeProbeAt = now + 0.25f;
-                var current = ItemSync.Instance?.HeldItemOf(netId) as ShipItemPipe;
+                var current = (netId == 0u ? ItemSync.Instance?.LocalHeldItem : ItemSync.Instance?.HeldItemOf(netId)) as ShipItemPipe;
                 if (!ReferenceEquals(current, _cachedPipe))
                 {
                     _cachedPipe = current;

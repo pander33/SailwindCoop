@@ -23,15 +23,22 @@ namespace SailwindCoop.Sync
         public const byte GroundMask = 0x38;
         public const byte InWater = 0x40;
         private const int GroundShift = 3;
+        private const int KnockdownCode = 6; // unused 3-bit ground value; Ground() maps > Wet to StepGround.None
 
         public static byte Pack(StepGround ground, bool inWater)
             => (byte)((((int)ground << GroundShift) & GroundMask) | (inWater ? InWater : 0));
+
+        public static byte PackKnockdown(bool inWater)
+            => (byte)(((KnockdownCode << GroundShift) & GroundMask) | (inWater ? InWater : 0));
 
         public static StepGround Ground(byte hands)
         {
             int ground = (hands & GroundMask) >> GroundShift;
             return ground <= (int)StepGround.Wet ? (StepGround)ground : StepGround.None;
         }
+
+        public static bool IsKnockedDown(byte hands)
+            => ((hands & GroundMask) >> GroundShift) == KnockdownCode;
 
         public static bool Swims(byte hands) => (hands & InWater) != 0;
     }

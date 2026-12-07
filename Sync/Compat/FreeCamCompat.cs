@@ -18,12 +18,19 @@ namespace SailwindCoop.Sync
         private static bool _probed;
         private static PropertyInfo _photoModeIsOpen;
         private static PropertyInfo _freeCamIsOn;
+        private static Func<bool> _photoModeIsOpenGetter;
+        private static Func<bool> _freeCamIsOnGetter;
 
         public static bool IsPhotoModeOpen
         {
             get
             {
                 EnsureProbed();
+                if (_photoModeIsOpenGetter != null)
+                {
+                    try { return _photoModeIsOpenGetter(); }
+                    catch { return false; }
+                }
                 if (_photoModeIsOpen == null) return false;
                 try { return (bool)_photoModeIsOpen.GetValue(null, null); }
                 catch { return false; }
@@ -35,6 +42,11 @@ namespace SailwindCoop.Sync
             get
             {
                 EnsureProbed();
+                if (_freeCamIsOnGetter != null)
+                {
+                    try { return _freeCamIsOnGetter(); }
+                    catch { return false; }
+                }
                 if (_freeCamIsOn == null) return false;
                 try { return (bool)_freeCamIsOn.GetValue(null, null); }
                 catch { return false; }
@@ -46,6 +58,8 @@ namespace SailwindCoop.Sync
             _probed = false;
             _photoModeIsOpen = null;
             _freeCamIsOn = null;
+            _photoModeIsOpenGetter = null;
+            _freeCamIsOnGetter = null;
             EnsureProbed();
         }
 
@@ -65,6 +79,8 @@ namespace SailwindCoop.Sync
                 var camType = asm.GetType("FreeCameraAndCollision.FreeCameraController");
                 _photoModeIsOpen = photoType != null ? AccessTools.Property(photoType, "IsOpen") : null;
                 _freeCamIsOn = camType != null ? AccessTools.Property(camType, "IsFreeCameraOn") : null;
+                _photoModeIsOpenGetter = BindStaticBoolGetter(_photoModeIsOpen);
+                _freeCamIsOnGetter = BindStaticBoolGetter(_freeCamIsOn);
 
                 if (_photoModeIsOpen != null || _freeCamIsOn != null)
                     Plugin.Logger.LogInfo("[FreeCamCompat] FreeCameraAndWaterCollision detected; PhotoMode/FreeCam guards enabled.");
@@ -73,6 +89,15 @@ namespace SailwindCoop.Sync
             {
                 Plugin.Logger.LogWarning("[FreeCamCompat] Detection threw: " + e.Message);
             }
+        }
+
+        private static Func<bool> BindStaticBoolGetter(PropertyInfo prop)
+        {
+            if (prop == null || prop.PropertyType != typeof(bool)) return null;
+            MethodInfo getter = prop.GetGetMethod(true);
+            if (getter == null || !getter.IsStatic) return null;
+            try { return (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), getter, throwOnBindFailure: false); }
+            catch { return null; }
         }
     }
 }

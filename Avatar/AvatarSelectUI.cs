@@ -92,6 +92,7 @@ namespace SailwindCoop.Avatar
         private string _viewCurrentSelection = "";
         private string _viewCurrentLabel = "";
         private NpcPreviewStudio.FramingMode _viewFraming;
+        private NpcPreviewStudio.PreviewMotion _viewMotion;
         private bool _viewHasStudioTex;
 
         private NpcAppearance _viewDisplayApp = NpcAppearance.Default();
@@ -313,6 +314,7 @@ namespace SailwindCoop.Avatar
             _viewMainTab = _mainTab;
             _viewSubTab = _subTab;
             _viewFraming = _studio.Framing;
+            _viewMotion = _studio.Motion;
             _viewHasStudioTex = _viewCanBuild && _studio.IsActive && _studio.Texture != null;
 
             _viewHasFemaleRig = !_viewCanBuild || (NpcSkinLibrary.GetGroupCount("Female_03_Torso") > 0 &&
@@ -488,6 +490,16 @@ namespace SailwindCoop.Avatar
                 _studio.YawDegrees -= 30f;
             GUILayout.EndHorizontal();
 
+            // Motion preview strip (Idle / Walk / Run / Sit / Wave)
+            GUILayout.Space(2f);
+            GUILayout.BeginHorizontal();
+            DrawMotionButton("Idle", NpcPreviewStudio.PreviewMotion.Idle);
+            DrawMotionButton("Walk", NpcPreviewStudio.PreviewMotion.Walk);
+            DrawMotionButton("Run", NpcPreviewStudio.PreviewMotion.Run);
+            DrawMotionButton("Sit", NpcPreviewStudio.PreviewMotion.Sit);
+            DrawMotionButton("Wave", NpcPreviewStudio.PreviewMotion.Wave);
+            GUILayout.EndHorizontal();
+
             GUILayout.Space(4f);
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Randomize", _primaryButtonStyle, GUILayout.Height(28f), GUILayout.ExpandWidth(true)))
@@ -513,6 +525,12 @@ namespace SailwindCoop.Avatar
             }
 
             GUILayout.EndVertical();
+        }
+
+        private void DrawMotionButton(string label, NpcPreviewStudio.PreviewMotion mode)
+        {
+            if (GUILayout.Button(label, _viewMotion == mode ? _tabOnStyle : _tabStyle, GUILayout.Height(22f), GUILayout.ExpandWidth(true)))
+                _studio.Motion = mode;
         }
 
         private void HandlePreviewMouse(Rect vpRect)

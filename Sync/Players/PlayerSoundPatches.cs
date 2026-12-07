@@ -204,13 +204,24 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static bool HasLocalOrCoopSink()
+        {
+            var cb = CoopBehaviour.Instance;
+            return cb != null && (cb.PlayingCoop || cb.Players?.LocalAvatarObject() != null);
+        }
+
         private static void PostMouthUpdate(MouthCol __instance)
         {
             try
             {
-                if (__instance == null || CoopBehaviour.Instance?.PlayingCoop != true)
+                if (__instance == null || !HasLocalOrCoopSink())
                 {
-                    _wasEating = false;
+                    if (_wasEating)
+                    {
+                        _wasEating = false;
+                        _nextEatKeepaliveAt = 0f;
+                        CoopBehaviour.Instance?.Players?.NotifyLocalActionVisual(PlayerSoundKind.EatLoop, 0);
+                    }
                     return;
                 }
                 if (EatAudioRef == null && EatAudioField == null) return;
@@ -286,7 +297,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (CoopBehaviour.Instance?.PlayingCoop == true &&
+                if (HasLocalOrCoopSink() &&
                     !InteractionContext.Suppressed &&
                     ItemSync.Instance?.LocalHeldItem is ShipItemBottle)
                 {
@@ -333,7 +344,7 @@ namespace SailwindCoop.Sync
             try
             {
                 _inLocalChop = !InteractionContext.Suppressed && InteractionContext.HasInput &&
-                               CoopBehaviour.Instance?.PlayingCoop == true;
+                               HasLocalOrCoopSink();
             }
             catch { _inLocalChop = false; }
         }
@@ -425,7 +436,7 @@ namespace SailwindCoop.Sync
             try
             {
                 if (__instance == null || __state < 0 || (StoveCurrentFuelRef == null && StoveCurrentFuelField == null) ||
-                    CoopBehaviour.Instance?.PlayingCoop != true || GameState.justStarted || InteractionContext.Suppressed)
+                    !HasLocalOrCoopSink() || GameState.justStarted || InteractionContext.Suppressed)
                     return;
                 if (PlayerActionSoundSync.Instance?.WasRecentlyHeldLocally(__0) != true)
                     return;
@@ -439,7 +450,7 @@ namespace SailwindCoop.Sync
         private static bool CanSendLocalUiAudio()
         {
             var coop = CoopBehaviour.Instance;
-            return coop != null && coop.PlayingCoop && !GameState.justStarted && !Time.inFixedTimeStep &&
+            return coop != null && HasLocalOrCoopSink() && !GameState.justStarted && !Time.inFixedTimeStep &&
                    !_inMissionRefresh && !InteractionContext.Suppressed && !coop.CoopMenuOpen &&
                    coop.GameMenu?.WorldMenuOpen != true;
         }
@@ -573,7 +584,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (CoopBehaviour.Instance?.PlayingCoop != true || InteractionContext.Suppressed || !InteractionContext.HasInput)
+                if (!HasLocalOrCoopSink() || InteractionContext.Suppressed || !InteractionContext.HasInput)
                     return;
                 if (!(ItemSync.Instance?.LocalHeldItem is ShipItemBroom)) return;
                 float now = Time.unscaledTime;
