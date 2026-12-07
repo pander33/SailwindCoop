@@ -1633,6 +1633,41 @@ internal static class Program
                 ctx.Reset();
                 Assert(!ctx.HasBubbleAssignment && !ctx.IsDedicatedClient && ctx.ActiveBubbleId == 0, "reset clears bubble assignment");
             });
+            Test("CrestPhaseMath preserves origin-invariant wave phase and limits slew rate to 0.35 rad/s", () => {
+                float wavelength = 42.5f;
+                float windDir = 35f;
+                float angleDeg = -18f;
+                float oAx = 2000f, oAz = -3000f;
+                float oBx = -1000f, oBz = 4000f;
+                float xReal = 12345.6f, zReal = -8765.4f;
+
+                float phiA = 1.75f;
+                float phiBTarget = CrestPhaseMath.ComputeOriginAdjustedTargetPhase(
+                    phiA, wavelength, windDir, angleDeg, oAx - oBx, oAz - oBz);
+
+                CrestPhaseMath.ComputeWaveVectorXZ(wavelength, windDir, angleDeg, out float kx, out float kz);
+                float waveA = (float)Math.Cos(kx * (xReal + oAx) + kz * (zReal + oAz) + phiA);
+                float waveB = (float)Math.Cos(kx * (xReal + oBx) + kz * (zReal + oBz) + phiBTarget);
+                Assert(Math.Abs(waveA - waveB) < 1e-4f, "origin-shifted Gerstner cosine diverged: " + waveA + " vs " + waveB);
+
+                float wrapErr = CrestPhaseMath.ShortestPhaseError(0.05f, CrestPhaseMath.TwoPi - 0.05f);
+                Assert(Math.Abs(wrapErr - 0.10f) < 1e-4f, "expected +0.10 shortest wrap error, got " + wrapErr);
+
+                float slew = CrestPhaseMath.SlewPhase(0.2f, 2.0f, 1.0f, CrestPhaseMath.DefaultMaxSlewRadPerSec);
+                Assert(Math.Abs(slew - (0.2f + CrestPhaseMath.DefaultMaxSlewRadPerSec)) < 1e-4f,
+                    "expected 1s step bounded to 0.35 rad/s, got " + slew);
+
+                float[] localPhases = { 0.1f, 3.1f };
+                float[] leaderPhases = { phiA, 2.4f };
+                int touched = CrestPhaseMath.SlewPhaseArray(
+                    localPhases, leaderPhases, 0, 2,
+                    new[] { wavelength, 18f },
+                    new[] { angleDeg, 22f },
+                    windDir, oAx - oBx, oAz - oBz,
+                    dt: 0.2f, maxSlewRadPerSec: CrestPhaseMath.DefaultMaxSlewRadPerSec,
+                    out float maxErr);
+                Assert(touched == 2 && maxErr > 0f, "expected SlewPhaseArray to advance both components");
+            });
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");

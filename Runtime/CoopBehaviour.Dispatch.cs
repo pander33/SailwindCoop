@@ -9,6 +9,9 @@ namespace SailwindCoop.Runtime
     {
         private int _gateExpiries, _oversizedPackets;
 
+        internal void DispatchDedicatedMessage(MsgType type, INetMessage msg, LiteNetLib.NetPeer fromPeer)
+            => OnGameMessage(type, msg, fromPeer);
+
         private void OnGameMessage(MsgType type, INetMessage msg, LiteNetLib.NetPeer fromPeer)
         {
             // Pause control stays live through other subsystems' buffering windows.

@@ -149,6 +149,9 @@ namespace SailwindCoop.Runtime
         private bool _viewSettings;
         private bool _viewAvatarOpen;
         private bool _viewModsPrompt;
+        private bool _viewDedicatedActive;
+        private bool _viewDedicatedPlaying;
+        private bool _viewCanExportWorld;
         private uint _viewMyNetId;
         private bool _viewIsHost;
         private bool _viewCanUseWorldPause;
@@ -417,17 +420,25 @@ namespace SailwindCoop.Runtime
             _debugTools = Plugin.Cfg.EnableDebugPanel.Value;
             _logging = Plugin.Logger.Enabled;
 
+            bool dedicatedActive = _coop.Dedicated != null && _coop.Dedicated.IsActive;
+            bool dedicatedPlaying = _coop.Dedicated != null && _coop.Dedicated.State == DedicatedClientState.Playing;
+            _viewDedicatedActive = dedicatedActive;
+            _viewDedicatedPlaying = dedicatedPlaying;
+            _viewCanExportWorld = GameState.playing && !GameState.currentlyLoading;
             bool busy = _coop.LeavingWorld || _coop.SavingBeforeJoin || _net.State == LinkState.Connecting || _net.State == LinkState.Handshaking ||
-                        (_net.Role == Role.Client && _net.State == LinkState.Connected && !_coop.ClientJoined);
+                        (_net.Role == Role.Client && _net.State == LinkState.Connected && !_coop.ClientJoined) ||
+                        (dedicatedActive && !dedicatedPlaying);
             _mode = busy ? Mode.Connecting
                   : _net.Role == Role.Host ? Mode.Hosting
-                  : _net.Role == Role.Client && _net.State == LinkState.Connected ? Mode.Joined
+                  : ((_net.Role == Role.Client && _net.State == LinkState.Connected) || dedicatedPlaying) ? Mode.Joined
                   : Mode.Offline;
             _viewSettings = _settingsOpen;
             // A joining player has to answer the mod question and watch the download: that part of
             // the mod section belongs to the join, not to the settings.
             _viewModsPrompt = _net.Role != Role.Host && (_modView.Deciding || !string.IsNullOrEmpty(_modView.Text));
-            _viewError = _net.LastError ?? "";
+            _viewError = !string.IsNullOrEmpty(_net.LastError)
+                ? _net.LastError
+                : (_coop.Dedicated != null && _coop.Dedicated.State == DedicatedClientState.Failed ? (_coop.Dedicated.LastError ?? "") : "");
             _viewStatus = _status ?? "";
             // Shown even with logging switched off — this is the only surface for an actionable failure.
             _viewNotice = CoopBehaviour.LastNotice ?? "";
@@ -709,7 +720,8 @@ namespace SailwindCoop.Runtime
                 GUI.SetNextControlName("CoopMenuField_JoinIp");
                 _joinIp = GUILayout.TextField(_joinIp, _textField, GUILayout.Height(FieldHeight));
                 GUI.enabled = canJoin;
-                if (GUILayout.Button("Join", _primaryButton, GUILayout.Width(70f), GUILayout.Height(FieldHeight))) Join();
+                if (GUILayout.Button("Join", _primaryButton, GUILayout.Width(64f), GUILayout.Height(FieldHeight))) Join();
+                if (GUILayout.Button("Dedicated", _button, GUILayout.Width(82f), GUILayout.Height(FieldHeight))) JoinDedicated();
                 GUI.enabled = true;
                 GUILayout.EndHorizontal();
                 GUILayout.Label("Or type the host's address, as shown in the host's menu. Blank means this PC.", _muted);
@@ -926,10 +938,12 @@ namespace SailwindCoop.Runtime
         private void DrawSessionJoined()
         {
             GUILayout.Label("SESSION", _caption);
-            GUILayout.Label(_net.OverSteam ? "Connected to " + _net.HostLabel + " over Steam"
-                                           : "Connected to " + _coop.JoinDestination, _text);
+            GUILayout.Label(_viewDedicatedPlaying ? "Connected to dedicated server " + _coop.JoinDestination
+                                                  : _net.OverSteam ? "Connected to " + _net.HostLabel + " over Steam"
+                                                  : "Connected to " + _coop.JoinDestination, _text);
             GUILayout.Label("Joined", _muted);
-            GUILayout.Label(_net.OverSteam ? _net.TransportStatus : "LAN", _muted);
+            GUILayout.Label(_viewDedicatedPlaying ? "Dedicated WorldServer (Bubble Authority)"
+                                                  : _net.OverSteam ? _net.TransportStatus : "LAN", _muted);
             GUILayout.Label(_sharedWallet ? "Money: the crew shares the host's wallet. Your own money is kept for you."
                                           : "Money: personal wallets; mission rewards are divided equally.", _muted);
             GUILayout.Space(4f);

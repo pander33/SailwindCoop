@@ -54,6 +54,9 @@ internal static class Program
             Test("LeaderElection +50 sticky and HandoverCoordinator 1500 ms failover synthesis", TestLeaderAndFailover);
             Test("Economy 50-thread contention, disconnect PlayerHand rollback, and LiarDice hidden hands", () => TestEconomyAndDice(tempRoot));
             Test("Live 3-client LiteNetLib UDP session isolation, VoiceData filter, MarketQuery, and DrainAndSave", () => TestLiveUdpSession(tempRoot));
+            Test("JoinBootstrapCodec binary round-trip and corrupt-magic rejection", TestJoinBootstrapCodec);
+            Test("EmbeddedWorldServer 2-peer in-process session, bubble relay envelope, and DrainAndSave", () => TestEmbeddedWorldServer(tempRoot));
+            Test("Live UDP template cache-miss stream and ResumeChunkIndex=-1 cache-hit bypass", () => TestLiveTemplateTransferAndBypass(tempRoot));
         }
         finally
         {
@@ -425,6 +428,11 @@ internal static class Program
         public int SpawnGrants;
         public int CatchUpBarriers;
         public int BootstrapEnds;
+        public int TemplateChunks;
+        public int TemplateEnds;
+        public bool LastTemplateOk;
+        public string LastTemplateSha = "";
+        public readonly List<byte[]> ReceivedTemplateChunks = new List<byte[]>();
         public readonly List<RelayStampedEnvelopeMsg> StampedEnvelopes = new List<RelayStampedEnvelopeMsg>();
         public readonly List<MsgType> ReceivedTypes = new List<MsgType>();
         public readonly List<VoiceDataMsg> ReceivedVoices = new List<VoiceDataMsg>();
@@ -486,6 +494,8 @@ internal static class Program
                 ReceivedTypes.Add(type);
                 INetMessage msg = Protocol.ReadBody(type, reader);
                 if (msg is HelloExtAckMsg ack) AssignedNetId = ack.AssignedNetId;
+                else if (msg is TemplateChunkMsg tc) { TemplateChunks++; ReceivedTemplateChunks.Add(tc.Data ?? Array.Empty<byte>()); }
+                else if (msg is TemplateEndMsg te) { TemplateEnds++; LastTemplateOk = te.Ok; LastTemplateSha = te.TemplateSha256 ?? ""; }
                 else if (msg is JoinBootstrapEndMsg jb) { BootstrapEnds++; BaselineTick = jb.BaselineTick; }
                 else if (msg is CatchUpBarrierMsg cb) { CatchUpBarriers++; SubscriptionId = cb.SubscriptionId; }
                 else if (msg is SpawnGrantMsg sg) { SpawnGrants++; BubbleId = sg.BubbleId; BubbleEpoch = sg.BubbleEpoch; LeaderNetId = sg.LeaderNetId; }
@@ -631,6 +641,218 @@ internal static class Program
             Assert(hostReloaded.Database.LastOperationId >= 1UL, "Expected persisted OperationId >= 1");
             Assert(hostReloaded.Database.Markets[1].Shelves.First(s => s.SlotKey == 0).Sold, "Expected sold shelf to persist after DrainAndSave");
             Assert(hostReloaded.Database.Items.ContainsKey(purchasedItemId), "Expected eternal ItemId to persist after DrainAndSave");
+        }
+    }
+
+    private static void TestJoinBootstrapCodec()
+    {
+        Guid playerId = Guid.NewGuid();
+        Guid vesselId = Guid.NewGuid();
+        var input = new JoinBootstrapData
+        {
+            WorldId = "codec-world",
+            SchemaVersion = WorldDatabase.CurrentSchemaVersion,
+            BaselineTick = 123456L,
+            GameDay = 19,
+            TimeOfDay = 0.72f,
+            DomainRevision = 88u,
+            Player = new PlayerRecord
+            {
+                PlayerId = playerId,
+                Name = "Navigator",
+                Avatar = "cap.bundle",
+                SupportKind = SupportAnchorKind.Vessel,
+                SupportVesselId = vesselId,
+                SupportBoatIndex = 1,
+                SupportPos = new Vector3(1f, 2f, 3f),
+                Currencies = new[] { 400, 12, 99, 5 },
+                CurrentCurrency = 1,
+                Reputation = new[] { 10, 20, 30, 40, 50, 60, 70, 80 },
+                Food = 0.91f,
+                Water = 0.82f,
+                Sleep = 0.73f,
+                Vitamins = 0.64f,
+                Protein = 0.55f,
+                Alcohol = 0.05f,
+            },
+            Vessels = new List<VesselRecord>
+            {
+                new VesselRecord
+                {
+                    VesselId = vesselId,
+                    BoatIndex = 1,
+                    Generation = 2,
+                    PrefabIndex = 0,
+                    RealPos = new Vector3(500f, 0f, -400f),
+                    Rot = Quaternion.identity,
+                    RudderInput = -0.25f,
+                    WheelLocked = true,
+                },
+            },
+            Items = new List<ItemRecord>
+            {
+                new ItemRecord
+                {
+                    ItemId = 9001u,
+                    PrefabIndex = 42,
+                    Placement = ItemPlacementKind.VesselDeck,
+                    VesselId = vesselId,
+                    LocalPos = new Vector3(0.4f, 1.1f, -0.8f),
+                    LocalRot = Quaternion.identity,
+                    Nailed = true,
+                    ItemRevision = 7,
+                    Health = 88f,
+                    Amount = 2.5f,
+                },
+            },
+        };
+
+        byte[] raw = JoinBootstrapCodec.Encode(input);
+        JoinBootstrapData decoded = JoinBootstrapCodec.Decode(raw);
+        Assert(decoded.WorldId == "codec-world" && decoded.BaselineTick == 123456L && decoded.GameDay == 19, "header mismatch");
+        Assert(decoded.Player.PlayerId == playerId && decoded.Player.Currencies[2] == 99 && Math.Abs(decoded.Player.Food - 0.91f) < 1e-4f, "player mismatch");
+        Assert(decoded.Vessels.Count == 1 && decoded.Vessels[0].VesselId == vesselId && decoded.Vessels[0].WheelLocked, "vessel mismatch");
+        Assert(decoded.Items.Count == 1 && decoded.Items[0].ItemId == 9001u && decoded.Items[0].Nailed, "item mismatch");
+
+        byte[] corrupt = (byte[])raw.Clone();
+        corrupt[0] ^= 0xFF;
+        bool threw = false;
+        try { JoinBootstrapCodec.Decode(corrupt); }
+        catch (InvalidDataException) { threw = true; }
+        Assert(threw, "Expected corrupt magic to throw InvalidDataException");
+    }
+
+    private static void TestEmbeddedWorldServer(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "embedded-world");
+        var cfg = new ServerConfig { WorldId = "embedded-world", Port = 0 };
+        ClientIdentity id1 = IdentityCrypto.GenerateIdentity();
+        ClientIdentity id2 = IdentityCrypto.GenerateIdentity();
+
+        using (var server = new EmbeddedWorldServer(worldDir, cfg))
+        {
+            PlayerRecord r1 = server.Host.Database.GetOrCreatePlayer(id1.PlayerId, "InProc1", "");
+            r1.SupportKind = SupportAnchorKind.Shore;
+            r1.SupportPos = new Vector3(0f, 0f, 0f);
+            PlayerRecord r2 = server.Host.Database.GetOrCreatePlayer(id2.PlayerId, "InProc2", "");
+            r2.SupportKind = SupportAnchorKind.Shore;
+            r2.SupportPos = new Vector3(25f, 0f, 5f);
+
+            uint s1 = server.ConnectLocalPeer("inproc:1");
+            uint s2 = server.ConnectLocalPeer("inproc:2");
+
+            void SendHello(uint sid, ClientIdentity cid, string name)
+            {
+                byte[] hash = IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, cfg.WorldId, cid.PublicKey, Array.Empty<byte>());
+                server.DeliverFromPeer(sid, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtMsg
+                {
+                    ProtocolVersion = Protocol.Version,
+                    RequestedMode = 1,
+                    WorldId = cfg.WorldId,
+                    PlayerName = name,
+                    IdentityPubKey = cid.PublicKey,
+                    AuthSignature = IdentityCrypto.Sign(cid.PrivateKey, hash),
+                    CachedTemplateSha256 = server.Host.Checkpoints.TemplateSha256,
+                });
+            }
+
+            SendHello(s1, id1, "InProc1");
+            SendHello(s2, id2, "InProc2");
+
+            void DrainPeer(uint sid, out uint assignedNetId, out ulong bootstrapBaseline, out uint subId, out uint leaderNetId, List<RelayStampedEnvelopeMsg> envelopes)
+            {
+                assignedNetId = 0;
+                bootstrapBaseline = 0;
+                subId = 0;
+                leaderNetId = 0;
+                while (server.TryDequeueToPeer(sid, out EmbeddedServerPacket pkt))
+                {
+                    INetMessage msg = pkt.ReadMessage();
+                    if (msg is HelloExtAckMsg ack) assignedNetId = ack.AssignedNetId;
+                    else if (msg is JoinBootstrapEndMsg jb) bootstrapBaseline = (ulong)jb.BaselineTick;
+                    else if (msg is CatchUpBarrierMsg cb) subId = cb.SubscriptionId;
+                    else if (msg is SpawnGrantMsg sg) leaderNetId = sg.LeaderNetId;
+                    else if (msg is RelayStampedEnvelopeMsg env) envelopes?.Add(env);
+                }
+            }
+
+            var env1 = new List<RelayStampedEnvelopeMsg>();
+            var env2 = new List<RelayStampedEnvelopeMsg>();
+            DrainPeer(s1, out uint net1, out ulong base1, out _, out _, env1);
+            DrainPeer(s2, out uint net2, out ulong base2, out _, out _, env2);
+            Assert(net1 > 0 && net2 > 0, "Expected assigned NetIds from EmbeddedWorldServer");
+
+            server.DeliverFromPeer(s1, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new ClientBootstrapReadyMsg { SessionId = s1, AppliedBaselineTick = (long)base1, SceneLoadOk = true });
+            server.DeliverFromPeer(s2, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new ClientBootstrapReadyMsg { SessionId = s2, AppliedBaselineTick = (long)base2, SceneLoadOk = true });
+
+            DrainPeer(s1, out _, out _, out uint sub1, out uint leader1, env1);
+            DrainPeer(s2, out _, out _, out uint sub2, out _, env2);
+
+            server.DeliverFromPeer(s1, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new CatchUpAckMsg { SubscriptionId = sub1, LastSeq = 3 });
+            server.DeliverFromPeer(s2, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new CatchUpAckMsg { SubscriptionId = sub2, LastSeq = 3 });
+            server.Tick(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+            uint memberSid = leader1 == net1 ? s2 : s1;
+            uint memberNet = leader1 == net1 ? net2 : net1;
+            uint leaderSid = leader1 == net1 ? s1 : s2;
+            List<RelayStampedEnvelopeMsg> leaderEnvs = leaderSid == s1 ? env1 : env2;
+            leaderEnvs.Clear();
+
+            server.DeliverFromPeer(memberSid, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new SteerRequestMsg { BoatIndex = 1, Generation = 1, Input = 0.45f });
+            DrainPeer(leaderSid, out _, out _, out _, out _, leaderEnvs);
+            Assert(leaderEnvs.Count == 1 && leaderEnvs[0].TrueSenderNetId == memberNet && leaderEnvs[0].InnerMsgType == MsgType.SteerRequest,
+                "Expected EmbeddedWorldServer to stamp RelayStampedEnvelope from member to leader");
+
+            server.DrainAndSave();
+            Assert(server.Host.IsDraining && File.Exists(Path.Combine(worldDir, "current.manifest")), "Expected EmbeddedWorldServer DrainAndSave checkpoint");
+        }
+    }
+
+    private static void TestLiveTemplateTransferAndBypass(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "tpl-udp");
+        var cfg = new ServerConfig { WorldId = "tpl-world", Port = 0, TemplateChunkBytes = 2048, TemplateChunksPerTickPerClient = 4 };
+        using (var transport = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport.Start("127.0.0.1", 0, 8), "UDP bind failed");
+            int port = transport.BoundPort;
+
+            using (var host = new WorldServerHost(worldDir, transport, cfg))
+            {
+                // Populate template with multi-chunk payload (> 5 KB) so multiple TemplateChunkMsg arrive
+                byte[] customTemplate = new byte[5120];
+                new System.Random(42).NextBytes(customTemplate);
+                File.WriteAllBytes(Path.Combine(worldDir, "template.save"), customTemplate);
+                host.Checkpoints.EnsureTemplate();
+                string expectedSha = host.Checkpoints.TemplateSha256;
+
+                using (var missClient = new TestUdpClient())
+                using (var bypassClient = new TestUdpClient())
+                {
+                    missClient.Connect(port, cfg.WorldId, "Miss");
+                    bypassClient.Connect(port, cfg.WorldId, "Bypass");
+
+                    PumpUntil(() => missClient.Peer != null && missClient.Peer.ConnectionState == ConnectionState.Connected &&
+                                    bypassClient.Peer != null && bypassClient.Peer.ConnectionState == ConnectionState.Connected,
+                              5000, host, missClient, bypassClient, bypassClient);
+
+                    // Cache miss path: empty CachedTemplateSha256 -> TemplateRequest -> multi-chunk TemplateChunk -> TemplateEnd -> JoinBootstrap
+                    missClient.SendHello(cfg.WorldId, "Miss", "");
+                    PumpUntil(() => missClient.AssignedNetId > 0, 5000, host, missClient, bypassClient, bypassClient);
+                    missClient.Send(new TemplateRequestMsg { TemplateSha256 = expectedSha, ResumeChunkIndex = 0 });
+                    PumpUntil(() => missClient.TemplateEnds == 1 && missClient.BootstrapEnds == 1, 5000, host, missClient, bypassClient, bypassClient);
+                    Assert(missClient.LastTemplateOk && missClient.TemplateChunks >= 3 && missClient.LastTemplateSha == expectedSha,
+                        "Expected multi-chunk template stream on cache miss");
+
+                    // Cache-hit bypass path: empty hello sha, then ResumeChunkIndex = -1 triggers JoinBootstrap with 0 template chunks
+                    bypassClient.SendHello(cfg.WorldId, "Bypass", "");
+                    PumpUntil(() => bypassClient.AssignedNetId > 0, 5000, host, missClient, bypassClient, bypassClient);
+                    bypassClient.Send(new TemplateRequestMsg { TemplateSha256 = expectedSha, ResumeChunkIndex = -1 });
+                    PumpUntil(() => bypassClient.BootstrapEnds == 1, 5000, host, missClient, bypassClient, bypassClient);
+                    Assert(bypassClient.TemplateChunks == 0 && bypassClient.TemplateEnds == 0,
+                        "Expected zero template chunks on ResumeChunkIndex=-1 cache-hit bypass");
+                }
+            }
         }
     }
 

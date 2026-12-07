@@ -330,9 +330,16 @@ namespace SailwindCoop.WorldServer
                     if (string.Equals(treq.TemplateSha256, Checkpoints.TemplateSha256, StringComparison.OrdinalIgnoreCase) ||
                         string.IsNullOrEmpty(treq.TemplateSha256))
                     {
-                        session.Stage = PeerJoinStage.StreamingTemplate;
-                        session.TemplateTransferActive = true;
-                        session.TemplateNextChunkIndex = Math.Max(0, treq.ResumeChunkIndex);
+                        if (treq.ResumeChunkIndex < 0)
+                        {
+                            BeginBootstrapForSession(session, nowMs);
+                        }
+                        else
+                        {
+                            session.Stage = PeerJoinStage.StreamingTemplate;
+                            session.TemplateTransferActive = true;
+                            session.TemplateNextChunkIndex = treq.ResumeChunkIndex;
+                        }
                     }
                     else
                     {

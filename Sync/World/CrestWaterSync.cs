@@ -407,6 +407,20 @@ namespace SailwindCoop.Sync
             return new[] { wind, inertia[0], inertia[1] };
         }
 
+        internal ShapeGerstnerBatched[] TryGetWaveSets()
+        {
+            var updater = Updater();
+            if (updater == null) return null;
+            try
+            {
+                var wind = GetWindWaves(updater);
+                var inertia = GetInertiaWaves(updater);
+                if (inertia == null || inertia.Length < 2) return null;
+                return new[] { wind, inertia[0], inertia[1] };
+            }
+            catch { return null; }
+        }
+
         /// <summary>Хост, раз в кадр: переотправить фазы, если пора.</summary>
         public void TickHost(Net.CoopNet net)
         {

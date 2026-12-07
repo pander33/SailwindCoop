@@ -120,8 +120,27 @@ namespace SailwindCoop.Net
         /// <summary>Opens the Steam friends overlay so the user can invite friends.</summary>
         public static bool OpenFriendsOverlay() => Ready && Guarded(OpenFriendsOverlayCore, false);
 
+        /// <summary>Publishes or clears a joinable dedicated server rich-presence link on Steam.</summary>
+        public static void PublishDedicatedServer(string host, int port, bool open)
+        {
+            if (Ready) Guarded(() => { PublishDedicatedCore(host ?? "", port, open); return true; }, false);
+        }
+
+        /// <summary>Returns a pending dedicated-server invite/join request from Steam, once.</summary>
+        public static bool TakeDedicatedJoinRequest(out JoinLinkTarget target)
+        {
+            if (!Ready)
+            {
+                target = default(JoinLinkTarget);
+                return false;
+            }
+            target = Guarded(_takeDedicatedJoinRequest, default(JoinLinkTarget));
+            return target.IsValid && target.Kind == JoinLinkTargetKind.DedicatedServer;
+        }
+
         private static readonly Func<bool> _failureIsFinal = FailureIsFinalCore;
         private static readonly Func<ulong> _takeJoinRequest = TakeJoinRequestCore;
+        private static readonly Func<JoinLinkTarget> _takeDedicatedJoinRequest = TakeDedicatedJoinRequestCore;
         private static readonly Func<string> _takeFailure = TakeFailureCore;
 
         /// <summary>Client: Steam has said the host cannot be reached at all, so waiting is pointless.</summary>
@@ -184,6 +203,8 @@ namespace SailwindCoop.Net
         [MethodImpl(MethodImplOptions.NoInlining)] private static string TakeFailureCore() => SteamNative.TakeFailure();
         [MethodImpl(MethodImplOptions.NoInlining)] private static bool FailureIsFinalCore() => SteamNative.FailureIsFinal();
         [MethodImpl(MethodImplOptions.NoInlining)] private static ulong TakeJoinRequestCore() => SteamNative.TakeJoinRequest();
+        [MethodImpl(MethodImplOptions.NoInlining)] private static JoinLinkTarget TakeDedicatedJoinRequestCore() => SteamNative.TakeDedicatedJoinRequest();
+        [MethodImpl(MethodImplOptions.NoInlining)] private static void PublishDedicatedCore(string host, int port, bool open) => SteamNative.PublishDedicated(host, port, open);
         [MethodImpl(MethodImplOptions.NoInlining)] private static void SetFriendsOnlyCore(bool friendsOnly) => SteamNative.SetFriendsOnly(friendsOnly);
         [MethodImpl(MethodImplOptions.NoInlining)] private static void AdvertiseCore(bool open) => SteamNative.Advertise(open);
         [MethodImpl(MethodImplOptions.NoInlining)] private static void BlockCore(ulong id) => SteamNative.Block(id);
@@ -203,6 +224,7 @@ namespace SailwindCoop.Net
         /// <summary>Steam's reserved rich presence key: its value is handed to whoever joins through Steam.</summary>
         private const string ConnectKey = "connect";
         private static ulong _joinRequest;
+        private static JoinLinkTarget _dedicatedJoinRequest;
         private static string _failure;
         private static bool _failureFinal;
         // Peers whose refusal is already in the log: a refused peer asks again with every packet.
@@ -355,6 +377,14 @@ namespace SailwindCoop.Net
             SteamFriends.SetRichPresence(ConnectKey, open ? SteamJoinLink.Format(SteamClient.SteamId) : "");
         }
 
+        public static void PublishDedicated(string host, int port, bool open)
+        {
+            SteamFriends.SetRichPresence(PresenceKey, open ? Protocol.Version.ToString() : "");
+            SteamFriends.SetRichPresence(ConnectKey, open && !string.IsNullOrWhiteSpace(host) && port > 0 && port <= 65535
+                ? SteamJoinLink.FormatServer(host, port)
+                : "");
+        }
+
         public static ulong TakeJoinRequest()
         {
             ulong request = _joinRequest;
@@ -362,13 +392,34 @@ namespace SailwindCoop.Net
             return request;
         }
 
+        public static JoinLinkTarget TakeDedicatedJoinRequest()
+        {
+            JoinLinkTarget target = _dedicatedJoinRequest;
+            _dedicatedJoinRequest = default(JoinLinkTarget);
+            return target;
+        }
+
         /// <summary>The player pressed "Join Game" on a friend, or accepted that friend's invite.</summary>
         private static void OnJoinRequested(Friend friend, string connect)
         {
-            ulong host = SteamJoinLink.Parse(connect);
+            if (SteamJoinLink.TryParseTarget(connect, out JoinLinkTarget parsed))
+            {
+                if (parsed.Kind == JoinLinkTargetKind.DedicatedServer)
+                {
+                    Plugin.Logger.LogInfo("[Steam] Dedicated server join requested through Steam: " + friend.Name +
+                                          " -> " + parsed.Host + ":" + parsed.Port);
+                    _dedicatedJoinRequest = parsed;
+                    return;
+                }
+                if (parsed.Kind == JoinLinkTargetKind.SteamPeer && parsed.HostSteamId != 0UL)
+                {
+                    Plugin.Logger.LogInfo("[Steam] Join requested through Steam: " + friend.Name + " (" + (ulong)friend.Id + ")");
+                    _joinRequest = parsed.HostSteamId;
+                    return;
+                }
+            }
             Plugin.Logger.LogInfo("[Steam] Join requested through Steam: " + friend.Name + " (" + (ulong)friend.Id +
-                                  ")" + (host == 0UL ? ", not a co-op session" : ""));
-            if (host != 0UL) _joinRequest = host;
+                                  "), not a co-op session");
         }
 
         public static void Block(ulong id)

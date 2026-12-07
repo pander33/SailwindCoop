@@ -116,6 +116,20 @@ namespace SailwindCoop.Sync
             if (_miApplyRudder == null) throw new MissingMethodException("GPButtonSteeringWheel", "ApplyRudderRotation");
             _miApplyRudder.Invoke(wheel, null);
         }
+        internal static void ApplyWheelDirect(GPButtonSteeringWheel wheel, float input, bool locked)
+        {
+            if (wheel == null) return;
+            wheel.currentInput = input;
+            if (WheelLockedRef != null) WheelLockedRef(wheel) = locked;
+            else if (WheelLocked != null) WheelLocked.SetValue(wheel, locked);
+            if (ApplyRudderDelegate != null)
+            {
+                ApplyRudderDelegate(wheel);
+                return;
+            }
+            var mi = typeof(GPButtonSteeringWheel).GetMethod("ApplyRudderRotation", BindingFlags.NonPublic | BindingFlags.Instance);
+            mi?.Invoke(wheel, null);
+        }
         internal void NotifyWheelInput(GPButtonSteeringWheel wheel)
         {
             if (InteractionContext.Suppressed || _net.Role != Role.Client || _net.State != LinkState.Connected) return;

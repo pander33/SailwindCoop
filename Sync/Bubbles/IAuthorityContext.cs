@@ -8,6 +8,7 @@ namespace SailwindCoop.Sync
     {
         bool IsDedicatedClient { get; }
         bool IsWorldAuthority { get; }
+        bool HasBubbleAssignment { get; }
         uint ActiveBubbleId { get; }
         uint ActiveBubbleEpoch { get; }
         bool IsBubbleLeader { get; }

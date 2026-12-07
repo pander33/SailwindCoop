@@ -234,54 +234,44 @@ namespace SailwindCoop.WorldServer
 
         public byte[] BuildJoinBootstrapRaw(Guid playerId, long baselineTick)
         {
-            using (var ms = new MemoryStream(4096))
-            using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
+            PlayerRecord player = Players.TryGetValue(playerId, out var pr) ? pr : new PlayerRecord { PlayerId = playerId };
+            Vector3 spawnPos = player.SupportPos;
+            if (player.SupportKind == SupportAnchorKind.Vessel && Vessels.TryGetValue(player.SupportVesselId, out var sv))
+                spawnPos = sv.RealPos;
+
+            var localItems = new List<ItemRecord>();
+            foreach (var item in Items.Values)
             {
-                bw.Write(0x4A424F54u); // "JBOT"
-                bw.Write(CurrentSchemaVersion);
-                bw.Write(WorldId ?? "");
-                bw.Write(baselineTick);
-                bw.Write(GameDay);
-                bw.Write(TimeOfDay);
-                bw.Write(DomainRevision);
-
-                PlayerRecord player = Players.TryGetValue(playerId, out var pr) ? pr : new PlayerRecord { PlayerId = playerId };
-                WritePlayer(bw, player);
-
-                bw.Write(Vessels.Count);
-                foreach (var v in Vessels.Values) WriteVessel(bw, v);
-
-                // Include player's belt and non-tombstone items within 3000m of player spawn.
-                Vector3 spawnPos = player.SupportPos;
-                if (player.SupportKind == SupportAnchorKind.Vessel && Vessels.TryGetValue(player.SupportVesselId, out var sv))
-                    spawnPos = sv.RealPos;
-
-                var localItems = new List<ItemRecord>();
-                foreach (var item in Items.Values)
+                if (item.Placement == ItemPlacementKind.Tombstone) continue;
+                if (item.Placement == ItemPlacementKind.PlayerBelt && item.HolderPlayerId == playerId)
                 {
-                    if (item.Placement == ItemPlacementKind.Tombstone) continue;
-                    if (item.Placement == ItemPlacementKind.PlayerBelt && item.HolderPlayerId == playerId)
-                    {
-                        localItems.Add(item);
-                        continue;
-                    }
-                    if (item.Placement == ItemPlacementKind.VesselDeck)
-                    {
-                        if (Vessels.TryGetValue(item.VesselId, out var iv) &&
-                            (iv.RealPos - spawnPos).sqrMagnitude <= 3000f * 3000f)
-                            localItems.Add(item);
-                    }
-                    else if ((item.LocalPos - spawnPos).sqrMagnitude <= 3000f * 3000f)
-                    {
-                        localItems.Add(item);
-                    }
+                    localItems.Add(item);
+                    continue;
                 }
-
-                bw.Write(localItems.Count);
-                for (int i = 0; i < localItems.Count; i++) WriteItem(bw, localItems[i]);
-
-                return ms.ToArray();
+                if (item.Placement == ItemPlacementKind.VesselDeck)
+                {
+                    if (Vessels.TryGetValue(item.VesselId, out var iv) &&
+                        (iv.RealPos - spawnPos).sqrMagnitude <= 3000f * 3000f)
+                        localItems.Add(item);
+                }
+                else if ((item.LocalPos - spawnPos).sqrMagnitude <= 3000f * 3000f)
+                {
+                    localItems.Add(item);
+                }
             }
+
+            return JoinBootstrapCodec.Encode(new JoinBootstrapData
+            {
+                WorldId = WorldId,
+                SchemaVersion = CurrentSchemaVersion,
+                BaselineTick = baselineTick,
+                GameDay = GameDay,
+                TimeOfDay = TimeOfDay,
+                DomainRevision = DomainRevision,
+                Player = player,
+                Vessels = new List<VesselRecord>(Vessels.Values),
+                Items = localItems,
+            });
         }
 
         public byte[] BuildJoinBootstrapCompressed(Guid playerId, long baselineTick, out int rawBytes, out uint rawCrc32)
@@ -686,7 +676,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private static void WriteVessel(BinaryWriter bw, VesselRecord v)
+        internal static void WriteVessel(BinaryWriter bw, VesselRecord v)
         {
             WriteGuid(bw, v.VesselId);
             bw.Write(v.BoatIndex);
@@ -740,7 +730,7 @@ namespace SailwindCoop.WorldServer
             bw.Write(v.ParkedAtUtcMs);
         }
 
-        private static VesselRecord ReadVessel(BinaryReader br)
+        internal static VesselRecord ReadVessel(BinaryReader br)
         {
             var v = new VesselRecord
             {
@@ -799,7 +789,7 @@ namespace SailwindCoop.WorldServer
             return v;
         }
 
-        private static void WriteItem(BinaryWriter bw, ItemRecord item)
+        internal static void WriteItem(BinaryWriter bw, ItemRecord item)
         {
             bw.Write(item.ItemId);
             bw.Write(item.PrefabIndex);
@@ -826,7 +816,7 @@ namespace SailwindCoop.WorldServer
             bw.Write(item.TombstoneReason ?? "");
         }
 
-        private static ItemRecord ReadItem(BinaryReader br)
+        internal static ItemRecord ReadItem(BinaryReader br)
         {
             var item = new ItemRecord
             {
@@ -857,7 +847,7 @@ namespace SailwindCoop.WorldServer
             return item;
         }
 
-        private static void WritePlayer(BinaryWriter bw, PlayerRecord p)
+        internal static void WritePlayer(BinaryWriter bw, PlayerRecord p)
         {
             WriteGuid(bw, p.PlayerId);
             bw.Write(p.Name ?? "");
@@ -882,7 +872,7 @@ namespace SailwindCoop.WorldServer
             WriteQuat(bw, p.SupportRot);
         }
 
-        private static PlayerRecord ReadPlayer(BinaryReader br)
+        internal static PlayerRecord ReadPlayer(BinaryReader br)
         {
             var p = new PlayerRecord
             {

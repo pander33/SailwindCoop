@@ -274,6 +274,22 @@ namespace SailwindCoop.Runtime
             _status = "Joining " + target.Label;
         }
 
+        private void JoinDedicated()
+        {
+            if (!JoinPreferences.TryParseLan(_joinIp, _port, _playerName, out JoinTarget target))
+            {
+                _status = "Enter an IP address or a host name, and a port from 1 to 65535";
+                return;
+            }
+            ApplyPlayerName(target.PlayerName);
+            bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
+            _joinIp = ownPort ? target.Address : target.Label;
+            Plugin.Cfg.JoinIp.Value = _joinIp;
+            if (ownPort) Plugin.Cfg.Port.Value = target.Port;
+            _coop.StartDedicatedClientSession(target.Address, target.Port);
+            _status = "Joining dedicated server " + target.Label;
+        }
+
         private void JoinSavedTarget()
         {
             if (Plugin.Cfg.LastJoinWasSteam.Value)
@@ -340,6 +356,8 @@ namespace SailwindCoop.Runtime
 
         private string StateText()
         {
+            if (_viewDedicatedPlaying) return "DEDICATED";
+            if (_viewDedicatedActive) return "CONNECTING";
             switch (_net.State)
             {
                 case LinkState.Idle: return "OFFLINE";

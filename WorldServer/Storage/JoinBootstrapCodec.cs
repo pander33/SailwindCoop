@@ -1,0 +1,114 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed class JoinBootstrapData
+    {
+        public string WorldId = "";
+        public int SchemaVersion = WorldDatabase.CurrentSchemaVersion;
+        public long BaselineTick;
+        public int GameDay = 1;
+        public float TimeOfDay = 0.35f;
+        public uint DomainRevision = 1;
+        public PlayerRecord Player = new PlayerRecord();
+        public List<VesselRecord> Vessels = new List<VesselRecord>();
+        public List<ItemRecord> Items = new List<ItemRecord>();
+    }
+
+    /// <summary>
+    /// Shared binary codec ("JBOT" 0x4A424F54) for JoinBootstrap payloads.
+    /// Compiled into both headless net8.0 WorldServer and Unity net46 client.
+    /// </summary>
+    public static class JoinBootstrapCodec
+    {
+        public const uint Magic = 0x4A424F54u;
+        public const int MaxVessels = 4096;
+        public const int MaxItems = 65536;
+
+        public static byte[] Encode(JoinBootstrapData data)
+        {
+            if (data == null) throw new ArgumentNullException(nameof(data));
+
+            using (var ms = new MemoryStream(4096))
+            using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
+            {
+                bw.Write(Magic);
+                bw.Write(data.SchemaVersion);
+                bw.Write(data.WorldId ?? "");
+                bw.Write(data.BaselineTick);
+                bw.Write(data.GameDay);
+                bw.Write(data.TimeOfDay);
+                bw.Write(data.DomainRevision);
+
+                WorldDatabase.WritePlayer(bw, data.Player ?? new PlayerRecord());
+
+                List<VesselRecord> vessels = data.Vessels ?? new List<VesselRecord>();
+                bw.Write(vessels.Count);
+                for (int i = 0; i < vessels.Count; i++)
+                    WorldDatabase.WriteVessel(bw, vessels[i]);
+
+                List<ItemRecord> items = data.Items ?? new List<ItemRecord>();
+                bw.Write(items.Count);
+                for (int i = 0; i < items.Count; i++)
+                    WorldDatabase.WriteItem(bw, items[i]);
+
+                return ms.ToArray();
+            }
+        }
+
+        public static JoinBootstrapData Decode(byte[] raw)
+        {
+            if (raw == null || raw.Length < 20)
+                throw new InvalidDataException("Empty or truncated JoinBootstrap payload.");
+
+            using (var ms = new MemoryStream(raw, false))
+            using (var br = new BinaryReader(ms, Encoding.UTF8, true))
+            {
+                uint magic = br.ReadUInt32();
+                if (magic != Magic)
+                    throw new InvalidDataException("Invalid JoinBootstrap magic.");
+
+                int schema = br.ReadInt32();
+                string worldId = br.ReadString();
+                long baselineTick = br.ReadInt64();
+                int gameDay = br.ReadInt32();
+                float timeOfDay = br.ReadSingle();
+                uint domainRev = br.ReadUInt32();
+
+                PlayerRecord player = WorldDatabase.ReadPlayer(br);
+
+                int vCount = br.ReadInt32();
+                if (vCount < 0 || vCount > MaxVessels)
+                    throw new InvalidDataException("Invalid vessel count in JoinBootstrap: " + vCount);
+                var vessels = new List<VesselRecord>(vCount);
+                for (int i = 0; i < vCount; i++)
+                    vessels.Add(WorldDatabase.ReadVessel(br));
+
+                int iCount = br.ReadInt32();
+                if (iCount < 0 || iCount > MaxItems)
+                    throw new InvalidDataException("Invalid item count in JoinBootstrap: " + iCount);
+                var items = new List<ItemRecord>(iCount);
+                for (int i = 0; i < iCount; i++)
+                    items.Add(WorldDatabase.ReadItem(br));
+
+                return new JoinBootstrapData
+                {
+                    WorldId = worldId,
+                    SchemaVersion = schema,
+                    BaselineTick = baselineTick,
+                    GameDay = gameDay,
+                    TimeOfDay = timeOfDay,
+                    DomainRevision = domainRev,
+                    Player = player,
+                    Vessels = vessels,
+                    Items = items,
+                };
+            }
+        }
+    }
+}

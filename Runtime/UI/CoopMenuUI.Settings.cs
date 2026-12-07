@@ -285,6 +285,28 @@ namespace SailwindCoop.Runtime
             GUI.enabled = _debugTools;
             if (GUILayout.Button("Debug", _button, GUILayout.Width(half), GUILayout.Height(ButtonHeight)))
                 _coop.ToggleDebugPanel();
+            GUI.enabled = _viewCanExportWorld;
+            if (GUILayout.Button("Export World Pack", _button, GUILayout.Width(half), GUILayout.Height(ButtonHeight)))
+            {
+                try
+                {
+                    byte[] raw = SaveTransferSync.ReadHostSaveBytes();
+                    if (raw == null || raw.Length == 0)
+                    {
+                        _status = "No loaded world save to export";
+                    }
+                    else
+                    {
+                        string outDir = System.IO.Path.Combine(BepInEx.Paths.BepInExRootPath, "WorldServerPack");
+                        WorldPackExporter.ExportSaveToWorldDirectory(raw, outDir, "Sailwind Co-op World");
+                        _status = "Exported world pack to BepInEx/WorldServerPack";
+                    }
+                }
+                catch (System.Exception ex)
+                {
+                    _status = "World pack export failed: " + ex.Message;
+                }
+            }
             GUI.enabled = true;
             GUILayout.EndHorizontal();
 

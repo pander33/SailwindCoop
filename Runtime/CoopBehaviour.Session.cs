@@ -436,6 +436,7 @@ namespace SailwindCoop.Runtime
         private const float SteamJoinPatience = 120f;  // how long a request waits for the title screen
         private bool _steamStartChecked;
         private ulong _steamJoinHost;
+        private JoinLinkTarget _steamDedicatedTarget;
         private float _steamJoinSince;
         private float _steamJoinNextTry;
         private CoopLog.Repeat _steamJoinFailures;
@@ -446,24 +447,66 @@ namespace SailwindCoop.Runtime
             if (!_steamStartChecked && now >= SteamStartDelay)
             {
                 _steamStartChecked = true;
-                ulong launched = SteamJoinLink.Parse(System.Environment.GetCommandLineArgs());
-                if (launched != 0UL)
+                if (SteamJoinLink.TryParseTarget(System.Environment.GetCommandLineArgs(), out JoinLinkTarget cliTarget))
                 {
-                    Plugin.Logger.LogInfo("[Coop] Started by Steam to join " + launched);
-                    _steamJoinHost = launched;
-                    _steamJoinSince = now;
+                    if (cliTarget.Kind == JoinLinkTargetKind.SteamPeer && cliTarget.HostSteamId != 0UL)
+                    {
+                        Plugin.Logger.LogInfo("[Coop] Started by Steam to join " + cliTarget.HostSteamId);
+                        _steamJoinHost = cliTarget.HostSteamId;
+                        _steamJoinSince = now;
+                    }
+                    else if (cliTarget.Kind == JoinLinkTargetKind.DedicatedServer)
+                    {
+                        Plugin.Logger.LogInfo("[Coop] Started by Steam to join dedicated server " + cliTarget.Host + ":" + cliTarget.Port);
+                        _steamDedicatedTarget = cliTarget;
+                        _steamJoinSince = now;
+                    }
                 }
                 // Steam can deliver a join request only to a game that talks to it. A player who uses
                 // the Steam mode gets that from the start, not from the first opening of the menu.
-                if (launched != 0UL || Plugin.Cfg.UseSteam.Value) SteamLink.EnsureReady();
+                if (_steamJoinHost != 0UL || _steamDedicatedTarget.IsValid || Plugin.Cfg.UseSteam.Value) SteamLink.EnsureReady();
             }
 
             ulong asked = SteamLink.TakeJoinRequest();
             if (asked != 0UL)
             {
                 _steamJoinHost = asked;
+                _steamDedicatedTarget = default(JoinLinkTarget);
                 _steamJoinSince = now;
                 _steamJoinNextTry = 0f;
+            }
+            if (SteamLink.TakeDedicatedJoinRequest(out JoinLinkTarget askedDedicated))
+            {
+                _steamDedicatedTarget = askedDedicated;
+                _steamJoinHost = 0UL;
+                _steamJoinSince = now;
+                _steamJoinNextTry = 0f;
+            }
+
+            if (_steamDedicatedTarget.IsValid && _steamDedicatedTarget.Kind == JoinLinkTargetKind.DedicatedServer && now >= _steamJoinNextTry)
+            {
+                _steamJoinNextTry = now + 1f;
+                JoinLinkTarget ded = _steamDedicatedTarget;
+                if (Net.Role == Role.Host)
+                {
+                    _steamDedicatedTarget = default(JoinLinkTarget);
+                    Notice("You are hosting. Stop the session (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ") before joining a dedicated server through Steam.");
+                    return;
+                }
+                if ((GameState.playing && !GameState.currentlyLoading && !_leavingWorld) || UnityEngine.Object.FindObjectOfType<StartMenu>() != null)
+                {
+                    _steamDedicatedTarget = default(JoinLinkTarget);
+                    Plugin.Logger.LogInfo("[Coop] Joining dedicated server " + ded.Host + ":" + ded.Port + " on a request from Steam");
+                    StartDedicatedClientSession(ded.Host, ded.Port);
+                    if (_menuUI != null) _menuUI.Visible = true;
+                    return;
+                }
+                if (now - _steamJoinSince > SteamJoinPatience)
+                {
+                    _steamDedicatedTarget = default(JoinLinkTarget);
+                    Notice("The Steam dedicated-server join request expired before the main menu appeared.");
+                }
+                return;
             }
             if (_steamJoinHost == 0UL || now < _steamJoinNextTry) return;
             _steamJoinNextTry = now + 1f;
@@ -519,6 +562,105 @@ namespace SailwindCoop.Runtime
             Plugin.Logger.LogInfo("[Coop] Joining via UI over Steam to " + hostSteamId);
             Net.StartSteamClient(hostSteamId);
             NoticeFaultedPatchSets();
+        }
+
+        private static readonly System.Reflection.FieldInfo DedicatedStartMenuAnimsField =
+            typeof(StartMenu).GetField("animsPlaying", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        private static readonly System.Reflection.MethodInfo DedicatedStartMenuLoadMethod =
+            typeof(StartMenu).GetMethod("LoadGame", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public, null, new[] { typeof(int) }, null);
+
+        public void StartDedicatedClientSession(string host, int port, string passcode = "")
+        {
+            if (string.IsNullOrWhiteSpace(host) || port < 1 || port > 65535)
+            {
+                Notice("Enter a valid dedicated server address and port (1..65535).");
+                return;
+            }
+            if (SessionBlocked() || RestartPending()) return;
+            Reconnect.Cancel();
+            var target = new JoinTarget(JoinTransport.Lan, host.Trim(), port, Net.PlayerName, host.Trim() + ":" + port);
+            if (RequestWorldJoin(() => StartDedicatedClientSession(host, port, passcode), target)) return;
+
+            TeardownSession("start-dedicated", saveClientProfile: true);
+            _sessionJoinTarget = target;
+            JoinFailure = "";
+            ClearNotice();
+            _clientProfileSavedOnShutdown = false;
+            _clientCoopWorldLoaded = false;
+
+            int coopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
+            if (Dedicated == null || !Dedicated.Connect(target.Address, target.Port, Net.PlayerName, AvatarCatalog.CurrentSelection, coopSlot, passcode))
+            {
+                JoinFailure = Dedicated?.LastError ?? "Could not start dedicated client connection.";
+                Notice(JoinFailure);
+                return;
+            }
+            NoticeFaultedPatchSets();
+        }
+
+        private IEnumerator LoadDedicatedBootstrapWorld(int slot, SpawnGrantMsg grant)
+        {
+            if (GameState.playing && !GameState.currentlyLoading)
+            {
+                _inHostWorldCopy = true;
+                _clientCoopWorldLoaded = true;
+                Dedicated?.NotifyWorldSceneLoaded();
+                yield break;
+            }
+
+            slot = CoopSettingsLogic.ClampSaveSlot(slot);
+            SaveSlots.currentSlot = slot;
+            if (SaveSlots.slotsActive != null && slot >= 0 && slot < SaveSlots.slotsActive.Length)
+                SaveSlots.slotsActive[slot] = true;
+
+            for (float t = 0f; !GameState.currentlyLoading && t < 15f; t += Time.unscaledDeltaTime)
+            {
+                if (Dedicated == null || !Dedicated.IsActive) yield break;
+                var menu = UnityEngine.Object.FindObjectOfType<StartMenu>();
+                int anims = 0;
+                if (menu != null && DedicatedStartMenuAnimsField != null)
+                {
+                    try { anims = (int)DedicatedStartMenuAnimsField.GetValue(menu); } catch { anims = 0; }
+                }
+                if (menu != null && anims == 0)
+                {
+                    SaveSlots.currentSlot = slot;
+                    menu.selectedContinue = true;
+                    try
+                    {
+                        if (SaveSlots.slotsActive != null && slot >= 0 && slot < SaveSlots.slotsActive.Length)
+                            menu.ButtonClick(slot, 0);
+                        else if (DedicatedStartMenuLoadMethod != null)
+                            DedicatedStartMenuLoadMethod.Invoke(menu, new object[] { 0 });
+                    }
+                    catch (System.Exception e)
+                    {
+                        Plugin.Logger.LogError("[Dedicated] Failed starting bootstrap world load: " + e.Message);
+                    }
+                    if (GameState.currentlyLoading) break;
+                }
+                yield return null;
+            }
+
+            for (float t = 0f; !GameState.playing && t < 60f; t += Time.unscaledDeltaTime)
+            {
+                if (Dedicated == null || !Dedicated.IsActive) yield break;
+                yield return null;
+            }
+
+            if (GameState.playing && !GameState.currentlyLoading)
+            {
+                _inHostWorldCopy = true;
+                _clientCoopWorldLoaded = true;
+                Dedicated?.NotifyWorldSceneLoaded();
+            }
+            else
+            {
+                Dedicated?.Stop("Bootstrap world load timed out.", failed: true);
+                JoinFailure = "Dedicated world load timed out.";
+                Notice(JoinFailure);
+                if (_menuUI != null) _menuUI.Visible = true;
+            }
         }
 
         /// <summary>Repeats the attempt that failed, through the same path as the first one.</summary>
@@ -836,6 +978,7 @@ namespace SailwindCoop.Runtime
             // leave the queue slot held for the next session.
             _sessionGen++;
             ResetJoinStreaming();
+            Dedicated?.Stop(reason, failed: false);
             Net?.Stop();
             Teleport?.Clear();
             Dice?.Clear();
