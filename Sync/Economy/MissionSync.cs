@@ -61,6 +61,8 @@ namespace SailwindCoop.Sync
             MissionText = entries.Length + " missions (host)";
         }
 
+        public void Resync() => _lastSig = null;
+
         /// <summary>Host: the journal for one client whose world has just loaded. The broadcast in
         /// <see cref="Tick"/> is change-only, and the load replaces whatever arrived before it.</summary>
         public void SendBaseline(LiteNetLib.NetPeer peer)

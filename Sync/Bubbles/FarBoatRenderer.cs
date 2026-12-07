@@ -26,6 +26,8 @@ namespace SailwindCoop.Sync
             public RigidbodyInterpolation PrevInterp;
             public Behaviour PhysSwitcher;
             public bool PrevSwitcherEnabled;
+            public byte[] SailCompact;
+            public bool SailsDirty;
         }
 
         private static System.Type _physSwitcherType;
@@ -73,6 +75,11 @@ namespace SailwindCoop.Sync
             entry.Rot = msg.Rot;
             entry.RealVel = msg.RealVel;
             entry.RecvUnscaledTime = Time.unscaledTime;
+            if (msg.SailUnrollCompact != null && msg.SailUnrollCompact.Length > 0)
+            {
+                entry.SailCompact = msg.SailUnrollCompact;
+                entry.SailsDirty = true;
+            }
         }
 
         public void Tick(float dt)
@@ -97,6 +104,12 @@ namespace SailwindCoop.Sync
 
                 Transform boat = BoatLocator.FindByIndex(entry.BoatIndex);
                 if (boat == null) continue;
+
+                if (entry.SailsDirty && entry.SailCompact != null)
+                {
+                    ApplyCompactSails(boat, entry.SailCompact);
+                    entry.SailsDirty = false;
+                }
 
                 Rigidbody rb = FindBody(boat);
                 if (!entry.TookPhysics && rb != null)
@@ -157,6 +170,24 @@ namespace SailwindCoop.Sync
             entry.Rb = null;
             entry.PhysSwitcher = null;
             entry.TargetTransform = null;
+        }
+
+        private static void ApplyCompactSails(Transform boat, byte[] compact)
+        {
+            RopeController[] ropes = boat.GetComponentsInChildren<RopeController>(true);
+            if (ropes == null || ropes.Length == 0) return;
+            int idx = 0;
+            for (int i = 0; i < ropes.Length && idx < compact.Length; i++)
+            {
+                RopeController rc = ropes[i];
+                if (rc == null || rc is RopeControllerAnchor || rc is RopeControllerSteeringWheel) continue;
+                float targetLen = compact[idx++] / 255f;
+                if (Mathf.Abs(rc.currentLength - targetLen) > 0.005f)
+                {
+                    rc.currentLength = targetLen;
+                    rc.changed = true;
+                }
+            }
         }
 
         private static Rigidbody FindBody(Transform hull)

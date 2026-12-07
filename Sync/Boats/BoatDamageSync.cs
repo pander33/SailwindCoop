@@ -88,8 +88,9 @@ namespace SailwindCoop.Sync
             }
             RefreshBoat();
 
-            if (SessionGateway.SimulatesBoat(_net, _boatId)) SendSnapshot(dt);
+            if (SessionGateway.SimulatesBoat(_net, _boatId)) { _resyncAsked = false; SendSnapshot(dt); }
             else if (SessionGateway.DrivesRemoteBoat(_net, _boatId)) AskResync();
+            else _resyncAsked = false;
         }
 
         internal void RecordPumpStroke(BilgePump pump, float input)
@@ -179,6 +180,16 @@ namespace SailwindCoop.Sync
         private bool _sentSunk, _resyncAsked;
         /// <summary>Host: a client just bound this hull and has no state for it yet.</summary>
         public void Resync(ushort boat) { var context = _fleet?.Get(boat); if (context != null) context._stream.Reset(); }
+        /// <summary>Client: allow resync request to fire again after bubble/leader transitions.</summary>
+        public void ResetClientResync()
+        {
+            if (_fleet != null)
+            {
+                foreach (var c in _fleet.Values) c.ResetClientResync();
+                return;
+            }
+            _resyncAsked = false;
+        }
         private void AskResync()
         {
             if (_resyncAsked || !GameState.playing || GameState.currentlyLoading) return;

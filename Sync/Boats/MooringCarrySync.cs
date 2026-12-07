@@ -139,6 +139,16 @@ namespace SailwindCoop.Sync
             foreach (var carry in context._carries.Values) carry.Stream.Reset();
             context._ropeSent.Clear();
         }
+        /// <summary>Client: allow resync request to fire again after bubble/leader transitions.</summary>
+        public void ResetClientResync()
+        {
+            if (_fleet != null)
+            {
+                foreach (var c in _fleet.Values) c.ResetClientResync();
+                return;
+            }
+            _resyncAsked = false;
+        }
         private void AskResync()
         {
             if (_resyncAsked || !SessionGateway.IsConnected(_net) || !GameState.playing || GameState.currentlyLoading) return;
@@ -157,7 +167,7 @@ namespace SailwindCoop.Sync
             {
                 var carry = CarryFor(i, part); if (carry == null || carry.Item == null) continue;
                 carry.Pose.InterpDelayMs = simulates ? 0 : 100;
-                if (carry.Item.held != null) RestoreCarry(carry);
+                if (carry.Item.held != null || (simulates && carry.Holder == 0)) RestoreCarry(carry);
                 else if (!carry.Gate.Pending && carry.Pose.HasData && (remote || carry.Holder != 0))
                 {
                     // MoorTo owns the dock endpoint; a held/returning adjuster remains independent.

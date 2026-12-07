@@ -33,8 +33,14 @@ namespace SailwindCoop.Sync
 
         internal void SendTradeSaleBaseline(NetPeer peer)
         {
-            if (SessionGateway.IsP2PHost(_net) && PeerTrades(peer))
-                peer.Send(new TradeSaleReceiptMsg { World = HostTradeWorld() }, DeliveryMethod.ReliableOrdered);
+            if (SessionGateway.IsBubbleLeader(_net) && PeerTrades(peer))
+                SessionGateway.Send(_net, peer, new TradeSaleReceiptMsg { World = HostTradeWorld() }, DeliveryMethod.ReliableOrdered);
+        }
+
+        private void EnsureDedicatedTradeWorld()
+        {
+            if (_tradeWorld == Guid.Empty && SessionGateway.IsDedicatedPlaying && GameState.playing && !GameState.currentlyLoading)
+                _tradeWorld = HostTradeWorld();
         }
 
         private void ClearTradeSaleSession()
@@ -78,11 +84,13 @@ namespace SailwindCoop.Sync
 
         internal void FlushTradeSales()
         {
+            EnsureDedicatedTradeWorld();
             if (_tradeProfileDirty && CanSendTradeSales) SendPendingTradeSales();
         }
 
         private void TickTradeSales()
         {
+            EnsureDedicatedTradeWorld();
             if (CanSendTradeSales && Time.unscaledTime >= _nextTradeRetry) SendPendingTradeSales();
             TickCargoTrades();
         }

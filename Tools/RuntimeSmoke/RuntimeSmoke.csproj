@@ -11,6 +11,7 @@
     <Compile Include="..\..\Net\BoatGenerationQueue.cs" Link="Net\BoatGenerationQueue.cs" />
     <Compile Include="..\..\Net\BoatGenerationBook.cs" Link="Net\BoatGenerationBook.cs" />
     <Compile Include="..\..\Sync\Save\AtomicSaveFile.cs" Link="AtomicSaveFile.cs" />
+    <Compile Include="..\..\Sync\Save\TradeWorldIdentity.cs" Link="TradeWorldIdentity.cs" />
     <Compile Include="..\..\Sync\Dice\DiceGame.cs" Link="DiceGame.cs" />
     <Compile Include="..\..\Sync\Dice\LiarDiceGame.cs" Link="LiarDiceGame.cs" />
     <Compile Include="..\..\Sync\Dice\DiceJournal.cs" Link="DiceJournal.cs" />

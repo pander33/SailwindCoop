@@ -628,7 +628,7 @@ namespace SailwindCoop.Runtime
         private void OnWalletPressed()
         {
             _typingName = false;
-            if (_coop.Net.Role == Role.Client && _coop.Net.State == LinkState.Connected) return;
+            if ((_coop.Net.Role == Role.Client && _coop.Net.State == LinkState.Connected) || _coop.IsDedicatedActive) return;
             _window.SharedWallet(!Plugin.Cfg.SharedWallet.Value);
             UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
             Refresh();
@@ -637,7 +637,7 @@ namespace SailwindCoop.Runtime
         private void OnSaveSlotPressed()
         {
             _typingName = false;
-            if (_coop.Net.Role != Role.None || _coop.LeavingWorld || _coop.SavingBeforeJoin) return;
+            if (_coop.Net.Role != Role.None || _coop.IsDedicatedActive || _coop.LeavingWorld || _coop.SavingBeforeJoin) return;
             Plugin.Cfg.CoopSaveSlot.Value = CoopSettingsLogic.CycleSaveSlot(Plugin.Cfg.CoopSaveSlot.Value, +1);
             UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
             Refresh();
@@ -819,13 +819,13 @@ namespace SailwindCoop.Runtime
 
             SetButton(_avatarBtn, _avatarText, Clip(AvatarCatalog.DisplayNameFor(AvatarCatalog.CurrentSelection), 20), _baseButtonColor, true);
 
-            bool isClient = _coop.Net.Role == Role.Client && _coop.Net.State == LinkState.Connected;
+            bool isClient = (_coop.Net.Role == Role.Client && _coop.Net.State == LinkState.Connected) || _coop.IsDedicatedActive;
             string walletLabel = isClient
                 ? (_window.ViewSharedWallet ? "Shared (host)" : "Personal (host)")
                 : (Plugin.Cfg.SharedWallet.Value ? "Shared wallet" : "Personal (split)");
             SetButton(_walletBtn, _walletText, walletLabel, _baseButtonColor, !isClient);
 
-            bool canSlot = _coop.Net.Role == Role.None && !_coop.LeavingWorld && !_coop.SavingBeforeJoin;
+            bool canSlot = _coop.Net.Role == Role.None && !_coop.IsDedicatedActive && !_coop.LeavingWorld && !_coop.SavingBeforeJoin;
             SetButton(_slotBtn, _slotText, CoopSettingsLogic.FormatSaveSlot(Plugin.Cfg.CoopSaveSlot.Value), _baseButtonColor, canSlot);
 
             SetButton(_reconnectBtn, _reconnectText, Plugin.Cfg.AutoReconnect.Value ? "ON" : "OFF", _baseButtonColor, true);

@@ -1668,6 +1668,22 @@ internal static class Program
                     out float maxErr);
                 Assert(touched == 2 && maxErr > 0f, "expected SlewPhaseArray to advance both components");
             });
+            Test("TradeWorldIdentity derives deterministic trade world GUID for WorldId strings and DiceJournal association", () => {
+                Guid g1 = TradeWorldIdentity.Derive("dedicated-world-alpha");
+                Guid g2 = TradeWorldIdentity.Derive("dedicated-world-alpha");
+                Guid g3 = TradeWorldIdentity.Derive("dedicated-world-beta");
+                Assert(g1 != Guid.Empty && g1 == g2 && g1 != g3, "TradeWorldIdentity determinism or distinctness failed");
+                Assert(TradeWorldIdentity.Derive("") == Guid.Empty && TradeWorldIdentity.Derive("   ") == Guid.Empty,
+                    "empty or whitespace WorldId must return Guid.Empty");
+
+                string rawGuid = "1234567890abcdef1234567890abcdef";
+                Assert(TradeWorldIdentity.Derive(rawGuid) == Guid.Parse(rawGuid),
+                    "TradeWorldIdentity should preserve explicit non-empty Guid WorldId");
+
+                var modData = new Dictionary<string, string> { { DiceJournal.SaveKey, g1.ToString("N") } };
+                Assert(DiceJournal.Associate(modData) == g1, "DiceJournal.Associate did not preserve derived world GUID");
+            });
+            Test("Dedicated parity wiring emits FarBoatState, resets client resyncs, derives trade world GUID, and restores slot state on teardown", VerifyDedicatedParityWiring);
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");
@@ -2205,6 +2221,61 @@ internal static class Program
             Assert(teardown.Body.Instructions.Any(i => i.Operand is MethodReference m &&
                 m.DeclaringType.FullName == "SailwindCoop.Sync.WorldAudioOcclusion" && m.Name == "Clear"),
                 "TeardownSession must clear WorldAudioOcclusion caches");
+        }
+    }
+
+    private static void VerifyDedicatedParityWiring()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var synth = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ClientBootstrapSynthesizer");
+            var synthSave = synth.Methods.Single(m => m.Name == "SynthesizeSaveContainer");
+            Assert(synthSave.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "DeriveWorldGuid") &&
+                   synthSave.Body.Instructions.Any(i => Equals(i.Operand, DiceJournal.SaveKey)),
+                "SynthesizeSaveContainer must derive deterministic world GUID into modData[DiceJournal.SaveKey]");
+
+            var bubbles = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BubbleClientController");
+            var bubbleTick = bubbles.Methods.Single(m => m.Name == "Tick");
+            var tickCalls = bubbleTick.Body.Instructions
+                .Where(i => i.Operand is MethodReference)
+                .Select(i => ((MethodReference)i.Operand).Name)
+                .ToList();
+            int farIdx = tickCalls.IndexOf("SendFarBoatStatesNow");
+            int cpIdx = tickCalls.IndexOf("SendCheckpointNow");
+            Assert(farIdx >= 0 && cpIdx > farIdx,
+                "BubbleClientController.Tick must emit SendFarBoatStatesNow before SendCheckpointNow early return");
+            var bubbleAssign = bubbles.Methods.Single(m => m.Name == "OnBubbleAssign");
+            Assert(bubbleAssign.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "OnLeaderNetIdChanged"),
+                "BubbleClientController.OnBubbleAssign must notify OnLeaderNetIdChanged");
+
+            var farBoats = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.FarBoatRenderer");
+            var farTick = farBoats.Methods.Single(m => m.Name == "Tick");
+            Assert(farTick.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "ApplyCompactSails"),
+                "FarBoatRenderer.Tick must apply SailUnrollCompact sail silhouette state");
+
+            var mooring = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.MooringSync");
+            Assert(mooring.Methods.Any(m => m.Name == "ResetClientResync"),
+                "MooringSync must expose ResetClientResync");
+            var tickCarry = mooring.Methods.Single(m => m.Name == "TickCarry");
+            Assert(tickCarry.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "Holder") &&
+                   tickCarry.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "RestoreCarry"),
+                "MooringCarrySync.TickCarry must release unheld slaved rope carries when promoted to simulates");
+
+            var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            foreach (string mName in new[] { "FlushTradeSales", "TickTradeSales", "QueueCargoTrade" })
+            {
+                var method = items.Methods.Single(m => m.Name == mName);
+                Assert(method.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "EnsureDedicatedTradeWorld"),
+                    "ItemSync." + mName + " must call EnsureDedicatedTradeWorld");
+            }
+
+            var coop = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
+            var dispatch = coop.Methods.Single(m => m.Name == "OnGameMessage");
+            Assert(dispatch.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "SendTradeSaleBaseline"),
+                "CoopBehaviour.OnGameMessage ResyncDomain.World must call Items.SendTradeSaleBaseline");
+            var teardown = coop.Methods.Single(m => m.Name == "TeardownSession");
+            Assert(teardown.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "RestoreDedicatedSlotState"),
+                "CoopBehaviour.TeardownSession must call RestoreDedicatedSlotState");
         }
     }
 

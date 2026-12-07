@@ -200,7 +200,7 @@ namespace SailwindCoop.Sync
             // advance the host's ocean clock between snapshots.
             msg.HostTimeScale = SleepSync.Instance?.IsWarpingWorld == true
                 ? SharedSleepTiming.EffectiveScale(Time.timeScale, _scaledSinceSend, _realSinceSend)
-                : Time.timeScale;
+                : (dedicatedLeader && Runtime.CoopBehaviour.Instance?.HostPause?.Frozen == true ? 0f : Time.timeScale);
             _scaledSinceSend = _realSinceSend = 0f;
 
             if (Crest != null) Crest.Capture(msg);

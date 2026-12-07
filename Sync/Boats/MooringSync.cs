@@ -101,6 +101,7 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsConnected(_net)) return;
             if (_fleet != null) { foreach (var c in _fleet.Values) c.Tick(dt); return; }
             if (SessionGateway.DrivesRemoteBoat(_net, _boatId)) AskResync();
+            else _resyncAsked = false;
             TickCarry(dt);
             RetryDockRequests();
             if (SessionGateway.DrivesRemoteBoat(_net, _boatId))

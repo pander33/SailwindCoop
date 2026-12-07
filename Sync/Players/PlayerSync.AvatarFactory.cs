@@ -16,7 +16,8 @@ namespace SailwindCoop.Sync
         /// Used when their first PlayerState arrives so we instantiate the right model.</summary>
         public void RegisterRemoteAvatarFile(uint netId, string bundleFile)
         {
-            if (netId == 0u || (_net != null && netId == _net.MyNetId) || _gone.Contains(netId)) return;
+            uint myId = SessionGateway.LocalNetId(_net);
+            if (netId == 0u || (myId != 0u && netId == myId) || _gone.Contains(netId)) return;
             string key = ResolveBundleKey(bundleFile);
             _remoteAvatarFile[netId] = key;
             RefreshNpcCollisions();
@@ -26,7 +27,8 @@ namespace SailwindCoop.Sync
         /// Updates the per-player file map and rebuilds (or restyles in place) the remote avatar.</summary>
         public void ApplyAvatarChange(uint netId, string bundleFile)
         {
-            if (netId == 0u || (_net != null && netId == _net.MyNetId) || _gone.Contains(netId)) return;
+            uint myId = SessionGateway.LocalNetId(_net);
+            if (netId == 0u || (myId != 0u && netId == myId) || _gone.Contains(netId)) return;
             string key = ResolveBundleKey(bundleFile);
             _remoteAvatarFile[netId] = key;
             _npcRetryAt.Remove(netId); // fresh selection restarts the build/fallback cycle
@@ -100,7 +102,8 @@ namespace SailwindCoop.Sync
                 wire = NpcAppearance.FormatAutoWireKey(guid, name);
             }
 
-            uint myId = (_net != null && _net.State == LinkState.Connected && _net.MyNetId != 0) ? _net.MyNetId : 1u;
+            uint localId = SessionGateway.LocalNetId(_net);
+            uint myId = (SessionGateway.IsConnected(_net) && localId != 0u) ? localId : 1u;
             var peers = CollectSessionAvatarPeers();
             peers[myId] = wire;
             NpcAppearance.ResolvePeerAppearance(myId, wire, peers, out resolved, out isLegacy, out tintId, out sig);
@@ -119,7 +122,7 @@ namespace SailwindCoop.Sync
         private Dictionary<uint, string> CollectSessionAvatarPeers()
         {
             var peers = new Dictionary<uint, string>();
-            uint myId = _net != null ? _net.MyNetId : 0u;
+            uint myId = SessionGateway.LocalNetId(_net);
             foreach (var kv in _remoteAvatarFile)
             {
                 if (kv.Key == 0u || kv.Key == myId) continue;

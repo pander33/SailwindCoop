@@ -21,6 +21,16 @@ namespace SailwindCoop.Sync
         private bool _resyncAsked;
         /// <summary>Host: a client just bound this hull and has no state for it yet.</summary>
         public void Resync(ushort boat) { var context = _fleet?.Get(boat); if (context != null) context._stream.Reset(); }
+        /// <summary>Client: allow resync request to fire again after bubble/leader transitions.</summary>
+        public void ResetClientResync()
+        {
+            if (_fleet != null)
+            {
+                foreach (var c in _fleet.Values) c.ResetClientResync();
+                return;
+            }
+            _resyncAsked = false;
+        }
         private void AskResync()
         {
             if (_resyncAsked || !SessionGateway.IsConnected(_net) || !GameState.playing || GameState.currentlyLoading) return;

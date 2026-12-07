@@ -306,6 +306,12 @@ namespace SailwindCoop.Sync
             SaveContainer container = DeserializeOrCreateTemplate(templateBytes);
             if (bootstrap == null) return container;
 
+            if (container.modData == null)
+                container.modData = new Dictionary<string, string>();
+            Guid worldGuid = DeriveWorldGuid(bootstrap.WorldId);
+            if (worldGuid != Guid.Empty)
+                container.modData[DiceJournal.SaveKey] = worldGuid.ToString("N");
+
             container.day = bootstrap.GameDay;
             container.time = bootstrap.TimeOfDay;
 
@@ -433,6 +439,8 @@ namespace SailwindCoop.Sync
                 modData = new Dictionary<string, string>(),
             };
         }
+
+        public static Guid DeriveWorldGuid(string worldId) => TradeWorldIdentity.Derive(worldId);
 
         public void Reset()
         {

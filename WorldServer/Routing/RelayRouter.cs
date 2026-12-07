@@ -65,13 +65,14 @@ namespace SailwindCoop.WorldServer
             DeliveryMethod method)
         {
             if (sender == null || bubble == null || peersByNetId == null ||
-                sender.BubbleId == 0 || sender.BubbleId != bubble.BubbleId || bubble.LeaderNetId == 0u)
+                sender.BubbleId == 0 || sender.BubbleId != bubble.BubbleId ||
+                bubble.LeaderNetId == 0u || sender.NetId == bubble.LeaderNetId)
             {
                 DroppedInvalidAuthority++;
                 return false;
             }
 
-            if (!peersByNetId.TryGetValue(bubble.LeaderNetId, out PeerEndpointInfo leaderPeer))
+            if (!peersByNetId.TryGetValue(bubble.LeaderNetId, out PeerEndpointInfo leaderPeer) || !leaderPeer.IsPlaying)
             {
                 DroppedInvalidAuthority++;
                 return false;

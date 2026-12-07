@@ -383,6 +383,17 @@ namespace SailwindCoop.Runtime
                 Charts?.RemoveActor(netId);
             };
             Dedicated.Bubbles.OnLeaderChanged = isLeader => Items?.OnBubbleAuthorityChanged(isLeader);
+            Dedicated.Bubbles.OnLeaderNetIdChanged = _ =>
+            {
+                if (!Authority.IsBubbleLeader)
+                {
+                    Storms?.ResetClientResync();
+                    Controls?.ResetClientResync();
+                    Anchor?.ResetClientResync();
+                    Mooring?.ResetClientResync();
+                    Damage?.ResetClientResync();
+                }
+            };
 
             // F3 — intercept the game's interaction layer so a client's clicks reach the host.
             _harmony = new Harmony(Plugin.Guid);
@@ -546,7 +557,8 @@ namespace SailwindCoop.Runtime
                 Players?.OnLocalSelectionChanged();
                 if (IsDedicatedPlaying)
                 {
-                    Dedicated.Send(new AvatarChangeMsg { NetId = Dedicated.AssignedNetId, BundleFile = newFile ?? "" }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    string wire = AvatarCatalog.WireSelection(Net.PlayerGuid, Net.PlayerName) ?? "";
+                    Dedicated.Send(new AvatarChangeMsg { NetId = Dedicated.AssignedNetId, BundleFile = wire }, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     return;
                 }
                 if (Net.State != LinkState.Connected) return;

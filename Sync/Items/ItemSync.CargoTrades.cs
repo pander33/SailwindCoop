@@ -47,6 +47,7 @@ namespace SailwindCoop.Sync
         internal void QueueCargoTrade(bool betterTradeBook, IEnumerable<ShipItem> purchased, IEnumerable<TradeSaleCapture> sold,
             TradeMarketEffect[] market, int[] walletBefore, EconomyDeltaMsg overhaul)
         {
+            EnsureDedicatedTradeWorld();
             if (!CanQueueCargoTrade) return;
             var purchases = new List<TradePurchaseLine>();
             foreach (var item in purchased)

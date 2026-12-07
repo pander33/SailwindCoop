@@ -16,6 +16,7 @@ namespace SailwindCoop.Sync
     public sealed class BubbleClientController
     {
         public const float CheckpointIntervalSec = 1.5f;
+        public const float FarBoatIntervalSec = 0.5f;
 
         private readonly CoopSessionContext _authority;
         private readonly BoatSync _boats;
@@ -25,13 +26,18 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<ushort, Guid> _vesselIdsByBoat = new Dictionary<ushort, Guid>();
         private readonly HashSet<uint> _currentMembers = new HashSet<uint>();
         private float _checkpointTimer;
+        private float _farBoatTimer;
         private bool _hadLeaderState;
         private bool _lastIsLeader;
+        private uint _lastLeaderNetId;
+        private uint _lastBubbleId;
 
         public Action<uint> OnMemberDeparted;
         public Action<bool> OnLeaderChanged;
+        public Action<uint> OnLeaderNetIdChanged;
         public uint CurrentEnvelopeSenderNetId { get; private set; }
         public long CheckpointsSent { get; private set; }
+        public long FarBoatsSent { get; private set; }
         public long EnvelopesAccepted { get; private set; }
         public long EnvelopesRejected { get; private set; }
         internal int OtherMemberCount
@@ -101,7 +107,7 @@ namespace SailwindCoop.Sync
                     {
                         // Wait for VesselHandoverSnapshot + BoatLocalItems unpack before dropping slave hold.
                         if (!_pendingHandoverReleaseAt.ContainsKey(boatIdx))
-                            _pendingHandoverReleaseAt[boatIdx] = Time.unscaledTime;
+                            _pendingHandoverReleaseAt[boatIdx] = SafeUnscaledTime();
                     }
                     else
                     {
@@ -165,12 +171,16 @@ namespace SailwindCoop.Sync
                 _currentMembers.Add(memberId);
 
             bool isLeader = _authority.IsBubbleLeader;
-            if (!_hadLeaderState || _lastIsLeader != isLeader)
-            {
-                _hadLeaderState = true;
-                _lastIsLeader = isLeader;
+            bool roleChanged = !_hadLeaderState || _lastIsLeader != isLeader;
+            bool leaderTargetChanged = !_hadLeaderState || _lastLeaderNetId != msg.LeaderNetId || _lastBubbleId != msg.BubbleId;
+            _hadLeaderState = true;
+            _lastIsLeader = isLeader;
+            _lastLeaderNetId = msg.LeaderNetId;
+            _lastBubbleId = msg.BubbleId;
+            if (roleChanged)
                 OnLeaderChanged?.Invoke(isLeader);
-            }
+            if (leaderTargetChanged)
+                OnLeaderNetIdChanged?.Invoke(msg.LeaderNetId);
 
             Plugin.Logger?.LogInfo("[Bubble] Assign BubbleId=" + msg.BubbleId +
                 " Epoch=" + msg.BubbleEpoch +
@@ -234,7 +244,7 @@ namespace SailwindCoop.Sync
         {
             if (_pendingHandoverReleaseAt.Count > 0)
             {
-                float now = Time.unscaledTime;
+                float now = SafeUnscaledTime();
                 List<ushort> releaseNow = null;
                 foreach (var kv in _pendingHandoverReleaseAt)
                 {
@@ -254,6 +264,13 @@ namespace SailwindCoop.Sync
             if (sendReliable == null || !_authority.HasBubbleAssignment || !_authority.IsBubbleLeader)
                 return;
 
+            _farBoatTimer += dt;
+            if (_farBoatTimer >= FarBoatIntervalSec)
+            {
+                _farBoatTimer = 0f;
+                SendFarBoatStatesNow(serverTick, sendReliable);
+            }
+
             _checkpointTimer += dt;
             if (_checkpointTimer < CheckpointIntervalSec) return;
             _checkpointTimer = 0f;
@@ -262,6 +279,64 @@ namespace SailwindCoop.Sync
         }
 
         internal void NotifyHandoverPromoted(ushort boatIndex) => _pendingHandoverReleaseAt.Remove(boatIndex);
+
+        /// <summary>Broadcasts 2 Hz far-boat silhouette poses and compact sail lengths across bubbles.</summary>
+        public void SendFarBoatStatesNow(long serverTick, Action<INetMessage, DeliveryMethod> send)
+        {
+            if (send == null || !_authority.HasBubbleAssignment || !_authority.IsBubbleLeader || !CoordSpace.Ready)
+                return;
+
+            for (int i = 0; i < _simulatedBoats.Count; i++)
+            {
+                ushort idx = _simulatedBoats[i];
+                Transform boat = _boats != null ? _boats.GetBoatByIndex(idx) : BoatLocator.FindByIndex(idx);
+                if (boat == null) continue;
+
+                FarBoatStateMsg msg = CaptureFarBoatState(idx, boat, _boats, serverTick);
+                send(msg, DeliveryMethod.Unreliable);
+                FarBoatsSent++;
+            }
+        }
+
+        internal static FarBoatStateMsg CaptureFarBoatState(ushort boatIndex, Transform boat, BoatSync boatSync, long serverTick)
+        {
+            Vector3 realPos = CoordSpace.LocalToReal(boat.position);
+            Quaternion rot = boat.rotation;
+            Vector3 linVel = Vector3.zero;
+            if (boatSync != null)
+                boatSync.TryGetSimulatedPose(boatIndex, out realPos, out rot, out linVel, out _);
+
+            byte[] sailCompact = Array.Empty<byte>();
+            RopeController[] ropes = boat.GetComponentsInChildren<RopeController>(true);
+            if (ropes != null && ropes.Length > 0)
+            {
+                var compact = new List<byte>(Math.Min(ropes.Length, FarBoatStateMsg.MaxSailBytes));
+                for (int i = 0; i < ropes.Length && compact.Count < FarBoatStateMsg.MaxSailBytes; i++)
+                {
+                    RopeController rc = ropes[i];
+                    if (rc == null || rc is RopeControllerAnchor || rc is RopeControllerSteeringWheel) continue;
+                    compact.Add((byte)Mathf.RoundToInt(Mathf.Clamp01(rc.currentLength) * 255f));
+                }
+                if (compact.Count > 0) sailCompact = compact.ToArray();
+            }
+
+            return new FarBoatStateMsg
+            {
+                BoatIndex = boatIndex,
+                Generation = BoatGenerationBook.Session.Get(boatIndex),
+                Tick = serverTick,
+                RealPos = realPos,
+                Rot = rot,
+                RealVel = linVel,
+                SailUnrollCompact = sailCompact,
+            };
+        }
+
+        private static float SafeUnscaledTime()
+        {
+            try { return Time.unscaledTime; }
+            catch { return 0f; }
+        }
 
         public void SendCheckpointNow(long serverTick, Action<INetMessage, DeliveryMethod> sendReliable)
         {
@@ -434,6 +509,8 @@ namespace SailwindCoop.Sync
             {
                 SaveablePrefab sp = prefabs[i];
                 if (sp == null) continue;
+                ShipItem item = sp.GetComponent<ShipItem>();
+                if (!ItemSync.IsSharedSaveableItem(item, sp)) continue;
                 SavePrefabData data = sp.PrepareSaveData();
                 if (data == null || data.instanceId <= 0) continue;
 
@@ -444,7 +521,7 @@ namespace SailwindCoop.Sync
                     LocalPos = data.position,
                     LocalRot = data.rotation,
                     Nailed = data.isNailed,
-                    ItemRevision = 1u,
+                    ItemRevision = ItemSync.Instance != null ? ItemSync.Instance.GetTrackedRevision(data.instanceId) : 1u,
                     Health = data.itemHealth,
                     Amount = data.itemAmount,
                 });
@@ -459,8 +536,11 @@ namespace SailwindCoop.Sync
             _vesselIdsByBoat.Clear();
             _currentMembers.Clear();
             _checkpointTimer = 0f;
+            _farBoatTimer = 0f;
             _hadLeaderState = false;
             _lastIsLeader = false;
+            _lastLeaderNetId = 0u;
+            _lastBubbleId = 0u;
             CurrentEnvelopeSenderNetId = 0u;
         }
     }

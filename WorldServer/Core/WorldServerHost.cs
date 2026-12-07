@@ -83,7 +83,15 @@ namespace SailwindCoop.WorldServer
         private long _lastCheckpointMs;
         private bool _draining;
         private bool _paused;
+        private uint _pauseRevision;
         private bool _disposed;
+
+        private PauseStateMsg BuildPauseStateMsg() => new PauseStateMsg
+        {
+            Revision = _pauseRevision,
+            Reasons = _paused ? WorldPauseReason.Manual : WorldPauseReason.None,
+            HostTimeScale = _paused ? 0f : 1f,
+        };
 
         public long ClockMs => _clock.ElapsedMilliseconds;
         private long CurrentLogicMs() => _lastTickLogicMs > 0 ? Math.Max(_lastTickLogicMs, ClockMs) : ClockMs;
@@ -343,7 +351,7 @@ namespace SailwindCoop.WorldServer
             }
 
             // Dual-role bubble messages: BubbleLeader broadcasts state, non-leader forwards stamped request to BubbleLeader
-            if (handshaked && (type == MsgType.ControlEvent || type == MsgType.PumpStroke))
+            if (handshaked && (type == MsgType.ControlEvent || type == MsgType.PumpStroke || type == MsgType.ItemRequest))
             {
                 if (session.Stage == PeerJoinStage.Playing &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble dualBubble))
@@ -486,6 +494,9 @@ namespace SailwindCoop.WorldServer
                         session.Stage = PeerJoinStage.Playing;
                         session.Routing.IsPlaying = true;
                         StepClustering(logicNowMs, forceRun: true);
+                        SendBubbleDiceBaselineToSession(session, session.Routing.BubbleId);
+                        if (_paused)
+                            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, BuildPauseStateMsg());
                     }
                     break;
 
@@ -724,27 +735,15 @@ namespace SailwindCoop.WorldServer
 
             if (diceReq.Action == DiceAction.RequestBaseline)
             {
-                uint[] tableIds = Dice.GetBubbleTableIds(session.Routing.BubbleId);
-                uint maxRev = 1;
-                for (int i = 0; i < tableIds.Length; i++)
-                {
-                    DiceStateMsg st = Dice.BuildStateForViewer(tableIds[i], session.PlayerId);
-                    if (st == null) continue;
-                    if (st.Revision > maxRev) maxRev = st.Revision;
-                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, st);
-                }
-                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new DiceBaselineMsg
-                {
-                    Revision = maxRev,
-                    Tables = tableIds,
-                });
+                SendBubbleDiceBaselineToSession(session, session.Routing.BubbleId);
                 return;
             }
 
-            if (Dice.HandleRequest(session.PlayerId, session.NetId, session.PlayerName, session.Routing.BubbleId, diceReq, wallNowMs, out uint tableId) &&
+            if (Dice.HandleRequest(session.PlayerId, session.NetId, session.PlayerName, session.Routing.BubbleId, diceReq, wallNowMs, out uint tableId, out uint displacedBubbleId) &&
                 tableId != 0)
             {
                 bool syncWallets =
+                    diceReq.Action == DiceAction.Ready ||
                     diceReq.Action == DiceAction.Start ||
                     diceReq.Action == DiceAction.Roll ||
                     diceReq.Action == DiceAction.Bank ||
@@ -753,6 +752,20 @@ namespace SailwindCoop.WorldServer
                     diceReq.Action == DiceAction.Remove ||
                     diceReq.Action == DiceAction.Leave;
                 BroadcastDiceTableState(session.Routing.BubbleId, tableId, syncWallets, sendBaseline: diceReq.Action == DiceAction.Place);
+                if (displacedBubbleId != 0 && displacedBubbleId != session.Routing.BubbleId &&
+                    Clusterer.CurrentBubbles.TryGetValue(displacedBubbleId, out ActiveBubble displacedBubble))
+                {
+                    uint[] displacedTables = Dice.GetBubbleTableIds(displacedBubbleId);
+                    var displacedBaseline = new DiceBaselineMsg { Revision = Dice.MaxRevision, Tables = displacedTables };
+                    for (int i = 0; i < displacedBubble.MemberNetIds.Count; i++)
+                    {
+                        if (_sessionsByNetId.TryGetValue(displacedBubble.MemberNetIds[i], out WorldClientSession dSess) &&
+                            dSess.Stage == PeerJoinStage.Playing)
+                        {
+                            _transport.SendToPeer(dSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, displacedBaseline);
+                        }
+                    }
+                }
                 Dice.PurgeIfRemoved(tableId);
             }
             else
@@ -763,6 +776,25 @@ namespace SailwindCoop.WorldServer
                     Result = DiceResultKind.ResyncNeeded,
                 });
             }
+        }
+
+        private void SendBubbleDiceBaselineToSession(WorldClientSession sess, uint bubbleId)
+        {
+            if (sess == null || sess.Stage != PeerJoinStage.Playing) return;
+            uint[] tableIds = Dice.GetBubbleTableIds(bubbleId);
+            uint maxRev = Dice.MaxRevision;
+            for (int i = 0; i < tableIds.Length; i++)
+            {
+                DiceStateMsg st = Dice.BuildStateForViewer(tableIds[i], sess.PlayerId);
+                if (st == null) continue;
+                if (st.Revision > maxRev) maxRev = st.Revision;
+                _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, st);
+            }
+            _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new DiceBaselineMsg
+            {
+                Revision = maxRev,
+                Tables = tableIds,
+            });
         }
 
         private void BroadcastDiceTableState(uint bubbleId, uint tableId, bool syncSeatedWallets, bool sendBaseline = false)
@@ -1117,7 +1149,7 @@ namespace SailwindCoop.WorldServer
                     ir.Placement != ItemPlacementKind.Tombstone &&
                     ir.Placement != ItemPlacementKind.PlayerBelt &&
                     ir.Placement != ItemPlacementKind.PlayerHand &&
-                    si.ItemRevision >= ir.ItemRevision)
+                    (si.ItemRevision >= ir.ItemRevision || si.ItemRevision == 1u))
                 {
                     if (ir.Placement == ItemPlacementKind.VesselDeck && ir.VesselId != Guid.Empty &&
                         (!Database.Vessels.TryGetValue(ir.VesselId, out VesselRecord currentVessel) ||
@@ -1139,7 +1171,7 @@ namespace SailwindCoop.WorldServer
                     ir.LocalPos = si.LocalPos;
                     ir.LocalRot = si.LocalRot;
                     ir.Nailed = si.Nailed;
-                    ir.ItemRevision = si.ItemRevision;
+                    ir.ItemRevision = Math.Max(ir.ItemRevision, si.ItemRevision);
                     ir.Health = si.Health;
                     ir.Amount = si.Amount;
                 }
@@ -1340,10 +1372,23 @@ namespace SailwindCoop.WorldServer
                     return "Saved checkpoint generation " + m.Generation + " at OpId=" + m.LastOperationId;
 
                 case "pause":
-                    _paused = string.Equals(arg, "on", StringComparison.OrdinalIgnoreCase) ||
-                              string.Equals(arg, "true", StringComparison.OrdinalIgnoreCase) ||
-                              (string.IsNullOrEmpty(arg) && !_paused);
+                {
+                    bool nextPaused = string.Equals(arg, "on", StringComparison.OrdinalIgnoreCase) ||
+                                      string.Equals(arg, "true", StringComparison.OrdinalIgnoreCase) ||
+                                      (string.IsNullOrEmpty(arg) && !_paused);
+                    if (nextPaused != _paused)
+                    {
+                        _paused = nextPaused;
+                        _pauseRevision++;
+                        PauseStateMsg pMsg = BuildPauseStateMsg();
+                        foreach (var sess in _sessionsById.Values)
+                        {
+                            if (sess.Stage == PeerJoinStage.Playing)
+                                _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, pMsg);
+                        }
+                    }
                     return "Paused=" + _paused;
+                }
 
                 case "kick":
                     if (uint.TryParse(arg, out uint kickNetId) && _sessionsByNetId.TryGetValue(kickNetId, out WorldClientSession kSess))
@@ -1558,6 +1603,7 @@ namespace SailwindCoop.WorldServer
                         sess.Routing.BubbleId = bubble.BubbleId;
                         sess.Routing.BubbleEpoch = bubble.BubbleEpoch;
                         sess.Routing.IsBubbleLeader = bubble.LeaderNetId == netId;
+                        Dice.ReassignOwnerBubble(sess.PlayerId, netId, bubble.BubbleId, step.BoatToBubbleId);
                     }
                 }
             }
@@ -1587,6 +1633,24 @@ namespace SailwindCoop.WorldServer
                         EnqueueCatchUp(sess, PeerExt.InteractiveChannel, assign);
                     else
                         _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, assign);
+
+                    for (int k = 0; k < tr.MemberNetIds.Length; k++)
+                    {
+                        uint otherNetId = tr.MemberNetIds[k];
+                        if (otherNetId == 0u || otherNetId == netId) continue;
+                        if (_sessionsByNetId.TryGetValue(otherNetId, out WorldClientSession otherSess) &&
+                            Database.Players.TryGetValue(otherSess.PlayerId, out PlayerRecord otherPr) &&
+                            !string.IsNullOrEmpty(otherPr.Avatar))
+                        {
+                            var avMsg = new AvatarChangeMsg { NetId = otherNetId, BundleFile = otherPr.Avatar };
+                            if (sess.Stage == PeerJoinStage.LoadingBootstrap)
+                                EnqueueCatchUp(sess, PeerExt.InteractiveChannel, avMsg);
+                            else
+                                _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, avMsg);
+                        }
+                    }
+                    if (sess.Stage == PeerJoinStage.Playing)
+                        SendBubbleDiceBaselineToSession(sess, tr.BubbleId);
                 }
             }
 

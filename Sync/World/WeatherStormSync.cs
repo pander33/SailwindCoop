@@ -67,6 +67,8 @@ namespace SailwindCoop.Sync
         private readonly ChangeStream _stream = new ChangeStream();
         private StormStateMsg _sentState;
         private bool _resyncAsked;
+        /// <summary>Client: allow world resync request to fire again after bubble/leader transitions.</summary>
+        public void ResetClientResync() => _resyncAsked = false;
         /// <summary>Host: a client finished loading and has no world-stream state yet.</summary>
         public void Resync()
         {
@@ -100,7 +102,12 @@ namespace SailwindCoop.Sync
                 _betterStorm.Tick();
                 return;
             }
-            if (!SessionGateway.IsBubbleLeader(_net) || !SessionGateway.IsConnected(_net)) return;
+            if (!SessionGateway.IsBubbleLeader(_net) || !SessionGateway.IsConnected(_net))
+            {
+                _resyncAsked = false;
+                return;
+            }
+            _resyncAsked = false;
             if (!CoordSpace.Ready) return;
 
             float interval = 1f / Mathf.Max(0.5f, StormHz);

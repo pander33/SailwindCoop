@@ -93,6 +93,18 @@ namespace SailwindCoop.Sync
             }
         }
 
+        public void Resync()
+        {
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
+            Scan();
+            foreach (var pair in _doors)
+            {
+                if (pair.Value == null) continue;
+                bool open = _targets.TryGetValue(pair.Key, out bool target) ? target : pair.Value.IsOpen();
+                if (open) SessionGateway.Send(_net, new HouseDoorMsg { Door = pair.Key, Open = true }, DeliveryMethod.ReliableOrdered);
+            }
+        }
+
         public void Clear()
         {
             _targets.Clear();

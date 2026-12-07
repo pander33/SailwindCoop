@@ -201,6 +201,7 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsConnected(_net)) return;
             if (_fleet != null) { foreach (var c in _fleet.Values) c.Tick(dt); return; }
             if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
+            _resyncAsked = false;
             if (_kinematicSaved.Count > 0) RestoreKinematic();
 
             RefreshNodes();
@@ -284,7 +285,11 @@ namespace SailwindCoop.Sync
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "ControlsSync")) c.OnControlState(msg, fromPeer);
                 return;
             }
-            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
+            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId))
+            {
+                _resyncAsked = false;
+                return;
+            }
 
             RefreshNodes();
 
@@ -380,7 +385,11 @@ namespace SailwindCoop.Sync
         {
             if (!SessionGateway.IsConnected(_net)) return;
             if (_fleet != null) { foreach (var c in _fleet.Values) c.ApplyClient(dt); return; }
-            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
+            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId))
+            {
+                _resyncAsked = false;
+                return;
+            }
 
             AskResync();
             GoPointerButton heldBtn = HeldButton();
@@ -751,7 +760,11 @@ namespace SailwindCoop.Sync
                     if (System.Array.IndexOf(context._winches, winch) >= 0) { context.NotifyLocalWinchChanged(winch); return; }
                 return;
             }
-            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
+            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId))
+            {
+                _resyncAsked = false;
+                return;
+            }
             RefreshNodes();
             int index = winch == null ? -1 : System.Array.IndexOf(_ropes, winch.rope);
             if (index >= 0) { _ropeDirty[index] = true; _ropeHostPending[index] = false; }

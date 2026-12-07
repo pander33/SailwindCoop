@@ -656,13 +656,16 @@ namespace SailwindCoop.Runtime
             _clientCoopWorldLoaded = false;
 
             int coopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
-            if (Dedicated == null || !Dedicated.Connect(target.Address, target.Port, Net.PlayerName, AvatarCatalog.CurrentSelection, coopSlot, _dedicatedPasscode))
+            if (Dedicated == null || !Dedicated.Connect(target.Address, target.Port, Net.PlayerName, AvatarCatalog.WireSelection(Net.PlayerGuid, Net.PlayerName), coopSlot, _dedicatedPasscode))
             {
                 _activeJoinTarget = null;
+                _sessionIsDedicated = false;
+                _sessionJoinTarget = null;
                 JoinFailure = Dedicated?.LastError ?? "Could not start dedicated client connection.";
                 Notice(JoinFailure);
                 return;
             }
+            GameMenuPause.HandOffToSession();
             NoticeFaultedPatchSets();
         }
 
@@ -749,7 +752,7 @@ namespace SailwindCoop.Runtime
             {
                 while (GameState.currentlyLoading) yield return null;
                 RestoreDedicatedSlotState();
-                Dedicated?.Stop("Bootstrap world load timed out.", failed: true);
+                TeardownSession("dedicated-load-timeout", saveClientProfile: false);
                 _activeJoinTarget = null;
                 _inHostWorldCopy = false;
                 _clientCoopWorldLoaded = false;
@@ -1069,6 +1072,7 @@ namespace SailwindCoop.Runtime
             CoopKeybinds.CancelCapture(playSound: false);
             if (saveClientProfile)
                 SaveClientProfileBeforeStop(reason);
+            _clientCoopWorldLoaded = false;
             bool destroying = string.Equals(reason, "destroy", System.StringComparison.Ordinal);
             _sessionJoinTarget = null;
             _sessionIsDedicated = false;
@@ -1085,6 +1089,8 @@ namespace SailwindCoop.Runtime
             _sessionGen++;
             ResetJoinStreaming();
             Dedicated?.Stop(reason, failed: false);
+            if (!GameState.playing && !GameState.currentlyLoading)
+                RestoreDedicatedSlotState();
             Net?.Stop();
             Teleport?.Clear();
             Dice?.Clear();

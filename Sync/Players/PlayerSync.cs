@@ -233,7 +233,8 @@ namespace SailwindCoop.Sync
 
         public int GetLastBoatIndex(uint netId)
         {
-            if (netId == _net.MyNetId) return LocalBoatIndex;
+            uint myId = SessionGateway.LocalNetId(_net);
+            if (myId != 0u && netId == myId) return LocalBoatIndex;
             if (!_remotes.TryGetValue(netId, out RemoteAvatar avatar) || !avatar.HasPoseFrame)
                 return BoatLocator.NoBoat;
             return avatar.LastPoseFrame == CoordFrame.Boat
@@ -1015,11 +1016,10 @@ namespace SailwindCoop.Sync
                 if (msg.Tick < a.LastPoseTick) InsertReorderedPose(a, msg);
                 return;
             }
-            if (_net.Role == Role.Host)
-            {
+            if (SessionGateway.IsBubbleLeader(_net))
                 BoatAuthority.Instance?.Record(msg, fromPeer);
+            if (_net.Role == Role.Host)
                 _net.SetMemberBoat(msg.NetId, msg.Frame == CoordFrame.Boat ? msg.BoatIndex : BoatLocator.NoBoat);
-            }
             double localNow = _net.Clock.LocalTimeMs;
             a.Playback.Observe(msg.Tick, localNow + _net.Clock.OffsetMs, localNow);
             if (!a.History.Push(msg)) return;

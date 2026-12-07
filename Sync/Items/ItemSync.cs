@@ -258,6 +258,14 @@ namespace SailwindCoop.Sync
             return entry.HolderNetId != 0 && entry.HolderNetId != SessionGateway.LocalNetId(_net);
         }
 
+        internal static bool IsSharedSaveableItem(ShipItem item, SaveablePrefab saveable) =>
+            item != null && HasStableIdentity(item, saveable);
+
+        internal uint GetTrackedRevision(int instanceId) =>
+            instanceId > 0 && _byInstanceId.TryGetValue(instanceId, out var entry) && entry.Revision > 0u
+                ? entry.Revision
+                : 1u;
+
         public void OnBubbleAuthorityChanged(bool isLeader)
         {
             if (isLeader)

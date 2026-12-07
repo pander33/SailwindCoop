@@ -311,6 +311,10 @@ namespace SailwindCoop.Runtime
                             case ResyncDomain.World:
                                 Storms.Resync();
                                 Items.ResyncInstruments();
+                                Missions.Resync();
+                                HouseDoors.Resync();
+                                Interactions.SendInitialHatches();
+                                Items.SendTradeSaleBaseline(fromPeer);
                                 if (SessionGateway.IsP2PHost(Net)) EconomicEventsCompat.ResyncTo(fromPeer);
                                 break;
                         }
