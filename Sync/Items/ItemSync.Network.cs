@@ -39,7 +39,7 @@ namespace SailwindCoop.Sync
             ClearStaleHangFlags(item);
             _solidCargo.Remove(item); // the hand's proxy is the probe's now; ApplyRemote re-adds it once free
             SetPuppet(item, true);    // client-held items are visual only; no collision/boat push
-            e.HolderNetId = _net.MyNetId;
+            SetHolder(e, _net.MyNetId);
             ResetItemPose(e);
             _localHeld[item] = _net.MyNetId;
             // A player-local item (just withdrawn from our belt) has no host id yet — don't send a Pickup the
@@ -155,7 +155,7 @@ namespace SailwindCoop.Sync
                 e.DropWithoutProxyVelocity = false;
                 e.ForceWorldPoseUntilDrop = false;
                 _net.Broadcast(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
-                e.HolderNetId = _net.MyNetId;  // keep ApplyRemote off until the host sends the free state
+                SetHolder(e, _net.MyNetId);  // keep ApplyRemote off until the host sends the free state
                 ResetItemPose(e);
                 SetPuppet(item, true);    // wait for the host's authoritative free pose
                 Remember("out drop #" + e.Index + " '" + item.name + "' " + PoseLabel(msg.Frame, msg.BoatIndex, msg.Pos));
@@ -164,9 +164,10 @@ namespace SailwindCoop.Sync
             {
                 e.HostMoving = true;
                 e.HostMovingUntil = Time.time + 0.25f;
+                InvalidateLooseCache();
                 // Host dropped: send exactly one reliable free-state so clients stop following the hand,
                 // place the item at the release point and resume local physics with the throw impulse.
-                e.HolderNetId = 0;
+                SetHolder(e, 0);
                 // The host's own copy may still be a puppet from when a client carried it (a lantern
                 // a client hung on a hook keeps that state while hanging): its ItemRigidbody is off,
                 // so the game would never make it fall. The host's drop gives it back to the game.
@@ -388,7 +389,7 @@ namespace SailwindCoop.Sync
                     ApplyCargoMembership(ge.Item, msg.CargoPort);
                     if (msg.CargoPort >= 0)
                     {
-                        ge.HolderNetId = 0;   // stored item is held by nobody
+                        SetHolder(ge, 0);   // stored item is held by nobody
                         _localHeld.Remove(ge.Item);
                         RestoreHiddenVisualsOnly(ge.Item);
                     }
@@ -399,7 +400,7 @@ namespace SailwindCoop.Sync
                         // несёт позу руки (PrepareLocalWithdrawPickup), применяем её сразу: иначе предмет
                         // «проявляется» на месте старой парковки в телеге (для перевезённого груза — порт
                         // погрузки, за километры) и висит там до первого Pose.
-                        ge.HolderNetId = actor;
+                        SetHolder(ge, actor);
                         _localHeld[ge.Item] = actor;
                         EnterRemoteHeldVisual(ge.Item, "host cargo out #" + ge.Index);
                         ApplyWirePose(ge.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
@@ -425,7 +426,7 @@ namespace SailwindCoop.Sync
                     ie.InventorySlot = msg.InventorySlot;
                     if (msg.InventorySlot >= 0)
                     {
-                        ie.HolderNetId = actor;
+                        SetHolder(ie, actor);
                         _localHeld[ie.Item] = actor;
                         EnterRemoteInventoryHidden(ie.Item, "host inventory in #" + ie.Index);
                     }
@@ -435,7 +436,7 @@ namespace SailwindCoop.Sync
                         // parked at its slot while waiting for a later Pickup/Pose. The request already
                         // carries the client's hand pose, so reveal and move the host copy immediately.
                         ie.InventorySlot = -1;
-                        ie.HolderNetId = actor;
+                        SetHolder(ie, actor);
                         _localHeld[ie.Item] = actor;
                         EnterRemoteHeldVisual(ie.Item, "host inventory out #" + ie.Index);
                         ApplyWirePose(ie.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
@@ -483,7 +484,7 @@ namespace SailwindCoop.Sync
                 if (hook != null && e.Item != null && e.Item.GetComponent<HangableItem>() != null)
                 {
                     e.InventorySlot = -1;
-                    e.HolderNetId = 0;
+                    SetHolder(e, 0);
                     _localHeld.Remove(e.Item);
                     e.Item.held = null;
                     RestoreHiddenVisualsOnly(e.Item);
@@ -536,7 +537,7 @@ namespace SailwindCoop.Sync
                     if (e.Item != null)
                     {
                         e.InventorySlot = -1;
-                        e.HolderNetId = 0;
+                        SetHolder(e, 0);
                         _localHeld.Remove(e.Item);
                         e.Item.held = null;
                         ApplyWirePose(e.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
@@ -558,7 +559,7 @@ namespace SailwindCoop.Sync
             if (msg.Action == ItemAction.Pickup)
             {
                 e.InventorySlot = -1;
-                e.HolderNetId = actor;
+                SetHolder(e, actor);
                 _localHeld[e.Item] = actor;
                 SetProxyAttached(e.Item, false);   // vanilla OnPickup ran only on the client's copy
                 HangingHammocksCompat.Apply(e.Item, "");
@@ -575,7 +576,7 @@ namespace SailwindCoop.Sync
             else if (msg.Action == ItemAction.Drop)
             {
                 e.InventorySlot = -1;
-                e.HolderNetId = 0;
+                SetHolder(e, 0);
                 _localHeld.Remove(e.Item);
                 e.Item.held = null;
             }
@@ -676,7 +677,7 @@ namespace SailwindCoop.Sync
             // The writes below can partially succeed before a container or binding fails.
             e.AppliedRemoteState = null;
             e.PuppetSettled = false;
-            e.HolderNetId = msg.HolderNetId;
+            SetHolder(e, msg.HolderNetId);
             e.InventorySlot = msg.InventorySlot;
             // Every accepted revision is complete; no individual metadata field bypasses ordering.
             // The one exception is an item this hand reports (SendHolderReport), for as long as the
@@ -720,6 +721,7 @@ namespace SailwindCoop.Sync
         private void PushRemoteItemPose(ItemEntry e, ItemStateMsg msg)
         {
             e.PuppetSettled = false;
+            InvalidateLooseCache();
             var previous = e.RemotePose;
             if (previous != null && msg.SampleTick < previous.SampleTick && SameHeldAttachment(previous, msg))
             {
@@ -847,7 +849,7 @@ namespace SailwindCoop.Sync
                 if (e.Item == null || e.HolderNetId != actorNetId) continue;
 
                 CancelPendingDynamic(e.Item);
-                e.HolderNetId = 0;
+                SetHolder(e, 0);
                 e.InventorySlot = -1;
                 if (_net.Role == Role.Host) ClearClientHeldPose(e);
                 _localHeld.Remove(e.Item);
@@ -942,6 +944,7 @@ namespace SailwindCoop.Sync
 
         private ItemRequestMsg BuildRequest(ItemEntry e, ItemAction action, long tick)
         {
+            ResolveComponents(e);
             if (action != ItemAction.Pose && action != ItemAction.AltHeld)
             {
                 if (++_nextRequest == 0) ++_nextRequest;
@@ -960,13 +963,14 @@ namespace SailwindCoop.Sync
                 if (rbVel.sqrMagnitude > 0.0001f)
                     vel = frame == CoordFrame.Boat ? ProxyToBoatAxes(e.Item, rbVel) : rbVel;
             }
+            ReadInventoryAndCargo(e.Item, out int personalSlot, out int cargoPort);
             return new ItemRequestMsg
             {
                 Action = action,
                 IsInteraction = action != ItemAction.Pose && action != ItemAction.AltHeld,
                 RequestId = e.LastLocalRequest,
                 KnownRevision = e.Gate.HasState ? e.Gate.Version : 0,
-                LightOn = e.Item is ShipItemLight light && LightSync.IsOn(light),
+                LightOn = e.Light != null && LightSync.IsOn(e.Light),
                 Extras = Array.Empty<float>(),
                 Details = ItemComponents.Capture(e.Item),
                 Index = e.Index,
@@ -982,9 +986,9 @@ namespace SailwindCoop.Sync
                 Health = e.Item.health,
                 Sold = e.Item.sold,
                 Nailed = e.Item.nailed,
-                CrateId = CrateIdOf(e.Item),
-                CargoPort = CargoPortOf(e.Item),
-                InventorySlot = PersonalInventorySlotOf(e.Item),
+                CrateId = CrateIdOf(e),
+                CargoPort = cargoPort,
+                InventorySlot = personalSlot,
                 Attached = IsProxyAttached(e.Item),
             };
         }
@@ -998,6 +1002,7 @@ namespace SailwindCoop.Sync
             e.Cook = e.Item.GetComponent<CookableFood>();
             e.CrateInv = e.Item.GetComponent<CrateInventory>();
             e.Mug = e.Item.GetComponent<Mug>();
+            e.Light = e.Item as ShipItemLight;
             if (!e.FuelResolved) { e.Fuel = e.Item.GetComponent<StoveFuel>(); e.FuelResolved = true; }
         }
 
@@ -1083,14 +1088,16 @@ namespace SailwindCoop.Sync
                 state.PoseTick = long.MinValue;
             }
             uint holder = e.HolderNetId != 0 ? e.HolderNetId : (LocalHand(e.Item) ? _net.MyNetId : 0);
-            int inventorySlot = PersonalInventorySlotOf(e.Item);
-            if (inventorySlot < 0) inventorySlot = e.InventorySlot;
+            ReadInventoryAndCargo(e.Item, out int personalSlot, out int cargoPort);
+            int inventorySlot = personalSlot >= 0 ? personalSlot : e.InventorySlot;
             state.Requester = e.AckRequester;
             state.RequestId = e.AckRequest;
-            state.LightOn = e.Item is ShipItemLight light && LightSync.IsOn(light);
+            state.LightOn = e.Light != null && LightSync.IsOn(e.Light);
             state.Extras = Array.Empty<float>();
             if (state.Details == null) state.Details = new ItemDetails();
-            ItemComponents.CaptureInto(e.Item, state.Details, e.Food, e.Cook, e.Fuel, e.Mug, mugResolved: true);
+            ItemComponents.CaptureInto(
+                e.Item, state.Details, e.Food, e.Cook, e.Fuel, e.Mug,
+                mugResolved: true, instanceId: e.InstanceId, previousVittles: e.LastSemantic?.Details?.Vittles);
             state.Index = e.Index;
             state.InstanceId = e.InstanceId;
             state.PrefabIndex = e.PrefabIndex;
@@ -1100,8 +1107,8 @@ namespace SailwindCoop.Sync
             state.Health = e.Item.health;
             state.Sold = e.Item.sold;
             state.Nailed = e.Item.nailed;
-            state.CrateId = CrateIdOf(e.Item);
-            state.CargoPort = CargoPortOf(e.Item);
+            state.CrateId = CrateIdOf(e);
+            state.CargoPort = cargoPort;
             state.InventorySlot = inventorySlot;
             state.Attached = IsProxyAttached(e.Item);
             // A new revision is what makes SendExtraState send the item. Drying, spoiling, a burning

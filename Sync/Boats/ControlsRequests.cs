@@ -16,26 +16,80 @@ namespace SailwindCoop.Sync
         private const float ReplyInterval = 0.25f;
         private bool _replyOwed;
         private float _replyTimer;
+        private UnityEngine.Quaternion[] _prevTickRots = Array.Empty<UnityEngine.Quaternion>();
+        private bool _havePrevTickRots;
+        private bool _hingesMoving;
+        private float _controlsActiveUntil;
+        private float _lastHingeEvalAt;
         private readonly ChangeStream _stream = new ChangeStream();
         private ControlStateMsg _sentState;
         private bool _resyncAsked;
         /// <summary>Host: a client just bound this hull and has no state for it yet.</summary>
-        public void Resync(ushort boat) { var context = _fleet?.Get(boat); if (context != null) context._stream.Reset(); }
+        public void Resync(ushort boat)
+        {
+            var context = _fleet?.Get(boat);
+            if (context == null) return;
+            context._stream.Reset();
+            context._hingesMoving = false;
+            context._lastHingeEvalAt = 0f;
+        }
         private void AskResync()
         {
             if (_resyncAsked || _net.State != LinkState.Connected || !GameState.playing || GameState.currentlyLoading) return;
             _resyncAsked = true;
             _net.Broadcast(new ResyncRequestMsg { BoatIndex = _boatId, Domain = ResyncDomain.Controls }, DeliveryMethod.ReliableOrdered);
         }
-        private static bool Differs(ControlStateMsg a, ControlStateMsg b)
+        private static bool InputsOrEpochsDiffer(ControlStateMsg a, ControlStateMsg b)
         {
             if (a == null || a.WheelInputs.Length != b.WheelInputs.Length || a.Lengths.Length != b.Lengths.Length ||
                 a.Rotations.Length != b.Rotations.Length || a.WheelLocks.Length != b.WheelLocks.Length ||
                 a.RopeEpochs.Length != b.RopeEpochs.Length || a.WheelEpochs.Length != b.WheelEpochs.Length) return true;
             for (int i = 0; i < a.WheelInputs.Length; i++) if (Math.Abs(a.WheelInputs[i] - b.WheelInputs[i]) > 1e-4f || a.WheelLocks[i] != b.WheelLocks[i]) return true;
             for (int i = 0; i < a.Lengths.Length; i++) if (Math.Abs(a.Lengths[i] - b.Lengths[i]) > 1e-4f) return true;
-            for (int i = 0; i < a.Rotations.Length; i++) if (UnityEngine.Quaternion.Angle(a.Rotations[i], b.Rotations[i]) > 0.25f) return true;
             return EpochsDiffer(a.RopeEpochs, b.RopeEpochs) || EpochsDiffer(a.WheelEpochs, b.WheelEpochs);
+        }
+        private static float MaxRotationDeltaDeg(UnityEngine.Quaternion[] a, UnityEngine.Quaternion[] b)
+        {
+            if (a == null || b == null || a.Length != b.Length) return a != null && b != null && a.Length != b.Length ? 180f : 0f;
+            float maxDeg = 0f;
+            for (int i = 0; i < a.Length; i++)
+            {
+                float deg = UnityEngine.Quaternion.Angle(a[i], b[i]);
+                if (deg > maxDeg) maxDeg = deg;
+            }
+            return maxDeg;
+        }
+        private void EvaluateControlActivity(out bool isCrewed, out bool anyPlayerNear)
+        {
+            isCrewed = false;
+            anyPlayerNear = false;
+            if (_boundBoat == null) return;
+            var players = Runtime.CoopBehaviour.Instance?.Players;
+            if (players != null)
+            {
+                var localBoat = players.LocalBoat;
+                if (localBoat != null && (localBoat == _boundBoat || localBoat.IsChildOf(_boundBoat)))
+                {
+                    isCrewed = true;
+                    anyPlayerNear = true;
+                    return;
+                }
+                if (players.AnyRemoteOnBoat(_boatId))
+                {
+                    isCrewed = true;
+                    anyPlayerNear = true;
+                    return;
+                }
+                var localPlayer = players.LocalPlayer;
+                if (localPlayer != null &&
+                    (localPlayer.position - _boundBoat.position).sqrMagnitude <= ControlStreamPolicy.ActiveCrewRadius * ControlStreamPolicy.ActiveCrewRadius)
+                {
+                    anyPlayerNear = true;
+                    return;
+                }
+            }
+            if (BoatAuthority.Instance != null && BoatAuthority.Instance.AnyActorNear(_boundBoat, ControlStreamPolicy.ActiveCrewRadius))
+                anyPlayerNear = true;
         }
         private static bool EpochsDiffer(ControlEpoch[] a, ControlEpoch[] b)
         {

@@ -979,6 +979,39 @@ namespace ProtocolSmoke
                 cloned.BoatIndex != 1 || cloned.Lengths.Length != 2 || cloned.Lengths[1] != 0.75f || cp2.Lengths.Length != 1)
                 failures.Add("ControlStateMsg: pooled clone isolation failed");
 
+            // PlayerStateMsg: pooled scratch reuses same instance and clears optional Hand/Lie/Sit/Emote fields when unset
+            var ps1 = new PlayerStateMsg
+            {
+                NetId = 7, Tick = 8100, Frame = CoordFrame.Boat, BoatIndex = 3,
+                Pos = new UnityEngine.Vector3(1f, 2f, 3f),
+                Rot = new UnityEngine.Quaternion(0f, 0.38268f, 0f, 0.92388f),
+                HeadRot = new UnityEngine.Quaternion(0.1f, 0.2f, 0.3f, 0.927f),
+                Vel = new UnityEngine.Vector3(0.5f, 0f, -0.5f),
+                Crouch = true, HasLocalAnim = true, MoveSpeed = 3.2f, TurnRate = 45f,
+                Hands = (byte)(PlayerStateMsg.HandRight | PlayerStateMsg.HandLeft | PlayerStateMsg.Lying | PlayerStateMsg.Sitting),
+                SitFlags = PlayerStateMsg.SitLeanRail,
+                HandR = new UnityEngine.Vector3(0.2f, 0.3f, 0.4f),
+                HandL = new UnityEngine.Vector3(-0.2f, 0.1f, 0.5f),
+                LieHead = new UnityEngine.Vector3(1f, 1.5f, 2f),
+                LieDir = new UnityEngine.Vector3(0f, 0f, 1f),
+                Emote = 4, EmoteTick = 7950, Alcohol = 55,
+            };
+            var ps2 = new PlayerStateMsg
+            {
+                NetId = 8, Tick = 8250, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+                Pos = new UnityEngine.Vector3(-4f, 1f, 9f),
+                Rot = UnityEngine.Quaternion.identity, HeadRot = UnityEngine.Quaternion.identity,
+                Vel = UnityEngine.Vector3.zero, Hands = 0, SitFlags = 0, Emote = 0, EmoteTick = 0, Alcohol = 0,
+            };
+            var pp1 = RoundTripPooled(ps1) as PlayerStateMsg;
+            var pp2 = RoundTripPooled(ps2) as PlayerStateMsg;
+            if (!ReferenceEquals(pp1, pp2) || !Protocol.IsPooledScratch(pp2) || Protocol.IsPooledScratch(ps2) ||
+                pp2.NetId != 8 || pp2.Frame != CoordFrame.World || pp2.Crouch || pp2.HasLocalAnim ||
+                pp2.Hands != 0 || pp2.SitFlags != 0 || pp2.Emote != 0 || pp2.EmoteTick != 0 || pp2.Alcohol != 0 ||
+                pp2.HandR != UnityEngine.Vector3.zero || pp2.HandL != UnityEngine.Vector3.zero ||
+                pp2.LieHead != UnityEngine.Vector3.zero || pp2.LieDir != UnityEngine.Vector3.zero)
+                failures.Add("PlayerStateMsg: ReadBodyPooled reuse or optional field reset failed");
+
             // Reused outbound IBoatLayoutMessage instances must refresh Generation after BoatGenerationBook.Next when Generation is reset to 0
             ushort genBoat = 77;
             uint genBefore = BoatGenerationBook.Session.Get(genBoat);

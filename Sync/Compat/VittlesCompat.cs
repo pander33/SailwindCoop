@@ -703,7 +703,7 @@ namespace SailwindCoop.Sync
         internal void ReleaseVittlesIngredient(ShipItem ingredient)
         {
             if (!_byItem.TryGetValue(ingredient, out var entry)) return;
-            entry.HolderNetId = 0;
+            SetHolder(entry, 0);
             entry.InventorySlot = -1;
             _localHeld.Remove(ingredient);
             ingredient.held = null;

@@ -457,8 +457,9 @@ namespace SailwindCoop.Sync
                 if (!_byInstanceId.ContainsKey(id)) _waitingInstruments.Remove(id);
             }
             _expiredInstruments.Clear();
-            foreach (var entry in _items)
+            for (int i = 0; i < _instrumentEntries.Count; i++)
             {
+                var entry = _instrumentEntries[i];
                 var child = BindInstrument(entry); if (child == null) continue;
                 if (_waitingInstruments.TryGetValue(entry.InstanceId, out var waiting)) { ReceiveInstrument(entry, child, waiting); _waitingInstruments.Remove(entry.InstanceId); }
                 bool remote = RemoteInstrument(child.Item);

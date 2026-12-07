@@ -58,8 +58,9 @@ namespace SailwindCoop.Sync
         /// the latter places same-ship players correctly regardless of floating origin.
         /// Defaults to real-space (FloatingOriginManager) conversion.
         /// </summary>
+        internal static readonly System.Func<Quaternion, Quaternion> IdentityRot = q => q;
         public System.Func<Vector3, Vector3> ToWorldPos = CoordSpace.RealToLocal;
-        public System.Func<Quaternion, Quaternion> ToWorldRot = q => q;
+        public System.Func<Quaternion, Quaternion> ToWorldRot = IdentityRot;
         internal System.Func<Vector3, Vector3> ToWorldOffset;
 
         /// <summary>Feed a snapshot (real space). Out-of-order packets are inserted in order.</summary>

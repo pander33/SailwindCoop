@@ -25,8 +25,10 @@ namespace SailwindCoop.Sync
             public Animator Animator;
             public AvatarPoseDriver PoseDriver;
             public readonly List<PoseSegment> Poses = new List<PoseSegment>();
-            public readonly SupportHistory<PlayerStateMsg> History = new SupportHistory<PlayerStateMsg>(m => m.Tick,
+            public readonly SupportHistory<PlayerPoseSample> History = new SupportHistory<PlayerPoseSample>(m => m.Tick,
                 (a, b) => a.Frame == b.Frame && (a.Frame != CoordFrame.Boat || a.BoatIndex == b.BoatIndex));
+            public PlayerPoseSample LastRecvSample;
+            public bool HasLastRecvSample;
             public PoseSegment RenderedPose;
             public int PoseAppliedFrame = -1;
             public readonly PlayerPlaybackClock Playback = new PlayerPlaybackClock();
@@ -99,18 +101,19 @@ namespace SailwindCoop.Sync
             public long LastTick;
             public Transform Boat;
             public readonly NetTransform Net = new NetTransform { SmoothUnderruns = true, RecoverStalledPosition = true };
-            public readonly SnapshotBuffer<PlayerStateMsg> Details = new SnapshotBuffer<PlayerStateMsg>(m => m.Tick, 32);
+            public readonly SnapshotBuffer<PlayerPoseSample> Details = new SnapshotBuffer<PlayerPoseSample>(m => m.Tick, 32);
+            private System.Func<Quaternion, Quaternion> _boatRotConverter;
 
-            public PoseSegment(PlayerStateMsg first)
+            public PoseSegment(in PlayerPoseSample first)
             {
                 Frame = first.Frame;
                 BoatIndex = first.BoatIndex;
                 Start = LastTick = first.Tick;
             }
 
-            public bool Matches(PlayerStateMsg msg) => Frame == msg.Frame && (Frame != CoordFrame.Boat || BoatIndex == msg.BoatIndex);
+            public bool Matches(in PlayerPoseSample msg) => Frame == msg.Frame && (Frame != CoordFrame.Boat || BoatIndex == msg.BoatIndex);
 
-            public void Push(PlayerStateMsg msg)
+            public void Push(in PlayerPoseSample msg)
             {
                 LastTick = System.Math.Max(LastTick, msg.Tick);
                 Net.Push(msg.Tick, msg.Pos, msg.Rot, msg.Vel);
@@ -126,7 +129,7 @@ namespace SailwindCoop.Sync
                 {
                     Boat = boat;
                     Net.ToWorldPos = boat.TransformPoint;
-                    Net.ToWorldRot = q => boat.rotation * q;
+                    Net.ToWorldRot = _boatRotConverter ?? (_boatRotConverter = q => Boat != null ? Boat.rotation * q : q);
                     Net.ToWorldOffset = boat.TransformVector;
                 }
                 return true;
@@ -194,6 +197,35 @@ namespace SailwindCoop.Sync
         private bool _lastLocalCrouch;
         private float _lastLocalCrouchHeight;
         private readonly PlayerStateMsg _outboundPose = new PlayerStateMsg();
+        private PlayerPoseSample _lastSentPose;
+        private byte _lastSentEmote;
+        private long _lastSentEmoteTick;
+        private bool _haveSentPose;
+        private float _poseActiveUntil;
+        private float _lastPoseSentAt = -999f;
+
+        private struct SenderRelayState
+        {
+            public bool HasState;
+            public CoordFrame Frame;
+            public ushort BoatIndex;
+            public byte Hands;
+            public byte SitFlags;
+            public bool Crouch;
+            public byte Emote;
+            public long EmoteTick;
+        }
+        private readonly Dictionary<uint, SenderRelayState> _senderRelayState = new Dictionary<uint, SenderRelayState>();
+        private readonly Dictionary<ulong, float> _distantPoseSentAt = new Dictionary<ulong, float>();
+        private readonly List<ulong> _distantPruneScratch = new List<ulong>();
+        private System.Func<uint, bool> _poseRecipientFilter;
+        private uint _filterSenderId;
+        private bool _filterForceImmediate;
+        private bool _filterHasRealPos;
+        private CoordFrame _filterSubjectFrame;
+        private ushort _filterSubjectBoat;
+        private Vector3 _filterSubjectRealPos;
+        private float _filterNow;
         private static readonly RaycastHit[] _surfaceHits = new RaycastHit[128];
         private static readonly int AnimSpeedHash = Animator.StringToHash("Speed");
         private static readonly int AnimTurnHash = Animator.StringToHash("Turn");
@@ -415,6 +447,17 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal bool AnyRemoteOnBoat(ushort boatId)
+        {
+            if (boatId == BoatLocator.NoBoat) return false;
+            foreach (var a in _remotes.Values)
+            {
+                if (a.HasPoseFrame && a.LastPoseFrame == CoordFrame.Boat && a.LastPoseBoatIndex == boatId)
+                    return true;
+            }
+            return false;
+        }
+
         private static Vector3 GetAvatarShiftedHeadLocal(RemoteAvatar a)
         {
             Vector3 rawLocal = a.Head != null
@@ -571,7 +614,11 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        public PlayerSync(CoopNet net) { _net = net; }
+        public PlayerSync(CoopNet net)
+        {
+            _net = net;
+            _poseRecipientFilter = ShouldRelayPoseToRecipient;
+        }
 
         // -----------------------------------------------------------------
         // Outbound: send my pose
@@ -707,7 +754,25 @@ namespace SailwindCoop.Sync
             msg.Emote = (byte)_emote;
             msg.EmoteTick = _emote != EmoteId.None ? _emoteTick : 0L;
             msg.Alcohol = GameState.playing ? (byte)Mathf.Clamp(Mathf.RoundToInt(PlayerNeeds.alcohol), 0, 100) : (byte)0;
-            _net.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);
+
+            float unscaledNow = Time.unscaledTime;
+            var currentSample = PlayerPoseSample.From(msg);
+            bool activeDelta = !_haveSentPose || PlayerPoseSample.IsActiveDelta(
+                in _lastSentPose, _lastSentEmote, _lastSentEmoteTick,
+                in currentSample, msg.Emote, msg.EmoteTick);
+            if (!PlayerStreamPolicy.ShouldSendLocal(_haveSentPose, activeDelta, unscaledNow, _lastPoseSentAt, ref _poseActiveUntil))
+                return;
+
+            _lastSentPose = currentSample;
+            _lastSentEmote = msg.Emote;
+            _lastSentEmoteTick = msg.EmoteTick;
+            _haveSentPose = true;
+            _lastPoseSentAt = unscaledNow;
+
+            if (_net.Role == Role.Host)
+                SendPoseToClients(msg, excludePeer: null);
+            else
+                _net.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);
         }
 
         /// <summary>
@@ -994,13 +1059,97 @@ namespace SailwindCoop.Sync
         // Inbound: a player pose arrived
         // -----------------------------------------------------------------
 
+        private static bool TryGetPoseRealPos(CoordFrame frame, ushort boatIndex, Vector3 pos, out Vector3 realPos)
+        {
+            realPos = Vector3.zero;
+            if (!CoordSpace.Ready) return false;
+            if (frame == CoordFrame.Boat)
+            {
+                Transform boat = BoatLocator.FindByIndex(boatIndex);
+                if (boat == null) return false;
+                realPos = CoordSpace.LocalToReal(boat.TransformPoint(pos));
+                return true;
+            }
+            realPos = pos;
+            return true;
+        }
+
+        private void SendPoseToClients(PlayerStateMsg msg, LiteNetLib.NetPeer excludePeer)
+        {
+            float unscaledNow = Time.unscaledTime;
+            uint senderId = msg.NetId;
+            _senderRelayState.TryGetValue(senderId, out var prev);
+            bool forceImmediate = !prev.HasState ||
+                prev.Frame != msg.Frame ||
+                (msg.Frame == CoordFrame.Boat && prev.BoatIndex != msg.BoatIndex) ||
+                prev.Emote != msg.Emote ||
+                prev.EmoteTick != msg.EmoteTick ||
+                prev.Hands != msg.Hands ||
+                prev.SitFlags != msg.SitFlags ||
+                prev.Crouch != msg.Crouch;
+            _senderRelayState[senderId] = new SenderRelayState
+            {
+                HasState = true,
+                Frame = msg.Frame,
+                BoatIndex = msg.BoatIndex,
+                Hands = msg.Hands,
+                SitFlags = msg.SitFlags,
+                Crouch = msg.Crouch,
+                Emote = msg.Emote,
+                EmoteTick = msg.EmoteTick,
+            };
+
+            _filterSenderId = senderId;
+            _filterForceImmediate = forceImmediate;
+            _filterSubjectFrame = msg.Frame;
+            _filterSubjectBoat = msg.BoatIndex;
+            _filterNow = unscaledNow;
+            _filterHasRealPos = TryGetPoseRealPos(msg.Frame, msg.BoatIndex, msg.Pos, out _filterSubjectRealPos);
+            _net.SendUnreliableFiltered(msg, excludePeer, _poseRecipientFilter);
+        }
+
+        private bool ShouldRelayPoseToRecipient(uint recipientNetId)
+        {
+            ulong pairKey = ((ulong)_filterSenderId << 32) | recipientNetId;
+            if (_filterForceImmediate || !_filterHasRealPos ||
+                !_remotes.TryGetValue(recipientNetId, out var rec) || !rec.HasPoseFrame)
+            {
+                _distantPoseSentAt[pairKey] = _filterNow;
+                return true;
+            }
+
+            bool sameBoat = _filterSubjectFrame == CoordFrame.Boat &&
+                            rec.LastPoseFrame == CoordFrame.Boat &&
+                            _filterSubjectBoat == rec.LastPoseBoatIndex;
+            float distSq = 0f;
+            if (!sameBoat)
+            {
+                if (!rec.HasLastRecvSample ||
+                    !TryGetPoseRealPos(rec.LastRecvSample.Frame, rec.LastRecvSample.BoatIndex, rec.LastRecvSample.Pos, out Vector3 recReal))
+                {
+                    _distantPoseSentAt[pairKey] = _filterNow;
+                    return true;
+                }
+                distSq = (recReal - _filterSubjectRealPos).sqrMagnitude;
+            }
+
+            float elapsed = _distantPoseSentAt.TryGetValue(pairKey, out float lastSent)
+                ? (_filterNow - lastSent)
+                : PlayerStreamPolicy.DistantRelayIntervalSec;
+            if (!PlayerStreamPolicy.ShouldRelayToPeer(_filterForceImmediate, sameBoat, distSq, elapsed))
+                return false;
+
+            _distantPoseSentAt[pairKey] = _filterNow;
+            return true;
+        }
+
         public void OnPlayerState(PlayerStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
             // Host relays a client's pose to the other clients (skip the sender).
             if (_net.Role == Role.Host)
             {
                 if (_net.PlayerNetIdForPeer(fromPeer) != msg.NetId) return;
-                _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.Unreliable);
+                SendPoseToClients(msg, fromPeer);
             }
 
             // Never render ourselves.
@@ -1008,6 +1157,7 @@ namespace SailwindCoop.Sync
             // A pose relayed just before the player left may arrive after the roster that dropped them.
             if (_gone.Contains(msg.NetId)) return;
 
+            var sample = PlayerPoseSample.From(msg);
             if (!_remotes.TryGetValue(msg.NetId, out var a))
             {
                 a = CreateAvatar(msg.NetId);
@@ -1015,9 +1165,9 @@ namespace SailwindCoop.Sync
                 if (a.Go != null) a.Go.SetActive(false);
                 _remotes[msg.NetId] = a;
             }
-            if (a.HasPoseFrame && msg.Tick <= a.LastPoseTick)
+            if (a.HasPoseFrame && sample.Tick <= a.LastPoseTick)
             {
-                if (msg.Tick < a.LastPoseTick) InsertReorderedPose(a, msg);
+                if (sample.Tick < a.LastPoseTick) InsertReorderedPose(a, in sample);
                 return;
             }
             if (_net.Role == Role.Host)
@@ -1026,37 +1176,45 @@ namespace SailwindCoop.Sync
                 _net.SetMemberBoat(msg.NetId, msg.Frame == CoordFrame.Boat ? msg.BoatIndex : BoatLocator.NoBoat);
             }
             double localNow = _net.Clock.LocalTimeMs;
-            a.Playback.Observe(msg.Tick, localNow + _net.Clock.OffsetMs, localNow);
-            if (!a.History.Push(msg)) return;
+            double serverNow = localNow + _net.Clock.OffsetMs;
+            bool stationaryKeepalive = a.HasLastRecvSample &&
+                PlayerPoseSample.IsStationaryKeepalive(in a.LastRecvSample, (byte)a.Emote, in sample, msg.Emote);
+            if (stationaryKeepalive)
+                a.Playback.ObserveIdle(sample.Tick, serverNow, localNow);
+            else
+                a.Playback.Observe(sample.Tick, serverNow, localNow);
+            if (!a.History.Push(sample)) return;
+            a.LastRecvSample = sample;
+            a.HasLastRecvSample = true;
             if (a.History.Restarted) a.Poses.Clear();
-            if (a.Poses.Count == 0 || !a.Poses[a.Poses.Count - 1].Matches(msg))
+            if (a.Poses.Count == 0 || !a.Poses[a.Poses.Count - 1].Matches(in sample))
             {
-                a.Poses.Add(new PoseSegment(msg));
+                a.Poses.Add(new PoseSegment(in sample));
                 if (a.Poses.Count > 32) a.Poses.RemoveAt(0);
             }
-            a.LastPoseTick = msg.Tick;
-            a.LastPoseFrame = msg.Frame;
-            a.LastPoseBoatIndex = msg.BoatIndex;
+            a.LastPoseTick = sample.Tick;
+            a.LastPoseFrame = sample.Frame;
+            a.LastPoseBoatIndex = sample.BoatIndex;
             a.HasPoseFrame = true;
 
-            a.Poses[a.Poses.Count - 1].Push(msg);
+            a.Poses[a.Poses.Count - 1].Push(in sample);
             a.StateAt = Time.unscaledTime;
 
             if (a.WaitingForFirstPose && CoordSpace.Ready && GameState.playing && !GameState.currentlyLoading)
             {
                 bool hasSeed = false;
                 Vector3 seedReal = Vector3.zero;
-                if (msg.Frame == CoordFrame.World)
+                if (sample.Frame == CoordFrame.World)
                 {
-                    seedReal = msg.Pos;
+                    seedReal = sample.Pos;
                     hasSeed = true;
                 }
-                else if (msg.Frame == CoordFrame.Boat)
+                else if (sample.Frame == CoordFrame.Boat)
                 {
-                    Transform boat = BoatLocator.FindByIndex(msg.BoatIndex);
+                    Transform boat = BoatLocator.FindByIndex(sample.BoatIndex);
                     if (boat != null)
                     {
-                        seedReal = CoordSpace.LocalToReal(boat.TransformPoint(msg.Pos));
+                        seedReal = CoordSpace.LocalToReal(boat.TransformPoint(sample.Pos));
                         hasSeed = true;
                     }
                 }
@@ -1084,14 +1242,14 @@ namespace SailwindCoop.Sync
             a.EmoteTick = msg.EmoteTick;
         }
 
-        private static void InsertReorderedPose(RemoteAvatar avatar, PlayerStateMsg msg)
+        private static void InsertReorderedPose(RemoteAvatar avatar, in PlayerPoseSample sample)
         {
-            if (!avatar.History.Push(msg)) return;
+            if (!avatar.History.Push(sample)) return;
             for (int i = avatar.Poses.Count - 1; i >= 0; i--)
             {
                 var existing = avatar.Poses[i];
-                if (msg.Tick < existing.Start) continue;
-                if (existing.Matches(msg) && msg.Tick >= existing.Net.OldestTick) { existing.Push(msg); return; }
+                if (sample.Tick < existing.Start) continue;
+                if (existing.Matches(in sample) && sample.Tick >= existing.Net.OldestTick) { existing.Push(in sample); return; }
                 break;
             }
             var old = avatar.Poses.ToArray();
@@ -1102,12 +1260,16 @@ namespace SailwindCoop.Sync
                 var first = avatar.History[start]; var last = avatar.History[end];
                 PoseSegment segment = null;
                 foreach (var previous in old)
-                    if (previous.Start == first.Tick && previous.LastTick == last.Tick && previous.Matches(first) &&
-                        (msg.Tick < first.Tick || msg.Tick > last.Tick)) { segment = previous; break; }
+                    if (previous.Start == first.Tick && previous.LastTick == last.Tick && previous.Matches(in first) &&
+                        (sample.Tick < first.Tick || sample.Tick > last.Tick)) { segment = previous; break; }
                 if (segment == null)
                 {
-                    segment = new PoseSegment(first);
-                    for (int i = start; i <= end; i++) segment.Push(avatar.History[i]);
+                    segment = new PoseSegment(in first);
+                    for (int i = start; i <= end; i++)
+                    {
+                        var historySample = avatar.History[i];
+                        segment.Push(in historySample);
+                    }
                 }
                 avatar.Poses.Add(segment);
                 start = end + 1;
@@ -1226,10 +1388,11 @@ namespace SailwindCoop.Sync
                 if (tick < to.Tick) break;
                 from = to;
             }
-            float fraction = from == to ? 0f : Mathf.Clamp01((float)((tick - from.Tick) / (to.Tick - from.Tick)));
+            bool sameSample = from.Tick == to.Tick;
+            float fraction = sameSample ? 0f : Mathf.Clamp01((float)((tick - from.Tick) / (to.Tick - from.Tick)));
             if (!avatar.HasAnimSnapshot || from.Tick > avatar.LastAnimTick)
-                UpdateAnimatorTargets(avatar, from);
-            if (from != to && from.HasLocalAnim && to.HasLocalAnim)
+                UpdateAnimatorTargets(avatar, in from);
+            if (!sameSample && from.HasLocalAnim && to.HasLocalAnim)
             {
                 float blendedSpeed = Mathf.Lerp(from.MoveSpeed, to.MoveSpeed, fraction);
                 float blendedTurn = Mathf.Lerp(from.TurnRate, to.TurnRate, fraction);
@@ -1357,6 +1520,17 @@ namespace SailwindCoop.Sync
             _remoteAvatarFile.Remove(netId);
             _npcRetryAt.Remove(netId);
             _voiceOrigins.Remove(netId);
+            _senderRelayState.Remove(netId);
+            if (_distantPoseSentAt.Count > 0)
+            {
+                _distantPruneScratch.Clear();
+                foreach (ulong key in _distantPoseSentAt.Keys)
+                    if ((uint)(key >> 32) == netId || (uint)key == netId)
+                        _distantPruneScratch.Add(key);
+                for (int i = 0; i < _distantPruneScratch.Count; i++)
+                    _distantPoseSentAt.Remove(_distantPruneScratch[i]);
+                _distantPruneScratch.Clear();
+            }
             RefreshNpcCollisions();
         }
 
@@ -1418,6 +1592,15 @@ namespace SailwindCoop.Sync
             _sendTimer = 0f;
             _haveLast = false;
             _haveYaw = false;
+            _lastSentPose = default;
+            _lastSentEmote = 0;
+            _lastSentEmoteTick = 0L;
+            _haveSentPose = false;
+            _poseActiveUntil = 0f;
+            _lastPoseSentAt = -999f;
+            _senderRelayState.Clear();
+            _distantPoseSentAt.Clear();
+            _distantPruneScratch.Clear();
             _handProbe.Clear();
             _emote = EmoteId.None;
             foreach (var b in _bundleCache.Values)
@@ -1953,13 +2136,13 @@ namespace SailwindCoop.Sync
                     if (!rightEmote) { right = true; rightTarget = a.Go.transform.InverseTransformPoint(navRightW); }
                     if (!leftEmote) { left = true; leftTarget = a.Go.transform.InverseTransformPoint(navLeftW); }
                 }
-                else
+                else if (a.VoiceVisual.ShoutCupHold > 0.001f)
                 {
                     float cupYaw = a.NpcLoco != null
                         ? a.NpcLoco.TargetYaw
                         : (a.PoseDriver != null ? a.PoseDriver.TargetYaw : Mathf.Clamp(LookYaw(a), -75f, 75f));
                     if (VoiceAvatarVisuals.TryGetShoutCupHand(
-                        a.VoiceVisual.ShoutCupHold > 0.001f,
+                        true,
                         lying,
                         chartNav,
                         emoteTookHand,
@@ -2071,7 +2254,7 @@ namespace SailwindCoop.Sync
             if (a.HasIsCrouchingParam) a.Animator.SetBool(AnimIsCrouchingHash, targetCrouch > 0.5f);
         }
 
-        private void UpdateAnimatorTargets(RemoteAvatar a, PlayerStateMsg msg)
+        private void UpdateAnimatorTargets(RemoteAvatar a, in PlayerPoseSample msg)
         {
             // Предпочитаем скорость, снятую у отправителя относительно опоры. Вывод из Vel остаётся
             // запасным путём (мир у отправителя ещё не поднялся) и врёт на ходу под парусом: в кадре

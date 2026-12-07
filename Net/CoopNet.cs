@@ -1530,6 +1530,36 @@ namespace SailwindCoop.Net
             if (oversized) PeerExt.ReportOversized(msg.Type, len);
         }
 
+        /// <summary>
+        /// Sends or relays one Unreliable message, applying <paramref name="recipientFilter"/> to Ready
+        /// clients on the host so distant peers can receive a lower cadence without touching Unity APIs in <c>Net/</c>.
+        /// </summary>
+        public void SendUnreliableFiltered(INetMessage msg, NetPeer excludePeer, Func<uint, bool> recipientFilter)
+        {
+            if (msg == null) return;
+            if (Role == Role.Client)
+            {
+                if (excludePeer == null && _hostPeer != null)
+                    _hostPeer.Send(msg, DeliveryMethod.Unreliable);
+                return;
+            }
+            if (Role != Role.Host) return;
+
+            NetDataWriter writer = null;
+            int len = 0;
+            bool oversized = false;
+            foreach (var s in _sessions.Values)
+            {
+                if (!s.HandshakeDone || s.Peer == null || s.Peer == excludePeer) continue;
+                if (s.JoinState == MemberJoinState.Ready && s.PlayerNetId != 0 &&
+                    recipientFilter != null && !recipientFilter(s.PlayerNetId))
+                    continue;
+                if (writer == null) { writer = Protocol.WriteShared(msg); len = writer.Length; }
+                oversized |= s.Peer.SendWritten(writer, DeliveryMethod.Unreliable);
+            }
+            if (oversized) PeerExt.ReportOversized(msg.Type, len);
+        }
+
         /// <summary>Derives an opaque, deterministic mute/volume identifier without exposing PlayerGuid to guests.</summary>
         public static string DeriveVoiceKey(string playerGuid, uint fallbackNetId)
             => VoiceKeyUtil.Derive(playerGuid, fallbackNetId);

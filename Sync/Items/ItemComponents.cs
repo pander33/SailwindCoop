@@ -149,7 +149,8 @@ namespace SailwindCoop.Sync
             CaptureInto(item, state, item.GetComponent<FoodState>(), item.GetComponent<CookableFood>(), item.GetComponent<StoveFuel>());
             return state;
         }
-        internal static void CaptureInto(ShipItem item, ItemDetails state, FoodState food, CookableFood cook, StoveFuel fuel, Mug mug = null, bool mugResolved = false)
+        internal static void CaptureInto(ShipItem item, ItemDetails state, FoodState food, CookableFood cook, StoveFuel fuel,
+            Mug mug = null, bool mugResolved = false, int instanceId = 0, byte[] previousVittles = null)
         {
             state.Reset();
             if (food != null)
@@ -201,7 +202,7 @@ namespace SailwindCoop.Sync
             }
             CaptureInstruments(item, state);
             state.Hammock = HangingHammocksCompat.Capture(item);
-            state.Vittles = VittlesCompat.CaptureState(item);
+            state.Vittles = VittlesCompat.CaptureState(item, instanceId, previousVittles);
             state.OvenDoor = BetterStovesDoorCompat.Capture(item);
         }
         internal static void Apply(ShipItem item, ItemDetails state, StoveBindings? targets = null)
@@ -323,12 +324,13 @@ namespace SailwindCoop.Sync
             StoveFuel fuel,
             Mug mug,
             bool mugResolved,
-            bool captureModPayloads = true)
+            bool captureModPayloads = true,
+            int instanceId = 0)
         {
             if (item == null || incoming == null) return incomingHealth;
             if (captureModPayloads)
             {
-                incoming.Vittles = VittlesCompat.CaptureState(item);
+                incoming.Vittles = VittlesCompat.CaptureState(item, instanceId, incoming.Vittles);
                 incoming.OvenDoor = BetterStovesDoorCompat.Capture(item);
             }
             if (incoming.HasFood && food != null)

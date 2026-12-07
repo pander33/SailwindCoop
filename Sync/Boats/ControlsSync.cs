@@ -203,8 +203,12 @@ namespace SailwindCoop.Sync
 
             RefreshNodes();
             // Before the send decisions: a crank follows the local length changes of the whole frame.
-            DriveCranks(dt, HeldButton());
+            var heldBtn = HeldButton();
+            DriveCranks(dt, heldBtn);
             if (_ropes.Length == 0 && _nodes.Length == 0) return;
+
+            if (heldBtn != null && _boundBoat != null && heldBtn.transform.IsChildOf(_boundBoat))
+                _controlsActiveUntil = Time.unscaledTime + ControlStreamPolicy.ControlTailSec;
 
             _replyTimer += Time.unscaledDeltaTime;
             if (_replyOwed && _replyTimer >= ReplyInterval)
@@ -259,14 +263,53 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < wheelEpochs.Length; i++) { locks[i] = _wheels[i] != null && Locked(_wheels[i]); wheelEpochs[i] = _wheelTracks[i].Capture(inputs[i], locks[i]); }
             state.BoatIndex = _boatId; state.LayoutHash = _layoutHash; state.Generation = 0; state.Tick = _net.Clock.ServerTick; state.Reconcile = reconcile;
             if (peer != null) { peer.Send(state, LiteNetLib.DeliveryMethod.ReliableOrdered); return; }
+
+            float unscaledNow = Time.unscaledTime;
+            float maxStepDeg = (_havePrevTickRots && _prevTickRots.Length == rots.Length)
+                ? MaxRotationDeltaDeg(_prevTickRots, rots)
+                : 0f;
+            if (_prevTickRots.Length != rots.Length)
+                _prevTickRots = rots.Length == 0 ? System.Array.Empty<Quaternion>() : new Quaternion[rots.Length];
+            if (rots.Length > 0) System.Array.Copy(rots, _prevTickRots, rots.Length);
+            _havePrevTickRots = true;
+
             if (periodic)
             {
-                // Nothing moved and nothing was acknowledged since the last packet: stay silent.
-                var mode = _stream.Next(Differs(_sentState, state));
+                bool hasSent = _sentState != null;
+                bool inputsOrEpochs = InputsOrEpochsDiffer(_sentState, state);
+                if (inputsOrEpochs)
+                    _controlsActiveUntil = unscaledNow + ControlStreamPolicy.ControlTailSec;
+                bool inControlTail = unscaledNow <= _controlsActiveUntil;
+                float maxDeltaFromSentDeg = (hasSent && _sentState.Rotations != null && _sentState.Rotations.Length == rots.Length)
+                    ? MaxRotationDeltaDeg(_sentState.Rotations, rots)
+                    : (rots.Length > 0 ? 180f : 0f);
+                EvaluateControlActivity(out bool isCrewed, out bool anyPlayerNear);
+                float sinceEval = _lastHingeEvalAt > 0f ? unscaledNow - _lastHingeEvalAt : ControlStreamPolicy.NearbyUncrewedIntervalSec;
+                bool shouldSend = ControlStreamPolicy.EvaluatePeriodic(
+                    hasSentState: hasSent,
+                    inputsOrEpochsChanged: inputsOrEpochs,
+                    inControlTail: inControlTail,
+                    isCrewed: isCrewed,
+                    anyPlayerNear: anyPlayerNear,
+                    maxDeltaFromSentDeg: maxDeltaFromSentDeg,
+                    maxStepDeg: maxStepDeg,
+                    timeSinceLastHingeEvalSec: sinceEval,
+                    hingesMoving: ref _hingesMoving,
+                    out bool deferHingeOnlyEval);
+                if (deferHingeOnlyEval) return;
+                _lastHingeEvalAt = unscaledNow;
+
+                var mode = _stream.Next(shouldSend);
                 if (mode == StreamSend.None) return;
                 reliable = mode == StreamSend.Reliable;
             }
-            else _stream.Sent(reliable);
+            else
+            {
+                _controlsActiveUntil = unscaledNow + ControlStreamPolicy.ControlTailSec;
+                _hingesMoving = true;
+                _lastHingeEvalAt = unscaledNow;
+                _stream.Sent(reliable);
+            }
             // Swap scratch and sent buffers so _sentState retains the transmitted values with zero allocations.
             _scratchState = _sentState;
             _sentState = state;
@@ -573,6 +616,7 @@ namespace SailwindCoop.Sync
                 ApplyWheel(wheel, msg.Input, Locked(wheel));
                 _wheelTracks[i].Acknowledge(actor, msg.RequestId);
                 _replyOwed = true;
+                _controlsActiveUntil = Time.unscaledTime + ControlStreamPolicy.ControlTailSec;
             }
             catch (System.Exception e)
             {
@@ -732,6 +776,7 @@ namespace SailwindCoop.Sync
 
             _ropeTracks[i].Acknowledge(actor, msg.RequestId);
             _replyOwed = true;
+            _controlsActiveUntil = Time.unscaledTime + ControlStreamPolicy.ControlTailSec;
         }
 
         // -----------------------------------------------------------------
@@ -769,6 +814,11 @@ namespace SailwindCoop.Sync
             _fSticky = null;
             _fClicked = null;
             _lastStateTick = 0;
+            _prevTickRots = System.Array.Empty<Quaternion>();
+            _havePrevTickRots = false;
+            _hingesMoving = false;
+            _controlsActiveUntil = 0f;
+            _lastHingeEvalAt = 0f;
 
             _steerRope = null;
             _rudderNew = null;
@@ -957,6 +1007,11 @@ namespace SailwindCoop.Sync
             _fClicked = null;
             _sentState = null;
             _scratchState = null;
+            _prevTickRots = System.Array.Empty<Quaternion>();
+            _havePrevTickRots = false;
+            _hingesMoving = false;
+            _controlsActiveUntil = 0f;
+            _lastHingeEvalAt = 0f;
             StopWinchAudio();
             ResetCranks();
         }

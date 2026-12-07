@@ -43,8 +43,8 @@ namespace SailwindCoop.Sync
                 Health = e.Item.health,
                 Sold = e.Item.sold,
                 Nailed = e.Item.nailed,
-                CrateId = CrateIdOf(e.Item),
-                CargoPort = CargoPortOf(e.Item),
+                CrateId = state.CrateId,
+                CargoPort = state.CargoPort,
                 InventorySlot = state.InventorySlot,
                 IsSnapshot = snapshot,
                 MissionIndex = MissionIndexOf(e.Item),
@@ -231,7 +231,10 @@ namespace SailwindCoop.Sync
                 if (_byInstanceId.TryGetValue(msg.InstanceId, out var claimed))
                 {
                     _items.Remove(claimed);
+                    if (claimed.InHeldEntries) { claimed.InHeldEntries = false; RemoveHeldEntrySwapBack(claimed); }
+                    if (claimed.InInstrumentEntries) { claimed.InInstrumentEntries = false; RemoveInstrumentEntrySwapBack(claimed); }
                     _byInstanceId.Remove(msg.InstanceId);
+                    InvalidateLooseCache();
                     _net.Registry.Remove(claimed.NetId);
                     if (claimed.Item != null)
                     {
@@ -328,7 +331,10 @@ namespace SailwindCoop.Sync
             if (item != null) ItemComponents.RemoveBindings(item);
             _net.Registry.Remove(e.NetId);
             _items.Remove(e);
+            if (e.InHeldEntries) { e.InHeldEntries = false; RemoveHeldEntrySwapBack(e); }
+            if (e.InInstrumentEntries) { e.InInstrumentEntries = false; RemoveInstrumentEntrySwapBack(e); }
             _byInstanceId.Remove(instanceId);
+            InvalidateLooseCache();
             if (item != null)
             {
                 _destroyingItems.Add(item);
@@ -484,6 +490,11 @@ namespace SailwindCoop.Sync
             }
             ordered.Sort(CompareOrdered);
 
+            InvalidateLooseCache();
+            for (int i = 0; i < _heldEntries.Count; i++) _heldEntries[i].InHeldEntries = false;
+            _heldEntries.Clear();
+            for (int i = 0; i < _instrumentEntries.Count; i++) _instrumentEntries[i].InInstrumentEntries = false;
+            _instrumentEntries.Clear();
             _items.Clear();
             _byItem.Clear();
             _byInstanceId.Clear();
@@ -510,7 +521,11 @@ namespace SailwindCoop.Sync
                     e.Fuel = null;
                     e.CrateInv = null;
                     e.Mug = null;
+                    e.Light = null;
                     e.Floater = null;
+                    e.NetBoatIndex = BoatLocator.NoBoat;
+                    e.NetBoat = null;
+                    e.NetBoatEpoch = -1;
                     e.FloaterResolved = false;
                     e.LampResolved = false;
                     e.CargoResolved = false;
@@ -520,7 +535,10 @@ namespace SailwindCoop.Sync
                     e.RemotePose = null;
                     ResetItemPose(e);
                 }
+                if (isNew || e.Item != item) e.IsInstrument = HasInstrument(item);
                 e.Item = item;
+                if (e.HolderNetId != 0 && !e.InHeldEntries) { e.InHeldEntries = true; _heldEntries.Add(e); }
+                if (e.IsInstrument && !e.InInstrumentEntries) { e.InInstrumentEntries = true; _instrumentEntries.Add(e); }
                 if (_net.Role == Role.Host && _authoredIdentity.TryGetValue(item, out var author))
                 { e.AuthorRequester = author.Key; e.AuthorRequestId = author.Value; }
                 e.Net.InterpDelayMs = InterpDelayMs;
@@ -547,7 +565,7 @@ namespace SailwindCoop.Sync
         private ItemEntry NewItemEntry(ShipItem item, int instanceId, int prefabIndex)
         {
             var entry = new ItemEntry { InstanceId = instanceId, PrefabIndex = prefabIndex, NetId = NetIdFor(instanceId) };
-            if (_localHeld.TryGetValue(item, out var holder)) entry.HolderNetId = holder;
+            if (_localHeld.TryGetValue(item, out var holder)) SetHolder(entry, holder);
             return entry;
         }
 
@@ -585,11 +603,16 @@ namespace SailwindCoop.Sync
             if (_net.Role == Role.Client && !_hostIds.Contains(id)) return null;
             return HostLookup(id, prefab)?.Item;
         }
-        internal IEnumerable<MapChart> SharedMaps()
+        internal void CollectSharedMaps(List<MapChart> into)
         {
-            foreach (var entry in _items)
+            into.Clear();
+            for (int i = 0; i < _items.Count; i++)
+            {
+                var entry = _items[i];
                 if (entry.Item is ShipItemFoldable foldable && foldable.mapChart != null &&
-                    (_net.Role == Role.Host || _hostIds.Contains(entry.InstanceId))) yield return foldable.mapChart;
+                    (_net.Role == Role.Host || _hostIds.Contains(entry.InstanceId)))
+                    into.Add(foldable.mapChart);
+            }
         }
 
         /// <summary>Host: rescan on the next Tick (Destroy is deferred to end of frame).</summary>
@@ -692,7 +715,7 @@ namespace SailwindCoop.Sync
                     _droppedBeforeBind.Remove(pending);
                     if (LocalHand(pending))
                     {
-                        fr.HolderNetId = _net.MyNetId;
+                        SetHolder(fr, _net.MyNetId);
                         _localHeld[fr.Item] = _net.MyNetId;
                         SetPuppet(fr.Item, true);
                         SendRequest(fr, ItemAction.Pickup, reliable: true);
@@ -714,7 +737,7 @@ namespace SailwindCoop.Sync
                         dropMsg.Attached = placedAttach;
                         if (placedAttach) dropMsg.Vel = Vector3.zero;
                         _net.Broadcast(dropMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
-                        fr.HolderNetId = _net.MyNetId;  // keep ApplyRemote off until the host sends the free state
+                        SetHolder(fr, _net.MyNetId);  // keep ApplyRemote off until the host sends the free state
                         ResetItemPose(fr);
                         SetPuppet(fr.Item, true);
                         Remember("out drop (before bind) #" + fr.Index + " '" + fr.Item.name + "'");
@@ -770,6 +793,10 @@ namespace SailwindCoop.Sync
                     entry.Index = (ushort)_items.Count;
                     entry.Net.InterpDelayMs = InterpDelayMs;
                     _items.Add(entry);
+                    entry.IsInstrument = HasInstrument(item);
+                    if (entry.HolderNetId != 0 && !entry.InHeldEntries) { entry.InHeldEntries = true; _heldEntries.Add(entry); }
+                    if (entry.IsInstrument && !entry.InInstrumentEntries) { entry.InInstrumentEntries = true; _instrumentEntries.Add(entry); }
+                    InvalidateLooseCache();
                     _byItem.Add(item, entry);
                     _byInstanceId.Add(id, entry);
                     _net.Registry.RegisterFixed(entry.NetId, NetObjKind.Item, NetRegistry.HostAuthority, item);
@@ -809,7 +836,10 @@ namespace SailwindCoop.Sync
             if (_byInstanceId.TryGetValue(oldId, out var old))
             {
                 _items.Remove(old);
+                if (old.InHeldEntries) { old.InHeldEntries = false; RemoveHeldEntrySwapBack(old); }
+                if (old.InInstrumentEntries) { old.InInstrumentEntries = false; RemoveInstrumentEntrySwapBack(old); }
                 _byInstanceId.Remove(oldId);
+                InvalidateLooseCache();
                 if (old.Item != null) _byItem.Remove(old.Item);
                 _net.Registry.Remove(old.NetId);
             }
@@ -1009,6 +1039,9 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static int CrateIdOf(ItemEntry e)
+            => e != null && e.Saveable != null ? e.Saveable.currentCrateId : 0;
+
         private static int CrateIdOf(ShipItem item)
         {
             var s = item != null ? item.GetComponent<SaveablePrefab>() : null;
@@ -1019,9 +1052,8 @@ namespace SailwindCoop.Sync
         // (currentCargoCarrier is private); other inventory slots are < 100. So slot >= 100 → cargo.
         private static int CargoPortOf(ShipItem item)
         {
-            if (item == null) return -1;
-            try { int slot = item.GetCurrentInventorySlot(); return slot >= 100 ? slot - 100 : -1; }
-            catch { return -1; }
+            ReadInventoryAndCargo(item, out _, out int cargoPort);
+            return cargoPort;
         }
 
         private static int PrefabIndexOf(ShipItem item)

@@ -31,13 +31,15 @@ namespace SailwindCoop.Sync
             if (holderNetId == 0) return null;
             ShipItem best = null;
             long bestTick = long.MinValue;
-            foreach (var pair in _byItem)
+            for (int i = 0; i < _heldEntries.Count; i++)
             {
-                ItemEntry e = pair.Value;
-                ShipItem item = pair.Key;
+                ItemEntry e = _heldEntries[i];
+                ShipItem item = e.Item;
                 if (e.HolderNetId != holderNetId || e.InventorySlot >= 0 || item == null) continue;
                 if (!item.gameObject.activeInHierarchy || _destroyingItems.Contains(item) || _hiddenVisuals.ContainsKey(item)) continue;
-                if (InPersonalInventory(item) || CrateIdOf(item) != 0 || CargoPortOf(item) >= 0) continue;
+                ResolveComponents(e);
+                ReadInventoryAndCargo(item, out int personalSlot, out int cargoPort);
+                if (personalSlot >= 0 || cargoPort >= 0 || CrateIdOf(e) != 0) continue;
                 if (InStove(e) || IsHanging(item)) continue;
                 var irb = item.GetItemRigidbody();
                 if (irb != null && (irb.attached || irb.inStove || irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null))
@@ -78,7 +80,11 @@ namespace SailwindCoop.Sync
             /// host shows the item from <see cref="Net"/> (delayed like the holder's avatar), but
             /// what it sends on is this sample, or every client would get the delay twice.</summary>
             public ItemRequestMsg HeldSample;
-            public uint HolderNetId;
+            public uint HolderNetId { get; private set; }
+            public bool InHeldEntries;
+            public void AssignHolder(uint holderNetId) => HolderNetId = holderNetId;
+            public bool IsInstrument;
+            public bool InInstrumentEntries;
             public Vector3 LastPos;
             public long LastTick;
             public bool HaveLast;
@@ -120,7 +126,40 @@ namespace SailwindCoop.Sync
             public CookableFood Cook;
             public CrateInventory CrateInv;
             public Mug Mug;
+            public ShipItemLight Light;
             public bool ComponentsResolved;
+            public ushort NetBoatIndex = BoatLocator.NoBoat;
+            public Transform NetBoat;
+            public int NetBoatEpoch = -1;
+            private System.Func<Vector3, Vector3> _boatPosConverter;
+            private System.Func<Quaternion, Quaternion> _boatRotConverter;
+            public System.Func<Vector3, Vector3> BoatPosConverter
+                => _boatPosConverter ?? (_boatPosConverter = ConvertBoatPos);
+            public System.Func<Quaternion, Quaternion> BoatRotConverter
+                => _boatRotConverter ?? (_boatRotConverter = ConvertBoatRot);
+
+            private Transform ResolveNetBoat()
+            {
+                int epoch = BoatLocator.SetEpoch;
+                if (NetBoat != null && NetBoatEpoch == epoch) return NetBoat;
+                NetBoat = BoatLocator.FindByIndex(NetBoatIndex);
+                NetBoatEpoch = epoch;
+                return NetBoat;
+            }
+
+            private Vector3 ConvertBoatPos(Vector3 p)
+            {
+                Transform boat = ResolveNetBoat();
+                if (boat != null) return boat.TransformPoint(p);
+                return Item != null ? Item.transform.position : p;
+            }
+
+            private Quaternion ConvertBoatRot(Quaternion q)
+            {
+                Transform boat = ResolveNetBoat();
+                if (boat != null) return boat.rotation * q;
+                return Item != null ? Item.transform.rotation : q;
+            }
             public float LampFull;
             public bool LampResolved;
             public bool Cargo;
@@ -167,7 +206,8 @@ namespace SailwindCoop.Sync
             {
                 ResolveComponents(e);
                 return ItemComponents.PreserveWorldOwned(
-                    e.Item, incoming, health, e.Food, e.Cook, e.Fuel, e.Mug, mugResolved: true, captureModPayloads: captureModPayloads);
+                    e.Item, incoming, health, e.Food, e.Cook, e.Fuel, e.Mug,
+                    mugResolved: true, captureModPayloads: captureModPayloads, instanceId: e.InstanceId);
             }
             catch (Exception error) { Plugin.Logger.LogWarning("[ItemSync] KeepWorldOwned: " + error.Message); }
             return health;
@@ -234,8 +274,55 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<int, int> _pendingMissionGoods = new Dictionary<int, int>();
         private readonly CoopNet _net;
         private readonly List<ItemEntry> _items = new List<ItemEntry>();
+        private readonly List<ItemEntry> _heldEntries = new List<ItemEntry>(16);
+        private readonly List<ItemEntry> _instrumentEntries = new List<ItemEntry>(8);
+        private readonly List<ShipItem> _looseFrameCache = new List<ShipItem>(16);
+        private int _looseCacheFrame = -1;
+        private Role _looseCacheRole = Role.None;
         private readonly Dictionary<ShipItem, ItemEntry> _byItem = new Dictionary<ShipItem, ItemEntry>();
         private readonly Dictionary<int, ItemEntry> _byInstanceId = new Dictionary<int, ItemEntry>();
+
+        private void InvalidateLooseCache() => _looseCacheFrame = -1;
+
+        private void SetHolder(ItemEntry e, uint holderNetId)
+        {
+            if (e == null) return;
+            if (e.HolderNetId != holderNetId) InvalidateLooseCache();
+            e.AssignHolder(holderNetId);
+            if (holderNetId != 0)
+            {
+                if (!e.InHeldEntries)
+                {
+                    e.InHeldEntries = true;
+                    _heldEntries.Add(e);
+                }
+            }
+            else if (e.InHeldEntries)
+            {
+                e.InHeldEntries = false;
+                RemoveHeldEntrySwapBack(e);
+            }
+        }
+
+        private void RemoveHeldEntrySwapBack(ItemEntry e)
+            => RemoveEntrySwapBack(_heldEntries, e);
+
+        private void RemoveInstrumentEntrySwapBack(ItemEntry e)
+            => RemoveEntrySwapBack(_instrumentEntries, e);
+
+        private static void RemoveEntrySwapBack(List<ItemEntry> list, ItemEntry e)
+        {
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(list[i], e))
+                {
+                    int last = list.Count - 1;
+                    list[i] = list[last];
+                    list.RemoveAt(last);
+                    break;
+                }
+            }
+        }
         internal ShipItem FindByInstanceId(int instanceId)
         {
             if (instanceId == 0) return null;
@@ -386,8 +473,24 @@ namespace SailwindCoop.Sync
         internal void CollectLoose(List<ShipItem> into)
         {
             into.Clear();
-            bool isClient = _net.Role == Role.Client;
-            bool isHost = _net.Role == Role.Host;
+            int frame = Time.frameCount;
+            Role role = _net.Role;
+            if (_looseCacheFrame == frame && _looseCacheRole == role)
+            {
+                for (int i = 0; i < _looseFrameCache.Count; i++)
+                {
+                    var cached = _looseFrameCache[i];
+                    if (cached != null && ReferenceEquals(cached.held, null) && cached.gameObject.activeInHierarchy)
+                        into.Add(cached);
+                }
+                return;
+            }
+
+            _looseFrameCache.Clear();
+            _looseCacheFrame = frame;
+            _looseCacheRole = role;
+            bool isClient = role == Role.Client;
+            bool isHost = role == Role.Host;
             float now = isHost ? Time.time : 0f;
             for (int i = 0; i < _items.Count; i++)
             {
@@ -397,6 +500,7 @@ namespace SailwindCoop.Sync
                 if (isHost && !e.HostMoving && now >= e.HostMovingUntil) continue;
                 if (e.Item == null || !ReferenceEquals(e.Item.held, null)) continue;
                 if (!e.Item.gameObject.activeInHierarchy) continue;
+                _looseFrameCache.Add(e.Item);
                 into.Add(e.Item);
             }
         }
@@ -497,7 +601,7 @@ namespace SailwindCoop.Sync
                     e.WasActive = false;
                     e.DeferredFarSync = false;
                     e.FarQuietSeconds = 0f;
-                    e.HostMoving = false;
+                    if (e.HostMoving) { e.HostMoving = false; InvalidateLooseCache(); }
                     continue;
                 }
 
@@ -508,7 +612,7 @@ namespace SailwindCoop.Sync
                 if (!hostHeld && !isMoving && !checkSlowOceanDrift && !e.WasActive && !e.DeferredFarSync &&
                     e.HasHostSentPose && e.HostSentHolder == 0)
                 {
-                    e.HostMoving = false;
+                    if (e.HostMoving) { e.HostMoving = false; InvalidateLooseCache(); }
                     continue;
                 }
 
@@ -573,7 +677,8 @@ namespace SailwindCoop.Sync
                 e.WasActive = nextWasActive;
                 e.DeferredFarSync = nextDeferredFar;
                 if (!nextDeferredFar) e.FarQuietSeconds = 0f;
-                e.HostMoving = hostHeld || action == HostItemStreamAction.SendUnreliable || nextWasActive;
+                bool nextHostMoving = hostHeld || action == HostItemStreamAction.SendUnreliable || nextWasActive;
+                if (e.HostMoving != nextHostMoving) { e.HostMoving = nextHostMoving; InvalidateLooseCache(); }
 
                 switch (action)
                 {
@@ -755,6 +860,7 @@ namespace SailwindCoop.Sync
 
                 _pendingDynamic.RemoveAt(i);
                 if (!CanEnterPendingDynamic(p.Item)) continue;
+                InvalidateLooseCache();
                 EnterFreeDynamic(p.Item, p.Frame, p.Vel, p.Reason);
             }
         }
@@ -791,10 +897,19 @@ namespace SailwindCoop.Sync
             bool hasCamPos = cam != null;
             Vector3 camPos = hasCamPos ? cam.transform.position : Vector3.zero;
             Transform worldRoot = FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null;
+            bool looseStateChanged = false;
             for (int i = 0; i < _items.Count; i++)
             {
                 var e = _items[i];
-                if (e.HolderNetId == _net.MyNetId) { e.PuppetSettled = false; e.ClientFloatingOnCrest = false; continue; }   // I hold it → the game drives it locally
+                bool wasSettled = e.PuppetSettled;
+                bool wasFloating = e.ClientFloatingOnCrest;
+                if (e.HolderNetId == _net.MyNetId)
+                {
+                    e.PuppetSettled = false;
+                    e.ClientFloatingOnCrest = false;
+                    if (wasSettled || wasFloating) looseStateChanged = true;
+                    continue;   // I hold it → the game drives it locally
+                }
                 if (!e.Net.HasData) continue;
                 // Distant ocean-floating items (>180 m from camera) throttle Crest sampling to 1/32nd frame,
                 // waking immediately whenever FloatingOriginManager shifts (_originEpoch).
@@ -818,7 +933,13 @@ namespace SailwindCoop.Sync
                     ReferenceEquals(e.Item.held, null))
                     continue;
                 if (e.Item == null) continue;
-                if (InStove(e)) { e.PuppetSettled = false; e.ClientFloatingOnCrest = false; continue; }   // rides its stove
+                if (InStove(e))
+                {
+                    e.PuppetSettled = false;
+                    e.ClientFloatingOnCrest = false;
+                    if (wasSettled || wasFloating) looseStateChanged = true;
+                    continue;   // rides its stove
+                }
 
                 // Every other item (free OR held by a remote player) is a kinematic PUPPET driven purely
                 // by the host's stream. We disable the game's own ItemRigidbody so it can't fight the
@@ -853,7 +974,10 @@ namespace SailwindCoop.Sync
                 {
                     e.PuppetSettled = false;
                 }
+                if (e.PuppetSettled != wasSettled || e.ClientFloatingOnCrest != wasFloating)
+                    looseStateChanged = true;
             }
+            if (looseStateChanged) InvalidateLooseCache();
             HangingHammocksCompat.RetryPending(this);
         }
 
@@ -1368,6 +1492,11 @@ namespace SailwindCoop.Sync
             ClearInstruments();
 
             _items.Clear();
+            _heldEntries.Clear();
+            _instrumentEntries.Clear();
+            _looseFrameCache.Clear();
+            _looseCacheFrame = -1;
+            _looseCacheRole = Role.None;
             _byItem.Clear();
             _byInstanceId.Clear();
             _localHeld.Clear();

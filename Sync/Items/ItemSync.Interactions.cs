@@ -678,6 +678,7 @@ namespace SailwindCoop.Sync
             {
                 entry.HostMoving = true;
                 entry.HostMovingUntil = Time.time + 0.25f;
+                InvalidateLooseCache();
             }
         }
 
@@ -723,7 +724,7 @@ namespace SailwindCoop.Sync
         {
             if (e == null || e.Item == null) return;
             // Treat the actor as the holder so subsequent state carries the right owner.
-            e.HolderNetId = actor;
+            SetHolder(e, actor);
             _localHeld[e.Item] = actor;
 
             string method = action == ItemAction.AltActivate ? "OnAltActivate" : "OnAltHeld";

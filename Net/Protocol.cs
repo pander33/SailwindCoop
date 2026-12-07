@@ -110,6 +110,8 @@ namespace SailwindCoop.Net
         private static TimeSyncMsg _timeSyncScratch;
         [System.ThreadStatic]
         private static NpcBoatStateMsg _npcBoatStateScratch;
+        [System.ThreadStatic]
+        private static PlayerStateMsg _playerStateScratch;
 
         internal static bool IsPooledScratch(INetMessage msg)
             => msg != null && (
@@ -118,7 +120,8 @@ namespace SailwindCoop.Net
             || ReferenceEquals(msg, _boatStateScratch)
             || ReferenceEquals(msg, _envStateScratch)
             || ReferenceEquals(msg, _timeSyncScratch)
-            || ReferenceEquals(msg, _npcBoatStateScratch));
+            || ReferenceEquals(msg, _npcBoatStateScratch)
+            || ReferenceEquals(msg, _playerStateScratch));
 
         public static INetMessage ReadBody(MsgType type, NetDataReader r)
             => ReadBodyInternal(type, r, usePool: false);
@@ -154,6 +157,9 @@ namespace SailwindCoop.Net
                     case MsgType.NpcBoatState:
                         pooledNpcBoat = true;
                         msg = _npcBoatStateScratch ?? (_npcBoatStateScratch = new NpcBoatStateMsg());
+                        break;
+                    case MsgType.PlayerState:
+                        msg = _playerStateScratch ?? (_playerStateScratch = new PlayerStateMsg());
                         break;
                 }
             }
