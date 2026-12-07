@@ -1,6 +1,6 @@
 # 01. Сессия и протокол
 
-[Карта проекта](README.md) · [Мир и суда](02-WORLD-AND-VESSELS.md) · [Сохранение](04-ECONOMY-AND-SAVE.md)
+[Карта проекта](README.md) · [Мир и суда](02-WORLD-AND-VESSELS.md) · [Сохранение](04-ECONOMY-AND-SAVE.md) · [Правила рассылки](07-PROXIMITY-REPLICATION.md)
 
 ## Запуск, роли и границы
 
