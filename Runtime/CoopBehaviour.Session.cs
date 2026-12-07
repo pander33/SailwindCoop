@@ -1064,6 +1064,9 @@ namespace SailwindCoop.Runtime
             LeopardCompat.Reset();
             ThrowingHooksCompat.Reset();
             SailCustomizationCompat.Reset();
+            RadioCompat.Reset();
+            CustomPaintingsCompat.Reset();
+            NewBeginningsCompat.Reset();
             Sleep?.Clear();
             OriginCatchUp.ForgetHostOffset();
             Shop?.Clear();

@@ -58,6 +58,7 @@ namespace SailwindCoop.Net
                 case MsgType.PostalBoardRequest:
                 case MsgType.TradeSale:
                 case MsgType.TradePurchase:
+                case MsgType.RadioRequest:
                     return MsgFlow.ToHost;
 
                 case MsgType.HelloAck:
@@ -118,6 +119,8 @@ namespace SailwindCoop.Net
                 case MsgType.EncounterState:
                 case MsgType.SeaLife:
                 case MsgType.ClimateState:
+                case MsgType.RadioState:
+                case MsgType.RadioAudio:
                     return MsgFlow.ToClient;
 
                 // Relayed by the host to the other clients, or genuinely sent by either side.
@@ -152,6 +155,9 @@ namespace SailwindCoop.Net
                 case MsgType.ChartCursor:
                 case MsgType.VoiceData:
                 case MsgType.BetterPortsDock:
+                case MsgType.PaintingState:
+                case MsgType.PaintingImageRequest:
+                case MsgType.PaintingImageChunk:
                     return MsgFlow.Both;
 
                 default:

@@ -130,7 +130,7 @@ internal static class ModSharingTests
             var folder = Directory.CreateDirectory(Path.Combine(host, "ScrambledSeas")).FullName;
             var keep = new[] { "ScrambledSeas.dll", "scrambledseas.assets", "regions.json" };
             foreach (string name in keep.Concat(new[] { "scramble_4.xml", "SCRAMBLE_4_prev.XML", "scramble_4.json", "scramble_4_prev.json",
-                "islandCoords.json", "islandCoords_prev.json" }))
+                "islandCoords.json", "islandCoords_prev.json", "scrambled-seas-12345.xml", "scrambled-seas-12345.json" }))
                 File.WriteAllText(Path.Combine(folder, name), name);
             var plugin = new LoadedPlugin { Guid = ModCatalog.ScrambledSeasGuid, Version = "7.3.2", Location = Path.Combine(folder, keep[0]) };
             var entry = ModCatalog.Build(host, new[] { plugin }, new string[0], null).Single();

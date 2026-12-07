@@ -63,6 +63,7 @@
     <Compile Include="..\..\Voice\VoicePrefsStore.cs" Link="Voice\VoicePrefsStore.cs" />
     <Compile Include="..\..\Voice\VoiceAvatarVisuals.cs" Link="Voice\VoiceAvatarVisuals.cs" />
     <Compile Include="..\..\Voice\VoiceWorker.cs" Link="Voice\VoiceWorker.cs" />
+    <Compile Include="..\..\Voice\RadioAudioWorker.cs" Link="Voice\RadioAudioWorker.cs" />
     <Compile Include="..\..\Runtime\Diagnostics\CoopLog.cs" Link="CoopLog.cs" />
     <Compile Include="..\..\Runtime\UI\StartupText.cs" Link="StartupText.cs" />
     <Compile Include="..\..\Sync\Players\StepSignal.cs" Link="StepSignal.cs" />

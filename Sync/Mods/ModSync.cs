@@ -45,7 +45,17 @@ namespace SailwindCoop.Sync
         private enum Phase { Idle, Deciding }
 #endif
 
-        private static readonly string[] BuiltInExcludes = { Plugin.Guid, "com.sailwind.coop.devconsole" };
+        private static readonly string[] BuiltInExcludes =
+        {
+            Plugin.Guid,
+            "com.sailwind.coop.devconsole",
+            HelmVRCompat.Guid,
+            "com.skeptic043.sailwind.dropsafety",
+            "com.skeptic043.sailwind.easysweeper",
+            "skeptic043.sailwind.receiptalert",
+            VoyageRecorderCompat.Guid,
+            NewBeginningsCompat.Guid,
+        };
 
         private readonly CoopNet _net;
 
@@ -653,6 +663,8 @@ namespace SailwindCoop.Sync
             (ClimateCompat.Ready ? ModFeatures.Climate : ModFeatures.None) |
             (ThrowingHooksCompat.Ready ? ModFeatures.ThrowingHooks : ModFeatures.None) |
             (SailCustomizationCompat.Ready ? ModFeatures.SailCustomization : ModFeatures.None) |
+            (RadioCompat.Ready ? ModFeatures.SailwindRadio : ModFeatures.None) |
+            (CustomPaintingsCompat.Ready ? ModFeatures.CustomPaintings : ModFeatures.None) |
             (SeaLifeCompat.Enabled ? ModFeatures.SeaLife : ModFeatures.None) |
             (EconomicEventsCompat.Ready ? ModFeatures.EconomicEvents : ModFeatures.None) |
             (BetterTradeBookCompat.Ready ? ModFeatures.BetterTradeBook : ModFeatures.None) |

@@ -68,6 +68,7 @@ namespace ProtocolSmoke
             TestPooledDeserialization(failures);
             TestNetRegistry(failures);
             TestSaveSnapshotFastResumeSentinel(failures);
+            TestRadioAndPaintingsProtocol(failures);
             foreach (PlayerSoundKind kind in Enum.GetValues(typeof(PlayerSoundKind)))
                 CheckPopulatedMessage(new PlayerSoundMsg { ActorNetId = 3, Kind = kind, Flags = 1, Param = 42 },
                     failures, ref populated, ref truncated);
@@ -254,7 +255,7 @@ namespace ProtocolSmoke
                 new BeltStateMsg { NetId = 0x12345678, Prefabs = new[] { 110, 0, 57, 0, 233 }, Lit = 0x01 },
                 new PumpStrokeMsg { BoatIndex = 30, Generation = 7, PumpIndex = 2, Rotation = 42.5f, Effort = 1.25f },
                 new MoneyOfferMsg { FromNetId = 0x12345678, ToNetId = 0x87654321, Kind = MoneyOfferKind.Take, Currency = 2, Amount = 75 },
-                new ModManifestMsg { FilesOffered = true, Features = ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets | ModFeatures.VittlesSoup | ModFeatures.Clothesline, Mods = new[] {
+                new ModManifestMsg { FilesOffered = true, Features = ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets | ModFeatures.VittlesSoup | ModFeatures.Clothesline | ModFeatures.SailwindRadio | ModFeatures.CustomPaintings, Mods = new[] {
                     new ModEntry { Folder = "SeaLifeMod", Complete = true,
                         Plugins = new[] { new ModPlugin { Guid = "com.example.sealife", Name = "Sea Life", Version = "1.2.0" } },
                         Files = new[] { new ModListFile { Path = "SeaLifeMod.dll", Size = 14336, Hash = SampleHash(1) },
@@ -265,7 +266,7 @@ namespace ProtocolSmoke
                     Settings = new[] {
                         new ModSetting { Guid = "com.nandbrew.towableboats", Section = "Settings", Key = "Small boats can tow", Value = "true" },
                         new ModSetting { Guid = "com.nandbrew.shipyardexpansion", Section = "Settings", Key = "Add lug sails", Value = "false" } } },
-                new ModSyncResultMsg { Decision = ModSyncDecision.Proceed, Missing = 3, Different = 1, Features = ModFeatures.ShipyardExpansion },
+                new ModSyncResultMsg { Decision = ModSyncDecision.Proceed, Missing = 3, Different = 1, Features = ModFeatures.ShipyardExpansion | ModFeatures.CustomPaintings },
                 new MissionAcceptMsg { Mission = new MissionEntry { OriginPort = 4, DestinationPort = 17, GoodPrefabIndex = 210, GoodCount = 24,
                     TotalPrice = 1830, InsuranceLevel = 0.5f, Distance = 212.5f, DueDay = 41, ModModifiers = 5, ModFlags = 3, ModOffered = 30 } },
                 new MissionJournalMsg { Missions = new[] {
@@ -324,6 +325,69 @@ namespace ProtocolSmoke
                     HandR = new UnityEngine.Vector3(0.25f, 0.1f, 0.55f),
                     Emote = 12, EmoteTick = 7500,
                     Alcohol = 65,
+                },
+                new RadioStateMsg
+                {
+                    ActiveRadioId = 42,
+                    Title = "Sea Shanty",
+                    Artist = "Sailor",
+                    Album = "Aloft",
+                    Devices = new[]
+                    {
+                        new RadioDeviceEntry
+                        {
+                            InstanceId = 42,
+                            Flags = RadioDeviceFlags.Powered | RadioDeviceFlags.SpeakerEnabled | RadioDeviceFlags.Shuffle,
+                            Volume = 0.8f,
+                            LocalVolume = 0.65f,
+                            Bass = 0.5f,
+                            StackedKinds = new byte[] { 1, 2 },
+                        },
+                        new RadioDeviceEntry
+                        {
+                            InstanceId = -100,
+                            Flags = RadioDeviceFlags.Paused,
+                            Volume = 0.4f,
+                            LocalVolume = 0.3f,
+                            Bass = 0.25f,
+                            StackedKinds = Array.Empty<byte>(),
+                        },
+                    },
+                },
+                new RadioRequestMsg { Kind = RadioRequestKind.Action, DeviceId = 42, Code = 3 },
+                new RadioRequestMsg { Kind = RadioRequestKind.Knob, DeviceId = 42, Code = 2, Level = 0.75f },
+                new RadioRequestMsg { Kind = RadioRequestKind.Stack, DeviceId = 10, OtherDeviceId = 11 },
+                new RadioRequestMsg { Kind = RadioRequestKind.Unstack, DeviceId = 10 },
+                new RadioAudioMsg
+                {
+                    RadioId = 15,
+                    Sequence = 77,
+                    Flags = RadioAudioFlags.Discontinuity,
+                    Length = 120,
+                    Buffer = Enumerable.Range(0, 120).Select(i => (byte)(i * 5 + 3)).ToArray(),
+                },
+                new PaintingStateMsg { InstanceId = 71, PrefabIndex = 310, HasPicture = false },
+                new PaintingStateMsg
+                {
+                    InstanceId = 72,
+                    PrefabIndex = 310,
+                    HasPicture = true,
+                    ImageHash = SampleHash(5),
+                    Format = PaintingImageFormat.Jpg,
+                    FitMode = 1,
+                    Background = "#1a2b3c",
+                    Rotation = 180,
+                    Filter = 2,
+                },
+                new PaintingImageRequestMsg { ImageHash = SampleHash(6) },
+                new PaintingImageChunkMsg
+                {
+                    ImageHash = SampleHash(7),
+                    Format = PaintingImageFormat.Png,
+                    TotalBytes = 12000,
+                    ChunkIndex = 1,
+                    ChunkCount = 2,
+                    Data = new byte[] { 9, 8, 7, 6 },
                 }
             })
                 CheckPopulatedMessage(msg, failures, ref populated, ref truncated);
@@ -1071,8 +1135,8 @@ namespace ProtocolSmoke
         private static void TestSaveSnapshotFastResumeSentinel(List<string> failures)
         {
             ushort protocolVersion = Convert.ToUInt16(typeof(Protocol).GetField("Version").GetRawConstantValue());
-            if (protocolVersion != 132)
-                failures.Add("Protocol.Version changed from 132 to " + protocolVersion);
+            if (protocolVersion != 133)
+                failures.Add("Protocol.Version changed from 133 to " + protocolVersion);
 
             var fastResume = new SaveSnapshotBeginMsg
             {
@@ -1134,6 +1198,131 @@ namespace ProtocolSmoke
             }
         }
 
+        private static void TestRadioAndPaintingsProtocol(List<string> failures)
+        {
+            if (MessageDirection.Of(MsgType.RadioRequest) != MsgFlow.ToHost ||
+                MessageDirection.Of(MsgType.RadioState) != MsgFlow.ToClient ||
+                MessageDirection.Of(MsgType.RadioAudio) != MsgFlow.ToClient ||
+                MessageDirection.Of(MsgType.PaintingState) != MsgFlow.Both ||
+                MessageDirection.Of(MsgType.PaintingImageRequest) != MsgFlow.Both ||
+                MessageDirection.Of(MsgType.PaintingImageChunk) != MsgFlow.Both)
+                failures.Add("Protocol 133 message directions mismatched");
+
+            if (PeerExt.ChannelFor(MsgType.PaintingImageRequest) != PeerExt.FileTransferChannel ||
+                PeerExt.ChannelFor(MsgType.PaintingImageChunk) != PeerExt.FileTransferChannel)
+                failures.Add("Painting image messages must route to FileTransferChannel");
+
+            byte radioChannel = PeerExt.ChannelForSend(
+                MsgType.RadioAudio, 1500, 1000, LiteNetLib.DeliveryMethod.ReliableOrdered,
+                out LiteNetLib.DeliveryMethod radioActual, out bool radioUpgraded);
+            if (radioChannel != PeerExt.InteractiveChannel ||
+                radioActual != LiteNetLib.DeliveryMethod.Unreliable ||
+                radioUpgraded)
+                failures.Add("RadioAudio must stay strictly Unreliable on InteractiveChannel without upgrade");
+
+            byte[] audio120 = Enumerable.Range(0, 120).Select(i => (byte)(i * 7 + 1)).ToArray();
+            byte[] audio32 = Enumerable.Range(0, 32).Select(i => (byte)(i * 11 + 5)).ToArray();
+            var rw1 = Protocol.Write(new RadioAudioMsg
+            {
+                RadioId = 15, Sequence = 77, Flags = RadioAudioFlags.Discontinuity, Length = 120, Buffer = audio120,
+            });
+            var rw2 = Protocol.Write(new RadioAudioMsg
+            {
+                RadioId = 16, Sequence = 78, Flags = RadioAudioFlags.None, Length = 32, Buffer = audio32,
+            });
+            var rp1 = Protocol.ReadBodyPooled(MsgType.RadioAudio, new NetDataReader(rw1.Data, 1, rw1.Length)) as RadioAudioMsg;
+            byte[] pooledBuffer = rp1?.Buffer;
+            if (rp1 == null || !Protocol.IsPooledScratch(rp1) || rp1.Length != 120 ||
+                pooledBuffer == null || !pooledBuffer.Take(120).SequenceEqual(audio120))
+                failures.Add("RadioAudioMsg: pooled 120-byte decode failed");
+            var rp2 = Protocol.ReadBodyPooled(MsgType.RadioAudio, new NetDataReader(rw2.Data, 1, rw2.Length)) as RadioAudioMsg;
+            if (!ReferenceEquals(rp1, rp2) || !Protocol.IsPooledScratch(rp2) || !ReferenceEquals(pooledBuffer, rp2.Buffer) ||
+                rp2.RadioId != 16 || rp2.Sequence != 78 || rp2.Length != 32 || !rp2.Buffer.Take(32).SequenceEqual(audio32))
+                failures.Add("RadioAudioMsg: pooled scratch or buffer reuse failed");
+
+            var badAudio = new NetDataWriter();
+            badAudio.Put(15); badAudio.Put((ushort)1); badAudio.Put((byte)0);
+            badAudio.Put((ushort)(RadioAudioMsg.MaxPayloadBytes + 1));
+            badAudio.Put(new byte[RadioAudioMsg.MaxPayloadBytes + 1]);
+            if (Protocol.ReadBody(MsgType.RadioAudio, new NetDataReader(badAudio.Data, 0, badAudio.Length)) != null ||
+                Protocol.ReadBodyPooled(MsgType.RadioAudio, new NetDataReader(badAudio.Data, 0, badAudio.Length)) != null)
+                failures.Add("RadioAudioMsg: accepted payload > MaxPayloadBytes");
+
+            var rsTooMany = new NetDataWriter();
+            rsTooMany.Put(1); rsTooMany.Put("t"); rsTooMany.Put("a"); rsTooMany.Put("al");
+            rsTooMany.Put((ushort)(RadioStateMsg.MaxDevices + 1));
+            if (Protocol.ReadBody(MsgType.RadioState, new NetDataReader(rsTooMany.Data, 0, rsTooMany.Length)) != null)
+                failures.Add("RadioStateMsg: accepted device count > MaxDevices");
+
+            var rsNanVol = new NetDataWriter();
+            rsNanVol.Put(1); rsNanVol.Put("t"); rsNanVol.Put("a"); rsNanVol.Put("al");
+            rsNanVol.Put((ushort)1); rsNanVol.Put(10); rsNanVol.Put((byte)1);
+            rsNanVol.Put(float.NaN); rsNanVol.Put(0.5f); rsNanVol.Put(0.5f); rsNanVol.Put((byte)0);
+            if (Protocol.ReadBody(MsgType.RadioState, new NetDataReader(rsNanVol.Data, 0, rsNanVol.Length)) != null)
+                failures.Add("RadioStateMsg: accepted NaN volume");
+
+            var rsDeepStack = new NetDataWriter();
+            rsDeepStack.Put(1); rsDeepStack.Put("t"); rsDeepStack.Put("a"); rsDeepStack.Put("al");
+            rsDeepStack.Put((ushort)1); rsDeepStack.Put(10); rsDeepStack.Put((byte)1);
+            rsDeepStack.Put(0.5f); rsDeepStack.Put(0.5f); rsDeepStack.Put(0.5f);
+            rsDeepStack.Put((byte)(RadioStateMsg.MaxStackDepth + 1));
+            rsDeepStack.Put(new byte[RadioStateMsg.MaxStackDepth + 1]);
+            if (Protocol.ReadBody(MsgType.RadioState, new NetDataReader(rsDeepStack.Data, 0, rsDeepStack.Length)) != null)
+                failures.Add("RadioStateMsg: accepted stack depth > MaxStackDepth");
+
+            var rqBadKind = new NetDataWriter();
+            rqBadKind.Put((byte)99); rqBadKind.Put(1);
+            if (Protocol.ReadBody(MsgType.RadioRequest, new NetDataReader(rqBadKind.Data, 0, rqBadKind.Length)) != null)
+                failures.Add("RadioRequestMsg: accepted unknown Kind");
+
+            var rqBadAction = new NetDataWriter();
+            rqBadAction.Put((byte)RadioRequestKind.Action); rqBadAction.Put(1); rqBadAction.Put((byte)5);
+            if (Protocol.ReadBody(MsgType.RadioRequest, new NetDataReader(rqBadAction.Data, 0, rqBadAction.Length)) != null)
+                failures.Add("RadioRequestMsg: accepted action code > 4");
+
+            var rqBadLevel = new NetDataWriter();
+            rqBadLevel.Put((byte)RadioRequestKind.Knob); rqBadLevel.Put(1); rqBadLevel.Put((byte)0); rqBadLevel.Put(1.5f);
+            if (Protocol.ReadBody(MsgType.RadioRequest, new NetDataReader(rqBadLevel.Data, 0, rqBadLevel.Length)) != null)
+                failures.Add("RadioRequestMsg: accepted knob level > 1");
+
+            var psBadRot = new NetDataWriter();
+            psBadRot.Put(1); psBadRot.Put(2); psBadRot.Put(true); psBadRot.Put(SampleHash(1));
+            psBadRot.Put((byte)0); psBadRot.Put((byte)0); psBadRot.Put("#000000"); psBadRot.Put((short)45); psBadRot.Put((byte)0);
+            if (Protocol.ReadBody(MsgType.PaintingState, new NetDataReader(psBadRot.Data, 0, psBadRot.Length)) != null)
+                failures.Add("PaintingStateMsg: accepted invalid rotation");
+
+            var psBadFit = new NetDataWriter();
+            psBadFit.Put(1); psBadFit.Put(2); psBadFit.Put(true); psBadFit.Put(SampleHash(1));
+            psBadFit.Put((byte)0); psBadFit.Put((byte)3); psBadFit.Put("#000000"); psBadFit.Put((short)0); psBadFit.Put((byte)0);
+            if (Protocol.ReadBody(MsgType.PaintingState, new NetDataReader(psBadFit.Data, 0, psBadFit.Length)) != null)
+                failures.Add("PaintingStateMsg: accepted invalid fit mode");
+
+            var reqShortHash = new NetDataWriter();
+            reqShortHash.Put(new byte[16]);
+            if (Protocol.ReadBody(MsgType.PaintingImageRequest, new NetDataReader(reqShortHash.Data, 0, reqShortHash.Length)) != null)
+                failures.Add("PaintingImageRequestMsg: accepted 16-byte hash");
+
+            var chBadIdx = new NetDataWriter();
+            chBadIdx.Put(SampleHash(1)); chBadIdx.Put((byte)0); chBadIdx.Put(100);
+            chBadIdx.Put((ushort)2); chBadIdx.Put((ushort)2); chBadIdx.Put((ushort)4); chBadIdx.Put(new byte[4]);
+            if (Protocol.ReadBody(MsgType.PaintingImageChunk, new NetDataReader(chBadIdx.Data, 0, chBadIdx.Length)) != null)
+                failures.Add("PaintingImageChunkMsg: accepted ChunkIndex >= ChunkCount");
+
+            var chTooBig = new NetDataWriter();
+            chTooBig.Put(SampleHash(1)); chTooBig.Put((byte)0); chTooBig.Put(PaintingImageChunkMsg.MaxImageBytes + 1);
+            chTooBig.Put((ushort)0); chTooBig.Put((ushort)1); chTooBig.Put((ushort)4); chTooBig.Put(new byte[4]);
+            if (Protocol.ReadBody(MsgType.PaintingImageChunk, new NetDataReader(chTooBig.Data, 0, chTooBig.Length)) != null)
+                failures.Add("PaintingImageChunkMsg: accepted TotalBytes > MaxImageBytes");
+
+            var chBigLen = new NetDataWriter();
+            chBigLen.Put(SampleHash(1)); chBigLen.Put((byte)0); chBigLen.Put(100);
+            chBigLen.Put((ushort)0); chBigLen.Put((ushort)1);
+            chBigLen.Put((ushort)(PaintingImageChunkMsg.ChunkSize + 1));
+            chBigLen.Put(new byte[PaintingImageChunkMsg.ChunkSize + 1]);
+            if (Protocol.ReadBody(MsgType.PaintingImageChunk, new NetDataReader(chBigLen.Data, 0, chBigLen.Length)) != null)
+                failures.Add("PaintingImageChunkMsg: accepted chunk len > ChunkSize");
+        }
+
         private static bool IsFastResumeSentinel(SaveSnapshotBeginMsg msg)
             => msg != null && msg.TotalBytes == 0 && msg.ChunkCount == 0 && msg.RawBytes == -1;
 
@@ -1188,7 +1377,7 @@ namespace ProtocolSmoke
             if (a != null && b != null && a.GetType() == b.GetType() &&
                 (a is ItemDetails || a is CreatedItemState || a is ControlEpoch || a is ChartMark || a is NetSailConfiguration || a is SleepAddress || a is INetMessage ||
                   a is ModEntry || a is ModPlugin || a is ModListFile || a is ModSetting || a is DicePlayerData || a is MarketPort ||
-                  a is SailDamageEntry || a is SeaLifePose || a is TradePurchaseLine))
+                  a is SailDamageEntry || a is SeaLifePose || a is TradePurchaseLine || a is RadioDeviceEntry))
                 return a.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance).All(f => Equal(f.GetValue(a), f.GetValue(b)));
             return object.Equals(a, b);
         }

@@ -377,6 +377,7 @@ namespace SailwindCoop.Sync
             string extension = Path.GetExtension(path);
             return (Same(extension, ".json") || Same(extension, ".xml")) &&
                 (name.StartsWith("scramble_", StringComparison.OrdinalIgnoreCase) ||
+                 name.StartsWith("scrambled-seas-", StringComparison.OrdinalIgnoreCase) ||
                  Same(name, "islandCoords") || Same(name, "islandCoords_prev"));
         }
 

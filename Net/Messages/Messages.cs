@@ -159,6 +159,12 @@ namespace SailwindCoop.Net
         VittlesAction = 164,
         OvenDoorRequest = 165,
         VittlesPourRequest = 166,
+        RadioState = 167,          // host -> client : Sailwind Radio devices, stacks & active track info
+        RadioRequest = 168,        // client -> host : Sailwind Radio button/knob/stack/unstack action
+        RadioAudio = 169,          // host -> client : 48 kHz stereo Opus music frame (Unreliable)
+        PaintingState = 170,       // both : Custom Paintings picture hash + fit/background/rotation/filter
+        PaintingImageRequest = 171,// both : request compressed picture bytes by SHA-256 hash (Channel 3)
+        PaintingImageChunk = 172,  // both : 8 KB chunk of compressed picture bytes (Channel 3)
     }
 
     /// <summary>Why the host refused a client (sent in Reject).</summary>

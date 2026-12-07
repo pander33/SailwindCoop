@@ -718,6 +718,188 @@ namespace SailwindCoop.RuntimeSmoke
                 assert(VoiceAvatarVisuals.IsAudioSeqNewest(true, 100, 10f, 45100, 900f),
                     "seq in opposite half after >1s silence must reset instead of wedging");
             });
+
+            test("VoiceNative: stereo 48 kHz music Opus round-trip and PLC", () =>
+            {
+                VoiceNative.EnsureLoaded();
+                assert(VoiceNative.OpusReady, "sailwind_opus.dll failed to load: " + VoiceNative.OpusError);
+                assert(VoiceNative.CreateStereoMusicEncoder(out IntPtr enc, out string encErr), "CreateStereoMusicEncoder failed: " + encErr);
+                IntPtr dec = IntPtr.Zero;
+                try
+                {
+                    assert(VoiceNative.CreateStereoDecoder(out dec, out string decErr), "CreateStereoDecoder failed: " + decErr);
+                    var pcmIn = new float[VoiceNative.StereoFrameFloats];
+                    var encoded = new byte[VoiceNative.MaxMusicPacketBytes];
+                    var pcmOut = new float[VoiceNative.StereoFrameFloats];
+                    double phaseL = 0.0, phaseR = 0.0;
+                    double stepL = 2.0 * Math.PI * 440.0 / VoiceNative.SampleRate;
+                    double stepR = 2.0 * Math.PI * 660.0 / VoiceNative.SampleRate;
+                    double rmsL = 0.0, rmsR = 0.0;
+
+                    for (int f = 0; f < 5; f++)
+                    {
+                        for (int i = 0; i < VoiceNative.FrameSamples; i++)
+                        {
+                            pcmIn[i * 2] = 0.35f * (float)Math.Sin(phaseL);
+                            pcmIn[i * 2 + 1] = 0.35f * (float)Math.Sin(phaseR);
+                            phaseL += stepL;
+                            phaseR += stepR;
+                        }
+                        int pktLen = VoiceNative.EncodeStereoFloat(enc, pcmIn, encoded, VoiceNative.MaxMusicPacketBytes);
+                        assert(pktLen > 0 && pktLen <= VoiceNative.MaxMusicPacketBytes, "unexpected stereo Opus packet length: " + pktLen);
+                        int decodedFrames = VoiceNative.DecodeStereoFloat(dec, encoded, pktLen, pcmOut, false);
+                        assert(decodedFrames == VoiceNative.FrameSamples, "DecodeStereoFloat returned " + decodedFrames);
+
+                        double frameL = 0.0, frameR = 0.0;
+                        for (int i = 0; i < VoiceNative.FrameSamples; i++)
+                        {
+                            float l = pcmOut[i * 2];
+                            float r = pcmOut[i * 2 + 1];
+                            assert(!float.IsNaN(l) && !float.IsInfinity(l) && !float.IsNaN(r) && !float.IsInfinity(r), "stereo decode non-finite");
+                            frameL += l * l;
+                            frameR += r * r;
+                        }
+                        rmsL = Math.Sqrt(frameL / VoiceNative.FrameSamples);
+                        rmsR = Math.Sqrt(frameR / VoiceNative.FrameSamples);
+                    }
+
+                    assert(rmsL > 0.05 && rmsR > 0.05, "stereo decode RMS too low: L=" + rmsL + ", R=" + rmsR);
+
+                    int plcFrames = VoiceNative.DecodeStereoPlc(dec, pcmOut);
+                    assert(plcFrames == VoiceNative.FrameSamples, "DecodeStereoPlc returned " + plcFrames);
+                    for (int i = 0; i < pcmOut.Length; i++)
+                        assert(!float.IsNaN(pcmOut[i]) && !float.IsInfinity(pcmOut[i]), "stereo PLC produced non-finite float");
+                }
+                finally
+                {
+                    if (dec != IntPtr.Zero) VoiceNative.DestroyDecoder(dec);
+                    VoiceNative.DestroyEncoder(enc);
+                }
+            });
+
+            test("RadioAudioWorker: stereo resampling, 20 ms pacing, rate transition, EndOfStream, and loss recovery", () =>
+            {
+                var decodedEvents = new System.Collections.Generic.List<DecodedRadioFrame>();
+                using (var worker = new RadioAudioWorker((rid, pcm, frames, discont, eos) =>
+                {
+                    if (!eos && pcm != null)
+                    {
+                        assert(frames == VoiceNative.FrameSamples, "expected 960 decoded frames, got " + frames);
+                        for (int i = 0; i < frames * VoiceNative.StereoChannels; i++)
+                            assert(!float.IsNaN(pcm[i]) && !float.IsInfinity(pcm[i]), "decoded radio audio contained NaN/Inf");
+                    }
+                    decodedEvents.Add(new DecodedRadioFrame { radioId = rid, frames = frames, discont = discont, eos = eos });
+                }))
+                {
+                    assert(worker.Ready, "RadioAudioWorker failed native codec init: " + worker.CodecError);
+
+                    const int frames44k = 11025; // 250 ms at 44100 Hz
+                    var pcm44k = new float[frames44k * VoiceNative.StereoChannels];
+                    for (int i = 0; i < frames44k; i++)
+                    {
+                        double t = i / 44100.0;
+                        pcm44k[i * 2] = 0.28f * (float)Math.Sin(2.0 * Math.PI * 330.0 * t);
+                        pcm44k[i * 2 + 1] = 0.28f * (float)Math.Sin(2.0 * Math.PI * 520.0 * t);
+                    }
+                    worker.SubmitHostTap(10, pcm44k, frames44k, 44100, sampleClock: 50000);
+
+                    var captured = new System.Collections.Generic.List<CapturedRadioPkt>();
+                    Action drainTx = () =>
+                    {
+                        while (worker.TryDequeueTx(out var pkt))
+                        {
+                            byte[] copy = new byte[pkt.Length];
+                            if (pkt.Length > 0) Buffer.BlockCopy(pkt.Buffer, 0, copy, 0, pkt.Length);
+                            captured.Add(new CapturedRadioPkt { radioId = pkt.RadioId, seq = pkt.Sequence, flags = pkt.Flags, bytes = copy });
+                            worker.RecycleTxPacket(pkt);
+                        }
+                    };
+
+                    worker.StepOnceForTest(0);
+                    drainTx();
+                    assert(captured.Count == 5, "expected 5 prime burst packets (80 ms prime lead), got " + captured.Count);
+                    assert((captured[0].flags & (byte)RadioAudioFlags.Discontinuity) != 0, "first radio packet missing Discontinuity");
+                    for (int i = 1; i < captured.Count; i++)
+                        assert(captured[i].flags == 0, "unexpected flags on primed packet " + i + ": " + captured[i].flags);
+
+                    worker.StepOnceForTest(5);
+                    assert(!worker.TryDequeueTx(out _), "20 ms TX pacing allowed premature packet at +5 ms");
+
+                    worker.StepOnceForTest(15);
+                    drainTx();
+                    assert(captured.Count == 6, "expected 1 paced packet after +20 ms total advance, got count=" + captured.Count);
+
+                    // Transition to 48000 Hz with sampleClock reset to 0 on the same radio: must NOT clear buffered TX ring.
+                    var pcm48k = new float[VoiceNative.StereoFrameFloats];
+                    for (int i = 0; i < VoiceNative.FrameSamples; i++)
+                    {
+                        double t = i / 48000.0;
+                        pcm48k[i * 2] = 0.25f * (float)Math.Sin(2.0 * Math.PI * 440.0 * t);
+                        pcm48k[i * 2 + 1] = 0.25f * (float)Math.Sin(2.0 * Math.PI * 660.0 * t);
+                    }
+                    worker.SubmitHostTap(10, pcm48k, VoiceNative.FrameSamples, 48000, sampleClock: 0);
+
+                    for (int s = 0; s < 16; s++)
+                    {
+                        worker.StepOnceForTest(20);
+                        drainTx();
+                    }
+
+                    assert(captured.Count >= 12, "rate/sampleClock transition dropped buffered TX audio; total packets=" + captured.Count);
+                    for (int i = 1; i < captured.Count; i++)
+                        assert((captured[i].flags & (byte)RadioAudioFlags.Discontinuity) == 0,
+                            "sampleClock/rate transition on same radio spuriously set Discontinuity at packet " + i);
+
+                    // RX decode + delta=1 (FEC/PLC) + delta=2 (PLC + FEC) recovery.
+                    foreach (int idx in new[] { 0, 1, 3, 4, 7 })
+                    {
+                        var p = captured[idx];
+                        worker.EnqueueRx(p.radioId, p.seq, p.flags, p.bytes, p.bytes.Length);
+                    }
+                    worker.StepOnceForTest(0);
+                    // Expected frames: idx 0 (1), idx 1 (1), idx 3 (1 FEC + 1), idx 4 (1), idx 7 (1 PLC + 1 FEC + 1) => 8 frames.
+                    assert(decodedEvents.Count == 8, "expected 8 RX decoded frames with loss recovery, got " + decodedEvents.Count);
+                    assert(decodedEvents[0].radioId == 10 && decodedEvents[0].discont && !decodedEvents[0].eos,
+                        "first RX decoded frame flags mismatch");
+                    for (int i = 1; i < decodedEvents.Count; i++)
+                        assert(!decodedEvents[i].eos, "unexpected EndOfStream during active stream");
+
+                    // FlushHostTap(true) -> EndOfStream packet & RX handling.
+                    var samplePkt0 = captured[0];
+                    var samplePkt1 = captured[1];
+                    captured.Clear();
+                    decodedEvents.Clear();
+                    worker.FlushHostTap(sendEndMarker: true);
+                    worker.StepOnceForTest(20);
+                    drainTx();
+                    assert(captured.Count == 1 && captured[0].bytes.Length == 0 &&
+                           (captured[0].flags & (byte)RadioAudioFlags.EndOfStream) != 0,
+                        "FlushHostTap(true) did not emit EndOfStream marker");
+
+                    var endPkt = captured[0];
+                    worker.EnqueueRx(endPkt.radioId, endPkt.seq, endPkt.flags, endPkt.bytes, 0);
+                    worker.StepOnceForTest(0);
+                    assert(decodedEvents.Count == 1 && decodedEvents[0].radioId == 10 &&
+                           decodedEvents[0].frames == 0 && decodedEvents[0].eos,
+                        "RX did not fire EndOfStream callback");
+
+                    // ResetStreams drains queued RX and resets _rxHasSeq on the worker thread via _pendingRxReset.
+                    decodedEvents.Clear();
+                    worker.EnqueueRx(samplePkt0.radioId, samplePkt0.seq, samplePkt0.flags, samplePkt0.bytes, samplePkt0.bytes.Length);
+                    worker.StepOnceForTest(0);
+                    assert(decodedEvents.Count == 1, "expected samplePkt0 to prime RX sequence state");
+                    decodedEvents.Clear();
+                    worker.EnqueueRx(samplePkt1.radioId, samplePkt1.seq, 0, samplePkt1.bytes, samplePkt1.bytes.Length);
+                    worker.ResetStreams();
+                    worker.StepOnceForTest(0);
+                    assert(decodedEvents.Count == 0, "ResetStreams did not drain queued RX packet");
+
+                    worker.EnqueueRx(samplePkt1.radioId, samplePkt1.seq, 0, samplePkt1.bytes, samplePkt1.bytes.Length);
+                    worker.StepOnceForTest(0);
+                    assert(decodedEvents.Count == 1 && decodedEvents[0].discont && !decodedEvents[0].eos,
+                        "ResetStreams did not reset worker-thread RX sequence/decoder state");
+                }
+            });
         }
 
         private static void RunWorkerRoundTrip(Action<bool, string> assert, bool useFallbackGate)
@@ -1308,6 +1490,22 @@ namespace SailwindCoop.RuntimeSmoke
                 worker.ClearRemotePeers(keepLoopback: false);
                 worker.StepOnceForTest();
             }
+        }
+
+        private sealed class DecodedRadioFrame
+        {
+            public int radioId;
+            public int frames;
+            public bool discont;
+            public bool eos;
+        }
+
+        private sealed class CapturedRadioPkt
+        {
+            public int radioId;
+            public ushort seq;
+            public byte flags;
+            public byte[] bytes;
         }
     }
 }
