@@ -103,10 +103,13 @@ namespace SailwindCoop.Sync
             _sendTimer = 0f;
             if (_net.Role == Role.Host)
             {
-                // A stowed or dug-in anchor at rest sends nothing.
-                var state = CaptureState();
+                // A stowed or dug-in anchor at rest sends nothing and allocates no message/revision.
+                var state = _scratchState ?? (_scratchState = new AnchorStateMsg());
+                CaptureStateInto(state, assignRevision: false);
                 var mode = _stream.Next(Changed(_sentState, state));
                 if (mode == StreamSend.None) return;
+                state.Revision = _revision = SessionCounters.NextRevision();
+                _scratchState = _sentState;
                 _sentState = state;
                 _net.Broadcast(state, mode == StreamSend.Reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
             }
@@ -302,18 +305,35 @@ namespace SailwindCoop.Sync
 
         private AnchorStateMsg CaptureState()
         {
+            var msg = new AnchorStateMsg();
+            CaptureStateInto(msg, assignRevision: true);
+            return msg;
+        }
+
+        private void CaptureStateInto(AnchorStateMsg state, bool assignRevision)
+        {
             long tick = _net.Clock.ServerTick;
             uint holder = LocalHeld ? _net.MyNetId : _holder;
+            state.BoatIndex = _boatId;
+            state.LayoutHash = _layoutHash;
+            state.Generation = 0;
+            state.Revision = 0;
+            state.RequesterNetId = 0;
+            state.RequestId = 0;
+            state.Set = _anchor.IsSet();
+            state.CanPull = _rope.canPull;
+            state.HolderNetId = holder;
+            state.RopeLength = _rope.currentLength;
             if (holder != 0 && holder != _net.MyNetId && _remoteHeldPose != null)
             {
                 var pose = _remoteHeldPose;
-                return new AnchorStateMsg
-                {
-                    BoatIndex = _boatId, LayoutHash = _layoutHash, Tick = pose.Tick,
-                    Frame = pose.Frame, Pos = pose.Pos, Rot = pose.Rot, Vel = pose.Vel,
-                    Set = _anchor.IsSet(), CanPull = _rope.canPull, HolderNetId = holder, RopeLength = _rope.currentLength,
-                    Revision = _revision = SessionCounters.NextRevision(),
-                };
+                state.Tick = pose.Tick;
+                state.Frame = pose.Frame;
+                state.Pos = pose.Pos;
+                state.Rot = pose.Rot;
+                state.Vel = pose.Vel;
+                if (assignRevision) state.Revision = _revision = SessionCounters.NextRevision();
+                return;
             }
             bool world = holder != 0
                 ? (LocalHeld ? GameState.currentBoat != _boat : _frame != CoordFrame.Boat)
@@ -322,13 +342,12 @@ namespace SailwindCoop.Sync
             Vector3 vel = Vector3.zero;
             if (world && _haveLast && tick > _lastTick) vel = (pos - _lastPos) / ((tick - _lastTick) / 1000f);
             _lastPos = pos; _lastTick = tick; _haveLast = world;
-            return new AnchorStateMsg
-            {
-                BoatIndex = _boatId, LayoutHash = _layoutHash, Tick = tick,
-                Frame = world ? CoordFrame.World : CoordFrame.Boat, Pos = pos,
-                Rot = world ? _anchor.transform.rotation : Quaternion.Inverse(_boat.rotation) * _anchor.transform.rotation,
-                Vel = vel, Set = _anchor.IsSet(), CanPull = _rope.canPull, HolderNetId = holder, RopeLength = _rope.currentLength, Revision = _revision = SessionCounters.NextRevision(),
-            };
+            state.Tick = tick;
+            state.Frame = world ? CoordFrame.World : CoordFrame.Boat;
+            state.Pos = pos;
+            state.Rot = world ? _anchor.transform.rotation : Quaternion.Inverse(_boat.rotation) * _anchor.transform.rotation;
+            state.Vel = vel;
+            if (assignRevision) state.Revision = _revision = SessionCounters.NextRevision();
         }
 
         private void SendState(bool reliable = false)
@@ -338,6 +357,7 @@ namespace SailwindCoop.Sync
         }
         private readonly ChangeStream _stream = new ChangeStream();
         private AnchorStateMsg _sentState;
+        private AnchorStateMsg _scratchState;
         private bool _resyncAsked;
         /// <summary>Host: a client just bound this hull and has no state for it yet.</summary>
         public void Resync(ushort boat) { var context = _fleet?.Get(boat); if (context != null) context._stream.Reset(); }
@@ -348,8 +368,15 @@ namespace SailwindCoop.Sync
             _net.Broadcast(new ResyncRequestMsg { BoatIndex = _boatId, Domain = ResyncDomain.Anchor }, DeliveryMethod.ReliableOrdered);
         }
         private static bool Changed(AnchorStateMsg a, AnchorStateMsg b)
-            => a == null || a.Frame != b.Frame || a.Set != b.Set || a.CanPull != b.CanPull || a.HolderNetId != b.HolderNetId || !a.RopeLength.Equals(b.RopeLength) ||
-               (a.Pos - b.Pos).sqrMagnitude > 1e-4f || Quaternion.Angle(a.Rot, b.Rot) > 0.1f;
+        {
+            if (a == null || a.Frame != b.Frame || a.Set != b.Set || a.CanPull != b.CanPull ||
+                a.HolderNetId != b.HolderNetId || Mathf.Abs(a.RopeLength - b.RopeLength) > 1e-4f)
+                return true;
+            bool unheld = a.HolderNetId == 0 && b.HolderNetId == 0;
+            float posEpsSq = unheld ? 4e-4f : 1e-4f;
+            float rotEpsDeg = unheld ? 0.5f : 0.1f;
+            return (a.Pos - b.Pos).sqrMagnitude > posEpsSq || Quaternion.Angle(a.Rot, b.Rot) > rotEpsDeg;
+        }
 
         public void OnAnchorState(AnchorStateMsg msg, NetPeer peer)
         {

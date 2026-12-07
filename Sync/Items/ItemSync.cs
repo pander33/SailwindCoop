@@ -85,6 +85,12 @@ namespace SailwindCoop.Sync
             public CoordFrame LastFrame;
             public ushort LastBoatIndex;
             public bool WasActive;   // host: was streaming this item last tick (to send a final resting pose)
+            public bool HasHostSentPose;
+            public CoordFrame HostSentFrame;
+            public ushort HostSentBoatIndex;
+            public Vector3 HostSentPos;
+            public Quaternion HostSentRot;
+            public uint HostSentHolder;
             public bool HostMoving;  // host: recently moving or dropped (watched by PlayerKnockdown)
             public float HostMovingUntil; // host: keeps knockdown watch alive across ThrowItemAfterDelay / release
             public int InventorySlot = -1;
@@ -451,6 +457,11 @@ namespace SailwindCoop.Sync
             if (_sendTimer < interval) return;
             _sendTimer %= interval;
 
+            const float HeldPosEpsSq = 1e-6f;       // 1 mm
+            const float HeldRotEpsDeg = 0.1f;
+            const float FreePosEpsSq = 2.5e-5f;     // 5 mm — suppresses PhysX stacked-cargo contact micro-jitter
+            const float FreeRotEpsDeg = 0.5f;
+
             long tick = _net.Clock.ServerTick;
             for (int i = 0; i < _items.Count; i++)
             {
@@ -459,16 +470,51 @@ namespace SailwindCoop.Sync
                 ResolveComponents(e);
                 if (!HasStableIdentity(e.Item, e.Saveable)) continue;
                 bool hostHeld = LocalHand(e.Item);
-                bool freeMoving = e.HolderNetId == 0 && IsMoving(e.Item);
-                e.HostMoving = hostHeld || freeMoving;
-                if (hostHeld || freeMoving)
+                bool freeCandidate = !hostHeld && e.HolderNetId == 0 && e.InventorySlot < 0 && IsMoving(e.Item);
+                bool activeMove = false;
+                if (hostHeld || freeCandidate)
                 {
-                    _net.Broadcast(BuildStateReusable(e, tick), LiteNetLib.DeliveryMethod.Unreliable);
+                    PeekWirePose(e, e.Item, hostHeld, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot);
+                    uint holder = hostHeld ? _net.MyNetId : 0u;
+                    float posEpsSq = hostHeld ? HeldPosEpsSq : FreePosEpsSq;
+                    float rotEpsDeg = hostHeld ? HeldRotEpsDeg : FreeRotEpsDeg;
+                    activeMove = !e.HasHostSentPose ||
+                        holder != e.HostSentHolder ||
+                        frame != e.HostSentFrame ||
+                        boatIndex != e.HostSentBoatIndex ||
+                        (pos - e.HostSentPos).sqrMagnitude > posEpsSq ||
+                        Quaternion.Angle(rot, e.HostSentRot) > rotEpsDeg;
+                }
+                else if (!e.HasHostSentPose && e.HolderNetId == 0 && e.InventorySlot < 0)
+                {
+                    PeekWirePose(e, e.Item, false, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot);
+                    if (frame == CoordFrame.Boat || CoordSpace.Ready)
+                    {
+                        e.HasHostSentPose = true;
+                        e.HostSentFrame = frame;
+                        e.HostSentBoatIndex = boatIndex;
+                        e.HostSentPos = pos;
+                        e.HostSentRot = rot;
+                        e.HostSentHolder = 0u;
+                    }
+                }
+                e.HostMoving = hostHeld || activeMove;
+                if (activeMove)
+                {
+                    var state = BuildStateReusable(e, tick);
+                    RecordHostSentPose(e, state);
+                    _net.Broadcast(state, LiteNetLib.DeliveryMethod.Unreliable);
                     e.WasActive = true;
                 }
-                else if (e.WasActive && e.HolderNetId == 0)
+                else if (!hostHeld && e.HolderNetId != 0)
                 {
-                    _net.Broadcast(BuildStateReusable(e, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);   // final resting pose
+                    e.WasActive = false;
+                }
+                else if (e.WasActive)
+                {
+                    var state = BuildStateReusable(e, tick);
+                    RecordHostSentPose(e, state);
+                    _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered);   // final resting pose
                     e.WasActive = false;
                 }
             }
@@ -553,12 +599,13 @@ namespace SailwindCoop.Sync
 
         private static bool IsMoving(ShipItem item)
         {
-            if (item == null) return false;
+            if (item == null || item.nailed || !item.gameObject.activeInHierarchy) return false;
             try
             {
                 var irb = item.GetItemRigidbody();
-                var body = irb != null ? irb.GetBody() : null;
-                return body != null && body.velocity.sqrMagnitude > 0.0025f;   // > 0.05 m/s
+                if (irb == null || irb.attached || irb.inStove) return false;
+                var body = irb.GetBody();
+                return body != null && !body.isKinematic && body.velocity.sqrMagnitude > 0.0025f;   // > 0.05 m/s
             }
             catch { return false; }
         }
@@ -752,6 +799,8 @@ namespace SailwindCoop.Sync
         // Per-type state (cooking / consumption)
         // -----------------------------------------------------------------
 
+        private readonly List<ShipItem> _heldFromBeltScratch = new List<ShipItem>();
+
         /// <summary>Host: the reliable state of an item taken from the host's belt (see
         /// <see cref="_hostHeldFromBelt"/>). Sent only once the hand holds it, from the entry as it is:
         /// BuildState reads the holder from the hand, so nothing is overridden and the holder is not kept
@@ -761,13 +810,19 @@ namespace SailwindCoop.Sync
             if (_hostHeldFromBelt.Count == 0) return;
             // One look per item: the belt hook runs inside PickUpItem, so by this tick the hand holds it.
             // An item that is not in the hand by then was not taken to it, and nothing is sent.
-            foreach (var item in new List<ShipItem>(_hostHeldFromBelt))
+            _heldFromBeltScratch.Clear();
+            foreach (var item in _hostHeldFromBelt) _heldFromBeltScratch.Add(item);
+            _hostHeldFromBelt.Clear();
+            for (int i = 0; i < _heldFromBeltScratch.Count; i++)
             {
-                _hostHeldFromBelt.Remove(item);
+                var item = _heldFromBeltScratch[i];
                 if (item == null || !LocalHand(item) || !_byItem.TryGetValue(item, out var e)) continue;
-                _net.Broadcast(BuildState(e, _net.Clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                var state = BuildState(e, _net.Clock.ServerTick);
+                RecordHostSentPose(e, state);
+                _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("out held from belt #" + e.Index + " '" + item.name + "'");
             }
+            _heldFromBeltScratch.Clear();
         }
 
         private void SendExtraState(float dt)
@@ -793,9 +848,23 @@ namespace SailwindCoop.Sync
                 if (e.Item == null) continue;
                 // Other callers of BuildState (operation capture, pose stream) advance the revision too,
                 // so compare with the revision this pass last sent rather than with the value before the call.
-                var state = BuildStateReusable(e, tick);
-                if (e.Revision != e.SentRevision) { e.SentRevision = e.Revision; _net.Broadcast(state, LiteNetLib.DeliveryMethod.Unreliable); e.SemanticActive = true; }
-                else if (e.SemanticActive) { _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered); e.SemanticActive = false; }
+                // Probe semantic state without BuildPose first; compute wire pose only when broadcasting.
+                var state = BuildSemanticProbe(e, tick);
+                if (e.Revision != e.SentRevision)
+                {
+                    e.SentRevision = e.Revision;
+                    PopulateStatePose(e, tick, state);
+                    RecordHostSentPose(e, state);
+                    _net.Broadcast(state, LiteNetLib.DeliveryMethod.Unreliable);
+                    e.SemanticActive = true;
+                }
+                else if (e.SemanticActive)
+                {
+                    PopulateStatePose(e, tick, state);
+                    RecordHostSentPose(e, state);
+                    _net.Broadcast(state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    e.SemanticActive = false;
+                }
             }
         }
         // The former positional-only ItemExtra packet has no ordering; active senders use full ItemState.

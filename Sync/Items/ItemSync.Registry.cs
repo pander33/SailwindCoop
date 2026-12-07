@@ -51,7 +51,8 @@ namespace SailwindCoop.Sync
             };
             if (peer == null) _net.Broadcast(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             else peer.Send(msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
-
+            if (peer == null || !e.HasHostSentPose || (!e.WasActive && e.HostSentFrame != state.Frame))
+                RecordHostSentPose(e, state);
         }
 
         private void BroadcastDespawn(ItemEntry e)

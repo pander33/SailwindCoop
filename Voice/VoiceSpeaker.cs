@@ -96,7 +96,8 @@ namespace SailwindCoop.Voice
             bool audible,
             bool forceShoutCurve,
             float volume,
-            bool listenerUnderwater)
+            bool listenerUnderwater,
+            float occlusion = 0f)
         {
             if (_go == null || _source == null || _filter == null || Peer == null) return;
 
@@ -113,6 +114,7 @@ namespace SailwindCoop.Voice
             }
 
             float clampedVol = (float.IsNaN(volume) || float.IsInfinity(volume)) ? 1f : (volume < 0f ? 0f : (volume > 2f ? 2f : volume));
+            float voiceOcc = IsLoopback ? 0f : Sync.AudioOcclusionMath.AdjustForVoice(occlusion, shout);
             bool wantActive = audible && clampedVol > 0.001f && (IsLoopback || hasPosition);
 
             int sampleRate = AudioSettings.outputSampleRate;
@@ -135,20 +137,20 @@ namespace SailwindCoop.Voice
                 {
                     Peer.PlaybackEnabled = 0;
                     Peer.PlaybackRing.RequestClear();
-                    _filter.SetState(clampedVol, muted: true, shout: shout, listenerUnderwater: listenerUnderwater, outputRate: sampleRate);
+                    _filter.SetState(clampedVol, muted: true, shout: shout, listenerUnderwater: listenerUnderwater, occlusion: 0f, outputRate: sampleRate);
                     _filter.RequestReset();
                 }
                 else
                 {
                     Peer.PlaybackEnabled = 1;
-                    _filter.SetState(clampedVol, muted: false, shout: shout, listenerUnderwater: listenerUnderwater, outputRate: sampleRate);
+                    _filter.SetState(clampedVol, muted: false, shout: shout, listenerUnderwater: listenerUnderwater, occlusion: voiceOcc, outputRate: sampleRate);
                 }
             }
             else
             {
                 _virtualFrames = 0;
                 Peer.PlaybackEnabled = 0;
-                _filter.SetState(clampedVol, muted: true, shout: shout, listenerUnderwater: listenerUnderwater, outputRate: sampleRate);
+                _filter.SetState(clampedVol, muted: true, shout: shout, listenerUnderwater: listenerUnderwater, occlusion: 0f, outputRate: sampleRate);
                 if (_wasWantActive || _source.isPlaying)
                 {
                     _source.Stop();
@@ -180,7 +182,7 @@ namespace SailwindCoop.Voice
             _wasWantActive = false;
             _virtualFrames = 0;
             if (_filter != null)
-                _filter.SetState(0f, muted: true, shout: false, listenerUnderwater: false, outputRate: 0);
+                _filter.SetState(0f, muted: true, shout: false, listenerUnderwater: false, occlusion: 0f, outputRate: 0);
             if (_source != null && _source.isPlaying)
                 _source.Stop();
             if (Peer != null)
@@ -271,12 +273,14 @@ namespace SailwindCoop.Voice
             private bool _playoutPrimed;
             private int _configuredRate = VoiceNative.SampleRate;
             private bool _wasLoudActive;
-            private bool _wasUnderwater;
+            private bool _wasLpfActive;
+            private float _lastLpfCutoffHz = -1f;
 
             private volatile float _volume = 1f;
             private volatile bool _muted;
             private volatile bool _shout;
             private volatile bool _listenerUnderwater;
+            private volatile float _occlusion;
             private volatile int _outputRate = VoiceNative.SampleRate;
             private int _resetDspRequested;
 
@@ -288,14 +292,16 @@ namespace SailwindCoop.Voice
                 _configuredRate = rate;
                 _shoutHpf.Configure(220f, rate);
                 _underwaterLpf.Configure(550f, rate);
+                _lastLpfCutoffHz = 550f;
             }
 
-            public void SetState(float volume, bool muted, bool shout, bool listenerUnderwater, int outputRate)
+            public void SetState(float volume, bool muted, bool shout, bool listenerUnderwater, float occlusion, int outputRate)
             {
                 _volume = volume;
                 _muted = muted;
                 _shout = shout;
                 _listenerUnderwater = listenerUnderwater;
+                _occlusion = Sync.AudioOcclusionMath.Clamp01(occlusion);
                 if (outputRate > 0) _outputRate = outputRate;
             }
 
@@ -325,6 +331,8 @@ namespace SailwindCoop.Voice
                     _shoutHpf.Reset();
                     _underwaterLpf.Configure(550f, rate);
                     _underwaterLpf.Reset();
+                    _wasLpfActive = false;
+                    _lastLpfCutoffHz = 550f;
                 }
                 if (_peer != null && _peer.PlaybackRing.ConsumeClearIfRequested())
                 {
@@ -339,6 +347,9 @@ namespace SailwindCoop.Voice
                     _envGain = 0f;
                     _lastSample = 0f;
                     _playoutPrimed = false;
+                    _shoutHpf.Reset();
+                    _underwaterLpf.Reset();
+                    _wasLpfActive = false;
                     return;
                 }
 
@@ -351,10 +362,29 @@ namespace SailwindCoop.Voice
 
                 bool speakerUnderwater = (_peer.LatestFlags & (byte)VoiceFlags.SpeakerUnderwater) != 0;
                 bool underwater = _listenerUnderwater || speakerUnderwater;
-                if (underwater != _wasUnderwater)
+                float occ = _occlusion;
+                bool needLpf = underwater || occ >= Sync.AudioOcclusionMath.BypassThreshold;
+                if (needLpf)
                 {
-                    _wasUnderwater = underwater;
-                    _underwaterLpf.Reset();
+                    float cutoffHz = Sync.AudioOcclusionMath.ComputeCutoffHz(occ);
+                    if (underwater && 550f < cutoffHz)
+                        cutoffHz = 550f;
+                    if (!_wasLpfActive)
+                    {
+                        _underwaterLpf.Configure(cutoffHz, rate);
+                        _underwaterLpf.Prime(_envGain > 0.0001f ? _lastSample : 0f);
+                        _lastLpfCutoffHz = cutoffHz;
+                        _wasLpfActive = true;
+                    }
+                    else if (Math.Abs(cutoffHz - _lastLpfCutoffHz) > 8f)
+                    {
+                        _underwaterLpf.Configure(cutoffHz, rate);
+                        _lastLpfCutoffHz = cutoffHz;
+                    }
+                }
+                else
+                {
+                    _wasLpfActive = false;
                 }
 
                 int maxLagSamples = Math.Max(1024, (int)(rate * 0.16f));
@@ -371,11 +401,13 @@ namespace SailwindCoop.Voice
                 {
                     _envGain = 0f;
                     _lastSample = 0f;
+                    _shoutHpf.Reset();
+                    _underwaterLpf.Reset();
                     Array.Clear(data, 0, data.Length);
                     return;
                 }
 
-                float vol = _volume * (underwater ? 0.70f : 1.0f);
+                float vol = _volume * (underwater ? 0.70f : 1.0f) * Sync.AudioOcclusionMath.ComputeVolumeGain(occ);
                 if (shout && !underwater) vol *= 1.15f;
                 float envStep = 1.0f / (rate * 0.003f);
                 if (envStep > 1f) envStep = 1f;
@@ -437,7 +469,7 @@ namespace SailwindCoop.Voice
                         }
 
                         if (shout) s = _shoutHpf.ProcessSample(s);
-                        if (underwater) s = _underwaterLpf.ProcessSample(s);
+                        if (needLpf) s = _underwaterLpf.ProcessSample(s);
 
                         float mult = s * _envGain * vol;
                         if (!(mult >= -16f && mult <= 16f))

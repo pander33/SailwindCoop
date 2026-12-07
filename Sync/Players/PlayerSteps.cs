@@ -30,6 +30,7 @@ namespace SailwindCoop.Sync
 
         private static FootstepsAudio _source;
         private static CharacterController _controller;   // the one the game's footsteps read
+        private static AnimationCurve _stepCustomCurve;
         private static StepGround _heldGround;
         private static float _retryAt;
         private static readonly AudioClip[][] Clips = new AudioClip[ClipFields.Length][];
@@ -59,6 +60,9 @@ namespace SailwindCoop.Sync
                 StepLength = StepLengthField != null ? (float)StepLengthField.GetValue(source) : 0f;
                 MaxSpeed = MaxSpeedField != null ? (float)MaxSpeedField.GetValue(source) : 0f;
                 StepTemplate = AudioField != null ? AudioField.GetValue(source) as AudioSource : null;
+                _stepCustomCurve = StepTemplate != null && StepTemplate.rolloffMode == AudioRolloffMode.Custom
+                    ? StepTemplate.GetCustomCurve(AudioSourceCurveType.CustomRolloff)
+                    : null;
                 if (StepLength <= 0f) StepLength = 1.6f;
                 if (MaxSpeed <= 0f) MaxSpeed = 6f;
 
@@ -121,8 +125,11 @@ namespace SailwindCoop.Sync
                 switch (source.rolloffMode)
                 {
                     case AudioRolloffMode.Custom:
-                        gain = source.GetCustomCurve(AudioSourceCurveType.CustomRolloff).Evaluate(distance / max);
+                    {
+                        AnimationCurve curve = _stepCustomCurve ?? (_stepCustomCurve = source.GetCustomCurve(AudioSourceCurveType.CustomRolloff));
+                        gain = curve != null ? curve.Evaluate(distance / max) : 1f;
                         break;
+                    }
                     case AudioRolloffMode.Linear:
                         gain = 1f - Mathf.InverseLerp(min, max, distance);
                         break;
@@ -204,21 +211,24 @@ namespace SailwindCoop.Sync
         private readonly SplashDetector _splash = new SplashDetector();
         private readonly WetExitTracker _wet = new WetExitTracker();
         private AudioSource _steps, _swim;
+        private AudioLowPassFilter _stepsFilter, _swimFilter;
         private bool _failed;
 
         public float WetFactor => _wet.WetFactor;
 
-        public void Tick(Transform avatar, byte hands, float speed, float verticalVel, float dt, AvatarActionAudio actionAudio = null)
+        public void Tick(Transform avatar, byte hands, float speed, float verticalVel, float dt, AvatarActionAudio actionAudio = null, float occlusion = 0f)
         {
             if (_failed || avatar == null) return;
             try
             {
                 if (!StepSounds.Ready()) return;
 
-                float crewScale = Mathf.Clamp01(Plugin.Cfg.CrewSoundsVolume.Value) / CrewVolume;
+                float crewVol = Mathf.Clamp01(Plugin.Cfg.CrewSoundsVolume.Value);
+                float crewScale = crewVol / CrewVolume;
                 bool inWater = StepSignal.Swims(hands);
                 StepGround ground = StepSignal.Ground(hands);
                 _wet.Advance(inWater, dt);
+                bool stepped = false;
                 if (_cadence.Advance(ground, speed, dt, StepSounds.StepLength, StepSounds.MaxSpeed))
                 {
                     AudioClip clip = (_wet.IsWet && ground != StepGround.None ? StepSounds.Pick(StepGround.Wet) : null) ?? StepSounds.Pick(ground);
@@ -227,10 +237,25 @@ namespace SailwindCoop.Sync
                         if (_steps == null) _steps = Source(avatar, "CoopSteps", StepSounds.StepTemplate, false);
                         if (_steps.isActiveAndEnabled && StepSounds.StepTemplate != null)
                         {
+                            float occGain = WorldAudioOcclusion.ApplyFilterAndGetGain(_steps, ref _stepsFilter, occlusion);
                             float own = Mathf.Min(StepSounds.OwnStepGain(), MaxOwnGain);
-                            _steps.volume = StepSounds.StepTemplate.volume * own * Mathf.Clamp01(Plugin.Cfg.CrewSoundsVolume.Value);
+                            _steps.volume = StepSounds.StepTemplate.volume * own * crewVol * occGain;
                             _steps.PlayOneShot(clip);
+                            stepped = true;
                         }
+                    }
+                }
+                if (!stepped && _steps != null)
+                {
+                    if (_steps.isPlaying && StepSounds.StepTemplate != null)
+                    {
+                        float occGain = WorldAudioOcclusion.ApplyFilterAndGetGain(_steps, ref _stepsFilter, occlusion);
+                        float own = Mathf.Min(StepSounds.OwnStepGain(), MaxOwnGain);
+                        _steps.volume = StepSounds.StepTemplate.volume * own * crewVol * occGain;
+                    }
+                    else if (!_steps.isPlaying && _stepsFilter != null && _stepsFilter.enabled)
+                    {
+                        WorldAudioOcclusion.ApplyFilterAndGetGain(_steps, ref _stepsFilter, 0f);
                     }
                 }
 
@@ -240,7 +265,7 @@ namespace SailwindCoop.Sync
                     actionAudio.PlaySplash(avatar, splashIntensity);
                 }
 
-                TickSwim(avatar, inWater ? speed : 0f, dt);
+                TickSwim(avatar, inWater ? speed : 0f, dt, occlusion);
             }
             catch (Exception error)
             {
@@ -250,7 +275,7 @@ namespace SailwindCoop.Sync
         }
 
         // The game keeps one looping swim sound and moves its volume with the speed in water.
-        private void TickSwim(Transform avatar, float speed, float dt)
+        private void TickSwim(Transform avatar, float speed, float dt, float occlusion)
         {
             AudioSource template = StepSounds.SwimTemplate;
             if (template == null || template.clip == null) return;
@@ -260,6 +285,8 @@ namespace SailwindCoop.Sync
                 {
                     _swim.volume = 0f;
                     if (_swim.isPlaying) _swim.Stop();
+                    if (_swimFilter != null && _swimFilter.enabled)
+                        WorldAudioOcclusion.ApplyFilterAndGetGain(_swim, ref _swimFilter, 0f);
                 }
                 return;
             }
@@ -271,9 +298,18 @@ namespace SailwindCoop.Sync
                 _swim.volume = 0f;
             }
 
+            float occGain = (speed > 0f || _swim.isPlaying || (_swimFilter != null && _swimFilter.enabled))
+                ? WorldAudioOcclusion.ApplyFilterAndGetGain(_swim, ref _swimFilter, occlusion)
+                : 1f;
             float fadeDt = speed <= 0f ? Time.unscaledDeltaTime : dt;
-            _swim.volume = Mathf.Lerp(_swim.volume, Mathf.Clamp01(speed * StepSounds.SwimVolume) * MaxOwnGain * Mathf.Clamp01(Plugin.Cfg.CrewSoundsVolume.Value), fadeDt * 2.5f);
-            if (_swim.volume <= 0.01f) { if (_swim.isPlaying) _swim.Stop(); }
+            float targetVol = Mathf.Clamp01(speed * StepSounds.SwimVolume) * MaxOwnGain * Mathf.Clamp01(Plugin.Cfg.CrewSoundsVolume.Value) * occGain;
+            _swim.volume = Mathf.Lerp(_swim.volume, targetVol, fadeDt * 2.5f);
+            if (_swim.volume <= 0.01f)
+            {
+                if (_swim.isPlaying) _swim.Stop();
+                if (speed <= 0f && _swimFilter != null && _swimFilter.enabled)
+                    WorldAudioOcclusion.ApplyFilterAndGetGain(_swim, ref _swimFilter, 0f);
+            }
             else if (!_swim.isPlaying && _swim.isActiveAndEnabled) _swim.Play();
         }
 

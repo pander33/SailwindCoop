@@ -32,9 +32,9 @@ namespace SailwindCoop.Sync
             if (a == null || a.WheelInputs.Length != b.WheelInputs.Length || a.Lengths.Length != b.Lengths.Length ||
                 a.Rotations.Length != b.Rotations.Length || a.WheelLocks.Length != b.WheelLocks.Length ||
                 a.RopeEpochs.Length != b.RopeEpochs.Length || a.WheelEpochs.Length != b.WheelEpochs.Length) return true;
-            for (int i = 0; i < a.WheelInputs.Length; i++) if (!a.WheelInputs[i].Equals(b.WheelInputs[i]) || a.WheelLocks[i] != b.WheelLocks[i]) return true;
-            for (int i = 0; i < a.Lengths.Length; i++) if (!a.Lengths[i].Equals(b.Lengths[i])) return true;
-            for (int i = 0; i < a.Rotations.Length; i++) if (UnityEngine.Quaternion.Angle(a.Rotations[i], b.Rotations[i]) > 0.05f) return true;
+            for (int i = 0; i < a.WheelInputs.Length; i++) if (Math.Abs(a.WheelInputs[i] - b.WheelInputs[i]) > 1e-4f || a.WheelLocks[i] != b.WheelLocks[i]) return true;
+            for (int i = 0; i < a.Lengths.Length; i++) if (Math.Abs(a.Lengths[i] - b.Lengths[i]) > 1e-4f) return true;
+            for (int i = 0; i < a.Rotations.Length; i++) if (UnityEngine.Quaternion.Angle(a.Rotations[i], b.Rotations[i]) > 0.25f) return true;
             return EpochsDiffer(a.RopeEpochs, b.RopeEpochs) || EpochsDiffer(a.WheelEpochs, b.WheelEpochs);
         }
         private static bool EpochsDiffer(ControlEpoch[] a, ControlEpoch[] b)

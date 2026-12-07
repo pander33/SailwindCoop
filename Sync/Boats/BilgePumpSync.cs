@@ -14,10 +14,13 @@ namespace SailwindCoop.Sync
         private sealed class Pump
         {
             public BilgePump Handle;
+            public Transform Boat;
             public ushort BoatIndex, Index;
             public float OutRotation, OutEffort, InRotation, InEffort;
             public PumpVisualMotion GuestMotion;
             public AudioSource RemoteAudio;
+            public AudioLowPassFilter RemoteFilter;
+            public WorldAudioOcclusion.Tracker Occlusion;
             public float RemoteAudioLevel;
         }
 
@@ -140,7 +143,7 @@ namespace SailwindCoop.Sync
             hull = new Hull { Boat = boat, Pumps = new Pump[handles.Length] };
             for (int i = 0; i < handles.Length; i++)
             {
-                var pump = new Pump { Handle = handles[i], BoatIndex = id, Index = (ushort)i };
+                var pump = new Pump { Handle = handles[i], Boat = boat, BoatIndex = id, Index = (ushort)i };
                 hull.Pumps[i] = pump;
                 _bindings.Add(pump.Handle, pump);
             }
@@ -173,8 +176,11 @@ namespace SailwindCoop.Sync
             foreach (var pump in _bindings.Values)
             {
                 pump.RemoteAudioLevel = 0f;
+                pump.Occlusion.Reset();
                 if (pump.RemoteAudio != null && pump.RemoteAudio.isPlaying)
                     pump.RemoteAudio.Stop();
+                if (pump.RemoteAudio != null && pump.RemoteFilter != null && pump.RemoteFilter.enabled)
+                    WorldAudioOcclusion.ApplyFilterAndGetGain(pump.RemoteAudio, ref pump.RemoteFilter, 0f);
             }
         }
 
@@ -185,6 +191,8 @@ namespace SailwindCoop.Sync
         {
             if (pump == null) return;
             pump.RemoteAudioLevel = 0f;
+            pump.Occlusion.Reset();
+            pump.RemoteFilter = null;
             var src = pump.RemoteAudio;
             pump.RemoteAudio = null;
             if (src == null) return;
@@ -203,8 +211,11 @@ namespace SailwindCoop.Sync
             bool paused = CoopBehaviour.Instance?.WorldGameplayPaused == true;
             if (pump.RemoteAudioLevel <= 0.001f || master <= 0.001f || paused)
             {
+                pump.Occlusion.Reset();
                 if (pump.RemoteAudio != null && pump.RemoteAudio.isPlaying)
                     pump.RemoteAudio.Stop();
+                if (pump.RemoteAudio != null && pump.RemoteFilter != null && pump.RemoteFilter.enabled)
+                    WorldAudioOcclusion.ApplyFilterAndGetGain(pump.RemoteAudio, ref pump.RemoteFilter, 0f);
                 return;
             }
 
@@ -235,9 +246,16 @@ namespace SailwindCoop.Sync
             }
 
             var remote = pump.RemoteAudio;
+            float occ = pump.Occlusion.Update(
+                (uint)((pump.BoatIndex << 8) ^ pump.Index ^ 0x6200),
+                handle.transform.position,
+                pump.Boat,
+                remote.maxDistance + 1f,
+                Mathf.Max(dt, Time.unscaledDeltaTime));
+            float occGain = WorldAudioOcclusion.ApplyFilterAndGetGain(remote, ref pump.RemoteFilter, occ);
             if (remote.clip != clip) remote.clip = clip;
             remote.pitch = hasWater ? 0.94f : 1.18f;
-            remote.volume = pump.RemoteAudioLevel * (hasWater ? 0.72f : 0.36f) * master;
+            remote.volume = pump.RemoteAudioLevel * (hasWater ? 0.72f : 0.36f) * master * occGain;
             if (!remote.isPlaying && remote.isActiveAndEnabled)
                 remote.Play();
         }

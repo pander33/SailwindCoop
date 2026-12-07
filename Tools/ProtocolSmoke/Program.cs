@@ -65,6 +65,8 @@ namespace ProtocolSmoke
             int populated = 0, truncated = 0;
             TestChannelRouting(failures);
             TestVoiceProtocol(failures);
+            TestPooledDeserialization(failures);
+            TestNetRegistry(failures);
             foreach (PlayerSoundKind kind in Enum.GetValues(typeof(PlayerSoundKind)))
                 CheckPopulatedMessage(new PlayerSoundMsg { ActorNetId = 3, Kind = kind, Flags = 1, Param = 42 },
                     failures, ref populated, ref truncated);
@@ -872,6 +874,164 @@ namespace ProtocolSmoke
             string kFallback = VoiceKeyUtil.Derive("", 7);
             if (k1 != k2 || k1 == k3 || string.IsNullOrEmpty(k1) || k1.Length > 32 || kFallback != "netid-7")
                 failures.Add("VoiceKeyUtil.Derive invariants failed: k1=" + k1 + " k2=" + k2 + " k3=" + k3 + " fb=" + kFallback);
+        }
+
+        private static void TestPooledDeserialization(List<string> failures)
+        {
+            if (Protocol.IsPooledScratch(null))
+                failures.Add("Protocol.IsPooledScratch(null) returned true before all scratch slots were initialized");
+
+            INetMessage RoundTripPooled(INetMessage src)
+            {
+                var w = Protocol.Write(src);
+                var r = new NetDataReader(w.Data, 1, w.Length);
+                var parsed = Protocol.ReadBodyPooled(src.Type, r);
+                if (parsed == null || r.AvailableBytes != 0)
+                    failures.Add(src.GetType().Name + ": ReadBodyPooled failed or left unread bytes");
+                return parsed;
+            }
+
+            // BoatStateMsg: same scratch instance reused without leaking prior fields
+            var boat1 = new BoatStateMsg { NetId = 10, BoatIndex = 1, Tick = 1000, RealPos = new UnityEngine.Vector3(1f, 2f, 3f), Rot = new UnityEngine.Quaternion(0.1f, 0.2f, 0.3f, 0.927f), RealVel = new UnityEngine.Vector3(4f, 5f, 6f) };
+            var boat2 = new BoatStateMsg { NetId = 11, BoatIndex = 2, Tick = 2000, RealPos = new UnityEngine.Vector3(-7f, 0f, 9f), Rot = UnityEngine.Quaternion.identity, RealVel = UnityEngine.Vector3.zero };
+            var bp1 = RoundTripPooled(boat1) as BoatStateMsg;
+            var bp2 = RoundTripPooled(boat2) as BoatStateMsg;
+            if (!ReferenceEquals(bp1, bp2) || !Protocol.IsPooledScratch(bp2) || Protocol.IsPooledScratch(boat2) ||
+                bp2.NetId != 11 || bp2.BoatIndex != 2 || bp2.Tick != 2000 || bp2.RealPos != boat2.RealPos || bp2.RealVel != boat2.RealVel)
+                failures.Add("BoatStateMsg: ReadBodyPooled reuse/overwrite mismatch");
+
+            // EnvStateMsg: optional InitialTimescale resets cleanly when HasSun flips true -> false
+            var env1 = new EnvStateMsg { Tick = 500, HasSun = true, InitialTimescale = 2.5f, HasWaves = true, HasCrest = true, CrestOceanTime = 42f, HostTimeScale = 1f, Day = 7 };
+            var env2 = new EnvStateMsg { Tick = 600, HasSun = false, InitialTimescale = 9f, HasWaves = false, HasCrest = false, HostTimeScale = 0f, Day = 8 };
+            var ep1 = RoundTripPooled(env1) as EnvStateMsg;
+            var ep2 = RoundTripPooled(env2) as EnvStateMsg;
+            if (!ReferenceEquals(ep1, ep2) || !Protocol.IsPooledScratch(ep2) || ep2.HasSun || ep2.InitialTimescale != 0f ||
+                ep2.HasWaves || ep2.HasCrest || ep2.Day != 8 || ep2.Tick != 600)
+                failures.Add("EnvStateMsg: ReadBodyPooled reuse or optional field reset failed");
+
+            // TimeSyncMsg: request then reply reuse
+            var ts1 = new TimeSyncMsg { ClientSendTick = 111, ServerTick = 0, IsReply = false };
+            var ts2 = new TimeSyncMsg { ClientSendTick = 111, ServerTick = 222, IsReply = true };
+            var tp1 = RoundTripPooled(ts1) as TimeSyncMsg;
+            var tp2 = RoundTripPooled(ts2) as TimeSyncMsg;
+            if (!ReferenceEquals(tp1, tp2) || !Protocol.IsPooledScratch(tp2) || !tp2.IsReply || tp2.ServerTick != 222)
+                failures.Add("TimeSyncMsg: ReadBodyPooled reuse mismatch");
+
+            // NpcBoatStateMsg: varying counts reuse per-count Entry[] without stale tails
+            var npc3 = new NpcBoatStateMsg
+            {
+                Tick = 3000,
+                Boats = new[]
+                {
+                    new NpcBoatStateMsg.Entry { Index = 1, RealPos = new UnityEngine.Vector3(1f, 0f, 2f), Rot = UnityEngine.Quaternion.identity, RealVel = new UnityEngine.Vector3(0.5f, 0f, 0f), TargetIndex = 3, DockIndex = -1, ParkedTimer = 1.5f },
+                    new NpcBoatStateMsg.Entry { Index = 2, RealPos = new UnityEngine.Vector3(3f, 0f, 4f), Rot = UnityEngine.Quaternion.identity, TargetIndex = 4, DockIndex = 1, ParkedTimer = 2.5f },
+                    new NpcBoatStateMsg.Entry { Index = 5, RealPos = new UnityEngine.Vector3(5f, 0f, 6f), Rot = UnityEngine.Quaternion.identity, TargetIndex = -1, DockIndex = 2, ParkedTimer = 3.5f },
+                }
+            };
+            var npc1 = new NpcBoatStateMsg
+            {
+                Tick = 3100,
+                Boats = new[] { new NpcBoatStateMsg.Entry { Index = 9, RealPos = new UnityEngine.Vector3(9f, 0f, 9f), Rot = UnityEngine.Quaternion.identity, TargetIndex = 7, DockIndex = -1, ParkedTimer = 0f } }
+            };
+            var npc0 = new NpcBoatStateMsg { Tick = 3200, Boats = Array.Empty<NpcBoatStateMsg.Entry>() };
+            var npA = RoundTripPooled(npc3) as NpcBoatStateMsg;
+            var arr3First = npA?.Boats;
+            if (npA == null || !Protocol.IsPooledScratch(npA) || npA.Boats.Length != 3 || npA.Boats[2].Index != 5)
+                failures.Add("NpcBoatStateMsg: pooled 3-entry decode failed");
+            var npB = RoundTripPooled(npc1) as NpcBoatStateMsg;
+            if (!ReferenceEquals(npA, npB) || npB.Boats.Length != 1 || npB.Boats[0].Index != 9 || npB.Tick != 3100)
+                failures.Add("NpcBoatStateMsg: pooled 1-entry decode failed");
+            var npC = RoundTripPooled(npc0) as NpcBoatStateMsg;
+            if (!ReferenceEquals(npA, npC) || npC.Boats.Length != 0 || npC.Tick != 3200)
+                failures.Add("NpcBoatStateMsg: pooled 0-entry decode failed");
+            var npD = RoundTripPooled(npc3) as NpcBoatStateMsg;
+            if (!ReferenceEquals(npA, npD) || !ReferenceEquals(arr3First, npD.Boats) || npD.Boats.Length != 3 || npD.Boats[1].Index != 2)
+                failures.Add("NpcBoatStateMsg: pooled 3-entry array was not reused");
+            var badNpc = Protocol.Write(npc3);
+            if (Protocol.ReadBodyPooled(MsgType.NpcBoatState, new NetDataReader(badNpc.Data, 1, badNpc.Length - 5)) != null)
+                failures.Add("NpcBoatStateMsg: ReadBodyPooled accepted truncated payload");
+
+            // ControlStateMsg: pooled scratch clone survives subsequent overwrite
+            var ctrl1 = new ControlStateMsg
+            {
+                BoatIndex = 1, LayoutHash = 123u, Generation = 2, Tick = 4000,
+                Lengths = new[] { 0.25f, 0.75f },
+                Rotations = new[] { new UnityEngine.Quaternion(0f, 0.38268f, 0f, 0.92388f) },
+                WheelInputs = new[] { 0.5f },
+                WheelLocks = new[] { true },
+                RopeEpochs = new[] { new ControlEpoch { Revision = 1 }, new ControlEpoch { Revision = 2 } },
+                WheelEpochs = new[] { new ControlEpoch { Revision = 3 } },
+            };
+            var ctrl2 = new ControlStateMsg
+            {
+                BoatIndex = 2, LayoutHash = 456u, Generation = 3, Tick = 5000,
+                Lengths = new[] { 0.9f },
+                Rotations = Array.Empty<UnityEngine.Quaternion>(),
+                WheelInputs = Array.Empty<float>(),
+                WheelLocks = Array.Empty<bool>(),
+                RopeEpochs = new[] { new ControlEpoch { Revision = 9 } },
+                WheelEpochs = Array.Empty<ControlEpoch>(),
+            };
+            var cp1 = RoundTripPooled(ctrl1) as ControlStateMsg;
+            var cloned = cp1?.Clone();
+            var cp2 = RoundTripPooled(ctrl2) as ControlStateMsg;
+            if (!ReferenceEquals(cp1, cp2) || !Protocol.IsPooledScratch(cp2) || cloned == null || Protocol.IsPooledScratch(cloned) ||
+                cloned.BoatIndex != 1 || cloned.Lengths.Length != 2 || cloned.Lengths[1] != 0.75f || cp2.Lengths.Length != 1)
+                failures.Add("ControlStateMsg: pooled clone isolation failed");
+
+            // Reused outbound IBoatLayoutMessage instances must refresh Generation after BoatGenerationBook.Next when Generation is reset to 0
+            ushort genBoat = 77;
+            uint genBefore = BoatGenerationBook.Session.Get(genBoat);
+            var reusedAnchor = new AnchorStateMsg { BoatIndex = genBoat, Generation = 0 };
+            var reusedCarry = new MooringCarryStateMsg { BoatIndex = genBoat, Generation = 0 };
+            var aw1 = Protocol.Write(reusedAnchor);
+            var cw1 = Protocol.Write(reusedCarry);
+            uint genAfter = BoatGenerationBook.Session.Next(genBoat);
+            reusedAnchor.Generation = 0;
+            reusedCarry.Generation = 0;
+            var aw2 = Protocol.Write(reusedAnchor);
+            var cw2 = Protocol.Write(reusedCarry);
+            var ap1 = Protocol.ReadBody(MsgType.AnchorState, new NetDataReader(aw1.Data, 1, aw1.Length)) as AnchorStateMsg;
+            var ap2 = Protocol.ReadBody(MsgType.AnchorState, new NetDataReader(aw2.Data, 1, aw2.Length)) as AnchorStateMsg;
+            var mp1 = Protocol.ReadBody(MsgType.MooringCarryState, new NetDataReader(cw1.Data, 1, cw1.Length)) as MooringCarryStateMsg;
+            var mp2 = Protocol.ReadBody(MsgType.MooringCarryState, new NetDataReader(cw2.Data, 1, cw2.Length)) as MooringCarryStateMsg;
+            if (ap1 == null || ap2 == null || ap1.Generation != genBefore || ap2.Generation != genAfter ||
+                mp1 == null || mp2 == null || mp1.Generation != genBefore || mp2.Generation != genAfter)
+                failures.Add("Reused AnchorStateMsg/MooringCarryStateMsg failed to pick up bumped BoatGenerationBook generation");
+        }
+
+        private static void TestNetRegistry(List<string> failures)
+        {
+            var reg = new NetRegistry();
+            uint first = reg.AllocateId();
+            uint second = reg.AllocateId();
+            if (first != 2 || second != 3)
+                failures.Add("NetRegistry: allocator must start at 2 and increment monotonically");
+
+            reg.Register(NetRegistry.HostPlayerNetId, NetObjKind.Player, NetRegistry.HostPlayerNetId, "host");
+            reg.Register(first, NetObjKind.Player, first, "guest");
+            reg.RegisterFixed(900000u, NetObjKind.Item, first, "fixed-item");
+            if (reg.AllocateId() != 4)
+                failures.Add("NetRegistry: RegisterFixed must not advance allocator");
+            if (reg.PlayerCount != 2 || !reg.TryGet(first, out var ge) || (string)ge.Target != "guest")
+                failures.Add("NetRegistry: player tracking or lookup failed");
+            if (!reg.HasAuthority(900000u, first, actorIsHost: false) ||
+                reg.HasAuthority(900000u, second, actorIsHost: false) ||
+                !reg.HasAuthority(900000u, 999u, actorIsHost: true) ||
+                reg.HasAuthority(123456u, first, actorIsHost: false))
+                failures.Add("NetRegistry: HasAuthority semantics failed");
+
+            reg.Register(100u, NetObjKind.Boat, NetRegistry.HostAuthority, "boat");
+            if (reg.AllocateId() != 101u)
+                failures.Add("NetRegistry: Register should advance allocator past explicit id");
+
+            reg.Remove(first);
+            if (reg.PlayerCount != 1 || reg.TryGet(first, out _))
+                failures.Add("NetRegistry: Remove did not drop entry and player index");
+
+            reg.Clear();
+            if (reg.PlayerCount != 0 || reg.AllocateId() != 2)
+                failures.Add("NetRegistry: Clear did not reset entries and allocator");
         }
 
         private static void CheckPopulatedMessage(INetMessage msg, List<string> failures, ref int populated, ref int truncated)

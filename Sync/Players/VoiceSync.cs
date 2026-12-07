@@ -262,6 +262,28 @@ namespace SailwindCoop.Sync
             return !prefs.Muted && cfg.CrewVoiceVolume.Value * prefs.Volume > 0.005f;
         }
 
+        internal float GetPeerOcclusionRange(uint netId)
+        {
+            if (!WorldAudioOcclusion.Enabled || !IsPeerAudibleEnabled(netId))
+                return 0f;
+
+            float now = Time.unscaledTime;
+            if (_speakers.TryGetValue(netId, out VoiceSpeaker spk) && spk != null && spk.Peer != null)
+            {
+                bool workerShout = (spk.Peer.LatestFlags & (byte)VoiceFlags.Shout) != 0;
+                bool activelyNormal = spk.Peer.BurstActive && !workerShout;
+                bool shoutHold = !activelyNormal && _peerShoutUntil.TryGetValue(netId, out float su) && now < su;
+                if (!activelyNormal && (spk.IsShoutActive || workerShout || shoutHold))
+                    return VoiceSpeaker.ShoutMaxDistance;
+            }
+            else if (_peerShoutUntil.TryGetValue(netId, out float su2) && now < su2)
+            {
+                return VoiceSpeaker.ShoutMaxDistance;
+            }
+
+            return VoiceSpeaker.NormalMaxDistance;
+        }
+
         public bool TryGetPeerVoiceVisual(uint netId, out float normalizedLevel, out bool shout, out bool underwater)
         {
             normalizedLevel = 0f;
@@ -984,8 +1006,11 @@ namespace SailwindCoop.Sync
                 VoicePrefsStore.Entry prefs = GetPeerPrefsCached(netId);
                 float finalVol = enabled ? masterVolume * prefs.Volume : 0f;
                 bool audible = enabled && !prefs.Muted && inRange && finalVol > 0.005f;
+                float occ = (audible && WorldAudioOcclusion.Enabled && _players != null)
+                    ? _players.GetRemoteAudioOcclusion(netId)
+                    : 0f;
 
-                spk.ApplyState(worldPos, hasPos, audible, forceShoutCurve: shout, volume: finalVol, listenerUnderwater: listenerUnderwater);
+                spk.ApplyState(worldPos, hasPos, audible, forceShoutCurve: shout, volume: finalVol, listenerUnderwater: listenerUnderwater, occlusion: occ);
 
                 if (!enabled || prefs.Muted || finalVol <= 0.005f)
                 {

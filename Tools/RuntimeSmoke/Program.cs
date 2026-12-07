@@ -1500,6 +1500,9 @@ internal static class Program
                     "zero-RTT sample mismatch: offset=" + zeroClock.OffsetMs + ", rtt=" + zeroClock.RttMs);
             });
             Test("CoopNet has zero references to UnityEngine.Time", VerifyCoopNetUnityFreeClock);
+            Test("Net layer stays isolated from Unity scene objects and Assembly-CSharp", VerifyNetLayerIsolation);
+            Test("Hot-path pooling and cached reflection invariants stay wired", VerifyHotPathOptimizationInvariants);
+            Test("Pooled receive types cannot be deferred without cloning", VerifyPooledDeferSafety);
             Test("production reliable channel routing and actor cargo cleanup invariants are wired", VerifyReliableAndActorInvariants);
             Test("OperationLedger enforces 1024 FIFO cap and evicts oldest entries", () => {
                 var ledger = new OperationLedger<string>();
@@ -1512,6 +1515,95 @@ internal static class Program
                 for (int i = 27; i <= 1050; i++)
                     Assert(ledger.TryGet(1, (uint)i, out string val) && val == "op-" + i, "retained entry " + i + " lost");
             });
+            Test("AudioOcclusionMath filters thin geometry, clusters walls, and muffles without muting", () => {
+                Assert(!AudioOcclusionMath.IsLargeEnoughStructure(0.22f, 2.80f, 0.24f), "mast/post treated as wall");
+                Assert(!AudioOcclusionMath.IsLargeEnoughStructure(0.10f, 0.12f, 4.00f), "railing bar treated as wall");
+                Assert(!AudioOcclusionMath.IsLargeEnoughStructure(float.NaN, 2.0f, 2.0f), "NaN size accepted");
+                Assert(AudioOcclusionMath.IsLargeEnoughStructure(0.08f, 2.20f, 3.50f), "cabin bulkhead rejected");
+                Assert(AudioOcclusionMath.IsLargeEnoughStructure(0.95f, 0.06f, 1.15f), "deck hatch cover rejected");
+
+                var buf = new float[] { 2.18f, 2.02f, 6.45f, 6.60f, -1f, float.NaN };
+                Assert(AudioOcclusionMath.CountDistinctBarriers(buf, buf.Length) == 2, "bidirectional wall faces did not merge into 2 barriers");
+                var singleWall = new float[] { 3.35f, 3.10f };
+                Assert(AudioOcclusionMath.CountDistinctBarriers(singleWall, singleWall.Length) == 1, "two faces of one deck counted twice");
+
+                var grazedIds = new int[] { 101, 101 };
+                var grazedStarts = new float[] { 5.00f, 6.22f };
+                var grazedEnds = new float[2];
+                Assert(AudioOcclusionMath.CountDistinctBarriers(grazedIds, grazedStarts, grazedEnds, 2) == 1,
+                    "grazing-angle entry/exit on one BoxCollider counted as 2 barriers");
+
+                var nonConvexIds = new int[] { 0, 0 };
+                var nonConvexStarts = new float[] { 2.00f, 8.00f };
+                var nonConvexEnds = new float[2];
+                Assert(AudioOcclusionMath.CountDistinctBarriers(nonConvexIds, nonConvexStarts, nonConvexEnds, 2) == 2,
+                    "two distant walls on a non-convex room mesh collapsed into 1 barrier");
+
+                var sortIds = new int[] { 302, 301 };
+                var sortStarts = new float[] { 6.00f, 1.50f };
+                var sortEnds = new float[2];
+                Assert(AudioOcclusionMath.CountDistinctBarriers(sortIds, sortStarts, sortEnds, 2) == 2,
+                    "unsorted two-box test failed");
+                Assert(sortIds[0] == 301 && sortIds[1] == 302, "convexIds not permuted in lockstep during sort");
+
+                var chainStarts = new float[] { 0.00f, 0.40f, 0.80f, 1.20f };
+                Assert(AudioOcclusionMath.CountDistinctBarriers(chainStarts, chainStarts.Length) == 2,
+                    "point hits chained across >0.60m without splitting");
+
+                var boxChainIds = new int[] { 201, 201, 202, 202, 203, 203 };
+                var boxChainStarts = new float[] { 0.00f, 0.05f, 0.60f, 0.65f, 1.20f, 1.25f };
+                var boxChainEnds = new float[6];
+                Assert(AudioOcclusionMath.CountDistinctBarriers(boxChainIds, boxChainStarts, boxChainEnds, 6) == 2,
+                    "thin BoxCollider partitions chained unboundedly across >0.60m cumulative air gap");
+
+                Assert(AudioOcclusionMath.IsDoorOrHatchName("trapdoor"), "trapdoor rejected");
+                Assert(AudioOcclusionMath.IsDoorOrHatchName("CabinHatch"), "cabin hatch rejected");
+                Assert(AudioOcclusionMath.IsDoorOrHatchName("gunport_lid"), "gunport lid rejected");
+                Assert(AudioOcclusionMath.IsDoorOrHatchName("CabinDoor_L"), "cabin door rejected");
+                Assert(AudioOcclusionMath.IsDoorOrHatchName("indoor_cabin_door"), "prefixed cabin door rejected");
+                Assert(!AudioOcclusionMath.IsDoorOrHatchName("thatch_roof"), "thatch roof treated as hatch");
+                Assert(!AudioOcclusionMath.IsDoorOrHatchName("ThatchRoof"), "ThatchRoof treated as hatch");
+                Assert(!AudioOcclusionMath.IsDoorOrHatchName("outdoor_wall"), "outdoor wall treated as door");
+                Assert(!AudioOcclusionMath.IsDoorOrHatchName("OUTDOOR_COL"), "uppercase outdoor treated as door");
+                Assert(!AudioOcclusionMath.IsDoorOrHatchName("semiIndoor"), "semiIndoor treated as door");
+                Assert(!AudioOcclusionMath.IsDoorOrHatchName("indoor_trigger"), "indoor trigger treated as door");
+                Assert(!AudioOcclusionMath.IsDoorOrHatchName("door_frame_left"), "door frame treated as door");
+                Assert(!AudioOcclusionMath.IsLargeEnoughStructure(0.05f, 0.06f, 2.0f, AudioOcclusionMath.MinDoorExtent),
+                    "thin door trim accepted under MinDoorExtent");
+                Assert(AudioOcclusionMath.IsLargeEnoughStructure(0.04f, 0.35f, 1.45f, AudioOcclusionMath.MinDoorExtent),
+                    "split cabin door leaf rejected under MinDoorExtent");
+
+                var lpf = new SailwindCoop.Voice.OnePoleLowPass(1500f, 48000);
+                lpf.Prime(0.65f);
+                float primedOut = lpf.ProcessSample(0.65f);
+                Assert(Math.Abs(primedOut - 0.65f) < 0.001f, "OnePoleLowPass.Prime introduced a step discontinuity");
+
+                Assert(AudioOcclusionMath.EvaluateCascadeTarget(false, true, true, true, 2) == 0f, "clear center ray occluded");
+                Assert(AudioOcclusionMath.EvaluateCascadeTarget(true, false, false, true, 1) == 0f, "narrow pillar bypassed on both sides still occluded");
+                Assert(Math.Abs(AudioOcclusionMath.EvaluateCascadeTarget(true, true, true, false, 1) - 0.20f) < 0.001f, "low bulwark target mismatch");
+                Assert(Math.Abs(AudioOcclusionMath.EvaluateCascadeTarget(true, false, true, true, 1) - 0.45f) < 0.001f, "open hatch/door target mismatch");
+                Assert(Math.Abs(AudioOcclusionMath.EvaluateCascadeTarget(true, true, true, true, 1) - 0.80f) < 0.001f, "single bulkhead target mismatch");
+                Assert(Math.Abs(AudioOcclusionMath.EvaluateCascadeTarget(true, true, true, true, 2) - 1.00f) < 0.001f, "multi-barrier target mismatch");
+
+                Assert(Math.Abs(AudioOcclusionMath.ComputeCutoffHz(0f) - 22000f) < 0.5f, "clear cutoff mismatch");
+                Assert(AudioOcclusionMath.ComputeCutoffHz(0.45f) > 4000f && AudioOcclusionMath.ComputeCutoffHz(0.45f) < 5500f, "doorway cutoff out of band");
+                Assert(AudioOcclusionMath.ComputeCutoffHz(0.80f) > 1200f && AudioOcclusionMath.ComputeCutoffHz(0.80f) < 1700f, "single-wall cutoff out of band");
+                Assert(Math.Abs(AudioOcclusionMath.ComputeCutoffHz(1f) - 750f) < 0.5f, "max occlusion cutoff mismatch");
+
+                Assert(Math.Abs(AudioOcclusionMath.ComputeVolumeGain(0f) - 1.0f) < 0.001f, "clear gain mismatch");
+                Assert(Math.Abs(AudioOcclusionMath.ComputeVolumeGain(0.80f) - 0.58f) < 0.01f, "single-wall gain mismatch");
+                Assert(Math.Abs(AudioOcclusionMath.ComputeVolumeGain(1.0f) - 0.45f) < 0.001f, "max occlusion gain mismatch");
+                Assert(AudioOcclusionMath.ComputeVolumeGain(5.0f) >= AudioOcclusionMath.MinVolumeGain, "gain dropped below floor");
+
+                Assert(Math.Abs(AudioOcclusionMath.AdjustForVoice(0.80f, true) - 0.68f) < 0.001f, "shout penetration mismatch");
+
+                float s = 0f;
+                for (int i = 0; i < 20; i++) s = AudioOcclusionMath.AdvanceSmoothed(s, 0.80f, 0.02f);
+                Assert(Math.Abs(s - 0.80f) < 0.001f, "smoothing did not converge to target");
+                for (int i = 0; i < 20; i++) s = AudioOcclusionMath.AdvanceSmoothed(s, 0f, 0.02f);
+                Assert(s == 0f, "smoothing did not settle to exact zero for filter bypass");
+            });
+            Test("WorldAudioOcclusion uses non-alloc raycasts and keeps AudioLowPassFilter off VoiceSpeaker", VerifyAudioOcclusionWiring);
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");
@@ -1697,6 +1789,144 @@ internal static class Program
         }
     }
 
+    private static void VerifyNetLayerIsolation()
+    {
+        var forbiddenUnityTypes = new HashSet<string>
+        {
+            "UnityEngine.GameObject",
+            "UnityEngine.Transform",
+            "UnityEngine.Component",
+            "UnityEngine.MonoBehaviour",
+            "UnityEngine.Rigidbody",
+            "UnityEngine.Collider",
+            "UnityEngine.Camera",
+        };
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            foreach (var type in plugin.MainModule.Types)
+            {
+                if (type.Namespace != "SailwindCoop.Net") continue;
+                foreach (var method in AllMethods(type))
+                {
+                    if (!method.HasBody) continue;
+                    foreach (var instr in method.Body.Instructions)
+                    {
+                        if (instr.Operand is MemberReference mr && mr.DeclaringType != null)
+                        {
+                            string decl = mr.DeclaringType.FullName;
+                            Assert(!forbiddenUnityTypes.Contains(decl),
+                                type.Name + "." + method.Name + " leaks Unity scene type " + decl);
+                            string scope = mr.DeclaringType.Scope != null ? mr.DeclaringType.Scope.Name : "";
+                            Assert(scope != "Assembly-CSharp" && scope != "Assembly-CSharp.dll",
+                                type.Name + "." + method.Name + " leaks Assembly-CSharp type " + decl);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static void VerifyHotPathOptimizationInvariants()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var protocol = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.Protocol");
+            foreach (string scratch in new[]
+            {
+                "_controlStateScratch", "_voiceScratch", "_boatStateScratch",
+                "_envStateScratch", "_timeSyncScratch", "_npcBoatStateScratch"
+            })
+                Assert(protocol.Fields.Any(f => f.Name == scratch), "Protocol missing pooled scratch field " + scratch);
+
+            var readBody = protocol.Methods.Single(m => m.Name == "ReadBodyInternal");
+            Assert(readBody.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.Name == "NpcBoatStateMsg" && mr.Name == "DeserializeInto"),
+                "Protocol.ReadBodyInternal does not call NpcBoatStateMsg.DeserializeInto");
+
+            var crest = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.CrestWaterSync");
+            foreach (string mName in new[] { "Capture", "ApplyRemote" })
+            {
+                var method = crest.Methods.Single(m => m.Name == mName);
+                Assert(!method.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                        mr.DeclaringType.FullName == "System.Reflection.FieldInfo" &&
+                        (mr.Name == "GetValue" || mr.Name == "SetValue")),
+                    "CrestWaterSync." + mName + " calls FieldInfo.GetValue/SetValue directly instead of typed FieldRef helpers");
+            }
+
+            var npc = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.NpcBoatSync");
+            var hostEntry = npc.NestedTypes.Single(t => t.Name == "HostEntry");
+            Assert(hostEntry.Fields.Any(f => f.Name == "Rb"), "NpcBoatSync.HostEntry must cache Rigidbody");
+
+            var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            var sendHeld = items.Methods.Single(m => m.Name == "SendHeldFromBelt");
+            Assert(sendHeld.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_heldFromBeltScratch"),
+                "ItemSync.SendHeldFromBelt must reuse _heldFromBeltScratch");
+
+            var itemTick = items.Methods.Single(m => m.Name == "Tick");
+            Assert(itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "PeekWirePose") &&
+                   itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RecordHostSentPose"),
+                "ItemSync.Tick must filter resting item jitter via PeekWirePose and RecordHostSentPose");
+
+            var isMoving = items.Methods.Single(m => m.Name == "IsMoving");
+            Assert(!isMoving.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "sold"),
+                "ItemSync.IsMoving must not reject owned items (ShipItem.sold == true means player-owned)");
+
+            var sendExtra = items.Methods.Single(m => m.Name == "SendExtraState");
+            Assert(sendExtra.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "BuildSemanticProbe"),
+                "ItemSync.SendExtraState must probe semantic state without BuildPose on unchanged items");
+
+            var anchor = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.AnchorSync");
+            var anchorTick = anchor.Methods.Single(m => m.Name == "Tick");
+            Assert(anchorTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "CaptureStateInto"),
+                "AnchorSync.Tick must probe via reusable CaptureStateInto");
+            var anchorCapture = anchor.Methods.Single(m => m.Name == "CaptureStateInto");
+            Assert(anchorCapture.Body.Instructions.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld &&
+                    i.Operand is FieldReference fr && fr.Name == "Generation"),
+                "AnchorSync.CaptureStateInto must reset Generation = 0 on reused AnchorStateMsg so shipyard refit increments take effect");
+
+            var mooring = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.MooringSync");
+            var sendCarry = mooring.Methods.Single(m => m.Name == "SendCarryState");
+            Assert(sendCarry.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_outboundState"),
+                "MooringSync.SendCarryState must reuse _outboundState");
+            Assert(sendCarry.Body.Instructions.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld &&
+                    i.Operand is FieldReference fr && fr.Name == "Generation"),
+                "MooringSync.SendCarryState must reset Generation = 0 on reused _outboundState so shipyard refit increments take effect");
+
+            var controlTrack = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ControlTrack");
+            var captureTrack = controlTrack.Methods.Single(m => m.Name == "Capture");
+            Assert(captureTrack.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "Abs"),
+                "ControlTrack.Capture must apply epsilon threshold via Math.Abs");
+        }
+    }
+
+    private static void VerifyPooledDeferSafety()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var protocol = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.Protocol");
+            var refit = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShipyardSync");
+            var defer = refit.Methods.Single(m => m.Name == "Defer");
+
+            // Every pooled message type in Protocol must either NOT implement IBoatLayoutMessage
+            // or be explicitly cloned before ShipyardRefitSync.Defer queues it.
+            var pooledTypes = protocol.Fields
+                .Where(f => f.Name.EndsWith("Scratch", StringComparison.Ordinal))
+                .Select(f => f.FieldType.Resolve())
+                .Where(t => t != null)
+                .ToList();
+            Assert(pooledTypes.Count >= 6, "expected at least 6 pooled message scratch fields");
+            foreach (var msgType in pooledTypes)
+            {
+                bool isLayout = msgType.Interfaces.Any(i => i.InterfaceType.FullName == "SailwindCoop.Net.IBoatLayoutMessage");
+                if (!isLayout) continue;
+                bool clonedInDefer = defer.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName == msgType.FullName && mr.Name == "Clone");
+                Assert(clonedInDefer,
+                    "Pooled message " + msgType.Name + " implements IBoatLayoutMessage but is not cloned in ShipyardRefitSync.Defer");
+            }
+        }
+    }
+
     private static void VerifyReliableAndActorInvariants()
     {
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
@@ -1864,6 +2094,54 @@ internal static class Program
             { "GameInput", new[] { "GetKeyDown(InputName)", "GetKey(InputName)", "GetKeyUp(InputName)", "GetPrimaryVertical()", "GetKeyCode(InputName,Boolean,Boolean)" } },
         };
         VerifyAssemblyMembers(Path.Combine(managedDir, "Oculus.VR.dll"), "Oculus.VR.dll", oculusFields, oculusMethods);
+        var audioMethods = new Dictionary<string, string[]>
+        {
+            { "UnityEngine.AudioLowPassFilter", new[] { "set_cutoffFrequency(Single)", "set_lowpassResonanceQ(Single)" } },
+        };
+        VerifyAssemblyMembers(Path.Combine(managedDir, "UnityEngine.AudioModule.dll"), "UnityEngine.AudioModule.dll", null, audioMethods);
+    }
+
+    private static void VerifyAudioOcclusionWiring()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var occ = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.WorldAudioOcclusion");
+            var occCalls = occ.Methods.Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand as MethodReference)
+                .Where(m => m != null)
+                .ToArray();
+            Assert(occCalls.Any(m => m.Name == "RaycastNonAlloc"), "WorldAudioOcclusion must use Physics.RaycastNonAlloc");
+            Assert(!occCalls.Any(m => m.Name == "RaycastAll" || m.Name == "SphereCastAll"), "WorldAudioOcclusion must not allocate RaycastAll arrays");
+            Assert(!occCalls.Any(m => m.Name == "set_queriesHitBackfaces"), "WorldAudioOcclusion must not mutate global Physics.queriesHitBackfaces");
+            Assert(!occCalls.Any(m => m.Name == "GetComponentsInChildren" && m.Parameters.Count == 1),
+                "WorldAudioOcclusion must use List-backed GetComponentsInChildren overload to avoid array allocations");
+            Assert(occ.Methods.Any(m => m.Name == "IsOffsetBypassBlocked"), "WorldAudioOcclusion must guard offset probes against wall/ceiling tunneling");
+            Assert(occ.Methods.Any(m => m.Name == "EnsureAllBoatsSeeded"), "WorldAudioOcclusion must pre-seed boat roots before caching Roles");
+            Assert(occCalls.Any(m => m.Name == "get_sharedMesh"), "WorldAudioOcclusion must filter thin MeshColliders via sharedMesh bounds");
+
+            var playerSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.PlayerSync");
+            var polish = playerSync.Methods.Single(m => m.Name == "ApplyAvatarPolish");
+            Assert(polish.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "GetPeerOcclusionRange"),
+                "ApplyAvatarPolish must query VoiceSync.GetPeerOcclusionRange rather than gating on visual hasVoice");
+
+            var voice = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Voice.VoiceSpeaker");
+            var voiceCalls = voice.Methods.Concat(voice.NestedTypes.SelectMany(nt => nt.Methods))
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand as MethodReference)
+                .Where(m => m != null)
+                .ToArray();
+            Assert(!voiceCalls.Any(m => m.DeclaringType.FullName == "UnityEngine.AudioLowPassFilter" ||
+                (m is GenericInstanceMethod gim && gim.GenericArguments.Any(a => a.FullName == "UnityEngine.AudioLowPassFilter"))),
+                "VoiceSpeaker must filter inside OnAudioFilterRead rather than attaching AudioLowPassFilter");
+
+            var coop = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
+            var teardown = coop.Methods.Single(m => m.Name == "TeardownSession");
+            Assert(teardown.Body.Instructions.Any(i => i.Operand is MethodReference m &&
+                m.DeclaringType.FullName == "SailwindCoop.Sync.WorldAudioOcclusion" && m.Name == "Clear"),
+                "TeardownSession must clear WorldAudioOcclusion caches");
+        }
     }
 
     private static void Child(string stage, string path)

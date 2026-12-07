@@ -52,6 +52,8 @@ namespace SailwindCoop.Sync
 
         private sealed class HostEntry
         {
+            public NPCBoatController Controller;
+            public Rigidbody Rb;
             public Vector3 Pos;
             public Quaternion Rot;
             public int Target = int.MinValue;
@@ -161,10 +163,15 @@ namespace SailwindCoop.Sync
         private NpcBoatStateMsg.Entry Capture(int index, NPCBoatController c)
         {
             Transform t = c.transform;
-            var rb = c.GetComponent<Rigidbody>();
 
             HostEntry prev;
             if (!_sent.TryGetValue(index, out prev)) { prev = new HostEntry(); _sent[index] = prev; }
+            if (!ReferenceEquals(prev.Controller, c))
+            {
+                prev.Controller = c;
+                prev.Rb = c.GetComponent<Rigidbody>();
+            }
+            var rb = prev.Rb;
             prev.Pos = t.position;
             prev.Rot = t.rotation;
             prev.Target = c.currentTargetIndex;

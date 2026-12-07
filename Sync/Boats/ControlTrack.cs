@@ -12,7 +12,7 @@ namespace SailwindCoop.Sync
         private float _value;
         internal ControlEpoch Capture(float value, bool locked = false)
         {
-            if (!_sampled || !_value.Equals(value) || _locked != locked)
+            if (!_sampled || float.IsNaN(_value) != float.IsNaN(value) || System.Math.Abs(_value - value) > 1e-4f || _locked != locked)
             { _epoch.Revision = SessionCounters.NextRevision(); _value = value; _locked = locked; _sampled = true; }
             return _epoch;
         }

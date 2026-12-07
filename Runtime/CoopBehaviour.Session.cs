@@ -762,6 +762,7 @@ namespace SailwindCoop.Runtime
             ItemCatch?.Clear();
             Knockdown.Clear();
             Sit?.Clear();
+            WorldAudioOcclusion.Clear();
             // With playing cleared, the old scene's island loaders would start loading their islands
             // in this frame's LateUpdate and be destroyed before counting those loads off, leaving
             // GameState.loadingScenes above zero for good. The game's recovery (passed out, the
@@ -879,6 +880,7 @@ namespace SailwindCoop.Runtime
             Belts?.Clear();
             WindTotem?.Clear();
             HouseDoors?.Clear();
+            WorldAudioOcclusion.Clear();
             Interactions?.Clear();
             Items?.Clear();
             Charts?.Clear();

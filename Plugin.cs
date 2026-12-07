@@ -161,6 +161,7 @@ namespace SailwindCoop
         public readonly ConfigEntry<float> CrewSoundsVolume;
         public readonly ConfigEntry<float> EmoteVoiceVolume;
         public readonly ConfigEntry<float> CrewMusicVolume;
+        public readonly ConfigEntry<bool> SoundOcclusion;
         public readonly ConfigEntry<bool> VoiceEnabled;
         public readonly ConfigEntry<float> CrewVoiceVolume;
         public readonly ConfigEntry<bool> VoiceOpenMic;
@@ -257,6 +258,8 @@ namespace SailwindCoop
             CrewMusicVolume = c.Bind("Audio", "CrewMusicVolume", 1.0f,
                 new ConfigDescription("Volume multiplier for musical instruments and horns played by other players (0.0 to 1.0).",
                     new AcceptableValueRange<float>(0.0f, 1.0f)));
+            SoundOcclusion = c.Bind("Audio", "SoundOcclusion", true,
+                "Muffle other players' actions, footsteps, ship gear, and voice through ship decks, cabin walls, and island buildings without muting them completely.");
             VoiceEnabled = c.Bind("Voice", "VoiceEnabled", true, "Enable 3D spatial proximity voice chat.");
             CrewVoiceVolume = c.Bind("Voice", "CrewVoiceVolume", 1.0f,
                 new ConfigDescription("Master volume multiplier for incoming crew voice chat (0.0 to 2.0).",

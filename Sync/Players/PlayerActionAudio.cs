@@ -643,7 +643,9 @@ namespace SailwindCoop.Sync
                 src.dopplerLevel = 0f;
                 if (StepSounds.StepTemplate != null)
                     src.outputAudioMixerGroup = StepSounds.StepTemplate.outputAudioMixerGroup;
-                src.volume = 1f;
+                AudioLowPassFilter goldFilter = null;
+                float occ = WorldAudioOcclusion.EvaluateInstant(position, null, maxDistance);
+                src.volume = WorldAudioOcclusion.ApplyFilterAndGetGain(src, ref goldFilter, occ);
                 src.PlayOneShot(clip, 0.75f * master);
                 UnityEngine.Object.Destroy(go, Mathf.Max(0.5f, clip.length + 0.2f));
             }
@@ -996,8 +998,18 @@ namespace SailwindCoop.Sync
         private AudioSource _closeOneShot;
         private AudioSource _loop;
         private AudioSource _splash;
+        private AudioLowPassFilter _oneShotFilter;
+        private AudioLowPassFilter _closeOneShotFilter;
+        private AudioLowPassFilter _loopFilter;
+        private AudioLowPassFilter _splashFilter;
+        private float _occlusion;
         private float _loopUntil;
         private PlayerSoundKind _loopKind;
+
+        public void SetOcclusion(float occlusion)
+        {
+            _occlusion = AudioOcclusionMath.Clamp01(occlusion);
+        }
 
         public void Play(Transform anchor, PlayerSoundKind kind, byte flags, byte param, uint actorNetId = 0)
         {
@@ -1165,6 +1177,7 @@ namespace SailwindCoop.Sync
                                 _splash = EnsureSource(_splash, anchor, "CoopAvatarSplash", false, SplashMinDist, SplashMaxDist);
                                 if (_splash != null && _splash.isActiveAndEnabled)
                                 {
+                                    _splash.volume = WorldAudioOcclusion.ApplyFilterAndGetGain(_splash, ref _splashFilter, _occlusion);
                                     _splash.pitch = 0.92f;
                                     _splash.PlayOneShot(stepClip, 0.38f * master);
                                 }
@@ -1211,6 +1224,7 @@ namespace SailwindCoop.Sync
                 _splash = EnsureSource(_splash, avatarRoot, "CoopAvatarSplash", false, SplashMinDist, SplashMaxDist);
                 if (_splash == null || !_splash.isActiveAndEnabled) return;
 
+                _splash.volume = WorldAudioOcclusion.ApplyFilterAndGetGain(_splash, ref _splashFilter, _occlusion);
                 _splash.pitch = Mathf.Lerp(1.15f, 0.85f, clamped);
                 _splash.PlayOneShot(clip, clamped * 0.65f * master);
             }
@@ -1224,7 +1238,16 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_loop == null || !_loop.isPlaying) return;
+                RefreshOneShotOcclusion(_oneShot, ref _oneShotFilter);
+                RefreshOneShotOcclusion(_closeOneShot, ref _closeOneShotFilter);
+                RefreshOneShotOcclusion(_splash, ref _splashFilter);
+
+                if (_loop == null || !_loop.isPlaying)
+                {
+                    if (_loop != null && _loopFilter != null && _loopFilter.enabled)
+                        WorldAudioOcclusion.ApplyFilterAndGetGain(_loop, ref _loopFilter, 0f);
+                    return;
+                }
                 if (Time.timeScale <= 0f || CoopBehaviour.Instance?.WorldGameplayPaused == true)
                 {
                     StopLoop();
@@ -1237,11 +1260,21 @@ namespace SailwindCoop.Sync
                 }
                 else
                 {
+                    float occGain = WorldAudioOcclusion.ApplyFilterAndGetGain(_loop, ref _loopFilter, _occlusion);
                     float baseVol = _loopKind == PlayerSoundKind.RodReel ? 0.38f : 0.45f;
-                    _loop.volume = baseVol * master;
+                    _loop.volume = baseVol * master * occGain;
                 }
             }
             catch (Exception) { }
+        }
+
+        private void RefreshOneShotOcclusion(AudioSource src, ref AudioLowPassFilter filter)
+        {
+            if (src == null) return;
+            if (src.isPlaying)
+                src.volume = WorldAudioOcclusion.ApplyFilterAndGetGain(src, ref filter, _occlusion);
+            else if (filter != null && filter.enabled)
+                WorldAudioOcclusion.ApplyFilterAndGetGain(src, ref filter, 0f);
         }
 
         public void StopAll()
@@ -1252,6 +1285,14 @@ namespace SailwindCoop.Sync
                 if (_oneShot != null && _oneShot.isPlaying) _oneShot.Stop();
                 if (_closeOneShot != null && _closeOneShot.isPlaying) _closeOneShot.Stop();
                 if (_splash != null && _splash.isPlaying) _splash.Stop();
+                if (_oneShot != null && _oneShotFilter != null && _oneShotFilter.enabled)
+                    WorldAudioOcclusion.ApplyFilterAndGetGain(_oneShot, ref _oneShotFilter, 0f);
+                if (_closeOneShot != null && _closeOneShotFilter != null && _closeOneShotFilter.enabled)
+                    WorldAudioOcclusion.ApplyFilterAndGetGain(_closeOneShot, ref _closeOneShotFilter, 0f);
+                if (_splash != null && _splashFilter != null && _splashFilter.enabled)
+                    WorldAudioOcclusion.ApplyFilterAndGetGain(_splash, ref _splashFilter, 0f);
+                if (_loop != null && _loopFilter != null && _loopFilter.enabled)
+                    WorldAudioOcclusion.ApplyFilterAndGetGain(_loop, ref _loopFilter, 0f);
             }
             catch (Exception) { }
         }
@@ -1284,7 +1325,8 @@ namespace SailwindCoop.Sync
             if (_loop.clip != clip) _loop.clip = clip;
             _loop.loop = true;
             _loop.pitch = 1f;
-            _loop.volume = (kind == PlayerSoundKind.RodReel ? 0.38f : 0.45f) * master;
+            float occGain = WorldAudioOcclusion.ApplyFilterAndGetGain(_loop, ref _loopFilter, _occlusion);
+            _loop.volume = (kind == PlayerSoundKind.RodReel ? 0.38f : 0.45f) * master * occGain;
             _loopUntil = Time.unscaledTime + LoopWatchdogSec;
             _loopKind = kind;
             if (!_loop.isPlaying && _loop.isActiveAndEnabled) _loop.Play();
@@ -1296,6 +1338,7 @@ namespace SailwindCoop.Sync
             _oneShot = EnsureSource(_oneShot, anchor, "CoopAvatarActionOneShot", false, ActionMinDist, ActionMaxDist);
             if (_oneShot == null || !_oneShot.isActiveAndEnabled) return;
 
+            _oneShot.volume = WorldAudioOcclusion.ApplyFilterAndGetGain(_oneShot, ref _oneShotFilter, _occlusion);
             _oneShot.pitch = pitch;
             _oneShot.PlayOneShot(clip, volume);
         }
@@ -1306,6 +1349,7 @@ namespace SailwindCoop.Sync
             _closeOneShot = EnsureSource(_closeOneShot, anchor, "CoopAvatarCloseOneShot", false, CloseMinDist, CloseMaxDist);
             if (_closeOneShot == null || !_closeOneShot.isActiveAndEnabled) return;
 
+            _closeOneShot.volume = WorldAudioOcclusion.ApplyFilterAndGetGain(_closeOneShot, ref _closeOneShotFilter, _occlusion);
             _closeOneShot.pitch = pitch;
             _closeOneShot.PlayOneShot(clip, volume);
         }
