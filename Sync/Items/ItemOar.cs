@@ -14,8 +14,8 @@ namespace SailwindCoop.Sync
 
         internal void CaptureOarStroke(ShipItemOar oar)
         {
-            if (InteractionContext.Suppressed || ItemOperationCapture.Absorb() || _net.Role != Role.Client ||
-                _net.State != LinkState.Connected || oar == null || !LocalHand(oar) || Time.deltaTime <= 0f ||
+            if (InteractionContext.Suppressed || ItemOperationCapture.Absorb() || !IsClientSession ||
+                oar == null || !LocalHand(oar) || Time.deltaTime <= 0f ||
                 !_byItem.TryGetValue(oar, out var entry) || !_hostIds.Contains(entry.InstanceId)) return;
             Transform hull = GameState.currentBoat;
             ushort boat = BoatLocator.IndexOf(hull);

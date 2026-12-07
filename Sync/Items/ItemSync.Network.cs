@@ -12,7 +12,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (_net.State != LinkState.Connected) return;
+            if (!IsConnectedSession) return;
             var item = pickup as ShipItem;
             if (item == null) return;
             CancelPendingDynamic(item);
@@ -72,7 +72,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (_net.State != LinkState.Connected) return;
+            if (!IsConnectedSession) return;
             var item = pickup as ShipItem;
             if (item == null) return;
             if (_net.Role == Role.Client && IsGuestOnlyPrefab(PrefabIndexOf(item))) return;
@@ -220,7 +220,7 @@ namespace SailwindCoop.Sync
             if (_net.Role != Role.Host) return;
 
             uint actor = _net.PlayerNetIdForPeer(fromPeer);
-            if (actor == 0) return;
+            if (actor == 0 || !_net.CanPeerExchangeItems(fromPeer)) return;
             // Ready-ping (InstanceId == 0): a client finished loading and asks for the full item set so
             // it can match/remap its own copies to host ids. Reply with a SpawnObject for every item.
             if (msg.InstanceId == 0)
@@ -877,7 +877,7 @@ namespace SailwindCoop.Sync
         private int _seenHeldFrame = -1;
         private void SendLocalHeldPose(float dt)
         {
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected) return;
+            if (!IsClientSession) return;
             var held = HeldItem() as ShipItem;
             // Every frame, not at the pose rate: what the player saw last frame, after every
             // LateUpdate (see NotifyDrop).
@@ -1261,6 +1261,32 @@ namespace SailwindCoop.Sync
             // иначе удочка «выглядит без крючка», хотя health уже 1 (и наоборот).
             if (item is ShipItemFishingRod fr) InvokeRodUpdateHook(fr);
             if (item is ShipItemFoldable foldable && !localOwnedAmount) FoldableState.Apply(foldable, amount);
+            if (amountChanged && item is ShipItemCrate crate)
+            {
+                try { crate.UpdateLookText(); } catch { }
+                try { crate.itemRigidbodyC?.UpdateMass(); } catch { }
+                if (amount > 0f)
+                {
+                    try
+                    {
+                        var ui = CrateInventoryUI.instance;
+                        var inv = crate.GetComponent<CrateInventory>();
+                        if (ui != null && ui.showingUI && inv != null && ui.currentCrate == inv)
+                            ui.HideInventory(false);
+                    }
+                    catch { }
+                }
+                else
+                {
+                    try
+                    {
+                        var sealUi = CrateSealUI.instance;
+                        if (sealUi != null && sealUi.showingUI && sealUi.currentCrate == crate)
+                            sealUi.HideUI(false);
+                    }
+                    catch { }
+                }
+            }
             if (amountChanged && !localOwnedAmount) SailorsKeepsakesCompat.OnScalarStateApplied(item);
         }
 

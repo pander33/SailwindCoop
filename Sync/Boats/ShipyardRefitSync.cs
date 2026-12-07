@@ -456,7 +456,17 @@ namespace SailwindCoop.Sync
         public void SendBaseline(NetPeer peer)
         {
             if (_net.Role != Role.Host) return;
-            // Ownership changed since the save this client loaded (a rental between the save and now).
+            var objects = SaveLoadManager.instance != null ? SaveLoadManager.instance.GetCurrentObjects() : null;
+            if (objects != null)
+            {
+                for (int i = 0; i < objects.Length; i++)
+                {
+                    var so = objects[i];
+                    if (so != null && so.GetComponent<PurchasableBoat>() != null)
+                        _ownership[i] = so.extraSetting;
+                }
+            }
+            // Ownership changed since the save this client loaded (a rental or purchase between the save and now).
             foreach (var pair in _ownership)
                 peer.Send(new BoatPurchaseMsg { SceneIndex = pair.Key, Owned = pair.Value }, DeliveryMethod.ReliableOrdered);
             foreach (var boat in BoatLocator.FindBoats())

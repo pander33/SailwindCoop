@@ -53,7 +53,7 @@ namespace SailwindCoop.Sync
         }
         internal void NotifyCarry(PickupableItem item, bool held)
         {
-            if (InteractionContext.Suppressed || _net.State != LinkState.Connected || !CoordSpace.Ready) return;
+            if (InteractionContext.Suppressed || _net.State != LinkState.Connected || Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true || !CoordSpace.Ready) return;
             if (_fleet != null)
             { foreach (var c in _fleet.Values) if (c.LocateCarry(item, out var unused)) { c.NotifyCarry(item, held); return; } return; }
             if (!LocateCarry(item, out var carry)) return;
@@ -141,7 +141,7 @@ namespace SailwindCoop.Sync
         }
         private void AskResync()
         {
-            if (_resyncAsked || _net.State != LinkState.Connected || !GameState.playing || GameState.currentlyLoading) return;
+            if (_resyncAsked || _net.State != LinkState.Connected || Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true || !GameState.playing || GameState.currentlyLoading) return;
             _resyncAsked = true;
             _net.Broadcast(new ResyncRequestMsg { BoatIndex = _boatId, Domain = ResyncDomain.Mooring }, DeliveryMethod.ReliableOrdered);
         }
@@ -295,14 +295,17 @@ namespace SailwindCoop.Sync
         internal bool SuppressCarryTrigger(PickupableBoatMooringRope rope)
         {
             if (_fleet != null) { foreach (var c in _fleet.Values) if (c.IndexOf(rope) >= 0) return c.SuppressCarryTrigger(rope); return false; }
-            return _net.Role == Role.Client && _net.State == LinkState.Connected && IndexOf(rope) >= 0;
+            return _net.Role == Role.Client && _net.State == LinkState.Connected &&
+                   Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true && IndexOf(rope) >= 0;
         }
         /// <summary>Suppress vanilla <c>PickupableBoatMooringRope.OnTriggerEnter</c>: always on a client
         /// (host owns mooring) and on the host while a remote player carries or slaves the rope end (moving
         /// the proxy into a bollard near the remote hand must not silently re-moor it behind their back).</summary>
         internal bool SuppressDockTrigger(PickupableBoatMooringRope rope)
         {
-            if (_net.State != LinkState.Connected || rope == null) return false;
+            if (_net.State != LinkState.Connected ||
+                (_net.Role == Role.Client && Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true) ||
+                rope == null) return false;
             if (_fleet != null) { foreach (var c in _fleet.Values) if (c.IndexOf(rope) >= 0) return c.SuppressDockTrigger(rope); return false; }
             int idx = IndexOf(rope);
             if (idx < 0) return false;

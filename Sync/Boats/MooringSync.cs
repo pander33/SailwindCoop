@@ -190,7 +190,8 @@ namespace SailwindCoop.Sync
                 if (_applying || InteractionContext.Suppressed) return;                                   // we triggered this applying a remote action
                 if (_net.State != LinkState.Connected) return;
                 if (_net.Role == Role.Client &&
-                    (GameState.currentlyLoading || GameState.justStarted || Time.time < _suppressLocalUntil))
+                    (Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true ||
+                     GameState.currentlyLoading || GameState.justStarted || Time.time < _suppressLocalUntil))
                     return;
                 int idx = IndexOf(rope);
                 if (idx < 0)

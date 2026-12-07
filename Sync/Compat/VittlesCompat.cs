@@ -36,7 +36,8 @@ namespace SailwindCoop.Sync
         private static bool _replaying;
         private static CoopLog.Repeat _faults;
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Guest => Net?.Role == Role.Client && Net.State == LinkState.Connected;
+        private static bool Guest => Net?.Role == Role.Client && Net.State == LinkState.Connected &&
+            CoopBehaviour.Instance?.ClientAwaitingWorldSync != true;
         internal static bool Ready { get; private set; }
 
         internal static void Install(Harmony harmony)

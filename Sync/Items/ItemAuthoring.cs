@@ -141,7 +141,9 @@ namespace SailwindCoop.Sync
     internal sealed class ItemSaveIdentity
     {
         private readonly Dictionary<int, int> prefabs = new Dictionary<int, int>();
+        internal IEnumerable<KeyValuePair<int, int>> Entries => prefabs;
         internal void Add(int id, int prefab) => prefabs[id] = prefab;
+        internal void Remove(int id) => prefabs.Remove(id);
         internal bool Contains(int id, int prefab) => prefabs.TryGetValue(id, out var saved) && saved == prefab;
         internal void Clear() => prefabs.Clear();
         internal int Count => prefabs.Count;

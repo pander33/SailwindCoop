@@ -29,12 +29,20 @@ namespace SailwindCoop.Sync
         public bool Active => _active;
         public Vector3 LastWind => _lastWind;
 
+        private bool IsConnectedSession =>
+            _net.State == LinkState.Connected &&
+            (_net.Role != Role.Client || Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true);
+        private bool IsClientSession =>
+            _net.Role == Role.Client &&
+            _net.State == LinkState.Connected &&
+            Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true;
+
         public WindTotemSync(CoopNet net) { _net = net; Instance = this; }
 
         public void Tick(float dt)
         {
             TickOrbs(dt);
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected)
+            if (!IsClientSession)
             {
                 _active = false;
                 return;
@@ -84,6 +92,9 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             ClearOrbs();
+            _windStream.Reset();
+            _haveSentWind = false;
+            _sentWind = Vector3.zero;
             _gp = null;
             _sendTimer = 0f;
             _active = false;

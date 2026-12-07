@@ -87,7 +87,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!Active) return true;
+                if (!Active || !SleepSync.Instance.OwnsSleep) return true;
                 if (GameState.eyesFullyClosed) SleepSync.Instance.Wake(_inSleepLoop, _inNeedsWarning);
             }
             catch (Exception error) { Warn(nameof(PreWakeUp), error); }

@@ -322,7 +322,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected) return;
+            if (!IsClientSession) return;
             if (item == null) return;
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(item, out var e)) return;
@@ -340,7 +340,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (_net.State != LinkState.Connected || target == null) return;
+            if (!IsConnectedSession || target == null) return;
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(target, out var e)) return;
             if (_net.Role == Role.Client && !_hostIds.Contains(e.InstanceId)) return;
@@ -373,7 +373,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (_net.State != LinkState.Connected || rod == null) return;
+            if (!IsConnectedSession || rod == null) return;
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(rod, out var e)) return;
             if (_net.Role == Role.Client && !_hostIds.Contains(e.InstanceId)) return;
@@ -410,7 +410,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (ApplyingCrate || _net.State != LinkState.Connected || item == null) return;
+            if (ApplyingCrate || !IsConnectedSession || item == null) return;
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(item, out var e)) return;
             if (_net.Role == Role.Client && !_hostIds.Contains(e.InstanceId)) return;
@@ -433,8 +433,13 @@ namespace SailwindCoop.Sync
         /// <summary>Client: forward an unseal so the host authors the crate's contents (host-only creation).</summary>
         public bool ForwardUnseal(ShipItemCrate crate)
         {
-            if (InteractionContext.Suppressed) return false;
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected || crate == null) return false;
+            if (InteractionContext.Suppressed || crate == null) return false;
+            if (_net.Role != Role.Client) return false;
+            if (!IsClientSession)
+            {
+                Remember("hold unseal crate (awaiting world sync)");
+                return true;
+            }
             var sv = crate.GetComponent<SaveablePrefab>();
             if (sv == null || sv.instanceId <= 0) return false;
             if (!_hostIds.Contains(sv.instanceId))
@@ -474,7 +479,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (ApplyingCargo || _net.State != LinkState.Connected || item == null) return;
+            if (ApplyingCargo || !IsConnectedSession || item == null) return;
             if (e == null)
             {
                 RefreshItems(force: false);
@@ -527,7 +532,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (_net.State != LinkState.Connected || item == null) return;
+            if (!IsConnectedSession || item == null) return;
             int slot = PersonalInventorySlotOf(item);
 
             if (_net.Role == Role.Host)
@@ -584,6 +589,7 @@ namespace SailwindCoop.Sync
             if (id > 0 && prefab > 0 && _hostIds.Contains(id) && !_localClaimed.Contains(id))
             {
                 _hostIds.Remove(id);
+                _lastKnownSharedIds.Remove(id);
                 _localClaimed.Add(id);
                 _net.Broadcast(new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = id, PrefabIndex = prefab },
                                LiteNetLib.DeliveryMethod.ReliableOrdered);
@@ -598,7 +604,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected) return;
+            if (!IsClientSession) return;
             if (item == null || item.held == null) return;
             // A crate's OnAltActivate only opens a LOCAL window (CrateSealUI / CrateInventory.OpenCrate) —
             // each player browses their own. Forwarding it would replay OnAltActivate on the host and pop
@@ -613,7 +619,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (_net.State != LinkState.Connected || broom == null) return;
+            if (!IsConnectedSession || broom == null) return;
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(broom, out var e)) return;
 
@@ -638,7 +644,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected) return;
+            if (!IsClientSession) return;
             var item = heldItem as ShipItem;
             if (hook == null || item == null || item.GetComponent<HangableItem>() == null) return;
             RefreshItems(force: true);
@@ -667,7 +673,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected) return;
+            if (!IsClientSession) return;
             if (item == null || item.held == null) return;
             NotifyItemStateChanged(item, reason);
         }
@@ -687,7 +693,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (_net.State != LinkState.Connected) return;
+            if (!IsConnectedSession) return;
             if (item == null) return;
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(item, out var e)) return;
@@ -881,7 +887,7 @@ namespace SailwindCoop.Sync
             if (CargoTradeCapture.Active) return;
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected || item == null) return;
+            if (!IsClientSession || item == null) return;
             if (!CanAuthorSharedPrefab(PrefabIndexOf(item))) return;
             if (_pendingClientItems.Contains(item)) return;
             int currentId = InstanceIdOf(item);
@@ -960,7 +966,7 @@ namespace SailwindCoop.Sync
 
         internal void QueueCargoAfterAuthor(ShipItem item)
         {
-            if (item != null && _net.Role == Role.Client) _cargoAfterAuthor[item] = Time.unscaledTime + 30f;
+            if (item != null && IsClientSession) _cargoAfterAuthor[item] = Time.unscaledTime + 30f;
         }
 
         private void SendCargoAfterAuthor()
@@ -1001,7 +1007,7 @@ namespace SailwindCoop.Sync
             if (CargoTradeCapture.Active) return;
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected) return;
+            if (!IsClientSession) return;
             if (prefabIndex <= 0) return;
             // Check the object first: its temporary id can even match an unrelated host item.
             bool durable = !ReferenceEquals(item, null) && CanSendTradeSales;

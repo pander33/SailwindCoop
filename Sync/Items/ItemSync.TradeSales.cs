@@ -12,7 +12,7 @@ namespace SailwindCoop.Sync
         private float _nextTradeRetry;
         private bool _tradeProfileDirty;
 
-        private bool CanSendTradeSales => _net.Role == Role.Client && _net.State == LinkState.Connected &&
+        private bool CanSendTradeSales => IsClientSession &&
             _tradeWorld != Guid.Empty && (BetterTradeBookCompat.Ready || (EconomyOverhaulCompat.TradeSalesOn &&
             (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0));
 

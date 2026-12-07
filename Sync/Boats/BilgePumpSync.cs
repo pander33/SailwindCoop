@@ -133,7 +133,9 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private bool Ready => _net.State == LinkState.Connected && GameState.playing && !GameState.currentlyLoading;
+        private bool Ready => _net.State == LinkState.Connected &&
+            (_net.Role != Role.Client || Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true) &&
+            GameState.playing && !GameState.currentlyLoading;
 
         private Hull ResolveHull(ushort id, Transform boat)
         {

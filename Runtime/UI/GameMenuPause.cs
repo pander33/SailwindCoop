@@ -21,8 +21,10 @@ namespace SailwindCoop.Runtime
         {
             get
             {
-                var net = CoopBehaviour.Instance?.Net;
-                return net != null && net.Role != Role.None && net.State == LinkState.Connected;
+                var coop = CoopBehaviour.Instance;
+                var net = coop?.Net;
+                return net != null && net.Role != Role.None && net.State == LinkState.Connected &&
+                       (net.Role != Role.Client || !coop.ClientAwaitingWorldSync);
             }
         }
 
@@ -119,9 +121,11 @@ namespace SailwindCoop.Runtime
 
         internal static void HandOffToSession()
         {
+            _resumeScale = 1f;
+            _resumeAutoSync = true;
             if (_openMenu == null || !_ownsClock) return;
-            Time.timeScale = _resumeScale;
-            Physics.autoSyncTransforms = _resumeAutoSync;
+            Time.timeScale = 1f;
+            Physics.autoSyncTransforms = true;
             _ownsClock = false;
         }
 

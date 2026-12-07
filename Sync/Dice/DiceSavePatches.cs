@@ -16,7 +16,12 @@ namespace SailwindCoop.Sync
 				prefix: new HarmonyMethod(typeof(DiceSavePatches), nameof(WorldChanging))));
 			PatchHealth.Report("Dice save lifecycle", hooks);
 		}
-		private static void WorldChanging() => PatchGuard.Run(() => CoopBehaviour.Instance?.Dice?.WorldChanging(), Report);
+		private static void WorldChanging() => PatchGuard.Run(() =>
+		{
+			var coop = CoopBehaviour.Instance;
+			coop?.NotifyWorldChanging();
+			coop?.Dice?.WorldChanging();
+		}, Report);
 		private static void Report(Exception error) => Plugin.Logger.LogWarning("[Dice save] " + error);
 	}
 }
