@@ -1684,6 +1684,12 @@ internal static class Program
                 Assert(DiceJournal.Associate(modData) == g1, "DiceJournal.Associate did not preserve derived world GUID");
             });
             Test("Dedicated parity wiring emits FarBoatState, resets client resyncs, derives trade world GUID, and restores slot state on teardown", VerifyDedicatedParityWiring);
+            Test("Blocks 1-4 architecture invariants (compat SessionGateway migration, EmbeddedHostController wiring, far-ghost teleport exclusion, Layout snapshots, SkipDiskStage)", VerifyBlocks1To4ArchitectureInvariants);
+            Test("DedicatedModCapabilities filters built-ins/excludes, maps features, and caps entries deterministically", VerifyDedicatedModCapabilities);
+            Test("ModCapabilityMap clamps spoofed and unmapped feature flags", VerifyModCapabilityMapClamping);
+            Test("HostBookmarks v2 serializes IsDedicated cleanly and preserves legacy v1 default", VerifyHostBookmarksDedicatedRoundTrip);
+            Test("EmbeddedHostController.HasValidWorldCheckpoint requires template.save and manifest", VerifyHasValidWorldCheckpoint);
+            Test("SessionGateway guards ModFeatures.None and IsServerPushInDedicated safely", VerifySessionGatewayCompatGuards);
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");
@@ -2276,6 +2282,306 @@ internal static class Program
             var teardown = coop.Methods.Single(m => m.Name == "TeardownSession");
             Assert(teardown.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "RestoreDedicatedSlotState"),
                 "CoopBehaviour.TeardownSession must call RestoreDedicatedSlotState");
+        }
+    }
+
+    private static void VerifyBlocks1To4ArchitectureInvariants()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            // 1. All Sync.Compat & migrated Sync.Economy classes must have zero direct CoopNet::get_Role calls
+            string[] migratedTypes =
+            {
+                "SailwindCoop.Sync.FinancedCargoSync",
+                "SailwindCoop.Sync.OfficeStateSync",
+                "SailwindCoop.Sync.MarketSync",
+                "SailwindCoop.Sync.BetterPortsDockSync",
+            };
+            foreach (var typeDef in plugin.MainModule.Types)
+            {
+                if (typeDef.Namespace != "SailwindCoop.Sync") continue;
+                bool isCompat = typeDef.Name.EndsWith("Compat", StringComparison.Ordinal) ||
+                                Array.IndexOf(migratedTypes, typeDef.FullName) >= 0;
+                if (!isCompat) continue;
+
+                foreach (var m in AllMethods(typeDef))
+                {
+                    if (!m.HasBody) continue;
+                    foreach (var ins in m.Body.Instructions)
+                    {
+                        if (ins.Operand is MethodReference mr &&
+                            mr.DeclaringType.FullName == "SailwindCoop.Net.CoopNet" &&
+                            mr.Name == "get_Role")
+                        {
+                            throw new Exception($"Migrated compat/economy type {typeDef.FullName}.{m.Name} still calls CoopNet.Role directly.");
+                        }
+                    }
+                }
+            }
+
+            // 2. CoopBehaviour EmbeddedHost contract + Update/Teardown/OnMemberDeparted wiring
+            var coop = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
+            foreach (string requiredMethod in new[]
+            {
+                "get_EmbeddedHost", "get_IsBubbleHosting", "get_BubbleHostPort",
+                "get_BubbleHostSummary", "get_LastDedicatedAdminReply",
+                "StartEmbeddedBubbleHostSession", "StopEmbeddedBubbleHostSession",
+                "SyncEmbeddedBubbleWorldToSave", "SendDedicatedAdminCommand",
+            })
+            {
+                Assert(coop.Methods.Any(m => m.Name == requiredMethod),
+                    "CoopBehaviour missing required contract member: " + requiredMethod);
+            }
+
+            var update = coop.Methods.Single(m => m.Name == "Update");
+            Assert(update.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                mr.DeclaringType.FullName == "SailwindCoop.Runtime.EmbeddedHostController" && mr.Name == "TickRealtime"),
+                "CoopBehaviour.Update must call EmbeddedHostController.TickRealtime");
+
+            bool clearsThrowingHooks = coop.Methods
+                .Concat(coop.NestedTypes.SelectMany(nt => nt.Methods))
+                .Where(m => m.HasBody)
+                .Any(m => m.Body.Instructions.Any(i =>
+                    i.Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName == "SailwindCoop.Sync.ThrowingHooksCompat" &&
+                    mr.Name == "ClearRemoteActor"));
+            Assert(clearsThrowingHooks, "CoopBehaviour (Dedicated OnMemberDeparted) must call ThrowingHooksCompat.ClearRemoteActor");
+
+            // 3. BoatTeleport excludes far-ghost proxies
+            var tp = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BoatTeleport");
+            var ghostCheck = tp.Methods.Single(m => m.Name == "IsFarGhostProxy");
+            Assert(ghostCheck.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                mr.DeclaringType.FullName == "SailwindCoop.Sync.FarBoatRenderer" && mr.Name == "DrivesBody"),
+                "BoatTeleport.IsFarGhostProxy must check FarBoatRenderer.DrivesBody");
+
+            // 4. WorldPackExporter & ClientBootstrapSynthesizer SkipDiskStage
+            var wpe = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.WorldPackExporter");
+            Assert(wpe.Methods.Any(m => m.Name == "ExportDatabaseToSave"),
+                "WorldPackExporter must expose ExportDatabaseToSave");
+
+            var synth = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ClientBootstrapSynthesizer");
+            Assert(synth.Methods.Any(m => m.Name == "get_SkipDiskStage") &&
+                   synth.Methods.Any(m => m.Name == "get_LastSynthesizedSaveBytes"),
+                "ClientBootstrapSynthesizer must expose SkipDiskStage and LastSynthesizedSaveBytes");
+
+            // 5. CoopMenuUI maintains snapshot fields and UI controls
+            var menu = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.CoopMenuUI");
+            foreach (string fieldName in new[] { "_viewIsBubbleHosting", "_viewIsDedicated", "_viewHasLastAdminReply" })
+                Assert(menu.Fields.Any(f => f.Name == fieldName), "CoopMenuUI missing snapshot field: " + fieldName);
+            var snapshot = menu.Methods.Single(m => m.Name == "Snapshot");
+            Assert(snapshot.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_viewIsBubbleHosting"),
+                "CoopMenuUI.Snapshot must update _viewIsBubbleHosting");
+        }
+    }
+
+    private static void VerifyDedicatedModCapabilities()
+    {
+        string pluginPath = ItemReliabilityTests.PluginPath();
+        string pluginDir = Path.GetDirectoryName(pluginPath);
+        string repoDir = FindRepoRoot();
+        string isoRoot = Path.Combine(repoDir, "bin", "IsolatedGameRefs");
+        string managedDir = Path.Combine(isoRoot, "Sailwind_Data", "Managed");
+        string bepDir = Path.Combine(isoRoot, "BepInEx", "core");
+
+        ResolveEventHandler resolver = (sender, args) =>
+        {
+            string name = new AssemblyName(args.Name).Name + ".dll";
+            foreach (string dir in new[] { pluginDir, managedDir, bepDir, Path.Combine(repoDir, "libs") })
+            {
+                string cand = Path.Combine(dir, name);
+                if (File.Exists(cand)) return Assembly.LoadFrom(cand);
+            }
+            return null;
+        };
+
+        AppDomain.CurrentDomain.AssemblyResolve += resolver;
+        try
+        {
+            Assembly asm = Assembly.Load(File.ReadAllBytes(pluginPath));
+            Type capsType = asm.GetType("SailwindCoop.Sync.DedicatedModCapabilities", throwOnError: true);
+            MethodInfo fromGuids = capsType.GetMethod("FromGuids", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo aggregate = capsType.GetMethod("AggregateFeatures", BindingFlags.Public | BindingFlags.Static);
+            Assert(fromGuids != null && aggregate != null, "DedicatedModCapabilities methods missing");
+
+            var input = new List<string>
+            {
+                "com.sailwind.coop",
+                "com.sailwind.coop.devconsole",
+                "com.nandbrew.boatcolors",
+                "fluffyjesus.sailwind.sailemblems",
+                "com.nandbrew.boatcolors", // duplicate
+                "custom.excluded.mod",
+            };
+            for (int i = 0; i < 140; i++) input.Add("zzz.example.mod." + i.ToString("D3"));
+
+            object[] entries = (object[])fromGuids.Invoke(null, new object[] { input, new[] { "custom.excluded.mod" }, null });
+            Assert(entries.Length == 128, "Expected cap at 128 capabilities, got " + entries.Length);
+
+            Type entryType = entries[0].GetType();
+            FieldInfo guidField = entryType.GetField("Guid");
+            string[] guids = entries.Select(e => (string)guidField.GetValue(e)).ToArray();
+            Assert(!guids.Contains("com.sailwind.coop") && !guids.Contains("com.sailwind.coop.devconsole") &&
+                   !guids.Contains("custom.excluded.mod"),
+                "Built-in or excluded GUID escaped filtering");
+            Assert(guids.Contains("com.nandbrew.boatcolors") && guids.Contains("fluffyjesus.sailwind.sailemblems"),
+                "Expected mapped mod GUIDs missing");
+
+            uint mask = (uint)aggregate.Invoke(null, new object[] { entries });
+            Assert(mask != 0u, "Expected non-zero aggregated ModFeatures bitmask");
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.AssemblyResolve -= resolver;
+        }
+    }
+
+    private static void VerifyModCapabilityMapClamping()
+    {
+        Assert(ModCapabilityMap.ClampClientFlags("com.unknown.spoof", 0xFFFFFFFFu) == ModFeatures.None,
+            "Unmapped GUID must clamp to ModFeatures.None");
+        Assert(ModCapabilityMap.ClampClientFlags("com.nandbrew.boatcolors", 0u) == ModFeatures.None,
+            "Disabled entry claiming 0u must remain ModFeatures.None");
+        ModFeatures clamped = ModCapabilityMap.ClampClientFlags("com.nandbrew.boatcolors", 0xFFFFFFFFu);
+        Assert(clamped == ModFeatures.BoatColors,
+            "BoatColors must clamp away unrelated bits, got " + clamped);
+        ModFeatures stovesVittles = ModCapabilityMap.ClampClientFlags("com.dixiecapt.sailwind.betterstoves", (uint)ModFeatures.VittlesSoup);
+        Assert(stovesVittles == ModFeatures.VittlesSoup,
+            "BetterStoves+Vittles must retain VittlesSoup feature, got " + stovesVittles);
+        ModFeatures leo = ModCapabilityMap.ClampClientFlags("com.winter.leopard", (uint)ModFeatures.Leopard);
+        Assert(leo == ModFeatures.Leopard, "Leopard GUID must retain Leopard flag");
+
+        Assert(AutoReconnectController.ShouldAutoReconnect(
+                enabled: true, wasInSession: true, userInitiated: false, rejected: false,
+                disconnectReason: "", lastError: "Disconnected from dedicated server (Timeout)."),
+            "Unexpected dedicated server disconnect must allow AutoReconnect");
+        Assert(!AutoReconnectController.ShouldAutoReconnect(
+                enabled: true, wasInSession: true, userInitiated: false, rejected: true,
+                disconnectReason: "Rejected", lastError: "Rejected"),
+            "Explicit dedicated reject must block AutoReconnect");
+    }
+
+    private static void VerifyHostBookmarksDedicatedRoundTrip()
+    {
+        string tempFile = Path.Combine(Path.GetTempPath(), "sailwind-bookmarks-" + Guid.NewGuid().ToString("N") + ".txt");
+        try
+        {
+            File.WriteAllText(tempFile,
+                "v1|0|L|192.168.1.50|7777|100|OldP2PHost\n" +
+                "v2|1|S|76561198000000001|7788|200|DedicatedSteam|D\n");
+            var loaded = new HostBookmarks();
+            loaded.Load(tempFile);
+            var snap = loaded.Snapshot();
+            Assert(snap.Length == 2, "Expected 2 bookmark entries, got " + snap.Length);
+
+            var legacy = snap.Single(e => e.Address == "192.168.1.50");
+            Assert(!legacy.IsDedicated && legacy.Port == 7777, "v1 line must load with IsDedicated=false");
+
+            var ded = snap.Single(e => e.Address == "76561198000000001");
+            Assert(ded.IsDedicated && ded.Transport == JoinTransport.Steam && ded.Port == 7788 && ded.Pinned,
+                "v2 dedicated Steam bookmark mismatch");
+
+            loaded.RecordSuccess(new JoinTarget(JoinTransport.Lan, "10.0.0.5", 7799, "Tester", "MyDedicated", isDedicated: true), "MyDedicated", 300L);
+            loaded.Save(tempFile);
+
+            var reloaded = new HostBookmarks();
+            reloaded.Load(tempFile);
+            var snap2 = reloaded.Snapshot();
+            var dedLan = snap2.Single(e => e.Address == "10.0.0.5");
+            Assert(dedLan.IsDedicated && dedLan.Port == 7799 && dedLan.HostName == "MyDedicated",
+                "Reloaded v2 dedicated LAN bookmark mismatch");
+        }
+        finally
+        {
+            try { if (File.Exists(tempFile)) File.Delete(tempFile); } catch { }
+        }
+    }
+
+    private static void VerifyHasValidWorldCheckpoint()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "sailwind-cpcheck-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string pluginPath = ItemReliabilityTests.PluginPath();
+        string pluginDir = Path.GetDirectoryName(pluginPath);
+        string repoDir = FindRepoRoot();
+        string isoRoot = Path.Combine(repoDir, "bin", "IsolatedGameRefs");
+        string managedDir = Path.Combine(isoRoot, "Sailwind_Data", "Managed");
+        string bepDir = Path.Combine(isoRoot, "BepInEx", "core");
+        ResolveEventHandler resolver = (sender, args) =>
+        {
+            string name = new AssemblyName(args.Name).Name + ".dll";
+            foreach (string dir in new[] { pluginDir, managedDir, bepDir, Path.Combine(repoDir, "libs") })
+            {
+                string cand = Path.Combine(dir, name);
+                if (File.Exists(cand)) return Assembly.LoadFrom(cand);
+            }
+            return null;
+        };
+        AppDomain.CurrentDomain.AssemblyResolve += resolver;
+        try
+        {
+            Assembly asm = Assembly.Load(File.ReadAllBytes(pluginPath));
+            Type hostCtrl = asm.GetType("SailwindCoop.Runtime.EmbeddedHostController", throwOnError: true);
+            MethodInfo check = hostCtrl.GetMethod("HasValidWorldCheckpoint", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert(check != null, "HasValidWorldCheckpoint method missing");
+
+            Assert(!(bool)check.Invoke(null, new object[] { tempDir }), "Empty dir must not be a valid checkpoint");
+            File.WriteAllBytes(Path.Combine(tempDir, "template.save"), new byte[] { 1, 2, 3 });
+            Assert(!(bool)check.Invoke(null, new object[] { tempDir }), "template.save alone without manifest must return false");
+
+            File.WriteAllText(Path.Combine(tempDir, "current.manifest"), "{}");
+            Assert((bool)check.Invoke(null, new object[] { tempDir }), "template.save + current.manifest must return true");
+
+            File.Delete(Path.Combine(tempDir, "current.manifest"));
+            File.WriteAllText(Path.Combine(tempDir, "previous.manifest"), "{}");
+            Assert((bool)check.Invoke(null, new object[] { tempDir }), "template.save + previous.manifest must return true");
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.AssemblyResolve -= resolver;
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifySessionGatewayCompatGuards()
+    {
+        string pluginPath = ItemReliabilityTests.PluginPath();
+        string pluginDir = Path.GetDirectoryName(pluginPath);
+        string repoDir = FindRepoRoot();
+        string isoRoot = Path.Combine(repoDir, "bin", "IsolatedGameRefs");
+        string managedDir = Path.Combine(isoRoot, "Sailwind_Data", "Managed");
+        string bepDir = Path.Combine(isoRoot, "BepInEx", "core");
+        ResolveEventHandler resolver = (sender, args) =>
+        {
+            string name = new AssemblyName(args.Name).Name + ".dll";
+            foreach (string dir in new[] { pluginDir, managedDir, bepDir, Path.Combine(repoDir, "libs") })
+            {
+                string cand = Path.Combine(dir, name);
+                if (File.Exists(cand)) return Assembly.LoadFrom(cand);
+            }
+            return null;
+        };
+        AppDomain.CurrentDomain.AssemblyResolve += resolver;
+        try
+        {
+            Assembly asm = Assembly.Load(File.ReadAllBytes(pluginPath));
+            Type gw = asm.GetType("SailwindCoop.Sync.SessionGateway", throwOnError: true);
+            MethodInfo hasRemote = gw.GetMethod("HasRemoteModFeature", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo hasPeer = gw.GetMethod("HasPeerModFeature", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo isPush = gw.GetMethod("IsServerPushInDedicated", BindingFlags.Public | BindingFlags.Static);
+            Assert(hasRemote != null && hasPeer != null && isPush != null, "SessionGateway methods missing");
+
+            Type modFeatEnum = hasRemote.GetParameters()[1].ParameterType;
+            object modNone = Enum.ToObject(modFeatEnum, 0u);
+            Assert(!(bool)hasRemote.Invoke(null, new[] { null, modNone }),
+                "HasRemoteModFeature(null, ModFeatures.None) must return false");
+            Assert(!(bool)hasPeer.Invoke(null, new[] { null, null, modNone }),
+                "HasPeerModFeature(null, null, ModFeatures.None) must return false");
+            Assert(!(bool)isPush.Invoke(null, new object[] { null, null }),
+                "IsServerPushInDedicated(null, null) must return false");
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.AssemblyResolve -= resolver;
         }
     }
 

@@ -49,6 +49,8 @@ namespace SailwindCoop.WorldServer
         public float LossRate;
         public ushort AboardBoatIndex;
         public bool DegradedHost;
+        public ModFeatures ModFeatures = ~ModFeatures.None;
+        public ModCapabilityEntry[] Capabilities = Array.Empty<ModCapabilityEntry>();
 
         public readonly PeerEndpointInfo Routing = new PeerEndpointInfo();
     }
@@ -108,6 +110,7 @@ namespace SailwindCoop.WorldServer
         public HandoverCoordinator Handovers { get; private set; }
         public EconomyEngine Economy { get; private set; }
         public ServerDiceEngine Dice { get; private set; }
+        public ServerModCompatCoordinator ModCompat { get; private set; }
         public RelayRouter Router { get; private set; }
 
         public int ConnectedPeerCount => _sessionsById.Count;
@@ -191,6 +194,8 @@ namespace SailwindCoop.WorldServer
 
                 if (Checkpoints.CurrentGeneration <= 0)
                     Checkpoints.WriteCheckpoint(Database.CloneSnapshot(), Receipts.Snapshot());
+
+                ModCompat = new ServerModCompatCoordinator(Database, Config);
 
                 if (_transport is LiteNetLibWorldTransport liteNet)
                 {
@@ -306,6 +311,7 @@ namespace SailwindCoop.WorldServer
                         Database,
                         boatIdx => FindReplacementLeader(boatIdx, session.NetId));
                     DispatchHandoverSnapshots(failovers);
+                    ModCompat?.OnPeerDisconnected(session.NetId, _transport, BuildActiveModCompatPeers());
                 }
             }
 
@@ -350,6 +356,16 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if (handshaked)
+            {
+                ModFeatures reqFeature = RequiredModFeatureForPacket(type);
+                if (reqFeature != ModFeatures.None && (session.ModFeatures & reqFeature) == 0)
+                {
+                    RejectedByDirectionGateCount++;
+                    return;
+                }
+            }
+
             // Dual-role bubble messages: BubbleLeader broadcasts state, non-leader forwards stamped request to BubbleLeader
             if (handshaked && (type == MsgType.ControlEvent || type == MsgType.PumpStroke || type == MsgType.ItemRequest))
             {
@@ -370,7 +386,43 @@ namespace SailwindCoop.WorldServer
                 if (session.Stage == PeerJoinStage.Playing &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble reqBubble))
                 {
+                    if (type == MsgType.PostalBoardRequest)
+                    {
+                        var pbReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                        if (!(Protocol.ReadBody(MsgType.PostalBoardRequest, pbReader) is PostalBoardRequestMsg pbReq))
+                        {
+                            RejectedByDirectionGateCount++;
+                            return;
+                        }
+                        ModCompat?.RecordPostalBoardRequester(session.Routing.BubbleId, pbReq.Request, session.SessionId, session.NetId);
+                    }
+                    else if (type == MsgType.PetRequest)
+                    {
+                        var petReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                        if (!(Protocol.ReadBody(MsgType.PetRequest, petReader) is PetRequestMsg petReq) ||
+                            petReq.Data == null || petReq.Data.Length == 0 || petReq.Data.Length > PetMessage.MaxBytes)
+                        {
+                            RejectedByDirectionGateCount++;
+                            return;
+                        }
+                        if (petReq.Data.Length >= 33 && (petReq.Data[0] == 8 || petReq.Data[0] == 9))
+                        {
+                            var purchaseBytes = new byte[16];
+                            Buffer.BlockCopy(petReq.Data, 17, purchaseBytes, 0, 16);
+                            ModCompat?.RecordPetPurchaseRequester(session.Routing.BubbleId, new Guid(purchaseBytes), session.SessionId, session.NetId);
+                        }
+                    }
                     Router.ForwardToBubbleLeader(session.Routing, reqBubble, _routingByNetId, type, payload, method);
+                }
+                return;
+            }
+
+            if (handshaked && ServerModCompatCoordinator.IsHandledMsgType(type))
+            {
+                if (session.Stage == PeerJoinStage.Playing)
+                {
+                    Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble compatBubble);
+                    ModCompat?.HandleModMessage(type, payload, BuildModCompatSender(session, compatBubble), _transport, BuildActiveModCompatPeers());
                 }
                 return;
             }
@@ -495,8 +547,26 @@ namespace SailwindCoop.WorldServer
                         session.Routing.IsPlaying = true;
                         StepClustering(logicNowMs, forceRun: true);
                         SendBubbleDiceBaselineToSession(session, session.Routing.BubbleId);
+                        SendEconomyAuthorityToSession(session);
                         if (_paused)
                             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, BuildPauseStateMsg());
+                    }
+                    break;
+
+                case GameplayNoticeMsg notice:
+                    if (session.Stage == PeerJoinStage.Playing &&
+                        session.Routing.IsBubbleLeader &&
+                        session.Routing.BubbleId != 0u &&
+                        notice.ActorNetId != 0u &&
+                        notice.ActorNetId != session.NetId &&
+                        _sessionsByNetId.TryGetValue(notice.ActorNetId, out WorldClientSession noticeTarget) &&
+                        noticeTarget.Stage == PeerJoinStage.Playing &&
+                        noticeTarget.Routing.BubbleId == session.Routing.BubbleId)
+                    {
+                        string detail = notice.Detail ?? "";
+                        if (detail.Length > 256) detail = detail.Substring(0, 256);
+                        notice.Detail = detail;
+                        _transport.SendToPeer(noticeTarget.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, notice);
                     }
                     break;
 
@@ -901,6 +971,9 @@ namespace SailwindCoop.WorldServer
                 }
 
                 session.ChallengeIssued = true;
+                ModFeatures mode0Features = Config.PinFirstClientMods && ModCompat != null
+                    ? ModCompat.GetEffectiveModFeatures()
+                    : ModFeatures.None;
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
                 {
                     Mode = 0,
@@ -913,6 +986,8 @@ namespace SailwindCoop.WorldServer
                     TemplateSha256 = Checkpoints.TemplateSha256,
                     TemplateRawBytes = Checkpoints.TemplateBytes.Length,
                     ServerFlags = flags,
+                    EffectiveModFeatures = (uint)mode0Features,
+                    PublicEndpoint = Config.PublicEndpoint ?? "",
                 });
                 return;
             }
@@ -932,6 +1007,26 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if (ModCompat != null && !ModCompat.EvaluateCapabilities(hello, Config, out RejectReason modReject, out string modDetail, out _))
+            {
+                _transport.DisconnectPeer(session.SessionId, modReject, modDetail);
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+
+            ModCapabilityEntry[] normalizedCaps = hello.Capabilities ?? Array.Empty<ModCapabilityEntry>();
+            ModFeatures capsMask = ModFeatures.None;
+            for (int i = 0; i < normalizedCaps.Length; i++)
+            {
+                ModCapabilityEntry entry = normalizedCaps[i];
+                if (entry != null && !string.IsNullOrWhiteSpace(entry.Guid))
+                    capsMask |= ModCapabilityMap.ClampClientFlags(entry.Guid, entry.FeatureFlags);
+            }
+            if (Config.PinFirstClientMods && ModCompat != null)
+                capsMask &= ModCompat.GetEffectiveModFeatures();
+            session.Capabilities = normalizedCaps;
+            session.ModFeatures = capsMask;
+
             // Reconnect handling: cleanly terminate any stale session for the same PlayerId first
             if (_onlineSessionByPlayerId.TryGetValue(playerId, out uint oldSessionId) && oldSessionId != session.SessionId)
             {
@@ -939,7 +1034,7 @@ namespace SailwindCoop.WorldServer
                 OnPeerDisconnected(oldSessionId, "reconnect-evicted");
             }
 
-            PlayerRecord pr = Economy.EnsurePlayerCreated(playerId, hello.PlayerName, hello.Avatar, wallNowMs);
+            PlayerRecord pr = Economy.EnsurePlayerCreated(playerId, hello.PlayerName, hello.Avatar, wallNowMs, Config.SharedCrewWalletDefault);
             uint netId = _nextNetId++;
             if (_nextNetId < 2) _nextNetId = 2;
 
@@ -963,6 +1058,10 @@ namespace SailwindCoop.WorldServer
             _sessionsByNetId[netId] = session;
             _routingByNetId[netId] = session.Routing;
 
+            ModFeatures effectiveModFeatures = Config.PinFirstClientMods && ModCompat != null
+                ? ModCompat.GetEffectiveModFeatures()
+                : capsMask;
+
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
             {
                 Mode = 1,
@@ -975,6 +1074,8 @@ namespace SailwindCoop.WorldServer
                 TemplateSha256 = Checkpoints.TemplateSha256,
                 TemplateRawBytes = Checkpoints.TemplateBytes.Length,
                 ServerFlags = flags,
+                EffectiveModFeatures = (uint)effectiveModFeatures,
+                PublicEndpoint = Config.PublicEndpoint ?? "",
             });
         }
 
@@ -1036,6 +1137,7 @@ namespace SailwindCoop.WorldServer
             }
 
             // Assign bubble before emitting SpawnGrant so client knows authoritative leader/bubble
+            session.LoadingStartedMs = nowMs;
             session.Stage = PeerJoinStage.WaitingCatchUpAck;
             StepClustering(nowMs, forceRun: true);
 
@@ -1044,6 +1146,8 @@ namespace SailwindCoop.WorldServer
                 var queued = session.CatchUpQueue.Dequeue();
                 _transport.SendToPeer(session.SessionId, queued.Key, DeliveryMethod.ReliableOrdered, queued.Value);
             }
+
+            ModCompat?.SendBaselineSidecars(_transport, session.SessionId, session.ModFeatures, session.Routing.BubbleId);
 
             uint seq0 = session.NextBarrierSeq++;
             uint seq1 = session.NextBarrierSeq++;
@@ -1333,6 +1437,16 @@ namespace SailwindCoop.WorldServer
                 case WorldAdminSubType.Ban:
                     replyText = ExecuteAdminCommand("ban " + arg);
                     break;
+                case WorldAdminSubType.ImportOwner:
+                {
+                    string pid = session.PlayerId != Guid.Empty ? session.PlayerId.ToString("N") : "";
+                    if (!string.IsNullOrEmpty(pid))
+                        Identity.GrantAdmin(pid);
+                    replyText = !string.IsNullOrEmpty(pid)
+                        ? "Owner identity registered: " + pid
+                        : "Owner identity unavailable.";
+                    break;
+                }
                 case WorldAdminSubType.PauseToggle:
                     replyText = ExecuteAdminCommand("pause " + arg);
                     break;
@@ -1473,11 +1587,14 @@ namespace SailwindCoop.WorldServer
         public ClusterStepResult StepClustering(long nowMs, bool forceRun = false)
         {
             var prevLeaders = new Dictionary<ushort, uint>();
+            var prevBubblesByNetId = new Dictionary<uint, uint>(_sessionsByNetId.Count);
             foreach (var bubble in Clusterer.CurrentBubbles.Values)
             {
                 for (int i = 0; i < bubble.SimulatedBoatIndices.Count; i++)
                     prevLeaders[bubble.SimulatedBoatIndices[i]] = bubble.LeaderNetId;
             }
+            foreach (var kv in _sessionsByNetId)
+                prevBubblesByNetId[kv.Key] = kv.Value.Routing.BubbleId;
 
             var playerInputs = new List<ClusterPlayerInput>();
             foreach (var s in _sessionsByNetId.Values)
@@ -1634,6 +1751,14 @@ namespace SailwindCoop.WorldServer
                     else
                         _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, assign);
 
+                    // Emit bubble-scoped compat baselines AFTER BubbleAssign so client OnLeaderChanged/Reset() does not wipe them.
+                    if (sess.Stage == PeerJoinStage.Playing &&
+                        (!prevBubblesByNetId.TryGetValue(netId, out uint prevBubbleId) || prevBubbleId != tr.BubbleId))
+                    {
+                        ModCompat?.OnPeerMovedBubble(prevBubbleId, tr.BubbleId);
+                        ModCompat?.SendBubbleScopedSidecars(_transport, sess.SessionId, sess.ModFeatures, tr.BubbleId);
+                    }
+
                     for (int k = 0; k < tr.MemberNetIds.Length; k++)
                     {
                         uint otherNetId = tr.MemberNetIds[k];
@@ -1654,6 +1779,8 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            ModCompat?.OnActiveBubblesChanged(new HashSet<uint>(Clusterer.CurrentBubbles.Keys));
+            RefreshPrimaryEconomyAuthority();
             EmitPrewarmNotifications(step);
             return step;
         }
@@ -1939,6 +2066,148 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private static ModFeatures RequiredModFeatureForPacket(MsgType type)
+        {
+            switch (type)
+            {
+                case MsgType.VittlesPourRequest:
+                case MsgType.VittlesAction:
+                    return ModFeatures.VittlesSoup;
+                case MsgType.OvenDoorRequest:
+                case MsgType.SoupMugState:
+                    return ModFeatures.BetterStoves | ModFeatures.VittlesSoup;
+                case MsgType.ClotheslineRequest:
+                case MsgType.ClotheslineState:
+                    return ModFeatures.Clothesline;
+                case MsgType.PetRequest:
+                case MsgType.PetState:
+                    return ModFeatures.FurstMate;
+                case MsgType.PostalBoardRequest:
+                case MsgType.PostalBoard:
+                    return ModFeatures.PostalExpansion;
+                case MsgType.ThrowingHookPull:
+                    return ModFeatures.ThrowingHooks;
+                case MsgType.BoatColorState:
+                    return ModFeatures.BoatColors;
+                case MsgType.SailPaint:
+                    return ModFeatures.SailCustomization;
+                case MsgType.KeepsakeState:
+                    return ModFeatures.SailorsKeepsakes;
+                case MsgType.SeaLife:
+                    return ModFeatures.SeaLife;
+                case MsgType.HookAttachment:
+                    return ModFeatures.HooksHangMore;
+                case MsgType.BetterPortsDock:
+                    return ModFeatures.BetterPorts;
+                case MsgType.SailDamage:
+                    return ModFeatures.SailDamage;
+                case MsgType.PlayerHomeState:
+                    return ModFeatures.PlayerHome;
+                case MsgType.TarpState:
+                    return ModFeatures.TentandPlank;
+                case MsgType.AlarmClockState:
+                    return ModFeatures.AlarmClock;
+                case MsgType.LeopardState:
+                    return ModFeatures.Leopard;
+                case MsgType.ClimateState:
+                    return ModFeatures.Climate;
+                case MsgType.EconomicEventsState:
+                    return ModFeatures.EconomicEvents;
+                case MsgType.EncounterState:
+                    return ModFeatures.RandomEncounters;
+                case MsgType.FishingBoatState:
+                    return ModFeatures.BetterNpcBoats;
+                case MsgType.FinancedCargo:
+                case MsgType.OfficeState:
+                    return ModFeatures.EconomyOverhaul;
+                case MsgType.EconomyDelta:
+                    return ModFeatures.SharedMarkets;
+                default:
+                    return ModFeatures.None;
+            }
+        }
+
+        private void RefreshPrimaryEconomyAuthority()
+        {
+            if (ModCompat == null) return;
+            uint prevId = ModCompat.PrimaryEconomyNetId;
+            if (prevId != 0u &&
+                _sessionsByNetId.TryGetValue(prevId, out WorldClientSession prevSess) &&
+                prevSess.Stage == PeerJoinStage.Playing &&
+                prevSess.Routing.IsBubbleLeader &&
+                (prevSess.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets)) != 0)
+            {
+                return;
+            }
+
+            uint bestEcoNetId = uint.MaxValue;
+            uint bestFallbackNetId = uint.MaxValue;
+            foreach (var sess in _sessionsByNetId.Values)
+            {
+                if (sess.Stage != PeerJoinStage.Playing || !sess.Routing.IsBubbleLeader || sess.NetId == 0u)
+                    continue;
+                if ((sess.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets)) != 0)
+                {
+                    if (sess.NetId < bestEcoNetId) bestEcoNetId = sess.NetId;
+                }
+                if (sess.NetId < bestFallbackNetId) bestFallbackNetId = sess.NetId;
+            }
+            uint nextId = bestEcoNetId != uint.MaxValue
+                ? bestEcoNetId
+                : (bestFallbackNetId != uint.MaxValue ? bestFallbackNetId : 0u);
+            if (nextId == prevId) return;
+
+            ModCompat.SetPrimaryEconomyLeader(nextId);
+            if (prevId != 0u && _sessionsByNetId.TryGetValue(prevId, out WorldClientSession oldEco) &&
+                oldEco.Stage == PeerJoinStage.Playing)
+            {
+                SendEconomyAuthorityToSession(oldEco);
+            }
+            if (nextId != 0u && _sessionsByNetId.TryGetValue(nextId, out WorldClientSession newEco) &&
+                newEco.Stage == PeerJoinStage.Playing)
+            {
+                SendEconomyAuthorityToSession(newEco);
+            }
+        }
+
+        private void SendEconomyAuthorityToSession(WorldClientSession session)
+        {
+            if (session == null || session.Stage != PeerJoinStage.Playing) return;
+            bool isAuthority = ModCompat != null && session.NetId != 0u && ModCompat.PrimaryEconomyNetId == session.NetId;
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new WorldAdminEnvelopeMsg
+            {
+                SubType = (ushort)WorldAdminSubType.EconomyAuthority,
+                Payload = new[] { (byte)(isAuthority ? 1 : 0) },
+            });
+        }
+
+        private static ModCompatSenderContext BuildModCompatSender(WorldClientSession session, ActiveBubble bubble)
+        {
+            return new ModCompatSenderContext
+            {
+                SessionId = session.SessionId,
+                NetId = session.NetId,
+                PlayerId = session.PlayerId,
+                BubbleId = session.Routing.BubbleId,
+                BubbleEpoch = session.Routing.BubbleEpoch,
+                IsBubbleLeader = bubble != null && bubble.LeaderNetId == session.NetId && session.Routing.IsBubbleLeader,
+                IsPlaying = session.Stage == PeerJoinStage.Playing,
+                ModFeatures = session.ModFeatures,
+            };
+        }
+
+        private List<ModCompatSenderContext> BuildActiveModCompatPeers()
+        {
+            var list = new List<ModCompatSenderContext>(_sessionsByNetId.Count);
+            foreach (var s in _sessionsByNetId.Values)
+            {
+                if (s.Stage != PeerJoinStage.Playing || s.NetId == 0u) continue;
+                Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId, out ActiveBubble b);
+                list.Add(BuildModCompatSender(s, b));
+            }
+            return list;
+        }
+
         private void EnqueueCatchUp(WorldClientSession session, byte channel, INetMessage msg)
         {
             if (session.CatchUpQueue.Count >= Math.Max(64, Config.CatchUpMaxPendingDeltas))
@@ -2001,6 +2270,7 @@ namespace SailwindCoop.WorldServer
             if (_disposed) return;
             _disposed = true;
             _draining = true;
+            DetachTransportEvents();
             Wal?.Dispose();
             Checkpoints?.Dispose();
             (_transport as IDisposable)?.Dispose();
@@ -2014,9 +2284,21 @@ namespace SailwindCoop.WorldServer
             {
                 try { DrainAndSave(); } catch { }
             }
+            DetachTransportEvents();
             Wal?.Dispose();
             Checkpoints?.Dispose();
             (_transport as IDisposable)?.Dispose();
+        }
+
+        private void DetachTransportEvents()
+        {
+            if (_transport is LiteNetLibWorldTransport liteNet)
+            {
+                liteNet.PeerConnected -= OnPeerConnected;
+                liteNet.PeerDisconnected -= OnPeerDisconnected;
+                liteNet.PacketReceived -= OnPacketReceived;
+                liteNet.PeerLatencyUpdated -= OnPeerLatencyUpdated;
+            }
         }
     }
 }

@@ -218,6 +218,12 @@ namespace SailwindCoop.Net
                 case MsgType.MissionAccept:
                 case MsgType.MissionAbandon:
                 case MsgType.MissionDeliver:
+                case MsgType.VittlesPourRequest:
+                case MsgType.VittlesAction:
+                case MsgType.OvenDoorRequest:
+                case MsgType.ClotheslineRequest:
+                case MsgType.PetRequest:
+                case MsgType.PostalBoardRequest:
                     return true;
                 default:
                     return false;
@@ -252,7 +258,6 @@ namespace SailwindCoop.Net
                 case MsgType.ChartCursor:
                 case MsgType.ControlEvent:
                 case MsgType.ThrowingHookPull:
-                case MsgType.HookAttachment:
                 case MsgType.BubbleControlEnvelope:
                 case MsgType.SpawnObject:
                 case MsgType.DespawnObject:
@@ -268,6 +273,14 @@ namespace SailwindCoop.Net
                 case MsgType.MissionReward:
                 case MsgType.MissionDeliverResult:
                 case MsgType.PumpStroke:
+                case MsgType.SeaLife:
+                case MsgType.ClotheslineState:
+                case MsgType.SoupMugState:
+                case MsgType.ClimateState:
+                case MsgType.EncounterState:
+                case MsgType.FishingBoatState:
+                case MsgType.PetState:
+                case MsgType.PostalBoard:
                     return true;
                 default:
                     return false;
@@ -296,12 +309,29 @@ namespace SailwindCoop.Net
             return flow == MsgFlow.Both || flow == (receiverIsHost ? MsgFlow.ToHost : MsgFlow.ToClient);
         }
 
+        private static bool IsWorldServerModCompatRelay(MsgType type)
+        {
+            switch (type)
+            {
+                case MsgType.FinancedCargo:
+                case MsgType.OfficeState:
+                case MsgType.EconomyState:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         /// <summary>
         /// Server-side receive gate that admits BubbleLeader-originated state streams
         /// (<see cref="IsBubbleBroadcastState"/>) while keeping legacy <see cref="Accept"/> intact.
         /// </summary>
         public static bool AcceptOnWorldServer(MsgType type, bool senderHandshaked, bool senderIsBubbleLeader)
         {
+            if (type == MsgType.GameplayNotice)
+                return senderHandshaked && senderIsBubbleLeader;
+            if (senderHandshaked && IsWorldServerModCompatRelay(type))
+                return true;
             if (senderHandshaked && senderIsBubbleLeader && IsBubbleBroadcastState(type))
                 return true;
             return Accept(type, receiverIsHost: true, senderHandshaked: senderHandshaked);

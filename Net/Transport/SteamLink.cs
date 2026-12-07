@@ -81,11 +81,11 @@ namespace SailwindCoop.Net
             return Ready ? Guarded(() => NameOfCore(steamId), "") : "";
         }
 
-        /// <summary>Host: accept Steam peers and advertise the session to friends. Null on failure.</summary>
-        public static IDatagramRelay OpenHost(bool friendsOnly)
+        /// <summary>Host: accept Steam peers and optionally advertise the P2P session to friends. Null on failure.</summary>
+        public static IDatagramRelay OpenHost(bool friendsOnly, bool publishPresence = true)
         {
             if (!EnsureReady()) return null;
-            try { return OpenCore(0UL, friendsOnly); }
+            try { return OpenCore(0UL, friendsOnly, publishPresence); }
             catch (Exception e) { Error = Explain(e); return null; }
         }
 
@@ -93,7 +93,7 @@ namespace SailwindCoop.Net
         public static IDatagramRelay OpenClient(ulong hostId)
         {
             if (!EnsureReady()) return null;
-            try { return OpenCore(hostId, false); }
+            try { return OpenCore(hostId, false, false); }
             catch (Exception e) { Error = Explain(e); return null; }
         }
 
@@ -202,7 +202,7 @@ namespace SailwindCoop.Net
         [MethodImpl(MethodImplOptions.NoInlining)] private static string MyNameCore() => SteamNative.MyName();
         [MethodImpl(MethodImplOptions.NoInlining)] private static SteamFriendInfo[] FriendsCore() => SteamNative.FriendsInGame();
         [MethodImpl(MethodImplOptions.NoInlining)] private static string NameOfCore(ulong id) => SteamNative.NameOf(id);
-        [MethodImpl(MethodImplOptions.NoInlining)] private static IDatagramRelay OpenCore(ulong host, bool friendsOnly) => SteamNative.Open(host, friendsOnly);
+        [MethodImpl(MethodImplOptions.NoInlining)] private static IDatagramRelay OpenCore(ulong host, bool friendsOnly, bool publishPresence) => SteamNative.Open(host, friendsOnly, publishPresence);
         [MethodImpl(MethodImplOptions.NoInlining)] private static void CloseCore() => SteamNative.Close();
         [MethodImpl(MethodImplOptions.NoInlining)] private static string TakeFailureCore() => SteamNative.TakeFailure();
         [MethodImpl(MethodImplOptions.NoInlining)] private static bool FailureIsFinalCore() => SteamNative.FailureIsFinal();
@@ -355,7 +355,7 @@ namespace SailwindCoop.Net
             return list.ToArray();
         }
 
-        public static IDatagramRelay Open(ulong hostId, bool friendsOnly)
+        public static IDatagramRelay Open(ulong hostId, bool friendsOnly, bool publishPresence = true)
         {
             Close();
             // A session left open would swallow the next request from that peer: Steam asks again only
@@ -365,7 +365,7 @@ namespace SailwindCoop.Net
             _failureFinal = false;
             _refusalLogged.Clear();
             _relay = new SteamRelay(hostId, friendsOnly);
-            if (hostId == 0UL) Publish(true);
+            if (hostId == 0UL && publishPresence) Publish(true);
             return _relay;
         }
 

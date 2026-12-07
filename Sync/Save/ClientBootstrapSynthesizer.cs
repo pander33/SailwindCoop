@@ -37,6 +37,8 @@ namespace SailwindCoop.Sync
         public JoinBootstrapData LastBootstrap { get; private set; }
         public long AppliedBaselineTick { get; private set; }
         public string LastError { get; private set; } = "";
+        public bool SkipDiskStage { get; set; }
+        public byte[] LastSynthesizedSaveBytes { get; private set; }
 
         public string TemplatePathFor(string sha256)
         {
@@ -48,10 +50,10 @@ namespace SailwindCoop.Sync
         {
             bytes = null;
             if (string.IsNullOrEmpty(sha256)) return false;
-            string path = TemplatePathFor(sha256);
-            if (!File.Exists(path)) return false;
             try
             {
+                string path = TemplatePathFor(sha256);
+                if (!File.Exists(path)) return false;
                 byte[] candidate = File.ReadAllBytes(path);
                 if (string.Equals(CheckpointWriter.ComputeSha256Hex(candidate), sha256, StringComparison.OrdinalIgnoreCase))
                 {
@@ -96,7 +98,7 @@ namespace SailwindCoop.Sync
 
         public void OnTemplateChunk(TemplateChunkMsg msg)
         {
-            if (msg == null || msg.ChunkIndex < 0) return;
+            if (msg == null || msg.ChunkIndex < 0 || msg.ChunkIndex >= 16384) return;
             while (_templateChunks.Count <= msg.ChunkIndex)
                 _templateChunks.Add(null);
             _templateChunks[msg.ChunkIndex] = msg.Data ?? Array.Empty<byte>();
@@ -178,6 +180,9 @@ namespace SailwindCoop.Sync
         }
 
         public bool OnJoinBootstrapEnd(JoinBootstrapEndMsg msg, int coopSlot, Action<INetMessage, DeliveryMethod> send)
+            => OnJoinBootstrapEnd(msg, coopSlot, send, SkipDiskStage);
+
+        public bool OnJoinBootstrapEnd(JoinBootstrapEndMsg msg, int coopSlot, Action<INetMessage, DeliveryMethod> send, bool skipDiskStage)
         {
             if (msg == null || msg.SessionId != _bootstrapSessionId) return false;
             if (!msg.Ok)
@@ -249,31 +254,50 @@ namespace SailwindCoop.Sync
             }
             LastBootstrap = decoded;
 
-            byte[] synthesized = SynthesizeSaveBytes(_cachedTemplateBytes, decoded);
-            bool unityAvailable = false;
+            SaveContainer synthesizedContainer;
+            byte[] synthesized;
             try
             {
-                unityAvailable = !string.IsNullOrEmpty(UnityEngine.Application.persistentDataPath);
+                synthesizedContainer = SynthesizeSaveContainer(_cachedTemplateBytes, decoded);
+                synthesized = SerializeContainer(synthesizedContainer);
             }
-            catch
+            catch (Exception e)
             {
-                unityAvailable = false;
+                LastError = "Bootstrap save synthesis failed: " + e.Message;
+                Plugin.Logger?.LogError("[Bootstrap] " + LastError);
+                SendBootstrapFailure(send);
+                return false;
             }
+            LastSynthesizedSaveBytes = synthesized;
 
-            if (unityAvailable)
+            if (!skipDiskStage)
             {
+                bool unityAvailable = false;
                 try
                 {
-                    int slot = CoopSettingsLogic.ClampSaveSlot(coopSlot);
-                    string slotPath = SaveSlots.GetSlotSavePath(slot);
-                    AtomicSaveFile.Write(slotPath, s => s.Write(synthesized, 0, synthesized.Length));
+                    unityAvailable = !string.IsNullOrEmpty(UnityEngine.Application.persistentDataPath);
                 }
-                catch (Exception e)
+                catch
                 {
-                    LastError = "Failed to stage dedicated world slot: " + e.Message;
-                    Plugin.Logger?.LogError("[Bootstrap] " + LastError);
-                    SendBootstrapFailure(send);
-                    return false;
+                    unityAvailable = false;
+                }
+
+                if (unityAvailable)
+                {
+                    try
+                    {
+                        int slot = CoopSettingsLogic.ClampSaveSlot(coopSlot);
+                        string slotPath = SaveSlots.GetSlotSavePath(slot);
+                        AtomicSaveFile.Write(slotPath, s => s.Write(synthesized, 0, synthesized.Length), preserveBackup: File.Exists(slotPath));
+                        ItemSync.Instance?.SetSaveBaseline(synthesizedContainer.savedPrefabs);
+                    }
+                    catch (Exception e)
+                    {
+                        LastError = "Failed to stage dedicated world slot: " + e.Message;
+                        Plugin.Logger?.LogError("[Bootstrap] " + LastError);
+                        SendBootstrapFailure(send);
+                        return false;
+                    }
                 }
             }
 
@@ -386,13 +410,17 @@ namespace SailwindCoop.Sync
                     unchecked((int)item.ItemId)));
             }
             container.savedPrefabs = rebuiltPrefabs;
-            ItemSync.Instance?.SetSaveBaseline(container.savedPrefabs);
             return container;
         }
 
         public static byte[] SynthesizeSaveBytes(byte[] templateBytes, JoinBootstrapData bootstrap)
         {
             SaveContainer container = SynthesizeSaveContainer(templateBytes, bootstrap);
+            return SerializeContainer(container);
+        }
+
+        private static byte[] SerializeContainer(SaveContainer container)
+        {
             using (var ms = new MemoryStream(4096))
             {
                 new BinaryFormatter().Serialize(ms, container);
@@ -455,6 +483,7 @@ namespace SailwindCoop.Sync
             _bootstrapCrc32 = 0u;
             BootstrapReady = false;
             LastBootstrap = null;
+            LastSynthesizedSaveBytes = null;
             AppliedBaselineTick = 0L;
             LastError = "";
         }

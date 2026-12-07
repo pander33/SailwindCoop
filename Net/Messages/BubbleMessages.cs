@@ -187,6 +187,8 @@ namespace SailwindCoop.Net
         public string TemplateSha256 = "";
         public int TemplateRawBytes;
         public uint ServerFlags;
+        public uint EffectiveModFeatures;
+        public string PublicEndpoint = "";
 
         public MsgType Type => MsgType.HelloExtAck;
 
@@ -202,6 +204,8 @@ namespace SailwindCoop.Net
             BubbleWire.PutBoundedString(w, TemplateSha256, BubbleWire.MaxHashChars);
             w.Put(TemplateRawBytes);
             w.Put(ServerFlags);
+            w.Put(EffectiveModFeatures);
+            BubbleWire.PutBoundedString(w, PublicEndpoint, 256);
         }
 
         public void Deserialize(NetDataReader r)
@@ -216,6 +220,8 @@ namespace SailwindCoop.Net
             TemplateSha256 = BubbleWire.ReadBoundedString(r, BubbleWire.MaxHashChars);
             TemplateRawBytes = r.GetInt();
             ServerFlags = r.GetUInt();
+            EffectiveModFeatures = r.GetUInt();
+            PublicEndpoint = BubbleWire.ReadBoundedString(r, 256);
         }
     }
 
@@ -1482,6 +1488,7 @@ namespace SailwindCoop.Net
         Ban = 6,
         ImportOwner = 7,
         PauseToggle = 8,
+        EconomyAuthority = 9,
         CommandResult = 100,
     }
 

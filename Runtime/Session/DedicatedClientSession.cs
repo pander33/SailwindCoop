@@ -53,8 +53,21 @@ namespace SailwindCoop.Runtime
         private bool _worldSceneLoaded;
         private long _helloSendLocalTick;
         private float _timeSyncTimer;
+        private DatagramTunnel _tunnel;
+        private bool _ownsSteamClientRelay;
+        private bool _publishedDedicatedServer;
+        private ulong _steamHostId;
+        private ModCapabilityEntry[] _cachedCapabilities;
         private bool _stopping;
         private bool _disposed;
+
+        private struct PendingModBaseline
+        {
+            public MsgType Type;
+            public INetMessage Message;
+            public NetPeer Peer;
+        }
+        private readonly List<PendingModBaseline> _pendingModBaselines = new List<PendingModBaseline>();
 
         public ClientBootstrapSynthesizer Bootstrap { get; }
         public BubbleClientController Bubbles { get; }
@@ -74,12 +87,26 @@ namespace SailwindCoop.Runtime
         public Guid PlayerId { get; private set; }
         public long ServerTick { get; private set; }
         public bool AllowSteamFriendJoin { get; private set; }
+        public ModFeatures EffectiveModFeatures { get; private set; }
+        public string ServerPublicEndpoint { get; private set; } = "";
+        public bool IsEconomyAuthority { get; private set; }
+        public bool OverSteam => _tunnel != null && _ownsSteamClientRelay;
+        public ulong SteamHostId => _steamHostId;
+        public bool SkipDiskStageForLocalHost
+        {
+            get => Bootstrap.SkipDiskStage;
+            set => Bootstrap.SkipDiskStage = value;
+        }
         public SpawnGrantMsg PendingSpawnGrant { get; private set; }
         public string LastError { get; private set; } = "";
+        public RejectReason LastRejectReason { get; private set; } = RejectReason.None;
+        public string LastAdminCommandResult { get; private set; } = "";
+        public int LastAdminResultVersion { get; private set; }
 
         public Action<MsgType, INetMessage, NetPeer> OnGameMessage;
         public Action<int, SpawnGrantMsg> OnWorldLoadRequested;
         public Action<string> OnDisconnected;
+        public Action<string> OnAdminCommandResult;
 
         public DedicatedClientSession(CoopSessionContext authority, BoatSync boats, CrestWaterSync crestWater, NetClock clock = null)
         {
@@ -97,6 +124,9 @@ namespace SailwindCoop.Runtime
 
         public bool Connect(string host, int port, string playerName, string avatar, int coopSlot, string passcode = "")
         {
+            Stop("reconnect", failed: false);
+            LastRejectReason = RejectReason.None;
+
             if (string.IsNullOrWhiteSpace(host) || port < 1 || port > 65535)
             {
                 LastError = "Enter a valid host address and port (1..65535).";
@@ -104,15 +134,113 @@ namespace SailwindCoop.Runtime
                 return false;
             }
 
-            Stop("reconnect", failed: false);
+            return ConnectCore(
+                host.Trim(),
+                port,
+                playerName,
+                avatar,
+                coopSlot,
+                passcode,
+                tunnel: null,
+                steamHostId: 0UL,
+                overSteam: false);
+        }
 
-            EnsureIdentityLoaded();
-            Host = host.Trim();
+        public bool ConnectSteam(ulong hostSteamId, string playerName, string avatar, int coopSlot, string passcode = "")
+        {
+            Stop("reconnect", failed: false);
+            LastRejectReason = RejectReason.None;
+
+            if (hostSteamId == 0UL)
+            {
+                LastError = "Enter a valid host Steam ID.";
+                State = DedicatedClientState.Failed;
+                return false;
+            }
+
+            IDatagramRelay relay = SteamLink.OpenClient(hostSteamId);
+            if (relay == null)
+            {
+                string err = SteamLink.Error;
+                LastError = string.IsNullOrEmpty(err) ? "Steam could not open a connection to the host." : err;
+                State = DedicatedClientState.Failed;
+                return false;
+            }
+
+            DatagramTunnel tunnel = null;
+            int loopbackPort = 0;
+            try
+            {
+                tunnel = new DatagramTunnel(relay);
+                loopbackPort = tunnel.StartClient(hostSteamId);
+                if (loopbackPort < 1 || loopbackPort > 65535)
+                    throw new InvalidOperationException("DatagramTunnel returned an invalid loopback port.");
+            }
+            catch (Exception e)
+            {
+                if (tunnel != null)
+                {
+                    try { tunnel.Stop(); } catch { }
+                }
+                try { SteamLink.CloseRelay(); } catch { }
+                LastError = "Could not open Steam tunnel: " + e.Message;
+                State = DedicatedClientState.Failed;
+                return false;
+            }
+
+            return ConnectCore(
+                "127.0.0.1",
+                loopbackPort,
+                playerName,
+                avatar,
+                coopSlot,
+                passcode,
+                tunnel: tunnel,
+                steamHostId: hostSteamId,
+                overSteam: true);
+        }
+
+        private bool ConnectCore(
+            string host,
+            int port,
+            string playerName,
+            string avatar,
+            int coopSlot,
+            string passcode,
+            DatagramTunnel tunnel,
+            ulong steamHostId,
+            bool overSteam)
+        {
+            try
+            {
+                EnsureIdentityLoaded();
+            }
+            catch (Exception e)
+            {
+                if (tunnel != null)
+                {
+                    try { tunnel.Stop(); } catch { }
+                }
+                if (overSteam)
+                {
+                    try { SteamLink.CloseRelay(); } catch { }
+                }
+                LastError = "Could not load client identity: " + e.Message;
+                State = DedicatedClientState.Failed;
+                return false;
+            }
+
+            Host = host;
             Port = port;
+            _tunnel = tunnel;
+            _ownsSteamClientRelay = overSteam;
+            _steamHostId = steamHostId;
+            _publishedDedicatedServer = false;
             _playerName = string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName.Trim();
             _avatar = avatar ?? "";
             _coopSlot = CoopSettingsLogic.ClampSaveSlot(coopSlot);
             _passcode = passcode ?? "";
+            _cachedCapabilities = CollectCapabilitiesWithRuntimeFlags();
             WorldId = "";
             SessionId = 0UL;
             AssignedNetId = 0u;
@@ -123,6 +251,7 @@ namespace SailwindCoop.Runtime
             _maxBarrierSeq = 0u;
             _timeSyncTimer = 0f;
             LastError = "";
+            LastAdminCommandResult = "";
 
             Bootstrap.Reset();
 
@@ -135,11 +264,17 @@ namespace SailwindCoop.Runtime
                 UnconnectedMessagesEnabled = false,
             };
 
+            if (overSteam)
+            {
+                _net.MtuOverride = 1150;
+                _net.ReconnectDelay = 500;
+                _net.MaxConnectAttempts = 60;
+            }
+
             if (!_net.Start())
             {
+                Stop("socket-start-failed", failed: true);
                 LastError = "Could not start UDP client socket.";
-                State = DedicatedClientState.Failed;
-                _net = null;
                 return false;
             }
 
@@ -149,17 +284,34 @@ namespace SailwindCoop.Runtime
             if (_serverPeer == null)
             {
                 Stop("connect returned null", failed: true);
-                LastError = "Could not initiate connection to " + Host + ":" + Port + ".";
+                LastError = overSteam
+                    ? "Could not initiate Steam tunnel connection to " + steamHostId + "."
+                    : "Could not initiate connection to " + Host + ":" + Port + ".";
                 return false;
             }
 
-            Plugin.Logger?.LogInfo("[Dedicated] Connecting to " + Host + ":" + Port + " as " + _playerName);
+            Plugin.Logger?.LogInfo(overSteam
+                ? "[Dedicated] Connecting over Steam to " + steamHostId + " via 127.0.0.1:" + Port + " as " + _playerName
+                : "[Dedicated] Connecting to " + Host + ":" + Port + " as " + _playerName);
             return true;
         }
 
         public void PollAndTick(float dt)
         {
             if (_disposed) return;
+
+            if (OverSteam)
+            {
+                try { SteamLink.Tick(); } catch { }
+                if (State == DedicatedClientState.Connecting && SteamLink.FailureIsFinal)
+                {
+                    string failure = SteamLink.TakeFailure();
+                    LastError = string.IsNullOrEmpty(failure) ? "Steam could not reach the dedicated host." : failure;
+                    Stop("steam-unreachable", failed: true);
+                    OnDisconnected?.Invoke(LastError);
+                    return;
+                }
+            }
 
             if (_net != null && _net.IsRunning)
                 _net.PollEvents();
@@ -215,6 +367,16 @@ namespace SailwindCoop.Runtime
                 }
             }
 
+            if (_pendingModBaselines.Count > 0)
+            {
+                for (int i = 0; i < _pendingModBaselines.Count; i++)
+                {
+                    PendingModBaseline b = _pendingModBaselines[i];
+                    OnGameMessage?.Invoke(b.Type, b.Message, b.Peer);
+                }
+                _pendingModBaselines.Clear();
+            }
+
             uint subId = _subscriptionId != 0u ? _subscriptionId : 1u;
             Send(new CatchUpAckMsg
             {
@@ -233,14 +395,34 @@ namespace SailwindCoop.Runtime
             PeerExt.Send(_serverPeer, msg, method);
         }
 
+        public bool SendAdminCommand(WorldAdminSubType subType, string arg = "", string adminToken = "")
+        {
+            if (!IsConnected)
+                return false;
+
+            string safeToken = (adminToken ?? "").Replace("\r", "").Replace("\n", "").Trim();
+            string body = "token:" + safeToken + "\n" + (arg ?? "");
+            byte[] payload = Encoding.UTF8.GetBytes(body);
+            if (payload.Length > BubbleWire.MaxEnvelopeBytes)
+                return false;
+
+            Send(new WorldAdminEnvelopeMsg
+            {
+                SubType = (ushort)subType,
+                Payload = payload,
+            }, DeliveryMethod.ReliableOrdered);
+            return true;
+        }
+
         public void Stop(string reason, bool failed = false)
         {
             if (_stopping) return;
             _stopping = true;
             try
             {
-                if (AllowSteamFriendJoin && SteamLink.Ready)
+                if (_publishedDedicatedServer && SteamLink.Ready)
                     SteamLink.PublishDedicatedServer("", 0, false);
+                _publishedDedicatedServer = false;
                 AllowSteamFriendJoin = false;
 
                 if (_net != null)
@@ -255,6 +437,22 @@ namespace SailwindCoop.Runtime
                     _net = null;
                 }
                 _serverPeer = null;
+
+                if (_tunnel != null)
+                {
+                    try { _tunnel.Stop(); } catch { }
+                    _tunnel = null;
+                }
+                if (_ownsSteamClientRelay)
+                {
+                    _ownsSteamClientRelay = false;
+                    _steamHostId = 0UL;
+                    try { SteamLink.CloseRelay(); } catch { }
+                }
+                else
+                {
+                    _steamHostId = 0UL;
+                }
 
                 Bootstrap.Reset();
                 Bubbles.Clear();
@@ -274,7 +472,11 @@ namespace SailwindCoop.Runtime
                 _subscriptionId = 0u;
                 _maxBarrierSeq = 0u;
                 _receivedBarrierSeqs.Clear();
+                _pendingModBaselines.Clear();
                 _worldSceneLoaded = false;
+                EffectiveModFeatures = ModFeatures.None;
+                ServerPublicEndpoint = "";
+                IsEconomyAuthority = false;
 
                 State = failed ? DedicatedClientState.Failed : DedicatedClientState.Idle;
             }
@@ -294,7 +496,8 @@ namespace SailwindCoop.Runtime
         private void EnsureIdentityLoaded()
         {
             if (_identity != null) return;
-            string path = Path.Combine(Paths.ConfigPath, "SailwindCoop", "coop_identity.key");
+            string baseDir = !string.IsNullOrWhiteSpace(Paths.ConfigPath) ? Paths.ConfigPath : Path.GetTempPath();
+            string path = Path.Combine(baseDir, "SailwindCoop", "coop_identity.key");
             _identity = IdentityCrypto.LoadOrCreateKeyFile(path);
             PlayerId = _identity.PlayerId;
         }
@@ -314,6 +517,7 @@ namespace SailwindCoop.Runtime
                 PlayerName = _playerName,
                 Avatar = _avatar,
                 IdentityPubKey = _identity.PublicKey,
+                Capabilities = GetLocalCapabilities(),
                 GameBuild = Application.version ?? "",
             }, DeliveryMethod.ReliableOrdered);
         }
@@ -386,6 +590,7 @@ namespace SailwindCoop.Runtime
                             AuthSignature = sig,
                             SteamTicketOpt = string.IsNullOrEmpty(_passcode) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(_passcode),
                             CachedTemplateSha256 = _sentCachedSha,
+                            Capabilities = GetLocalCapabilities(),
                             GameBuild = Application.version ?? "",
                         }, DeliveryMethod.ReliableOrdered);
                         break;
@@ -398,7 +603,17 @@ namespace SailwindCoop.Runtime
                     _clock?.OnReply(_helloSendLocalTick, ack.ServerTick);
                     ServerTick = _clock != null ? _clock.ServerTick : ack.ServerTick;
                     AllowSteamFriendJoin = (ack.ServerFlags & (uint)HelloExtServerFlags.AllowSteamFriendJoin) != 0u;
+                    EffectiveModFeatures = (ModFeatures)ack.EffectiveModFeatures;
+                    ServerPublicEndpoint = (ack.PublicEndpoint ?? "").Trim();
                     _lastKnownTemplateSha = ack.TemplateSha256 ?? "";
+
+                    try
+                    {
+                        CoopNet hostNet = CoopBehaviour.Instance?.Net;
+                        if (hostNet != null)
+                            hostNet.HostModFeatures = EffectiveModFeatures;
+                    }
+                    catch { }
 
                     Bootstrap.OnHelloExtAck(ack, Send, _sentCachedSha);
                     State = Bootstrap.TemplateReady ? DedicatedClientState.LoadingBootstrap : DedicatedClientState.FetchingTemplate;
@@ -409,8 +624,21 @@ namespace SailwindCoop.Runtime
                         ClientSendTick = _clock != null ? _clock.LocalTick : 0L,
                     }, DeliveryMethod.Unreliable);
 
-                    if (AllowSteamFriendJoin && SteamLink.Ready && !string.IsNullOrEmpty(Host) && Port > 0)
-                        SteamLink.PublishDedicatedServer(Host, Port, true);
+                    if (AllowSteamFriendJoin && !OverSteam && !SkipDiskStageForLocalHost && SteamLink.Ready)
+                    {
+                        string advHost = Host;
+                        int advPort = Port;
+                        if (TryParsePublicEndpoint(ServerPublicEndpoint, Port, out string pubHost, out int pubPort))
+                        {
+                            advHost = pubHost;
+                            advPort = pubPort;
+                        }
+                        if (!string.IsNullOrEmpty(advHost) && advPort > 0 && !IsLoopbackHost(advHost))
+                        {
+                            _publishedDedicatedServer = true;
+                            SteamLink.PublishDedicatedServer(advHost, advPort, true);
+                        }
+                    }
                     break;
 
                 case TemplateChunkMsg tChunk:
@@ -464,7 +692,7 @@ namespace SailwindCoop.Runtime
                         OnDisconnected?.Invoke(LastError);
                         break;
                     }
-                    if (Bootstrap.OnJoinBootstrapEnd(jbEnd, _coopSlot, Send))
+                    if (Bootstrap.OnJoinBootstrapEnd(jbEnd, _coopSlot, Send, SkipDiskStageForLocalHost))
                     {
                         Bubbles.RegisterBootstrapVessels(Bootstrap.LastBootstrap);
                         State = DedicatedClientState.WaitingCatchUp;
@@ -527,16 +755,142 @@ namespace SailwindCoop.Runtime
                     ServerTick = _clock != null ? _clock.ServerTick : tSync.ServerTick;
                     break;
 
+                case WorldAdminEnvelopeMsg adminReply:
+                    if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.EconomyAuthority)
+                    {
+                        IsEconomyAuthority = adminReply.Payload != null && adminReply.Payload.Length > 0 && adminReply.Payload[0] != 0;
+                        break;
+                    }
+                    string replyText = adminReply.Payload != null && adminReply.Payload.Length > 0
+                        ? Encoding.UTF8.GetString(adminReply.Payload)
+                        : "";
+                    LastAdminCommandResult = replyText;
+                    LastAdminResultVersion++;
+                    Plugin.Logger?.LogInfo("[Dedicated] Admin (" + (WorldAdminSubType)adminReply.SubType + "): " + replyText);
+                    OnAdminCommandResult?.Invoke(replyText);
+                    break;
+
                 case RejectMsg reject:
+                    LastRejectReason = reject.Reason;
                     LastError = string.IsNullOrEmpty(reject.Detail) ? "Rejected by dedicated server (" + reject.Reason + ")." : reject.Detail;
                     Stop("rejected:" + reject.Reason, failed: true);
                     OnDisconnected?.Invoke(LastError);
                     break;
 
                 default:
+                    if ((State == DedicatedClientState.LoadingBootstrap ||
+                         (State == DedicatedClientState.WaitingCatchUp && !_worldSceneLoaded)) &&
+                        ServerModCompatCoordinator.IsHandledMsgType(type))
+                    {
+                        if (_pendingModBaselines.Count < 4096)
+                        {
+                            _pendingModBaselines.Add(new PendingModBaseline
+                            {
+                                Type = type,
+                                Message = msg,
+                                Peer = peer,
+                            });
+                        }
+                        break;
+                    }
                     OnGameMessage?.Invoke(type, msg, peer);
                     break;
             }
+        }
+
+        private ModCapabilityEntry[] GetLocalCapabilities()
+        {
+            if (_cachedCapabilities == null)
+                _cachedCapabilities = CollectCapabilitiesWithRuntimeFlags();
+            return _cachedCapabilities;
+        }
+
+        private static ModCapabilityEntry[] CollectCapabilitiesWithRuntimeFlags()
+        {
+            return DedicatedModCapabilities.CollectLocalCapabilities(ParseModSyncExcludes(), ResolveLiveRuntimeFeatureFlags);
+        }
+
+        private static List<string> ParseModSyncExcludes()
+        {
+            var list = new List<string>();
+            try
+            {
+                string configured = Plugin.Cfg?.ModSyncExclude?.Value ?? "";
+                string[] parts = configured.Split(',', ';', ' ', '\t');
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    if (!string.IsNullOrWhiteSpace(parts[i]))
+                        list.Add(parts[i].Trim());
+                }
+            }
+            catch { }
+            return list;
+        }
+
+        private static uint ResolveLiveRuntimeFeatureFlags(string guid, uint baseFlags)
+        {
+            try
+            {
+                if (string.Equals(guid, EconomyOverhaulCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!EconomyOverhaulCompat.Present) return 0u;
+                    if (EconomyOverhaulCompat.TradeSalesOn)
+                        baseFlags |= (uint)ModFeatures.EconomyTradeSales;
+                    if (EconomyOverhaulCompat.MarketsOn)
+                        baseFlags |= (uint)ModFeatures.SharedMarkets;
+                }
+                else if (string.Equals(guid, BetterStovesCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return BetterStovesCompat.SyncEnabled ? (uint)BetterStovesCompat.Feature : 0u;
+                }
+                else if (string.Equals(guid, WorldContentCompat.BetterPortsGuid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return BetterPortsDockSync.Ready ? (uint)ModFeatures.BetterPorts : 0u;
+                }
+            }
+            catch { }
+            return baseFlags;
+        }
+
+        private static bool TryParsePublicEndpoint(string rawEndpoint, int fallbackPort, out string host, out int port)
+        {
+            host = "";
+            port = fallbackPort;
+            if (string.IsNullOrWhiteSpace(rawEndpoint)) return false;
+            string s = rawEndpoint.Trim();
+            if (s.StartsWith("[", StringComparison.Ordinal))
+            {
+                int close = s.IndexOf(']');
+                if (close <= 1) return false;
+                host = s.Substring(1, close - 1).Trim();
+                if (close + 1 < s.Length && s[close + 1] == ':')
+                {
+                    if (int.TryParse(s.Substring(close + 2).Trim(), out int p) && p > 0 && p <= 65535)
+                        port = p;
+                }
+                return !string.IsNullOrEmpty(host);
+            }
+            int colon = s.IndexOf(':');
+            if (colon > 0 && colon == s.LastIndexOf(':'))
+            {
+                host = s.Substring(0, colon).Trim();
+                if (int.TryParse(s.Substring(colon + 1).Trim(), out int p) && p > 0 && p <= 65535)
+                    port = p;
+                return !string.IsNullOrEmpty(host);
+            }
+            host = s;
+            return !string.IsNullOrEmpty(host);
+        }
+
+        private static bool IsLoopbackHost(string host)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                return false;
+            string trimmed = host.Trim();
+            if (string.Equals(trimmed, "localhost", StringComparison.OrdinalIgnoreCase))
+                return true;
+            return IPAddress.TryParse(trimmed, out IPAddress ip) &&
+                   (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any));
         }
 
         void INetEventListener.OnNetworkLatencyUpdate(NetPeer peer, int latency) { }

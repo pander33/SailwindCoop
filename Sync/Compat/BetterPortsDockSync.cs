@@ -60,23 +60,23 @@ namespace SailwindCoop.Sync
             {
                 if (!TryDock(out var dock, out var mask, out var left, out var right)) return;
                 bool localInDock = IsLocalInFortDock(dock);
-                if (Net.Role == Role.Host)
+                if (SessionGateway.IsP2PHost(Net))
                 {
                     bool closed = localInDock || _remoteInDock.Count > 0;
                     Apply(closed, mask, left, right);
                     if (_lastDock == dock && _appliedClosed == closed) return;
                     _lastDock = dock;
                     _appliedClosed = closed;
-                    Net.SendMod(new BetterPortsDockMsg { Closed = closed }, ModFeatures.BetterPorts,
+                    SessionGateway.SendMod(Net, new BetterPortsDockMsg { Closed = closed }, ModFeatures.BetterPorts,
                         DeliveryMethod.ReliableOrdered);
                     return;
                 }
-                if (Net.Role == Role.Client)
+                if (SessionGateway.IsP2PClientOrDedicated(Net))
                 {
-                    if ((Net.HostModFeatures & ModFeatures.BetterPorts) != 0 && _clientSentInDock != localInDock)
+                    if (SessionGateway.HasRemoteModFeature(Net, ModFeatures.BetterPorts) && _clientSentInDock != localInDock)
                     {
                         _clientSentInDock = localInDock;
-                        Net.SendMod(new BetterPortsDockMsg { Closed = localInDock }, ModFeatures.BetterPorts,
+                        SessionGateway.SendMod(Net, new BetterPortsDockMsg { Closed = localInDock }, ModFeatures.BetterPorts,
                             DeliveryMethod.ReliableOrdered);
                     }
                     if (localInDock || _remoteClosed.HasValue)
@@ -89,17 +89,17 @@ namespace SailwindCoop.Sync
         internal static void OnRemote(BetterPortsDockMsg state, NetPeer fromPeer)
         {
             if (!Ready || Net == null) return;
-            if (Net.Role == Role.Client)
+            if (SessionGateway.CanReceiveClientModState(Net))
             {
-                if ((Net.HostModFeatures & ModFeatures.BetterPorts) == 0) return;
+                if (!SessionGateway.HasRemoteModFeature(Net, ModFeatures.BetterPorts)) return;
                 _remoteClosed = state.Closed;
                 _nextCheck = 0f;
                 return;
             }
-            if (Net.Role == Role.Host)
+            if (SessionGateway.IsP2PHost(Net))
             {
-                if (fromPeer == null || (Net.FeaturesOf(fromPeer) & ModFeatures.BetterPorts) == 0) return;
-                uint actor = Net.PlayerNetIdForPeer(fromPeer);
+                if (fromPeer == null || !SessionGateway.HasPeerModFeature(Net, fromPeer, ModFeatures.BetterPorts)) return;
+                uint actor = SessionGateway.SenderNetId(Net, fromPeer);
                 if (actor == 0) return;
                 bool changed = state.Closed ? _remoteInDock.Add(actor) : _remoteInDock.Remove(actor);
                 if (changed) _nextCheck = 0f;
@@ -108,7 +108,7 @@ namespace SailwindCoop.Sync
 
         internal static void ResyncTo(NetPeer peer)
         {
-            if (!Ready || Net?.Role != Role.Host || (Net.FeaturesOf(peer) & ModFeatures.BetterPorts) == 0) return;
+            if (!Ready || !SessionGateway.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.BetterPorts)) return;
             try
             {
                 bool closed = TryDock(out var dock, out _, out _, out _)

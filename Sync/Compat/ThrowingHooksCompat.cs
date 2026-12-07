@@ -34,12 +34,18 @@ namespace SailwindCoop.Sync
 
         private sealed class Tether
         {
+            public NetPeer Peer;
             public ThrowingHookPullMsg State;
             public float ExpiresAt;
         }
 
-        private static readonly Dictionary<NetPeer, Tether> Tethers = new Dictionary<NetPeer, Tether>();
-        private static readonly List<NetPeer> Expired = new List<NetPeer>();
+        private static readonly Dictionary<uint, Tether> Tethers = new Dictionary<uint, Tether>();
+        private static readonly List<uint> Expired = new List<uint>();
+
+        internal static void ClearRemoteActor(uint netId)
+        {
+            if (netId != 0) Tethers.Remove(netId);
+        }
 
         internal static void Init(Harmony harmony)
         {
@@ -93,7 +99,7 @@ namespace SailwindCoop.Sync
                 if (!items.TryFindThrowingHookTarget(__0, out int id, out _)) return;
                 if (items.IsClientSession && __result == "esta fijo")
                     __result = null; // a loose puppet is kinematic here, but the host's body can move
-                if (items.IsHostSession && __result == null && HasForeignTether(id, null))
+                if (items.IsHostSession && __result == null && HasForeignTether(id, 0u))
                     __result = "ya tiene una cuerda";
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }
@@ -131,9 +137,9 @@ namespace SailwindCoop.Sync
         internal static void Tick()
         {
             var net = CoopBehaviour.Instance?.Net;
-            if (!Ready || net?.State != LinkState.Connected || !GameState.playing || GameState.currentlyLoading) return;
+            if (!Ready || !SessionGateway.IsConnected(net) || !GameState.playing || GameState.currentlyLoading) return;
             _observedSession = true;
-            if (net.Role != Role.Client || (net.HostModFeatures & ModFeatures.ThrowingHooks) == 0) return;
+            if (!SessionGateway.IsBubbleMember(net) || !SessionGateway.HasRemoteModFeature(net, ModFeatures.ThrowingHooks)) return;
             float now = Time.unscaledTime;
             if (now < _nextSend) return;
             _nextSend = now + SendInterval;
@@ -152,7 +158,7 @@ namespace SailwindCoop.Sync
                 if (_sentTarget != id) ReleaseSent(net);
                 var localHand = (Vector3)_handPoint.Invoke(null, new object[] { camera.transform });
                 float ropeLength = Mathf.Max(0f, (float)_ropeLength.GetValue(instance));
-                net.Broadcast(new ThrowingHookPullMsg
+                SessionGateway.Send(net, new ThrowingHookPullMsg
                 {
                     Kind = ThrowingHookPullKind.Update, InstanceId = id, PrefabIndex = prefab,
                     HandReal = CoordSpace.LocalToReal(localHand), RopeLength = ropeLength,
@@ -166,7 +172,7 @@ namespace SailwindCoop.Sync
         private static void ReleaseSent(CoopNet net)
         {
             if (_sentTarget == 0) return;
-            net.Broadcast(ReleaseMessage(_sentTarget, _sentPrefab), DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(net, ReleaseMessage(_sentTarget, _sentPrefab), DeliveryMethod.ReliableOrdered);
             _sentTarget = 0;
             _sentPrefab = 0;
         }
@@ -175,10 +181,10 @@ namespace SailwindCoop.Sync
         {
             var items = ItemSync.Instance;
             var net = CoopBehaviour.Instance?.Net;
-            if (!Ready || net?.State != LinkState.Connected || peer == null || items == null || message == null) return;
+            if (!Ready || !SessionGateway.IsConnected(net) || items == null || message == null) return;
             try
             {
-                if (net.Role == Role.Client)
+                if (SessionGateway.IsBubbleMember(net))
                 {
                     if (message.Kind != ThrowingHookPullKind.Release || message.InstanceId != _sentTarget ||
                         message.PrefabIndex != _sentPrefab) return;
@@ -189,29 +195,31 @@ namespace SailwindCoop.Sync
                     _sentPrefab = 0;
                     return;
                 }
-                if (net.Role != Role.Host || net.PlayerNetIdForPeer(peer) == 0 ||
-                    (net.FeaturesOf(peer) & ModFeatures.ThrowingHooks) == 0) return;
-                Tethers.TryGetValue(peer, out var current);
+                uint actor = SessionGateway.SenderNetId(net, peer);
+                if (!SessionGateway.IsHostOrBubbleLeader(net) || actor == 0 ||
+                    !SessionGateway.HasPeerModFeature(net, peer, ModFeatures.ThrowingHooks)) return;
+                Tethers.TryGetValue(actor, out var current);
                 bool same = current?.State.InstanceId == message.InstanceId && current.State.PrefabIndex == message.PrefabIndex;
                 if (message.Kind == ThrowingHookPullKind.Release)
                 {
-                    if (same) Tethers.Remove(peer);
+                    if (same) Tethers.Remove(actor);
                     return;
                 }
                 var target = items.FindByInstanceId(message.InstanceId);
                 if (target == null) return; // the harpooned fish or a streamed object can still be registering
                 if (!items.TryFindThrowingHookTarget(target, out _, out int prefab, allowAboard: same) || prefab != message.PrefabIndex)
                 {
-                    if (same) Tethers.Remove(peer);
-                    peer.Send(ReleaseMessage(message.InstanceId, message.PrefabIndex), DeliveryMethod.ReliableOrdered);
+                    if (same) Tethers.Remove(actor);
+                    SessionGateway.ReplyMod(net, peer, ReleaseMessage(message.InstanceId, message.PrefabIndex), DeliveryMethod.ReliableOrdered);
                     return;
                 }
-                if (ReadLatchedTarget(ReadInstance()) == target || HasForeignTether(message.InstanceId, peer))
+                if (ReadLatchedTarget(ReadInstance()) == target || HasForeignTether(message.InstanceId, actor))
                 {
-                    peer.Send(ReleaseMessage(message.InstanceId, message.PrefabIndex), DeliveryMethod.ReliableOrdered);
+                    SessionGateway.ReplyMod(net, peer, ReleaseMessage(message.InstanceId, message.PrefabIndex), DeliveryMethod.ReliableOrdered);
                     return;
                 }
-                if (current == null) Tethers.Add(peer, current = new Tether());
+                if (current == null) Tethers.Add(actor, current = new Tether());
+                current.Peer = peer;
                 current.State = message;
                 current.ExpiresAt = Time.unscaledTime + LeaseSeconds;
             }
@@ -220,6 +228,7 @@ namespace SailwindCoop.Sync
 
         internal static void HostFixedUpdate()
         {
+            var net = CoopBehaviour.Instance?.Net;
             if (!Ready || Tethers.Count == 0 || !CoordSpace.Ready || ItemSync.Instance?.IsHostSession != true) return;
             try
             {
@@ -230,18 +239,20 @@ namespace SailwindCoop.Sync
                     var tether = entry.Value;
                     var state = tether.State;
                     var target = ItemSync.Instance.FindByInstanceId(state.InstanceId);
-                    if (now > tether.ExpiresAt || entry.Key.ConnectionState != ConnectionState.Connected ||
+                    bool peerGone = !SessionGateway.IsDedicatedPlaying &&
+                        (tether.Peer == null || tether.Peer.ConnectionState != ConnectionState.Connected);
+                    if (now > tether.ExpiresAt || peerGone ||
                         !ItemSync.Instance.TryFindThrowingHookTarget(target, out _, out int prefab, allowAboard: true) ||
                         prefab != state.PrefabIndex)
                     {
                         Expired.Add(entry.Key);
-                        if (entry.Key.ConnectionState == ConnectionState.Connected)
-                            entry.Key.Send(ReleaseMessage(state.InstanceId, state.PrefabIndex), DeliveryMethod.ReliableOrdered);
+                        if (!peerGone)
+                            SessionGateway.ReplyMod(net, tether.Peer, ReleaseMessage(state.InstanceId, state.PrefabIndex), DeliveryMethod.ReliableOrdered);
                         continue;
                     }
                     ApplyRope(target, CoordSpace.RealToLocal(state.HandReal), state.RopeLength);
                 }
-                foreach (var peer in Expired) Tethers.Remove(peer);
+                foreach (var actor in Expired) Tethers.Remove(actor);
             }
             catch (Exception error) { Warn("apply host tether", error); }
             finally { Expired.Clear(); }
@@ -266,6 +277,22 @@ namespace SailwindCoop.Sync
             ItemSync.Instance?.MarkHostMoving(target);
         }
 
+        internal static void OnAuthorityChanged()
+        {
+            Tethers.Clear();
+            Expired.Clear();
+            _sentTarget = 0;
+            _sentPrefab = 0;
+            _nextSend = 0f;
+            if (!Ready) return;
+            PatchGuard.Run(() =>
+            {
+                var instance = ReadInstance();
+                if (instance != null && ReadLatchedTarget(instance) != null)
+                    _release.Invoke(instance, new object[] { "authority changed" });
+            }, Report);
+        }
+
         internal static void Reset()
         {
             Tethers.Clear();
@@ -287,10 +314,11 @@ namespace SailwindCoop.Sync
         private static ShipItem ReadLatchedTarget(object instance)
             => instance != null && _latchedPhase.Equals(_phase.GetValue(instance)) ? _target.GetValue(instance) as ShipItem : null;
 
-        private static bool HasForeignTether(int id, NetPeer except)
+        private static bool HasForeignTether(int id, uint exceptActor)
         {
             foreach (var entry in Tethers)
-                if (entry.Key != except && entry.Key.ConnectionState == ConnectionState.Connected &&
+                if (entry.Key != exceptActor &&
+                    (SessionGateway.IsDedicatedPlaying || (entry.Value.Peer != null && entry.Value.Peer.ConnectionState == ConnectionState.Connected)) &&
                     entry.Value.ExpiresAt >= Time.unscaledTime && entry.Value.State.InstanceId == id)
                     return true;
             return false;

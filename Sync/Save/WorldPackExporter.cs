@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.Serialization.Formatters.Binary;
+using SailwindCoop.Runtime;
 using SailwindCoop.WorldServer;
 
 namespace SailwindCoop.Sync
@@ -174,18 +176,98 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < replay.Count; i++)
                     econ.ApplyWalReplay(replay[i]);
 
-                Guid firstPlayer = Guid.Empty;
+                byte[] saveBytes = SynthesizeSaveBytesFromDatabase(db, cp.TemplateBytes, Guid.Empty);
+                WriteSaveBytes(outputSavePath, saveBytes, preserveBackup: false);
+            }
+        }
+
+        public static string ExportDatabaseToSave(
+            WorldDatabase db,
+            string targetSavePath = null,
+            byte[] templateBytes = null,
+            Guid playerId = default(Guid),
+            bool preserveBackup = false)
+        {
+            if (db == null)
+                throw new ArgumentNullException(nameof(db));
+
+            string resolvedPath = ResolveTargetSavePath(targetSavePath);
+            byte[] saveBytes = SynthesizeSaveBytesFromDatabase(db, templateBytes, playerId);
+            WriteSaveBytes(resolvedPath, saveBytes, preserveBackup);
+            return resolvedPath;
+        }
+
+        private static byte[] SynthesizeSaveBytesFromDatabase(WorldDatabase db, byte[] templateBytes, Guid targetPlayerId)
+        {
+            Guid player = targetPlayerId;
+            if (player == Guid.Empty || !db.Players.ContainsKey(player))
+            {
+                player = Guid.Empty;
                 foreach (Guid pid in db.Players.Keys)
                 {
-                    firstPlayer = pid;
+                    player = pid;
                     break;
                 }
-
-                byte[] bootstrapRaw = db.BuildJoinBootstrapRaw(firstPlayer, db.ServerTick);
-                JoinBootstrapData bootstrap = JoinBootstrapCodec.Decode(bootstrapRaw);
-                byte[] saveBytes = ClientBootstrapSynthesizer.SynthesizeSaveBytes(cp.TemplateBytes, bootstrap);
-                AtomicSaveFile.Write(outputSavePath, s => s.Write(saveBytes, 0, saveBytes.Length), preserveBackup: false);
             }
+
+            byte[] bootstrapRaw = db.BuildJoinBootstrapRaw(player, db.ServerTick, fullWorldExport: true);
+            JoinBootstrapData bootstrap = JoinBootstrapCodec.Decode(bootstrapRaw);
+            return ClientBootstrapSynthesizer.SynthesizeSaveBytes(templateBytes, bootstrap);
+        }
+
+        private static string ResolveTargetSavePath(string targetSavePath)
+        {
+            if (!string.IsNullOrWhiteSpace(targetSavePath))
+            {
+                string full = Path.GetFullPath(targetSavePath.Trim());
+                if (string.IsNullOrEmpty(Path.GetFileName(full)))
+                    throw new ArgumentException("Target save path must specify a file name.", nameof(targetSavePath));
+                return full;
+            }
+
+            string resolved = TryResolveActiveSlotSavePath();
+            if (string.IsNullOrWhiteSpace(resolved))
+                throw new InvalidOperationException("No target save path provided and no valid active save slot is available.");
+            return resolved;
+        }
+
+        private static string TryResolveActiveSlotSavePath()
+        {
+            try
+            {
+                return ResolveActiveSlotSavePathCore();
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static string ResolveActiveSlotSavePathCore()
+        {
+            if (string.IsNullOrEmpty(UnityEngine.Application.persistentDataPath))
+                return null;
+
+            int slot = SaveSlots.currentSlot;
+            if (slot < CoopSettingsLogic.MinSaveSlot || slot > CoopSettingsLogic.MaxVanillaSaveSlot)
+                return null;
+
+            return SaveSlots.GetSlotSavePath(slot);
+        }
+
+        private static void WriteSaveBytes(string outputSavePath, byte[] saveBytes, bool preserveBackup)
+        {
+            if (string.IsNullOrWhiteSpace(outputSavePath))
+                throw new ArgumentException("Output save path must not be empty.", nameof(outputSavePath));
+            if (saveBytes == null || saveBytes.Length == 0)
+                throw new InvalidDataException("Synthesized save bytes must not be empty.");
+
+            string dir = Path.GetDirectoryName(outputSavePath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
+            AtomicSaveFile.Write(outputSavePath, s => s.Write(saveBytes, 0, saveBytes.Length), preserveBackup: preserveBackup);
         }
 
         private static byte[] BuildNeutralTemplateBytes(byte[] rawSourceBytes, SaveContainer source)

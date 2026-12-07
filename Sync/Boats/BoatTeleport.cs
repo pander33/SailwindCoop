@@ -1,6 +1,7 @@
 using System;
 using System.Reflection;
 using SailwindCoop.Net;
+using SailwindCoop.Runtime;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
@@ -166,11 +167,21 @@ namespace SailwindCoop.Sync
             return _fCurrentBoat != null && _mToWalkCol != null && _mEmbark != null;
         }
 
-        /// <summary>The deck the player last stood on, else the host's boat, else the last owned one.
-        /// A boat the game has switched off for distance has no deck to stand on.</summary>
+        /// <summary>The deck the player last stood on, else the host/assigned/bubble boat, else the last owned one.
+        /// A boat outside the active bubble, a far-ghost proxy, or one switched off for distance has no simulated deck to stand on.</summary>
         private Transform PickBoat(out bool tooFar)
         {
             tooFar = false;
+            var coop = CoopBehaviour.Instance;
+            var auth = coop != null ? coop.Authority : null;
+            bool bubbleMode = auth != null && auth.HasBubbleAssignment;
+
+            if (coop != null && coop.IsDedicatedActive && !bubbleMode)
+                return null;
+
+            if (bubbleMode)
+                return PickBubbleBoat(coop, auth, ref tooFar);
+
             if (Usable(_deckBoat, ref tooFar)) return _deckBoat;
 
             if (_net.Role == Role.Client && _net.State == LinkState.Connected)
@@ -193,6 +204,133 @@ namespace SailwindCoop.Sync
             return null;
         }
 
+        private Transform PickBubbleBoat(CoopBehaviour coop, CoopSessionContext auth, ref bool tooFar)
+        {
+            if (IsEligibleBubbleBoat(coop, _deckBoat, isPersonalOrAssigned: true, ref tooFar))
+                return _deckBoat;
+
+            if (_players != null && IsEligibleBubbleBoat(coop, _players.LocalBoat, isPersonalOrAssigned: true, ref tooFar))
+                return _players.LocalBoat;
+
+            SpawnGrantMsg grant = coop.Dedicated != null ? coop.Dedicated.PendingSpawnGrant : null;
+            if (grant != null && grant.SupportKind == 1 && grant.BoatIndex < BoatLocator.NoBoat)
+            {
+                Transform assigned = ResolveBoatTransform(coop, grant.BoatIndex);
+                if (IsEligibleBubbleBoat(coop, assigned, isPersonalOrAssigned: true, ref tooFar))
+                    return assigned;
+            }
+
+            var ownedBoats = BoatLocator.FindBoats();
+            Transform owned = GameState.lastOwnedBoat;
+            if (owned != null)
+            {
+                for (int i = 0; i < ownedBoats.Count; i++)
+                {
+                    Transform boat = ownedBoats[i];
+                    if (boat != null && boat.IsChildOf(owned) &&
+                        IsEligibleBubbleBoat(coop, boat, isPersonalOrAssigned: true, ref tooFar))
+                        return boat;
+                }
+            }
+
+            for (int i = 0; i < ownedBoats.Count; i++)
+            {
+                Transform boat = ownedBoats[i];
+                ushort idx = BoatLocator.IndexOf(boat);
+                if (idx != BoatLocator.NoBoat && SessionGateway.SimulatesBoat(_net, idx) &&
+                    IsEligibleBubbleBoat(coop, boat, isPersonalOrAssigned: true, ref tooFar))
+                    return boat;
+            }
+            for (int i = 0; i < ownedBoats.Count; i++)
+            {
+                if (IsEligibleBubbleBoat(coop, ownedBoats[i], isPersonalOrAssigned: true, ref tooFar))
+                    return ownedBoats[i];
+            }
+
+            if (!auth.IsBubbleLeader && auth.LeaderNetId != 0u && _players != null)
+            {
+                int leaderBoatIdx = _players.GetLastBoatIndex(auth.LeaderNetId);
+                if (leaderBoatIdx >= 0 && leaderBoatIdx < BoatLocator.NoBoat)
+                {
+                    Transform leaderBoat = ResolveBoatTransform(coop, (ushort)leaderBoatIdx);
+                    if (IsEligibleBubbleBoat(coop, leaderBoat, isPersonalOrAssigned: false, ref tooFar))
+                        return leaderBoat;
+                }
+            }
+
+            var allBoats = BoatLocator.FindAllBoats();
+            for (int i = 0; i < allBoats.Count; i++)
+            {
+                Transform boat = allBoats[i];
+                ushort idx = BoatLocator.IndexOf(boat);
+                if (idx != BoatLocator.NoBoat && SessionGateway.SimulatesBoat(_net, idx) &&
+                    IsEligibleBubbleBoat(coop, boat, isPersonalOrAssigned: false, ref tooFar))
+                    return boat;
+            }
+            for (int i = 0; i < allBoats.Count; i++)
+            {
+                if (IsEligibleBubbleBoat(coop, allBoats[i], isPersonalOrAssigned: false, ref tooFar))
+                    return allBoats[i];
+            }
+            return null;
+        }
+
+        private static Transform ResolveBoatTransform(CoopBehaviour coop, ushort boatIndex)
+        {
+            if (boatIndex == BoatLocator.NoBoat) return null;
+            if (coop != null && coop.Boats != null)
+            {
+                Transform tracked = coop.Boats.GetBoatByIndex(boatIndex);
+                if (tracked != null) return tracked;
+            }
+            return BoatLocator.FindByIndex(boatIndex);
+        }
+
+        private bool IsEligibleBubbleBoat(CoopBehaviour coop, Transform boat, bool isPersonalOrAssigned, ref bool tooFar)
+        {
+            if (boat == null) return false;
+            if (IsFarGhostProxy(coop, boat))
+            {
+                tooFar = true;
+                return false;
+            }
+
+            ushort idx = BoatLocator.IndexOf(boat);
+            if (idx == BoatLocator.NoBoat) return false;
+
+            bool inBubble = SessionGateway.SimulatesBoat(_net, idx) || SessionGateway.DrivesRemoteBoat(_net, idx);
+            if (!inBubble)
+            {
+                if (isPersonalOrAssigned) tooFar = true;
+                return false;
+            }
+
+            if (!boat.gameObject.activeInHierarchy)
+            {
+                tooFar = true;
+                return false;
+            }
+
+            Transform walk = WalkCopy(boat);
+            if (walk == null || !walk.gameObject.activeInHierarchy)
+            {
+                tooFar = true;
+                return false;
+            }
+            return true;
+        }
+
+        private static bool IsFarGhostProxy(CoopBehaviour coop, Transform boat)
+        {
+            FarBoatRenderer farBoats = coop != null && coop.Dedicated != null ? coop.Dedicated.FarBoats : null;
+            if (farBoats == null || boat == null) return false;
+            for (Transform t = boat; t != null; t = t.parent)
+            {
+                if (farBoats.DrivesBody(t)) return true;
+            }
+            return false;
+        }
+
         private static bool Usable(Transform boat, ref bool tooFar)
         {
             if (boat == null) return false;
@@ -210,8 +348,9 @@ namespace SailwindCoop.Sync
 
         private bool PickSpot(Transform hull, Transform walk, CharacterController cc, out Vector3 pos, out string spot)
         {
+            pos = Vector3.zero;
             if (_deckBoat == hull) { pos = _deckPos; spot = "where you last stood"; return true; }
-            if (_players.TryGetCrewDeckPos(hull, out pos)) { spot = "next to the crew"; return true; }
+            if (_players != null && _players.TryGetCrewDeckPos(hull, out pos)) { spot = "next to the crew"; return true; }
 
             // Nobody has stood here in this session: drop a ray through the middle of the walk copy
             // and take the lowest floor, so a boom or a cabin roof above it is not chosen.

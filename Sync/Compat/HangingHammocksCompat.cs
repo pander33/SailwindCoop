@@ -193,7 +193,7 @@ namespace SailwindCoop.Sync
         internal bool HammockPoseReady(ShipItem item)
         {
             if (!_byItem.TryGetValue(item, out var entry) || entry.HolderNetId != 0) return false;
-            return _net.Role == Role.Host || (entry.PuppetApplied && entry.RemotePose != null &&
+            return SessionGateway.IsBubbleLeader(_net) || (entry.PuppetApplied && entry.RemotePose != null &&
                 (entry.RemotePose.Frame != CoordFrame.Boat || BoatLocator.FindByIndex(entry.RemotePose.BoatIndex) != null));
         }
 

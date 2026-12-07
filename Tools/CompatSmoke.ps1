@@ -67,13 +67,29 @@ namespace SailwindCoop.Net {
  public class BoatStateMsg { public ushort BoatIndex; public uint NetId; public long Tick; public Vector3 RealPos,RealVel; public Quaternion Rot; }
 }
 namespace SailwindCoop.Sync {
+ public static class SessionGateway {
+  public static bool IsDedicatedPlaying => false;
+  public static bool IsDedicatedCatchingUp => false;
+  public static bool IsConnected(CoopNet net) => net != null && net.State == LinkState.Connected;
+  public static bool IsP2PHost(CoopNet net) => IsConnected(net) && net.Role == Role.Host;
+  public static bool IsEconomyAuthority(CoopNet net) => IsConnected(net) && net.Role == Role.Host;
+  public static bool IsBubbleLeader(CoopNet net) => IsConnected(net) && net.Role == Role.Host;
+  public static bool IsP2PClientOrDedicated(CoopNet net) => IsConnected(net) && net.Role == Role.Client;
+  public static bool CanReceiveClientModState(CoopNet net) => IsConnected(net) && net.Role == Role.Client;
+  public static bool HasRemoteModFeature(CoopNet net, ModFeatures f) => IsConnected(net) && f != ModFeatures.None && (net.HostModFeatures & f) == f;
+  public static bool HasPeerModFeature(CoopNet net, NetPeer p, ModFeatures f) => IsConnected(net) && p != null && f != ModFeatures.None && (net.FeaturesOf(p) & f) == f;
+  public static bool HasAnyModPeer(CoopNet net, ModFeatures f) => IsConnected(net) && net.ReadyClientIds(f).Length > 0;
+  public static uint SenderNetId(CoopNet net, NetPeer p) => net != null ? net.PlayerNetIdForPeer(p) : 0u;
+  public static void Send(CoopNet net, object m, DeliveryMethod d) => net?.Broadcast(m, d);
+  public static void SendMod(CoopNet net, object m, ModFeatures req, DeliveryMethod d) => net?.SendMod(m, req, d);
+ }
  public static class BoatLocator { public static Transform Boat; public static bool IndicesAuthoritative=true;
  public static Transform FindByIndex(ushort id,out bool unowned){unowned=Boat?.Purchase?.Save?.extraSetting==false;return Boat;} public static int SceneIndexOf(ushort id)=>id; }
  public sealed partial class BoatSync {
  private const float IdlePosEpsilon=0.02f, IdleRotEpsilonDeg=0.15f;
  private CoopNet _net;private HashSet<ushort> _warnedUnknown=new HashSet<ushort>();
  private Dictionary<ushort,ClientBoat> _clientBoats=new Dictionary<ushort,ClientBoat>();
- public BoatSync(CoopNet net){_net=net;} private bool InWorld()=>true;public int Tracked=>_clientBoats.Count;
+ public BoatSync(CoopNet net){_net=net;} private bool ShouldSlaveBoat(ushort id)=>_net.Role==Role.Client; private bool InWorld()=>true;public int Tracked=>_clientBoats.Count;
  public class PoseSpy { public void Observe(long a,double b,double c){} public void ObserveIdle(long a,double b,double c){} public void Push(long a,Vector3 b,Quaternion c,Vector3 d){} }
  public class ClientBoat { public Transform Boat;public PoseSpy Playback=new PoseSpy(),Net=new PoseSpy();public Vector3 LastRecvPos;public Quaternion LastRecvRot;public long LastRecvTick;public bool HaveRecvPose; }
  private ClientBoat EnsureClientBoat(ushort id,uint netId,Transform boat){ClientBoat c;if(!_clientBoats.TryGetValue(id,out c))_clientBoats[id]=c=new ClientBoat{Boat=boat};return c;}

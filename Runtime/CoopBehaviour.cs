@@ -67,6 +67,9 @@ namespace SailwindCoop.Runtime
         /// <summary>Dedicated WorldServer client session (Protocol 200+).</summary>
         public DedicatedClientSession Dedicated { get; private set; }
 
+        /// <summary>In-process multi-ship bubble WorldServer host.</summary>
+        public EmbeddedHostController EmbeddedHost { get; private set; }
+
         private WorldPauseReason WorldPauseReasons => Net.Role == Role.Host ? Pause.Reasons : HostPause.Reasons;
         internal bool ManualWorldPaused => (WorldPauseReasons & WorldPauseReason.Manual) != 0;
         internal bool CanUseWorldPause => GameState.playing && !GameState.currentlyLoading &&
@@ -177,6 +180,11 @@ namespace SailwindCoop.Runtime
         public bool MenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText;
         internal bool IsDedicatedActive => Dedicated != null && Dedicated.IsActive;
         internal bool IsDedicatedPlaying => Dedicated != null && Dedicated.State == DedicatedClientState.Playing;
+        internal bool IsBubbleHosting => EmbeddedHost != null && EmbeddedHost.IsRunning;
+        internal bool IsInOwnHostedBubbleWorld => IsBubbleHosting && _bubbleStayInOwnWorld;
+        internal int BubbleHostPort => EmbeddedHost != null ? EmbeddedHost.BoundPort : 0;
+        internal string BubbleHostSummary => EmbeddedHost != null ? EmbeddedHost.SummaryText : "";
+        internal string LastDedicatedAdminReply => Dedicated != null ? (Dedicated.LastAdminCommandResult ?? "") : "";
         internal bool IsMultiplayerConnected => (Net != null && Net.State == LinkState.Connected) || IsDedicatedPlaying;
         internal bool PlayingCoop => (Net?.State == LinkState.Connected || IsDedicatedPlaying) && GameState.playing && !GameState.currentlyLoading;
         internal bool WorldGameplayPaused => PlayingCoop && (Pause?.Active == true || HostPause?.Frozen == true);
@@ -361,6 +369,7 @@ namespace SailwindCoop.Runtime
             Pause = new JoinPause();
             HostPause = new HostPauseSync(Net);
             Pause.Changed += () => Net.Broadcast(CaptureWorldPause(), LiteNetLib.DeliveryMethod.ReliableOrdered);
+            EmbeddedHost = new EmbeddedHostController();
             Dedicated = new DedicatedClientSession(Authority, Boats, CrestWater, Net.Clock)
             {
                 OnGameMessage = DispatchDedicatedMessage,
@@ -380,9 +389,18 @@ namespace SailwindCoop.Runtime
                 Wallet?.ClearRemoteActor(netId);
                 BoatAuthority.Instance?.ClearActor(netId);
                 CrewMusic.ClearRemoteActor(netId);
+                ThrowingHooksCompat.ClearRemoteActor(netId);
                 Charts?.RemoveActor(netId);
             };
-            Dedicated.Bubbles.OnLeaderChanged = isLeader => Items?.OnBubbleAuthorityChanged(isLeader);
+            Dedicated.Bubbles.OnLeaderChanged = isLeader =>
+            {
+                Items?.OnBubbleAuthorityChanged(isLeader);
+                ThrowingHooksCompat.OnAuthorityChanged();
+                ClimateCompat.OnAuthorityChanged();
+                SailDamageCompat.OnAuthorityChanged();
+                RandomEncountersCompat.OnAuthorityChanged();
+                SeaLifeCompat.OnAuthorityChanged();
+            };
             Dedicated.Bubbles.OnLeaderNetIdChanged = _ =>
             {
                 if (!Authority.IsBubbleLeader)
@@ -830,6 +848,7 @@ namespace SailwindCoop.Runtime
                     try
                     {
                         Net.PollEvents();
+                        EmbeddedHost?.TickRealtime();
                         Dedicated?.PollAndTick(Time.unscaledDeltaTime);
                     }
                     finally { Items.EndReceiveBatch(); }
@@ -1043,6 +1062,7 @@ namespace SailwindCoop.Runtime
             AvatarCatalog.FlushPending();
             _avatarUI?.Dispose();
             TeardownSession("destroy", saveClientProfile: true);
+            EmbeddedHost?.Dispose();
             Voice?.Dispose();
             GameMenuPause.Reset();
             LanSearch.Stop();
@@ -1054,11 +1074,13 @@ namespace SailwindCoop.Runtime
         private void OnApplicationQuit()
         {
             AvatarCatalog.FlushPending();
-            SaveClientProfileBeforeStop("quit");
+            if (!IsInOwnHostedBubbleWorld)
+                SaveClientProfileBeforeStop("quit");
             SaveProfileAfterSession("quit");
             Voice?.Dispose();
             LanSearch.Stop();
             Dedicated?.Stop("quit", failed: false);
+            EmbeddedHost?.Dispose();
             Net?.Stop();
             SteamLink.Shutdown();
         }

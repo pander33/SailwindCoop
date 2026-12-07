@@ -65,6 +65,8 @@ internal static class Program
             Test("Block 1 gameplay sync parity: BubbleLeader requests, dual-role ControlEvent/PumpStroke, bubble broadcasts, WalletDelta/MoneyTransfer WAL, and Dice Place/Start/Leave", () => TestGameplaySyncParity(tempRoot));
             Test("Review Cycle 1 hardening: leader self-echo guard, dual-role ItemRequest, bubble AvatarChange sync, PauseState broadcast, LiarDice pot winner & all-Ready auto-start, and checkpoint revision continuity", () => TestReviewCycle1Hardening(tempRoot));
             Test("Review Cycles 2-3 hardening: FarBoatState horizon relay, Dice Presence/Paused Remove refund, displaced baseline revision, bubble merge dice baseline, and owner reconnect recovery", () => TestReviewCycle2And3Hardening(tempRoot));
+            Test("Blocks 1-4 compat sidecars, pinning/required mods, WorldAdmin token auth, and LAN beacon reply", () => TestBlocks1To4ModSidecarsLanAndAdmin(tempRoot));
+            Test("Cycle 1 hardening: ModCapabilityMap clamping, PublicEndpoint, SharedWallet default, ThrowHook/Postal/SailDmg/GameplayNotice unicast, EconomyAuthority failover, and FullWorldExport", () => TestCycle1HardeningAndCompatSecurity(tempRoot));
         }
         finally
         {
@@ -473,6 +475,9 @@ internal static class Program
         public readonly List<BeltStateMsg> ReceivedBelts = new List<BeltStateMsg>();
         public readonly List<MarketSnapshotMsg> ReceivedMarkets = new List<MarketSnapshotMsg>();
         public readonly List<OperationReceiptMsg> ReceivedReceipts = new List<OperationReceiptMsg>();
+        public readonly List<INetMessage> ReceivedAll = new List<INetMessage>();
+        public readonly List<string> ReceivedAdminReplies = new List<string>();
+        public ModCapabilityEntry[] PendingCapabilities = Array.Empty<ModCapabilityEntry>();
 
         public TestUdpClient()
         {
@@ -491,12 +496,13 @@ internal static class Program
             Peer = Net.Connect("127.0.0.1", port, LiteNetLibWorldTransport.ConnectionKey);
         }
 
-        public void SendHello(string worldId, string name, string cachedSha, bool autoCacheBypass = true)
+        public void SendHello(string worldId, string name, string cachedSha, bool autoCacheBypass = true, ModCapabilityEntry[] capabilities = null)
         {
             PendingWorldId = worldId ?? "";
             PendingName = name ?? "";
             PendingCachedSha = cachedSha ?? "";
             AutoSendCacheBypass = autoCacheBypass && !string.IsNullOrEmpty(cachedSha);
+            PendingCapabilities = capabilities ?? Array.Empty<ModCapabilityEntry>();
             Send(new HelloExtMsg
             {
                 ProtocolVersion = Protocol.Version,
@@ -504,6 +510,7 @@ internal static class Program
                 WorldId = PendingWorldId,
                 PlayerName = PendingName,
                 IdentityPubKey = Identity.PublicKey,
+                Capabilities = PendingCapabilities,
                 GameBuild = "1.0-beta",
             });
         }
@@ -527,6 +534,7 @@ internal static class Program
                 MsgType type = Protocol.PeekType(reader);
                 ReceivedTypes.Add(type);
                 INetMessage msg = Protocol.ReadBody(type, reader);
+                if (msg != null) ReceivedAll.Add(msg);
                 if (msg is HelloExtAckMsg ack)
                 {
                     if (ack.Mode == 0 && AutoCompleteChallenge)
@@ -542,6 +550,7 @@ internal static class Program
                             IdentityPubKey = Identity.PublicKey,
                             AuthSignature = sig,
                             CachedTemplateSha256 = PendingCachedSha,
+                            Capabilities = PendingCapabilities ?? Array.Empty<ModCapabilityEntry>(),
                             GameBuild = "1.0-beta",
                         });
                     }
@@ -564,6 +573,8 @@ internal static class Program
                 else if (msg is BeltStateMsg bm) ReceivedBelts.Add(bm);
                 else if (msg is MarketSnapshotMsg ms) ReceivedMarkets.Add(ms);
                 else if (msg is OperationReceiptMsg or) ReceivedReceipts.Add(or);
+                else if (msg is WorldAdminEnvelopeMsg adminEnv && adminEnv.SubType == (ushort)WorldAdminSubType.CommandResult)
+                    ReceivedAdminReplies.Add(Encoding.UTF8.GetString(adminEnv.Payload ?? Array.Empty<byte>()));
                 else if (msg is RejectMsg rj) LastRejectReason = rj.Reason;
             }
             finally { reader.Recycle(); }
@@ -2264,6 +2275,566 @@ internal static class Program
             var reowned = cap.Sent.LastOrDefault(p => p.SessionId == 53u && p.Msg is DiceStateMsg ds && ds.TableId == tid3).Msg as DiceStateMsg;
             Assert(reowned != null && reowned.OwnerNetId == newNetA,
                 "Expected reconnected owner A to receive tid3 DiceStateMsg with updated OwnerNetId=" + newNetA);
+        }
+    }
+
+    private sealed class LanQueryProbe : INetEventListener, IDisposable
+    {
+        public readonly NetManager Net;
+        public LanHost Reply;
+
+        public LanQueryProbe()
+        {
+            Net = new NetManager(this) { UnconnectedMessagesEnabled = true, AutoRecycle = false };
+        }
+
+        public bool Start() => Net.Start();
+        public void SendQuery(int port)
+        {
+            var w = new NetDataWriter();
+            LanBeacon.WriteQuery(w);
+            Net.SendUnconnectedMessage(w, new IPEndPoint(IPAddress.Loopback, port));
+        }
+
+        void INetEventListener.OnNetworkReceiveUnconnected(IPEndPoint remoteEndPoint, NetPacketReader reader, UnconnectedMessageType messageType)
+        {
+            try
+            {
+                if (LanBeacon.TryReadReply(reader, out LanHost host))
+                    Reply = host;
+            }
+            finally { reader.Recycle(); }
+        }
+
+        void INetEventListener.OnPeerConnected(NetPeer peer) { }
+        void INetEventListener.OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo) { }
+        void INetEventListener.OnNetworkError(IPEndPoint endPoint, SocketError socketError) { }
+        void INetEventListener.OnNetworkReceive(NetPeer peer, NetPacketReader reader, byte channelNumber, DeliveryMethod deliveryMethod) => reader.Recycle();
+        void INetEventListener.OnNetworkLatencyUpdate(NetPeer peer, int latency) { }
+        void INetEventListener.OnConnectionRequest(ConnectionRequest request) => request.Reject();
+        public void Dispose() { if (Net.IsRunning) Net.Stop(); }
+    }
+
+    private static void TestBlocks1To4ModSidecarsLanAndAdmin(string tempRoot)
+    {
+        // 1. ServerConfig JSON round-trip for RequiredModGuids & PinFirstClientMods
+        var cfgModel = new ServerConfig
+        {
+            WorldId = "compat-world",
+            WorldName = "CompatTest",
+            Port = 0,
+            AdminToken = "secret-admin-42",
+            PinFirstClientMods = true,
+            RequiredModGuids = new List<string> { "com.nandbrew.boatcolors@1.0.0", "com.raddude.hookshangmore" },
+        };
+        ServerConfig parsedCfg = ServerConfig.FromJson(cfgModel.ToJson());
+        Assert(parsedCfg.PinFirstClientMods, "Expected PinFirstClientMods=true after JSON round-trip");
+        Assert(parsedCfg.RequiredModGuids.Count == 2 &&
+               parsedCfg.RequiredModGuids[0] == "com.nandbrew.boatcolors@1.0.0" &&
+               parsedCfg.RequiredModGuids[1] == "com.raddude.hookshangmore",
+            "Expected RequiredModGuids round-trip");
+
+        ModCapabilityEntry[] fullCaps = new[]
+        {
+            new ModCapabilityEntry { Guid = "com.nandbrew.boatcolors", Version = "1.0.0", FeatureFlags = (uint)ModFeatures.BoatColors },
+            new ModCapabilityEntry { Guid = "fluffyjesus.sailwind.sailemblems", Version = "1.2.0", FeatureFlags = (uint)ModFeatures.SailCustomization },
+            new ModCapabilityEntry { Guid = "com.vikingdmike.adornosmod", Version = "1.0.0", FeatureFlags = (uint)ModFeatures.SailorsKeepsakes },
+            new ModCapabilityEntry { Guid = "com.raddude.hookshangmore", Version = "2.0.0", FeatureFlags = (uint)ModFeatures.HooksHangMore },
+            new ModCapabilityEntry { Guid = "DogEggz.EconomyOverhaul", Version = "1.1.0", FeatureFlags = (uint)ModFeatures.EconomyOverhaul },
+        };
+        ModCapabilityEntry[] mismatchCaps = new[]
+        {
+            new ModCapabilityEntry { Guid = "com.nandbrew.boatcolors", Version = "1.0.0", FeatureFlags = (uint)ModFeatures.BoatColors },
+        };
+
+        string worldDir = Path.Combine(tempRoot, "compat-sidecars-world");
+        using (var t1 = new LiteNetLibWorldTransport(10, 10000))
+        {
+            t1.LanHostProvider = () => new LanHost
+            {
+                SessionId = 999UL,
+                ProtocolVersion = Protocol.Version,
+                ModVersion = "test",
+                HostName = "EmbeddedBubble",
+                Players = 1,
+                MaxPlayers = 8,
+                Accepting = true,
+                Port = t1.BoundPort,
+            };
+            Assert(t1.Start("127.0.0.1", 0, 16), "t1 bind failed");
+            int port1 = t1.BoundPort;
+
+            using (var host1 = new WorldServerHost(worldDir, t1, ServerConfig.FromJson(cfgModel.ToJson())))
+            using (var cBad = new TestUdpClient())
+            using (var c1 = new TestUdpClient())
+            using (var c2 = new TestUdpClient())
+            using (var probe = new LanQueryProbe())
+            {
+                // Verify LAN Beacon responder on LiteNetLibWorldTransport
+                Assert(probe.Start(), "LAN query probe failed to start");
+                probe.SendQuery(port1);
+                var swLan = Stopwatch.StartNew();
+                while (probe.Reply == null && swLan.ElapsedMilliseconds < 2000)
+                {
+                    host1.Tick(host1.ClockMs);
+                    probe.Net.PollEvents();
+                    Thread.Sleep(10);
+                }
+                Assert(probe.Reply != null && probe.Reply.HostName == "EmbeddedBubble" && probe.Reply.ProtocolVersion == Protocol.Version,
+                    "Expected valid LAN beacon reply from LiteNetLibWorldTransport");
+
+                // RequiredModGuids rejects peer missing required mod
+                cBad.Connect(port1, cfgModel.WorldId, "MissingReq");
+                PumpUntil(() => cBad.Peer != null && cBad.Peer.ConnectionState == ConnectionState.Connected, 3000, host1, cBad, c1, c2);
+                cBad.SendHello(cfgModel.WorldId, "MissingReq", host1.Checkpoints.TemplateSha256, capabilities: mismatchCaps);
+                PumpUntil(() => cBad.WasDisconnected, 3000, host1, cBad, c1, c2);
+                Assert(cBad.AssignedNetId == 0u, "Peer missing required mod must not receive AssignedNetId");
+
+                // Client 1 pins capabilities
+                c1.Connect(port1, cfgModel.WorldId, "ModHost");
+                PumpUntil(() => c1.Peer != null && c1.Peer.ConnectionState == ConnectionState.Connected, 3000, host1, c1, c2, c1);
+                c1.SendHello(cfgModel.WorldId, "ModHost", host1.Checkpoints.TemplateSha256, capabilities: fullCaps);
+                PumpUntil(() => c1.BootstrapEnds == 1, 5000, host1, c1, c2, c1);
+                c1.Send(new ClientBootstrapReadyMsg { SessionId = 1, AppliedBaselineTick = c1.BaselineTick, SceneLoadOk = true });
+                PumpUntil(() => c1.SpawnGrants == 1 && c1.CatchUpBarriers == 3, 5000, host1, c1, c2, c1);
+                c1.Send(new CatchUpAckMsg { SubscriptionId = c1.SubscriptionId, LastSeq = 3 });
+                PumpUntil(() => host1.PlayingCount == 1, 5000, host1, c1, c2, c1);
+                Assert(host1.ModCompat.TryGetPinnedCapabilities(out var pinned) && pinned.Length == 5,
+                    "Expected PinFirstClientMods to capture all 5 capabilities");
+
+                // Client 2 with matching capabilities joins cleanly
+                c2.Connect(port1, cfgModel.WorldId, "ModJoiner");
+                PumpUntil(() => c2.Peer != null && c2.Peer.ConnectionState == ConnectionState.Connected, 3000, host1, c1, c2, c1);
+                c2.SendHello(cfgModel.WorldId, "ModJoiner", host1.Checkpoints.TemplateSha256, capabilities: fullCaps);
+                PumpUntil(() => c2.BootstrapEnds == 1, 5000, host1, c1, c2, c2);
+                c2.Send(new ClientBootstrapReadyMsg { SessionId = 2, AppliedBaselineTick = c2.BaselineTick, SceneLoadOk = true });
+                PumpUntil(() => c2.SpawnGrants == 1 && c2.CatchUpBarriers == 3, 5000, host1, c1, c2, c2);
+                c2.Send(new CatchUpAckMsg { SubscriptionId = c2.SubscriptionId, LastSeq = 3 });
+                PumpUntil(() => host1.PlayingCount == 2, 5000, host1, c1, c2, c2);
+
+                // Client 1 sends compat mod state updates -> replicated to c2 & stored in sidecars
+                c1.Send(new BoatColorStateMsg { Key = "boat:1", R = 0.25f, G = 0.5f, B = 0.75f, A = 1f });
+                c1.Send(new SailPaintMsg { BaselineEnd = false, Key = "mast:0", Paint = "crimson_sun" });
+                c1.Send(new KeepsakeStateMsg { Kind = KeepsakeKind.RackAttach, HolderInstanceId = 55, ItemInstanceId = 66, Slot = 1, Flag = true });
+                c1.Send(new HookAttachmentMsg { Kind = HookAttachmentKind.Item, Attached = true, BoatIndex = 1, HookId = 77, HookPrefab = 88, ItemId = 99, ItemPrefab = 100 });
+                c1.Send(new FinancedCargoMsg { Enabled = true, InstanceIds = new[] { 42, 43 } });
+                c1.Send(new OfficeStateMsg { Data = new byte[] { 7, 8, 9, 10 } });
+
+                PumpUntil(() =>
+                    c2.ReceivedAll.OfType<BoatColorStateMsg>().Any(m => m.Key == "boat:1") &&
+                    c2.ReceivedAll.OfType<SailPaintMsg>().Any(m => !m.BaselineEnd && m.Key == "mast:0") &&
+                    c2.ReceivedAll.OfType<KeepsakeStateMsg>().Any(m => m.HolderInstanceId == 55) &&
+                    c2.ReceivedAll.OfType<HookAttachmentMsg>().Any(m => m.HookId == 77) &&
+                    c2.ReceivedAll.OfType<FinancedCargoMsg>().Any(m => m.Enabled && m.InstanceIds.Length == 2) &&
+                    c2.ReceivedAll.OfType<OfficeStateMsg>().Any(m => m.Data.Length == 4),
+                    5000, host1, c1, c2, c2);
+
+                // Verify remote WorldAdmin auth token gate over UDP
+                c1.ReceivedAdminReplies.Clear();
+                c1.Send(new WorldAdminEnvelopeMsg { SubType = (ushort)WorldAdminSubType.StatusQuery, Payload = Encoding.UTF8.GetBytes("badtoken") });
+                PumpUntil(() => c1.ReceivedAdminReplies.Count == 1, 3000, host1, c1, c2, c1);
+                Assert(c1.ReceivedAdminReplies[0].Contains("Unauthorized"), "Expected unauthenticated admin rejection: " + c1.ReceivedAdminReplies[0]);
+
+                c1.Send(new WorldAdminEnvelopeMsg { SubType = (ushort)WorldAdminSubType.StatusQuery, Payload = Encoding.UTF8.GetBytes("token:secret-admin-42\n") });
+                PumpUntil(() => c1.ReceivedAdminReplies.Count == 2, 3000, host1, c1, c2, c1);
+                Assert(c1.ReceivedAdminReplies[1].Contains("Playing=2"), "Expected valid admin token reply with Playing=2, got: " + c1.ReceivedAdminReplies[1]);
+
+                host1.DrainAndSave();
+            }
+        }
+
+        // 2. Restart WorldServerHost from disk -> pinned caps & persisted mod sidecars survive reload,
+        // mismatched client still rejected, matching client receives full baseline BEFORE SpawnGrant!
+        using (var t2 = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(t2.Start("127.0.0.1", 0, 16), "t2 bind failed");
+            int port2 = t2.BoundPort;
+
+            using (var host2 = new WorldServerHost(worldDir, t2, ServerConfig.FromJson(cfgModel.ToJson())))
+            using (var cLateMismatch = new TestUdpClient())
+            using (var cLateMatch = new TestUdpClient())
+            using (var dummy = new TestUdpClient())
+            {
+                Assert(host2.ModCompat.TryGetPinnedCapabilities(out var reloadedPinned) && reloadedPinned.Length == 5,
+                    "Expected pinned capabilities to survive server restart");
+
+                cLateMismatch.Connect(port2, cfgModel.WorldId, "LateMismatch");
+                PumpUntil(() => cLateMismatch.Peer != null && cLateMismatch.Peer.ConnectionState == ConnectionState.Connected,
+                    3000, host2, cLateMismatch, cLateMatch, dummy);
+                var extraCaps = fullCaps.Concat(new[] { new ModCapabilityEntry { Guid = "com.raddude.climate", Version = "1.0.0", FeatureFlags = (uint)ModFeatures.Climate } }).ToArray();
+                cLateMismatch.SendHello(cfgModel.WorldId, "LateMismatch", host2.Checkpoints.TemplateSha256, capabilities: extraCaps);
+                PumpUntil(() => cLateMismatch.WasDisconnected, 3000, host2, cLateMismatch, cLateMatch, dummy);
+                Assert(cLateMismatch.AssignedNetId == 0u, "Extra pinned-mode mod must be rejected after restart");
+
+                cLateMatch.Connect(port2, cfgModel.WorldId, "LateMatch");
+                PumpUntil(() => cLateMatch.Peer != null && cLateMatch.Peer.ConnectionState == ConnectionState.Connected,
+                    3000, host2, cLateMatch, dummy, cLateMatch);
+                cLateMatch.SendHello(cfgModel.WorldId, "LateMatch", host2.Checkpoints.TemplateSha256, capabilities: fullCaps);
+                PumpUntil(() => cLateMatch.BootstrapEnds == 1, 5000, host2, cLateMatch, dummy, cLateMatch);
+
+                cLateMatch.Send(new ClientBootstrapReadyMsg { SessionId = 1, AppliedBaselineTick = cLateMatch.BaselineTick, SceneLoadOk = true });
+                PumpUntil(() => cLateMatch.SpawnGrants == 1 && cLateMatch.CatchUpBarriers == 3,
+                    5000, host2, cLateMatch, dummy, cLateMatch);
+
+                int spawnIdx = cLateMatch.ReceivedTypes.IndexOf(MsgType.SpawnGrant);
+                int lastBarrierIdx = cLateMatch.ReceivedTypes.LastIndexOf(MsgType.CatchUpBarrier);
+                int boatColorIdx = cLateMatch.ReceivedTypes.IndexOf(MsgType.BoatColorState);
+                int sailPaintDataIdx = cLateMatch.ReceivedAll.FindIndex(m => m is SailPaintMsg sp && !sp.BaselineEnd && sp.Key == "mast:0");
+                int sailPaintEndIdx = cLateMatch.ReceivedAll.FindIndex(m => m is SailPaintMsg sp && sp.BaselineEnd);
+                int keepsakeIdx = cLateMatch.ReceivedTypes.IndexOf(MsgType.KeepsakeState);
+                int financedIdx = cLateMatch.ReceivedTypes.IndexOf(MsgType.FinancedCargo);
+                int officeIdx = cLateMatch.ReceivedTypes.IndexOf(MsgType.OfficeState);
+                int maxIdx = Math.Max(spawnIdx, lastBarrierIdx);
+
+                Assert(spawnIdx > 0 && lastBarrierIdx > 0 &&
+                       boatColorIdx >= 0 && boatColorIdx < spawnIdx &&
+                       sailPaintDataIdx >= 0 && sailPaintEndIdx > sailPaintDataIdx &&
+                       keepsakeIdx >= 0 && keepsakeIdx < spawnIdx &&
+                       financedIdx >= 0 && financedIdx < maxIdx &&
+                       officeIdx >= 0 && officeIdx < maxIdx,
+                    $"Expected persisted sidecars and SailPaint BaselineEnd before CatchUpBarriers/SpawnGrant (spawn={spawnIdx}, barrier={lastBarrierIdx}, color={boatColorIdx}, sp={sailPaintDataIdx}..{sailPaintEndIdx}, keep={keepsakeIdx}, fin={financedIdx}, off={officeIdx})");
+
+                host2.DrainAndSave();
+            }
+        }
+    }
+
+    private static void TestCycle1HardeningAndCompatSecurity(string tempRoot)
+    {
+        // 1. Empty capabilities -> EffectiveModFeatures==0; spoofed GUID flags -> clamped; PublicEndpoint & SharedCrewWalletDefault
+        string emptyWorldDir = Path.Combine(tempRoot, "cycle1-empty-caps");
+        var emptyCfg = new ServerConfig
+        {
+            WorldId = "cycle1-empty-world",
+            WorldName = "Cycle1Empty",
+            Port = 0,
+            PublicEndpoint = "play.example.com",
+            SharedCrewWalletDefault = true,
+        };
+        var capEmpty = new CapturingTransport();
+        using (var hostEmpty = new WorldServerHost(emptyWorldDir, capEmpty, emptyCfg))
+        {
+            hostEmpty.OnPeerConnected(10u, "203.0.113.10:5000");
+            void SendEmptyHost(uint sid, INetMessage m)
+            {
+                var w = new NetDataWriter();
+                m.Serialize(w);
+                byte[] b = w.CopyData();
+                hostEmpty.OnPacketReceived(sid, PeerExt.ChannelFor(m.Type), DeliveryMethod.ReliableOrdered, m.Type, new ArraySegment<byte>(b, 0, b.Length));
+            }
+            var cidEmpty = IdentityCrypto.GenerateIdentity();
+            Guid pidEmpty = IdentityCrypto.DerivePlayerId(cidEmpty.PublicKey);
+            SendEmptyHost(10u, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 0,
+                WorldId = emptyCfg.WorldId,
+                PlayerName = "EmptyCapPlayer",
+                IdentityPubKey = cidEmpty.PublicKey,
+            });
+            var ack0 = capEmpty.Sent.LastOrDefault(p => p.SessionId == 10u && p.Msg is HelloExtAckMsg a && a.Mode == 0).Msg as HelloExtAckMsg;
+            Assert(ack0 != null, "Expected Mode 0 HelloExtAck");
+            byte[] h = IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, emptyCfg.WorldId, cidEmpty.PublicKey, ack0.ChallengeOrAck);
+            SendEmptyHost(10u, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 1,
+                WorldId = emptyCfg.WorldId,
+                PlayerName = "EmptyCapPlayer",
+                IdentityPubKey = cidEmpty.PublicKey,
+                AuthSignature = IdentityCrypto.Sign(cidEmpty.PrivateKey, h),
+                CachedTemplateSha256 = hostEmpty.Checkpoints.TemplateSha256,
+                Capabilities = Array.Empty<ModCapabilityEntry>(),
+            });
+            var ack1 = capEmpty.Sent.LastOrDefault(p => p.SessionId == 10u && p.Msg is HelloExtAckMsg a && a.Mode != 0).Msg as HelloExtAckMsg;
+            Assert(ack1 != null && ack1.EffectiveModFeatures == 0u,
+                "Expected empty capabilities to clamp EffectiveModFeatures to 0, got " + (ack1?.EffectiveModFeatures.ToString() ?? "null"));
+            Assert(ack1.PublicEndpoint == "play.example.com",
+                "Expected HelloExtAck.PublicEndpoint='play.example.com', got '" + ack1.PublicEndpoint + "'");
+            Assert(hostEmpty.Database.Players.TryGetValue(pidEmpty, out var emptyPr) &&
+                   hostEmpty.Database.Crews.TryGetValue(emptyPr.CrewId, out var emptyCrew) &&
+                   emptyCrew.UseSharedTreasury,
+                "Expected new player's crew to inherit SharedCrewWalletDefault=true");
+
+            // BuildJoinBootstrapRaw(fullWorldExport: true) preserves distant (>15 km) world items
+            uint farItemId = hostEmpty.Database.AllocateItemId();
+            hostEmpty.Database.Items[farItemId] = new ItemRecord
+            {
+                ItemId = farItemId,
+                PrefabIndex = 5,
+                Placement = ItemPlacementKind.WorldShore,
+                LocalPos = new Vector3(50000f, 1f, 50000f),
+                Health = 1f,
+                Amount = 1f,
+            };
+            JoinBootstrapData filtered = JoinBootstrapCodec.Decode(hostEmpty.Database.BuildJoinBootstrapRaw(pidEmpty, hostEmpty.Database.ServerTick, fullWorldExport: false));
+            JoinBootstrapData fullExport = JoinBootstrapCodec.Decode(hostEmpty.Database.BuildJoinBootstrapRaw(pidEmpty, hostEmpty.Database.ServerTick, fullWorldExport: true));
+            Assert(!filtered.Items.Any(i => i.ItemId == farItemId), "Normal join bootstrap must filter >15km world item");
+            Assert(fullExport.Items.Any(i => i.ItemId == farItemId), "fullWorldExport=true bootstrap must keep >15km world item");
+        }
+
+        // 2. 3-peer bubble hardening: ModCapabilityMap clamp, ThrowHook lease release, Postal/SailDmg unicast,
+        // GameplayNotice unicast, BubbleEpoch mismatch drop, Leopard scoped sidecar before BubbleAssign, EconomyAuthority failover
+        string worldDir = Path.Combine(tempRoot, "cycle1-bubble-hardening");
+        var cfg = new ServerConfig
+        {
+            WorldId = "cycle1-bubble-world",
+            WorldName = "Cycle1Bubble",
+            Port = 0,
+        };
+        var cap = new CapturingTransport();
+        using (var host = new WorldServerHost(worldDir, cap, cfg))
+        {
+            var id1 = IdentityCrypto.GenerateIdentity();
+            var id2 = IdentityCrypto.GenerateIdentity();
+            var id3 = IdentityCrypto.GenerateIdentity();
+            Guid p1Id = IdentityCrypto.DerivePlayerId(id1.PublicKey);
+            Guid p2Id = IdentityCrypto.DerivePlayerId(id2.PublicKey);
+            Guid p3Id = IdentityCrypto.DerivePlayerId(id3.PublicKey);
+
+            foreach (Guid pid in new[] { p1Id, p2Id, p3Id })
+            {
+                var rec = host.Database.GetOrCreatePlayer(pid, "Crew", "");
+                rec.SupportKind = SupportAnchorKind.Shore;
+                rec.SupportPos = new Vector3(0f, 0f, 0f);
+            }
+
+            ModCapabilityEntry[] caps = new[]
+            {
+                new ModCapabilityEntry { Guid = "com.example.spoofed", FeatureFlags = 0xFFFFFFFFu },
+                new ModCapabilityEntry { Guid = "com.nandbrew.boatcolors", FeatureFlags = 0xFFFFFFFFu },
+                new ModCapabilityEntry { Guid = "vikingdmike.grapplinghook", FeatureFlags = (uint)ModFeatures.ThrowingHooks },
+                new ModCapabilityEntry { Guid = "kap.saildamage", FeatureFlags = (uint)ModFeatures.SailDamage },
+                new ModCapabilityEntry { Guid = "com.DogEggz.postalexpansion", FeatureFlags = (uint)ModFeatures.PostalExpansion },
+                new ModCapabilityEntry { Guid = "com.winter.leopard", FeatureFlags = (uint)ModFeatures.Leopard },
+            };
+            ModFeatures expectedMask = ModFeatures.BoatColors | ModFeatures.ThrowingHooks | ModFeatures.SailDamage |
+                                      ModFeatures.PostalExpansion | ModFeatures.Leopard;
+
+            void SendMsg(uint sid, INetMessage m)
+            {
+                var w = new NetDataWriter();
+                m.Serialize(w);
+                byte[] b = w.CopyData();
+                host.OnPacketReceived(sid, PeerExt.ChannelFor(m.Type), DeliveryMethod.ReliableOrdered, m.Type, new ArraySegment<byte>(b, 0, b.Length));
+            }
+
+            uint Auth(uint sid, ClientIdentity cid, string name)
+            {
+                host.OnPeerConnected(sid, "203.0.113." + sid + ":5000");
+                SendMsg(sid, new HelloExtMsg
+                {
+                    ProtocolVersion = Protocol.Version,
+                    RequestedMode = 0,
+                    WorldId = cfg.WorldId,
+                    PlayerName = name,
+                    IdentityPubKey = cid.PublicKey,
+                });
+                var ack0 = cap.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode == 0).Msg as HelloExtAckMsg;
+                byte[] sig = IdentityCrypto.Sign(cid.PrivateKey, IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, cfg.WorldId, cid.PublicKey, ack0.ChallengeOrAck));
+                SendMsg(sid, new HelloExtMsg
+                {
+                    ProtocolVersion = Protocol.Version,
+                    RequestedMode = 1,
+                    WorldId = cfg.WorldId,
+                    PlayerName = name,
+                    IdentityPubKey = cid.PublicKey,
+                    AuthSignature = sig,
+                    CachedTemplateSha256 = host.Checkpoints.TemplateSha256,
+                    Capabilities = caps,
+                });
+                var ack1 = cap.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode != 0).Msg as HelloExtAckMsg;
+                Assert(ack1 != null && ack1.EffectiveModFeatures == (uint)expectedMask,
+                    "Expected ModCapabilityMap clamp to yield exact mask " + expectedMask + ", got " + (ModFeatures)(ack1?.EffectiveModFeatures ?? 0u));
+                SendMsg(sid, new TemplateRequestMsg { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+                SendMsg(sid, new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = 0, SceneLoadOk = true });
+                var barrier = cap.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is CatchUpBarrierMsg).Msg as CatchUpBarrierMsg;
+                Assert(barrier != null, "Expected CatchUpBarrier for " + sid);
+                SendMsg(sid, new CatchUpAckMsg { SubscriptionId = barrier.SubscriptionId, LastSeq = barrier.Seq });
+                return ack1.AssignedNetId;
+            }
+
+            uint net1 = Auth(50u, id1, "PeerA");
+            uint net2 = Auth(51u, id2, "PeerB");
+            var bubble = host.Clusterer.CurrentBubbles.Values.First();
+            uint leaderNet = bubble.LeaderNetId;
+            uint leaderSid = leaderNet == net1 ? 50u : 51u;
+            uint requesterSid = leaderSid == 50u ? 51u : 50u;
+            uint requesterNet = leaderSid == 50u ? net2 : net1;
+
+            // Seed bubble-scoped LeopardState from leader BEFORE third peer joins, then verify 3rd peer receives it before BubbleAssign
+            SendMsg(leaderSid, new LeopardStateMsg { Kind = LeopardEventKind.GunportState, Flag = true, Index = 1 });
+            uint net3 = Auth(52u, id3, "PeerC");
+            uint bystanderSid = 52u;
+            uint bystanderNet = net3;
+
+            int thirdLeopardIdx = cap.Sent.FindLastIndex(p => p.SessionId == bystanderSid && p.Msg is LeopardStateMsg lm &&
+                                                             lm.Kind == LeopardEventKind.Snapshot && (lm.Index & 2) != 0);
+            int thirdSpawnIdx = cap.Sent.FindLastIndex(p => p.SessionId == bystanderSid && p.Msg is SpawnGrantMsg);
+            Assert(thirdLeopardIdx >= 0 && thirdSpawnIdx >= 0 && thirdLeopardIdx < thirdSpawnIdx,
+                $"Expected Leopard baseline before SpawnGrant on join (leopard={thirdLeopardIdx}, spawn={thirdSpawnIdx})");
+
+            // Check EconomyAuthority was pushed on join (before clearing cap.Sent for runtime merge test)
+            uint ecoNet = host.ModCompat.PrimaryEconomyNetId;
+            Assert(ecoNet != 0u, "Expected PrimaryEconomyNetId elected");
+            uint ecoSid = ecoNet == net1 ? 50u : (ecoNet == net2 ? 51u : 52u);
+            Assert(cap.Sent.Any(p => p.SessionId == ecoSid && p.Msg is WorldAdminEnvelopeMsg a &&
+                                     a.SubType == (ushort)WorldAdminSubType.EconomyAuthority &&
+                                     a.Payload != null && a.Payload.Length == 1 && a.Payload[0] == 1),
+                "Expected EconomyAuthority=[1] notification for primary economy session");
+
+            // Also verify runtime bubble merge while Playing delivers BubbleAssignMsg BEFORE SendBubbleScopedSidecars
+            // so client OnLeaderChanged/Reset() runs first and does not wipe fresh sidecars.
+            var id4 = IdentityCrypto.GenerateIdentity();
+            Guid p4Id = IdentityCrypto.DerivePlayerId(id4.PublicKey);
+            var rec4 = host.Database.GetOrCreatePlayer(p4Id, "PeerD", "");
+            rec4.SupportKind = SupportAnchorKind.Shore;
+            rec4.SupportPos = new Vector3(4000f, 0f, 0f);
+            uint net4 = Auth(53u, id4, "PeerD");
+            cap.Sent.Clear();
+            SendMsg(53u, new PlayerStateMsg { NetId = net4, Frame = CoordFrame.World, Pos = new Vector3(5f, 0f, 0f), Rot = Quaternion.identity, Vel = Vector3.zero });
+            long mergeMs = host.ClockMs + 500L;
+            host.Tick(mergeMs);
+            host.Tick(mergeMs + 500L);
+            int mergeAssignIdx = cap.Sent.FindLastIndex(p => p.SessionId == 53u && p.Msg is BubbleAssignMsg);
+            int mergeLeopardIdx = cap.Sent.FindLastIndex(p => p.SessionId == 53u && p.Msg is LeopardStateMsg lm &&
+                                                             lm.Kind == LeopardEventKind.Snapshot && (lm.Index & 2) != 0);
+            Assert(mergeAssignIdx >= 0 && mergeLeopardIdx > mergeAssignIdx,
+                $"Expected BubbleAssign before SendBubbleScopedSidecars LeopardState on runtime merge (assign={mergeAssignIdx}, leopard={mergeLeopardIdx})");
+            host.OnPeerDisconnected(53u, "merge-check-done");
+            host.Tick(mergeMs + 1000L);
+
+            // Spoofed RelayStampedEnvelope from client rejected at direction gate
+            var staleWriter = new NetDataWriter();
+            new ControlEventMsg { BoatIndex = 0, LayoutHash = 1u, Generation = 1u, Index = 1, Kind = InteractKind.Activate }.Serialize(staleWriter);
+            long dropsBefore = host.RejectedByDirectionGateCount;
+            cap.Sent.Clear();
+            SendMsg(requesterSid, new RelayStampedEnvelopeMsg
+            {
+                BubbleId = bubble.BubbleId,
+                BubbleEpoch = bubble.BubbleEpoch + 77u,
+                TrueSenderNetId = requesterNet,
+                InnerMsgType = MsgType.ControlEvent,
+                InnerPayload = staleWriter.CopyData(),
+            });
+            Assert(host.RejectedByDirectionGateCount > dropsBefore && !cap.Sent.Any(p => p.SessionId == leaderSid),
+                "Spoofed RelayStampedEnvelope must be rejected at direction gate");
+
+            // GameplayNotice unicast to target NetId
+            cap.Sent.Clear();
+            SendMsg(leaderSid, new GameplayNoticeMsg { Kind = GameplayNoticeKind.SleepStarted, ActorNetId = requesterNet, Detail = "nap" });
+            Assert(cap.Sent.Any(p => p.SessionId == requesterSid && p.Msg is GameplayNoticeMsg gn && gn.Detail == "nap"),
+                "Expected requester to receive GameplayNotice unicast");
+            Assert(!cap.Sent.Any(p => p.SessionId == bystanderSid && p.Msg is GameplayNoticeMsg),
+                "Bystander must not receive unicast GameplayNotice");
+
+            // PostalBoardRequest & reply unicast ONLY to requester
+            cap.Sent.Clear();
+            SendMsg(requesterSid, new PostalBoardRequestMsg { Request = 99u, Port = 1, Page = 0, Tab = 0 });
+            Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.PostalBoardRequest),
+                "Expected leader to receive PostalBoardRequest");
+            SendMsg(leaderSid, new PostalBoardMsg
+            {
+                Address = new PostalBoardRequestMsg { Request = 99u, Port = 1, Page = 0, Tab = 0 },
+                Total = 2,
+                Offers = new MissionJournalMsg { Missions = Array.Empty<MissionEntry>() },
+            });
+            Assert(cap.Sent.Any(p => p.SessionId == requesterSid && p.Msg is PostalBoardMsg pb && pb.Total == 2),
+                "Expected requester to receive PostalBoard reply");
+            Assert(!cap.Sent.Any(p => p.SessionId == bystanderSid && p.Msg is PostalBoardMsg),
+                "Bystander must not receive PostalBoard unicast reply");
+
+            // Concurrent PostalBoardRequest with identical per-client request ID must route FIFO to both callers
+            cap.Sent.Clear();
+            SendMsg(requesterSid, new PostalBoardRequestMsg { Request = 77u, Port = 1, Page = 0, Tab = 0 });
+            SendMsg(bystanderSid, new PostalBoardRequestMsg { Request = 77u, Port = 2, Page = 0, Tab = 0 });
+            SendMsg(leaderSid, new PostalBoardMsg
+            {
+                Address = new PostalBoardRequestMsg { Request = 77u, Port = 1, Page = 0, Tab = 0 },
+                Total = 11,
+                Offers = new MissionJournalMsg { Missions = Array.Empty<MissionEntry>() },
+            });
+            SendMsg(leaderSid, new PostalBoardMsg
+            {
+                Address = new PostalBoardRequestMsg { Request = 77u, Port = 2, Page = 0, Tab = 0 },
+                Total = 22,
+                Offers = new MissionJournalMsg { Missions = Array.Empty<MissionEntry>() },
+            });
+            Assert(cap.Sent.Any(p => p.SessionId == requesterSid && p.Msg is PostalBoardMsg pb1 && pb1.Total == 11) &&
+                   cap.Sent.Any(p => p.SessionId == bystanderSid && p.Msg is PostalBoardMsg pb2 && pb2.Total == 22),
+                "Expected colliding Request IDs in same bubble to deliver FIFO to both requester and bystander");
+
+            // SailDamage RepairAck unicast ONLY to requester
+            cap.Sent.Clear();
+            float[] dmgVals = new float[] { 0.1f, 0f, 0f, 0f, 0f, 0f };
+            SendMsg(requesterSid, new SailDamageMsg
+            {
+                ReplaceAll = false,
+                Entries = new[] { new SailDamageEntry { Key = "sail0", Values = dmgVals } },
+            });
+            Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.SailDamage),
+                "Expected leader to receive SailDamage delta from requester");
+            SendMsg(leaderSid, new SailDamageMsg
+            {
+                ReplaceAll = false,
+                RepairAck = true,
+                Entries = new[] { new SailDamageEntry { Key = "sail0", Values = dmgVals } },
+            });
+            Assert(cap.Sent.Any(p => p.SessionId == requesterSid && p.Msg is SailDamageMsg sd && sd.RepairAck),
+                "Expected requester to receive SailDamage RepairAck unicast");
+            Assert(!cap.Sent.Any(p => p.SessionId == bystanderSid && p.Msg is SailDamageMsg),
+                "Bystander must not receive requester's SailDamage RepairAck unicast");
+
+            // ThrowingHookPull lease update + release synthesis on disconnect
+            cap.Sent.Clear();
+            SendMsg(requesterSid, new ThrowingHookPullMsg
+            {
+                Kind = ThrowingHookPullKind.Update,
+                InstanceId = 700,
+                PrefabIndex = 12,
+                HandReal = new Vector3(1f, 2f, 3f),
+                RopeLength = 3.5f,
+            });
+            Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.ThrowingHookPull),
+                "Expected leader to receive ThrowingHookPull Update envelope");
+            Assert(!cap.Sent.Any(p => p.SessionId == bystanderSid && p.Msg is ThrowingHookPullMsg),
+                "Bystander must not receive requester's ThrowingHookPull Update");
+
+            // Foreign contender on same (InstanceId, PrefabIndex) receives Release directly while requester's lease stays alive
+            cap.Sent.Clear();
+            SendMsg(bystanderSid, new ThrowingHookPullMsg
+            {
+                Kind = ThrowingHookPullKind.Update,
+                InstanceId = 700,
+                PrefabIndex = 12,
+                HandReal = new Vector3(4f, 5f, 6f),
+                RopeLength = 2.0f,
+            });
+            Assert(cap.Sent.Any(p => p.SessionId == bystanderSid && p.Msg is ThrowingHookPullMsg rel && rel.Kind == ThrowingHookPullKind.Release && rel.InstanceId == 700),
+                "Expected contender to be bounced with Release");
+            Assert(!cap.Sent.Any(p => p.SessionId == requesterSid && p.Msg is ThrowingHookPullMsg),
+                "Active hook lease holder must not be released when a contender tries the same hook");
+            Assert(!cap.Sent.Any(p => p.SessionId == leaderSid),
+                "Contender rejection must not forward foreign Update to leader");
+
+            cap.Sent.Clear();
+            host.OnPeerDisconnected(requesterSid, "throw-disconnect");
+            host.Tick(host.ClockMs);
+            Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.ThrowingHookPull),
+                "Expected leader to receive synthesized ThrowingHookPull Release on requester disconnect");
+
+            // EconomyAuthority failover when primary economy peer disconnects
+            if (ecoSid == requesterSid) ecoSid = leaderSid;
+            cap.Sent.Clear();
+            host.OnPeerDisconnected(ecoSid, "eco-disconnect");
+            host.Tick(host.ClockMs);
+            uint newEcoNet = host.ModCompat.PrimaryEconomyNetId;
+            Assert(newEcoNet != 0u && newEcoNet != ecoNet, "Expected PrimaryEconomyNetId failover to remaining peer");
+            uint newEcoSid = newEcoNet == net1 ? 50u : (newEcoNet == net2 ? 51u : 52u);
+            Assert(cap.Sent.Any(p => p.SessionId == newEcoSid && p.Msg is WorldAdminEnvelopeMsg a &&
+                                     a.SubType == (ushort)WorldAdminSubType.EconomyAuthority &&
+                                     a.Payload != null && a.Payload.Length == 1 && a.Payload[0] == 1),
+                "Expected remaining peer to receive EconomyAuthority=[1] on failover");
         }
     }
 

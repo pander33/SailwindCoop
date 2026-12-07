@@ -143,8 +143,9 @@ namespace SailwindCoop.Sync
 
         public void OnStormState(StormStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (!SessionGateway.IsBubbleMember(_net) || !CoordSpace.Ready || !GameState.playing ||
+            if (msg == null || !SessionGateway.IsBubbleMember(_net) || !CoordSpace.Ready || !GameState.playing ||
                 GameState.currentlyLoading || msg.Tick <= _lastStormTick) return;
+            if (!IsFinite(msg.Distance) || !IsFinite(msg.TotemAttraction)) return;
             ApplyAttraction(msg.TotemAttraction, msg.Revision, msg.Tick);
 
             var storms = GetStorms();
@@ -154,12 +155,16 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < n; i++)
             {
                 var s = storms[i];
-                if (s == null) continue;
-                s.transform.position = CoordSpace.RealToLocal(msg.Pos[i]);
+                if (s == null || msg.Pos == null || i >= msg.Pos.Length || msg.Active == null || i >= msg.Active.Length) continue;
+                Vector3 pos = msg.Pos[i];
+                if (!IsFinite(pos.x) || !IsFinite(pos.y) || !IsFinite(pos.z)) continue;
+                s.transform.position = CoordSpace.RealToLocal(pos);
                 s.active = msg.Active[i];
             }
             WeatherStorms.currentStormDistance = msg.Distance;
         }
+
+        private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
 
         private static WanderingStorm[] GetStorms()
         {

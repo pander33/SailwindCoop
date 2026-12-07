@@ -240,7 +240,7 @@ namespace SailwindCoop.Sync
         private static bool GuestConnected()
         {
             var coop = CoopBehaviour.Instance;
-            if (coop != null && coop.IsDedicatedActive) return true;
+            if (coop != null && coop.IsDedicatedActive && !coop.IsInOwnHostedBubbleWorld) return true;
             var net = coop != null ? coop.Net : null;
             return net != null && net.Role == Role.Client && net.State == LinkState.Connected;
         }

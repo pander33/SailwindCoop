@@ -137,43 +137,6 @@ namespace SailwindCoop.Net
         }
     }
 
-    [Flags]
-    public enum ModFeatures : uint
-    {
-        None = 0,
-        EconomyOverhaul = 1,
-        SharedMarkets = 2,
-        ShipyardExpansion = 4,
-        HooksHangMore = 8,
-        SailDamage = 16,
-        FurstMate = 32,
-        PostalExpansion = 64,
-        EconomyTradeSales = 128,
-        BetterStoves = 256,
-        BoatColors = 512,
-        TentandPlank = 1024,
-        SailorsKeepsakes = 2048,
-        PlayerHome = 4096,
-        BetterNpcBoats = 8192,
-        RandomEncounters = 16384,
-        Leopard = 32768,
-        BetterFishing = 1u << 16,
-        BetterStorm = 1u << 17,
-        AlarmClock = 1u << 18,
-        Climate = 1u << 19,
-        ThrowingHooks = 1u << 20,
-        SailCustomization = 1u << 21,
-        Clothesline = 1u << 23,
-        SeaLife = 1u << 24,
-        MissionRework = 1u << 25,
-        BetterTradeBook = 1u << 26,
-        EconomicEvents = 1u << 27,
-        VirtualCrewTrade = 1u << 28,
-        CrystalIslesGaff = 1u << 29,
-        BetterPorts = 1u << 30,
-        VittlesSoup = 1u << 31,
-    }
-
     public enum ThrowingHookPullKind : byte { Update, Release }
 
     public sealed class ThrowingHookPullMsg : INetMessage

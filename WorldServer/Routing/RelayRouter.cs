@@ -103,7 +103,6 @@ namespace SailwindCoop.WorldServer
                 case MsgType.CrewNote:
                 case MsgType.PlayerSound:
                 case MsgType.ChartCursor:
-                case MsgType.ThrowingHookPull:
                     return true;
                 default:
                     return false;
@@ -254,8 +253,9 @@ namespace SailwindCoop.WorldServer
 
         public int BoundPort => _net.LocalPort;
         public int PeerCount => _peersById.Count;
+        public Func<LanHost> LanHostProvider { get; set; }
 
-        public LiteNetLibWorldTransport(int updateTimeMs = 15, int disconnectTimeoutMs = 15000)
+        public LiteNetLibWorldTransport(int updateTimeMs = 15, int disconnectTimeoutMs = 15000, int mtuOverride = 0)
         {
             _net = new NetManager(this)
             {
@@ -263,8 +263,10 @@ namespace SailwindCoop.WorldServer
                 UpdateTime = updateTimeMs,
                 DisconnectTimeout = disconnectTimeoutMs,
                 AutoRecycle = false,
-                UnconnectedMessagesEnabled = false,
+                UnconnectedMessagesEnabled = true,
             };
+            if (mtuOverride > 0)
+                _net.MtuOverride = mtuOverride;
         }
 
         public bool Start(string bindAddress, int port, int maxClients)
@@ -455,16 +457,47 @@ namespace SailwindCoop.WorldServer
         }
 
         void INetEventListener.OnNetworkError(IPEndPoint endPoint, SocketError socketError) { }
+        private long _lanReplyWindowTickMs;
+        private int _lanRepliesInWindow;
+
         void INetEventListener.OnNetworkReceiveUnconnected(IPEndPoint remoteEndPoint, NetPacketReader reader, UnconnectedMessageType messageType)
         {
-            reader.Recycle();
+            try
+            {
+                if (LanHostProvider == null || !LanBeacon.IsQuery(reader))
+                    return;
+
+                long nowMs = Environment.TickCount;
+                if (unchecked((uint)(nowMs - _lanReplyWindowTickMs)) >= 1000u)
+                {
+                    _lanReplyWindowTickMs = nowMs;
+                    _lanRepliesInWindow = 0;
+                }
+                if (++_lanRepliesInWindow > 10)
+                    return;
+
+                LanHost host = LanHostProvider();
+                if (host != null)
+                {
+                    var w = new NetDataWriter();
+                    LanBeacon.WriteReply(w, host);
+                    _net.SendUnconnectedMessage(w, remoteEndPoint);
+                }
+            }
+            catch { }
+            finally
+            {
+                reader.Recycle();
+            }
         }
 
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
+            LanHostProvider = null;
             if (_net.IsRunning) _net.Stop();
+            _pendingAcceptTicks.Clear();
             _peersById.Clear();
             _peerIdsByLiteId.Clear();
         }

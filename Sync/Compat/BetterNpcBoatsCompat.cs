@@ -39,11 +39,11 @@ namespace SailwindCoop.Sync
         private const float MinRotDeltaDeg = 0.5f;
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => Net?.Role == Role.Host;
-        private static bool ClientActive => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            !Host && (Net.HostModFeatures & ModFeatures.BetterNpcBoats) != 0;
-        private static bool Active => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (Host || (Net.HostModFeatures & ModFeatures.BetterNpcBoats) != 0);
+        private static bool Host => SessionGateway.IsHostOrBubbleLeader(Net);
+        private static bool ClientActive => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
+            SessionGateway.IsBubbleMember(Net) && SessionGateway.HasRemoteModFeature(Net, ModFeatures.BetterNpcBoats);
+        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
+            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.BetterNpcBoats));
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -279,7 +279,7 @@ namespace SailwindCoop.Sync
                     });
                 }
                 if (_sendScratch.Count == 0) return;
-                Net.SendMod(new FishingBoatStateMsg
+                SessionGateway.SendMod(Net, new FishingBoatStateMsg
                 {
                     Tick = Net.Clock.ServerTick,
                     Boats = _sendScratch.ToArray(),
@@ -304,7 +304,9 @@ namespace SailwindCoop.Sync
 
         public static void OnRemote(FishingBoatStateMsg msg)
         {
-            if (!ClientActive || msg == null || msg.Boats == null || !GameState.playing || GameState.currentlyLoading) return;
+            bool serverPush = SessionGateway.IsServerPushInDedicated(Net);
+            if ((!ClientActive && !(serverPush && SyncEnabled && SessionGateway.HasRemoteModFeature(Net, ModFeatures.BetterNpcBoats))) ||
+                msg == null || msg.Boats == null || !GameState.playing || GameState.currentlyLoading) return;
             try
             {
                 double localNow = Net.Clock.LocalTimeMs;

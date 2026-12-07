@@ -119,7 +119,7 @@ namespace SailwindCoop.WorldServer
             return NextBoatIndex++;
         }
 
-        public PlayerRecord GetOrCreatePlayer(Guid playerId, string name, string avatar)
+        public PlayerRecord GetOrCreatePlayer(Guid playerId, string name, string avatar, bool sharedTreasuryDefault = false)
         {
             if (Players.TryGetValue(playerId, out PlayerRecord existing))
             {
@@ -136,6 +136,7 @@ namespace SailwindCoop.WorldServer
             {
                 CrewId = Guid.NewGuid(),
                 Name = (name ?? "Sailor") + "'s Crew",
+                UseSharedTreasury = sharedTreasuryDefault,
             };
             crew.MemberPlayerIds.Add(playerId);
             Crews[crew.CrewId] = crew;
@@ -232,7 +233,7 @@ namespace SailwindCoop.WorldServer
             return copy;
         }
 
-        public byte[] BuildJoinBootstrapRaw(Guid playerId, long baselineTick)
+        public byte[] BuildJoinBootstrapRaw(Guid playerId, long baselineTick, bool fullWorldExport = false)
         {
             PlayerRecord player = Players.TryGetValue(playerId, out var pr) ? pr : new PlayerRecord { PlayerId = playerId };
             Vector3 spawnPos = player.SupportPos;
@@ -252,16 +253,17 @@ namespace SailwindCoop.WorldServer
                 if (item.Placement == ItemPlacementKind.Tombstone) continue;
                 if (item.Placement == ItemPlacementKind.PlayerHand)
                 {
-                    if (item.HolderPlayerId == playerId)
+                    if (playerId != Guid.Empty && item.HolderPlayerId == playerId)
                         localItems.Add(item);
                     continue;
                 }
-                if (item.Placement == ItemPlacementKind.PlayerBelt && item.HolderPlayerId == playerId)
+                if (item.Placement == ItemPlacementKind.PlayerBelt)
                 {
-                    localItems.Add(item);
+                    if (playerId != Guid.Empty && item.HolderPlayerId == playerId)
+                        localItems.Add(item);
                     continue;
                 }
-                if (TryResolveItemRelevance(item, playerId, spawnPos))
+                if (fullWorldExport || TryResolveItemRelevance(item, playerId, spawnPos))
                     localItems.Add(item);
             }
             localItems.Sort((a, b) => a.ItemId.CompareTo(b.ItemId));

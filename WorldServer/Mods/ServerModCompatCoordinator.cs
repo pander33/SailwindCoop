@@ -1,0 +1,3419 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    /// <summary>
+    /// Routing & authority metadata for a connected client session passed into
+    /// <see cref="ServerModCompatCoordinator"/>.
+    /// </summary>
+    public sealed class ModCompatSenderContext
+    {
+        public uint SessionId;
+        public uint NetId;
+        public Guid PlayerId;
+        public uint BubbleId;
+        public uint BubbleEpoch;
+        public bool IsBubbleLeader;
+        public bool IsPlaying;
+        public ModFeatures ModFeatures = ~ModFeatures.None;
+    }
+
+    /// <summary>
+    /// One baseline wire message emitted to a joining or bubble-entering client.
+    /// </summary>
+    public sealed class ModCompatBaselineItem
+    {
+        public byte Channel;
+        public DeliveryMethod Delivery = DeliveryMethod.ReliableOrdered;
+        public INetMessage Message;
+    }
+
+    /// <summary>
+    /// Pure .NET coordinator for server-side mod capability validation, first-client mod pinning,
+    /// persistent compat sidecars inside <see cref="WorldDatabase.Sidecars"/>, and baseline/live
+    /// message handling across P2P/Dedicated/Bubble boundaries.
+    /// </summary>
+    public sealed class ServerModCompatCoordinator
+    {
+        public const string SidecarPinnedCaps = "compat:pinned_caps";
+        public const string SidecarBoatColors = "compat:boatcolors";
+        public const string SidecarSailPaint = "compat:sailpaint";
+        public const string SidecarKeepsakes = "compat:keepsakes";
+        public const string SidecarSeaLife = "compat:sealife";
+        public const string SidecarHooksHangMore = "compat:hookshangmore";
+        public const string SidecarBetterPorts = "compat:betterports";
+        public const string SidecarVittles = "compat:vittles";
+        public const string SidecarFinancedCargo = "compat:financedcargo";
+        public const string SidecarOfficeState = "compat:officestate";
+        public const string SidecarMarket = "compat:market";
+        public const string SidecarSailDamage = "compat:saildamage";
+        public const string SidecarPlayerHome = "compat:playerhome";
+        public const string SidecarTarps = "compat:tarps";
+        public const string SidecarAlarmClock = "compat:alarmclock";
+        public const string SidecarClothesline = "compat:clothesline";
+        public const string SidecarSoupMug = "compat:soupmug";
+        public const string SidecarLeopard = "compat:leopard";
+        public const string SidecarClimate = "compat:climate";
+        public const string SidecarEconomicEvents = "compat:economicevents";
+        public const string SidecarEncounters = "compat:encounters";
+        public const string SidecarFishingBoats = "compat:fishingboats";
+        public const string SidecarPet = "compat:pet";
+
+        private const uint SidecarMagic = 0x534D4331u; // "SMC1"
+        private const int MaxEntriesPerMap = 4096;
+        private const int MaxActiveEntities = 256;
+        private const int MaxStringChars = 512;
+
+        private static readonly HashSet<string> WorldCriticalGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "com.nandbrew.scrambledseas",
+            "com.skeptic043.sailwind.shipshuffle",
+            "com.TheOriginOfAllEvil.ShatteredSeas",
+            "com.TheOriginOfAllEvil.riverSloop",
+            "com.winter.betterports",
+            "com.TheOriginOfAllEvil.S_Topsail1",
+            "com.raddude.climate",
+            "com.dixiecapt.sailwind.vittles",
+            "com.dizzy.sailwind.clothesline",
+        };
+
+        private WorldDatabase _db;
+        private ServerConfig _config;
+
+        // Capability pinning
+        private bool _hasPinnedCaps;
+        private ModCapabilityEntry[] _pinnedCaps = Array.Empty<ModCapabilityEntry>();
+
+        // Persisted compat states
+        private readonly Dictionary<string, float[]> _boatColors = new Dictionary<string, float[]>(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _sailPaint = new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly Dictionary<long, KeepsakeRackEntry> _keepsakeRacks = new Dictionary<long, KeepsakeRackEntry>();
+        private readonly Dictionary<int, bool> _keepsakeIncense = new Dictionary<int, bool>();
+        private readonly List<KeepsakeTreasureEntry> _keepsakeTreasures = new List<KeepsakeTreasureEntry>();
+        private readonly HashSet<string> _keepsakeTreasureKeys = new HashSet<string>(StringComparer.Ordinal);
+        private readonly Dictionary<uint, SeaLifeStoredEntry> _seaLife = new Dictionary<uint, SeaLifeStoredEntry>();
+        private readonly Dictionary<string, HookAttachmentMsg> _hooks = new Dictionary<string, HookAttachmentMsg>(StringComparer.Ordinal);
+        private readonly HashSet<uint> _betterPortsActors = new HashSet<uint>();
+        private bool _betterPortsClosed;
+        private bool _hasFinancedCargo;
+        private bool _financedEnabled;
+        private int[] _financedInstanceIds = Array.Empty<int>();
+        private byte[] _officeData;
+        private bool _hasMarket;
+        private bool _marketVanillaStock;
+        private bool _marketHasFx;
+        private int _marketFxDay;
+        private double[] _marketRates = Array.Empty<double>();
+        private double[] _marketBasis = Array.Empty<double>();
+        private double[] _marketSmooth = Array.Empty<double>();
+        private double[] _marketCloses = Array.Empty<double>();
+        private double[] _marketFxCargo = new double[4];
+        private double[] _marketFxShops = new double[4];
+        private bool _marketHasDemand;
+        private MarketEvent[] _marketEvents = Array.Empty<MarketEvent>();
+        private readonly Dictionary<short, MarketPort> _marketPorts = new Dictionary<short, MarketPort>();
+        private readonly Dictionary<string, float[]> _sailDamage = new Dictionary<string, float[]>(StringComparer.Ordinal);
+        private readonly HashSet<string> _playerHomes = new HashSet<string>(StringComparer.Ordinal);
+        private bool _hasPlayerHomeBaseline;
+        private string _tarpPayload;
+        private readonly Dictionary<int, AlarmClockStateMsg> _alarmClocks = new Dictionary<int, AlarmClockStateMsg>();
+        private readonly Dictionary<uint, ClotheslineStateMsg> _clotheslineByBubble = new Dictionary<uint, ClotheslineStateMsg>();
+        private uint _latestClotheslineBubbleId;
+        private readonly Dictionary<int, SoupMugStateMsg> _soupMugs = new Dictionary<int, SoupMugStateMsg>();
+        private readonly Dictionary<uint, LeopardBubbleState> _leopardByBubble = new Dictionary<uint, LeopardBubbleState>();
+        private uint _latestLeopardBubbleId;
+        private ClimateStateMsg _climateState;
+        private uint _economicEventsRevision;
+        private readonly Dictionary<int, EconomicEventEntry> _economicEvents = new Dictionary<int, EconomicEventEntry>();
+        private readonly Dictionary<uint, EncounterBubbleState> _encountersByBubble = new Dictionary<uint, EncounterBubbleState>();
+        private uint _latestEncounterBubbleId;
+        private readonly List<EncounterStoredEntry> _encounterSpawns = new List<EncounterStoredEntry>();
+        private FishingBoatStateMsg _fishingBoats;
+        private uint _fishingBoatsBubbleId;
+        private readonly Dictionary<uint, byte[]> _petWorldByBubble = new Dictionary<uint, byte[]>();
+        private uint _latestPetBubbleId;
+        private byte[] _petDogPurchaseWorldData;
+        private uint _primaryEconomyNetId;
+
+        private sealed class LeopardBubbleState
+        {
+            public LeopardStateMsg Snapshot;
+            public readonly Dictionary<byte, bool> Gunports = new Dictionary<byte, bool>();
+            public LeopardStateMsg Cutter;
+        }
+
+        private sealed class EncounterBubbleState
+        {
+            public EncounterStateMsg Fog;
+            public EncounterStateMsg Bonanza;
+            public EncounterStateMsg Storm;
+        }
+
+        private sealed class PendingRequester
+        {
+            public uint BubbleId;
+            public uint SessionId;
+            public uint NetId;
+        }
+
+        private sealed class HookLease
+        {
+            public uint BubbleId;
+            public uint SessionId;
+            public uint NetId;
+            public int InstanceId;
+            public int PrefabIndex;
+            public long LastUpdateUtcTicks;
+        }
+
+        private sealed class SailRepairTarget
+        {
+            public uint BubbleId;
+            public uint SessionId;
+            public uint NetId;
+            public HashSet<string> Keys;
+        }
+
+        private readonly Dictionary<uint, HookLease> _throwingHookLeases = new Dictionary<uint, HookLease>();
+        private readonly Queue<SailRepairTarget> _sailRepairTargets = new Queue<SailRepairTarget>();
+        private readonly Dictionary<uint, uint> _lastSailRepairAckNetByBubble = new Dictionary<uint, uint>();
+        private readonly Dictionary<string, Queue<PendingRequester>> _mjolnirTargets = new Dictionary<string, Queue<PendingRequester>>(StringComparer.Ordinal);
+        private readonly Dictionary<string, uint> _mjolnirLastSummoner = new Dictionary<string, uint>(StringComparer.Ordinal);
+        private readonly Dictionary<long, Queue<PendingRequester>> _postalTargets = new Dictionary<long, Queue<PendingRequester>>();
+        private readonly Dictionary<string, PendingRequester> _petPurchaseTargets = new Dictionary<string, PendingRequester>(StringComparer.Ordinal);
+
+        public uint PrimaryEconomyNetId => _primaryEconomyNetId;
+        public void SetPrimaryEconomyLeader(uint netId) => _primaryEconomyNetId = netId;
+        private bool IsEconomyAuthoritySender(ModCompatSenderContext sender) =>
+            sender != null && sender.IsBubbleLeader && (_primaryEconomyNetId == 0u || sender.NetId == _primaryEconomyNetId);
+
+        private sealed class KeepsakeRackEntry
+        {
+            public int HolderId;
+            public sbyte Slot;
+            public int ItemId;
+            public bool Flag;
+        }
+
+        private sealed class KeepsakeTreasureEntry
+        {
+            public int Prefab;
+            public float X, Y, Z;
+        }
+
+        private sealed class SeaLifeStoredEntry
+        {
+            public uint BubbleId;
+            public long Tick;
+            public string Prefab = "";
+            public Vector3 Scale;
+            public bool Male;
+            public SeaLifePose Pose;
+        }
+
+        private sealed class EncounterStoredEntry
+        {
+            public uint BubbleId;
+            public EncounterStateMsg Msg;
+        }
+
+        public ServerModCompatCoordinator(WorldDatabase database, ServerConfig config)
+        {
+            BindDatabase(database, config);
+        }
+
+        /// <summary>Rebinds database and config (e.g. after checkpoint reload) and hydrates caches from Sidecars.</summary>
+        public void BindDatabase(WorldDatabase database, ServerConfig config)
+        {
+            _db = database ?? throw new ArgumentNullException(nameof(database));
+            _config = config ?? throw new ArgumentNullException(nameof(config));
+            ReloadFromDatabase();
+        }
+
+        public static bool IsHandledMsgType(MsgType type)
+        {
+            switch (type)
+            {
+                case MsgType.BoatColorState:
+                case MsgType.SailPaint:
+                case MsgType.KeepsakeState:
+                case MsgType.SeaLife:
+                case MsgType.HookAttachment:
+                case MsgType.BetterPortsDock:
+                case MsgType.SailDamage:
+                case MsgType.PlayerHomeState:
+                case MsgType.TarpState:
+                case MsgType.AlarmClockState:
+                case MsgType.ClotheslineState:
+                case MsgType.SoupMugState:
+                case MsgType.LeopardState:
+                case MsgType.ClimateState:
+                case MsgType.EconomicEventsState:
+                case MsgType.EncounterState:
+                case MsgType.FishingBoatState:
+                case MsgType.PetState:
+                case MsgType.FinancedCargo:
+                case MsgType.OfficeState:
+                case MsgType.EconomyState:
+                case MsgType.EconomyDelta:
+                case MsgType.ThrowingHookPull:
+                case MsgType.PostalBoard:
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        public bool TryGetPinnedCapabilities(out ModCapabilityEntry[] pinnedMods)
+        {
+            if (!_hasPinnedCaps)
+            {
+                pinnedMods = Array.Empty<ModCapabilityEntry>();
+                return false;
+            }
+            pinnedMods = CloneCapabilities(_pinnedCaps);
+            return true;
+        }
+
+        public ModCapabilityEntry[] GetPinnedCapabilities() => _hasPinnedCaps ? CloneCapabilities(_pinnedCaps) : Array.Empty<ModCapabilityEntry>();
+
+        public ModFeatures GetEffectiveModFeatures()
+        {
+            if (!_hasPinnedCaps) return ModFeatures.None;
+            ModFeatures mask = ModFeatures.None;
+            for (int i = 0; i < _pinnedCaps.Length; i++)
+            {
+                ModCapabilityEntry entry = _pinnedCaps[i];
+                if (entry != null)
+                    mask |= ModCapabilityMap.ClampClientFlags(entry.Guid, entry.FeatureFlags);
+            }
+            return mask;
+        }
+
+        /// <summary>
+        /// Evaluates a joining client's <see cref="HelloExtMsg.Capabilities"/> against
+        /// <see cref="ServerConfig.RequiredModGuids"/> and <see cref="ServerConfig.PinFirstClientMods"/>.
+        /// </summary>
+        public bool EvaluateCapabilities(
+            HelloExtMsg hello,
+            ServerConfig config,
+            out RejectReason reason,
+            out string detail,
+            out ModCapabilityEntry[] pinnedMods)
+        {
+            ServerConfig cfg = config ?? _config;
+            if (hello == null)
+            {
+                reason = RejectReason.ModVersionMismatch;
+                detail = "Missing handshake capabilities.";
+                pinnedMods = GetPinnedCapabilities();
+                return false;
+            }
+
+            if (!NormalizeCapabilities(hello.Capabilities, out var clientMap, out var normalizedList, out string malformed))
+            {
+                reason = RejectReason.ModVersionMismatch;
+                detail = malformed;
+                pinnedMods = GetPinnedCapabilities();
+                return false;
+            }
+
+            if (cfg.RequiredModGuids != null && cfg.RequiredModGuids.Count > 0)
+            {
+                for (int i = 0; i < cfg.RequiredModGuids.Count; i++)
+                {
+                    string rawReq = cfg.RequiredModGuids[i];
+                    if (string.IsNullOrWhiteSpace(rawReq)) continue;
+                    ParseRequiredSpec(rawReq, out string reqGuid, out string reqVersion);
+                    if (string.IsNullOrEmpty(reqGuid)) continue;
+
+                    if (!clientMap.TryGetValue(reqGuid, out ModCapabilityEntry clientEntry))
+                    {
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = reqVersion != null
+                            ? $"Missing required mod: {reqGuid} ({reqVersion})."
+                            : $"Missing required mod: {reqGuid}.";
+                        pinnedMods = GetPinnedCapabilities();
+                        return false;
+                    }
+
+                    if (reqVersion != null &&
+                        !string.Equals(clientEntry.Version ?? "", reqVersion, StringComparison.OrdinalIgnoreCase))
+                    {
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = $"Mod version mismatch for {reqGuid}: expected {reqVersion}, client has {clientEntry.Version}.";
+                        pinnedMods = GetPinnedCapabilities();
+                        return false;
+                    }
+                }
+            }
+
+            if (cfg.PinFirstClientMods)
+            {
+                if (!_hasPinnedCaps)
+                {
+                    _pinnedCaps = CloneCapabilities(normalizedList);
+                    _hasPinnedCaps = true;
+                    SavePinnedCapabilities();
+                }
+                else
+                {
+                    if (!MatchesPinnedCapabilities(clientMap, normalizedList, out string mismatchDetail))
+                    {
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = mismatchDetail;
+                        pinnedMods = GetPinnedCapabilities();
+                        return false;
+                    }
+                }
+            }
+
+            reason = RejectReason.None;
+            detail = "";
+            pinnedMods = GetPinnedCapabilities();
+            return true;
+        }
+
+        private bool MatchesPinnedCapabilities(
+            Dictionary<string, ModCapabilityEntry> clientMap,
+            List<ModCapabilityEntry> clientList,
+            out string detail)
+        {
+            var pinnedMap = new Dictionary<string, ModCapabilityEntry>(_pinnedCaps.Length, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < _pinnedCaps.Length; i++)
+            {
+                ModCapabilityEntry p = _pinnedCaps[i];
+                if (p == null || string.IsNullOrEmpty(p.Guid)) continue;
+                pinnedMap[p.Guid] = p;
+
+                if (!clientMap.TryGetValue(p.Guid, out ModCapabilityEntry c))
+                {
+                    detail = $"Missing pinned mod: {p.Guid} ({p.Version}).";
+                    return false;
+                }
+                if (!string.Equals(p.Version ?? "", c.Version ?? "", StringComparison.OrdinalIgnoreCase))
+                {
+                    detail = $"Pinned mod version mismatch for {p.Guid}: server requires {p.Version}, client has {c.Version}.";
+                    return false;
+                }
+                if (p.FeatureFlags != c.FeatureFlags)
+                {
+                    detail = $"Pinned mod feature flags mismatch for {p.Guid}: expected 0x{p.FeatureFlags:X8}, client has 0x{c.FeatureFlags:X8}.";
+                    return false;
+                }
+            }
+
+            for (int i = 0; i < clientList.Count; i++)
+            {
+                ModCapabilityEntry c = clientList[i];
+                if (pinnedMap.ContainsKey(c.Guid)) continue;
+                if (c.FeatureFlags != 0u || WorldCriticalGuids.Contains(c.Guid))
+                {
+                    detail = $"Extra incompatible mod not enabled on server: {c.Guid} ({c.Version}).";
+                    return false;
+                }
+            }
+
+            detail = "";
+            return true;
+        }
+
+        /// <summary>
+        /// Builds all persisted sidecar baseline messages for a joining or bubble-entering client,
+        /// guaranteed to be emitted before SpawnGrant / BaselineEnd boundaries.
+        /// </summary>
+        public IReadOnlyList<ModCompatBaselineItem> BuildBaselineMessages(ModFeatures peerFeatures = ~ModFeatures.None, uint bubbleId = 0u)
+        {
+            var list = new List<ModCompatBaselineItem>();
+            AppendGlobalBaselineMessages(list, peerFeatures);
+            AppendBubbleScopedBaselineMessages(list, peerFeatures, bubbleId);
+            return list;
+        }
+
+        public IReadOnlyList<ModCompatBaselineItem> BuildBubbleScopedMessages(ModFeatures peerFeatures = ~ModFeatures.None, uint bubbleId = 0u)
+        {
+            var list = new List<ModCompatBaselineItem>();
+            AppendBubbleScopedBaselineMessages(list, peerFeatures, bubbleId);
+            return list;
+        }
+
+        private void AppendGlobalBaselineMessages(List<ModCompatBaselineItem> list, ModFeatures peerFeatures)
+        {
+            if ((peerFeatures & ModFeatures.BoatColors) != 0 && _boatColors.Count > 0)
+            {
+                foreach (var kv in _boatColors)
+                {
+                    AddBaseline(list, new BoatColorStateMsg
+                    {
+                        Key = kv.Key,
+                        R = kv.Value[0],
+                        G = kv.Value[1],
+                        B = kv.Value[2],
+                        A = kv.Value[3],
+                    });
+                }
+            }
+
+            if ((peerFeatures & ModFeatures.SailCustomization) != 0)
+            {
+                foreach (var kv in _sailPaint)
+                {
+                    AddBaseline(list, new SailPaintMsg
+                    {
+                        BaselineEnd = false,
+                        Key = kv.Key,
+                        Paint = kv.Value,
+                    });
+                }
+                AddBaseline(list, new SailPaintMsg { BaselineEnd = true });
+            }
+
+            if ((peerFeatures & ModFeatures.SailorsKeepsakes) != 0)
+            {
+                foreach (var rack in _keepsakeRacks.Values)
+                {
+                    AddBaseline(list, new KeepsakeStateMsg
+                    {
+                        Kind = KeepsakeKind.RackAttach,
+                        HolderInstanceId = rack.HolderId,
+                        ItemInstanceId = rack.ItemId,
+                        Slot = rack.Slot,
+                        Flag = rack.Flag,
+                    });
+                }
+                foreach (var kv in _keepsakeIncense)
+                {
+                    if (!kv.Value) continue;
+                    AddBaseline(list, new KeepsakeStateMsg
+                    {
+                        Kind = KeepsakeKind.IncenseToggle,
+                        HolderInstanceId = kv.Key,
+                        Flag = true,
+                    });
+                }
+                for (int i = 0; i < _keepsakeTreasures.Count; i++)
+                {
+                    var tr = _keepsakeTreasures[i];
+                    AddBaseline(list, new KeepsakeStateMsg
+                    {
+                        Kind = KeepsakeKind.TreasureTaken,
+                        ItemInstanceId = tr.Prefab,
+                        X = tr.X,
+                        Y = tr.Y,
+                        Z = tr.Z,
+                    });
+                }
+            }
+
+            if ((peerFeatures & ModFeatures.HooksHangMore) != 0)
+            {
+                AddBaseline(list, new HookAttachmentMsg { Kind = HookAttachmentKind.ClearAll });
+                foreach (var hook in _hooks.Values)
+                {
+                    AddBaseline(list, new HookAttachmentMsg
+                    {
+                        Kind = hook.Kind,
+                        Attached = hook.Attached,
+                        BoatIndex = hook.BoatIndex,
+                        HookId = hook.HookId,
+                        HookPrefab = hook.HookPrefab,
+                        ItemId = hook.ItemId,
+                        ItemPrefab = hook.ItemPrefab,
+                    });
+                }
+            }
+
+            if ((peerFeatures & ModFeatures.SailDamage) != 0)
+            {
+                var entries = new SailDamageEntry[_sailDamage.Count];
+                int idx = 0;
+                foreach (var kv in _sailDamage)
+                {
+                    entries[idx++] = new SailDamageEntry
+                    {
+                        Key = kv.Key,
+                        Values = (float[])kv.Value.Clone(),
+                    };
+                }
+                AddBaseline(list, new SailDamageMsg { ReplaceAll = true, Entries = entries });
+            }
+
+            if ((peerFeatures & ModFeatures.PlayerHome) != 0 && (_hasPlayerHomeBaseline || _playerHomes.Count > 0))
+            {
+                var ids = new string[Math.Min(_playerHomes.Count, PlayerHomeStateMsg.MaxIds)];
+                int idx = 0;
+                foreach (string id in _playerHomes)
+                {
+                    if (idx >= ids.Length) break;
+                    ids[idx++] = id;
+                }
+                AddBaseline(list, new PlayerHomeStateMsg { ReplaceAll = true, OwnedIds = ids });
+            }
+
+            if ((peerFeatures & ModFeatures.TentandPlank) != 0 && !string.IsNullOrEmpty(_tarpPayload))
+                AddBaseline(list, new TarpStateMsg { Payload = _tarpPayload });
+
+            if ((peerFeatures & ModFeatures.BetterPorts) != 0)
+                AddBaseline(list, new BetterPortsDockMsg { Closed = _betterPortsClosed });
+
+            if ((peerFeatures & ModFeatures.AlarmClock) != 0)
+            {
+                foreach (var clock in _alarmClocks.Values)
+                {
+                    AddBaseline(list, new AlarmClockStateMsg
+                    {
+                        Action = AlarmClockAction.Setting,
+                        InstanceId = clock.InstanceId,
+                        PrefabIndex = clock.PrefabIndex,
+                        Minute = clock.Minute,
+                        Enabled = clock.Enabled,
+                        NextDue = clock.NextDue,
+                        Cycle = clock.Cycle,
+                    });
+                }
+            }
+
+            if ((peerFeatures & ModFeatures.Climate) != 0 && _climateState != null)
+                AddBaseline(list, CloneClimate(_climateState));
+
+            if ((peerFeatures & ModFeatures.EconomicEvents) != 0 && _economicEventsRevision > 0)
+            {
+                var evArr = new EconomicEventEntry[_economicEvents.Count];
+                int idx = 0;
+                foreach (var e in _economicEvents.Values) evArr[idx++] = e;
+                AddBaseline(list, new EconomicEventsStateMsg
+                {
+                    Revision = _economicEventsRevision,
+                    BaseRevision = 0u,
+                    Full = true,
+                    Entries = evArr,
+                });
+            }
+
+            if ((peerFeatures & ModFeatures.EconomyOverhaul) != 0)
+            {
+                if (_hasFinancedCargo)
+                {
+                    AddBaseline(list, new FinancedCargoMsg
+                    {
+                        Enabled = _financedEnabled,
+                        InstanceIds = (int[])_financedInstanceIds.Clone(),
+                    });
+                }
+                if (_officeData != null && _officeData.Length > 0)
+                    AddBaseline(list, new OfficeStateMsg { Data = (byte[])_officeData.Clone() });
+            }
+
+            if ((peerFeatures & ModFeatures.FurstMate) != 0 &&
+                _petDogPurchaseWorldData != null && _petDogPurchaseWorldData.Length > 0)
+            {
+                AddBaseline(list, new PetStateMsg { Data = (byte[])_petDogPurchaseWorldData.Clone() });
+            }
+
+            ModFeatures marketFeatures = ModFeatures.SharedMarkets | ModFeatures.BetterTradeBook | ModFeatures.VirtualCrewTrade;
+            if ((peerFeatures & marketFeatures) != 0 && _hasMarket)
+                AddBaseline(list, BuildMarketSnapshotMsg(0u));
+        }
+
+        private static bool TryGetBubbleOrFallback<T>(Dictionary<uint, T> map, uint bubbleId, out T value)
+        {
+            if (bubbleId != 0u && map.TryGetValue(bubbleId, out value))
+                return true;
+            return map.TryGetValue(0u, out value);
+        }
+
+        private void AppendBubbleScopedBaselineMessages(List<ModCompatBaselineItem> list, ModFeatures peerFeatures, uint bubbleId)
+        {
+            if ((peerFeatures & ModFeatures.Clothesline) != 0 &&
+                TryGetBubbleOrFallback(_clotheslineByBubble, bubbleId, out ClotheslineStateMsg clothesline) &&
+                clothesline != null && clothesline.Lines != null && clothesline.Lines.Length > 0)
+            {
+                AddBaseline(list, CloneClothesline(clothesline));
+            }
+
+            if ((peerFeatures & (ModFeatures.BetterStoves | ModFeatures.VittlesSoup)) != 0)
+            {
+                foreach (var mug in _soupMugs.Values)
+                {
+                    AddBaseline(list, new SoupMugStateMsg
+                    {
+                        InstanceId = mug.InstanceId,
+                        FoodPerUnit = mug.FoodPerUnit,
+                        VitPerUnit = mug.VitPerUnit,
+                        ProtPerUnit = mug.ProtPerUnit,
+                        Heat = mug.Heat,
+                        Spoil = mug.Spoil,
+                    });
+                }
+            }
+
+            if ((peerFeatures & ModFeatures.Leopard) != 0 &&
+                TryGetBubbleOrFallback(_leopardByBubble, bubbleId, out LeopardBubbleState leopard) &&
+                HasLeopardState(leopard))
+            {
+                AddBaseline(list, BuildLeopardSnapshot(leopard));
+            }
+
+            if ((peerFeatures & ModFeatures.RandomEncounters) != 0 && HasEncountersForBubble(bubbleId))
+            {
+                AddBaseline(list, new EncounterStateMsg { Kind = EncounterSyncKind.ClearAll });
+                if (TryGetBubbleOrFallback(_encountersByBubble, bubbleId, out EncounterBubbleState enc))
+                {
+                    if (enc.Fog != null) AddBaseline(list, CloneEncounter(enc.Fog));
+                    if (enc.Bonanza != null) AddBaseline(list, CloneEncounter(enc.Bonanza));
+                    if (enc.Storm != null) AddBaseline(list, CloneEncounter(enc.Storm));
+                }
+                for (int i = 0; i < _encounterSpawns.Count; i++)
+                {
+                    var s = _encounterSpawns[i];
+                    if (bubbleId == 0u || s.BubbleId == 0u || s.BubbleId == bubbleId)
+                        AddBaseline(list, CloneEncounter(s.Msg));
+                }
+            }
+
+            if ((peerFeatures & ModFeatures.SeaLife) != 0 && _seaLife.Count > 0)
+            {
+                foreach (var entry in _seaLife.Values)
+                {
+                    if (bubbleId != 0u && entry.BubbleId != 0u && entry.BubbleId != bubbleId)
+                        continue;
+                    AddBaseline(list, new SeaLifeMsg
+                    {
+                        Action = SeaLifeAction.Spawn,
+                        Tick = entry.Tick,
+                        Prefab = entry.Prefab,
+                        Scale = entry.Scale,
+                        Male = entry.Male,
+                        Spawn = entry.Pose,
+                    });
+                }
+            }
+
+            if ((peerFeatures & ModFeatures.BetterNpcBoats) != 0 && _fishingBoats != null && _fishingBoats.Boats.Length > 0 &&
+                (bubbleId == 0u || _fishingBoatsBubbleId == 0u || _fishingBoatsBubbleId == bubbleId))
+                AddBaseline(list, CloneFishingBoats(_fishingBoats));
+
+            if ((peerFeatures & ModFeatures.FurstMate) != 0 &&
+                TryGetBubbleOrFallback(_petWorldByBubble, bubbleId, out byte[] petWorldData) &&
+                petWorldData != null && petWorldData.Length > 0)
+            {
+                AddBaseline(list, new PetStateMsg { Data = (byte[])petWorldData.Clone() });
+            }
+        }
+
+        /// <summary>
+        /// Sends all relevant persisted mod sidecars to the specified session before SpawnGrant / CatchUpBarrier.
+        /// </summary>
+        public int SendBaselineSidecars(
+            IWorldServerTransport transport,
+            uint sessionId,
+            ModFeatures peerFeatures = ~ModFeatures.None,
+            uint bubbleId = 0u)
+        {
+            if (transport == null || sessionId == 0u) return 0;
+            return SendItems(transport, sessionId, BuildBaselineMessages(peerFeatures, bubbleId));
+        }
+
+        /// <summary>
+        /// Sends only bubble-scoped sidecars on bubble transitions without re-sending global state.
+        /// </summary>
+        public int SendBubbleScopedSidecars(
+            IWorldServerTransport transport,
+            uint sessionId,
+            ModFeatures peerFeatures = ~ModFeatures.None,
+            uint bubbleId = 0u)
+        {
+            if (transport == null || sessionId == 0u) return 0;
+            return SendItems(transport, sessionId, BuildBubbleScopedMessages(peerFeatures, bubbleId));
+        }
+
+        private static int SendItems(IWorldServerTransport transport, uint sessionId, IReadOnlyList<ModCompatBaselineItem> items)
+        {
+            for (int i = 0; i < items.Count; i++)
+            {
+                ModCompatBaselineItem item = items[i];
+                if (item?.Message == null) continue;
+                transport.SendToPeer(sessionId, item.Channel, item.Delivery, item.Message);
+            }
+            return items.Count;
+        }
+
+        public bool HandleModMessage(
+            MsgType type,
+            byte[] rawPayload,
+            ModCompatSenderContext sender,
+            IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> activePeers)
+        {
+            if (rawPayload == null) return false;
+            return HandleModMessage(type, new ArraySegment<byte>(rawPayload), sender, transport, activePeers);
+        }
+
+        public bool HandleModMessage(
+            MsgType type,
+            ArraySegment<byte> rawPayload,
+            ModCompatSenderContext sender,
+            IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> activePeers)
+        {
+            if (!IsHandledMsgType(type) || rawPayload.Array == null || sender == null || !sender.IsPlaying)
+                return false;
+
+            INetMessage msg;
+            try
+            {
+                var reader = new NetDataReader(rawPayload.Array, rawPayload.Offset, rawPayload.Offset + rawPayload.Count);
+                msg = Protocol.ReadBody(type, reader);
+            }
+            catch
+            {
+                return false;
+            }
+            if (msg == null) return false;
+
+            return HandleModMessage(msg, sender, transport, activePeers);
+        }
+
+        public bool HandleModMessage(
+            INetMessage message,
+            ModCompatSenderContext sender,
+            IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> activePeers)
+        {
+            if (message == null || sender == null || !sender.IsPlaying || sender.NetId == 0u)
+                return false;
+
+            switch (message)
+            {
+                case BoatColorStateMsg color:
+                    return HandleBoatColor(color, sender, transport, activePeers);
+                case SailPaintMsg paint:
+                    return HandleSailPaint(paint, sender, transport, activePeers);
+                case KeepsakeStateMsg keepsake:
+                    return HandleKeepsake(keepsake, sender, transport, activePeers);
+                case SeaLifeMsg seaLife:
+                    return HandleSeaLife(seaLife, sender, transport, activePeers);
+                case HookAttachmentMsg hook:
+                    return HandleHookAttachment(hook, sender, transport, activePeers);
+                case BetterPortsDockMsg dock:
+                    return HandleBetterPortsDock(dock, sender, transport, activePeers);
+                case SailDamageMsg sailDmg:
+                    return HandleSailDamage(sailDmg, sender, transport, activePeers);
+                case PlayerHomeStateMsg home:
+                    return HandlePlayerHome(home, sender, transport, activePeers);
+                case TarpStateMsg tarp:
+                    return HandleTarp(tarp, sender, transport, activePeers);
+                case AlarmClockStateMsg alarm:
+                    return HandleAlarmClock(alarm, sender, transport, activePeers);
+                case ClotheslineStateMsg clothesline:
+                    return HandleClothesline(clothesline, sender, transport, activePeers);
+                case SoupMugStateMsg mug:
+                    return HandleSoupMug(mug, sender, transport, activePeers);
+                case LeopardStateMsg leopard:
+                    return HandleLeopard(leopard, sender, transport, activePeers);
+                case ClimateStateMsg climate:
+                    return HandleClimate(climate, sender, transport, activePeers);
+                case EconomicEventsStateMsg eventsMsg:
+                    return HandleEconomicEvents(eventsMsg, sender, transport, activePeers);
+                case EncounterStateMsg encounter:
+                    return HandleEncounter(encounter, sender, transport, activePeers);
+                case FishingBoatStateMsg fishingBoats:
+                    return HandleFishingBoats(fishingBoats, sender, transport, activePeers);
+                case PetStateMsg pet:
+                    return HandlePetState(pet, sender, transport, activePeers);
+                case FinancedCargoMsg financed:
+                    return HandleFinancedCargo(financed, sender, transport, activePeers);
+                case OfficeStateMsg office:
+                    return HandleOfficeState(office, sender, transport, activePeers);
+                case EconomyStateMsg marketState:
+                    return HandleEconomyState(marketState, sender, transport, activePeers);
+                case EconomyDeltaMsg marketDelta:
+                    return HandleEconomyDelta(marketDelta, sender, transport, activePeers);
+                case ThrowingHookPullMsg throwingHook:
+                    return HandleThrowingHookPull(throwingHook, sender, transport, activePeers);
+                case PostalBoardMsg postalBoard:
+                    return HandlePostalBoard(postalBoard, sender, transport, activePeers);
+                default:
+                    return false;
+            }
+        }
+
+        public void RecordPostalBoardRequester(uint bubbleId, uint requestId, uint sessionId, uint netId)
+        {
+            if (bubbleId == 0u || sessionId == 0u || netId == 0u) return;
+            if (_postalTargets.Count >= 128) _postalTargets.Clear();
+            long key = ((long)bubbleId << 32) | requestId;
+            if (!_postalTargets.TryGetValue(key, out Queue<PendingRequester> q))
+            {
+                q = new Queue<PendingRequester>();
+                _postalTargets[key] = q;
+            }
+            if (q.Count < 8)
+                q.Enqueue(new PendingRequester { BubbleId = bubbleId, SessionId = sessionId, NetId = netId });
+        }
+
+        public void RecordPetPurchaseRequester(uint bubbleId, Guid purchase, uint sessionId, uint netId)
+        {
+            if (bubbleId == 0u || purchase == Guid.Empty || sessionId == 0u || netId == 0u) return;
+            if (_petPurchaseTargets.Count >= 128) _petPurchaseTargets.Clear();
+            _petPurchaseTargets[$"{bubbleId}:{purchase:N}"] = new PendingRequester
+            {
+                BubbleId = bubbleId,
+                SessionId = sessionId,
+                NetId = netId,
+            };
+        }
+
+        public void OnPeerMovedBubble(uint oldBubbleId, uint newBubbleId)
+        {
+            if (newBubbleId == 0u || oldBubbleId == newBubbleId) return;
+            if (oldBubbleId != 0u)
+            {
+                if (_clotheslineByBubble.TryGetValue(oldBubbleId, out ClotheslineStateMsg c) &&
+                    !_clotheslineByBubble.ContainsKey(newBubbleId))
+                {
+                    _clotheslineByBubble[newBubbleId] = CloneClothesline(c);
+                }
+                if (_leopardByBubble.TryGetValue(oldBubbleId, out LeopardBubbleState l) &&
+                    !_leopardByBubble.ContainsKey(newBubbleId))
+                {
+                    _leopardByBubble[newBubbleId] = CloneLeopardState(l);
+                }
+                if (_petWorldByBubble.TryGetValue(oldBubbleId, out byte[] pet) &&
+                    !_petWorldByBubble.ContainsKey(newBubbleId))
+                {
+                    _petWorldByBubble[newBubbleId] = (byte[])pet.Clone();
+                }
+            }
+        }
+
+        public void OnActiveBubblesChanged(ICollection<uint> activeBubbleIds)
+        {
+            PruneBubbleScopedMap(_clotheslineByBubble, _latestClotheslineBubbleId, activeBubbleIds);
+            PruneBubbleScopedMap(_leopardByBubble, _latestLeopardBubbleId, activeBubbleIds);
+            PruneBubbleScopedMap(_petWorldByBubble, _latestPetBubbleId, activeBubbleIds);
+            if (activeBubbleIds != null)
+            {
+                PruneSimpleBubbleMap(_encountersByBubble, activeBubbleIds);
+                _encounterSpawns.RemoveAll(e => e.BubbleId != 0u && !activeBubbleIds.Contains(e.BubbleId));
+                var deadSeaLife = new List<uint>();
+                foreach (var kv in _seaLife)
+                    if (kv.Value.BubbleId != 0u && !activeBubbleIds.Contains(kv.Value.BubbleId))
+                        deadSeaLife.Add(kv.Key);
+                for (int i = 0; i < deadSeaLife.Count; i++) _seaLife.Remove(deadSeaLife[i]);
+                if (_fishingBoatsBubbleId != 0u && !activeBubbleIds.Contains(_fishingBoatsBubbleId))
+                {
+                    _fishingBoats = null;
+                    _fishingBoatsBubbleId = 0u;
+                }
+            }
+        }
+
+        private static void PruneSimpleBubbleMap<T>(Dictionary<uint, T> map, ICollection<uint> activeBubbleIds)
+        {
+            var dead = new List<uint>();
+            foreach (uint k in map.Keys)
+                if (k != 0u && !activeBubbleIds.Contains(k))
+                    dead.Add(k);
+            for (int i = 0; i < dead.Count; i++) map.Remove(dead[i]);
+        }
+
+        private static void PruneBubbleScopedMap<T>(Dictionary<uint, T> map, uint latestKey, ICollection<uint> activeBubbleIds)
+        {
+            if (activeBubbleIds == null || map.Count == 0) return;
+            if (activeBubbleIds.Count == 0)
+            {
+                if (map.TryGetValue(latestKey, out T preserved))
+                {
+                    map.Clear();
+                    map[0u] = preserved;
+                }
+                else
+                {
+                    PruneSimpleBubbleMap(map, activeBubbleIds);
+                }
+                return;
+            }
+            PruneSimpleBubbleMap(map, activeBubbleIds);
+        }
+
+        public void OnPeerDisconnected(uint netId, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> activePeers)
+        {
+            if (netId == 0u) return;
+            if (_throwingHookLeases.TryGetValue(netId, out HookLease hookLease))
+            {
+                _throwingHookLeases.Remove(netId);
+                if (hookLease.BubbleId != 0u && transport != null && activePeers != null)
+                {
+                    ModCompatSenderContext leader = FindBubbleLeader(activePeers, hookLease.BubbleId);
+                    if (leader != null)
+                    {
+                        var syntheticSender = new ModCompatSenderContext
+                        {
+                            SessionId = hookLease.SessionId,
+                            NetId = hookLease.NetId,
+                            BubbleId = hookLease.BubbleId,
+                            BubbleEpoch = leader.BubbleEpoch,
+                            IsBubbleLeader = false,
+                            IsPlaying = true,
+                            ModFeatures = ModFeatures.ThrowingHooks,
+                        };
+                        ForwardToBubbleLeaderEnvelope(transport, activePeers, syntheticSender, new ThrowingHookPullMsg
+                        {
+                            Kind = ThrowingHookPullKind.Release,
+                            InstanceId = hookLease.InstanceId,
+                            PrefabIndex = hookLease.PrefabIndex,
+                        });
+                    }
+                }
+            }
+
+            if (_betterPortsActors.Remove(netId))
+            {
+                bool closed = _betterPortsActors.Count > 0;
+                if (closed != _betterPortsClosed)
+                {
+                    _betterPortsClosed = closed;
+                    SaveBetterPorts();
+                    Broadcast(transport, activePeers, 0u, ModFeatures.BetterPorts, new BetterPortsDockMsg { Closed = closed });
+                }
+            }
+        }
+
+        public bool TryGetSidecarBlob(string sidecarKey, out byte[] payload)
+        {
+            if (string.IsNullOrEmpty(sidecarKey) || _db == null)
+            {
+                payload = null;
+                return false;
+            }
+            return _db.Sidecars.TryGetValue(sidecarKey, out payload);
+        }
+
+        public bool SetCustomSidecar(string sidecarKey, byte[] payload)
+        {
+            if (string.IsNullOrEmpty(sidecarKey) || _db == null) return false;
+            if (payload == null)
+            {
+                _db.Sidecars.Remove(sidecarKey);
+                return true;
+            }
+            _db.Sidecars[sidecarKey] = (byte[])payload.Clone();
+            return true;
+        }
+
+        // ---- Individual message handlers & validation -----------------------
+
+        private bool HandleBoatColor(BoatColorStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if ((sender.ModFeatures & ModFeatures.BoatColors) == 0 ||
+                string.IsNullOrEmpty(msg.Key) || msg.Key.Length > MaxStringChars ||
+                !IsFinite(msg.R) || !IsFinite(msg.G) || !IsFinite(msg.B) || !IsFinite(msg.A))
+                return false;
+            if (!_boatColors.ContainsKey(msg.Key) && _boatColors.Count >= MaxEntriesPerMap)
+                return false;
+
+            _boatColors[msg.Key] = new[] { msg.R, msg.G, msg.B, msg.A };
+            SaveBoatColors();
+            Broadcast(transport, peers, sender.NetId, ModFeatures.BoatColors, msg);
+            return true;
+        }
+
+        private bool HandleSailPaint(SailPaintMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if ((sender.ModFeatures & ModFeatures.SailCustomization) == 0 || msg.BaselineEnd)
+                return false;
+            if (string.IsNullOrEmpty(msg.Key) || msg.Key.Length > SailPaintMsg.MaxKeyLength ||
+                msg.Paint == null || msg.Paint.Length > SailPaintMsg.MaxPaintLength)
+                return false;
+            if (!_sailPaint.ContainsKey(msg.Key) && _sailPaint.Count >= MaxEntriesPerMap)
+                return false;
+
+            _sailPaint[msg.Key] = msg.Paint;
+            SaveSailPaint();
+            Broadcast(transport, peers, sender.NetId, ModFeatures.SailCustomization, msg);
+            return true;
+        }
+
+        private bool HandleKeepsake(KeepsakeStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if ((sender.ModFeatures & ModFeatures.SailorsKeepsakes) == 0) return false;
+            if (!IsFinite(msg.X) || !IsFinite(msg.Y) || !IsFinite(msg.Z)) return false;
+
+            switch (msg.Kind)
+            {
+                case KeepsakeKind.MjolnirStorm:
+                {
+                    string key = MjolnirKey(sender.BubbleId, msg.X, msg.Y, msg.Z);
+                    if (!sender.IsBubbleLeader)
+                    {
+                        if (msg.Flag || msg.HolderInstanceId != 0)
+                            return false;
+                        if (!_mjolnirTargets.TryGetValue(key, out Queue<PendingRequester> q))
+                        {
+                            if (_mjolnirTargets.Count >= 64) _mjolnirTargets.Clear();
+                            q = new Queue<PendingRequester>();
+                            _mjolnirTargets[key] = q;
+                        }
+                        if (q.Count < 8)
+                            q.Enqueue(new PendingRequester { BubbleId = sender.BubbleId, SessionId = sender.SessionId, NetId = sender.NetId });
+                        ForwardToBubbleLeaderEnvelope(transport, peers, sender, msg);
+                        return true;
+                    }
+
+                    if (msg.HolderInstanceId == 1)
+                    {
+                        PendingRequester target = DequeueMjolnirTarget(key, sender.BubbleId);
+                        if (target != null)
+                        {
+                            ModCompatSenderContext targetPeer = FindPeerInBubble(peers, sender.BubbleId, target.NetId, ModFeatures.SailorsKeepsakes);
+                            if (targetPeer != null)
+                            {
+                                if (msg.Flag) _mjolnirLastSummoner[key] = targetPeer.NetId;
+                                transport?.SendToPeer(targetPeer.SessionId, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg);
+                            }
+                        }
+                        return true;
+                    }
+
+                    if (msg.HolderInstanceId == 0 && msg.Flag)
+                    {
+                        uint excludeSummoner = 0u;
+                        if (_mjolnirLastSummoner.TryGetValue(key, out uint lastId))
+                        {
+                            excludeSummoner = lastId;
+                            _mjolnirLastSummoner.Remove(key);
+                        }
+                        BroadcastInBubbleExcluding(transport, peers, sender, excludeSummoner, ModFeatures.SailorsKeepsakes, msg);
+                        return true;
+                    }
+                    return false;
+                }
+
+                case KeepsakeKind.RackAttach:
+                {
+                    if (msg.HolderInstanceId == 0 || msg.ItemInstanceId == 0) return false;
+                    long key = RackKey(msg.HolderInstanceId, msg.Slot);
+                    if (!_keepsakeRacks.ContainsKey(key) && _keepsakeRacks.Count >= MaxEntriesPerMap) return false;
+                    _keepsakeRacks[key] = new KeepsakeRackEntry
+                    {
+                        HolderId = msg.HolderInstanceId,
+                        Slot = msg.Slot,
+                        ItemId = msg.ItemInstanceId,
+                        Flag = msg.Flag,
+                    };
+                    SaveKeepsakes();
+                    Broadcast(transport, peers, sender.NetId, ModFeatures.SailorsKeepsakes, msg);
+                    return true;
+                }
+
+                case KeepsakeKind.RackDetach:
+                {
+                    if (msg.HolderInstanceId == 0) return false;
+                    long key = RackKey(msg.HolderInstanceId, msg.Slot);
+                    _keepsakeRacks.Remove(key);
+                    SaveKeepsakes();
+                    Broadcast(transport, peers, sender.NetId, ModFeatures.SailorsKeepsakes, msg);
+                    return true;
+                }
+
+                case KeepsakeKind.IncenseToggle:
+                {
+                    if (msg.HolderInstanceId == 0) return false;
+                    if (!msg.Flag) _keepsakeIncense.Remove(msg.HolderInstanceId);
+                    else
+                    {
+                        if (!_keepsakeIncense.ContainsKey(msg.HolderInstanceId) && _keepsakeIncense.Count >= MaxEntriesPerMap) return false;
+                        _keepsakeIncense[msg.HolderInstanceId] = true;
+                    }
+                    SaveKeepsakes();
+                    Broadcast(transport, peers, sender.NetId, ModFeatures.SailorsKeepsakes, msg);
+                    return true;
+                }
+
+                case KeepsakeKind.TreasureTaken:
+                {
+                    string tKey = $"{msg.ItemInstanceId}:{Math.Round(msg.X, 1)}:{Math.Round(msg.Y, 1)}:{Math.Round(msg.Z, 1)}";
+                    if (_keepsakeTreasureKeys.Add(tKey) && _keepsakeTreasures.Count < MaxEntriesPerMap)
+                    {
+                        _keepsakeTreasures.Add(new KeepsakeTreasureEntry { Prefab = msg.ItemInstanceId, X = msg.X, Y = msg.Y, Z = msg.Z });
+                        SaveKeepsakes();
+                    }
+                    Broadcast(transport, peers, sender.NetId, ModFeatures.SailorsKeepsakes, msg);
+                    return true;
+                }
+
+                default:
+                    return false;
+            }
+        }
+
+        private bool HandleSeaLife(SeaLifeMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.SeaLife) == 0)
+                return false;
+
+            switch (msg.Action)
+            {
+                case SeaLifeAction.Spawn:
+                    if (msg.Spawn.Id == 0u || string.IsNullOrEmpty(msg.Prefab) || msg.Prefab.Length > 64 ||
+                        !IsFinite(msg.Scale) || !IsSeaLifePoseValid(msg.Spawn))
+                        return false;
+                    if (!_seaLife.ContainsKey(msg.Spawn.Id) && _seaLife.Count >= MaxActiveEntities)
+                        return false;
+                    _seaLife[msg.Spawn.Id] = new SeaLifeStoredEntry
+                    {
+                        BubbleId = sender.BubbleId,
+                        Tick = msg.Tick,
+                        Prefab = msg.Prefab,
+                        Scale = msg.Scale,
+                        Male = msg.Male,
+                        Pose = msg.Spawn,
+                    };
+                    SaveSeaLife();
+                    BroadcastInBubble(transport, peers, sender, ModFeatures.SeaLife, msg);
+                    return true;
+
+                case SeaLifeAction.Poses:
+                    if (msg.Poses == null || msg.Poses.Length > SeaLifeMsg.PosesPerPacket) return false;
+                    for (int i = 0; i < msg.Poses.Length; i++)
+                    {
+                        SeaLifePose p = msg.Poses[i];
+                        if (!IsSeaLifePoseValid(p)) return false;
+                        if (_seaLife.TryGetValue(p.Id, out SeaLifeStoredEntry existing))
+                        {
+                            existing.Tick = msg.Tick;
+                            existing.Pose = p;
+                        }
+                    }
+                    BroadcastInBubble(transport, peers, sender, ModFeatures.SeaLife, msg, DeliveryMethod.Unreliable);
+                    return true;
+
+                case SeaLifeAction.Despawn:
+                    if (msg.DespawnId == 0u) return false;
+                    if (_seaLife.Remove(msg.DespawnId))
+                        SaveSeaLife();
+                    BroadcastInBubble(transport, peers, sender, ModFeatures.SeaLife, msg);
+                    return true;
+
+                default:
+                    return false;
+            }
+        }
+
+        private bool HandleHookAttachment(HookAttachmentMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if ((sender.ModFeatures & ModFeatures.HooksHangMore) == 0) return false;
+
+            if (msg.Kind == HookAttachmentKind.ClearAll)
+            {
+                if (!sender.IsBubbleLeader) return false;
+                _hooks.Clear();
+                SaveHooks();
+                Broadcast(transport, peers, sender.NetId, ModFeatures.HooksHangMore, msg);
+                return true;
+            }
+
+            if (msg.Kind != HookAttachmentKind.Item && msg.Kind != HookAttachmentKind.Anchor) return false;
+            if (msg.HookId == 0) return false;
+            if (msg.Kind == HookAttachmentKind.Item && msg.ItemId == 0) return false;
+
+            string key = $"{(byte)msg.Kind}:{msg.BoatIndex}:{msg.HookId}:{msg.ItemId}";
+            if (!msg.Attached)
+            {
+                _hooks.Remove(key);
+            }
+            else
+            {
+                if (!_hooks.ContainsKey(key) && _hooks.Count >= MaxEntriesPerMap) return false;
+                _hooks[key] = new HookAttachmentMsg
+                {
+                    Kind = msg.Kind,
+                    Attached = true,
+                    BoatIndex = msg.BoatIndex,
+                    HookId = msg.HookId,
+                    HookPrefab = msg.HookPrefab,
+                    ItemId = msg.ItemId,
+                    ItemPrefab = msg.ItemPrefab,
+                };
+            }
+            SaveHooks();
+            Broadcast(transport, peers, sender.NetId, ModFeatures.HooksHangMore, msg);
+            return true;
+        }
+
+        private bool HandleBetterPortsDock(BetterPortsDockMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if ((sender.ModFeatures & ModFeatures.BetterPorts) == 0) return false;
+
+            bool changedSet = msg.Closed ? _betterPortsActors.Add(sender.NetId) : _betterPortsActors.Remove(sender.NetId);
+            bool closed = _betterPortsActors.Count > 0;
+            if (changedSet || closed != _betterPortsClosed)
+            {
+                _betterPortsClosed = closed;
+                SaveBetterPorts();
+            }
+            Broadcast(transport, peers, 0u, ModFeatures.BetterPorts, new BetterPortsDockMsg { Closed = closed });
+            return true;
+        }
+
+        private bool HandleSailDamage(SailDamageMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if ((sender.ModFeatures & ModFeatures.SailDamage) == 0 || msg.Entries == null)
+                return false;
+            if (msg.Entries.Length > MaxEntriesPerMap)
+                return false;
+
+            var entryKeys = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < msg.Entries.Length; i++)
+            {
+                SailDamageEntry e = msg.Entries[i];
+                if (e == null || string.IsNullOrEmpty(e.Key) || e.Key.Length > MaxStringChars ||
+                    e.Values == null || e.Values.Length != SailDamageEntry.ValueCount)
+                    return false;
+                for (int j = 0; j < SailDamageEntry.ValueCount; j++)
+                    if (!IsFinite(e.Values[j]) || e.Values[j] < 0f || e.Values[j] > 1f)
+                        return false;
+                entryKeys.Add(e.Key);
+            }
+
+            if (!sender.IsBubbleLeader)
+            {
+                if (msg.ReplaceAll || msg.RepairAck) return false;
+                if (_sailRepairTargets.Count >= 128) _sailRepairTargets.Dequeue();
+                _sailRepairTargets.Enqueue(new SailRepairTarget
+                {
+                    BubbleId = sender.BubbleId,
+                    SessionId = sender.SessionId,
+                    NetId = sender.NetId,
+                    Keys = entryKeys,
+                });
+                ForwardToBubbleLeaderEnvelope(transport, peers, sender, msg);
+                return true;
+            }
+
+            if (msg.RepairAck)
+            {
+                SailRepairTarget target = DequeueSailRepairTarget(sender.BubbleId, entryKeys);
+                if (target != null)
+                {
+                    ModCompatSenderContext targetPeer = FindPeerInBubble(peers, sender.BubbleId, target.NetId, ModFeatures.SailDamage);
+                    if (targetPeer != null)
+                    {
+                        _lastSailRepairAckNetByBubble[sender.BubbleId] = targetPeer.NetId;
+                        transport?.SendToPeer(targetPeer.SessionId, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg);
+                    }
+                }
+                return true;
+            }
+
+            if (msg.ReplaceAll)
+                _sailDamage.Clear();
+
+            for (int i = 0; i < msg.Entries.Length; i++)
+            {
+                SailDamageEntry e = msg.Entries[i];
+                if (!_sailDamage.ContainsKey(e.Key) && _sailDamage.Count >= MaxEntriesPerMap) break;
+                _sailDamage[e.Key] = (float[])e.Values.Clone();
+            }
+            SaveSailDamage();
+            uint extraExcept = 0u;
+            if (!msg.ReplaceAll && _lastSailRepairAckNetByBubble.TryGetValue(sender.BubbleId, out uint ackNet))
+            {
+                extraExcept = ackNet;
+                _lastSailRepairAckNetByBubble.Remove(sender.BubbleId);
+            }
+            BroadcastExcluding(transport, peers, sender.NetId, extraExcept, ModFeatures.SailDamage, msg);
+            return true;
+        }
+
+        private bool HandlePlayerHome(PlayerHomeStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if ((sender.ModFeatures & ModFeatures.PlayerHome) == 0 || msg.OwnedIds == null || msg.OwnedIds.Length > PlayerHomeStateMsg.MaxIds)
+                return false;
+            if (msg.ReplaceAll && !sender.IsBubbleLeader)
+                return false;
+
+            if (msg.ReplaceAll)
+            {
+                if (_hasPlayerHomeBaseline && _playerHomes.Count > 0) return false;
+                _playerHomes.Clear();
+                _hasPlayerHomeBaseline = true;
+            }
+
+            var added = new List<string>(msg.OwnedIds.Length);
+            for (int i = 0; i < msg.OwnedIds.Length; i++)
+            {
+                string id = msg.OwnedIds[i];
+                if (string.IsNullOrWhiteSpace(id) || id.Length > 128) continue;
+                if (_playerHomes.Count < PlayerHomeStateMsg.MaxIds && _playerHomes.Add(id))
+                    added.Add(id);
+            }
+
+            if (msg.ReplaceAll || added.Count > 0)
+            {
+                _hasPlayerHomeBaseline = true;
+                SavePlayerHomes();
+            }
+
+            if (msg.ReplaceAll)
+                Broadcast(transport, peers, sender.NetId, ModFeatures.PlayerHome, msg);
+            else if (added.Count > 0)
+                Broadcast(transport, peers, sender.NetId, ModFeatures.PlayerHome, new PlayerHomeStateMsg
+                {
+                    ReplaceAll = false,
+                    OwnedIds = added.ToArray(),
+                });
+            return true;
+        }
+
+        private bool HandleTarp(TarpStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if ((sender.ModFeatures & ModFeatures.TentandPlank) == 0 || msg.Payload == null)
+                return false;
+            if (!TarpStateMsg.Fits(msg.Payload))
+                return false;
+
+            _tarpPayload = msg.Payload;
+            SaveTarps();
+            Broadcast(transport, peers, sender.NetId, ModFeatures.TentandPlank, msg);
+            return true;
+        }
+
+        private bool HandleAlarmClock(AlarmClockStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if ((sender.ModFeatures & ModFeatures.AlarmClock) == 0 || msg.InstanceId <= 0 ||
+                msg.Minute < 0 || msg.Minute >= 1440 || !IsFinite(msg.NextDue))
+                return false;
+
+            if (!sender.IsBubbleLeader)
+            {
+                if (msg.Action != AlarmClockAction.Setting &&
+                    msg.Action != AlarmClockAction.Dismiss &&
+                    msg.Action != AlarmClockAction.Wake)
+                    return false;
+                ForwardToBubbleLeaderEnvelope(transport, peers, sender, msg);
+                return true;
+            }
+
+            switch (msg.Action)
+            {
+                case AlarmClockAction.Setting:
+                    if (!_alarmClocks.ContainsKey(msg.InstanceId) && _alarmClocks.Count >= MaxEntriesPerMap) return false;
+                    _alarmClocks[msg.InstanceId] = new AlarmClockStateMsg
+                    {
+                        Action = AlarmClockAction.Setting,
+                        InstanceId = msg.InstanceId,
+                        PrefabIndex = msg.PrefabIndex,
+                        Minute = msg.Minute,
+                        Enabled = msg.Enabled,
+                        NextDue = msg.NextDue,
+                        Cycle = msg.Cycle,
+                    };
+                    SaveAlarmClocks();
+                    Broadcast(transport, peers, sender.NetId, ModFeatures.AlarmClock, msg);
+                    return true;
+
+                case AlarmClockAction.Dismiss:
+                    if (_alarmClocks.TryGetValue(msg.InstanceId, out AlarmClockStateMsg existing))
+                    {
+                        existing.Enabled = false;
+                        SaveAlarmClocks();
+                    }
+                    Broadcast(transport, peers, sender.NetId, ModFeatures.AlarmClock, msg);
+                    return true;
+
+                case AlarmClockAction.Wake:
+                    BroadcastInBubble(transport, peers, sender, ModFeatures.AlarmClock, msg);
+                    return true;
+
+                default:
+                    return false;
+            }
+        }
+
+        private bool HandleClothesline(ClotheslineStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.Clothesline) == 0 || msg.Lines == null)
+                return false;
+            if (msg.Lines.Length > 2048) return false;
+            int totalItems = 0;
+            for (int i = 0; i < msg.Lines.Length; i++)
+            {
+                var line = msg.Lines[i];
+                if (line?.Items == null) return false;
+                totalItems += line.Items.Length;
+                if (totalItems > 4096) return false;
+                for (int j = 0; j < line.Items.Length; j++)
+                    if (!IsFinite(line.Items[j].Along)) return false;
+            }
+
+            uint bubbleKey = sender.BubbleId;
+            _clotheslineByBubble.Remove(0u);
+            _clotheslineByBubble[bubbleKey] = CloneClothesline(msg);
+            _latestClotheslineBubbleId = bubbleKey;
+            SaveClothesline();
+            BroadcastInBubble(transport, peers, sender, ModFeatures.Clothesline, msg);
+            return true;
+        }
+
+        private bool HandleSoupMug(SoupMugStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!sender.IsBubbleLeader || (sender.ModFeatures & (ModFeatures.BetterStoves | ModFeatures.VittlesSoup)) == 0 || msg.InstanceId == 0)
+                return false;
+            if (!IsFinite(msg.FoodPerUnit) || !IsFinite(msg.VitPerUnit) || !IsFinite(msg.ProtPerUnit) ||
+                !IsFinite(msg.Heat) || !IsFinite(msg.Spoil))
+                return false;
+            if (!_soupMugs.ContainsKey(msg.InstanceId) && _soupMugs.Count >= MaxEntriesPerMap)
+                return false;
+
+            _soupMugs[msg.InstanceId] = new SoupMugStateMsg
+            {
+                InstanceId = msg.InstanceId,
+                FoodPerUnit = msg.FoodPerUnit,
+                VitPerUnit = msg.VitPerUnit,
+                ProtPerUnit = msg.ProtPerUnit,
+                Heat = msg.Heat,
+                Spoil = msg.Spoil,
+            };
+            SaveSoupMugs();
+            BroadcastInBubble(transport, peers, sender, ModFeatures.BetterStoves | ModFeatures.VittlesSoup, msg);
+            return true;
+        }
+
+        private bool HandleLeopard(LeopardStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if ((sender.ModFeatures & ModFeatures.Leopard) == 0) return false;
+            if (!IsFinite(msg.X) || !IsFinite(msg.Y) || !IsFinite(msg.Z) ||
+                !IsFinite(msg.Rx) || !IsFinite(msg.Ry) || !IsFinite(msg.Rz) || !IsFinite(msg.Rw))
+                return false;
+
+            switch (msg.Kind)
+            {
+                case LeopardEventKind.Bell:
+                    BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, msg);
+                    return true;
+
+                case LeopardEventKind.GunportToggle:
+                case LeopardEventKind.CarriageReq:
+                case LeopardEventKind.CannonFireReq:
+                case LeopardEventKind.CannonFireAllReq:
+                case LeopardEventKind.CutterLaunchReq:
+                case LeopardEventKind.CutterHoistReq:
+                case LeopardEventKind.OarInput:
+                    if (sender.IsBubbleLeader) return true;
+                    ForwardToBubbleLeaderEnvelope(transport, peers, sender, msg);
+                    return true;
+
+                case LeopardEventKind.GunportState:
+                {
+                    if (!sender.IsBubbleLeader) return false;
+                    LeopardBubbleState state = GetOrCreateLeopardState(sender.BubbleId);
+                    state.Gunports[msg.Index] = msg.Flag;
+                    _latestLeopardBubbleId = sender.BubbleId;
+                    SaveLeopard();
+                    BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, msg);
+                    return true;
+                }
+
+                case LeopardEventKind.CutterState:
+                {
+                    if (!sender.IsBubbleLeader) return false;
+                    LeopardBubbleState state = GetOrCreateLeopardState(sender.BubbleId);
+                    state.Cutter = CloneLeopard(msg);
+                    _latestLeopardBubbleId = sender.BubbleId;
+                    SaveLeopard();
+                    BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, msg);
+                    return true;
+                }
+
+                case LeopardEventKind.Snapshot:
+                {
+                    if (!sender.IsBubbleLeader) return false;
+                    LeopardBubbleState state = GetOrCreateLeopardState(sender.BubbleId);
+                    state.Snapshot = CloneLeopard(msg);
+                    state.Gunports[0] = (msg.Index & 1) != 0;
+                    state.Gunports[1] = (msg.Index & 2) != 0;
+                    state.Gunports[2] = (msg.Index & 4) != 0;
+                    state.Cutter = new LeopardStateMsg
+                    {
+                        Kind = LeopardEventKind.CutterState,
+                        Flag = msg.Flag,
+                        X = msg.X,
+                        Y = msg.Y,
+                        Z = msg.Z,
+                        Rx = msg.Rx,
+                        Ry = msg.Ry,
+                        Rz = msg.Rz,
+                        Rw = msg.Rw,
+                    };
+                    _latestLeopardBubbleId = sender.BubbleId;
+                    SaveLeopard();
+                    BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, msg);
+                    return true;
+                }
+
+                case LeopardEventKind.CarriageMove:
+                case LeopardEventKind.CannonFired:
+                case LeopardEventKind.OarState:
+                    if (!sender.IsBubbleLeader) return false;
+                    BroadcastInBubble(transport, peers, sender, ModFeatures.Leopard, msg);
+                    return true;
+
+                default:
+                    return false;
+            }
+        }
+
+        private bool HandleClimate(ClimateStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.Climate) == 0)
+                return false;
+            if (msg.Day < 0 || msg.Cells == null || msg.PressureSystems == null ||
+                msg.Cells.Length > byte.MaxValue || msg.PressureSystems.Length > byte.MaxValue)
+                return false;
+
+            for (int i = 0; i < msg.Cells.Length; i++)
+            {
+                ClimateCellState c = msg.Cells[i];
+                if (!IsFinite(c.Origin.x) || !IsFinite(c.Origin.y) ||
+                    !IsFinite(c.Velocity.x) || !IsFinite(c.Velocity.y) ||
+                    !IsFinite(c.Radius) || !IsFinite(c.Intensity) || !IsFinite(c.MoistureDelta))
+                    return false;
+            }
+            for (int i = 0; i < msg.PressureSystems.Length; i++)
+                if (!IsFinite(msg.PressureSystems[i])) return false;
+
+            if (_climateState != null && msg.Tick < _climateState.Tick && msg.Day <= _climateState.Day)
+                return false;
+
+            _climateState = CloneClimate(msg);
+            SaveClimate();
+            Broadcast(transport, peers, sender.NetId, ModFeatures.Climate, msg);
+            return true;
+        }
+
+        private bool HandleEconomicEvents(EconomicEventsStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.EconomicEvents) == 0 || msg.Entries == null)
+                return false;
+            if (msg.Entries.Length > 512) return false;
+
+            if (msg.Full)
+            {
+                if (_economicEventsRevision > 0 && msg.Revision <= _economicEventsRevision) return false;
+                _economicEvents.Clear();
+            }
+            else
+            {
+                if (msg.BaseRevision != _economicEventsRevision || msg.Revision <= _economicEventsRevision) return false;
+            }
+
+            for (int i = 0; i < msg.Entries.Length; i++)
+            {
+                EconomicEventEntry e = msg.Entries[i];
+                if (e.Event < 0) _economicEvents.Remove(e.Port);
+                else if (_economicEvents.Count < 512 || _economicEvents.ContainsKey(e.Port))
+                    _economicEvents[e.Port] = e;
+            }
+            _economicEventsRevision = Math.Max(msg.Revision, _economicEventsRevision + 1u);
+            SaveEconomicEvents();
+            Broadcast(transport, peers, sender.NetId, ModFeatures.EconomicEvents, msg);
+            return true;
+        }
+
+        private bool HandleEncounter(EncounterStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.RandomEncounters) == 0)
+                return false;
+            if (!IsFinite(msg.FloatArg) || !IsFinite(msg.X) || !IsFinite(msg.Y) || !IsFinite(msg.Z) ||
+                !IsFinite(msg.Rx) || !IsFinite(msg.Ry) || !IsFinite(msg.Rz) || !IsFinite(msg.Rw))
+                return false;
+
+            switch (msg.Kind)
+            {
+                case EncounterSyncKind.ClearAll:
+                {
+                    if (sender.BubbleId == 0u) _encountersByBubble.Clear();
+                    else { _encountersByBubble.Remove(sender.BubbleId); _encountersByBubble.Remove(0u); }
+                    _encounterSpawns.RemoveAll(e => sender.BubbleId == 0u || e.BubbleId == 0u || e.BubbleId == sender.BubbleId);
+                    break;
+                }
+                case EncounterSyncKind.DenseFog:
+                {
+                    EncounterBubbleState enc = GetOrCreateEncounterState(sender.BubbleId);
+                    enc.Fog = msg.Flag ? CloneEncounter(msg) : null;
+                    _latestEncounterBubbleId = sender.BubbleId;
+                    break;
+                }
+                case EncounterSyncKind.FishingBonanza:
+                {
+                    EncounterBubbleState enc = GetOrCreateEncounterState(sender.BubbleId);
+                    enc.Bonanza = msg.Flag ? CloneEncounter(msg) : null;
+                    _latestEncounterBubbleId = sender.BubbleId;
+                    break;
+                }
+                case EncounterSyncKind.IntenseStorm:
+                {
+                    if (msg.Index > 2) return false;
+                    EncounterBubbleState enc = GetOrCreateEncounterState(sender.BubbleId);
+                    enc.Storm = msg.Index > 0 ? CloneEncounter(msg) : null;
+                    _latestEncounterBubbleId = sender.BubbleId;
+                    break;
+                }
+                case EncounterSyncKind.WreckageSpawn:
+                case EncounterSyncKind.WhaleSpawn:
+                    if (_encounterSpawns.Count >= MaxActiveEntities) _encounterSpawns.RemoveAt(0);
+                    _encounterSpawns.Add(new EncounterStoredEntry { BubbleId = sender.BubbleId, Msg = CloneEncounter(msg) });
+                    break;
+                default:
+                    return false;
+            }
+
+            SaveEncounters();
+            BroadcastInBubble(transport, peers, sender, ModFeatures.RandomEncounters, msg);
+            return true;
+        }
+
+        private bool HandleFishingBoats(FishingBoatStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.BetterNpcBoats) == 0 ||
+                msg.Boats == null || msg.Boats.Length > FishingBoatStateMsg.MaxBoats)
+                return false;
+
+            for (int i = 0; i < msg.Boats.Length; i++)
+            {
+                FishingBoatEntry b = msg.Boats[i];
+                if (b == null || !IsFinite(b.RealPos) || !IsFinite(b.RealVel) || !IsFinite(b.Rot))
+                    return false;
+            }
+
+            _fishingBoats = CloneFishingBoats(msg);
+            _fishingBoatsBubbleId = sender.BubbleId;
+            SaveFishingBoats();
+            BroadcastInBubble(transport, peers, sender, ModFeatures.BetterNpcBoats, msg, DeliveryMethod.Unreliable);
+            return true;
+        }
+
+        private bool HandlePetState(PetStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.FurstMate) == 0 ||
+                msg.Data == null || msg.Data.Length == 0 || msg.Data.Length > PetMessage.MaxBytes)
+                return false;
+
+            // Byte 0 is PetMessage kind:
+            //   1 = MsgWorld (bubble-scoped), 5 = Dog/Bird Reliable event, 6 = MsgDogPurchase (unicast), 7 = MsgDogPurchaseWorld (global)
+            byte kind = msg.Data[0];
+            if (kind == 6)
+            {
+                if (msg.Data.Length < 33) return false;
+                var purchaseBytes = new byte[16];
+                Buffer.BlockCopy(msg.Data, 17, purchaseBytes, 0, 16);
+                var purchaseId = new Guid(purchaseBytes);
+                string tKey = $"{sender.BubbleId}:{purchaseId:N}";
+                if (_petPurchaseTargets.TryGetValue(tKey, out PendingRequester req))
+                {
+                    _petPurchaseTargets.Remove(tKey);
+                    ModCompatSenderContext targetPeer = FindPeerInBubble(peers, sender.BubbleId, req.NetId, ModFeatures.FurstMate);
+                    if (targetPeer != null)
+                        transport?.SendToPeer(targetPeer.SessionId, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg);
+                }
+                return true;
+            }
+            if (kind == 7)
+            {
+                _petDogPurchaseWorldData = (byte[])msg.Data.Clone();
+                SavePet();
+                Broadcast(transport, peers, sender.NetId, ModFeatures.FurstMate, msg);
+                return true;
+            }
+            bool persist = kind == 1;
+            if (kind == 1)
+            {
+                _petWorldByBubble.Remove(0u);
+                _petWorldByBubble[sender.BubbleId] = (byte[])msg.Data.Clone();
+                _latestPetBubbleId = sender.BubbleId;
+                SavePet();
+            }
+            BroadcastInBubble(transport, peers, sender, ModFeatures.FurstMate, msg,
+                (persist || kind == 5) ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+            return true;
+        }
+
+        private bool HandleFinancedCargo(FinancedCargoMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.EconomyOverhaul) == 0 ||
+                msg.InstanceIds == null || msg.InstanceIds.Length > MaxEntriesPerMap)
+                return false;
+
+            _hasFinancedCargo = true;
+            _financedEnabled = msg.Enabled;
+            _financedInstanceIds = (int[])msg.InstanceIds.Clone();
+            SaveFinancedCargo();
+            Broadcast(transport, peers, sender.NetId, ModFeatures.EconomyOverhaul, msg);
+            return true;
+        }
+
+        private bool HandleOfficeState(OfficeStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.EconomyOverhaul) == 0 ||
+                msg.Data == null || msg.Data.Length > OfficeStateMsg.MaxBytes)
+                return false;
+
+            _officeData = (byte[])msg.Data.Clone();
+            SaveOfficeState();
+            Broadcast(transport, peers, sender.NetId, ModFeatures.EconomyOverhaul, msg);
+            return true;
+        }
+
+        private bool HandleEconomyState(EconomyStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            ModFeatures feature = msg.VanillaStock
+                ? (ModFeatures.BetterTradeBook | ModFeatures.VirtualCrewTrade)
+                : ModFeatures.SharedMarkets;
+            if (!sender.IsBubbleLeader || (sender.ModFeatures & feature) == 0)
+                return false;
+
+            if (msg.VanillaStock)
+            {
+                if (msg.HasFx || msg.HasDemand) return false;
+                if (_hasMarket && !_marketVanillaStock) return false;
+            }
+            else if (!IsEconomyAuthoritySender(sender))
+            {
+                return false;
+            }
+
+            if (!ValidateEconomyStateMsg(msg)) return false;
+
+            _hasMarket = true;
+            if (!msg.VanillaStock || _marketPorts.Count == 0)
+                _marketVanillaStock = msg.VanillaStock;
+
+            if (msg.HasFx)
+            {
+                if (!IsValidPositiveRates(msg.Rates)) return false;
+                _marketHasFx = true;
+                _marketFxDay = msg.FxDay;
+                _marketRates = (double[])(msg.Rates ?? Array.Empty<double>()).Clone();
+                _marketBasis = (double[])(msg.Basis ?? Array.Empty<double>()).Clone();
+                _marketSmooth = (double[])(msg.Smooth ?? Array.Empty<double>()).Clone();
+                _marketCloses = (double[])(msg.Closes ?? Array.Empty<double>()).Clone();
+            }
+
+            if (msg.HasDemand)
+            {
+                _marketHasDemand = true;
+                _marketEvents = (MarketEvent[])(msg.Events ?? Array.Empty<MarketEvent>()).Clone();
+            }
+
+            if (msg.Ports != null)
+            {
+                for (int i = 0; i < msg.Ports.Length; i++)
+                {
+                    MarketPort p = msg.Ports[i];
+                    if (_marketPorts.Count >= EconomyStateMsg.MaxPorts && !_marketPorts.ContainsKey(p.Port))
+                        continue;
+                    _marketPorts[p.Port] = new MarketPort
+                    {
+                        Port = p.Port,
+                        Bonus = p.Bonus,
+                        Supply = (float[])(p.Supply ?? Array.Empty<float>()).Clone(),
+                    };
+                }
+            }
+
+            SaveMarket();
+            Broadcast(transport, peers, sender.NetId, feature, msg);
+            return true;
+        }
+
+        private bool HandleEconomyDelta(EconomyDeltaMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if ((sender.ModFeatures & ModFeatures.SharedMarkets) == 0) return false;
+            if (msg.Changes == null || msg.Changes.Length > EconomyStateMsg.MaxPorts * 4) return false;
+            if (!AreDoublesFinite(msg.Cargo) || !AreDoublesFinite(msg.Shops) || !AreDoublesFinite(msg.Rates))
+                return false;
+            if ((msg.Cargo != null && msg.Cargo.Length > 4) || (msg.Shops != null && msg.Shops.Length > 4))
+                return false;
+            for (int i = 0; i < msg.Changes.Length; i++)
+                if (!IsFinite(msg.Changes[i].Delta)) return false;
+
+            // Validate post-addition FX rates before mutating state so Usable(rates) never breaks.
+            double[] candidateRates = null;
+            bool applyRates = _marketHasFx && msg.Rates != null && msg.Rates.Length > 0;
+            if (applyRates)
+            {
+                if (_marketRates.Length != msg.Rates.Length) return false;
+                candidateRates = new double[_marketRates.Length];
+                for (int i = 0; i < _marketRates.Length; i++)
+                {
+                    double nextRate = _marketRates[i] + msg.Rates[i];
+                    if (!IsFinite(nextRate) || nextRate <= 0.0001) return false;
+                    candidateRates[i] = nextRate;
+                }
+            }
+
+            // Validate cumulative supply sums atomically before committing.
+            var stagedSupply = new Dictionary<short, float[]>();
+            var touched = new HashSet<short>();
+            for (int i = 0; i < msg.Changes.Length; i++)
+            {
+                MarketChange ch = msg.Changes[i];
+                if (ch.Good < 0 || ch.Good >= EconomyStateMsg.MaxGoods) continue;
+                if (!stagedSupply.TryGetValue(ch.Port, out float[] supply))
+                {
+                    if (!_marketPorts.TryGetValue(ch.Port, out MarketPort existingPort) || existingPort.Supply == null)
+                        continue;
+                    supply = (float[])existingPort.Supply.Clone();
+                    stagedSupply[ch.Port] = supply;
+                }
+                if (ch.Good < supply.Length)
+                {
+                    float nextSupply = supply[ch.Good] + ch.Delta;
+                    if (!IsFinite(nextSupply)) return false;
+                    supply[ch.Good] = nextSupply;
+                    touched.Add(ch.Port);
+                }
+            }
+
+            if (msg.Cargo != null)
+            {
+                for (int i = 0; i < msg.Cargo.Length && i < 4; i++)
+                {
+                    double v = _marketFxCargo[i] + msg.Cargo[i];
+                    if (!IsFinite(v)) return false;
+                }
+            }
+            if (msg.Shops != null)
+            {
+                for (int i = 0; i < msg.Shops.Length && i < 4; i++)
+                {
+                    double v = _marketFxShops[i] + msg.Shops[i];
+                    if (!IsFinite(v)) return false;
+                }
+            }
+
+            foreach (short p in touched)
+            {
+                MarketPort port = _marketPorts[p];
+                port.Supply = stagedSupply[p];
+                _marketPorts[p] = port;
+            }
+            if (candidateRates != null)
+                _marketRates = candidateRates;
+            if (msg.Cargo != null)
+                for (int i = 0; i < msg.Cargo.Length && i < 4; i++)
+                    _marketFxCargo[i] += msg.Cargo[i];
+            if (msg.Shops != null)
+                for (int i = 0; i < msg.Shops.Length && i < 4; i++)
+                    _marketFxShops[i] += msg.Shops[i];
+
+            if (touched.Count > 0 || candidateRates != null ||
+                (msg.Cargo != null && msg.Cargo.Length > 0) ||
+                (msg.Shops != null && msg.Shops.Length > 0))
+            {
+                _hasMarket = true;
+                SaveMarket();
+            }
+
+            var updatedPorts = new List<MarketPort>(touched.Count);
+            foreach (short p in touched)
+                if (_marketPorts.TryGetValue(p, out MarketPort port))
+                    updatedPorts.Add(CloneMarketPort(port));
+
+            if (transport != null && sender.SessionId != 0u)
+            {
+                var ack = new EconomyStateMsg
+                {
+                    AckSeq = msg.Seq,
+                    VanillaStock = false,
+                    HasFx = _marketHasFx && candidateRates != null,
+                    FxDay = _marketFxDay,
+                    Rates = _marketHasFx ? (double[])_marketRates.Clone() : Array.Empty<double>(),
+                    Basis = _marketHasFx ? (double[])_marketBasis.Clone() : Array.Empty<double>(),
+                    Smooth = _marketHasFx ? (double[])_marketSmooth.Clone() : Array.Empty<double>(),
+                    Closes = _marketHasFx ? (double[])_marketCloses.Clone() : Array.Empty<double>(),
+                    Ports = updatedPorts.ToArray(),
+                };
+                transport.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, ack);
+            }
+
+            if (updatedPorts.Count > 0 || candidateRates != null)
+            {
+                var relay = new EconomyStateMsg
+                {
+                    AckSeq = 0u,
+                    VanillaStock = false,
+                    HasFx = _marketHasFx && candidateRates != null,
+                    FxDay = _marketFxDay,
+                    Rates = _marketHasFx ? (double[])_marketRates.Clone() : Array.Empty<double>(),
+                    Basis = _marketHasFx ? (double[])_marketBasis.Clone() : Array.Empty<double>(),
+                    Smooth = _marketHasFx ? (double[])_marketSmooth.Clone() : Array.Empty<double>(),
+                    Closes = _marketHasFx ? (double[])_marketCloses.Clone() : Array.Empty<double>(),
+                    Ports = updatedPorts.ToArray(),
+                };
+                Broadcast(transport, peers, sender.NetId, ModFeatures.SharedMarkets, relay);
+            }
+
+            if ((msg.Cargo != null && msg.Cargo.Length > 0) || (msg.Shops != null && msg.Shops.Length > 0))
+            {
+                ForwardFxPressureToEconomyAuthority(transport, peers, sender, msg.Cargo, msg.Shops);
+            }
+            return true;
+        }
+
+        private bool HandleThrowingHookPull(ThrowingHookPullMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if ((sender.ModFeatures & ModFeatures.ThrowingHooks) == 0 || sender.BubbleId == 0u)
+                return false;
+            if (msg.Kind == ThrowingHookPullKind.Update && (!IsFinite(msg.HandReal) || !IsFinite(msg.RopeLength) || msg.RopeLength < 0f))
+                return false;
+
+            if (!sender.IsBubbleLeader)
+            {
+                long nowTicks = DateTime.UtcNow.Ticks;
+                if (msg.Kind == ThrowingHookPullKind.Update)
+                {
+                    if (TryHasForeignHookLease(sender.BubbleId, sender.NetId, msg.InstanceId, msg.PrefabIndex, nowTicks))
+                    {
+                        transport?.SendToPeer(
+                            sender.SessionId,
+                            PeerExt.ChannelFor(msg.Type),
+                            DeliveryMethod.ReliableOrdered,
+                            new ThrowingHookPullMsg
+                            {
+                                Kind = ThrowingHookPullKind.Release,
+                                InstanceId = msg.InstanceId,
+                                PrefabIndex = msg.PrefabIndex,
+                            });
+                        return true;
+                    }
+                    _throwingHookLeases[sender.NetId] = new HookLease
+                    {
+                        BubbleId = sender.BubbleId,
+                        SessionId = sender.SessionId,
+                        NetId = sender.NetId,
+                        InstanceId = msg.InstanceId,
+                        PrefabIndex = msg.PrefabIndex,
+                        LastUpdateUtcTicks = nowTicks,
+                    };
+                }
+                else
+                {
+                    if (_throwingHookLeases.TryGetValue(sender.NetId, out HookLease existing) &&
+                        existing.InstanceId == msg.InstanceId && existing.PrefabIndex == msg.PrefabIndex)
+                    {
+                        _throwingHookLeases.Remove(sender.NetId);
+                    }
+                }
+                ForwardToBubbleLeaderEnvelope(transport, peers, sender, msg);
+                return true;
+            }
+
+            if (msg.Kind != ThrowingHookPullKind.Release)
+                return false;
+
+            List<uint> releasedActors = null;
+            foreach (var kv in _throwingHookLeases)
+            {
+                HookLease lease = kv.Value;
+                if (lease.BubbleId == sender.BubbleId &&
+                    lease.InstanceId == msg.InstanceId &&
+                    lease.PrefabIndex == msg.PrefabIndex)
+                {
+                    (releasedActors ?? (releasedActors = new List<uint>())).Add(kv.Key);
+                    ModCompatSenderContext targetPeer = FindPeerInBubble(peers, sender.BubbleId, lease.NetId, ModFeatures.ThrowingHooks);
+                    if (targetPeer != null)
+                        transport?.SendToPeer(targetPeer.SessionId, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg);
+                }
+            }
+            if (releasedActors != null)
+                for (int i = 0; i < releasedActors.Count; i++)
+                    _throwingHookLeases.Remove(releasedActors[i]);
+            return true;
+        }
+
+        private bool TryHasForeignHookLease(uint bubbleId, uint senderNetId, int instanceId, int prefabIndex, long nowTicks)
+        {
+            const long leaseStaleTicks = 1500L * TimeSpan.TicksPerMillisecond;
+            List<uint> staleActors = null;
+            bool heldByOther = false;
+            foreach (var kv in _throwingHookLeases)
+            {
+                HookLease lease = kv.Value;
+                if (lease.BubbleId == bubbleId &&
+                    lease.InstanceId == instanceId &&
+                    lease.PrefabIndex == prefabIndex &&
+                    lease.NetId != senderNetId)
+                {
+                    if (nowTicks - lease.LastUpdateUtcTicks <= leaseStaleTicks)
+                    {
+                        heldByOther = true;
+                        break;
+                    }
+                    (staleActors ?? (staleActors = new List<uint>())).Add(kv.Key);
+                }
+            }
+            if (staleActors != null)
+            {
+                for (int i = 0; i < staleActors.Count; i++)
+                    _throwingHookLeases.Remove(staleActors[i]);
+            }
+            return heldByOther;
+        }
+
+        private bool HandlePostalBoard(PostalBoardMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.PostalExpansion) == 0 ||
+                msg.Address == null || msg.Offers?.Missions == null || msg.Total < 0)
+                return false;
+
+            long key = ((long)sender.BubbleId << 32) | msg.Address.Request;
+            if (_postalTargets.TryGetValue(key, out Queue<PendingRequester> q) && q.Count > 0)
+            {
+                PendingRequester req = q.Dequeue();
+                if (q.Count == 0) _postalTargets.Remove(key);
+                ModCompatSenderContext targetPeer = FindPeerInBubble(peers, sender.BubbleId, req.NetId, ModFeatures.PostalExpansion);
+                if (targetPeer != null)
+                    transport?.SendToPeer(targetPeer.SessionId, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg);
+            }
+            return true;
+        }
+
+        // ---- Relay helpers --------------------------------------------------
+
+        private static void Broadcast(
+            IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> peers,
+            uint exceptNetId,
+            ModFeatures feature,
+            INetMessage msg,
+            DeliveryMethod delivery = DeliveryMethod.ReliableOrdered)
+        {
+            if (transport == null || peers == null || msg == null) return;
+            byte channel = PeerExt.ChannelFor(msg.Type);
+            for (int i = 0; i < peers.Count; i++)
+            {
+                ModCompatSenderContext p = peers[i];
+                if (p == null || !p.IsPlaying || p.SessionId == 0u || p.NetId == exceptNetId) continue;
+                if ((p.ModFeatures & feature) == 0) continue;
+                transport.SendToPeer(p.SessionId, channel, delivery, msg);
+            }
+        }
+
+        private static void BroadcastInBubble(
+            IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> peers,
+            ModCompatSenderContext sender,
+            ModFeatures feature,
+            INetMessage msg,
+            DeliveryMethod delivery = DeliveryMethod.ReliableOrdered)
+        {
+            if (transport == null || peers == null || sender == null || msg == null || sender.BubbleId == 0u) return;
+            byte channel = PeerExt.ChannelFor(msg.Type);
+            for (int i = 0; i < peers.Count; i++)
+            {
+                ModCompatSenderContext p = peers[i];
+                if (p == null || !p.IsPlaying || p.SessionId == 0u || p.NetId == sender.NetId) continue;
+                if (p.BubbleId != sender.BubbleId) continue;
+                if ((p.ModFeatures & feature) == 0) continue;
+                transport.SendToPeer(p.SessionId, channel, delivery, msg);
+            }
+        }
+
+        private static void BroadcastExcluding(
+            IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> peers,
+            uint exceptNetA,
+            uint exceptNetB,
+            ModFeatures feature,
+            INetMessage msg,
+            DeliveryMethod delivery = DeliveryMethod.ReliableOrdered)
+        {
+            if (transport == null || peers == null || msg == null) return;
+            byte channel = PeerExt.ChannelFor(msg.Type);
+            for (int i = 0; i < peers.Count; i++)
+            {
+                ModCompatSenderContext p = peers[i];
+                if (p == null || !p.IsPlaying || p.SessionId == 0u ||
+                    p.NetId == exceptNetA || (exceptNetB != 0u && p.NetId == exceptNetB))
+                    continue;
+                if ((p.ModFeatures & feature) == 0) continue;
+                transport.SendToPeer(p.SessionId, channel, delivery, msg);
+            }
+        }
+
+        private static void BroadcastInBubbleExcluding(
+            IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> peers,
+            ModCompatSenderContext sender,
+            uint extraExceptNetId,
+            ModFeatures feature,
+            INetMessage msg,
+            DeliveryMethod delivery = DeliveryMethod.ReliableOrdered)
+        {
+            if (transport == null || peers == null || sender == null || msg == null || sender.BubbleId == 0u) return;
+            byte channel = PeerExt.ChannelFor(msg.Type);
+            for (int i = 0; i < peers.Count; i++)
+            {
+                ModCompatSenderContext p = peers[i];
+                if (p == null || !p.IsPlaying || p.SessionId == 0u ||
+                    p.NetId == sender.NetId || (extraExceptNetId != 0u && p.NetId == extraExceptNetId))
+                    continue;
+                if (p.BubbleId != sender.BubbleId) continue;
+                if ((p.ModFeatures & feature) == 0) continue;
+                transport.SendToPeer(p.SessionId, channel, delivery, msg);
+            }
+        }
+
+        private static ModCompatSenderContext FindBubbleLeader(IReadOnlyList<ModCompatSenderContext> peers, uint bubbleId)
+        {
+            if (peers == null || bubbleId == 0u) return null;
+            for (int i = 0; i < peers.Count; i++)
+            {
+                ModCompatSenderContext p = peers[i];
+                if (p != null && p.IsPlaying && p.BubbleId == bubbleId && p.IsBubbleLeader && p.SessionId != 0u)
+                    return p;
+            }
+            return null;
+        }
+
+        private static ModCompatSenderContext FindPeerInBubble(
+            IReadOnlyList<ModCompatSenderContext> peers,
+            uint bubbleId,
+            uint targetNetId,
+            ModFeatures requiredFeature)
+        {
+            if (peers == null || targetNetId == 0u) return null;
+            for (int i = 0; i < peers.Count; i++)
+            {
+                ModCompatSenderContext p = peers[i];
+                if (p != null && p.IsPlaying && p.SessionId != 0u && p.NetId == targetNetId &&
+                    (bubbleId == 0u || p.BubbleId == bubbleId) && (p.ModFeatures & requiredFeature) != 0)
+                    return p;
+            }
+            return null;
+        }
+
+        private static void ForwardToBubbleLeaderEnvelope(
+            IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> peers,
+            ModCompatSenderContext sender,
+            INetMessage msg)
+        {
+            if (transport == null || peers == null || sender == null || sender.BubbleId == 0u || sender.BubbleEpoch == 0u)
+                return;
+            ModCompatSenderContext leader = FindBubbleLeader(peers, sender.BubbleId);
+            if (leader == null) return;
+
+            var writer = new NetDataWriter();
+            msg.Serialize(writer);
+            var payload = new ArraySegment<byte>(writer.Data, 0, writer.Length);
+            transport.SendRawEnvelope(
+                leader.SessionId,
+                PeerExt.ChannelFor(msg.Type),
+                DeliveryMethod.ReliableOrdered,
+                sender.BubbleId,
+                sender.BubbleEpoch,
+                sender.NetId,
+                msg.Type,
+                payload);
+        }
+
+        private void ForwardFxPressureToEconomyAuthority(
+            IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> peers,
+            ModCompatSenderContext sender,
+            double[] cargo,
+            double[] shops)
+        {
+            if (transport == null || peers == null || sender == null ||
+                _primaryEconomyNetId == 0u || _primaryEconomyNetId == sender.NetId)
+                return;
+
+            ModCompatSenderContext ecoLeader = null;
+            for (int i = 0; i < peers.Count; i++)
+            {
+                ModCompatSenderContext p = peers[i];
+                if (p != null && p.IsPlaying && p.NetId == _primaryEconomyNetId &&
+                    p.SessionId != 0u && p.BubbleId != 0u && p.BubbleEpoch != 0u &&
+                    (p.ModFeatures & ModFeatures.SharedMarkets) != 0)
+                {
+                    ecoLeader = p;
+                    break;
+                }
+            }
+            if (ecoLeader == null) return;
+
+            var fwd = new EconomyDeltaMsg
+            {
+                Seq = 0u,
+                Changes = Array.Empty<MarketChange>(),
+                Cargo = cargo != null ? (double[])cargo.Clone() : Array.Empty<double>(),
+                Shops = shops != null ? (double[])shops.Clone() : Array.Empty<double>(),
+                Rates = Array.Empty<double>(),
+            };
+            var writer = new NetDataWriter();
+            fwd.Serialize(writer);
+            transport.SendRawEnvelope(
+                ecoLeader.SessionId,
+                PeerExt.MarketChannel,
+                DeliveryMethod.ReliableOrdered,
+                ecoLeader.BubbleId,
+                ecoLeader.BubbleEpoch,
+                sender.NetId,
+                MsgType.EconomyDelta,
+                new ArraySegment<byte>(writer.Data, 0, writer.Length));
+        }
+
+        private SailRepairTarget DequeueSailRepairTarget(uint bubbleId, HashSet<string> entryKeys)
+        {
+            int count = _sailRepairTargets.Count;
+            if (count == 0) return null;
+            SailRepairTarget matched = null;
+            for (int i = 0; i < count; i++)
+            {
+                SailRepairTarget item = _sailRepairTargets.Dequeue();
+                if (matched == null && item.BubbleId == bubbleId)
+                {
+                    if (entryKeys == null || entryKeys.Count == 0 || item.Keys == null || item.Keys.Overlaps(entryKeys))
+                    {
+                        matched = item;
+                        continue;
+                    }
+                }
+                _sailRepairTargets.Enqueue(item);
+            }
+            if (matched != null) return matched;
+
+            count = _sailRepairTargets.Count;
+            for (int i = 0; i < count; i++)
+            {
+                SailRepairTarget item = _sailRepairTargets.Dequeue();
+                if (matched == null && item.BubbleId == bubbleId)
+                {
+                    matched = item;
+                    continue;
+                }
+                _sailRepairTargets.Enqueue(item);
+            }
+            return matched;
+        }
+
+        private static string MjolnirKey(uint bubbleId, float x, float y, float z) =>
+            $"{bubbleId}:{BitConverter.ToInt32(BitConverter.GetBytes(x), 0)}:{BitConverter.ToInt32(BitConverter.GetBytes(y), 0)}:{BitConverter.ToInt32(BitConverter.GetBytes(z), 0)}";
+
+        private PendingRequester DequeueMjolnirTarget(string key, uint bubbleId)
+        {
+            if (!_mjolnirTargets.TryGetValue(key, out Queue<PendingRequester> q) || q.Count == 0)
+                return null;
+            PendingRequester target = q.Dequeue();
+            if (q.Count == 0) _mjolnirTargets.Remove(key);
+            return target.BubbleId == bubbleId ? target : null;
+        }
+
+        private LeopardBubbleState GetOrCreateLeopardState(uint bubbleId)
+        {
+            _leopardByBubble.Remove(0u);
+            if (!_leopardByBubble.TryGetValue(bubbleId, out LeopardBubbleState state))
+            {
+                state = new LeopardBubbleState();
+                _leopardByBubble[bubbleId] = state;
+            }
+            return state;
+        }
+
+        private static LeopardBubbleState CloneLeopardState(LeopardBubbleState src)
+        {
+            var clone = new LeopardBubbleState
+            {
+                Snapshot = src.Snapshot != null ? CloneLeopard(src.Snapshot) : null,
+                Cutter = src.Cutter != null ? CloneLeopard(src.Cutter) : null,
+            };
+            foreach (var kv in src.Gunports) clone.Gunports[kv.Key] = kv.Value;
+            return clone;
+        }
+
+        private EncounterBubbleState GetOrCreateEncounterState(uint bubbleId)
+        {
+            _encountersByBubble.Remove(0u);
+            if (!_encountersByBubble.TryGetValue(bubbleId, out EncounterBubbleState state))
+            {
+                state = new EncounterBubbleState();
+                _encountersByBubble[bubbleId] = state;
+            }
+            return state;
+        }
+
+        private static bool IsValidPositiveRates(double[] rates)
+        {
+            if (rates == null || rates.Length != 4) return false;
+            for (int i = 0; i < rates.Length; i++)
+                if (!IsFinite(rates[i]) || rates[i] <= 0.0001) return false;
+            return true;
+        }
+
+        // ---- Persistence: Sidecars save/load --------------------------------
+
+        private void ReloadFromDatabase()
+        {
+            ClearInMemoryState();
+            if (_db == null) return;
+
+            LoadPinnedCapabilities();
+            LoadBoatColors();
+            LoadSailPaint();
+            LoadKeepsakes();
+            LoadSeaLife();
+            LoadHooks();
+            LoadBetterPorts();
+            LoadFinancedCargo();
+            LoadOfficeState();
+            LoadMarket();
+            LoadSailDamage();
+            LoadPlayerHomes();
+            LoadTarps();
+            LoadAlarmClocks();
+            LoadClothesline();
+            LoadSoupMugs();
+            LoadLeopard();
+            LoadClimate();
+            LoadEconomicEvents();
+            LoadEncounters();
+            LoadFishingBoats();
+            LoadPet();
+        }
+
+        private void ClearInMemoryState()
+        {
+            _hasPinnedCaps = false;
+            _pinnedCaps = Array.Empty<ModCapabilityEntry>();
+            _boatColors.Clear();
+            _sailPaint.Clear();
+            _keepsakeRacks.Clear();
+            _keepsakeIncense.Clear();
+            _keepsakeTreasures.Clear();
+            _keepsakeTreasureKeys.Clear();
+            _seaLife.Clear();
+            _hooks.Clear();
+            _betterPortsActors.Clear();
+            _betterPortsClosed = false;
+            _hasFinancedCargo = false;
+            _financedEnabled = false;
+            _financedInstanceIds = Array.Empty<int>();
+            _officeData = null;
+            _hasMarket = false;
+            _marketVanillaStock = false;
+            _marketHasFx = false;
+            _marketFxDay = 0;
+            _marketRates = Array.Empty<double>();
+            _marketBasis = Array.Empty<double>();
+            _marketSmooth = Array.Empty<double>();
+            _marketCloses = Array.Empty<double>();
+            Array.Clear(_marketFxCargo, 0, _marketFxCargo.Length);
+            Array.Clear(_marketFxShops, 0, _marketFxShops.Length);
+            _marketHasDemand = false;
+            _marketEvents = Array.Empty<MarketEvent>();
+            _marketPorts.Clear();
+            _sailDamage.Clear();
+            _playerHomes.Clear();
+            _hasPlayerHomeBaseline = false;
+            _tarpPayload = null;
+            _alarmClocks.Clear();
+            _clotheslineByBubble.Clear();
+            _latestClotheslineBubbleId = 0u;
+            _soupMugs.Clear();
+            _leopardByBubble.Clear();
+            _latestLeopardBubbleId = 0u;
+            _climateState = null;
+            _economicEventsRevision = 0u;
+            _economicEvents.Clear();
+            _encountersByBubble.Clear();
+            _latestEncounterBubbleId = 0u;
+            _encounterSpawns.Clear();
+            _fishingBoats = null;
+            _fishingBoatsBubbleId = 0u;
+            _petWorldByBubble.Clear();
+            _latestPetBubbleId = 0u;
+            _petDogPurchaseWorldData = null;
+            _throwingHookLeases.Clear();
+            _sailRepairTargets.Clear();
+            _lastSailRepairAckNetByBubble.Clear();
+            _mjolnirTargets.Clear();
+            _mjolnirLastSummoner.Clear();
+            _postalTargets.Clear();
+            _petPurchaseTargets.Clear();
+            _primaryEconomyNetId = 0u;
+        }
+
+        private void WriteSidecar(string key, Action<BinaryWriter> writeBody)
+        {
+            using var ms = new MemoryStream();
+            using var w = new BinaryWriter(ms, Encoding.UTF8);
+            w.Write(SidecarMagic);
+            writeBody(w);
+            w.Flush();
+            _db.Sidecars[key] = ms.ToArray();
+        }
+
+        private void ReadSidecar(string key, Action<BinaryReader> readBody)
+        {
+            if (!_db.Sidecars.TryGetValue(key, out byte[] blob) || blob == null || blob.Length < 4)
+                return;
+            try
+            {
+                using var ms = new MemoryStream(blob, writable: false);
+                using var r = new BinaryReader(ms, Encoding.UTF8);
+                if (r.ReadUInt32() != SidecarMagic) return;
+                readBody(r);
+            }
+            catch
+            {
+                // Corrupt or obsolete compat blob: skip cleanly rather than aborting world load.
+            }
+        }
+
+        private void SavePinnedCapabilities() => WriteSidecar(SidecarPinnedCaps, w =>
+        {
+            w.Write(_pinnedCaps.Length);
+            for (int i = 0; i < _pinnedCaps.Length; i++)
+            {
+                w.Write(_pinnedCaps[i].Guid ?? "");
+                w.Write(_pinnedCaps[i].Version ?? "");
+                w.Write(_pinnedCaps[i].FeatureFlags);
+            }
+        });
+
+        private void LoadPinnedCapabilities() => ReadSidecar(SidecarPinnedCaps, r =>
+        {
+            int count = ReadBoundedCount(r, HelloExtMsg.MaxCapabilities);
+            var arr = new ModCapabilityEntry[count];
+            for (int i = 0; i < count; i++)
+            {
+                string guid = r.ReadString();
+                string version = r.ReadString();
+                uint rawFlags = r.ReadUInt32();
+                arr[i] = new ModCapabilityEntry
+                {
+                    Guid = guid,
+                    Version = version,
+                    FeatureFlags = (uint)ModCapabilityMap.ClampClientFlags(guid, rawFlags),
+                };
+            }
+            _pinnedCaps = arr;
+            _hasPinnedCaps = true;
+        });
+
+        private void SaveBoatColors() => WriteSidecar(SidecarBoatColors, w =>
+        {
+            w.Write(_boatColors.Count);
+            foreach (var kv in _boatColors)
+            {
+                w.Write(kv.Key);
+                w.Write(kv.Value[0]);
+                w.Write(kv.Value[1]);
+                w.Write(kv.Value[2]);
+                w.Write(kv.Value[3]);
+            }
+        });
+
+        private void LoadBoatColors() => ReadSidecar(SidecarBoatColors, r =>
+        {
+            int count = ReadBoundedCount(r, MaxEntriesPerMap);
+            for (int i = 0; i < count; i++)
+            {
+                string key = r.ReadString();
+                float cr = r.ReadSingle(), cg = r.ReadSingle(), cb = r.ReadSingle(), ca = r.ReadSingle();
+                if (!string.IsNullOrEmpty(key) && IsFinite(cr) && IsFinite(cg) && IsFinite(cb) && IsFinite(ca))
+                    _boatColors[key] = new[] { cr, cg, cb, ca };
+            }
+        });
+
+        private void SaveSailPaint() => WriteSidecar(SidecarSailPaint, w =>
+        {
+            w.Write(_sailPaint.Count);
+            foreach (var kv in _sailPaint)
+            {
+                w.Write(kv.Key);
+                w.Write(kv.Value ?? "");
+            }
+        });
+
+        private void LoadSailPaint() => ReadSidecar(SidecarSailPaint, r =>
+        {
+            int count = ReadBoundedCount(r, MaxEntriesPerMap);
+            for (int i = 0; i < count; i++)
+            {
+                string key = r.ReadString();
+                string val = r.ReadString();
+                if (!string.IsNullOrEmpty(key)) _sailPaint[key] = val;
+            }
+        });
+
+        private void SaveKeepsakes() => WriteSidecar(SidecarKeepsakes, w =>
+        {
+            w.Write(_keepsakeRacks.Count);
+            foreach (var rack in _keepsakeRacks.Values)
+            {
+                w.Write(rack.HolderId);
+                w.Write(rack.Slot);
+                w.Write(rack.ItemId);
+                w.Write(rack.Flag);
+            }
+            w.Write(_keepsakeIncense.Count);
+            foreach (var kv in _keepsakeIncense)
+            {
+                w.Write(kv.Key);
+                w.Write(kv.Value);
+            }
+            w.Write(_keepsakeTreasures.Count);
+            for (int i = 0; i < _keepsakeTreasures.Count; i++)
+            {
+                var tr = _keepsakeTreasures[i];
+                w.Write(tr.Prefab);
+                w.Write(tr.X); w.Write(tr.Y); w.Write(tr.Z);
+            }
+        });
+
+        private void LoadKeepsakes() => ReadSidecar(SidecarKeepsakes, r =>
+        {
+            int racks = ReadBoundedCount(r, MaxEntriesPerMap);
+            for (int i = 0; i < racks; i++)
+            {
+                var entry = new KeepsakeRackEntry
+                {
+                    HolderId = r.ReadInt32(),
+                    Slot = r.ReadSByte(),
+                    ItemId = r.ReadInt32(),
+                    Flag = r.ReadBoolean(),
+                };
+                _keepsakeRacks[RackKey(entry.HolderId, entry.Slot)] = entry;
+            }
+            int incense = ReadBoundedCount(r, MaxEntriesPerMap);
+            for (int i = 0; i < incense; i++)
+                _keepsakeIncense[r.ReadInt32()] = r.ReadBoolean();
+            int treasures = ReadBoundedCount(r, MaxEntriesPerMap);
+            for (int i = 0; i < treasures; i++)
+            {
+                var tr = new KeepsakeTreasureEntry
+                {
+                    Prefab = r.ReadInt32(),
+                    X = r.ReadSingle(),
+                    Y = r.ReadSingle(),
+                    Z = r.ReadSingle(),
+                };
+                string tKey = $"{tr.Prefab}:{Math.Round(tr.X, 1)}:{Math.Round(tr.Y, 1)}:{Math.Round(tr.Z, 1)}";
+                if (_keepsakeTreasureKeys.Add(tKey))
+                    _keepsakeTreasures.Add(tr);
+            }
+        });
+
+        private void SaveSeaLife() => WriteSidecar(SidecarSeaLife, w =>
+        {
+            w.Write(_seaLife.Count);
+            foreach (var e in _seaLife.Values)
+            {
+                w.Write(e.Tick);
+                w.Write(e.Prefab ?? "");
+                WriteV3(w, e.Scale);
+                w.Write(e.Male);
+                w.Write(e.Pose.Id);
+                WriteV3(w, e.Pose.Position);
+                WriteV3(w, e.Pose.Velocity);
+                WriteQ(w, e.Pose.Rotation);
+                w.Write(e.Pose.Animation);
+                w.Write(e.Pose.Phase);
+                w.Write(e.Pose.Swim);
+                w.Write(e.Pose.Bend);
+            }
+        });
+
+        private void LoadSeaLife() => ReadSidecar(SidecarSeaLife, r =>
+        {
+            int count = ReadBoundedCount(r, MaxActiveEntities);
+            for (int i = 0; i < count; i++)
+            {
+                var e = new SeaLifeStoredEntry
+                {
+                    Tick = r.ReadInt64(),
+                    Prefab = r.ReadString(),
+                    Scale = ReadV3(r),
+                    Male = r.ReadBoolean(),
+                    Pose = new SeaLifePose
+                    {
+                        Id = r.ReadUInt32(),
+                        Position = ReadV3(r),
+                        Velocity = ReadV3(r),
+                        Rotation = ReadQ(r),
+                        Animation = r.ReadInt32(),
+                        Phase = r.ReadSingle(),
+                        Swim = r.ReadSingle(),
+                        Bend = r.ReadSingle(),
+                    },
+                };
+                if (e.Pose.Id != 0u && IsFinite(e.Scale) && IsSeaLifePoseValid(e.Pose))
+                    _seaLife[e.Pose.Id] = e;
+            }
+        });
+
+        private void SaveHooks() => WriteSidecar(SidecarHooksHangMore, w =>
+        {
+            w.Write(_hooks.Count);
+            foreach (var h in _hooks.Values)
+            {
+                w.Write((byte)h.Kind);
+                w.Write(h.Attached);
+                w.Write(h.BoatIndex);
+                w.Write(h.HookId);
+                w.Write(h.HookPrefab);
+                w.Write(h.ItemId);
+                w.Write(h.ItemPrefab);
+            }
+        });
+
+        private void LoadHooks() => ReadSidecar(SidecarHooksHangMore, r =>
+        {
+            int count = ReadBoundedCount(r, MaxEntriesPerMap);
+            for (int i = 0; i < count; i++)
+            {
+                var h = new HookAttachmentMsg
+                {
+                    Kind = (HookAttachmentKind)r.ReadByte(),
+                    Attached = r.ReadBoolean(),
+                    BoatIndex = r.ReadUInt16(),
+                    HookId = r.ReadInt32(),
+                    HookPrefab = r.ReadInt32(),
+                    ItemId = r.ReadInt32(),
+                    ItemPrefab = r.ReadInt32(),
+                };
+                string key = $"{(byte)h.Kind}:{h.BoatIndex}:{h.HookId}:{h.ItemId}";
+                _hooks[key] = h;
+            }
+        });
+
+        private void SaveBetterPorts() => WriteSidecar(SidecarBetterPorts, w =>
+        {
+            w.Write(_betterPortsClosed);
+        });
+
+        private void LoadBetterPorts() => ReadSidecar(SidecarBetterPorts, r =>
+        {
+            // Actor occupancy does not survive server restart; persisted dock closed resets safely to false.
+            _ = r.ReadBoolean();
+            _betterPortsClosed = false;
+        });
+
+        private void SaveFinancedCargo() => WriteSidecar(SidecarFinancedCargo, w =>
+        {
+            w.Write(_hasFinancedCargo);
+            w.Write(_financedEnabled);
+            w.Write(_financedInstanceIds.Length);
+            for (int i = 0; i < _financedInstanceIds.Length; i++)
+                w.Write(_financedInstanceIds[i]);
+        });
+
+        private void LoadFinancedCargo() => ReadSidecar(SidecarFinancedCargo, r =>
+        {
+            _hasFinancedCargo = r.ReadBoolean();
+            _financedEnabled = r.ReadBoolean();
+            int count = ReadBoundedCount(r, MaxEntriesPerMap);
+            _financedInstanceIds = new int[count];
+            for (int i = 0; i < count; i++)
+                _financedInstanceIds[i] = r.ReadInt32();
+        });
+
+        private void SaveOfficeState() => WriteSidecar(SidecarOfficeState, w =>
+        {
+            byte[] data = _officeData ?? Array.Empty<byte>();
+            w.Write(data.Length);
+            if (data.Length > 0) w.Write(data);
+        });
+
+        private void LoadOfficeState() => ReadSidecar(SidecarOfficeState, r =>
+        {
+            int len = ReadBoundedCount(r, OfficeStateMsg.MaxBytes);
+            _officeData = len > 0 ? r.ReadBytes(len) : null;
+        });
+
+        private void SaveMarket() => WriteSidecar(SidecarMarket, w =>
+        {
+            var msg = BuildMarketSnapshotMsg(0u);
+            var writer = new NetDataWriter();
+            msg.Serialize(writer);
+            w.Write(writer.Length);
+            w.Write(writer.Data, 0, writer.Length);
+            for (int i = 0; i < 4; i++) w.Write(_marketFxCargo[i]);
+            for (int i = 0; i < 4; i++) w.Write(_marketFxShops[i]);
+        });
+
+        private void LoadMarket() => ReadSidecar(SidecarMarket, r =>
+        {
+            int len = ReadBoundedCount(r, 2 * 1024 * 1024);
+            byte[] bytes = r.ReadBytes(len);
+            var msg = new EconomyStateMsg();
+            msg.Deserialize(new NetDataReader(bytes));
+            _hasMarket = true;
+            _marketVanillaStock = msg.VanillaStock;
+            _marketHasFx = msg.HasFx;
+            _marketFxDay = msg.FxDay;
+            _marketRates = msg.Rates ?? Array.Empty<double>();
+            _marketBasis = msg.Basis ?? Array.Empty<double>();
+            _marketSmooth = msg.Smooth ?? Array.Empty<double>();
+            _marketCloses = msg.Closes ?? Array.Empty<double>();
+            _marketHasDemand = msg.HasDemand;
+            _marketEvents = msg.Events ?? Array.Empty<MarketEvent>();
+            _marketPorts.Clear();
+            if (msg.Ports != null)
+            {
+                for (int i = 0; i < msg.Ports.Length; i++)
+                    _marketPorts[msg.Ports[i].Port] = CloneMarketPort(msg.Ports[i]);
+            }
+            if (r.BaseStream.Position + 8 * sizeof(double) <= r.BaseStream.Length)
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    double v = r.ReadDouble();
+                    _marketFxCargo[i] = IsFinite(v) ? v : 0.0;
+                }
+                for (int i = 0; i < 4; i++)
+                {
+                    double v = r.ReadDouble();
+                    _marketFxShops[i] = IsFinite(v) ? v : 0.0;
+                }
+            }
+        });
+
+        private void SaveSailDamage() => WriteSidecar(SidecarSailDamage, w =>
+        {
+            w.Write(_sailDamage.Count);
+            foreach (var kv in _sailDamage)
+            {
+                w.Write(kv.Key);
+                for (int i = 0; i < SailDamageEntry.ValueCount; i++) w.Write(kv.Value[i]);
+            }
+        });
+
+        private void LoadSailDamage() => ReadSidecar(SidecarSailDamage, r =>
+        {
+            int count = ReadBoundedCount(r, MaxEntriesPerMap);
+            for (int i = 0; i < count; i++)
+            {
+                string key = r.ReadString();
+                var vals = new float[SailDamageEntry.ValueCount];
+                bool valid = !string.IsNullOrEmpty(key);
+                for (int j = 0; j < SailDamageEntry.ValueCount; j++)
+                {
+                    vals[j] = r.ReadSingle();
+                    if (!IsFinite(vals[j]) || vals[j] < 0f || vals[j] > 1f) valid = false;
+                }
+                if (valid) _sailDamage[key] = vals;
+            }
+        });
+
+        private void SavePlayerHomes() => WriteSidecar(SidecarPlayerHome, w =>
+        {
+            w.Write(_hasPlayerHomeBaseline);
+            w.Write(_playerHomes.Count);
+            foreach (string id in _playerHomes) w.Write(id);
+        });
+
+        private void LoadPlayerHomes() => ReadSidecar(SidecarPlayerHome, r =>
+        {
+            _hasPlayerHomeBaseline = r.ReadBoolean();
+            int count = ReadBoundedCount(r, PlayerHomeStateMsg.MaxIds);
+            for (int i = 0; i < count; i++)
+            {
+                string id = r.ReadString();
+                if (!string.IsNullOrEmpty(id)) _playerHomes.Add(id);
+            }
+        });
+
+        private void SaveTarps() => WriteSidecar(SidecarTarps, w =>
+        {
+            w.Write(_tarpPayload ?? "");
+        });
+
+        private void LoadTarps() => ReadSidecar(SidecarTarps, r =>
+        {
+            string s = r.ReadString();
+            if (!string.IsNullOrEmpty(s) && TarpStateMsg.Fits(s)) _tarpPayload = s;
+        });
+
+        private void SaveAlarmClocks() => WriteSidecar(SidecarAlarmClock, w =>
+        {
+            w.Write(_alarmClocks.Count);
+            foreach (var c in _alarmClocks.Values)
+            {
+                w.Write(c.InstanceId);
+                w.Write(c.PrefabIndex);
+                w.Write(c.Minute);
+                w.Write(c.Enabled);
+                w.Write(c.NextDue);
+                w.Write(c.Cycle);
+            }
+        });
+
+        private void LoadAlarmClocks() => ReadSidecar(SidecarAlarmClock, r =>
+        {
+            int count = ReadBoundedCount(r, MaxEntriesPerMap);
+            for (int i = 0; i < count; i++)
+            {
+                var c = new AlarmClockStateMsg
+                {
+                    Action = AlarmClockAction.Setting,
+                    InstanceId = r.ReadInt32(),
+                    PrefabIndex = r.ReadInt32(),
+                    Minute = r.ReadInt32(),
+                    Enabled = r.ReadBoolean(),
+                    NextDue = r.ReadDouble(),
+                    Cycle = r.ReadUInt32(),
+                };
+                if (c.InstanceId > 0 && IsFinite(c.NextDue))
+                    _alarmClocks[c.InstanceId] = c;
+            }
+        });
+
+        private void SaveClothesline() => WriteSidecar(SidecarClothesline, w =>
+        {
+            ClotheslineStateMsg msg = null;
+            if (!TryGetBubbleOrFallback(_clotheslineByBubble, _latestClotheslineBubbleId, out msg))
+            {
+                foreach (var v in _clotheslineByBubble.Values) { msg = v; break; }
+            }
+            msg = msg ?? new ClotheslineStateMsg();
+            var writer = new NetDataWriter();
+            msg.Serialize(writer);
+            w.Write(writer.Length);
+            w.Write(writer.Data, 0, writer.Length);
+        });
+
+        private void LoadClothesline() => ReadSidecar(SidecarClothesline, r =>
+        {
+            int len = ReadBoundedCount(r, 1024 * 1024);
+            byte[] bytes = r.ReadBytes(len);
+            var msg = new ClotheslineStateMsg();
+            msg.Deserialize(new NetDataReader(bytes));
+            _clotheslineByBubble[0u] = msg;
+        });
+
+        private void SaveSoupMugs() => WriteSidecar(SidecarSoupMug, w =>
+        {
+            w.Write(_soupMugs.Count);
+            foreach (var m in _soupMugs.Values)
+            {
+                w.Write(m.InstanceId);
+                w.Write(m.FoodPerUnit);
+                w.Write(m.VitPerUnit);
+                w.Write(m.ProtPerUnit);
+                w.Write(m.Heat);
+                w.Write(m.Spoil);
+            }
+        });
+
+        private void LoadSoupMugs() => ReadSidecar(SidecarSoupMug, r =>
+        {
+            int count = ReadBoundedCount(r, MaxEntriesPerMap);
+            for (int i = 0; i < count; i++)
+            {
+                var m = new SoupMugStateMsg
+                {
+                    InstanceId = r.ReadInt32(),
+                    FoodPerUnit = r.ReadSingle(),
+                    VitPerUnit = r.ReadSingle(),
+                    ProtPerUnit = r.ReadSingle(),
+                    Heat = r.ReadSingle(),
+                    Spoil = r.ReadSingle(),
+                };
+                if (m.InstanceId != 0 && IsFinite(m.FoodPerUnit) && IsFinite(m.VitPerUnit) &&
+                    IsFinite(m.ProtPerUnit) && IsFinite(m.Heat) && IsFinite(m.Spoil))
+                    _soupMugs[m.InstanceId] = m;
+            }
+        });
+
+        private void SaveLeopard() => WriteSidecar(SidecarLeopard, w =>
+        {
+            LeopardBubbleState state = null;
+            if (!TryGetBubbleOrFallback(_leopardByBubble, _latestLeopardBubbleId, out state))
+            {
+                foreach (var v in _leopardByBubble.Values) { state = v; break; }
+            }
+            var snap = state != null ? BuildLeopardSnapshot(state) : new LeopardStateMsg { Kind = LeopardEventKind.Snapshot };
+            var writer = new NetDataWriter();
+            snap.Serialize(writer);
+            w.Write(writer.Length);
+            w.Write(writer.Data, 0, writer.Length);
+        });
+
+        private void LoadLeopard() => ReadSidecar(SidecarLeopard, r =>
+        {
+            int len = ReadBoundedCount(r, 65536);
+            byte[] bytes = r.ReadBytes(len);
+            var snap = new LeopardStateMsg();
+            snap.Deserialize(new NetDataReader(bytes));
+            var state = new LeopardBubbleState { Snapshot = snap };
+            state.Gunports[0] = (snap.Index & 1) != 0;
+            state.Gunports[1] = (snap.Index & 2) != 0;
+            state.Gunports[2] = (snap.Index & 4) != 0;
+            state.Cutter = new LeopardStateMsg
+            {
+                Kind = LeopardEventKind.CutterState,
+                Flag = snap.Flag,
+                X = snap.X, Y = snap.Y, Z = snap.Z,
+                Rx = snap.Rx, Ry = snap.Ry, Rz = snap.Rz, Rw = snap.Rw,
+            };
+            _leopardByBubble[0u] = state;
+        });
+
+        private void SaveClimate() => WriteSidecar(SidecarClimate, w =>
+        {
+            var msg = _climateState ?? new ClimateStateMsg();
+            var writer = new NetDataWriter();
+            msg.Serialize(writer);
+            w.Write(writer.Length);
+            w.Write(writer.Data, 0, writer.Length);
+        });
+
+        private void LoadClimate() => ReadSidecar(SidecarClimate, r =>
+        {
+            int len = ReadBoundedCount(r, 128 * 1024);
+            byte[] bytes = r.ReadBytes(len);
+            var msg = new ClimateStateMsg();
+            msg.Deserialize(new NetDataReader(bytes));
+            _climateState = msg;
+        });
+
+        private void SaveEconomicEvents() => WriteSidecar(SidecarEconomicEvents, w =>
+        {
+            w.Write(_economicEventsRevision);
+            w.Write(_economicEvents.Count);
+            foreach (var e in _economicEvents.Values)
+            {
+                w.Write(e.Port);
+                w.Write(e.Event);
+                w.Write(e.StartDay);
+                w.Write(e.EndDay);
+            }
+        });
+
+        private void LoadEconomicEvents() => ReadSidecar(SidecarEconomicEvents, r =>
+        {
+            _economicEventsRevision = r.ReadUInt32();
+            int count = ReadBoundedCount(r, 512);
+            for (int i = 0; i < count; i++)
+            {
+                var e = new EconomicEventEntry
+                {
+                    Port = r.ReadInt32(),
+                    Event = r.ReadInt32(),
+                    StartDay = r.ReadInt32(),
+                    EndDay = r.ReadInt32(),
+                };
+                _economicEvents[e.Port] = e;
+            }
+        });
+
+        private void SaveEncounters() => WriteSidecar(SidecarEncounters, w =>
+        {
+            var list = new List<EncounterStateMsg>(3 + _encounterSpawns.Count);
+            if (TryGetBubbleOrFallback(_encountersByBubble, _latestEncounterBubbleId, out EncounterBubbleState enc))
+            {
+                if (enc.Fog != null) list.Add(enc.Fog);
+                if (enc.Bonanza != null) list.Add(enc.Bonanza);
+                if (enc.Storm != null) list.Add(enc.Storm);
+            }
+            for (int i = 0; i < _encounterSpawns.Count; i++) list.Add(_encounterSpawns[i].Msg);
+
+            w.Write(list.Count);
+            var writer = new NetDataWriter();
+            for (int i = 0; i < list.Count; i++)
+            {
+                writer.Reset();
+                list[i].Serialize(writer);
+                w.Write(writer.Length);
+                w.Write(writer.Data, 0, writer.Length);
+            }
+        });
+
+        private void LoadEncounters() => ReadSidecar(SidecarEncounters, r =>
+        {
+            int count = ReadBoundedCount(r, MaxActiveEntities + 8);
+            EncounterBubbleState fallback = null;
+            for (int i = 0; i < count; i++)
+            {
+                int len = ReadBoundedCount(r, 4096);
+                byte[] bytes = r.ReadBytes(len);
+                var msg = new EncounterStateMsg();
+                msg.Deserialize(new NetDataReader(bytes));
+                switch (msg.Kind)
+                {
+                    case EncounterSyncKind.DenseFog:
+                        (fallback ?? (fallback = new EncounterBubbleState())).Fog = msg;
+                        break;
+                    case EncounterSyncKind.FishingBonanza:
+                        (fallback ?? (fallback = new EncounterBubbleState())).Bonanza = msg;
+                        break;
+                    case EncounterSyncKind.IntenseStorm:
+                        if (msg.Index > 0 && msg.Index <= 2)
+                            (fallback ?? (fallback = new EncounterBubbleState())).Storm = msg;
+                        break;
+                    case EncounterSyncKind.WreckageSpawn:
+                    case EncounterSyncKind.WhaleSpawn:
+                        _encounterSpawns.Add(new EncounterStoredEntry { BubbleId = 0u, Msg = msg });
+                        break;
+                }
+            }
+            if (fallback != null) _encountersByBubble[0u] = fallback;
+        });
+
+        private void SaveFishingBoats() => WriteSidecar(SidecarFishingBoats, w =>
+        {
+            var msg = _fishingBoats ?? new FishingBoatStateMsg();
+            var writer = new NetDataWriter();
+            msg.Serialize(writer);
+            w.Write(writer.Length);
+            w.Write(writer.Data, 0, writer.Length);
+        });
+
+        private void LoadFishingBoats() => ReadSidecar(SidecarFishingBoats, r =>
+        {
+            int len = ReadBoundedCount(r, 128 * 1024);
+            byte[] bytes = r.ReadBytes(len);
+            var msg = new FishingBoatStateMsg();
+            msg.Deserialize(new NetDataReader(bytes));
+            _fishingBoats = msg;
+        });
+
+        private void SavePet() => WriteSidecar(SidecarPet, w =>
+        {
+            byte[] data = null;
+            if (!TryGetBubbleOrFallback(_petWorldByBubble, _latestPetBubbleId, out data))
+            {
+                foreach (var v in _petWorldByBubble.Values) { data = v; break; }
+            }
+            data = data ?? Array.Empty<byte>();
+            w.Write(data.Length);
+            if (data.Length > 0) w.Write(data);
+            byte[] dogWorld = _petDogPurchaseWorldData ?? Array.Empty<byte>();
+            w.Write(dogWorld.Length);
+            if (dogWorld.Length > 0) w.Write(dogWorld);
+        });
+
+        private void LoadPet() => ReadSidecar(SidecarPet, r =>
+        {
+            int len = ReadBoundedCount(r, PetMessage.MaxBytes);
+            if (len > 0) _petWorldByBubble[0u] = r.ReadBytes(len);
+            if (r.BaseStream.Position + 4 <= r.BaseStream.Length)
+            {
+                int dogLen = ReadBoundedCount(r, PetMessage.MaxBytes);
+                _petDogPurchaseWorldData = dogLen > 0 ? r.ReadBytes(dogLen) : null;
+            }
+        });
+
+        // ---- Small pure helpers ---------------------------------------------
+
+        private static void AddBaseline(List<ModCompatBaselineItem> list, INetMessage msg)
+        {
+            list.Add(new ModCompatBaselineItem
+            {
+                Channel = PeerExt.ChannelFor(msg.Type),
+                Delivery = DeliveryMethod.ReliableOrdered,
+                Message = msg,
+            });
+        }
+
+        private EconomyStateMsg BuildMarketSnapshotMsg(uint ackSeq)
+        {
+            var ports = new MarketPort[_marketPorts.Count];
+            int idx = 0;
+            foreach (var p in _marketPorts.Values) ports[idx++] = CloneMarketPort(p);
+            return new EconomyStateMsg
+            {
+                AckSeq = ackSeq,
+                VanillaStock = _marketVanillaStock,
+                HasFx = _marketHasFx,
+                FxDay = _marketFxDay,
+                Rates = (double[])_marketRates.Clone(),
+                Basis = (double[])_marketBasis.Clone(),
+                Smooth = (double[])_marketSmooth.Clone(),
+                Closes = (double[])_marketCloses.Clone(),
+                HasDemand = _marketHasDemand,
+                Events = (MarketEvent[])_marketEvents.Clone(),
+                Ports = ports,
+            };
+        }
+
+        private static bool HasLeopardState(LeopardBubbleState state) =>
+            state != null && (state.Snapshot != null || state.Cutter != null || state.Gunports.Count > 0);
+
+        private static LeopardStateMsg BuildLeopardSnapshot(LeopardBubbleState state)
+        {
+            byte gunMask = state.Snapshot != null ? state.Snapshot.Index : (byte)0;
+            if (state.Gunports.TryGetValue(0, out bool g0)) gunMask = g0 ? (byte)(gunMask | 1) : (byte)(gunMask & ~1);
+            if (state.Gunports.TryGetValue(1, out bool g1)) gunMask = g1 ? (byte)(gunMask | 2) : (byte)(gunMask & ~2);
+            if (state.Gunports.TryGetValue(2, out bool g2)) gunMask = g2 ? (byte)(gunMask | 4) : (byte)(gunMask & ~4);
+
+            LeopardStateMsg cutter = state.Cutter ?? state.Snapshot;
+            return new LeopardStateMsg
+            {
+                Kind = LeopardEventKind.Snapshot,
+                Index = gunMask,
+                Flag = cutter != null && cutter.Flag,
+                Extra = state.Snapshot != null ? state.Snapshot.Extra : (byte)0,
+                ReadyMask = state.Snapshot != null ? state.Snapshot.ReadyMask : 0UL,
+                X = cutter != null ? cutter.X : 0f,
+                Y = cutter != null ? cutter.Y : 0f,
+                Z = cutter != null ? cutter.Z : 0f,
+                Rx = cutter != null ? cutter.Rx : 0f,
+                Ry = cutter != null ? cutter.Ry : 0f,
+                Rz = cutter != null ? cutter.Rz : 0f,
+                Rw = cutter != null ? cutter.Rw : 1f,
+            };
+        }
+
+        private bool HasEncountersForBubble(uint bubbleId)
+        {
+            if (TryGetBubbleOrFallback(_encountersByBubble, bubbleId, out EncounterBubbleState enc) &&
+                (enc.Fog != null || enc.Bonanza != null || enc.Storm != null))
+            {
+                return true;
+            }
+            for (int i = 0; i < _encounterSpawns.Count; i++)
+            {
+                uint b = _encounterSpawns[i].BubbleId;
+                if (bubbleId == 0u || b == 0u || b == bubbleId) return true;
+            }
+            return false;
+        }
+
+        private static bool NormalizeCapabilities(
+            ModCapabilityEntry[] raw,
+            out Dictionary<string, ModCapabilityEntry> byGuid,
+            out List<ModCapabilityEntry> list,
+            out string error)
+        {
+            byGuid = new Dictionary<string, ModCapabilityEntry>(StringComparer.OrdinalIgnoreCase);
+            list = new List<ModCapabilityEntry>();
+            error = "";
+            if (raw == null || raw.Length == 0) return true;
+            if (raw.Length > HelloExtMsg.MaxCapabilities)
+            {
+                error = "Too many capabilities reported.";
+                return false;
+            }
+
+            for (int i = 0; i < raw.Length; i++)
+            {
+                ModCapabilityEntry entry = raw[i];
+                if (entry == null || string.IsNullOrWhiteSpace(entry.Guid)) continue;
+                string guid = entry.Guid.Trim();
+                if (guid.Length > 256)
+                {
+                    error = "Reported mod GUID exceeds length limit.";
+                    return false;
+                }
+                string version = (entry.Version ?? "").Trim();
+                uint clampedFlags = (uint)ModCapabilityMap.ClampClientFlags(guid, entry.FeatureFlags);
+                var copy = new ModCapabilityEntry
+                {
+                    Guid = guid,
+                    Version = version,
+                    FeatureFlags = clampedFlags,
+                };
+                if (byGuid.TryGetValue(guid, out ModCapabilityEntry prev))
+                {
+                    if (!string.Equals(prev.Version, copy.Version, StringComparison.OrdinalIgnoreCase) ||
+                        prev.FeatureFlags != copy.FeatureFlags)
+                    {
+                        error = $"Conflicting duplicate mod capability entry for {guid}.";
+                        return false;
+                    }
+                    continue;
+                }
+                byGuid[guid] = copy;
+                list.Add(copy);
+            }
+
+            list.Sort((a, b) => string.CompareOrdinal(a.Guid, b.Guid));
+            return true;
+        }
+
+        private static void ParseRequiredSpec(string spec, out string guid, out string version)
+        {
+            string trimmed = spec.Trim();
+            int split = trimmed.IndexOf('@');
+            if (split < 0) split = trimmed.IndexOf('=');
+            if (split > 0 && split + 1 < trimmed.Length)
+            {
+                guid = trimmed.Substring(0, split).Trim();
+                version = trimmed.Substring(split + 1).Trim();
+                if (string.IsNullOrEmpty(version)) version = null;
+                return;
+            }
+            guid = trimmed;
+            version = null;
+        }
+
+        private static ModCapabilityEntry[] CloneCapabilities(IReadOnlyList<ModCapabilityEntry> src)
+        {
+            if (src == null || src.Count == 0) return Array.Empty<ModCapabilityEntry>();
+            var copy = new ModCapabilityEntry[src.Count];
+            for (int i = 0; i < src.Count; i++)
+            {
+                ModCapabilityEntry e = src[i];
+                copy[i] = new ModCapabilityEntry
+                {
+                    Guid = e?.Guid ?? "",
+                    Version = e?.Version ?? "",
+                    FeatureFlags = e != null ? e.FeatureFlags : 0u,
+                };
+            }
+            return copy;
+        }
+
+        private static bool ValidateEconomyStateMsg(EconomyStateMsg msg)
+        {
+            if (msg.HasFx &&
+                (!AreDoublesFinite(msg.Rates) || !AreDoublesFinite(msg.Basis) ||
+                 !AreDoublesFinite(msg.Smooth) || !AreDoublesFinite(msg.Closes)))
+                return false;
+
+            if (msg.HasDemand && msg.Events != null)
+            {
+                if (msg.Events.Length > EconomyStateMsg.MaxEvents) return false;
+                for (int i = 0; i < msg.Events.Length; i++)
+                    if (!IsFinite(msg.Events[i].Amount) || !IsFinite(msg.Events[i].Added)) return false;
+            }
+
+            if (msg.Ports != null)
+            {
+                if (msg.Ports.Length > EconomyStateMsg.MaxPorts) return false;
+                for (int i = 0; i < msg.Ports.Length; i++)
+                {
+                    MarketPort p = msg.Ports[i];
+                    if (float.IsInfinity(p.Bonus)) return false;
+                    if (p.Supply != null)
+                    {
+                        if (p.Supply.Length > EconomyStateMsg.MaxGoods) return false;
+                        for (int g = 0; g < p.Supply.Length; g++)
+                            if (!IsFinite(p.Supply[g])) return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        private static int ReadBoundedCount(BinaryReader r, int maxCount)
+        {
+            int count = r.ReadInt32();
+            if (count < 0 || count > maxCount)
+                throw new InvalidDataException("Sidecar entry count out of range.");
+            return count;
+        }
+
+        private static long RackKey(int holderId, sbyte slot) => ((long)holderId << 8) | (byte)slot;
+
+        private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
+        private static bool IsFinite(double v) => !double.IsNaN(v) && !double.IsInfinity(v);
+        private static bool IsFinite(Vector3 v) => IsFinite(v.x) && IsFinite(v.y) && IsFinite(v.z);
+        private static bool IsFinite(Quaternion q) => IsFinite(q.x) && IsFinite(q.y) && IsFinite(q.z) && IsFinite(q.w);
+
+        private static bool AreDoublesFinite(double[] arr)
+        {
+            if (arr == null) return true;
+            if (arr.Length > EconomyStateMsg.MaxDoubles) return false;
+            for (int i = 0; i < arr.Length; i++)
+                if (!IsFinite(arr[i])) return false;
+            return true;
+        }
+
+        private static bool IsSeaLifePoseValid(SeaLifePose p) =>
+            p.Id != 0u && IsFinite(p.Position) && IsFinite(p.Velocity) && IsFinite(p.Rotation) &&
+            IsFinite(p.Phase) && IsFinite(p.Swim) && IsFinite(p.Bend);
+
+        private static void WriteV3(BinaryWriter w, Vector3 v) { w.Write(v.x); w.Write(v.y); w.Write(v.z); }
+        private static Vector3 ReadV3(BinaryReader r) => new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+        private static void WriteQ(BinaryWriter w, Quaternion q) { w.Write(q.x); w.Write(q.y); w.Write(q.z); w.Write(q.w); }
+        private static Quaternion ReadQ(BinaryReader r) => new Quaternion(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+
+        private static MarketPort CloneMarketPort(MarketPort p) => new MarketPort
+        {
+            Port = p.Port,
+            Bonus = p.Bonus,
+            Supply = (float[])(p.Supply ?? Array.Empty<float>()).Clone(),
+        };
+
+        private static ClotheslineStateMsg CloneClothesline(ClotheslineStateMsg src)
+        {
+            var lines = new ClotheslineStateMsg.Line[src.Lines.Length];
+            for (int i = 0; i < src.Lines.Length; i++)
+            {
+                var l = src.Lines[i];
+                lines[i] = new ClotheslineStateMsg.Line
+                {
+                    HookA = l.HookA,
+                    HookB = l.HookB,
+                    Items = (ClotheslineStateMsg.Hung[])(l.Items ?? Array.Empty<ClotheslineStateMsg.Hung>()).Clone(),
+                };
+            }
+            return new ClotheslineStateMsg { Lines = lines };
+        }
+
+        private static ClimateStateMsg CloneClimate(ClimateStateMsg src) => new ClimateStateMsg
+        {
+            Tick = src.Tick,
+            Day = src.Day,
+            Cells = (ClimateCellState[])(src.Cells ?? Array.Empty<ClimateCellState>()).Clone(),
+            PressureSystems = (Vector3[])(src.PressureSystems ?? Array.Empty<Vector3>()).Clone(),
+        };
+
+        private static LeopardStateMsg CloneLeopard(LeopardStateMsg src) => new LeopardStateMsg
+        {
+            Kind = src.Kind,
+            Index = src.Index,
+            Flag = src.Flag,
+            Extra = src.Extra,
+            ReadyMask = src.ReadyMask,
+            X = src.X, Y = src.Y, Z = src.Z,
+            Rx = src.Rx, Ry = src.Ry, Rz = src.Rz, Rw = src.Rw,
+        };
+
+        private static EncounterStateMsg CloneEncounter(EncounterStateMsg src) => new EncounterStateMsg
+        {
+            Kind = src.Kind,
+            Flag = src.Flag,
+            Flag2 = src.Flag2,
+            Index = src.Index,
+            IntArg = src.IntArg,
+            FloatArg = src.FloatArg,
+            X = src.X, Y = src.Y, Z = src.Z,
+            Rx = src.Rx, Ry = src.Ry, Rz = src.Rz, Rw = src.Rw,
+        };
+
+        private static FishingBoatStateMsg CloneFishingBoats(FishingBoatStateMsg src)
+        {
+            var boats = new FishingBoatEntry[src.Boats.Length];
+            for (int i = 0; i < src.Boats.Length; i++)
+            {
+                var b = src.Boats[i];
+                boats[i] = new FishingBoatEntry
+                {
+                    SceneIndex = b.SceneIndex,
+                    SlotIndex = b.SlotIndex,
+                    RealPos = b.RealPos,
+                    Rot = b.Rot,
+                    RealVel = b.RealVel,
+                    Flags = b.Flags,
+                };
+            }
+            return new FishingBoatStateMsg { Tick = src.Tick, Boats = boats };
+        }
+    }
+}

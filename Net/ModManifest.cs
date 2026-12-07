@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace SailwindCoop.Net
@@ -166,6 +167,113 @@ namespace SailwindCoop.Net
             if (stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT")) && stem[3] >= '0' && stem[3] <= '9')
                 return true;
             return false;
+        }
+    }
+
+    [Flags]
+    public enum ModFeatures : uint
+    {
+        None = 0,
+        EconomyOverhaul = 1,
+        SharedMarkets = 2,
+        ShipyardExpansion = 4,
+        HooksHangMore = 8,
+        SailDamage = 16,
+        FurstMate = 32,
+        PostalExpansion = 64,
+        EconomyTradeSales = 128,
+        BetterStoves = 256,
+        BoatColors = 512,
+        TentandPlank = 1024,
+        SailorsKeepsakes = 2048,
+        PlayerHome = 4096,
+        BetterNpcBoats = 8192,
+        RandomEncounters = 16384,
+        Leopard = 32768,
+        BetterFishing = 1u << 16,
+        BetterStorm = 1u << 17,
+        AlarmClock = 1u << 18,
+        Climate = 1u << 19,
+        ThrowingHooks = 1u << 20,
+        SailCustomization = 1u << 21,
+        Clothesline = 1u << 23,
+        SeaLife = 1u << 24,
+        MissionRework = 1u << 25,
+        BetterTradeBook = 1u << 26,
+        EconomicEvents = 1u << 27,
+        VirtualCrewTrade = 1u << 28,
+        CrystalIslesGaff = 1u << 29,
+        BetterPorts = 1u << 30,
+        VittlesSoup = 1u << 31,
+    }
+
+    /// <summary>
+    /// Canonical mapping from BepInEx plugin GUID to protocol <see cref="ModFeatures"/> bits,
+    /// shared between client capability advertising and server-side authority clamping.
+    /// </summary>
+    public static class ModCapabilityMap
+    {
+        private static readonly Dictionary<string, ModFeatures> KnownFeatureMap =
+            new Dictionary<string, ModFeatures>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "DogEggz.EconomyOverhaul", ModFeatures.EconomyOverhaul },
+                { "com.nandbrew.shipyardexpansion", ModFeatures.ShipyardExpansion },
+                { "com.raddude.hookshangmore", ModFeatures.HooksHangMore },
+                { "kap.saildamage", ModFeatures.SailDamage },
+                { "com.roy.furstmate", ModFeatures.FurstMate },
+                { "com.DogEggz.postalexpansion", ModFeatures.PostalExpansion },
+                { "com.dixiecapt.sailwind.betterstoves", ModFeatures.BetterStoves },
+                { "com.nandbrew.boatcolors", ModFeatures.BoatColors },
+                { "DogEggz.TentandPlank", ModFeatures.TentandPlank },
+                { "com.vikingdmike.adornosmod", ModFeatures.SailorsKeepsakes },
+                { "com.yourname.playerhome", ModFeatures.PlayerHome },
+                { "com.raddude.betternpcboats", ModFeatures.BetterNpcBoats },
+                { "com.raddude.randomencounters", ModFeatures.RandomEncounters },
+                { "com.winter.leopard", ModFeatures.Leopard },
+                { "com.raddude.betterfishing", ModFeatures.BetterFishing },
+                { "DogEggz.BetterStorm", ModFeatures.BetterStorm },
+                { "com.skeptic043.sailwind.alarmclock", ModFeatures.AlarmClock },
+                { "com.raddude.climate", ModFeatures.Climate },
+                { "vikingdmike.grapplinghook", ModFeatures.ThrowingHooks },
+                { "fluffyjesus.sailwind.sailemblems", ModFeatures.SailCustomization },
+                { "com.dizzy.sailwind.clothesline", ModFeatures.Clothesline },
+                { "com.yourname.sailwind.sealifeplugin", ModFeatures.SeaLife },
+                { "com.nandbrew.missionrework", ModFeatures.MissionRework },
+                { "DogEggz.BetterTradeBook", ModFeatures.BetterTradeBook },
+                { "com.raddude.economicevents", ModFeatures.EconomicEvents },
+                { "com.zorkinian.virtualcrew", ModFeatures.VirtualCrewTrade },
+                { "com.TheOriginOfAllEvil.S_Topsail1", ModFeatures.CrystalIslesGaff },
+                { "com.winter.betterports", ModFeatures.BetterPorts },
+                { "com.dixiecapt.sailwind.vittles", ModFeatures.VittlesSoup },
+            };
+
+        public static ModFeatures FeatureFlagsForGuid(string guid)
+        {
+            if (string.IsNullOrWhiteSpace(guid))
+                return ModFeatures.None;
+            return KnownFeatureMap.TryGetValue(guid.Trim(), out ModFeatures flags)
+                ? flags
+                : ModFeatures.None;
+        }
+
+        public static ModFeatures AllowedMaskForGuid(string guid)
+        {
+            ModFeatures baseFlags = FeatureFlagsForGuid(guid);
+            if (baseFlags == ModFeatures.None)
+                return ModFeatures.None;
+            if (baseFlags == ModFeatures.EconomyOverhaul)
+                return ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets | ModFeatures.EconomyTradeSales;
+            if (baseFlags == ModFeatures.BetterStoves)
+                return ModFeatures.BetterStoves | ModFeatures.VittlesSoup;
+            return baseFlags;
+        }
+
+        public static ModFeatures ClampClientFlags(string guid, uint claimedFlags)
+        {
+            ModFeatures allowed = AllowedMaskForGuid(guid);
+            if (allowed == ModFeatures.None)
+                return ModFeatures.None;
+            return ((ModFeatures)claimedFlags) & allowed;
         }
     }
 }

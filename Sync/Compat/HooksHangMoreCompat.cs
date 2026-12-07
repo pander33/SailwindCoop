@@ -30,9 +30,9 @@ namespace SailwindCoop.Sync
         private const float PendingTimeout = 15f;
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => Net?.Role == Role.Host;
-        private static bool Active => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (Host || (Net.HostModFeatures & ModFeatures.HooksHangMore) != 0);
+        private static bool Host => SessionGateway.IsP2PHost(Net);
+        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
+            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.HooksHangMore));
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -183,12 +183,12 @@ namespace SailwindCoop.Sync
         }
 
         private static void Send(HookAttachmentMsg packet, NetPeer except = null)
-            => Net.SendMod(packet, ModFeatures.HooksHangMore, DeliveryMethod.ReliableOrdered, except);
+            => SessionGateway.SendMod(Net, packet, ModFeatures.HooksHangMore, DeliveryMethod.ReliableOrdered, except);
 
         /// <summary>Host: the save data for a hook's anchor is not in the join snapshot, so tell the joiner everything.</summary>
         public static void ResyncTo(NetPeer peer)
         {
-            if (!Active || !Host || (Net.FeaturesOf(peer) & ModFeatures.HooksHangMore) == 0) return;
+            if (!Active || !Host || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.HooksHangMore)) return;
             peer.Send(new HookAttachmentMsg { Kind = HookAttachmentKind.ClearAll }, DeliveryMethod.ReliableOrdered);
             var dictionary = AttachedDictionary();
             if (dictionary == null) return;
@@ -202,7 +202,7 @@ namespace SailwindCoop.Sync
         public static void OnRemoteAttachment(HookAttachmentMsg packet, NetPeer sender)
         {
             if (!Active) return;
-            if (Host && (Net.FeaturesOf(sender) & ModFeatures.HooksHangMore) == 0) return;
+            if (Host && !SessionGateway.HasPeerModFeature(Net, sender, ModFeatures.HooksHangMore)) return;
 
 
             if (packet.Kind == HookAttachmentKind.ClearAll)

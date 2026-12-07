@@ -82,8 +82,8 @@ namespace SailwindCoop.Sync
             return method;
         }
 
-        private bool GuestWorld => _net.Role == Role.Client && _net.State == LinkState.Connected &&
-            (_net.HostModFeatures & ModFeatures.Climate) != 0 && GameState.playing && !GameState.currentlyLoading;
+        private bool GuestWorld => SessionGateway.IsBubbleMember(_net) &&
+            SessionGateway.HasRemoteModFeature(_net, ModFeatures.Climate) && GameState.playing && !GameState.currentlyLoading;
 
         private static bool PreRandomize() => _instance?.GuestWorld != true;
 
@@ -91,7 +91,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_instance != null && _instance._net.Role == Role.Host) _instance._dirty = true;
+                if (_instance != null && SessionGateway.IsHostOrBubbleLeader(_instance._net)) _instance._dirty = true;
             }
             catch (Exception e) { _instance?.Warn(e); }
         }
@@ -107,16 +107,32 @@ namespace SailwindCoop.Sync
             _warned = false;
         }
 
+        internal static void OnAuthorityChanged()
+        {
+            if (_instance == null) return;
+            _instance._dirty = true;
+            _instance._daySent = int.MinValue;
+            _instance._lastTick = long.MinValue;
+            _instance._pending = null;
+        }
+
         internal void Receive(ClimateStateMsg state)
         {
-            if (_instance != this || _net.Role != Role.Client || (_net.HostModFeatures & ModFeatures.Climate) == 0 || state.Tick <= _lastTick) return;
+            bool serverPush = SessionGateway.IsServerPushInDedicated(_net);
+            bool memberOrCatchup = SessionGateway.IsBubbleMember(_net) ||
+                SessionGateway.IsDedicatedCatchingUp || serverPush;
+            if (_instance != this || state == null || !memberOrCatchup ||
+                !SessionGateway.HasRemoteModFeature(_net, ModFeatures.Climate))
+                return;
+            if (!serverPush && state.Tick <= _lastTick)
+                return;
             _lastTick = state.Tick;
             _pending = state;
         }
 
         internal void Tick()
         {
-            if (_instance != this || _net.State != LinkState.Connected || !GameState.playing || GameState.currentlyLoading) return;
+            if (_instance != this || !SessionGateway.IsConnected(_net) || !GameState.playing || GameState.currentlyLoading) return;
             try
             {
                 if (GuestWorld)
@@ -126,11 +142,11 @@ namespace SailwindCoop.Sync
                     if (_pending == null || _pending.Day > GameState.day) return;
                     if (Apply(_pending)) _pending = null;
                 }
-                else if (_net.Role == Role.Host && (_dirty || _daySent != GameState.day))
+                else if (SessionGateway.IsHostOrBubbleLeader(_net) && (_dirty || _daySent != GameState.day))
                 {
                     var snapshot = Capture();
                     if (snapshot == null) return;
-                    _net.SendMod(snapshot, ModFeatures.Climate, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.SendMod(_net, snapshot, ModFeatures.Climate, DeliveryMethod.ReliableOrdered);
                     _dirty = false;
                     _daySent = GameState.day;
                 }

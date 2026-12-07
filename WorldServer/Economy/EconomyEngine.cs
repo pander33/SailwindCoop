@@ -653,7 +653,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        public PlayerRecord EnsurePlayerCreated(Guid playerId, string name, string avatar, long nowUtcMs)
+        public PlayerRecord EnsurePlayerCreated(Guid playerId, string name, string avatar, long nowUtcMs, bool sharedTreasuryDefault = false)
         {
             lock (_txLock)
             {
@@ -671,6 +671,7 @@ namespace SailwindCoop.WorldServer
                     bw.Write(playerId.ToByteArray());
                     bw.Write(name ?? "");
                     bw.Write(avatar ?? "");
+                    bw.Write(sharedTreasuryDefault);
                 });
                 _wal.Append(new WalRecord
                 {
@@ -682,7 +683,7 @@ namespace SailwindCoop.WorldServer
                     Facts = facts,
                 });
 
-                PlayerRecord created = _db.GetOrCreatePlayer(playerId, name, avatar);
+                PlayerRecord created = _db.GetOrCreatePlayer(playerId, name, avatar, sharedTreasuryDefault);
                 AdvanceOp(nextOpId);
                 return created;
             }
@@ -751,10 +752,10 @@ namespace SailwindCoop.WorldServer
                             int cost = br.ReadInt32();
                             int cur = br.ReadInt32();
                             uint gen = br.ReadUInt32();
-                            int pLen = br.ReadInt32();
+                            int pLen = ReadCheckedWalCount(br, ms, 4096, 4, "WAL case 4 parts");
                             int[] parts = new int[pLen];
                             for (int i = 0; i < pLen; i++) parts[i] = br.ReadInt32();
-                            int cLen = br.ReadInt32();
+                            int cLen = ReadCheckedWalCount(br, ms, 4096, 4, "WAL case 4 colors");
                             int[] colors = new int[cLen];
                             for (int i = 0; i < cLen; i++) colors[i] = br.ReadInt32();
                             ApplyShipyardRefit(pid, vid, cost, cur, gen, parts, colors, record.OperationId);
@@ -766,7 +767,7 @@ namespace SailwindCoop.WorldServer
                             br.ReadInt32(); // portId
                             int cur = br.ReadInt32();
                             int payout = br.ReadInt32();
-                            int count = br.ReadInt32();
+                            int count = ReadCheckedWalCount(br, ms, 4096, 4, "WAL case 5 items");
                             uint[] ids = new uint[count];
                             for (int i = 0; i < count; i++) ids[i] = br.ReadUInt32();
                             ApplyTradeSale(sellerId, cur, payout, ids, record.OperationId);
@@ -780,7 +781,7 @@ namespace SailwindCoop.WorldServer
                             int origin = br.ReadInt32();
                             int dest = br.ReadInt32();
                             int prefab = br.ReadInt32();
-                            int cnt = br.ReadInt32();
+                            int cnt = ReadCheckedWalCount(br, ms, 1024, 4, "WAL case 6 cargo");
                             int price = br.ReadInt32();
                             int cur = br.ReadInt32();
                             int due = br.ReadInt32();
@@ -801,10 +802,10 @@ namespace SailwindCoop.WorldServer
                         case 8:
                         {
                             br.ReadBytes(16);
-                            int cCount = br.ReadInt32();
+                            int cCount = ReadCheckedWalCount(br, ms, 512, 4, "WAL case 8 consumed");
                             uint[] consumed = new uint[cCount];
                             for (int i = 0; i < cCount; i++) consumed[i] = br.ReadUInt32();
-                            int nCount = br.ReadInt32();
+                            int nCount = ReadCheckedWalCount(br, ms, 512, 8, "WAL case 8 new");
                             uint[] newIds = new uint[nCount];
                             int[] prefabs = new int[nCount];
                             for (int i = 0; i < nCount; i++)
@@ -829,13 +830,23 @@ namespace SailwindCoop.WorldServer
                             Guid pid = new Guid(br.ReadBytes(16));
                             string pName = br.ReadString();
                             string pAvatar = br.ReadString();
-                            _db.GetOrCreatePlayer(pid, pName, pAvatar);
+                            bool sharedTreasury = ms.Position < ms.Length && br.ReadBoolean();
+                            _db.GetOrCreatePlayer(pid, pName, pAvatar, sharedTreasury);
                             AdvanceOp(record.OperationId);
                             break;
                         }
                     }
                 }
             }
+        }
+
+        private static int ReadCheckedWalCount(BinaryReader br, Stream stream, int maxCount, int elemBytes, string context)
+        {
+            int count = br.ReadInt32();
+            long remaining = stream.Length - stream.Position;
+            if (count < 0 || count > maxCount || (long)count * elemBytes > remaining)
+                throw new InvalidDataException(context + " count out of bounds: " + count);
+            return count;
         }
 
         private OperationReceiptMsg CommitAndReceipt(

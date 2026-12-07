@@ -1,20 +1,53 @@
 using System.Reflection;
-using SailwindCoop.Avatar;
+using System.Text;
 using SailwindCoop.Net;
+using SailwindCoop.Sync;
 using UnityEngine;
 
 namespace SailwindCoop.Runtime
 {
     /// <summary>
-    /// Lightweight IMGUI diagnostics: role, link state, RTT, clock offset, peers,
-    /// registry size, last error. On from Stage 0 so every later step is observable.
+    /// Lightweight IMGUI diagnostics: mode, link state, bubble authority, RTT, clock offset,
+    /// peers, boats, registry size, last error. On from Stage 0 so every later step is observable.
     /// Toggle from the co-op menu.
     /// </summary>
     public sealed class DebugOverlay
     {
+        private const float SampleIntervalSec = 0.2f;
+        private static readonly string TitleText = "Sailwind Co-op " + Plugin.Version + " (" + Plugin.Edition + ")";
+
         private readonly CoopNet _net;
+        private readonly StringBuilder _sb = new StringBuilder(128);
         private GUIStyle _box;
         private GUIStyle _label;
+
+        // Snapshotted on EventType.Layout so Layout and Repaint always match and Repaint allocates nothing.
+        private float _nextSampleAt;
+        private int _lastModeKey = -1;
+        private string _viewMode = "Offline";
+        private string _viewState = "idle";
+        private bool _viewShowLatency;
+        private string _viewRtt = "—";
+        private string _viewClockOffset = "—";
+        private bool _viewShowClients;
+        private string _viewClientsLabel = "Clients:";
+        private string _viewClientsVal = "0";
+        private bool _viewShowBubble;
+        private string _viewBubble = "—";
+        private string _viewAuthority = "—";
+        private string _viewBoats = "—";
+        private string _viewObjects = "0";
+        private string _viewCoords = "—";
+        private string _viewPatchHealth = "";
+        private bool _viewConnectedDetails;
+        private bool _viewShowAvatarDist;
+        private string _viewAvatarDist = "";
+        private string _viewAiBoats = "—";
+        private string _viewEnv = "—";
+        private bool _viewShowControlReq;
+        private string _viewControlReq = "";
+        private bool _viewShowError;
+        private string _viewError = "";
 
         public DebugOverlay(CoopNet net) { _net = net; }
 
@@ -22,103 +55,265 @@ namespace SailwindCoop.Runtime
         {
             EnsureStyles();
 
+            if (Event.current.type == EventType.Layout)
+                RefreshSnapshot();
+
             const float w = 360f, h = 800f;
             var rect = new Rect(12, 12, w, h);
-            GUI.Box(rect, "Sailwind Co-op " + Plugin.Version + " (" + Plugin.Edition + ")", _box);
+            GUI.Box(rect, TitleText, _box);
 
             GUILayout.BeginArea(new Rect(rect.x + 10, rect.y + 26, w - 20, h - 34));
 
-            Line("Role", _net.Role.ToString());
-            Line("State", StateText(_net.State));
+            Line("Mode:", _viewMode);
+            Line("State:", _viewState);
 
-            if (_net.Role == Role.Client || _net.State == LinkState.Connected)
+            if (_viewShowBubble)
             {
-                Line("RTT", _net.Clock.HasSample ? _net.Clock.RttMs.ToString("0") + " ms" : "—");
-                Line("Clock offset", _net.Clock.HasSample ? _net.Clock.OffsetMs.ToString("0") + " ms" : "—");
+                Line("Bubble:", _viewBubble);
+                Line("Authority:", _viewAuthority);
+                Line("Boats:", _viewBoats);
             }
 
-            if (_net.Role == Role.Host)
-                Line("Clients", _net.PeerCount.ToString());
-
-            Line("Objects (NetId)", CountAll().ToString());
-            Line("Coordinates", CoordText());
-            Line("Patch health", PatchHealth.Summary);
-
-            var coop = CoopBehaviour.Instance;
-            if (coop != null && coop.Players != null && _net.State == LinkState.Connected)
+            if (_viewShowLatency)
             {
-                //Line("Avatars / player", coop.Players.RemoteCount + " / " +
-                //     (coop.Players.LocalPlayerFound ? "found" : "—"));
-                float d = coop.Players.NearestRemoteDistance;
-                if (d >= 0f) Line("Avatar distance", d.ToString("0.0") + " m");
-                //Line("Animation", coop.Players.NearestRemoteAnim);
-                //Line("Crouch", coop.Players.LocalCrouchText);
-                //Line("Model", AvatarCatalog.CurrentSelection + " (" + AvatarCatalog.Entries.Count + " bundles)");
-
-                //if (coop.Boats != null)
-                //{
-                //    if (_net.Role == Role.Host)
-                //        Line("Boats", coop.Boats.BoatCount +
-                //             (coop.Boats.BoatNetId != 0 ? ", first NetId=" + coop.Boats.BoatNetId : ""));
-                //    else
-                //        Line("Boats", coop.Boats.IsSlaving ? "slaved " + coop.Boats.BoatCount : "waiting for boat");
-                //}
-
-                // Число обязано совпасть на обеих машинах: набор AI-кораблей фиксирован сценой, и
-                // расхождение здесь означает, что нумерация разъехалась — дальше сверять позы
-                // бессмысленно, корабли просто окажутся не теми.
-                Line("AI boats", NpcBoatText(coop));
-
-                Line("Environment", EnvText());
-
-
-
-                if (coop.Controls != null)
-                {
-                    //Line("Controls", coop.Controls.RopeCount + " ropes, " +
-                    //     coop.Controls.WinchCount + " winches, " +
-                    //     coop.Controls.NodeCount + " nodes");
-                    //Line("Steering", coop.Controls.SteeringText);
-                    Line("ControlRequest", coop.Controls.LastControlRequestText);
-                }
-
-                //if (coop.Anchor != null)
-                //    Line("Anchor", coop.Anchor.AnchorText);
-
-                //if (coop.Mooring != null)
-                //    Line("Mooring", coop.Mooring.MooringText);
-
-                //if (coop.Damage != null)
-                //    Line("Damage", coop.Damage.DamageText);
-
-                //if (coop.Lights != null)
-                //    Line("Lights", coop.Lights.LightText);
-
-                //if (coop.Items != null)
-                //    Line("Items", coop.Items.ItemText);
-
-                //if (coop.Shop != null)
-                //    Line("Shop", coop.Shop.ShopText);
-
-                //if (coop.Sleep != null)
-                //    Line("Sleep", coop.Sleep.SleepText);
-
-                //if (coop.Missions != null)
-                //    Line("Missions", coop.Missions.MissionText);
-
-                //if (coop.WindTotem != null && coop.WindTotem.Active)
-                //    Line("Wind totem", "power " + coop.WindTotem.LastWind.magnitude.ToString("0.0"));
-
-                //if (coop.Interactions != null)
-                //    Line("Event", coop.Interactions.ButtonCount + " btns · " + coop.Interactions.LastEventText);
-
-                //Line("Pointer", InteractText());
+                Line("RTT:", _viewRtt);
+                Line("Clock offset:", _viewClockOffset);
             }
 
-            if (!string.IsNullOrEmpty(_net.LastError))
-                Line("Error", _net.LastError);
+            if (_viewShowClients)
+                Line(_viewClientsLabel, _viewClientsVal);
+
+            Line("Objects (NetId):", _viewObjects);
+            Line("Coordinates:", _viewCoords);
+            Line("Patch health:", _viewPatchHealth);
+
+            if (_viewConnectedDetails)
+            {
+                if (_viewShowAvatarDist)
+                    Line("Avatar distance:", _viewAvatarDist);
+
+                Line("AI boats:", _viewAiBoats);
+                Line("Environment:", _viewEnv);
+
+                if (_viewShowControlReq)
+                    Line("ControlRequest:", _viewControlReq);
+            }
+
+            if (_viewShowError)
+                Line("Error:", _viewError);
 
             GUILayout.EndArea();
+        }
+
+        private void RefreshSnapshot()
+        {
+            var coop = CoopBehaviour.Instance;
+            var auth = coop != null ? coop.Authority : null;
+            var ded = coop != null ? coop.Dedicated : null;
+
+            bool isBubbleHost = coop != null && coop.IsBubbleHosting;
+            bool isDed = coop != null && coop.IsDedicatedActive;
+            bool connected = SessionGateway.IsConnected(_net);
+            bool hasBubble = auth != null && auth.HasBubbleAssignment;
+
+            int modeKey = (isBubbleHost ? 1 : 0)
+                        | (isDed ? 2 : 0)
+                        | ((int)_net.Role << 2)
+                        | ((int)_net.State << 5)
+                        | (ded != null ? ((int)ded.State << 8) : 0)
+                        | (hasBubble ? (1 << 12) : 0)
+                        | (connected ? (1 << 13) : 0);
+
+            float now = Time.unscaledTime;
+            if (modeKey == _lastModeKey && now < _nextSampleAt)
+                return;
+            _lastModeKey = modeKey;
+            _nextSampleAt = now + SampleIntervalSec;
+
+            if (isBubbleHost)
+                _viewMode = "Embedded Bubble Host";
+            else if (isDed)
+                _viewMode = "Dedicated Client";
+            else if (_net.Role == Role.Host)
+                _viewMode = "Host";
+            else if (_net.Role == Role.Client)
+                _viewMode = "Client";
+            else
+                _viewMode = "Offline";
+
+            if (isBubbleHost)
+            {
+                int hostPort = coop.BubbleHostPort;
+                if (ded != null && ded.IsActive)
+                {
+                    _viewState = ded.State == DedicatedClientState.Playing && hostPort > 0
+                        ? FormatWithPort("playing", hostPort)
+                        : DedicatedStateText(ded.State);
+                }
+                else
+                {
+                    _viewState = hostPort > 0 ? FormatWithPort("hosting", hostPort) : "hosting";
+                }
+            }
+            else if (isDed && ded != null)
+            {
+                _viewState = DedicatedStateText(ded.State);
+            }
+            else
+            {
+                _viewState = StateText(_net.State);
+            }
+
+            _viewShowBubble = connected || isBubbleHost || isDed || hasBubble;
+            if (_viewShowBubble)
+            {
+                if (hasBubble)
+                {
+                    _sb.Length = 0;
+                    _sb.Append('#').Append(auth.ActiveBubbleId).Append(" (epoch ").Append(auth.ActiveBubbleEpoch).Append(')');
+                    _viewBubble = _sb.ToString();
+
+                    _sb.Length = 0;
+                    _sb.Append(auth.IsBubbleLeader ? "Leader" : "Member")
+                       .Append(" (NetId ").Append(auth.LocalNetId)
+                       .Append(", leader ").Append(auth.LeaderNetId).Append(')');
+                    _viewAuthority = _sb.ToString();
+                }
+                else if (isBubbleHost || isDed)
+                {
+                    _viewBubble = "pending";
+                    _viewAuthority = "—";
+                }
+                else
+                {
+                    _viewBubble = "P2P (legacy)";
+                    _viewAuthority = _net.Role == Role.Host ? "Leader" : (_net.Role == Role.Client ? "Member" : "—");
+                }
+
+                _viewBoats = BoatsText(coop, auth, hasBubble);
+            }
+
+            _viewShowLatency = connected || _net.Role == Role.Client || (coop != null && coop.IsDedicatedActive);
+            if (_viewShowLatency)
+            {
+                _viewRtt = _net.Clock.HasSample ? _net.Clock.RttMs.ToString("0") + " ms" : "—";
+                _viewClockOffset = _net.Clock.HasSample ? _net.Clock.OffsetMs.ToString("0") + " ms" : "—";
+            }
+
+            if (_net.Role == Role.Host && !isBubbleHost && !isDed)
+            {
+                _viewShowClients = true;
+                _viewClientsLabel = "Clients:";
+                _viewClientsVal = _net.PeerCount.ToString();
+            }
+            else if (isBubbleHost)
+            {
+                _viewShowClients = true;
+                _viewClientsLabel = "Server / Bubble:";
+                int totalPlaying = coop.EmbeddedHost != null ? coop.EmbeddedHost.PlayingCount : 0;
+                int bubblePeers = ded?.Bubbles != null ? ded.Bubbles.OtherMemberCount : 0;
+                _viewClientsVal = totalPlaying + " / " + bubblePeers;
+            }
+            else if (ded != null && ded.State == DedicatedClientState.Playing && ded.Bubbles != null)
+            {
+                _viewShowClients = true;
+                _viewClientsLabel = "Bubble peers:";
+                _viewClientsVal = ded.Bubbles.OtherMemberCount.ToString();
+            }
+            else
+            {
+                _viewShowClients = false;
+            }
+
+            _viewObjects = CountAll().ToString();
+            _viewCoords = CoordText();
+            _viewPatchHealth = PatchHealth.Summary;
+
+            _viewConnectedDetails = connected && coop != null && coop.Players != null;
+            if (_viewConnectedDetails)
+            {
+                float d = coop.Players.NearestRemoteDistance;
+                _viewShowAvatarDist = d >= 0f;
+                if (_viewShowAvatarDist)
+                    _viewAvatarDist = d.ToString("0.0") + " m";
+
+                _viewAiBoats = NpcBoatText(coop);
+                _viewEnv = EnvText();
+                _viewShowControlReq = coop.Controls != null;
+                if (_viewShowControlReq)
+                    _viewControlReq = coop.Controls.LastControlRequestText ?? "";
+            }
+            else
+            {
+                _viewShowAvatarDist = false;
+                _viewShowControlReq = false;
+            }
+
+            string err = !string.IsNullOrEmpty(_net.LastError)
+                ? _net.LastError
+                : (ded != null && ded.State == DedicatedClientState.Failed ? ded.LastError : null);
+            _viewShowError = !string.IsNullOrEmpty(err);
+            _viewError = err ?? "";
+        }
+
+        private string FormatWithPort(string prefix, int port)
+        {
+            _sb.Length = 0;
+            _sb.Append(prefix).Append(" (:").Append(port).Append(')');
+            return _sb.ToString();
+        }
+
+        private string BoatsText(CoopBehaviour coop, CoopSessionContext auth, bool hasBubble)
+        {
+            int sim = 0;
+            int slaved = 0;
+            if (GameState.playing)
+            {
+                if (hasBubble)
+                {
+                    var all = BoatLocator.FindAllBoats();
+                    for (int i = 0; i < all.Count; i++)
+                    {
+                        Transform b = all[i];
+                        if (b == null) continue;
+                        ushort idx = BoatLocator.IndexOf(b);
+                        if (idx == BoatLocator.NoBoat) continue;
+                        if (SessionGateway.SimulatesBoat(_net, idx)) sim++;
+                        else if (SessionGateway.DrivesRemoteBoat(_net, idx)) slaved++;
+                    }
+                }
+                else if (SessionGateway.IsP2PHost(_net))
+                {
+                    sim = BoatLocator.FindBoats().Count;
+                }
+                else if (_net.Role == Role.Client && _net.State == LinkState.Connected)
+                {
+                    slaved = coop?.Boats != null ? coop.Boats.BoatCount : 0;
+                }
+            }
+
+            int far = coop?.Dedicated?.FarBoats != null ? coop.Dedicated.FarBoats.ActiveCount : 0;
+            _sb.Length = 0;
+            _sb.Append("sim ").Append(sim).Append(", slave ").Append(slaved);
+            if (far > 0 || (coop != null && (coop.IsDedicatedActive || coop.IsBubbleHosting)))
+                _sb.Append(", far ").Append(far);
+            return _sb.ToString();
+        }
+
+        private static string DedicatedStateText(DedicatedClientState s)
+        {
+            switch (s)
+            {
+                case DedicatedClientState.Idle: return "idle";
+                case DedicatedClientState.Connecting: return "connecting...";
+                case DedicatedClientState.Handshaking: return "handshaking...";
+                case DedicatedClientState.FetchingTemplate: return "fetching template...";
+                case DedicatedClientState.LoadingBootstrap: return "loading world...";
+                case DedicatedClientState.WaitingCatchUp: return "syncing catch-up...";
+                case DedicatedClientState.Playing: return "playing";
+                case DedicatedClientState.Failed: return "failed";
+                default: return s.ToString();
+            }
         }
 
         // --- interaction diagnostics (Stage 2 debug) ---
@@ -209,7 +404,7 @@ namespace SailwindCoop.Runtime
                 int found = Sync.NpcBoatLocator.FindBoats().Count;
                 string s = found.ToString();
                 if (Sync.NpcBoatLocator.UsingFallback) s += " by-path";
-                if (coop.NpcBoats != null && coop.Net.Role == Role.Client)
+                if (coop.NpcBoats != null && SessionGateway.IsBubbleMember(coop.Net))
                     s += ", slaved " + coop.NpcBoats.SlavedCount;
                 return s;
             }
@@ -248,10 +443,10 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        private void Line(string key, string val)
+        private void Line(string label, string val)
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label(key + ":", _label, GUILayout.Width(130));
+            GUILayout.Label(label, _label, GUILayout.Width(130));
             GUILayout.Label(val, _label);
             GUILayout.EndHorizontal();
         }

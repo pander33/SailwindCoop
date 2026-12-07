@@ -17,8 +17,8 @@ namespace SailwindCoop.Sync
         private static FieldInfo _currentOffice;
         private static FieldInfo _detailsUi;
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        internal static bool HostUsesStaging => Net?.Role == Role.Host ? Ready :
-            (Net?.HostModFeatures & ModFeatures.MissionRework) == ModFeatures.MissionRework;
+        internal static bool HostUsesStaging => SessionGateway.IsP2PHost(Net) ? Ready :
+            SessionGateway.HasRemoteModFeature(Net, ModFeatures.MissionRework);
 
         internal static void Install(Harmony harmony)
         {

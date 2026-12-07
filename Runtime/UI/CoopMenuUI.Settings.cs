@@ -21,7 +21,7 @@ namespace SailwindCoop.Runtime
 
             if (_drawRoster.Length == 0)
             {
-                GUILayout.Label(_mode == Mode.Offline ? "No active session." : "Waiting for crew state...", _muted);
+                GUILayout.Label(_viewCrewEmptyText, _muted);
                 GUILayout.EndVertical();
                 return;
             }
@@ -50,7 +50,7 @@ namespace SailwindCoop.Runtime
                 bool canKick = _viewIsHost && !member.IsHost;
                 if (canKick)
                 {
-                    bool confirming = _kickConfirmNetId == member.NetId && Time.realtimeSinceStartup < _kickConfirmUntil;
+                    bool confirming = _viewKickConfirmNetId == member.NetId;
                     if (GUILayout.Button(confirming ? "Sure?" : "Kick", confirming ? _dangerButton : _smallButton,
                                          GUILayout.Width(KickColumn - 4f), GUILayout.Height(20f)))
                     {
@@ -140,7 +140,7 @@ namespace SailwindCoop.Runtime
 
         private void DrawTeleport()
         {
-            GUI.enabled = _coop.Teleport.Available;
+            GUI.enabled = _viewTeleportAvailable;
             if (GUILayout.Button("Teleport to boat", _button, GUILayout.Height(ButtonHeight + 2f)))
             {
                 _coop.Teleport.Request();
@@ -203,7 +203,7 @@ namespace SailwindCoop.Runtime
             GUILayout.Space(3f);
             GUILayout.BeginHorizontal();
             GUILayout.Label("Guest save slot", _text, GUILayout.Width(104f));
-            GUI.enabled = _mode == Mode.Offline && !_coop.LeavingWorld && !_coop.SavingBeforeJoin;
+            GUI.enabled = _viewCanChangeSaveSlot;
             if (GUILayout.Button("<", _smallButton, GUILayout.Width(28f), GUILayout.Height(24f)))
                 Plugin.Cfg.CoopSaveSlot.Value = CoopSettingsLogic.CycleSaveSlot(_viewSaveSlot, -1);
             GUILayout.Label(CoopSettingsLogic.FormatSaveSlot(_viewSaveSlot), _cell, GUILayout.Width(116f), GUILayout.Height(24f));
@@ -238,7 +238,7 @@ namespace SailwindCoop.Runtime
             GUILayout.Label("MODS", _caption);
             GUILayout.FlexibleSpace();
 #if !THUNDERSTORE
-            GUI.enabled = _net.Role != Role.Client;
+            GUI.enabled = _viewAllowModHosting;
             if (GUILayout.Button(_modSharing ? "Sharing: ON" : "Sharing: off", _modSharing ? _tabOn : _tab,
                                  GUILayout.Width(ButtonWidth), GUILayout.Height(22f)))
             {
@@ -256,7 +256,7 @@ namespace SailwindCoop.Runtime
             GUILayout.BeginVertical(_card);
             GUILayout.Label("DIAGNOSTICS", _caption);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button(_coop.OverlayVisible ? "Hide Status" : "Show Status", _button,
+            if (GUILayout.Button(_viewOverlayVisible ? "Hide Status" : "Show Status", _button,
                                  GUILayout.Width(half), GUILayout.Height(ButtonHeight)))
                 _coop.OverlayVisible = !_coop.OverlayVisible;
             if (GUILayout.Button(_logging ? "Logging: ON" : "Logging: off", _logging ? _primaryButton : _button,

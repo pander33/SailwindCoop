@@ -1,0 +1,201 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using BepInEx;
+using BepInEx.Bootstrap;
+using SailwindCoop.Net;
+
+namespace SailwindCoop.Sync
+{
+    /// <summary>
+    /// Collects local BepInEx plugin capabilities as bounded <see cref="ModCapabilityEntry"/> arrays
+    /// for <see cref="HelloExtMsg.Capabilities"/>, with headless-safe pure helpers for tests.
+    /// </summary>
+    public static class DedicatedModCapabilities
+    {
+        public const string CoopPluginGuid = "com.sailwind.coop";
+        public const string DevConsolePluginGuid = "com.sailwind.coop.devconsole";
+        public const int MaxCapabilityEntries = HelloExtMsg.MaxCapabilities;
+        public const int MaxVersionChars = 64;
+
+        private static readonly string[] BuiltInExcludes =
+        {
+            CoopPluginGuid,
+            DevConsolePluginGuid,
+        };
+
+        public static ModFeatures FeatureFlagsForGuid(string guid) => ModCapabilityMap.FeatureFlagsForGuid(guid);
+
+        public static bool IsBuiltInExcluded(string guid)
+        {
+            if (string.IsNullOrWhiteSpace(guid))
+                return true;
+            string trimmed = guid.Trim();
+            for (int i = 0; i < BuiltInExcludes.Length; i++)
+            {
+                if (string.Equals(BuiltInExcludes[i], trimmed, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
+        public static ModCapabilityEntry[] CollectLocalCapabilities(
+            IEnumerable<string> excludedGuids = null,
+            Func<string, uint, uint> extraFlagsResolver = null)
+        {
+            List<LoadedPlugin> plugins = TryReadLoadedPlugins();
+            return FromPlugins(plugins, excludedGuids, extraFlagsResolver);
+        }
+
+        public static ModCapabilityEntry[] FromPlugins(
+            IEnumerable<LoadedPlugin> plugins,
+            IEnumerable<string> excludedGuids = null,
+            Func<string, uint, uint> extraFlagsResolver = null)
+        {
+            if (plugins == null)
+                return Array.Empty<ModCapabilityEntry>();
+
+            HashSet<string> excludes = BuildExcludeSet(excludedGuids);
+            var byGuid = new Dictionary<string, ModCapabilityEntry>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (LoadedPlugin plugin in plugins)
+            {
+                if (plugin == null || string.IsNullOrWhiteSpace(plugin.Guid))
+                    continue;
+
+                string guid = Clip(plugin.Guid.Trim(), BubbleWire.MaxSmallStringChars);
+                if (guid.Length == 0 || excludes.Contains(guid))
+                    continue;
+
+                if (byGuid.ContainsKey(guid))
+                    continue;
+
+                uint baseFlags = (uint)FeatureFlagsForGuid(guid);
+                uint resolvedFlags = extraFlagsResolver != null ? extraFlagsResolver(guid, baseFlags) : baseFlags;
+                string version = Clip((plugin.Version ?? "").Trim(), MaxVersionChars);
+
+                byGuid[guid] = new ModCapabilityEntry
+                {
+                    Guid = guid,
+                    Version = version,
+                    FeatureFlags = resolvedFlags,
+                };
+            }
+
+            return SortAndCap(byGuid);
+        }
+
+        public static ModCapabilityEntry[] FromGuids(
+            IEnumerable<string> guids,
+            IEnumerable<string> excludedGuids = null,
+            Func<string, uint, uint> extraFlagsResolver = null)
+        {
+            if (guids == null)
+                return Array.Empty<ModCapabilityEntry>();
+
+            var synthetic = new List<LoadedPlugin>();
+            foreach (string guid in guids)
+            {
+                if (string.IsNullOrWhiteSpace(guid))
+                    continue;
+                synthetic.Add(new LoadedPlugin { Guid = guid.Trim(), Version = "" });
+            }
+
+            return FromPlugins(synthetic, excludedGuids, extraFlagsResolver);
+        }
+
+        public static uint AggregateFeatures(IEnumerable<ModCapabilityEntry> capabilities)
+        {
+            if (capabilities == null)
+                return 0u;
+            uint mask = 0u;
+            foreach (ModCapabilityEntry entry in capabilities)
+            {
+                if (entry != null)
+                    mask |= entry.FeatureFlags;
+            }
+            return mask;
+        }
+
+        private static HashSet<string> BuildExcludeSet(IEnumerable<string> excludedGuids)
+        {
+            var set = new HashSet<string>(BuiltInExcludes, StringComparer.OrdinalIgnoreCase);
+            if (excludedGuids != null)
+            {
+                foreach (string raw in excludedGuids)
+                {
+                    if (!string.IsNullOrWhiteSpace(raw))
+                        set.Add(raw.Trim());
+                }
+            }
+            return set;
+        }
+
+        private static ModCapabilityEntry[] SortAndCap(Dictionary<string, ModCapabilityEntry> byGuid)
+        {
+            if (byGuid.Count == 0)
+                return Array.Empty<ModCapabilityEntry>();
+
+            var list = new List<ModCapabilityEntry>(byGuid.Values);
+            list.Sort((a, b) =>
+            {
+                bool aKnown = a.FeatureFlags != 0u;
+                bool bKnown = b.FeatureFlags != 0u;
+                if (aKnown != bKnown) return aKnown ? -1 : 1;
+                int cmp = StringComparer.OrdinalIgnoreCase.Compare(a.Guid, b.Guid);
+                return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(a.Guid, b.Guid);
+            });
+
+            if (list.Count > MaxCapabilityEntries)
+                list.RemoveRange(MaxCapabilityEntries, list.Count - MaxCapabilityEntries);
+
+            return list.ToArray();
+        }
+
+        private static List<LoadedPlugin> TryReadLoadedPlugins()
+        {
+            try
+            {
+                return ReadChainloaderPluginsCore();
+            }
+            catch
+            {
+                return new List<LoadedPlugin>();
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static List<LoadedPlugin> ReadChainloaderPluginsCore()
+        {
+            var list = new List<LoadedPlugin>();
+            Dictionary<string, PluginInfo> infos = Chainloader.PluginInfos;
+            if (infos == null || infos.Count == 0)
+                return list;
+
+            foreach (KeyValuePair<string, PluginInfo> pair in infos)
+            {
+                PluginInfo info = pair.Value;
+                if (info == null || info.Metadata == null)
+                    continue;
+                if (info.Instance != null && !info.Instance.enabled)
+                    continue;
+
+                list.Add(new LoadedPlugin
+                {
+                    Guid = info.Metadata.GUID ?? "",
+                    Name = info.Metadata.Name ?? "",
+                    Version = info.Metadata.Version != null ? info.Metadata.Version.ToString() : "",
+                    Location = info.Location ?? "",
+                });
+            }
+            return list;
+        }
+
+        private static string Clip(string value, int maxChars)
+        {
+            if (string.IsNullOrEmpty(value))
+                return "";
+            return value.Length <= maxChars ? value : value.Substring(0, maxChars);
+        }
+    }
+}

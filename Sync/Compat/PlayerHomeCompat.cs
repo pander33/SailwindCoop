@@ -27,11 +27,10 @@ namespace SailwindCoop.Sync
         private const string AssemblyName = "PlayerHome";
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => Net?.Role == Role.Host;
-        private static bool ClientActive => SyncEnabled && Net?.Role == Role.Client &&
-            (Net.State == LinkState.Connected || Net.State == LinkState.Handshaking || Net.State == LinkState.Connecting);
-        private static bool Active => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (Host || (Net.HostModFeatures & ModFeatures.PlayerHome) != 0);
+        private static bool Host => SessionGateway.IsP2PHost(Net);
+        private static bool ClientActive => SyncEnabled && SessionGateway.IsClientOrDedicatedActive(Net);
+        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
+            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.PlayerHome));
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -240,7 +239,7 @@ namespace SailwindCoop.Sync
                 if (!(bool)_fHomeOwned.GetValue(__0)) return;
                 string id = IdOf(__0);
                 if (string.IsNullOrEmpty(id)) return;
-                Net.SendMod(new PlayerHomeStateMsg
+                SessionGateway.SendMod(Net, new PlayerHomeStateMsg
                 {
                     ReplaceAll = false,
                     OwnedIds = new[] { id },
@@ -269,7 +268,7 @@ namespace SailwindCoop.Sync
                     if (applied.Count > 0)
                     {
                         SaveHostData();
-                        Net.SendMod(new PlayerHomeStateMsg
+                        SessionGateway.SendMod(Net, new PlayerHomeStateMsg
                         {
                             ReplaceAll = false,
                             OwnedIds = applied.ToArray(),
@@ -308,7 +307,7 @@ namespace SailwindCoop.Sync
         public static void ResyncTo(NetPeer peer)
         {
             if (!Host || !SyncEnabled || peer == null) return;
-            if ((Net.FeaturesOf(peer) & ModFeatures.PlayerHome) == 0) return;
+            if (!SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.PlayerHome)) return;
             try
             {
                 var ids = ReadOwnedIds();

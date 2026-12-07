@@ -145,7 +145,7 @@ namespace SailwindCoop.Sync
 			if (!Connected || _applying || GameState.sleepingInTavern || GameState.recovering) return;
 			if (SessionGateway.IsP2PHost(_net) && cycle != 0 && cycle == SharedSleepCycle)
 				HostEnd(SleepPhase.Wake, "alarm clock");
-			else if (!remote && _personal)
+			else if (_personal && (!remote || SessionGateway.IsDedicatedPlaying))
 			{
 				Log("personal sleep ends: alarm clock");
 				EndEffects(false);

@@ -36,9 +36,10 @@ namespace SailwindCoop.Sync
         public static bool SyncEnabled { get; private set; }
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Guest => SyncEnabled && Net?.Role == Role.Client && Net.State == LinkState.Connected &&
-            (Net.HostModFeatures & ModFeatures.FurstMate) != 0;
-        private static bool Host => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true && Net.Role == Role.Host;
+        private static bool Guest => SyncEnabled && SessionGateway.CanReceiveClientModState(Net) &&
+            !SessionGateway.IsHostOrBubbleLeader(Net) && SessionGateway.HasRemoteModFeature(Net, ModFeatures.FurstMate);
+        private static bool Host => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
+            SessionGateway.IsHostOrBubbleLeader(Net);
 
         // ---- message kinds inside PacketType.FurstMate ----
         private const byte MsgWorld = 1, MsgDogPose = 2, MsgCatPose = 3, MsgBirdPose = 4, MsgEvent = 5;
@@ -52,6 +53,7 @@ namespace SailwindCoop.Sync
         private const float WorldInterval = 1f;
         private static Guid _dogPurchaseWorld;
         private static float _nextPurchaseStatus;
+        private static bool _dedicatedDogWorldSent;
         private static Dictionary<Guid, DogPurchaseJournal.Charge> PendingPurchases => CoopProfile.DogPurchases.Pending;
 
         // ---- reflection ----
@@ -440,6 +442,7 @@ namespace SailwindCoop.Sync
         {
             _dogPurchaseWorld = System.Guid.Empty;
             _nextPurchaseStatus = 0f;
+            _dedicatedDogWorldSent = false;
             _replaying = false;
             _dogGen = _catGen = _birdGen = NoGen;
             _dogSave = _catSave = null;
@@ -522,7 +525,7 @@ namespace SailwindCoop.Sync
         private static void Send(byte kind, Action<BinaryWriter> body, bool reliable = true)
         {
             if (!Host && !Guest) return;
-            Net.SendMod(CreateMessage(kind, body), ModFeatures.FurstMate,
+            SessionGateway.SendMod(Net, CreateMessage(kind, body), ModFeatures.FurstMate,
                 reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
         }
 
@@ -565,6 +568,16 @@ namespace SailwindCoop.Sync
                 Request(ReqDogPurchaseStatus, w => WritePurchaseId(w, _dogPurchaseWorld, purchase.Purchase));
             }
             if (!Host) return;
+            if (SessionGateway.IsDedicatedPlaying && !_dedicatedDogWorldSent)
+            {
+                _dedicatedDogWorldSent = true;
+                var world = HostPurchaseWorld();
+                if (_dogPurchaseWorld == System.Guid.Empty)
+                {
+                    _dogPurchaseWorld = world;
+                    Send(MsgDogPurchaseWorld, w => w.Write(world.ToByteArray()));
+                }
+            }
             float now = Time.unscaledTime;
             if (now >= _nextWorld)
             {
@@ -580,7 +593,7 @@ namespace SailwindCoop.Sync
 
         public static void ResyncTo(NetPeer peer)
         {
-            if (!Host || (Net.FeaturesOf(peer) & ModFeatures.FurstMate) == 0) return;
+            if (!SyncEnabled || !SessionGateway.IsP2PHost(Net) || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.FurstMate)) return;
             var world = HostPurchaseWorld();
             peer.Send(CreateMessage(MsgDogPurchaseWorld, w => w.Write(world.ToByteArray())), DeliveryMethod.ReliableOrdered);
             _nextWorld = 0f;
@@ -589,7 +602,8 @@ namespace SailwindCoop.Sync
 
         internal static void PrepareHostSave(NetPeer peer)
         {
-            if (SyncEnabled && (Net.FeaturesOf(peer) & ModFeatures.FurstMate) != 0) HostPurchaseWorld();
+            if (SyncEnabled && SessionGateway.IsP2PHost(Net) && SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.FurstMate))
+                HostPurchaseWorld();
         }
 
         // ---- world ----
@@ -1598,6 +1612,8 @@ namespace SailwindCoop.Sync
 
         private static Guid HostPurchaseWorld()
         {
+            if (SessionGateway.IsDedicatedPlaying && _dogPurchaseWorld != System.Guid.Empty)
+                return _dogPurchaseWorld;
             if (GameState.modData == null) GameState.modData = new Dictionary<string, string>();
             return DiceJournal.Associate(GameState.modData);
         }
@@ -1609,7 +1625,7 @@ namespace SailwindCoop.Sync
         }
 
         private static void ReplyDogPurchase(NetPeer sender, Guid world, Guid purchase, string result)
-            => sender.Send(CreateMessage(MsgDogPurchase, w =>
+            => SessionGateway.ReplyMod(Net, sender, CreateMessage(MsgDogPurchase, w =>
             {
                 WritePurchaseId(w, world, purchase); w.Write(result[0] == '1'); w.Write(result.Substring(1));
             }), DeliveryMethod.ReliableOrdered);
@@ -1818,10 +1834,11 @@ namespace SailwindCoop.Sync
         {
             if (message is PetRequestMsg)
             {
-                if (!Host || (Net.FeaturesOf(sender) & ModFeatures.FurstMate) == 0) return;
+                if (!Host || !SessionGateway.HasPeerModFeature(Net, sender, ModFeatures.FurstMate)) return;
             }
-            else if (!Guest) return;
-            if (!GameState.playing || GameState.currentlyLoading) return;
+            else if (!Guest && !(SyncEnabled && (SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(Net, sender)) &&
+                SessionGateway.HasRemoteModFeature(Net, ModFeatures.FurstMate))) return;
+            if (!SessionGateway.IsDedicatedCatchingUp && (!GameState.playing || GameState.currentlyLoading)) return;
             using (var data = new MemoryStream(message.Data, writable: false))
             using (var reader = new BinaryReader(data))
             {

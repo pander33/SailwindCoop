@@ -261,6 +261,8 @@ namespace SailwindCoop.WorldServer
         public List<string> AdminIds = new List<string>();
         public List<string> WhitelistIds = new List<string>();
         public List<string> BlacklistIds = new List<string>();
+        public List<string> RequiredModGuids = new List<string>();
+        public bool PinFirstClientMods;
 
         public string ToJson()
         {
@@ -293,6 +295,8 @@ namespace SailwindCoop.WorldServer
                 { "AdminIds", AdminIds ?? new List<string>() },
                 { "WhitelistIds", WhitelistIds ?? new List<string>() },
                 { "BlacklistIds", BlacklistIds ?? new List<string>() },
+                { "RequiredModGuids", RequiredModGuids ?? new List<string>() },
+                { "PinFirstClientMods", PinFirstClientMods },
             };
             return SimpleJson.SerializeObject(dict);
         }
@@ -328,6 +332,8 @@ namespace SailwindCoop.WorldServer
             cfg.AdminIds = SimpleJson.GetStringList(map, "AdminIds");
             cfg.WhitelistIds = SimpleJson.GetStringList(map, "WhitelistIds");
             cfg.BlacklistIds = SimpleJson.GetStringList(map, "BlacklistIds");
+            cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
+            cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
             return cfg;
         }
 
