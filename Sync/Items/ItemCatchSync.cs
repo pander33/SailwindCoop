@@ -498,8 +498,7 @@ namespace SailwindCoop.Sync
 
         private bool CanCatchNow(CoopBehaviour coop)
         {
-            if (!Enabled || _net.State != LinkState.Connected || !CoordSpace.Ready ||
-                !GameState.playing || GameState.currentlyLoading)
+            if (!Enabled || coop == null || !coop.PlayingCoop || !CoordSpace.Ready)
                 return false;
             if (Refs.charController == null || GameState.inCursorMenu || GameState.inBed != null ||
                 GameState.sleeping || GameState.recovering || GameState.currentShipyard != null || BoatCamera.on)

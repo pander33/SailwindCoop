@@ -1,0 +1,381 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+using SailwindCoop.Net;
+using SailwindCoop.Runtime;
+
+internal static class FastReconnectTests
+{
+    internal static void Run(Action<string, Action> test)
+    {
+        test("fast reconnect policy validates resume tokens, versions, hosts, and 300 s window", () => {
+            var worldA = new Guid("11223344556677889900aabbccddeeff");
+            var worldB = new Guid("ffeeddccbbaa00998877665544332211");
+            string tokenA = FastReconnectPolicy.BuildWorldToken(worldA, 41);
+            Assert(tokenA == "resume:v1:11223344556677889900aabbccddeeff:41", "unexpected token format: " + tokenA);
+            Assert(FastReconnectPolicy.BuildWorldToken(Guid.Empty, 41) == "", "empty guid produced token");
+            Assert(FastReconnectPolicy.BuildWorldToken(worldA, -1) == "", "negative version produced token");
+
+            Assert(FastReconnectPolicy.TryParseWorldToken(tokenA, out Guid parsedGuid, out int parsedVersion) &&
+                parsedGuid == worldA && parsedVersion == 41, "failed to parse built token");
+            foreach (string bad in new[]
+            {
+                null,
+                "",
+                "resume:v2:" + worldA.ToString("N") + ":41",
+                "resume:v1:" + Guid.Empty.ToString("N") + ":41",
+                "resume:v1:" + worldA.ToString("D") + ":41",
+                "resume:v1:" + worldA.ToString("N"),
+                "resume:v1:" + worldA.ToString("N") + ":041",
+                "resume:v1:" + worldA.ToString("N") + ":-1",
+                "resume:v1:" + worldA.ToString("N") + ":41:extra",
+                "resume:v1:not-a-guid:41",
+            })
+                Assert(!FastReconnectPolicy.TryParseWorldToken(bad, out _, out _), "accepted invalid token: " + bad);
+
+            Assert(FastReconnectPolicy.TokensMatch(tokenA, FastReconnectPolicy.BuildWorldToken(worldA, 41)),
+                "matching world tokens rejected");
+            Assert(!FastReconnectPolicy.TokensMatch(tokenA, FastReconnectPolicy.BuildWorldToken(worldB, 41)),
+                "different world guids matched");
+            Assert(!FastReconnectPolicy.TokensMatch(tokenA, FastReconnectPolicy.BuildWorldToken(worldA, 42)),
+                "different game versions matched");
+            Assert(!FastReconnectPolicy.TokensMatch(tokenA, ""), "empty host token matched");
+
+            var hostLan = new JoinTarget(JoinTransport.Lan, "Host.Example", 7777, "Guest");
+            var sameLan = new JoinTarget(JoinTransport.Lan, "host.example", 7777, "OtherName");
+            var diffPort = new JoinTarget(JoinTransport.Lan, "host.example", 7778, "Guest");
+            var hostSteam = new JoinTarget(JoinTransport.Steam, "76561198000000042", 0, "Guest", "Skipper");
+            var sameSteam = new JoinTarget(JoinTransport.Steam, "76561198000000042", 0, "Guest");
+
+            Assert(FastReconnectPolicy.MaxOfflineSeconds == 300.0, "unexpected MaxOfflineSeconds");
+            Assert(FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
+                playing: true, currentlyLoading: false, leavingWorld: false, waitingForOwnSave: false,
+                inHostWorldCopy: true, discardLoadedWorld: false, hasSharedPrefabProblem: false,
+                restartPending: false, elapsedOfflineSec: 0.0), "valid 0 s LAN fast reconnect rejected");
+            Assert(FastReconnectPolicy.CanAttemptFastReconnect(sameSteam, hostSteam, tokenA,
+                playing: true, currentlyLoading: false, leavingWorld: false, waitingForOwnSave: false,
+                inHostWorldCopy: true, discardLoadedWorld: false, hasSharedPrefabProblem: false,
+                restartPending: false, elapsedOfflineSec: 300.0), "valid 300 s Steam boundary fast reconnect rejected");
+
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
+                true, false, false, false, true, false, false, false, 300.001), "expired >300 s window allowed");
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
+                true, false, false, false, true, false, false, false, -0.1), "negative offline window allowed");
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
+                true, false, false, false, true, false, false, false, double.NaN), "NaN offline window allowed");
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
+                true, false, false, false, true, false, false, false, double.PositiveInfinity), "+Infinity offline window allowed");
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(diffPort, hostLan, tokenA,
+                true, false, false, false, true, false, false, false, 5.0), "mismatched host allowed");
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, "",
+                true, false, false, false, true, false, false, false, 5.0), "empty token allowed");
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
+                false, false, false, false, true, false, false, false, 5.0), "not playing allowed");
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
+                true, true, false, false, true, false, false, false, 5.0), "currentlyLoading allowed");
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
+                true, false, true, false, true, false, false, false, 5.0), "leavingWorld allowed");
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
+                true, false, false, true, true, false, false, false, 5.0), "waitingForOwnSave allowed");
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
+                true, false, false, false, false, false, false, false, 5.0), "solo world (!inHostWorldCopy) allowed");
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
+                true, false, false, false, true, true, false, false, 5.0), "discardLoadedWorld allowed");
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
+                true, false, false, false, true, false, true, false, 5.0), "hasSharedPrefabProblem allowed");
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
+                true, false, false, false, true, false, false, true, 5.0), "restartPending allowed");
+            Assert(!FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
+                true, false, false, false, true, false, false, false, 5.0, recovering: true), "recovering allowed");
+        });
+
+        test("fast in-place reconnect host, fallback, handshake, and reconciliation paths are wired", VerifyFastReconnectWiring);
+    }
+
+    private static void VerifyFastReconnectWiring()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var coop = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
+            var transfer = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SaveTransferSync");
+            var coopNet = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.CoopNet");
+            var peerSession = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.PeerSession");
+            var shipyard = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShipyardSync");
+            var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            var dicePatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.DiceSavePatches");
+            var houseDoors = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.HouseDoorSync");
+            var forage = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ForageSync");
+            var shop = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShopSync");
+            var avatarSender = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.AvatarSnapshotSender");
+            var shattered = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShatteredSeasCompat");
+            var originCatchUp = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.OriginCatchUp");
+            var windTotem = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.WindTotemSync");
+            var charts = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ChartSync");
+            var sleep = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SleepSync");
+            var sleepPatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SleepPatches");
+            var anchor = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.AnchorSync");
+            var bilge = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BilgePumpSync");
+            var forageSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ForageSync");
+            var controls = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ControlsSync");
+            var mooring = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.MooringSync");
+            var interactions = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.InteractionSync");
+            var gameMenuPause = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.GameMenuPause");
+            var recoveryPatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.RecoveryPatches");
+            var missions = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.MissionSync");
+            var vittles = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.VittlesCompat");
+            var clothesline = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ClotheslineCompat");
+            var economyCompat = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.EconomyOverhaulCompat");
+            var nandCompat = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.NandCommandCompat");
+            var diceInput = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.DiceTableInput");
+            var itemCatch = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemCatchSync");
+
+            // Host fast-resume: HandleHostProceed tries TryFastResumePeer first, sends FastResumeRejectRawSentinel
+            // immediately if the peer supplied a mismatched token, and only falls through to StreamSaveToClient otherwise.
+            var hostProceed = Method(coop, "HandleHostProceed");
+            var tryFast = Method(coop, "TryFastResumePeer");
+            var sendFast = Method(transfer, "SendFastResumeTo");
+            var sendReject = Method(transfer, "SendFastResumeRejectTo");
+            Assert(CalledBefore(hostProceed, "TryFastResumePeer", "StreamSaveToClient") &&
+                Calls(hostProceed, "TryGetPeerWorldId") && Calls(hostProceed, "SendFastResumeRejectTo"),
+                "HandleHostProceed must try TryFastResumePeer, reject stale client tokens via SendFastResumeRejectTo, else stream save");
+            Assert(Calls(tryFast, "TryGetPeerWorldId") && Calls(tryFast, "EnsureHostLiveSessionGuid") &&
+                Calls(tryFast, "TryPrepareWorldCompatibility") && Calls(tryFast, "SendFastResumeTo"),
+                "TryFastResumePeer missing world token verification or SendFastResumeTo");
+            Assert(!Calls(tryFast, "Hold") && !Calls(tryFast, "SaveGame") && !Calls(tryFast, "StreamSaveToClient"),
+                "TryFastResumePeer must not pause world, run SaveGame, or start StreamSaveToClient");
+            Assert(!Calls(sendFast, "Hold") && !Calls(sendFast, "SaveGame") &&
+                !Calls(sendReject, "Hold") && !Calls(sendReject, "SaveGame"),
+                "SendFastResumeTo and SendFastResumeRejectTo must not pause world or call SaveGame");
+            Assert(sendFast.Body.Instructions.Any(i => i.Operand is MethodReference m &&
+                m.DeclaringType.Name == "SaveSnapshotBeginMsg" && m.Name == ".ctor") &&
+                sendReject.Body.Instructions.Any(i => i.Operand is MethodReference m &&
+                m.DeclaringType.Name == "SaveSnapshotBeginMsg" && m.Name == ".ctor"),
+                "SendFastResumeTo and SendFastResumeRejectTo must send SaveSnapshotBeginMsg");
+
+            // Host stamps ephemeral SailwindCoop.LiveHostSession GUID on start, initial save stream (even unforced),
+            // and rotates/clears it on world change and teardown.
+            Assert(Calls(Method(coop, "StartHostSession"), "EnsureHostLiveSessionGuid"),
+                "StartHostSession must stamp ephemeral live host session GUID");
+            Assert(AllMethods(coop).Any(m => m.HasBody && Calls(m, "ReadHostSaveBytes") && Calls(m, "EnsureHostLiveSessionGuid")),
+                "StreamSaveToClientInner must capture live host session GUID before reading save bytes");
+            Assert(AllMethods(coop).Any(m => m.HasBody && Calls(m, "StampLiveSessionToken") && Calls(m, "Pack")),
+                "StreamSaveToClientInner background task must call StampLiveSessionToken before Pack");
+            Assert(Calls(Method(coop, "ReloadGameScenes"), "NotifyWorldChanging") &&
+                Calls(Method(coop, "TeardownSession"), "NotifyWorldChanging") &&
+                AllMethods(dicePatches).Any(m => m.HasBody && Calls(m, "NotifyWorldChanging")),
+                "World load, new game, ReloadGameScenes, and TeardownSession must invalidate ephemeral live host session GUID");
+
+            // Client fallback: TriggerFastReconnectFallback notifies host before Raise -> ExecuteFastReconnectFallback -> BeginWorldJoin.
+            var onBegin = Method(transfer, "OnBegin");
+            var handleFast = Method(transfer, "HandleFastResumeBegin");
+            var fallback = Method(transfer, "TriggerFastReconnectFallback");
+            var execFallback = Method(coop, "ExecuteFastReconnectFallback");
+            Assert(Calls(onBegin, "HandleFastResumeBegin") && Calls(onBegin, "TriggerFastReconnectFallback"),
+                "SaveTransferSync.OnBegin must route fast-resume sentinel and fallback");
+            Assert(handleFast.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "CanCompleteFastResume") &&
+                Calls(Method(coop, "CanFastReconnectTo"), "CanAttemptFastReconnect") &&
+                Method(coop, "CanFastReconnectTo").Body.Instructions.Any(i => i.OpCode == OpCodes.Ldc_R8 && i.Operand is double d && double.IsPositiveInfinity(d)),
+                "HandleFastResumeBegin must re-check CanCompleteFastResume and CanFastReconnectTo must fail closed when offline clock is unset");
+            Assert(CalledBefore(fallback, "NotifyHostLoaded", "Invoke"),
+                "TriggerFastReconnectFallback must call NotifyHostLoaded(false) before firing fallback");
+            Assert(Calls(Method(transfer, "NotifyHostLoaded"), "Broadcast") &&
+                Method(transfer, "NotifyHostLoaded").Body.Instructions.Any(i => i.Operand is MethodReference m &&
+                    m.DeclaringType.Name == "ClientWorldLoadedMsg" && m.Name == ".ctor"),
+                "NotifyHostLoaded must broadcast ClientWorldLoadedMsg");
+            Assert(Calls(execFallback, "TeardownSession") && Calls(execFallback, "BeginWorldJoin") &&
+                Calls(Method(coop, "BeginWorldJoin"), "LeaveWorld"),
+                "ExecuteFastReconnectFallback must tear down socket and enter BeginWorldJoin -> LeaveWorld");
+            Assert(Method(coop, "TeardownSession").Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld &&
+                i.Operand is FieldReference f && f.Name == "_clientCoopWorldLoaded"),
+                "TeardownSession must clear _clientCoopWorldLoaded");
+            Assert(Calls(Method(coop, "RequestWorldJoin"), "CanFastReconnectTo") &&
+                Calls(Method(coop, "StartReconnectAttempt"), "CanFastReconnectTo"),
+                "Both manual RequestWorldJoin and StartReconnectAttempt must gate on CanFastReconnectTo");
+
+            // Handshake safety: host WorldIdProvider never returns a token (Role.Client gated); ValidateHello checks WorldIdProvider;
+            // HandleHello saves ClientWorldId on PeerSession.
+            Assert(peerSession.Fields.Any(f => f.Name == "ClientWorldId"),
+                "PeerSession missing ClientWorldId field");
+            var validateHello = Method(coopNet, "ValidateHello");
+            var handleHello = Method(coopNet, "HandleHello");
+            Assert(Calls(validateHello, "Invoke") &&
+                validateHello.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "WorldIdProvider"),
+                "CoopNet.ValidateHello lost WorldIdProvider check");
+            Assert(handleHello.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f && f.Name == "ClientWorldId"),
+                "CoopNet.HandleHello must store PeerSession.ClientWorldId");
+            var awakeWorldIdLambda = AllMethods(coop).Where(m => m.HasBody &&
+                m.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_fastReconnectInFlight")).ToArray();
+            Assert(awakeWorldIdLambda.Any(m => Calls(m, "get_Role")),
+                "CoopBehaviour WorldIdProvider delegate must restrict client token sending strictly to Role.Client");
+
+            // State, interaction & world-baseline reconciliation wiring.
+            var handleFastInst = handleFast.Body.Instructions.ToList();
+            int completedIdx = handleFastInst.FindIndex(i => i.Operand is FieldReference f && f.Name == "OnFastResumeCompleted");
+            int prepIdx = handleFastInst.FindIndex(i => i.Operand is MethodReference m && m.Name == "PrepareInPlaceRejoin");
+            Assert(completedIdx >= 0 && prepIdx > completedIdx && Calls(handleFast, "NotifyHostLoaded"),
+                "HandleFastResumeBegin must invoke OnFastResumeCompleted before PrepareInPlaceRejoin and NotifyHostLoaded");
+
+            Assert(Calls(Method(coop, "get_PlayingCoop"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(coop, "Update"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(coop, "FixedUpdate"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(coop, "OnGameMessage"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(avatarSender, "LateUpdate"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(items, "get_IsClientSession"), "get_ClientAwaitingWorldSync") &&
+                items.Methods.Where(m => m.Name == "RefreshItems" && m.HasBody).Any(m => Calls(m, "get_ClientAwaitingWorldSync")),
+                "ClientAwaitingWorldSync must gate pre-resume gameplay sync across runtime and ItemSync");
+            Assert(Calls(Method(items, "OnItemRequest"), "CanPeerExchangeItems"),
+                "ItemSync.OnItemRequest must enforce host CanPeerExchangeItems state guard");
+            Assert(Method(coop, "CancelReconnect").Body.Instructions.Any(i =>
+                i.Operand is FieldReference f && f.Name == "_fastReconnectFallbackPending"),
+                "CancelReconnect must handle pending fast-reconnect fallback");
+
+            var clearItems = Method(items, "Clear");
+            var recordShared = Method(items, "RecordHostSharedId");
+            Assert(Calls(clearItems, "PreserveHostIdsForOfflineRejoin") && !Calls(clearItems, "get_Role") &&
+                recordShared.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_hostIds") &&
+                recordShared.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_lastKnownSharedIds"),
+                "ItemSync.Clear and RecordHostSharedId must preserve runtime shared IDs unconditionally across Net.Stop");
+
+            var prepRejoin = Method(items, "PrepareInPlaceRejoin");
+            var releaseHands = Method(items, "ReleaseClientHandsAndControlsForRejoin");
+            var reassignBelt = Method(items, "ReassignBeltIdsAndReconcileShared");
+            Assert(Calls(prepRejoin, "PreserveHostIdsForOfflineRejoin") &&
+                Calls(prepRejoin, "ReleaseClientHandsAndControlsForRejoin") &&
+                Calls(prepRejoin, "ReassignBeltIdsAndReconcileShared") &&
+                Calls(releaseHands, "FindObjectsOfType") &&
+                AllMethods(items).Any(m => m.HasBody && Calls(m, "UnStickyClick") && Calls(m, "Unclick") && Calls(m, "OnUnactivate")) &&
+                Calls(reassignBelt, "Broadcast"),
+                "PrepareInPlaceRejoin must preserve host IDs, release held items/controls, and reassign/reconcile belt items");
+            Assert(Method(items, "SendManifest").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_tombstones"),
+                "ItemSync.SendManifest must replay host _tombstones");
+            Assert(Calls(Method(items, "ReleaseUnsharedCollision"), "CollectPersonalBeltIds"),
+                "ItemSync.ReleaseUnsharedCollision must exclude personal belt IDs");
+            var onGameMessage = Method(coop, "OnGameMessage");
+            Assert(Calls(onGameMessage, "ResendBoatState") &&
+                onGameMessage.Body.Instructions.Any(i => i.Operand is MethodReference m && m.DeclaringType.Name == "HouseDoorSync" && m.Name == "SendBaseline") &&
+                onGameMessage.Body.Instructions.Any(i => i.Operand is MethodReference m && m.DeclaringType.Name == "ForageSync" && m.Name == "SendBaseline") &&
+                onGameMessage.Body.Instructions.Any(i => i.Operand is MethodReference m && m.DeclaringType.Name == "ShopSync" && m.Name == "SendBaseline"),
+                "ClientWorldLoaded must send HouseDoorSync, ForageSync, and ShopSync baselines + ResendBoatState");
+            var doorBaseline = Method(houseDoors, "SendBaseline");
+            int stOpenIdx = doorBaseline.Body.Instructions.ToList().FindIndex(i =>
+                i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f &&
+                f.DeclaringType.Name == "HouseDoorMsg" && f.Name == "Open");
+            Assert(stOpenIdx > 0 && doorBaseline.Body.Instructions[stOpenIdx - 1].OpCode != OpCodes.Ldc_I4_1 &&
+                Calls(Method(forage, "SendBaseline"), "TryGetCooldown") &&
+                Calls(Method(shop, "SendBaseline"), "Send"),
+                "HouseDoorSync, ForageSync, and ShopSync baselines missing required implementation");
+            var shipBaseline = Method(shipyard, "SendBaseline");
+            Assert(Calls(shipBaseline, "GetCurrentObjects"),
+                "ShipyardSync.SendBaseline must scan SaveLoadManager.GetCurrentObjects() for all PurchasableBoat ownership");
+            Assert(Calls(Method(items, "SetSaveBaseline"), "Add") &&
+                Method(items, "SetSaveBaseline").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_lastLoadedSaveIdentity"),
+                "ItemSync.SetSaveBaseline must persist _lastLoadedSaveIdentity across disconnects");
+            Assert(Calls(Method(coop, "ReloadGameScenes"), "ResetLoadedWorldBaseline") &&
+                Calls(Method(coop, "StartHostSession"), "ResetLoadedWorldBaseline"),
+                "ReloadGameScenes and StartHostSession must reset _lastLoadedSaveIdentity");
+
+            // Pre-resume host/client gameplay isolation & Shattered Seas local-only boat tolerance.
+            Assert(Calls(onGameMessage, "CanPeerExchangeItems"),
+                "CoopBehaviour.OnGameMessage must gate host gameplay dispatch on CanPeerExchangeItems");
+            Assert(coopNet.Fields.Any(f => f.Name == "SuppressClientGameplaySend") &&
+                Calls(Method(coopNet, "Broadcast"), "ClientGameplaySendSuppressed") &&
+                Calls(Method(coopNet, "SendMod"), "ClientGameplaySendSuppressed") &&
+                Calls(Method(coopNet, "SendUnreliableFiltered"), "ClientGameplaySendSuppressed") &&
+                Method(coop, "Awake").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "SuppressClientGameplaySend"),
+                "CoopNet must suppress client outbound gameplay sends while ClientAwaitingWorldSync");
+            Assert(Calls(Method(items, "NotifyPickup"), "get_IsConnectedSession") &&
+                Calls(Method(items, "NotifyDrop"), "get_IsConnectedSession") &&
+                Calls(Method(items, "OnLocalInventory"), "get_IsConnectedSession") &&
+                Calls(Method(items, "ForwardUnseal"), "get_IsClientSession") &&
+                Calls(Method(items, "NotifyClientAuthored"), "get_IsClientSession") &&
+                Calls(Method(items, "get_IsSessionActive"), "get_IsConnectedSession") &&
+                Calls(Method(originCatchUp, "IsClient"), "get_PlayingCoop"),
+                "ItemSync Harmony hooks and OriginCatchUp must gate client execution on IsClientSession / PlayingCoop");
+            Assert(Calls(Method(shattered, "LiveWorldBoatProblem"), "LocalWorldUsesBoat") &&
+                Method(shattered, "LocalWorldUsesBoat").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "extraSetting") &&
+                Calls(handleFast, "InvalidateLoadedHostWorld") &&
+                Calls(handleFast, "TriggerFastReconnectFallback"),
+                "ShatteredSeasCompat.LiveWorldBoatProblem must allow unused local-only dock boats and HandleFastResumeBegin must fallback/invalidate on divergence or rejection");
+            Assert(Calls(Method(items, "ForwardUnseal"), "get_Role") &&
+                Calls(Method(items, "ForwardUnseal"), "get_IsClientSession"),
+                "ForwardUnseal must allow vanilla only for non-Client roles and hold unseals while awaiting world sync");
+            Assert(Calls(Method(items, "DestroyClientEntry"), "DetachFromContainersBeforeDestroy") &&
+                Calls(Method(items, "DetachFromContainersBeforeDestroy"), "RefreshCrateWindow") &&
+                Calls(Method(items, "ApplyScalarState"), "HideInventory"),
+                "DestroyClientEntry must detach items from CrateInventory/CargoCarrier and ApplyScalarState must refresh resealed crates");
+            Assert(Calls(Method(windTotem, "RemoteOrb"), "get_IsConnectedSession") &&
+                Calls(Method(windTotem, "NotifyOrb"), "get_IsConnectedSession") &&
+                Calls(Method(windTotem, "get_IsConnectedSession"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(charts, "Prepare"), "get_IsConnectedSession") &&
+                Calls(Method(charts, "NotifyChanged"), "get_IsConnectedSession") &&
+                Calls(Method(charts, "get_IsConnectedSession"), "get_ClientAwaitingWorldSync"),
+                "WindTotemSync/OrbCarrySync and ChartSync must gate pre-resume hooks on !ClientAwaitingWorldSync");
+            var detach = Method(items, "DetachFromContainersBeforeDestroy");
+            var releaseHeld = Method(items, "ReleaseHeldFromPointer");
+            Assert(Calls(detach, "HideUI") &&
+                Calls(detach, "HideInventory") &&
+                Calls(detach, "SetParent") &&
+                Calls(detach, "ChangePage") &&
+                Calls(detach, "ReleaseHeldFromPointer") &&
+                CalledBefore(releaseHeld, "OnDrop", "DropItem"),
+                "DetachFromContainersBeforeDestroy must clean up containers/UIs and call OnDrop before DropItem");
+            Assert(Calls(Method(coop, "HandleFastResumeCompleted"), "EndSoloSleepForRejoin") &&
+                Calls(Method(sleep, "get_Connected"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(sleepPatches, "PreWakeUp"), "get_OwnsSleep"),
+                "SleepSync and SleepPatches must allow vanilla solo wake-up and clean solo sleep on fast resume");
+            Assert(Calls(Method(anchor, "get_Connected"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(bilge, "get_Ready"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(houseDoors, "get_Connected"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(forageSync, "get_Active"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(controls, "NotifyWheelInput"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(controls, "NotifyLocalWinchChanged"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(mooring, "NotifyLocal"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(interactions, "NotifyLocalInteract"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(windTotem, "Clear"), "Reset"),
+                "Gameplay Harmony hooks must stay gated during ClientAwaitingWorldSync and WindTotemSync.Clear must reset stream");
+            Assert(Calls(Method(gameMenuPause, "get_InSession"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(coop, "HandleFastResumeCompleted"), "HandOffToSession"),
+                "GameMenuPause must hand off Escape-menu clock ownership on fast resume");
+            Assert(Method(sleep, "EndSoloSleepForRejoin").Body.Instructions.Count(i =>
+                i.Operand is MethodReference m && m.Name == "StopAllCoroutines") >= 2,
+                "EndSoloSleepForRejoin must stop Sleep.WakeUp's slow Blackout coroutine after waking");
+            Assert(Calls(detach, "DisconnectHangable") &&
+                Calls(detach, "RemoveJoint") &&
+                Calls(detach, "TakeOutOfCooker"),
+                "DetachFromContainersBeforeDestroy must disconnect HangableItem / ShipItemLampHook joints and StoveCookTrigger occupants");
+            Assert(Calls(Method(recoveryPatches, "get_InSession"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(missions, "get_IsConnectedClient"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(interactions, "ShouldBlockLocally"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(vittles, "get_Guest"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(clothesline, "get_Guest"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(economyCompat, "get_IsClient"), "get_ClientAwaitingWorldSync") &&
+                Calls(Method(nandCompat, "BeforeSharedCommand"), "get_ClientAwaitingWorldSync"),
+                "Remaining recovery, mission, interaction, and mod-compat client guards must check !ClientAwaitingWorldSync");
+            var endSoloSleep = Method(sleep, "EndSoloSleepForRejoin");
+            Assert(endSoloSleep.Body.Instructions.Count(i =>
+                i.Operand is MethodReference m && m.Name == "StopAllCoroutines") >= 3 &&
+                endSoloSleep.Body.Instructions.Any(i => i.Operand is FieldReference f &&
+                    f.DeclaringType.Name == "Blackout" && f.Name == "currentAlpha"),
+                "EndSoloSleepForRejoin must clear lingering WakeUp fade coroutines even when sleep flags already cleared");
+            Assert(Calls(Method(coop, "EmoteWheelAllowed"), "get_PlayingCoop") &&
+                diceInput.Methods.Where(m => m.Name == "Handle" && m.HasBody).Any(m => Calls(m, "get_PlayingCoop") && Calls(m, "Clear")) &&
+                itemCatch.Methods.Where(m => m.Name == "CanCatchNow" && m.HasBody).Any(m => Calls(m, "get_PlayingCoop")),
+                "EmoteWheelAllowed, DiceTableInput.Handle, and ItemCatchSync.CanCatchNow must gate on PlayingCoop");
+        }
+    }
+
+    private static MethodDefinition Method(TypeDefinition type, string name) => type.Methods.Single(m => m.Name == name);
+    private static bool Calls(MethodDefinition method, string name) => method.Body.Instructions.Any(i =>
+        i.Operand is MethodReference called && called.Name == name);
+    private static IEnumerable<MethodDefinition> AllMethods(TypeDefinition type) =>
+        type.Methods.Concat(type.NestedTypes.SelectMany(AllMethods));
+    private static bool CalledBefore(MethodDefinition method, string first, string second)
+    {
+        var calls = method.Body.Instructions.Select(i => i.Operand as MethodReference).ToList();
+        int a = calls.FindIndex(c => c?.Name == first);
+        return a >= 0 && calls.FindIndex(c => c?.Name == second) > a;
+    }
+    private static void Assert(bool condition, string reason) { if (!condition) throw new Exception(reason); }
+}

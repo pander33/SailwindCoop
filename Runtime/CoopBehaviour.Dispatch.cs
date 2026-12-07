@@ -14,18 +14,75 @@ namespace SailwindCoop.Runtime
             // Pause control stays live through other subsystems' buffering windows.
             if (type == MsgType.PauseRequest)
             {
-                if (Net.Role == Role.Host && CanUseWorldPause) Pause.SetManual(((PauseRequestMsg)msg).Paused);
+                if (Net.Role == Role.Host && CanUseWorldPause && Net.CanPeerExchangeItems(fromPeer))
+                    Pause.SetManual(((PauseRequestMsg)msg).Paused);
                 return;
             }
             if (type == MsgType.PauseState)
             {
-                if (Net.Role == Role.Client)
+                if (Net.Role == Role.Client && !ClientAwaitingWorldSync)
                 {
                     var state = (PauseStateMsg)msg;
                     HostPause.OnState(state);
                     Env.OnPauseState(state);
                 }
                 return;
+            }
+            if (Net.Role == Role.Host && !Net.CanPeerExchangeItems(fromPeer))
+            {
+                switch (type)
+                {
+                    case MsgType.ModSyncResult:
+                        Mods.OnResult((ModSyncResultMsg)msg, fromPeer);
+                        return;
+#if !THUNDERSTORE
+                    case MsgType.ModFileRequest:
+                        Mods.OnFileRequest((ModFileRequestMsg)msg, fromPeer);
+                        return;
+#endif
+                    case MsgType.AvatarChange:
+                        HandleAvatarChange((AvatarChangeMsg)msg, fromPeer);
+                        return;
+                    case MsgType.ClientWorldLoaded:
+                        uint abortedNetId = Net.PlayerNetIdForPeer(fromPeer);
+                        Plugin.Logger.LogInfo("[Coop] Client NetId=" + abortedNetId + " aborted before world sync");
+                        Net.SetMemberState(abortedNetId, MemberJoinState.Failed);
+                        Pause.Release(abortedNetId);
+                        return;
+                    default:
+                        return;
+                }
+            }
+            if (ClientAwaitingWorldSync)
+            {
+                switch (type)
+                {
+                    case MsgType.ModManifest:
+                        Mods.OnManifest((ModManifestMsg)msg);
+                        return;
+#if !THUNDERSTORE
+                    case MsgType.ModFileChunk:
+                        Mods.OnFileChunk((ModFileChunkMsg)msg);
+                        return;
+                    case MsgType.ModFileEnd:
+                        Mods.OnFileEnd((ModFileEndMsg)msg);
+                        return;
+#endif
+                    case MsgType.AvatarChange:
+                        HandleAvatarChange((AvatarChangeMsg)msg, fromPeer);
+                        return;
+                    case MsgType.SaveSnapshotBegin:
+                        SaveTransfer.OnBegin((SaveSnapshotBeginMsg)msg);
+                        return;
+                    case MsgType.SaveSnapshotChunk:
+                        SaveTransfer.OnChunk((SaveSnapshotChunkMsg)msg);
+                        return;
+                    case MsgType.SaveSnapshotEnd:
+                        SaveTransfer.OnEnd((SaveSnapshotEndMsg)msg);
+                        return;
+                    default:
+                        return;
+                }
             }
             if (type == MsgType.VoiceData)
             {
@@ -341,12 +398,13 @@ namespace SailwindCoop.Runtime
                     if (Net.Role == Role.Host)
                     {
                         uint netId = Net.PlayerNetIdForPeer(fromPeer);
+                        bool ok = ((ClientWorldLoadedMsg)msg).Ok && Net.CanPeerExchangeItems(fromPeer);
                         Plugin.Logger.LogInfo("[Coop] Client NetId=" + netId + " loaded world: " +
-                                              (((ClientWorldLoadedMsg)msg).Ok ? "ok" : "with error"));
-                        Net.SetMemberState(netId, ((ClientWorldLoadedMsg)msg).Ok
+                                              (ok ? "ok" : "with error"));
+                        Net.SetMemberState(netId, ok
                             ? MemberJoinState.Ready
                             : MemberJoinState.Failed);
-                        if (((ClientWorldLoadedMsg)msg).Ok && netId != 0)
+                        if (ok && netId != 0)
                         {
                             Shipyard.SendBaseline(fromPeer);
                             FinancedCargo.SendBaseline(fromPeer);
@@ -372,11 +430,14 @@ namespace SailwindCoop.Runtime
                             Sleep.SendBaseline(fromPeer);
                             Missions.SendBaseline(fromPeer);
                             HouseDoors.SendBaseline(fromPeer);
+                            Forage.SendBaseline(fromPeer);
+                            Shop.SendBaseline(fromPeer);
                             Dice.SendBaseline(netId);
+                            ResendBoatState();
                             Net.BroadcastNotice(GameplayNoticeKind.PlayerReady, netId);
                         }
                         Pause.Release(netId);
-                        if (((ClientWorldLoadedMsg)msg).Ok && netId != 0)
+                        if (ok && netId != 0)
                             Net.SendToPlayer(netId, CaptureWorldPause(), LiteNetLib.DeliveryMethod.ReliableOrdered);
                     }
                     break;
@@ -521,6 +582,7 @@ namespace SailwindCoop.Runtime
 
             FurstMateCompat.PrepareHostSave(peer);
             Items.PrepareTradeSaleWorld(peer);
+            System.Guid liveSessionGuid = EnsureHostLiveSessionGuid();
             while (Plugin.Cfg.ForceHostSaveOnJoin.Value && SaveLoadManager.instance != null)
             {
                 if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
@@ -620,7 +682,11 @@ namespace SailwindCoop.Runtime
 
             // Compress off the main thread BEFORE freezing the world for other connected players.
             _streamingSaveDeadline = Time.realtimeSinceStartup + StreamSaveTimeoutSec;
-            var packTask = System.Threading.Tasks.Task.Run(() => SaveCompression.Pack(bytes));
+            var packTask = System.Threading.Tasks.Task.Run(() =>
+            {
+                byte[] stamped = SaveTransferSync.StampLiveSessionToken(bytes, liveSessionGuid);
+                return new System.Collections.Generic.KeyValuePair<byte[], byte[]>(stamped, SaveCompression.Pack(stamped));
+            });
             while (!packTask.IsCompleted)
             {
                 if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
@@ -637,7 +703,12 @@ namespace SailwindCoop.Runtime
                 yield break;
             }
             if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
-            byte[] packed = packTask.Status == System.Threading.Tasks.TaskStatus.RanToCompletion ? packTask.Result : null;
+            byte[] packed = null;
+            if (packTask.Status == System.Threading.Tasks.TaskStatus.RanToCompletion)
+            {
+                bytes = packTask.Result.Key;
+                packed = packTask.Result.Value;
+            }
 
             bool held = false;
             try

@@ -1,0 +1,452 @@
+using SailwindCoop.Avatar;
+using SailwindCoop.Net;
+using SailwindCoop.Runtime;
+using UnityEngine;
+
+namespace SailwindCoop.Sync
+{
+    public sealed partial class PlayerSync
+    {
+        // -----------------------------------------------------------------
+        // Outbound: send my pose
+        // -----------------------------------------------------------------
+
+        internal void SendLocalPose(float unscaledDt)
+        {
+            if (_net.State != LinkState.Connected) return;
+            if (GameState.currentlyLoading)
+            {
+                _haveLast = false;
+                return;
+            }
+            if (!CoordSpace.Ready) return;
+
+            EnsureLocalPlayer();
+            if (_localPlayer == null) return;
+
+            float interval = 1f / Mathf.Max(1, SnapshotHz);
+            _sendTimer += unscaledDt;
+            if (_sendTimer < interval) return;
+            _sendTimer %= interval;
+
+            double captureTimeMs = _net.Clock.LocalTimeMs;
+            long tick = (long)System.Math.Round(captureTimeMs + _net.Clock.OffsetMs);
+            Transform pl = _localPlayer;
+            Transform boat = CurrentBoat();
+            ushort boatIndex = BoatLocator.NoBoat;
+            if (boat != null)
+            {
+                boatIndex = ResolveBoatIndex(boat);
+                if (boatIndex == BoatLocator.NoBoat)
+                    boat = null;
+            }
+            bool sitting = PlayerSit.Instance?.Sitting == true;
+            _lastLocalCrouch = sitting ? false : IsLocalCrouching();
+
+            // On a boat: send pose in BOAT-LOCAL space — identical on both machines and
+            // immune to floating origin. Otherwise fall back to origin-stable real space.
+            CoordFrame frame;
+            Vector3 pos;
+            Quaternion rot;
+            Quaternion headRot;
+            bool detachedCam = false;
+            try { detachedCam = BoatCamera.on || FreeCamCompat.IsFreeCameraOn || FreeCamCompat.IsPhotoModeOpen; }
+            catch { }
+            Camera renderCamera = detachedCam ? null : PickRenderCamera();
+            Quaternion bodyWorldRot = sitting && PlayerSit.Instance.TryGetBodyWorldRotation(boat, out Quaternion sitWorldRot)
+                ? sitWorldRot
+                : pl.rotation;
+            if (renderCamera != null)
+            {
+                _localFirstPersonHeadLocalRot = Quaternion.Inverse(pl.rotation) * renderCamera.transform.rotation;
+                _hasLocalFirstPersonHeadRot = true;
+            }
+            Quaternion lookWorldRot = renderCamera != null
+                ? renderCamera.transform.rotation
+                : ResolveLocalHeadLookRotation(pl, bodyWorldRot, sitting);
+            if (boat != null)
+            {
+                frame = CoordFrame.Boat;
+                pos = boat.InverseTransformPoint(pl.position);
+                rot = Quaternion.Inverse(boat.rotation) * bodyWorldRot;
+                headRot = Quaternion.Inverse(boat.rotation) * lookWorldRot;
+            }
+            else
+            {
+                frame = CoordFrame.World;
+                pos = CoordSpace.LocalToReal(pl.position);
+                rot = bodyWorldRot;
+                headRot = lookWorldRot;
+            }
+
+            // Velocity in the same frame (reset when the frame or the hull changes).
+            Vector3 vel = Vector3.zero;
+            if (_haveLast && _lastFrame == frame && _lastFrameBoat == boat)
+            {
+                float secs = (float)((captureTimeMs - _lastCaptureTimeMs) * 0.001);
+                if (secs > 0.0001f) vel = (pos - _lastRealPos) / secs;
+            }
+            _lastRealPos = pos;
+            _lastCaptureTimeMs = captureTimeMs;
+            _lastFrame = frame;
+            _lastFrameBoat = boat;
+            _haveLast = true;
+
+            // Походка/поворот меряются отдельно от позы — см. комментарий у PlayerStateMsg.
+            bool hasLocalAnim = true;
+            float moveSpeed = sitting ? 0f : LocalDeckSpeed(out hasLocalAnim);
+            float turnRate = sitting ? 0f : LocalTurnRate(captureTimeMs, hasLocalAnim);
+
+            _handProbe.Sample(pl.position, bodyWorldRot);
+            byte hands = 0;
+            byte sitFlags = 0;
+            Vector3 handR = Vector3.zero, handL = Vector3.zero;
+            if (_handProbe.HasRight && ToHandLocal(_handProbe.RightWorld, pl.position, bodyWorldRot, out handR))
+                hands |= PlayerStateMsg.HandRight;
+            if (_handProbe.HasLeft && ToHandLocal(_handProbe.LeftWorld, pl.position, bodyWorldRot, out handL))
+                hands |= PlayerStateMsg.HandLeft;
+            Vector3 lieHead, lieDir;
+            if (LocalLying(boat, out lieHead, out lieDir)) hands |= PlayerStateMsg.Lying;
+            if (sitting)
+            {
+                hands |= PlayerStateMsg.Sitting;
+                var lean = PlayerSit.Instance.Lean;
+                if (lean == SitGeometry.LeanMode.Back) sitFlags |= PlayerStateMsg.SitLeanBack;
+                else if (lean == SitGeometry.LeanMode.Rail) sitFlags |= PlayerStateMsg.SitLeanRail;
+                else if (PlayerSit.Instance.OnLedge) sitFlags |= PlayerStateMsg.SitLedge;
+            }
+            hands |= StepSounds.SampleLocal();
+
+            if (_emote != EmoteId.None)
+            {
+                float emoteSecs = (tick - _emoteTick) / 1000f;
+                // Первые доли секунды шаг не считаем: иначе жест сбивала бы инерция остановки.
+                if (emoteSecs >= EmoteCatalog.Duration(_emote) ||
+                    (_emote != EmoteId.Offer && emoteSecs > 0.3f && moveSpeed > EmoteCancelSpeed))
+                    _emote = EmoteId.None;
+            }
+
+            var msg = _outboundPose;
+            msg.NetId = _net.MyNetId;
+            msg.Tick = tick;
+            msg.Frame = frame;
+            msg.BoatIndex = boatIndex;
+            msg.Pos = pos;
+            msg.Rot = rot;
+            msg.HeadRot = headRot;
+            msg.Vel = vel;
+            msg.Crouch = _lastLocalCrouch;
+            msg.HasLocalAnim = hasLocalAnim;
+            msg.MoveSpeed = moveSpeed;
+            msg.TurnRate = turnRate;
+            msg.Hands = hands;
+            msg.SitFlags = sitFlags;
+            msg.HandR = handR;
+            msg.HandL = handL;
+            msg.LieHead = lieHead;
+            msg.LieDir = lieDir;
+            msg.Emote = (byte)_emote;
+            msg.EmoteTick = _emote != EmoteId.None ? _emoteTick : 0L;
+            msg.Alcohol = GameState.playing ? (byte)Mathf.Clamp(Mathf.RoundToInt(PlayerNeeds.alcohol), 0, 100) : (byte)0;
+
+            float unscaledNow = Time.unscaledTime;
+            var currentSample = PlayerPoseSample.From(msg);
+            bool activeDelta = !_haveSentPose || PlayerPoseSample.IsActiveDelta(
+                in _lastSentPose, _lastSentEmote, _lastSentEmoteTick,
+                in currentSample, msg.Emote, msg.EmoteTick);
+            if (!PlayerStreamPolicy.ShouldSendLocal(_haveSentPose, activeDelta, unscaledNow, _lastPoseSentAt, ref _poseActiveUntil))
+                return;
+
+            _lastSentPose = currentSample;
+            _lastSentEmote = msg.Emote;
+            _lastSentEmoteTick = msg.EmoteTick;
+            _haveSentPose = true;
+            _lastPoseSentAt = unscaledNow;
+
+            if (_net.Role == Role.Host)
+                SendPoseToClients(msg, excludePeer: null);
+            else
+                _net.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);
+        }
+
+        /// <summary>
+        /// Скорость собственного хода игрока в плоскости, м/с, ОТНОСИТЕЛЬНО опоры.
+        ///
+        /// <c>Refs.charController</c> — это <see cref="CharacterController"/> на playerController,
+        /// который на борту parent-ится к <c>walkCol</c> (неподвижной копии лодки, по которой игрок
+        /// ходит на самом деле), а на берегу — к <c>_shifting world</c>. Обе опоры неподвижны, поэтому
+        /// скорость контроллера — это шаг человека, а не ход судна. Unity считает её из последнего
+        /// <c>Move()</c>, так что ни смена родителя при посадке, ни сдвиг плавающего начала координат
+        /// (он телепортирует трансформы, а не двигает их) в неё не попадают.
+        /// </summary>
+        private float LocalDeckSpeed(out bool available)
+        {
+            available = false;
+            CharacterController cc;
+            try { cc = Refs.charController; }
+            catch { return 0f; }
+            if (cc == null) return 0f;   // мир ещё не загружен — получатель откатится на вывод из Vel
+            available = true;
+            // Управление могло быть отобрано (ведомый сон, пауза хоста): двигаться нечем, а
+            // velocity у выключенного контроллера читать незачем.
+            if (!cc.enabled) return 0f;
+            Vector3 v = cc.velocity;
+            v.y = 0f;
+            return v.magnitude;
+        }
+
+        /// <summary>
+        /// Скорость рыскания игрока, град/с, тоже относительно опоры: <c>localRotation</c> контроллера
+        /// задаётся мышью и меряется в кадре той же неподвижной опоры, поэтому поворот лодки в него не
+        /// протекает. Начало координат только переносится, но не вращается, так что углу оно не вредит.
+        /// </summary>
+        private float LocalTurnRate(double captureTimeMs, bool available)
+        {
+            if (!available) { _haveYaw = false; return 0f; }
+            Transform ctrl;
+            try { ctrl = Refs.charController != null ? Refs.charController.transform : null; }
+            catch { ctrl = null; }
+            if (ctrl == null) { _haveYaw = false; return 0f; }
+
+            float yaw = ctrl.localEulerAngles.y;
+            float rate = 0f;
+            if (_haveYaw)
+            {
+                float secs = (float)((captureTimeMs - _lastYawTimeMs) * 0.001);
+                if (secs > 0.0001f) rate = Mathf.DeltaAngle(_lastYaw, yaw) / secs;
+            }
+            _lastYaw = yaw;
+            _lastYawTimeMs = captureTimeMs;
+            _haveYaw = true;
+            return rate;
+        }
+
+        private float _lastYaw;
+        private double _lastYawTimeMs;
+        private bool _haveYaw;
+
+        private readonly LocalHandProbe _handProbe = new LocalHandProbe();
+        /// <summary>The local avatar reaches with its free right hand for a point on an object for a while.</summary>
+        public void ReachFor(Transform anchor, Vector3 local, float seconds) => _handProbe.Reach(anchor, local, seconds);
+
+        private EmoteId _emote;
+        private long _emoteTick;
+        private float _localCheersAt = -99f;
+        private float _lastCheersClinkAt = -99f;
+
+        /// <summary>Шаг быстрее этого прерывает жест.</summary>
+        private const float EmoteCancelSpeed = 0.6f;
+
+        /// <summary>Выкрик звучит, только если жест начался не раньше этого (мс): вошедший посреди
+        /// жеста и запоздавший пакет его не повторяют.</summary>
+        private const long EmoteVoiceWindowMs = 1500;
+
+        /// <summary>Держать жест, пока вызывается каждый кадр: запускает его, если он не идёт.</summary>
+        public void SustainEmote(EmoteId id)
+        {
+            if (_emote != id) StartEmote(id);
+        }
+
+        /// <summary>Снять жест, если идёт именно он.</summary>
+        public void StopEmote(EmoteId id)
+        {
+            if (_emote == id) _emote = EmoteId.None;
+        }
+
+        /// <summary>
+        /// The remote player the local camera looks at from close by: within
+        /// <paramref name="maxDistance"/> metres and <paramref name="maxAngleDeg"/> of the view axis.
+        /// </summary>
+        public bool TryAimedRemote(float maxDistance, float maxAngleDeg, out uint netId)
+        {
+            netId = 0;
+            Camera cam = PickRenderCamera();
+            if (cam == null) return false;
+            Vector3 eye = cam.transform.position, look = cam.transform.forward;
+            float best = maxAngleDeg;
+            foreach (var kv in _remotes)
+            {
+                RemoteAvatar a = kv.Value;
+                if (a.Go == null) continue;
+                // Chest height: the root of an avatar is at its feet.
+                Vector3 to = a.Go.transform.position + a.Go.transform.up * 1.2f - eye;
+                if (to.magnitude > maxDistance) continue;
+                float angle = Vector3.Angle(look, to);
+                if (angle >= best) continue;
+                best = angle;
+                netId = kv.Key;
+            }
+            return netId != 0;
+        }
+
+        /// <summary>Distance from the local camera to a remote player's chest, or -1 when it is not drawn.</summary>
+        public float DistanceToRemote(uint netId)
+        {
+            Camera cam = PickRenderCamera();
+            if (cam == null || !_remotes.TryGetValue(netId, out RemoteAvatar a) || a.Go == null) return -1f;
+            return Vector3.Distance(cam.transform.position, a.Go.transform.position + a.Go.transform.up * 1.2f);
+        }
+
+        private static Material _coinMaterial;
+
+        /// <summary>A coin in the right hand while the player holds out money.</summary>
+        private static void ShowCoin(RemoteAvatar a, AvatarArmIk ik, bool show)
+        {
+            if (!show || ik == null || ik.RightHand == null)
+            {
+                if (a.Coin != null && a.Coin.activeSelf) a.Coin.SetActive(false);
+                return;
+            }
+            if (a.Coin == null)
+            {
+                a.Coin = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+                a.Coin.name = "CoopOfferCoin";
+                Object.DestroyImmediate(a.Coin.GetComponent<Collider>());   // at once: a collider would push things for a frame
+                a.Coin.layer = a.Go.layer;
+                a.Coin.transform.SetParent(a.Go.transform, false);
+                if (_coinMaterial == null)
+                    _coinMaterial = new Material(Shader.Find("Sprites/Default")) { color = new Color(0.95f, 0.76f, 0.22f) };
+                a.Coin.GetComponent<Renderer>().sharedMaterial = _coinMaterial;
+            }
+            if (!a.Coin.activeSelf) a.Coin.SetActive(true);
+            Transform root = a.Go.transform;
+            // The hand bone is the wrist. The coin lies further out, on the palm: along the forearm,
+            // by a part of its length, so the offset fits a model of any size. Bone axes and scale
+            // differ between models, hence world space.
+            Vector3 wrist = ik.RightHand.position;
+            Vector3 along = root.forward;
+            float forearm = 0.26f;
+            if (ik.RightForearm != null)
+            {
+                Vector3 bone = wrist - ik.RightForearm.position;
+                if (bone.sqrMagnitude > 1e-6f)
+                {
+                    forearm = bone.magnitude;
+                    along = bone / forearm;
+                }
+            }
+            a.Coin.transform.position = wrist + along * (forearm * 0.62f) + root.up * (forearm * 0.16f);
+            // Face up and tipped towards whoever stands in front, so it reads as a coin and not as a line.
+            a.Coin.transform.rotation = Quaternion.LookRotation(along, root.up) * Quaternion.Euler(-35f, 0f, 0f);
+            Vector3 s = root.lossyScale;
+            a.Coin.transform.localScale = new Vector3(0.06f / Mathf.Max(0.01f, s.x), 0.004f / Mathf.Max(0.01f, s.y), 0.06f / Mathf.Max(0.01f, s.z));
+        }
+
+        /// <summary>Запустить жест локального игрока; новый жест заменяет идущий.</summary>
+        public void StartEmote(EmoteId id)
+        {
+            if (EmoteCatalog.Duration(id) <= 0f) return;
+            _emote = id;
+            _emoteTick = _net.Clock.ServerTick;
+            if (id == EmoteId.LandHo) EmoteAudio.PlayLandHoLocal();
+            else if (id == EmoteId.Clap)
+            {
+                PlayerActionAudioCatalog.PlayLocalOneShot(PlayerSoundKind.Clap, 1f, 0.45f);
+                PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.Clap);
+            }
+            else if (id == EmoteId.Cheers)
+            {
+                _localCheersAt = Time.unscaledTime;
+                TryTriggerCheersClink();
+            }
+        }
+
+        private void TryTriggerCheersClink()
+        {
+            if (_localPlayer == null) return;
+            float now = Time.unscaledTime;
+            if (now - _localCheersAt > 1.6f || now - _lastCheersClinkAt <= 1.0f) return;
+            if (!(ItemSync.Instance?.LocalHeldItem is ShipItemBottle)) return;
+            foreach (var a in _remotes.Values)
+            {
+                if (a.Go == null || !a.Go.activeInHierarchy) continue;
+                if ((a.Hands & (PlayerStateMsg.HandRight | PlayerStateMsg.HandLeft)) == 0) continue;
+                if (now - a.CheersAt > 1.6f) continue;
+                if (Vector3.Distance(_localPlayer.position, a.Go.transform.position) <= 2.2f)
+                {
+                    _localCheersAt = -99f;
+                    a.CheersAt = -99f;
+                    _lastCheersClinkAt = now;
+                    PlayerActionAudioCatalog.PlayLocalOneShot(PlayerSoundKind.CheersClink, UnityEngine.Random.Range(0.96f, 1.04f), 0.7f);
+                    PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.CheersClink);
+                    return;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Игрок лежит в койке или сбит с ног: мировые координаты головы и горизонтальное направление к ногам.
+        /// </summary>
+        private static bool LocalLyingWorld(out Vector3 headWorld, out Vector3 feetWorld)
+        {
+            headWorld = feetWorld = Vector3.zero;
+            Vector3 feet = Vector3.zero;
+            // Сбит брошенным предметом: голова и ноги — по упавшему телу (PlayerKnockdown).
+            var knockdown = CoopBehaviour.Instance?.Knockdown;
+            if (knockdown != null && knockdown.TryLying(out headWorld, out feet))
+            {
+                feet = Vector3.ProjectOnPlane(feet, Vector3.up);
+            }
+            else
+            {
+                Transform bed;
+                try { bed = GameState.inBed; }
+                catch { return false; }
+                if (bed == null) return false;
+
+                Transform spot = bed.childCount > 0 ? bed.GetChild(0) : bed;
+                headWorld = spot.position;
+                feet = Vector3.ProjectOnPlane(BedCentre(bed) - spot.position, Vector3.up);
+                if (feet.magnitude < 0.25f)
+                {
+                    feet = Vector3.ProjectOnPlane(spot.forward, Vector3.up);
+                    // Взгляд в потолок: тогда к ногам смотрит низ камеры.
+                    if (feet.magnitude < 0.5f) feet = Vector3.ProjectOnPlane(-spot.up, Vector3.up);
+                }
+            }
+            if (feet.sqrMagnitude < 1e-4f) return false;
+
+            feetWorld = feet.normalized;
+            return true;
+        }
+
+        /// <summary>
+        /// Игрок лежит в койке: где его голова и в какую сторону ноги — в том же кадре, что и Pos
+        /// (палуба <paramref name="boat"/> или реальное пространство).
+        /// Голова — точка сна койки (первый дочерний объект, туда игра ставит камеру). Ноги — в
+        /// сторону середины койки; если точка сна стоит над серединой, берётся её ориентация.
+        /// </summary>
+        private static bool LocalLying(Transform boat, out Vector3 head, out Vector3 feetDir)
+        {
+            head = feetDir = Vector3.zero;
+            if (!LocalLyingWorld(out Vector3 headWorld, out Vector3 feet)) return false;
+            head = boat != null ? boat.InverseTransformPoint(headWorld) : CoordSpace.LocalToReal(headWorld);
+            feetDir = boat != null ? Quaternion.Inverse(boat.rotation) * feet : feet;
+            return true;
+        }
+
+        /// <summary>Середина койки по форме её коллайдера. Игра выключает коллайдер занятой койки,
+        /// а у выключенного <c>bounds</c> пуст, поэтому берётся локальная форма.</summary>
+        private static Vector3 BedCentre(Transform bed)
+        {
+            Collider col = bed.GetComponent<Collider>();
+            var box = col as BoxCollider;
+            if (box != null) return bed.TransformPoint(box.center);
+            var capsule = col as CapsuleCollider;
+            if (capsule != null) return bed.TransformPoint(capsule.center);
+            var mesh = col as MeshCollider;
+            if (mesh != null && mesh.sharedMesh != null) return bed.TransformPoint(mesh.sharedMesh.bounds.center);
+            return bed.position;
+        }
+
+        /// <summary>Дальше этого от игрока точка хвата не шлётся: рука всё равно не дотянется.</summary>
+        private const float MaxHandReach = 4f;
+
+        /// <summary>Точка хвата в кадре передаваемой позы игрока (см. PlayerStateMsg).</summary>
+        private static bool ToHandLocal(Vector3 world, Vector3 bodyPos, Quaternion bodyRot, out Vector3 local)
+        {
+            local = Quaternion.Inverse(bodyRot) * (world - bodyPos);
+            return local.sqrMagnitude <= MaxHandReach * MaxHandReach;
+        }
+    }
+}

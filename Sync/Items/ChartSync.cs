@@ -88,8 +88,12 @@ namespace SailwindCoop.Sync
         private float _lastCursorSendAt;
         private float _cursorRetrySendAt;
         public string LastAction { get; private set; } = "—";
+        private bool IsConnectedSession =>
+            _net.State == LinkState.Connected &&
+            (_net.Role != Role.Client || CoopBehaviour.Instance?.ClientAwaitingWorldSync != true);
+
         public ChartSync(CoopNet net) { _net = net; Instance = this; }
-        internal void Prepare(MapChart map) { if (_net.State == LinkState.Connected) Bind(map); }
+        internal void Prepare(MapChart map) { if (IsConnectedSession) Bind(map); }
         internal static Dictionary<object, ChartMark> Capture(MapChart map)
         {
             var result = new Dictionary<object, ChartMark>();
@@ -131,7 +135,7 @@ namespace SailwindCoop.Sync
         }
         public void Tick(float dt)
         {
-            if (_net.State != LinkState.Connected || !GameState.playing || GameState.currentlyLoading) return;
+            if (!IsConnectedSession || !GameState.playing || GameState.currentlyLoading) return;
             _scanTimer += dt;
             if (_scanTimer < 0.5f) return;
             _scanTimer = 0;
@@ -150,7 +154,7 @@ namespace SailwindCoop.Sync
         { if (++_nextMark == 0) ++_nextMark; return ((ulong)_net.MyNetId << 32) | _nextMark; }
         internal void NotifyChanged(MapChart map, Dictionary<object, ChartMark> before)
         {
-            if (InteractionContext.Suppressed || _net.State != LinkState.Connected || map == null || before == null) return;
+            if (InteractionContext.Suppressed || !IsConnectedSession || map == null || before == null) return;
             var after = Capture(map);
             var doc = Bind(map);
             if (doc == null) { if (!_waitingInput.ContainsKey(map)) _waitingInput[map] = before; return; }
@@ -302,7 +306,7 @@ namespace SailwindCoop.Sync
 
         public void OnCursor(ChartCursorMsg msg, NetPeer peer)
         {
-            if (msg == null || _net.State != LinkState.Connected) return;
+            if (msg == null || !IsConnectedSession) return;
             if (_net.Role == Role.Host)
             {
                 uint actor = _net.PlayerNetIdForPeer(peer);
@@ -351,7 +355,7 @@ namespace SailwindCoop.Sync
 
         internal void TickCursors(float unscaledDt)
         {
-            if (_net.State != LinkState.Connected)
+            if (!IsConnectedSession)
             {
                 ResetLocalCursorState();
                 ClearAllCursors();

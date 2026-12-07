@@ -50,6 +50,7 @@
     <Compile Include="..\..\Sync\Items\InstrumentRevisionQueue.cs" Link="InstrumentRevisionQueue.cs" />
     <Compile Include="..\..\Sync\Items\InstrumentRequestEpoch.cs" Link="InstrumentRequestEpoch.cs" />
     <Compile Include="..\..\Sync\Boats\HingePlayback.cs" Link="HingePlayback.cs" />
+    <Compile Include="..\..\Sync\Boats\BilgeWaterVisualMath.cs" Link="BilgeWaterVisualMath.cs" />
     <Compile Include="..\..\Sync\Boats\PumpVisualMotion.cs" Link="PumpVisualMotion.cs" />
     <Compile Include="..\..\Sync\Boats\AnchorStateGate.cs" Link="AnchorStateGate.cs" />
     <Compile Include="..\..\Sync\World\SharedSleepTiming.cs" Link="SharedSleepTiming.cs" />
@@ -82,6 +83,7 @@
     <Compile Include="..\..\Runtime\Session\JoinPreferences.cs" Link="JoinPreferences.cs" />
     <Compile Include="..\..\Runtime\Session\HostBookmarks.cs" Link="HostBookmarks.cs" />
     <Compile Include="..\..\Runtime\Session\AutoReconnect.cs" Link="AutoReconnect.cs" />
+    <Compile Include="..\..\Runtime\Session\FastReconnectPolicy.cs" Link="FastReconnectPolicy.cs" />
     <Compile Include="..\..\Runtime\Session\ConnectionHints.cs" Link="ConnectionHints.cs" />
     <Compile Include="..\..\Runtime\Session\UpdateVersionCheck.cs" Link="UpdateVersionCheck.cs" />
     <Compile Include="..\..\Runtime\UI\CoopKeybindLogic.cs" Link="CoopKeybindLogic.cs" />

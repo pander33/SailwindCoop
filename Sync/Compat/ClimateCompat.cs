@@ -83,6 +83,7 @@ namespace SailwindCoop.Sync
         }
 
         private bool GuestWorld => _net.Role == Role.Client && _net.State == LinkState.Connected &&
+            Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true &&
             (_net.HostModFeatures & ModFeatures.Climate) != 0 && GameState.playing && !GameState.currentlyLoading;
 
         private static bool PreRandomize() => _instance?.GuestWorld != true;

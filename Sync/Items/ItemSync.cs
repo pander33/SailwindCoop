@@ -14,8 +14,12 @@ namespace SailwindCoop.Sync
     public sealed partial class ItemSync
     {
         public static ItemSync Instance { get; private set; }
-        internal bool IsClientSession => _net.Role == Role.Client && _net.State == LinkState.Connected;
+        internal bool IsClientSession =>
+            _net.Role == Role.Client &&
+            _net.State == LinkState.Connected &&
+            Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true;
         internal bool IsHostSession => _net.Role == Role.Host && _net.State == LinkState.Connected;
+        internal bool IsConnectedSession => IsHostSession || IsClientSession;
 
         /// <summary>Host: the item is in another player's hand. Its boat membership then follows the
         /// frame of that player's poses (<see cref="ApplyWirePose"/>), not the game's embark trigger:
@@ -414,11 +418,14 @@ namespace SailwindCoop.Sync
         // Only items the client has no match for are spawned. _hostIds = every id the host has named,
         // used both to mark items already claimed and to pick match candidates (id not in the set).
         private readonly HashSet<int> _hostIds = new HashSet<int>();
+        private readonly HashSet<int> _lastKnownSharedIds = new HashSet<int>();
         public const float MatchRadius = 0.5f;   // metres; items at rest match near-exactly
 
         private readonly ItemAuthoring<ShipItem> _pendingClientItems = new ItemAuthoring<ShipItem>();
         private readonly HashSet<ShipItem> _baselineItems = new HashSet<ShipItem>();
         private readonly ItemSaveIdentity _saveIdentity = new ItemSaveIdentity();
+        private readonly ItemSaveIdentity _lastLoadedSaveIdentity = new ItemSaveIdentity();
+        private bool _hasLoadedWorldBaseline;
         private readonly OperationLedger<List<int>> _authoredResults = new OperationLedger<List<int>>();
         private ShipItem _authoringItem;
         private ShipItem _consumingItem;
@@ -508,10 +515,223 @@ namespace SailwindCoop.Sync
         internal void SetSaveBaseline(IEnumerable<SavePrefabData> saved)
         {
             _saveIdentity.Clear();
+            _lastLoadedSaveIdentity.Clear();
+            _lastKnownSharedIds.Clear();
+            _hasLoadedWorldBaseline = true;
             if (saved == null) return;
             foreach (var data in saved)
                 if (data != null && !(data.itemParentObject <= 0 && data.inventorySlot >= 0 && data.inventorySlot < 100))
+                {
                     _saveIdentity.Add(data.instanceId, data.prefabIndex);
+                    _lastLoadedSaveIdentity.Add(data.instanceId, data.prefabIndex);
+                    if (data.instanceId > 0) _lastKnownSharedIds.Add(data.instanceId);
+                }
+        }
+
+        public void ResetLoadedWorldBaseline()
+        {
+            _lastLoadedSaveIdentity.Clear();
+            _lastKnownSharedIds.Clear();
+            _hasLoadedWorldBaseline = false;
+            _saveIdentity.Clear();
+        }
+
+        internal void RecordHostSharedId(int id)
+        {
+            if (id <= 0) return;
+            _hostIds.Add(id);
+            if (!_localClaimed.Contains(id) && !_tombstones.Contains(id))
+                _lastKnownSharedIds.Add(id);
+        }
+
+        private void PreserveHostIdsForOfflineRejoin()
+        {
+            foreach (int id in _hostIds)
+                if (id > 0 && !_localClaimed.Contains(id) && !_tombstones.Contains(id))
+                    _lastKnownSharedIds.Add(id);
+        }
+
+        public void PrepareInPlaceRejoin()
+        {
+            if (_net.Role != Role.Client) return;
+            ReleaseClientHandsAndControlsForRejoin();
+
+            PreserveHostIdsForOfflineRejoin();
+            _tombstones.Clear();
+            _hostIds.Clear();
+            _pendingSpawns.Clear();
+            _pendingSpawnScratch.Clear();
+            _nextPendingSpawnCheck = 0f;
+            _pendingStates.Clear();
+            _pendingStateBuffer.Clear();
+            _pendingStateCursor = 0;
+            _nextPendingStateRetry = 0f;
+            _spawnWait.Clear();
+            _pendingClientItems.Clear();
+            _localClaimed.Clear();
+            _pendingBeltWithdrawals.Clear();
+            _droppedBeforeBind.Clear();
+            _baselineItems.Clear();
+            _pendingHeldItem = null;
+            SharedPrefabSessionProblem = null;
+            _saveIdentity.Clear();
+            _baselineReady = false;
+
+            RefreshItems(force: true);
+            ReassignBeltIdsAndReconcileShared();
+
+            var beltIds = CollectPersonalBeltIds();
+            foreach (var pair in _lastLoadedSaveIdentity.Entries)
+            {
+                if (beltIds.Contains(pair.Key)) continue;
+                if (!_byInstanceId.TryGetValue(pair.Key, out var live) || live.Item == null || ItemComponents.SaveLoaded(live.Item))
+                    _saveIdentity.Add(pair.Key, pair.Value);
+            }
+            RecordCachedSaveIdentities(beltIds);
+
+            _hasLoadedWorldBaseline = true;
+            _baselineReady = true;
+            _baselineCount = _items.Count;
+            _baselineChangedAt = Time.unscaledTime - SettleSeconds;
+            SendReadyPing();
+            Plugin.Logger.LogInfo("[ItemSync] Prepared in-place rejoin (" + _items.Count + " live items, " +
+                                  _saveIdentity.Count + " baseline identities)");
+        }
+
+        private static readonly FieldInfo PointerThrowPowerField =
+            typeof(GoPointer).GetField("currentThrowPower", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static void ReleaseHeldFromPointer(GoPointer pointer, PickupableItem held)
+        {
+            if (pointer == null || held == null || pointer.GetHeldItem() != held) return;
+            try { PointerThrowPowerField?.SetValue(pointer, 0f); } catch { }
+            try { held.OnDrop(); }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] ReleaseHeldFromPointer OnDrop: " + e.Message); }
+            pointer.DropItem();
+        }
+
+        private void ReleaseClientHandsAndControlsForRejoin()
+        {
+            using (InteractionContext.Begin(InteractionSource.RemoteApply))
+            {
+                try
+                {
+                    var held = HeldItem();
+                    if (held != null && !(held is ShipItem si && InPersonalInventory(si)) && held.held != null)
+                        ReleaseHeldFromPointer(held.held, held);
+                }
+                catch (Exception e)
+                {
+                    Plugin.Logger.LogWarning("[ItemSync] PrepareInPlaceRejoin release hand: " + e.Message);
+                }
+
+                try
+                {
+                    foreach (var pointer in UnityEngine.Object.FindObjectsOfType<GoPointer>())
+                    {
+                        if (pointer == null) continue;
+                        var pHeld = pointer.GetHeldItem();
+                        if (pHeld != null && !(pHeld is ShipItem psi && InPersonalInventory(psi)) && pHeld.held != null)
+                            SailwindCoop.Runtime.PatchGuard.Run(() => ReleaseHeldFromPointer(pointer, pHeld),
+                                e => Plugin.Logger.LogWarning("[ItemSync] PrepareInPlaceRejoin release pointer hand: " + e.Message));
+
+                        foreach (string name in new[] { "clickedButton", "stickyClickedButton" })
+                        {
+                            var button = ItemComponents.Read<GoPointerButton>(pointer, name);
+                            if (button == null) continue;
+                            SailwindCoop.Runtime.PatchGuard.Run(() =>
+                            {
+                                button.OnUnactivate();
+                                button.OnUnactivate(pointer);
+                                button.Unclick();
+                                button.UnStickyClick();
+                                ItemComponents.Set(pointer, name, null);
+                            }, e => Plugin.Logger.LogWarning("[ItemSync] PrepareInPlaceRejoin release control: " + e.Message));
+                        }
+                    }
+                }
+                catch (Exception e)
+                {
+                    Plugin.Logger.LogWarning("[ItemSync] PrepareInPlaceRejoin scan pointers: " + e.Message);
+                }
+            }
+        }
+
+        private void ReassignBeltIdsAndReconcileShared()
+        {
+            var reserved = CachedLocalItemIds();
+            foreach (var pair in _lastLoadedSaveIdentity.Entries)
+                if (pair.Key > 0) reserved.Add(pair.Key);
+            foreach (var entry in _items)
+                if (entry != null && entry.InstanceId > 0) reserved.Add(entry.InstanceId);
+            foreach (int id in _lastKnownSharedIds)
+                if (id > 0) reserved.Add(id);
+
+            try
+            {
+                var slots = GPButtonInventorySlot.inventorySlots;
+                if (slots == null) return;
+
+                foreach (var slot in slots)
+                {
+                    var sv = slot?.currentItem != null ? slot.currentItem.GetComponent<SaveablePrefab>() : null;
+                    if (sv != null && sv.instanceId > 0) reserved.Add(sv.instanceId);
+                }
+
+                int maxId = 10000;
+                foreach (int id in reserved)
+                    if (id > maxId && id < int.MaxValue - 10000) maxId = id;
+                int nextBeltId = maxId + 1000;
+
+                foreach (var slot in slots)
+                {
+                    var item = slot != null ? slot.currentItem : null;
+                    if (item == null) continue;
+                    var sv = item.GetComponent<SaveablePrefab>();
+                    if (sv == null) continue;
+
+                    int oldId = sv.instanceId;
+                    int prefab = sv.prefabIndex;
+                    if (oldId > 0 && prefab > 0 && _lastKnownSharedIds.Remove(oldId))
+                    {
+                        _lastLoadedSaveIdentity.Remove(oldId);
+                        _localClaimed.Add(oldId);
+                        _net.Broadcast(new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = oldId, PrefabIndex = prefab },
+                                       LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    }
+
+                    while (nextBeltId <= 0 || nextBeltId >= int.MaxValue || reserved.Contains(nextBeltId) || _localClaimed.Contains(nextBeltId) ||
+                           (SaveablePrefab.existingInstanceIds != null && SaveablePrefab.existingInstanceIds.Contains(nextBeltId)))
+                    {
+                        nextBeltId = nextBeltId >= int.MaxValue - 1 ? 10000 : nextBeltId + 1;
+                    }
+                    int newId = nextBeltId++;
+                    reserved.Add(newId);
+                    sv.instanceId = newId;
+                    if (SaveablePrefab.existingInstanceIds != null)
+                    {
+                        if (oldId > 0 && !_byInstanceId.ContainsKey(oldId) && !AnyBeltSlotHasId(slots, oldId))
+                            SaveablePrefab.existingInstanceIds.Remove(oldId);
+                        if (!SaveablePrefab.existingInstanceIds.Contains(newId))
+                            SaveablePrefab.existingInstanceIds.Add(newId);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[ItemSync] ReassignBeltIdsAndReconcileShared: " + e.Message);
+            }
+        }
+
+        private static bool AnyBeltSlotHasId(GPButtonInventorySlot[] slots, int id)
+        {
+            if (slots == null || id <= 0) return false;
+            foreach (var slot in slots)
+            {
+                var sv = slot?.currentItem != null ? slot.currentItem.GetComponent<SaveablePrefab>() : null;
+                if (sv != null && sv.instanceId == id) return true;
+            }
+            return false;
         }
 
         private readonly List<SpawnObjectMsg> _pendingSpawnScratch = new List<SpawnObjectMsg>();
@@ -1504,6 +1724,7 @@ namespace SailwindCoop.Sync
             _pendingDynamic.Clear();
             _suppressNextDrop.Clear();
             ClearOperations();
+            PreserveHostIdsForOfflineRejoin();
             _hostIds.Clear();
             _tombstones.Clear();
             _pendingStates.Clear();

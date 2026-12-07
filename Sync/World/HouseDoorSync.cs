@@ -36,7 +36,8 @@ namespace SailwindCoop.Sync
             Instance = this;
         }
 
-        private bool Connected => _net.State == LinkState.Connected;
+        private bool Connected => _net.State == LinkState.Connected &&
+            (_net.Role != Role.Client || Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true);
 
         public void Tick(float dt)
         {
@@ -80,7 +81,7 @@ namespace SailwindCoop.Sync
             else if (_net.IsHostPeer(fromPeer)) _targets[msg.Door] = msg.Open;
         }
 
-        /// <summary>Host: doors that differ from the closed state a freshly loaded world starts with.</summary>
+        /// <summary>Host: current open/closed state of every scanned door so fresh joins and fast reconnects converge.</summary>
         public void SendBaseline(NetPeer peer)
         {
             if (_net.Role != Role.Host || peer == null) return;
@@ -89,7 +90,7 @@ namespace SailwindCoop.Sync
             {
                 if (pair.Value == null) continue;
                 bool open = _targets.TryGetValue(pair.Key, out bool target) ? target : pair.Value.IsOpen();
-                if (open) peer.Send(new HouseDoorMsg { Door = pair.Key, Open = true }, DeliveryMethod.ReliableOrdered);
+                peer.Send(new HouseDoorMsg { Door = pair.Key, Open = open }, DeliveryMethod.ReliableOrdered);
             }
         }
 
