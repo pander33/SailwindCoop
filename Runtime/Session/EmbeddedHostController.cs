@@ -206,17 +206,21 @@ namespace SailwindCoop.Runtime
                 return null;
 
             ServerConfig cfg = _host.Config;
+            int maxPlayers = cfg != null ? Math.Max(1, cfg.MaxClients) : 16;
+            int players = PlayingCount;
+            int connected = _host.ConnectedPeerCount;
             return new LanHost
             {
-                SessionId = (ulong)Math.Abs((cfg?.WorldId ?? "").GetHashCode()),
+                SessionId = LanBeacon.StableSessionId(cfg?.WorldId),
                 ProtocolVersion = Protocol.Version,
                 ModVersion = modVersion ?? "",
                 HostName = !string.IsNullOrEmpty(cfg?.WorldName) ? cfg.WorldName : "Sailwind Co-op",
-                Players = PlayingCount,
-                MaxPlayers = cfg != null ? Math.Max(1, cfg.MaxClients) : 16,
-                Accepting = !_host.IsDraining,
+                Players = players,
+                MaxPlayers = maxPlayers,
+                Accepting = !_host.IsDraining && connected < maxPlayers,
                 Address = cfg != null ? (cfg.BindAddress ?? "") : "",
                 Port = BoundPort,
+                IsDedicated = true,
             };
         }
 

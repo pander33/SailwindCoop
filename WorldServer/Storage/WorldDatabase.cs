@@ -25,6 +25,11 @@ namespace SailwindCoop.WorldServer
         public uint DomainRevision = 1;
         public uint NextItemId = 1000u;
         public ushort NextBoatIndex = 1;
+        public bool IsNewWorld;
+        public int StartRegion;
+        public Vector3 DefaultSpawnPos;
+        public Quaternion DefaultSpawnRot = Quaternion.identity;
+        private const string SpawnSidecarKey = "world_spawn";
 
         public readonly Dictionary<Guid, VesselRecord> Vessels = new Dictionary<Guid, VesselRecord>();
         public readonly Dictionary<ushort, Guid> VesselByBoatIndex = new Dictionary<ushort, Guid>();
@@ -57,6 +62,106 @@ namespace SailwindCoop.WorldServer
             db.AddStarterVessel(101, new Vector3(20f, 0f, 15f));
             db.AddStarterVessel(202, new Vector3(120025f, 0f, 80015f));
             return db;
+        }
+
+        /// <summary>
+        /// Creates a brand-new playable Sailwind world using real engine boat sceneIndices and starter dock poses
+        /// (0 = Al'Ankh Gold Rock City Dhow, 1 = Emerald Dragon Cliffs Kakham, 2 = Aestrin Fort Aestrin Cog).
+        /// </summary>
+        public static WorldDatabase CreateStarterWorld(string worldId, int startRegion = 0)
+        {
+            int region = Math.Max(0, Math.Min(2, startRegion));
+            var db = new WorldDatabase
+            {
+                WorldId = string.IsNullOrEmpty(worldId) ? Guid.NewGuid().ToString("N") : worldId,
+                GameDay = 1,
+                TimeOfDay = 10.0f,
+                IsNewWorld = true,
+                StartRegion = region,
+            };
+
+            SeedPort(db, 1, new Vector3(-48892.3f, 1.9f, -45941.2f), 10);
+            SeedPort(db, 2, new Vector3(42990.0f, 1.9f, -41921.0f), 80);
+            SeedPort(db, 3, new Vector3(5211.5f, 1.9f, 42776.0f), 40);
+
+            ushort boatSceneIdx;
+            Vector3 boatPos;
+            Quaternion boatRot;
+            if (region == 1)
+            {
+                boatSceneIdx = 80;
+                boatPos = new Vector3(42994.3f, -0.9f, -41924.0f);
+                boatRot = new Quaternion(0f, 0.359f, 0f, -0.933f);
+                db.DefaultSpawnPos = new Vector3(42990.0f, 1.9f, -41921.0f);
+                db.DefaultSpawnRot = new Quaternion(0f, 0.359f, 0f, -0.933f);
+            }
+            else if (region == 2)
+            {
+                boatSceneIdx = 40;
+                boatPos = new Vector3(5215.7f, 0.0f, 42778.7f);
+                boatRot = new Quaternion(0f, 0.793f, 0f, -0.609f);
+                db.DefaultSpawnPos = new Vector3(5211.5f, 1.9f, 42776.0f);
+                db.DefaultSpawnRot = new Quaternion(0f, 0.793f, 0f, -0.609f);
+            }
+            else
+            {
+                boatSceneIdx = 10;
+                boatPos = new Vector3(-48888.1f, -0.6f, -45942.5f);
+                boatRot = new Quaternion(0.013f, -0.510f, 0.006f, -0.860f);
+                db.DefaultSpawnPos = new Vector3(-48892.3f, 1.9f, -45941.2f);
+                db.DefaultSpawnRot = new Quaternion(0f, 0.399f, 0f, -0.917f);
+            }
+
+            var starterBoat = new VesselRecord
+            {
+                VesselId = Guid.NewGuid(),
+                BoatIndex = boatSceneIdx,
+                Generation = 1,
+                PrefabIndex = boatSceneIdx,
+                RealPos = boatPos,
+                Rot = boatRot,
+                SimState = VesselSimState.Parked,
+            };
+            db.Vessels[starterBoat.VesselId] = starterBoat;
+            db.VesselByBoatIndex[boatSceneIdx] = starterBoat.VesselId;
+            db.NextBoatIndex = (ushort)(boatSceneIdx + 1);
+            db.PersistSpawnSidecar();
+            return db;
+        }
+
+        public void PersistSpawnSidecar()
+        {
+            if (DefaultSpawnPos == Vector3.zero && StartRegion == 0 && !IsNewWorld)
+                return;
+            using (var ms = new MemoryStream(36))
+            using (var bw = new BinaryWriter(ms))
+            {
+                bw.Write((byte)1);
+                bw.Write(IsNewWorld);
+                bw.Write(StartRegion);
+                WriteVec3(bw, DefaultSpawnPos);
+                WriteQuat(bw, DefaultSpawnRot);
+                Sidecars[SpawnSidecarKey] = ms.ToArray();
+            }
+        }
+
+        public void RestoreSpawnSidecar()
+        {
+            if (!Sidecars.TryGetValue(SpawnSidecarKey, out byte[] raw) || raw == null || raw.Length < 34)
+                return;
+            try
+            {
+                using (var ms = new MemoryStream(raw, false))
+                using (var br = new BinaryReader(ms))
+                {
+                    if (br.ReadByte() != 1) return;
+                    IsNewWorld = br.ReadBoolean();
+                    StartRegion = Math.Max(0, Math.Min(2, br.ReadInt32()));
+                    DefaultSpawnPos = ReadVec3(br);
+                    DefaultSpawnRot = ReadQuat(br);
+                }
+            }
+            catch { }
         }
 
         private static void SeedPort(WorldDatabase db, int portId, Vector3 worldPos, int boatPrefab)
@@ -128,9 +233,19 @@ namespace SailwindCoop.WorldServer
                 return existing;
             }
 
-            Vector3 spawnPos = Vector3.zero;
-            if (Markets.TryGetValue(1, out PortMarketRecord port))
-                spawnPos = port.WorldPos;
+            Vector3 spawnPos = DefaultSpawnPos;
+            Quaternion spawnRot = DefaultSpawnRot;
+            if (spawnPos == Vector3.zero)
+            {
+                foreach (var v in Vessels.Values)
+                {
+                    spawnPos = v.RealPos + new Vector3(0f, 2f, 0f);
+                    spawnRot = v.Rot;
+                    break;
+                }
+                if (spawnPos == Vector3.zero && Markets.TryGetValue(1, out PortMarketRecord port))
+                    spawnPos = port.WorldPos;
+            }
 
             var crew = new CrewRecord
             {
@@ -141,17 +256,23 @@ namespace SailwindCoop.WorldServer
             crew.MemberPlayerIds.Add(playerId);
             Crews[crew.CrewId] = crew;
 
+            int[] starterCurrency = StartRegion == 1 ? new[] { 0, 1000, 0, 0 }
+                                  : StartRegion == 2 ? new[] { 0, 0, 400, 0 }
+                                  : new[] { 500, 0, 0, 0 };
+            string sceneKey = StartRegion == 1 ? "Emerald" : StartRegion == 2 ? "Aestrin" : "AlAnkh";
+
             var player = new PlayerRecord
             {
                 PlayerId = playerId,
                 Name = string.IsNullOrEmpty(name) ? "Sailor" : name,
                 Avatar = avatar ?? "",
-                Currencies = new[] { 500, 0, 0, 0 },
+                Currencies = starterCurrency,
+                CurrentCurrency = Math.Max(0, Math.Min(2, StartRegion)),
                 CrewId = crew.CrewId,
                 SupportKind = SupportAnchorKind.Shore,
-                SupportSceneKey = "AlAnkh",
+                SupportSceneKey = sceneKey,
                 SupportPos = spawnPos,
-                SupportRot = Quaternion.identity,
+                SupportRot = spawnRot,
             };
             Players[playerId] = player;
             return player;
@@ -198,6 +319,10 @@ namespace SailwindCoop.WorldServer
                 DomainRevision = DomainRevision,
                 NextItemId = NextItemId,
                 NextBoatIndex = NextBoatIndex,
+                IsNewWorld = IsNewWorld,
+                StartRegion = StartRegion,
+                DefaultSpawnPos = DefaultSpawnPos,
+                DefaultSpawnRot = DefaultSpawnRot,
                 CurrencyRates = new CurrencyRatesDto
                 {
                     Rates = (double[])(CurrencyRates.Rates ?? Array.Empty<double>()).Clone(),

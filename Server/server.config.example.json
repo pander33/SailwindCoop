@@ -27,5 +27,6 @@
   "WhitelistIds": [],
   "BlacklistIds": [],
   "RequiredModGuids": [],
-  "PinFirstClientMods": false
+  "PinFirstClientMods": false,
+  "StartRegion": 0
 }

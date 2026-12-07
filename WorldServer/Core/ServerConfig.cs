@@ -263,6 +263,12 @@ namespace SailwindCoop.WorldServer
         public List<string> BlacklistIds = new List<string>();
         public List<string> RequiredModGuids = new List<string>();
         public bool PinFirstClientMods;
+        /// <summary>Starting region when creating a brand-new world: 0 = Al'Ankh, 1 = Emerald, 2 = Aestrin.</summary>
+        public int StartRegion;
+        /// <summary>When true, brand-new worlds seed real Sailwind starter boat sceneIndices and dock poses.</summary>
+        public bool UseRealStarterWorld;
+        /// <summary>Transient CLI path to import an existing vanilla slot*.save on first boot (not persisted to JSON).</summary>
+        public string ImportSavePath = "";
 
         public string ToJson()
         {
@@ -297,6 +303,7 @@ namespace SailwindCoop.WorldServer
                 { "BlacklistIds", BlacklistIds ?? new List<string>() },
                 { "RequiredModGuids", RequiredModGuids ?? new List<string>() },
                 { "PinFirstClientMods", PinFirstClientMods },
+                { "StartRegion", StartRegion },
             };
             return SimpleJson.SerializeObject(dict);
         }
@@ -334,6 +341,7 @@ namespace SailwindCoop.WorldServer
             cfg.BlacklistIds = SimpleJson.GetStringList(map, "BlacklistIds");
             cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
+            cfg.StartRegion = Math.Max(0, Math.Min(2, SimpleJson.GetInt(map, "StartRegion", cfg.StartRegion)));
             return cfg;
         }
 
@@ -349,11 +357,15 @@ namespace SailwindCoop.WorldServer
                 return AtomicSaveFile.Read(path, s =>
                 {
                     using (var r = new StreamReader(s, Encoding.UTF8))
-                        return FromJson(r.ReadToEnd());
+                    {
+                        ServerConfig loaded = FromJson(r.ReadToEnd());
+                        loaded.UseRealStarterWorld = true;
+                        return loaded;
+                    }
                 }, out _);
             }
 
-            var created = new ServerConfig();
+            var created = new ServerConfig { UseRealStarterWorld = true };
             created.Save(path);
             return created;
         }

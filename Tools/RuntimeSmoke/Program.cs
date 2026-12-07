@@ -302,6 +302,27 @@ internal static class Program
                 foreach (string id in new[] { "", "123", "00000000000000000", "7656119800000000x" })
                     Assert(!JoinPreferences.TryParseSteam(id, "Player", out target), "accepted Steam id " + id);
             });
+            Test("universal join input handles IP, DNS, Steam IDs, srv/steam prefixes, and invite links", () => {
+                JoinTarget t;
+                Assert(JoinPreferences.TryParseUniversal("", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Lan && t.Address == "127.0.0.1" && t.Port == 7777 && !t.IsDedicated, "blank universal");
+                Assert(JoinPreferences.TryParseUniversal("this PC", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Lan && t.Address == "127.0.0.1" && t.Port == 7777, "this PC universal");
+                Assert(JoinPreferences.TryParseUniversal("play.sailwind.example", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Lan && t.Address == "play.sailwind.example" && t.Port == 7777, "DNS default port");
+                Assert(JoinPreferences.TryParseUniversal("203.0.113.10:17777", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Lan && t.Address == "203.0.113.10" && t.Port == 17777, "IP:port universal");
+                Assert(JoinPreferences.TryParseUniversal("76561198000000000", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Steam && t.Address == "76561198000000000" && !t.IsDedicated, "plain SteamID");
+                Assert(JoinPreferences.TryParseUniversal("steam:76561198000000000:7780", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Steam && t.Address == "76561198000000000" && t.Port == 7780 && t.IsDedicated, "steam:id:port");
+                Assert(JoinPreferences.TryParseUniversal("srv:play.sailwind.example:7790", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Lan && t.Address == "play.sailwind.example" && t.Port == 7790 && t.IsDedicated, "srv:host:port");
+                Assert(JoinPreferences.TryParseUniversal("+sailwind_coop_join srv:203.0.113.5:7777", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Lan && t.Address == "203.0.113.5" && t.Port == 7777 && t.IsDedicated, "invite link dedicated");
+                Assert(JoinPreferences.TryParseUniversal("+sailwind_coop_join 76561198000000000", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Steam && t.Address == "76561198000000000" && !t.IsDedicated, "invite link steam");
+            });
             Test("a repeated join request is told from a join to another host", () => {
                 var lan = new JoinTarget(JoinTransport.Lan, "Host.Example", 7777, "A");
                 Assert(lan.SameHost(new JoinTarget(JoinTransport.Lan, "host.example", 7777, "B")), "same LAN host, other name and case");
@@ -1702,6 +1723,7 @@ internal static class Program
             Test("ModCapabilityMap clamps spoofed and unmapped feature flags", VerifyModCapabilityMapClamping);
             Test("HostBookmarks v2 serializes IsDedicated cleanly and preserves legacy v1 default", VerifyHostBookmarksDedicatedRoundTrip);
             Test("EmbeddedHostController.HasValidWorldCheckpoint requires template.save and manifest", VerifyHasValidWorldCheckpoint);
+            Test("ClientBootstrapSynthesizer neutral template is LoadGame-safe and VanillaSaveImporter round-trips NRBF SaveContainer", VerifyStarterBootstrapAndNrbfSaveImport);
             Test("SessionGateway guards ModFeatures.None and IsServerPushInDedicated safely", VerifySessionGatewayCompatGuards);
             Test("ItemStreamPolicy suppresses deck wave rocking, throttles/defers distant AOI, and offloads ocean wave bobbing to Crest", () => {
                 bool wasActive, deferredFar;
@@ -2234,7 +2256,7 @@ internal static class Program
         DateTime pluginUtc = File.GetLastWriteTimeUtc(pluginPath);
         string newestFile = null;
         DateTime newestUtc = DateTime.MinValue;
-        foreach (string folder in new[] { "Net", "Sync", "Runtime", "Avatar", "Voice" })
+        foreach (string folder in new[] { "Net", "Sync", "Runtime", "Avatar", "Voice", "WorldServer" })
         {
             string dir = Path.Combine(repoDir, folder);
             if (!Directory.Exists(dir)) continue;
@@ -3085,6 +3107,89 @@ internal static class Program
         {
             AppDomain.CurrentDomain.AssemblyResolve -= resolver;
             try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyStarterBootstrapAndNrbfSaveImport()
+    {
+        string pluginPath = ItemReliabilityTests.PluginPath();
+        string pluginDir = Path.GetDirectoryName(pluginPath);
+        string repoDir = FindRepoRoot();
+        string isoRoot = ResolveGameRootDir(repoDir);
+        string managedDir = Path.Combine(isoRoot, "Sailwind_Data", "Managed");
+        string bepDir = Path.Combine(isoRoot, "BepInEx", "core");
+        ResolveEventHandler resolver = (sender, args) =>
+        {
+            string name = new AssemblyName(args.Name).Name + ".dll";
+            foreach (string dir in new[] { pluginDir, managedDir, bepDir, Path.Combine(repoDir, "libs") })
+            {
+                string cand = Path.Combine(dir, name);
+                if (File.Exists(cand)) return Assembly.LoadFrom(cand);
+            }
+            return null;
+        };
+        AppDomain.CurrentDomain.AssemblyResolve += resolver;
+        try
+        {
+            Assembly asm = Assembly.Load(File.ReadAllBytes(pluginPath));
+            Type dbType = asm.GetType("SailwindCoop.WorldServer.WorldDatabase", throwOnError: true);
+            MethodInfo createStarter = dbType.GetMethod("CreateStarterWorld", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo getOrCreatePlayer = dbType.GetMethod("GetOrCreatePlayer", BindingFlags.Public | BindingFlags.Instance);
+            MethodInfo buildBootstrapRaw = dbType.GetMethod("BuildJoinBootstrapRaw", BindingFlags.Public | BindingFlags.Instance);
+            Type codecType = asm.GetType("SailwindCoop.WorldServer.JoinBootstrapCodec", throwOnError: true);
+            MethodInfo decodeBootstrap = codecType.GetMethod("Decode", BindingFlags.Public | BindingFlags.Static);
+            Assert(createStarter != null && getOrCreatePlayer != null && buildBootstrapRaw != null && decodeBootstrap != null, "WorldDatabase starter methods missing");
+
+            object starterDb = createStarter.Invoke(null, new object[] { "smoke-starter", 0 });
+            Guid pid = Guid.NewGuid();
+            getOrCreatePlayer.Invoke(starterDb, new object[] { pid, "StarterSkipper", "", false });
+            byte[] rawBootstrap = (byte[])buildBootstrapRaw.Invoke(starterDb, new object[] { pid, 1L, false });
+            object bootstrapDto = decodeBootstrap.Invoke(null, new object[] { rawBootstrap });
+
+            Type synthType = asm.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer", throwOnError: true);
+            MethodInfo synthBytesMethod = synthType.GetMethod("SynthesizeSaveBytes", BindingFlags.Public | BindingFlags.Static);
+            MethodInfo synthContainerMethod = synthType.GetMethod("SynthesizeSaveContainer", BindingFlags.Public | BindingFlags.Static);
+            Assert(synthBytesMethod != null && synthContainerMethod != null, "ClientBootstrapSynthesizer methods missing");
+
+            byte[] neutralMarker = Encoding.UTF8.GetBytes("SW_NEUTRAL_TEMPLATE_V1\n");
+            object container = synthContainerMethod.Invoke(null, new object[] { neutralMarker, bootstrapDto });
+            Assert(container != null, "SynthesizeSaveContainer returned null");
+
+            Type scType = container.GetType();
+            Assert(scType.GetField("portDemands").GetValue(container) != null, "portDemands must not be null for SaveLoadManager.LoadGame");
+            Assert(scType.GetField("savedMissions").GetValue(container) != null, "savedMissions must not be null");
+            Assert(scType.GetField("loggedMissions").GetValue(container) != null, "loggedMissions must not be null");
+            Assert(scType.GetField("tradeReceipts").GetValue(container) != null, "tradeReceipts must not be null");
+            Assert(scType.GetField("currencyDayLogs").GetValue(container) == null, "unpopulated currencyDayLogs must be null so DayLog.LoadData(null) is never called");
+            Assert((int)scType.GetField("gameVersion").GetValue(container) >= 1, "gameVersion must be >= 1");
+
+            var savedObjects = (System.Collections.IList)scType.GetField("savedObjects").GetValue(container);
+            bool foundPlayer = false;
+            bool foundPurchasedStarterBoat = false;
+            foreach (object obj in savedObjects)
+            {
+                Type oType = obj.GetType();
+                int idx = (int)oType.GetField("sceneIndex").GetValue(obj);
+                bool extra = (bool)oType.GetField("extraSetting").GetValue(obj);
+                if (idx == 0) foundPlayer = true;
+                if (idx == 10 && extra) foundPurchasedStarterBoat = true;
+            }
+            Assert(foundPlayer && foundPurchasedStarterBoat,
+                "Expected sceneIndex=0 player spawn and extraSetting=true purchased Al'Ankh starter Dhow (sceneIndex=10)");
+
+            // Round-trip the synthesized BinaryFormatter stream through pure-.NET VanillaSaveImporter!
+            byte[] nrbfBytes = (byte[])synthBytesMethod.Invoke(null, new object[] { neutralMarker, bootstrapDto });
+            Type importerType = asm.GetType("SailwindCoop.WorldServer.VanillaSaveImporter", throwOnError: true);
+            MethodInfo tryImport = importerType.GetMethod("TryImportToDatabase", BindingFlags.Public | BindingFlags.Static);
+            object[] importArgs = new object[] { nrbfBytes, "imported-from-nrbf", null, null, null };
+            bool ok = (bool)tryImport.Invoke(null, importArgs);
+            Assert(ok && importArgs[2] != null, "VanillaSaveImporter failed to import synthesized NRBF SaveContainer: " + importArgs[4]);
+            var vesselsDict = (System.Collections.IDictionary)dbType.GetField("Vessels").GetValue(importArgs[2]);
+            Assert(vesselsDict.Count == 1, "Expected 1 imported owned vessel from NRBF SaveContainer, got " + vesselsDict.Count);
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.AssemblyResolve -= resolver;
         }
     }
 

@@ -60,12 +60,32 @@ namespace SailwindCoop.Sync
             var boatByScene = new Dictionary<int, Guid>();
             if (source.savedObjects != null)
             {
-                var reservedBoatIndices = new HashSet<ushort>();
-                // Pass 1: reserve explicit positive scene indices so fallback allocations cannot collide.
+                bool anyCustomizationSeen = false;
+                bool anyExtraSeen = false;
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
                     SaveObjectData obj = source.savedObjects[i];
-                    if (obj != null && obj.sceneIndex > 0 && obj.sceneIndex < ushort.MaxValue)
+                    if (obj == null) continue;
+                    if (obj.sceneIndex == 0)
+                    {
+                        db.DefaultSpawnPos = obj.position;
+                        db.DefaultSpawnRot = obj.rotation;
+                        continue;
+                    }
+                    if (obj.customization != null) anyCustomizationSeen = true;
+                    if (obj.extraSetting) anyExtraSeen = true;
+                }
+
+                var reservedBoatIndices = new HashSet<ushort>();
+                // Pass 1: reserve explicit positive scene indices of owned boats so fallback allocations cannot collide.
+                for (int i = 0; i < source.savedObjects.Count; i++)
+                {
+                    SaveObjectData obj = source.savedObjects[i];
+                    if (obj == null || obj.sceneIndex <= 0 || obj.sceneIndex >= ushort.MaxValue) continue;
+                    bool isOwnedBoat = anyCustomizationSeen ? (obj.customization != null && obj.extraSetting)
+                                     : anyExtraSeen ? obj.extraSetting
+                                     : true;
+                    if (isOwnedBoat)
                         reservedBoatIndices.Add((ushort)obj.sceneIndex);
                 }
 
@@ -73,10 +93,14 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
                     SaveObjectData obj = source.savedObjects[i];
-                    if (obj == null) continue;
+                    if (obj == null || obj.sceneIndex <= 0 || obj.sceneIndex >= ushort.MaxValue) continue;
+                    bool isOwnedBoat = anyCustomizationSeen ? (obj.customization != null && obj.extraSetting)
+                                     : anyExtraSeen ? obj.extraSetting
+                                     : true;
+                    if (!isOwnedBoat) continue;
 
                     ushort boatIdx;
-                    if (obj.sceneIndex > 0 && obj.sceneIndex < ushort.MaxValue && assignedDirect.Add((ushort)obj.sceneIndex))
+                    if (assignedDirect.Add((ushort)obj.sceneIndex))
                     {
                         boatIdx = (ushort)obj.sceneIndex;
                     }
@@ -103,6 +127,9 @@ namespace SailwindCoop.Sync
                         PrefabIndex = obj.sceneIndex,
                         RealPos = obj.position,
                         Rot = obj.rotation,
+                        WaterLevel = obj.extraValue,
+                        HullDamage = obj.extraValue1,
+                        Oakum = obj.extraValue2,
                         SimState = VesselSimState.Parked,
                     };
                     db.Vessels[vessel.VesselId] = vessel;
@@ -111,6 +138,7 @@ namespace SailwindCoop.Sync
                         boatByScene[obj.sceneIndex] = vessel.VesselId;
                 }
             }
+            db.PersistSpawnSidecar();
 
             if (source.savedPrefabs != null)
             {

@@ -100,6 +100,8 @@ namespace SailwindCoop.Net
         // Identity supplied by the runtime layer.
         public string ModVersion = "0.0.1";
         public string GameBuild = "";
+        /// <summary>Set when the remote peer identified itself as a Dedicated/Bubble WorldServer during a P2P connect attempt.</summary>
+        public bool RedirectToDedicated { get; private set; }
         public Func<string> WorldIdProvider = () => "";   // host's save identity ("" = unknown)
         public Func<bool> SuppressClientGameplaySend;
         public string PlayerName = "Player";
@@ -418,6 +420,7 @@ namespace SailwindCoop.Net
 
         public void StartHost(int port)
         {
+            RedirectToDedicated = false;
             Stop();
             NetTrafficStats.Reset();
             _net = NewManager();
@@ -531,6 +534,7 @@ namespace SailwindCoop.Net
 
         private void Connect(string ip, int port, int attempts, string hostLabel)
         {
+            RedirectToDedicated = false;
             HostLabel = hostLabel ?? "";
             NetTrafficStats.Reset();
             _net = NewManager();

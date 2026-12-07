@@ -35,8 +35,9 @@ namespace SailwindCoop.Runtime
                 if (_menuUI != null) _menuUI.Visible = false;
                 if (!IsBubbleHosting)
                 {
-                    SaveSuccessfulJoin(joinedDed);
-                    Bookmarks.RecordSuccess(joinedDed, ResolveHostDisplayName(joinedDed), System.DateTimeOffset.UtcNow.ToUnixTimeSeconds(), BookmarksPath);
+                    string hostDisplayName = ResolveHostDisplayName(joinedDed);
+                    SaveSuccessfulJoin(joinedDed, hostDisplayName);
+                    Bookmarks.RecordSuccess(joinedDed, hostDisplayName, System.DateTimeOffset.UtcNow.ToUnixTimeSeconds(), BookmarksPath);
                 }
             }
             if (Net.Role == Role.Client && Items.SharedPrefabSessionProblem is string prefabProblem)
@@ -63,11 +64,25 @@ namespace SailwindCoop.Runtime
                 JoinFailure = "";
                 Reconnect.Cancel();
                 if (_menuUI != null) _menuUI.Visible = false;
-                SaveSuccessfulJoin(joined);
-                Bookmarks.RecordSuccess(joined, ResolveHostDisplayName(joined), System.DateTimeOffset.UtcNow.ToUnixTimeSeconds(), BookmarksPath);
+                string hostDisplayName = ResolveHostDisplayName(joined);
+                SaveSuccessfulJoin(joined, hostDisplayName);
+                Bookmarks.RecordSuccess(joined, hostDisplayName, System.DateTimeOffset.UtcNow.ToUnixTimeSeconds(), BookmarksPath);
             }
             if (_activeJoinTarget != null && (Net.State == LinkState.Failed || Net.State == LinkState.Rejected))
             {
+                if (Net.RedirectToDedicated && !_sessionIsDedicated)
+                {
+                    JoinTarget redirectTarget = _activeJoinTarget;
+                    _activeJoinTarget = null;
+                    TeardownSession("redirect-to-dedicated", saveClientProfile: false);
+                    string dedHost = redirectTarget.Transport == JoinTransport.Steam
+                        ? "steam:" + redirectTarget.Address
+                        : redirectTarget.Address;
+                    int dedPort = redirectTarget.Port > 0 ? redirectTarget.Port : Plugin.Cfg.Port.Value;
+                    Plugin.Logger.LogInfo("[Coop] Auto-redirecting join to dedicated WorldServer at " + dedHost + ":" + dedPort);
+                    StartDedicatedClientSession(dedHost, dedPort, _dedicatedPasscode);
+                    return;
+                }
                 string reason = !string.IsNullOrEmpty(Net.LastError) ? Net.LastError
                     : !string.IsNullOrEmpty(Net.LastDisconnectReason) ? Net.LastDisconnectReason
                     : "The connection ended before your world was ready.";
@@ -190,10 +205,60 @@ namespace SailwindCoop.Runtime
             if (_menuUI != null) _menuUI.Visible = true;
         }
 
+        private float _nextWatchedRefreshAt;
+        public bool NeedsPasscodePrompt { get; private set; }
+        public bool PasscodePromptWrongAttempt { get; private set; }
+
+        private void RefreshWatchedServerEndpoints(float now)
+        {
+            if (now < _nextWatchedRefreshAt) return;
+            _nextWatchedRefreshAt = now + 2.5f;
+
+            string lastAddr = Plugin.Cfg.LastJoinAddress.Value;
+            int lastPort = Plugin.Cfg.LastJoinPort.Value;
+            if (!Plugin.Cfg.LastJoinWasSteam.Value && !string.IsNullOrWhiteSpace(lastAddr) && lastPort > 0)
+                LanSearch.WatchEndpoint(lastAddr, lastPort);
+
+            if (Bookmarks != null)
+            {
+                SavedHostEntry[] entries = Bookmarks.Snapshot();
+                for (int i = 0; i < entries.Length; i++)
+                {
+                    SavedHostEntry e = entries[i];
+                    if (e != null && e.Transport == JoinTransport.Lan && !string.IsNullOrWhiteSpace(e.Address) && e.Port > 0)
+                        LanSearch.WatchEndpoint(e.Address, e.Port);
+                }
+            }
+        }
+
+        public void SubmitPasscodeAndRetry(string passcode)
+        {
+            NeedsPasscodePrompt = false;
+            PasscodePromptWrongAttempt = false;
+            _dedicatedPasscode = passcode ?? "";
+            JoinFailure = "";
+            ClearNotice();
+            RetryJoin();
+        }
+
         private string ResolveHostDisplayName(JoinTarget target)
         {
             foreach (var member in Net.RosterRaw)
                 if (member.IsHost && !string.IsNullOrWhiteSpace(member.Name)) return member.Name.Trim();
+            if (target != null && target.Transport == JoinTransport.Lan && LanSearch != null)
+            {
+                LanHost[] lanHosts = LanSearch.Hosts;
+                bool targetLoop = string.Equals(target.Address, "localhost", System.StringComparison.OrdinalIgnoreCase) ||
+                                  target.Address.StartsWith("127.", System.StringComparison.Ordinal);
+                for (int i = 0; i < lanHosts.Length; i++)
+                {
+                    LanHost h = lanHosts[i];
+                    if (h.Port != target.Port || string.IsNullOrWhiteSpace(h.HostName)) continue;
+                    if (string.Equals(h.Address, target.Address, System.StringComparison.OrdinalIgnoreCase) ||
+                        (targetLoop && h.Address != null && h.Address.StartsWith("127.", System.StringComparison.Ordinal)))
+                        return h.HostName.Trim();
+                }
+            }
             if (target != null && target.Transport == JoinTransport.Steam && ulong.TryParse(target.Address, out ulong sid))
             {
                 string steamName = SteamLink.NameOf(sid);
@@ -202,14 +267,20 @@ namespace SailwindCoop.Runtime
             return target != null ? (target.HostName ?? "") : "";
         }
 
-        private static void SaveSuccessfulJoin(JoinTarget target)
+        private static void SaveSuccessfulJoin(JoinTarget target, string resolvedName = "")
         {
             Plugin.Cfg.LastJoinWasSteam.Value = target.Transport == JoinTransport.Steam;
             Plugin.Cfg.LastJoinWasDedicated.Value = target.IsDedicated;
             if (target.Transport == JoinTransport.Lan)
             {
+                bool changedAddr = !string.Equals(Plugin.Cfg.LastJoinAddress.Value, target.Address, System.StringComparison.OrdinalIgnoreCase) ||
+                                   Plugin.Cfg.LastJoinPort.Value != target.Port;
                 Plugin.Cfg.LastJoinAddress.Value = target.Address;
                 Plugin.Cfg.LastJoinPort.Value = target.Port;
+                if (!string.IsNullOrWhiteSpace(resolvedName))
+                    Plugin.Cfg.LastJoinPlayerName.Value = resolvedName.Trim();
+                else if (changedAddr)
+                    Plugin.Cfg.LastJoinPlayerName.Value = "";
             }
             else
             {
@@ -832,6 +903,16 @@ namespace SailwindCoop.Runtime
                 if (_menuUI != null) _menuUI.Visible = true;
                 return;
             }
+            if (wasRejected && Dedicated != null && Dedicated.LastRejectReason == RejectReason.SessionLocked &&
+                msg.IndexOf("passcode", System.StringComparison.OrdinalIgnoreCase) >= 0 && _retryJoinTarget != null)
+            {
+                NeedsPasscodePrompt = true;
+                PasscodePromptWrongAttempt = !string.IsNullOrEmpty(_dedicatedPasscode);
+                JoinFailure = "";
+                ClearNotice();
+                if (_menuUI != null) _menuUI.Visible = true;
+                return;
+            }
             if (hadActiveAttempt || !wasInWorld)
                 JoinFailure = msg;
             Notice(msg);
@@ -866,6 +947,10 @@ namespace SailwindCoop.Runtime
             }
             if (SessionBlocked() || RestartPending()) return;
             Reconnect.Cancel();
+            NeedsPasscodePrompt = false;
+            PasscodePromptWrongAttempt = false;
+            if (!isSteamTarget && !string.IsNullOrWhiteSpace(trimmedHost) && port >= 1 && port <= 65535)
+                LanSearch?.WatchEndpoint(trimmedHost, port);
             var target = isSteamTarget
                 ? new JoinTarget(JoinTransport.Steam, steamHostId.ToString(), port, Net.PlayerName, "steam:" + steamHostId, isDedicated: true)
                 : new JoinTarget(JoinTransport.Lan, trimmedHost, port, Net.PlayerName, trimmedHost + ":" + port, isDedicated: true);
@@ -1257,6 +1342,8 @@ namespace SailwindCoop.Runtime
         /// <summary>Back on the failure screen: the attempt is over and nothing is repeated.</summary>
         public void DismissJoinFailure()
         {
+            NeedsPasscodePrompt = false;
+            PasscodePromptWrongAttempt = false;
             DisconnectSession("back");
             _retryJoinTarget = null;
             _retryJoinIsDedicated = false;

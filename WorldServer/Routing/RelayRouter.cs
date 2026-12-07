@@ -264,6 +264,7 @@ namespace SailwindCoop.WorldServer
                 DisconnectTimeout = disconnectTimeoutMs,
                 AutoRecycle = false,
                 UnconnectedMessagesEnabled = true,
+                BroadcastReceiveEnabled = true,
             };
             if (mtuOverride > 0)
                 _net.MtuOverride = mtuOverride;
@@ -402,9 +403,29 @@ namespace SailwindCoop.WorldServer
                 request.Reject();
                 return;
             }
-            NetPeer accepted = request.AcceptIfKey(ConnectionKey);
-            if (accepted != null)
-                _pendingAcceptTicks[accepted.Id] = Environment.TickCount;
+            string incomingKey = "";
+            try { incomingKey = request.Data != null ? request.Data.GetString(64) : ""; }
+            catch { incomingKey = ""; }
+
+            if (string.Equals(incomingKey, ConnectionKey, StringComparison.Ordinal))
+            {
+                NetPeer accepted = request.Accept();
+                if (accepted != null)
+                    _pendingAcceptTicks[accepted.Id] = Environment.TickCount;
+                return;
+            }
+
+            if (incomingKey != null && incomingKey.StartsWith("sailwind_coop_", StringComparison.Ordinal))
+            {
+                request.Reject(Protocol.Write(new RejectMsg
+                {
+                    Reason = RejectReason.None,
+                    Detail = Protocol.DedicatedRedirectMarker,
+                }));
+                return;
+            }
+
+            request.Reject();
         }
 
         void INetEventListener.OnPeerConnected(NetPeer peer)
@@ -473,7 +494,7 @@ namespace SailwindCoop.WorldServer
                     _lanReplyWindowTickMs = nowMs;
                     _lanRepliesInWindow = 0;
                 }
-                if (++_lanRepliesInWindow > 10)
+                if (++_lanRepliesInWindow > 64)
                     return;
 
                 LanHost host = LanHostProvider();

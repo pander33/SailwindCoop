@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.Serialization.Formatters.Binary;
 using System.Text;
 using BepInEx;
@@ -8,6 +9,7 @@ using LiteNetLib;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
 using SailwindCoop.WorldServer;
+using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
@@ -365,38 +367,7 @@ namespace SailwindCoop.Sync
             container.alcohol = player.Alcohol;
 
             var vesselSceneMap = new Dictionary<Guid, int>();
-            if (container.savedObjects != null)
-            {
-                var objsBySceneIndex = new Dictionary<int, List<SaveObjectData>>();
-                var usedObjs = new HashSet<SaveObjectData>();
-                for (int i = 0; i < container.savedObjects.Count; i++)
-                {
-                    SaveObjectData existingObj = container.savedObjects[i];
-                    if (existingObj == null || existingObj.sceneIndex < 0) continue;
-                    if (!objsBySceneIndex.TryGetValue(existingObj.sceneIndex, out List<SaveObjectData> bucket))
-                    {
-                        bucket = new List<SaveObjectData>();
-                        objsBySceneIndex[existingObj.sceneIndex] = bucket;
-                    }
-                    bucket.Add(existingObj);
-                }
-
-                for (int i = 0; i < bootstrap.Vessels.Count; i++)
-                {
-                    VesselRecord vr = bootstrap.Vessels[i];
-                    SaveObjectData obj = null;
-                    if (vr.PrefabIndex >= 0)
-                        obj = TakeUnusedObject(objsBySceneIndex, vr.PrefabIndex, usedObjs);
-                    if (obj == null && vr.BoatIndex > 0)
-                        obj = TakeUnusedObject(objsBySceneIndex, vr.BoatIndex, usedObjs);
-                    if (obj == null) continue;
-
-                    usedObjs.Add(obj);
-                    obj.position = vr.RealPos;
-                    obj.rotation = vr.Rot;
-                    vesselSceneMap[vr.VesselId] = obj.sceneIndex;
-                }
-            }
+            ApplyBootstrapObjectsAndPlayer(container, bootstrap, player, vesselSceneMap);
 
             var rebuiltPrefabs = new List<SavePrefabData>(bootstrap.Items.Count);
             for (int i = 0; i < bootstrap.Items.Count; i++)
@@ -454,6 +425,120 @@ namespace SailwindCoop.Sync
             return null;
         }
 
+        private static void ApplyBootstrapObjectsAndPlayer(
+            SaveContainer container,
+            JoinBootstrapData bootstrap,
+            PlayerRecord player,
+            Dictionary<Guid, int> vesselSceneMap)
+        {
+            if (container.savedObjects == null)
+                container.savedObjects = new List<SaveObjectData>();
+
+            var objsBySceneIndex = new Dictionary<int, List<SaveObjectData>>();
+            var usedObjs = new HashSet<SaveObjectData>();
+            SaveObjectData playerObj = null;
+            for (int i = 0; i < container.savedObjects.Count; i++)
+            {
+                SaveObjectData existingObj = container.savedObjects[i];
+                if (existingObj == null || existingObj.sceneIndex < 0) continue;
+                if (existingObj.sceneIndex == 0 && playerObj == null)
+                    playerObj = existingObj;
+                if (!objsBySceneIndex.TryGetValue(existingObj.sceneIndex, out List<SaveObjectData> bucket))
+                {
+                    bucket = new List<SaveObjectData>();
+                    objsBySceneIndex[existingObj.sceneIndex] = bucket;
+                }
+                bucket.Add(existingObj);
+            }
+
+            for (int i = 0; i < bootstrap.Vessels.Count; i++)
+            {
+                VesselRecord vr = bootstrap.Vessels[i];
+                SaveObjectData obj = null;
+                if (vr.PrefabIndex > 0)
+                    obj = TakeUnusedObject(objsBySceneIndex, vr.PrefabIndex, usedObjs);
+                if (obj == null && vr.BoatIndex > 0)
+                    obj = TakeUnusedObject(objsBySceneIndex, vr.BoatIndex, usedObjs);
+
+                if (obj != null)
+                {
+                    usedObjs.Add(obj);
+                    obj.position = vr.RealPos;
+                    obj.rotation = vr.Rot;
+                    obj.extraSetting = true;
+                    obj.extraValue = vr.WaterLevel;
+                    obj.extraValue1 = vr.HullDamage;
+                    obj.extraValue2 = vr.Oakum;
+                    vesselSceneMap[vr.VesselId] = obj.sceneIndex;
+                }
+                else
+                {
+                    int sceneIdx = vr.BoatIndex > 0 ? vr.BoatIndex : vr.PrefabIndex;
+                    if (sceneIdx > 0)
+                    {
+                        var created = new SaveObjectData(
+                            vr.RealPos,
+                            vr.Rot,
+                            Quaternion.identity,
+                            sceneIdx,
+                            true,
+                            vr.WaterLevel,
+                            vr.HullDamage,
+                            vr.Oakum,
+                            null,
+                            null,
+                            null);
+                        container.savedObjects.Add(created);
+                        usedObjs.Add(created);
+                        vesselSceneMap[vr.VesselId] = sceneIdx;
+                    }
+                }
+            }
+
+            Vector3 spawnPos = player != null ? player.SupportPos : Vector3.zero;
+            Quaternion spawnRot = player != null ? player.SupportRot : Quaternion.identity;
+            if (player != null && player.SupportKind == SupportAnchorKind.Vessel)
+            {
+                for (int i = 0; i < bootstrap.Vessels.Count; i++)
+                {
+                    VesselRecord vr = bootstrap.Vessels[i];
+                    if (vr.VesselId == player.SupportVesselId || (player.SupportBoatIndex > 0 && vr.BoatIndex == player.SupportBoatIndex))
+                    {
+                        spawnPos = vr.RealPos + new Vector3(0f, 2f, 0f);
+                        spawnRot = vr.Rot;
+                        break;
+                    }
+                }
+            }
+
+            if (spawnPos != Vector3.zero || playerObj == null)
+            {
+                if (playerObj != null)
+                {
+                    if (spawnPos != Vector3.zero)
+                    {
+                        playerObj.position = spawnPos;
+                        playerObj.rotation = spawnRot;
+                    }
+                }
+                else
+                {
+                    container.savedObjects.Insert(0, new SaveObjectData(
+                        spawnPos,
+                        spawnRot,
+                        Quaternion.identity,
+                        0,
+                        false,
+                        0f,
+                        0f,
+                        0f,
+                        null,
+                        null,
+                        null));
+                }
+            }
+        }
+
         internal static SaveContainer DeserializeOrCreateTemplate(byte[] templateBytes)
         {
             if (templateBytes != null && templateBytes.Length > 0)
@@ -466,19 +551,156 @@ namespace SailwindCoop.Sync
                         using (var ms = new MemoryStream(templateBytes, false))
                         {
                             if (new BinaryFormatter().Deserialize(ms) is SaveContainer sc)
-                                return sc;
+                                return EnsureLoadSafeFields(sc);
                         }
                     }
                     catch { }
                 }
             }
 
-            return new SaveContainer
+            SaveContainer captured = null;
+            try
             {
-                savedObjects = new List<SaveObjectData>(),
-                savedPrefabs = new List<SavePrefabData>(),
-                modData = new Dictionary<string, string>(),
-            };
+                captured = TryCaptureLiveSceneTemplate();
+            }
+            catch { }
+
+            return EnsureLoadSafeFields(captured ?? CreateBlankSaveContainer());
+        }
+
+        private static SaveContainer CreateBlankSaveContainer()
+        {
+            try
+            {
+                if (PlayerGold.currency == null)
+                    PlayerGold.currency = new int[4];
+                return new SaveContainer();
+            }
+            catch
+            {
+                return (SaveContainer)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(SaveContainer));
+            }
+        }
+
+        private static SaveContainer EnsureLoadSafeFields(SaveContainer sc)
+        {
+            if (sc.savedObjects == null) sc.savedObjects = new List<SaveObjectData>();
+            if (sc.savedPrefabs == null) sc.savedPrefabs = new List<SavePrefabData>();
+            if (sc.charts == null) sc.charts = new List<ChartData>();
+            if (sc.savedMissions == null) sc.savedMissions = new SaveMissionData[5];
+            if (sc.loggedMissions == null) sc.loggedMissions = new LoggedMission[10];
+            if (sc.dayLogs == null) sc.dayLogs = new DaySheet[21];
+            if (sc.tradeReceipts == null) sc.tradeReceipts = new TradeReceipt[7];
+            if (sc.portDemands == null) sc.portDemands = new int[0][];
+            if (sc.playerCurrency == null || sc.playerCurrency.Length == 0) sc.playerCurrency = new int[4];
+            if (sc.playerReputation == null || sc.playerReputation.Length == 0) sc.playerReputation = new int[4];
+            if (sc.modData == null) sc.modData = new Dictionary<string, string>();
+            if (sc.gameVersion < 1) sc.gameVersion = 1;
+            // SaveLoadManager.LoadGame iterates currencyDayLogs[0..3] without inner null checks when currencyDayLogs != null.
+            if (sc.currencyDayLogs != null)
+            {
+                for (int i = 0; i < sc.currencyDayLogs.Length; i++)
+                {
+                    if (sc.currencyDayLogs[i] == null)
+                    {
+                        sc.currencyDayLogs = null;
+                        break;
+                    }
+                }
+            }
+            return sc;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static SaveContainer TryCaptureLiveSceneTemplate()
+        {
+            if (SaveLoadManager.instance == null)
+                return null;
+
+            var sc = CreateBlankSaveContainer();
+            sc.gameVersion = 1;
+            sc.lastVisitedPort = -1;
+            sc.day = 1;
+            sc.time = 10f;
+            sc.food = 100f;
+            sc.water = 100f;
+            sc.sleep = 100f;
+            sc.vitamins = 1f;
+            sc.protein = 1f;
+            sc.savedObjects = new List<SaveObjectData>();
+            sc.savedPrefabs = new List<SavePrefabData>();
+            sc.modData = new Dictionary<string, string>();
+
+            if (CurrencyMarket.instance != null && CurrencyMarket.instance.currentPrices != null)
+                sc.currencyRates = (float[])CurrencyMarket.instance.currentPrices.Clone();
+
+            Vector3 offset = FloatingOriginManager.instance != null
+                ? FloatingOriginManager.instance.outCurrentOffset
+                : Vector3.zero;
+
+            SaveableObject[] objects = SaveLoadManager.instance.GetCurrentObjects();
+            if (objects != null)
+            {
+                for (int i = 0; i < objects.Length; i++)
+                {
+                    SaveableObject obj = objects[i];
+                    if (obj == null) continue;
+                    SaveBoatCustomizationData cust = obj.customization != null ? obj.customization.GetData() : null;
+                    // Start unowned in the neutral template; SynthesizeSaveContainer activates only server-owned vessels.
+                    bool extra = cust != null ? false : obj.extraSetting;
+                    if (obj.GetComponent<PickupableBoatMooringRope>() != null)
+                        extra = false;
+                    sc.savedObjects.Add(new SaveObjectData(
+                        obj.transform.position - offset,
+                        obj.transform.rotation,
+                        Quaternion.identity,
+                        obj.sceneIndex,
+                        extra,
+                        0f,
+                        0f,
+                        0f,
+                        null,
+                        null,
+                        cust));
+                }
+            }
+
+            if (Port.ports != null)
+            {
+                int portLen = Port.ports.Length;
+                sc.portDemands = new int[portLen][];
+                sc.marketsSupply = new float[portLen][];
+                sc.marketsKnownPrices = new PriceReport[portLen][];
+                sc.missionWarehouses = new int[portLen][];
+                for (int i = 0; i < portLen; i++)
+                {
+                    Port p = Port.ports[i];
+                    if (p == null) continue;
+                    if (p.island != null)
+                        sc.portDemands[i] = p.island.GetDemandSaveData();
+                    IslandMarket m = p.GetComponent<IslandMarket>();
+                    if (m != null)
+                    {
+                        sc.marketsSupply[i] = m.currentSupply;
+                        sc.marketsKnownPrices[i] = m.knownPrices;
+                    }
+                    IslandMissionOffice office = p.GetComponent<IslandMissionOffice>();
+                    if (office != null)
+                        sc.missionWarehouses[i] = office.GetData();
+                }
+            }
+
+            if (DayLogs.instance != null && DayLogs.instance.dayLogs != null && sc.currencyDayLogs != null)
+            {
+                int len = Math.Min(sc.currencyDayLogs.Length, DayLogs.instance.dayLogs.Length);
+                for (int i = 0; i < len; i++)
+                {
+                    if (DayLogs.instance.dayLogs[i] != null)
+                        sc.currencyDayLogs[i] = DayLogs.instance.dayLogs[i].GetSaveData();
+                }
+            }
+
+            return sc;
         }
 
         public static Guid DeriveWorldGuid(string worldId) => TradeWorldIdentity.Derive(worldId);

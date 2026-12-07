@@ -55,6 +55,8 @@ namespace SailwindCoop.Net
         // 132: merged main (VoiceData 160, SessionRoster VoiceKey) and dev/mod-compatibility (161-166, Vittles/BetterStoves/Clothesline/BetterPorts).
         // 133: 64-bit ModFeatures, Sailwind Radio state/requests/stereo Opus audio (167-169), Custom Paintings (170-172), and WorldServer/Bubble Protocol 200..255.
         public const int Version = 133;
+        /// <summary>Reject detail returned by a Dedicated / Bubble WorldServer when a client connects with a P2P key, triggering instant client redirect.</summary>
+        public const string DedicatedRedirectMarker = "SW_REDIRECT_DEDICATED";
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;

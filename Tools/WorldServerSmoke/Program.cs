@@ -68,6 +68,7 @@ internal static class Program
             Test("Blocks 1-4 compat sidecars, pinning/required mods, WorldAdmin token auth, and LAN beacon reply", () => TestBlocks1To4ModSidecarsLanAndAdmin(tempRoot));
             Test("Cycle 1 hardening: ModCapabilityMap clamping, PublicEndpoint, SharedWallet default, ThrowHook/Postal/SailDmg/GameplayNotice unicast, EconomyAuthority failover, and FullWorldExport", () => TestCycle1HardeningAndCompatSecurity(tempRoot));
             Test("Live acceptance regressions: staggered split timers & stale LastCheckpointTick reset on restart", () => TestRestartResetsStaleLastCheckpointTick(tempRoot));
+            Test("Valheim-style world lifecycle (starter world regions, broadcast LAN discovery, and P2P->Dedicated redirect)", () => TestStarterWorldAndDedicatedRedirect(tempRoot));
         }
         finally
         {
@@ -2406,6 +2407,7 @@ internal static class Program
                 MaxPlayers = 8,
                 Accepting = true,
                 Port = t1.BoundPort,
+                IsDedicated = true,
             };
             Assert(t1.Start("127.0.0.1", 0, 16), "t1 bind failed");
             int port1 = t1.BoundPort;
@@ -2426,8 +2428,8 @@ internal static class Program
                     probe.Net.PollEvents();
                     Thread.Sleep(10);
                 }
-                Assert(probe.Reply != null && probe.Reply.HostName == "EmbeddedBubble" && probe.Reply.ProtocolVersion == Protocol.Version,
-                    "Expected valid LAN beacon reply from LiteNetLibWorldTransport");
+                Assert(probe.Reply != null && probe.Reply.HostName == "EmbeddedBubble" && probe.Reply.ProtocolVersion == Protocol.Version && probe.Reply.IsDedicated,
+                    "Expected valid dedicated LAN beacon reply from LiteNetLibWorldTransport");
 
                 // RequiredModGuids rejects peer missing required mod
                 cBad.Connect(port1, cfgModel.WorldId, "MissingReq");
@@ -3072,6 +3074,95 @@ internal static class Program
 
             Assert(Math.Abs(loadedVessel.RealPos.x - 123f) < 0.01f && loadedVessel.LastCheckpointTick == 500L,
                 "Expected post-restart BubbleCheckpoint (Tick=500) to be accepted instead of dropped by stale LastCheckpointTick");
+        }
+    }
+
+    private static void TestStarterWorldAndDedicatedRedirect(string tempRoot)
+    {
+        // 1. Starter worlds seed real Sailwind boat sceneIndices (10 Al'Ankh, 80 Emerald, 40 Aestrin) and persist spawn sidecar
+        string starterDir = Path.Combine(tempRoot, "starter-emerald");
+        var cfg = new ServerConfig
+        {
+            WorldId = "starter-emerald-id",
+            WorldName = "Emerald Starter",
+            StartRegion = 1,
+            UseRealStarterWorld = true,
+            Port = 0,
+        };
+        using (var t = new LiteNetLibWorldTransport(10, 10000))
+        {
+            t.LanHostProvider = () => new LanHost
+            {
+                SessionId = LanBeacon.StableSessionId(cfg.WorldId),
+                ProtocolVersion = Protocol.Version,
+                ModVersion = "0.13.0",
+                HostName = cfg.WorldName,
+                Players = 0,
+                MaxPlayers = 16,
+                Accepting = true,
+                Port = t.BoundPort,
+                IsDedicated = true,
+            };
+            Assert(t.Start("127.0.0.1", 0, 16), "starter transport bind failed");
+            int port = t.BoundPort;
+
+            using (var host = new WorldServerHost(starterDir, t, cfg))
+            {
+                Assert(host.WorldBootstrapOrigin == "new-world", "Expected new-world origin, got " + host.WorldBootstrapOrigin);
+                Assert(host.Database.Vessels.Count == 1 && host.Database.VesselByBoatIndex.ContainsKey(80),
+                    "Expected Emerald Kakham (sceneIndex 80) in starter world");
+                Assert(Math.Abs(host.Database.TimeOfDay - 10.0f) < 0.01f, "Expected sunny 10:00 TimeOfDay");
+                PlayerRecord p = host.Database.GetOrCreatePlayer(Guid.NewGuid(), "EmeraldSailor", "");
+                Assert(p.Currencies[1] == 1000 && p.CurrentCurrency == 1 && Math.Abs(p.SupportPos.x - 42990f) < 1f,
+                    "Expected Emerald dock spawn and regional currency");
+
+                // 2. Verify P2P connection key triggers structured DedicatedRedirectMarker reject instead of empty refusal
+                string rejectMarker = null;
+                bool disconnected = false;
+                var p2pListener = new EventBasedNetListener();
+                p2pListener.PeerDisconnectedEvent += (peer, info) =>
+                {
+                    disconnected = true;
+                    if (info.AdditionalData != null && info.AdditionalData.AvailableBytes >= 2)
+                    {
+                        MsgType mt = (MsgType)info.AdditionalData.GetByte();
+                        if (mt == MsgType.Reject)
+                        {
+                            var rej = new RejectMsg();
+                            rej.Deserialize(info.AdditionalData);
+                            rejectMarker = rej.Detail;
+                        }
+                    }
+                };
+                var p2pClient = new NetManager(p2pListener) { AutoRecycle = true, IPv6Enabled = false };
+                Assert(p2pClient.Start(), "p2pClient start failed");
+                try
+                {
+                    p2pClient.Connect("127.0.0.1", port, "sailwind_coop_" + Protocol.Version);
+                    var sw = Stopwatch.StartNew();
+                    while (!disconnected && sw.ElapsedMilliseconds < 3000)
+                    {
+                        host.Tick(host.ClockMs);
+                        p2pClient.PollEvents();
+                        Thread.Sleep(10);
+                    }
+                    Assert(disconnected && rejectMarker == Protocol.DedicatedRedirectMarker,
+                        "Expected SW_REDIRECT_DEDICATED reject marker for P2P client key, got '" + (rejectMarker ?? "<null>") + "'");
+                }
+                finally
+                {
+                    p2pClient.Stop();
+                }
+
+                host.DrainAndSave();
+            }
+        }
+
+        // Reload starter world and confirm world_spawn sidecar restored StartRegion and DefaultSpawnPos
+        using (var hostReloaded = new WorldServerHost(starterDir, new NullTransport(), cfg))
+        {
+            Assert(hostReloaded.Database.StartRegion == 1 && Math.Abs(hostReloaded.Database.DefaultSpawnPos.x - 42990f) < 1f,
+                "Expected world_spawn sidecar to restore StartRegion=1 and DefaultSpawnPos after server restart");
         }
     }
 }

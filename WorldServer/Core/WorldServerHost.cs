@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using LiteNetLib;
@@ -128,6 +129,7 @@ namespace SailwindCoop.WorldServer
         public bool IsPaused => _paused;
         public bool IsDraining => _draining;
         public long ReplayedWalRecords { get; private set; }
+        public string WorldBootstrapOrigin { get; private set; } = "loaded";
 
         public WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig = null)
         {
@@ -139,7 +141,6 @@ namespace SailwindCoop.WorldServer
             {
                 Checkpoints = new CheckpointWriter(_worldDir);
                 Checkpoints.AcquireWorldLock();
-                Checkpoints.EnsureTemplate();
 
                 Receipts = new ReceiptCache(Config.ReceiptRetentionCount, Config.ReceiptRetentionHours);
                 Wal = new WalJournal(_worldDir, Config.WalSegmentRotateBytes);
@@ -152,7 +153,10 @@ namespace SailwindCoop.WorldServer
                 ulong checkpointOpId = 0UL;
                 if (Checkpoints.TryLoadLatestValid(out WorldDatabase loadedDb, out checkpointReceipts, out GenerationManifest loadedManifest))
                 {
+                    Checkpoints.EnsureTemplate();
                     Database = loadedDb;
+                    Database.RestoreSpawnSidecar();
+                    WorldBootstrapOrigin = "checkpoint-gen-" + loadedManifest.Generation;
                     // ClockMs resets to 0 on every process start; clear per-process runtime vessel state
                     // so fresh checkpoints aren't rejected against an earlier process's LastCheckpointTick.
                     foreach (var vessel in Database.Vessels.Values)
@@ -169,7 +173,34 @@ namespace SailwindCoop.WorldServer
                 }
                 else
                 {
-                    Database = WorldDatabase.CreateDefault(Config.WorldId);
+                    string droppedSave = VanillaSaveImporter.FindDroppedSaveFile(_worldDir, Config.ImportSavePath);
+                    if (droppedSave != null)
+                    {
+                        byte[] rawSaveBytes = File.ReadAllBytes(droppedSave);
+                        if (VanillaSaveImporter.TryImportToDatabase(rawSaveBytes, Config.WorldId, out WorldDatabase importedDb, out _, out string importErr))
+                        {
+                            importedDb.PersistSpawnSidecar();
+                            Checkpoints.EnsureTemplate(rawSaveBytes, overwrite: true);
+                            Database = importedDb;
+                            WorldBootstrapOrigin = "imported:" + Path.GetFileName(droppedSave);
+                        }
+                        else
+                        {
+                            Checkpoints.EnsureTemplate();
+                            Database = Config.UseRealStarterWorld
+                                ? WorldDatabase.CreateStarterWorld(Config.WorldId, Config.StartRegion)
+                                : WorldDatabase.CreateDefault(Config.WorldId);
+                            WorldBootstrapOrigin = "new-world(import-failed:" + importErr + ")";
+                        }
+                    }
+                    else
+                    {
+                        Checkpoints.EnsureTemplate();
+                        Database = Config.UseRealStarterWorld
+                            ? WorldDatabase.CreateStarterWorld(Config.WorldId, Config.StartRegion)
+                            : WorldDatabase.CreateDefault(Config.WorldId);
+                        WorldBootstrapOrigin = "new-world";
+                    }
                     if (Config.WorldId != Database.WorldId)
                         Config.WorldId = Database.WorldId;
                 }
@@ -1590,10 +1621,11 @@ namespace SailwindCoop.WorldServer
             if (!_paused && (!Config.PauseWhenEmpty || PlayingCount > 0))
             {
                 Database.ServerTick++;
-                Database.TimeOfDay += 1f / (Math.Max(1, Config.TicksPerSecond) * 1440f);
-                if (Database.TimeOfDay >= 1f)
+                // Sailwind SaveContainer.time / Sun.sun.globalTime is measured in hours [0..24), 24 min real-time per day.
+                Database.TimeOfDay += 24f / (Math.Max(1, Config.TicksPerSecond) * 1440f);
+                while (Database.TimeOfDay >= 24f)
                 {
-                    Database.TimeOfDay -= 1f;
+                    Database.TimeOfDay -= 24f;
                     Database.GameDay++;
                 }
             }

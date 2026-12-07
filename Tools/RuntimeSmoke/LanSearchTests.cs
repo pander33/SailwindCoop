@@ -37,7 +37,11 @@ internal static class LanSearchTests
             }
             Check(!LanBeacon.IsQuery(new NetDataReader(new byte[] { 1, 2, 3 })) && !LanBeacon.IsQuery(new NetDataReader(new byte[64])), "noise taken for a query");
             var longName = new NetDataWriter(); LanBeacon.WriteReply(longName, Sample(name: new string('x', 100)));
-            Check(LanBeacon.TryReadReply(new NetDataReader(longName.Data, 0, longName.Length), out host) && host.HostName.Length == LanBeacon.MaxName, "long name not cut");
+            Check(LanBeacon.TryReadReply(new NetDataReader(longName.Data, 0, longName.Length), out host) && host.HostName.Length == LanBeacon.MaxName && !host.IsDedicated, "long name not cut");
+            var dedSample = Sample(99, "Dedicated World"); dedSample.IsDedicated = true;
+            var dedReply = new NetDataWriter(); LanBeacon.WriteReply(dedReply, dedSample);
+            Check(LanBeacon.TryReadReply(new NetDataReader(dedReply.Data, 0, dedReply.Length), out host) && host.IsDedicated && host.SessionId == 99, "dedicated flag not round-tripped");
+            Check(LanBeacon.StableSessionId("world-a") != 0 && LanBeacon.StableSessionId("world-a") == LanBeacon.StableSessionId("world-a") && LanBeacon.StableSessionId("") != 0, "stable session id");
         });
         test("LAN host list: one row per host, steady address, expiry", () =>
         {
@@ -99,6 +103,39 @@ internal static class LanSearchTests
                       found[0].ProtocolVersion == 92 && found[0].Address.Length > 0, "listed host fields");
                 search.Tick(false, clock.ElapsedMilliseconds / 1000f);
                 Check(!search.Running && search.Hosts.Length == 0, "search kept running or kept its list");
+            }
+            finally { search.Stop(); host.Stop(); }
+        });
+        test("watched remote unicast endpoint is probed even when its port is not in LAN scan ports", () =>
+        {
+            var listener = new EventBasedNetListener();
+            NetManager host = null;
+            listener.NetworkReceiveUnconnectedEvent += (remote, reader, type) =>
+            {
+                if (!LanBeacon.IsQuery(reader)) return;
+                var sample = Sample(404, "Remote VPS");
+                sample.IsDedicated = true;
+                var w = new NetDataWriter();
+                LanBeacon.WriteReply(w, sample);
+                host.SendUnconnectedMessage(w, remote);
+            };
+            host = new NetManager(listener) { AutoRecycle = true, UnconnectedMessagesEnabled = true, IPv6Enabled = false };
+            Check(host.Start(), "remote host socket");
+            var search = new LanSearch(null);
+            try
+            {
+                search.WatchEndpoint("127.0.0.1", host.LocalPort);
+                var clock = Stopwatch.StartNew();
+                LanHost[] found = new LanHost[0];
+                while (clock.ElapsedMilliseconds < 3000 && found.Length == 0)
+                {
+                    host.PollEvents();
+                    search.Tick(true, clock.ElapsedMilliseconds / 1000f, 0, 0, 0, 0);
+                    found = search.Hosts;
+                    Thread.Sleep(10);
+                }
+                Check(found.Length == 1 && found[0].HostName == "Remote VPS" && found[0].IsDedicated && found[0].Port == host.LocalPort,
+                    "watched remote host not discovered via unicast");
             }
             finally { search.Stop(); host.Stop(); }
         });

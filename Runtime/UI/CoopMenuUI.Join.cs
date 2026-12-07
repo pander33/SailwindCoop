@@ -61,6 +61,15 @@ namespace SailwindCoop.Runtime
         internal bool ViewRestartPending => _restartPending;
 #endif
         internal string ViewJoinFailure => _viewJoinFailure;
+        internal bool ViewNeedsPasscode => _viewNeedsPasscode;
+        internal bool ViewPasscodeWrong => _viewPasscodeWrong;
+        internal string ViewConnectingText => _viewConnectingText;
+        internal bool ViewIsBubbleHosting => _viewIsBubbleHosting;
+        internal int ViewBubbleHostPort => _viewBubbleHostPort;
+        internal string ViewBubbleHostSummary => _viewBubbleHostSummary;
+        internal bool ViewIsDedicated => _viewIsDedicated;
+        internal bool ViewDedicatedPlaying => _viewDedicatedPlaying;
+        internal string ViewDedicatedSummary => _viewDedicatedSummary;
         internal string ViewSavedTarget => _viewSavedTarget;
         internal string ViewHostAddress => _viewHostAddress;
         internal LanHost[] ViewLanHosts => _viewLanHosts;
@@ -80,8 +89,24 @@ namespace SailwindCoop.Runtime
             set { if (_steamMode) _steamJoinId = value ?? ""; else _joinIp = value ?? ""; }
         }
 
+        /// <summary>Universal single-input field for the 3D Co-op scroll (IP, domain, IP:port, SteamID, or invite link).</summary>
+        internal string UniversalJoinField
+        {
+            get => !string.IsNullOrWhiteSpace(_joinIp) && !string.Equals(_joinIp, "127.0.0.1", System.StringComparison.Ordinal)
+                ? _joinIp
+                : (!string.IsNullOrWhiteSpace(_steamJoinId) ? _steamJoinId : _joinIp);
+            set
+            {
+                string v = value ?? "";
+                _joinIp = v;
+                if (JoinPreferences.TryParseSteam(v, _playerName, out JoinTarget st))
+                    _steamJoinId = st.Address;
+            }
+        }
+
         internal void Show() => SetVisible(true);
-        internal void JoinFromField() => Join();
+        internal void JoinFromField() => JoinUniversal(_steamMode ? (string.IsNullOrWhiteSpace(_steamJoinId) ? _joinIp : _steamJoinId) : _joinIp);
+        internal void JoinFromUniversalField(string rawInput) => JoinUniversal(rawInput);
         internal void JoinLan(LanHost host) => JoinLanHost(host);
         internal void JoinSaved() => JoinSavedTarget();
         internal void JoinBookmark(SavedHostEntry entry)
@@ -244,38 +269,57 @@ namespace SailwindCoop.Runtime
 
         private void JoinSteamFromField()
         {
-            if (!JoinPreferences.TryParseSteam(_steamJoinId, _playerName, out JoinTarget target))
-            {
-                _status = "Enter the Steam ID of the host (17 digits) or pick a friend";
-                return;
-            }
-            ApplyPlayerName(target.PlayerName);
-            _steamJoinId = target.Address;
-            Plugin.Cfg.SteamJoinId.Value = target.Address;
-            ulong hostId = ulong.Parse(target.Address);
-            _coop.StartSteamClientSession(hostId);
-            _status = "Joining over Steam: " + _coop.JoinDestination;
+            JoinUniversal(_steamJoinId);
         }
 
         private void Join()
         {
-            if (_steamMode)
+            JoinUniversal(_steamMode ? _steamJoinId : _joinIp);
+        }
+
+        private void JoinUniversal(string rawField)
+        {
+            if (!JoinPreferences.TryParseUniversal(rawField, _port, _playerName, out JoinTarget target))
             {
-                JoinSteamFromField();
-                return;
-            }
-            if (!JoinPreferences.TryParseLan(_joinIp, _port, _playerName, out JoinTarget target))
-            {
-                _status = "Enter an IP address or a host name, and a port from 1 to 65535";
+                _status = "Enter a server address (IP or domain), IP:port, or 17-digit Steam ID";
                 return;
             }
             ApplyPlayerName(target.PlayerName);
-            // The Port field is also the port this player hosts on. A port typed into the address
-            // belongs to that host alone and stays in the address.
+
+            if (target.Transport == JoinTransport.Steam)
+            {
+                _steamJoinId = target.Address;
+                Plugin.Cfg.SteamJoinId.Value = target.Address;
+                if (target.IsDedicated)
+                {
+                    int dedPort = target.Port > 0 ? target.Port : (int.TryParse(_port, out int fp) && fp > 0 ? fp : Plugin.Cfg.Port.Value);
+                    string steamHost = "steam:" + target.Address;
+                    _coop.StartDedicatedClientSession(steamHost, dedPort);
+                    _status = "Joining dedicated server " + steamHost + ":" + dedPort;
+                }
+                else
+                {
+                    ulong hostId = ulong.Parse(target.Address);
+                    _coop.StartSteamClientSession(hostId);
+                    _status = "Joining over Steam: " + _coop.JoinDestination;
+                }
+                return;
+            }
+
             bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
             _joinIp = ownPort ? target.Address : target.Label;
-            Plugin.Cfg.JoinIp.Value = _joinIp;
+            Plugin.Cfg.JoinIp.Value = ownPort ? target.Address : JoinPreferences.FormatEndpoint(target.Address, target.Port);
             if (ownPort) Plugin.Cfg.Port.Value = target.Port;
+
+            if (target.IsDedicated || IsDiscoveredDedicated(target.Address, target.Port))
+            {
+                _coop.StartDedicatedClientSession(target.Address, target.Port);
+                _status = "Joining dedicated server " + JoinPreferences.FormatEndpoint(target.Address, target.Port);
+                return;
+            }
+
+            // Even if not pre-discovered in LAN search (e.g. first join to a remote Internet VPS),
+            // CoopNet auto-redirects instantaneously if the remote host responds with DedicatedRedirectMarker.
             _coop.StartClientSession(target.Address, target.Port);
             _status = "Joining " + target.Label;
         }
@@ -294,6 +338,24 @@ namespace SailwindCoop.Runtime
             if (ownPort) Plugin.Cfg.Port.Value = target.Port;
             _coop.StartDedicatedClientSession(target.Address, target.Port);
             _status = "Joining dedicated server " + target.Label;
+        }
+
+        private bool IsDiscoveredDedicated(string address, int port)
+        {
+            LanHost[] hosts = _coop.LanSearch.Hosts;
+            if (hosts == null || hosts.Length == 0 || string.IsNullOrWhiteSpace(address)) return false;
+            bool targetLoopback = string.Equals(address, "localhost", System.StringComparison.OrdinalIgnoreCase) ||
+                                  address.StartsWith("127.", System.StringComparison.Ordinal);
+            for (int i = 0; i < hosts.Length; i++)
+            {
+                LanHost h = hosts[i];
+                if (!h.IsDedicated || h.Port != port) continue;
+                if (string.Equals(h.Address, address, System.StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (targetLoopback && h.Address != null && h.Address.StartsWith("127.", System.StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
         }
 
         private void JoinSavedTarget()

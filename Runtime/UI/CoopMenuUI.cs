@@ -138,8 +138,8 @@ namespace SailwindCoop.Runtime
         private string _viewUpdateUrl = "";
 #endif
 
-        /// <summary>The join screen of the LAN tab is on screen: only then is the network asked.</summary>
-        public bool WantsLanSearch => (_visible || PageWantsLanSearch) && _mode == Mode.Offline && !_steamModeWanted &&
+        /// <summary>The join screen is on screen: LAN discovery and live bookmark probing run even while Steam mode is enabled.</summary>
+        public bool WantsLanSearch => (_visible || PageWantsLanSearch) && _mode == Mode.Offline &&
                                       _net.Role == Role.None && !_coop.IsDedicatedActive && !_coop.IsBubbleHosting &&
                                       !_coop.LeavingWorld && !ConfirmWorldJoin;
         /// <summary>The co-op page of the game's own menu shows the join list (<see cref="GameMenuUI"/>).</summary>
@@ -161,6 +161,9 @@ namespace SailwindCoop.Runtime
         private bool _viewDedicatedPlaying;
         private bool _viewIsDedicated;
         private bool _viewDedicatedFailed;
+        private bool _viewNeedsPasscode;
+        private bool _viewPasscodeWrong;
+        private string _passcodeField = "";
         private bool _viewIsBubbleHosting;
         private int _viewBubbleHostPort;
         private string _viewBubbleHostSummary = "";
@@ -294,8 +297,11 @@ namespace SailwindCoop.Runtime
             }
             // An empty address is "never joined", not the local machine.
             if (string.IsNullOrWhiteSpace(Plugin.Cfg.LastJoinAddress.Value)) return "";
-            return JoinPreferences.TryParseLan(Plugin.Cfg.LastJoinAddress.Value, Plugin.Cfg.LastJoinPort.Value.ToString(),
-                                               _playerName, out JoinTarget lan) ? lan.Label + dedTag : "";
+            if (!JoinPreferences.TryParseLan(Plugin.Cfg.LastJoinAddress.Value, Plugin.Cfg.LastJoinPort.Value.ToString(),
+                                             _playerName, out JoinTarget lan))
+                return "";
+            string lanName = Plugin.Cfg.LastJoinPlayerName.Value;
+            return !string.IsNullOrWhiteSpace(lanName) ? lanName.Trim() + dedTag : lan.Label + dedTag;
         }
 
         private void RefreshHostAddresses()
@@ -611,6 +617,8 @@ namespace SailwindCoop.Runtime
             _viewLeavesHostCopy = _coop.PendingJoinLeavesHostCopy;
             _viewReplacesOwnSave = _coop.PendingJoinReplacesOwnSave;
             _viewJoinFailure = _coop.JoinFailure ?? "";
+            _viewNeedsPasscode = _coop.NeedsPasscodePrompt;
+            _viewPasscodeWrong = _coop.PasscodePromptWrongAttempt;
             _viewSavedTarget = SavedTargetLabel();
             _viewLanHosts = _coop.LanSearch.Running ? _coop.LanSearch.Hosts : new LanHost[0];
             _viewBookmarks = _coop.Bookmarks != null ? _coop.Bookmarks.Snapshot() : new SavedHostEntry[0];
@@ -800,6 +808,12 @@ namespace SailwindCoop.Runtime
         {
             GUILayout.BeginVertical(_card);
             if (_viewConfirmWorldJoin) { DrawWorldJoinConfirmation(); GUILayout.EndVertical(); return; }
+            if (_mode == Mode.Offline && _viewNeedsPasscode)
+            {
+                DrawPasscodePrompt();
+                GUILayout.EndVertical();
+                return;
+            }
             // A failed attempt, not any lost link: a session that ran and then dropped is no failed
             // join, and its reason is in the message lines below.
             if (_mode == Mode.Offline && _viewJoinFailure.Length > 0)
@@ -951,7 +965,9 @@ namespace SailwindCoop.Runtime
                 bool sameProtocol = host.ProtocolVersion == Protocol.Version;
                 bool full = host.Players >= host.MaxPlayers;
                 GUILayout.BeginHorizontal(_lanRow);
-                GUILayout.Label(string.IsNullOrEmpty(host.HostName) ? "Host" : host.HostName, _lanName, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true), GUILayout.Height(LanRowHeight));
+                string displayName = string.IsNullOrEmpty(host.HostName) ? "Host" : host.HostName;
+                if (host.IsDedicated) displayName += " [Server]";
+                GUILayout.Label(displayName, _lanName, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true), GUILayout.Height(LanRowHeight));
                 GUILayout.Label(host.Players + "/" + host.MaxPlayers, full ? _lanCellWarn : _lanCell, GUILayout.Width(LanCrewColumn), GUILayout.Height(LanRowHeight));
                 GUILayout.Label(host.Address, _lanCell, GUILayout.Width(LanAddressColumn), GUILayout.Height(LanRowHeight));
                 bool open = sameProtocol && host.Accepting && !full;
@@ -973,7 +989,8 @@ namespace SailwindCoop.Runtime
             // Through the address field, so the join is remembered and retried like a typed one.
             bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == host.Port;
             _joinIp = ownPort ? host.Address : host.Address + ":" + host.Port;
-            Join();
+            if (host.IsDedicated) JoinDedicated();
+            else Join();
         }
 
         private void DrawTechnicalSettings()
@@ -1344,6 +1361,41 @@ namespace SailwindCoop.Runtime
         {
             _coop.SendDedicatedAdminCommand(subType, arg ?? "", (_adminToken ?? "").Trim());
             _status = "Sent admin command: " + subType;
+        }
+
+        private void DrawPasscodePrompt()
+        {
+            GUILayout.Label("SERVER PASSCODE REQUIRED", _caption);
+            GUILayout.Label("Server: " + _viewJoinDestination, _text);
+            if (_viewPasscodeWrong)
+                GUILayout.Label("Incorrect passcode. Try again.", _error);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Passcode", _muted, GUILayout.Width(CaptionWidth));
+            GUI.SetNextControlName("CoopMenuField_Passcode");
+            _passcodeField = GUILayout.PasswordField(_passcodeField, '*', 64, _textField, GUILayout.Height(FieldHeight));
+            GUILayout.EndHorizontal();
+            GUILayout.Space(4f);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Cancel", _button, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
+            {
+                _passcodeField = "";
+                _coop.DismissJoinFailure();
+            }
+            if (GUILayout.Button("Join", _primaryButton, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
+            {
+                string code = _passcodeField;
+                _passcodeField = "";
+                _coop.SubmitPasscodeAndRetry(code);
+            }
+            GUILayout.EndHorizontal();
+            if (Event.current.type == EventType.KeyDown &&
+                (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter))
+            {
+                string code = _passcodeField;
+                _passcodeField = "";
+                _coop.SubmitPasscodeAndRetry(code);
+                Event.current.Use();
+            }
         }
 
         private void DrawConnectionFailure()

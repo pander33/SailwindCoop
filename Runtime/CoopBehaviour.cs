@@ -911,11 +911,13 @@ namespace SailwindCoop.Runtime
                 Plugin.Logger.ReportError("[Coop] Net.PollEvents failed", e, ref _pollFailures);
             }
 
-            // The search of the local network runs only while the join screen that shows it is open.
+            // The search of the local network (and unicast ping of bookmarked remote servers) runs while the join screen is open.
             try
             {
                 bool wanted = _menuUI != null && _menuUI.WantsLanSearch;
-                LanSearch.Tick(wanted, Time.realtimeSinceStartup, wanted ? _menuUI.SearchPort : 0, Plugin.Cfg.Port.Value, DefaultPort);
+                if (wanted)
+                    RefreshWatchedServerEndpoints(Time.realtimeSinceStartup);
+                LanSearch.Tick(wanted, Time.realtimeSinceStartup, wanted ? _menuUI.SearchPort : 0, Plugin.Cfg.Port.Value, DefaultPort, Plugin.Cfg.LastJoinPort.Value);
             }
             catch (System.Exception e)
             {

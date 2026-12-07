@@ -1,0 +1,878 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed class ParsedSaveObject
+    {
+        public int SceneIndex;
+        public Vector3 Position;
+        public Quaternion Rotation = Quaternion.identity;
+        public Quaternion SinkRotation = Quaternion.identity;
+        public bool ExtraSetting;
+        public float ExtraValue;
+        public float ExtraValue1;
+        public float ExtraValue2;
+        public bool HasCustomization;
+    }
+
+    public sealed class ParsedSavePrefab
+    {
+        public int PrefabIndex;
+        public Vector3 Position;
+        public Quaternion Rotation = Quaternion.identity;
+        public int InventorySlot = -1;
+        public int CrateId;
+        public bool IsSold;
+        public bool IsNailed;
+        public float ItemHealth;
+        public float ItemAmount;
+        public int ItemMissionIndex = -1;
+        public int ItemParentObject;
+        public int DaysInStorage;
+        public int InstanceId;
+    }
+
+    public sealed class ParsedVanillaSave
+    {
+        public int GameDay = 1;
+        public float TimeOfDay = 0.35f;
+        public int GameVersion = 1;
+        public int LastVisitedPort = -1;
+        public int CurrentCurrency;
+        public int[] PlayerCurrency = new int[4];
+        public int[] PlayerReputation = new int[4];
+        public float[] CurrencyRates;
+        public float Food = 100f;
+        public float Water = 100f;
+        public float Sleep = 100f;
+        public float Vitamins = 1f;
+        public float Protein = 1f;
+        public float Alcohol;
+        public bool HasPlayerPose;
+        public Vector3 PlayerPosition;
+        public Quaternion PlayerRotation = Quaternion.identity;
+        public readonly List<ParsedSaveObject> Objects = new List<ParsedSaveObject>();
+        public readonly List<ParsedSavePrefab> Prefabs = new List<ParsedSavePrefab>();
+    }
+
+    /// <summary>
+    /// Pure-.NET read-only MS-NRBF parser for Sailwind vanilla <c>slot*.save</c> files.
+    /// Zero Unity / Assembly-CSharp / BinaryFormatter.Deserialize dependencies: safely imports
+    /// raw single-player or P2P co-op save files dropped directly onto a headless Linux/Windows VPS.
+    /// </summary>
+    public static class VanillaSaveImporter
+    {
+        private const int MaxSaveBytes = 64 * 1024 * 1024;
+        private const int MaxRecords = 300000;
+        private const int MaxArrayLen = 8 * 1024 * 1024;
+
+        private sealed class NrbfRef
+        {
+            public readonly int Id;
+            public NrbfRef(int id) { Id = id; }
+        }
+
+        private sealed class NrbfClassDef
+        {
+            public string Name;
+            public string[] FieldNames;
+            public byte[] BinaryTypes;
+            public object[] AdditionalInfos;
+        }
+
+        private sealed class NrbfInstance
+        {
+            public string ClassName;
+            public readonly Dictionary<string, object> Fields = new Dictionary<string, object>(StringComparer.Ordinal);
+        }
+
+        public static bool LooksLikeNrbfSave(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length < 24) return false;
+            // MS-NRBF SerializedStreamHeader: recordType=0, rootId(4), headerId=-1(FF FF FF FF), major=1, minor=0
+            return bytes[0] == 0 &&
+                   bytes[5] == 0xFF && bytes[6] == 0xFF && bytes[7] == 0xFF && bytes[8] == 0xFF &&
+                   bytes[9] == 1 && bytes[10] == 0 && bytes[11] == 0 && bytes[12] == 0;
+        }
+
+        public static bool LooksLikeNrbfSaveFile(string path)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false;
+                var info = new FileInfo(path);
+                if (info.Length < 24 || info.Length > MaxSaveBytes) return false;
+                byte[] head = new byte[24];
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    if (fs.Read(head, 0, head.Length) < 24) return false;
+                }
+                return LooksLikeNrbfSave(head);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Finds a vanilla <c>*.save</c> file dropped into <paramref name="worldDir"/> (or passed explicitly)
+        /// when the world directory does not yet have an initialized WorldServer checkpoint manifest.
+        /// </summary>
+        public static string FindDroppedSaveFile(string worldDir, string explicitSavePath = null)
+        {
+            if (!string.IsNullOrWhiteSpace(explicitSavePath))
+            {
+                string full = Path.GetFullPath(explicitSavePath.Trim());
+                return LooksLikeNrbfSaveFile(full) ? full : null;
+            }
+
+            if (string.IsNullOrWhiteSpace(worldDir) || !Directory.Exists(worldDir))
+                return null;
+
+            string best = null;
+            DateTime bestTimeUtc = DateTime.MinValue;
+            try
+            {
+                string[] candidates = Directory.GetFiles(worldDir, "*.save", SearchOption.TopDirectoryOnly);
+                for (int i = 0; i < candidates.Length; i++)
+                {
+                    string file = candidates[i];
+                    string name = Path.GetFileName(file);
+                    if (string.Equals(name, "template.save", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (!LooksLikeNrbfSaveFile(file))
+                        continue;
+                    DateTime wt = File.GetLastWriteTimeUtc(file);
+                    if (best == null || wt > bestTimeUtc)
+                    {
+                        best = file;
+                        bestTimeUtc = wt;
+                    }
+                }
+            }
+            catch { }
+
+            if (best != null)
+                return best;
+
+            string templateCandidate = Path.Combine(worldDir, "template.save");
+            return LooksLikeNrbfSaveFile(templateCandidate) ? templateCandidate : null;
+        }
+
+        public static bool TryImportToDatabase(
+            byte[] rawSaveBytes,
+            string worldId,
+            out WorldDatabase db,
+            out ParsedVanillaSave parsed,
+            out string error)
+        {
+            db = null;
+            if (!TryParse(rawSaveBytes, out parsed, out error))
+                return false;
+
+            db = WorldDatabase.CreateDefault(worldId);
+            db.IsNewWorld = false;
+            db.GameDay = Math.Max(1, parsed.GameDay);
+            db.TimeOfDay = parsed.TimeOfDay;
+            if (parsed.HasPlayerPose)
+            {
+                db.DefaultSpawnPos = parsed.PlayerPosition;
+                db.DefaultSpawnRot = parsed.PlayerRotation;
+            }
+            if (parsed.CurrencyRates != null && parsed.CurrencyRates.Length >= 4)
+            {
+                db.CurrencyRates = new CurrencyRatesDto
+                {
+                    Rates = new double[]
+                    {
+                        parsed.CurrencyRates[0],
+                        parsed.CurrencyRates[1],
+                        parsed.CurrencyRates[2],
+                        parsed.CurrencyRates[3],
+                    },
+                    FxDay = db.GameDay,
+                };
+            }
+
+            db.Vessels.Clear();
+            db.VesselByBoatIndex.Clear();
+            db.Items.Clear();
+
+            var boatByScene = new Dictionary<int, Guid>();
+            var reservedBoatIndices = new HashSet<ushort>();
+
+            // Pass 1: import owned/purchased boats (SaveObjectData with customization != null && extraSetting == true).
+            // Fallback: if a custom/modded save has no customization markers at all, import positive sceneIndex with extraSetting == true.
+            bool anyCustomizationSeen = false;
+            for (int i = 0; i < parsed.Objects.Count; i++)
+            {
+                if (parsed.Objects[i].HasCustomization)
+                {
+                    anyCustomizationSeen = true;
+                    break;
+                }
+            }
+
+            for (int i = 0; i < parsed.Objects.Count; i++)
+            {
+                ParsedSaveObject obj = parsed.Objects[i];
+                if (obj.SceneIndex <= 0 || obj.SceneIndex >= ushort.MaxValue) continue;
+                bool isOwnedBoat = anyCustomizationSeen
+                    ? (obj.HasCustomization && obj.ExtraSetting)
+                    : obj.ExtraSetting;
+                if (!isOwnedBoat) continue;
+                reservedBoatIndices.Add((ushort)obj.SceneIndex);
+            }
+
+            var assignedDirect = new HashSet<ushort>();
+            for (int i = 0; i < parsed.Objects.Count; i++)
+            {
+                ParsedSaveObject obj = parsed.Objects[i];
+                if (obj.SceneIndex <= 0 || obj.SceneIndex >= ushort.MaxValue) continue;
+                bool isOwnedBoat = anyCustomizationSeen
+                    ? (obj.HasCustomization && obj.ExtraSetting)
+                    : obj.ExtraSetting;
+                if (!isOwnedBoat) continue;
+
+                ushort boatIdx;
+                if (assignedDirect.Add((ushort)obj.SceneIndex))
+                {
+                    boatIdx = (ushort)obj.SceneIndex;
+                }
+                else
+                {
+                    do
+                    {
+                        boatIdx = db.AllocateBoatIndex();
+                    }
+                    while (reservedBoatIndices.Contains(boatIdx) || db.VesselByBoatIndex.ContainsKey(boatIdx));
+                    reservedBoatIndices.Add(boatIdx);
+                }
+
+                if (boatIdx >= db.NextBoatIndex)
+                    db.NextBoatIndex = (ushort)Math.Min(ushort.MaxValue - 1, boatIdx + 1);
+
+                var vessel = new VesselRecord
+                {
+                    VesselId = Guid.NewGuid(),
+                    BoatIndex = boatIdx,
+                    Generation = 1,
+                    PrefabIndex = obj.SceneIndex,
+                    RealPos = obj.Position,
+                    Rot = obj.Rotation,
+                    WaterLevel = obj.ExtraValue,
+                    HullDamage = obj.ExtraValue1,
+                    Oakum = obj.ExtraValue2,
+                    SimState = VesselSimState.Parked,
+                };
+                db.Vessels[vessel.VesselId] = vessel;
+                db.VesselByBoatIndex[boatIdx] = vessel.VesselId;
+                if (!boatByScene.ContainsKey(obj.SceneIndex))
+                    boatByScene[obj.SceneIndex] = vessel.VesselId;
+            }
+
+            // If no player pose was found in sceneIndex 0, spawn near the first owned boat.
+            if (!parsed.HasPlayerPose)
+            {
+                foreach (var v in db.Vessels.Values)
+                {
+                    db.DefaultSpawnPos = v.RealPos + new Vector3(0f, 2f, 0f);
+                    db.DefaultSpawnRot = v.Rot;
+                    break;
+                }
+            }
+
+            for (int i = 0; i < parsed.Prefabs.Count; i++)
+            {
+                ParsedSavePrefab sp = parsed.Prefabs[i];
+                if (sp == null) continue;
+                // Personal belt items (inventorySlot >= 0 && !isSold or belt range) belong to the single-player character;
+                // skip personal belt slots so every connecting player starts with their own server profile belt.
+                if (sp.InventorySlot >= 0)
+                    continue;
+
+                uint itemId = sp.InstanceId > 0 && !db.Items.ContainsKey((uint)sp.InstanceId)
+                    ? (uint)sp.InstanceId
+                    : db.AllocateItemId();
+                if (itemId >= db.NextItemId)
+                    db.NextItemId = itemId + 1u;
+
+                Guid deckVesselId = Guid.Empty;
+                bool onDeck = sp.ItemParentObject > 0 && boatByScene.TryGetValue(sp.ItemParentObject, out deckVesselId);
+                ItemPlacementKind placement = onDeck ? ItemPlacementKind.VesselDeck : ItemPlacementKind.WorldShore;
+
+                db.Items[itemId] = new ItemRecord
+                {
+                    ItemId = itemId,
+                    PrefabIndex = sp.PrefabIndex,
+                    Placement = placement,
+                    VesselId = onDeck ? deckVesselId : Guid.Empty,
+                    SlotKey = 0,
+                    LocalPos = sp.Position,
+                    LocalRot = sp.Rotation,
+                    Nailed = sp.IsNailed,
+                    Health = sp.ItemHealth,
+                    Amount = sp.ItemAmount,
+                };
+            }
+
+            return true;
+        }
+
+        public static bool TryParse(byte[] rawSaveBytes, out ParsedVanillaSave result, out string error)
+        {
+            result = null;
+            error = null;
+            if (!LooksLikeNrbfSave(rawSaveBytes))
+            {
+                error = "Not a valid BinaryFormatter (NRBF) Sailwind save stream.";
+                return false;
+            }
+            if (rawSaveBytes.Length > MaxSaveBytes)
+            {
+                error = "Save file exceeds maximum allowed size.";
+                return false;
+            }
+
+            try
+            {
+                var reader = new NrbfParser(rawSaveBytes);
+                NrbfInstance root = reader.ParseRoot();
+                if (root == null || !root.ClassName.StartsWith("SaveContainer", StringComparison.Ordinal))
+                {
+                    error = "Root NRBF object is not SaveContainer (got '" + (root != null ? root.ClassName : "null") + "').";
+                    return false;
+                }
+
+                var parsed = new ParsedVanillaSave
+                {
+                    GameDay = GetInt(root, "day", 1),
+                    TimeOfDay = GetFloat(root, "time", 0.35f),
+                    GameVersion = GetInt(root, "gameVersion", 1),
+                    LastVisitedPort = GetInt(root, "lastVisitedPort", -1),
+                    CurrentCurrency = GetInt(root, "currentCurrency", 0),
+                    Food = GetFloat(root, "food", 100f),
+                    Water = GetFloat(root, "water", 100f),
+                    Sleep = GetFloat(root, "sleep", 100f),
+                    Vitamins = GetFloat(root, "vitamins", 1f),
+                    Protein = GetFloat(root, "protein", 1f),
+                    Alcohol = GetFloat(root, "alcohol", 0f),
+                };
+
+                if (reader.Resolve(GetField(root, "playerCurrency")) is int[] cur && cur.Length > 0)
+                {
+                    parsed.PlayerCurrency = new int[Math.Max(4, cur.Length)];
+                    Array.Copy(cur, parsed.PlayerCurrency, cur.Length);
+                }
+                if (reader.Resolve(GetField(root, "playerReputation")) is int[] rep && rep.Length > 0)
+                {
+                    parsed.PlayerReputation = new int[Math.Max(4, rep.Length)];
+                    Array.Copy(rep, parsed.PlayerReputation, rep.Length);
+                }
+                if (reader.Resolve(GetField(root, "currencyRates")) is float[] rates && rates.Length >= 4)
+                {
+                    parsed.CurrencyRates = rates;
+                }
+
+                ExtractListElements(reader, GetField(root, "savedObjects"), elem =>
+                {
+                    if (!(elem is NrbfInstance inst)) return;
+                    var obj = new ParsedSaveObject
+                    {
+                        SceneIndex = GetInt(inst, "sceneIndex", -1),
+                        Position = ReadVec3(reader, GetField(inst, "position")),
+                        Rotation = ReadQuat(reader, GetField(inst, "rotation")),
+                        SinkRotation = ReadQuat(reader, GetField(inst, "sinkRotation")),
+                        ExtraSetting = GetBool(inst, "extraSetting", false),
+                        ExtraValue = GetFloat(inst, "extraValue", 0f),
+                        ExtraValue1 = GetFloat(inst, "extraValue1", 0f),
+                        ExtraValue2 = GetFloat(inst, "extraValue2", 0f),
+                        HasCustomization = reader.Resolve(GetField(inst, "customization")) != null,
+                    };
+                    if (obj.SceneIndex == 0)
+                    {
+                        parsed.HasPlayerPose = true;
+                        parsed.PlayerPosition = obj.Position;
+                        parsed.PlayerRotation = obj.Rotation;
+                    }
+                    parsed.Objects.Add(obj);
+                });
+
+                ExtractListElements(reader, GetField(root, "savedPrefabs"), elem =>
+                {
+                    if (!(elem is NrbfInstance inst)) return;
+                    parsed.Prefabs.Add(new ParsedSavePrefab
+                    {
+                        PrefabIndex = GetInt(inst, "prefabIndex", 0),
+                        Position = ReadVec3(reader, GetField(inst, "position")),
+                        Rotation = ReadQuat(reader, GetField(inst, "rotation")),
+                        InventorySlot = GetInt(inst, "inventorySlot", -1),
+                        CrateId = GetInt(inst, "crateId", 0),
+                        IsSold = GetBool(inst, "isSold", true),
+                        IsNailed = GetBool(inst, "isNailed", false),
+                        ItemHealth = GetFloat(inst, "itemHealth", 0f),
+                        ItemAmount = GetFloat(inst, "itemAmount", 0f),
+                        ItemMissionIndex = GetInt(inst, "itemMissionIndex", -1),
+                        ItemParentObject = GetInt(inst, "itemParentObject", 0),
+                        DaysInStorage = GetInt(inst, "daysInStorage", 0),
+                        InstanceId = GetInt(inst, "instanceId", 0),
+                    });
+                });
+
+                result = parsed;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "Failed parsing NRBF save stream: " + ex.Message;
+                return false;
+            }
+        }
+
+        private static void ExtractListElements(NrbfParser reader, object listField, Action<object> onItem)
+        {
+            object resolved = reader.Resolve(listField);
+            if (resolved is NrbfInstance listInst)
+            {
+                int size = GetInt(listInst, "_size", -1);
+                object itemsObj = reader.Resolve(GetField(listInst, "_items"));
+                if (itemsObj is object[] arr)
+                {
+                    int limit = size >= 0 ? Math.Min(size, arr.Length) : arr.Length;
+                    for (int i = 0; i < limit; i++)
+                        onItem(reader.Resolve(arr[i]));
+                }
+            }
+            else if (resolved is object[] directArr)
+            {
+                for (int i = 0; i < directArr.Length; i++)
+                    onItem(reader.Resolve(directArr[i]));
+            }
+        }
+
+        private static Vector3 ReadVec3(NrbfParser reader, object raw)
+        {
+            if (reader.Resolve(raw) is NrbfInstance v)
+                return new Vector3(GetFloat(v, "x", 0f), GetFloat(v, "y", 0f), GetFloat(v, "z", 0f));
+            return Vector3.zero;
+        }
+
+        private static Quaternion ReadQuat(NrbfParser reader, object raw)
+        {
+            if (reader.Resolve(raw) is NrbfInstance q)
+                return new Quaternion(GetFloat(q, "x", 0f), GetFloat(q, "y", 0f), GetFloat(q, "z", 0f), GetFloat(q, "w", 1f));
+            return Quaternion.identity;
+        }
+
+        private static object GetField(NrbfInstance inst, string name)
+        {
+            if (inst == null) return null;
+            if (inst.Fields.TryGetValue(name, out object val)) return val;
+            foreach (var kv in inst.Fields)
+            {
+                if (kv.Key.EndsWith("+" + name, StringComparison.Ordinal))
+                    return kv.Value;
+            }
+            return null;
+        }
+
+        private static int GetInt(NrbfInstance inst, string name, int fallback)
+        {
+            object v = GetField(inst, name);
+            if (v is int i) return i;
+            if (v is short s) return s;
+            if (v is byte b) return b;
+            return fallback;
+        }
+
+        private static float GetFloat(NrbfInstance inst, string name, float fallback)
+        {
+            object v = GetField(inst, name);
+            if (v is float f) return float.IsNaN(f) || float.IsInfinity(f) ? fallback : f;
+            if (v is double d) return double.IsNaN(d) || double.IsInfinity(d) ? fallback : (float)d;
+            return fallback;
+        }
+
+        private static bool GetBool(NrbfInstance inst, string name, bool fallback)
+        {
+            object v = GetField(inst, name);
+            return v is bool b ? b : fallback;
+        }
+
+        private sealed class NrbfParser
+        {
+            private readonly BinaryReader _br;
+            private readonly Dictionary<int, NrbfClassDef> _classDefs = new Dictionary<int, NrbfClassDef>();
+            private readonly Dictionary<int, object> _objects = new Dictionary<int, object>();
+            private int _rootId;
+            private int _recordCount;
+
+            public NrbfParser(byte[] bytes)
+            {
+                _br = new BinaryReader(new MemoryStream(bytes, false), Encoding.UTF8);
+            }
+
+            public object Resolve(object value)
+            {
+                int hops = 0;
+                while (value is NrbfRef r && hops++ < 16)
+                {
+                    if (!_objects.TryGetValue(r.Id, out value))
+                        return null;
+                }
+                return value;
+            }
+
+            public NrbfInstance ParseRoot()
+            {
+                while (_br.BaseStream.Position < _br.BaseStream.Length)
+                {
+                    if (++_recordCount > MaxRecords)
+                        throw new InvalidDataException("NRBF stream exceeded maximum record count.");
+
+                    byte recordType = _br.ReadByte();
+                    if (recordType == 11) // MessageEnd
+                        break;
+
+                    ReadTopOrValueRecord(recordType, out int nullRun);
+                    if (nullRun > 0)
+                        throw new InvalidDataException("Unexpected top-level null run in NRBF stream.");
+                }
+
+                return Resolve(new NrbfRef(_rootId)) as NrbfInstance;
+            }
+
+            private object ReadValueSlot(ref int pendingNulls)
+            {
+                if (pendingNulls > 0)
+                {
+                    pendingNulls--;
+                    return null;
+                }
+
+                while (true)
+                {
+                    if (++_recordCount > MaxRecords)
+                        throw new InvalidDataException("NRBF stream exceeded maximum record count.");
+
+                    byte recordType = _br.ReadByte();
+                    if (recordType == 12) // BinaryLibrary can appear right before a class/array value
+                    {
+                        _br.ReadInt32();
+                        _br.ReadString();
+                        continue;
+                    }
+
+                    object val = ReadTopOrValueRecord(recordType, out int nullRun);
+                    if (nullRun > 1)
+                        pendingNulls = nullRun - 1;
+                    return val;
+                }
+            }
+
+            private object ReadTopOrValueRecord(byte recordType, out int nullRun)
+            {
+                nullRun = 0;
+                switch (recordType)
+                {
+                    case 0: // SerializedStreamHeader
+                        _rootId = _br.ReadInt32();
+                        _br.ReadInt32(); // headerId
+                        _br.ReadInt32(); // majorVersion
+                        _br.ReadInt32(); // minorVersion
+                        return null;
+
+                    case 12: // BinaryLibrary
+                        _br.ReadInt32();
+                        _br.ReadString();
+                        return null;
+
+                    case 1: // ClassWithId
+                    {
+                        int objectId = _br.ReadInt32();
+                        int metadataId = _br.ReadInt32();
+                        if (!_classDefs.TryGetValue(metadataId, out NrbfClassDef def))
+                            throw new InvalidDataException("Unknown NRBF metadataId " + metadataId);
+                        return ReadClassInstance(objectId, def);
+                    }
+
+                    case 2: // SystemClassWithMembers
+                    case 3: // ClassWithMembers
+                        throw new NotSupportedException("Un-typed NRBF ClassWithMembers record is not supported.");
+
+                    case 4: // SystemClassWithMembersAndTypes
+                    {
+                        NrbfClassDef def = ReadClassAndTypes(out int objectId, hasLibraryId: false);
+                        _classDefs[objectId] = def;
+                        return ReadClassInstance(objectId, def);
+                    }
+
+                    case 5: // ClassWithMembersAndTypes
+                    {
+                        NrbfClassDef def = ReadClassAndTypes(out int objectId, hasLibraryId: true);
+                        _classDefs[objectId] = def;
+                        return ReadClassInstance(objectId, def);
+                    }
+
+                    case 6: // BinaryObjectString
+                    {
+                        int objectId = _br.ReadInt32();
+                        string str = _br.ReadString();
+                        _objects[objectId] = str;
+                        return str;
+                    }
+
+                    case 7: // BinaryArray
+                        return ReadBinaryArray();
+
+                    case 8: // MemberPrimitiveTyped
+                    {
+                        byte primType = _br.ReadByte();
+                        return ReadPrimitive(primType);
+                    }
+
+                    case 9: // MemberReference
+                        return new NrbfRef(_br.ReadInt32());
+
+                    case 10: // ObjectNull
+                        nullRun = 1;
+                        return null;
+
+                    case 13: // ObjectNullMultiple256
+                        nullRun = _br.ReadByte();
+                        return null;
+
+                    case 14: // ObjectNullMultiple
+                        nullRun = _br.ReadInt32();
+                        if (nullRun < 0 || nullRun > MaxArrayLen)
+                            throw new InvalidDataException("Invalid NRBF null count.");
+                        return null;
+
+                    case 15: // ArraySinglePrimitive
+                    {
+                        int objectId = _br.ReadInt32();
+                        int length = _br.ReadInt32();
+                        if (length < 0 || length > MaxArrayLen)
+                            throw new InvalidDataException("NRBF primitive array length out of bounds: " + length);
+                        byte primType = _br.ReadByte();
+                        object arr = ReadPrimitiveArray(primType, length);
+                        _objects[objectId] = arr;
+                        return arr;
+                    }
+
+                    case 16: // ArraySingleObject
+                    case 17: // ArraySingleString
+                    {
+                        int objectId = _br.ReadInt32();
+                        int length = _br.ReadInt32();
+                        if (length < 0 || length > MaxArrayLen)
+                            throw new InvalidDataException("NRBF array length out of bounds: " + length);
+                        var arr = new object[length];
+                        _objects[objectId] = arr;
+                        int pendingNulls = 0;
+                        for (int i = 0; i < length; i++)
+                            arr[i] = ReadValueSlot(ref pendingNulls);
+                        return arr;
+                    }
+
+                    default:
+                        throw new InvalidDataException("Unknown NRBF record type: " + recordType);
+                }
+            }
+
+            private NrbfClassDef ReadClassAndTypes(out int objectId, bool hasLibraryId)
+            {
+                objectId = _br.ReadInt32();
+                string name = _br.ReadString();
+                int memberCount = _br.ReadInt32();
+                if (memberCount < 0 || memberCount > 4096)
+                    throw new InvalidDataException("Invalid NRBF member count: " + memberCount);
+
+                var fieldNames = new string[memberCount];
+                for (int i = 0; i < memberCount; i++)
+                    fieldNames[i] = _br.ReadString();
+
+                var binTypes = new byte[memberCount];
+                for (int i = 0; i < memberCount; i++)
+                    binTypes[i] = _br.ReadByte();
+
+                var addInfos = new object[memberCount];
+                for (int i = 0; i < memberCount; i++)
+                    addInfos[i] = ReadAdditionalTypeInfo(binTypes[i]);
+
+                if (hasLibraryId)
+                    _br.ReadInt32();
+
+                return new NrbfClassDef
+                {
+                    Name = name,
+                    FieldNames = fieldNames,
+                    BinaryTypes = binTypes,
+                    AdditionalInfos = addInfos,
+                };
+            }
+
+            private object ReadAdditionalTypeInfo(byte binaryType)
+            {
+                switch (binaryType)
+                {
+                    case 0: // Primitive
+                    case 7: // PrimitiveArray
+                        return _br.ReadByte();
+                    case 3: // SystemClass
+                        return _br.ReadString();
+                    case 4: // Class
+                    {
+                        string typeName = _br.ReadString();
+                        _br.ReadInt32(); // libraryId
+                        return typeName;
+                    }
+                    default:
+                        return null;
+                }
+            }
+
+            private NrbfInstance ReadClassInstance(int objectId, NrbfClassDef def)
+            {
+                var inst = new NrbfInstance { ClassName = def.Name };
+                if (objectId > 0)
+                    _objects[objectId] = inst;
+
+                int pendingNulls = 0;
+                for (int i = 0; i < def.FieldNames.Length; i++)
+                {
+                    byte bt = def.BinaryTypes[i];
+                    object val;
+                    if (bt == 0)
+                    {
+                        if (pendingNulls > 0)
+                            throw new InvalidDataException("NRBF null run crossed into primitive field.");
+                        val = ReadPrimitive((byte)def.AdditionalInfos[i]);
+                    }
+                    else
+                    {
+                        val = ReadValueSlot(ref pendingNulls);
+                    }
+                    inst.Fields[def.FieldNames[i]] = val;
+                }
+                return inst;
+            }
+
+            private object ReadBinaryArray()
+            {
+                int objectId = _br.ReadInt32();
+                byte arrayType = _br.ReadByte();
+                int rank = _br.ReadInt32();
+                if (rank < 1 || rank > 8)
+                    throw new InvalidDataException("Invalid NRBF array rank: " + rank);
+
+                long total = 1;
+                for (int r = 0; r < rank; r++)
+                {
+                    int len = _br.ReadInt32();
+                    if (len < 0 || len > MaxArrayLen)
+                        throw new InvalidDataException("Invalid NRBF array dimension: " + len);
+                    total *= len;
+                    if (total > MaxArrayLen)
+                        throw new InvalidDataException("NRBF array total elements out of bounds.");
+                }
+
+                // SingleOffset=3, JaggedOffset=4, RectangularOffset=5 carry lowerBounds[rank]
+                if (arrayType >= 3 && arrayType <= 5)
+                {
+                    for (int r = 0; r < rank; r++)
+                        _br.ReadInt32();
+                }
+
+                byte elemBinaryType = _br.ReadByte();
+                object elemAddInfo = ReadAdditionalTypeInfo(elemBinaryType);
+
+                int count = (int)total;
+                if (elemBinaryType == 0)
+                {
+                    object primArr = ReadPrimitiveArray((byte)elemAddInfo, count);
+                    _objects[objectId] = primArr;
+                    return primArr;
+                }
+
+                var arr = new object[count];
+                _objects[objectId] = arr;
+                int pendingNulls = 0;
+                for (int i = 0; i < count; i++)
+                    arr[i] = ReadValueSlot(ref pendingNulls);
+                return arr;
+            }
+
+            private object ReadPrimitiveArray(byte primType, int length)
+            {
+                switch (primType)
+                {
+                    case 2: // Byte
+                        return _br.ReadBytes(length);
+                    case 8: // Int32
+                    {
+                        var a = new int[length];
+                        for (int i = 0; i < length; i++) a[i] = _br.ReadInt32();
+                        return a;
+                    }
+                    case 11: // Single
+                    {
+                        var a = new float[length];
+                        for (int i = 0; i < length; i++) a[i] = _br.ReadSingle();
+                        return a;
+                    }
+                    case 6: // Double
+                    {
+                        var a = new double[length];
+                        for (int i = 0; i < length; i++) a[i] = _br.ReadDouble();
+                        return a;
+                    }
+                    case 1: // Boolean
+                    {
+                        var a = new bool[length];
+                        for (int i = 0; i < length; i++) a[i] = _br.ReadBoolean();
+                        return a;
+                    }
+                    default:
+                    {
+                        var a = new object[length];
+                        for (int i = 0; i < length; i++) a[i] = ReadPrimitive(primType);
+                        return a;
+                    }
+                }
+            }
+
+            private object ReadPrimitive(byte primType)
+            {
+                switch (primType)
+                {
+                    case 1: return _br.ReadBoolean();
+                    case 2: return _br.ReadByte();
+                    case 3: return _br.ReadChar();
+                    case 5: return _br.ReadString(); // Decimal as string
+                    case 6: return _br.ReadDouble();
+                    case 7: return _br.ReadInt16();
+                    case 8: return _br.ReadInt32();
+                    case 9: return _br.ReadInt64();
+                    case 10: return _br.ReadSByte();
+                    case 11: return _br.ReadSingle();
+                    case 12: return _br.ReadInt64(); // TimeSpan ticks
+                    case 13: return _br.ReadUInt64(); // DateTime binary
+                    case 14: return _br.ReadUInt16();
+                    case 15: return _br.ReadUInt32();
+                    case 16: return _br.ReadUInt64();
+                    case 17: return null;
+                    case 18: return _br.ReadString();
+                    default:
+                        throw new InvalidDataException("Unknown NRBF primitive type: " + primType);
+                }
+            }
+        }
+    }
+}

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using SailwindCoop.Net;
 
 namespace SailwindCoop.Runtime
 {
@@ -106,6 +107,75 @@ namespace SailwindCoop.Runtime
         {
             address = address ?? "";
             return (address.IndexOf(':') >= 0 ? "[" + address + "]" : address) + ":" + port.ToString(CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// Universal single-field parser accepting IP, IP:port, DNS hostnames, 17-digit SteamID64,
+        /// <c>steam:&lt;id&gt;[:port]</c>, <c>srv:&lt;host&gt;[:port]</c>, or a pasted <c>+sailwind_coop_join ...</c> invite link.
+        /// </summary>
+        public static bool TryParseUniversal(string inputText, string defaultPortText, string playerName, out JoinTarget target)
+        {
+            target = null;
+            string raw = (inputText ?? "").Trim();
+            string cleanPlayer = string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName.Trim();
+            int fallbackPort = int.TryParse(defaultPortText, NumberStyles.None, CultureInfo.InvariantCulture, out int dp) && dp >= 1 && dp <= 65535
+                ? dp
+                : 7777;
+
+            if (raw.Length == 0 || string.Equals(raw, "this PC", StringComparison.OrdinalIgnoreCase))
+                return TryParseLan("127.0.0.1", fallbackPort.ToString(CultureInfo.InvariantCulture), cleanPlayer, out target);
+
+            // 1. Pasted Steam connect string (+sailwind_coop_join <id> or +sailwind_coop_join srv:<host>:<port>)
+            if (raw.IndexOf(SteamJoinLink.Token, StringComparison.OrdinalIgnoreCase) >= 0 &&
+                SteamJoinLink.TryParseTarget(raw, out JoinLinkTarget linkTarget) && linkTarget.IsValid)
+            {
+                if (linkTarget.Kind == JoinLinkTargetKind.DedicatedServer)
+                {
+                    target = new JoinTarget(JoinTransport.Lan, linkTarget.Host, linkTarget.Port, cleanPlayer, "", isDedicated: true);
+                    return true;
+                }
+                if (linkTarget.Kind == JoinLinkTargetKind.SteamPeer)
+                {
+                    target = new JoinTarget(JoinTransport.Steam, linkTarget.HostSteamId.ToString(CultureInfo.InvariantCulture), 0, cleanPlayer);
+                    return true;
+                }
+            }
+
+            // 2. Explicit srv:<host>[:port] dedicated server prefix
+            if (raw.StartsWith(SteamJoinLink.ServerPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                string rest = raw.Substring(SteamJoinLink.ServerPrefix.Length).Trim();
+                if (!TryParseLan(rest, fallbackPort.ToString(CultureInfo.InvariantCulture), cleanPlayer, out JoinTarget srvLan))
+                    return false;
+                target = new JoinTarget(JoinTransport.Lan, srvLan.Address, srvLan.Port, cleanPlayer, "", isDedicated: true);
+                return true;
+            }
+
+            // 3. Explicit steam:<17-digit SteamID>[:port] dedicated / bubble host over Steam relay
+            if (raw.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
+            {
+                string rest = raw.Substring(6).Trim();
+                int port = fallbackPort;
+                int colon = rest.IndexOf(':');
+                if (colon >= 0)
+                {
+                    string portPart = rest.Substring(colon + 1).Trim();
+                    rest = rest.Substring(0, colon).Trim();
+                    if (!int.TryParse(portPart, NumberStyles.None, CultureInfo.InvariantCulture, out port) || port < 1 || port > 65535)
+                        return false;
+                }
+                if (!TryParseSteam(rest, cleanPlayer, out JoinTarget steamDed))
+                    return false;
+                target = new JoinTarget(JoinTransport.Steam, steamDed.Address, port, cleanPlayer, "", isDedicated: true);
+                return true;
+            }
+
+            // 4. Plain 17-digit SteamID64
+            if (TryParseSteam(raw, cleanPlayer, out target))
+                return true;
+
+            // 5. Standard IPv4, [IPv6], or DNS domain with optional :port (defaults to fallbackPort = 7777)
+            return TryParseLan(raw, fallbackPort.ToString(CultureInfo.InvariantCulture), cleanPlayer, out target);
         }
 
         public static bool TryParseSteam(string idText, string playerName, out JoinTarget target)

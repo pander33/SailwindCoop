@@ -5,6 +5,7 @@
     <LangVersion>9.0</LangVersion>
     <RootNamespace>SailwindCoop.Server</RootNamespace>
     <AssemblyName>SailwindCoop.Server</AssemblyName>
+    <Version>0.13.0</Version>
     <DefineConstants>$(DefineConstants);HEADLESS_SERVER</DefineConstants>
   </PropertyGroup>
 

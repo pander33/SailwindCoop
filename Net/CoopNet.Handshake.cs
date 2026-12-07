@@ -499,6 +499,14 @@ namespace SailwindCoop.Net
         private void HandleReject(RejectMsg rej)
         {
             if (Role != Role.Client) return;
+            if (rej != null && string.Equals(rej.Detail, Protocol.DedicatedRedirectMarker, StringComparison.Ordinal))
+            {
+                RedirectToDedicated = true;
+                State = LinkState.Rejected;
+                LastError = "";
+                _log("[CoopNet] Host is a Dedicated/Bubble WorldServer; redirecting client session.");
+                return;
+            }
             State = LinkState.Rejected;
             LastError = rej.Reason == RejectReason.GameBuildMismatch
                 ? "Different game versions: " + rej.Detail + "."

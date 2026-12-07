@@ -90,6 +90,8 @@ namespace SailwindCoop.Runtime
         private int _lastPauseRowCount = -1;
         private float _pauseRefreshAt;
         private bool _typing;
+        private string _typedText = "";
+        private string _passcodeText = "";
         private int _typingEndedFrame = -1;
         private bool _confirmEndSession;
         // A join confirmed in a world goes on from the title screen; the page is opened there again.
@@ -197,7 +199,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        internal bool Typing => _place != Place.Closed && (_typing || (_settings != null && _settings.TypingName));
+        internal bool Typing => _place != Place.Closed && (_typing || _window.ViewNeedsPasscode || (_settings != null && _settings.TypingName));
 
         // The game reads Escape here and, with none of its own pages open, would open its menu again
         // over the page. Escape closes the page and the menu together, as on the game's other pages.
@@ -373,7 +375,9 @@ namespace SailwindCoop.Runtime
                 if (_place == Place.Closed) return;
                 if (_settings != null && _settings.Open) return;
 
-                if (_place == Place.Title && !_typing && !_coop.ModalOverlayOpen && !_coop.AvatarConsumedEscapeThisFrame &&
+                if (_window.ViewNeedsPasscode && !_coop.ModalOverlayOpen && !CoopKeybinds.SuppressGameplayInput)
+                    ReadPasscodeTyping();
+                else if (_place == Place.Title && !_typing && !_coop.ModalOverlayOpen && !_coop.AvatarConsumedEscapeThisFrame &&
                     !CoopKeybinds.SuppressGameplayInput && Input.GetKeyDown(KeyCode.Escape)) Back();
                 else if (_typing && !_coop.ModalOverlayOpen && !CoopKeybinds.SuppressGameplayInput) ReadTyping();
                 if (_place != Place.Closed && Time.unscaledTime >= _refreshAt) Refresh();
@@ -1024,6 +1028,9 @@ namespace SailwindCoop.Runtime
         private void StartTyping()
         {
             _typing = true;
+            _typedText = _window.UniversalJoinField ?? "";
+            if (string.Equals(_typedText, "127.0.0.1", StringComparison.Ordinal))
+                _typedText = "";
             _refreshAt = 0f;
         }
 
@@ -1059,13 +1066,55 @@ namespace SailwindCoop.Runtime
         private void JoinTyped()
         {
             _typing = false;
-            _window.JoinFromField();
+            string submitted = _typedText;
+            _window.UniversalJoinField = string.IsNullOrWhiteSpace(submitted) ? "127.0.0.1" : submitted.Trim();
+            _window.JoinFromUniversalField(submitted);
+        }
+
+        private void SubmitPasscodeTyped()
+        {
+            string code = _passcodeText;
+            _passcodeText = "";
+            _coop.SubmitPasscodeAndRetry(code);
+        }
+
+        private void CancelPasscodeTyped()
+        {
+            _passcodeText = "";
+            _coop.DismissJoinFailure();
+        }
+
+        private void ReadPasscodeTyping()
+        {
+            if (Input.GetKeyDown(KeyCode.Escape))
+            {
+                _typingEndedFrame = Time.frameCount;
+                CancelPasscodeTyped();
+                _refreshAt = 0f;
+                return;
+            }
+            string before = _passcodeText;
+            bool control = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
+            if (control && Input.GetKeyDown(KeyCode.V)) _passcodeText += (GUIUtility.systemCopyBuffer ?? "").Trim();
+            foreach (char c in Input.inputString)
+            {
+                if (c == '\b') { if (_passcodeText.Length > 0) _passcodeText = _passcodeText.Substring(0, _passcodeText.Length - 1); }
+                else if (c == '\n' || c == '\r')
+                {
+                    SubmitPasscodeTyped();
+                    _refreshAt = 0f;
+                    return;
+                }
+                else if (!char.IsControl(c)) _passcodeText += c;
+            }
+            if (_passcodeText.Length > FieldLength) _passcodeText = _passcodeText.Substring(0, FieldLength);
+            if (_passcodeText != before) _refreshAt = 0f;
         }
 
         private void ReadTyping()
         {
             if (Input.GetKeyDown(KeyCode.Escape)) { _typing = false; _typingEndedFrame = Time.frameCount; _refreshAt = 0f; return; }
-            string field = _window.JoinField ?? "";
+            string field = _typedText ?? "";
             string before = field;
             bool control = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
             if (control && Input.GetKeyDown(KeyCode.V)) field += (GUIUtility.systemCopyBuffer ?? "").Trim();
@@ -1074,7 +1123,7 @@ namespace SailwindCoop.Runtime
                 if (c == '\b') { if (field.Length > 0) field = field.Substring(0, field.Length - 1); }
                 else if (c == '\n' || c == '\r')
                 {
-                    _window.JoinField = field;
+                    _typedText = field;
                     JoinTyped();
                     _refreshAt = 0f;
                     return;
@@ -1083,7 +1132,8 @@ namespace SailwindCoop.Runtime
             }
             if (field.Length > FieldLength) field = field.Substring(0, FieldLength);
             if (field == before) return;
-            _window.JoinField = field;
+            _typedText = field;
+            _window.UniversalJoinField = field;
             _refreshAt = 0f;
         }
 
@@ -1138,18 +1188,36 @@ namespace SailwindCoop.Runtime
             {
                 if (mode == CoopMenuUI.Mode.Hosting)
                 {
-                    body = "End this co-op session?\n" +
-                           (net.PeerCount > 0
-                               ? net.PeerCount + (net.PeerCount == 1 ? " guest" : " guests") + " will be disconnected. Your world stays loaded."
-                               : "You will stop hosting. Your world stays loaded.");
-                    rows.Add(new Entry("Yes, end session", ConfirmEndSession));
+                    if (_window.ViewIsBubbleHosting)
+                    {
+                        body = "Stop this Bubble World Server?\nConnected players will be disconnected and world state will be saved.";
+                        rows.Add(new Entry("Yes, stop server", ConfirmEndSession));
+                    }
+                    else
+                    {
+                        body = "End this co-op session?\n" +
+                               (net.PeerCount > 0
+                                   ? net.PeerCount + (net.PeerCount == 1 ? " guest" : " guests") + " will be disconnected. Your world stays loaded."
+                                   : "You will stop hosting. Your world stays loaded.");
+                        rows.Add(new Entry("Yes, end session", ConfirmEndSession));
+                    }
                 }
                 else
                 {
-                    body = "Disconnect from " + HostName(net) + "'s session?\nYour guest profile will be saved.";
+                    body = "Disconnect from " + HostName(net) + "?\nYour progress is saved.";
                     rows.Add(new Entry("Yes, disconnect", ConfirmEndSession));
                 }
                 primary = new Entry("Cancel", CancelEndSessionConfirm);
+            }
+            else if (mode == CoopMenuUI.Mode.Offline && _window.ViewNeedsPasscode)
+            {
+                string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";
+                string masked = new string('*', Math.Min(20, _passcodeText.Length));
+                body = (_window.ViewPasscodeWrong ? "Incorrect passcode for " : "Passcode required for ") +
+                       _coop.JoinDestination + ".\nType the server passcode and press Enter.";
+                rows.Add(new Entry("Passcode: " + masked + caret, SubmitPasscodeTyped));
+                rows.Add(new Entry("Cancel", CancelPasscodeTyped));
+                primary = new Entry("Join", SubmitPasscodeTyped);
             }
             else if (mode == CoopMenuUI.Mode.Offline && _window.ViewJoinFailure.Length > 0)
             {
@@ -1167,16 +1235,25 @@ namespace SailwindCoop.Runtime
             }
             else if (mode == CoopMenuUI.Mode.Connecting)
             {
-                body = _coop.JoinProgress.Length > 0 ? _coop.JoinProgress + "..."
-                     : "Connecting to " + (net.OverSteam ? net.HostLabel : _coop.JoinDestination) + "...";
+                body = _window.ViewConnectingText.Length > 0 ? _window.ViewConnectingText
+                     : (_coop.JoinProgress.Length > 0 ? _coop.JoinProgress + "..."
+                     : "Connecting to " + (net.OverSteam ? net.HostLabel : _coop.JoinDestination) + "...");
                 primary = new Entry("Cancel", () => _window.EndSession("Connection cancelled"),
                                     !_coop.LeavingWorld && !_coop.SavingBeforeJoin && !_coop.FastReconnectFallbackPending && !GameState.currentlyLoading);
             }
             else if (mode == CoopMenuUI.Mode.Hosting) body = Hosting(net, rows, out primary);
             else if (mode == CoopMenuUI.Mode.Joined)
             {
-                body = "You sail in " + HostName(net) + "'s world." +
-                       (_window.ViewSharedWallet ? "\nThe crew spends the host's money." : "\nWallets are personal; rewards are divided.");
+                if (_window.ViewDedicatedPlaying)
+                {
+                    body = "Connected to server " + HostName(net) + "." +
+                           (_window.ViewDedicatedSummary.Length > 0 ? "\n" + _window.ViewDedicatedSummary : "");
+                }
+                else
+                {
+                    body = "You sail in " + HostName(net) + "'s world." +
+                           (_window.ViewSharedWallet ? "\nThe crew spends the host's money." : "\nWallets are personal; rewards are divided.");
+                }
                 rows.Add(SettingsEntry());
                 primary = new Entry("Disconnect", RequestEndSessionConfirm);
             }
@@ -1208,71 +1285,119 @@ namespace SailwindCoop.Runtime
             }
 
             var fixedRows = new List<Entry>();
-            if (_window.ViewSavedTarget.Length > 0) fixedRows.Add(new Entry("Join again: " + _window.ViewSavedTarget, _window.JoinSaved, canJoin));
-            string field = _window.JoinField ?? "";
+            if (!_typing && _window.ViewSavedTarget.Length > 0)
+                fixedRows.Add(new Entry("Join again: " + _window.ViewSavedTarget, _window.JoinSaved, canJoin));
+            string field = _typing ? (_typedText ?? "") : (_window.UniversalJoinField ?? "");
+            string shownField = string.Equals(field, "127.0.0.1", StringComparison.Ordinal) ? "this PC" : field;
             string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";
-            if (!steam || _window.SteamReady)
-                fixedRows.Add(_typing
-                    ? new Entry((steam ? "Steam ID: " : "Address: ") + Tail(field, RowWidth - 14) + caret, JoinTyped, canJoin)
-                    : new Entry(steam ? "Join by Steam ID" + (field.Length > 0 ? ": " + field : "")
-                                      : "Join by address: " + (field.Length > 0 ? field : "this PC"), StartTyping, canJoin));
-            fixedRows.Add(Network());
+            fixedRows.Add(_typing
+                ? new Entry("Join: " + Tail(field, RowWidth - 8) + caret, JoinTyped, canJoin)
+                : new Entry("Join by address / ID" + (shownField.Length > 0 && shownField != "this PC" ? ": " + shownField : ""), StartTyping, canJoin));
+            if (world) fixedRows.Add(Network());
             if (!_typing) fixedRows.Add(SettingsEntry());
 
-            string body;
             int room = Rows - fixedRows.Count;
-            if (steam && !_window.SteamReady)
-                body = string.IsNullOrEmpty(_window.SteamError) ? "Starting Steam..." : _window.SteamError;
-            else if (steam)
+            if (!_typing)
             {
-                int shown = 0;
-                foreach (SteamFriendInfo friend in _window.SteamFriends)
-                {
-                    if (!friend.Hosting || shown >= room) continue;
-                    SteamFriendInfo chosen = friend;
-                    rows.Add(new Entry("Join " + friend.Name + (friend.SameVersion ? "" : " (other version)"),
-                                       () => _window.JoinFriend(chosen), canJoin && friend.SameVersion));
-                    shown++;
-                }
-                body = shown == 0 ? "No Steam friend hosts a game right now.\nA host who is not your friend is joined by Steam ID."
-                                  : "Steam friends who host a game:";
-            }
-            else
-            {
+                // 1. Live discovered LAN & bookmarked remote servers (Servers first so dedicated worlds stand out immediately)
                 LanHost[] hosts = _window.ViewLanHosts;
-                for (int i = 0; i < hosts.Length && i < room; i++)
+                for (int i = 0; i < hosts.Length && rows.Count < room; i++)
                 {
                     LanHost host = hosts[i];
                     bool sameProtocol = host.ProtocolVersion == Protocol.Version;
                     bool full = host.Players >= host.MaxPlayers;
-                    string name = string.IsNullOrEmpty(host.HostName) ? "Host" : host.HostName;
-                    string state = !sameProtocol ? " (other version)" : !host.Accepting ? " (locked)" : full ? " (full)" : "";
-                    rows.Add(new Entry("Join " + name + "  " + host.Players + "/" + host.MaxPlayers + state,
+                    rows.Add(new Entry(FormatLanHostRow(host),
                                        () => _window.JoinLan(host), canJoin && sameProtocol && host.Accepting && !full));
                 }
-                body = hosts.Length == 0 ? "Looking for games on this network..." : "Games on this network:";
-            }
-            if (_typing) body = (steam ? "Type the host's Steam ID" : "Type the host's address, as the host's Co-op page shows it") +
-                                ", then press Enter.";
-            else if (world) body = "Host this world, or join a game. " + body;
-            SavedHostEntry[] bookmarks = _window.ViewBookmarks;
-            if (!_typing && bookmarks != null && rows.Count < room)
-            {
-                int added = 0;
-                for (int i = 0; i < bookmarks.Length && rows.Count < room && added < 2; i++)
+
+                // 2. Active Steam friends hosting P2P or playing on a remote Dedicated server
+                if (_window.SteamReady && _window.SteamFriends != null)
                 {
-                    SavedHostEntry entry = bookmarks[i];
-                    if (!string.IsNullOrEmpty(_window.ViewSavedTarget) &&
-                        (string.Equals(entry.DisplayLabel, _window.ViewSavedTarget, StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(entry.ShortEndpoint, _window.ViewSavedTarget, StringComparison.OrdinalIgnoreCase)))
-                        continue;
-                    SavedHostEntry chosen = entry;
-                    rows.Add(new Entry("Recent: " + chosen.DisplayLabel, () => _window.JoinBookmark(chosen), canJoin));
-                    added++;
+                    foreach (SteamFriendInfo friend in _window.SteamFriends)
+                    {
+                        if (!friend.Hosting || rows.Count >= room) continue;
+                        SteamFriendInfo chosen = friend;
+                        rows.Add(new Entry(FormatSteamFriendRow(chosen),
+                                           () => _window.JoinFriend(chosen), canJoin && chosen.SameVersion));
+                    }
+                }
+
+                // 3. Offline / unprobed recent or pinned bookmarks not already shown live above
+                SavedHostEntry[] bookmarks = _window.ViewBookmarks;
+                if (bookmarks != null && rows.Count < room)
+                {
+                    int added = 0;
+                    for (int i = 0; i < bookmarks.Length && rows.Count < room && added < 2; i++)
+                    {
+                        SavedHostEntry entry = bookmarks[i];
+                        if (entry == null || IsBookmarkAlreadyShownLive(entry, hosts)) continue;
+                        if (!string.IsNullOrEmpty(_window.ViewSavedTarget) &&
+                            (string.Equals(entry.DisplayLabel, _window.ViewSavedTarget, StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(entry.ShortEndpoint, _window.ViewSavedTarget, StringComparison.OrdinalIgnoreCase) ||
+                             (!string.IsNullOrWhiteSpace(entry.HostName) && _window.ViewSavedTarget.StartsWith(entry.HostName.Trim(), StringComparison.OrdinalIgnoreCase))))
+                            continue;
+                        SavedHostEntry chosen = entry;
+                        rows.Add(new Entry("Saved: " + chosen.DisplayLabel, () => _window.JoinBookmark(chosen), canJoin));
+                        added++;
+                    }
                 }
             }
+
+            string body;
+            if (_typing)
+                body = "Type a server address (IP, domain, or IP:port) or 17-digit Steam ID, then press Enter. Leave blank for this PC.";
+            else if (rows.Count > 0)
+                body = "Available servers and friends:";
+            else
+                body = "Looking for servers and friends... Use 'Join by address / ID' to connect to a remote server.";
+
+            if (!_typing && world)
+                body = "Host this world, or join a server. " + body;
+
             rows.AddRange(fixedRows);
             return body;
+        }
+
+        private static string FormatLanHostRow(LanHost host)
+        {
+            bool sameProtocol = host.ProtocolVersion == Protocol.Version;
+            bool full = host.Players >= host.MaxPlayers;
+            string suffix = !sameProtocol ? " (ver)"
+                          : !host.Accepting ? " (lock)"
+                          : full ? " (full)"
+                          : " " + host.Players + "/" + host.MaxPlayers;
+            string prefix = host.IsDedicated ? "[Server] " : "Join ";
+            string rawName = string.IsNullOrWhiteSpace(host.HostName) ? "Host" : host.HostName.Trim();
+            int maxName = Math.Max(6, RowWidth - prefix.Length - suffix.Length);
+            string clipped = rawName.Length > maxName ? rawName.Substring(0, maxName - 1) + "." : rawName;
+            return prefix + clipped + suffix;
+        }
+
+        private static string FormatSteamFriendRow(SteamFriendInfo friend)
+        {
+            string suffix = !friend.SameVersion ? " (ver)" : "";
+            string prefix = friend.IsDedicated ? "[Server] " : "Friend: ";
+            string rawName = string.IsNullOrWhiteSpace(friend.Name) ? "Friend" : friend.Name.Trim();
+            int maxName = Math.Max(6, RowWidth - prefix.Length - suffix.Length);
+            string clipped = rawName.Length > maxName ? rawName.Substring(0, maxName - 1) + "." : rawName;
+            return prefix + clipped + suffix;
+        }
+
+        private static bool IsBookmarkAlreadyShownLive(SavedHostEntry entry, LanHost[] liveHosts)
+        {
+            if (entry.Transport != JoinTransport.Lan || liveHosts == null) return false;
+            bool entryLoop = string.Equals(entry.Address, "localhost", StringComparison.OrdinalIgnoreCase) ||
+                             (entry.Address != null && entry.Address.StartsWith("127.", StringComparison.Ordinal));
+            for (int i = 0; i < liveHosts.Length; i++)
+            {
+                LanHost h = liveHosts[i];
+                if (h.Port != entry.Port) continue;
+                if (string.Equals(h.Address, entry.Address, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (entryLoop && h.Address != null && h.Address.StartsWith("127.", StringComparison.Ordinal))
+                    return true;
+            }
+            return false;
         }
 
         private Entry HostThisWorld()
@@ -1283,6 +1408,15 @@ namespace SailwindCoop.Runtime
 
         private string Hosting(CoopNet net, List<Entry> rows, out Entry primary)
         {
+            if (_window.ViewIsBubbleHosting)
+            {
+                rows.Add(new Entry("Copy address", _window.CopyHostAddress, _window.ViewHostAddress.Length > 0));
+                rows.Add(new Entry("Sync world to save", () => _coop.SyncEmbeddedBubbleWorldToSave()));
+                rows.Add(SettingsEntry());
+                primary = new Entry("Stop server", RequestEndSessionConfirm);
+                return "Bubble World Server active on port " + _window.ViewBubbleHostPort + ".\n" +
+                       (_window.ViewHostAddress.Length > 0 ? "Address: " + _window.ViewHostAddress : _window.ViewBubbleHostSummary);
+            }
             rows.Add(new Entry(net.OverSteam ? "Copy my Steam ID" : "Copy address", _window.CopyHostAddress,
                                net.OverSteam || _window.ViewHostAddress.Length > 0));
             rows.Add(new Entry(net.AcceptingClients ? "Lock session" : "Open session", _window.ToggleAccepting));
@@ -1300,6 +1434,12 @@ namespace SailwindCoop.Runtime
         // The host by the name it plays under; its address only while the crew list has not come.
         private string HostName(CoopNet net)
         {
+            if (_window.ViewDedicatedPlaying)
+            {
+                string savedName = Plugin.Cfg.LastJoinPlayerName.Value;
+                if (!string.IsNullOrWhiteSpace(savedName)) return savedName.Trim();
+                return _coop.JoinDestination;
+            }
             foreach (SessionMemberInfo member in net.RosterSnapshot)
                 if (member.IsHost && !string.IsNullOrEmpty(member.Name)) return member.Name;
             return net.OverSteam ? net.HostLabel : _coop.JoinDestination;
