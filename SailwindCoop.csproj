@@ -43,6 +43,13 @@
     <Edition Condition="'$(Edition)'==''">Full</Edition>
   </PropertyGroup>
 
+  <!-- Visual Studio defaults to Debug: keep Debug builds local so an open IDE never locks
+       BepInEx\plugins\SailwindCoop\SailwindCoop.dll while the game or CLI Release build runs. -->
+  <PropertyGroup Condition="'$(Configuration)'=='Debug' And '$(Edition)'!='Thunderstore'">
+    <OutputPath>$(MSBuildProjectDirectory)\bin\Debug\</OutputPath>
+    <IntermediateOutputPath>obj\Debug\</IntermediateOutputPath>
+  </PropertyGroup>
+
   <!-- A configuration the SDK does not know gets no optimisation by default; this one is a release build. -->
   <PropertyGroup Condition="'$(Configuration)'=='Thunderstore'">
     <Optimize>true</Optimize>
@@ -57,6 +64,8 @@
   <ItemGroup>
     <Compile Remove="Tools\**\*.cs" />
     <Compile Remove="Server\**\*.cs" />
+    <Compile Remove="bin\**\*.cs" />
+    <Compile Remove="obj\**\*.cs" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(Edition)'=='Thunderstore'">
@@ -70,6 +79,9 @@
     <!-- BCL reference assemblies so net46 builds without the targeting pack installed.
          Compile-time only; never shipped (Unity provides the runtime BCL). -->
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <!-- Roslyn Unity analyzers (compile-time only): catches UnityEngine.Object null-propagation bugs (UNT0007/UNT0008),
+         invalid MonoBehaviour signatures, and Unity lifecycle pitfalls in Visual Studio and CLI builds. -->
+    <PackageReference Include="Microsoft.Unity.Analyzers" Version="1.22.0" PrivateAssets="all" />
   </ItemGroup>
 
   <ItemGroup>

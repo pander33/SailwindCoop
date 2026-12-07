@@ -24,6 +24,7 @@ namespace SailwindCoop.Sync
         private Transform _cachedBoat;
         private BoatDamage _damage;
         private BilgePump[] _pumps = System.Array.Empty<BilgePump>();
+        private BoatDamageWater[] _waters = System.Array.Empty<BoatDamageWater>();
 
         private readonly BilgePumpSync _pumpSync;
 
@@ -32,6 +33,38 @@ namespace SailwindCoop.Sync
         private readonly ItemStateGate _stateGate = new ItemStateGate();
         private string _lastRepair = "—";
         private long _lastRepairTick;
+        private Runtime.CoopLog.Repeat _waterVisualFailures;
+
+        private static readonly AccessTools.FieldRef<BoatDamageWater, HingeJoint> WaterJointRef =
+            InitWaterFieldRef<BoatDamageWater, HingeJoint>("joint");
+        private static readonly AccessTools.FieldRef<BoatDamageWater, Rigidbody> WaterBodyRef =
+            InitWaterFieldRef<BoatDamageWater, Rigidbody>("body");
+        private static readonly AccessTools.FieldRef<BoatDamageWater, Renderer> WaterRendererRef =
+            InitWaterFieldRef<BoatDamageWater, Renderer>("renderer");
+        private static readonly AccessTools.FieldRef<BoatDamageWater, Vector3> WaterAnchorRef =
+            InitWaterFieldRef<BoatDamageWater, Vector3>("anchor");
+        private static readonly AccessTools.FieldRef<BoatDamageWater, float> WaterHeightRangeRef =
+            InitWaterFieldRef<BoatDamageWater, float>("heightRange");
+        private static readonly AccessTools.FieldRef<BoatDamageWater, float> WaterMinScaleRef =
+            InitWaterFieldRef<BoatDamageWater, float>("minScale");
+        private static readonly AccessTools.FieldRef<BoatDamageWater, float> WaterMinScaleYRef =
+            InitWaterFieldRef<BoatDamageWater, float>("minScaleY");
+        private static readonly AccessTools.FieldRef<BoatDamageWater, float> WaterSunkTimeRef =
+            InitWaterFieldRef<BoatDamageWater, float>("sunkTime");
+
+        private static readonly bool WaterRefsReady =
+            WaterJointRef != null && WaterBodyRef != null && WaterRendererRef != null && WaterAnchorRef != null &&
+            WaterHeightRangeRef != null && WaterMinScaleRef != null && WaterMinScaleYRef != null && WaterSunkTimeRef != null;
+
+        private static AccessTools.FieldRef<T, TField> InitWaterFieldRef<T, TField>(string name)
+        {
+            try { return AccessTools.FieldRefAccess<T, TField>(name); }
+            catch (System.Exception e)
+            {
+                Plugin.Logger?.LogWarning("[BoatDamageSync] Missing " + typeof(T).Name + "." + name + ": " + e.Message);
+                return null;
+            }
+        }
 
         public float SnapshotHz = 4f;
 
@@ -43,9 +76,12 @@ namespace SailwindCoop.Sync
             _fleet = new BoatContexts<BoatDamageSync>((boat, id) => new BoatDamageSync(net, boat, id), c => c.Clear(),
                 boat =>
                 {
+                    BoatDamage damage = FindDamage(boat);
+                    Transform waterRoot = WaterScanRoot(boat, damage);
                     long s = BoatLayout.BeginStamp();
-                    BoatLayout.AddGroup<BoatDamage>(ref s, boat);
-                    BoatLayout.AddGroup<BilgePump>(ref s, boat);
+                    BoatLayout.AddStamp(ref s, damage);
+                    if (boat != null) BoatLayout.AddGroup<BilgePump>(ref s, boat);
+                    if (waterRoot != null) BoatLayout.AddGroup<BoatDamageWater>(ref s, waterRoot);
                     return s;
                 });
         }
@@ -83,13 +119,18 @@ namespace SailwindCoop.Sync
             if (_fleet != null)
             {
                 _pumpSync.Tick(dt);
-                foreach (var c in _fleet.Values) c.Tick(dt);
+                var values = _fleet.Values;
+                for (int i = 0; i < values.Count; i++) values[i].Tick(dt);
                 return;
             }
             RefreshBoat();
 
             if (SessionGateway.SimulatesBoat(_net, _boatId)) { _resyncAsked = false; SendSnapshot(dt); }
-            else if (SessionGateway.DrivesRemoteBoat(_net, _boatId)) AskResync();
+            else if (SessionGateway.DrivesRemoteBoat(_net, _boatId))
+            {
+                AskResync();
+                SyncClientWaterVisuals();
+            }
             else _resyncAsked = false;
         }
 
@@ -119,6 +160,7 @@ namespace SailwindCoop.Sync
             _damage.oakum = msg.Oakum;
             _damage.waterIntakeChunk = msg.WaterIntakeChunk;
             _damage.sunk = msg.Sunk;
+            SyncClientWaterVisuals();
         }
 
         public void NotifyLocalDamageAction(DamageAction action, float amount, BoatDamage damage)
@@ -163,8 +205,11 @@ namespace SailwindCoop.Sync
             {
                 // Not a judgement of the request: a delta computed against the guest's older water level
                 // would otherwise leave the host's hull below empty.
-                _damage.waterLevel = Mathf.Max(0f, _damage.waterLevel - msg.Amount);
-                RememberRepair("in water -" + msg.Amount.ToString("0.000"));
+                if (!_damage.sunk)
+                {
+                    _damage.waterLevel = Mathf.Max(0f, _damage.waterLevel - msg.Amount);
+                    RememberRepair("in water -" + msg.Amount.ToString("0.000"));
+                }
             }
             else if (msg.Action == DamageAction.RepairHull || msg.Action == DamageAction.RemoveOakum)
             {
@@ -177,9 +222,15 @@ namespace SailwindCoop.Sync
 
         private readonly ChangeStream _stream = new ChangeStream();
         private float _sentWater = float.NaN, _sentHull = float.NaN, _sentOakum = float.NaN, _sentIntake = float.NaN;
-        private bool _sentSunk, _resyncAsked;
+        private bool _sentSunk, _resyncAsked, _resyncOwed;
         /// <summary>Host: a client just bound this hull and has no state for it yet.</summary>
-        public void Resync(ushort boat) { var context = _fleet?.Get(boat); if (context != null) context._stream.Reset(); }
+        public void Resync(ushort boat)
+        {
+            var context = _fleet?.Get(boat);
+            if (context == null) return;
+            context._stream.Reset();
+            context._resyncOwed = true;
+        }
         /// <summary>Client: allow resync request to fire again after bubble/leader transitions.</summary>
         public void ResetClientResync()
         {
@@ -204,9 +255,16 @@ namespace SailwindCoop.Sync
         {
             if (_damage == null) return;
 
-            _refreshTimer += dt;
+            float timerDt = Runtime.CoopBehaviour.Instance?.Pause?.Settling == true ? Time.unscaledDeltaTime : dt;
+            _refreshTimer += timerDt;
             float interval = 1f / Mathf.Max(0.5f, SnapshotHz);
-            _sendTimer += dt;
+            _sendTimer += timerDt;
+            if (_resyncOwed)
+            {
+                _sendTimer = 0f;
+                BroadcastSnapshot(reliable: true, periodic: true);
+                return;
+            }
             if (_sendTimer < interval) return;
             _sendTimer = 0f;
 
@@ -236,7 +294,7 @@ namespace SailwindCoop.Sync
             if (_fleet != null) { _fleet.Get(msg.BoatIndex)?.ApplyOperationDamage(msg); return; }
             RefreshBoat(); if (_damage == null) return;
             if (msg.Action == DamageAction.AddOakum) _damage.oakum += msg.Amount;
-            if (msg.Action == DamageAction.BailWater) _damage.waterLevel = Mathf.Max(0f, _damage.waterLevel - msg.Amount);
+            if (msg.Action == DamageAction.BailWater && !_damage.sunk) _damage.waterLevel = Mathf.Max(0f, _damage.waterLevel - msg.Amount);
             if (msg.Action == DamageAction.RepairHull || msg.Action == DamageAction.RemoveOakum) ApplyModRepair(_damage, msg);
         }
 
@@ -260,11 +318,25 @@ namespace SailwindCoop.Sync
             var state = OperationState(_boatId);
             if (state == null) return;
             if (!periodic) _stream.Sent(reliable);
+            _resyncOwed = false;
             _sentWater = state.WaterLevel; _sentHull = state.HullDamage; _sentOakum = state.Oakum;
             _sentIntake = state.WaterIntakeChunk; _sentSunk = state.Sunk;
             _refreshTimer = 0f;
             SessionGateway.Send(_net, state, reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
         }
+
+        private static BoatDamage FindDamage(Transform boat)
+        {
+            for (Transform t = boat; t != null; t = t.parent)
+            {
+                var d = t.GetComponent<BoatDamage>();
+                if (d != null) return d;
+            }
+            return boat != null ? boat.GetComponentInChildren<BoatDamage>(true) : null;
+        }
+
+        private static Transform WaterScanRoot(Transform boat, BoatDamage damage)
+            => damage != null && (boat == null || boat.IsChildOf(damage.transform)) ? damage.transform : boat;
 
         private void RefreshBoat()
         {
@@ -278,17 +350,96 @@ namespace SailwindCoop.Sync
             {
                 _damage = null;
                 _pumps = System.Array.Empty<BilgePump>();
+                _waters = System.Array.Empty<BoatDamageWater>();
                 return;
             }
 
-            _damage = boat.GetComponent<BoatDamage>()
-                      ?? boat.GetComponentInParent<BoatDamage>()
-                      ?? boat.GetComponentInChildren<BoatDamage>(true);
+            _damage = FindDamage(boat);
             _pumps = boat.GetComponentsInChildren<BilgePump>(true);
+            Transform waterRoot = WaterScanRoot(boat, _damage);
+            _waters = waterRoot != null
+                ? waterRoot.GetComponentsInChildren<BoatDamageWater>(true)
+                : System.Array.Empty<BoatDamageWater>();
             _layoutHash = BoatLayout.Hash(boat, boat.GetComponentsInChildren<BoatDamage>(true), _pumps);
 
             Plugin.Logger.LogInfo("[BoatDamageSync] Boat changed: damage=" + (_damage != null) +
-                                  ", pumps=" + _pumps.Length + " ('" + boat.name + "')");
+                                  ", pumps=" + _pumps.Length + ", waters=" + _waters.Length + " ('" + boat.name + "')");
+        }
+
+        private void SyncClientWaterVisuals()
+        {
+            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId) || _damage == null || _waters.Length == 0 || !WaterRefsReady) return;
+            var boats = Runtime.CoopBehaviour.Instance?.Boats;
+            if (boats == null || (!boats.Drives(_damage.transform) && (_boundBoat == null || !boats.Drives(_boundBoat)))) return;
+
+            try
+            {
+                for (int i = 0; i < _waters.Length; i++)
+                {
+                    BoatDamageWater water = _waters[i];
+                    if (water == null) continue;
+                    if (water.damage != null && water.damage != _damage) continue;
+
+                    // Wait until BoatDamageWater.Start() assigns joint and caches anchor before touching transform.
+                    HingeJoint joint = WaterJointRef(water);
+                    if (joint == null) continue;
+                    Rigidbody body = WaterBodyRef(water);
+                    if (body == null || !body.isKinematic) continue;
+
+                    BoatDamage damage = water.damage != null ? water.damage : _damage;
+                    bool sunk = damage.sunk;
+                    float sunkTime = WaterSunkTimeRef(water);
+                    if (!sunk && sunkTime != 0f)
+                    {
+                        sunkTime = 0f;
+                        WaterSunkTimeRef(water) = 0f;
+                    }
+
+                    float num = BilgeWaterVisualMath.EffectiveLevel(damage.waterLevel, sunk, sunkTime);
+
+                    BilgeWaterVisualMath.ComputeLocalScale(
+                        num, WaterMinScaleRef(water), WaterMinScaleYRef(water),
+                        out float scaleX, out float scaleY, out float scaleZ);
+                    Transform waterTransform = water.transform;
+                    Vector3 targetScale = new Vector3(scaleX, scaleY, scaleZ);
+                    if ((waterTransform.localScale - targetScale).sqrMagnitude > 1e-10f)
+                        waterTransform.localScale = targetScale;
+
+                    Vector3 anchor = WaterAnchorRef(water);
+                    float connectedY = BilgeWaterVisualMath.ConnectedAnchorY(anchor.y, WaterHeightRangeRef(water), num);
+                    Vector3 connectedAnchor = new Vector3(anchor.x, connectedY, anchor.z);
+                    if ((joint.connectedAnchor - connectedAnchor).sqrMagnitude > 1e-10f)
+                        joint.connectedAnchor = connectedAnchor;
+
+                    Renderer renderer = WaterRendererRef(water);
+                    if (renderer != null)
+                    {
+                        bool wantEnabled = BilgeWaterVisualMath.IsRendererEnabled(num);
+                        if (renderer.enabled != wantEnabled) renderer.enabled = wantEnabled;
+                    }
+
+                    Rigidbody connectedBody = joint.connectedBody;
+                    Vector3 worldTarget = connectedBody != null
+                        ? connectedBody.transform.TransformPoint(connectedAnchor)
+                        : connectedAnchor;
+                    Vector3 waterWorldPos = waterTransform.position;
+                    Vector3 transformedJointAnchor = waterTransform.TransformPoint(joint.anchor);
+                    BilgeWaterVisualMath.AlignedWorldPosition(
+                        worldTarget.x, worldTarget.y, worldTarget.z,
+                        waterWorldPos.x, waterWorldPos.y, waterWorldPos.z,
+                        transformedJointAnchor.x, transformedJointAnchor.y, transformedJointAnchor.z,
+                        out float desiredWorldX, out float desiredWorldY, out float desiredWorldZ);
+                    Vector3 desiredWorldPos = new Vector3(desiredWorldX, desiredWorldY, desiredWorldZ);
+                    Transform parent = waterTransform.parent;
+                    Vector3 targetLocal = parent != null ? parent.InverseTransformPoint(desiredWorldPos) : desiredWorldPos;
+                    if ((targetLocal - waterTransform.localPosition).sqrMagnitude > 1e-8f)
+                        waterTransform.localPosition = targetLocal;
+                }
+            }
+            catch (System.Exception e)
+            {
+                Plugin.Logger?.ReportError("[BoatDamageSync] Client water visual sync failed", e, ref _waterVisualFailures);
+            }
         }
 
         private void RememberRepair(string text)
@@ -311,7 +462,10 @@ namespace SailwindCoop.Sync
             _stateGate.Clear();
             _revision = 0;
             _pumps = System.Array.Empty<BilgePump>();
+            _waters = System.Array.Empty<BoatDamageWater>();
             _sendTimer = 0f;
+            _resyncAsked = false;
+            _resyncOwed = false;
             _lastRepair = "—";
             _lastRepairTick = 0L;
         }
@@ -357,7 +511,7 @@ namespace SailwindCoop.Sync
 
         private struct ClientWater
         {
-            public bool Captured;
+            public bool Captured, Sunk;
             public float Water, Intake;
         }
 
@@ -371,7 +525,13 @@ namespace SailwindCoop.Sync
             try
             {
                 if (!ClientCopy(__instance)) return;
-                __state.Captured = true; __state.Water = __instance.waterLevel; __state.Intake = __instance.waterIntakeChunk;
+                __state.Captured = true;
+                __state.Water = __instance.waterLevel;
+                __state.Intake = __instance.waterIntakeChunk;
+                __state.Sunk = __instance.sunk;
+                __instance.waterIntakeChunk = 0f;
+                if (__state.Sunk && __instance.waterLevel < 1f) __instance.waterLevel = 1f;
+                else if (!__state.Sunk && __instance.waterLevel >= 1f) __instance.waterLevel = 0.9999f;
             }
             catch (System.Exception e) { WarnPatch("[BoatDamagePatches] PreClientUpdate: " + e.Message); }
         }
@@ -382,7 +542,9 @@ namespace SailwindCoop.Sync
             {
                 if (!__state.Captured || __instance == null) return;
                 // The game's own limits stay: a guest's pump on a dry hull takes the level below zero.
-                __instance.waterLevel = Mathf.Clamp01(__state.Water); __instance.waterIntakeChunk = __state.Intake;
+                __instance.waterLevel = Mathf.Clamp01(__state.Water);
+                __instance.waterIntakeChunk = __state.Intake;
+                __instance.sunk = __state.Sunk;
             }
             catch (System.Exception e) { WarnPatch("[BoatDamagePatches] PostClientUpdate: " + e.Message); }
         }

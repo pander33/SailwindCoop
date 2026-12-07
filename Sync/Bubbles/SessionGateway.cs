@@ -17,11 +17,17 @@ namespace SailwindCoop.Sync
         public static bool IsConnected(CoopNet net) =>
             (net != null && net.State == LinkState.Connected) || IsDedicatedPlaying;
 
+        public static bool IsAwaitingWorldSync(CoopNet net) =>
+            net != null && net.Role == Role.Client && CoopBehaviour.Instance?.ClientAwaitingWorldSync == true;
+
+        public static bool IsGameplayConnected(CoopNet net) =>
+            IsConnected(net) && !IsAwaitingWorldSync(net);
+
         public static bool IsP2PHost(CoopNet net) =>
             !IsDedicatedActive && net != null && net.Role == Role.Host && net.State == LinkState.Connected;
 
         public static bool IsP2PClientOrDedicated(CoopNet net) =>
-            IsDedicatedPlaying || (!IsDedicatedActive && net != null && net.Role == Role.Client && net.State == LinkState.Connected);
+            IsDedicatedPlaying || (!IsDedicatedActive && net != null && net.Role == Role.Client && net.State == LinkState.Connected && !IsAwaitingWorldSync(net));
 
         public static bool IsBubbleLeader(CoopNet net)
         {
@@ -34,7 +40,7 @@ namespace SailwindCoop.Sync
         {
             IAuthorityContext auth = CoopBehaviour.Instance?.Authority;
             if (auth != null && auth.HasBubbleAssignment) return IsConnected(net) && !auth.IsBubbleLeader;
-            return !IsDedicatedActive && net != null && net.Role == Role.Client;
+            return !IsDedicatedActive && net != null && net.Role == Role.Client && !IsAwaitingWorldSync(net);
         }
 
         public static bool SimulatesBoat(CoopNet net, ushort boatId)
@@ -50,7 +56,7 @@ namespace SailwindCoop.Sync
             IAuthorityContext auth = CoopBehaviour.Instance?.Authority;
             if (auth != null && auth.HasBubbleAssignment)
                 return IsConnected(net) && (boatId == BoatLocator.NoBoat ? !auth.IsBubbleLeader : auth.DrivesRemoteBoat(boatId));
-            return !IsDedicatedActive && net != null && net.Role == Role.Client;
+            return !IsDedicatedActive && net != null && net.Role == Role.Client && !IsAwaitingWorldSync(net);
         }
 
         public static uint LocalNetId(CoopNet net)

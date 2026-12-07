@@ -493,9 +493,10 @@ Domain notes:
   (pipe smoke/embers, wet drips, cold breath vapor, hot mug steam). `ItemCatchSync` opens a `0.28 s`
   empty-hand `PickUp` window (`Gameplay/CatchThrownItems`) to catch thrown `ShipItem`s mid-air and
   cancel knockdown. Modular NPC sailor customization (`Avatar/NpcAppearance.cs`, `NpcSkinLibrary.cs`,
-  `AvatarOutfitStore.cs`, `NpcPreviewStudio.cs`) defaults to `npc:auto` without `avatar.bundle`,
-  renders a live `Layer 30` 3D Character Studio, restyles avatars in place, and differentiates
-  colliding default/legacy NPC skins by `NetId` (see `AVATAR_PIPELINE.md`).
+  `AvatarOutfitStore.cs`, `NpcPreviewStudio.cs`) uses game-native Synty NPC skins exclusively
+  (`npc:auto` by default, migrating any legacy non-NPC selection), renders a live `Layer 30` 3D
+  Character Studio, restyles avatars in place, and differentiates colliding default/legacy NPC skins
+  by `NetId` (see `AVATAR_PIPELINE.md`).
 - **4-channel packet routing (Protocol 127):** `PeerExt.ChannelFor` / `ChannelForSend` splits
   traffic across 4 LiteNetLib channels (`Interactive = 0`, `Market = 1`, `BulkState = 2`,
   `FileTransfer = 3`, `512 KB` socket buffers, Steam `MtuOverride = 1150`) to eliminate HoL
@@ -632,7 +633,7 @@ Domain notes:
   controls); Opus load failures degrade only `PatchHealth` `"VoiceChat"`. Speaking receivers also drive
   local zero-wire avatar feedback (`Voice/VoiceAvatarVisuals.cs`, `AvatarBodyEffects`, `PlayerSync`):
   mouth sound-wave rings (`CoopVoiceWaves`), underwater mouth air bubbles (`CoopVoiceBubbles`), speech-driven
-  cold breath vapor, syllable head micro-nods (`NpcLocomotionDriver`, `AvatarPoseDriver`, primitive heads),
+  cold breath vapor, syllable head micro-nods (`NpcLocomotionDriver` and temporary primitive fallback heads),
   and free-hand cupping beside the mouth via `AvatarArmIk` while shouting.
 - **Patches:** every patch set is installed through `PatchHealth.Install`; a failed set disables
   only its feature. Only `Input origin` is mandatory. Patch bodies are wrapped by `PatchGuard`, except
@@ -668,11 +669,11 @@ Domain notes:
 - **Embedded Bubble Host & menu controls (`EmbeddedHostController`, `Runtime/UI/CoopMenuUI*.cs`):**
   `EmbeddedHostController` drives an in-process `EmbeddedWorldServer` from a player's loaded save (`Host Bubble World (Multi-Ship)`) for multi-archipelago sailing without the 1 km cap, and `Sync World to Save` flushes `WorldDatabase` back to local game save storage. The F8 menu also provides **Dedicated** (direct `IP:port` dedicated join), automatic Steam **`dedicated server`** friend entries, and **Export World Pack** (`WorldPackExporter` -> `BepInEx/WorldServerPack`).
 - **Verification tooling:**
-  `Tools/WorldServerSmoke/WorldServerSmoke.csproj` tests zero-Unity assembly hygiene, secp256k1 identity/banlist, WAL crash-tail recovery, checkpoint fallback, 900/1350 m clustering, 1500 ms handover failover, 50-thread economy contention, live UDP 3-client isolation, template cache bypass, security gates, gameplay parity, FarBoat/Dice/reconnect hardening, compat sidecars/pinning/LAN beacon, and Cycle 1 hardening/unicast/failover (`20` tests). `Tools/RuntimeSmoke` includes Cecil and unit checks across bootstrap synthesis, bubble tick ordering, `FarBoatRenderer`, `MooringSync`, `ItemSync`, `CoopBehaviour`, `DedicatedModCapabilities`, `ModCapabilityMap`, `HostBookmarks` `v2`, `HasValidWorldCheckpoint`, and `SessionGateway` guards (`264` tests total). `Server/SailwindCoop.Server.csproj --smoke-boot` verifies headless UDP startup, tick loop, and clean `DrainAndSave()` shutdown.
+  `Tools/WorldServerSmoke/WorldServerSmoke.csproj` tests zero-Unity assembly hygiene, secp256k1 identity/banlist, WAL crash-tail recovery, checkpoint fallback, 900/1350 m clustering, 1500 ms handover failover, 50-thread economy contention, live UDP 3-client isolation, template cache bypass, security gates, gameplay parity, FarBoat/Dice/reconnect hardening, compat sidecars/pinning/LAN beacon, and Cycle 1 hardening/unicast/failover (`20` tests). `Tools/RuntimeSmoke` includes Cecil and unit checks across bootstrap synthesis, bubble tick ordering, `FarBoatRenderer`, `MooringSync`, `ItemSync`, `CoopBehaviour`, `DedicatedModCapabilities`, `ModCapabilityMap`, `HostBookmarks` `v2`, `HasValidWorldCheckpoint`, `SessionGateway` guards, and merged `main` stream-policy/bilge-water/fast-reconnect regressions (`272` tests total). `Server/SailwindCoop.Server.csproj --smoke-boot` verifies headless UDP startup, tick loop, and clean `DrainAndSave()` shutdown.
 
 **Verification.** Recorded baseline smoke checks of 2026-12-06 (0.13.0, Protocol 132): ProtocolSmoke 128/223/37444,
 RuntimeSmoke 248/248, CompatSmoke 53/53; both editions 0 errors / 0 warnings (`scan-strings.ps1`: 0). On
-`design/dedicated-multiplayer-modules`, the 4-block verification covers Full/Thunderstore/Server (`0` errors/`0` warnings, `scan-strings.ps1`: `0`), `ProtocolSmoke` (`153` message types, `248` round-trips, `40332` truncated packets, protocol `132`), `Tools/RuntimeSmoke` (`264` tests), `Tools/WorldServerSmoke` (`20` tests), and `Tools/CompatSmoke.ps1` (`53` tests); `.NET Framework`/`.NET 8` smoke checks
+`design/dedicated-multiplayer-modules`, the 4-block verification covers Full/Thunderstore/Server (`0` errors/`0` warnings, `scan-strings.ps1`: `0`), `ProtocolSmoke` (`153` message types, `248` round-trips, `40322` truncated packets, protocol `132`), `Tools/RuntimeSmoke` (`272` tests), `Tools/WorldServerSmoke` (`20` tests), and `Tools/CompatSmoke.ps1` (`53` tests); `.NET Framework`/`.NET 8` smoke checks
 do not replace in-game Unity Mono acceptance in `СОСТОЯНИЕ.md` §3/§6. Every game acceptance is recorded in
 `СОСТОЯНИЕ.md` §3, with the list of what has not been verified in game — check it before claiming
 a subsystem works.

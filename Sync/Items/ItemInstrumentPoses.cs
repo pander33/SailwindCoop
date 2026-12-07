@@ -171,7 +171,7 @@ namespace SailwindCoop.Sync
         }
         internal bool RemoteInstrument(ShipItem item)
         {
-            if (!SessionGateway.IsConnected(_net) || !HasInstrument(item) || LocalHand(item) || !_byItem.TryGetValue(item, out var entry)) return false;
+            if (!IsConnectedSession || !HasInstrument(item) || LocalHand(item) || !_byItem.TryGetValue(item, out var entry)) return false;
             return (SessionGateway.IsBubbleMember(_net) && _hostIds.Contains(entry.InstanceId)) ||
                 (SessionGateway.IsBubbleLeader(_net) && entry.HolderNetId != 0 && entry.HolderNetId != SessionGateway.LocalNetId(_net));
         }
@@ -180,7 +180,7 @@ namespace SailwindCoop.Sync
         internal bool SuppressInstrumentSimulation(ShipItem item)
         {
             bool remote = RemoteInstrument(item);
-            if (SessionGateway.IsConnected(_net) && HasInstrument(item) && _byItem.TryGetValue(item, out var entry))
+            if (IsConnectedSession && HasInstrument(item) && _byItem.TryGetValue(item, out var entry))
             {
                 var child = BindInstrument(entry);
                 if (child != null)
@@ -415,7 +415,7 @@ namespace SailwindCoop.Sync
         }
         internal void InstrumentFinal(ShipItem item)
         {
-            if (InteractionContext.Suppressed || !SessionGateway.IsConnected(_net) || !CoordSpace.Ready || !HasInstrument(item)) return;
+            if (InteractionContext.Suppressed || !IsConnectedSession || !CoordSpace.Ready || !HasInstrument(item)) return;
             if (!_byItem.TryGetValue(item, out var entry)) return;
             var child = BindInstrument(entry); if (child == null) return;
             if (SessionGateway.IsBubbleMember(_net) && !LocalHand(item)) return; // Drop uses its separate final hook below.
@@ -432,7 +432,7 @@ namespace SailwindCoop.Sync
         }
         internal void InstrumentDropped(ShipItem item)
         {
-            if (InteractionContext.Suppressed || !SessionGateway.IsConnected(_net) || !CoordSpace.Ready || !HasInstrument(item)) return;
+            if (InteractionContext.Suppressed || !IsConnectedSession || !CoordSpace.Ready || !HasInstrument(item)) return;
             if (!_byItem.TryGetValue(item, out var entry)) return;
             var child = BindInstrument(entry); if (child == null) return;
             SendInstrument(entry, child, true);
@@ -457,8 +457,9 @@ namespace SailwindCoop.Sync
                 if (!_byInstanceId.ContainsKey(id)) _waitingInstruments.Remove(id);
             }
             _expiredInstruments.Clear();
-            foreach (var entry in _items)
+            for (int i = 0; i < _instrumentEntries.Count; i++)
             {
+                var entry = _instrumentEntries[i];
                 var child = BindInstrument(entry); if (child == null) continue;
                 if (_waitingInstruments.TryGetValue(entry.InstanceId, out var waiting)) { ReceiveInstrument(entry, child, waiting); _waitingInstruments.Remove(entry.InstanceId); }
                 bool remote = RemoteInstrument(child.Item);

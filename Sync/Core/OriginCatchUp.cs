@@ -139,8 +139,9 @@ namespace SailwindCoop.Sync
 
         private static bool IsClient()
         {
-            var net = CoopBehaviour.Instance?.Net;
-            return net != null && net.State == LinkState.Connected && net.Role == Role.Client;
+            var coop = CoopBehaviour.Instance;
+            var net = coop?.Net;
+            return coop != null && coop.PlayingCoop && net != null && net.Role == Role.Client;
         }
 
         /// <summary>The session is over: its host's offset belongs to no later world.</summary>

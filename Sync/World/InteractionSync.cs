@@ -115,7 +115,7 @@ namespace SailwindCoop.Sync
             if (self == null || btn == null) return false;
             if (self._fleet != null)
                 foreach (var existing in self._fleet.Existing) if (existing._replaying) return false;
-            if (!SessionGateway.IsConnected(self._net)) return false;
+            if (!SessionGateway.IsGameplayConnected(self._net)) return false;
             var context = self._fleet != null ? self.ForButton(btn) : self;
             if (context != null ? SessionGateway.SimulatesBoat(self._net, context._boatId) : SessionGateway.IsP2PHost(self._net)) return false;
             // The real hatch awaits the host; the click postfix starts a visual preview.
@@ -140,7 +140,7 @@ namespace SailwindCoop.Sync
         {
             var self = Instance;
             if (self == null || btn == null) return false;
-            if (!SessionGateway.IsConnected(self._net) || !IsPushButton(btn)) return false;
+            if (!SessionGateway.IsGameplayConnected(self._net) || !IsPushButton(btn)) return false;
             if (!(self.HeldItem() is ShipItem item) || !ItemSync.IsCargo(item))
             {
                 if (ReferenceEquals(_lastBlockedPushBtn, btn)) _lastBlockedPushBtn = null;
@@ -253,7 +253,7 @@ namespace SailwindCoop.Sync
             if (InteractionContext.Suppressed) return;
             if (_fleet != null) { ForButton(btn)?.NotifyLocalInteract(btn, kind); return; }
             if (_replaying || !InteractionContext.HasInput) return;
-            if (!SessionGateway.IsConnected(_net)) return;
+            if (!SessionGateway.IsGameplayConnected(_net)) return;
             if (btn == null) return;
             if (InteractionPolicy.Classify(btn) != InteractPolicy.Shared) return;  // only SHARED is forwarded
             if (IsExcluded(btn, kind)) return;
@@ -520,7 +520,7 @@ namespace SailwindCoop.Sync
 
         internal void CapturePush(GoPointerButton button, Rigidbody body, Vector3 force, Vector3 point)
         {
-            if (!SessionGateway.IsConnected(_net) || !GameState.playing ||
+            if (!SessionGateway.IsGameplayConnected(_net) || !GameState.playing ||
                 GameState.currentlyLoading || InteractionContext.Suppressed || force.sqrMagnitude == 0f) return;
             InteractionSync context;
             ushort index;
@@ -550,7 +550,7 @@ namespace SailwindCoop.Sync
         /// nothing; it goes to the host like a dock push: the boat's own context, no button index.</summary>
         internal void CaptureBodyPush(Rigidbody body, Vector3 force, Vector3 point)
         {
-            if (_fleet == null || body == null || !SessionGateway.IsConnected(_net) ||
+            if (_fleet == null || body == null || !SessionGateway.IsGameplayConnected(_net) ||
                 !GameState.playing || GameState.currentlyLoading || InteractionContext.Suppressed || force.sqrMagnitude == 0f) return;
             foreach (var context in _fleet.Values)
             {

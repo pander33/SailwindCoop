@@ -19,7 +19,9 @@ namespace SailwindCoop.Sync
     internal static class ShipItemRegistry
     {
         private static readonly HashSet<ShipItem> _items = new HashSet<ShipItem>();
+        private static readonly HashSet<ShipItemStove> _stoves = new HashSet<ShipItemStove>();
         private static readonly Predicate<ShipItem> IsGone = item => item == null;
+        private static readonly Predicate<ShipItemStove> IsStoveGone = stove => stove == null;
         private static bool _seeded;
 
 #if DEBUG
@@ -33,7 +35,17 @@ namespace SailwindCoop.Sync
 
         internal static void Add(ShipItem item)
         {
-            if (item != null) _items.Add(item);
+            if (item == null) return;
+            _items.Add(item);
+            if (item is ShipItemStove stove) _stoves.Add(stove);
+        }
+
+        private static void EnsureSeeded()
+        {
+            if (_seeded) return;
+            // Items that woke before the hook was installed.
+            _seeded = true;
+            foreach (var item in UnityEngine.Object.FindObjectsOfType<ShipItem>()) Add(item);
         }
 
         /// <summary>Fills <paramref name="into"/> (cleared first) with the items on active objects.</summary>
@@ -45,18 +57,37 @@ namespace SailwindCoop.Sync
                 into.AddRange(UnityEngine.Object.FindObjectsOfType<ShipItem>());
                 return;
             }
-            if (!_seeded)
-            {
-                // Items that woke before the hook was installed.
-                _seeded = true;
-                foreach (var item in UnityEngine.Object.FindObjectsOfType<ShipItem>()) Add(item);
-            }
+            EnsureSeeded();
             _items.RemoveWhere(IsGone);
             foreach (var item in _items)
                 if (item.gameObject.activeInHierarchy) into.Add(item);
 #if DEBUG
             Verify(into);
 #endif
+        }
+
+        /// <summary>Fast check whether any lit stove is within <paramref name="maxDistSq"/> metres squared of <paramref name="pos"/>.</summary>
+        internal static bool AnyLitStoveNear(Vector3 pos, float maxDistSq)
+        {
+            if (!Ready)
+            {
+                foreach (var stove in UnityEngine.Object.FindObjectsOfType<ShipItemStove>())
+                {
+                    if (stove != null && stove.gameObject.activeInHierarchy && stove.GetHeat() > 0.01f &&
+                        (stove.transform.position - pos).sqrMagnitude <= maxDistSq)
+                        return true;
+                }
+                return false;
+            }
+            EnsureSeeded();
+            _stoves.RemoveWhere(IsStoveGone);
+            foreach (var stove in _stoves)
+            {
+                if (stove != null && stove.gameObject.activeInHierarchy && stove.GetHeat() > 0.01f &&
+                    (stove.transform.position - pos).sqrMagnitude <= maxDistSq)
+                    return true;
+            }
+            return false;
         }
 
         /// <summary>A new list of the items on active objects, for a one-off search at a player's action
@@ -81,7 +112,7 @@ namespace SailwindCoop.Sync
                 foreach (var item in found)
                     if (item != null && !mine.Remove(item))
                     {
-                        _items.Add(item);
+                        Add(item);
                         if (missing.Count < 5) missing.Add(item.name);
                     }
                 if (missing.Count == 0 && mine.Count == 0) return;

@@ -48,11 +48,16 @@ namespace SailwindCoop.Sync
                     return "the host's save uses item slot " + prefab.prefabIndex + " without a saveable prefab";
             }
 
+            return LiveWorldItemProblem(host, local);
+        }
+
+        internal static string LiveWorldItemProblem(JoinWorldManifest host, GameObject[] local)
+        {
             using (var hash = SHA256.Create())
             {
                 foreach (var prefab in host.Prefabs)
                 {
-                    if (prefab.Key >= local.Length || local[prefab.Key] == null) continue;
+                    if (prefab.Key < 0 || prefab.Key >= local.Length || local[prefab.Key] == null) continue;
                     string problem = host.ItemProblem(prefab.Key, Identify(local[prefab.Key], hash));
                     if (problem != null) return problem;
                 }

@@ -8,7 +8,12 @@ namespace SailwindCoop.Sync
     /// <summary>Each owned hull retains its own buffers and original physics, even off deck.</summary>
     internal sealed class BoatContexts<T> where T : class
     {
-        private sealed class Entry { public Transform Boat; public long Stamp; public T Context; }
+        private sealed class Entry { public Transform Boat; public long Stamp; public T Context; public float CreatedAt; public float NextStampAt; }
+        private const float WarmupDurationSec = 8f;
+        private const float WarmupStampIntervalSec = 2f;
+        private const float SteadyStampIntervalSec = 15f;
+        private static int _nextInstanceOrder;
+        private readonly int _instanceOrder = System.Threading.Interlocked.Increment(ref _nextInstanceOrder);
         private static readonly List<T> Empty = new List<T>(0);
         private readonly Dictionary<ushort, Entry> _entries = new Dictionary<ushort, Entry>();
         private readonly HashSet<ushort> _alive = new HashSet<ushort>();
@@ -20,6 +25,10 @@ namespace SailwindCoop.Sync
         private List<T> _existing = Empty;
         private bool _hadSuspended;
         private float _nextScan;
+        private int _lastSetEpoch = -1;
+
+        private float StaggerOffset(ushort id)
+            => ((_instanceOrder % 5) * 0.37f) + ((id % 3) * 0.23f);
 
         public BoatContexts(Func<Transform, ushort, T> create, Action<T> clear, Func<Transform, long> stamp)
         { _create = create; _clear = clear; _stamp = stamp; }
@@ -64,28 +73,54 @@ namespace SailwindCoop.Sync
         public void Refresh()
         {
             if (!GameState.playing || GameState.currentlyLoading) return;
-            if (Time.unscaledTime < _nextScan) return;
-            _nextScan = Time.unscaledTime + BoatLocator.CacheSeconds;
+            float now = Time.unscaledTime;
+            if (now < _nextScan) return;
+            _nextScan = now + BoatLocator.CacheSeconds;
             _alive.Clear();
             _gone.Clear();
             bool changed = false;
             try
             {
-                foreach (Transform boat in BoatLocator.FindBoats())
+                var boats = BoatLocator.FindBoats();
+                int epoch = BoatLocator.SetEpoch;
+                bool epochChanged = epoch != _lastSetEpoch;
+                _lastSetEpoch = epoch;
+                foreach (Transform boat in boats)
                 {
                     ushort id = BoatLocator.IndexOf(boat);
                     if (boat == null || id == BoatLocator.NoBoat) continue;
                     _alive.Add(id);
-                    if (ShipyardSync.Suspended(id)) continue;
-                    long stamp = _stamp(boat);
+                    if (ShipyardSync.Suspended(id))
+                    {
+                        if (_entries.TryGetValue(id, out var suspended))
+                            suspended.NextStampAt = 0f;
+                        continue;
+                    }
                     if (_entries.TryGetValue(id, out var old))
                     {
-                        if (old.Boat == boat && old.Stamp == stamp) continue;
+                        if (old.Boat == boat && !epochChanged && now < old.NextStampAt) continue;
+                        long existingStamp = _stamp(boat);
+                        if (old.Boat == boat && old.Stamp == existingStamp)
+                        {
+                            float interval = (now - old.CreatedAt < WarmupDurationSec)
+                                ? WarmupStampIntervalSec
+                                : SteadyStampIntervalSec;
+                            old.NextStampAt = now + interval + StaggerOffset(id);
+                            continue;
+                        }
                         _entries.Remove(id);
                         changed = true;
                         _clear(old.Context);
                     }
-                    _entries.Add(id, new Entry { Boat = boat, Stamp = stamp, Context = _create(boat, id) });
+                    long stamp = _stamp(boat);
+                    _entries.Add(id, new Entry
+                    {
+                        Boat = boat,
+                        Stamp = stamp,
+                        Context = _create(boat, id),
+                        CreatedAt = now,
+                        NextStampAt = now + WarmupStampIntervalSec + StaggerOffset(id),
+                    });
                     changed = true;
                 }
                 foreach (var kv in _entries)
@@ -164,6 +199,7 @@ namespace SailwindCoop.Sync
             _values = Empty;
             _hadSuspended = false;
             _nextScan = 0f;
+            _lastSetEpoch = -1;
         }
 
         public void Invalidate(ushort id)

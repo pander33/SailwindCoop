@@ -110,12 +110,31 @@ namespace SailwindCoop.Sync
         }
         private static readonly HarmonyLib.AccessTools.FieldRef<StoveFuel, bool> FuelLitRef = InitItemFieldRef<StoveFuel, bool>("lit");
         private static readonly HarmonyLib.AccessTools.FieldRef<StoveFuel, StoveFuelTrigger> FuelTriggerRef = InitItemFieldRef<StoveFuel, StoveFuelTrigger>("fuelTrigger");
+        private static readonly HarmonyLib.AccessTools.FieldRef<CookableFood, float> CookHeatRef = InitItemFieldRef<CookableFood, float>("currentHeat");
+        private static readonly HarmonyLib.AccessTools.FieldRef<ShipItemStove, float> StoveHeatRef = InitItemFieldRef<ShipItemStove, float>("currentHeat");
         private static readonly HarmonyLib.AccessTools.FieldRef<ShipItemPipe, float> PipeHeatRef = InitItemFieldRef<ShipItemPipe, float>("currentHeat");
         private static readonly HarmonyLib.AccessTools.FieldRef<CookableFoodKettle, ShipItemKettle> CookKettleRef = InitItemFieldRef<CookableFoodKettle, ShipItemKettle>("kettle");
         private static readonly HarmonyLib.AccessTools.FieldRef<ShipItemStove, StoveFuelTrigger> StoveFuelTriggerRef = InitItemFieldRef<ShipItemStove, StoveFuelTrigger>("fuelTrigger");
         private static readonly HarmonyLib.AccessTools.FieldRef<StoveFuelTrigger, int> TriggerCurrentFuelRef = InitItemFieldRef<StoveFuelTrigger, int>("currentFuel");
         private static readonly HarmonyLib.AccessTools.FieldRef<CookableFoodKettle, AudioSource> CookBoilAudioRef = InitItemFieldRef<CookableFoodKettle, AudioSource>("boilAudio");
         private static readonly HarmonyLib.AccessTools.FieldRef<Mug, float> MugHeatRef = InitItemFieldRef<Mug, float>("currentHeat");
+
+        internal static bool IsFuelLit(StoveFuel fuel)
+            => fuel != null && (FuelLitRef != null ? FuelLitRef(fuel) : Read<bool>(fuel, "lit"));
+
+        internal static void SetCookHeat(CookableFood cook, float heat)
+        {
+            if (cook == null) return;
+            if (CookHeatRef != null) CookHeatRef(cook) = heat;
+            else Set(cook, "currentHeat", heat);
+        }
+
+        internal static void SetStoveHeat(ShipItemStove stove, float heat)
+        {
+            if (stove == null) return;
+            if (StoveHeatRef != null) StoveHeatRef(stove) = heat;
+            else Set(stove, "currentHeat", heat);
+        }
 
         private static HarmonyLib.AccessTools.FieldRef<T, TField> InitItemFieldRef<T, TField>(string name)
         {
@@ -130,7 +149,8 @@ namespace SailwindCoop.Sync
             CaptureInto(item, state, item.GetComponent<FoodState>(), item.GetComponent<CookableFood>(), item.GetComponent<StoveFuel>());
             return state;
         }
-        internal static void CaptureInto(ShipItem item, ItemDetails state, FoodState food, CookableFood cook, StoveFuel fuel, Mug mug = null, bool mugResolved = false)
+        internal static void CaptureInto(ShipItem item, ItemDetails state, FoodState food, CookableFood cook, StoveFuel fuel,
+            Mug mug = null, bool mugResolved = false, int instanceId = 0, byte[] previousVittles = null)
         {
             state.Reset();
             if (food != null)
@@ -164,7 +184,7 @@ namespace SailwindCoop.Sync
             if (fuel != null)
             {
                 state.HasFuel = true;
-                state.FuelLit = FuelLitRef != null ? FuelLitRef(fuel) : Read<bool>(fuel, "lit");
+                state.FuelLit = IsFuelLit(fuel);
                 state.FuelInserted = fuel.inserted;
                 var trigger = FuelTriggerRef != null ? FuelTriggerRef(fuel) : Read<StoveFuelTrigger>(fuel, "fuelTrigger");
                 if (trigger != null) state.FuelStoveId = Id(trigger.GetComponentInParent<ShipItemStove>());
@@ -182,7 +202,7 @@ namespace SailwindCoop.Sync
             }
             CaptureInstruments(item, state);
             state.Hammock = HangingHammocksCompat.Capture(item);
-            state.Vittles = VittlesCompat.CaptureState(item);
+            state.Vittles = VittlesCompat.CaptureState(item, instanceId, previousVittles);
             state.OvenDoor = BetterStovesDoorCompat.Capture(item);
         }
         internal static void Apply(ShipItem item, ItemDetails state, StoveBindings? targets = null)
@@ -199,7 +219,7 @@ namespace SailwindCoop.Sync
             var cook = item.GetComponent<CookableFood>();
             if (state.HasCookable && cook != null)
             {
-                Set(cook, "currentHeat", state.CookHeat);
+                SetCookHeat(cook, state.CookHeat);
                 if (!ApplyCookBinding(item, cook, state.CookStoveId, state.CookSlot, targets)) Pending[item] = state;
                 // The base material updater assumes food-specific renderer fields exist.
                 if (cook.GetType() == typeof(CookableFood)) cook.UpdateMaterial();
@@ -215,7 +235,7 @@ namespace SailwindCoop.Sync
                 kettle.currentWater = state.Water; kettle.currentTeaAmount = state.TeaAmount;
                 kettle.currentCookedTeaAmount = state.CookedTeaAmount; kettle.currentTeaType = (LiquidType)state.TeaType;
             }
-            if (state.HasStove && item is ShipItemStove stove) Set(stove, "currentHeat", state.StoveHeat);
+            if (state.HasStove && item is ShipItemStove stove) SetStoveHeat(stove, state.StoveHeat);
             if (!ApplyFuelBinding(item, state, targets)) Pending[item] = state;
             if (state.HasPipe && item is ShipItemPipe pipe)
             {
@@ -289,10 +309,108 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal static void ApplyMugHeat(ShipItem item, float rawHeat)
+        /// <summary>
+        /// Host side of the world-owned item contract (drop and non-interactive holder reports):
+        /// overwrites only the fields owned by the host's world simulation on <paramref name="incoming"/>
+        /// straight from cached components without allocating a temporary <see cref="ItemDetails"/>,
+        /// and returns the authoritative <c>health</c> (preserving burning lamp/fuel health).
+        /// </summary>
+        internal static float PreserveWorldOwned(
+            ShipItem item,
+            ItemDetails incoming,
+            float incomingHealth,
+            FoodState food,
+            CookableFood cook,
+            StoveFuel fuel,
+            Mug mug,
+            bool mugResolved,
+            bool captureModPayloads = true,
+            int instanceId = 0)
         {
-            var mug = item != null ? item.GetComponent<Mug>() : null;
-            if (mug == null) return;
+            if (item == null || incoming == null) return incomingHealth;
+            if (captureModPayloads)
+            {
+                incoming.Vittles = VittlesCompat.CaptureState(item, instanceId, incoming.Vittles);
+                incoming.OvenDoor = BetterStovesDoorCompat.Capture(item);
+            }
+            if (incoming.HasFood && food != null)
+            {
+                incoming.Dried = food.dried;
+                incoming.Spoiled = food.spoiled;
+            }
+            if (incoming.HasCookable && cook != null)
+                incoming.CookHeat = cook.GetCurrentHeat();
+            if (incoming.HasStove && item is ShipItemStove stove)
+                incoming.StoveHeat = stove.GetHeat();
+            if (!mugResolved && mug == null) mug = item.GetComponent<Mug>();
+            if (incoming.HasMug && mug != null)
+                incoming.MugHeat = MugHeatRef != null ? MugHeatRef(mug) : Read<float>(mug, "currentHeat");
+            if (incoming.RecipeKind == 1 && item is ShipItemSoup soup)
+            {
+                incoming.SoupSpoiled = ItemDetails.ScaleSoupSpoiled(
+                    soup.currentSpoiled,
+                    soup.currentEnergy + soup.currentUncookedEnergy,
+                    incoming.Energy + incoming.UncookedEnergy);
+            }
+            if (item is ShipItemLight light && LightSync.IsOn(light)) return item.health;
+            if (IsFuelLit(fuel)) return item.health;
+            return incomingHealth;
+        }
+
+        /// <summary>
+        /// Client side of the world-owned item contract (echo of the local hand's own <c>SendHolderReport</c>):
+        /// applies only the host-world-owned fields onto the locally held item so fresher hand-owned scalars
+        /// (<c>Amount</c>, non-burning <c>Health</c>, liquid/tobacco levels) are not rolled back by one RTT.
+        /// </summary>
+        internal static void ApplyWorldOwned(
+            ShipItem item,
+            ItemDetails state,
+            float health,
+            bool lightOn,
+            FoodState food,
+            CookableFood cook,
+            StoveFuel fuel,
+            Mug mug,
+            bool mugResolved)
+        {
+            if (item == null || state == null) return;
+            if (food != null && state.HasFood)
+            {
+                bool foodChanged = !food.dried.Equals(state.Dried) || !food.spoiled.Equals(state.Spoiled);
+                food.dried = state.Dried;
+                food.spoiled = state.Spoiled;
+                if (foodChanged) FoodLookText?.Invoke(food, null);
+            }
+            if (cook != null && state.HasCookable)
+                SetCookHeat(cook, state.CookHeat);
+            if (state.HasStove && item is ShipItemStove stove)
+                SetStoveHeat(stove, state.StoveHeat);
+            if (state.HasMug)
+            {
+                if (!mugResolved && mug == null) mug = item.GetComponent<Mug>();
+                ApplyMugHeat(item, mug, state.MugHeat);
+            }
+            VittlesCompat.ApplyState(item, state.Vittles);
+            BetterStovesDoorCompat.Apply(item, state.OvenDoor);
+            if (item is ShipItemSoup soup && state.RecipeKind == 1)
+                soup.currentSpoiled = state.SoupSpoiled;
+            if (item is ShipItemLight light && LightSync.IsOn(light))
+            {
+                if (!lightOn && health <= 0f) LightSync.ApplyState(light, false, health);
+                else if (lightOn) light.health = health;
+            }
+            else if (fuel != null && state.HasFuel && state.FuelLit)
+            {
+                item.health = health;
+            }
+        }
+
+        internal static void ApplyMugHeat(ShipItem item, float rawHeat)
+            => ApplyMugHeat(item, item != null ? item.GetComponent<Mug>() : null, rawHeat);
+
+        internal static void ApplyMugHeat(ShipItem item, Mug mug, float rawHeat)
+        {
+            if (item == null || mug == null) return;
             float heat = (float.IsNaN(rawHeat) || float.IsInfinity(rawHeat) || item.health <= 0f)
                 ? 0f : Mathf.Clamp(rawHeat, 0f, 2f);
             mug.SetHeat(heat);

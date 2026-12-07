@@ -36,7 +36,7 @@ namespace SailwindCoop.Sync
             Instance = this;
         }
 
-        private bool Connected => SessionGateway.IsConnected(_net);
+        private bool Connected => SessionGateway.IsGameplayConnected(_net);
 
         public void Tick(float dt)
         {
@@ -80,7 +80,7 @@ namespace SailwindCoop.Sync
             else if (SessionGateway.IsFromServerOrHost(_net, fromPeer)) _targets[msg.Door] = msg.Open;
         }
 
-        /// <summary>Host: doors that differ from the closed state a freshly loaded world starts with.</summary>
+        /// <summary>Host: current open/closed state of every scanned door so fresh joins and fast reconnects converge.</summary>
         public void SendBaseline(NetPeer peer)
         {
             if (!SessionGateway.IsP2PHost(_net) || peer == null) return;
@@ -89,7 +89,7 @@ namespace SailwindCoop.Sync
             {
                 if (pair.Value == null) continue;
                 bool open = _targets.TryGetValue(pair.Key, out bool target) ? target : pair.Value.IsOpen();
-                if (open) peer.Send(new HouseDoorMsg { Door = pair.Key, Open = true }, DeliveryMethod.ReliableOrdered);
+                peer.Send(new HouseDoorMsg { Door = pair.Key, Open = open }, DeliveryMethod.ReliableOrdered);
             }
         }
 

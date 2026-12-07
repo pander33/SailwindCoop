@@ -12,10 +12,55 @@ namespace SailwindCoop.Sync
 {
     internal static partial class VittlesCompat
     {
+        private static readonly object BoxedTrue = true;
+
+        private abstract class IntStoreReader
+        {
+            internal abstract object Read(int id);
+
+            private sealed class ClassImpl<TValue> : IntStoreReader where TValue : class
+            {
+                private readonly Dictionary<int, TValue> _dict;
+                internal ClassImpl(Dictionary<int, TValue> dict) => _dict = dict;
+                internal override object Read(int id) => _dict.TryGetValue(id, out var value) ? value : null;
+            }
+
+            private sealed class ValueImpl<TValue> : IntStoreReader
+            {
+                private readonly Dictionary<int, TValue> _dict;
+                internal ValueImpl(Dictionary<int, TValue> dict) => _dict = dict;
+                internal override object Read(int id) => _dict.TryGetValue(id, out var value) ? (object)value : null;
+            }
+
+            private sealed class FallbackImpl : IntStoreReader
+            {
+                private readonly IDictionary _store;
+                internal FallbackImpl(IDictionary store) => _store = store;
+                internal override object Read(int id) => _store.Contains(id) ? _store[id] : null;
+            }
+
+            internal static IntStoreReader Create(object store, Type valueType)
+            {
+                if (store != null && valueType != null &&
+                    store.GetType().IsGenericType && store.GetType().GetGenericTypeDefinition() == typeof(Dictionary<,>))
+                {
+                    try
+                    {
+                        var implType = (valueType.IsValueType ? typeof(ValueImpl<>) : typeof(ClassImpl<>)).MakeGenericType(valueType);
+                        return (IntStoreReader)Activator.CreateInstance(
+                            implType, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null, new[] { store }, null);
+                    }
+                    catch { }
+                }
+                return store is IDictionary dict ? new FallbackImpl(dict) : null;
+            }
+        }
+
         private sealed class StateRecord
         {
             internal Type Component;
             internal IDictionary Store;
+            internal IntStoreReader StoreReader;
             internal HashSet<int> Flags;
             internal Type RecordType;
             internal FieldInfo[] Fields;
@@ -23,7 +68,8 @@ namespace SailwindCoop.Sync
             internal object Read(ShipItem item, int id)
             {
                 if (Component != null) return item.GetComponent(Component);
-                if (Flags != null) return Flags.Contains(id) ? (object)true : null;
+                if (Flags != null) return Flags.Contains(id) ? BoxedTrue : null;
+                if (StoreReader != null) return StoreReader.Read(id);
                 return Store.Contains(id) ? Store[id] : null;
             }
         }
@@ -50,8 +96,8 @@ namespace SailwindCoop.Sync
                 object value = field.GetValue(null);
                 if (value is HashSet<int> flags) return new StateRecord { Flags = flags };
                 var record = field.FieldType.GetGenericArguments()[1];
-                return new StateRecord { Store = (IDictionary)value, RecordType = record,
-                    Fields = fields.Select(key => Field(record, key)).ToArray() };
+                return new StateRecord { Store = (IDictionary)value, StoreReader = IntStoreReader.Create(value, record),
+                    RecordType = record, Fields = fields.Select(key => Field(record, key)).ToArray() };
             }
 
             _skillet = TypeOf("SkilletItem");
@@ -230,44 +276,88 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal static byte[] CaptureState(ShipItem item)
+        [ThreadStatic]
+        private static MemoryStream _captureStream;
+        [ThreadStatic]
+        private static BinaryWriter _captureWriter;
+
+        private static bool BytesEqual(byte[] buffer, byte[] other, int length)
         {
-            if (!Ready) return null;
-            var save = item.GetComponent<SaveablePrefab>();
-            if (save == null || save.instanceId == 0) return null;
+            if (other == null || other.Length != length) return false;
+            for (int i = 0; i < length; i++)
+                if (buffer[i] != other[i]) return false;
+            return true;
+        }
+
+        internal static byte[] CaptureState(ShipItem item, int instanceId = 0, byte[] previous = null)
+        {
+            if (!Ready || item == null) return null;
+            int id = instanceId != 0 ? instanceId : (item.GetComponent<SaveablePrefab>()?.instanceId ?? 0);
+            if (id == 0) return null;
             try
             {
                 int mask = 0;
-                MemoryStream stream = null;
-                try
+                MemoryStream stream = _captureStream;
+                BinaryWriter writer = _captureWriter;
+                if (stream != null)
                 {
-                    for (int i = 0; i < _records.Length; i++)
-                    {
-                        var record = _records[i];
-                        if (i == 0 && !(item is ShipItemSoup)) continue;
-                        if ((i == 1 || i == 2) && !(item is ShipItemBottle)) continue;
-                        object value = record.Read(item, save.instanceId);
-                        if (value == null) continue;
-                        if (i == 2 && (item.health <= 0f || item.amount != 16f)) continue;
-                        mask |= 1 << i;
-                        if (record.Flags != null) continue;
-                        if (stream == null) { stream = new MemoryStream(); stream.Position = sizeof(int); }
-                        using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true))
-                        {
-                            if (record.Fields.Length == 0) WriteValue(writer, value);
-                            else foreach (var field in record.Fields) WriteValue(writer, field.GetValue(value));
-                        }
-                    }
-                    if (mask == 0) return null;
-                    stream ??= new MemoryStream();
+                    stream.SetLength(0);
                     stream.Position = 0;
-                    using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true)) writer.Write(mask);
-                    if (stream.Length > ItemDetails.MaxVittlesData) throw new InvalidDataException("Vittles item exceeds the state limit.");
-                    return stream.ToArray();
                 }
-                finally { stream?.Dispose(); }
+                for (int i = 0; i < _records.Length; i++)
+                {
+                    var record = _records[i];
+                    if (i == 0 && !(item is ShipItemSoup)) continue;
+                    if ((i == 1 || i == 2) && !(item is ShipItemBottle)) continue;
+                    object value = record.Read(item, id);
+                    if (value == null) continue;
+                    if (i == 2 && (item.health <= 0f || item.amount != 16f)) continue;
+                    mask |= 1 << i;
+                    if (record.Flags != null) continue;
+                    if (stream == null)
+                    {
+                        _captureStream = stream = new MemoryStream(256);
+                        _captureWriter = writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+                    }
+                    if (stream.Length < sizeof(int))
+                    {
+                        stream.SetLength(sizeof(int));
+                        stream.Position = sizeof(int);
+                    }
+                    if (record.Fields.Length == 0) WriteValue(writer, value);
+                    else
+                    {
+                        for (int f = 0; f < record.Fields.Length; f++)
+                            WriteValue(writer, record.Fields[f].GetValue(value));
+                    }
+                }
+                if (mask == 0) return null;
+                if (stream == null)
+                {
+                    _captureStream = stream = new MemoryStream(64);
+                    _captureWriter = writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+                }
+                if (stream.Length < sizeof(int)) stream.SetLength(sizeof(int));
+                stream.Position = 0;
+                writer.Write(mask);
+                writer.Flush();
+                int length = checked((int)stream.Length);
+                if (length > ItemDetails.MaxVittlesData) throw new InvalidDataException("Vittles item exceeds the state limit.");
+                byte[] buffer = stream.GetBuffer();
+                if (previous != null && BytesEqual(buffer, previous, length)) return previous;
+                byte[] result = new byte[length];
+                Buffer.BlockCopy(buffer, 0, result, 0, length);
+                return result;
             }
             catch (Exception error) { Warn(error); return null; }
+            finally
+            {
+                if (_captureStream != null)
+                {
+                    _captureStream.SetLength(0);
+                    _captureStream.Position = 0;
+                }
+            }
         }
 
         internal static void ApplyState(ShipItem item, byte[] payload)

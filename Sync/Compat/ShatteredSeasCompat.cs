@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using BepInEx.Bootstrap;
 using HarmonyLib;
 using SailwindCoop.Runtime;
@@ -13,6 +14,8 @@ namespace SailwindCoop.Sync
     {
         private const int ShbaIndex = 160;
         private const int SloopIndex = 163;
+        private static readonly FieldInfo CachedItemsField =
+            AccessTools.Field(typeof(BoatLocalItems), "cachedItems");
 
         private sealed class LoadedBundle
         {
@@ -60,7 +63,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal static string WorldBoatProblem(JoinWorldManifest manifest, SaveContainer world, out bool waiting)
+        private static string RequiredBoatProblem(JoinWorldManifest manifest, out bool waiting)
         {
             waiting = false;
             foreach (var requirement in manifest.Boats)
@@ -79,7 +82,18 @@ namespace SailwindCoop.Sync
                     waiting = true;
                     return boat.Name + " is installed but its boat has not registered in the scene";
                 }
+                string hashProblem = ReadBundle(boat, out byte[] localHash);
+                if (hashProblem != null) return hashProblem;
+                if (!ModCatalog.Equal(requirement.Value.Hash, localHash))
+                    return "the " + boat.Name + " bundle differs from the host's bundle. Install the same package and restart";
             }
+            return null;
+        }
+
+        internal static string WorldBoatProblem(JoinWorldManifest manifest, SaveContainer world, out bool waiting)
+        {
+            string required = RequiredBoatProblem(manifest, out waiting);
+            if (required != null) return required;
 
             foreach (var boat in BoatPackages)
             {
@@ -89,13 +103,51 @@ namespace SailwindCoop.Sync
                      world.savedPrefabs?.Exists(item => item != null && item.itemParentObject == boat.SceneIndex) == true))
                     return "the save refers to boat scene index " + boat.SceneIndex + " (" + boat.Name +
                         "), but the host did not verify its registered package. Save the world again with the correct boat installed";
-                if (!manifest.Boats.TryGetValue(boat.SceneIndex, out var requirement)) continue;
-                string problem = ReadBundle(boat, out byte[] localHash);
-                if (problem != null) return problem;
-                if (!ModCatalog.Equal(requirement.Hash, localHash))
-                    return "the " + boat.Name + " bundle differs from the host's bundle. Install the same package and restart";
             }
             return null;
+        }
+
+        internal static string LiveWorldBoatProblem(JoinWorldManifest manifest, out bool localDivergence)
+        {
+            localDivergence = false;
+            string required = RequiredBoatProblem(manifest, out _);
+            if (required != null) return required;
+
+            var objects = SaveLoadManager.instance != null ? SaveLoadManager.instance.GetCurrentObjects() : null;
+            foreach (var boat in BoatPackages)
+            {
+                if (manifest.Boats.ContainsKey(boat.SceneIndex)) continue;
+                var so = objects != null && boat.SceneIndex >= 0 && boat.SceneIndex < objects.Length
+                    ? objects[boat.SceneIndex]
+                    : null;
+                if (so != null && Registered(boat) && LocalWorldUsesBoat(so))
+                {
+                    localDivergence = true;
+                    return "the local world uses boat scene index " + boat.SceneIndex + " (" + boat.Name +
+                        "), which the host did not verify";
+                }
+            }
+            return null;
+        }
+
+        private static bool LocalWorldUsesBoat(SaveableObject so)
+        {
+            if (so == null) return false;
+            if (so.extraSetting) return true;
+            if (GameState.currentBoat != null && GameState.currentBoat.IsChildOf(so.transform)) return true;
+            var prefabs = so.GetComponentsInChildren<SaveablePrefab>(true);
+            if (prefabs != null && prefabs.Length > 0) return true;
+            if (CachedItemsField != null)
+            {
+                foreach (var localItems in so.GetComponentsInChildren<BoatLocalItems>(true))
+                {
+                    if (localItems == null) continue;
+                    if (CachedItemsField.GetValue(localItems) is List<SavePrefabData> list &&
+                        list.Exists(item => item != null))
+                        return true;
+                }
+            }
+            return false;
         }
 
         private static bool Registered(BoatPackage boat)

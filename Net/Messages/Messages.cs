@@ -60,7 +60,7 @@ namespace SailwindCoop.Net
         MissionAccept = 72,    // client -> host : "accept THIS mission" (full spec — offers differ per machine)
         MissionAbandon = 73,   // client -> host : "abandon the mission in slot N"
         BoatPurchase = 74,     // both : a purchasable boat was bought — mark it purchased on the other peer
-        AvatarChange = 75,     // both : this player switched to a different avatar bundle mid-session
+        AvatarChange = 75,     // both : this player switched to a different NPC avatar appearance mid-session
 
         // --- save streaming (ReliableOrdered) — host streams its world save to a joining client ---
         SaveSnapshotBegin = 76, // host -> client : a save transfer is starting (total size, chunk count, game version)
@@ -252,7 +252,7 @@ namespace SailwindCoop.Net
         public string ModVersion = "";
         public string WorldId = "";      // host save identity; must match
         public string PlayerName = "";
-        public string SelectedAvatar = ""; // avatar bundle file name, e.g. "avatar1.bundle"
+        public string SelectedAvatar = ""; // NPC appearance key, e.g. "npc:auto|..." or "npc:custom|..."
         public string PlayerGuid = "";
         public string GameBuild = "";
 

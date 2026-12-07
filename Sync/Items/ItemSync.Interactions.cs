@@ -176,6 +176,7 @@ namespace SailwindCoop.Sync
             var state = BuildState(entry, _net.Clock.ServerTick);
             state.Requester = actor;
             state.RequestId = request.RequestId;
+            RecordHostSentPose(entry, state, clearDeferredFar: true);
             SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Remember("crate #" + entry.Index + "->" + request.CrateId + " " + status + " actor=" + actor);
         }
@@ -321,7 +322,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net)) return;
+            if (!IsClientSession) return;
             if (item == null) return;
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(item, out var e)) return;
@@ -339,7 +340,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (!SessionGateway.IsConnected(_net) || target == null) return;
+            if (!IsConnectedSession || target == null) return;
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(target, out var e)) return;
             bool isMember = SessionGateway.IsBubbleMember(_net);
@@ -354,7 +355,10 @@ namespace SailwindCoop.Sync
             }
             else
             {
-                SessionGateway.Send(_net, BuildState(e, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                if (target.nailed) e.WasActive = false;
+                var state = BuildState(e, tick);
+                RecordHostSentPose(e, state, clearDeferredFar: true);
+                SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("nail(host) #" + e.Index + "=" + target.nailed);
             }
         }
@@ -370,7 +374,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (!SessionGateway.IsConnected(_net) || rod == null) return;
+            if (!IsConnectedSession || rod == null) return;
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(rod, out var e)) return;
             bool isMember = SessionGateway.IsBubbleMember(_net);
@@ -392,7 +396,9 @@ namespace SailwindCoop.Sync
             }
             else
             {
-                SessionGateway.Send(_net, BuildState(e, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                var state = BuildState(e, tick);
+                RecordHostSentPose(e, state, clearDeferredFar: true);
+                SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("rod-hook(host) #" + e.Index + "=" + (attached ? 1 : 0));
             }
         }
@@ -406,7 +412,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (ApplyingCrate || !SessionGateway.IsConnected(_net) || item == null) return;
+            if (ApplyingCrate || !IsConnectedSession || item == null) return;
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(item, out var e)) return;
             bool isMember = SessionGateway.IsBubbleMember(_net);
@@ -420,7 +426,9 @@ namespace SailwindCoop.Sync
             else
             {
                 CancelCrateRequest(e.InstanceId);
-                SessionGateway.Send(_net, BuildState(e, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                var state = BuildState(e, tick);
+                RecordHostSentPose(e, state, clearDeferredFar: true);
+                SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("crate(host) #" + e.Index + "->" + CrateIdOf(item));
             }
         }
@@ -428,8 +436,21 @@ namespace SailwindCoop.Sync
         /// <summary>Client: forward an unseal so the host authors the crate's contents (host-only creation).</summary>
         public bool ForwardUnseal(ShipItemCrate crate)
         {
-            if (InteractionContext.Suppressed) return false;
-            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net) || crate == null) return false;
+            if (InteractionContext.Suppressed || crate == null) return false;
+            if (!SessionGateway.IsBubbleMember(_net))
+            {
+                if (!SessionGateway.IsDedicatedPlaying && _net.Role == Role.Client && !IsClientSession)
+                {
+                    Remember("hold unseal crate (awaiting world sync)");
+                    return true;
+                }
+                return false;
+            }
+            if (!IsClientSession)
+            {
+                Remember("hold unseal crate (awaiting world sync)");
+                return true;
+            }
             var sv = crate.GetComponent<SaveablePrefab>();
             if (sv == null || sv.instanceId <= 0) return false;
             if (!_hostIds.Contains(sv.instanceId))
@@ -469,7 +490,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (ApplyingCargo || !SessionGateway.IsConnected(_net) || item == null) return;
+            if (ApplyingCargo || !IsConnectedSession || item == null) return;
             if (e == null)
             {
                 RefreshItems(force: false);
@@ -499,7 +520,11 @@ namespace SailwindCoop.Sync
             if (isMember)
                 SessionGateway.Send(_net, BuildRequest(e, ItemAction.Cargo, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);
             else
-                SessionGateway.Send(_net, BuildState(e, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+            {
+                var state = BuildState(e, tick);
+                RecordHostSentPose(e, state, clearDeferredFar: true);
+                SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            }
             Remember("out cargo #" + e.Index + " port=" + port);
         }
 
@@ -519,7 +544,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (!SessionGateway.IsConnected(_net) || item == null) return;
+            if (!IsConnectedSession || item == null) return;
             int slot = PersonalInventorySlotOf(item);
 
             if (SessionGateway.IsBubbleLeader(_net))
@@ -576,6 +601,7 @@ namespace SailwindCoop.Sync
             if (id > 0 && prefab > 0 && _hostIds.Contains(id) && !_localClaimed.Contains(id))
             {
                 _hostIds.Remove(id);
+                _lastKnownSharedIds.Remove(id);
                 _localClaimed.Add(id);
                 SessionGateway.Send(_net, new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = id, PrefabIndex = prefab },
                                LiteNetLib.DeliveryMethod.ReliableOrdered);
@@ -590,7 +616,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net)) return;
+            if (!IsClientSession) return;
             if (item == null || item.held == null) return;
             // A crate's OnAltActivate only opens a LOCAL window (CrateSealUI / CrateInventory.OpenCrate) —
             // each player browses their own. Forwarding it would replay OnAltActivate on the host and pop
@@ -605,7 +631,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (!SessionGateway.IsConnected(_net) || broom == null) return;
+            if (!IsConnectedSession || broom == null) return;
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(broom, out var e)) return;
 
@@ -630,7 +656,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net)) return;
+            if (!IsClientSession) return;
             var item = heldItem as ShipItem;
             if (hook == null || item == null || item.GetComponent<HangableItem>() == null) return;
             RefreshItems(force: true);
@@ -659,7 +685,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net)) return;
+            if (!IsClientSession) return;
             if (item == null || item.held == null) return;
             NotifyItemStateChanged(item, reason);
         }
@@ -670,6 +696,7 @@ namespace SailwindCoop.Sync
             {
                 entry.HostMoving = true;
                 entry.HostMovingUntil = Time.time + 0.25f;
+                InvalidateLooseCache();
             }
         }
 
@@ -678,7 +705,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (!SessionGateway.IsConnected(_net)) return;
+            if (!IsConnectedSession) return;
             if (item == null) return;
             RefreshItems(force: false);
             if (!_byItem.TryGetValue(item, out var e)) return;
@@ -686,7 +713,9 @@ namespace SailwindCoop.Sync
             if (isMember && IsGuestOnlyPrefab(e.PrefabIndex)) return;
             if (SessionGateway.IsBubbleLeader(_net))
             {
-                SessionGateway.Send(_net, BuildState(e, _net.Clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                var state = BuildState(e, _net.Clock.ServerTick);
+                RecordHostSentPose(e, state, clearDeferredFar: true);
+                SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("state(host) #" + e.Index + " '" + item.name + "' " + reason);
                 return;
             }
@@ -714,7 +743,7 @@ namespace SailwindCoop.Sync
         {
             if (e == null || e.Item == null) return;
             // Treat the actor as the holder so subsequent state carries the right owner.
-            e.HolderNetId = actor;
+            SetHolder(e, actor);
             _localHeld[e.Item] = actor;
 
             string method = action == ItemAction.AltActivate ? "OnAltActivate" : "OnAltHeld";
@@ -871,7 +900,7 @@ namespace SailwindCoop.Sync
             if (CargoTradeCapture.Active) return;
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net) || item == null) return;
+            if (!IsClientSession || item == null) return;
             if (!CanAuthorSharedPrefab(PrefabIndexOf(item))) return;
             if (_pendingClientItems.Contains(item)) return;
             int currentId = InstanceIdOf(item);
@@ -991,7 +1020,7 @@ namespace SailwindCoop.Sync
             if (CargoTradeCapture.Active) return;
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net)) return;
+            if (!IsClientSession) return;
             if (prefabIndex <= 0) return;
             // Check the object first: its temporary id can even match an unrelated host item.
             bool durable = !ReferenceEquals(item, null) && CanSendTradeSales;

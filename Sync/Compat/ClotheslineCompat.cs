@@ -19,6 +19,7 @@ namespace SailwindCoop.Sync
         private static FieldInfo _sendKind, _sendA, _sendB, _sendItem, _sendAlong, _sendSide;
         private static MethodInfo _findLine, _tie, _untie, _hang, _unhang, _spread, _replaceAll;
         private static byte[] _lastState;
+        private static bool _lastWasEmpty;
         private static float _nextCapture;
         private static CoopLog.Repeat _faults;
 
@@ -79,6 +80,7 @@ namespace SailwindCoop.Sync
         internal static void Reset()
         {
             _lastState = null;
+            _lastWasEmpty = false;
             _nextCapture = 0f;
             _faults = default;
         }
@@ -175,13 +177,29 @@ namespace SailwindCoop.Sync
             _nextCapture = Time.unscaledTime + 0.25f;
             try
             {
-                var state = Capture();
-                byte[] encoded = Protocol.Write(state).CopyData();
-                if (_lastState != null && ModCatalog.Equal(_lastState, encoded)) return;
-                _lastState = encoded;
+                var native = (IList)_all.GetValue(null);
+                if (native == null || (native.Count == 0 && _lastWasEmpty)) return;
+                var state = Capture(native);
+                var writer = Protocol.WriteShared(state);
+                int len = writer.Length;
+                if (BytesEqual(_lastState, writer.Data, len))
+                {
+                    _lastWasEmpty = native.Count == 0;
+                    return;
+                }
+                _lastState = writer.CopyData();
+                _lastWasEmpty = native.Count == 0;
                 SessionGateway.SendMod(Net, state, ModFeatures.Clothesline, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception error) { Warn(error); }
+        }
+
+        private static bool BytesEqual(byte[] a, byte[] b, int length)
+        {
+            if (a == null || b == null || a.Length != length || b.Length < length) return false;
+            for (int i = 0; i < length; i++)
+                if (a[i] != b[i]) return false;
+            return true;
         }
 
         internal static void ResyncTo(NetPeer peer)
@@ -192,8 +210,12 @@ namespace SailwindCoop.Sync
         }
 
         private static ClotheslineStateMsg Capture()
+            => Capture((IList)_all.GetValue(null));
+
+        private static ClotheslineStateMsg Capture(IList native)
         {
-            var native = (IList)_all.GetValue(null);
+            if (native == null || native.Count == 0)
+                return new ClotheslineStateMsg { Lines = Array.Empty<ClotheslineStateMsg.Line>() };
             var result = new ClotheslineStateMsg { Lines = new ClotheslineStateMsg.Line[native.Count] };
             for (int i = 0; i < native.Count; i++)
             {
@@ -268,7 +290,7 @@ namespace SailwindCoop.Sync
             ResolveHostItem(id);
             if (!_byInstanceId.TryGetValue(id, out var entry) || entry.Item == null) return;
             ClearClientHeldPose(entry);
-            entry.HolderNetId = 0;
+            SetHolder(entry, 0);
             entry.InventorySlot = -1;
             _localHeld.Remove(entry.Item);
             entry.Item.held = null;
@@ -287,7 +309,7 @@ namespace SailwindCoop.Sync
             var sample = entry.HeldSample;
             var frame = sample?.Frame ?? (entry.Item.currentActualBoat != null ? CoordFrame.Boat : CoordFrame.World);
             ClearClientHeldPose(entry);
-            entry.HolderNetId = 0;
+            SetHolder(entry, 0);
             entry.InventorySlot = -1;
             _localHeld.Remove(entry.Item);
             entry.Item.held = null;

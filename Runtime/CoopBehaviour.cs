@@ -120,6 +120,17 @@ namespace SailwindCoop.Runtime
         private JoinTarget _retryJoinTarget;
         private float _transferFailedAt = -1f;
         private CoopLog.Repeat _joinFlowFailures;
+        private string _loadedHostWorldToken = "";
+        private System.Guid _hostLiveSessionGuid;
+        private JoinTarget _loadedHostTarget;
+        private double _sessionLostRealtime;
+        private bool _hasSessionLostRealtime;
+        private bool _fastReconnectInFlight;
+        private bool _fastReconnectFallbackPending;
+        private float _fastReconnectFallbackAt = -1f;
+        private JoinTarget _fastReconnectFallbackTarget;
+        private bool _fastReconnectFallbackAuto;
+        public bool FastReconnectFallbackPending => _fastReconnectFallbackPending;
         /// <summary>Where the join in question goes: the one awaiting confirmation, else the attempt in
         /// flight, else the running session, else the failed attempt.</summary>
         public string JoinDestination =>
@@ -140,6 +151,7 @@ namespace SailwindCoop.Runtime
         {
             get
             {
+                if (_fastReconnectFallbackPending) return "Switching to full world join";
                 if (_waitingForOwnSave || _leavingWorld) return "Saving your world and returning to the title screen";
                 if (Dedicated != null && Dedicated.IsActive)
                 {
@@ -186,7 +198,14 @@ namespace SailwindCoop.Runtime
         internal string BubbleHostSummary => EmbeddedHost != null ? EmbeddedHost.SummaryText : "";
         internal string LastDedicatedAdminReply => Dedicated != null ? (Dedicated.LastAdminCommandResult ?? "") : "";
         internal bool IsMultiplayerConnected => (Net != null && Net.State == LinkState.Connected) || IsDedicatedPlaying;
-        internal bool PlayingCoop => (Net?.State == LinkState.Connected || IsDedicatedPlaying) && GameState.playing && !GameState.currentlyLoading;
+        internal bool ClientAwaitingWorldSync =>
+            Net != null && Net.Role == Role.Client &&
+            (_fastReconnectInFlight || _fastReconnectFallbackPending ||
+             (GameState.playing && !_clientCoopWorldLoaded));
+        internal bool PlayingCoop =>
+            ((Net?.State == LinkState.Connected && !ClientAwaitingWorldSync) || IsDedicatedPlaying) &&
+            GameState.playing &&
+            !GameState.currentlyLoading;
         internal bool WorldGameplayPaused => PlayingCoop && (Pause?.Active == true || HostPause?.Frozen == true);
 
         public bool OverlayVisible
@@ -249,8 +268,12 @@ namespace SailwindCoop.Runtime
                 ModVersion = Plugin.Version,
                 GameBuild = Application.version,
                 PlayerName = Plugin.Cfg.PlayerName.Value,
-                // Stage 1 will replace this with the host's loaded save identity.
-                WorldIdProvider = () => "",
+                // Host always exposes an empty world id in ValidateHello; the guest uses Hello.WorldId
+                // exclusively when requesting a fast in-place reconnect against the live world token.
+                WorldIdProvider = () => _fastReconnectInFlight && Net != null && Net.Role == Role.Client
+                    ? (_loadedHostWorldToken ?? "")
+                    : "",
+                SuppressClientGameplaySend = () => ClientAwaitingWorldSync,
                 MaxClients = Plugin.Cfg.MaxClients.Value,
                 AnnounceOnLan = Plugin.Cfg.AnnounceOnLan.Value,
                 DisconnectTimeoutMs = Plugin.Cfg.DisconnectTimeoutMs.Value,
@@ -353,16 +376,28 @@ namespace SailwindCoop.Runtime
             // the guest is in that host's session only if the session outlived the load.
             SaveTransfer.OnSaveLoaded += current =>
             {
+                _loadedHostWorldToken = SaveTransfer.LastLoadedWorldToken ?? "";
+                _loadedHostTarget = _activeJoinTarget ?? _sessionJoinTarget ?? _loadedHostTarget;
                 _inHostWorldCopy = true;
                 _clientCoopWorldLoaded = current;
-                if (current) EconomyOverhaulCompat.OnGuestWorldLoaded(Net);
+                if (current)
+                {
+                    _hasSessionLostRealtime = false;
+                    EconomyOverhaulCompat.OnGuestWorldLoaded(Net);
+                }
+                else
+                {
+                    MarkHostWorldDisconnected();
+                }
             };
+            SaveTransfer.OnFastResumeCompleted = HandleFastResumeCompleted;
+            SaveTransfer.OnFastReconnectFallbackRequired = HandleFastReconnectFallbackRequired;
+            SaveTransfer.CanCompleteFastResume = () => _fastReconnectInFlight && _activeJoinTarget != null && CanFastReconnectTo(_activeJoinTarget);
             Mods = new ModSync(Net)
             {
-                // Stream the host's world to the client once it answered the mod check, so it loads
-                // into our world. The join-freeze is taken INSIDE that coroutine, after the save is on
-                // disk — freezing first would mean asking the game to save while its own clock is stopped.
-                HostProceed = (peer, netId) => StartCoroutine(StreamSaveToClient(peer, netId)),
+                // Stream the host's world (or issue an instant in-place resume token match) once the
+                // client answered the mod check.
+                HostProceed = (peer, netId) => HandleHostProceed(peer, netId),
                 ClientLeave = reason => DisconnectSession(reason),
                 NeedsAttention = () => { if (_menuUI != null) _menuUI.Visible = true; },
             };
@@ -526,7 +561,7 @@ namespace SailwindCoop.Runtime
             {
                 Plugin.Logger.LogInfo("[Coop] Client ready: " + s.PlayerName +
                                       ", avatar=" + (string.IsNullOrEmpty(s.SelectedAvatar) ? "(default)" : s.SelectedAvatar));
-                // Remember the bundle file this client wants; used when their first PlayerState arrives.
+                // Remember the NPC appearance key this client chose; used when their first PlayerState arrives.
                 Players.RegisterRemoteAvatarFile(s.PlayerNetId, s.SelectedAvatar);
                 s.Peer.Send(CaptureWorldPause(), LiteNetLib.DeliveryMethod.ReliableOrdered);
                 // The world transfer starts when the client answers the mod list (Mods.HostProceed).
@@ -534,9 +569,13 @@ namespace SailwindCoop.Runtime
             };
             Net.OnGameMessage += OnGameMessage;
             _notifications = new CoopNotifications();
-            Net.OnGameplayNotice += msg => _notifications.Add(msg, Net);
-            Net.OnGameplayNotice += msg => Sleep.OnNotice(msg);
-            Net.OnGameplayNotice += msg => OriginCatchUp.OnNotice(msg, Net);
+            Net.OnGameplayNotice += msg =>
+            {
+                if (ClientAwaitingWorldSync) return;
+                _notifications.Add(msg, Net);
+                Sleep.OnNotice(msg);
+                OriginCatchUp.OnNotice(msg, Net);
+            };
             Net.OnMemberGone += netId =>
             {
                 Players?.ForgetRemote(netId);
@@ -604,7 +643,7 @@ namespace SailwindCoop.Runtime
 
         private void FixedUpdate()
         {
-            if (!IsMultiplayerConnected) return;
+            if (!IsMultiplayerConnected || ClientAwaitingWorldSync) return;
             try { Interactions?.ApplyForces(Time.fixedDeltaTime); }
             catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Applying guest deck forces failed", e, ref _forceFailures); }
             try { ThrowingHooksCompat.HostFixedUpdate(); }
@@ -619,6 +658,7 @@ namespace SailwindCoop.Runtime
             while (true)
             {
                 yield return wait;
+                if (ClientAwaitingWorldSync) continue;
                 try { Boats?.AfterPhysicsStep(); }
                 catch (System.Exception e)
                 {
@@ -874,6 +914,7 @@ namespace SailwindCoop.Runtime
             bool dedicatedActive = Dedicated != null && Dedicated.IsActive;
             if (_clientCoopWorldLoaded && Net.State != LinkState.Connected && !dedicatedActive)
             {
+                MarkHostWorldDisconnected();
                 SaveClientProfileBeforeStop("connection lost");
                 _clientCoopWorldLoaded = false;
             }
@@ -939,6 +980,14 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
+            if (ClientAwaitingWorldSync)
+            {
+                SaveTransfer?.TickSend();
+                Mods?.Tick();
+                Pause?.Tick();
+                return;
+            }
+
             _dt = Time.timeScale == 0f ? 0f : Time.deltaTime;
             for (int i = 0; i < _steps.Length; i++)
             {
@@ -968,8 +1017,7 @@ namespace SailwindCoop.Runtime
         private bool EmoteWheelAllowed()
         {
             if (CoopKeybinds.SuppressGameplayInput) return false;
-            if (!IsMultiplayerConnected || Players == null) return false;
-            if (!GameState.playing || GameState.currentlyLoading || GameState.inBed != null) return false;
+            if (!PlayingCoop || Players == null || GameState.inBed != null) return false;
             if (_menuUI != null && _menuUI.Visible) return false;
             return _emoteWheel.IsOpen || !GameState.inCursorMenu;
         }

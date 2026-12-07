@@ -12,7 +12,7 @@ namespace SailwindCoop.Sync
         private float _nextTradeRetry;
         private bool _tradeProfileDirty;
 
-        private bool CanSendTradeSales => SessionGateway.IsBubbleMember(_net) && SessionGateway.IsConnected(_net) &&
+        private bool CanSendTradeSales => IsClientSession &&
             _tradeWorld != Guid.Empty && (BetterTradeBookCompat.Ready || (EconomyOverhaulCompat.TradeSalesOn &&
             (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0)));
 

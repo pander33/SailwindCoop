@@ -46,7 +46,7 @@ namespace SailwindCoop.Sync
             get
             {
                 var net = CoopBehaviour.Instance?.Net;
-                return SessionGateway.IsConnected(net);
+                return SessionGateway.IsGameplayConnected(net);
             }
         }
 

@@ -53,7 +53,7 @@ namespace SailwindCoop.Sync
         }
         internal void NotifyCarry(PickupableItem item, bool held)
         {
-            if (InteractionContext.Suppressed || !SessionGateway.IsConnected(_net) || !CoordSpace.Ready) return;
+            if (InteractionContext.Suppressed || !SessionGateway.IsGameplayConnected(_net) || !CoordSpace.Ready) return;
             if (_fleet != null)
             { foreach (var c in _fleet.Values) if (c.LocateCarry(item, out var unused)) { c.NotifyCarry(item, held); return; } return; }
             if (!LocateCarry(item, out var carry)) return;
@@ -151,7 +151,7 @@ namespace SailwindCoop.Sync
         }
         private void AskResync()
         {
-            if (_resyncAsked || !SessionGateway.IsConnected(_net) || !GameState.playing || GameState.currentlyLoading) return;
+            if (_resyncAsked || !SessionGateway.IsGameplayConnected(_net) || !GameState.playing || GameState.currentlyLoading) return;
             _resyncAsked = true;
             SessionGateway.Send(_net, new ResyncRequestMsg { BoatIndex = _boatId, Domain = ResyncDomain.Mooring }, DeliveryMethod.ReliableOrdered);
         }
@@ -308,14 +308,14 @@ namespace SailwindCoop.Sync
         internal bool SuppressCarryTrigger(PickupableBoatMooringRope rope)
         {
             if (_fleet != null) { foreach (var c in _fleet.Values) if (c.IndexOf(rope) >= 0) return c.SuppressCarryTrigger(rope); return false; }
-            return SessionGateway.DrivesRemoteBoat(_net, _boatId) && SessionGateway.IsConnected(_net) && IndexOf(rope) >= 0;
+            return SessionGateway.DrivesRemoteBoat(_net, _boatId) && SessionGateway.IsGameplayConnected(_net) && IndexOf(rope) >= 0;
         }
         /// <summary>Suppress vanilla <c>PickupableBoatMooringRope.OnTriggerEnter</c>: always on a client
         /// (host owns mooring) and on the host while a remote player carries or slaves the rope end (moving
         /// the proxy into a bollard near the remote hand must not silently re-moor it behind their back).</summary>
         internal bool SuppressDockTrigger(PickupableBoatMooringRope rope)
         {
-            if (!SessionGateway.IsConnected(_net) || rope == null) return false;
+            if (!SessionGateway.IsGameplayConnected(_net) || rope == null) return false;
             if (_fleet != null) { foreach (var c in _fleet.Values) if (c.IndexOf(rope) >= 0) return c.SuppressDockTrigger(rope); return false; }
             int idx = IndexOf(rope);
             if (idx < 0) return false;

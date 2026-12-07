@@ -127,9 +127,13 @@ namespace SailwindCoop.Runtime
 			var coop = CoopBehaviour.Instance;
 			if (pointer.type != GoPointer.PointerType.crosshairMouse) return false;
 			Hint = "";
-			if (coop != null && closeUp.Active) return HandleCloseUp(coop);
-			if (coop == null || !SessionGateway.IsConnected(coop.Net) ||
-				!GameState.playing || GameState.currentlyLoading || GameState.inBed || GameState.sleeping || GameState.inCursorMenu || BoatCamera.on ||
+			if (coop == null || !coop.PlayingCoop)
+			{
+				if (placing || closeUp.Active) Clear();
+				return false;
+			}
+			if (closeUp.Active) return HandleCloseUp(coop);
+			if (GameState.inBed || GameState.sleeping || GameState.inCursorMenu || BoatCamera.on ||
 				pointer.GetHeldItem() != null || Time.timeScale <= 0) return false;
 			if (!placing && sync.TableCount == 0) return false;
 			var camera = coop.Players.PickRenderCamera(); if (camera == null) return false;

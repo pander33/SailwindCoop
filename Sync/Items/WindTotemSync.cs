@@ -29,12 +29,15 @@ namespace SailwindCoop.Sync
         public bool Active => _active;
         public Vector3 LastWind => _lastWind;
 
+        private bool IsConnectedSession => SessionGateway.IsGameplayConnected(_net);
+        private bool IsClientSession => SessionGateway.IsBubbleMember(_net) && SessionGateway.IsGameplayConnected(_net);
+
         public WindTotemSync(CoopNet net) { _net = net; Instance = this; }
 
         public void Tick(float dt)
         {
             TickOrbs(dt);
-            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net))
+            if (!IsClientSession)
             {
                 _active = false;
                 return;
@@ -84,6 +87,9 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             ClearOrbs();
+            _windStream.Reset();
+            _haveSentWind = false;
+            _sentWind = Vector3.zero;
             _gp = null;
             _sendTimer = 0f;
             _active = false;

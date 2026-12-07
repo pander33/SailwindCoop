@@ -534,7 +534,8 @@ namespace SailwindCoop.Runtime
             _viewNetTransportStatus = _net.TransportStatus ?? "";
             _viewJoinDestination = _coop.JoinDestination ?? "";
 
-            bool busy = _viewLeavingWorld || _viewSavingBeforeJoin || _viewNetState == LinkState.Connecting || _viewNetState == LinkState.Handshaking ||
+            bool busy = _viewLeavingWorld || _viewSavingBeforeJoin || _coop.FastReconnectFallbackPending ||
+                        _viewNetState == LinkState.Connecting || _viewNetState == LinkState.Handshaking ||
                         (_net.Role == Role.Client && _viewNetState == LinkState.Connected && !_coop.ClientJoined) ||
                         (dedicatedActive && !dedicatedPlaying && !bubbleHosting);
             _mode = busy ? Mode.Connecting

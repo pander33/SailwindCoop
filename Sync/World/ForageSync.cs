@@ -31,6 +31,7 @@ namespace SailwindCoop.Sync
         private readonly CoopNet _net;
         /// <summary>Client: takes received in this session, by spot, until the next save load.</summary>
         private readonly Dictionary<int, float> _receivedTakes = new Dictionary<int, float>();
+        private readonly HashSet<int> _hostTakenSpots = new HashSet<int>();
 
         public ForageSync(CoopNet net)
         {
@@ -39,7 +40,7 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>A session is up: forage spots are kept in step.</summary>
-        internal bool Active => SessionGateway.IsConnected(_net);
+        internal bool Active => SessionGateway.IsGameplayConnected(_net);
         internal bool IsGuest => SessionGateway.IsP2PClientOrDedicated(_net);
 
         /// <summary>The local player took the item of a forage spot (called after the game's Update).</summary>
@@ -47,6 +48,7 @@ namespace SailwindCoop.Sync
         {
             if (!Active) return;
             if (!ForagePatches.TryGetCooldown(spawner, out float cooldown)) return;
+            if (SessionGateway.IsP2PHost(_net) || SessionGateway.IsBubbleLeader(_net)) _hostTakenSpots.Add(spawner);
             SessionGateway.Send(_net, new ForageTakenMsg { Spawner = spawner, Cooldown = cooldown },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             if (item != null) ItemSync.Instance?.NotifyClientAuthored(item);
@@ -58,6 +60,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                if (SessionGateway.IsBubbleLeader(_net)) _hostTakenSpots.Add(msg.Spawner);
                 if (SessionGateway.IsP2PHost(_net)) _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 if (IsGuest) _receivedTakes[msg.Spawner] = msg.Cooldown;
                 if (!ForagePatches.SetCooldown(msg.Spawner, msg.Cooldown))
@@ -87,9 +90,27 @@ namespace SailwindCoop.Sync
             _receivedTakes.Clear();
         }
 
+        public void SendBaseline(LiteNetLib.NetPeer peer)
+        {
+            if (_net.Role != Role.Host || peer == null || _hostTakenSpots.Count == 0) return;
+            var spots = new List<int>(_hostTakenSpots);
+            foreach (int spawner in spots)
+            {
+                // WorldItemSpawner writes cooldown=0.1f on untouched spots >300m away; only send genuine takes.
+                if (!ForagePatches.TryGetCooldown(spawner, out float cd) || (cd <= 0.25f && cd > -900f))
+                {
+                    _hostTakenSpots.Remove(spawner);
+                    continue;
+                }
+                peer.Send(new ForageTakenMsg { Spawner = spawner, Cooldown = cd },
+                          LiteNetLib.DeliveryMethod.ReliableOrdered);
+            }
+        }
+
         public void Clear()
         {
             _receivedTakes.Clear();
+            _hostTakenSpots.Clear();
             ForagePatches.ClearDeferred();
         }
 

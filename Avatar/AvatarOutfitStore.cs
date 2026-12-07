@@ -114,12 +114,17 @@ namespace SailwindCoop.Avatar
             }
         }
 
+        public static bool IsSaveableOutfitKey(string cleanKey)
+            => NpcAppearance.IsCustomKey(cleanKey) || NpcAppearance.IsLegacyNpcKey(cleanKey);
+
         public bool Upsert(string rawName, string key, out string cleanName)
         {
             cleanName = CleanName(rawName);
             if (cleanName.Length == 0) cleanName = NextName();
+            if (string.IsNullOrWhiteSpace(key) || key.Trim().Length > NpcAppearance.MaxAvatarKeyChars)
+                return false;
             string cleanKey = NpcAppearance.SanitizeSelection(key);
-            if (string.IsNullOrEmpty(cleanKey)) return false;
+            if (!IsSaveableOutfitKey(cleanKey)) return false;
 
             for (int i = 0; i < Outfits.Count; i++)
             {
@@ -206,8 +211,11 @@ namespace SailwindCoop.Avatar
 
             int tab = line.IndexOf('\t');
             string name = tab > 0 ? CleanName(line.Substring(0, tab)) : "";
-            string key = tab > 0 ? NpcAppearance.SanitizeSelection(line.Substring(tab + 1)) : "";
-            if (name.Length == 0 || !NpcAppearance.IsNpcKey(key))
+            string rawKey = tab > 0 ? line.Substring(tab + 1) : "";
+            string key = rawKey.Trim().Length <= NpcAppearance.MaxAvatarKeyChars
+                ? NpcAppearance.SanitizeSelection(rawKey)
+                : "";
+            if (name.Length == 0 || !IsSaveableOutfitKey(key))
             {
                 _keptLines.Add(line);
                 return;

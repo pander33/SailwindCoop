@@ -67,13 +67,14 @@ namespace ProtocolSmoke
             TestVoiceProtocol(failures);
             TestPooledDeserialization(failures);
             TestNetRegistry(failures);
+            TestSaveSnapshotFastResumeSentinel(failures);
             foreach (PlayerSoundKind kind in Enum.GetValues(typeof(PlayerSoundKind)))
                 CheckPopulatedMessage(new PlayerSoundMsg { ActorNetId = 3, Kind = kind, Flags = 1, Param = 42 },
                     failures, ref populated, ref truncated);
             CheckPopulatedMessage(new PauseRequestMsg { Paused = true }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new PauseStateMsg { Revision = 19, Reasons = WorldPauseReason.Manual | WorldPauseReason.Loading, HostTimeScale = 4f }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new EnvStateMsg { Tick = 12000, PauseRevision = 19, HostTimeScale = 4f, HasSun = true, InitialTimescale = 1.5f }, failures, ref populated, ref truncated);
-            CheckPopulatedMessage(new HelloMsg { ProtocolVersion = Protocol.Version, GameBuild = "0.41", PlayerGuid = Guid.NewGuid().ToString("N"), PlayerName = "Dice guest", SelectedAvatar = "avatar.bundle" }, failures, ref populated, ref truncated);
+            CheckPopulatedMessage(new HelloMsg { ProtocolVersion = Protocol.Version, GameBuild = "0.41", PlayerGuid = Guid.NewGuid().ToString("N"), PlayerName = "Dice guest", SelectedAvatar = "npc:auto" }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new DiceRequestMsg { Action = DiceAction.Place, TableId = 38, Epoch = 14, RequestId = 77, Revision = 90, TurnId = 2, BoatIndex = 511, Stake = 15, MatchId = Guid.NewGuid().ToString("N"), Mask = 5, Flag = true, X = 2.5f, Y = 1.3f, Z = -4, Yaw = 120 }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new DiceStateMsg { TableId = 38, Epoch = 14, Revision = 99, TurnId = 3, RollId = 4, ClockRevision = 7, OwnerNetId = 3, Stake = 25, StakeCurrency = 2, StakesAllowed = true, BoatIndex = 511, MatchId = Guid.NewGuid().ToString("N"), ClockEpoch = "clock", Phase = 4, ResumePhase = 3, Faces = new byte[] { 4, 4, 2 }, HeldMask = 3, RollHeldMask = 3, Running = true, AnchorTick = 1000, ElapsedMs = 700, PresentationAtMs = 500, Players = Enumerable.Range(0, 5).Select(i => new DicePlayerData { Identity = Guid.NewGuid().ToString("N"), Name = "Player " + i, NetId = (uint) i + 1, Connected = true, Ready = true, Scores = new[] { 14, 21, 30 }, Scored = new[] { true, true, true } }).ToArray() }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new DiceResultMsg { RequestId = 7, Revision = 90, Result = DiceResultKind.ResyncNeeded, Detail = "changed" }, failures, ref populated, ref truncated);
@@ -1120,6 +1121,39 @@ namespace ProtocolSmoke
                 cloned.BoatIndex != 1 || cloned.Lengths.Length != 2 || cloned.Lengths[1] != 0.75f || cp2.Lengths.Length != 1)
                 failures.Add("ControlStateMsg: pooled clone isolation failed");
 
+            // PlayerStateMsg: pooled scratch reuses same instance and clears optional Hand/Lie/Sit/Emote fields when unset
+            var ps1 = new PlayerStateMsg
+            {
+                NetId = 7, Tick = 8100, Frame = CoordFrame.Boat, BoatIndex = 3,
+                Pos = new UnityEngine.Vector3(1f, 2f, 3f),
+                Rot = new UnityEngine.Quaternion(0f, 0.38268f, 0f, 0.92388f),
+                HeadRot = new UnityEngine.Quaternion(0.1f, 0.2f, 0.3f, 0.927f),
+                Vel = new UnityEngine.Vector3(0.5f, 0f, -0.5f),
+                Crouch = true, HasLocalAnim = true, MoveSpeed = 3.2f, TurnRate = 45f,
+                Hands = (byte)(PlayerStateMsg.HandRight | PlayerStateMsg.HandLeft | PlayerStateMsg.Lying | PlayerStateMsg.Sitting),
+                SitFlags = PlayerStateMsg.SitLeanRail,
+                HandR = new UnityEngine.Vector3(0.2f, 0.3f, 0.4f),
+                HandL = new UnityEngine.Vector3(-0.2f, 0.1f, 0.5f),
+                LieHead = new UnityEngine.Vector3(1f, 1.5f, 2f),
+                LieDir = new UnityEngine.Vector3(0f, 0f, 1f),
+                Emote = 4, EmoteTick = 7950, Alcohol = 55,
+            };
+            var ps2 = new PlayerStateMsg
+            {
+                NetId = 8, Tick = 8250, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+                Pos = new UnityEngine.Vector3(-4f, 1f, 9f),
+                Rot = UnityEngine.Quaternion.identity, HeadRot = UnityEngine.Quaternion.identity,
+                Vel = UnityEngine.Vector3.zero, Hands = 0, SitFlags = 0, Emote = 0, EmoteTick = 0, Alcohol = 0,
+            };
+            var pp1 = RoundTripPooled(ps1) as PlayerStateMsg;
+            var pp2 = RoundTripPooled(ps2) as PlayerStateMsg;
+            if (!ReferenceEquals(pp1, pp2) || !Protocol.IsPooledScratch(pp2) || Protocol.IsPooledScratch(ps2) ||
+                pp2.NetId != 8 || pp2.Frame != CoordFrame.World || pp2.Crouch || pp2.HasLocalAnim ||
+                pp2.Hands != 0 || pp2.SitFlags != 0 || pp2.Emote != 0 || pp2.EmoteTick != 0 || pp2.Alcohol != 0 ||
+                pp2.HandR != UnityEngine.Vector3.zero || pp2.HandL != UnityEngine.Vector3.zero ||
+                pp2.LieHead != UnityEngine.Vector3.zero || pp2.LieDir != UnityEngine.Vector3.zero)
+                failures.Add("PlayerStateMsg: ReadBodyPooled reuse or optional field reset failed");
+
             // Reused outbound IBoatLayoutMessage instances must refresh Generation after BoatGenerationBook.Next when Generation is reset to 0
             ushort genBoat = 77;
             uint genBefore = BoatGenerationBook.Session.Get(genBoat);
@@ -1174,6 +1208,81 @@ namespace ProtocolSmoke
             if (reg.PlayerCount != 0 || reg.AllocateId() != 2)
                 failures.Add("NetRegistry: Clear did not reset entries and allocator");
         }
+
+        private static void TestSaveSnapshotFastResumeSentinel(List<string> failures)
+        {
+            ushort protocolVersion = Convert.ToUInt16(typeof(Protocol).GetField("Version").GetRawConstantValue());
+            if (protocolVersion != 132)
+                failures.Add("Protocol.Version changed from 132 to " + protocolVersion);
+
+            var fastResume = new SaveSnapshotBeginMsg
+            {
+                TotalBytes = 0,
+                ChunkCount = 0,
+                GameVersion = 41,
+                RawBytes = -1,
+                WorldCompatibility = new byte[] { 7, 8, 9, 10 },
+            };
+            var writer = Protocol.Write(fastResume);
+            var reader = new NetDataReader(writer.Data, 1, writer.Length);
+            var decoded = Protocol.ReadBody(MsgType.SaveSnapshotBegin, reader) as SaveSnapshotBeginMsg;
+            if (decoded == null || reader.AvailableBytes != 0)
+            {
+                failures.Add("SaveSnapshotBeginMsg fast-resume sentinel failed deserialization");
+                return;
+            }
+            if (decoded.TotalBytes != 0 || decoded.ChunkCount != 0 || decoded.GameVersion != 41 ||
+                decoded.RawBytes != -1 || !Equal(fastResume.WorldCompatibility, decoded.WorldCompatibility))
+                failures.Add("SaveSnapshotBeginMsg fast-resume sentinel round-trip field mismatch");
+
+            if (!IsFastResumeSentinel(decoded) || IsFastResumeRejectSentinel(decoded) || IsValidFullSaveHeader(decoded))
+                failures.Add("Fast-resume sentinel classification mismatch");
+
+            var fastReject = new SaveSnapshotBeginMsg
+            {
+                TotalBytes = 0,
+                ChunkCount = 0,
+                GameVersion = 41,
+                RawBytes = -2,
+                WorldCompatibility = Array.Empty<byte>(),
+            };
+            var rejectWriter = Protocol.Write(fastReject);
+            var rejectReader = new NetDataReader(rejectWriter.Data, 1, rejectWriter.Length);
+            var decodedReject = Protocol.ReadBody(MsgType.SaveSnapshotBegin, rejectReader) as SaveSnapshotBeginMsg;
+            if (decodedReject == null || rejectReader.AvailableBytes != 0)
+                failures.Add("SaveSnapshotBeginMsg fast-resume reject sentinel failed deserialization");
+            else if (decodedReject.TotalBytes != 0 || decodedReject.ChunkCount != 0 || decodedReject.GameVersion != 41 ||
+                     decodedReject.RawBytes != -2 || decodedReject.WorldCompatibility == null || decodedReject.WorldCompatibility.Length != 0)
+                failures.Add("SaveSnapshotBeginMsg fast-resume reject sentinel round-trip field mismatch");
+            else if (!IsFastResumeRejectSentinel(decodedReject) || IsFastResumeSentinel(decodedReject) || IsValidFullSaveHeader(decodedReject))
+                failures.Add("Fast-resume reject sentinel classification mismatch");
+
+            var fullSave = new SaveSnapshotBeginMsg { TotalBytes = 1024, ChunkCount = 1, GameVersion = 41, RawBytes = 2048, WorldCompatibility = new byte[] { 1 } };
+            if (IsFastResumeSentinel(fullSave) || IsFastResumeRejectSentinel(fullSave) || !IsValidFullSaveHeader(fullSave))
+                failures.Add("Full save header classification mismatch");
+
+            foreach (var bad in new[]
+            {
+                new SaveSnapshotBeginMsg { TotalBytes = 0, ChunkCount = 0, RawBytes = 0 },
+                new SaveSnapshotBeginMsg { TotalBytes = -1, ChunkCount = 0, RawBytes = -1 },
+                new SaveSnapshotBeginMsg { TotalBytes = 0, ChunkCount = 1, RawBytes = -1 },
+                new SaveSnapshotBeginMsg { TotalBytes = 0, ChunkCount = 1, RawBytes = -2 },
+                new SaveSnapshotBeginMsg { TotalBytes = 1024, ChunkCount = 0, RawBytes = 0 },
+            })
+            {
+                if (IsFastResumeSentinel(bad) || IsFastResumeRejectSentinel(bad) || IsValidFullSaveHeader(bad))
+                    failures.Add("Malformed SaveSnapshotBeginMsg accepted: total=" + bad.TotalBytes + " chunks=" + bad.ChunkCount + " raw=" + bad.RawBytes);
+            }
+        }
+
+        private static bool IsFastResumeSentinel(SaveSnapshotBeginMsg msg)
+            => msg != null && msg.TotalBytes == 0 && msg.ChunkCount == 0 && msg.RawBytes == -1;
+
+        private static bool IsFastResumeRejectSentinel(SaveSnapshotBeginMsg msg)
+            => msg != null && msg.TotalBytes == 0 && msg.ChunkCount == 0 && msg.RawBytes == -2;
+
+        private static bool IsValidFullSaveHeader(SaveSnapshotBeginMsg msg)
+            => msg != null && msg.TotalBytes > 0 && msg.RawBytes >= 0 && msg.ChunkCount > 0;
 
         private static void CheckPopulatedMessage(INetMessage msg, List<string> failures, ref int populated, ref int truncated)
         {

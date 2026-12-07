@@ -134,7 +134,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private bool Ready => SessionGateway.IsConnected(_net) && GameState.playing && !GameState.currentlyLoading;
+        private bool Ready => SessionGateway.IsGameplayConnected(_net) && GameState.playing && !GameState.currentlyLoading;
 
         private Hull ResolveHull(ushort id, Transform boat)
         {

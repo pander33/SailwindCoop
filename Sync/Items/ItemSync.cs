@@ -14,8 +14,9 @@ namespace SailwindCoop.Sync
     public sealed partial class ItemSync
     {
         public static ItemSync Instance { get; private set; }
-        internal bool IsClientSession => SessionGateway.IsBubbleMember(_net) && SessionGateway.IsConnected(_net);
-        internal bool IsHostSession => SessionGateway.IsBubbleLeader(_net) && SessionGateway.IsConnected(_net);
+        internal bool IsClientSession => SessionGateway.IsBubbleMember(_net) && SessionGateway.IsGameplayConnected(_net);
+        internal bool IsHostSession => SessionGateway.IsBubbleLeader(_net) && SessionGateway.IsGameplayConnected(_net);
+        internal bool IsConnectedSession => IsHostSession || IsClientSession;
 
         /// <summary>Host: the item is in another player's hand. Its boat membership then follows the
         /// frame of that player's poses (<see cref="ApplyWirePose"/>), not the game's embark trigger:
@@ -31,13 +32,15 @@ namespace SailwindCoop.Sync
             if (holderNetId == 0) return null;
             ShipItem best = null;
             long bestTick = long.MinValue;
-            foreach (var pair in _byItem)
+            for (int i = 0; i < _heldEntries.Count; i++)
             {
-                ItemEntry e = pair.Value;
-                ShipItem item = pair.Key;
+                ItemEntry e = _heldEntries[i];
+                ShipItem item = e.Item;
                 if (e.HolderNetId != holderNetId || e.InventorySlot >= 0 || item == null) continue;
                 if (!item.gameObject.activeInHierarchy || _destroyingItems.Contains(item) || _hiddenVisuals.ContainsKey(item)) continue;
-                if (InPersonalInventory(item) || CrateIdOf(item) != 0 || CargoPortOf(item) >= 0) continue;
+                ResolveComponents(e);
+                ReadInventoryAndCargo(item, out int personalSlot, out int cargoPort);
+                if (personalSlot >= 0 || cargoPort >= 0 || CrateIdOf(e) != 0) continue;
                 if (InStove(e) || IsHanging(item)) continue;
                 var irb = item.GetItemRigidbody();
                 if (irb != null && (irb.attached || irb.inStove || irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null))
@@ -78,7 +81,11 @@ namespace SailwindCoop.Sync
             /// host shows the item from <see cref="Net"/> (delayed like the holder's avatar), but
             /// what it sends on is this sample, or every client would get the delay twice.</summary>
             public ItemRequestMsg HeldSample;
-            public uint HolderNetId;
+            public uint HolderNetId { get; private set; }
+            public bool InHeldEntries;
+            public void AssignHolder(uint holderNetId) => HolderNetId = holderNetId;
+            public bool IsInstrument;
+            public bool InInstrumentEntries;
             public Vector3 LastPos;
             public long LastTick;
             public bool HaveLast;
@@ -91,6 +98,9 @@ namespace SailwindCoop.Sync
             public Vector3 HostSentPos;
             public Quaternion HostSentRot;
             public uint HostSentHolder;
+            public bool DeferredFarSync;
+            public float FarQuietSeconds;
+            public float LastUnreliableSendAt = -999f;
             public bool HostMoving;  // host: recently moving or dropped (watched by PlayerKnockdown)
             public float HostMovingUntil; // host: keeps knockdown watch alive across ThrowItemAfterDelay / release
             public int InventorySlot = -1;
@@ -117,11 +127,58 @@ namespace SailwindCoop.Sync
             public CookableFood Cook;
             public CrateInventory CrateInv;
             public Mug Mug;
+            public ShipItemLight Light;
             public bool ComponentsResolved;
+            public ushort NetBoatIndex = BoatLocator.NoBoat;
+            public Transform NetBoat;
+            public int NetBoatEpoch = -1;
+            private System.Func<Vector3, Vector3> _boatPosConverter;
+            private System.Func<Quaternion, Quaternion> _boatRotConverter;
+            public System.Func<Vector3, Vector3> BoatPosConverter
+                => _boatPosConverter ?? (_boatPosConverter = ConvertBoatPos);
+            public System.Func<Quaternion, Quaternion> BoatRotConverter
+                => _boatRotConverter ?? (_boatRotConverter = ConvertBoatRot);
+
+            private Transform ResolveNetBoat()
+            {
+                int epoch = BoatLocator.SetEpoch;
+                if (NetBoat != null && NetBoatEpoch == epoch) return NetBoat;
+                NetBoat = BoatLocator.FindByIndex(NetBoatIndex);
+                NetBoatEpoch = epoch;
+                return NetBoat;
+            }
+
+            private Vector3 ConvertBoatPos(Vector3 p)
+            {
+                Transform boat = ResolveNetBoat();
+                if (boat != null) return boat.TransformPoint(p);
+                return Item != null ? Item.transform.position : p;
+            }
+
+            private Quaternion ConvertBoatRot(Quaternion q)
+            {
+                Transform boat = ResolveNetBoat();
+                if (boat != null) return boat.rotation * q;
+                return Item != null ? Item.transform.rotation : q;
+            }
             public float LampFull;
             public bool LampResolved;
             public bool Cargo;
             public bool CargoResolved;
+            public Crest.SimpleFloatingObject Floater;
+            public bool FloaterResolved;
+            public Crest.SampleHeightHelper WaveProbe;
+            public bool ClientFloatChecked;
+            public byte ClientFloatProbeTries;
+            public bool ClientFloatingOnCrest;
+            public float ClientFloatOffsetY;
+            public float ClientFloatSmoothedDispY;
+            public float ClientFloatRealX;
+            public float ClientFloatRealZ;
+            public float ClientFloatLastStepTime;
+            public Quaternion ClientFloatBaseRot = Quaternion.identity;
+            public Quaternion ClientFloatTargetBaseRot = Quaternion.identity;
+            public Vector3 ClientFloatSmoothedUp = Vector3.up;
             public bool PuppetApplied;
             public bool PuppetSettled;
             public bool PuppetSettledWorld;
@@ -143,15 +200,15 @@ namespace SailwindCoop.Sync
         /// (<see cref="ItemDetails.TakeWorldOwned"/>).
         /// Returns the health to apply.
         /// </summary>
-        private static float KeepWorldOwned(ShipItem item, ItemDetails incoming, float health)
+        private static float KeepWorldOwned(ItemEntry e, ItemDetails incoming, float health, bool captureModPayloads = true)
         {
-            if (item == null || incoming == null) return health;
+            if (e?.Item == null || incoming == null) return health;
             try
             {
-                incoming.TakeWorldOwned(ItemComponents.Capture(item));
-                if (item is ShipItemLight light && LightSync.IsOn(light)) return item.health;
-                var fuel = item.GetComponent<StoveFuel>();
-                if (fuel != null && ItemComponents.Read<bool>(fuel, "lit")) return item.health;
+                ResolveComponents(e);
+                return ItemComponents.PreserveWorldOwned(
+                    e.Item, incoming, health, e.Food, e.Cook, e.Fuel, e.Mug,
+                    mugResolved: true, captureModPayloads: captureModPayloads, instanceId: e.InstanceId);
             }
             catch (Exception error) { Plugin.Logger.LogWarning("[ItemSync] KeepWorldOwned: " + error.Message); }
             return health;
@@ -160,21 +217,14 @@ namespace SailwindCoop.Sync
         /// <summary>Client, for the item in the local hand that this hand reports
         /// (<see cref="KeepWorldOwned"/> is the host's side): of a host state only the values of
         /// the host's world are taken; the rest is the hand's own and newer than any echo.</summary>
-        private static void ApplyWorldOwned(ShipItem item, ItemDetails state)
+        private static void ApplyWorldOwned(ItemEntry e, ItemStateMsg msg)
         {
-            if (item == null || state == null) return;
+            if (e?.Item == null || msg?.Details == null) return;
             try
             {
-                // The fields of ItemDetails.TakeWorldOwned, written to the game's components.
-                var food = item.GetComponent<FoodState>();
-                if (food != null && state.HasFood) { food.dried = state.Dried; food.spoiled = state.Spoiled; }
-                var cook = item.GetComponent<CookableFood>();
-                if (cook != null && state.HasCookable) ItemComponents.Set(cook, "currentHeat", state.CookHeat);
-                if (state.HasStove && item is ShipItemStove stove) ItemComponents.Set(stove, "currentHeat", state.StoveHeat);
-                if (state.HasMug) ItemComponents.ApplyMugHeat(item, state.MugHeat);
-                VittlesCompat.ApplyState(item, state.Vittles);
-                BetterStovesDoorCompat.Apply(item, state.OvenDoor);
-                if (item is ShipItemSoup soup && state.RecipeKind == 1) soup.currentSpoiled = state.SoupSpoiled;
+                ResolveComponents(e);
+                ItemComponents.ApplyWorldOwned(
+                    e.Item, msg.Details, msg.Health, msg.LightOn, e.Food, e.Cook, e.Fuel, e.Mug, mugResolved: true);
             }
             catch (Exception error) { Plugin.Logger.LogWarning("[ItemSync] ApplyWorldOwned: " + error.Message); }
         }
@@ -225,8 +275,55 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<int, int> _pendingMissionGoods = new Dictionary<int, int>();
         private readonly CoopNet _net;
         private readonly List<ItemEntry> _items = new List<ItemEntry>();
+        private readonly List<ItemEntry> _heldEntries = new List<ItemEntry>(16);
+        private readonly List<ItemEntry> _instrumentEntries = new List<ItemEntry>(8);
+        private readonly List<ShipItem> _looseFrameCache = new List<ShipItem>(16);
+        private int _looseCacheFrame = -1;
+        private Role _looseCacheRole = Role.None;
         private readonly Dictionary<ShipItem, ItemEntry> _byItem = new Dictionary<ShipItem, ItemEntry>();
         private readonly Dictionary<int, ItemEntry> _byInstanceId = new Dictionary<int, ItemEntry>();
+
+        private void InvalidateLooseCache() => _looseCacheFrame = -1;
+
+        private void SetHolder(ItemEntry e, uint holderNetId)
+        {
+            if (e == null) return;
+            if (e.HolderNetId != holderNetId) InvalidateLooseCache();
+            e.AssignHolder(holderNetId);
+            if (holderNetId != 0)
+            {
+                if (!e.InHeldEntries)
+                {
+                    e.InHeldEntries = true;
+                    _heldEntries.Add(e);
+                }
+            }
+            else if (e.InHeldEntries)
+            {
+                e.InHeldEntries = false;
+                RemoveHeldEntrySwapBack(e);
+            }
+        }
+
+        private void RemoveHeldEntrySwapBack(ItemEntry e)
+            => RemoveEntrySwapBack(_heldEntries, e);
+
+        private void RemoveInstrumentEntrySwapBack(ItemEntry e)
+            => RemoveEntrySwapBack(_instrumentEntries, e);
+
+        private static void RemoveEntrySwapBack(List<ItemEntry> list, ItemEntry e)
+        {
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(list[i], e))
+                {
+                    int last = list.Count - 1;
+                    list[i] = list[last];
+                    list.RemoveAt(last);
+                    break;
+                }
+            }
+        }
         internal ShipItem FindByInstanceId(int instanceId)
         {
             if (instanceId == 0) return null;
@@ -249,7 +346,12 @@ namespace SailwindCoop.Sync
         {
             if (!SessionGateway.IsBubbleLeader(_net) || instanceId == 0) return;
             if (_byInstanceId.TryGetValue(instanceId, out var entry) && entry.Item != null)
-                SessionGateway.Send(_net, BuildState(entry, _net.Clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+            {
+                var state = BuildState(entry, _net.Clock.ServerTick);
+                ZeroInactiveStateVelocity(entry, state);
+                RecordHostSentPose(entry, state, clearDeferredFar: true);
+                SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            }
         }
 
         internal bool IsRemoteHeld(ShipItem item)
@@ -268,6 +370,7 @@ namespace SailwindCoop.Sync
 
         public void OnBubbleAuthorityChanged(bool isLeader)
         {
+            InvalidateLooseCache();
             if (isLeader)
             {
                 _pendingStates.Clear();
@@ -354,11 +457,14 @@ namespace SailwindCoop.Sync
         // Only items the client has no match for are spawned. _hostIds = every id the host has named,
         // used both to mark items already claimed and to pick match candidates (id not in the set).
         private readonly HashSet<int> _hostIds = new HashSet<int>();
+        private readonly HashSet<int> _lastKnownSharedIds = new HashSet<int>();
         public const float MatchRadius = 0.5f;   // metres; items at rest match near-exactly
 
         private readonly ItemAuthoring<ShipItem> _pendingClientItems = new ItemAuthoring<ShipItem>();
         private readonly HashSet<ShipItem> _baselineItems = new HashSet<ShipItem>();
         private readonly ItemSaveIdentity _saveIdentity = new ItemSaveIdentity();
+        private readonly ItemSaveIdentity _lastLoadedSaveIdentity = new ItemSaveIdentity();
+        private bool _hasLoadedWorldBaseline;
         private readonly OperationLedger<List<int>> _authoredResults = new OperationLedger<List<int>>();
         private ShipItem _authoringItem;
         private ShipItem _consumingItem;
@@ -413,17 +519,36 @@ namespace SailwindCoop.Sync
         internal void CollectLoose(List<ShipItem> into)
         {
             into.Clear();
-            bool isClient = SessionGateway.IsBubbleMember(_net);
-            bool isHost = SessionGateway.IsBubbleLeader(_net);
+            int frame = Time.frameCount;
+            Role role = SessionGateway.IsBubbleLeader(_net)
+                ? Role.Host
+                : (SessionGateway.IsBubbleMember(_net) ? Role.Client : Role.None);
+            if (_looseCacheFrame == frame && _looseCacheRole == role)
+            {
+                for (int i = 0; i < _looseFrameCache.Count; i++)
+                {
+                    var cached = _looseFrameCache[i];
+                    if (cached != null && ReferenceEquals(cached.held, null) && cached.gameObject.activeInHierarchy)
+                        into.Add(cached);
+                }
+                return;
+            }
+
+            _looseFrameCache.Clear();
+            _looseCacheFrame = frame;
+            _looseCacheRole = role;
+            bool isClient = role == Role.Client;
+            bool isHost = role == Role.Host;
             float now = isHost ? Time.time : 0f;
             for (int i = 0; i < _items.Count; i++)
             {
                 var e = _items[i];
                 if (e.HolderNetId != 0 || e.InventorySlot >= 0) continue;
-                if (isClient && e.PuppetSettled) continue;
+                if (isClient && (e.PuppetSettled || e.ClientFloatingOnCrest)) continue;
                 if (isHost && !e.HostMoving && now >= e.HostMovingUntil) continue;
                 if (e.Item == null || !ReferenceEquals(e.Item.held, null)) continue;
                 if (!e.Item.gameObject.activeInHierarchy) continue;
+                _looseFrameCache.Add(e.Item);
                 into.Add(e.Item);
             }
         }
@@ -431,13 +556,230 @@ namespace SailwindCoop.Sync
         internal void SetSaveBaseline(IEnumerable<SavePrefabData> saved)
         {
             _saveIdentity.Clear();
+            _lastLoadedSaveIdentity.Clear();
+            _lastKnownSharedIds.Clear();
+            _hasLoadedWorldBaseline = true;
             if (saved == null) return;
             foreach (var data in saved)
                 if (data != null && !(data.itemParentObject <= 0 && data.inventorySlot >= 0 && data.inventorySlot < 100))
+                {
                     _saveIdentity.Add(data.instanceId, data.prefabIndex);
+                    _lastLoadedSaveIdentity.Add(data.instanceId, data.prefabIndex);
+                    if (data.instanceId > 0) _lastKnownSharedIds.Add(data.instanceId);
+                }
+        }
+
+        public void ResetLoadedWorldBaseline()
+        {
+            _lastLoadedSaveIdentity.Clear();
+            _lastKnownSharedIds.Clear();
+            _hasLoadedWorldBaseline = false;
+            _saveIdentity.Clear();
+        }
+
+        internal void RecordHostSharedId(int id)
+        {
+            if (id <= 0) return;
+            _hostIds.Add(id);
+            if (!_localClaimed.Contains(id) && !_tombstones.Contains(id))
+                _lastKnownSharedIds.Add(id);
+        }
+
+        private void PreserveHostIdsForOfflineRejoin()
+        {
+            foreach (int id in _hostIds)
+                if (id > 0 && !_localClaimed.Contains(id) && !_tombstones.Contains(id))
+                    _lastKnownSharedIds.Add(id);
+        }
+
+        public void PrepareInPlaceRejoin()
+        {
+            if (_net.Role != Role.Client) return;
+            ReleaseClientHandsAndControlsForRejoin();
+
+            PreserveHostIdsForOfflineRejoin();
+            _tombstones.Clear();
+            _hostIds.Clear();
+            _pendingSpawns.Clear();
+            _pendingSpawnScratch.Clear();
+            _nextPendingSpawnCheck = 0f;
+            _pendingStates.Clear();
+            _pendingStateBuffer.Clear();
+            _pendingStateCursor = 0;
+            _nextPendingStateRetry = 0f;
+            _spawnWait.Clear();
+            _pendingClientItems.Clear();
+            _localClaimed.Clear();
+            _pendingBeltWithdrawals.Clear();
+            _droppedBeforeBind.Clear();
+            _baselineItems.Clear();
+            _pendingHeldItem = null;
+            SharedPrefabSessionProblem = null;
+            _saveIdentity.Clear();
+            _baselineReady = false;
+
+            RefreshItems(force: true);
+            ReassignBeltIdsAndReconcileShared();
+
+            var beltIds = CollectPersonalBeltIds();
+            foreach (var pair in _lastLoadedSaveIdentity.Entries)
+            {
+                if (beltIds.Contains(pair.Key)) continue;
+                if (!_byInstanceId.TryGetValue(pair.Key, out var live) || live.Item == null || ItemComponents.SaveLoaded(live.Item))
+                    _saveIdentity.Add(pair.Key, pair.Value);
+            }
+            RecordCachedSaveIdentities(beltIds);
+
+            _hasLoadedWorldBaseline = true;
+            _baselineReady = true;
+            _baselineCount = _items.Count;
+            _baselineChangedAt = Time.unscaledTime - SettleSeconds;
+            SendReadyPing();
+            Plugin.Logger.LogInfo("[ItemSync] Prepared in-place rejoin (" + _items.Count + " live items, " +
+                                  _saveIdentity.Count + " baseline identities)");
+        }
+
+        private static readonly FieldInfo PointerThrowPowerField =
+            typeof(GoPointer).GetField("currentThrowPower", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static void ReleaseHeldFromPointer(GoPointer pointer, PickupableItem held)
+        {
+            if (pointer == null || held == null || pointer.GetHeldItem() != held) return;
+            try { PointerThrowPowerField?.SetValue(pointer, 0f); } catch { }
+            try { held.OnDrop(); }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] ReleaseHeldFromPointer OnDrop: " + e.Message); }
+            pointer.DropItem();
+        }
+
+        private void ReleaseClientHandsAndControlsForRejoin()
+        {
+            using (InteractionContext.Begin(InteractionSource.RemoteApply))
+            {
+                try
+                {
+                    var held = HeldItem();
+                    if (held != null && !(held is ShipItem si && InPersonalInventory(si)) && held.held != null)
+                        ReleaseHeldFromPointer(held.held, held);
+                }
+                catch (Exception e)
+                {
+                    Plugin.Logger.LogWarning("[ItemSync] PrepareInPlaceRejoin release hand: " + e.Message);
+                }
+
+                try
+                {
+                    foreach (var pointer in UnityEngine.Object.FindObjectsOfType<GoPointer>())
+                    {
+                        if (pointer == null) continue;
+                        var pHeld = pointer.GetHeldItem();
+                        if (pHeld != null && !(pHeld is ShipItem psi && InPersonalInventory(psi)) && pHeld.held != null)
+                            SailwindCoop.Runtime.PatchGuard.Run(() => ReleaseHeldFromPointer(pointer, pHeld),
+                                e => Plugin.Logger.LogWarning("[ItemSync] PrepareInPlaceRejoin release pointer hand: " + e.Message));
+
+                        foreach (string name in new[] { "clickedButton", "stickyClickedButton" })
+                        {
+                            var button = ItemComponents.Read<GoPointerButton>(pointer, name);
+                            if (button == null) continue;
+                            SailwindCoop.Runtime.PatchGuard.Run(() =>
+                            {
+                                button.OnUnactivate();
+                                button.OnUnactivate(pointer);
+                                button.Unclick();
+                                button.UnStickyClick();
+                                ItemComponents.Set(pointer, name, null);
+                            }, e => Plugin.Logger.LogWarning("[ItemSync] PrepareInPlaceRejoin release control: " + e.Message));
+                        }
+                    }
+                }
+                catch (Exception e)
+                {
+                    Plugin.Logger.LogWarning("[ItemSync] PrepareInPlaceRejoin scan pointers: " + e.Message);
+                }
+            }
+        }
+
+        private void ReassignBeltIdsAndReconcileShared()
+        {
+            var reserved = CachedLocalItemIds();
+            foreach (var pair in _lastLoadedSaveIdentity.Entries)
+                if (pair.Key > 0) reserved.Add(pair.Key);
+            foreach (var entry in _items)
+                if (entry != null && entry.InstanceId > 0) reserved.Add(entry.InstanceId);
+            foreach (int id in _lastKnownSharedIds)
+                if (id > 0) reserved.Add(id);
+
+            try
+            {
+                var slots = GPButtonInventorySlot.inventorySlots;
+                if (slots == null) return;
+
+                foreach (var slot in slots)
+                {
+                    var sv = slot?.currentItem != null ? slot.currentItem.GetComponent<SaveablePrefab>() : null;
+                    if (sv != null && sv.instanceId > 0) reserved.Add(sv.instanceId);
+                }
+
+                int maxId = 10000;
+                foreach (int id in reserved)
+                    if (id > maxId && id < int.MaxValue - 10000) maxId = id;
+                int nextBeltId = maxId + 1000;
+
+                foreach (var slot in slots)
+                {
+                    var item = slot != null ? slot.currentItem : null;
+                    if (item == null) continue;
+                    var sv = item.GetComponent<SaveablePrefab>();
+                    if (sv == null) continue;
+
+                    int oldId = sv.instanceId;
+                    int prefab = sv.prefabIndex;
+                    if (oldId > 0 && prefab > 0 && _lastKnownSharedIds.Remove(oldId))
+                    {
+                        _lastLoadedSaveIdentity.Remove(oldId);
+                        _localClaimed.Add(oldId);
+                        SessionGateway.Send(_net, new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = oldId, PrefabIndex = prefab },
+                                       LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    }
+
+                    while (nextBeltId <= 0 || nextBeltId >= int.MaxValue || reserved.Contains(nextBeltId) || _localClaimed.Contains(nextBeltId) ||
+                           (SaveablePrefab.existingInstanceIds != null && SaveablePrefab.existingInstanceIds.Contains(nextBeltId)))
+                    {
+                        nextBeltId = nextBeltId >= int.MaxValue - 1 ? 10000 : nextBeltId + 1;
+                    }
+                    int newId = nextBeltId++;
+                    reserved.Add(newId);
+                    sv.instanceId = newId;
+                    if (SaveablePrefab.existingInstanceIds != null)
+                    {
+                        if (oldId > 0 && !_byInstanceId.ContainsKey(oldId) && !AnyBeltSlotHasId(slots, oldId))
+                            SaveablePrefab.existingInstanceIds.Remove(oldId);
+                        if (!SaveablePrefab.existingInstanceIds.Contains(newId))
+                            SaveablePrefab.existingInstanceIds.Add(newId);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[ItemSync] ReassignBeltIdsAndReconcileShared: " + e.Message);
+            }
+        }
+
+        private static bool AnyBeltSlotHasId(GPButtonInventorySlot[] slots, int id)
+        {
+            if (slots == null || id <= 0) return false;
+            foreach (var slot in slots)
+            {
+                var sv = slot?.currentItem != null ? slot.currentItem.GetComponent<SaveablePrefab>() : null;
+                if (sv != null && sv.instanceId == id) return true;
+            }
+            return false;
         }
 
         private readonly List<SpawnObjectMsg> _pendingSpawnScratch = new List<SpawnObjectMsg>();
+        private readonly List<Vector3> _aoiPlayerPos = new List<Vector3>(12);
+        private readonly HashSet<ushort> _aoiOccupiedBoats = new HashSet<ushort>();
+        private static readonly RaycastHit[] _floatSupportHits = new RaycastHit[8];
+        private int _oceanDriftTick;
         private float _nextPendingSpawnCheck;
 
         public void Tick(float dt)
@@ -498,13 +840,14 @@ namespace SailwindCoop.Sync
             float interval = 1f / Mathf.Max(1f, HeldPoseHz);
             _sendTimer += dt;
             if (_sendTimer < interval) return;
+            float totalTimer = _sendTimer;
             _sendTimer %= interval;
+            float stepDt = Mathf.Min(totalTimer - _sendTimer, 0.2f);
 
-            const float HeldPosEpsSq = 1e-6f;       // 1 mm
-            const float HeldRotEpsDeg = 0.1f;
-            const float FreePosEpsSq = 2.5e-5f;     // 5 mm — suppresses PhysX stacked-cargo contact micro-jitter
-            const float FreeRotEpsDeg = 0.5f;
-
+            RefreshHostAoi();
+            int driftSlice = ++_oceanDriftTick;
+            float hostTime = Time.time;
+            float unscaledNow = Time.unscaledTime;
             long tick = _net.Clock.ServerTick;
             for (int i = 0; i < _items.Count; i++)
             {
@@ -512,55 +855,199 @@ namespace SailwindCoop.Sync
                 if (e.Item == null) continue;
                 ResolveComponents(e);
                 if (!HasStableIdentity(e.Item, e.Saveable)) continue;
+
                 bool hostHeld = LocalHand(e.Item);
-                bool freeCandidate = !hostHeld && e.HolderNetId == 0 && e.InventorySlot < 0 && IsMoving(e.Item);
-                bool activeMove = false;
-                if (hostHeld || freeCandidate)
+                uint remoteHolder = hostHeld ? 0u : e.HolderNetId;
+                bool inSlot = !hostHeld && e.InventorySlot >= 0;
+                if (!hostHeld && (remoteHolder != 0 || inSlot))
                 {
-                    PeekWirePose(e, e.Item, hostHeld, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot);
-                    uint holder = hostHeld ? SessionGateway.LocalNetId(_net) : 0u;
-                    float posEpsSq = hostHeld ? HeldPosEpsSq : FreePosEpsSq;
-                    float rotEpsDeg = hostHeld ? HeldRotEpsDeg : FreeRotEpsDeg;
-                    activeMove = !e.HasHostSentPose ||
-                        holder != e.HostSentHolder ||
-                        frame != e.HostSentFrame ||
-                        boatIndex != e.HostSentBoatIndex ||
-                        (pos - e.HostSentPos).sqrMagnitude > posEpsSq ||
-                        Quaternion.Angle(rot, e.HostSentRot) > rotEpsDeg;
+                    e.WasActive = false;
+                    e.DeferredFarSync = false;
+                    e.FarQuietSeconds = 0f;
+                    if (e.HostMoving) { e.HostMoving = false; InvalidateLooseCache(); }
+                    continue;
                 }
-                else if (!e.HasHostSentPose && e.HolderNetId == 0 && e.InventorySlot < 0)
+
+                Vector3 physVel = Vector3.zero;
+                bool floaterInWater = false;
+                bool isMoving = !hostHeld && SampleFreePhysics(e, out _, out physVel, out floaterInWater);
+                bool checkSlowOceanDrift = floaterInWater && e.Item.currentActualBoat == null && ((i + driftSlice) & 31) == 0;
+                if (!hostHeld && !isMoving && !checkSlowOceanDrift && !e.WasActive && !e.DeferredFarSync &&
+                    e.HasHostSentPose && e.HostSentHolder == 0)
                 {
-                    PeekWirePose(e, e.Item, false, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot);
-                    if (frame == CoordFrame.Boat || CoordSpace.Ready)
+                    if (e.HostMoving) { e.HostMoving = false; InvalidateLooseCache(); }
+                    continue;
+                }
+
+                if (e.DeferredFarSync)
+                    e.FarQuietSeconds = isMoving ? 0f : (e.FarQuietSeconds + stepDt);
+                else
+                    e.FarQuietSeconds = 0f;
+
+                PeekWirePose(e, e.Item, hostHeld, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot);
+                uint holder = hostHeld ? SessionGateway.LocalNetId(_net) : 0u;
+                bool inDropGrace = !hostHeld && hostTime < e.HostMovingUntil;
+                bool onOccupiedBoat = frame == CoordFrame.Boat && _aoiOccupiedBoats.Contains(boatIndex);
+                float nearestDistSq = hostHeld || onOccupiedBoat ? 0f : NearestAoiPlayerDistSq(e.Item.transform.position);
+
+                float posDeltaSq = 0f;
+                float horizDeltaSq = 0f;
+                float rotDeltaDeg = 0f;
+                if (e.HasHostSentPose)
+                {
+                    Vector3 delta = pos - e.HostSentPos;
+                    posDeltaSq = delta.sqrMagnitude;
+                    horizDeltaSq = delta.x * delta.x + delta.z * delta.z;
+                    rotDeltaDeg = Quaternion.Angle(rot, e.HostSentRot);
+                }
+
+                bool oceanFloating = ItemStreamPolicy.IsPlacidOceanFloat(
+                    hostHeld, remoteHolder, inSlot, inDropGrace,
+                    onWorldFrame: frame == CoordFrame.World && e.Item.currentActualBoat == null,
+                    floaterInWater: floaterInWater,
+                    hasHostSentPose: e.HasHostSentPose,
+                    sentWorldFrame: e.HostSentFrame == CoordFrame.World,
+                    sentHolder: e.HostSentHolder,
+                    velX: physVel.x, velY: physVel.y, velZ: physVel.z);
+
+                var action = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: hostHeld,
+                    remoteHolderNetId: remoteHolder,
+                    inInventorySlot: inSlot,
+                    isPhysicsMoving: isMoving,
+                    inDropGrace: inDropGrace,
+                    isOceanFloating: oceanFloating,
+                    hasHostSentPose: e.HasHostSentPose,
+                    wasActive: e.WasActive,
+                    deferredFarSync: e.DeferredFarSync,
+                    farQuietDurationSec: e.FarQuietSeconds,
+                    sinceLastUnreliableSec: unscaledNow - e.LastUnreliableSendAt,
+                    onOccupiedBoat: onOccupiedBoat,
+                    nearestPlayerDistSq: nearestDistSq,
+                    frame: (byte)frame,
+                    boatIndex: boatIndex,
+                    holder: holder,
+                    sentFrame: (byte)e.HostSentFrame,
+                    sentBoatIndex: e.HostSentBoatIndex,
+                    sentHolder: e.HostSentHolder,
+                    posDeltaSq: posDeltaSq,
+                    horizPosDeltaSq: horizDeltaSq,
+                    rotDeltaDeg: rotDeltaDeg,
+                    velSq: physVel.sqrMagnitude,
+                    out bool nextWasActive,
+                    out bool nextDeferredFar);
+
+                e.WasActive = nextWasActive;
+                e.DeferredFarSync = nextDeferredFar;
+                if (!nextDeferredFar) e.FarQuietSeconds = 0f;
+                bool nextHostMoving = hostHeld || action == HostItemStreamAction.SendUnreliable || nextWasActive;
+                if (e.HostMoving != nextHostMoving) { e.HostMoving = nextHostMoving; InvalidateLooseCache(); }
+
+                switch (action)
+                {
+                    case HostItemStreamAction.SeedRestingBaseline:
+                        SeedHostSentBaseline(e, frame, boatIndex, pos, rot);
+                        break;
+                    case HostItemStreamAction.DeferFar:
+                        if (!e.HasHostSentPose)
+                            SeedHostSentBaseline(e, frame, boatIndex, pos, rot);
+                        break;
+                    case HostItemStreamAction.SendUnreliable:
                     {
-                        e.HasHostSentPose = true;
-                        e.HostSentFrame = frame;
-                        e.HostSentBoatIndex = boatIndex;
-                        e.HostSentPos = pos;
-                        e.HostSentRot = rot;
-                        e.HostSentHolder = 0u;
+                        var state = BuildStateReusable(e, tick);
+                        RecordHostSentPose(e, state);
+                        e.LastUnreliableSendAt = unscaledNow;
+                        SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.Unreliable);
+                        break;
+                    }
+                    case HostItemStreamAction.SendOceanDriftCheckpoint:
+                    {
+                        var state = BuildStateReusable(e, tick);
+                        state.Vel = Vector3.zero;
+                        e.HaveLast = false;
+                        RecordHostSentPose(e, state, clearDeferredFar: true);
+                        e.LastUnreliableSendAt = unscaledNow;
+                        SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                        break;
+                    }
+                    case HostItemStreamAction.SendReliableSettle:
+                    {
+                        var state = BuildStateReusable(e, tick);
+                        state.Vel = Vector3.zero;
+                        e.HaveLast = false;
+                        RecordHostSentPose(e, state, clearDeferredFar: true);
+                        SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                        break;
                     }
                 }
-                e.HostMoving = hostHeld || activeMove;
-                if (activeMove)
-                {
-                    var state = BuildStateReusable(e, tick);
-                    RecordHostSentPose(e, state);
-                    SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.Unreliable);
-                    e.WasActive = true;
-                }
-                else if (!hostHeld && e.HolderNetId != 0)
-                {
-                    e.WasActive = false;
-                }
-                else if (e.WasActive)
-                {
-                    var state = BuildStateReusable(e, tick);
-                    RecordHostSentPose(e, state);
-                    SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);   // final resting pose
-                    e.WasActive = false;
-                }
             }
+        }
+
+        private static void SeedHostSentBaseline(ItemEntry e, CoordFrame frame, ushort boatIndex, Vector3 pos, Quaternion rot)
+        {
+            if (frame != CoordFrame.Boat && !CoordSpace.Ready) return;
+            e.HasHostSentPose = true;
+            e.HostSentFrame = frame;
+            e.HostSentBoatIndex = boatIndex;
+            e.HostSentPos = pos;
+            e.HostSentRot = rot;
+            e.HostSentHolder = 0u;
+        }
+
+        private void RefreshHostAoi()
+        {
+            _aoiPlayerPos.Clear();
+            _aoiOccupiedBoats.Clear();
+            var players = Runtime.CoopBehaviour.Instance?.Players;
+            if (players == null) return;
+            Transform local = players.LocalPlayer;
+            if (local != null) _aoiPlayerPos.Add(local.position);
+            players.CollectRemotePositions(_aoiPlayerPos);
+            players.CollectOccupiedBoats(_aoiOccupiedBoats);
+        }
+
+        private float NearestAoiPlayerDistSq(Vector3 itemWorldPos)
+        {
+            int count = _aoiPlayerPos.Count;
+            if (count == 0) return 0f;
+            float best = float.PositiveInfinity;
+            for (int i = 0; i < count; i++)
+            {
+                float dSq = (_aoiPlayerPos[i] - itemWorldPos).sqrMagnitude;
+                if (dSq < best) best = dSq;
+            }
+            return best;
+        }
+
+        private static bool SampleFreePhysics(ItemEntry e, out ItemRigidbody irb, out Vector3 vel, out bool floaterInWater)
+        {
+            irb = null;
+            vel = Vector3.zero;
+            floaterInWater = false;
+            var item = e?.Item;
+            if (item == null || item.nailed || !item.gameObject.activeInHierarchy) return false;
+            try
+            {
+                irb = item.GetItemRigidbody();
+                if (irb == null || irb.attached || irb.inStove || irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null)
+                    return false;
+                var body = irb.GetBody();
+                if (body == null || body.isKinematic) return false;
+                if (!e.FloaterResolved)
+                {
+                    e.Floater = irb.GetComponent<Crest.SimpleFloatingObject>();
+                    e.FloaterResolved = true;
+                }
+                vel = body.velocity;
+                var ocean = Crest.OceanRenderer.Instance;
+                floaterInWater = e.Floater != null &&
+                    e.Floater.InWater &&
+                    e.Floater._buoyancyCoeff > 0f &&
+                    ocean != null &&
+                    Mathf.Abs(item.transform.position.y - ocean.SeaLevel) <= 6f;
+                return vel.sqrMagnitude > ItemStreamPolicy.MinMoveSpeedSq;
+            }
+            catch { return false; }
         }
 
         private void RetryPendingItemStates()
@@ -636,21 +1123,9 @@ namespace SailwindCoop.Sync
 
                 _pendingDynamic.RemoveAt(i);
                 if (!CanEnterPendingDynamic(p.Item)) continue;
+                InvalidateLooseCache();
                 EnterFreeDynamic(p.Item, p.Frame, p.Vel, p.Reason);
             }
-        }
-
-        private static bool IsMoving(ShipItem item)
-        {
-            if (item == null || item.nailed || !item.gameObject.activeInHierarchy) return false;
-            try
-            {
-                var irb = item.GetItemRigidbody();
-                if (irb == null || irb.attached || irb.inStove) return false;
-                var body = irb.GetBody();
-                return body != null && !body.isKinematic && body.velocity.sqrMagnitude > 0.0025f;   // > 0.05 m/s
-            }
-            catch { return false; }
         }
 
         private Vector3 _lastOriginOffset;
@@ -679,25 +1154,56 @@ namespace SailwindCoop.Sync
             }
 
             int frame = Time.frameCount;
+            var players = Runtime.CoopBehaviour.Instance?.Players;
             var boats = Runtime.CoopBehaviour.Instance?.Boats;
+            Camera cam = players != null ? players.PickRenderCamera() : Camera.main;
+            bool hasCamPos = cam != null;
+            Vector3 camPos = hasCamPos ? cam.transform.position : Vector3.zero;
             Transform worldRoot = FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null;
             uint myNetId = SessionGateway.LocalNetId(_net);
+            bool looseStateChanged = false;
             for (int i = 0; i < _items.Count; i++)
             {
                 var e = _items[i];
-                if (e.HolderNetId == myNetId) { e.PuppetSettled = false; continue; }   // I hold it → the game drives it locally
+                bool wasSettled = e.PuppetSettled;
+                bool wasFloating = e.ClientFloatingOnCrest;
+                if (e.HolderNetId == myNetId)
+                {
+                    e.PuppetSettled = false;
+                    e.ClientFloatingOnCrest = false;
+                    if (wasSettled || wasFloating) looseStateChanged = true;
+                    continue;   // I hold it → the game drives it locally
+                }
                 if (!e.Net.HasData) continue;
+                // Distant ocean-floating items (>180 m from camera) throttle Crest sampling to 1/32nd frame,
+                // waking immediately whenever FloatingOriginManager shifts (_originEpoch).
+                if (e.ClientFloatingOnCrest &&
+                    e.ClientFloatChecked &&
+                    hasCamPos &&
+                    e.SettledOriginEpoch == _originEpoch &&
+                    ((i + frame) & 31) != 0 &&
+                    !ReferenceEquals(e.Item, null) &&
+                    ReferenceEquals(e.Item.held, null) &&
+                    (e.Item.transform.position - camPos).sqrMagnitude > ItemStreamPolicy.ClientCrestMaxCameraDistSq)
+                    continue;
                 // Settled boat-local puppets ride their boat via Unity's parent hierarchy; settled world
                 // puppets stay fixed until FloatingOriginManager shifts (_originEpoch). Revalidate 1/64th
                 // per frame (~once per 0.6s) as a safety net against external edits or destroyed items.
                 if (e.PuppetSettled &&
+                    !e.ClientFloatingOnCrest &&
                     (!e.PuppetSettledWorld || e.SettledOriginEpoch == _originEpoch) &&
                     ((i + frame) & 63) != 0 &&
                     !ReferenceEquals(e.Item, null) &&
                     ReferenceEquals(e.Item.held, null))
                     continue;
                 if (e.Item == null) continue;
-                if (InStove(e)) { e.PuppetSettled = false; continue; }   // rides its stove
+                if (InStove(e))
+                {
+                    e.PuppetSettled = false;
+                    e.ClientFloatingOnCrest = false;
+                    if (wasSettled || wasFloating) looseStateChanged = true;
+                    continue;   // rides its stove
+                }
 
                 // Every other item (free OR held by a remote player) is a kinematic PUPPET driven purely
                 // by the host's stream. We disable the game's own ItemRigidbody so it can't fight the
@@ -710,9 +1216,14 @@ namespace SailwindCoop.Sync
                 UpdateSolidCargo(e, held, irb);
                 PrepareForRemotePose(e.Item, held);   // layer 2 while in a hand, else 0
                 SetPuppet(e, true, irb);
-                bool poseSettled = ApplyItemPose(e, boats, worldRoot, localNow, serverNow, out Transform settledBoat, out bool settledWorld);
+                bool poseSettled = ApplyItemPose(e, irb, boats, worldRoot, localNow, serverNow, out Transform settledBoat, out bool settledWorld);
                 MoveProxyToItem(e.Item, kinematic: true, Vector3.zero, irb);
-                if (!held && poseSettled && e.PuppetApplied && settledBoat != null && e.Item.transform.parent == settledBoat)
+                if (e.ClientFloatingOnCrest)
+                {
+                    e.PuppetSettled = false;
+                    e.SettledOriginEpoch = _originEpoch;
+                }
+                else if (!held && poseSettled && e.PuppetApplied && settledBoat != null && e.Item.transform.parent == settledBoat)
                 {
                     e.PuppetSettled = true;
                     e.PuppetSettledWorld = false;
@@ -727,7 +1238,10 @@ namespace SailwindCoop.Sync
                 {
                     e.PuppetSettled = false;
                 }
+                if (e.PuppetSettled != wasSettled || e.ClientFloatingOnCrest != wasFloating)
+                    looseStateChanged = true;
             }
+            if (looseStateChanged) InvalidateLooseCache();
             HangingHammocksCompat.RetryPending(this);
         }
 
@@ -749,18 +1263,19 @@ namespace SailwindCoop.Sync
                 if (e.Item == null || e.HeldSample == null || !e.Net.HasData) continue;
                 if (e.HolderNetId == 0 || e.HolderNetId == SessionGateway.LocalNetId(_net)) continue;
                 if (InStove(e)) continue;
-                ApplyItemPose(e, boats, worldRoot, localNow, serverNow, out _, out _);
+                ApplyItemPose(e, null, boats, worldRoot, localNow, serverNow, out _, out _);
                 MoveProxyToItem(e.Item, kinematic: true, Vector3.zero);
             }
         }
 
-        private bool ApplyItemPose(ItemEntry e, BoatSync boats, Transform worldRoot, double localNow, double serverNow, out Transform settledBoat, out bool settledWorld)
+        private bool ApplyItemPose(ItemEntry e, ItemRigidbody irb, BoatSync boats, Transform worldRoot, double localNow, double serverNow, out Transform settledBoat, out bool settledWorld)
         {
             settledBoat = null;
             settledWorld = false;
             var target = e.Item.transform;
             if (e.HolderNetId != 0)
             {
+                e.ClientFloatingOnCrest = false;
                 e.HeldPose.InterpDelayMs = e.Net.InterpDelayMs;
                 PlayerSync.ApplyCarriedPose(e.HeldPose, target, e.HolderNetId, localNow, serverNow);
                 return false;
@@ -770,6 +1285,7 @@ namespace SailwindCoop.Sync
                 e.Item.gameObject.activeInHierarchy;
             if (e.RemotePose?.Frame == CoordFrame.Boat)
             {
+                e.ClientFloatingOnCrest = false;
                 ushort boatIdx = e.RemotePose.BoatIndex;
                 Transform boat = BoatLocator.FindByIndex(boatIdx);
                 double tick = boats != null && boats.TryGetRenderTick(boatIdx, out double hullTick)
@@ -792,12 +1308,39 @@ namespace SailwindCoop.Sync
             }
             if (freeRemote && e.Item.currentActualBoat != null && target.parent == e.Item.currentActualBoat)
                 EnsureWorldParentState(e.Item);
+            if (SessionGateway.IsBubbleMember(_net) && freeRemote && e.ClientFloatingOnCrest)
+            {
+                if (!e.ClientFloatChecked)
+                    RevalidateClientCrestFloat(e, irb);
+                if (e.ClientFloatingOnCrest)
+                {
+                    ApplyClientCrestWavePose(e, target);
+                    return false;
+                }
+            }
             double worldTick = e.FreePlayback != null
                 ? e.FreePlayback.AdvanceExact(serverNow, localNow, InterpDelayMs)
                 : serverNow - e.Net.InterpDelayMs;
             e.Net.ApplyAt(target, worldTick);
             Transform worldParent = target.parent;
-            if ((worldParent == null || worldParent == worldRoot) && e.Net.IsSettledAt(worldTick))
+            bool worldSettled = (worldParent == null || worldParent == worldRoot) && e.Net.IsSettledAt(worldTick);
+            if (SessionGateway.IsBubbleMember(_net) && freeRemote && worldSettled)
+            {
+                if (!e.ClientFloatChecked)
+                    EvaluateClientCrestFloat(e, irb, target);
+                if (e.ClientFloatingOnCrest)
+                {
+                    ApplyClientCrestWavePose(e, target);
+                    return false;
+                }
+                if (!e.ClientFloatChecked)
+                    return false;
+            }
+            else if (!freeRemote)
+            {
+                e.ClientFloatingOnCrest = false;
+            }
+            if (worldSettled)
             {
                 settledWorld = true;
                 return true;
@@ -805,9 +1348,252 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        private static Rigidbody ResolveFloater(ItemEntry e, ItemRigidbody irb)
+        {
+            var body = irb != null ? irb.GetBody() : null;
+            if (e != null && irb != null && body != null && !e.FloaterResolved)
+            {
+                e.Floater = irb.GetComponent<Crest.SimpleFloatingObject>();
+                e.FloaterResolved = true;
+            }
+            return body;
+        }
+
+        private static bool IsBuoyantOnClient(ItemEntry e, ShipItem item, ItemRigidbody irb)
+        {
+            if (item == null) return false;
+            var body = ResolveFloater(e, irb);
+            if (e?.Floater != null && body != null)
+                return e.Floater._buoyancyCoeff > 0f;
+            float mass = body != null && body.mass > 0.001f ? body.mass : Mathf.Max(0.01f, item.mass);
+            return item.buoyancy >= mass;
+        }
+
+        private static float ComputeHydrostaticFloatOffsetY(ItemEntry e, ShipItem item, ItemRigidbody irb, float fallbackOffsetY)
+        {
+            var body = ResolveFloater(e, irb);
+            float g = Mathf.Max(0.01f, Physics.gravity.magnitude);
+            if (e?.Floater != null && e.Floater._buoyancyCoeff > 0.001f)
+            {
+                float eq = e.Floater._raiseObject - Mathf.Pow(g / e.Floater._buoyancyCoeff, 1f / 3f);
+                return Mathf.Clamp(eq, -0.60f, 0.45f);
+            }
+            if (item != null)
+            {
+                float mass = body != null && body.mass > 0.001f ? body.mass : Mathf.Max(0.01f, item.mass);
+                if (item.buoyancy >= mass)
+                {
+                    float raise = !item.big
+                        ? 2.15f
+                        : Mathf.Lerp(item.floaterMin, item.floaterHeight, Mathf.InverseLerp(1f, 2f, item.buoyancy / mass));
+                    float eq = raise - Mathf.Pow(g, 1f / 3f);
+                    return Mathf.Clamp(eq, -0.60f, 0.45f);
+                }
+            }
+            return Mathf.Clamp(fallbackOffsetY, -0.60f, 0.45f);
+        }
+
+        private static bool HasSolidSupportBelow(ShipItem item, ItemRigidbody irb, Vector3 worldPos)
+        {
+            int hits = Physics.RaycastNonAlloc(worldPos + Vector3.up * 0.35f, Vector3.down, _floatSupportHits, 0.95f, ~0, QueryTriggerInteraction.Ignore);
+            Transform itemRoot = item != null ? item.transform : null;
+            Transform proxyRoot = irb != null ? irb.transform : null;
+            for (int i = 0; i < hits; i++)
+            {
+                var col = _floatSupportHits[i].collider;
+                if (col == null || col is CharacterController) continue;
+                var ct = col.transform;
+                if (itemRoot != null && (ct == itemRoot || ct.IsChildOf(itemRoot))) continue;
+                if (proxyRoot != null && (ct == proxyRoot || ct.IsChildOf(proxyRoot))) continue;
+                if (ct.GetComponentInParent<ShipItem>() != null || ct.GetComponentInParent<ItemRigidbody>() != null) continue;
+                if (ct.GetComponentInParent<CharacterController>() != null) continue;
+                var attachedBody = col.attachedRigidbody;
+                if (attachedBody != null &&
+                    attachedBody.GetComponent<BoatMass>() == null &&
+                    attachedBody.GetComponent<BoatHorizon>() == null)
+                    continue;
+                Transform root = ct.root;
+                if (root != null && root.name.StartsWith("Coop", StringComparison.Ordinal)) continue;
+                return true;
+            }
+            return false;
+        }
+
+        private static Vector3 WaveUpFromNormal(Vector3 normal)
+        {
+            Vector3 up = Vector3.Lerp(Vector3.up, normal.sqrMagnitude > 0.5f ? normal : Vector3.up, 0.7f);
+            return up.sqrMagnitude > 1e-4f ? up.normalized : Vector3.up;
+        }
+
+        private static void RevalidateClientCrestFloat(ItemEntry e, ItemRigidbody irb)
+        {
+            var ocean = Crest.OceanRenderer.Instance;
+            if (ocean == null || e.RemotePose == null || e.RemotePose.Frame != CoordFrame.World ||
+                e.RemotePose.Nailed || e.Item == null || e.Item.currentActualBoat != null ||
+                IsHanging(e.Item) || !IsBuoyantOnClient(e, e.Item, irb))
+            {
+                e.ClientFloatChecked = true;
+                e.ClientFloatingOnCrest = false;
+                return;
+            }
+
+            Vector3 wireWorldPos = CoordSpace.RealToLocal(e.RemotePose.Pos);
+            if (Mathf.Abs(wireWorldPos.y - ocean.SeaLevel) > 8f)
+            {
+                e.ClientFloatChecked = true;
+                e.ClientFloatingOnCrest = false;
+                return;
+            }
+
+            var probe = e.WaveProbe ?? (e.WaveProbe = new Crest.SampleHeightHelper());
+            probe.Init(wireWorldPos, 3f);
+            if (!probe.Sample(out float waterY, out Vector3 normal))
+            {
+                if (++e.ClientFloatProbeTries >= 12)
+                {
+                    e.ClientFloatChecked = true;
+                    e.ClientFloatingOnCrest = false;
+                }
+                return;
+            }
+
+            e.ClientFloatProbeTries = 0;
+            e.ClientFloatChecked = true;
+            float offsetY = wireWorldPos.y - waterY;
+            if (Mathf.Abs(offsetY) > ItemStreamPolicy.ClientCrestRevalidateBand ||
+                HasSolidSupportBelow(e.Item, irb, wireWorldPos))
+            {
+                e.ClientFloatingOnCrest = false;
+                return;
+            }
+
+            Vector3 checkUp = WaveUpFromNormal(normal);
+            Quaternion checkWaveTilt = Quaternion.FromToRotation(Vector3.up, checkUp);
+            e.ClientFloatTargetBaseRot = Quaternion.Inverse(checkWaveTilt) * e.RemotePose.Rot;
+            e.ClientFloatOffsetY = ComputeHydrostaticFloatOffsetY(e, e.Item, irb, offsetY);
+
+            float dx = e.RemotePose.Pos.x - e.ClientFloatRealX;
+            float dz = e.RemotePose.Pos.z - e.ClientFloatRealZ;
+            if (dx * dx + dz * dz > 16f)
+            {
+                e.ClientFloatRealX = e.RemotePose.Pos.x;
+                e.ClientFloatRealZ = e.RemotePose.Pos.z;
+                e.ClientFloatBaseRot = e.ClientFloatTargetBaseRot;
+            }
+        }
+
+        private static void EvaluateClientCrestFloat(ItemEntry e, ItemRigidbody irb, Transform target)
+        {
+            var ocean = Crest.OceanRenderer.Instance;
+            if (ocean == null || e.RemotePose == null || e.RemotePose.Nailed || e.Item == null ||
+                e.Item.currentActualBoat != null || IsHanging(e.Item) || !IsBuoyantOnClient(e, e.Item, irb))
+            {
+                e.ClientFloatChecked = true;
+                e.ClientFloatingOnCrest = false;
+                return;
+            }
+
+            Vector3 pos = target.position;
+            if (Mathf.Abs(pos.y - ocean.SeaLevel) > 6f)
+            {
+                e.ClientFloatChecked = true;
+                e.ClientFloatingOnCrest = false;
+                return;
+            }
+
+            var probe = e.WaveProbe ?? (e.WaveProbe = new Crest.SampleHeightHelper());
+            probe.Init(pos, 3f);
+            if (!probe.Sample(out float waterY, out Vector3 normal))
+            {
+                if (++e.ClientFloatProbeTries >= 12)
+                {
+                    e.ClientFloatChecked = true;
+                    e.ClientFloatingOnCrest = false;
+                }
+                return;
+            }
+
+            e.ClientFloatProbeTries = 0;
+            float offsetY = pos.y - waterY;
+            bool inBand = offsetY >= ItemStreamPolicy.ClientCrestMinSurfaceOffset &&
+                          offsetY <= ItemStreamPolicy.ClientCrestMaxSurfaceOffset;
+            bool solidBelow = inBand && HasSolidSupportBelow(e.Item, irb, pos);
+            bool canFloat = ItemStreamPolicy.IsClientCrestFloatCandidate(
+                e.HolderNetId, e.InventorySlot, worldFrame: e.RemotePose.Frame == CoordFrame.World,
+                e.RemotePose.CrateId, e.RemotePose.CargoPort, e.RemotePose.Attached, e.RemotePose.Nailed,
+                onBoat: e.Item.currentActualBoat != null, isBuoyant: true, offsetY, solidBelow);
+
+            e.ClientFloatChecked = true;
+            if (canFloat)
+            {
+                Vector3 realPos = CoordSpace.LocalToReal(pos);
+                Vector3 entryUp = WaveUpFromNormal(normal);
+                Quaternion entryWaveTilt = Quaternion.FromToRotation(Vector3.up, entryUp);
+                Quaternion baseRot = Quaternion.Inverse(entryWaveTilt) * target.rotation;
+                e.ClientFloatRealX = realPos.x;
+                e.ClientFloatRealZ = realPos.z;
+                e.ClientFloatLastStepTime = Time.time;
+                e.ClientFloatOffsetY = ComputeHydrostaticFloatOffsetY(e, e.Item, irb, offsetY);
+                e.ClientFloatSmoothedDispY = pos.y - ocean.SeaLevel;
+                e.ClientFloatSmoothedUp = entryUp;
+                e.ClientFloatBaseRot = baseRot;
+                e.ClientFloatTargetBaseRot = baseRot;
+                e.ClientFloatingOnCrest = true;
+            }
+            else
+            {
+                e.ClientFloatingOnCrest = false;
+            }
+        }
+
+        private static void ApplyClientCrestWavePose(ItemEntry e, Transform target)
+        {
+            var ocean = Crest.OceanRenderer.Instance;
+            if (ocean == null) return;
+            float now = Time.time;
+            float dt = e.ClientFloatLastStepTime > 0f
+                ? Mathf.Clamp(now - e.ClientFloatLastStepTime, 1e-4f, 0.5f)
+                : Mathf.Max(Time.deltaTime, 1e-4f);
+            e.ClientFloatLastStepTime = now;
+
+            if (e.RemotePose != null)
+            {
+                float driftBlend = 1f - Mathf.Exp(-2.0f * dt);
+                e.ClientFloatRealX = Mathf.Lerp(e.ClientFloatRealX, e.RemotePose.Pos.x, driftBlend);
+                e.ClientFloatRealZ = Mathf.Lerp(e.ClientFloatRealZ, e.RemotePose.Pos.z, driftBlend);
+                e.ClientFloatBaseRot = Quaternion.Slerp(e.ClientFloatBaseRot, e.ClientFloatTargetBaseRot, driftBlend);
+            }
+
+            Vector3 pos = CoordSpace.RealToLocal(new Vector3(e.ClientFloatRealX, 0f, e.ClientFloatRealZ));
+            pos.y = ocean.SeaLevel + e.ClientFloatSmoothedDispY;
+            var probe = e.WaveProbe ?? (e.WaveProbe = new Crest.SampleHeightHelper());
+            probe.Init(pos, 3f);
+            if (!probe.Sample(out float waterY, out Vector3 normal))
+            {
+                target.position = pos;
+                return;
+            }
+
+            float blend = 1f - Mathf.Exp(-10f * dt);
+            float targetDispY = (waterY - ocean.SeaLevel) + e.ClientFloatOffsetY;
+            e.ClientFloatSmoothedDispY = Mathf.Lerp(e.ClientFloatSmoothedDispY, targetDispY, blend);
+            pos.y = ocean.SeaLevel + e.ClientFloatSmoothedDispY;
+            target.position = pos;
+
+            Vector3 desiredUp = WaveUpFromNormal(normal);
+            e.ClientFloatSmoothedUp = Vector3.Lerp(e.ClientFloatSmoothedUp, desiredUp, blend);
+            if (e.ClientFloatSmoothedUp.sqrMagnitude > 1e-4f) e.ClientFloatSmoothedUp.Normalize();
+            else e.ClientFloatSmoothedUp = Vector3.up;
+            target.rotation = Quaternion.FromToRotation(Vector3.up, e.ClientFloatSmoothedUp) * e.ClientFloatBaseRot;
+        }
+
         private static void ResetItemPose(ItemEntry e)
         {
             e.PuppetSettled = false;
+            e.ClientFloatingOnCrest = false;
+            e.ClientFloatChecked = false;
+            e.ClientFloatProbeTries = 0;
+            e.ClientFloatLastStepTime = 0f;
             e.Net.Clear();
             e.ClearHeldPose();
             e.FreePlayback = null;
@@ -862,7 +1648,7 @@ namespace SailwindCoop.Sync
                 var item = _heldFromBeltScratch[i];
                 if (item == null || !LocalHand(item) || !_byItem.TryGetValue(item, out var e)) continue;
                 var state = BuildState(e, _net.Clock.ServerTick);
-                RecordHostSentPose(e, state);
+                RecordHostSentPose(e, state, clearDeferredFar: true);
                 SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("out held from belt #" + e.Index + " '" + item.name + "'");
             }
@@ -898,6 +1684,7 @@ namespace SailwindCoop.Sync
                 {
                     e.SentRevision = e.Revision;
                     PopulateStatePose(e, tick, state);
+                    ZeroInactiveStateVelocity(e, state);
                     RecordHostSentPose(e, state);
                     SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.Unreliable);
                     e.SemanticActive = true;
@@ -905,10 +1692,21 @@ namespace SailwindCoop.Sync
                 else if (e.SemanticActive)
                 {
                     PopulateStatePose(e, tick, state);
-                    RecordHostSentPose(e, state);
+                    ZeroInactiveStateVelocity(e, state);
+                    RecordHostSentPose(e, state, clearDeferredFar: true);
                     SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     e.SemanticActive = false;
                 }
+            }
+        }
+
+        private void ZeroInactiveStateVelocity(ItemEntry e, ItemStateMsg state)
+        {
+            if (e == null || state == null) return;
+            if (!e.WasActive && (e.HolderNetId == 0 || e.HolderNetId == SessionGateway.LocalNetId(_net)))
+            {
+                state.Vel = Vector3.zero;
+                e.HaveLast = false;
             }
         }
         // The former positional-only ItemExtra packet has no ordering; active senders use full ItemState.
@@ -958,6 +1756,11 @@ namespace SailwindCoop.Sync
             ClearInstruments();
 
             _items.Clear();
+            _heldEntries.Clear();
+            _instrumentEntries.Clear();
+            _looseFrameCache.Clear();
+            _looseCacheFrame = -1;
+            _looseCacheRole = Role.None;
             _byItem.Clear();
             _byInstanceId.Clear();
             _localHeld.Clear();
@@ -965,6 +1768,7 @@ namespace SailwindCoop.Sync
             _pendingDynamic.Clear();
             _suppressNextDrop.Clear();
             ClearOperations();
+            PreserveHostIdsForOfflineRejoin();
             _hostIds.Clear();
             _tombstones.Clear();
             _pendingStates.Clear();
@@ -990,6 +1794,9 @@ namespace SailwindCoop.Sync
             _cargoMembership.Clear();
             _pendingSpawns.Clear();
             _pendingSpawnScratch.Clear();
+            _aoiPlayerPos.Clear();
+            _aoiOccupiedBoats.Clear();
+            Array.Clear(_floatSupportHits, 0, _floatSupportHits.Length);
             _nextPendingSpawnCheck = 0f;
             _extraScratch = null;
             _spawnWait.Clear();

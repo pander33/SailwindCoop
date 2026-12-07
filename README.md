@@ -33,7 +33,7 @@ The mod is in early development (v0.13.0). Expect bugs, and please report them.
   with RNNoise noise suppression, Opus 48 kHz audio, extended shout range, underwater muffling,
   per-crewmate mute/volume controls and optional speaking visuals on avatars.
 - **Crewmates you can see and hear:** customizable modular NPC sailors with a live 3D Character
-  Studio (no `avatar.bundle` required), automatic look differentiation, walking/swimming/sitting/
+  Studio, automatic look differentiation, walking/swimming/sitting/
   leaning/bed poses, 3D footsteps, splashes and work sounds, pipe smoke, cold breath vapor, belt
   items, burning lanterns and a gesture wheel (hold **G**).
 - **Deck dice:** a folding dice table for 2–5 players (Three Rounds and Liar's Dice), with optional
@@ -68,9 +68,8 @@ Manual install of the full edition:
    `BepInEx/plugins/SailwindCoop/SailwindCoop.dll`.
 5. Start the game and press **F8** for the co-op menu.
 
-**Updating:** extract the new archive the same way. Saves and configs are not touched; back up a
-custom `avatar.bundle` first. To keep a BepInEx you already have, copy only the
-`BepInEx/plugins/SailwindCoop` folder from the archive.
+**Updating:** extract the new archive the same way. Saves and configs are not touched. To keep a
+BepInEx you already have, copy only the `BepInEx/plugins/SailwindCoop` folder from the archive.
 
 Do not mix a manual install with a mod manager profile.
 <!--/full-->
@@ -133,10 +132,9 @@ in the file. The ones most often changed:
 - **The mod does not start:** check that BepInEx is installed (a `BepInEx/LogOutput.log` appears
   after a start) and that `SailwindCoop.dll` is in `BepInEx/plugins/SailwindCoop/`. If a notice
   appears on screen at start, it reports the game version or the startup error.
-- **Other players appear as simple capsules:** modular NPC sailors (`npc:auto`) load automatically
-  once the world's shared NPC template is ready, with no extra file needed. For custom Unity
-  models, place `avatar.bundle` next to `SailwindCoop.dll` and pick it in **Avatar** (Character
-  Studio).
+- **Other players appear as simple capsules:** modular NPC sailors (`npc:auto`) build automatically
+  from the game's shared NPC template once the world finishes loading, and retry every few seconds
+  if the template was not ready yet.
 - **Lag:** prefer a wired connection; the host's machine matters most.
 - **Reporting a bug:** press **F8** -> **Settings** -> **Logging** before reproducing the
   problem, then attach `BepInEx/LogOutput.log` (or **Export report**) and say which version each

@@ -1690,6 +1690,401 @@ internal static class Program
             Test("HostBookmarks v2 serializes IsDedicated cleanly and preserves legacy v1 default", VerifyHostBookmarksDedicatedRoundTrip);
             Test("EmbeddedHostController.HasValidWorldCheckpoint requires template.save and manifest", VerifyHasValidWorldCheckpoint);
             Test("SessionGateway guards ModFeatures.None and IsServerPushInDedicated safely", VerifySessionGatewayCompatGuards);
+            Test("ItemStreamPolicy suppresses deck wave rocking, throttles/defers distant AOI, and offloads ocean wave bobbing to Crest", () => {
+                bool wasActive, deferredFar;
+
+                // 1. Resting free item seeds baseline without emitting packets
+                var seed = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: false, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 10f,
+                    onOccupiedBoat: true, nearestPlayerDistSq: 4f,
+                    frame: 1, boatIndex: 0, holder: 0, sentFrame: 0, sentBoatIndex: 0, sentHolder: 0,
+                    posDeltaSq: 0f, horizPosDeltaSq: 0f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar);
+                Assert(seed == HostItemStreamAction.SeedRestingBaseline && !wasActive && !deferredFar, "resting item did not seed baseline");
+
+                // 2. Round fruit rocking +/-1.2 cm and 14 deg at 8 cm/s on a moored boat stays silent
+                var rock = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: true, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 10f,
+                    onOccupiedBoat: true, nearestPlayerDistSq: 9f,
+                    frame: 1, boatIndex: 0, holder: 0, sentFrame: 1, sentBoatIndex: 0, sentHolder: 0,
+                    posDeltaSq: 0.012f * 0.012f, horizPosDeltaSq: 0.012f * 0.012f, rotDeltaDeg: 14f, velSq: 0.08f * 0.08f,
+                    out wasActive, out deferredFar);
+                Assert(rock == HostItemStreamAction.None && !wasActive && !deferredFar, "small wave rock woke sleeping deck item");
+
+                // 3. Fast physical bump (>= 0.25 m/s) wakes on tick 1 even at 8 mm displacement, continues at 6 mm, and settles reliably
+                var bump = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: true, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 10f,
+                    onOccupiedBoat: true, nearestPlayerDistSq: 9f,
+                    frame: 1, boatIndex: 0, holder: 0, sentFrame: 1, sentBoatIndex: 0, sentHolder: 0,
+                    posDeltaSq: 0.008f * 0.008f, horizPosDeltaSq: 0.008f * 0.008f, rotDeltaDeg: 2f, velSq: 0.5f * 0.5f,
+                    out wasActive, out deferredFar);
+                Assert(bump == HostItemStreamAction.SendUnreliable && wasActive && !deferredFar, "fast physical bump did not wake immediately");
+
+                var cont = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: true, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: wasActive, deferredFarSync: deferredFar,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 0.066f,
+                    onOccupiedBoat: true, nearestPlayerDistSq: 9f,
+                    frame: 1, boatIndex: 0, holder: 0, sentFrame: 1, sentBoatIndex: 0, sentHolder: 0,
+                    posDeltaSq: 0.006f * 0.006f, horizPosDeltaSq: 0.006f * 0.006f, rotDeltaDeg: 0.8f, velSq: 0.08f * 0.08f,
+                    out wasActive, out deferredFar);
+                Assert(cont == HostItemStreamAction.SendUnreliable && wasActive, "active rolling continuation stalled");
+
+                var settle = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: wasActive, deferredFarSync: deferredFar,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 0.066f,
+                    onOccupiedBoat: true, nearestPlayerDistSq: 9f,
+                    frame: 1, boatIndex: 0, holder: 0, sentFrame: 1, sentBoatIndex: 0, sentHolder: 0,
+                    posDeltaSq: 0f, horizPosDeltaSq: 0f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar);
+                Assert(settle == HostItemStreamAction.SendReliableSettle && !wasActive && !deferredFar, "active roll did not end with reliable settle");
+
+                // 4. Slow cumulative roll > 2.5 cm wakes even below impact speed
+                var slowRoll = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: true, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 1f,
+                    onOccupiedBoat: true, nearestPlayerDistSq: 9f,
+                    frame: 1, boatIndex: 0, holder: 0, sentFrame: 1, sentBoatIndex: 0, sentHolder: 0,
+                    posDeltaSq: 0.03f * 0.03f, horizPosDeltaSq: 0.03f * 0.03f, rotDeltaDeg: 5f, velSq: 0.09f * 0.09f,
+                    out wasActive, out deferredFar);
+                Assert(slowRoll == HostItemStreamAction.SendUnreliable && wasActive, "cumulative >2.5 cm roll failed to wake");
+
+                // 5. AOI Mid (50 m, unoccupied boat): throttles unreliable to 3 Hz while keeping reliable settle armed
+                var midSkip = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: true, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 0.10f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 50f * 50f,
+                    frame: 1, boatIndex: 2, holder: 0, sentFrame: 1, sentBoatIndex: 2, sentHolder: 0,
+                    posDeltaSq: 0.04f * 0.04f, horizPosDeltaSq: 0.04f * 0.04f, rotDeltaDeg: 25f, velSq: 0.4f * 0.4f,
+                    out wasActive, out deferredFar);
+                Assert(midSkip == HostItemStreamAction.None && wasActive && !deferredFar, "mid AOI did not throttle or lost WasActive arm");
+
+                var midSettle = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: wasActive, deferredFarSync: deferredFar,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 0.16f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 50f * 50f,
+                    frame: 1, boatIndex: 2, holder: 0, sentFrame: 1, sentBoatIndex: 2, sentHolder: 0,
+                    posDeltaSq: 0f, horizPosDeltaSq: 0f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar);
+                Assert(midSettle == HostItemStreamAction.SendReliableSettle && !wasActive, "mid AOI throttled item lost final reliable settle");
+
+                // 6. AOI Far (150 m, unoccupied boat): continuous wave rocking sends 0 packets; approaching <=90 m flushes reliable catch-up
+                var farDefer = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: true, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 5f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 150f * 150f,
+                    frame: 1, boatIndex: 2, holder: 0, sentFrame: 1, sentBoatIndex: 2, sentHolder: 0,
+                    posDeltaSq: 0.08f * 0.08f, horizPosDeltaSq: 0.08f * 0.08f, rotDeltaDeg: 30f, velSq: 0.4f * 0.4f,
+                    out wasActive, out deferredFar);
+                Assert(farDefer == HostItemStreamAction.DeferFar && !wasActive && deferredFar, "far AOI did not defer");
+
+                var farWavePause = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: wasActive, deferredFarSync: deferredFar,
+                    farQuietDurationSec: 0.3f, sinceLastUnreliableSec: 5.3f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 150f * 150f,
+                    frame: 1, boatIndex: 2, holder: 0, sentFrame: 1, sentBoatIndex: 2, sentHolder: 0,
+                    posDeltaSq: 0.08f * 0.08f, horizPosDeltaSq: 0.08f * 0.08f, rotDeltaDeg: 30f, velSq: 0f,
+                    out wasActive, out deferredFar);
+                Assert(farWavePause == HostItemStreamAction.None && deferredFar, "brief wave reversal at 150 m leaked a packet");
+
+                var approachFlush = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: wasActive, deferredFarSync: deferredFar,
+                    farQuietDurationSec: 0.4f, sinceLastUnreliableSec: 5.4f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 80f * 80f,
+                    frame: 1, boatIndex: 2, holder: 0, sentFrame: 1, sentBoatIndex: 2, sentHolder: 0,
+                    posDeltaSq: 0.08f * 0.08f, horizPosDeltaSq: 0.08f * 0.08f, rotDeltaDeg: 30f, velSq: 0f,
+                    out wasActive, out deferredFar);
+                Assert(approachFlush == HostItemStreamAction.SendReliableSettle && !deferredFar, "entering <=90 m did not flush deferred item");
+
+                // 7. Placid ocean-floating barrel: large vertical Y wave bobbing (1.4 m / 25 deg) sends 0 packets, >35 cm horizontal drift checkpoints at <=0.4 Hz
+                bool isFloat = ItemStreamPolicy.IsPlacidOceanFloat(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false, inDropGrace: false,
+                    onWorldFrame: true, floaterInWater: true, hasHostSentPose: true, sentWorldFrame: true, sentHolder: 0,
+                    velX: 0.04f, velY: 0.7f, velZ: -0.03f);
+                Assert(isFloat, "placid ocean barrel not recognized");
+
+                var splashSettle = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: true, inDropGrace: false, isOceanFloating: true,
+                    hasHostSentPose: true, wasActive: true, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 0.1f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 15f * 15f,
+                    frame: 0, boatIndex: ushort.MaxValue, holder: 0, sentFrame: 0, sentBoatIndex: ushort.MaxValue, sentHolder: 0,
+                    posDeltaSq: 1.4f * 1.4f, horizPosDeltaSq: 0.05f * 0.05f, rotDeltaDeg: 25f, velSq: 0.5f,
+                    out wasActive, out deferredFar);
+                Assert(splashSettle == HostItemStreamAction.SendReliableSettle && !wasActive, "splash transition into ocean float did not send reliable anchor");
+
+                var waveBob = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: true, inDropGrace: false, isOceanFloating: true,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 5f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 15f * 15f,
+                    frame: 0, boatIndex: ushort.MaxValue, holder: 0, sentFrame: 0, sentBoatIndex: ushort.MaxValue, sentHolder: 0,
+                    posDeltaSq: 1.8f * 1.8f, horizPosDeltaSq: 0.10f * 0.10f, rotDeltaDeg: 28f, velSq: 0.6f,
+                    out wasActive, out deferredFar);
+                Assert(waveBob == HostItemStreamAction.None && !wasActive, "vertical ocean wave bobbing leaked network packets");
+
+                var horizCheckpoint = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: true,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 3.0f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 15f * 15f,
+                    frame: 0, boatIndex: ushort.MaxValue, holder: 0, sentFrame: 0, sentBoatIndex: ushort.MaxValue, sentHolder: 0,
+                    posDeltaSq: 0.5f * 0.5f, horizPosDeltaSq: 0.45f * 0.45f, rotDeltaDeg: 10f, velSq: 0.0004f,
+                    out wasActive, out deferredFar);
+                Assert(horizCheckpoint == HostItemStreamAction.SendOceanDriftCheckpoint && !wasActive && !deferredFar,
+                    "horizontal ocean drift checkpoint failed or armed spurious settle");
+
+                // Unseeded distant item that previously deferred motion does not silently drop deferredFarSync on wave pause
+                var unseededPause = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: false, wasActive: false, deferredFarSync: true,
+                    farQuietDurationSec: 0.4f, sinceLastUnreliableSec: 3.0f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 150f * 150f,
+                    frame: 1, boatIndex: 2, holder: 0, sentFrame: 0, sentBoatIndex: 0, sentHolder: 0,
+                    posDeltaSq: 0f, horizPosDeltaSq: 0f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar);
+                Assert(unseededPause == HostItemStreamAction.SeedRestingBaseline && deferredFar,
+                    "unseeded wave pause wiped deferredFarSync before quiet flush");
+                var unseededFlush = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: false, wasActive: false, deferredFarSync: true,
+                    farQuietDurationSec: 1.6f, sinceLastUnreliableSec: 4.6f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 150f * 150f,
+                    frame: 1, boatIndex: 2, holder: 0, sentFrame: 0, sentBoatIndex: 0, sentHolder: 0,
+                    posDeltaSq: 0f, horizPosDeltaSq: 0f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar);
+                Assert(unseededFlush == HostItemStreamAction.SendReliableSettle && !deferredFar,
+                    "unseeded deferred item did not flush after quiet settle");
+
+                // Suppressed drop from stationary hand (sentHolder != 0 while !hostHeld && !isPhysicsMoving) must flush reliable settle
+                var orphanHeld = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: false, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 1.0f,
+                    onOccupiedBoat: true, nearestPlayerDistSq: 1f,
+                    frame: 1, boatIndex: 0, holder: 0, sentFrame: 1, sentBoatIndex: 0, sentHolder: 1,
+                    posDeltaSq: 0f, horizPosDeltaSq: 0f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar);
+                Assert(orphanHeld == HostItemStreamAction.SendReliableSettle && !wasActive && !deferredFar,
+                    "suppressed drop with stale sentHolder != 0 did not emit reliable settle");
+
+                // 8. Client Crest candidate accepts buoyant open-water item and rejects pier/non-buoyant/held/boat items
+                Assert(ItemStreamPolicy.IsClientCrestFloatCandidate(0, -1, true, 0, -1, false, false, false, true, -0.05f, false),
+                    "open-water buoyant barrel rejected");
+                Assert(!ItemStreamPolicy.IsClientCrestFloatCandidate(0, -1, true, 0, -1, false, false, false, true, 0.25f, true),
+                    "crate resting on low pier accepted as floating");
+                Assert(!ItemStreamPolicy.IsClientCrestFloatCandidate(0, -1, true, 0, -1, false, false, false, false, 0f, false),
+                    "non-buoyant sinking item accepted as floating");
+                Assert(!ItemStreamPolicy.IsClientCrestFloatCandidate(2, -1, true, 0, -1, false, false, false, true, 0f, false),
+                    "player-held item accepted as floating");
+            });
+            Test("ControlStreamPolicy filters gentle wave hinge oscillation while keeping inputs and occupancy crisp", () => {
+                bool hingesMoving = false;
+                bool defer;
+
+                // 1. Initial tick always sends regardless of small delta
+                bool first = ControlStreamPolicy.EvaluatePeriodic(
+                    hasSentState: false, inputsOrEpochsChanged: false, inControlTail: false,
+                    isCrewed: true, anyPlayerNear: true, maxDeltaFromSentDeg: 0f, maxStepDeg: 0f,
+                    timeSinceLastHingeEvalSec: 0f, ref hingesMoving, out defer);
+                Assert(first && hingesMoving && !defer, "initial control tick did not send");
+
+                // Simulate settling back to dormant
+                var stream = new ChangeStream();
+                Assert(stream.Next(true) == StreamSend.Reliable, "initial change stream state");
+                hingesMoving = true;
+                bool settled = ControlStreamPolicy.EvaluatePeriodic(
+                    hasSentState: true, inputsOrEpochsChanged: false, inControlTail: false,
+                    isCrewed: true, anyPlayerNear: true, maxDeltaFromSentDeg: 0.10f, maxStepDeg: 0.05f,
+                    timeSinceLastHingeEvalSec: 0.05f, ref hingesMoving, out defer);
+                Assert(!settled && !hingesMoving && !defer, "settled hinge did not disarm hingesMoving");
+
+                // 2. Gentle wave micro-oscillation (<0.90 deg) on crewed boat stays silent
+                bool waveRock = ControlStreamPolicy.EvaluatePeriodic(
+                    hasSentState: true, inputsOrEpochsChanged: false, inControlTail: false,
+                    isCrewed: true, anyPlayerNear: true, maxDeltaFromSentDeg: 0.65f, maxStepDeg: 0.12f,
+                    timeSinceLastHingeEvalSec: 0.05f, ref hingesMoving, out defer);
+                Assert(!waveRock && !hingesMoving && !defer, "gentle <0.90 deg wave rock woke hinge stream");
+
+                // 3. Large wind gust >0.90 deg wakes and continues fine 0.25 deg tracking while swinging
+                bool wake = ControlStreamPolicy.EvaluatePeriodic(
+                    hasSentState: true, inputsOrEpochsChanged: false, inControlTail: false,
+                    isCrewed: true, anyPlayerNear: true, maxDeltaFromSentDeg: 1.05f, maxStepDeg: 0.40f,
+                    timeSinceLastHingeEvalSec: 0.05f, ref hingesMoving, out defer);
+                Assert(wake && hingesMoving && !defer, ">0.90 deg boom swing failed to wake stream");
+                Assert(stream.Next(wake) == StreamSend.Unreliable, "awake swing should stream unreliable");
+
+                bool cont = ControlStreamPolicy.EvaluatePeriodic(
+                    hasSentState: true, inputsOrEpochsChanged: false, inControlTail: false,
+                    isCrewed: true, anyPlayerNear: true, maxDeltaFromSentDeg: 0.30f, maxStepDeg: 0.30f,
+                    timeSinceLastHingeEvalSec: 0.05f, ref hingesMoving, out defer);
+                Assert(cont && hingesMoving && !defer, "active swing dropped out above 0.25 deg");
+                Assert(stream.Next(cont) == StreamSend.Unreliable, "continuation should stream unreliable");
+
+                // Mid-swing step between SustainStepDeg (0.20) and ActiveRotEpsilonDeg (0.25) defers without flushing ChangeStream
+                bool midSwing = ControlStreamPolicy.EvaluatePeriodic(
+                    hasSentState: true, inputsOrEpochsChanged: false, inControlTail: false,
+                    isCrewed: true, anyPlayerNear: true, maxDeltaFromSentDeg: 0.22f, maxStepDeg: 0.22f,
+                    timeSinceLastHingeEvalSec: 0.05f, ref hingesMoving, out defer);
+                Assert(!midSwing && defer && hingesMoving, "mid-swing sub-epsilon step triggered premature settle instead of deferring");
+
+                bool resumeSend = ControlStreamPolicy.EvaluatePeriodic(
+                    hasSentState: true, inputsOrEpochsChanged: false, inControlTail: false,
+                    isCrewed: true, anyPlayerNear: true, maxDeltaFromSentDeg: 0.44f, maxStepDeg: 0.22f,
+                    timeSinceLastHingeEvalSec: 0.05f, ref hingesMoving, out defer);
+                Assert(resumeSend && !defer && hingesMoving, "cumulative swing above 0.25 deg did not resume unreliable stream");
+                Assert(stream.Next(resumeSend) == StreamSend.Unreliable, "resumed swing should still stream unreliable");
+
+                bool endSwing = ControlStreamPolicy.EvaluatePeriodic(
+                    hasSentState: true, inputsOrEpochsChanged: false, inControlTail: false,
+                    isCrewed: true, anyPlayerNear: true, maxDeltaFromSentDeg: 0.10f, maxStepDeg: 0.05f,
+                    timeSinceLastHingeEvalSec: 0.05f, ref hingesMoving, out defer);
+                Assert(!endSwing && !defer && !hingesMoving, "stopped hinge failed to settle");
+                Assert(stream.Next(endSwing) == StreamSend.Reliable, "settled hinge did not emit final reliable settle");
+
+                // 4. Nearby uncrewed boat defers hinge-only evals inside 0.25s without closing active ChangeStream
+                bool nearbyDefer = ControlStreamPolicy.EvaluatePeriodic(
+                    hasSentState: true, inputsOrEpochsChanged: false, inControlTail: false,
+                    isCrewed: false, anyPlayerNear: true, maxDeltaFromSentDeg: 2.0f, maxStepDeg: 0.50f,
+                    timeSinceLastHingeEvalSec: 0.05f, ref hingesMoving, out defer);
+                Assert(!nearbyDefer && defer, "nearby uncrewed hinge-only check did not defer inside 0.25s");
+
+                bool nearbyWake = ControlStreamPolicy.EvaluatePeriodic(
+                    hasSentState: true, inputsOrEpochsChanged: false, inControlTail: false,
+                    isCrewed: false, anyPlayerNear: true, maxDeltaFromSentDeg: 1.40f, maxStepDeg: 0.50f,
+                    timeSinceLastHingeEvalSec: 0.26f, ref hingesMoving, out defer);
+                Assert(nearbyWake && !defer && hingesMoving, "nearby uncrewed >1.25 deg did not send at 0.25s boundary");
+                Assert(stream.Next(nearbyWake) == StreamSend.Unreliable, "nearby uncrewed wake should stream unreliable");
+
+                // Input/epoch change overrides nearby deferral immediately
+                bool inputOverride = ControlStreamPolicy.EvaluatePeriodic(
+                    hasSentState: true, inputsOrEpochsChanged: true, inControlTail: false,
+                    isCrewed: false, anyPlayerNear: true, maxDeltaFromSentDeg: 0f, maxStepDeg: 0f,
+                    timeSinceLastHingeEvalSec: 0.05f, ref hingesMoving, out defer);
+                Assert(inputOverride && !defer && hingesMoving, "rope/wheel input change was deferred on uncrewed boat");
+                Assert(stream.Next(inputOverride) == StreamSend.Unreliable, "input override should keep stream active as unreliable");
+
+                // 5. Far uncrewed boat (>250 m) stops hinge wobble and closes ChangeStream reliably
+                bool farStop = ControlStreamPolicy.EvaluatePeriodic(
+                    hasSentState: true, inputsOrEpochsChanged: false, inControlTail: false,
+                    isCrewed: false, anyPlayerNear: false, maxDeltaFromSentDeg: 4.0f, maxStepDeg: 1.0f,
+                    timeSinceLastHingeEvalSec: 0.50f, ref hingesMoving, out defer);
+                Assert(!farStop && !defer && !hingesMoving, "far uncrewed hinge wobble did not stop");
+                Assert(stream.Next(farStop) == StreamSend.Reliable, "far uncrewed stop did not emit final reliable settle");
+            });
+            Test("PlayerStreamPolicy throttles stationary poses after active tail and distant relays without inflating playback delay", () => {
+                float activeUntil = 0f;
+                // Initial send + active walk keep 20 Hz active tail armed
+                Assert(PlayerStreamPolicy.ShouldSendLocal(false, false, 10.00f, -999f, ref activeUntil), "first pose did not send");
+                Assert(PlayerStreamPolicy.ShouldSendLocal(true, true, 10.05f, 10.00f, ref activeUntil), "active move skipped");
+                // Within 0.40 s active tail after stopping: still sends at 20 Hz so zero velocity settles cleanly
+                Assert(PlayerStreamPolicy.ShouldSendLocal(true, false, 10.40f, 10.35f, ref activeUntil), "settle tail ended early");
+                // Past active tail: suppresses intermediate 50 ms ticks, sends at 0.25 s (4 Hz) keepalive
+                Assert(!PlayerStreamPolicy.ShouldSendLocal(true, false, 10.50f, 10.40f, ref activeUntil), "idle tick leaked at 100 ms");
+                Assert(PlayerStreamPolicy.ShouldSendLocal(true, false, 10.65f, 10.40f, ref activeUntil), "idle keepalive missed at 250 ms");
+                // Immediate wakeup on any active delta
+                Assert(PlayerStreamPolicy.ShouldSendLocal(true, true, 10.70f, 10.65f, ref activeUntil), "movement wake was delayed");
+
+                // Stationary keepalive detection + ObserveIdle keeps playback delay uninflated across 250 ms gaps
+                Assert(PlayerStreamPolicy.IsStationaryKeepaliveScalar(
+                    gapMs: 250, posDeltaSq: 0f, rotDeltaDeg: 0f, headRotDeltaDeg: 0.1f,
+                    curVelSq: 0f, prevVelSq: 0f, hasLocalAnim: true, curMoveSpeed: 0f, curTurnRate: 0f),
+                    "250 ms stationary keepalive was misclassified");
+                Assert(!PlayerStreamPolicy.IsStationaryKeepaliveScalar(
+                    gapMs: 250, posDeltaSq: 0.05f, rotDeltaDeg: 0f, headRotDeltaDeg: 0f,
+                    curVelSq: 0f, prevVelSq: 0f, hasLocalAnim: true, curMoveSpeed: 0f, curTurnRate: 0f),
+                    "moved sample was misclassified as stationary keepalive");
+
+                var clock = new PlayerPlaybackClock(75);
+                clock.Observe(1000, 1020, 100);
+                clock.Observe(1050, 1070, 150);
+                clock.ObserveIdle(1300, 1320, 400);
+                clock.ObserveIdle(1550, 1570, 650);
+                double delayedIdleTick = clock.AdvanceExact(1600, 700, 100f);
+                // After idle keepalives, observed delay must remain ~95 ms rather than climbing to 275 ms.
+                Assert(delayedIdleTick >= 1490 && delayedIdleTick <= 1510, "ObserveIdle inflated playback delay: renderTick=" + delayedIdleTick);
+
+                // Host relay throttling beyond 250 m vs full rate on same boat / within 250 m / immediate edge
+                Assert(PlayerStreamPolicy.ShouldRelayToPeer(false, true, 900000f, 0.05f), "same boat relay throttled");
+                Assert(PlayerStreamPolicy.ShouldRelayToPeer(false, false, 200f * 200f, 0.05f), "<=250 m relay throttled");
+                Assert(!PlayerStreamPolicy.ShouldRelayToPeer(false, false, 300f * 300f, 0.05f), ">250 m distant relay did not throttle");
+                Assert(PlayerStreamPolicy.ShouldRelayToPeer(false, false, 300f * 300f, 0.25f), ">250 m distant relay missed 4 Hz slot");
+                Assert(PlayerStreamPolicy.ShouldRelayToPeer(true, false, 300f * 300f, 0.05f), "frame/emote transition did not bypass distant throttle");
+            });
+            Test("BilgeWaterVisualMath matches vanilla level, quadratic scale, sunk decay, and hinge anchor alignment", () => {
+                Assert(!BilgeWaterVisualMath.IsRendererEnabled(0f), "0 water enabled renderer");
+                Assert(!BilgeWaterVisualMath.IsRendererEnabled(0.02f), "0.02 water enabled renderer");
+                Assert(!BilgeWaterVisualMath.IsRendererEnabled(-0.1f), "negative effective water enabled renderer");
+                Assert(BilgeWaterVisualMath.IsRendererEnabled(0.0201f), "0.0201 water did not enable renderer");
+                Assert(Math.Abs(BilgeWaterVisualMath.EffectiveLevel(0.4f, false, 0.9f) - 0.4f) < 1e-6f,
+                    "non-sunk hull used sunkTime");
+
+                Assert(Math.Abs(BilgeWaterVisualMath.ConnectedAnchorY(2.5f, 1.2f, 0f) - 1.3f) < 1e-6f, "empty anchorY");
+                Assert(Math.Abs(BilgeWaterVisualMath.ConnectedAnchorY(2.5f, 1.2f, 0.5f) - 1.9f) < 1e-6f, "half-flooded anchorY");
+                Assert(Math.Abs(BilgeWaterVisualMath.ConnectedAnchorY(2.5f, 1.2f, 1f) - 2.5f) < 1e-6f, "full anchorY");
+                BilgeWaterVisualMath.ComputeLocalScale(0.5f, 0.2f, 0.4f, out float sx, out float sy, out float sz);
+                Assert(Math.Abs(sx - 0.8f) < 1e-6f && Math.Abs(sy - 0.85f) < 1e-6f && Math.Abs(sz - 1f) < 1e-6f,
+                    "quadratic scale mismatch at 0.5: " + sx + "," + sy + "," + sz);
+
+                float sunkLevel = BilgeWaterVisualMath.EffectiveLevel(1.0f, true, 0.35f);
+                Assert(Math.Abs(sunkLevel - 0.65f) < 1e-6f && BilgeWaterVisualMath.IsRendererEnabled(sunkLevel),
+                    "sunk decay effective level mismatch");
+                float sunkHidden = BilgeWaterVisualMath.EffectiveLevel(1.0f, true, 0.98f);
+                Assert(!BilgeWaterVisualMath.IsRendererEnabled(sunkHidden), "decayed sunk water stayed visible at 0.02");
+                float sunkBelowZero = BilgeWaterVisualMath.EffectiveLevel(1.0f, true, 1.25f);
+                BilgeWaterVisualMath.ComputeLocalScale(sunkBelowZero, 0.2f, 0.4f, out sx, out sy, out sz);
+                Assert(Math.Abs(sx - 0.2f) < 1e-6f && Math.Abs(sy - 0.4f) < 1e-6f && Math.Abs(sz - 1f) < 1e-6f,
+                    "negative sunk effective level did not clamp scale at minScale");
+
+                BilgeWaterVisualMath.AlignedWorldPosition(
+                    10f, 3.2f, -4f,
+                    9.5f, 2.0f, -3.5f,
+                    9.75f, 2.3f, -3.2f,
+                    out float wx, out float wy, out float wz);
+                Assert(Math.Abs(wx - 9.75f) < 1e-6f && Math.Abs(wy - 2.9f) < 1e-6f && Math.Abs(wz - (-4.3f)) < 1e-6f,
+                    "non-zero anchor alignment mismatch: " + wx + "," + wy + "," + wz);
+
+                Assert(!BilgeWaterVisualMath.IsRendererEnabled(float.NaN), "NaN water must keep renderer disabled");
+                BilgeWaterVisualMath.ComputeLocalScale(float.NaN, 0.25f, 0.35f, out sx, out sy, out sz);
+                Assert(Math.Abs(sx - 0.25f) < 1e-6f && Math.Abs(sy - 0.35f) < 1e-6f && Math.Abs(sz - 1f) < 1e-6f,
+                    "NaN water scale mismatch: " + sx + "," + sy + "," + sz);
+                BilgeWaterVisualMath.ComputeLocalScale(1.75f, 0.25f, 0.35f, out sx, out sy, out sz);
+                Assert(Math.Abs(sx - 1f) < 1e-6f && Math.Abs(sy - 1f) < 1e-6f && Math.Abs(sz - 1f) < 1e-6f,
+                    "over-full water scale did not clamp at 1: " + sx + "," + sy + "," + sz);
+            });
+            Test("BoatDamageSync drives kinematic client bilge water visuals while ControlsSync keeps all HingeJoint nodes",
+                VerifyBilgeWaterVisualSyncWiring);
+            FastReconnectTests.Run(Test);
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");
@@ -1920,9 +2315,24 @@ internal static class Program
             foreach (string scratch in new[]
             {
                 "_controlStateScratch", "_voiceScratch", "_boatStateScratch",
-                "_envStateScratch", "_timeSyncScratch", "_npcBoatStateScratch"
+                "_envStateScratch", "_timeSyncScratch", "_npcBoatStateScratch",
+                "_playerStateScratch"
             })
                 Assert(protocol.Fields.Any(f => f.Name == scratch), "Protocol missing pooled scratch field " + scratch);
+
+            var playerSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.PlayerSync");
+            foreach (string nestedName in new[] { "RemoteAvatar", "PoseSegment" })
+            {
+                var nested = playerSync.NestedTypes.Single(t => t.Name == nestedName);
+                foreach (var field in nested.Fields)
+                {
+                    Assert(field.FieldType.FullName != "SailwindCoop.Net.PlayerStateMsg",
+                        "PlayerSync." + nestedName + "." + field.Name + " must not retain pooled PlayerStateMsg");
+                    if (field.FieldType is GenericInstanceType git)
+                        Assert(!git.GenericArguments.Any(a => a.FullName == "SailwindCoop.Net.PlayerStateMsg"),
+                            "PlayerSync." + nestedName + "." + field.Name + " generic argument retains pooled PlayerStateMsg");
+                }
+            }
 
             var readBody = protocol.Methods.Single(m => m.Name == "ReadBodyInternal");
             Assert(readBody.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
@@ -1944,18 +2354,78 @@ internal static class Program
             Assert(hostEntry.Fields.Any(f => f.Name == "Rb"), "NpcBoatSync.HostEntry must cache Rigidbody");
 
             var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            var itemEntry = items.NestedTypes.Single(t => t.Name == "ItemEntry");
+            var holderProp = itemEntry.Properties.Single(p => p.Name == "HolderNetId");
+            Assert(holderProp.SetMethod != null && holderProp.SetMethod.IsPrivate,
+                "ItemSync.ItemEntry.HolderNetId setter must stay private so updates maintain _heldEntries via SetHolder");
+            var refreshItems = items.Methods.Single(m => m.Name == "RefreshItems" && m.Parameters.Any(p => p.ParameterType.Name == "RefreshBuffers"));
+            var bindClientSpawn = items.Methods.Single(m => m.Name == "BindClientSpawn");
+            foreach (var regMethod in new[] { refreshItems, bindClientSpawn })
+            {
+                Assert(regMethod.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "InHeldEntries"),
+                    "ItemSync." + regMethod.Name + " must guard _heldEntries insertion with ItemEntry.InHeldEntries");
+            }
+            var heldItemOf = items.Methods.Single(m => m.Name == "HeldItemOf");
+            Assert(heldItemOf.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_heldEntries") &&
+                   !heldItemOf.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_byItem"),
+                "ItemSync.HeldItemOf must scan _heldEntries rather than all _byItem");
+            var tickInstruments = items.Methods.Single(m => m.Name == "TickInstruments");
+            Assert(tickInstruments.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_instrumentEntries") &&
+                   !tickInstruments.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_items"),
+                "ItemSync.TickInstruments must scan _instrumentEntries rather than all _items");
+            var bodyEffects = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.AvatarBodyEffects");
+            var isNearLitStove = bodyEffects.Methods.Single(m => m.Name == "IsNearLitStove");
+            Assert(isNearLitStove.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.Name == "ShipItemRegistry" && mr.Name == "AnyLitStoveNear"),
+                "AvatarBodyEffects.IsNearLitStove must query ShipItemRegistry.AnyLitStoveNear");
             var sendHeld = items.Methods.Single(m => m.Name == "SendHeldFromBelt");
             Assert(sendHeld.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_heldFromBeltScratch"),
                 "ItemSync.SendHeldFromBelt must reuse _heldFromBeltScratch");
 
             var itemTick = items.Methods.Single(m => m.Name == "Tick");
             Assert(itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "PeekWirePose") &&
-                   itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RecordHostSentPose"),
-                "ItemSync.Tick must filter resting item jitter via PeekWirePose and RecordHostSentPose");
+                   itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RecordHostSentPose") &&
+                   itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                       mr.DeclaringType.Name == "ItemStreamPolicy" && mr.Name == "EvaluateHostTick") &&
+                   itemTick.Body.Instructions.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld &&
+                       i.Operand is FieldReference fr && fr.DeclaringType.Name == "ItemStateMsg" && fr.Name == "Vel"),
+                "ItemSync.Tick must drive ItemStreamPolicy.EvaluateHostTick and zero ItemStateMsg.Vel on reliable settle");
 
-            var isMoving = items.Methods.Single(m => m.Name == "IsMoving");
-            Assert(!isMoving.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "sold"),
-                "ItemSync.IsMoving must not reject owned items (ShipItem.sold == true means player-owned)");
+            var hasSupport = items.Methods.Single(m => m.Name == "HasSolidSupportBelow");
+            Assert(hasSupport.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RaycastNonAlloc"),
+                "ItemSync.HasSolidSupportBelow must use Physics.RaycastNonAlloc (zero allocations)");
+
+            var sampleFree = items.Methods.Single(m => m.Name == "SampleFreePhysics");
+            Assert(!sampleFree.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "sold"),
+                "ItemSync.SampleFreePhysics must not reject owned items (ShipItem.sold == true means player-owned)");
+            Assert(sampleFree.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "_buoyancyCoeff"),
+                "ItemSync.SampleFreePhysics must check SimpleFloatingObject._buoyancyCoeff > 0 so sinking items are never treated as floating");
+
+            var collectLoose = items.Methods.Single(m => m.Name == "CollectLoose");
+            Assert(collectLoose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "ClientFloatingOnCrest"),
+                "ItemSync.CollectLoose must exclude placid ClientFloatingOnCrest items on clients");
+
+            var keepWorldOwned = items.Methods.Single(m => m.Name == "KeepWorldOwned");
+            Assert(keepWorldOwned.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.Name == "ItemComponents" && mr.Name == "PreserveWorldOwned") &&
+                   !keepWorldOwned.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.Name == "ItemComponents" && mr.Name == "Capture"),
+                "ItemSync.KeepWorldOwned must use narrow ItemComponents.PreserveWorldOwned without full Capture allocation");
+
+            var applyWorldOwned = items.Methods.Single(m => m.Name == "ApplyWorldOwned");
+            Assert(applyWorldOwned.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.Name == "ItemComponents" && mr.Name == "ApplyWorldOwned") &&
+                   !applyWorldOwned.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "GetComponent"),
+                "ItemSync.ApplyWorldOwned must delegate to cached ItemComponents.ApplyWorldOwned without GetComponent");
+
+            var itemComponents = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemComponents");
+            foreach (string mName in new[] { "PreserveWorldOwned", "ApplyWorldOwned" })
+            {
+                var wm = itemComponents.Methods.Single(m => m.Name == mName);
+                Assert(!wm.Body.Instructions.Any(i => i.Operand is FieldReference fr &&
+                        (fr.Name == "amount" || fr.Name == "Amount")),
+                    "ItemComponents." + mName + " must never treat player/hand-owned Amount as world-owned");
+            }
 
             var sendExtra = items.Methods.Single(m => m.Name == "SendExtraState");
             Assert(sendExtra.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "BuildSemanticProbe"),
@@ -2093,6 +2563,7 @@ internal static class Program
             { "ShipItemQuadrant", new[] { "inspecting" } },
             { "ShipItemSpyglass", new[] { "currentZoom" } },
             { "BilgePump", new[] { "audio" } },
+            { "BoatDamageWater", new[] { "damage", "heightRange", "minScale", "minScaleY", "joint", "renderer", "body", "anchor", "sunkTime" } },
             { "BoatPhysicsSwitcher", new[] { "paused" } },
             { "TouchRotateHandle", new[] { "debugGrabbed", "grabbable" } },
             { "RudderNew", new[] { "currentAngle" } },
@@ -2168,6 +2639,7 @@ internal static class Program
             { "Crest.OceanRenderer", new[] { "_timeProvider" } },
             { "Crest.ShapeGerstnerBatched", new[] { "_phases", "_weight", "_windDirectionAngle" } },
             { "Crest.TimeProviderCustom", new[] { "_time", "_deltaTime" } },
+            { "Crest.SimpleFloatingObject", new[] { "_buoyancyCoeff", "_raiseObject" } },
         };
         VerifyAssemblyMembers(Path.Combine(managedDir, "Crest.dll"), "Crest.dll", crestFields, null);
 
@@ -2582,6 +3054,71 @@ internal static class Program
         finally
         {
             AppDomain.CurrentDomain.AssemblyResolve -= resolver;
+        }
+    }
+
+    private static void VerifyBilgeWaterVisualSyncWiring()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var damageSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BoatDamageSync");
+            Assert(damageSync.Fields.Any(f => f.Name == "_waters" && f.FieldType.FullName == "BoatDamageWater[]"),
+                "BoatDamageSync must cache BoatDamageWater[] in _waters");
+
+            var tick = damageSync.Methods.Single(m => m.Name == "Tick");
+            Assert(tick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SyncClientWaterVisuals"),
+                "BoatDamageSync.Tick must invoke SyncClientWaterVisuals");
+
+            var onDamageState = damageSync.Methods.Single(m => m.Name == "OnDamageState");
+            Assert(onDamageState.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SyncClientWaterVisuals"),
+                "BoatDamageSync.OnDamageState must invoke SyncClientWaterVisuals");
+
+            var syncWater = damageSync.Methods.Single(m => m.Name == "SyncClientWaterVisuals");
+            var waterCalls = syncWater.Body.Instructions
+                .Select(i => i.Operand as MethodReference)
+                .Where(m => m != null)
+                .ToArray();
+
+            foreach (string mathMethod in new[] { "EffectiveLevel", "ConnectedAnchorY", "ComputeLocalScale", "IsRendererEnabled", "AlignedWorldPosition" })
+                Assert(waterCalls.Any(m => m.DeclaringType.FullName == "SailwindCoop.Sync.BilgeWaterVisualMath" && m.Name == mathMethod),
+                    "SyncClientWaterVisuals must use BilgeWaterVisualMath." + mathMethod);
+            Assert(waterCalls.Any(m => m.DeclaringType.FullName == "SailwindCoop.Sync.BoatSync" && m.Name == "Drives"),
+                "SyncClientWaterVisuals must gate on BoatSync.Drives");
+            Assert(waterCalls.Any(m => m.DeclaringType.FullName == "UnityEngine.Rigidbody" && m.Name == "get_isKinematic"),
+                "SyncClientWaterVisuals must gate on Rigidbody.isKinematic");
+            Assert(!waterCalls.Any(m => m.DeclaringType.FullName == "System.Reflection.FieldInfo" &&
+                    (m.Name == "GetValue" || m.Name == "SetValue")),
+                "SyncClientWaterVisuals must use FieldRef helpers instead of FieldInfo.GetValue/SetValue");
+            Assert(!waterCalls.Any(m => m.Name == "GetComponent" || m.Name == "GetComponentsInChildren"),
+                "SyncClientWaterVisuals must use cached _waters instead of per-frame GetComponent scans");
+            Assert(!syncWater.Body.Instructions.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Box),
+                "SyncClientWaterVisuals must remain boxing-free on per-frame updates");
+            Assert(!damageSync.Methods.Concat(damageSync.NestedTypes.SelectMany(nt => nt.Methods))
+                    .Where(m => m.HasBody)
+                    .SelectMany(m => m.Body.Instructions)
+                    .Any(i => i.Operand is MethodReference mr && mr.Name == "GetComponentInParent"),
+                "BoatDamageSync must walk parent transforms manually so deactivated distant boats resolve BoatDamage");
+
+            var damagePatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BoatDamagePatches");
+            var postClientUpdate = damagePatches.Methods.Single(m => m.Name == "PostClientUpdate");
+            Assert(postClientUpdate.Body.Instructions.Any(i => i.Operand is FieldReference fr &&
+                    fr.DeclaringType.FullName == "BoatDamage" && fr.Name == "sunk"),
+                "BoatDamagePatches.PostClientUpdate must restore host-authoritative BoatDamage.sunk");
+
+            var controlsSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ControlsSync");
+            var refreshNodes = controlsSync.Methods.Single(m => m.Name == "RefreshNodes");
+            var refreshCalls = refreshNodes.Body.Instructions
+                .Select(i => i.Operand as MethodReference)
+                .Where(m => m != null)
+                .ToArray();
+            Assert(refreshCalls.Any(m => m.Name == "GetComponentsInChildren" &&
+                    m is GenericInstanceMethod gim && gim.GenericArguments.Any(a => a.FullName == "UnityEngine.HingeJoint")),
+                "ControlsSync.RefreshNodes must still capture all HingeJoint nodes");
+            bool mentionsWater = refreshNodes.Body.Instructions.Any(i =>
+                (i.Operand is TypeReference tr && tr.FullName == "BoatDamageWater") ||
+                (i.Operand is MemberReference mr && (mr.DeclaringType?.FullName == "BoatDamageWater" ||
+                    (mr is GenericInstanceMethod gim && gim.GenericArguments.Any(a => a.FullName == "BoatDamageWater")))));
+            Assert(!mentionsWater, "ControlsSync.RefreshNodes must leave BoatDamageWater HingeJoints in _nodes");
         }
     }
 

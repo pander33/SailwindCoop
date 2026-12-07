@@ -12,6 +12,26 @@ namespace SailwindCoop.Sync
     {
         public static DirtSync Instance { get; private set; }
         private static readonly System.Reflection.FieldInfo ExtraCleanables = typeof(SaveableObject).GetField("extraCleanables");
+        private static readonly HarmonyLib.AccessTools.FieldRef<SaveableObject, CleanableObject[]> ExtraCleanablesRef =
+            InitDirtFieldRef<SaveableObject, CleanableObject[]>("extraCleanables");
+        private static readonly HarmonyLib.AccessTools.FieldRef<CleanableObject, SaveableObject> CleanableSaveableRef =
+            InitDirtFieldRef<CleanableObject, SaveableObject>("saveable");
+        private static readonly HarmonyLib.AccessTools.FieldRef<CleanableObject, Material> CleanableDirtMaterialRef =
+            InitDirtFieldRef<CleanableObject, Material>("dirtMaterial");
+        private static readonly CleanableObject[] EmptyCleanables = Array.Empty<CleanableObject>();
+        private static readonly SaveableObject[] EmptySaveables = Array.Empty<SaveableObject>();
+
+        private static HarmonyLib.AccessTools.FieldRef<T, TField> InitDirtFieldRef<T, TField>(string name)
+        {
+            try { return HarmonyLib.AccessTools.FieldRefAccess<T, TField>(name); }
+            catch { return null; }
+        }
+
+        private static SaveableObject ReadSaveable(CleanableObject target)
+            => CleanableSaveableRef != null ? CleanableSaveableRef(target) : ItemComponents.Read<SaveableObject>(target, "saveable");
+
+        private static Material ReadDirtMaterial(CleanableObject target)
+            => CleanableDirtMaterialRef != null ? CleanableDirtMaterialRef(target) : ItemComponents.Read<Material>(target, "dirtMaterial");
         private readonly CoopNet _net;
         private readonly Func<bool> _guestWorldLoaded;
         private sealed class Result { internal DirtOutcome Outcome = DirtOutcome.Fault; }
@@ -52,9 +72,12 @@ namespace SailwindCoop.Sync
             (SessionGateway.IsP2PHost(_net) || SessionGateway.IsDedicatedPlaying || _guestWorldLoaded());
         internal bool IsClient => SessionGateway.IsBubbleMember(_net) && WorldReady;
         private static long SurfaceKey(int sceneIndex, int surfaceIndex) => ((long)sceneIndex << 32) | (uint)surfaceIndex;
-        internal static CleanableObject[] ExtraSurfaces(SaveableObject saveable) =>
-            saveable != null ? ExtraCleanables?.GetValue(saveable) as CleanableObject[] ?? Array.Empty<CleanableObject>() :
-            Array.Empty<CleanableObject>();
+        internal static CleanableObject[] ExtraSurfaces(SaveableObject saveable)
+        {
+            if (saveable == null) return EmptyCleanables;
+            if (ExtraCleanablesRef != null) return ExtraCleanablesRef(saveable) ?? EmptyCleanables;
+            return ExtraCleanables?.GetValue(saveable) as CleanableObject[] ?? EmptyCleanables;
+        }
         private static CleanableObject Find(int sceneIndex, int surfaceIndex)
         {
             var objects = SaveLoadManager.instance?.GetCurrentObjects();
@@ -68,7 +91,7 @@ namespace SailwindCoop.Sync
         {
             id = 0; index = -1;
             if (target == null) return false;
-            var saveable = ItemComponents.Read<SaveableObject>(target, "saveable");
+            var saveable = ReadSaveable(target);
             if (saveable == null) return false;
             id = saveable.sceneIndex;
             if (saveable.GetCleanable() != target)
@@ -83,7 +106,7 @@ namespace SailwindCoop.Sync
         {
             if (target == null) return null;
             if (_byTarget.TryGetValue(target, out var cached) && cached.Target == target) return cached;
-            if (!Address(target, out int id, out int index) || ItemComponents.Read<Material>(target, "dirtMaterial") == null ||
+            if (!Address(target, out int id, out int index) || ReadDirtMaterial(target) == null ||
                 !DirtPainter.HasTexture(target)) return null;
             long key = SurfaceKey(id, index);
             if (_surfaces.TryGetValue(key, out var old))
@@ -184,16 +207,20 @@ namespace SailwindCoop.Sync
         public void Tick(float dt)
         {
             if (!WorldReady) return;
+            float scanInterval = (_pendingRefitCleans.Count != 0 || _surfaces.Count == 0) ? 0.5f : 2.0f;
             _scanTimer += dt;
-            if (_scanTimer >= 0.5f)
+            if (_scanTimer >= scanInterval)
             {
                 _scanTimer = 0;
                 if (_pendingRefitCleans.Count != 0) _pendingRefitCleans.RemoveWhere(RetryRefitClean);
-                foreach (var obj in SaveLoadManager.instance?.GetCurrentObjects() ?? Array.Empty<SaveableObject>())
+                var currentObjects = SaveLoadManager.instance?.GetCurrentObjects() ?? EmptySaveables;
+                for (int oi = 0; oi < currentObjects.Length; oi++)
                 {
+                    var obj = currentObjects[oi];
                     if (obj == null) continue;
                     Bind(obj.GetCleanable());
-                    foreach (var target in ExtraSurfaces(obj)) Bind(target);
+                    var extra = ExtraSurfaces(obj);
+                    for (int ei = 0; ei < extra.Length; ei++) Bind(extra[ei]);
                 }
             }
             bool isLeader = SessionGateway.IsBubbleLeader(_net);
@@ -325,7 +352,7 @@ namespace SailwindCoop.Sync
         private bool Apply(Surface surface, DirtStateMsg msg, byte[] png)
         {
             if (!Eligible(surface, msg)) return true; // Finished obsolete transfer cannot replace prediction.
-            if (surface.Target == null || ItemComponents.Read<Material>(surface.Target, "dirtMaterial") == null ||
+            if (surface.Target == null || ReadDirtMaterial(surface.Target) == null ||
                 !DirtPainter.HasTexture(surface.Target)) return false;
             if (!ByteArraysEqual(surface.Png, png))
             {

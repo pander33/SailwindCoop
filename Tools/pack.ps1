@@ -200,7 +200,6 @@ function Pack([string]$name) {
         if ($LASTEXITCODE -ne 0) { Fail "$name build failed" }
         Get-ChildItem $stage -Filter *.pdb | Remove-Item -Force
 
-        Copy-Item (Join-Path $repo 'Avatars\avatar.bundle') $stage
         foreach ($file in 'README.md', 'CHANGELOG.md', 'MULTIPLAYER_GUIDE.md', 'MOD_COMPATIBILITY.md') {
             EditionDocument (Join-Path $repo $file) (Join-Path $stage $file) $name
         }

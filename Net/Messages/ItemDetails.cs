@@ -182,6 +182,12 @@ namespace SailwindCoop.Net
                 throw new InvalidDataException("Hammock state exceeds the size limit.");
             return value;
         }
+        public static float ScaleSoupSpoiled(float ownSpoiled, float ownTotalEnergy, float incomingTotalEnergy)
+        {
+            float left = ownTotalEnergy - incomingTotalEnergy;
+            return ownSpoiled * Math.Max(0f, 1f - Math.Max(0f, left));
+        }
+
         /// <summary>The values only the host's world moves and no drop or hand report changes:
         /// taken from <paramref name="own"/>, the host's current state of the same item.</summary>
         public void TakeWorldOwned(ItemDetails own)
@@ -196,10 +202,7 @@ namespace SailwindCoop.Net
             // A soup's spoiling is the host's too, but emptying the pot lowers it, by the game's
             // own rule (ShipItemSoup.DrinkOrSpill): the share of the energy that left.
             if (RecipeKind == 1 && own.RecipeKind == 1)
-            {
-                float left = own.Energy + own.UncookedEnergy - Energy - UncookedEnergy;
-                SoupSpoiled = own.SoupSpoiled * Math.Max(0f, 1f - Math.Max(0f, left));
-            }
+                SoupSpoiled = ScaleSoupSpoiled(own.SoupSpoiled, own.Energy + own.UncookedEnergy, Energy + UncookedEnergy);
         }
         public bool Equals(ItemDetails other) => Equals(other, true);
         /// <summary><paramref name="ageing"/> false leaves out the values the world moves by itself

@@ -89,7 +89,7 @@ namespace SailwindCoop.Sync
             : _anchor == null ? "no anchor" : (LocalHeld ? "local hand" : _holder != 0 ? "hand " + _holder
             : _anchor.IsSet() ? "set" : "free") + (_slaved ? " slaved" : "") + (_gate.HasPending ? " pending" : "");
 
-        private bool Connected => SessionGateway.IsConnected(_net) && GameState.playing && !GameState.currentlyLoading && CoordSpace.Ready;
+        private bool Connected => SessionGateway.IsGameplayConnected(_net) && GameState.playing && !GameState.currentlyLoading && CoordSpace.Ready;
 
         public void Tick(float dt)
         {

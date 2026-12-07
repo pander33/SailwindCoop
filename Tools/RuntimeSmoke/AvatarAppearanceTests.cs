@@ -306,6 +306,68 @@ namespace SailwindCoop.RuntimeSmoke
                     boatCamOn: true, freeCamOrPhotoOn: true, cameraFarFromHead: true),
                     "missing playerObserver body must hide local avatar");
             });
+
+            test("NpcAppearance.NormalizeNpcSelection migrates legacy bundle/malformed selections to npc:auto and OutfitStore enforces valid outfit keys", () =>
+            {
+                assert(NpcAppearance.NormalizeNpcSelection(null) == NpcAppearance.AutoKey, "null should normalize to npc:auto");
+                assert(NpcAppearance.NormalizeNpcSelection("   ") == NpcAppearance.AutoKey, "whitespace should normalize to npc:auto");
+                assert(NpcAppearance.NormalizeNpcSelection("avatar.bundle") == NpcAppearance.AutoKey, "legacy avatar.bundle should migrate to npc:auto");
+                assert(NpcAppearance.NormalizeNpcSelection("avatar_pirate.bundle") == NpcAppearance.AutoKey, "custom .bundle should migrate to npc:auto");
+                assert(NpcAppearance.NormalizeNpcSelection("npc:") == NpcAppearance.AutoKey, "bare 'npc:' must normalize to npc:auto");
+                assert(NpcAppearance.NormalizeNpcSelection("npc:custom") == NpcAppearance.AutoKey, "malformed 'npc:custom' without pipe must normalize to npc:auto");
+                assert(NpcAppearance.NormalizeNpcSelection("npc:auto:1234") == NpcAppearance.AutoKey, "malformed 'npc:auto:1234' with colon must normalize to npc:auto");
+                assert(NpcAppearance.NormalizeNpcSelection("npc:PortDude_Aestrin") == NpcAppearance.AutoKey, "legacy key without '|parts' must normalize to npc:auto");
+                assert(NpcAppearance.NormalizeNpcSelection("npc:NPC East| , ") == NpcAppearance.AutoKey, "legacy key with empty parts list must normalize to npc:auto");
+                assert(NpcAppearance.NormalizeNpcSelection("npc:auto|0123456789abcdef") == "npc:auto|0123456789abcdef", "seeded npc:auto key must stay intact");
+                assert(NpcAppearance.NormalizeNpcSelection("npc:custom|gender=2;torso=5") == "npc:custom|gender=2;torso=5", "custom npc key must stay intact");
+                const string validLegacy = "npc:NPC East|Chr_Head_Male_00,Chr_Torso_Male_14";
+                assert(NpcAppearance.IsLegacyNpcKey(validLegacy) &&
+                       NpcAppearance.NormalizeNpcSelection(validLegacy) == validLegacy,
+                    "valid captured world NPC key must stay intact");
+
+                string oversizedNonNpc = "avatar_" + new string('x', NpcAppearance.MaxAvatarKeyChars + 10) + ".bundle";
+                assert(NpcAppearance.SanitizeSelection(oversizedNonNpc) == "",
+                    "oversized non-NPC key must sanitize to empty string rather than npc:auto");
+                assert(NpcAppearance.NormalizeNpcSelection(oversizedNonNpc) == NpcAppearance.AutoKey,
+                    "oversized non-NPC key must still normalize to npc:auto for avatar selection");
+
+                var peers = new Dictionary<uint, string>
+                {
+                    { 1u, "avatar.bundle" },
+                    { 2u, "avatar2.bundle" },
+                };
+                NpcAppearance.ResolvePeerAppearance(1u, "avatar.bundle", peers,
+                    out NpcAppearance resolved1, out bool isLegacy1, out _, out string sig1);
+                NpcAppearance.ResolvePeerAppearance(2u, "avatar2.bundle", peers,
+                    out NpcAppearance resolved2, out bool isLegacy2, out _, out string sig2);
+                assert(!isLegacy1 && resolved1 != null && sig1.StartsWith("auto:", StringComparison.Ordinal),
+                    "legacy bundle selection on peer 1 must resolve as modular auto sailor");
+                assert(!isLegacy2 && resolved2 != null && sig2.StartsWith("auto:", StringComparison.Ordinal) && sig1 != sig2,
+                    "two peers migrating from bundle keys must differentiate instead of colliding");
+
+                var store = new AvatarOutfitStore();
+                assert(!store.Upsert("Legacy Bundle", "avatar.bundle", out _),
+                    "AvatarOutfitStore.Upsert must reject non-NPC bundle keys");
+                assert(!store.Upsert("Oversized Bundle", oversizedNonNpc, out _),
+                    "AvatarOutfitStore.Upsert must reject oversized non-NPC keys");
+                assert(!store.Upsert("Auto Bare", "npc:auto", out _) &&
+                       !store.Upsert("Auto Seeded", "npc:auto|0123456789abcdef", out _),
+                    "AvatarOutfitStore.Upsert must reject npc:auto keys");
+                assert(store.Upsert("World Sailor", validLegacy, out _),
+                    "AvatarOutfitStore.Upsert must accept valid world NPC keys");
+
+                string outfitsPath = Path.Combine(tempDir, "outfits_oversized_non_npc.txt");
+                string rawGarbageLine = "NotAnOutfit\t" + oversizedNonNpc;
+                File.WriteAllText(outfitsPath, rawGarbageLine + "\r\nValid\tnpc:custom|gender=1;torso=3\r\n", Encoding.UTF8);
+                var loaded = new AvatarOutfitStore();
+                loaded.Load(outfitsPath);
+                assert(loaded.Outfits.Count == 1 && loaded.Outfits[0].Name == "Valid",
+                    "oversized non-NPC line in outfits.txt must not load as an npc:auto outfit");
+                loaded.Save(outfitsPath);
+                string savedText = File.ReadAllText(outfitsPath, Encoding.UTF8);
+                assert(savedText.Contains(rawGarbageLine),
+                    "unrecognized oversized line in outfits.txt must be preserved verbatim");
+            });
         }
     }
 }

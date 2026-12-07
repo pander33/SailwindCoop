@@ -18,7 +18,7 @@ namespace SailwindCoop.Sync
         private static readonly FieldInfo PipeSmokeField = AccessTools.Field(typeof(ShipItemPipe), "smokeParticles");
         private static readonly FieldInfo QuadInspectField = AccessTools.Field(typeof(ShipItemQuadrant), "inspecting");
         private static readonly FieldInfo SpyZoomField = AccessTools.Field(typeof(ShipItemSpyglass), "currentZoom");
-        private static readonly List<ShipItem> _heatScanScratch = new List<ShipItem>();
+
 
         private static Material _sharedSmokeMat;
         private static Texture2D _sharedSoftTex;
@@ -687,22 +687,8 @@ namespace SailwindCoop.Sync
 
         private static bool IsNearLitStove(Vector3 pos)
         {
-            try
-            {
-                ShipItemRegistry.Snapshot(_heatScanScratch);
-                for (int i = 0; i < _heatScanScratch.Count; i++)
-                {
-                    if (_heatScanScratch[i] is ShipItemStove stove && stove != null && stove.GetHeat() > 0.01f &&
-                        (stove.transform.position - pos).sqrMagnitude <= 7.84f)
-                    {
-                        _heatScanScratch.Clear();
-                        return true;
-                    }
-                }
-                _heatScanScratch.Clear();
-            }
-            catch { _heatScanScratch.Clear(); }
-            return false;
+            try { return ShipItemRegistry.AnyLitStoveNear(pos, 7.84f); }
+            catch { return false; }
         }
 
         private void EnsureVoiceWavesSystem(Transform avatarRoot, int layer)

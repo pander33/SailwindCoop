@@ -22,8 +22,8 @@ namespace SailwindCoop.Avatar
         private static readonly Vector3 StudioOrigin = new Vector3(500f, -8000f, 0f);
         private static readonly Color BackgroundColor = new Color(0.08f, 0.11f, 0.16f, 1f);
 
-        private const int DefaultWidth = 420;
-        private const int DefaultHeight = 620;
+        private const int DefaultWidth = 256;
+        private const int DefaultHeight = 384;
         private const int MinWidth = 192;
         private const int MaxWidth = 1024;
         private const int MinHeight = 256;
@@ -143,14 +143,14 @@ namespace SailwindCoop.Avatar
             {
                 ClearModel();
                 _model = NpcSkinLibrary.BuildModel(appearance);
-                if (_model == null) return false;
+                if (_model == null) { Close(); return false; }
                 AttachFreshModel(_model);
             }
             else if (!NpcSkinLibrary.TryRestyleModel(_model, appearance))
             {
                 ClearModel();
                 _model = NpcSkinLibrary.BuildModel(appearance);
-                if (_model == null) return false;
+                if (_model == null) { Close(); return false; }
                 AttachFreshModel(_model);
             }
             else
@@ -188,14 +188,14 @@ namespace SailwindCoop.Avatar
             {
                 ClearModel();
                 _model = NpcSkinLibrary.BuildLegacyModel(key, collisionTintId);
-                if (_model == null) return false;
+                if (_model == null) { Close(); return false; }
                 AttachFreshModel(_model);
             }
             else if (!NpcSkinLibrary.TryRestyleLegacyModel(_model, key, collisionTintId))
             {
                 ClearModel();
                 _model = NpcSkinLibrary.BuildLegacyModel(key, collisionTintId);
-                if (_model == null) return false;
+                if (_model == null) { Close(); return false; }
                 AttachFreshModel(_model);
             }
             else

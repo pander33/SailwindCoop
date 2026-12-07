@@ -189,7 +189,7 @@ namespace SailwindCoop.Sync
                     return;
                 }
                 if (_applying || InteractionContext.Suppressed) return;                                   // we triggered this applying a remote action
-                if (!SessionGateway.IsConnected(_net)) return;
+                if (!SessionGateway.IsGameplayConnected(_net)) return;
                 if (SessionGateway.DrivesRemoteBoat(_net, _boatId) &&
                     (GameState.currentlyLoading || GameState.justStarted || Time.time < _suppressLocalUntil))
                     return;

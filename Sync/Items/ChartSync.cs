@@ -33,6 +33,8 @@ namespace SailwindCoop.Sync
             internal string Key;
         }
         private readonly Dictionary<int, Document> _documents = new Dictionary<int, Document>();
+        private readonly Dictionary<MapChart, Document> _byMap = new Dictionary<MapChart, Document>();
+        private readonly List<MapChart> _mapScratch = new List<MapChart>(8);
         private readonly Dictionary<int, Incoming> _incoming = new Dictionary<int, Incoming>();
         private readonly Dictionary<MapChart, Dictionary<object, ChartMark>> _waitingInput = new Dictionary<MapChart, Dictionary<object, ChartMark>>();
         private readonly Dictionary<uint, RemoteCursor> _cursors = new Dictionary<uint, RemoteCursor>();
@@ -86,8 +88,10 @@ namespace SailwindCoop.Sync
         private float _lastCursorSendAt;
         private float _cursorRetrySendAt;
         public string LastAction { get; private set; } = "—";
+        private bool IsConnectedSession => SessionGateway.IsGameplayConnected(_net);
+
         public ChartSync(CoopNet net) { _net = net; Instance = this; }
-        internal void Prepare(MapChart map) { if (SessionGateway.IsConnected(_net)) Bind(map); }
+        internal void Prepare(MapChart map) { if (IsConnectedSession) Bind(map); }
         internal static Dictionary<object, ChartMark> Capture(MapChart map)
         {
             var result = new Dictionary<object, ChartMark>();
@@ -103,10 +107,16 @@ namespace SailwindCoop.Sync
         private Document Bind(MapChart map)
         {
             if (map == null || map.chartData == null) return null;
-            var root = ItemComponents.Read<Transform>(map, "originalParent")?.GetComponent<ShipItem>() ?? map.GetComponentInParent<ShipItem>();
+            if (_byMap.TryGetValue(map, out var cached) && cached.Map == map &&
+                _documents.TryGetValue(cached.Id, out var activeDoc) && ReferenceEquals(activeDoc, cached))
+                return cached;
+            Transform origParent = ChartOriginalParentRef != null
+                ? ChartOriginalParentRef(map)
+                : (ChartOriginalParentField != null ? ChartOriginalParentField.GetValue(map) as Transform : ItemComponents.Read<Transform>(map, "originalParent"));
+            var root = origParent != null ? origParent.GetComponent<ShipItem>() : map.GetComponentInParent<ShipItem>();
             int id, prefab;
             if (root == null || ItemSync.Instance == null || !ItemSync.Instance.TrySharedIdentity(root, out id, out prefab)) return null;
-            if (_documents.TryGetValue(id, out var existing)) { existing.Map = map; return existing; }
+            if (_documents.TryGetValue(id, out var existing)) { existing.Map = map; _byMap[map] = existing; return existing; }
             var doc = new Document { Map = map, Id = id, Prefab = prefab };
             var initial = _waitingInput.TryGetValue(map, out var waiting) ? waiting : Capture(map);
             foreach (var pair in initial)
@@ -115,6 +125,7 @@ namespace SailwindCoop.Sync
                 doc.Ids[pair.Key] = mark.Id; doc.Marks[mark.Id] = mark;
             }
             _documents[id] = doc;
+            _byMap[map] = doc;
             if (SessionGateway.IsBubbleLeader(_net)) Send(doc, null);
             else if (SessionGateway.IsBubbleMember(_net))
                 SessionGateway.Send(_net, new ChartRequestMsg { InstanceId = id, PrefabIndex = prefab, Action = ChartAction.Baseline }, DeliveryMethod.ReliableOrdered);
@@ -122,23 +133,26 @@ namespace SailwindCoop.Sync
         }
         public void Tick(float dt)
         {
-            if (!SessionGateway.IsConnected(_net) || !GameState.playing || GameState.currentlyLoading) return;
+            if (!IsConnectedSession || !GameState.playing || GameState.currentlyLoading) return;
             _scanTimer += dt;
             if (_scanTimer < 0.5f) return;
             _scanTimer = 0;
-            foreach (var map in ItemSync.Instance.SharedMaps())
+            ItemSync.Instance.CollectSharedMaps(_mapScratch);
+            for (int i = 0; i < _mapScratch.Count; i++)
             {
+                var map = _mapScratch[i];
                 var doc = Bind(map); if (doc == null) continue;
                 if (_waitingInput.TryGetValue(map, out var before)) { _waitingInput.Remove(map); NotifyChanged(map, before); }
                 if (_incoming.TryGetValue(doc.Id, out var incoming) && incoming.Ready != null)
                 { Apply(doc, incoming.Header, incoming.Ready); _incoming.Remove(doc.Id); }
             }
+            _mapScratch.Clear();
         }
         private ulong NewMark()
         { if (++_nextMark == 0) ++_nextMark; return ((ulong)SessionGateway.LocalNetId(_net) << 32) | _nextMark; }
         internal void NotifyChanged(MapChart map, Dictionary<object, ChartMark> before)
         {
-            if (InteractionContext.Suppressed || !SessionGateway.IsConnected(_net) || map == null || before == null) return;
+            if (InteractionContext.Suppressed || !IsConnectedSession || map == null || before == null) return;
             var after = Capture(map);
             var doc = Bind(map);
             if (doc == null) { if (!_waitingInput.ContainsKey(map)) _waitingInput[map] = before; return; }
@@ -249,7 +263,10 @@ namespace SailwindCoop.Sync
                 else { var line = new ChartLine { startX = mark.X, startY = mark.Y, endX = mark.EndX, endY = mark.EndY, color = mark.Color }; chart.lines.Add(line); value = line; }
                 doc.Ids[value] = mark.Id; if (mark.Order > doc.DrawOrder) doc.DrawOrder = mark.Order;
             }
-            if (ItemComponents.Read<ChartLine>(doc.Map, "currentLine") == null) chart.tempLine = null;
+            ChartLine currentLine = ChartCurrentLineRef != null
+                ? ChartCurrentLineRef(doc.Map)
+                : (ChartCurrentLineField != null ? ChartCurrentLineField.GetValue(doc.Map) as ChartLine : ItemComponents.Read<ChartLine>(doc.Map, "currentLine"));
+            if (currentLine == null) chart.tempLine = null;
             if (visualChanged && doc.Map.chartRenderer?.material.mainTexture is RenderTexture)
             {
                 doc.Map.UpdateTexture();
@@ -266,7 +283,7 @@ namespace SailwindCoop.Sync
             _lastCursorStart = Vector2.zero;
             _lastCursorSendAt = 0f;
             _cursorRetrySendAt = 0f;
-            _documents.Clear(); _incoming.Clear(); _waitingInput.Clear(); _nextMark = _nextRequest = 0; _scanTimer = 0; LastAction = "—";
+            _documents.Clear(); _byMap.Clear(); _mapScratch.Clear(); _incoming.Clear(); _waitingInput.Clear(); _nextMark = _nextRequest = 0; _scanTimer = 0; LastAction = "—";
         }
 
         private void ResetLocalCursorState()
@@ -289,7 +306,7 @@ namespace SailwindCoop.Sync
 
         public void OnCursor(ChartCursorMsg msg, NetPeer peer)
         {
-            if (msg == null || !SessionGateway.IsConnected(_net)) return;
+            if (msg == null || !IsConnectedSession) return;
             if (SessionGateway.IsP2PHost(_net))
             {
                 uint actor = _net.PlayerNetIdForPeer(peer);
@@ -338,7 +355,7 @@ namespace SailwindCoop.Sync
 
         internal void TickCursors(float unscaledDt)
         {
-            if (!SessionGateway.IsConnected(_net))
+            if (!IsConnectedSession)
             {
                 ResetLocalCursorState();
                 ClearAllCursors();
@@ -599,11 +616,17 @@ namespace SailwindCoop.Sync
             if (mapId == 0) return null;
             if (_documents.TryGetValue(mapId, out var doc)) return doc;
             if (ItemSync.Instance == null) return null;
-            foreach (var map in ItemSync.Instance.SharedMaps())
+            ItemSync.Instance.CollectSharedMaps(_mapScratch);
+            for (int i = 0; i < _mapScratch.Count; i++)
             {
-                var bound = Bind(map);
-                if (bound != null && bound.Id == mapId) return bound;
+                var bound = Bind(_mapScratch[i]);
+                if (bound != null && bound.Id == mapId)
+                {
+                    _mapScratch.Clear();
+                    return bound;
+                }
             }
+            _mapScratch.Clear();
             return null;
         }
 

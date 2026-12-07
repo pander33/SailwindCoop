@@ -14,6 +14,15 @@ namespace SailwindCoop.Runtime
         /// on the next frame.</summary>
         private void TickJoinFlow()
         {
+            if (_fastReconnectFallbackPending)
+            {
+                if (Net.State == LinkState.Idle || Net.State == LinkState.Failed || Net.State == LinkState.Rejected ||
+                    Time.realtimeSinceStartup - _fastReconnectFallbackAt >= 0.05f)
+                {
+                    ExecuteFastReconnectFallback();
+                }
+                return;
+            }
             if (_sessionIsDedicated && _activeJoinTarget != null && IsDedicatedPlaying)
             {
                 JoinTarget joinedDed = _activeJoinTarget;
@@ -34,6 +43,7 @@ namespace SailwindCoop.Runtime
             {
                 bool joining = _activeJoinTarget != null;
                 _activeJoinTarget = null;
+                InvalidateLoadedHostWorld();
                 Reconnect.Cancel();
                 TeardownSession("shared-prefab-missing", saveClientProfile: true);
                 if (joining) JoinFailure = prefabProblem;
@@ -47,6 +57,9 @@ namespace SailwindCoop.Runtime
                 _activeJoinTarget = null;
                 _retryJoinTarget = null;
                 _sessionJoinTarget = joined;
+                _loadedHostTarget = joined;
+                _fastReconnectInFlight = false;
+                _hasSessionLostRealtime = false;
                 JoinFailure = "";
                 Reconnect.Cancel();
                 if (_menuUI != null) _menuUI.Visible = false;
@@ -76,13 +89,14 @@ namespace SailwindCoop.Runtime
 
             if (_activeJoinTarget == null && SaveTransfer.DiscardLoadedWorld && !GameState.currentlyLoading)
             {
+                InvalidateLoadedHostWorld();
                 if (Guarded("Returning to the title screen", ReloadGameScenes))
                     SaveTransfer.DiscardLoadedWorld = false;
             }
 
             if (Reconnect.Active && Net.Role == Role.None && !IsDedicatedActive && !_leavingWorld && !_waitingForOwnSave &&
-                _pendingWorldJoin == null && !GameState.currentlyLoading &&
-                !SaveTransfer.ProtectLocalSlot && !SaveTransfer.LoadingHostWorld)
+                !_fastReconnectFallbackPending && _pendingWorldJoin == null && !GameState.currentlyLoading &&
+                !GameState.recovering && !SaveTransfer.ProtectLocalSlot && !SaveTransfer.LoadingHostWorld)
             {
                 if (GameState.playing && !_inHostWorldCopy)
                     Reconnect.Cancel();
@@ -154,6 +168,7 @@ namespace SailwindCoop.Runtime
                 : detail.IndexOf("Timeout", System.StringComparison.OrdinalIgnoreCase) >= 0 ? "the connection to the host was lost"
                 : detail.Length > 0 ? detail : "the connection ended";
             Plugin.Logger.LogWarning("[Coop] Session lost (" + Net.State + "): " + detail);
+            MarkHostWorldDisconnected();
             TeardownSession("session-lost", saveClientProfile: true);
 
             if (lostTarget != null && AutoReconnectController.ShouldAutoReconnect(
@@ -238,22 +253,169 @@ namespace SailwindCoop.Runtime
                 Notice("Partial sync in this session (incomplete patches): " + PatchHealth.DegradedSets + ". See BepInEx/LogOutput.log.");
         }
 
+        private System.Guid EnsureHostLiveSessionGuid()
+        {
+            if (GameState.modData == null) GameState.modData = new System.Collections.Generic.Dictionary<string, string>();
+            DiceJournal.Associate(GameState.modData);
+            if (_hostLiveSessionGuid == System.Guid.Empty)
+                _hostLiveSessionGuid = System.Guid.NewGuid();
+            GameState.modData[SaveTransferSync.LiveHostSessionModKey] = _hostLiveSessionGuid.ToString("N");
+            return _hostLiveSessionGuid;
+        }
+
+        internal void NotifyWorldChanging()
+        {
+            _hostLiveSessionGuid = System.Guid.Empty;
+            GameState.modData?.Remove(SaveTransferSync.LiveHostSessionModKey);
+        }
+
+        private void MarkHostWorldDisconnected()
+        {
+            if (_inHostWorldCopy && !_hasSessionLostRealtime && !string.IsNullOrEmpty(_loadedHostWorldToken))
+            {
+                _sessionLostRealtime = Time.realtimeSinceStartup;
+                _hasSessionLostRealtime = true;
+            }
+        }
+
+        internal void InvalidateLoadedHostWorld()
+        {
+            _loadedHostWorldToken = "";
+            _loadedHostTarget = null;
+            _hasSessionLostRealtime = false;
+            SaveTransfer?.ClearLoadedWorldToken();
+        }
+
+        private bool CanFastReconnectTo(JoinTarget target)
+        {
+            if (target == null || target.IsDedicated || _sessionIsDedicated || IsDedicatedActive || IsBubbleHosting)
+                return false;
+            double elapsedOfflineSec = _hasSessionLostRealtime
+                ? System.Math.Max(0.0, (double)Time.realtimeSinceStartup - _sessionLostRealtime)
+                : double.PositiveInfinity;
+            return FastReconnectPolicy.CanAttemptFastReconnect(
+                target,
+                _loadedHostTarget,
+                _loadedHostWorldToken,
+                GameState.playing,
+                GameState.currentlyLoading,
+                _leavingWorld,
+                _waitingForOwnSave,
+                _inHostWorldCopy,
+                SaveTransfer != null && SaveTransfer.DiscardLoadedWorld,
+                Items != null && Items.SharedPrefabSessionProblem != null,
+                RestartPending(),
+                elapsedOfflineSec,
+                GameState.recovering);
+        }
+
+        private void HandleHostProceed(LiteNetLib.NetPeer peer, uint netId)
+        {
+            if (TryFastResumePeer(peer, netId)) return;
+            if (Net != null && Net.TryGetPeerWorldId(netId, out string clientToken) && !string.IsNullOrEmpty(clientToken))
+            {
+                SaveTransfer?.SendFastResumeRejectTo(peer, netId);
+                return;
+            }
+            StartCoroutine(StreamSaveToClient(peer, netId));
+        }
+
+        private bool TryFastResumePeer(LiteNetLib.NetPeer peer, uint netId)
+        {
+            if (Net == null || Net.Role != Role.Host || peer == null ||
+                peer.ConnectionState != LiteNetLib.ConnectionState.Connected || netId == 0)
+                return false;
+            if (!GameState.playing || GameState.currentlyLoading || SavePatches.CurrentSlotSaveFailed)
+                return false;
+            if (!Net.TryGetPeerWorldId(netId, out string clientToken) ||
+                !FastReconnectPolicy.TryParseWorldToken(clientToken, out _, out _))
+                return false;
+
+            string hostToken = FastReconnectPolicy.BuildWorldToken(EnsureHostLiveSessionGuid(), SaveTransferSync.HostGameVersion());
+            if (!FastReconnectPolicy.TokensMatch(clientToken, hostToken))
+                return false;
+
+            if (SaveTransfer == null || !SaveTransfer.TryPrepareWorldCompatibility(out byte[] worldCompatibility, out _))
+                return false;
+
+            Plugin.Logger.LogInfo("[Coop] Fast-resuming client NetId=" + netId + " in-place without world pause or save streaming");
+            Net.SetMemberState(netId, MemberJoinState.ReceivingWorld);
+            SaveTransfer.SendFastResumeTo(peer, netId, worldCompatibility);
+            return true;
+        }
+
+        private void HandleFastResumeCompleted()
+        {
+            _inHostWorldCopy = true;
+            _clientCoopWorldLoaded = true;
+            _fastReconnectInFlight = false;
+            GameMenuPause.HandOffToSession();
+            _hasSessionLostRealtime = false;
+            if (_activeJoinTarget != null) _loadedHostTarget = _activeJoinTarget;
+            Sleep?.EndSoloSleepForRejoin();
+            WindTotem?.Clear();
+            Charts?.Clear();
+            ClearNotice();
+            EconomyOverhaulCompat.OnGuestWorldLoaded(Net);
+            Plugin.Logger.LogInfo("[Coop] Fast in-place reconnect ready");
+        }
+
+        private void HandleFastReconnectFallbackRequired()
+        {
+            _fastReconnectInFlight = false;
+            InvalidateLoadedHostWorld();
+            _fastReconnectFallbackTarget = _activeJoinTarget ?? _retryJoinTarget;
+            _fastReconnectFallbackAuto = Reconnect != null && Reconnect.Active;
+            _fastReconnectFallbackAt = Time.realtimeSinceStartup;
+            _fastReconnectFallbackPending = true;
+        }
+
+        private void ExecuteFastReconnectFallback()
+        {
+            JoinTarget target = _fastReconnectFallbackTarget ?? _activeJoinTarget ?? _retryJoinTarget;
+            bool wasAuto = _fastReconnectFallbackAuto;
+            _fastReconnectFallbackPending = false;
+            _fastReconnectFallbackAt = -1f;
+            _fastReconnectFallbackTarget = null;
+            _fastReconnectFallbackAuto = false;
+            _fastReconnectInFlight = false;
+            _activeJoinTarget = null;
+            _transferFailedAt = -1f;
+            InvalidateLoadedHostWorld();
+            TeardownSession("fast-reconnect-fallback", saveClientProfile: false);
+            if (target == null) return;
+            Plugin.Logger.LogInfo("[Coop] Executing fallback to full world join for " + target.Label);
+            Notice("Host world differs or requires full sync; reloading to rejoin...");
+            if (wasAuto)
+            {
+                if (Reconnect == null || !Reconnect.Active) return;
+                BeginWorldJoin(() => ConnectReconnectDirect(target));
+            }
+            else
+            {
+                BeginWorldJoin(() => JoinTargetDirect(target));
+            }
+        }
+
         public void StartHostSession(int port, bool steam = false)
         {
             if (SessionBlocked()) return;
-            Reconnect.Cancel();
             if (!GameState.playing || GameState.currentlyLoading)
             {
                 Notice("Load a save or start a new game, then open a co-op session.");
                 return;
             }
-            if (_leavingWorld || _waitingForOwnSave) return;
+            if (_leavingWorld || _waitingForOwnSave || _fastReconnectFallbackPending) return;
+            Reconnect.Cancel();
             Plugin.Logger.LogInfo("[Coop] Starting host via UI" + (steam ? " (Steam + LAN)" : ""));
             ForgetJoinAttempt();
             Voice?.SetMicTest(false);
             TeardownSession("start-host", saveClientProfile: true);
             // Hosting a copy of a host's world makes it this player's own world.
             _inHostWorldCopy = false;
+            InvalidateLoadedHostWorld();
+            Items?.ResetLoadedWorldBaseline();
+            EnsureHostLiveSessionGuid();
             // A notice describes one past attempt; carrying it into a new session tells the player to
             // fix something that is no longer true.
             ClearNotice();
@@ -326,9 +488,9 @@ namespace SailwindCoop.Runtime
 
         internal void CancelReconnect()
         {
-            if (!Reconnect.Active && _activeJoinTarget == null) return;
+            if (!Reconnect.Active && _activeJoinTarget == null && !_fastReconnectFallbackPending) return;
             Reconnect.Cancel();
-            if (_activeJoinTarget != null) DisconnectSession("reconnect-cancelled");
+            if (_activeJoinTarget != null || _fastReconnectFallbackPending) DisconnectSession("reconnect-cancelled");
             else ClearNotice();
         }
 
@@ -346,6 +508,11 @@ namespace SailwindCoop.Runtime
             }
             if (GameState.playing && _inHostWorldCopy)
             {
+                if (CanFastReconnectTo(target))
+                {
+                    ConnectReconnectDirect(target);
+                    return;
+                }
                 BeginWorldJoin(() => ConnectReconnectDirect(target));
                 return;
             }
@@ -409,12 +576,19 @@ namespace SailwindCoop.Runtime
 
         private void BeginJoinAttempt(JoinTarget target)
         {
+            bool fastReconnect = CanFastReconnectTo(target);
             _sessionIsDedicated = false;
             _retryJoinIsDedicated = false;
             Voice?.SetMicTest(false);
             TeardownSession("start-client", saveClientProfile: true);
+            if (fastReconnect)
+                SaveProfileAfterSession("fast-reconnect");
             if (SaveTransfer != null)
+            {
                 SaveTransfer.CoopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
+                SaveTransfer.FastReconnectExpected = fastReconnect;
+            }
+            _fastReconnectInFlight = fastReconnect;
             _activeJoinTarget = target;
             _retryJoinTarget = target;
             JoinFailure = "";
@@ -698,6 +872,9 @@ namespace SailwindCoop.Runtime
             if (RequestWorldJoin(() => StartDedicatedClientSession(host, port, passcode), target)) return;
 
             TeardownSession("start-dedicated", saveClientProfile: true);
+            _fastReconnectInFlight = false;
+            _fastReconnectFallbackPending = false;
+            InvalidateLoadedHostWorld();
             _activeJoinTarget = target;
             _retryJoinTarget = target;
             _retryJoinIsDedicated = true;
@@ -847,6 +1024,9 @@ namespace SailwindCoop.Runtime
             string worldName = ResolveEmbeddedWorldName();
 
             TeardownSession("start-embedded-host", saveClientProfile: true);
+            _fastReconnectInFlight = false;
+            _fastReconnectFallbackPending = false;
+            InvalidateLoadedHostWorld();
             _bubbleStayInOwnWorld = stayInOwnWorld;
 
             bool friendsOnly = Plugin.Cfg?.SteamFriendsOnly?.Value ?? true;
@@ -1093,13 +1273,15 @@ namespace SailwindCoop.Runtime
         /// <summary>True when the join was put off until the title screen is back.</summary>
         private bool RequestWorldJoin(System.Action join, JoinTarget target)
         {
-            if (_leavingWorld || _waitingForOwnSave || _pendingWorldJoin != null) return true;
+            if (_leavingWorld || _waitingForOwnSave || _fastReconnectFallbackPending || _pendingWorldJoin != null) return true;
             if (!GameState.playing && !GameState.currentlyLoading) return false;
             if (GameState.currentlyLoading)
             {
                 Notice("The world is still loading. Join when it has finished.");
                 return true;
             }
+            if (CanFastReconnectTo(target))
+                return false;
             _pendingWorldJoin = join;
             _pendingJoinTarget = target;
             if (_menuUI != null)
@@ -1303,7 +1485,15 @@ namespace SailwindCoop.Runtime
             _inHostWorldCopy = false;
             RestoreDedicatedSlotState();
             _dedicatedSlotSaved = false;
+            _fastReconnectInFlight = false;
+            _fastReconnectFallbackPending = false;
+            _fastReconnectFallbackAt = -1f;
+            _fastReconnectFallbackTarget = null;
+            _fastReconnectFallbackAuto = false;
+            InvalidateLoadedHostWorld();
+            Items?.ResetLoadedWorldBaseline();
             _menuUI?.WorldLeft();
+            NotifyWorldChanging();
             Dice.WorldChanging();
             Teleport?.Clear();
             ItemCatch?.Clear();
@@ -1359,6 +1549,10 @@ namespace SailwindCoop.Runtime
         public void DisconnectSession(string reason)
         {
             if (reason != "retry") Reconnect.Cancel();
+            _fastReconnectFallbackPending = false;
+            _fastReconnectFallbackAt = -1f;
+            _fastReconnectFallbackTarget = null;
+            _fastReconnectFallbackAuto = false;
             _activeJoinTarget = null;
             JoinFailure = "";
             Plugin.Logger.LogInfo("[Coop] Disconnect via UI: " + reason);
@@ -1371,8 +1565,12 @@ namespace SailwindCoop.Runtime
             if (saveClientProfile && !IsInOwnHostedBubbleWorld)
                 SaveClientProfileBeforeStop(reason);
             _bubbleStayInOwnWorld = false;
+            if (_clientCoopWorldLoaded && _inHostWorldCopy && !_sessionIsDedicated)
+                MarkHostWorldDisconnected();
             _clientCoopWorldLoaded = false;
+            NotifyWorldChanging();
             bool destroying = string.Equals(reason, "destroy", System.StringComparison.Ordinal);
+            _fastReconnectInFlight = false;
             _sessionJoinTarget = null;
             _sessionIsDedicated = false;
             _dedicatedWorldLoadCancelled = true;

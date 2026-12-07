@@ -301,15 +301,24 @@ namespace SailwindCoop.Sync
             return PersonalInventorySlotOf(item) >= 0;
         }
 
-        private static int PersonalInventorySlotOf(ShipItem item)
+        private static void ReadInventoryAndCargo(ShipItem item, out int personalSlot, out int cargoPort)
         {
-            if (item == null) return -1;
+            personalSlot = -1;
+            cargoPort = -1;
+            if (item == null) return;
             try
             {
-                int slot = item.GetCurrentInventorySlot();
-                return slot >= 0 && slot < 100 ? slot : -1;
+                int raw = item.GetCurrentInventorySlot();
+                if (raw >= 100) cargoPort = raw - 100;
+                else if (raw >= 0) personalSlot = raw;
             }
-            catch { return -1; }
+            catch { }
+        }
+
+        private static int PersonalInventorySlotOf(ShipItem item)
+        {
+            ReadInventoryAndCargo(item, out int personalSlot, out _);
+            return personalSlot;
         }
 
         /// <summary>Что мы выключили/поменяли, пряча предмет в чужом инвентаре, — чтобы при
@@ -483,6 +492,7 @@ namespace SailwindCoop.Sync
             {
                 entry.HostMoving = true;
                 entry.HostMovingUntil = Time.time + 0.25f;
+                Instance.InvalidateLooseCache();
             }
             LogItemTransition("after free " + reason, item);
         }
@@ -760,6 +770,7 @@ namespace SailwindCoop.Sync
                 {
                     entry.HostMoving = true;
                     entry.HostMovingUntil = Time.time + 0.25f;
+                    Instance.InvalidateLooseCache();
                 }
             }
             catch { }
@@ -1029,23 +1040,19 @@ namespace SailwindCoop.Sync
                 // p is boat-local; returning it unchanged reinterprets it as a world coordinate and
                 // teleports the item to the floating origin (right at the local player). Standing still
                 // for the frames the index is unavailable is the harmless failure.
-                e.Net.ToWorldPos = p =>
-                {
-                    Transform boat = BoatLocator.FindByIndex(boatIndex);
-                    if (boat != null) return boat.TransformPoint(p);
-                    return e.Item != null ? e.Item.transform.position : p;
-                };
-                e.Net.ToWorldRot = q =>
-                {
-                    Transform boat = BoatLocator.FindByIndex(boatIndex);
-                    if (boat != null) return boat.rotation * q;
-                    return e.Item != null ? e.Item.transform.rotation : q;
-                };
+                e.NetBoatIndex = boatIndex;
+                e.NetBoat = null;
+                e.NetBoatEpoch = -1;
+                e.Net.ToWorldPos = e.BoatPosConverter;
+                e.Net.ToWorldRot = e.BoatRotConverter;
             }
             else
             {
+                e.NetBoatIndex = BoatLocator.NoBoat;
+                e.NetBoat = null;
+                e.NetBoatEpoch = -1;
                 e.Net.ToWorldPos = CoordSpace.RealToLocal;
-                e.Net.ToWorldRot = q => q;
+                e.Net.ToWorldRot = NetTransform.IdentityRot;
             }
         }
 

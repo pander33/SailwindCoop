@@ -84,7 +84,7 @@ namespace SailwindCoop.Sync
             get
             {
                 var net = CoopBehaviour.Instance?.Net;
-                return SessionGateway.IsConnected(net) && !SessionGateway.IsEconomyAuthority(net);
+                return SessionGateway.IsGameplayConnected(net) && !SessionGateway.IsEconomyAuthority(net);
             }
         }
 

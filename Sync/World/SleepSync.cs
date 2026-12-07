@@ -76,7 +76,8 @@ namespace SailwindCoop.Sync
 		internal bool HoldsBed => _blackout;
 		/// <summary>Seconds since the shared sleep changed phase; for diagnostics.</summary>
 		internal float PhaseAge => _timing.Age;
-		internal bool Connected => SessionGateway.IsConnected(_net);
+		internal bool Connected => SessionGateway.IsGameplayConnected(_net);
+		internal bool OwnsSleep => _blackout || _personal || _order.Active;
 		internal bool Applying => _applying;
 		public string SleepText => _order.Active ? "shared " + _order.Phase : _personal ? "personal" : "awake";
 
@@ -839,6 +840,68 @@ namespace SailwindCoop.Sync
 			PlayerNeeds.water = before.Water;
 			PlayerNeeds.protein = before.Protein;
 			PlayerNeeds.vitamins = before.Vitamins;
+		}
+
+		internal void EndSoloSleepForRejoin()
+		{
+			if (!_order.Active)
+			{
+				_pendingEntrance = null;
+				_entrancePendingAge = _entranceRetryAt = 0f;
+			}
+			if (GameState.recovering || _blackout || _personal) return;
+			if (!GameState.sleeping && !GameState.eyesFullyClosed && !global::Sleep.timeskipSleep)
+			{
+				try
+				{
+					var nativeIdle = global::Sleep.instance;
+					if (nativeIdle != null) nativeIdle.StopAllCoroutines();
+					var camFade = Camera.main != null ? Camera.main.GetComponent<OVRScreenFade>() : null;
+					if (Blackout.currentAlpha > 0.001f || (camFade != null && camFade.currentAlpha > 0.001f))
+						Fade(false);
+				}
+				catch (Exception e)
+				{
+					Plugin.Logger.LogWarning("[SleepSync] EndSoloSleepForRejoin: " + e.Message);
+				}
+				return;
+			}
+			_applying = true;
+			try
+			{
+				var native = global::Sleep.instance;
+				if (native != null)
+				{
+					native.StopAllCoroutines();
+					GameState.eyesFullyClosed = true;
+					native.WakeUp();
+					native.StopAllCoroutines();
+				}
+				else
+				{
+					GameState.sleeping = false;
+					GameState.eyesFullyClosed = false;
+					GameState.sleepingInTavern = false;
+					global::Sleep.timeskipSleep = false;
+				}
+				Fade(false);
+				if (GameState.inBed == null)
+				{
+					_restoreLookAfterMenu = MenuTakesInput();
+					MouseLook.ToggleMouseLook(!_restoreLookAfterMenu);
+					CoopBehaviour.Instance?.HostPause?.RestoreControlWhenReady();
+				}
+				if (HostPauseHolds() || PauseHolds()) Refs.SetPlayerControl(false);
+				Log("ended offline solo sleep for fast rejoin");
+			}
+			catch (Exception e)
+			{
+				Plugin.Logger.LogWarning("[SleepSync] EndSoloSleepForRejoin: " + e.Message);
+			}
+			finally
+			{
+				_applying = false;
+			}
 		}
 
 		/// <summary>Ends whatever sleep is shown here. A shared sleep also puts the player out of
