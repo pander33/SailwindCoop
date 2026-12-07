@@ -194,6 +194,14 @@ namespace SailwindCoop.Runtime
             DrawVolumeSlider("Crew music", _viewMusicVolume, Plugin.Cfg.CrewMusicVolume);
             GUILayout.Space(3f);
             GUILayout.BeginHorizontal();
+            GUILayout.Label("Sound occlusion", _text, GUILayout.Width(104f));
+            if (GUILayout.Button(_viewSoundOcclusion ? "ON" : "off", _viewSoundOcclusion ? _tabOn : _tab,
+                                 GUILayout.Width(72f), GUILayout.Height(24f)))
+                Plugin.Cfg.SoundOcclusion.Value = !_viewSoundOcclusion;
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            GUILayout.Space(3f);
+            GUILayout.BeginHorizontal();
             GUILayout.Label("Guest save slot", _text, GUILayout.Width(104f));
             GUI.enabled = _mode == Mode.Offline && !_coop.LeavingWorld && !_coop.SavingBeforeJoin;
             if (GUILayout.Button("<", _smallButton, GUILayout.Width(28f), GUILayout.Height(24f)))

@@ -19,7 +19,7 @@ namespace SailwindCoop.Avatar
         private static AudioSource _local;
 
         /// <summary>Выкрик удалённого игрока: объёмный звук, привязанный к его аватару.</summary>
-        public static void PlayLandHoAt(Transform avatarRoot)
+        public static void PlayLandHoAt(Transform avatarRoot, ref AudioSource cachedSource, ref AudioLowPassFilter cachedFilter, float occlusion = 0f)
         {
             try
             {
@@ -30,25 +30,46 @@ namespace SailwindCoop.Avatar
                 AudioClip clip = LandHo();
                 if (clip == null || avatarRoot == null) return;
 
-                Transform voice = avatarRoot.Find("EmoteVoice");
-                AudioSource src = voice != null ? voice.GetComponent<AudioSource>() : null;
+                AudioSource src = cachedSource;
                 if (src == null)
                 {
-                    var go = new GameObject("EmoteVoice");
-                    go.transform.SetParent(avatarRoot, false);
-                    src = go.AddComponent<AudioSource>();
-                    src.playOnAwake = false;
-                    src.spatialBlend = 1f;
-                    src.rolloffMode = AudioRolloffMode.Linear;
-                    src.minDistance = 3f;
-                    src.maxDistance = 150f;   // крик с мачты должен доходить до причала
-                    src.dopplerLevel = 0f;
+                    Transform voice = avatarRoot.Find("EmoteVoice");
+                    src = voice != null ? voice.GetComponent<AudioSource>() : null;
+                    if (src == null)
+                    {
+                        var go = new GameObject("EmoteVoice");
+                        go.transform.SetParent(avatarRoot, false);
+                        src = go.AddComponent<AudioSource>();
+                        src.playOnAwake = false;
+                        src.spatialBlend = 1f;
+                        src.rolloffMode = AudioRolloffMode.Linear;
+                        src.minDistance = 3f;
+                        src.maxDistance = 150f;   // крик с мачты должен доходить до причала
+                        src.dopplerLevel = 0f;
+                    }
+                    cachedSource = src;
                 }
+                float shoutOcc = Sync.AudioOcclusionMath.AdjustForVoice(occlusion, shout: true);
+                src.volume = Sync.WorldAudioOcclusion.ApplyFilterAndGetGain(src, ref cachedFilter, shoutOcc);
                 src.PlayOneShot(clip, vol);
             }
             catch (Exception e)
             {
                 Plugin.Logger.LogWarning("[EmoteAudio] не удалось проиграть выкрик у аватара: " + e.Message);
+            }
+        }
+
+        public static void RefreshRemote(AudioSource src, ref AudioLowPassFilter filter, float occlusion)
+        {
+            if (src == null) return;
+            if (src.isPlaying)
+            {
+                float shoutOcc = Sync.AudioOcclusionMath.AdjustForVoice(occlusion, shout: true);
+                src.volume = Sync.WorldAudioOcclusion.ApplyFilterAndGetGain(src, ref filter, shoutOcc);
+            }
+            else if (filter != null && filter.enabled)
+            {
+                Sync.WorldAudioOcclusion.ApplyFilterAndGetGain(src, ref filter, 0f);
             }
         }
 

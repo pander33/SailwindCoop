@@ -32,6 +32,8 @@ namespace SailwindCoop.Sync
         private CrankState[] _crank = new CrankState[0];
         private Quaternion[] _crankRest = System.Array.Empty<Quaternion>();
         private AudioSource[] _winchRemoteAudio = System.Array.Empty<AudioSource>();
+        private AudioLowPassFilter[] _winchRemoteFilter = System.Array.Empty<AudioLowPassFilter>();
+        private WorldAudioOcclusion.Tracker[] _winchOcclusion = System.Array.Empty<WorldAudioOcclusion.Tracker>();
 
         // Non-public on the game class: the crank angle the next GetRotationDelta counts from.
         private static readonly FieldInfo WinchAngle = typeof(GPButtonRopeWinch).GetField("lastAngle",
@@ -51,6 +53,8 @@ namespace SailwindCoop.Sync
             _crank = new CrankState[n];
             _crankRest = new Quaternion[n];
             _winchRemoteAudio = new AudioSource[n];
+            _winchRemoteFilter = new AudioLowPassFilter[n];
+            _winchOcclusion = new WorldAudioOcclusion.Tracker[n];
             for (int i = 0; i < n; i++)
             {
                 var winch = _winches[i];
@@ -66,6 +70,8 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _winchRemoteAudio.Length; i++)
             {
                 AudioSource src = _winchRemoteAudio[i];
+                if (i < _winchRemoteFilter.Length) _winchRemoteFilter[i] = null;
+                if (i < _winchOcclusion.Length) _winchOcclusion[i].Reset();
                 if (src == null) continue;
                 try
                 {
@@ -150,6 +156,8 @@ namespace SailwindCoop.Sync
                     {
                         src.volume = 0f;
                         if (src.isPlaying) src.Stop();
+                        if (index < _winchRemoteFilter.Length && _winchRemoteFilter[index] != null && _winchRemoteFilter[index].enabled)
+                            WorldAudioOcclusion.ApplyFilterAndGetGain(src, ref _winchRemoteFilter[index], 0f);
                     }
                     return;
                 }
@@ -181,7 +189,18 @@ namespace SailwindCoop.Sync
                             src.outputAudioMixerGroup = StepSounds.StepTemplate.outputAudioMixerGroup;
                         _winchRemoteAudio[index] = src;
                     }
-                    float targetVol = Mathf.Clamp01(speed / 140f) * 0.45f * crewVol;
+                    float occ = index < _winchOcclusion.Length
+                        ? _winchOcclusion[index].Update(
+                            (uint)((_boatId << 8) ^ index ^ 0x5100),
+                            winch.transform.position,
+                            _boundBoat,
+                            16.5f,
+                            Mathf.Max(dt, Time.unscaledDeltaTime))
+                        : 0f;
+                    float occGain = index < _winchRemoteFilter.Length
+                        ? WorldAudioOcclusion.ApplyFilterAndGetGain(src, ref _winchRemoteFilter[index], occ)
+                        : 1f;
+                    float targetVol = Mathf.Clamp01(speed / 140f) * 0.45f * crewVol * occGain;
                     src.pitch = deltaDeg >= 0f ? 2.5f : 1.5f;
                     src.volume = Mathf.Lerp(src.volume, targetVol, Mathf.Clamp01(dt * 8f));
                     if (src.volume > 0.01f && !src.isPlaying && src.isActiveAndEnabled)
@@ -196,12 +215,29 @@ namespace SailwindCoop.Sync
                 {
                     src.volume = 0f;
                     if (src.isPlaying) src.Stop();
+                    if (index < _winchRemoteFilter.Length && _winchRemoteFilter[index] != null && _winchRemoteFilter[index].enabled)
+                        WorldAudioOcclusion.ApplyFilterAndGetGain(src, ref _winchRemoteFilter[index], 0f);
                     return;
                 }
                 float fadeDt = dt > 0f ? dt : Time.unscaledDeltaTime;
+                if (src.isPlaying && index < _winchOcclusion.Length && index < _winchRemoteFilter.Length)
+                {
+                    float occ = _winchOcclusion[index].Update(
+                        (uint)((_boatId << 8) ^ index ^ 0x5100),
+                        winch.transform.position,
+                        _boundBoat,
+                        16.5f,
+                        fadeDt);
+                    WorldAudioOcclusion.ApplyFilterAndGetGain(src, ref _winchRemoteFilter[index], occ);
+                }
                 src.volume = Mathf.Lerp(src.volume, 0f, Mathf.Clamp01(fadeDt * 8f));
-                if (src.volume <= 0.01f && src.isPlaying)
-                    src.Stop();
+                if (src.volume <= 0.01f)
+                {
+                    if (src.isPlaying) src.Stop();
+                    if (index < _winchOcclusion.Length) _winchOcclusion[index].Reset();
+                    if (index < _winchRemoteFilter.Length && _winchRemoteFilter[index] != null && _winchRemoteFilter[index].enabled)
+                        WorldAudioOcclusion.ApplyFilterAndGetGain(src, ref _winchRemoteFilter[index], 0f);
+                }
             }
         }
 

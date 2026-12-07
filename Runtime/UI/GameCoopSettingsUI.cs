@@ -50,8 +50,8 @@ namespace SailwindCoop.Runtime
         private const float LabelX = -0.84f;
         private const float GeneralTopY = 0.92f;
         private const float GeneralStepY = 0.186f;
-        private const float AudioTopY = 0.92f;
-        private const float AudioStepY = 0.186f;
+        private const float AudioTopY = 0.96f;
+        private const float AudioStepY = 0.163f;
 
         private static readonly FieldInfo ToggleOnMat = AccessTools.Field(typeof(GPButtonControlToggle), "onMaterial");
         private static readonly FieldInfo ToggleOffMat = AccessTools.Field(typeof(GPButtonControlToggle), "offMaterial");
@@ -108,6 +108,8 @@ namespace SailwindCoop.Runtime
 
         // Audio tab rows
         private AudioRowView[] _audioRows;
+        private CoopMenuButton _soundOcclusionBtn;
+        private TextMesh _soundOcclusionText;
         private CoopMenuButton _voiceModeBtn;
         private TextMesh _voiceModeText;
         private CoopMenuButton _voiceWavesBtn;
@@ -300,20 +302,20 @@ namespace SailwindCoop.Runtime
                 ConfigEntry<float> cfgEntry = entries[i].Entry;
                 float maxVol = entries[i].Max;
 
-                CreateLabel(parent, "label " + entries[i].Id, LabelX, y, 0.0138f,
+                CreateLabel(parent, "label " + entries[i].Id, LabelX, y, 0.0130f,
                     TextAnchor.MiddleLeft, TextAlignment.Left, entries[i].Label);
 
                 CreateButton<CoopMenuButton>(kit, parent, rowSource, "minus " + entries[i].Id,
-                    0.10f, y, 0.22f, 0.175f, 0.0155f,
+                    0.10f, y, 0.22f, 0.145f, 0.0148f,
                     btn => btn.Pressed = () => StepAudio(cfgEntry, -1, maxVol),
                     out CoopMenuButton minusBtn, out TextMesh minusText);
                 if (minusText != null) minusText.text = "-";
 
-                TextMesh valueText = CreateLabel(parent, "value " + entries[i].Id, 0.41f, y, 0.0140f,
+                TextMesh valueText = CreateLabel(parent, "value " + entries[i].Id, 0.41f, y, 0.0134f,
                     TextAnchor.MiddleCenter, TextAlignment.Center, CoopSettingsLogic.FormatVolume(cfgEntry.Value, maxVol));
 
                 CreateButton<CoopMenuButton>(kit, parent, rowSource, "plus " + entries[i].Id,
-                    0.72f, y, 0.22f, 0.175f, 0.0155f,
+                    0.72f, y, 0.22f, 0.145f, 0.0148f,
                     btn => btn.Pressed = () => StepAudio(cfgEntry, +1, maxVol),
                     out CoopMenuButton plusBtn, out TextMesh plusText);
                 if (plusText != null) plusText.text = "+";
@@ -330,12 +332,16 @@ namespace SailwindCoop.Runtime
                 };
             }
 
+            CreateSettingRow(kit, parent, rowSource, "sound_occlusion", "Sound occlusion",
+                AudioTopY - AudioStepY * 4, 0.0130f, 0.41f, 0.86f, 0.145f, 0.0126f,
+                OnSoundOcclusionPressed, out _soundOcclusionBtn, out _soundOcclusionText);
+
             CreateSettingRow(kit, parent, rowSource, "voice_mode", "Mic mode",
-                AudioTopY - AudioStepY * 4, 0.0138f, 0.41f, 0.86f, 0.175f, 0.0130f,
+                AudioTopY - AudioStepY * 5, 0.0130f, 0.41f, 0.86f, 0.145f, 0.0126f,
                 OnVoiceModePressed, out _voiceModeBtn, out _voiceModeText);
 
             CreateSettingRow(kit, parent, rowSource, "voice_waves", "Avatar waves",
-                AudioTopY - AudioStepY * 5, 0.0138f, 0.41f, 0.86f, 0.175f, 0.0130f,
+                AudioTopY - AudioStepY * 6, 0.0130f, 0.41f, 0.86f, 0.145f, 0.0126f,
                 OnVoiceWavesPressed, out _voiceWavesBtn, out _voiceWavesText);
         }
 
@@ -653,6 +659,14 @@ namespace SailwindCoop.Runtime
             Refresh();
         }
 
+        private void OnSoundOcclusionPressed()
+        {
+            _typingName = false;
+            Plugin.Cfg.SoundOcclusion.Value = !Plugin.Cfg.SoundOcclusion.Value;
+            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+            Refresh();
+        }
+
         private void OnVoiceModePressed()
         {
             _typingName = false;
@@ -702,6 +716,7 @@ namespace SailwindCoop.Runtime
                 Plugin.Cfg.CrewSoundsVolume.Value = 0.7f;
                 Plugin.Cfg.EmoteVoiceVolume.Value = 1.0f;
                 Plugin.Cfg.CrewMusicVolume.Value = 1.0f;
+                Plugin.Cfg.SoundOcclusion.Value = true;
                 Plugin.Cfg.CrewVoiceVolume.Value = 1.0f;
                 Plugin.Cfg.VoiceEnabled.Value = true;
                 Plugin.Cfg.VoiceOpenMic.Value = false;
@@ -851,6 +866,7 @@ namespace SailwindCoop.Runtime
                 }
             }
 
+            SetButton(_soundOcclusionBtn, _soundOcclusionText, Plugin.Cfg.SoundOcclusion.Value ? "ON" : "OFF", _baseButtonColor, true);
             string voiceModeLabel = !Plugin.Cfg.VoiceEnabled.Value ? "Mic off"
                 : Plugin.Cfg.VoiceOpenMic.Value ? "Open mic"
                 : "Push-to-Talk";
@@ -1023,6 +1039,8 @@ namespace SailwindCoop.Runtime
             _nameBtn = _avatarBtn = _walletBtn = _slotBtn = _reconnectBtn = _warningsBtn = null;
             _nameText = _avatarText = _walletText = _slotText = _reconnectText = _warningsText = null;
             _audioRows = null;
+            _soundOcclusionBtn = null;
+            _soundOcclusionText = null;
             _voiceModeBtn = null;
             _voiceModeText = null;
             _voiceWavesBtn = null;

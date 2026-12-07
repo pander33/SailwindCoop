@@ -310,7 +310,7 @@ namespace SailwindCoop.Runtime
             Offices = new OfficeStateSync(Net);
             Shipyard = new ShipyardSync(Net, () => _clientCoopWorldLoaded);
             Shipyard.Dispatch = OnGameMessage;
-            Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); Dice.InvalidateHull(id); SailCustomizationCompat.OnRemoteHullRebuild(); };
+            Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); Dice.InvalidateHull(id); SailCustomizationCompat.OnRemoteHullRebuild(); WorldAudioOcclusion.Clear(); };
             SaveTransfer = new SaveTransferSync(Net) { CoopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value) };
             Plugin.Cfg.CoopSaveSlot.SettingChanged += OnCoopSaveSlotChanged;
             SaveTransfer.OnSendCompleted += doneNetId => Net.SetMemberState(doneNetId, MemberJoinState.LoadingWorld);

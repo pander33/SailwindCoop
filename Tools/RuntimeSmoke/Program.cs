@@ -1515,6 +1515,95 @@ internal static class Program
                 for (int i = 27; i <= 1050; i++)
                     Assert(ledger.TryGet(1, (uint)i, out string val) && val == "op-" + i, "retained entry " + i + " lost");
             });
+            Test("AudioOcclusionMath filters thin geometry, clusters walls, and muffles without muting", () => {
+                Assert(!AudioOcclusionMath.IsLargeEnoughStructure(0.22f, 2.80f, 0.24f), "mast/post treated as wall");
+                Assert(!AudioOcclusionMath.IsLargeEnoughStructure(0.10f, 0.12f, 4.00f), "railing bar treated as wall");
+                Assert(!AudioOcclusionMath.IsLargeEnoughStructure(float.NaN, 2.0f, 2.0f), "NaN size accepted");
+                Assert(AudioOcclusionMath.IsLargeEnoughStructure(0.08f, 2.20f, 3.50f), "cabin bulkhead rejected");
+                Assert(AudioOcclusionMath.IsLargeEnoughStructure(0.95f, 0.06f, 1.15f), "deck hatch cover rejected");
+
+                var buf = new float[] { 2.18f, 2.02f, 6.45f, 6.60f, -1f, float.NaN };
+                Assert(AudioOcclusionMath.CountDistinctBarriers(buf, buf.Length) == 2, "bidirectional wall faces did not merge into 2 barriers");
+                var singleWall = new float[] { 3.35f, 3.10f };
+                Assert(AudioOcclusionMath.CountDistinctBarriers(singleWall, singleWall.Length) == 1, "two faces of one deck counted twice");
+
+                var grazedIds = new int[] { 101, 101 };
+                var grazedStarts = new float[] { 5.00f, 6.22f };
+                var grazedEnds = new float[2];
+                Assert(AudioOcclusionMath.CountDistinctBarriers(grazedIds, grazedStarts, grazedEnds, 2) == 1,
+                    "grazing-angle entry/exit on one BoxCollider counted as 2 barriers");
+
+                var nonConvexIds = new int[] { 0, 0 };
+                var nonConvexStarts = new float[] { 2.00f, 8.00f };
+                var nonConvexEnds = new float[2];
+                Assert(AudioOcclusionMath.CountDistinctBarriers(nonConvexIds, nonConvexStarts, nonConvexEnds, 2) == 2,
+                    "two distant walls on a non-convex room mesh collapsed into 1 barrier");
+
+                var sortIds = new int[] { 302, 301 };
+                var sortStarts = new float[] { 6.00f, 1.50f };
+                var sortEnds = new float[2];
+                Assert(AudioOcclusionMath.CountDistinctBarriers(sortIds, sortStarts, sortEnds, 2) == 2,
+                    "unsorted two-box test failed");
+                Assert(sortIds[0] == 301 && sortIds[1] == 302, "convexIds not permuted in lockstep during sort");
+
+                var chainStarts = new float[] { 0.00f, 0.40f, 0.80f, 1.20f };
+                Assert(AudioOcclusionMath.CountDistinctBarriers(chainStarts, chainStarts.Length) == 2,
+                    "point hits chained across >0.60m without splitting");
+
+                var boxChainIds = new int[] { 201, 201, 202, 202, 203, 203 };
+                var boxChainStarts = new float[] { 0.00f, 0.05f, 0.60f, 0.65f, 1.20f, 1.25f };
+                var boxChainEnds = new float[6];
+                Assert(AudioOcclusionMath.CountDistinctBarriers(boxChainIds, boxChainStarts, boxChainEnds, 6) == 2,
+                    "thin BoxCollider partitions chained unboundedly across >0.60m cumulative air gap");
+
+                Assert(AudioOcclusionMath.IsDoorOrHatchName("trapdoor"), "trapdoor rejected");
+                Assert(AudioOcclusionMath.IsDoorOrHatchName("CabinHatch"), "cabin hatch rejected");
+                Assert(AudioOcclusionMath.IsDoorOrHatchName("gunport_lid"), "gunport lid rejected");
+                Assert(AudioOcclusionMath.IsDoorOrHatchName("CabinDoor_L"), "cabin door rejected");
+                Assert(AudioOcclusionMath.IsDoorOrHatchName("indoor_cabin_door"), "prefixed cabin door rejected");
+                Assert(!AudioOcclusionMath.IsDoorOrHatchName("thatch_roof"), "thatch roof treated as hatch");
+                Assert(!AudioOcclusionMath.IsDoorOrHatchName("ThatchRoof"), "ThatchRoof treated as hatch");
+                Assert(!AudioOcclusionMath.IsDoorOrHatchName("outdoor_wall"), "outdoor wall treated as door");
+                Assert(!AudioOcclusionMath.IsDoorOrHatchName("OUTDOOR_COL"), "uppercase outdoor treated as door");
+                Assert(!AudioOcclusionMath.IsDoorOrHatchName("semiIndoor"), "semiIndoor treated as door");
+                Assert(!AudioOcclusionMath.IsDoorOrHatchName("indoor_trigger"), "indoor trigger treated as door");
+                Assert(!AudioOcclusionMath.IsDoorOrHatchName("door_frame_left"), "door frame treated as door");
+                Assert(!AudioOcclusionMath.IsLargeEnoughStructure(0.05f, 0.06f, 2.0f, AudioOcclusionMath.MinDoorExtent),
+                    "thin door trim accepted under MinDoorExtent");
+                Assert(AudioOcclusionMath.IsLargeEnoughStructure(0.04f, 0.35f, 1.45f, AudioOcclusionMath.MinDoorExtent),
+                    "split cabin door leaf rejected under MinDoorExtent");
+
+                var lpf = new SailwindCoop.Voice.OnePoleLowPass(1500f, 48000);
+                lpf.Prime(0.65f);
+                float primedOut = lpf.ProcessSample(0.65f);
+                Assert(Math.Abs(primedOut - 0.65f) < 0.001f, "OnePoleLowPass.Prime introduced a step discontinuity");
+
+                Assert(AudioOcclusionMath.EvaluateCascadeTarget(false, true, true, true, 2) == 0f, "clear center ray occluded");
+                Assert(AudioOcclusionMath.EvaluateCascadeTarget(true, false, false, true, 1) == 0f, "narrow pillar bypassed on both sides still occluded");
+                Assert(Math.Abs(AudioOcclusionMath.EvaluateCascadeTarget(true, true, true, false, 1) - 0.20f) < 0.001f, "low bulwark target mismatch");
+                Assert(Math.Abs(AudioOcclusionMath.EvaluateCascadeTarget(true, false, true, true, 1) - 0.45f) < 0.001f, "open hatch/door target mismatch");
+                Assert(Math.Abs(AudioOcclusionMath.EvaluateCascadeTarget(true, true, true, true, 1) - 0.80f) < 0.001f, "single bulkhead target mismatch");
+                Assert(Math.Abs(AudioOcclusionMath.EvaluateCascadeTarget(true, true, true, true, 2) - 1.00f) < 0.001f, "multi-barrier target mismatch");
+
+                Assert(Math.Abs(AudioOcclusionMath.ComputeCutoffHz(0f) - 22000f) < 0.5f, "clear cutoff mismatch");
+                Assert(AudioOcclusionMath.ComputeCutoffHz(0.45f) > 4000f && AudioOcclusionMath.ComputeCutoffHz(0.45f) < 5500f, "doorway cutoff out of band");
+                Assert(AudioOcclusionMath.ComputeCutoffHz(0.80f) > 1200f && AudioOcclusionMath.ComputeCutoffHz(0.80f) < 1700f, "single-wall cutoff out of band");
+                Assert(Math.Abs(AudioOcclusionMath.ComputeCutoffHz(1f) - 750f) < 0.5f, "max occlusion cutoff mismatch");
+
+                Assert(Math.Abs(AudioOcclusionMath.ComputeVolumeGain(0f) - 1.0f) < 0.001f, "clear gain mismatch");
+                Assert(Math.Abs(AudioOcclusionMath.ComputeVolumeGain(0.80f) - 0.58f) < 0.01f, "single-wall gain mismatch");
+                Assert(Math.Abs(AudioOcclusionMath.ComputeVolumeGain(1.0f) - 0.45f) < 0.001f, "max occlusion gain mismatch");
+                Assert(AudioOcclusionMath.ComputeVolumeGain(5.0f) >= AudioOcclusionMath.MinVolumeGain, "gain dropped below floor");
+
+                Assert(Math.Abs(AudioOcclusionMath.AdjustForVoice(0.80f, true) - 0.68f) < 0.001f, "shout penetration mismatch");
+
+                float s = 0f;
+                for (int i = 0; i < 20; i++) s = AudioOcclusionMath.AdvanceSmoothed(s, 0.80f, 0.02f);
+                Assert(Math.Abs(s - 0.80f) < 0.001f, "smoothing did not converge to target");
+                for (int i = 0; i < 20; i++) s = AudioOcclusionMath.AdvanceSmoothed(s, 0f, 0.02f);
+                Assert(s == 0f, "smoothing did not settle to exact zero for filter bypass");
+            });
+            Test("WorldAudioOcclusion uses non-alloc raycasts and keeps AudioLowPassFilter off VoiceSpeaker", VerifyAudioOcclusionWiring);
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");
@@ -2005,6 +2094,54 @@ internal static class Program
             { "GameInput", new[] { "GetKeyDown(InputName)", "GetKey(InputName)", "GetKeyUp(InputName)", "GetPrimaryVertical()", "GetKeyCode(InputName,Boolean,Boolean)" } },
         };
         VerifyAssemblyMembers(Path.Combine(managedDir, "Oculus.VR.dll"), "Oculus.VR.dll", oculusFields, oculusMethods);
+        var audioMethods = new Dictionary<string, string[]>
+        {
+            { "UnityEngine.AudioLowPassFilter", new[] { "set_cutoffFrequency(Single)", "set_lowpassResonanceQ(Single)" } },
+        };
+        VerifyAssemblyMembers(Path.Combine(managedDir, "UnityEngine.AudioModule.dll"), "UnityEngine.AudioModule.dll", null, audioMethods);
+    }
+
+    private static void VerifyAudioOcclusionWiring()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var occ = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.WorldAudioOcclusion");
+            var occCalls = occ.Methods.Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand as MethodReference)
+                .Where(m => m != null)
+                .ToArray();
+            Assert(occCalls.Any(m => m.Name == "RaycastNonAlloc"), "WorldAudioOcclusion must use Physics.RaycastNonAlloc");
+            Assert(!occCalls.Any(m => m.Name == "RaycastAll" || m.Name == "SphereCastAll"), "WorldAudioOcclusion must not allocate RaycastAll arrays");
+            Assert(!occCalls.Any(m => m.Name == "set_queriesHitBackfaces"), "WorldAudioOcclusion must not mutate global Physics.queriesHitBackfaces");
+            Assert(!occCalls.Any(m => m.Name == "GetComponentsInChildren" && m.Parameters.Count == 1),
+                "WorldAudioOcclusion must use List-backed GetComponentsInChildren overload to avoid array allocations");
+            Assert(occ.Methods.Any(m => m.Name == "IsOffsetBypassBlocked"), "WorldAudioOcclusion must guard offset probes against wall/ceiling tunneling");
+            Assert(occ.Methods.Any(m => m.Name == "EnsureAllBoatsSeeded"), "WorldAudioOcclusion must pre-seed boat roots before caching Roles");
+            Assert(occCalls.Any(m => m.Name == "get_sharedMesh"), "WorldAudioOcclusion must filter thin MeshColliders via sharedMesh bounds");
+
+            var playerSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.PlayerSync");
+            var polish = playerSync.Methods.Single(m => m.Name == "ApplyAvatarPolish");
+            Assert(polish.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "GetPeerOcclusionRange"),
+                "ApplyAvatarPolish must query VoiceSync.GetPeerOcclusionRange rather than gating on visual hasVoice");
+
+            var voice = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Voice.VoiceSpeaker");
+            var voiceCalls = voice.Methods.Concat(voice.NestedTypes.SelectMany(nt => nt.Methods))
+                .Where(m => m.HasBody)
+                .SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand as MethodReference)
+                .Where(m => m != null)
+                .ToArray();
+            Assert(!voiceCalls.Any(m => m.DeclaringType.FullName == "UnityEngine.AudioLowPassFilter" ||
+                (m is GenericInstanceMethod gim && gim.GenericArguments.Any(a => a.FullName == "UnityEngine.AudioLowPassFilter"))),
+                "VoiceSpeaker must filter inside OnAudioFilterRead rather than attaching AudioLowPassFilter");
+
+            var coop = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
+            var teardown = coop.Methods.Single(m => m.Name == "TeardownSession");
+            Assert(teardown.Body.Instructions.Any(i => i.Operand is MethodReference m &&
+                m.DeclaringType.FullName == "SailwindCoop.Sync.WorldAudioOcclusion" && m.Name == "Clear"),
+                "TeardownSession must clear WorldAudioOcclusion caches");
+        }
     }
 
     private static void Child(string stage, string path)

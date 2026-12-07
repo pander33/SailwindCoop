@@ -356,6 +356,11 @@ namespace SailwindCoop.Voice
 
         public void Reset() => _state = 0f;
 
+        public void Prime(float sample)
+        {
+            _state = (float.IsNaN(sample) || float.IsInfinity(sample)) ? 0f : sample;
+        }
+
         public float ProcessSample(float x)
         {
             if (float.IsNaN(x) || float.IsInfinity(x)) x = 0f;

@@ -66,6 +66,9 @@ namespace SailwindCoop.Sync
             public byte Hands;                    // PlayerStateMsg.HandRight / HandLeft / Lying / Sitting, StepSignal bits
             public readonly AvatarStepAudio Steps = new AvatarStepAudio();
             public readonly AvatarActionAudio ActionAudio = new AvatarActionAudio();
+            public WorldAudioOcclusion.Tracker AudioOcclusion;
+            public AudioSource EmoteSource;
+            public AudioLowPassFilter EmoteFilter;
             public float StateAt;                 // Time.unscaledTime of the last PlayerState
             public Vector3 LieHead, LieDir;       // last bed pose, in the frame of the player pose (boat or real)
             public Vector3 HandR, HandL;          // grip points in the avatar root's frame
@@ -1142,7 +1145,9 @@ namespace SailwindCoop.Sync
                     a.PendingEmoteVoiceTick = null;
                     if (now - voiceTick < EmoteVoiceWindowMs)
                     {
-                        EmoteAudio.PlayLandHoAt(a.Go.transform);
+                        Vector3 shoutPos = GetAvatarShiftedHeadLocal(a);
+                        float shoutOcc = a.AudioOcclusion.EnsureFreshForImmediatePlay(a.NetId, shoutPos, a.RenderedPose?.Boat, 150f);
+                        EmoteAudio.PlayLandHoAt(a.Go.transform, ref a.EmoteSource, ref a.EmoteFilter, shoutOcc);
                         a.EmoteVoicedTick = voiceTick;
                     }
                 }
@@ -1306,6 +1311,9 @@ namespace SailwindCoop.Sync
         {
             if (a == null) return;
             a.ActionAudio.StopAll();
+            a.AudioOcclusion.Reset();
+            a.EmoteSource = null;
+            a.EmoteFilter = null;
             a.BodyEffects.Clear();
             if (a.Rig != null) a.Rig.BodyEffects = null;
             if (a.Go != null)
@@ -1339,11 +1347,18 @@ namespace SailwindCoop.Sync
             RefreshNpcCollisions();
         }
 
+        internal float GetRemoteAudioOcclusion(uint netId)
+            => _remotes.TryGetValue(netId, out var a) ? a.AudioOcclusion.Value : 0f;
+
         public void PlayRemoteActionSound(PlayerSoundMsg msg)
         {
             if (msg == null || !_remotes.TryGetValue(msg.ActorNetId, out var a) || a.Go == null) return;
             if (msg.Kind == PlayerSoundKind.CheersClink && Time.unscaledTime - _lastCheersClinkAt < 1.2f) return;
             Transform headOrRoot = a.Head != null ? a.Head : a.Go.transform;
+            float occ = !a.WaitingForFirstPose
+                ? a.AudioOcclusion.EnsureFreshForImmediatePlay(a.NetId, GetAvatarShiftedHeadLocal(a), a.RenderedPose?.Boat, 25f)
+                : 0f;
+            a.ActionAudio.SetOcclusion(occ);
             a.ActionAudio.Play(headOrRoot, msg.Kind, msg.Flags, msg.Param, msg.ActorNetId);
             if (msg.Kind == PlayerSoundKind.PipeInhale)
                 a.BodyEffects.SetPipeInhale((msg.Flags & 1) != 0);
@@ -1838,7 +1853,22 @@ namespace SailwindCoop.Sync
                 a.SitDriver.TargetLedge = pureSit && a.SittingLedge;
                 a.SitDriver.TargetLean = (a.Sitting && !lying) ? a.LeanMode : SitGeometry.LeanMode.None;
             }
-            a.Steps.Tick(a.Go.transform, a.Hands, silent ? 0f : a.NpcTargetSpeedMps, a.LastSampleVel.y, Time.deltaTime, a.ActionAudio);
+            Vector3 occAnchor = GetAvatarShiftedHeadLocal(a);
+            float voiceOccRange = voice != null ? voice.GetPeerOcclusionRange(a.NetId) : 0f;
+            float crewOccRange = Plugin.Cfg.CrewSoundsVolume.Value > 0.001f ? 25f : 0f;
+            float emoteOccRange = (a.EmoteSource != null && a.EmoteSource.isPlaying && Plugin.Cfg.EmoteVoiceVolume.Value > 0.001f)
+                ? 150f
+                : 0f;
+            float maxOccRange = Mathf.Max(Mathf.Max(voiceOccRange, crewOccRange), emoteOccRange);
+            float avatarOcc = a.AudioOcclusion.Update(
+                a.NetId,
+                occAnchor,
+                a.RenderedPose?.Boat,
+                maxOccRange,
+                Mathf.Max(Time.unscaledDeltaTime, 0.0001f));
+            a.ActionAudio.SetOcclusion(avatarOcc);
+            EmoteAudio.RefreshRemote(a.EmoteSource, ref a.EmoteFilter, avatarOcc);
+            a.Steps.Tick(a.Go.transform, a.Hands, silent ? 0f : a.NpcTargetSpeedMps, a.LastSampleVel.y, Time.deltaTime, a.ActionAudio, avatarOcc);
             a.ActionAudio.Tick(a.Go.transform);
             a.BodyEffects.SetWetFactor(a.Steps.WetFactor);
             if (a.NpcFitPending) FitNpcBody(a);
