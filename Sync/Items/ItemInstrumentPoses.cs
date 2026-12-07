@@ -171,7 +171,7 @@ namespace SailwindCoop.Sync
         }
         internal bool RemoteInstrument(ShipItem item)
         {
-            if (_net.State != LinkState.Connected || !HasInstrument(item) || LocalHand(item) || !_byItem.TryGetValue(item, out var entry)) return false;
+            if (!IsConnectedSession || !HasInstrument(item) || LocalHand(item) || !_byItem.TryGetValue(item, out var entry)) return false;
             return (_net.Role == Role.Client && _hostIds.Contains(entry.InstanceId)) ||
                 (_net.Role == Role.Host && entry.HolderNetId != 0 && entry.HolderNetId != _net.MyNetId);
         }
@@ -180,7 +180,7 @@ namespace SailwindCoop.Sync
         internal bool SuppressInstrumentSimulation(ShipItem item)
         {
             bool remote = RemoteInstrument(item);
-            if (_net.State == LinkState.Connected && HasInstrument(item) && _byItem.TryGetValue(item, out var entry))
+            if (IsConnectedSession && HasInstrument(item) && _byItem.TryGetValue(item, out var entry))
             {
                 var child = BindInstrument(entry);
                 if (child != null)
@@ -415,7 +415,7 @@ namespace SailwindCoop.Sync
         }
         internal void InstrumentFinal(ShipItem item)
         {
-            if (InteractionContext.Suppressed || _net.State != LinkState.Connected || !CoordSpace.Ready || !HasInstrument(item)) return;
+            if (InteractionContext.Suppressed || !IsConnectedSession || !CoordSpace.Ready || !HasInstrument(item)) return;
             if (!_byItem.TryGetValue(item, out var entry)) return;
             var child = BindInstrument(entry); if (child == null) return;
             if (_net.Role == Role.Client && !LocalHand(item)) return; // Drop uses its separate final hook below.
@@ -432,7 +432,7 @@ namespace SailwindCoop.Sync
         }
         internal void InstrumentDropped(ShipItem item)
         {
-            if (InteractionContext.Suppressed || _net.State != LinkState.Connected || !CoordSpace.Ready || !HasInstrument(item)) return;
+            if (InteractionContext.Suppressed || !IsConnectedSession || !CoordSpace.Ready || !HasInstrument(item)) return;
             if (!_byItem.TryGetValue(item, out var entry)) return;
             var child = BindInstrument(entry); if (child == null) return;
             SendInstrument(entry, child, true);

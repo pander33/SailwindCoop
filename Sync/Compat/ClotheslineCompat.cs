@@ -26,7 +26,8 @@ namespace SailwindCoop.Sync
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Active => Ready && CoopBehaviour.Instance?.PlayingCoop == true;
         private static bool Host => Net?.Role == Role.Host;
-        private static bool Guest => Net?.Role == Role.Client && Net.State == LinkState.Connected;
+        private static bool Guest => Net?.Role == Role.Client && Net.State == LinkState.Connected &&
+            CoopBehaviour.Instance?.ClientAwaitingWorldSync != true;
 
         internal static void Install(Harmony harmony)
         {

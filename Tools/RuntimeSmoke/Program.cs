@@ -1604,6 +1604,7 @@ internal static class Program
                 Assert(s == 0f, "smoothing did not settle to exact zero for filter bypass");
             });
             Test("WorldAudioOcclusion uses non-alloc raycasts and keeps AudioLowPassFilter off VoiceSpeaker", VerifyAudioOcclusionWiring);
+            FastReconnectTests.Run(Test);
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");

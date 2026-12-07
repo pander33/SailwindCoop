@@ -115,6 +115,48 @@ namespace SailwindCoop.Sync
             return "could not be created";
         }
 
+        private static HashSet<int> CollectPersonalBeltIds()
+        {
+            var ids = new HashSet<int>();
+            try
+            {
+                var slots = GPButtonInventorySlot.inventorySlots;
+                if (slots == null) return ids;
+                foreach (var slot in slots)
+                {
+                    var item = slot != null ? slot.currentItem : null;
+                    int id = InstanceIdOf(item);
+                    if (id > 0) ids.Add(id);
+                }
+            }
+            catch { }
+            return ids;
+        }
+
+        private void RecordCachedSaveIdentities(HashSet<int> beltIds)
+        {
+            try
+            {
+                if (_fBoatCachedItems == null)
+                    _fBoatCachedItems = typeof(BoatLocalItems).GetField("cachedItems", BindingFlags.NonPublic | BindingFlags.Instance);
+                if (_fBoatCachedItems == null) return;
+                foreach (var localItems in UnityEngine.Object.FindObjectsOfType<BoatLocalItems>())
+                {
+                    var list = _fBoatCachedItems.GetValue(localItems) as List<SavePrefabData>;
+                    if (list == null) continue;
+                    foreach (var data in list)
+                    {
+                        if (data == null || data.instanceId <= 0 || data.prefabIndex <= 0) continue;
+                        if (CoopProfile.IsPersonalBelt(data) || beltIds.Contains(data.instanceId) || _byInstanceId.ContainsKey(data.instanceId))
+                            continue;
+                        _saveIdentity.Add(data.instanceId, data.prefabIndex);
+                        _lastLoadedSaveIdentity.Add(data.instanceId, data.prefabIndex);
+                    }
+                }
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] Failed to index cached items for rejoin: " + e.Message); }
+        }
+
         private static HashSet<int> CachedLocalItemIds()
         {
             var ids = new HashSet<int>();
@@ -216,6 +258,9 @@ namespace SailwindCoop.Sync
                 return;
             }
             _tombstones.Add(msg.InstanceId);
+            _saveIdentity.Remove(msg.InstanceId);
+            _lastLoadedSaveIdentity.Remove(msg.InstanceId);
+            _lastKnownSharedIds.Remove(msg.InstanceId);
             _pendingStates.Remove(msg.InstanceId);
             _pendingSpawns.Remove(msg.InstanceId);
             _spawnWait.Remove(msg.InstanceId);
@@ -278,6 +323,9 @@ namespace SailwindCoop.Sync
             }
             foreach (var e in leftovers)
             {
+                _saveIdentity.Remove(e.InstanceId);
+                _lastLoadedSaveIdentity.Remove(e.InstanceId);
+                _lastKnownSharedIds.Remove(e.InstanceId);
                 RemoveCachedLocalItem(e.InstanceId);
                 // Destroy lands at the end of the frame; keep a rescan before that from finding it again.
                 _destroyingItems.Add(e.Item);
@@ -285,9 +333,9 @@ namespace SailwindCoop.Sync
             }
             // No host save was loaded in this session, so the world and its item caches are left over
             // from an earlier one. A cached item of a far boat or house would come back later under an
-            // id the host no longer uses. After a normal join the caches hold the host's own save items
-            // and are matched through _saveIdentity when they load — those must stay.
-            int cached = _saveIdentity.Count == 0 ? RemoveCachedItemsNotShared() : 0;
+            // id the host no longer uses. After a normal join (or in-place rejoin) the caches hold
+            // items from the host's world — those must stay.
+            int cached = !_hasLoadedWorldBaseline && _saveIdentity.Count == 0 ? RemoveCachedItemsNotShared() : 0;
             Plugin.Logger.LogInfo("[ItemSync] role=Client host manifest complete: " + _hostIds.Count +
                                   " host items, removed " + leftovers.Count + " local and " + cached +
                                   " cached items the host does not have");
@@ -342,6 +390,7 @@ namespace SailwindCoop.Sync
                 _solidCargo.Remove(item);
                 _puppetAwaitingStart.Remove(item);
                 if (_pendingHeldItem == item) _pendingHeldItem = null;
+                DetachFromContainersBeforeDestroy(item);
                 // Like vanilla DestroyItem: a destroyed prefab left in SaveLoadManager.currentPrefabs makes
                 // BoatLocalItems.CacheCurrentItems throw on it every frame once we leave its boat or house.
                 try { item.GetComponent<SaveablePrefab>()?.Unregister(); }
@@ -349,6 +398,225 @@ namespace SailwindCoop.Sync
                 UnityEngine.Object.Destroy(item.gameObject);
             }
 
+        }
+
+        private static readonly FieldInfo CrateUiLocalPosTrackerField =
+            typeof(CrateInventoryUI).GetField("localPosTracker", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private void DetachFromContainersBeforeDestroy(ShipItem item)
+        {
+            if (item == null) return;
+            if (item is ShipItemCrate selfCrate)
+            {
+                for (int i = _unsealedCrates.Count - 1; i >= 0; i--)
+                    if (_unsealedCrates[i].Crate == null || _unsealedCrates[i].Crate == selfCrate)
+                        _unsealedCrates.RemoveAt(i);
+                try
+                {
+                    var sealUi = CrateSealUI.instance;
+                    if (sealUi != null && sealUi.currentCrate == selfCrate)
+                    {
+                        if (sealUi.showingUI) sealUi.HideUI(false);
+                        sealUi.currentCrate = null;
+                    }
+                }
+                catch { }
+            }
+
+            bool removedFromCrate = false;
+            ApplyingCrate = true;
+            try
+            {
+                var selfInv = item.GetComponent<CrateInventory>();
+                if (selfInv != null)
+                {
+                    try
+                    {
+                        var crateUi = CrateInventoryUI.instance;
+                        if (crateUi != null)
+                        {
+                            if (crateUi.currentCrate == selfInv)
+                            {
+                                if (crateUi.showingUI) crateUi.HideInventory(false);
+                                crateUi.currentCrate = null;
+                            }
+                            if (CrateUiLocalPosTrackerField?.GetValue(crateUi) is Transform tracker &&
+                                tracker != null && tracker.IsChildOf(item.transform))
+                                tracker.SetParent(null, false);
+                        }
+                    }
+                    catch { }
+
+                    if (selfInv.containedItems != null && selfInv.containedItems.Count > 0)
+                    {
+                        var containedSnapshot = new List<ShipItem>(selfInv.containedItems);
+                        bool selfCrateReady = item.itemRigidbodyC?.GetBody() != null;
+                        foreach (var child in containedSnapshot)
+                        {
+                            if (child == null)
+                            {
+                                selfInv.containedItems.Remove(child);
+                                continue;
+                            }
+                            var childIrb = child.GetItemRigidbody();
+                            if (selfCrateReady && childIrb?.GetBody() != null)
+                            {
+                                try { selfInv.WithdrawItem(child); continue; } catch { }
+                            }
+                            selfInv.containedItems.Remove(child);
+                            var childSv = child.GetComponent<SaveablePrefab>();
+                            if (childSv != null) childSv.currentCrateId = 0;
+                            if (childIrb != null)
+                            {
+                                childIrb.attached = false;
+                                childIrb.disableCol = false;
+                                childIrb.inStove = false;
+                                try { childIrb.UpdateMass(); } catch { }
+                            }
+                            child.transform.localScale = Vector3.one;
+                            child.gameObject.layer = 2;
+                            foreach (var t in child.GetComponentsInChildren<Transform>(true))
+                                if (t != null) t.gameObject.layer = 2;
+                        }
+                    }
+                }
+
+                var childItems = item.GetComponentsInChildren<ShipItem>(true);
+                if (childItems != null)
+                {
+                    Transform worldRoot = FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null;
+                    foreach (var child in childItems)
+                    {
+                        if (child == null || ReferenceEquals(child, item)) continue;
+                        try { ItemComponents.RemoveBindings(child); } catch { }
+                        var childProxy = child.GetItemRigidbody();
+                        if (childProxy != null)
+                        {
+                            childProxy.inStove = false;
+                            if (!childProxy.gameObject.activeSelf) childProxy.gameObject.SetActive(true);
+                        }
+                        SetRootCollider(child, true);
+                        child.forceDisableRedOutline = false;
+                        Transform fallbackParent = child.currentActualBoat != null ? child.currentActualBoat : worldRoot;
+                        if (fallbackParent != null)
+                            child.transform.SetParent(fallbackParent, true);
+                        else
+                            child.transform.SetParent(null, true);
+                    }
+                }
+
+                var sv = item.GetComponent<SaveablePrefab>();
+                if (sv != null && sv.currentCrateId != 0 &&
+                    _byInstanceId.TryGetValue(sv.currentCrateId, out var crateEntry) &&
+                    crateEntry?.Item != null)
+                {
+                    var byIdInv = crateEntry.Item.GetComponent<CrateInventory>();
+                    if (byIdInv?.containedItems != null && byIdInv.containedItems.Remove(item))
+                    {
+                        removedFromCrate = true;
+                        try { crateEntry.Item.itemRigidbodyC?.UpdateMass(); } catch { }
+                    }
+                }
+                foreach (var inv in CrateInventories())
+                {
+                    if (inv?.containedItems == null || !inv.containedItems.Remove(item)) continue;
+                    removedFromCrate = true;
+                    try { inv.GetComponent<ShipItem>()?.itemRigidbodyC?.UpdateMass(); } catch { }
+                }
+                foreach (var inv in UnityEngine.Object.FindObjectsOfType<CrateInventory>())
+                {
+                    if (inv?.containedItems == null || !inv.containedItems.Remove(item)) continue;
+                    removedFromCrate = true;
+                    try { inv.GetComponent<ShipItem>()?.itemRigidbodyC?.UpdateMass(); } catch { }
+                }
+                if (sv != null) sv.currentCrateId = 0;
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger.LogWarning("[ItemSync] DetachFromContainers crate: " + ex.Message);
+            }
+            finally { ApplyingCrate = false; }
+            if (removedFromCrate) RefreshCrateWindow();
+
+            bool removedFromCargo = false;
+            ApplyingCargo = true;
+            try
+            {
+                var carriers = CargoCarrier.carriers;
+                if (carriers != null)
+                    foreach (var carrier in carriers)
+                        if (carrier?.cargo != null && carrier.cargo.Remove(item))
+                            removedFromCargo = true;
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger.LogWarning("[ItemSync] DetachFromContainers cargo: " + ex.Message);
+            }
+            finally { ApplyingCargo = false; }
+            if (removedFromCargo)
+            {
+                try
+                {
+                    var cargoUi = CargoStorageUI.instance;
+                    if (cargoUi != null && cargoUi.UIParent != null && cargoUi.UIParent.activeSelf &&
+                        cargoUi.currentCarrier != null)
+                        cargoUi.ChangePage(0);
+                }
+                catch { }
+            }
+
+            try
+            {
+                if (LocalHand(item))
+                {
+                    using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                        ReleaseHeldFromPointer(item.held, item);
+                }
+                else if (item.held != null)
+                {
+                    item.held = null;
+                }
+            }
+            catch { }
+
+            DisconnectHangable(item);
+            if (item is ShipItemLampHook lampHook)
+            {
+                try
+                {
+                    var hookIrb = lampHook.GetItemRigidbody();
+                    var joint = hookIrb != null ? hookIrb.GetComponent<ConfigurableJoint>() : null;
+                    var hung = joint != null && joint.connectedBody != null
+                        ? joint.connectedBody.GetComponent<ItemRigidbody>()?.GetShipItem()
+                        : null;
+                    if (hung != null) DisconnectHangable(hung);
+                    if (hookIrb != null && hookIrb.GetComponent<ConfigurableJoint>() != null)
+                        lampHook.RemoveJoint();
+                }
+                catch (Exception ex)
+                {
+                    Plugin.Logger.LogWarning("[ItemSync] DetachFromContainers lamp hook: " + ex.Message);
+                }
+            }
+
+            try
+            {
+                var cookTriggers = item.GetComponentsInChildren<StoveCookTrigger>(true);
+                if (cookTriggers != null)
+                {
+                    foreach (var trigger in cookTriggers)
+                    {
+                        if (trigger?.currentFood == null) continue;
+                        try { trigger.currentFood.TakeOutOfCooker(); } catch { }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger.LogWarning("[ItemSync] DetachFromContainers cook triggers: " + ex.Message);
+            }
+
+            EnsureWorldParentState(item);
         }
 
         private void RefreshItems(float dt)
@@ -455,8 +723,10 @@ namespace SailwindCoop.Sync
                 _baselineCount = alive.Count;
                 _baselineChangedAt = Time.unscaledTime;
             }
-            if (!_baselineReady && (!GameState.playing || GameState.currentlyLoading)) _baselineChangedAt = Time.unscaledTime;
-            if (!_baselineReady && ItemBaseline.Ready(GameState.playing, GameState.currentlyLoading,
+            bool awaitingWorldSync = Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true;
+            if (!_baselineReady && (awaitingWorldSync || !GameState.playing || GameState.currentlyLoading))
+                _baselineChangedAt = Time.unscaledTime;
+            if (!_baselineReady && !awaitingWorldSync && ItemBaseline.Ready(GameState.playing, GameState.currentlyLoading,
                 _baselineCount, Time.unscaledTime - _baselineChangedAt, SettleSeconds))
             {
                 _baselineReady = true;
@@ -644,7 +914,7 @@ namespace SailwindCoop.Sync
                     saved.Item == null || _pendingClientItems.Contains(saved.Item) || IsOperationCreated(saved.Item)) return null;
                 if (!ItemComponents.SaveLoaded(saved.Item)) return null;
                 _baselineItems.Remove(saved.Item);
-                _hostIds.Add(instanceId);
+                RecordHostSharedId(instanceId);
                 return saved;
             }
 
@@ -665,6 +935,7 @@ namespace SailwindCoop.Sync
                     RemapLocalItem(pending, instanceId);
                     _pendingClientItems.Bind(authorRequestId, instanceId);
                     _hostIds.Remove(instanceId);
+                    _lastKnownSharedIds.Remove(instanceId);
                     _localClaimed.Add(instanceId);
                     _localHeld.Remove(pending);
                     _net.Broadcast(new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = instanceId, PrefabIndex = prefabIndex },
@@ -675,7 +946,7 @@ namespace SailwindCoop.Sync
 
                 bool oldIdCollision = _byInstanceId.TryGetValue(InstanceIdOf(pending), out var previous) && previous.Item != pending;
                 RemapLocalItem(pending, instanceId);
-                _hostIds.Add(instanceId);
+                RecordHostSharedId(instanceId);
                 var fr = BindClientSpawn(pending, instanceId, prefabIndex, allowIncremental: !oldIdCollision);
                 if (fr != null && fr.Item == pending) _pendingClientItems.Bind(authorRequestId, instanceId);
                 if (fr != null && fr.Item != null)
@@ -728,7 +999,7 @@ namespace SailwindCoop.Sync
                 same.Item != null && !_pendingClientItems.Contains(same.Item) && !IsOperationCreated(same.Item))
             {
                 _baselineItems.Remove(same.Item);
-                _hostIds.Add(instanceId);
+                RecordHostSharedId(instanceId);
                 return same;
             }
 
@@ -742,7 +1013,7 @@ namespace SailwindCoop.Sync
             var spawned = SpawnClientItem(instanceId, prefabIndex, frame, boatIndex, wirePos,
                                           Quaternion.identity, amount, health, sold, nailed);
             if (spawned == null) return null;
-            _hostIds.Add(instanceId);
+            RecordHostSharedId(instanceId);
             var bound = BindClientSpawn(spawned, instanceId, prefabIndex);
             return bound != null && bound.PrefabIndex == prefabIndex ? bound : null;
         }
@@ -836,9 +1107,10 @@ namespace SailwindCoop.Sync
         private void ReleaseUnsharedCollision(int hostId, ShipItem target)
         {
             if (_hostIds.Contains(hostId) || !_byInstanceId.TryGetValue(hostId, out var collision) || collision.Item == target) return;
+            var beltIds = CollectPersonalBeltIds();
             int replacement;
             do { replacement = UnityEngine.Random.Range(1, int.MaxValue); }
-            while (_hostIds.Contains(replacement) || _byInstanceId.ContainsKey(replacement) || _tombstones.Contains(replacement));
+            while (_hostIds.Contains(replacement) || _byInstanceId.ContainsKey(replacement) || _tombstones.Contains(replacement) || beltIds.Contains(replacement));
             RemapLocalItem(collision.Item, replacement);
             RefreshItems(force: true);
         }
@@ -854,11 +1126,19 @@ namespace SailwindCoop.Sync
                 BroadcastSpawn(e, peer, snapshot: true);
                 n++;
             }
+            int tombstonesSent = 0;
+            foreach (int deadId in _tombstones)
+            {
+                if (deadId <= 0) continue;
+                peer.Send(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = deadId },
+                          LiteNetLib.DeliveryMethod.ReliableOrdered);
+                tombstonesSent++;
+            }
             // Manifest end (InstanceId == 0, same sentinel idea as the ready ping): the client now knows
             // the whole host set and drops local items that are not in it.
             peer.Send(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = 0 },
                       LiteNetLib.DeliveryMethod.ReliableOrdered);
-            Plugin.Logger.LogInfo("[ItemSync] Item manifest sent: " + n + " items");
+            Plugin.Logger.LogInfo("[ItemSync] Item manifest sent: " + n + " items, " + tombstonesSent + " tombstones");
         }
 
         /// <summary>Client: ask the host for the full item set (InstanceId == 0 sentinel) once we're loaded.</summary>

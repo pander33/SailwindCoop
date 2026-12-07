@@ -45,8 +45,10 @@ namespace SailwindCoop.Sync
         {
             get
             {
-                var net = CoopBehaviour.Instance?.Net;
-                return net != null && net.State == LinkState.Connected;
+                var coop = CoopBehaviour.Instance;
+                var net = coop?.Net;
+                return net != null && net.State == LinkState.Connected &&
+                       (net.Role != Role.Client || !coop.ClientAwaitingWorldSync);
             }
         }
 

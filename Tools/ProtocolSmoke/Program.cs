@@ -67,6 +67,7 @@ namespace ProtocolSmoke
             TestVoiceProtocol(failures);
             TestPooledDeserialization(failures);
             TestNetRegistry(failures);
+            TestSaveSnapshotFastResumeSentinel(failures);
             foreach (PlayerSoundKind kind in Enum.GetValues(typeof(PlayerSoundKind)))
                 CheckPopulatedMessage(new PlayerSoundMsg { ActorNetId = 3, Kind = kind, Flags = 1, Param = 42 },
                     failures, ref populated, ref truncated);
@@ -1033,6 +1034,81 @@ namespace ProtocolSmoke
             if (reg.PlayerCount != 0 || reg.AllocateId() != 2)
                 failures.Add("NetRegistry: Clear did not reset entries and allocator");
         }
+
+        private static void TestSaveSnapshotFastResumeSentinel(List<string> failures)
+        {
+            ushort protocolVersion = Convert.ToUInt16(typeof(Protocol).GetField("Version").GetRawConstantValue());
+            if (protocolVersion != 132)
+                failures.Add("Protocol.Version changed from 132 to " + protocolVersion);
+
+            var fastResume = new SaveSnapshotBeginMsg
+            {
+                TotalBytes = 0,
+                ChunkCount = 0,
+                GameVersion = 41,
+                RawBytes = -1,
+                WorldCompatibility = new byte[] { 7, 8, 9, 10 },
+            };
+            var writer = Protocol.Write(fastResume);
+            var reader = new NetDataReader(writer.Data, 1, writer.Length);
+            var decoded = Protocol.ReadBody(MsgType.SaveSnapshotBegin, reader) as SaveSnapshotBeginMsg;
+            if (decoded == null || reader.AvailableBytes != 0)
+            {
+                failures.Add("SaveSnapshotBeginMsg fast-resume sentinel failed deserialization");
+                return;
+            }
+            if (decoded.TotalBytes != 0 || decoded.ChunkCount != 0 || decoded.GameVersion != 41 ||
+                decoded.RawBytes != -1 || !Equal(fastResume.WorldCompatibility, decoded.WorldCompatibility))
+                failures.Add("SaveSnapshotBeginMsg fast-resume sentinel round-trip field mismatch");
+
+            if (!IsFastResumeSentinel(decoded) || IsFastResumeRejectSentinel(decoded) || IsValidFullSaveHeader(decoded))
+                failures.Add("Fast-resume sentinel classification mismatch");
+
+            var fastReject = new SaveSnapshotBeginMsg
+            {
+                TotalBytes = 0,
+                ChunkCount = 0,
+                GameVersion = 41,
+                RawBytes = -2,
+                WorldCompatibility = Array.Empty<byte>(),
+            };
+            var rejectWriter = Protocol.Write(fastReject);
+            var rejectReader = new NetDataReader(rejectWriter.Data, 1, rejectWriter.Length);
+            var decodedReject = Protocol.ReadBody(MsgType.SaveSnapshotBegin, rejectReader) as SaveSnapshotBeginMsg;
+            if (decodedReject == null || rejectReader.AvailableBytes != 0)
+                failures.Add("SaveSnapshotBeginMsg fast-resume reject sentinel failed deserialization");
+            else if (decodedReject.TotalBytes != 0 || decodedReject.ChunkCount != 0 || decodedReject.GameVersion != 41 ||
+                     decodedReject.RawBytes != -2 || decodedReject.WorldCompatibility == null || decodedReject.WorldCompatibility.Length != 0)
+                failures.Add("SaveSnapshotBeginMsg fast-resume reject sentinel round-trip field mismatch");
+            else if (!IsFastResumeRejectSentinel(decodedReject) || IsFastResumeSentinel(decodedReject) || IsValidFullSaveHeader(decodedReject))
+                failures.Add("Fast-resume reject sentinel classification mismatch");
+
+            var fullSave = new SaveSnapshotBeginMsg { TotalBytes = 1024, ChunkCount = 1, GameVersion = 41, RawBytes = 2048, WorldCompatibility = new byte[] { 1 } };
+            if (IsFastResumeSentinel(fullSave) || IsFastResumeRejectSentinel(fullSave) || !IsValidFullSaveHeader(fullSave))
+                failures.Add("Full save header classification mismatch");
+
+            foreach (var bad in new[]
+            {
+                new SaveSnapshotBeginMsg { TotalBytes = 0, ChunkCount = 0, RawBytes = 0 },
+                new SaveSnapshotBeginMsg { TotalBytes = -1, ChunkCount = 0, RawBytes = -1 },
+                new SaveSnapshotBeginMsg { TotalBytes = 0, ChunkCount = 1, RawBytes = -1 },
+                new SaveSnapshotBeginMsg { TotalBytes = 0, ChunkCount = 1, RawBytes = -2 },
+                new SaveSnapshotBeginMsg { TotalBytes = 1024, ChunkCount = 0, RawBytes = 0 },
+            })
+            {
+                if (IsFastResumeSentinel(bad) || IsFastResumeRejectSentinel(bad) || IsValidFullSaveHeader(bad))
+                    failures.Add("Malformed SaveSnapshotBeginMsg accepted: total=" + bad.TotalBytes + " chunks=" + bad.ChunkCount + " raw=" + bad.RawBytes);
+            }
+        }
+
+        private static bool IsFastResumeSentinel(SaveSnapshotBeginMsg msg)
+            => msg != null && msg.TotalBytes == 0 && msg.ChunkCount == 0 && msg.RawBytes == -1;
+
+        private static bool IsFastResumeRejectSentinel(SaveSnapshotBeginMsg msg)
+            => msg != null && msg.TotalBytes == 0 && msg.ChunkCount == 0 && msg.RawBytes == -2;
+
+        private static bool IsValidFullSaveHeader(SaveSnapshotBeginMsg msg)
+            => msg != null && msg.TotalBytes > 0 && msg.RawBytes >= 0 && msg.ChunkCount > 0;
 
         private static void CheckPopulatedMessage(INetMessage msg, List<string> failures, ref int populated, ref int truncated)
         {

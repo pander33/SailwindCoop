@@ -1170,7 +1170,7 @@ namespace SailwindCoop.Runtime
                 body = _coop.JoinProgress.Length > 0 ? _coop.JoinProgress + "..."
                      : "Connecting to " + (net.OverSteam ? net.HostLabel : _coop.JoinDestination) + "...";
                 primary = new Entry("Cancel", () => _window.EndSession("Connection cancelled"),
-                                    !_coop.LeavingWorld && !_coop.SavingBeforeJoin && !GameState.currentlyLoading);
+                                    !_coop.LeavingWorld && !_coop.SavingBeforeJoin && !_coop.FastReconnectFallbackPending && !GameState.currentlyLoading);
             }
             else if (mode == CoopMenuUI.Mode.Hosting) body = Hosting(net, rows, out primary);
             else if (mode == CoopMenuUI.Mode.Joined)

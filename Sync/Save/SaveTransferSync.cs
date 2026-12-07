@@ -41,6 +41,9 @@ namespace SailwindCoop.Sync
         private const int MaxChunkCount = MaxSaveBytes / ChunkSize + 16;
         private const float RegistryWaitSeconds = 5f;
         private const long OutboundStallTimeoutMs = 60000;
+        public const int FastResumeRawSentinel = -1;
+        public const int FastResumeRejectRawSentinel = -2;
+        public const string LiveHostSessionModKey = "SailwindCoop.LiveHostSession";
 
         private sealed class OutboundSnapshot
         {
@@ -111,6 +114,19 @@ namespace SailwindCoop.Sync
         public float Progress => _expectedChunks > 0 ? (float)_receivedChunks / _expectedChunks : 0f;
         public event Action<uint> OnSendCompleted;
         public event Action<uint> OnSendFailed;
+        public Action OnFastResumeCompleted;
+        public Action OnFastReconnectFallbackRequired;
+        public Func<bool> CanCompleteFastResume;
+
+        internal bool FastReconnectExpected { get; set; }
+        internal string LastLoadedWorldToken { get; private set; } = "";
+        private string _pendingLoadedWorldToken = "";
+
+        internal void ClearLoadedWorldToken()
+        {
+            LastLoadedWorldToken = "";
+            _pendingLoadedWorldToken = "";
+        }
 
         public SaveTransferSync(CoopNet net) { _net = net; }
 
@@ -188,6 +204,39 @@ namespace SailwindCoop.Sync
                 Suffix = packed != null ? " (gzip of " + rawLength + ")" : "",
             });
             TickSend();
+        }
+
+        public void SendFastResumeTo(NetPeer peer, uint netId, byte[] worldCompatibility)
+        {
+            if (_net.Role != Role.Host || peer == null) return;
+            peer.Send(new SaveSnapshotBeginMsg
+            {
+                TotalBytes = 0,
+                ChunkCount = 0,
+                GameVersion = HostGameVersion(),
+                RawBytes = FastResumeRawSentinel,
+                WorldCompatibility = worldCompatibility ?? Array.Empty<byte>(),
+            }, DeliveryMethod.ReliableOrdered);
+            Plugin.Logger.LogInfo("[SaveTransfer] Sent fast in-place world resume to NetId=" + netId);
+            if (netId != 0)
+            {
+                try { OnSendCompleted?.Invoke(netId); }
+                catch (Exception e) { Plugin.Logger.LogWarning("[SaveTransfer] OnSendCompleted: " + e.Message); }
+            }
+        }
+
+        public void SendFastResumeRejectTo(NetPeer peer, uint netId)
+        {
+            if (_net.Role != Role.Host || peer == null) return;
+            peer.Send(new SaveSnapshotBeginMsg
+            {
+                TotalBytes = 0,
+                ChunkCount = 0,
+                GameVersion = HostGameVersion(),
+                RawBytes = FastResumeRejectRawSentinel,
+                WorldCompatibility = Array.Empty<byte>(),
+            }, DeliveryMethod.ReliableOrdered);
+            Plugin.Logger.LogInfo("[SaveTransfer] Rejected stale fast-reconnect request from NetId=" + netId + " without host pause or save");
         }
 
         public void ClearRemoteActor(uint netId)
@@ -300,7 +349,7 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        private static int HostGameVersion()
+        internal static int HostGameVersion()
         {
             try
             {
@@ -320,6 +369,17 @@ namespace SailwindCoop.Sync
         public void OnBegin(SaveSnapshotBeginMsg msg)
         {
             if (_net.Role != Role.Client || Failed) return;
+            if (msg.TotalBytes == 0 && msg.ChunkCount == 0 && msg.RawBytes == FastResumeRawSentinel)
+            {
+                HandleFastResumeBegin(msg);
+                return;
+            }
+            if (FastReconnectExpected)
+            {
+                TriggerFastReconnectFallback();
+                return;
+            }
+            FastReconnectExpected = false;
             if (_receiving || CheckingWorldCompatibility || _loadPending || GameState.playing || GameState.currentlyLoading)
             {
                 Plugin.Logger.LogWarning("[SaveTransfer] Rejected unexpected world snapshot while client state is busy or in world");
@@ -457,6 +517,140 @@ namespace SailwindCoop.Sync
             NotifyHostLoaded(false);
         }
 
+        private void TriggerFastReconnectFallback()
+        {
+            FastReconnectExpected = false;
+            Plugin.Logger.LogInfo("[SaveTransfer] Fast reconnect requires full world sync; switching to full world join");
+            NotifyHostLoaded(false);
+            OnFastReconnectFallbackRequired?.Invoke();
+        }
+
+        private void HandleFastResumeBegin(SaveSnapshotBeginMsg msg)
+        {
+            if (!FastReconnectExpected || _receiving || CheckingWorldCompatibility || _loadPending ||
+                !GameState.playing || GameState.currentlyLoading)
+            {
+                FastReconnectExpected = false;
+                Plugin.Logger.LogWarning("[SaveTransfer] Rejected fast resume outside an in-world fast-reconnect attempt");
+                NotifyHostLoaded(false);
+                return;
+            }
+            FastReconnectExpected = false;
+            if (CanCompleteFastResume != null && !CanCompleteFastResume())
+            {
+                Plugin.Logger.LogInfo("[SaveTransfer] Fast reconnect window expired during handshake; falling back to full world join");
+                TriggerFastReconnectFallback();
+                return;
+            }
+
+            int localVersion = HostGameVersion();
+            if (localVersion < 0 || msg.GameVersion < 0 || localVersion != msg.GameVersion)
+            {
+                CoopBehaviour.Notice("Join failed: game save versions differ or could not be verified (host " +
+                    msg.GameVersion + ", local " + localVersion + ").");
+                CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
+                Reset();
+                NotifyHostLoaded(false);
+                return;
+            }
+
+            JoinWorldManifest manifest;
+            try { manifest = JoinWorldManifest.Decode(msg.WorldCompatibility); }
+            catch (Exception e)
+            {
+                CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
+                RejectWorld("the host's world compatibility list could not be read: " + e.Message);
+                return;
+            }
+
+            string problem = ValidateLiveWorldCompatibility(manifest, out GameObject[] entries, out bool localDivergence);
+            if (problem != null)
+            {
+                if (localDivergence)
+                {
+                    Plugin.Logger.LogInfo("[SaveTransfer] Local world diverged on unverified boat (" + problem + "); falling back to full world join");
+                    TriggerFastReconnectFallback();
+                }
+                else
+                {
+                    CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
+                    RejectWorld(problem);
+                }
+                return;
+            }
+
+            Failed = false;
+            DiscardLoadedWorld = false;
+            ItemSync.Instance?.SetHostPrefabCatalog(manifest, entries);
+            OnFastResumeCompleted?.Invoke();
+            ItemSync.Instance?.PrepareInPlaceRejoin();
+            NotifyHostLoaded(true);
+        }
+
+        private static string ValidateLiveWorldCompatibility(JoinWorldManifest manifest, out GameObject[] entries, out bool localDivergence)
+        {
+            localDivergence = false;
+            if (!SharedPrefabRegistry.TryGetDirectory(out entries))
+                return "the local item registry is not ready. Return to the title screen or restart the game";
+
+            string problem = ShatteredSeasCompat.LiveWorldBoatProblem(manifest, out localDivergence);
+            if (problem != null) return problem;
+
+            problem = SharedPrefabRegistry.LiveWorldItemProblem(manifest, entries);
+            if (problem != null) return problem;
+
+            problem = TerraIncognitaCompat.ValidateGuestWorld(manifest.TerraWorld);
+            if (problem != null) return problem.TrimEnd('.');
+
+            bool scrambled = GameState.modData?.ContainsKey(ScrambledSeasCompat.SaveKey) == true;
+            bool shuffled = GameState.modData?.ContainsKey(ShipShuffleCompat.SaveKey) == true;
+            string settingsProblem = scrambled && !ScrambledSeasCompat.Ready
+                ? "this world requires a compatible Scrambled Seas: NANDbrew Edition"
+                : CoopBehaviour.Instance?.Mods?.WorldSettingsProblem(scrambled, shuffled)?.TrimEnd('.');
+            return settingsProblem;
+        }
+
+        private static string ExtractWorldToken(SaveContainer host)
+        {
+            if (host == null || host.modData == null) return "";
+            if (!host.modData.TryGetValue(LiveHostSessionModKey, out string rawGuid)) return "";
+            return Guid.TryParse(rawGuid, out Guid worldGuid) && worldGuid != Guid.Empty
+                ? FastReconnectPolicy.BuildWorldToken(worldGuid, host.gameVersion)
+                : "";
+        }
+
+        internal static byte[] StampLiveSessionToken(byte[] saveBytes, Guid liveSessionGuid)
+        {
+            if (saveBytes == null || saveBytes.Length == 0 || liveSessionGuid == Guid.Empty) return saveBytes;
+            try
+            {
+                var formatter = new BinaryFormatter();
+                SaveContainer container;
+                using (var input = new MemoryStream(saveBytes))
+                    container = formatter.Deserialize(input) as SaveContainer;
+                if (container == null) return saveBytes;
+
+                string expected = liveSessionGuid.ToString("N");
+                if (container.modData != null &&
+                    container.modData.TryGetValue(LiveHostSessionModKey, out string existing) &&
+                    string.Equals(existing, expected, StringComparison.Ordinal))
+                    return saveBytes;
+
+                if (container.modData == null) container.modData = new Dictionary<string, string>();
+                container.modData[LiveHostSessionModKey] = expected;
+                using (var output = new MemoryStream(saveBytes.Length + 128))
+                {
+                    formatter.Serialize(output, container);
+                    return output.ToArray();
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[SaveTransfer] Failed to stamp live host session token: " + e.Message);
+                return saveBytes;
+            }
+        }
+
         private void VerifyAndApplyHostSave(byte[] bytes)
         {
             if (_loadPending) throw new InvalidOperationException("A host world is already loading");
@@ -553,6 +747,8 @@ namespace SailwindCoop.Sync
             }
 
             ItemSync.Instance?.SetSaveBaseline(host.savedPrefabs);
+            _pendingLoadedWorldToken = ExtractWorldToken(host);
+            host.modData?.Remove(LiveHostSessionModKey);
             CoopProfile.MergeInto(host);
             string itemProblem = SharedPrefabRegistry.PersonalItemProblem(entries, host);
             if (itemProblem != null)
@@ -752,7 +948,15 @@ namespace SailwindCoop.Sync
                 else NotifyHostLoaded(ready);
             }
             if (GameState.playing && !DiscardLoadedWorld)
+            {
+                LastLoadedWorldToken = _pendingLoadedWorldToken ?? "";
+                _pendingLoadedWorldToken = "";
                 OnSaveLoaded?.Invoke(ready);
+            }
+            else
+            {
+                _pendingLoadedWorldToken = "";
+            }
         }
 
         private static bool PreserveSlotBackup(string path)
@@ -777,6 +981,8 @@ namespace SailwindCoop.Sync
         {
             _loadEpoch++;
             Failed = false;
+            FastReconnectExpected = false;
+            _pendingLoadedWorldToken = "";
             CheckingWorldCompatibility = false;
             _worldManifest = null;
             _assembled = null;

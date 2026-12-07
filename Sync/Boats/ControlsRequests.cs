@@ -23,7 +23,7 @@ namespace SailwindCoop.Sync
         public void Resync(ushort boat) { var context = _fleet?.Get(boat); if (context != null) context._stream.Reset(); }
         private void AskResync()
         {
-            if (_resyncAsked || _net.State != LinkState.Connected || !GameState.playing || GameState.currentlyLoading) return;
+            if (_resyncAsked || _net.State != LinkState.Connected || Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true || !GameState.playing || GameState.currentlyLoading) return;
             _resyncAsked = true;
             _net.Broadcast(new ResyncRequestMsg { BoatIndex = _boatId, Domain = ResyncDomain.Controls }, DeliveryMethod.ReliableOrdered);
         }
@@ -118,7 +118,8 @@ namespace SailwindCoop.Sync
         }
         internal void NotifyWheelInput(GPButtonSteeringWheel wheel)
         {
-            if (InteractionContext.Suppressed || _net.Role != Role.Client || _net.State != LinkState.Connected) return;
+            if (InteractionContext.Suppressed || _net.Role != Role.Client || _net.State != LinkState.Connected ||
+                Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true) return;
             if (_fleet != null)
             { foreach (var c in _fleet.Values) if (Array.IndexOf(c._wheels, wheel) >= 0) { c.NotifyWheelInput(wheel); return; } return; }
             int i = Array.IndexOf(_wheels, wheel); if (i < 0) return;
@@ -126,7 +127,8 @@ namespace SailwindCoop.Sync
         }
         internal void NotifyWheelLock(GPButtonSteeringWheel wheel)
         {
-            if (InteractionContext.Suppressed || _net.State != LinkState.Connected) return;
+            if (InteractionContext.Suppressed || _net.State != LinkState.Connected ||
+                (_net.Role == Role.Client && Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true)) return;
             if (_fleet != null)
             { foreach (var c in _fleet.Values) if (Array.IndexOf(c._wheels, wheel) >= 0) { c.NotifyWheelLock(wheel); return; } return; }
             int i = Array.IndexOf(_wheels, wheel); if (i < 0) return;

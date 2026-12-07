@@ -6,7 +6,7 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class ItemSync
     {
-        internal bool IsSessionActive => _net.State == LinkState.Connected && _net.Role != Role.None;
+        internal bool IsSessionActive => IsConnectedSession;
         internal bool IsRemoteSimulationItem(ShipItem item)
         {
             if (!IsClientSession || item == null) return false;
@@ -903,7 +903,7 @@ namespace SailwindCoop.Sync
                                 if (item != null)
                                 {
                                     RemapLocalItem(item, state.InstanceId);
-                                    _hostIds.Add(state.InstanceId);
+                                    RecordHostSharedId(state.InstanceId);
                                     RefreshItems(force: true);
                                 }
                                 else if (chop) RemoveCachedLocalItem(creation.LocalId);

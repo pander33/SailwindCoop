@@ -85,7 +85,7 @@ namespace SailwindCoop.Sync
         private static bool Local(WindTotemOrb orb) => orb != null && orb.held != null && orb.held.GetHeldItem() == orb;
         internal void NotifyOrb(WindTotemOrb orb, bool held)
         {
-            if (InteractionContext.Suppressed || _net.State != LinkState.Connected || !CoordSpace.Ready) return;
+            if (InteractionContext.Suppressed || !IsConnectedSession || !CoordSpace.Ready) return;
             var carry = BindOrb(orb); if (carry == null) return;
             RestoreOrb(carry); carry.Holder = held ? _net.MyNetId : 0; carry.Pose.Clear(); carry.ParentPose.Clear(); carry.Quiet = false;
             carry.RemoteHeldPose = null;
@@ -144,7 +144,7 @@ namespace SailwindCoop.Sync
         }
         private void TickOrbs(float dt)
         {
-            if (_net.State != LinkState.Connected || !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready) { _orbScanDue = true; return; }
+            if (!IsConnectedSession || !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready) { _orbScanDue = true; return; }
             _orbTimer += dt;
             bool needPeriodic = _waitingOrbs.Count > 0 || !OrbCarryPatches.UpdateHooked;
             if (needPeriodic) _orbScan += dt;
@@ -254,7 +254,7 @@ namespace SailwindCoop.Sync
         }
         internal bool RemoteOrb(WindTotemOrb orb)
         {
-            if (_net.State != LinkState.Connected || Local(orb)) return false;
+            if (!IsConnectedSession || Local(orb)) return false;
             var carry = BindOrb(orb);
             return carry != null && (_net.Role == Role.Client || carry.Holder != 0);
         }

@@ -115,7 +115,8 @@ namespace SailwindCoop.Sync
             if (self == null || btn == null) return false;
             if (self._fleet != null)
                 foreach (var context in self._fleet.Existing) if (context._replaying) return false;
-            if (self._net.Role != Role.Client || self._net.State != LinkState.Connected) return false;
+            if (self._net.Role != Role.Client || self._net.State != LinkState.Connected ||
+                Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true) return false;
             // The real hatch awaits the host; the click postfix starts a visual preview.
             // Harmony still runs the postfix when this prefix skips the original method.
             // A hatch outside the owned fleet has no host replay, so it stays a local toggle.
@@ -138,7 +139,9 @@ namespace SailwindCoop.Sync
         {
             var self = Instance;
             if (self == null || btn == null) return false;
-            if (self._net.State != LinkState.Connected || !IsPushButton(btn)) return false;
+            if (self._net.State != LinkState.Connected ||
+                (self._net.Role == Role.Client && Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true) ||
+                !IsPushButton(btn)) return false;
             if (!(self.HeldItem() is ShipItem item) || !ItemSync.IsCargo(item))
             {
                 if (ReferenceEquals(_lastBlockedPushBtn, btn)) _lastBlockedPushBtn = null;
@@ -251,7 +254,8 @@ namespace SailwindCoop.Sync
             if (InteractionContext.Suppressed) return;
             if (_fleet != null) { ForButton(btn)?.NotifyLocalInteract(btn, kind); return; }
             if (_replaying || !InteractionContext.HasInput) return;
-            if ((_net.Role != Role.Client && _net.Role != Role.Host) || _net.State != LinkState.Connected) return;
+            if ((_net.Role != Role.Client && _net.Role != Role.Host) || _net.State != LinkState.Connected ||
+                (_net.Role == Role.Client && Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true)) return;
             if (btn == null) return;
             if (InteractionPolicy.Classify(btn) != InteractPolicy.Shared) return;  // only SHARED is forwarded
             if (IsExcluded(btn, kind)) return;
@@ -517,7 +521,8 @@ namespace SailwindCoop.Sync
 
         internal void CapturePush(GoPointerButton button, Rigidbody body, Vector3 force, Vector3 point)
         {
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected || !GameState.playing ||
+            if (_net.Role != Role.Client || _net.State != LinkState.Connected ||
+                Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true || !GameState.playing ||
                 GameState.currentlyLoading || InteractionContext.Suppressed || force.sqrMagnitude == 0f) return;
             InteractionSync context;
             ushort index;
@@ -548,7 +553,8 @@ namespace SailwindCoop.Sync
         internal void CaptureBodyPush(Rigidbody body, Vector3 force, Vector3 point)
         {
             if (_fleet == null || body == null || _net.Role != Role.Client || _net.State != LinkState.Connected ||
-                !GameState.playing || GameState.currentlyLoading || InteractionContext.Suppressed || force.sqrMagnitude == 0f) return;
+                Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true || !GameState.playing ||
+                GameState.currentlyLoading || InteractionContext.Suppressed || force.sqrMagnitude == 0f) return;
             foreach (var context in _fleet.Values)
             {
                 if (context._boundBoat == null || BoatForceBody(context._boundBoat) != body) continue;

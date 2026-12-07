@@ -89,10 +89,15 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private const int MaxSessionTakenShelves = 256;
+        private readonly List<ShopTakenMsg> _hostTakenShelves = new List<ShopTakenMsg>();
+        private int _hostTakenDay = int.MinValue;
+
         /// <summary>The local player bought the item of this shelf place: the others take theirs off sale.</summary>
         public void OnShelfBought(int prefabIndex, Vector3 realPlace)
         {
             if (_net.Role == Role.None || _net.State != LinkState.Connected) return;
+            RecordHostTaken(prefabIndex, realPlace);
             _net.Broadcast(new ShopTakenMsg { PrefabIndex = prefabIndex, Pos = realPlace }, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
@@ -100,7 +105,11 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_net.Role == Role.Host) _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                if (_net.Role == Role.Host)
+                {
+                    RecordHostTaken(msg.PrefabIndex, msg.Pos);
+                    _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                }
                 ShipItem match = null;
                 ShopArea matchArea = null;
                 float best = ShelfTolerance;
@@ -141,7 +150,43 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[ShopSync] OnShopTaken: " + e.Message); }
         }
 
-        public void Clear() { _last = "—"; }
+        public void SendBaseline(LiteNetLib.NetPeer peer)
+        {
+            if (_net.Role != Role.Host || peer == null) return;
+            if (_hostTakenDay != GameState.day)
+            {
+                _hostTakenShelves.Clear();
+                _hostTakenDay = GameState.day;
+                return;
+            }
+            for (int i = 0; i < _hostTakenShelves.Count; i++)
+                peer.Send(_hostTakenShelves[i], LiteNetLib.DeliveryMethod.ReliableOrdered);
+        }
+
+        private void RecordHostTaken(int prefabIndex, Vector3 pos)
+        {
+            if (_net.Role != Role.Host) return;
+            int day = GameState.day;
+            if (_hostTakenDay != day)
+            {
+                _hostTakenDay = day;
+                _hostTakenShelves.Clear();
+            }
+            for (int i = 0; i < _hostTakenShelves.Count; i++)
+            {
+                var existing = _hostTakenShelves[i];
+                if (existing.PrefabIndex == prefabIndex && (existing.Pos - pos).sqrMagnitude < 0.01f) return;
+            }
+            if (_hostTakenShelves.Count >= MaxSessionTakenShelves) _hostTakenShelves.RemoveAt(0);
+            _hostTakenShelves.Add(new ShopTakenMsg { PrefabIndex = prefabIndex, Pos = pos });
+        }
+
+        public void Clear()
+        {
+            _hostTakenShelves.Clear();
+            _hostTakenDay = int.MinValue;
+            _last = "—";
+        }
 
         private void Remember(string text)
         {

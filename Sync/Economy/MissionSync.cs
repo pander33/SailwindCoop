@@ -183,7 +183,7 @@ namespace SailwindCoop.Sync
         /// <summary>Client: forward an accept to the host instead of running it locally. Returns true if forwarded.</summary>
         public bool RequestAccept(Mission mission)
         {
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected || mission == null) return false;
+            if (!IsConnectedClient || mission == null) return false;
             SaveMissionData d;
             try { d = mission.PrepareSaveData(); }
             catch (Exception e) { Plugin.Logger.LogWarning("[MissionSync] PrepareSaveData: " + e.Message); return false; }
@@ -222,7 +222,7 @@ namespace SailwindCoop.Sync
         /// <summary>Client: forward an abandon (by shared journal slot). Returns true if forwarded.</summary>
         public bool RequestAbandon(int missionIndex)
         {
-            if (_net.Role != Role.Client || _net.State != LinkState.Connected) return false;
+            if (!IsConnectedClient) return false;
             if (missionIndex < 0 || missionIndex >= Slots) return false;
             _net.Broadcast(new MissionAbandonMsg { MissionIndex = (byte)missionIndex }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[MissionSync] out abandon slot=" + missionIndex);
@@ -281,7 +281,10 @@ namespace SailwindCoop.Sync
         private int _lastDeliverId;
         private float _lastDeliverAt;
 
-        public bool IsConnectedClient => _net.Role == Role.Client && _net.State == LinkState.Connected;
+        public bool IsConnectedClient =>
+            _net.Role == Role.Client &&
+            _net.State == LinkState.Connected &&
+            Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true;
 
         /// <summary>Client: forward a delivery from the relevant vanilla or mod interaction.</summary>
         public bool RequestDeliver(ShipItem item, int portIndex, bool postalDropOff = false, uint requestId = 0,
@@ -464,7 +467,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_net.Role == Role.Client && _net.State == LinkState.Connected)
+                if (IsConnectedClient)
                 {
                     CoopProfile.SaveFromGame();
                     Plugin.Logger.LogInfo("[MissionSync] client profile saved: " + reason);

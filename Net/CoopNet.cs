@@ -19,6 +19,7 @@ namespace SailwindCoop.Net
         public uint PlayerNetId;
         public string PlayerName = "";
         public string PlayerGuid = "";
+        public string ClientWorldId = "";
         public string ModVersion = "";
         public string SelectedAvatar = ""; // avatar bundle file name chosen by this player
         public string VoiceKey = "";
@@ -100,6 +101,7 @@ namespace SailwindCoop.Net
         public string ModVersion = "0.0.1";
         public string GameBuild = "";
         public Func<string> WorldIdProvider = () => "";   // host's save identity ("" = unknown)
+        public Func<bool> SuppressClientGameplaySend;
         public string PlayerName = "Player";
         public string PlayerGuid = "";
         public string GetPlayerGuid(uint netId)
@@ -108,6 +110,30 @@ namespace SailwindCoop.Net
             foreach (var session in _sessions.Values)
                 if (session.PlayerNetId == netId) return session.PlayerGuid;
             return "";
+        }
+        public bool TryGetPeerWorldId(uint netId, out string worldId)
+        {
+            if (Role == Role.Host && netId != 0)
+            {
+                foreach (var session in _sessions.Values)
+                {
+                    if (session.HandshakeDone && session.PlayerNetId == netId)
+                    {
+                        worldId = session.ClientWorldId ?? "";
+                        return true;
+                    }
+                }
+            }
+            worldId = "";
+            return false;
+        }
+        public bool CanPeerExchangeItems(NetPeer peer)
+        {
+            if (Role != Role.Host || peer == null || !_sessions.TryGetValue(peer.Id, out var session) || !session.HandshakeDone)
+                return false;
+            return session.JoinState == MemberJoinState.ReceivingWorld ||
+                   session.JoinState == MemberJoinState.LoadingWorld ||
+                   session.JoinState == MemberJoinState.Ready;
         }
         /// <summary>Host: true when a participant that joined earlier (the host first) presents the same
         /// PlayerGuid, as two copies started from one install folder do.</summary>
@@ -1030,6 +1056,7 @@ namespace SailwindCoop.Net
             session.HandshakeDone = true;
             session.PlayerNetId = assigned;
             session.PlayerGuid = hello.PlayerGuid;
+            session.ClientWorldId = hello.WorldId ?? "";
             session.ModVersion = ModVersions.Clean(hello.ModVersion);
             session.PlayerName = string.IsNullOrEmpty(hello.PlayerName) ? ("Player" + assigned) : hello.PlayerName;
             session.SelectedAvatar = SanitizeAvatar(hello.SelectedAvatar);
@@ -1409,6 +1436,24 @@ namespace SailwindCoop.Net
         // Outbound helpers for Sync layers (Stage 1+).
         // -----------------------------------------------------------------
 
+        private bool ClientGameplaySendSuppressed(MsgType type)
+        {
+            if (Role != Role.Client || SuppressClientGameplaySend == null || !SuppressClientGameplaySend())
+                return false;
+            switch (type)
+            {
+                case MsgType.ModSyncResult:
+#if !THUNDERSTORE
+                case MsgType.ModFileRequest:
+#endif
+                case MsgType.ClientWorldLoaded:
+                case MsgType.AvatarChange:
+                    return false;
+                default:
+                    return true;
+            }
+        }
+
         /// <summary>Host: send to every handshaked client. Client: send to host.</summary>
         public void Broadcast(INetMessage msg, DeliveryMethod method)
         {
@@ -1428,6 +1473,7 @@ namespace SailwindCoop.Net
             }
             else if (_hostPeer != null)
             {
+                if (msg == null || ClientGameplaySendSuppressed(msg.Type)) return;
                 _hostPeer.Send(msg, method);
             }
         }
@@ -1483,6 +1529,7 @@ namespace SailwindCoop.Net
             if (State != LinkState.Connected) return;
             if (Role == Role.Client)
             {
+                if (message == null || ClientGameplaySendSuppressed(message.Type)) return;
                 if ((HostModFeatures & feature) == feature) _hostPeer?.Send(message, method);
                 return;
             }

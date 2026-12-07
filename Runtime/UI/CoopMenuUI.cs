@@ -417,7 +417,8 @@ namespace SailwindCoop.Runtime
             _debugTools = Plugin.Cfg.EnableDebugPanel.Value;
             _logging = Plugin.Logger.Enabled;
 
-            bool busy = _coop.LeavingWorld || _coop.SavingBeforeJoin || _net.State == LinkState.Connecting || _net.State == LinkState.Handshaking ||
+            bool busy = _coop.LeavingWorld || _coop.SavingBeforeJoin || _coop.FastReconnectFallbackPending ||
+                        _net.State == LinkState.Connecting || _net.State == LinkState.Handshaking ||
                         (_net.Role == Role.Client && _net.State == LinkState.Connected && !_coop.ClientJoined);
             _mode = busy ? Mode.Connecting
                   : _net.Role == Role.Host ? Mode.Hosting

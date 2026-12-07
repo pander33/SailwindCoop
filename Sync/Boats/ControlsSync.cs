@@ -740,7 +740,8 @@ namespace SailwindCoop.Sync
 
         internal void NotifyLocalWinchChanged(GPButtonRopeWinch winch)
         {
-            if (InteractionContext.Suppressed || _net.Role != Role.Client || _net.State != LinkState.Connected) return;
+            if (InteractionContext.Suppressed || _net.Role != Role.Client || _net.State != LinkState.Connected ||
+                Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync == true) return;
             if (_fleet != null)
             {
                 foreach (var context in _fleet.Values)
