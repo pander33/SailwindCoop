@@ -37,7 +37,7 @@ namespace SailwindCoop.Sync
         }
 
         private static readonly List<BoatHulls> _hulls = new List<BoatHulls>();
-        private static readonly SaveableObject[] _registrySeen = new SaveableObject[256];
+        private static SaveableObject[] _registrySeen = new SaveableObject[256];
         private static int _registrySeenLength = -1;
         private static bool _hullsValid;
         private static float _hullsStamp = float.NegativeInfinity;
@@ -132,7 +132,15 @@ namespace SailwindCoop.Sync
             return _idOf.TryGetValue(boat, out var id) ? id : NoBoat;
         }
 
-        public static int SceneIndexOf(ushort index) => index == NoBoat ? -1 : (index & 0xFF);
+        public static int SceneIndexOf(ushort index) =>
+            index == NoBoat ? -1 : (index >= DynamicBoatCloneManager.FirstClonedSceneIndex ? index : (index & 0xFF));
+
+        internal static void ForceRescan()
+        {
+            _haveScan = false;
+            _hullsValid = false;
+            _checkedFrame = -1;
+        }
 
         private static int _checkedFrame = -1;
 
@@ -189,7 +197,9 @@ namespace SailwindCoop.Sync
                 {
                     for (int sub = 0; sub < b.Hulls.Count && sub <= 0xFF; sub++)
                     {
-                        ushort id = (ushort)((sub << 8) | b.SceneIndex);
+                        ushort id = b.SceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex
+                            ? (ushort)(b.SceneIndex + sub)
+                            : (ushort)((sub << 8) | b.SceneIndex);
                         if (id == NoBoat) continue;
                         var e = new Entry
                         {
@@ -247,7 +257,7 @@ namespace SailwindCoop.Sync
         /// object for a whole world: compare its slots with the ones the hulls were built from.</summary>
         private static bool RegistryChanged(SaveableObject[] registry)
         {
-            int n = Mathf.Min(registry.Length, _registrySeen.Length);
+            int n = registry.Length;
             if (n != _registrySeenLength) return true;
             for (int i = 0; i < n; i++)
                 if (!ReferenceEquals(registry[i], _registrySeen[i])) return true;
@@ -268,13 +278,15 @@ namespace SailwindCoop.Sync
         private static void RebuildHulls(SaveableObject[] registry)
         {
             _hulls.Clear();
-            int n = Mathf.Min(registry.Length, _registrySeen.Length);
+            if (_registrySeen.Length < registry.Length)
+                _registrySeen = new SaveableObject[registry.Length];
+            int n = registry.Length;
             for (int i = 0; i < _registrySeen.Length; i++) _registrySeen[i] = i < n ? registry[i] : null;
             _registrySeenLength = n;
             _hullsStamp = Time.unscaledTime;
             _hullsValid = true;
 
-            for (int si = 0; si < registry.Length && si <= 0xFF; si++)
+            for (int si = 0; si < registry.Length; si++)
             {
                 var so = registry[si];
                 if (so == null || so.GetComponent<Crest.BoatProbes>() == null) continue;

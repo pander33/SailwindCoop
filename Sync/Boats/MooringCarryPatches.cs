@@ -15,7 +15,8 @@ namespace SailwindCoop.Sync
         internal static void Apply(Harmony harmony)
         {
             var hooks = new PatchHookCatalog();
-            hooks.Install(typeof(GoPointer), "PickUpItem", new[] { typeof(PickupableItem) }, m => harmony.Patch(m, postfix: Callback(nameof(PostPickup))));
+            hooks.Install(typeof(GoPointer), "PickUpItem", new[] { typeof(PickupableItem) }, m => harmony.Patch(m,
+                prefix: Callback(nameof(PrePickup)), postfix: Callback(nameof(PostPickup))));
             hooks.Install(typeof(GoPointer), "DropItem", Type.EmptyTypes, m => harmony.Patch(m, prefix: Callback(nameof(PreDrop)), postfix: Callback(nameof(PostDrop))));
             hooks.Install(typeof(PickupableBoatMooringRope), "ThrowRopeTo", new[] { typeof(GPButtonDockMooring) }, m => harmony.Patch(m, postfix: Callback(nameof(PostThrow))));
             hooks.Install(typeof(PickupableBoatMooringRope), "OnTriggerEnter", new[] { typeof(UnityEngine.Collider) }, m => harmony.Patch(m, prefix: Callback(nameof(PreTrigger))));
@@ -35,6 +36,12 @@ namespace SailwindCoop.Sync
         private static HarmonyMethod Callback(string name) => new HarmonyMethod(typeof(MooringCarryPatches).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic));
         private static void Report(Exception error) { try { Plugin.Logger?.LogWarning("[MooringCarryPatches] " + error); } catch { } }
         private static bool IsCarry(PickupableItem item) => item is PickupableBoatMooringRope || item is MooringRopeLengthAdjuster;
+        private static bool PrePickup(PickupableItem item)
+        {
+            if ((item is PickupableBoatMooringRope || item is MooringRopeLengthAdjuster) && !InteractionContext.Suppressed)
+                return DedicatedBoatAccess.CanUsePickup(item);
+            return true;
+        }
         private static void PostPickup(PickupableItem item)
             => PatchGuard.Run(() => { if (IsCarry(item) && item.held != null) MooringSync.Instance?.NotifyCarry(item, true); }, Report);
         private static void PreDrop(GoPointer __instance, out PickupableItem __state)

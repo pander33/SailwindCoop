@@ -24,6 +24,7 @@ namespace SailwindCoop.Runtime
         WaitingCatchUp = 5,
         Playing = 6,
         Failed = 7,
+        WaitingSpawnSelection = 8,
     }
 
     /// <summary>
@@ -114,6 +115,9 @@ namespace SailwindCoop.Runtime
             set => Bootstrap.SkipDiskStage = value;
         }
         public SpawnGrantMsg PendingSpawnGrant { get; private set; }
+        public SpawnOptionsMsg PendingSpawnOptions { get; private set; }
+        public CrewRosterStateMsg LatestCrewRoster { get; private set; }
+        public event Action<CrewRosterStateMsg> OnCrewRosterUpdated;
         public string LastError { get; private set; } = "";
         public RejectReason LastRejectReason { get; private set; } = RejectReason.None;
         public string LastAdminCommandResult { get; private set; } = "";
@@ -265,6 +269,8 @@ namespace SailwindCoop.Runtime
             ServerTick = 0L;
             AllowSteamFriendJoin = false;
             PendingSpawnGrant = null;
+            PendingSpawnOptions = null;
+            LatestCrewRoster = null;
             _subscriptionId = 0u;
             _maxBarrierSeq = 0u;
             _timeSyncTimer = 0f;
@@ -404,6 +410,7 @@ namespace SailwindCoop.Runtime
             }, DeliveryMethod.ReliableOrdered);
 
             State = DedicatedClientState.Playing;
+            Bubbles.ProcessPendingColdWakeups();
             Plugin.Logger?.LogInfo("[Dedicated] Scene ready; CatchUpAck sent (Sub=" + subId + ", NetId=" + AssignedNetId + ")");
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, Bootstrap.LastBootstrap);
         }
@@ -489,6 +496,8 @@ namespace SailwindCoop.Runtime
                 AssignedNetId = 0u;
                 ServerTick = 0L;
                 PendingSpawnGrant = null;
+                PendingSpawnOptions = null;
+                LatestCrewRoster = null;
                 _subscriptionId = 0u;
                 _maxBarrierSeq = 0u;
                 _receivedBarrierSeqs.Clear();
@@ -544,6 +553,7 @@ namespace SailwindCoop.Runtime
                 IdentityPubKey = _identity.PublicKey,
                 Capabilities = GetLocalCapabilities(),
                 GameBuild = Application.version ?? "",
+                SupportsInteractiveSpawn = true,
             }, DeliveryMethod.ReliableOrdered);
         }
 
@@ -643,6 +653,7 @@ namespace SailwindCoop.Runtime
                             Capabilities = GetLocalCapabilities(),
                             ClientModApis = SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords(),
                             GameBuild = Application.version ?? "",
+                            SupportsInteractiveSpawn = true,
                         }, DeliveryMethod.ReliableOrdered);
                         break;
                     }
@@ -716,6 +727,16 @@ namespace SailwindCoop.Runtime
                             ResumeChunkIndex = -1,
                         }, DeliveryMethod.ReliableOrdered);
                     }
+                    break;
+
+                case SpawnOptionsMsg spawnOpts:
+                    PendingSpawnOptions = spawnOpts;
+                    State = DedicatedClientState.WaitingSpawnSelection;
+                    break;
+
+                case CrewRosterStateMsg crewRoster:
+                    LatestCrewRoster = crewRoster;
+                    OnCrewRosterUpdated?.Invoke(crewRoster);
                     break;
 
                 case JoinBootstrapBeginMsg jbBegin:
@@ -807,6 +828,12 @@ namespace SailwindCoop.Runtime
 
                 case SpawnGrantMsg spawnGrant:
                     PendingSpawnGrant = spawnGrant;
+                    if (State == DedicatedClientState.Playing && GameState.playing && !GameState.currentlyLoading)
+                    {
+                        if (spawnGrant.SupportKind == (byte)SupportAnchorKind.Vessel && spawnGrant.BoatIndex > 0)
+                            CoopBehaviour.Instance?.Teleport?.RequestTargetBoat(spawnGrant.BoatIndex, spawnGrant.PosePos);
+                        break;
+                    }
                     if (GameState.playing && !GameState.currentlyLoading)
                         NotifyWorldSceneLoaded();
                     else
@@ -986,6 +1013,78 @@ namespace SailwindCoop.Runtime
                 return true;
             return IPAddress.TryParse(trimmed, out IPAddress ip) &&
                    (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any));
+        }
+
+        internal bool SelectSpawnOption(SpawnOptionDto opt)
+        {
+            if (opt == null || State != DedicatedClientState.WaitingSpawnSelection)
+                return false;
+            PendingSpawnOptions = null;
+            State = DedicatedClientState.LoadingBootstrap;
+            Send(new SpawnSelectMsg
+            {
+                OptionId = opt.OptionId,
+                Kind = opt.Kind,
+                Region = opt.Region,
+                VesselId = opt.VesselId,
+            }, DeliveryMethod.ReliableOrdered);
+            return true;
+        }
+
+        internal void SendCrewAction(CrewActionRequestMsg msg)
+        {
+            if (msg == null || State != DedicatedClientState.Playing)
+                return;
+            Send(msg, DeliveryMethod.ReliableOrdered);
+        }
+
+        internal bool IsLeaderInSameCrew()
+        {
+            CrewRosterStateMsg roster = LatestCrewRoster;
+            if (roster == null || roster.CrewMode == 1)
+                return true;
+            if (_authority.IsBubbleLeader)
+                return true;
+            uint leaderNetId = _authority.LeaderNetId;
+            if (leaderNetId == 0u || roster.Members == null)
+                return false;
+            for (int i = 0; i < roster.Members.Length; i++)
+            {
+                CrewMemberDto m = roster.Members[i];
+                if (m != null && m.Online && m.OnlineNetId == leaderNetId)
+                    return true;
+            }
+            return false;
+        }
+
+        internal bool TryGetBoatOwner(ushort boatIndex, out BoatCrewOwnerDto owner)
+        {
+            owner = null;
+            CrewRosterStateMsg roster = LatestCrewRoster;
+            if (roster == null || roster.BoatOwners == null || boatIndex == 0 || boatIndex == BoatLocator.NoBoat)
+                return false;
+            for (int i = 0; i < roster.BoatOwners.Length; i++)
+            {
+                BoatCrewOwnerDto candidate = roster.BoatOwners[i];
+                if (candidate != null && candidate.BoatIndex == boatIndex)
+                {
+                    owner = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        internal bool CanInteractWithBoat(ushort boatIndex)
+        {
+            CrewRosterStateMsg roster = LatestCrewRoster;
+            if (roster == null || !roster.LockVesselsToCrew || roster.CrewMode == 1)
+                return true;
+            if (!TryGetBoatOwner(boatIndex, out BoatCrewOwnerDto owner))
+                return true;
+            if (owner.OwnerCrewId == Guid.Empty)
+                return true;
+            return owner.OwnerCrewId == roster.CrewId;
         }
 
         void INetEventListener.OnNetworkLatencyUpdate(NetPeer peer, int latency) { }

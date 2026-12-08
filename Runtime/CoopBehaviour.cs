@@ -159,6 +159,7 @@ namespace SailwindCoop.Runtime
                         case DedicatedClientState.Connecting: return "Connecting to dedicated server";
                         case DedicatedClientState.Handshaking: return "Handshaking with dedicated server";
                         case DedicatedClientState.FetchingTemplate: return "Caching dedicated world template";
+                        case DedicatedClientState.WaitingSpawnSelection: return "Choose starting location";
                         case DedicatedClientState.LoadingBootstrap: return "Synthesizing dedicated world";
                         case DedicatedClientState.WaitingCatchUp: return "Synchronizing bubble catch-up";
                         case DedicatedClientState.Playing: return "Joined dedicated server";

@@ -78,6 +78,12 @@ internal static partial class Program
             Test("ModApi M2/M4: ModApiRouter anti-spoof, proximity filter, quotas, PNG vs MZ/ELF/PK streams, and VesselLinkLease > 1350m", () => TestModApiRouterStreamsAndBubbleLeases(tempRoot));
             Test("ModApi M4 (.NET 10): ServerPluginLoader ALC isolation, traversal guard, endpoint/state/economy hooks, circuit breaker, and unload", () => TestDynamicNet10ServerPluginLoader(tempRoot));
             Test("Dedicated hardening: world.lock FileShare.Read PID readability and CheckpointWriter exclusive write lock", () => TestDedicatedWorldLockShareRead(tempRoot));
+            Test("Interactive first-join spawn selection and returning player skip", () => TestInteractiveSpawnAndReconnectSkip(tempRoot));
+            Test("Four solo players in same region receive distinct cloned boats >= 18m apart", () => TestFourSoloPlayersCloneStarterBoats(tempRoot));
+            Test("SoloTeams invite, shared treasury + protected PersonalReserve, DepositToTreasury, and LeaveToSolo", () => TestSoloTeamsInviteTreasuryReserveAndLeave(tempRoot));
+            Test("SingleCrew shared treasury once-only seed and CrewVessel join option", () => TestSingleCrewModeSharedTreasuryAndCrewVesselSpawn(tempRoot));
+            Test("Crew-scoped 5-slot missions isolation, cargo reward, and restart persistence", () => TestCrewScopedMissionsPersistenceAndIsolation(tempRoot));
+            Test("Cold wake-up mooring TargetRealPos/NeedsInitialDockMooring manifest and 5s SettlingAfterJoin leader penalty", () => TestColdWakeupMooringManifestAndJoinSettlePenalty(tempRoot));
         }
         finally
         {
@@ -559,6 +565,7 @@ internal static partial class Program
         public string PendingCachedSha = "";
         public bool AutoSendCacheBypass;
         public bool AutoCompleteChallenge = true;
+        public bool SupportsInteractiveSpawn;
         public bool WasDisconnected;
         public RejectReason LastRejectReason;
         public readonly List<byte[]> ReceivedTemplateChunks = new List<byte[]>();
@@ -568,6 +575,11 @@ internal static partial class Program
         public readonly List<BeltStateMsg> ReceivedBelts = new List<BeltStateMsg>();
         public readonly List<MarketSnapshotMsg> ReceivedMarkets = new List<MarketSnapshotMsg>();
         public readonly List<OperationReceiptMsg> ReceivedReceipts = new List<OperationReceiptMsg>();
+        public readonly List<SpawnOptionsMsg> ReceivedSpawnOptions = new List<SpawnOptionsMsg>();
+        public readonly List<WalletStateMsg> ReceivedWallets = new List<WalletStateMsg>();
+        public readonly List<CrewRosterStateMsg> ReceivedCrewRosters = new List<CrewRosterStateMsg>();
+        public readonly List<CrewMissionStateMsg> ReceivedCrewMissions = new List<CrewMissionStateMsg>();
+        public readonly List<BubblePrewarmMsg> ReceivedPrewarms = new List<BubblePrewarmMsg>();
         public readonly List<INetMessage> ReceivedAll = new List<INetMessage>();
         public readonly List<string> ReceivedAdminReplies = new List<string>();
         public ModCapabilityEntry[] PendingCapabilities = Array.Empty<ModCapabilityEntry>();
@@ -605,6 +617,7 @@ internal static partial class Program
                 IdentityPubKey = Identity.PublicKey,
                 Capabilities = PendingCapabilities,
                 GameBuild = "1.0-beta",
+                SupportsInteractiveSpawn = SupportsInteractiveSpawn,
             });
         }
 
@@ -645,6 +658,7 @@ internal static partial class Program
                             CachedTemplateSha256 = PendingCachedSha,
                             Capabilities = PendingCapabilities ?? Array.Empty<ModCapabilityEntry>(),
                             GameBuild = "1.0-beta",
+                            SupportsInteractiveSpawn = SupportsInteractiveSpawn,
                         });
                     }
                     else if (ack.Mode != 0)
@@ -666,6 +680,11 @@ internal static partial class Program
                 else if (msg is BeltStateMsg bm) ReceivedBelts.Add(bm);
                 else if (msg is MarketSnapshotMsg ms) ReceivedMarkets.Add(ms);
                 else if (msg is OperationReceiptMsg or) ReceivedReceipts.Add(or);
+                else if (msg is SpawnOptionsMsg so) ReceivedSpawnOptions.Add(so);
+                else if (msg is WalletStateMsg ws) ReceivedWallets.Add(ws);
+                else if (msg is CrewRosterStateMsg cr) ReceivedCrewRosters.Add(cr);
+                else if (msg is CrewMissionStateMsg cm) ReceivedCrewMissions.Add(cm);
+                else if (msg is BubblePrewarmMsg bp) ReceivedPrewarms.Add(bp);
                 else if (msg is WorldAdminEnvelopeMsg adminEnv && adminEnv.SubType == (ushort)WorldAdminSubType.CommandResult)
                     ReceivedAdminReplies.Add(Encoding.UTF8.GetString(adminEnv.Payload ?? Array.Empty<byte>()));
                 else if (msg is RejectMsg rj) LastRejectReason = rj.Reason;
@@ -4842,6 +4861,487 @@ internal static partial class Program
                 string lockText = sr.ReadToEnd();
                 Assert(lockText.Contains("pid=" + Process.GetCurrentProcess().Id, StringComparison.Ordinal),
                     "Expected world.lock to remain readable with PID while held: " + lockText);
+            }
+        }
+    }
+
+    private static void PumpAllClients(WorldServerHost host, IReadOnlyList<TestUdpClient> clients, int ticks)
+    {
+        for (int i = 0; i < ticks; i++)
+        {
+            host.Tick(host.ClockMs);
+            for (int c = 0; c < clients.Count; c++)
+                clients[c].Net.PollEvents();
+            Thread.Sleep(15);
+        }
+    }
+
+    private static void PumpUntilAll(Func<bool> condition, int timeoutMs, WorldServerHost host, params TestUdpClient[] clients)
+    {
+        var sw = Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (sw.ElapsedMilliseconds > timeoutMs)
+                throw new TimeoutException("Timed out waiting for multi-client condition.");
+            PumpAllClients(host, clients, 1);
+        }
+    }
+
+    private static void JoinInteractiveClient(
+        WorldServerHost host,
+        int port,
+        ServerConfig cfg,
+        TestUdpClient client,
+        string name,
+        Func<SpawnOptionsMsg, SpawnSelectMsg> pickSpawn,
+        params TestUdpClient[] existingClients)
+    {
+        var all = new List<TestUdpClient>(existingClients) { client }.ToArray();
+        client.SupportsInteractiveSpawn = true;
+        client.Connect(port, cfg.WorldId, name);
+        PumpUntilAll(() => client.Peer != null && client.Peer.ConnectionState == ConnectionState.Connected, 5000, host, all);
+
+        int prevOpts = client.ReceivedSpawnOptions.Count;
+        client.SendHello(cfg.WorldId, name, host.Checkpoints.TemplateSha256);
+        PumpUntilAll(() => client.ReceivedSpawnOptions.Count > prevOpts, 5000, host, all);
+        Assert(client.BootstrapBegins == 0, "Expected interactive spawn selection to gate JoinBootstrapBegin");
+
+        SpawnOptionsMsg opts = client.ReceivedSpawnOptions[client.ReceivedSpawnOptions.Count - 1];
+        SpawnSelectMsg choice = pickSpawn(opts);
+        int prevEnds = client.BootstrapEnds;
+        client.Send(choice);
+        PumpUntilAll(() => client.BootstrapEnds > prevEnds, 5000, host, all);
+
+        int prevGrants = client.SpawnGrants;
+        int prevBarriers = client.CatchUpBarriers;
+        client.Send(new ClientBootstrapReadyMsg
+        {
+            SessionId = client.AssignedNetId,
+            AppliedBaselineTick = client.BaselineTick,
+            SceneLoadOk = true,
+        });
+        PumpUntilAll(() => client.SpawnGrants > prevGrants && client.CatchUpBarriers > prevBarriers, 5000, host, all);
+        client.Send(new CatchUpAckMsg { SubscriptionId = client.SubscriptionId, LastSeq = client.MaxBarrierSeq });
+    }
+
+    private static void TestInteractiveSpawnAndReconnectSkip(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "spawn-choice-world");
+        var cfg = new ServerConfig
+        {
+            WorldId = "spawn-choice-id",
+            Port = 0,
+            UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+
+        ClientIdentity savedIdentity;
+        using (var transport = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport.Start("127.0.0.1", 0, 16), "spawn test bind failed");
+            int port = transport.BoundPort;
+
+            using (var host = new WorldServerHost(worldDir, transport, cfg))
+            using (var c1 = new TestUdpClient())
+            {
+                savedIdentity = c1.Identity;
+                SpawnOptionsMsg capturedOpts = null;
+                JoinInteractiveClient(host, port, cfg, c1, "Explorer", opts =>
+                {
+                    capturedOpts = opts;
+                    Assert(opts.CrewMode == 0, "Expected solo_teams CrewMode=0");
+                    Assert(opts.Options.Length == 3, "Expected 3 starter region options in solo_teams, got " + opts.Options.Length);
+                    SpawnOptionDto emerald = opts.Options.First(o => o.Region == 1);
+                    return new SpawnSelectMsg { OptionId = emerald.OptionId, Kind = emerald.Kind, Region = 1, VesselId = emerald.VesselId };
+                });
+
+                PumpUntilAll(() => host.PlayingCount == 1 && c1.ReceivedCrewRosters.Count >= 1, 5000, host, c1);
+                Assert(host.Database.Players.TryGetValue(c1.Identity.PlayerId, out PlayerRecord pr), "Expected player record");
+                Assert(pr.HasCompletedInitialSpawn, "Expected HasCompletedInitialSpawn=true after selection");
+                Assert(pr.Currencies[1] > 0, "Expected Emerald starter currency seeded");
+                Assert(pr.SupportKind == SupportAnchorKind.Shore,
+                    "Expected primary Emerald starter spawn on dock shore, got " + pr.SupportKind);
+                Assert(host.Database.Vessels.Values.Any(v => v.BoatIndex == 80 && v.OwnerCrewId == pr.CrewId),
+                    "Expected Emerald Kakam (#80) owned by player's crew");
+                Assert(c1.ReceivedCrewRosters.Any(r => r.CrewBoatIndices.Contains((ushort)80)),
+                    "Expected CrewRosterState with owned boat #80");
+
+                // Reconnect same identity with SupportsInteractiveSpawn=true -> must skip SpawnOptions
+                c1.Net.Stop();
+                PumpUntilAll(() => host.PlayingCount == 0, 5000, host);
+
+                var c1b = new TestUdpClient();
+                typeof(TestUdpClient).GetField("Identity").SetValue(c1b, savedIdentity);
+                try
+                {
+                    c1b.SupportsInteractiveSpawn = true;
+                    c1b.Connect(port, cfg.WorldId, "Explorer");
+                    PumpUntilAll(() => c1b.Peer != null && c1b.Peer.ConnectionState == ConnectionState.Connected, 5000, host, c1b);
+                    c1b.SendHello(cfg.WorldId, "Explorer", host.Checkpoints.TemplateSha256);
+                    PumpUntilAll(() => c1b.BootstrapEnds == 1, 5000, host, c1b);
+                    Assert(c1b.ReceivedSpawnOptions.Count == 0, "Expected returning player to skip SpawnOptionsMsg");
+                }
+                finally
+                {
+                    c1b.Dispose();
+                }
+            }
+        }
+    }
+
+    private static void TestFourSoloPlayersCloneStarterBoats(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "clone-4-solo");
+        var cfg = new ServerConfig
+        {
+            WorldId = "clone-4-solo-id",
+            Port = 0,
+            UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+
+        using (var transport = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport.Start("127.0.0.1", 0, 16), "clone test bind failed");
+            int port = transport.BoundPort;
+
+            using (var host = new WorldServerHost(worldDir, transport, cfg))
+            using (var c1 = new TestUdpClient())
+            using (var c2 = new TestUdpClient())
+            using (var c3 = new TestUdpClient())
+            using (var c4 = new TestUdpClient())
+            {
+                SpawnSelectMsg PickAlAnkh(SpawnOptionsMsg opts) => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 };
+
+                JoinInteractiveClient(host, port, cfg, c1, "Solo1", PickAlAnkh);
+                JoinInteractiveClient(host, port, cfg, c2, "Solo2", PickAlAnkh, c1);
+                JoinInteractiveClient(host, port, cfg, c3, "Solo3", PickAlAnkh, c1, c2);
+                JoinInteractiveClient(host, port, cfg, c4, "Solo4", PickAlAnkh, c1, c2, c3);
+                PumpUntilAll(() => host.PlayingCount == 4, 5000, host, c1, c2, c3, c4);
+
+                List<VesselRecord> dhows = host.Database.Vessels.Values
+                    .Where(v => v.PrefabIndex == 10)
+                    .OrderBy(v => v.BoatIndex)
+                    .ToList();
+                Assert(dhows.Count == 4, "Expected 4 Al'Ankh dhows, got " + dhows.Count);
+                Assert(dhows.Select(v => (int)v.BoatIndex).SequenceEqual(new[] { 10, 1000, 1010, 1020 }),
+                    "Unexpected cloned boat indices: " + string.Join(",", dhows.Select(v => v.BoatIndex)));
+                Assert(dhows.Select(v => v.OwnerCrewId).Distinct().Count() == 4 && dhows.All(v => v.OwnerCrewId != Guid.Empty),
+                    "Expected 4 distinct non-empty OwnerCrewIds");
+                Assert(dhows.Where(v => v.BoatIndex >= 1000).All(v => v.AnchorSet),
+                    "Expected all dynamically cloned starter boats to spawn anchored (AnchorSet=true)");
+
+                for (int i = 0; i < dhows.Count; i++)
+                {
+                    for (int j = i + 1; j < dhows.Count; j++)
+                    {
+                        float dx = dhows[i].RealPos.x - dhows[j].RealPos.x;
+                        float dz = dhows[i].RealPos.z - dhows[j].RealPos.z;
+                        double dist = Math.Sqrt(dx * dx + dz * dz);
+                        Assert(dist >= 18.0, "Starter berths too close (" + dist.ToString("F2") + "m) between #" + dhows[i].BoatIndex + " and #" + dhows[j].BoatIndex);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void TestSoloTeamsInviteTreasuryReserveAndLeave(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "solo-teams-treasury");
+        var cfg = new ServerConfig
+        {
+            WorldId = "solo-teams-id",
+            Port = 0,
+            UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+
+        using (var transport = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport.Start("127.0.0.1", 0, 16), "treasury test bind failed");
+            int port = transport.BoundPort;
+
+            using (var host = new WorldServerHost(worldDir, transport, cfg))
+            using (var cA = new TestUdpClient())
+            using (var cB = new TestUdpClient())
+            {
+                SpawnSelectMsg PickAlAnkh(SpawnOptionsMsg _) => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 };
+                JoinInteractiveClient(host, port, cfg, cA, "Alice", PickAlAnkh);
+                JoinInteractiveClient(host, port, cfg, cB, "Bob", PickAlAnkh, cA);
+                PumpUntilAll(() => host.PlayingCount == 2, 5000, host, cA, cB);
+
+                PlayerRecord prA = host.Database.Players[cA.Identity.PlayerId];
+                PlayerRecord prB = host.Database.Players[cB.Identity.PlayerId];
+                CrewRecord soloCrewA = host.Database.Crews[prA.CrewId];
+                int preTreasuryA = soloCrewA.Treasury[0];
+                int preWalletB = prB.Currencies[0];
+                Assert(preWalletB > 0 && prB.SupportBoatIndex == 1000, "Expected Bob personal starter funds and boat #1000");
+
+                // 1. Alice forms explicit crew with shared treasury and invites Bob
+                cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "StarCrew", BoolArg = true });
+                PumpUntilAll(() => host.Database.Crews[prA.CrewId].UseSharedTreasury && host.Database.Crews[prA.CrewId].Name == "StarCrew", 5000, host, cA, cB);
+
+                int prevInvitesB = cB.ReceivedCrewRosters.Count(r => r.PendingInvites.Length > 0);
+                cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = prB.PlayerId });
+                PumpUntilAll(() => cB.ReceivedCrewRosters.Count(r => r.PendingInvites.Length > 0) > prevInvitesB, 5000, host, cA, cB);
+                CrewInviteDto invite = cB.ReceivedCrewRosters.Last(r => r.PendingInvites.Length > 0).PendingInvites[0];
+                Assert(invite.CrewName == "StarCrew" && invite.UseSharedTreasury, "Invite metadata mismatch");
+
+                // 2. Bob accepts -> pre-team wallet freezes into PersonalReserve; shared treasury untouched
+                int preWalletsB = cB.ReceivedWallets.Count;
+                cB.Send(new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = invite.InviteId });
+                PumpUntilAll(() => prB.CrewId == prA.CrewId && cB.ReceivedWallets.Count > preWalletsB, 5000, host, cA, cB);
+
+                Assert(prB.PersonalReserve[0] == preWalletB, "Expected Bob's pre-team wallet frozen into PersonalReserve");
+                Assert(soloCrewA.Treasury[0] == preTreasuryA, "Shared treasury must not absorb joiner's PersonalReserve");
+                WalletStateMsg latestWb = cB.ReceivedWallets[cB.ReceivedWallets.Count - 1];
+                Assert(latestWb.Shared && latestWb.Currency[0] == preTreasuryA, "Expected Bob to view shared treasury");
+
+                // 3. Bob deposits part of PersonalReserve into Treasury
+                int depositAmt = Math.Min(100, preWalletB);
+                cB.Send(new CrewActionRequestMsg { Action = CrewActionKind.DepositToTreasury, CurrencyRegion = 0, Amount = depositAmt });
+                PumpUntilAll(() => prB.PersonalReserve[0] == preWalletB - depositAmt && soloCrewA.Treasury[0] == preTreasuryA + depositAmt, 5000, host, cA, cB);
+
+                // 4. Bob leaves to solo -> remaining PersonalReserve restored & boat #1000 returned
+                cB.Send(new CrewActionRequestMsg { Action = CrewActionKind.LeaveToSolo });
+                PumpUntilAll(() => prB.CrewId != prA.CrewId, 5000, host, cA, cB);
+                Assert(prB.PersonalReserve.All(v => v == 0), "Expected PersonalReserve cleared on LeaveToSolo");
+                Assert(prB.Currencies[0] == preWalletB - depositAmt, "Expected remaining PersonalReserve restored to Bob's wallet");
+                Assert(host.Database.Vessels.Values.First(v => v.BoatIndex == 1000).OwnerCrewId == prB.CrewId,
+                    "Expected boat #1000 returned to Bob's solo crew");
+            }
+        }
+    }
+
+    private static void TestSingleCrewModeSharedTreasuryAndCrewVesselSpawn(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "single-crew-world");
+        var cfg = new ServerConfig
+        {
+            WorldId = "single-crew-id",
+            Port = 0,
+            UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSingleCrew,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+
+        using (var transport = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport.Start("127.0.0.1", 0, 16), "single_crew test bind failed");
+            int port = transport.BoundPort;
+
+            using (var host = new WorldServerHost(worldDir, transport, cfg))
+            using (var c1 = new TestUdpClient())
+            using (var c2 = new TestUdpClient())
+            {
+                JoinInteractiveClient(host, port, cfg, c1, "Skipper1", opts =>
+                {
+                    Assert(opts.CrewMode == 1, "Expected single_crew mode=1");
+                    return new SpawnSelectMsg { OptionId = 1, Kind = 0, Region = 1 };
+                });
+                PumpUntilAll(() => host.PlayingCount == 1 && c1.ReceivedCrewRosters.Count >= 1, 5000, host, c1);
+
+                PlayerRecord p1 = host.Database.Players[c1.Identity.PlayerId];
+                CrewRecord globalCrew = host.Database.Crews[p1.CrewId];
+                int[] seededTreasury = (int[])globalCrew.Treasury.Clone();
+                Assert(globalCrew.IsGlobalSingleCrew && seededTreasury[1] > 0, "Expected seeded global crew treasury in region 1");
+
+                // Second player sees CrewVessel spawn option onto crew boat #80
+                bool sawCrewVesselOpt = false;
+                JoinInteractiveClient(host, port, cfg, c2, "Mate2", opts =>
+                {
+                    SpawnOptionDto crewVessel = opts.Options.FirstOrDefault(o => o.Kind == 1 && o.BoatIndex == 80);
+                    Assert(crewVessel != null, "Expected CrewVessel option for boat #80 in single_crew mode");
+                    sawCrewVesselOpt = true;
+                    return new SpawnSelectMsg { OptionId = crewVessel.OptionId, Kind = 1, Region = crewVessel.Region, VesselId = crewVessel.VesselId };
+                }, c1);
+                PumpUntilAll(() => host.PlayingCount == 2, 5000, host, c1, c2);
+
+                Assert(sawCrewVesselOpt, "CrewVessel option check");
+                PlayerRecord p2 = host.Database.Players[c2.Identity.PlayerId];
+                Assert(p2.CrewId == globalCrew.CrewId, "Expected both players in same global crew");
+                Assert(globalCrew.Treasury.SequenceEqual(seededTreasury), "Second player spawn must NOT overwrite or double-seed treasury");
+                Assert(p2.SupportKind == SupportAnchorKind.Vessel && p2.SupportBoatIndex == 80, "Expected second player aboard crew vessel #80");
+                Assert(!host.Database.Vessels.Values.Any(v => v.BoatIndex >= 1000), "SingleCrew spawn onto CrewVessel must not clone extra boats");
+            }
+        }
+    }
+
+    private static void TestCrewScopedMissionsPersistenceAndIsolation(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "crew-missions-world");
+        var cfg = new ServerConfig
+        {
+            WorldId = "crew-missions-id",
+            Port = 0,
+            UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+
+        Guid crewAId;
+        Guid crewBId;
+        using (var transport = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport.Start("127.0.0.1", 0, 16), "mission test bind failed");
+            int port = transport.BoundPort;
+
+            using (var host = new WorldServerHost(worldDir, transport, cfg))
+            using (var cA1 = new TestUdpClient())
+            using (var cA2 = new TestUdpClient())
+            using (var cB = new TestUdpClient())
+            {
+                SpawnSelectMsg PickAlAnkh(SpawnOptionsMsg _) => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 };
+                JoinInteractiveClient(host, port, cfg, cA1, "MerchantA1", PickAlAnkh);
+                JoinInteractiveClient(host, port, cfg, cA2, "MerchantA2", PickAlAnkh, cA1);
+                JoinInteractiveClient(host, port, cfg, cB, "MerchantB", PickAlAnkh, cA1, cA2);
+                PumpUntilAll(() => host.PlayingCount == 3, 5000, host, cA1, cA2, cB);
+
+                PlayerRecord prA1 = host.Database.Players[cA1.Identity.PlayerId];
+                PlayerRecord prA2 = host.Database.Players[cA2.Identity.PlayerId];
+                crewAId = prA1.CrewId;
+                crewBId = host.Database.Players[cB.Identity.PlayerId].CrewId;
+
+                cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "MerchantCrew", BoolArg = true });
+                cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = prA2.PlayerId });
+                PumpUntilAll(() => cA2.ReceivedCrewRosters.Any(r => r.PendingInvites.Length > 0), 5000, host, cA1, cA2, cB);
+                uint invId = cA2.ReceivedCrewRosters.Last(r => r.PendingInvites.Length > 0).PendingInvites[0].InviteId;
+                cA2.Send(new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = invId });
+                PumpUntilAll(() => prA2.CrewId == crewAId, 5000, host, cA1, cA2, cB);
+
+                int prevMissionMsgsA2 = cA2.ReceivedCrewMissions.Count;
+                cA1.Send(new CrewMissionRequestMsg
+                {
+                    Op = CrewMissionOp.AcceptOrUpdateSlot,
+                    Slot = 0,
+                    Missions = new[]
+                    {
+                        new MissionEntry { MissionIndex = 0, OriginPort = 1, DestinationPort = 2, GoodPrefabIndex = 210, GoodCount = 6, TotalPrice = 600, DueDay = 15 },
+                    },
+                });
+                PumpUntilAll(() => cA2.ReceivedCrewMissions.Count > prevMissionMsgsA2 &&
+                                   cA2.ReceivedCrewMissions.Any(cm => cm.Missions.Any(m => m.GoodPrefabIndex == 210 && m.TotalPrice == 600)),
+                    5000, host, cA1, cA2, cB);
+                Assert(host.Database.Crews[crewBId].SavedMissions.Count == 0 && cB.ReceivedCrewMissions.All(cm => cm.Missions.Length == 0),
+                    "Expected Crew B mission journal isolated and empty");
+
+                int prevDelivered = cA2.ReceivedCrewMissions.Count;
+                cA1.Send(new CrewMissionRequestMsg
+                {
+                    Op = CrewMissionOp.DeliverCargo,
+                    Slot = 0,
+                    DeliveredIncrement = 6,
+                    RewardAmount = 600,
+                    CurrencyRegion = 0,
+                    RepRegion = 0,
+                    RepAmount = 50,
+                    MissionCompleted = true,
+                });
+                PumpUntilAll(() => cA2.ReceivedCrewMissions.Count > prevDelivered &&
+                                   cA2.ReceivedCrewMissions.Any(cm => cm.HasRewardNotice && cm.MissionCompleted && cm.RewardAmount == 600 && cm.RepAmount == 50),
+                    5000, host, cA1, cA2, cB);
+                Assert(!host.Database.Crews[crewAId].SavedMissions.Any(m => m.MissionIndex == 0),
+                    "Expected completed slot-0 mission cleared from Crew A journal");
+
+                cA1.Send(new CrewMissionRequestMsg
+                {
+                    Op = CrewMissionOp.AcceptOrUpdateSlot,
+                    Slot = 1,
+                    Missions = new[]
+                    {
+                        new MissionEntry { MissionIndex = 1, OriginPort = 2, DestinationPort = 3, GoodPrefabIndex = 133, GoodCount = 3, TotalPrice = 999, DueDay = 25 },
+                    },
+                });
+                PumpUntilAll(() => host.Database.Crews[crewAId].SavedMissions.Any(m => m.TotalPrice == 999), 5000, host, cA1, cA2, cB);
+                host.DrainAndSave();
+            }
+        }
+
+        // Restart from disk checkpoint + WAL -> verify crew-scoped mission survival
+        using (var hostReloaded = new WorldServerHost(worldDir, new NullTransport(), cfg))
+        {
+            Assert(hostReloaded.Database.Crews[crewAId].SavedMissions.Any(m => m.TotalPrice == 999),
+                "Expected Crew A slot-1 mission to persist across server restart");
+            Assert(hostReloaded.Database.Crews[crewBId].SavedMissions.Count == 0,
+                "Expected Crew B missions still empty after restart");
+        }
+    }
+
+    private static void TestColdWakeupMooringManifestAndJoinSettlePenalty(string tempRoot)
+    {
+        // Part A: LeaderElection SettlingAfterJoin penalty (-5000) prevents stealing leadership from settled host
+        var established = new LeaderCandidate
+        {
+            NetId = 2u,
+            RttP95Ms = 35f,
+            IsCurrentLeader = true,
+            SettlingAfterJoin = false,
+        };
+        var newlyJoined = new LeaderCandidate
+        {
+            NetId = 3u,
+            RttP95Ms = 5f,
+            IsCurrentLeader = false,
+            SettlingAfterJoin = true,
+        };
+        Assert(LeaderElection.ScoreCandidate(in established) > LeaderElection.ScoreCandidate(in newlyJoined) + 400.0,
+            "Expected SettlingAfterJoin penalty (-500) to protect established leader");
+        Assert(LeaderElection.SelectLeader(new[] { established, newlyJoined }) == 2u,
+            "Expected established leader #2 selected while joiner #3 is settling");
+
+        // Part B: Cold wake-up emits BubblePrewarmMsg with Moorings[0].TargetRealPos and NeedsInitialDockMooring
+        string worldDir = Path.Combine(tempRoot, "cold-wakeup-mooring");
+        var cfg = new ServerConfig { WorldId = "cold-wakeup-id", Port = 0, UseRealStarterWorld = false };
+        var expectedDockPos = new Vector3(1005f, 1f, -2002f);
+
+        using (var transport = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport.Start("127.0.0.1", 0, 16), "cold wakeup test bind failed");
+            int port = transport.BoundPort;
+
+            using (var host = new WorldServerHost(worldDir, transport, cfg))
+            using (var c1 = new TestUdpClient())
+            {
+                VesselRecord v = host.Database.AddStarterVessel(10, new Vector3(1000f, 0f, -2000f));
+                v.SimState = VesselSimState.Parked;
+                v.AnchorSet = true;
+                v.NeedsInitialDockMooring = true;
+                v.Moorings.Add(new MooringLinkDto
+                {
+                    MooringIndex = 0,
+                    IsVesselTarget = false,
+                    TargetDockId = 7,
+                    SpringLength = 4.25f,
+                    IsActive = true,
+                    TargetRealPos = expectedDockPos,
+                });
+
+                PlayerRecord p1 = host.Database.GetOrCreatePlayer(c1.Identity.PlayerId, "WakeSkipper", "");
+                p1.HasCompletedInitialSpawn = true;
+                p1.SupportKind = SupportAnchorKind.Vessel;
+                p1.SupportVesselId = v.VesselId;
+                p1.SupportBoatIndex = v.BoatIndex;
+                p1.SupportPos = v.RealPos;
+
+                c1.Connect(port, cfg.WorldId, "WakeSkipper");
+                PumpUntilAll(() => c1.Peer != null && c1.Peer.ConnectionState == ConnectionState.Connected, 5000, host, c1);
+                c1.SendHello(cfg.WorldId, "WakeSkipper", host.Checkpoints.TemplateSha256);
+                PumpUntilAll(() => c1.BootstrapEnds == 1, 5000, host, c1);
+
+                c1.Send(new ClientBootstrapReadyMsg { SessionId = c1.AssignedNetId, AppliedBaselineTick = c1.BaselineTick, SceneLoadOk = true });
+                PumpUntilAll(() => c1.ReceivedPrewarms.Count >= 1 && c1.SpawnGrants >= 1 && c1.CatchUpBarriers >= 1, 5000, host, c1);
+
+                BubblePrewarmMsg wake = c1.ReceivedPrewarms.FirstOrDefault(pw => pw.IncomingVessels.Any(iv => iv.BoatIndex == v.BoatIndex));
+                Assert(wake != null, "Expected cold-wakeup BubblePrewarmMsg for vessel #" + v.BoatIndex);
+                VesselManifestDto dto = wake.IncomingVessels.First(iv => iv.BoatIndex == v.BoatIndex);
+                Assert(dto.NeedsInitialDockMooring, "Expected NeedsInitialDockMooring=true in wakeup manifest");
+                Assert(dto.Anchor.Set, "Expected Anchor.Set=true in wakeup manifest");
+                Assert(dto.Moorings.Length == 1 && dto.Moorings[0].IsActive, "Expected 1 active mooring link in wakeup manifest");
+                Assert((dto.Moorings[0].TargetRealPos - expectedDockPos).sqrMagnitude < 0.01f,
+                    "Expected Moorings[0].TargetRealPos preserved in wakeup manifest");
             }
         }
     }

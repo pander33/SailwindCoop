@@ -66,6 +66,9 @@ namespace SailwindCoop.Net
                 case MsgType.TradePurchase:
                 case MsgType.RadioRequest:
                 case MsgType.ModStateWrite:
+                case MsgType.SpawnSelect:
+                case MsgType.CrewActionRequest:
+                case MsgType.CrewMissionRequest:
                     return MsgFlow.ToHost;
 
                 case MsgType.HelloAck:
@@ -144,6 +147,9 @@ namespace SailwindCoop.Net
                 case MsgType.RelayStampedEnvelope:
                 case MsgType.ModStateDelta:
                 case MsgType.ModStateBaseline:
+                case MsgType.SpawnOptions:
+                case MsgType.CrewRosterState:
+                case MsgType.CrewMissionState:
                     return MsgFlow.ToClient;
 
                 // Relayed by the host to the other clients, or genuinely sent by either side.

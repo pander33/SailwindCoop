@@ -45,12 +45,13 @@ namespace SailwindCoop.WorldServer
                 bw.Write(data.TimeOfDay);
                 bw.Write(data.DomainRevision);
 
-                WorldDatabase.WritePlayer(bw, data.Player ?? new PlayerRecord());
+                int version = data.SchemaVersion >= 2 ? 2 : 1;
+                WorldDatabase.WritePlayer(bw, data.Player ?? new PlayerRecord(), version);
 
                 List<VesselRecord> vessels = data.Vessels ?? new List<VesselRecord>();
                 bw.Write(vessels.Count);
                 for (int i = 0; i < vessels.Count; i++)
-                    WorldDatabase.WriteVessel(bw, vessels[i]);
+                    WorldDatabase.WriteVessel(bw, vessels[i], version);
 
                 List<ItemRecord> items = data.Items ?? new List<ItemRecord>();
                 bw.Write(items.Count);
@@ -80,14 +81,15 @@ namespace SailwindCoop.WorldServer
                 float timeOfDay = br.ReadSingle();
                 uint domainRev = br.ReadUInt32();
 
-                PlayerRecord player = WorldDatabase.ReadPlayer(br);
+                int version = schema >= 2 ? 2 : 1;
+                PlayerRecord player = WorldDatabase.ReadPlayer(br, version);
 
                 int vCount = br.ReadInt32();
                 if (vCount < 0 || vCount > MaxVessels || vCount > ms.Length - ms.Position)
                     throw new InvalidDataException("Invalid vessel count in JoinBootstrap: " + vCount);
                 var vessels = new List<VesselRecord>(vCount);
                 for (int i = 0; i < vCount; i++)
-                    vessels.Add(WorldDatabase.ReadVessel(br));
+                    vessels.Add(WorldDatabase.ReadVessel(br, version));
 
                 int iCount = br.ReadInt32();
                 if (iCount < 0 || iCount > MaxItems || iCount > ms.Length - ms.Position)

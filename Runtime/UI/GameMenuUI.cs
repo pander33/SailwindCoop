@@ -1253,11 +1253,34 @@ namespace SailwindCoop.Runtime
             }
             else if (mode == CoopMenuUI.Mode.Connecting)
             {
-                body = _window.ViewConnectingText.Length > 0 ? _window.ViewConnectingText
-                     : (_coop.JoinProgress.Length > 0 ? _coop.JoinProgress + "..."
-                     : "Connecting to " + (net.OverSteam ? net.HostLabel : _coop.JoinDestination) + "...");
-                primary = new Entry("Cancel", () => _window.EndSession("Connection cancelled"),
-                                    !_coop.LeavingWorld && !_coop.SavingBeforeJoin && !_coop.FastReconnectFallbackPending && !GameState.currentlyLoading);
+                if (_coop.Dedicated != null &&
+                    _coop.Dedicated.State == DedicatedClientState.WaitingSpawnSelection &&
+                    _coop.Dedicated.PendingSpawnOptions != null)
+                {
+                    SpawnOptionsMsg spawnOpts = _coop.Dedicated.PendingSpawnOptions;
+                    body = "Choose your starting location\n" +
+                           (spawnOpts.CrewMode == 1 ? "Mode: Single Server Crew" : "Mode: Solo / Dynamic Teams");
+                    SpawnOptionDto[] opts = spawnOpts.Options ?? Array.Empty<SpawnOptionDto>();
+                    for (int i = 0; i < opts.Length && rows.Count < Rows; i++)
+                    {
+                        SpawnOptionDto opt = opts[i];
+                        if (opt == null) continue;
+                        string label = opt.StarterAmount > 0
+                            ? opt.Title + " (" + opt.HullName + ", +" + opt.StarterAmount + ")"
+                            : opt.Title + " (" + opt.HullName + ")";
+                        rows.Add(new Entry(Clip(label, RowWidth), () => _coop.Dedicated.SelectSpawnOption(opt)));
+                    }
+                    primary = new Entry("Cancel", () => _window.EndSession("Connection cancelled"),
+                                        !_coop.LeavingWorld && !_coop.SavingBeforeJoin && !_coop.FastReconnectFallbackPending && !GameState.currentlyLoading);
+                }
+                else
+                {
+                    body = _window.ViewConnectingText.Length > 0 ? _window.ViewConnectingText
+                         : (_coop.JoinProgress.Length > 0 ? _coop.JoinProgress + "..."
+                         : "Connecting to " + (net.OverSteam ? net.HostLabel : _coop.JoinDestination) + "...");
+                    primary = new Entry("Cancel", () => _window.EndSession("Connection cancelled"),
+                                        !_coop.LeavingWorld && !_coop.SavingBeforeJoin && !_coop.FastReconnectFallbackPending && !GameState.currentlyLoading);
+                }
             }
             else if (mode == CoopMenuUI.Mode.Hosting) body = Hosting(net, rows, out primary);
             else if (mode == CoopMenuUI.Mode.Joined)

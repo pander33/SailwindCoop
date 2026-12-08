@@ -707,7 +707,7 @@ namespace SailwindCoop.Sync
 
         private static readonly Dictionary<ushort, HullInBodyPose> _hullInBodyByBoat = new Dictionary<ushort, HullInBodyPose>();
 
-        private static Rigidbody FindBody(Transform hull)
+        internal static Rigidbody FindBody(Transform hull)
         {
             for (Transform t = hull; t != null; t = t.parent)
             {

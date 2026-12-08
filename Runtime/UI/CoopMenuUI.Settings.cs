@@ -12,6 +12,12 @@ namespace SailwindCoop.Runtime
 
         private void DrawCrew()
         {
+            if (_viewIsDedicated && _viewDedicatedPlaying && _viewCrewRoster != null)
+            {
+                DrawDedicatedCrewSection(_viewCrewRoster);
+                return;
+            }
+
             GUILayout.BeginVertical(_card);
             GUILayout.BeginHorizontal();
             GUILayout.Label("CREW", _caption);
@@ -547,6 +553,340 @@ namespace SailwindCoop.Runtime
             }
             GUILayout.EndHorizontal();
             GUILayout.EndVertical();
+        }
+
+        private void DrawDedicatedCrewSection(CrewRosterStateMsg roster)
+        {
+            CrewMemberDto[] members = roster.Members ?? Array.Empty<CrewMemberDto>();
+            CrewInviteDto[] invites = roster.PendingInvites ?? Array.Empty<CrewInviteDto>();
+            OnlinePlayerEntryDto[] onlinePlayers = roster.OnlinePlayers ?? Array.Empty<OnlinePlayerEntryDto>();
+            bool isSingleMode = roster.CrewMode == 1;
+            bool isLeader = roster.LeaderPlayerId == Guid.Empty || roster.LeaderPlayerId == roster.LocalPlayerId;
+            bool sharedTreasuryActive = roster.UseSharedTreasury && (isSingleMode || !roster.IsSoloCrew || members.Length > 1);
+
+            GUILayout.BeginVertical(_card);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("CREW", _caption);
+            GUILayout.FlexibleSpace();
+            GUILayout.Label(isSingleMode ? "Single Server Crew" : (roster.IsSoloCrew ? "Independent" : roster.CrewName), _muted);
+            GUILayout.EndHorizontal();
+
+            GUILayout.Label(
+                isSingleMode
+                    ? "Mode: Single Server Crew  |  Fleet & Treasury shared"
+                    : "Mode: Solo / Dynamic Teams" + (roster.IsSoloCrew ? "  |  Status: Independent Sailor" : "  |  Team: " + roster.CrewName),
+                _muted);
+
+            if (sharedTreasuryActive)
+            {
+                GUILayout.Label("Shared Treasury: " + FormatCurrencySummary(roster.Treasury), _cellGood);
+            }
+            else
+            {
+                GUILayout.Label("Personal Wallet: " + FormatCurrencySummary(roster.PersonalCurrencies), _text);
+            }
+
+            if (HasAnyPositiveCurrency(roster.PersonalReserve))
+            {
+                GUILayout.Space(2f);
+                GUILayout.Label("Protected Personal Reserve: " + FormatCurrencySummary(roster.PersonalReserve), _text);
+                if (sharedTreasuryActive)
+                {
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label("Deposit to Treasury:", _muted, GUILayout.Width(132f));
+                    for (int c = 0; c < 4; c++)
+                    {
+                        int reserveAmt = roster.PersonalReserve != null && c < roster.PersonalReserve.Length ? roster.PersonalReserve[c] : 0;
+                        if (reserveAmt <= 0) continue;
+                        string sym = SafeCurrencyLabel(c);
+                        int regIdx = c;
+                        if (GUILayout.Button("+" + reserveAmt + " " + sym, _smallButton, GUILayout.Height(20f)))
+                        {
+                            _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                            {
+                                Action = CrewActionKind.DepositToTreasury,
+                                CurrencyRegion = (byte)regIdx,
+                                Amount = reserveAmt,
+                            });
+                            _status = "Deposited reserve to crew treasury";
+                        }
+                    }
+                    GUILayout.FlexibleSpace();
+                    GUILayout.EndHorizontal();
+                }
+            }
+
+            // Members table with per-peer Voice controls
+            GUILayout.Space(4f);
+            for (int i = 0; i < members.Length; i++)
+            {
+                CrewMemberDto m = members[i];
+                if (m == null) continue;
+                bool isSelf = m.PlayerId == roster.LocalPlayerId;
+                bool speaking = i < _viewDedMemberSpeaking.Length && _viewDedMemberSpeaking[i];
+                GUILayout.BeginVertical(i % 2 == 0 ? _rowAlt : _row);
+                GUILayout.BeginHorizontal();
+                string tags = (m.IsLeader && !roster.IsSoloCrew ? " [Leader]" : "") + (isSelf ? " (you)" : "");
+                string prefix = speaking ? "* " : "";
+                GUILayout.Label(prefix + m.Name + tags, speaking ? _cellGood : _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true));
+                GUILayout.Label(m.Online ? "Online" : "Offline", m.Online ? _cellGood : _muted, GUILayout.Width(54f));
+                GUILayout.Label(m.AboardBoatIndex > 0 ? "Boat #" + m.AboardBoatIndex : "Shore", _cell, GUILayout.Width(68f));
+
+                if (!isSingleMode && !roster.IsSoloCrew && isLeader && !isSelf)
+                {
+                    if (GUILayout.Button("Promote", _smallButton, GUILayout.Width(60f), GUILayout.Height(20f)))
+                    {
+                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                        {
+                            Action = CrewActionKind.PromoteLeader,
+                            TargetPlayerId = m.PlayerId,
+                        });
+                    }
+                    if (GUILayout.Button("Kick", _dangerButton, GUILayout.Width(44f), GUILayout.Height(20f)))
+                    {
+                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                        {
+                            Action = CrewActionKind.KickMember,
+                            TargetPlayerId = m.PlayerId,
+                        });
+                    }
+                }
+                GUILayout.EndHorizontal();
+
+                if (m.Online && m.OnlineNetId != 0u && !isSelf &&
+                    i < _viewDedMemberMuted.Length && i < _viewDedMemberVol.Length)
+                {
+                    DrawPeerVoiceControls(m.OnlineNetId, _viewDedMemberMuted[i], _viewDedMemberVol[i], speaking);
+                }
+                GUILayout.EndVertical();
+            }
+
+            // Solo / Team management actions
+            if (!isSingleMode)
+            {
+                GUILayout.Space(4f);
+                if (roster.IsSoloCrew)
+                {
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label("Team Name", _muted, GUILayout.Width(74f));
+                    GUI.SetNextControlName("CoopMenuField_CrewName");
+                    _crewNameInput = GUILayout.TextField(_crewNameInput ?? "", 40, _textField, GUILayout.Height(FieldHeight));
+                    GUILayout.EndHorizontal();
+                    GUILayout.BeginHorizontal();
+                    if (GUILayout.Button(_crewSharedWanted ? "Shared Treasury: ON" : "Shared Treasury: off",
+                        _crewSharedWanted ? _tabOn : _tab, GUILayout.Width(160f), GUILayout.Height(24f)))
+                    {
+                        _crewSharedWanted = !_crewSharedWanted;
+                    }
+                    GUILayout.FlexibleSpace();
+                    if (GUILayout.Button("Form Crew", _primaryButton, GUILayout.Width(104f), GUILayout.Height(24f)))
+                    {
+                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                        {
+                            Action = CrewActionKind.CreateOrRename,
+                            TextArg = _crewNameInput ?? "",
+                            BoolArg = _crewSharedWanted,
+                        });
+                        _status = "Crew formed";
+                    }
+                    GUILayout.EndHorizontal();
+                }
+                else
+                {
+                    if (isLeader)
+                    {
+                        GUILayout.BeginHorizontal();
+                        GUILayout.Label("Rename", _muted, GUILayout.Width(58f));
+                        GUI.SetNextControlName("CoopMenuField_CrewName");
+                        _crewNameInput = GUILayout.TextField(_crewNameInput ?? "", 40, _textField, GUILayout.Height(FieldHeight));
+                        if (GUILayout.Button("Save", _smallButton, GUILayout.Width(54f), GUILayout.Height(FieldHeight)))
+                        {
+                            _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                            {
+                                Action = CrewActionKind.CreateOrRename,
+                                TextArg = _crewNameInput ?? "",
+                                BoolArg = roster.UseSharedTreasury,
+                            });
+                        }
+                        GUILayout.EndHorizontal();
+                    }
+                    GUILayout.BeginHorizontal();
+                    if (isLeader && GUILayout.Button(roster.UseSharedTreasury ? "Shared Treasury: ON" : "Shared Treasury: off",
+                        roster.UseSharedTreasury ? _tabOn : _tab, GUILayout.Width(166f), GUILayout.Height(24f)))
+                    {
+                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                        {
+                            Action = CrewActionKind.SetSharedTreasury,
+                            BoolArg = !roster.UseSharedTreasury,
+                        });
+                    }
+                    GUILayout.FlexibleSpace();
+                    if (GUILayout.Button("Leave Crew", _dangerButton, GUILayout.Width(104f), GUILayout.Height(24f)))
+                    {
+                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                        {
+                            Action = CrewActionKind.LeaveToSolo,
+                        });
+                        _status = "Left crew to solo";
+                    }
+                    GUILayout.EndHorizontal();
+                }
+            }
+
+            // Pending invites
+            if (!isSingleMode && invites.Length > 0)
+            {
+                GUILayout.Space(6f);
+                GUILayout.Label("PENDING INVITES", _caption);
+                for (int i = 0; i < invites.Length; i++)
+                {
+                    CrewInviteDto inv = invites[i];
+                    if (inv == null) continue;
+                    GUILayout.BeginHorizontal(_row);
+                    GUILayout.Label(inv.FromPlayerName + " -> " + inv.CrewName +
+                        (inv.UseSharedTreasury ? " [Shared]" : " [Split]"), _text, GUILayout.ExpandWidth(true));
+                    if (GUILayout.Button("Accept", _primaryButton, GUILayout.Width(60f), GUILayout.Height(22f)))
+                    {
+                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                        {
+                            Action = CrewActionKind.AcceptInvite,
+                            InviteId = inv.InviteId,
+                        });
+                    }
+                    if (GUILayout.Button("Decline", _smallButton, GUILayout.Width(60f), GUILayout.Height(22f)))
+                    {
+                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                        {
+                            Action = CrewActionKind.DeclineInvite,
+                            InviteId = inv.InviteId,
+                        });
+                    }
+                    GUILayout.EndHorizontal();
+                }
+            }
+
+            // Crew Fleet + Cross-Bubble Join Vessel teleport
+            if (_viewOwnedBoats.Length > 0)
+            {
+                GUILayout.Space(6f);
+                GUILayout.Label("CREW FLEET", _caption);
+                for (int i = 0; i < _viewOwnedBoats.Length; i++)
+                {
+                    BoatCrewOwnerDto boat = _viewOwnedBoats[i];
+                    if (boat == null) continue;
+                    GUILayout.BeginHorizontal(i % 2 == 0 ? _rowAlt : _row);
+                    string hullName = WorldServer.WorldServerHost.DescribeBoatSceneIndex(boat.PrefabIndex);
+                    GUILayout.Label(hullName + " (#" + boat.BoatIndex + ")", _text, GUILayout.ExpandWidth(true));
+                    if (roster.AllowCrewVesselTeleport &&
+                        GUILayout.Button("Join Vessel", _smallButton, GUILayout.Width(96f), GUILayout.Height(22f)))
+                    {
+                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                        {
+                            Action = CrewActionKind.TeleportToCrewVessel,
+                            TargetVesselId = boat.VesselId,
+                        });
+                        _status = "Jumping to vessel #" + boat.BoatIndex;
+                    }
+                    GUILayout.EndHorizontal();
+                }
+            }
+
+            // Other Online Players (Voice Mute/Volume + Invite)
+            bool canInvite = !isSingleMode && (roster.IsSoloCrew || isLeader);
+            bool hasOtherOnline = false;
+            for (int i = 0; i < onlinePlayers.Length; i++)
+            {
+                if (onlinePlayers[i] != null && onlinePlayers[i].PlayerId != roster.LocalPlayerId &&
+                    onlinePlayers[i].CrewId != roster.CrewId)
+                {
+                    hasOtherOnline = true;
+                    break;
+                }
+            }
+            if (hasOtherOnline)
+            {
+                GUILayout.Space(6f);
+                GUILayout.Label("ONLINE PLAYERS", _caption);
+                for (int i = 0; i < onlinePlayers.Length; i++)
+                {
+                    OnlinePlayerEntryDto p = onlinePlayers[i];
+                    if (p == null || p.PlayerId == roster.LocalPlayerId || p.CrewId == roster.CrewId)
+                        continue;
+                    bool speaking = i < _viewDedOnlineSpeaking.Length && _viewDedOnlineSpeaking[i];
+                    GUILayout.BeginVertical(i % 2 == 0 ? _rowAlt : _row);
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label((speaking ? "* " : "") + p.Name + " [" + (p.IsSolo ? "Solo" : p.CrewName) + "]",
+                        speaking ? _cellGood : _cell, GUILayout.ExpandWidth(true));
+                    if (canInvite && GUILayout.Button("Invite", _smallButton, GUILayout.Width(58f), GUILayout.Height(20f)))
+                    {
+                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                        {
+                            Action = CrewActionKind.InvitePlayer,
+                            TargetPlayerId = p.PlayerId,
+                        });
+                        _status = "Invited " + p.Name;
+                    }
+                    GUILayout.EndHorizontal();
+                    if (p.NetId != 0u && i < _viewDedOnlineMuted.Length && i < _viewDedOnlineVol.Length)
+                        DrawPeerVoiceControls(p.NetId, _viewDedOnlineMuted[i], _viewDedOnlineVol[i], speaking);
+                    GUILayout.EndVertical();
+                }
+            }
+
+            GUILayout.EndVertical();
+        }
+
+        private void DrawPeerVoiceControls(uint peerNetId, bool peerMuted, float peerVol, bool speaking)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Space(8f);
+            GUILayout.Label("Voice", _muted, GUILayout.Width(42f));
+            if (GUILayout.Button(peerMuted ? "Muted" : "Mute", peerMuted ? _dangerButton : _smallButton,
+                GUILayout.Width(52f), GUILayout.Height(18f)))
+            {
+                _coop.Voice?.SetPeerMuted(peerNetId, !peerMuted);
+            }
+            GUILayout.Space(6f);
+            GUI.enabled = !peerMuted;
+            if (GUILayout.Button("-", _smallButton, GUILayout.Width(22f), GUILayout.Height(18f)))
+                _coop.Voice?.SetPeerVolume(peerNetId, CoopSettingsLogic.StepVolume(peerVol, -1, 2f));
+            GUILayout.Label(CoopSettingsLogic.FormatVolume(peerVol, 2f), _muted, GUILayout.Width(46f));
+            if (GUILayout.Button("+", _smallButton, GUILayout.Width(22f), GUILayout.Height(18f)))
+                _coop.Voice?.SetPeerVolume(peerNetId, CoopSettingsLogic.StepVolume(peerVol, +1, 2f));
+            GUI.enabled = true;
+            if (speaking)
+            {
+                GUILayout.Space(6f);
+                GUILayout.Label("speaking", _cellGood);
+            }
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+        }
+
+        private static bool HasAnyPositiveCurrency(int[] values)
+        {
+            if (values == null) return false;
+            for (int i = 0; i < values.Length; i++)
+                if (values[i] > 0) return true;
+            return false;
+        }
+
+        private static string SafeCurrencyLabel(int index)
+        {
+            try { return PlayerGold.GetCurrencySymbol(index); }
+            catch { return new[] { "AL", "EM", "AE", "FF" }[Math.Max(0, Math.Min(3, index))]; }
+        }
+
+        private static string FormatCurrencySummary(int[] values)
+        {
+            if (values == null || values.Length == 0) return "0";
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < Math.Min(4, values.Length); i++)
+            {
+                if (i > 0) sb.Append("  ");
+                sb.Append(SafeCurrencyLabel(i)).Append(':').Append(values[i]);
+            }
+            return sb.ToString();
         }
     }
 }

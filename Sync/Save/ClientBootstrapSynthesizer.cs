@@ -596,6 +596,20 @@ namespace SailwindCoop.Sync
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void TryEnsureDynamicBoatCloneRuntime(ushort boatIndex, int prefabIndex)
+        {
+            try
+            {
+                if (SaveLoadManager.instance != null)
+                    DynamicBoatCloneManager.EnsureClone(boatIndex, prefabIndex, suppressDefaultSails: false);
+            }
+            catch
+            {
+                // Ignore when Unity scene objects or ECalls are unavailable (e.g. smoke harness).
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool IsValidSceneIndexInRuntimeRegistry(int sceneIdx)
         {
             if (sceneIdx <= 0) return false;
@@ -654,7 +668,8 @@ namespace SailwindCoop.Sync
 
             if (obj.customization == null)
             {
-                obj.customization = TryCloneLiveSceneBoatCustomization(sceneIdx) ??
+                int templateSceneIdx = vr.PrefabIndex > 0 ? vr.PrefabIndex : sceneIdx;
+                obj.customization = TryCloneLiveSceneBoatCustomization(templateSceneIdx) ??
                     new SaveBoatCustomizationData { masts = Array.Empty<bool>() };
             }
             if (vr.PartLayout != null && vr.PartLayout.Length > 0)
@@ -707,11 +722,21 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < bootstrap.Vessels.Count; i++)
             {
                 VesselRecord vr = bootstrap.Vessels[i];
+                bool isDynamicClone = vr.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex;
                 SaveObjectData obj = null;
-                if (vr.PrefabIndex > 0)
-                    obj = TakeUnusedObject(objsBySceneIndex, vr.PrefabIndex, usedObjs);
-                if (obj == null && vr.BoatIndex > 0)
+                if (isDynamicClone)
+                {
+                    if (vr.PrefabIndex > 0)
+                        TryEnsureDynamicBoatCloneRuntime(vr.BoatIndex, vr.PrefabIndex);
                     obj = TakeUnusedObject(objsBySceneIndex, vr.BoatIndex, usedObjs);
+                }
+                else
+                {
+                    if (vr.PrefabIndex > 0)
+                        obj = TakeUnusedObject(objsBySceneIndex, vr.PrefabIndex, usedObjs);
+                    if (obj == null && vr.BoatIndex > 0)
+                        obj = TakeUnusedObject(objsBySceneIndex, vr.BoatIndex, usedObjs);
+                }
 
                 if (obj != null)
                 {
@@ -727,7 +752,9 @@ namespace SailwindCoop.Sync
                 }
                 else
                 {
-                    int sceneIdx = vr.PrefabIndex > 0 ? vr.PrefabIndex : vr.BoatIndex;
+                    int sceneIdx = isDynamicClone
+                        ? vr.BoatIndex
+                        : (vr.PrefabIndex > 0 ? vr.PrefabIndex : vr.BoatIndex);
                     if (sceneIdx > 0 && IsValidSceneIndexInRuntimeRegistry(sceneIdx))
                     {
                         var created = new SaveObjectData(
@@ -891,12 +918,16 @@ namespace SailwindCoop.Sync
             hullRot = Quaternion.identity;
             if (SaveLoadManager.instance == null) return false;
             Transform liveHull = BoatLocator.FindByIndex(boatIndex, out _);
-            if (liveHull == null && sceneIndex > 0)
+            if (liveHull == null)
             {
                 SaveableObject[] objs = SaveLoadManager.instance.GetCurrentObjects();
-                if (objs != null && sceneIndex < objs.Length && objs[sceneIndex] != null)
+                int lookupIdx = boatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex &&
+                                objs != null && boatIndex < objs.Length && objs[boatIndex] != null
+                    ? boatIndex
+                    : sceneIndex;
+                if (lookupIdx > 0 && objs != null && lookupIdx < objs.Length && objs[lookupIdx] != null)
                 {
-                    BoatEmbarkCollider[] cols = objs[sceneIndex].GetComponentsInChildren<BoatEmbarkCollider>(true);
+                    BoatEmbarkCollider[] cols = objs[lookupIdx].GetComponentsInChildren<BoatEmbarkCollider>(true);
                     if (cols != null && cols.Length == 1 && cols[0] != null && cols[0].transform.parent != null)
                         liveHull = cols[0].transform.parent;
                 }

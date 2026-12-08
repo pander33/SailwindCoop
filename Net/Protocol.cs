@@ -52,7 +52,10 @@ namespace SailwindCoop.Net
         // 132: merged main (VoiceData 160, SessionRoster VoiceKey) and dev/mod-compatibility (161-166, Vittles/BetterStoves/Clothesline/BetterPorts).
         // 133: 64-bit ModFeatures, Sailwind Radio state/requests/stereo Opus audio (167-169), Custom Paintings (170-172), and WorldServer/Bubble Protocol 200..255.
         // 134: Modder Network API (223..228) and registered ModApi handshake capabilities.
-        public const int Version = 134;
+        // 135: First-join spawn selector (229..230), Solo/Team crew roster & actions (231..232),
+        //      crew-scoped mission journal/delivery (233..234), VesselManifestDto cold-wakeup state,
+        //      and MooringLinkDto TargetRealPos.
+        public const int Version = 135;
         /// <summary>Connection key prefix sent by standard P2P CoopNet clients (<c>SailwindCoop:&lt;Protocol.Version&gt;</c>).</summary>
         public const string P2PConnectionKeyPrefix = "SailwindCoop:";
         /// <summary>Reject detail returned by a Dedicated / Bubble WorldServer when a client connects with a P2P key, triggering instant client redirect.</summary>
@@ -374,6 +377,12 @@ namespace SailwindCoop.Net
                 case MsgType.ModStateDelta: return new ModStateDeltaMsg();
                 case MsgType.ModStateBaseline: return new ModStateBaselineMsg();
                 case MsgType.ModStreamChunk: return new ModStreamChunkMsg();
+                case MsgType.SpawnOptions: return new SpawnOptionsMsg();
+                case MsgType.SpawnSelect: return new SpawnSelectMsg();
+                case MsgType.CrewRosterState: return new CrewRosterStateMsg();
+                case MsgType.CrewActionRequest: return new CrewActionRequestMsg();
+                case MsgType.CrewMissionRequest: return new CrewMissionRequestMsg();
+                case MsgType.CrewMissionState: return new CrewMissionStateMsg();
                 case MsgType.BubbleControlEnvelope: return new BubbleControlEnvelopeMsg();
                 case MsgType.WorldAdminEnvelope: return new WorldAdminEnvelopeMsg();
                 default: return null;

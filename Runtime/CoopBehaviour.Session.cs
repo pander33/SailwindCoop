@@ -12,6 +12,8 @@ namespace SailwindCoop.Runtime
         /// <summary>Ends a join attempt one way or the other, and starts a confirmed join from a
         /// loaded world. Every step forgets its trigger before acting, so a throw cannot repeat it
         /// on the next frame.</summary>
+        private bool _autoOpenedSpawnMenu;
+
         private void TickJoinFlow()
         {
             if (_fastReconnectFallbackPending)
@@ -23,6 +25,17 @@ namespace SailwindCoop.Runtime
                 }
                 return;
             }
+            bool waitingSpawn = _sessionIsDedicated && Dedicated != null && Dedicated.State == DedicatedClientState.WaitingSpawnSelection;
+            if (waitingSpawn && !_autoOpenedSpawnMenu)
+            {
+                _autoOpenedSpawnMenu = true;
+                if (_menuUI != null) _menuUI.Visible = true;
+            }
+            else if (!waitingSpawn)
+            {
+                _autoOpenedSpawnMenu = false;
+            }
+
             if (_sessionIsDedicated && _activeJoinTarget != null && IsDedicatedPlaying)
             {
                 JoinTarget joinedDed = _activeJoinTarget;
@@ -1925,6 +1938,7 @@ namespace SailwindCoop.Runtime
             CrestWater?.Clear();
             NpcBoats?.Clear();
             Boats?.Clear();
+            DynamicBoatCloneManager.ClearAllClones();
             BoatAuthority.Instance?.Clear();
             Players?.Clear();
             _rosterTimer = 0f;

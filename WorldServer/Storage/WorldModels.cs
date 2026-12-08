@@ -50,6 +50,8 @@ namespace SailwindCoop.WorldServer
         MissionAbandon = 16,
         PlayerCreate = 17,
         ModStateTransaction = 18,
+        CrewMutation = 20,
+        CrewMissionMutation = 21,
     }
 
     public sealed class VesselRecord
@@ -82,6 +84,8 @@ namespace SailwindCoop.WorldServer
         public int[] HullColors = Array.Empty<int>();
         public byte[] SailUnrollCompact = Array.Empty<byte>();
         public Guid ActiveYardVisitId;
+        public bool NeedsInitialDockMooring;
+        public Guid OriginalOwnerPlayerId;
 
         public long LastCheckpointTick;
         public long ParkedAtUtcMs;
@@ -106,6 +110,7 @@ namespace SailwindCoop.WorldServer
                     TargetCleatIndex = m.TargetCleatIndex,
                     SpringLength = m.SpringLength,
                     IsActive = m.IsActive,
+                    TargetRealPos = m.TargetRealPos,
                 });
             }
             return copy;
@@ -168,6 +173,8 @@ namespace SailwindCoop.WorldServer
 
         public uint[] BeltItemIds = new uint[5];
         public Guid CrewId;
+        public bool HasCompletedInitialSpawn;
+        public int[] PersonalReserve = new int[4];
 
         public SupportAnchorKind SupportKind = SupportAnchorKind.Shore;
         public Guid SupportVesselId;
@@ -188,6 +195,7 @@ namespace SailwindCoop.WorldServer
         {
             var copy = (PlayerRecord)MemberwiseClone();
             copy.Currencies = (int[])(Currencies ?? new int[4]).Clone();
+            copy.PersonalReserve = (int[])(PersonalReserve ?? new int[4]).Clone();
             copy.Reputation = (int[])(Reputation ?? new int[8]).Clone();
             copy.BeltItemIds = (uint[])(BeltItemIds ?? new uint[5]).Clone();
             return copy;
@@ -198,11 +206,16 @@ namespace SailwindCoop.WorldServer
     {
         public Guid CrewId;
         public string Name = "";
+        public Guid LeaderPlayerId;
+        public bool IsExplicitTeam;
+        public bool IsGlobalSingleCrew;
+        public bool StarterGrantClaimed;
         public int[] Treasury = new int[4];
         public bool UseSharedTreasury;
         public List<Guid> MemberPlayerIds = new List<Guid>();
         public List<Guid> OwnedVesselIds = new List<Guid>();
         public List<Guid> ActiveContracts = new List<Guid>();
+        public List<MissionEntry> SavedMissions = new List<MissionEntry>();
 
         public CrewRecord Clone()
         {
@@ -210,11 +223,16 @@ namespace SailwindCoop.WorldServer
             {
                 CrewId = CrewId,
                 Name = Name,
+                LeaderPlayerId = LeaderPlayerId,
+                IsExplicitTeam = IsExplicitTeam,
+                IsGlobalSingleCrew = IsGlobalSingleCrew,
+                StarterGrantClaimed = StarterGrantClaimed,
                 Treasury = (int[])(Treasury ?? new int[4]).Clone(),
                 UseSharedTreasury = UseSharedTreasury,
                 MemberPlayerIds = new List<Guid>(MemberPlayerIds),
                 OwnedVesselIds = new List<Guid>(OwnedVesselIds),
                 ActiveContracts = new List<Guid>(ActiveContracts),
+                SavedMissions = new List<MissionEntry>(SavedMissions),
             };
         }
     }

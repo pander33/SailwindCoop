@@ -198,7 +198,13 @@ namespace SailwindCoop.Net
         ModStateDelta = 226,
         ModStateBaseline = 227,
         ModStreamChunk = 228,
-        // 229..253 unassigned (250 asserted unknown in ProtocolSmoke).
+        SpawnOptions = 229,
+        SpawnSelect = 230,
+        CrewRosterState = 231,
+        CrewActionRequest = 232,
+        CrewMissionRequest = 233,
+        CrewMissionState = 234,
+        // 235..253 unassigned (250 asserted unknown in ProtocolSmoke).
         BubbleControlEnvelope = 254,
         WorldAdminEnvelope = 255,
     }

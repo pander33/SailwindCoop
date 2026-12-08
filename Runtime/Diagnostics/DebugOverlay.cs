@@ -307,6 +307,7 @@ namespace SailwindCoop.Runtime
                 case DedicatedClientState.Connecting: return "connecting...";
                 case DedicatedClientState.Handshaking: return "handshaking...";
                 case DedicatedClientState.FetchingTemplate: return "fetching template...";
+                case DedicatedClientState.WaitingSpawnSelection: return "choosing spawn...";
                 case DedicatedClientState.LoadingBootstrap: return "loading world...";
                 case DedicatedClientState.WaitingCatchUp: return "syncing catch-up...";
                 case DedicatedClientState.Playing: return "playing";

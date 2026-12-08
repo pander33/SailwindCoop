@@ -34,6 +34,10 @@ namespace SailwindCoop.Sync
         private readonly List<ushort> _pendingThrowDone = new List<ushort>();
         private float _nextDockRetry;
         private float _nextHandoverRetry;
+        private float _pendingInitialMooringDeadline;
+        private float _nextInitialMooringRetry;
+        private float _kinematicHoldDeadline;
+        private bool _heldKinematicForMooring;
         private static string DockIdentity(GPButtonDockMooring dock)
         {
             if (dock == null) return "";
@@ -207,6 +211,237 @@ namespace SailwindCoop.Sync
             };
         }
 
+        internal void CollectPendingHandoverMoorings(ushort boatIndex, List<MooringLinkDto> dest)
+        {
+            if (dest == null) return;
+            if (_fleet != null)
+            {
+                var c = _fleet.Get(boatIndex);
+                if (c != null) c.CollectPendingHandoverMoorings(boatIndex, dest);
+                return;
+            }
+            if (boatIndex != _boatId || _pendingHandoverMoorings.Count == 0) return;
+            foreach (var kv in _pendingHandoverMoorings)
+            {
+                if (kv.Value?.Link != null) dest.Add(kv.Value.Link);
+            }
+        }
+
+        internal bool HasPendingInitialOrHandoverMooring(ushort boatIndex)
+        {
+            if (_fleet != null)
+            {
+                var c = _fleet.Get(boatIndex);
+                return c != null && c.HasPendingInitialOrHandoverMooring(boatIndex);
+            }
+            return boatIndex == _boatId &&
+                   (_pendingHandoverMoorings.Count > 0 ||
+                    (_pendingInitialMooringDeadline > 0f && Time.unscaledTime < _pendingInitialMooringDeadline));
+        }
+
+        internal void ApplyInitialStarterDockMooring(ushort boatIndex, Transform boat)
+        {
+            if (_fleet != null)
+            {
+                var c = _fleet.Get(boatIndex);
+                if (c != null) c.ApplyInitialStarterDockMooring(boatIndex, boat);
+                return;
+            }
+            if (boatIndex != _boatId) return;
+            if (TryAttachStarterDockMoorings(boat != null ? boat : _boundBoat))
+            {
+                _pendingInitialMooringDeadline = 0f;
+                ReleaseMooringKinematicHold();
+                return;
+            }
+            _pendingInitialMooringDeadline = Time.unscaledTime + 6f;
+            _nextInitialMooringRetry = Time.unscaledTime + 0.25f;
+            HoldKinematicWhileWaitingDock();
+        }
+
+        private void TickInitialStarterMooring()
+        {
+            if (_pendingInitialMooringDeadline <= 0f) return;
+            if (!SessionGateway.SimulatesBoat(_net, _boatId))
+            {
+                _pendingInitialMooringDeadline = 0f;
+                return;
+            }
+            float now = Time.unscaledTime;
+            if (now >= _pendingInitialMooringDeadline)
+            {
+                _pendingInitialMooringDeadline = 0f;
+                ReleaseMooringKinematicHold();
+                return;
+            }
+            if (now < _nextInitialMooringRetry) return;
+            _nextInitialMooringRetry = now + 0.35f;
+            if (TryAttachStarterDockMoorings(_boundBoat))
+            {
+                _pendingInitialMooringDeadline = 0f;
+                ReleaseMooringKinematicHold();
+            }
+        }
+
+        private bool TryAttachStarterDockMoorings(Transform boat)
+        {
+            if (boat == null) return false;
+            if (_bm == null || _bm.ropes == null || _bm.ropes.Length == 0) RefetchBoat();
+            BoatMooringRopes foundBm = boat.GetComponentInChildren<BoatMooringRopes>(true);
+            if (foundBm == null) foundBm = boat.GetComponentInParent<BoatMooringRopes>();
+            BoatMooringRopes bm = _bm != null ? _bm : foundBm;
+            if (bm == null || bm.ropes == null || bm.ropes.Length == 0) return false;
+
+            bool anyAlreadyMoored = false;
+            for (int i = 0; i < bm.ropes.Length; i++)
+            {
+                if (bm.ropes[i] != null && bm.ropes[i].IsMoored()) { anyAlreadyMoored = true; break; }
+            }
+            if (anyAlreadyMoored) return true;
+
+            int attached = 0;
+            if (bm.mooringFront != null && bm.mooringFront.gameObject.activeInHierarchy)
+            {
+                GPButtonDockMooring frontDock = bm.mooringFront.GetComponent<GPButtonDockMooring>();
+                if (frontDock != null && TryMoorClosestFreeRope(bm.ropes, frontDock)) attached++;
+            }
+            if (bm.mooringBack != null && bm.mooringBack.gameObject.activeInHierarchy)
+            {
+                GPButtonDockMooring backDock = bm.mooringBack.GetComponent<GPButtonDockMooring>();
+                if (backDock != null && TryMoorClosestFreeRope(bm.ropes, backDock)) attached++;
+            }
+
+            if (attached == 0)
+            {
+                GPButtonDockMooring[] allDocks = UnityEngine.Object.FindObjectsOfType<GPButtonDockMooring>();
+                if (allDocks != null && allDocks.Length > 0)
+                {
+                    var boatList = BoatLocator.FindAllBoats();
+                    var candidates = new List<KeyValuePair<float, GPButtonDockMooring>>(4);
+                    for (int i = 0; i < allDocks.Length; i++)
+                    {
+                        var dock = allDocks[i];
+                        if (dock == null || !dock.gameObject.activeInHierarchy || dock.spring == null || dock.spring.connectedBody != null)
+                            continue;
+                        if (IsDockOwnedByAnyBoat(dock.transform, boatList)) continue;
+                        float distSq = (dock.transform.position - boat.position).sqrMagnitude;
+                        if (distSq <= 35f * 35f)
+                            candidates.Add(new KeyValuePair<float, GPButtonDockMooring>(distSq, dock));
+                    }
+                    candidates.Sort((a, b) => a.Key.CompareTo(b.Key));
+                    for (int i = 0; i < candidates.Count && attached < 2; i++)
+                    {
+                        if (TryMoorClosestFreeRope(bm.ropes, candidates[i].Value))
+                            attached++;
+                    }
+                }
+            }
+
+            return attached > 0;
+        }
+
+        private static bool IsDockOwnedByAnyBoat(Transform dockTr, List<Transform> boats)
+        {
+            if (dockTr == null || boats == null) return false;
+            for (int i = 0; i < boats.Count; i++)
+            {
+                Transform b = boats[i];
+                if (b == null) continue;
+                if (dockTr.IsChildOf(b)) return true;
+                Transform body = BoatSync.ResolveSaveableBody(b);
+                if (body != null && dockTr.IsChildOf(body)) return true;
+            }
+            return false;
+        }
+
+        private bool TryMoorClosestFreeRope(PickupableBoatMooringRope[] ropes, GPButtonDockMooring dock)
+        {
+            if (ropes == null || dock == null || dock.spring == null || dock.spring.connectedBody != null) return false;
+            PickupableBoatMooringRope chosen = null;
+            int chosenIndex = -1;
+            float bestDist = float.MaxValue;
+            for (int i = 0; i < ropes.Length; i++)
+            {
+                PickupableBoatMooringRope r = ropes[i];
+                if (r == null || r.IsMoored() || r.held != null) continue;
+                float d = (dock.transform.position - r.transform.position).sqrMagnitude;
+                if (chosen == null || d < bestDist)
+                {
+                    chosen = r;
+                    chosenIndex = i;
+                    bestDist = d;
+                }
+            }
+            if (chosen == null) return false;
+
+            _applying = true;
+            try
+            {
+                if (chosen.gameObject.layer == 2) chosen.gameObject.layer = 0;
+                chosen.transform.position = dock.transform.position;
+                chosen.MoorTo(dock);
+                RememberDock(dock);
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[MooringSync] Initial dock moor boat=" + _boatId + " rope #" + chosenIndex + ": " + e.Message);
+                return false;
+            }
+            finally { _applying = false; }
+
+            if (chosen.IsMoored() && chosenIndex >= 0)
+            {
+                SendRopeState((ushort)chosenIndex);
+                Remember("starter Moor #" + chosenIndex);
+                Plugin.Logger.LogInfo("[MooringSync] Initial starter dock moor applied boat=" + _boatId + " rope #" + chosenIndex);
+                return true;
+            }
+            return false;
+        }
+
+        private void HoldKinematicWhileWaitingDock()
+        {
+            if (_boundBoat == null || !SessionGateway.SimulatesBoat(_net, _boatId)) return;
+            bool waiting = _pendingHandoverMoorings.Count > 0 ||
+                           (_pendingInitialMooringDeadline > 0f && Time.unscaledTime < _pendingInitialMooringDeadline);
+            if (!waiting)
+            {
+                if (_heldKinematicForMooring) ReleaseMooringKinematicHold();
+                return;
+            }
+            float now = Time.unscaledTime;
+            if (_kinematicHoldDeadline <= 0f) _kinematicHoldDeadline = now + 4.5f;
+            if (now >= _kinematicHoldDeadline)
+            {
+                ReleaseMooringKinematicHold();
+                return;
+            }
+            Rigidbody rb = BoatSync.FindBody(_boundBoat);
+            if (rb != null && (!rb.isKinematic || _heldKinematicForMooring))
+            {
+                if (rb.velocity.sqrMagnitude < 0.25f)
+                {
+                    _heldKinematicForMooring = true;
+                    rb.velocity = Vector3.zero;
+                    rb.angularVelocity = Vector3.zero;
+                    rb.isKinematic = true;
+                }
+            }
+        }
+
+        private void ReleaseMooringKinematicHold()
+        {
+            _kinematicHoldDeadline = 0f;
+            if (!_heldKinematicForMooring) return;
+            _heldKinematicForMooring = false;
+            if (_boundBoat == null || !SessionGateway.SimulatesBoat(_net, _boatId)) return;
+            Rigidbody rb = BoatSync.FindBody(_boundBoat);
+            if (rb == null) return;
+            BoatLocalItems localItems = rb.GetComponent<BoatLocalItems>();
+            if (localItems != null && !localItems.SafeToEnableBoatPhysics()) return;
+            rb.isKinematic = false;
+        }
+
         internal void CancelHandoverRetry(int idx)
         {
             if (idx >= 0) _pendingHandoverMoorings.Remove((ushort)idx);
@@ -274,6 +509,9 @@ namespace SailwindCoop.Sync
                     }
                 }
             }
+
+            if (_pendingHandoverMoorings.Count > 0)
+                HoldKinematicWhileWaitingDock();
 
             // Clear any locally moored ropes omitted or marked inactive in the authoritative snapshot.
             for (int i = 0; i < ropes.Length; i++)
@@ -408,7 +646,15 @@ namespace SailwindCoop.Sync
                     match = FindVesselCleat(body, entry.TargetCleatIndex);
                 return match;
             }
-            if (entry.TargetDockId == 0) return null;
+            if (entry.TargetDockId == 0)
+            {
+                if (entry.TargetRealPos != Vector3.zero)
+                {
+                    if (sceneDocks == null) sceneDocks = UnityEngine.Object.FindObjectsOfType<GPButtonDockMooring>();
+                    return FindDockNear(entry.TargetRealPos, sceneDocks);
+                }
+                return null;
+            }
             if (sceneDocks == null) sceneDocks = UnityEngine.Object.FindObjectsOfType<GPButtonDockMooring>();
             GPButtonDockMooring hashMatch = null;
             for (int i = 0; i < sceneDocks.Length; i++)
@@ -421,6 +667,11 @@ namespace SailwindCoop.Sync
                 if (hashMatch == null) hashMatch = d;
             }
             if (hashMatch != null) return hashMatch;
+            if (entry.TargetRealPos != Vector3.zero)
+            {
+                GPButtonDockMooring nearMatch = FindDockNear(entry.TargetRealPos, sceneDocks);
+                if (nearMatch != null) return nearMatch;
+            }
 
             bool hasAnchor = TryGetRopeAnchorPos(rope, boat, out Vector3 anchorPos, out bool exactAnchor);
             float maxSearchDist = hasAnchor

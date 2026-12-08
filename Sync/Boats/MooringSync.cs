@@ -116,6 +116,9 @@ namespace SailwindCoop.Sync
             TickCarry(dt);
             RetryDockRequests();
             RetryHandoverMoorings();
+            TickInitialStarterMooring();
+            if (_heldKinematicForMooring || _pendingHandoverMoorings.Count > 0 || _pendingInitialMooringDeadline > 0f)
+                HoldKinematicWhileWaitingDock();
             FlushDueLengths();
             if (SessionGateway.DrivesRemoteBoat(_net, _boatId))
             {
@@ -391,6 +394,9 @@ namespace SailwindCoop.Sync
             if (_dockRequests.TryGetValue(index, out var waiting)) { if (!periodic) SendWaitingDock(waiting.Request, waiting.Actor); return; }
             var dock = DockFor(rope);
             bool moored = rope.IsMoored();
+            if (!moored && (_pendingHandoverMoorings.ContainsKey(index) ||
+                            (_pendingInitialMooringDeadline > 0f && Time.unscaledTime < _pendingInitialMooringDeadline)))
+                return;
             if (moored && dock == null && CoordSpace.Ready) dock = FindDockNear(CoordSpace.LocalToReal(rope.transform.position));
             bool available = !moored || (dock != null && CoordSpace.Ready);
             if (!available)
@@ -700,6 +706,9 @@ namespace SailwindCoop.Sync
             _remoteTargetLengthSq.Clear();
             ClearPendingThrows();
             ClearCarry(); _dockRequests.Clear(); _pendingHandoverMoorings.Clear(); _handoverRetryScratch.Clear();
+            _pendingInitialMooringDeadline = 0f;
+            _nextInitialMooringRetry = 0f;
+            ReleaseMooringKinematicHold();
         }
     }
 

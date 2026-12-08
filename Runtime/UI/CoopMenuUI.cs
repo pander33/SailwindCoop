@@ -131,6 +131,18 @@ namespace SailwindCoop.Runtime
         private bool[] _drawVoiceSpeaking = Array.Empty<bool>();
         private bool[] _drawVoiceMuted = Array.Empty<bool>();
         private float[] _drawVoicePeerVol = Array.Empty<float>();
+        private bool _viewWaitingSpawn;
+        private SpawnOptionsMsg _viewSpawnOptions;
+        private CrewRosterStateMsg _viewCrewRoster;
+        private BoatCrewOwnerDto[] _viewOwnedBoats = Array.Empty<BoatCrewOwnerDto>();
+        private bool[] _viewDedMemberSpeaking = Array.Empty<bool>();
+        private bool[] _viewDedMemberMuted = Array.Empty<bool>();
+        private float[] _viewDedMemberVol = Array.Empty<float>();
+        private bool[] _viewDedOnlineSpeaking = Array.Empty<bool>();
+        private bool[] _viewDedOnlineMuted = Array.Empty<bool>();
+        private float[] _viewDedOnlineVol = Array.Empty<float>();
+        private string _crewNameInput = "";
+        private bool _crewSharedWanted = true;
         private int _viewSaveSlot;
         private bool _viewAutoReconnect;
         private bool _viewConnIndicator;
@@ -497,6 +509,60 @@ namespace SailwindCoop.Runtime
             _viewDedicatedPlaying = dedicatedPlaying;
             _viewIsDedicated = dedicatedActive || dedicatedPlaying;
             _viewDedicatedFailed = _coop.Dedicated != null && _coop.Dedicated.State == DedicatedClientState.Failed;
+            _viewWaitingSpawn = _coop.Dedicated != null && _coop.Dedicated.State == DedicatedClientState.WaitingSpawnSelection;
+            _viewSpawnOptions = _viewWaitingSpawn ? _coop.Dedicated.PendingSpawnOptions : null;
+            _viewCrewRoster = _viewIsDedicated && _coop.Dedicated != null ? _coop.Dedicated.LatestCrewRoster : null;
+            if (_viewCrewRoster != null)
+            {
+                CrewMemberDto[] mems = _viewCrewRoster.Members ?? Array.Empty<CrewMemberDto>();
+                _viewDedMemberSpeaking = new bool[mems.Length];
+                _viewDedMemberMuted = new bool[mems.Length];
+                _viewDedMemberVol = new float[mems.Length];
+                for (int i = 0; i < mems.Length; i++)
+                {
+                    uint mNetId = mems[i] != null ? mems[i].OnlineNetId : 0u;
+                    bool isLocal = mNetId != 0u && _coop.Dedicated != null && mNetId == _coop.Dedicated.AssignedNetId;
+                    _viewDedMemberSpeaking[i] = voice != null && mNetId != 0u && (isLocal
+                        ? (voice.LocalTransmitting && !voice.MicTestActive)
+                        : voice.IsPeerSpeaking(mNetId));
+                    _viewDedMemberMuted[i] = voice != null && mNetId != 0u && !isLocal && voice.IsPeerMuted(mNetId);
+                    _viewDedMemberVol[i] = voice != null && mNetId != 0u && !isLocal ? voice.GetPeerVolume(mNetId) : 1f;
+                }
+
+                OnlinePlayerEntryDto[] online = _viewCrewRoster.OnlinePlayers ?? Array.Empty<OnlinePlayerEntryDto>();
+                _viewDedOnlineSpeaking = new bool[online.Length];
+                _viewDedOnlineMuted = new bool[online.Length];
+                _viewDedOnlineVol = new float[online.Length];
+                for (int i = 0; i < online.Length; i++)
+                {
+                    uint oNetId = online[i] != null ? online[i].NetId : 0u;
+                    bool isLocal = oNetId != 0u && _coop.Dedicated != null && oNetId == _coop.Dedicated.AssignedNetId;
+                    _viewDedOnlineSpeaking[i] = voice != null && oNetId != 0u && (isLocal
+                        ? (voice.LocalTransmitting && !voice.MicTestActive)
+                        : voice.IsPeerSpeaking(oNetId));
+                    _viewDedOnlineMuted[i] = voice != null && oNetId != 0u && !isLocal && voice.IsPeerMuted(oNetId);
+                    _viewDedOnlineVol[i] = voice != null && oNetId != 0u && !isLocal ? voice.GetPeerVolume(oNetId) : 1f;
+                }
+
+                var ownedList = new System.Collections.Generic.List<BoatCrewOwnerDto>();
+                BoatCrewOwnerDto[] allOwners = _viewCrewRoster.BoatOwners ?? Array.Empty<BoatCrewOwnerDto>();
+                for (int i = 0; i < allOwners.Length; i++)
+                {
+                    if (allOwners[i] != null && allOwners[i].OwnerCrewId == _viewCrewRoster.CrewId)
+                        ownedList.Add(allOwners[i]);
+                }
+                _viewOwnedBoats = ownedList.ToArray();
+            }
+            else
+            {
+                _viewDedMemberSpeaking = Array.Empty<bool>();
+                _viewDedMemberMuted = Array.Empty<bool>();
+                _viewDedMemberVol = Array.Empty<float>();
+                _viewDedOnlineSpeaking = Array.Empty<bool>();
+                _viewDedOnlineMuted = Array.Empty<bool>();
+                _viewDedOnlineVol = Array.Empty<float>();
+                _viewOwnedBoats = Array.Empty<BoatCrewOwnerDto>();
+            }
             _viewIsBubbleHosting = bubbleHosting;
             _viewBubbleHostPort = _coop.BubbleHostPort > 0 ? _coop.BubbleHostPort : Plugin.Cfg.Port.Value;
             _viewBubbleHostSummary = _coop.BubbleHostSummary ?? "";
@@ -1160,6 +1226,50 @@ namespace SailwindCoop.Runtime
 
         private void DrawSessionConnecting()
         {
+            if (_viewWaitingSpawn && _viewSpawnOptions != null)
+            {
+                GUILayout.Label("CHOOSE STARTING LOCATION", _caption);
+                GUILayout.Label(_viewSpawnOptions.CrewMode == 1
+                    ? "Mode: Single Server Crew (shared fleet & treasury)"
+                    : "Mode: Solo by Default (form or join teams anytime)", _muted);
+                GUILayout.Space(4f);
+                SpawnOptionDto[] opts = _viewSpawnOptions.Options ?? Array.Empty<SpawnOptionDto>();
+                for (int i = 0; i < opts.Length; i++)
+                {
+                    SpawnOptionDto opt = opts[i];
+                    if (opt == null) continue;
+                    GUILayout.BeginVertical(i % 2 == 0 ? _row : _rowAlt);
+                    GUILayout.BeginHorizontal();
+                    GUILayout.BeginVertical();
+                    string header = opt.Title + (!string.IsNullOrEmpty(opt.HullName) ? "  [" + opt.HullName + "]" : "");
+                    GUILayout.Label(header, _text);
+                    if (!string.IsNullOrEmpty(opt.Subtitle))
+                        GUILayout.Label(opt.Subtitle, _muted);
+                    if (opt.StarterAmount > 0)
+                        GUILayout.Label("Starter funds: " + opt.StarterAmount, _cellGood);
+                    GUILayout.EndVertical();
+                    GUILayout.FlexibleSpace();
+                    string btnText = opt.Kind == 1 ? "Join Vessel" : "Start Here";
+                    if (GUILayout.Button(btnText, _primaryButton, GUILayout.Width(104f), GUILayout.Height(30f)))
+                    {
+                        _coop.Dedicated?.SelectSpawnOption(opt);
+                        _status = "Selected spawn: " + opt.Title;
+                    }
+                    GUILayout.EndHorizontal();
+                    GUILayout.EndVertical();
+                    GUILayout.Space(2f);
+                }
+                GUILayout.Space(4f);
+                GUI.enabled = _viewCanCancelConnect;
+                if (GUILayout.Button("Cancel", _dangerButton, GUILayout.Width(Split(3)), GUILayout.Height(ButtonHeight)))
+                {
+                    _coop.DisconnectSession("menu");
+                    _status = "Connection cancelled";
+                }
+                GUI.enabled = true;
+                return;
+            }
+
             GUILayout.Label("SESSION", _caption);
             GUILayout.Label(_viewConnectingText, _text);
             GUILayout.Space(4f);

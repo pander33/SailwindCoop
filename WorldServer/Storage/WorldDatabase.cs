@@ -14,7 +14,9 @@ namespace SailwindCoop.WorldServer
     /// </summary>
     public sealed class WorldDatabase
     {
-        public const int CurrentSchemaVersion = 1;
+        public const int CurrentSchemaVersion = 2;
+        public const ushort FirstClonedBoatIndex = 1000;
+        public const ushort ClonedBoatIndexStride = 10;
 
         public string WorldId = "";
         public int SchemaVersion = CurrentSchemaVersion;
@@ -84,33 +86,20 @@ namespace SailwindCoop.WorldServer
             SeedPort(db, 2, new Vector3(42990.0f, 1.9f, -41921.0f), 80);
             SeedPort(db, 3, new Vector3(5211.5f, 1.9f, 42776.0f), 40);
 
-            ushort boatSceneIdx;
-            Vector3 boatPos;
-            Quaternion boatRot;
-            if (region == 1)
-            {
-                boatSceneIdx = 80;
-                boatPos = new Vector3(42994.3f, -0.9f, -41924.0f);
-                boatRot = new Quaternion(0f, 0.359f, 0f, -0.933f);
-                db.DefaultSpawnPos = new Vector3(42990.0f, 1.9f, -41921.0f);
-                db.DefaultSpawnRot = new Quaternion(0f, 0.359f, 0f, -0.933f);
-            }
-            else if (region == 2)
-            {
-                boatSceneIdx = 40;
-                boatPos = new Vector3(5215.7f, 0.0f, 42778.7f);
-                boatRot = new Quaternion(0f, 0.793f, 0f, -0.609f);
-                db.DefaultSpawnPos = new Vector3(5211.5f, 1.9f, 42776.0f);
-                db.DefaultSpawnRot = new Quaternion(0f, 0.793f, 0f, -0.609f);
-            }
-            else
-            {
-                boatSceneIdx = 10;
-                boatPos = new Vector3(-48888.1f, -0.6f, -45942.5f);
-                boatRot = new Quaternion(0.013f, -0.510f, 0.006f, -0.860f);
-                db.DefaultSpawnPos = new Vector3(-48892.3f, 1.9f, -45941.2f);
-                db.DefaultSpawnRot = new Quaternion(0f, 0.399f, 0f, -0.917f);
-            }
+            GetRegionStarterSpec(
+                region,
+                out ushort boatSceneIdx,
+                out Vector3 boatPos,
+                out Quaternion boatRot,
+                out Vector3 dockPos,
+                out Quaternion dockRot,
+                out _,
+                out _,
+                out _,
+                out _,
+                out _);
+            db.DefaultSpawnPos = dockPos;
+            db.DefaultSpawnRot = dockRot;
 
             var starterBoat = new VesselRecord
             {
@@ -120,6 +109,7 @@ namespace SailwindCoop.WorldServer
                 PrefabIndex = boatSceneIdx,
                 RealPos = boatPos,
                 Rot = boatRot,
+                NeedsInitialDockMooring = true,
                 SimState = VesselSimState.Parked,
             };
             db.Vessels[starterBoat.VesselId] = starterBoat;
@@ -127,6 +117,60 @@ namespace SailwindCoop.WorldServer
             db.NextBoatIndex = (ushort)(boatSceneIdx + 1);
             db.PersistSpawnSidecar();
             return db;
+        }
+
+        public static void GetRegionStarterSpec(
+            int region,
+            out ushort primaryBoatIndex,
+            out Vector3 boatPos,
+            out Quaternion boatRot,
+            out Vector3 dockPos,
+            out Quaternion dockRot,
+            out int[] starterCurrency,
+            out string sceneKey,
+            out string regionTitle,
+            out string portName,
+            out string hullName)
+        {
+            if (region == 1)
+            {
+                primaryBoatIndex = 80;
+                boatPos = new Vector3(42994.3f, -0.9f, -41924.0f);
+                boatRot = new Quaternion(0f, 0.359f, 0f, -0.933f);
+                dockPos = new Vector3(42990.0f, 1.9f, -41921.0f);
+                dockRot = new Quaternion(0f, 0.359f, 0f, -0.933f);
+                starterCurrency = new[] { 0, 1000, 0, 0 };
+                sceneKey = "Emerald";
+                regionTitle = "Emerald Archipelago";
+                portName = "Dragon Cliffs";
+                hullName = "Kakham";
+            }
+            else if (region == 2)
+            {
+                primaryBoatIndex = 40;
+                boatPos = new Vector3(5215.7f, 0.0f, 42778.7f);
+                boatRot = new Quaternion(0f, 0.793f, 0f, -0.609f);
+                dockPos = new Vector3(5211.5f, 1.9f, 42776.0f);
+                dockRot = new Quaternion(0f, 0.793f, 0f, -0.609f);
+                starterCurrency = new[] { 0, 0, 400, 0 };
+                sceneKey = "Aestrin";
+                regionTitle = "Aestrin";
+                portName = "Siren Song";
+                hullName = "Cog";
+            }
+            else
+            {
+                primaryBoatIndex = 10;
+                boatPos = new Vector3(-48888.1f, -0.6f, -45942.5f);
+                boatRot = new Quaternion(0.013f, -0.510f, 0.006f, -0.860f);
+                dockPos = new Vector3(-48892.3f, 1.9f, -45941.2f);
+                dockRot = new Quaternion(0f, 0.399f, 0f, -0.917f);
+                starterCurrency = new[] { 500, 0, 0, 0 };
+                sceneKey = "AlAnkh";
+                regionTitle = "Al'Ankh";
+                portName = "Neverdin";
+                hullName = "Dhow";
+            }
         }
 
         public void PersistSpawnSidecar()
@@ -217,9 +261,79 @@ namespace SailwindCoop.WorldServer
 
         public ushort AllocateBoatIndex()
         {
-            while (VesselByBoatIndex.ContainsKey(NextBoatIndex) || NextBoatIndex == 0 || NextBoatIndex == ushort.MaxValue)
+            while (VesselByBoatIndex.ContainsKey(NextBoatIndex) || NextBoatIndex == 0 || NextBoatIndex == ushort.MaxValue ||
+                   NextBoatIndex >= FirstClonedBoatIndex)
+            {
                 NextBoatIndex++;
+                if (NextBoatIndex >= FirstClonedBoatIndex || NextBoatIndex == 0)
+                    NextBoatIndex = 1;
+            }
             return NextBoatIndex++;
+        }
+
+        public ushort AllocateClonedBoatIndex()
+        {
+            ushort candidate = FirstClonedBoatIndex;
+            while (candidate <= 60000)
+            {
+                if (!VesselByBoatIndex.ContainsKey(candidate))
+                    return candidate;
+                candidate = (ushort)(candidate + ClonedBoatIndexStride);
+            }
+            return AllocateBoatIndex();
+        }
+
+        public Vector3 FindHarbourAnchoragePose(int region)
+        {
+            GetRegionStarterSpec(region, out _, out Vector3 boatPos, out _, out Vector3 dockPos, out _, out _, out _, out _, out _, out _);
+            float dx = boatPos.x - dockPos.x;
+            float dz = boatPos.z - dockPos.z;
+            float len = (float)Math.Sqrt(dx * dx + dz * dz);
+            Vector3 waterward = len > 0.01f ? new Vector3(dx / len, 0f, dz / len) : new Vector3(1f, 0f, 0f);
+            Vector3 alongPier = new Vector3(-waterward.z, 0f, waterward.x);
+            float[] colOffsets = new[] { 0f, 22f, -22f, 44f, -44f, 66f, -66f };
+
+            for (int row = 1; row <= 24; row++)
+            {
+                for (int c = 0; c < colOffsets.Length; c++)
+                {
+                    Vector3 candidate = boatPos + waterward * (24f * row) + alongPier * colOffsets[c];
+                    candidate.y = boatPos.y;
+                    bool clear = true;
+                    foreach (var v in Vessels.Values)
+                    {
+                        float vx = v.RealPos.x - candidate.x;
+                        float vz = v.RealPos.z - candidate.z;
+                        if (vx * vx + vz * vz < 18f * 18f)
+                        {
+                            clear = false;
+                            break;
+                        }
+                    }
+                    if (clear)
+                        return candidate;
+                }
+            }
+            return boatPos + waterward * 36f;
+        }
+
+        public CrewRecord GetOrCreateGlobalSingleCrew(string defaultName = "Server Crew")
+        {
+            foreach (var c in Crews.Values)
+            {
+                if (c.IsGlobalSingleCrew)
+                    return c;
+            }
+            var globalCrew = new CrewRecord
+            {
+                CrewId = Guid.NewGuid(),
+                Name = string.IsNullOrWhiteSpace(defaultName) ? "Server Crew" : defaultName.Trim(),
+                UseSharedTreasury = true,
+                IsExplicitTeam = true,
+                IsGlobalSingleCrew = true,
+            };
+            Crews[globalCrew.CrewId] = globalCrew;
+            return globalCrew;
         }
 
         public PlayerRecord GetOrCreatePlayer(Guid playerId, string name, string avatar, bool sharedTreasuryDefault = false)
@@ -245,18 +359,47 @@ namespace SailwindCoop.WorldServer
                     spawnPos = port.WorldPos;
             }
 
-            var crew = new CrewRecord
+            CrewRecord crew;
+            if (sharedTreasuryDefault)
             {
-                CrewId = Guid.NewGuid(),
-                Name = (name ?? "Sailor") + "'s Crew",
-                UseSharedTreasury = sharedTreasuryDefault,
-            };
-            crew.MemberPlayerIds.Add(playerId);
-            Crews[crew.CrewId] = crew;
+                crew = GetOrCreateGlobalSingleCrew();
+                if (crew.LeaderPlayerId == Guid.Empty)
+                    crew.LeaderPlayerId = playerId;
+                if (!crew.MemberPlayerIds.Contains(playerId))
+                    crew.MemberPlayerIds.Add(playerId);
+                foreach (var v in Vessels.Values)
+                {
+                    if (v.OwnerCrewId == Guid.Empty)
+                    {
+                        v.OwnerCrewId = crew.CrewId;
+                        if (!crew.OwnedVesselIds.Contains(v.VesselId))
+                            crew.OwnedVesselIds.Add(v.VesselId);
+                    }
+                }
+            }
+            else
+            {
+                crew = new CrewRecord
+                {
+                    CrewId = Guid.NewGuid(),
+                    Name = (name ?? "Sailor") + "'s Crew",
+                    LeaderPlayerId = playerId,
+                    UseSharedTreasury = false,
+                    IsExplicitTeam = false,
+                };
+                crew.MemberPlayerIds.Add(playerId);
+                Crews[crew.CrewId] = crew;
+            }
 
             int[] starterCurrency = StartRegion == 1 ? new[] { 0, 1000, 0, 0 }
                                   : StartRegion == 2 ? new[] { 0, 0, 400, 0 }
                                   : new[] { 500, 0, 0, 0 };
+            if (sharedTreasuryDefault && !crew.StarterGrantClaimed)
+            {
+                for (int i = 0; i < 4; i++)
+                    crew.Treasury[i] = starterCurrency[i];
+                crew.StarterGrantClaimed = true;
+            }
             string sceneKey = StartRegion == 1 ? "Emerald" : StartRegion == 2 ? "Aestrin" : "AlAnkh";
 
             var player = new PlayerRecord
@@ -264,9 +407,11 @@ namespace SailwindCoop.WorldServer
                 PlayerId = playerId,
                 Name = string.IsNullOrEmpty(name) ? "Sailor" : name,
                 Avatar = avatar ?? "",
-                Currencies = starterCurrency,
+                Currencies = sharedTreasuryDefault ? new int[4] : starterCurrency,
+                PersonalReserve = new int[4],
                 CurrentCurrency = Math.Max(0, Math.Min(2, StartRegion)),
                 CrewId = crew.CrewId,
+                HasCompletedInitialSpawn = false,
                 SupportKind = SupportAnchorKind.Shore,
                 SupportSceneKey = sceneKey,
                 SupportPos = spawnPos,
@@ -366,6 +511,17 @@ namespace SailwindCoop.WorldServer
                     SupportPos = fullWorldExport ? DefaultSpawnPos : Vector3.zero,
                     SupportRot = fullWorldExport ? DefaultSpawnRot : Quaternion.identity,
                 };
+            if (playerId != Guid.Empty &&
+                !fullWorldExport &&
+                pr != null &&
+                Crews.TryGetValue(pr.CrewId, out CrewRecord crew) &&
+                crew != null &&
+                crew.UseSharedTreasury &&
+                (crew.IsGlobalSingleCrew || crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1))
+            {
+                player = pr.Clone();
+                player.Currencies = (int[])(crew.Treasury ?? new int[4]).Clone();
+            }
             Vector3 spawnPos = player.SupportPos;
             if (player.SupportKind == SupportAnchorKind.Vessel && Vessels.TryGetValue(player.SupportVesselId, out var sv))
                 spawnPos = sv.RealPos;
@@ -478,7 +634,7 @@ namespace SailwindCoop.WorldServer
             using (var ms = new MemoryStream(8192))
             using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
             {
-                bw.Write(0x57535431u); // "WST1"
+                bw.Write(0x57535432u); // "WST2"
                 bw.Write(SchemaVersion);
                 bw.Write(WorldId ?? "");
                 bw.Write(ServerTick);
@@ -496,7 +652,7 @@ namespace SailwindCoop.WorldServer
                     return cmp != 0 ? cmp : a.VesselId.CompareTo(b.VesselId);
                 });
                 bw.Write(vessels.Count);
-                for (int i = 0; i < vessels.Count; i++) WriteVessel(bw, vessels[i]);
+                for (int i = 0; i < vessels.Count; i++) WriteVessel(bw, vessels[i], 2);
 
                 var items = new List<ItemRecord>(Items.Values);
                 items.Sort((a, b) => a.ItemId.CompareTo(b.ItemId));
@@ -524,7 +680,10 @@ namespace SailwindCoop.WorldServer
             using (var br = new BinaryReader(ms, Encoding.UTF8, true))
             {
                 uint magic = br.ReadUInt32();
-                if (magic != 0x57535431u) throw new InvalidDataException("Invalid world-state.bin magic.");
+                int formatVersion;
+                if (magic == 0x57535431u) formatVersion = 1;
+                else if (magic == 0x57535432u) formatVersion = 2;
+                else throw new InvalidDataException("Invalid world-state.bin magic.");
                 SchemaVersion = br.ReadInt32();
                 WorldId = br.ReadString();
                 ServerTick = br.ReadInt64();
@@ -540,7 +699,7 @@ namespace SailwindCoop.WorldServer
                 int vCount = ReadCheckedCount(br, 65536, 64);
                 for (int i = 0; i < vCount; i++)
                 {
-                    var v = ReadVessel(br);
+                    var v = ReadVessel(br, formatVersion);
                     Vessels[v.VesselId] = v;
                     VesselByBoatIndex[v.BoatIndex] = v.VesselId;
                 }
@@ -562,6 +721,7 @@ namespace SailwindCoop.WorldServer
                     Sidecars[key] = blob;
                 }
                 RestoreSpawnSidecar();
+                if (SchemaVersion < CurrentSchemaVersion) SchemaVersion = CurrentSchemaVersion;
             }
         }
 
@@ -570,11 +730,11 @@ namespace SailwindCoop.WorldServer
             using (var ms = new MemoryStream(4096))
             using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
             {
-                bw.Write(0x50524F31u); // "PRO1"
+                bw.Write(0x50524F32u); // "PRO2"
                 var players = new List<PlayerRecord>(Players.Values);
                 players.Sort((a, b) => a.PlayerId.CompareTo(b.PlayerId));
                 bw.Write(players.Count);
-                for (int i = 0; i < players.Count; i++) WritePlayer(bw, players[i]);
+                for (int i = 0; i < players.Count; i++) WritePlayer(bw, players[i], 2);
 
                 var crews = new List<CrewRecord>(Crews.Values);
                 crews.Sort((a, b) => a.CrewId.CompareTo(b.CrewId));
@@ -592,6 +752,15 @@ namespace SailwindCoop.WorldServer
                     for (int n = 0; n < c.OwnedVesselIds.Count; n++) WriteGuid(bw, c.OwnedVesselIds[n]);
                     bw.Write(c.ActiveContracts.Count);
                     for (int n = 0; n < c.ActiveContracts.Count; n++) WriteGuid(bw, c.ActiveContracts[n]);
+                    // PRO2 crew extensions
+                    WriteGuid(bw, c.LeaderPlayerId);
+                    bw.Write(c.IsExplicitTeam);
+                    bw.Write(c.IsGlobalSingleCrew);
+                    bw.Write(c.StarterGrantClaimed);
+                    List<MissionEntry> savedMissions = c.SavedMissions ?? new List<MissionEntry>();
+                    bw.Write(savedMissions.Count);
+                    for (int n = 0; n < savedMissions.Count; n++)
+                        WriteSavedMission(bw, savedMissions[n]);
                 }
 
                 var contracts = new List<ContractRecord>(Contracts.Values);
@@ -645,14 +814,19 @@ namespace SailwindCoop.WorldServer
             using (var ms = new MemoryStream(data, false))
             using (var br = new BinaryReader(ms, Encoding.UTF8, true))
             {
-                if (br.ReadUInt32() != 0x50524F31u)
-                    throw new InvalidDataException("Invalid profiles.bin magic.");
+                uint magic = br.ReadUInt32();
+                int formatVersion;
+                if (magic == 0x50524F31u) formatVersion = 1;
+                else if (magic == 0x50524F32u) formatVersion = 2;
+                else throw new InvalidDataException("Invalid profiles.bin magic.");
 
                 Players.Clear();
                 int pCount = ReadCheckedCount(br, 100000, 64);
                 for (int i = 0; i < pCount; i++)
                 {
-                    var p = ReadPlayer(br);
+                    var p = ReadPlayer(br, formatVersion);
+                    if (formatVersion == 1)
+                        p.HasCompletedInitialSpawn = true;
                     p.IsOnline = false;
                     p.CurrentNetId = 0;
                     p.CurrentBubbleId = 0;
@@ -676,6 +850,20 @@ namespace SailwindCoop.WorldServer
                     for (int n = 0; n < vLen; n++) c.OwnedVesselIds.Add(ReadGuid(br));
                     int kLen = ReadCheckedCount(br, 10000, 16);
                     for (int n = 0; n < kLen; n++) c.ActiveContracts.Add(ReadGuid(br));
+                    if (formatVersion >= 2)
+                    {
+                        c.LeaderPlayerId = ReadGuid(br);
+                        c.IsExplicitTeam = br.ReadBoolean();
+                        c.IsGlobalSingleCrew = br.ReadBoolean();
+                        c.StarterGrantClaimed = br.ReadBoolean();
+                        int smLen = ReadCheckedCount(br, 32, 32);
+                        for (int n = 0; n < smLen; n++) c.SavedMissions.Add(ReadSavedMission(br));
+                    }
+                    else
+                    {
+                        c.LeaderPlayerId = c.MemberPlayerIds.Count > 0 ? c.MemberPlayerIds[0] : Guid.Empty;
+                        c.IsExplicitTeam = c.MemberPlayerIds.Count > 1 || c.UseSharedTreasury;
+                    }
                     Crews[c.CrewId] = c;
                 }
 
@@ -889,7 +1077,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        internal static void WriteVessel(BinaryWriter bw, VesselRecord v)
+        internal static void WriteVessel(BinaryWriter bw, VesselRecord v, int version = CurrentSchemaVersion)
         {
             WriteGuid(bw, v.VesselId);
             bw.Write(v.BoatIndex);
@@ -924,6 +1112,8 @@ namespace SailwindCoop.WorldServer
                 bw.Write(m.TargetCleatIndex);
                 bw.Write(m.SpringLength);
                 bw.Write(m.IsActive);
+                if (version >= 2)
+                    WriteVec3(bw, m.TargetRealPos);
             }
 
             bw.Write(v.HullDamage);
@@ -941,9 +1131,14 @@ namespace SailwindCoop.WorldServer
             WriteGuid(bw, v.ActiveYardVisitId);
             bw.Write(v.LastCheckpointTick);
             bw.Write(v.ParkedAtUtcMs);
+            if (version >= 2)
+            {
+                bw.Write(v.NeedsInitialDockMooring);
+                WriteGuid(bw, v.OriginalOwnerPlayerId);
+            }
         }
 
-        internal static VesselRecord ReadVessel(BinaryReader br)
+        internal static VesselRecord ReadVessel(BinaryReader br, int version = CurrentSchemaVersion)
         {
             var v = new VesselRecord
             {
@@ -969,10 +1164,10 @@ namespace SailwindCoop.WorldServer
             v.AnchorHeld = br.ReadBoolean();
             v.AnchorLength = br.ReadSingle();
 
-            int mCount = ReadCheckedCount(br, 256, 12);
+            int mCount = ReadCheckedCount(br, 256, version >= 2 ? 24 : 12);
             for (int i = 0; i < mCount; i++)
             {
-                v.Moorings.Add(new MooringLinkDto
+                var m = new MooringLinkDto
                 {
                     MooringIndex = br.ReadByte(),
                     IsVesselTarget = br.ReadBoolean(),
@@ -981,7 +1176,10 @@ namespace SailwindCoop.WorldServer
                     TargetCleatIndex = br.ReadInt32(),
                     SpringLength = br.ReadSingle(),
                     IsActive = br.ReadBoolean(),
-                });
+                };
+                if (version >= 2)
+                    m.TargetRealPos = ReadVec3(br);
+                v.Moorings.Add(m);
             }
 
             v.HullDamage = br.ReadSingle();
@@ -999,6 +1197,11 @@ namespace SailwindCoop.WorldServer
             v.ActiveYardVisitId = ReadGuid(br);
             v.LastCheckpointTick = br.ReadInt64();
             v.ParkedAtUtcMs = br.ReadInt64();
+            if (version >= 2)
+            {
+                v.NeedsInitialDockMooring = br.ReadBoolean();
+                v.OriginalOwnerPlayerId = ReadGuid(br);
+            }
             return v;
         }
 
@@ -1060,7 +1263,7 @@ namespace SailwindCoop.WorldServer
             return item;
         }
 
-        internal static void WritePlayer(BinaryWriter bw, PlayerRecord p)
+        internal static void WritePlayer(BinaryWriter bw, PlayerRecord p, int version = CurrentSchemaVersion)
         {
             WriteGuid(bw, p.PlayerId);
             bw.Write(p.Name ?? "");
@@ -1083,9 +1286,16 @@ namespace SailwindCoop.WorldServer
             bw.Write(p.SupportSceneKey ?? "");
             WriteVec3(bw, p.SupportPos);
             WriteQuat(bw, p.SupportRot);
+            if (version >= 2)
+            {
+                bw.Write(p.HasCompletedInitialSpawn);
+                int[] res = p.PersonalReserve ?? new int[4];
+                for (int i = 0; i < 4; i++)
+                    bw.Write(i < res.Length ? res[i] : 0);
+            }
         }
 
-        internal static PlayerRecord ReadPlayer(BinaryReader br)
+        internal static PlayerRecord ReadPlayer(BinaryReader br, int version = CurrentSchemaVersion)
         {
             var p = new PlayerRecord
             {
@@ -1111,7 +1321,57 @@ namespace SailwindCoop.WorldServer
             p.SupportSceneKey = br.ReadString();
             p.SupportPos = ReadVec3(br);
             p.SupportRot = ReadQuat(br);
+            if (version >= 2)
+            {
+                p.HasCompletedInitialSpawn = br.ReadBoolean();
+                for (int i = 0; i < 4; i++) p.PersonalReserve[i] = br.ReadInt32();
+            }
             return p;
+        }
+
+        internal static void WriteSavedMission(BinaryWriter bw, MissionEntry m)
+        {
+            bw.Write(m.MissionIndex);
+            bw.Write(m.OriginPort);
+            bw.Write(m.DestinationPort);
+            bw.Write(m.GoodPrefabIndex);
+            bw.Write(m.GoodCount);
+            bw.Write(m.TotalPrice);
+            bw.Write(m.InsuranceLevel);
+            bw.Write(m.Distance);
+            bw.Write(m.DeliveredGoods);
+            bw.Write(m.DueDay);
+            bw.Write(m.ModModifiers);
+            bw.Write(m.ModFlags);
+            bw.Write(m.ModOffered);
+            bw.Write(m.PostalKind);
+            bw.Write(m.PostalTab);
+            bw.Write(m.PostalLetterId ?? "");
+        }
+
+        internal static MissionEntry ReadSavedMission(BinaryReader br)
+        {
+            var entry = new MissionEntry
+            {
+                MissionIndex = br.ReadByte(),
+                OriginPort = br.ReadInt32(),
+                DestinationPort = br.ReadInt32(),
+                GoodPrefabIndex = br.ReadInt32(),
+                GoodCount = br.ReadInt32(),
+                TotalPrice = br.ReadInt32(),
+                InsuranceLevel = br.ReadSingle(),
+                Distance = br.ReadSingle(),
+                DeliveredGoods = br.ReadInt32(),
+                DueDay = br.ReadInt32(),
+                ModModifiers = br.ReadInt32(),
+                ModFlags = br.ReadByte(),
+                ModOffered = br.ReadInt32(),
+                PostalKind = br.ReadByte(),
+                PostalTab = br.ReadByte(),
+            };
+            string postalId = br.ReadString();
+            entry.PostalLetterId = string.IsNullOrEmpty(postalId) ? null : postalId;
+            return entry;
         }
 
         private static int ReadCheckedCount(BinaryReader br, int maxCount, int minBytesPerItem)

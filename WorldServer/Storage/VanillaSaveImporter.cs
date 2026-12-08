@@ -292,6 +292,57 @@ namespace SailwindCoop.WorldServer
                     boatByScene[obj.SceneIndex] = vessel.VesselId;
             }
 
+            // Pass 2: extract moored dock ropes and lowered anchors belonging to imported vessels.
+            for (int i = 0; i < parsed.Objects.Count; i++)
+            {
+                ParsedSaveObject obj = parsed.Objects[i];
+                if (obj.SceneIndex <= 0 || obj.HasCustomization || !obj.ExtraSetting) continue;
+
+                VesselRecord ownerVessel = null;
+                int offset = -1;
+                foreach (var kv in boatByScene)
+                {
+                    int candidateOffset = obj.SceneIndex - kv.Key - 1;
+                    if (candidateOffset >= 0 && candidateOffset < 10 &&
+                        db.Vessels.TryGetValue(kv.Value, out VesselRecord candidate))
+                    {
+                        float distSq = (obj.Position - candidate.RealPos).sqrMagnitude;
+                        if (distSq <= 120f * 120f)
+                        {
+                            ownerVessel = candidate;
+                            offset = candidateOffset;
+                            break;
+                        }
+                    }
+                }
+                if (ownerVessel == null) continue;
+
+                // Lowered Anchor record stores rope length fraction (0..1) in extraValue.
+                if (obj.ExtraValue > 0.001f && obj.ExtraValue <= 1.05f && !ownerVessel.AnchorSet)
+                {
+                    ownerVessel.AnchorSet = true;
+                    ownerVessel.AnchorLength = obj.ExtraValue;
+                    continue;
+                }
+
+                // Moored PickupableBoatMooringRope sits at extraSetting == true with extraValue == 0 and real bollard world position.
+                if (offset < 8 && Math.Abs(obj.ExtraValue) <= 0.001f)
+                {
+                    float dist = Vector3.Distance(ownerVessel.RealPos, obj.Position);
+                    ownerVessel.Moorings.Add(new MooringLinkDto
+                    {
+                        MooringIndex = (byte)offset,
+                        IsVesselTarget = false,
+                        TargetDockId = 0,
+                        TargetBoatIndex = 0,
+                        TargetCleatIndex = 0,
+                        SpringLength = Math.Max(1.5f, dist * 1.05f),
+                        IsActive = true,
+                        TargetRealPos = obj.Position,
+                    });
+                }
+            }
+
             // If no player pose was found in sceneIndex 0, spawn near the first owned boat.
             if (!parsed.HasPlayerPose)
             {

@@ -66,6 +66,24 @@ namespace SailwindCoop.Sync
                 catch (Exception e) { Report(e); }
                 return false;
             }
+            try
+            {
+                var clicked = ClickedButtonRef != null ? ClickedButtonRef(__instance) : ClickedButton?.GetValue(__instance) as GoPointerButton;
+                var sticky = StickyClickedButtonRef != null ? StickyClickedButtonRef(__instance) : StickyClickedButton?.GetValue(__instance) as GoPointerButton;
+                if ((clicked is GPButtonRopeWinch || clicked is GPButtonSteeringWheel) &&
+                    !DedicatedBoatAccess.CanUseBoat(clicked))
+                {
+                    ReleaseClick(__instance);
+                    return false;
+                }
+                if ((sticky is GPButtonRopeWinch || sticky is GPButtonSteeringWheel) &&
+                    !DedicatedBoatAccess.CanUseBoat(sticky))
+                {
+                    ReleaseClick(__instance);
+                    return false;
+                }
+            }
+            catch (Exception e) { Report(e); }
             bool consumed = false;
             try { consumed = CoopBehaviour.Instance?.Dice?.Input.Handle(__instance) == true; }
             catch (Exception e) { Report(e); }
@@ -127,11 +145,13 @@ namespace SailwindCoop.Sync
         }
 
         private struct LengthState { internal bool Captured; internal float Before; }
-        private static void PreLength(GPButtonRopeWinch __instance, out LengthState __state)
+        private static bool PreLength(GPButtonRopeWinch __instance, out LengthState __state)
         {
             __state = default(LengthState);
             try
             {
+                if (__instance != null && !InteractionContext.Suppressed && !DedicatedBoatAccess.CanUseBoat(__instance))
+                    return false;
                 if (__instance != null && __instance.rope != null)
                 {
                     __state.Before = __instance.rope.currentLength;
@@ -139,6 +159,7 @@ namespace SailwindCoop.Sync
                 }
             }
             catch (Exception e) { Report(e); }
+            return true;
         }
         private static void PostLength(GPButtonRopeWinch __instance, LengthState __state)
         {
@@ -182,12 +203,18 @@ namespace SailwindCoop.Sync
                 view.HasRest = true;
             }
         }
-        private static void PreLock(GPButtonSteeringWheel __instance, out WheelState __state)
+        private static bool PreLock(GPButtonSteeringWheel __instance, out WheelState __state)
         {
             var state = new WheelState();
+            if (__instance != null && !InteractionContext.Suppressed && !DedicatedBoatAccess.CanUseBoat(__instance))
+            {
+                __state = state;
+                return false;
+            }
             PatchGuard.Run(() => { if (__instance != null && !InteractionContext.Suppressed)
                 { state.Locked = ControlsSync.Locked(__instance); state.Captured = true; } }, Report);
             __state = state;
+            return true;
         }
         private static void PostLock(GPButtonSteeringWheel __instance, WheelState __state)
             => PatchGuard.Run(() => { if (__state.Captured && __instance != null && !InteractionContext.Suppressed &&
@@ -200,6 +227,9 @@ namespace SailwindCoop.Sync
                 var coop = CoopBehaviour.Instance;
                 if (coop?.HostPause?.Frozen == true ||
                     (coop?.Knockdown?.Down == true && __instance != null && ControlsSync.WheelHeld(__instance)))
+                    return false;
+                if (__instance != null && !InteractionContext.Suppressed && ControlsSync.WheelHeld(__instance) &&
+                    !DedicatedBoatAccess.CanUseBoat(__instance, notify: false))
                     return false;
                 if (__instance != null && !InteractionContext.Suppressed)
                 {

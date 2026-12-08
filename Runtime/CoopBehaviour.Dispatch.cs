@@ -332,6 +332,9 @@ namespace SailwindCoop.Runtime
                 case MsgType.MissionReward:
                     Missions.OnMissionReward((MissionRewardMsg)msg, fromPeer);
                     break;
+                case MsgType.CrewMissionState:
+                    Missions.OnCrewMissionState((CrewMissionStateMsg)msg);
+                    break;
                 case MsgType.MoneyTransfer:
                     Wallet.OnMoneyTransfer((MoneyTransferMsg)msg, fromPeer);
                     break;

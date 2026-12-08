@@ -363,6 +363,173 @@ namespace ProtocolSmoke
                 new RadioRequestMsg { Kind = RadioRequestKind.Knob, DeviceId = 42, Code = 2, Level = 0.75f },
                 new RadioRequestMsg { Kind = RadioRequestKind.Stack, DeviceId = 10, OtherDeviceId = 11 },
                 new RadioRequestMsg { Kind = RadioRequestKind.Unstack, DeviceId = 10 },
+                new HelloExtMsg
+                {
+                    ProtocolVersion = Protocol.Version,
+                    RequestedMode = 1,
+                    WorldId = "spawn-world",
+                    PlayerName = "Navigator",
+                    Avatar = "npc:sailor",
+                    IdentityPubKey = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray(),
+                    AuthSignature = Enumerable.Range(1, 64).Select(i => (byte)i).ToArray(),
+                    CachedTemplateSha256 = new string('a', 64),
+                    Capabilities = new[] { new ModCapabilityEntry { Guid = "com.sailwind.coop", Version = "1.0.0", FeatureFlags = 1UL } },
+                    GameBuild = "0.41",
+                    ClientModApis = Array.Empty<ModRegistrationRecord>(),
+                    SupportsInteractiveSpawn = true,
+                },
+                new BubblePrewarmMsg
+                {
+                    TargetLeaderNetId = 2u,
+                    LeaderOriginStepsX = 1,
+                    LeaderOriginStepsZ = -2,
+                    IncomingVessels = new[]
+                    {
+                        new VesselManifestDto
+                        {
+                            VesselId = Guid.NewGuid(),
+                            BoatIndex = 1000,
+                            Generation = 4u,
+                            PrefabIndex = 10,
+                            RealPos = new UnityEngine.Vector3(120f, 0f, -45f),
+                            Rot = new UnityEngine.Quaternion(0f, 0.5f, 0f, 0.8660254f),
+                            PartLayout = new[] { 1, 2 },
+                            HullColors = new[] { 3 },
+                            DeckItems = Array.Empty<ItemManifestDto>(),
+                            RopeLengths = new[] { 0.25f, 0.75f },
+                            RudderInput = -0.2f,
+                            WheelLocked = true,
+                            Anchor = new AnchorSnapshotDto { Set = true, Held = true, CurrentLength = 8.5f },
+                            Damage = new BoatDamageDto { WaterLevel = 0.05f, HullDamage = 0.02f, Oakum = 0.9f },
+                            Moorings = new[]
+                            {
+                                new MooringLinkDto
+                                {
+                                    MooringIndex = 1,
+                                    IsVesselTarget = false,
+                                    TargetDockId = 42,
+                                    TargetBoatIndex = 0,
+                                    TargetCleatIndex = 2,
+                                    SpringLength = 3.5f,
+                                    IsActive = true,
+                                    TargetRealPos = new UnityEngine.Vector3(124f, 1.5f, -40f),
+                                }
+                            },
+                            NeedsInitialDockMooring = true,
+                            OwnerCrewId = Guid.NewGuid(),
+                        }
+                    },
+                    Cycle = new WaveCycleDto { ServerTick = 500, CurrentTime = 12.5f, DistanceToLand = 40f, WindWeight = 0.6f, WindDir = new UnityEngine.Vector3(1f, 0f, 0f) },
+                    PhasesWindAndInertia = new[] { 0.1f, 0.2f },
+                },
+                new SpawnOptionsMsg
+                {
+                    CrewMode = 0,
+                    DefaultRegion = 1,
+                    Options = new[]
+                    {
+                        new SpawnOptionDto
+                        {
+                            OptionId = 0,
+                            Kind = 0,
+                            Region = 0,
+                            VesselId = Guid.Empty,
+                            BoatIndex = 10,
+                            Title = "Al'Ankh",
+                            Subtitle = "Dhow Starter",
+                            HullName = "Dhow",
+                            StarterAmount = 500,
+                            CurrencyRegion = 0,
+                        },
+                        new SpawnOptionDto
+                        {
+                            OptionId = 1,
+                            Kind = 1,
+                            Region = 1,
+                            VesselId = Guid.NewGuid(),
+                            BoatIndex = 40,
+                            Title = "Crew Kakam",
+                            Subtitle = "Join Crew Vessel",
+                            HullName = "Kakam",
+                            StarterAmount = 1200,
+                            CurrencyRegion = 1,
+                        },
+                    },
+                },
+                new SpawnSelectMsg { OptionId = 1, Kind = 0, Region = 2, VesselId = Guid.NewGuid() },
+                new CrewRosterStateMsg
+                {
+                    CrewMode = 0,
+                    AllowCrewVesselTeleport = true,
+                    LockVesselsToCrew = true,
+                    LocalPlayerId = Guid.NewGuid(),
+                    CrewId = Guid.NewGuid(),
+                    CrewName = "Windrunners",
+                    LeaderPlayerId = Guid.NewGuid(),
+                    IsSoloCrew = false,
+                    UseSharedTreasury = true,
+                    Treasury = new[] { 100, 200, 300, 400 },
+                    PersonalCurrencies = new[] { 10, 20, 30, 40 },
+                    PersonalReserve = new[] { 50, 60, 70, 80 },
+                    Members = new[]
+                    {
+                        new CrewMemberDto { PlayerId = Guid.NewGuid(), Name = "Captain", OnlineNetId = 2u, Online = true, IsLeader = true, AboardBoatIndex = 10 },
+                    },
+                    CrewBoatIndices = new ushort[] { 10, 1000 },
+                    BoatOwners = new[]
+                    {
+                        new BoatCrewOwnerDto { BoatIndex = 1000, VesselId = Guid.NewGuid(), PrefabIndex = 10, OwnerCrewId = Guid.NewGuid(), OwnerName = "Windrunners" },
+                    },
+                    OnlinePlayers = new[]
+                    {
+                        new OnlinePlayerEntryDto { PlayerId = Guid.NewGuid(), NetId = 2u, Name = "Captain", CrewId = Guid.NewGuid(), CrewName = "Windrunners", IsSolo = false },
+                    },
+                    PendingInvites = new[]
+                    {
+                        new CrewInviteDto { InviteId = 9u, FromPlayerId = Guid.NewGuid(), FromPlayerName = "Bosun", CrewId = Guid.NewGuid(), CrewName = "Sea Wolves", UseSharedTreasury = true },
+                    },
+                },
+                new CrewActionRequestMsg
+                {
+                    Action = CrewActionKind.DepositToTreasury,
+                    TargetPlayerId = Guid.NewGuid(),
+                    TargetVesselId = Guid.NewGuid(),
+                    InviteId = 9u,
+                    TextArg = "Windrunners",
+                    BoolArg = true,
+                    CurrencyRegion = 2,
+                    Amount = 250,
+                },
+                new CrewMissionRequestMsg
+                {
+                    Op = CrewMissionOp.DeliverCargo,
+                    Missions = new[]
+                    {
+                        new MissionEntry { MissionIndex = 1, OriginPort = 4, DestinationPort = 7, GoodPrefabIndex = 210, GoodCount = 12, TotalPrice = 900, InsuranceLevel = 0.25f, Distance = 110f, DeliveredGoods = 4, DueDay = 15, PostalLetterId = "p1" },
+                    },
+                    Slot = 1,
+                    DeliveredIncrement = 4,
+                    RewardAmount = 900,
+                    CurrencyRegion = 1,
+                    RepRegion = 1,
+                    RepAmount = 120,
+                    MissionCompleted = true,
+                },
+                new CrewMissionStateMsg
+                {
+                    CrewId = Guid.NewGuid(),
+                    Revision = 7u,
+                    Missions = new[]
+                    {
+                        new MissionEntry { MissionIndex = 2, OriginPort = 1, DestinationPort = 9, GoodPrefabIndex = 133, GoodCount = 6, TotalPrice = 420, Distance = 65f, DueDay = 20 },
+                    },
+                    HasRewardNotice = true,
+                    RewardAmount = 420,
+                    CurrencyRegion = 0,
+                    RepRegion = 0,
+                    RepAmount = 60,
+                    MissionCompleted = true,
+                },
                 new RadioAudioMsg
                 {
                     RadioId = 15,
@@ -1409,8 +1576,8 @@ namespace ProtocolSmoke
         private static void TestSaveSnapshotFastResumeSentinel(List<string> failures)
         {
             ushort protocolVersion = Convert.ToUInt16(typeof(Protocol).GetField("Version").GetRawConstantValue());
-            if (protocolVersion != 134)
-                failures.Add("Protocol.Version changed from 134 to " + protocolVersion);
+            if (protocolVersion != 135)
+                failures.Add("Protocol.Version changed from 135 to " + protocolVersion);
 
             var fastResume = new SaveSnapshotBeginMsg
             {
@@ -1733,7 +1900,8 @@ namespace ProtocolSmoke
                   a is ModCapabilityEntry || a is ItemManifestDto || a is VesselManifestDto || a is WaveCycleDto ||
                   a is AnchorSnapshotDto || a is MooringLinkDto || a is BoatDamageDto || a is DeckItemPoseDto ||
                   a is VesselCheckpointDto || a is SettledItemPoseDto || a is MarketGoodsDto || a is CurrencyRatesDto || a is ActiveEventsDto ||
-                  a is ModRegistrationRecord || a is NegotiatedModApiEntry || a is ModStateWriteOp || a is ModStateDeltaEntry))
+                  a is ModRegistrationRecord || a is NegotiatedModApiEntry || a is ModStateWriteOp || a is ModStateDeltaEntry ||
+                  a is SpawnOptionDto || a is CrewMemberDto || a is BoatCrewOwnerDto || a is OnlinePlayerEntryDto || a is CrewInviteDto || a is MissionEntry))
                 return a.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance).All(f => Equal(f.GetValue(a), f.GetValue(b)));
             return object.Equals(a, b);
         }

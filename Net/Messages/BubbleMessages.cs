@@ -136,6 +136,7 @@ namespace SailwindCoop.Net
         public ModCapabilityEntry[] Capabilities = Array.Empty<ModCapabilityEntry>();
         public string GameBuild = "";
         public ModRegistrationRecord[] ClientModApis = Array.Empty<ModRegistrationRecord>();
+        public bool SupportsInteractiveSpawn;
 
         public MsgType Type => MsgType.HelloExt;
 
@@ -163,6 +164,7 @@ namespace SailwindCoop.Net
             w.Put((ushort)modApis.Length);
             for (int i = 0; i < modApis.Length; i++)
                 (modApis[i] ?? new ModRegistrationRecord()).Write(w);
+            w.Put(SupportsInteractiveSpawn);
         }
 
         public void Deserialize(NetDataReader r)
@@ -185,6 +187,7 @@ namespace SailwindCoop.Net
             ClientModApis = modApiCount == 0 ? Array.Empty<ModRegistrationRecord>() : new ModRegistrationRecord[modApiCount];
             for (int i = 0; i < modApiCount; i++)
                 ClientModApis[i] = ModRegistrationRecord.Read(r);
+            SupportsInteractiveSpawn = r.GetBool();
         }
     }
 
@@ -662,6 +665,8 @@ namespace SailwindCoop.Net
         public const int MaxParts = 256;
         public const int MaxColors = 32;
         public const int MaxItems = 2048;
+        public const int MaxRopes = 256;
+        public const int MaxMoorings = 32;
 
         public Guid VesselId;
         public ushort BoatIndex;
@@ -672,6 +677,14 @@ namespace SailwindCoop.Net
         public int[] PartLayout = Array.Empty<int>();
         public int[] HullColors = Array.Empty<int>();
         public ItemManifestDto[] DeckItems = Array.Empty<ItemManifestDto>();
+        public float[] RopeLengths = Array.Empty<float>();
+        public float RudderInput;
+        public bool WheelLocked;
+        public AnchorSnapshotDto Anchor = new AnchorSnapshotDto();
+        public BoatDamageDto Damage = new BoatDamageDto();
+        public MooringLinkDto[] Moorings = Array.Empty<MooringLinkDto>();
+        public bool NeedsInitialDockMooring;
+        public Guid OwnerCrewId;
 
         internal void Write(NetDataWriter w)
         {
@@ -685,7 +698,10 @@ namespace SailwindCoop.Net
             int[] parts = PartLayout ?? Array.Empty<int>();
             int[] colors = HullColors ?? Array.Empty<int>();
             ItemManifestDto[] items = DeckItems ?? Array.Empty<ItemManifestDto>();
-            if (parts.Length > MaxParts || colors.Length > MaxColors || items.Length > MaxItems)
+            float[] ropes = RopeLengths ?? Array.Empty<float>();
+            MooringLinkDto[] moorings = Moorings ?? Array.Empty<MooringLinkDto>();
+            if (parts.Length > MaxParts || colors.Length > MaxColors || items.Length > MaxItems ||
+                ropes.Length > MaxRopes || moorings.Length > MaxMoorings)
                 throw new InvalidDataException("VesselManifest array exceeds limit");
 
             w.Put((ushort)parts.Length);
@@ -694,6 +710,16 @@ namespace SailwindCoop.Net
             for (int i = 0; i < colors.Length; i++) w.Put(colors[i]);
             w.Put((ushort)items.Length);
             for (int i = 0; i < items.Length; i++) (items[i] ?? new ItemManifestDto()).Write(w);
+            w.Put((ushort)ropes.Length);
+            for (int i = 0; i < ropes.Length; i++) w.Put(ropes[i]);
+            w.Put(RudderInput);
+            w.Put(WheelLocked);
+            (Anchor ?? new AnchorSnapshotDto()).Write(w);
+            (Damage ?? new BoatDamageDto()).Write(w);
+            w.Put((ushort)moorings.Length);
+            for (int i = 0; i < moorings.Length; i++) (moorings[i] ?? new MooringLinkDto()).Write(w);
+            w.Put(NeedsInitialDockMooring);
+            BubbleWire.PutGuid(w, OwnerCrewId);
         }
 
         internal static VesselManifestDto Read(NetDataReader r)
@@ -717,6 +743,22 @@ namespace SailwindCoop.Net
             ItemManifestDto[] items = itemCount == 0 ? Array.Empty<ItemManifestDto>() : new ItemManifestDto[itemCount];
             for (int i = 0; i < itemCount; i++) items[i] = ItemManifestDto.Read(r);
 
+            int ropeCount = BubbleWire.ReadCheckedCount(r, MaxRopes, sizeof(float));
+            float[] ropes = ropeCount == 0 ? Array.Empty<float>() : new float[ropeCount];
+            for (int i = 0; i < ropeCount; i++) ropes[i] = r.GetFloat();
+
+            float rudderInput = r.GetFloat();
+            bool wheelLocked = r.GetBool();
+            AnchorSnapshotDto anchor = AnchorSnapshotDto.Read(r);
+            BoatDamageDto damage = BoatDamageDto.Read(r);
+
+            int mooringCount = BubbleWire.ReadCheckedCount(r, MaxMoorings, 29);
+            MooringLinkDto[] moorings = mooringCount == 0 ? Array.Empty<MooringLinkDto>() : new MooringLinkDto[mooringCount];
+            for (int i = 0; i < mooringCount; i++) moorings[i] = MooringLinkDto.Read(r);
+
+            bool needsInitialDock = r.GetBool();
+            Guid ownerCrewId = BubbleWire.ReadGuid(r);
+
             return new VesselManifestDto
             {
                 VesselId = vesselId,
@@ -728,6 +770,14 @@ namespace SailwindCoop.Net
                 PartLayout = parts,
                 HullColors = colors,
                 DeckItems = items,
+                RopeLengths = ropes,
+                RudderInput = rudderInput,
+                WheelLocked = wheelLocked,
+                Anchor = anchor,
+                Damage = damage,
+                Moorings = moorings,
+                NeedsInitialDockMooring = needsInitialDock,
+                OwnerCrewId = ownerCrewId,
             };
         }
     }
@@ -883,6 +933,7 @@ namespace SailwindCoop.Net
         public int TargetCleatIndex;
         public float SpringLength;
         public bool IsActive;
+        public Vector3 TargetRealPos;
 
         internal void Write(NetDataWriter w)
         {
@@ -893,6 +944,7 @@ namespace SailwindCoop.Net
             w.Put(TargetCleatIndex);
             w.Put(SpringLength);
             w.Put(IsActive);
+            w.PutVector3(TargetRealPos);
         }
 
         internal static MooringLinkDto Read(NetDataReader r)
@@ -906,6 +958,7 @@ namespace SailwindCoop.Net
                 TargetCleatIndex = r.GetInt(),
                 SpringLength = r.GetFloat(),
                 IsActive = r.GetBool(),
+                TargetRealPos = r.GetVector3(),
             };
         }
     }
@@ -1045,7 +1098,7 @@ namespace SailwindCoop.Net
             WheelLocked = r.GetBool();
             Anchor = AnchorSnapshotDto.Read(r);
 
-            int mooringCount = BubbleWire.ReadCheckedCount(r, MaxMoorings, 17);
+            int mooringCount = BubbleWire.ReadCheckedCount(r, MaxMoorings, 29);
             Moorings = mooringCount == 0 ? Array.Empty<MooringLinkDto>() : new MooringLinkDto[mooringCount];
             for (int i = 0; i < mooringCount; i++) Moorings[i] = MooringLinkDto.Read(r);
 
@@ -1145,7 +1198,7 @@ namespace SailwindCoop.Net
             bool wheelLocked = r.GetBool();
             AnchorSnapshotDto anchor = AnchorSnapshotDto.Read(r);
 
-            int mooringCount = BubbleWire.ReadCheckedCount(r, MaxMoorings, 17);
+            int mooringCount = BubbleWire.ReadCheckedCount(r, MaxMoorings, 29);
             MooringLinkDto[] moorings = mooringCount == 0 ? Array.Empty<MooringLinkDto>() : new MooringLinkDto[mooringCount];
             for (int i = 0; i < mooringCount; i++) moorings[i] = MooringLinkDto.Read(r);
 
@@ -1533,6 +1586,567 @@ namespace SailwindCoop.Net
         {
             SubType = r.GetUShort();
             Payload = BubbleWire.ReadBytesInt(r, BubbleWire.MaxEnvelopeBytes);
+        }
+    }
+
+    public sealed class SpawnOptionDto
+    {
+        public byte OptionId;
+        public byte Kind; // 0 = RegionStarter, 1 = CrewVessel
+        public byte Region;
+        public Guid VesselId;
+        public ushort BoatIndex;
+        public string Title = "";
+        public string Subtitle = "";
+        public string HullName = "";
+        public int StarterAmount;
+        public byte CurrencyRegion;
+
+        internal void Write(NetDataWriter w)
+        {
+            w.Put(OptionId);
+            w.Put(Kind);
+            w.Put(Region);
+            BubbleWire.PutGuid(w, VesselId);
+            w.Put(BoatIndex);
+            BubbleWire.PutBoundedString(w, Title, 64);
+            BubbleWire.PutBoundedString(w, Subtitle, 96);
+            BubbleWire.PutBoundedString(w, HullName, 48);
+            w.Put(StarterAmount);
+            w.Put(CurrencyRegion);
+        }
+
+        internal static SpawnOptionDto Read(NetDataReader r)
+        {
+            return new SpawnOptionDto
+            {
+                OptionId = r.GetByte(),
+                Kind = r.GetByte(),
+                Region = r.GetByte(),
+                VesselId = BubbleWire.ReadGuid(r),
+                BoatIndex = r.GetUShort(),
+                Title = BubbleWire.ReadBoundedString(r, 64),
+                Subtitle = BubbleWire.ReadBoundedString(r, 96),
+                HullName = BubbleWire.ReadBoundedString(r, 48),
+                StarterAmount = r.GetInt(),
+                CurrencyRegion = r.GetByte(),
+            };
+        }
+    }
+
+    public sealed class SpawnOptionsMsg : INetMessage
+    {
+        public const int MaxOptions = 16;
+
+        public byte CrewMode; // 0 = SoloTeams, 1 = SingleCrew
+        public byte DefaultRegion;
+        public SpawnOptionDto[] Options = Array.Empty<SpawnOptionDto>();
+
+        public MsgType Type => MsgType.SpawnOptions;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(CrewMode);
+            w.Put(DefaultRegion);
+            SpawnOptionDto[] options = Options ?? Array.Empty<SpawnOptionDto>();
+            if (options.Length > MaxOptions)
+                throw new InvalidDataException("SpawnOptions count exceeds limit");
+            w.Put((ushort)options.Length);
+            for (int i = 0; i < options.Length; i++)
+                (options[i] ?? new SpawnOptionDto()).Write(w);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            CrewMode = r.GetByte();
+            DefaultRegion = r.GetByte();
+            int count = BubbleWire.ReadCheckedCount(r, MaxOptions, 32);
+            Options = count == 0 ? Array.Empty<SpawnOptionDto>() : new SpawnOptionDto[count];
+            for (int i = 0; i < count; i++)
+                Options[i] = SpawnOptionDto.Read(r);
+        }
+    }
+
+    public sealed class SpawnSelectMsg : INetMessage
+    {
+        public byte OptionId;
+        public byte Kind;
+        public byte Region;
+        public Guid VesselId;
+
+        public MsgType Type => MsgType.SpawnSelect;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(OptionId);
+            w.Put(Kind);
+            w.Put(Region);
+            BubbleWire.PutGuid(w, VesselId);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            OptionId = r.GetByte();
+            Kind = r.GetByte();
+            Region = r.GetByte();
+            VesselId = BubbleWire.ReadGuid(r);
+        }
+    }
+
+    public sealed class CrewMemberDto
+    {
+        public Guid PlayerId;
+        public string Name = "";
+        public uint OnlineNetId;
+        public bool Online;
+        public bool IsLeader;
+        public ushort AboardBoatIndex;
+
+        internal void Write(NetDataWriter w)
+        {
+            BubbleWire.PutGuid(w, PlayerId);
+            BubbleWire.PutBoundedString(w, Name, 64);
+            w.Put(OnlineNetId);
+            w.Put(Online);
+            w.Put(IsLeader);
+            w.Put(AboardBoatIndex);
+        }
+
+        internal static CrewMemberDto Read(NetDataReader r)
+        {
+            return new CrewMemberDto
+            {
+                PlayerId = BubbleWire.ReadGuid(r),
+                Name = BubbleWire.ReadBoundedString(r, 64),
+                OnlineNetId = r.GetUInt(),
+                Online = r.GetBool(),
+                IsLeader = r.GetBool(),
+                AboardBoatIndex = r.GetUShort(),
+            };
+        }
+    }
+
+    public sealed class BoatCrewOwnerDto
+    {
+        public ushort BoatIndex;
+        public Guid VesselId;
+        public int PrefabIndex;
+        public Guid OwnerCrewId;
+        public string OwnerName = "";
+
+        internal void Write(NetDataWriter w)
+        {
+            w.Put(BoatIndex);
+            BubbleWire.PutGuid(w, VesselId);
+            w.Put(PrefabIndex);
+            BubbleWire.PutGuid(w, OwnerCrewId);
+            BubbleWire.PutBoundedString(w, OwnerName, 48);
+        }
+
+        internal static BoatCrewOwnerDto Read(NetDataReader r)
+        {
+            return new BoatCrewOwnerDto
+            {
+                BoatIndex = r.GetUShort(),
+                VesselId = BubbleWire.ReadGuid(r),
+                PrefabIndex = r.GetInt(),
+                OwnerCrewId = BubbleWire.ReadGuid(r),
+                OwnerName = BubbleWire.ReadBoundedString(r, 48),
+            };
+        }
+    }
+
+    public sealed class OnlinePlayerEntryDto
+    {
+        public Guid PlayerId;
+        public uint NetId;
+        public string Name = "";
+        public Guid CrewId;
+        public string CrewName = "";
+        public bool IsSolo;
+
+        internal void Write(NetDataWriter w)
+        {
+            BubbleWire.PutGuid(w, PlayerId);
+            w.Put(NetId);
+            BubbleWire.PutBoundedString(w, Name, 64);
+            BubbleWire.PutGuid(w, CrewId);
+            BubbleWire.PutBoundedString(w, CrewName, 48);
+            w.Put(IsSolo);
+        }
+
+        internal static OnlinePlayerEntryDto Read(NetDataReader r)
+        {
+            return new OnlinePlayerEntryDto
+            {
+                PlayerId = BubbleWire.ReadGuid(r),
+                NetId = r.GetUInt(),
+                Name = BubbleWire.ReadBoundedString(r, 64),
+                CrewId = BubbleWire.ReadGuid(r),
+                CrewName = BubbleWire.ReadBoundedString(r, 48),
+                IsSolo = r.GetBool(),
+            };
+        }
+    }
+
+    public sealed class CrewInviteDto
+    {
+        public uint InviteId;
+        public Guid FromPlayerId;
+        public string FromPlayerName = "";
+        public Guid CrewId;
+        public string CrewName = "";
+        public bool UseSharedTreasury;
+
+        internal void Write(NetDataWriter w)
+        {
+            w.Put(InviteId);
+            BubbleWire.PutGuid(w, FromPlayerId);
+            BubbleWire.PutBoundedString(w, FromPlayerName, 64);
+            BubbleWire.PutGuid(w, CrewId);
+            BubbleWire.PutBoundedString(w, CrewName, 48);
+            w.Put(UseSharedTreasury);
+        }
+
+        internal static CrewInviteDto Read(NetDataReader r)
+        {
+            return new CrewInviteDto
+            {
+                InviteId = r.GetUInt(),
+                FromPlayerId = BubbleWire.ReadGuid(r),
+                FromPlayerName = BubbleWire.ReadBoundedString(r, 64),
+                CrewId = BubbleWire.ReadGuid(r),
+                CrewName = BubbleWire.ReadBoundedString(r, 48),
+                UseSharedTreasury = r.GetBool(),
+            };
+        }
+    }
+
+    public sealed class CrewRosterStateMsg : INetMessage
+    {
+        public const int MaxMembers = 64;
+        public const int MaxBoats = 128;
+        public const int MaxOnlinePlayers = 64;
+        public const int MaxInvites = 16;
+
+        public byte CrewMode;
+        public bool AllowCrewVesselTeleport;
+        public bool LockVesselsToCrew;
+        public Guid LocalPlayerId;
+        public Guid CrewId;
+        public string CrewName = "";
+        public Guid LeaderPlayerId;
+        public bool IsSoloCrew;
+        public bool UseSharedTreasury;
+        public int[] Treasury = new int[4];
+        public int[] PersonalCurrencies = new int[4];
+        public int[] PersonalReserve = new int[4];
+        public CrewMemberDto[] Members = Array.Empty<CrewMemberDto>();
+        public ushort[] CrewBoatIndices = Array.Empty<ushort>();
+        public BoatCrewOwnerDto[] BoatOwners = Array.Empty<BoatCrewOwnerDto>();
+        public OnlinePlayerEntryDto[] OnlinePlayers = Array.Empty<OnlinePlayerEntryDto>();
+        public CrewInviteDto[] PendingInvites = Array.Empty<CrewInviteDto>();
+
+        public MsgType Type => MsgType.CrewRosterState;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(CrewMode);
+            w.Put(AllowCrewVesselTeleport);
+            w.Put(LockVesselsToCrew);
+            BubbleWire.PutGuid(w, LocalPlayerId);
+            BubbleWire.PutGuid(w, CrewId);
+            BubbleWire.PutBoundedString(w, CrewName, 48);
+            BubbleWire.PutGuid(w, LeaderPlayerId);
+            w.Put(IsSoloCrew);
+            w.Put(UseSharedTreasury);
+            WriteCurrencyArray(w, Treasury);
+            WriteCurrencyArray(w, PersonalCurrencies);
+            WriteCurrencyArray(w, PersonalReserve);
+
+            CrewMemberDto[] members = Members ?? Array.Empty<CrewMemberDto>();
+            ushort[] crewBoats = CrewBoatIndices ?? Array.Empty<ushort>();
+            BoatCrewOwnerDto[] boatOwners = BoatOwners ?? Array.Empty<BoatCrewOwnerDto>();
+            OnlinePlayerEntryDto[] onlinePlayers = OnlinePlayers ?? Array.Empty<OnlinePlayerEntryDto>();
+            CrewInviteDto[] invites = PendingInvites ?? Array.Empty<CrewInviteDto>();
+
+            if (members.Length > MaxMembers || crewBoats.Length > MaxBoats || boatOwners.Length > MaxBoats ||
+                onlinePlayers.Length > MaxOnlinePlayers || invites.Length > MaxInvites)
+                throw new InvalidDataException("CrewRosterState array exceeds limit");
+
+            w.Put((ushort)members.Length);
+            for (int i = 0; i < members.Length; i++) (members[i] ?? new CrewMemberDto()).Write(w);
+
+            w.Put((ushort)crewBoats.Length);
+            for (int i = 0; i < crewBoats.Length; i++) w.Put(crewBoats[i]);
+
+            w.Put((ushort)boatOwners.Length);
+            for (int i = 0; i < boatOwners.Length; i++) (boatOwners[i] ?? new BoatCrewOwnerDto()).Write(w);
+
+            w.Put((ushort)onlinePlayers.Length);
+            for (int i = 0; i < onlinePlayers.Length; i++) (onlinePlayers[i] ?? new OnlinePlayerEntryDto()).Write(w);
+
+            w.Put((ushort)invites.Length);
+            for (int i = 0; i < invites.Length; i++) (invites[i] ?? new CrewInviteDto()).Write(w);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            CrewMode = r.GetByte();
+            AllowCrewVesselTeleport = r.GetBool();
+            LockVesselsToCrew = r.GetBool();
+            LocalPlayerId = BubbleWire.ReadGuid(r);
+            CrewId = BubbleWire.ReadGuid(r);
+            CrewName = BubbleWire.ReadBoundedString(r, 48);
+            LeaderPlayerId = BubbleWire.ReadGuid(r);
+            IsSoloCrew = r.GetBool();
+            UseSharedTreasury = r.GetBool();
+            Treasury = ReadCurrencyArray(r);
+            PersonalCurrencies = ReadCurrencyArray(r);
+            PersonalReserve = ReadCurrencyArray(r);
+
+            int memberCount = BubbleWire.ReadCheckedCount(r, MaxMembers, 26);
+            Members = memberCount == 0 ? Array.Empty<CrewMemberDto>() : new CrewMemberDto[memberCount];
+            for (int i = 0; i < memberCount; i++) Members[i] = CrewMemberDto.Read(r);
+
+            int crewBoatCount = BubbleWire.ReadCheckedCount(r, MaxBoats, sizeof(ushort));
+            CrewBoatIndices = crewBoatCount == 0 ? Array.Empty<ushort>() : new ushort[crewBoatCount];
+            for (int i = 0; i < crewBoatCount; i++) CrewBoatIndices[i] = r.GetUShort();
+
+            int ownerCount = BubbleWire.ReadCheckedCount(r, MaxBoats, 40);
+            BoatOwners = ownerCount == 0 ? Array.Empty<BoatCrewOwnerDto>() : new BoatCrewOwnerDto[ownerCount];
+            for (int i = 0; i < ownerCount; i++) BoatOwners[i] = BoatCrewOwnerDto.Read(r);
+
+            int onlineCount = BubbleWire.ReadCheckedCount(r, MaxOnlinePlayers, 40);
+            OnlinePlayers = onlineCount == 0 ? Array.Empty<OnlinePlayerEntryDto>() : new OnlinePlayerEntryDto[onlineCount];
+            for (int i = 0; i < onlineCount; i++) OnlinePlayers[i] = OnlinePlayerEntryDto.Read(r);
+
+            int inviteCount = BubbleWire.ReadCheckedCount(r, MaxInvites, 41);
+            PendingInvites = inviteCount == 0 ? Array.Empty<CrewInviteDto>() : new CrewInviteDto[inviteCount];
+            for (int i = 0; i < inviteCount; i++) PendingInvites[i] = CrewInviteDto.Read(r);
+        }
+
+        private static void WriteCurrencyArray(NetDataWriter w, int[] values)
+        {
+            for (int i = 0; i < 4; i++)
+                w.Put(values != null && i < values.Length ? values[i] : 0);
+        }
+
+        private static int[] ReadCurrencyArray(NetDataReader r)
+        {
+            return new[] { r.GetInt(), r.GetInt(), r.GetInt(), r.GetInt() };
+        }
+    }
+
+    public enum CrewActionKind : byte
+    {
+        CreateOrRename = 0,
+        InvitePlayer = 1,
+        AcceptInvite = 2,
+        DeclineInvite = 3,
+        LeaveToSolo = 4,
+        KickMember = 5,
+        PromoteLeader = 6,
+        SetSharedTreasury = 7,
+        DepositToTreasury = 8,
+        TeleportToCrewVessel = 9,
+    }
+
+    public sealed class CrewActionRequestMsg : INetMessage
+    {
+        public CrewActionKind Action;
+        public Guid TargetPlayerId;
+        public Guid TargetVesselId;
+        public uint InviteId;
+        public string TextArg = "";
+        public bool BoolArg;
+        public byte CurrencyRegion;
+        public int Amount;
+
+        public MsgType Type => MsgType.CrewActionRequest;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put((byte)Action);
+            BubbleWire.PutGuid(w, TargetPlayerId);
+            BubbleWire.PutGuid(w, TargetVesselId);
+            w.Put(InviteId);
+            BubbleWire.PutBoundedString(w, TextArg, 48);
+            w.Put(BoolArg);
+            w.Put(CurrencyRegion);
+            w.Put(Amount);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            Action = (CrewActionKind)r.GetByte();
+            TargetPlayerId = BubbleWire.ReadGuid(r);
+            TargetVesselId = BubbleWire.ReadGuid(r);
+            InviteId = r.GetUInt();
+            TextArg = BubbleWire.ReadBoundedString(r, 48);
+            BoolArg = r.GetBool();
+            CurrencyRegion = r.GetByte();
+            Amount = r.GetInt();
+        }
+    }
+
+    public enum CrewMissionOp : byte
+    {
+        SyncSnapshot = 0,
+        AcceptOrUpdateSlot = 1,
+        AbandonSlot = 2,
+        DeliverCargo = 3,
+        RequestFullState = 4,
+    }
+
+    public sealed class CrewMissionRequestMsg : INetMessage
+    {
+        public const int MaxMissions = 5;
+
+        public CrewMissionOp Op;
+        public MissionEntry[] Missions = Array.Empty<MissionEntry>();
+        public byte Slot;
+        public int DeliveredIncrement;
+        public int RewardAmount;
+        public byte CurrencyRegion;
+        public byte RepRegion;
+        public int RepAmount;
+        public bool MissionCompleted;
+
+        public MsgType Type => MsgType.CrewMissionRequest;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put((byte)Op);
+            MissionEntry[] list = Missions ?? Array.Empty<MissionEntry>();
+            if (list.Length > MaxMissions)
+                throw new InvalidDataException("CrewMissionRequest count exceeds limit");
+            w.Put((byte)list.Length);
+            for (int i = 0; i < list.Length; i++)
+                WriteMissionEntry(w, list[i]);
+            w.Put(Slot);
+            w.Put(DeliveredIncrement);
+            w.Put(RewardAmount);
+            w.Put(CurrencyRegion);
+            w.Put(RepRegion);
+            w.Put(RepAmount);
+            w.Put(MissionCompleted);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            Op = (CrewMissionOp)r.GetByte();
+            int count = r.GetByte();
+            if (count > MaxMissions || count * 48 > r.AvailableBytes)
+                throw new InvalidDataException("CrewMissionRequest count exceeds limit or remaining payload");
+            Missions = count == 0 ? Array.Empty<MissionEntry>() : new MissionEntry[count];
+            for (int i = 0; i < count; i++)
+                Missions[i] = ReadMissionEntry(r);
+            Slot = r.GetByte();
+            DeliveredIncrement = r.GetInt();
+            RewardAmount = r.GetInt();
+            CurrencyRegion = r.GetByte();
+            RepRegion = r.GetByte();
+            RepAmount = r.GetInt();
+            MissionCompleted = r.GetBool();
+        }
+
+        internal static void WriteMissionEntry(NetDataWriter w, MissionEntry m)
+        {
+            w.Put(m.MissionIndex);
+            w.Put(m.OriginPort);
+            w.Put(m.DestinationPort);
+            w.Put(m.GoodPrefabIndex);
+            w.Put(m.GoodCount);
+            w.Put(m.TotalPrice);
+            w.Put(m.InsuranceLevel);
+            w.Put(m.Distance);
+            w.Put(m.DeliveredGoods);
+            w.Put(m.DueDay);
+            w.Put(m.ModModifiers);
+            w.Put(m.ModFlags);
+            w.Put(m.ModOffered);
+            w.Put(m.PostalKind);
+            w.Put(m.PostalTab);
+            BubbleWire.PutBoundedString(w, m.PostalLetterId, 512);
+        }
+
+        internal static MissionEntry ReadMissionEntry(NetDataReader r)
+        {
+            var entry = new MissionEntry
+            {
+                MissionIndex = r.GetByte(),
+                OriginPort = r.GetInt(),
+                DestinationPort = r.GetInt(),
+                GoodPrefabIndex = r.GetInt(),
+                GoodCount = r.GetInt(),
+                TotalPrice = r.GetInt(),
+                InsuranceLevel = r.GetFloat(),
+                Distance = r.GetFloat(),
+                DeliveredGoods = r.GetInt(),
+                DueDay = r.GetInt(),
+                ModModifiers = r.GetInt(),
+                ModFlags = r.GetByte(),
+                ModOffered = r.GetInt(),
+                PostalKind = r.GetByte(),
+                PostalTab = r.GetByte(),
+            };
+            string postalId = BubbleWire.ReadBoundedString(r, 512);
+            entry.PostalLetterId = string.IsNullOrEmpty(postalId) ? null : postalId;
+            return entry;
+        }
+    }
+
+    public sealed class CrewMissionStateMsg : INetMessage
+    {
+        public const int MaxMissions = 5;
+
+        public Guid CrewId;
+        public uint Revision;
+        public MissionEntry[] Missions = Array.Empty<MissionEntry>();
+        public bool HasRewardNotice;
+        public int RewardAmount;
+        public byte CurrencyRegion;
+        public byte RepRegion;
+        public int RepAmount;
+        public bool MissionCompleted;
+
+        public MsgType Type => MsgType.CrewMissionState;
+
+        public void Serialize(NetDataWriter w)
+        {
+            BubbleWire.PutGuid(w, CrewId);
+            w.Put(Revision);
+            MissionEntry[] list = Missions ?? Array.Empty<MissionEntry>();
+            if (list.Length > MaxMissions)
+                throw new InvalidDataException("CrewMissionState count exceeds limit");
+            w.Put((byte)list.Length);
+            for (int i = 0; i < list.Length; i++)
+                CrewMissionRequestMsg.WriteMissionEntry(w, list[i]);
+            w.Put(HasRewardNotice);
+            w.Put(RewardAmount);
+            w.Put(CurrencyRegion);
+            w.Put(RepRegion);
+            w.Put(RepAmount);
+            w.Put(MissionCompleted);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            CrewId = BubbleWire.ReadGuid(r);
+            Revision = r.GetUInt();
+            int count = r.GetByte();
+            if (count > MaxMissions || count * 48 > r.AvailableBytes)
+                throw new InvalidDataException("CrewMissionState count exceeds limit or remaining payload");
+            Missions = count == 0 ? Array.Empty<MissionEntry>() : new MissionEntry[count];
+            for (int i = 0; i < count; i++)
+                Missions[i] = CrewMissionRequestMsg.ReadMissionEntry(r);
+            HasRewardNotice = r.GetBool();
+            RewardAmount = r.GetInt();
+            CurrencyRegion = r.GetByte();
+            RepRegion = r.GetByte();
+            RepAmount = r.GetInt();
+            MissionCompleted = r.GetBool();
         }
     }
 }

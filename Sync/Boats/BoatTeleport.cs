@@ -34,8 +34,14 @@ namespace SailwindCoop.Sync
         private Vector3 _deckPos;
 
         private FieldInfo _fCurrentBoat;
-        private MethodInfo _mToWalkCol, _mEmbark;
+        private MethodInfo _mToWalkCol, _mEmbark, _mDisembark;
         private bool _reflected;
+
+        private bool _targetPending;
+        private ushort _targetBoatIndex;
+        private Vector3 _targetRealPos;
+        private float _targetDeadline;
+        private bool _targetDisembarked;
 
         /// <summary>Called once per request: success flag and a line for the menu.</summary>
         public Action<bool, string> Done;
@@ -52,11 +58,41 @@ namespace SailwindCoop.Sync
         /// swimming flags in LateUpdate, and they must see the new position before the next physics
         /// step — a player still flagged as swimming is put off the boat again.</summary>
         public void Request() { _pending = true; }
-        public void Clear() { _pending = false; }
+        public void RequestTargetBoat(ushort boatIndex, Vector3 realPos)
+        {
+            _targetBoatIndex = boatIndex;
+            _targetRealPos = realPos;
+            _targetDeadline = Time.unscaledTime + 15f;
+            _targetDisembarked = false;
+            _targetPending = boatIndex > 0 && boatIndex < BoatLocator.NoBoat;
+        }
+
+        public void Clear()
+        {
+            if (_targetPending || _targetDisembarked)
+            {
+                CharacterController cc = Refs.charController;
+                if (cc != null && !cc.enabled)
+                    cc.enabled = true;
+            }
+            _pending = false;
+            _targetPending = false;
+            _targetDisembarked = false;
+        }
 
         public void Tick()
         {
-            if (!Available) { _pending = false; return; }
+            if (!Available)
+            {
+                _pending = false;
+                _targetPending = false;
+                return;
+            }
+            if (_targetPending)
+            {
+                TickTargetBoat();
+                return;
+            }
             RememberDeck();
             if (!_pending) return;
             _pending = false;
@@ -161,10 +197,100 @@ namespace SailwindCoop.Sync
                 _fCurrentBoat = t.GetField("currentBoat", Private);
                 _mToWalkCol = t.GetMethod("TeleportToWalkCol", Private, null, Type.EmptyTypes, null);
                 _mEmbark = t.GetMethod("PlayerEmbark", Private, null, Type.EmptyTypes, null);
+                _mDisembark = t.GetMethod("PlayerDisembark", Private, null, Type.EmptyTypes, null);
                 if (_fCurrentBoat == null || _mToWalkCol == null || _mEmbark == null)
                     Plugin.Logger.LogWarning("[BoatTeleport] PlayerEmbarkerNew members not found, boarding is left to the boat trigger");
             }
             return _fCurrentBoat != null && _mToWalkCol != null && _mEmbark != null;
+        }
+
+        private void TickTargetBoat()
+        {
+            if (Time.unscaledTime >= _targetDeadline)
+            {
+                CharacterController timeoutCc = Refs.charController;
+                if (timeoutCc != null && !timeoutCc.enabled)
+                    timeoutCc.enabled = true;
+                _targetPending = false;
+                _targetDisembarked = false;
+                Done?.Invoke(false, "Target vessel did not wake up in time");
+                return;
+            }
+
+            var emb = Embarker();
+            CharacterController cc = Refs.charController;
+            if (emb == null || cc == null || emb.playerObserver == null || !CoordSpace.Ready)
+                return;
+
+            if (!_targetDisembarked)
+            {
+                ReleaseHands();
+                Reflect();
+                if (GameState.currentBoat != null && _mDisembark != null)
+                {
+                    try { _mDisembark.Invoke(emb, null); } catch { }
+                }
+                if (_fCurrentBoat != null)
+                {
+                    try { _fCurrentBoat.SetValue(emb, null); } catch { }
+                }
+                Vector3 localTarget = CoordSpace.RealToLocal(_targetRealPos);
+                cc.enabled = false;
+                cc.transform.position = localTarget;
+                emb.playerObserver.position = localTarget;
+                Physics.SyncTransforms();
+                _targetDisembarked = true;
+                return;
+            }
+
+            CoopBehaviour coop = CoopBehaviour.Instance;
+            Transform hull = ResolveBoatTransform(coop, _targetBoatIndex);
+            if (hull == null && _targetBoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex &&
+                coop != null && coop.Dedicated != null && coop.Dedicated.Bubbles != null &&
+                coop.Dedicated.Bubbles.TryGetKnownVesselState(_targetBoatIndex, out VesselManifestDto manifest))
+            {
+                DynamicBoatCloneManager.EnsureVesselFromManifest(manifest);
+                hull = ResolveBoatTransform(coop, _targetBoatIndex);
+            }
+
+            Transform walk = hull != null ? WalkCopy(hull) : null;
+            if (hull == null || !hull.gameObject.activeInHierarchy ||
+                walk == null || !walk.gameObject.activeInHierarchy ||
+                IsFarGhostProxy(coop, hull))
+            {
+                Vector3 holdPos = CoordSpace.RealToLocal(_targetRealPos);
+                cc.enabled = false;
+                cc.transform.position = holdPos;
+                emb.playerObserver.position = holdPos;
+                return;
+            }
+
+            string spot = "amidships";
+            Vector3 pos;
+            if (!PickSpot(hull, walk, cc, out pos, out spot))
+                pos = new Vector3(0f, 1.8f, 0f);
+
+            cc.enabled = false;
+            try
+            {
+                if (Reflect())
+                {
+                    emb.playerObserver.position = hull.TransformPoint(pos);
+                    _fCurrentBoat.SetValue(emb, new EmbarkBoat(hull, walk));
+                    _mToWalkCol.Invoke(emb, null);
+                    _mEmbark.Invoke(emb, null);
+                }
+                else
+                {
+                    cc.transform.position = hull.TransformPoint(pos);
+                    emb.playerObserver.position = cc.transform.position;
+                }
+            }
+            finally { cc.enabled = true; }
+            Physics.SyncTransforms();
+
+            _targetPending = false;
+            Done?.Invoke(true, "Joined vessel #" + _targetBoatIndex + " (" + spot + ")");
         }
 
         /// <summary>The deck the player last stood on, else the host/assigned/bubble boat, else the last owned one.

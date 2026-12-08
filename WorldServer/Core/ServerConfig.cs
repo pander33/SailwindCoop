@@ -392,6 +392,11 @@ namespace SailwindCoop.WorldServer
 
     public sealed class ServerConfig
     {
+        public const string CrewModeSoloTeams = "solo_teams";
+        public const string CrewModeSingleCrew = "single_crew";
+        public const string SpawnPolicyPlayerChoice = "player_choice";
+        public const string SpawnPolicyServerRegion = "server_region";
+
         public string WorldId = Guid.NewGuid().ToString("N");
         public string WorldName = "Sailwind Dedicated World";
         /// <summary>Directory where world checkpoints and WAL live (relative to config directory or absolute).</summary>
@@ -413,8 +418,22 @@ namespace SailwindCoop.WorldServer
         public int CatchUpMaxLoadSeconds = 30;
         public bool AllowSteamFriendJoin = true;
         public bool AllowAllOnlineSleepFastForward = true;
+        public string CrewMode = CrewModeSoloTeams;
         public bool SharedCrewWalletDefault;
+        public string SpawnPolicy = SpawnPolicyPlayerChoice;
+        public bool AllowCrewVesselTeleport = true;
+        public bool LockVesselsToCrew;
         public bool PauseWhenEmpty;
+
+        public bool IsSingleCrewMode
+            => string.Equals(CrewMode, CrewModeSingleCrew, StringComparison.OrdinalIgnoreCase) || SharedCrewWalletDefault;
+
+        public string NormalizedCrewMode => IsSingleCrewMode ? CrewModeSingleCrew : CrewModeSoloTeams;
+
+        public string NormalizedSpawnPolicy
+            => string.Equals(SpawnPolicy, SpawnPolicyServerRegion, StringComparison.OrdinalIgnoreCase)
+                ? SpawnPolicyServerRegion
+                : SpawnPolicyPlayerChoice;
         public int TicksPerSecond = 20;
         public int TemplateChunkBytes = 16384;
         public int TemplateChunksPerTickPerClient = 16;
@@ -517,7 +536,11 @@ namespace SailwindCoop.WorldServer
                 { "MaxClients", MaxClients },
                 { "Passcode", Passcode ?? "" },
                 { "PauseWhenEmpty", PauseWhenEmpty },
-                { "SharedCrewWalletDefault", SharedCrewWalletDefault },
+                { "CrewMode", NormalizedCrewMode },
+                { "SharedCrewWalletDefault", IsSingleCrewMode },
+                { "SpawnPolicy", NormalizedSpawnPolicy },
+                { "AllowCrewVesselTeleport", AllowCrewVesselTeleport },
+                { "LockVesselsToCrew", LockVesselsToCrew },
                 { "AllowSteamFriendJoin", AllowSteamFriendJoin },
                 { "AdminIds", AdminIds ?? new List<string>() },
                 { "WhitelistIds", WhitelistIds ?? new List<string>() },
@@ -582,7 +605,25 @@ namespace SailwindCoop.WorldServer
             cfg.CatchUpMaxLoadSeconds = Math.Max(5, SimpleJson.GetInt(map, "CatchUpMaxLoadSeconds", cfg.CatchUpMaxLoadSeconds));
             cfg.AllowSteamFriendJoin = SimpleJson.GetBool(map, "AllowSteamFriendJoin", cfg.AllowSteamFriendJoin);
             cfg.AllowAllOnlineSleepFastForward = SimpleJson.GetBool(map, "AllowAllOnlineSleepFastForward", cfg.AllowAllOnlineSleepFastForward);
-            cfg.SharedCrewWalletDefault = SimpleJson.GetBool(map, "SharedCrewWalletDefault", cfg.SharedCrewWalletDefault);
+            bool legacyShared = SimpleJson.GetBool(map, "SharedCrewWalletDefault", false);
+            if (map.TryGetValue("CrewMode", out object rawCrewMode) && rawCrewMode is string rawCrewStr && !string.IsNullOrWhiteSpace(rawCrewStr))
+            {
+                cfg.CrewMode = string.Equals(rawCrewStr.Trim(), CrewModeSingleCrew, StringComparison.OrdinalIgnoreCase)
+                    ? CrewModeSingleCrew
+                    : CrewModeSoloTeams;
+                cfg.SharedCrewWalletDefault = cfg.CrewMode == CrewModeSingleCrew;
+            }
+            else
+            {
+                cfg.SharedCrewWalletDefault = legacyShared;
+                cfg.CrewMode = legacyShared ? CrewModeSingleCrew : CrewModeSoloTeams;
+            }
+            string rawSpawnPolicy = SimpleJson.GetString(map, "SpawnPolicy", cfg.SpawnPolicy);
+            cfg.SpawnPolicy = string.Equals((rawSpawnPolicy ?? "").Trim(), SpawnPolicyServerRegion, StringComparison.OrdinalIgnoreCase)
+                ? SpawnPolicyServerRegion
+                : SpawnPolicyPlayerChoice;
+            cfg.AllowCrewVesselTeleport = SimpleJson.GetBool(map, "AllowCrewVesselTeleport", cfg.AllowCrewVesselTeleport);
+            cfg.LockVesselsToCrew = SimpleJson.GetBool(map, "LockVesselsToCrew", cfg.LockVesselsToCrew);
             cfg.PauseWhenEmpty = SimpleJson.GetBool(map, "PauseWhenEmpty", cfg.PauseWhenEmpty);
             cfg.TicksPerSecond = Math.Max(1, Math.Min(60, SimpleJson.GetInt(map, "TicksPerSecond", cfg.TicksPerSecond)));
             cfg.TemplateChunkBytes = Math.Max(1024, Math.Min(65536, SimpleJson.GetInt(map, "TemplateChunkBytes", cfg.TemplateChunkBytes)));

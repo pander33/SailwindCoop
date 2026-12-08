@@ -27,6 +27,7 @@ namespace SailwindCoop.WorldServer
         public float LossRate;
         public bool IsLoadingOrTeleporting;
         public bool DegradedHost;
+        public bool SettlingAfterJoin;
     }
 
     public struct ClusterVesselInput
@@ -507,6 +508,7 @@ namespace SailwindCoop.WorldServer
                         IsCurrentLeader = prevLeader == p.NetId && !forceFailoverTick,
                         IsLoadingOrTeleporting = p.IsLoadingOrTeleporting,
                         DegradedHost = p.DegradedHost,
+                        SettlingAfterJoin = p.SettlingAfterJoin,
                     });
                 }
 

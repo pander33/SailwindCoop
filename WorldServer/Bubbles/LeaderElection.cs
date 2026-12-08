@@ -15,6 +15,7 @@ namespace SailwindCoop.WorldServer
         public bool IsCurrentLeader;
         public bool IsLoadingOrTeleporting;
         public bool DegradedHost;
+        public bool SettlingAfterJoin;
     }
 
     /// <summary>
@@ -25,7 +26,8 @@ namespace SailwindCoop.WorldServer
     {
         public const double StickyBonus = 50.0;
         public const double VesselAffinityPerShip = 25.0;
-        public const double DegradedPenalty = 1000.0;
+        public const double DegradedPenalty = 10000.0;
+        public const double SettleAfterJoinPenalty = 500.0;
 
         public static double ScoreCandidate(in LeaderCandidate c)
         {
@@ -42,6 +44,9 @@ namespace SailwindCoop.WorldServer
 
             if (c.IsLoadingOrTeleporting || c.DegradedHost)
                 score -= DegradedPenalty;
+
+            if (c.SettlingAfterJoin)
+                score -= SettleAfterJoinPenalty;
 
             return score;
         }

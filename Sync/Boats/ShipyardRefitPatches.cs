@@ -56,8 +56,13 @@ namespace SailwindCoop.Sync
         private static HarmonyMethod Hook(string name, int priority = Priority.Normal)
             => new HarmonyMethod(typeof(ShipyardRefitPatches).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)) { priority = priority };
         private static void Report(Exception error) => ShipyardSync.Report("patch", error);
-        private static void PreAdmit(Shipyard __instance, GameObject ship)
-            => PatchGuard.Run(() => ShipyardSync.Instance?.BeginPreview(__instance, ship), Report);
+        private static bool PreAdmit(Shipyard __instance, GameObject ship)
+        {
+            if (!InteractionContext.Suppressed && ship != null && !DedicatedBoatAccess.CanUseBoat(ship.transform))
+                return false;
+            PatchGuard.Run(() => ShipyardSync.Instance?.BeginPreview(__instance, ship), Report);
+            return true;
+        }
         private static void PreCancel(Shipyard __instance) => PatchGuard.Run(() => ShipyardSync.Instance?.BeforeCancel(__instance), Report);
         private static void PostCancel(Shipyard __instance) => PatchGuard.Run(() => ShipyardSync.Instance?.AfterCancel(__instance), Report);
         private static void PostExit(Shipyard __instance) => PatchGuard.Run(() => {
