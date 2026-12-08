@@ -40,12 +40,17 @@ namespace SailwindCoop.Runtime
         private string _adminToken = "";
         private string _adminTarget = "";
         private string _playerName;
+        private string _lastSyncedPlayerName = "";
         private string _status = "";
         private SessionMemberInfo[] _drawRoster = new SessionMemberInfo[0];
         private string _viewUpdate = "";   // a crewmate runs a later mod version
         private uint _kickConfirmNetId;
         private uint _viewKickConfirmNetId;
         private float _kickConfirmUntil;
+        private float _resetClientConfirmUntil;
+        private float _newBubbleConfirmUntil;
+        private float _standaloneCheckAt;
+        private bool _cachedStandaloneBubbleExists;
         private Vector2 _scroll;
         private bool _sharedWallet;
         private Sync.ModSyncView _modView;
@@ -222,6 +227,15 @@ namespace SailwindCoop.Runtime
         private bool _viewIsHost;
         private bool _viewCanUseWorldPause;
         private string _viewWorldPauseLabel = "";
+        private int _viewClientSlot;
+        private string _viewClientProfileSummary = "";
+        private bool _viewCanManageClient;
+        private bool _viewClientHasSavedStart;
+        private bool _viewResetClientConfirm;
+        private bool _viewInHostWorldCopy;
+        private bool _viewHasStandaloneBubbleWorld;
+        private bool _viewNewBubbleConfirm;
+        private bool _viewBubbleHasSourceSave;
         private string _viewError = "";
         private string _viewStatus = "";
         private string _viewNotice = "";
@@ -277,7 +291,8 @@ namespace SailwindCoop.Runtime
             _joinIp = Plugin.Cfg.JoinIp.Value;
             _port = Plugin.Cfg.Port.Value.ToString();
             _bubblePort = Plugin.Cfg.Port.Value.ToString();
-            _playerName = Plugin.Cfg.PlayerName.Value;
+            _playerName = _coop.ResolveCurrentSlotPlayerName();
+            _lastSyncedPlayerName = _playerName;
             _steamModeWanted = Plugin.Cfg.UseSteam.Value;
             _steamJoinId = Plugin.Cfg.SteamJoinId.Value ?? "";
             _universalJoinInput = !string.IsNullOrWhiteSpace(_joinIp) && !string.Equals(_joinIp, "127.0.0.1", StringComparison.Ordinal)
@@ -572,6 +587,7 @@ namespace SailwindCoop.Runtime
             _viewBubbleSteamRelay = bubbleHosting && _coop.EmbeddedHost?.SteamRelayActive == true;
             _viewBubbleSteamId = _viewBubbleSteamRelay && SteamLink.Ready ? SteamLink.MyId : 0UL;
             _viewBubbleSteamName = _viewBubbleSteamId != 0UL ? (SteamLink.MyName ?? "") : "";
+            _viewBubbleHasSourceSave = bubbleHosting && _coop.EmbeddedHost != null && _coop.EmbeddedHost.HasSourceSave;
             _viewCfgPort = Plugin.Cfg.Port.Value;
             _viewCfgMaxClients = Plugin.Cfg.MaxClients.Value;
             _viewCfgListenIp = Plugin.Cfg.ListenIp.Value ?? "";
@@ -613,7 +629,7 @@ namespace SailwindCoop.Runtime
             bool busy = _viewLeavingWorld || _viewSavingBeforeJoin || _coop.FastReconnectFallbackPending ||
                         _viewNetState == LinkState.Connecting || _viewNetState == LinkState.Handshaking ||
                         (_net.Role == Role.Client && _viewNetState == LinkState.Connected && !_coop.ClientJoined) ||
-                        (dedicatedActive && !dedicatedPlaying && !bubbleHosting);
+                        (dedicatedActive && !dedicatedPlaying && (!bubbleHosting || !_coop.IsInOwnHostedBubbleWorld));
             _mode = busy ? Mode.Connecting
                   : (_net.Role == Role.Host || bubbleHosting) ? Mode.Hosting
                   : ((_net.Role == Role.Client && _viewNetState == LinkState.Connected) || dedicatedPlaying) ? Mode.Joined
@@ -781,9 +797,26 @@ namespace SailwindCoop.Runtime
 #endif
             RefreshHostAddresses();
             _viewInWorld = GameState.playing && !GameState.currentlyLoading;
+            _viewInHostWorldCopy = _coop.PendingJoinLeavesHostCopy;
             _viewAdvanced = _technicalSettingsOpen;
             _viewCanUseWorldPause = _coop.CanUseWorldPause;
             _viewWorldPauseLabel = _viewCanUseWorldPause ? _coop.WorldPauseLabel : "";
+
+            _coop.GetClientProfileSnapshot(out _viewClientSlot, out _viewClientHasSavedStart, out string profileShortId);
+            string slotTag = "#" + (_viewClientSlot + 1) + (_viewClientSlot == 0 ? " (Main)" : "");
+            _viewClientProfileSummary = !string.IsNullOrEmpty(profileShortId)
+                ? (slotTag + "  id:" + profileShortId)
+                : (_viewClientHasSavedStart ? (slotTag + "  saved") : (slotTag + "  new start"));
+            _viewCanManageClient = _coop.CanManageClientProfile;
+            float rtNow = Time.realtimeSinceStartup;
+            _viewResetClientConfirm = rtNow < _resetClientConfirmUntil;
+            _viewNewBubbleConfirm = rtNow < _newBubbleConfirmUntil;
+            if (_mode == Mode.Offline && (!_viewInWorld || _viewInHostWorldCopy) && rtNow >= _standaloneCheckAt)
+            {
+                _standaloneCheckAt = rtNow + 0.5f;
+                _cachedStandaloneBubbleExists = EmbeddedHostController.HasStandaloneNewWorldCheckpoint();
+            }
+            _viewHasStandaloneBubbleWorld = _cachedStandaloneBubbleExists;
         }
 
         private void DrawWindow()
@@ -863,7 +896,7 @@ namespace SailwindCoop.Runtime
         private void DrawHeader()
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Sailwind Co-op", _title);
+            GUILayout.Label(_viewClientSlot > 0 ? ("Sailwind Co-op [Client #" + (_viewClientSlot + 1) + "]") : "Sailwind Co-op", _title);
             GUILayout.FlexibleSpace();
             GUILayout.Label(HeaderStateText(), StatePill(), GUILayout.Width(112f), GUILayout.Height(22f));
             if (GUILayout.Button("X", _ghostButton, GUILayout.Width(26f), GUILayout.Height(22f)))
@@ -932,6 +965,76 @@ namespace SailwindCoop.Runtime
             _playerName = GUILayout.TextField(_playerName, 32, _textField, GUILayout.Height(FieldHeight));
             GUILayout.EndHorizontal();
 
+            GUILayout.Space(2f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Client", _muted, GUILayout.Width(CaptionWidth));
+            GUI.enabled = _viewCanManageClient;
+            if (GUILayout.Button("<", _smallButton, GUILayout.Width(26f), GUILayout.Height(FieldHeight)))
+            {
+                GUIUtility.keyboardControl = 0;
+                CommitEditedPlayerNameIfDirty();
+                _resetClientConfirmUntil = 0f;
+                if (_coop.TryCycleClientProfile(-1, out string msg))
+                    _status = msg;
+            }
+            GUILayout.Label(_viewClientProfileSummary, _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true), GUILayout.Height(FieldHeight));
+            if (GUILayout.Button(">", _smallButton, GUILayout.Width(26f), GUILayout.Height(FieldHeight)))
+            {
+                GUIUtility.keyboardControl = 0;
+                CommitEditedPlayerNameIfDirty();
+                _resetClientConfirmUntil = 0f;
+                if (_coop.TryCycleClientProfile(+1, out string msg))
+                    _status = msg;
+            }
+            if (GUILayout.Button("New Client", _smallButton, GUILayout.Width(86f), GUILayout.Height(FieldHeight)))
+            {
+                GUIUtility.keyboardControl = 0;
+                CommitEditedPlayerNameIfDirty();
+                _resetClientConfirmUntil = 0f;
+                if (_coop.TrySwitchToNewClientProfile(out string msg))
+                    _status = msg;
+            }
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Space(CaptionWidth + 4f);
+            GUI.enabled = _viewCanManageClient && (_viewClientHasSavedStart || _viewInHostWorldCopy);
+            if (GUILayout.Button(
+                _viewResetClientConfirm ? "Confirm Reset" : "Reset Start",
+                _viewResetClientConfirm ? _dangerButton : _smallButton,
+                GUILayout.Height(22f),
+                GUILayout.ExpandWidth(true)))
+            {
+                GUIUtility.keyboardControl = 0;
+                if (_viewResetClientConfirm)
+                {
+                    _resetClientConfirmUntil = 0f;
+                    CommitEditedPlayerNameIfDirty();
+                    if (_coop.TryResetCurrentClientProfile(out string msg))
+                        _status = msg;
+                }
+                else
+                {
+                    _resetClientConfirmUntil = Time.realtimeSinceStartup + 5f;
+                    _status = "Click again within 5s to reset Client #" + (_viewClientSlot + 1) + " start data";
+                }
+            }
+            GUI.enabled = true;
+            if (_viewInHostWorldCopy)
+            {
+                GUI.enabled = _viewCanManageClient;
+                if (GUILayout.Button("Leave to Title", _button, GUILayout.Width(112f), GUILayout.Height(22f)))
+                {
+                    GUIUtility.keyboardControl = 0;
+                    _resetClientConfirmUntil = 0f;
+                    _coop.ReturnToTitleFromHostCopy();
+                    _status = "Returning to title screen...";
+                }
+                GUI.enabled = true;
+            }
+            GUILayout.EndHorizontal();
+
             GUI.enabled = available && _viewInWorld && steamUsable;
             if (GUILayout.Button(_viewInWorld ? "Host a game" : "Host a game (load a save first)", _primaryButton,
                                  GUILayout.Height(ButtonHeight + 4f)))
@@ -939,11 +1042,46 @@ namespace SailwindCoop.Runtime
             GUI.enabled = true;
 
             GUILayout.Space(2f);
-            GUI.enabled = available && _viewInWorld;
-            if (GUILayout.Button(_viewInWorld ? "Host Bubble World (Multi-Ship)" : "Host Bubble World (load a save first)", _button,
-                                 GUILayout.Height(ButtonHeight)))
-                StartBubbleHost();
-            GUI.enabled = true;
+            bool canHostBubble = available && !_viewSavingBeforeJoin;
+            if (_viewInWorld && !_viewInHostWorldCopy)
+            {
+                GUI.enabled = canHostBubble;
+                if (GUILayout.Button("Host Bubble World (Multi-Ship)", _button, GUILayout.Height(ButtonHeight)))
+                    StartBubbleHost();
+                GUI.enabled = true;
+            }
+            else if (!_viewHasStandaloneBubbleWorld)
+            {
+                GUI.enabled = canHostBubble;
+                if (GUILayout.Button("Host New Bubble World (Separate Starts)", _button, GUILayout.Height(ButtonHeight)))
+                    StartStandaloneBubbleHost(resetExisting: false);
+                GUI.enabled = true;
+            }
+            else
+            {
+                float half = Split(2);
+                GUILayout.BeginHorizontal();
+                GUI.enabled = canHostBubble;
+                if (GUILayout.Button("Continue Bubble World", _button, GUILayout.Width(half), GUILayout.Height(ButtonHeight)))
+                    StartStandaloneBubbleHost(resetExisting: false);
+                if (GUILayout.Button(_viewNewBubbleConfirm ? "Confirm Wipe?" : "New Bubble World",
+                                     _viewNewBubbleConfirm ? _dangerButton : _button,
+                                     GUILayout.Width(half), GUILayout.Height(ButtonHeight)))
+                {
+                    if (_viewNewBubbleConfirm)
+                    {
+                        _newBubbleConfirmUntil = 0f;
+                        StartStandaloneBubbleHost(resetExisting: true);
+                    }
+                    else
+                    {
+                        _newBubbleConfirmUntil = Time.realtimeSinceStartup + 5f;
+                        _status = "Click again within 5s to start a fresh standalone bubble world";
+                    }
+                }
+                GUI.enabled = true;
+                GUILayout.EndHorizontal();
+            }
 
             GUILayout.BeginHorizontal();
             GUILayout.Label("Bubble port", _muted, GUILayout.Width(80f));
@@ -1072,7 +1210,8 @@ namespace SailwindCoop.Runtime
             else
             {
                 _steamModeWanted = false;
-                Plugin.Cfg.UseSteam.Value = false;
+                if (LocalInstanceSlot.CurrentSlot <= 0)
+                    Plugin.Cfg.UseSteam.Value = false;
                 JoinUniversal(_joinIp);
             }
         }
@@ -1125,6 +1264,26 @@ namespace SailwindCoop.Runtime
             _status = _coop.IsBubbleHosting ? "Bubble world host started on port " + port : "";
         }
 
+        private void StartStandaloneBubbleHost(bool resetExisting)
+        {
+            if (!int.TryParse(_bubblePort, out int port) || port < 1 || port > 65535)
+            {
+                _status = "Enter a valid Bubble host port (1..65535)";
+                return;
+            }
+            ApplyPlayerName(_playerName);
+            if (_bubbleSteamRelayWanted && !SteamLink.Ready)
+                SteamLink.EnsureReady();
+            if (_bubbleSteamRelayWanted && !SteamLink.Ready)
+            {
+                _status = "Steam relay is unavailable; check Steam or turn Steam relay off";
+                return;
+            }
+            _standaloneCheckAt = 0f;
+            _coop.StartStandaloneBubbleWorldSession(port, _bubbleSteamRelayWanted, resetExistingWorld: resetExisting);
+            _status = _coop.IsBubbleHosting ? "Standalone bubble world started on port " + port : "";
+        }
+
         private void JoinDedicatedSmart()
         {
             string clean = JoinPreferences.StripQuotesAndLineBreaks(_joinIp);
@@ -1141,7 +1300,8 @@ namespace SailwindCoop.Runtime
                     : (int.TryParse(_port, out int fp) && fp > 0 ? fp : Plugin.Cfg.Port.Value);
                 _steamJoinId = target.Address;
                 _universalJoinInput = clean;
-                Plugin.Cfg.SteamJoinId.Value = target.Address;
+                if (LocalInstanceSlot.CurrentSlot <= 0)
+                    Plugin.Cfg.SteamJoinId.Value = target.Address;
                 string steamHost = "steam:" + target.Address;
                 _coop.StartDedicatedClientSession(steamHost, steamPort);
                 _status = "Joining dedicated server " + steamHost + ":" + steamPort;
@@ -1150,8 +1310,11 @@ namespace SailwindCoop.Runtime
             bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
             _joinIp = ownPort ? target.Address : JoinPreferences.FormatEndpoint(target.Address, target.Port);
             _universalJoinInput = _joinIp;
-            Plugin.Cfg.JoinIp.Value = _joinIp;
-            if (ownPort) Plugin.Cfg.Port.Value = target.Port;
+            if (LocalInstanceSlot.CurrentSlot <= 0)
+            {
+                Plugin.Cfg.JoinIp.Value = _joinIp;
+                if (ownPort) Plugin.Cfg.Port.Value = target.Port;
+            }
             _coop.StartDedicatedClientSession(target.Address, target.Port);
             _status = "Joining dedicated server " + JoinPreferences.FormatEndpoint(target.Address, target.Port);
         }
@@ -1169,7 +1332,8 @@ namespace SailwindCoop.Runtime
             ApplyPlayerName(_playerName);
             _steamJoinId = steamHost.Substring(6);
             _universalJoinInput = _steamJoinId;
-            Plugin.Cfg.SteamJoinId.Value = _steamJoinId;
+            if (LocalInstanceSlot.CurrentSlot <= 0)
+                Plugin.Cfg.SteamJoinId.Value = _steamJoinId;
             _coop.StartDedicatedClientSession(steamHost, steamPort);
             _status = "Joining dedicated server " + steamHost + ":" + steamPort;
         }
@@ -1374,10 +1538,21 @@ namespace SailwindCoop.Runtime
             GUILayout.Space(4f);
             float half = Split(2);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Sync World to Save", _primaryButton, GUILayout.Width(half), GUILayout.Height(ButtonHeight)))
+            if (_viewBubbleHasSourceSave)
             {
-                string result = _coop.SyncEmbeddedBubbleWorldToSave();
-                _status = string.IsNullOrEmpty(result) ? "World synced to save" : result;
+                if (GUILayout.Button("Sync World to Save", _primaryButton, GUILayout.Width(half), GUILayout.Height(ButtonHeight)))
+                {
+                    string result = _coop.SyncEmbeddedBubbleWorldToSave();
+                    _status = string.IsNullOrEmpty(result) ? "World synced to save" : result;
+                }
+            }
+            else
+            {
+                if (GUILayout.Button("Save Checkpoint", _primaryButton, GUILayout.Width(half), GUILayout.Height(ButtonHeight)))
+                {
+                    string result = _coop.SaveEmbeddedBubbleWorldCheckpoint();
+                    _status = string.IsNullOrEmpty(result) ? "Checkpoint saved" : result;
+                }
             }
             if (GUILayout.Button("Stop Bubble Host", _dangerButton, GUILayout.Width(half), GUILayout.Height(ButtonHeight)))
             {
@@ -1469,18 +1644,28 @@ namespace SailwindCoop.Runtime
 
             GUILayout.Space(2f);
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Target", _muted, GUILayout.Width(54f));
+            GUILayout.Label("Target", _muted, GUILayout.Width(48f));
             GUI.SetNextControlName("CoopMenuField_AdminTarget");
             _adminTarget = GUILayout.TextField(_adminTarget, 96, _textField, GUILayout.Height(FieldHeight));
-            if (GUILayout.Button("Kick", _button, GUILayout.Width(54f), GUILayout.Height(FieldHeight)))
+            if (GUILayout.Button("Kick", _button, GUILayout.Width(48f), GUILayout.Height(FieldHeight)))
             {
                 string target = (_adminTarget ?? "").Trim();
                 if (target.Length == 0)
-                    _status = "Enter target NetId for Kick";
+                    _status = "Enter NetId or Name for Kick";
                 else
                     SendAdmin(WorldAdminSubType.Kick, target);
             }
-            if (GUILayout.Button("Ban", _dangerButton, GUILayout.Width(54f), GUILayout.Height(FieldHeight)))
+            if (GUILayout.Button("Reset", _smallButton, GUILayout.Width(52f), GUILayout.Height(FieldHeight)))
+            {
+                string target = (_adminTarget ?? "").Trim();
+                if (target.Length == 0)
+                    _status = "Enter NetId, Name, or PlayerId for Reset";
+                else if (IsEmbeddedHostSelfResetTarget(target))
+                    _status = "Stop the embedded server or use New Bubble World instead of resetting the active host player";
+                else
+                    SendAdmin(WorldAdminSubType.None, "reset-player " + target);
+            }
+            if (GUILayout.Button("Ban", _dangerButton, GUILayout.Width(46f), GUILayout.Height(FieldHeight)))
             {
                 string target = (_adminTarget ?? "").Trim();
                 if (target.Length == 0)
@@ -1489,7 +1674,7 @@ namespace SailwindCoop.Runtime
                     SendAdmin(WorldAdminSubType.Ban, target);
             }
             GUILayout.EndHorizontal();
-            GUILayout.Label("Target: NetId (Kick) or PlayerId/PubKeyHex (Ban). Blank token works on embedded host.", _muted);
+            GUILayout.Label("Target: NetId, Name, or PlayerId (Kick / Reset / Ban). Blank token works on embedded host.", _muted);
 
             if (_viewHasLastAdminReply)
             {

@@ -134,6 +134,15 @@ namespace SailwindCoop.WorldServer
         private uint _pauseRevision;
         private bool _disposed;
 
+        private struct ScheduledPeerDisconnect
+        {
+            public uint SessionId;
+            public long ExecuteAtMs;
+            public RejectReason Reason;
+            public string Detail;
+        }
+        private readonly List<ScheduledPeerDisconnect> _scheduledDisconnects = new List<ScheduledPeerDisconnect>();
+
         private PauseStateMsg BuildPauseStateMsg() => new PauseStateMsg
         {
             Revision = _pauseRevision,
@@ -334,21 +343,31 @@ namespace SailwindCoop.WorldServer
         }
 
         public WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig = null)
+            : this(worldDir, transport, overrideConfig, prelockedCheckpoints: null)
         {
-            _worldDir = worldDir ?? throw new ArgumentException("World directory must not be empty.", nameof(worldDir));
-            _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+        }
 
-            Config = overrideConfig ?? ServerConfig.LoadOrCreate(_worldDir);
-            if (ServerConfig.IsPlaceholderOrEmptyWorldId(Config.WorldId))
-            {
-                Config.WorldId = Guid.NewGuid().ToString("N");
-                if (!string.IsNullOrWhiteSpace(Config.ConfigFilePath))
-                    SaveConfigSafe();
-            }
+        internal WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig, CheckpointWriter prelockedCheckpoints)
+        {
+            Checkpoints = prelockedCheckpoints;
             try
             {
-                Checkpoints = new CheckpointWriter(_worldDir);
-                Checkpoints.AcquireWorldLock();
+                _worldDir = worldDir ?? throw new ArgumentException("World directory must not be empty.", nameof(worldDir));
+                _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+
+                Config = overrideConfig ?? ServerConfig.LoadOrCreate(_worldDir);
+                if (ServerConfig.IsPlaceholderOrEmptyWorldId(Config.WorldId))
+                {
+                    Config.WorldId = Guid.NewGuid().ToString("N");
+                    if (!string.IsNullOrWhiteSpace(Config.ConfigFilePath))
+                        SaveConfigSafe();
+                }
+
+                if (Checkpoints == null)
+                {
+                    Checkpoints = new CheckpointWriter(_worldDir);
+                    Checkpoints.AcquireWorldLock();
+                }
 
                 Receipts = new ReceiptCache(Config.ReceiptRetentionCount, Config.ReceiptRetentionHours);
                 Wal = new WalJournal(_worldDir, Config.WalSegmentRotateBytes);
@@ -472,9 +491,15 @@ namespace SailwindCoop.WorldServer
                 {
                     WalRecord rec = replayRecords[i];
                     if (rec.OpKind == (ushort)WalOpKind.ModStateTransaction)
+                    {
                         ModApi.ApplyWalReplay(rec);
+                    }
                     else
+                    {
                         Economy.ApplyWalReplay(rec);
+                        if (rec.OpKind == (ushort)WalOpKind.CrewMutation)
+                            ModApi.PruneOrphanedState(Database);
+                    }
                     ReplayedWalRecords++;
                 }
 
@@ -2497,6 +2522,22 @@ namespace SailwindCoop.WorldServer
             };
         }
 
+        private void PrunePlayerCrewInvites(Guid playerId)
+        {
+            if (_pendingCrewInvites.Count == 0 || playerId == Guid.Empty) return;
+            List<uint> removeKeys = null;
+            foreach (var kv in _pendingCrewInvites)
+            {
+                if (kv.Value.FromPlayerId == playerId || kv.Value.TargetPlayerId == playerId)
+                    (removeKeys ?? (removeKeys = new List<uint>())).Add(kv.Key);
+            }
+            if (removeKeys != null)
+            {
+                for (int i = 0; i < removeKeys.Count; i++)
+                    _pendingCrewInvites.Remove(removeKeys[i]);
+            }
+        }
+
         private void PruneExpiredCrewInvites(long nowWallMs)
         {
             if (_pendingCrewInvites.Count == 0) return;
@@ -2882,6 +2923,7 @@ namespace SailwindCoop.WorldServer
                 (string.IsNullOrWhiteSpace(arg) ? "" : " " + SanitizeForLog(arg, 64)));
 
             string replyText;
+            Action postReplyAction = null;
             switch ((WorldAdminSubType)msg.SubType)
             {
                 case WorldAdminSubType.None:
@@ -2897,24 +2939,24 @@ namespace SailwindCoop.WorldServer
                     }
                     else
                     {
-                        replyText = ExecuteAdminCommand(arg);
+                        replyText = ExecuteAdminCommandCore(arg, session.SessionId, out postReplyAction);
                     }
                     break;
                 }
                 case WorldAdminSubType.StatusQuery:
-                    replyText = ExecuteAdminCommand("status");
+                    replyText = ExecuteAdminCommandCore("status", session.SessionId, out postReplyAction);
                     break;
                 case WorldAdminSubType.SaveNow:
-                    replyText = ExecuteAdminCommand("save");
+                    replyText = ExecuteAdminCommandCore("save", session.SessionId, out postReplyAction);
                     break;
                 case WorldAdminSubType.Drain:
-                    replyText = ExecuteAdminCommand("drain");
+                    replyText = ExecuteAdminCommandCore("drain", session.SessionId, out postReplyAction);
                     break;
                 case WorldAdminSubType.Kick:
-                    replyText = ExecuteAdminCommand("kick " + arg);
+                    replyText = ExecuteAdminCommandCore("kick " + arg, session.SessionId, out postReplyAction);
                     break;
                 case WorldAdminSubType.Ban:
-                    replyText = ExecuteAdminCommand("ban " + arg);
+                    replyText = ExecuteAdminCommandCore("ban " + arg, session.SessionId, out postReplyAction);
                     break;
                 case WorldAdminSubType.ImportOwner:
                 {
@@ -2939,7 +2981,7 @@ namespace SailwindCoop.WorldServer
                     break;
                 }
                 case WorldAdminSubType.PauseToggle:
-                    replyText = ExecuteAdminCommand("pause " + arg);
+                    replyText = ExecuteAdminCommandCore("pause " + arg, session.SessionId, out postReplyAction);
                     break;
                 default:
                     replyText = "Unsupported admin envelope subtype: " + msg.SubType;
@@ -2950,10 +2992,19 @@ namespace SailwindCoop.WorldServer
                 SubType = (ushort)WorldAdminSubType.CommandResult,
                 Payload = Encoding.UTF8.GetBytes(replyText ?? ""),
             });
+            postReplyAction?.Invoke();
         }
 
         public string ExecuteAdminCommand(string commandLine)
         {
+            string reply = ExecuteAdminCommandCore(commandLine, callerSessionId: null, out Action postReplyAction);
+            postReplyAction?.Invoke();
+            return reply;
+        }
+
+        private string ExecuteAdminCommandCore(string commandLine, uint? callerSessionId, out Action postReplyAction)
+        {
+            postReplyAction = null;
             if (string.IsNullOrWhiteSpace(commandLine)) return "Empty command.";
             string[] parts = commandLine.Trim().Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
             string cmd = parts[0].ToLowerInvariant();
@@ -2963,7 +3014,7 @@ namespace SailwindCoop.WorldServer
             {
                 case "help":
                 case "?":
-                    return "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat], save, pause [on|off], kick <netId|name>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|prune <guid>], plugins, drain, stop";
+                    return "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat], save, pause [on|off], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|prune <guid>], plugins, drain, stop";
 
                 case "crew":
                     return ExecuteCrewAdminCommand(arg);
@@ -3113,6 +3164,78 @@ namespace SailwindCoop.WorldServer
                     if (nameMatches.Count > 1)
                         return "Multiple players match \"" + SanitizeForLog(targetArg) + "\"; use kick <netId>.";
                     return "Unknown NetId or player name.";
+                }
+
+                case "reset-player":
+                case "resetplayer":
+                {
+                    if (string.IsNullOrWhiteSpace(arg))
+                        return "Usage: reset-player <netId|playerName|playerId|pubKeyHex>";
+                    if (!TryResolveTargetIdentifier(arg, out string resolvedId, out string idErr))
+                        return idErr;
+                    if ((!Guid.TryParse(resolvedId, out Guid targetPid) &&
+                         !IdentityStore.TryDerivePlayerIdFromHexKey(resolvedId, out targetPid)) ||
+                        targetPid == Guid.Empty)
+                        return "Could not resolve target PlayerId.";
+
+                    var toKick = new List<uint>();
+                    foreach (var sess in _sessionsById.Values)
+                    {
+                        if (sess.PlayerId == targetPid)
+                            toKick.Add(sess.SessionId);
+                    }
+                    var deferredDisconnects = new List<uint>();
+                    for (int i = 0; i < toKick.Count; i++)
+                    {
+                        uint kickSid = toKick[i];
+                        if (callerSessionId.HasValue && callerSessionId.Value == kickSid)
+                            deferredDisconnects.Add(kickSid);
+                        else
+                            _transport.DisconnectPeer(kickSid, RejectReason.SessionLocked,
+                                "Character reset by admin; reconnect to choose a new starting location.");
+                        OnPeerDisconnected(kickSid, "admin-reset-player");
+                    }
+                    if (deferredDisconnects.Count > 0)
+                    {
+                        long disconnectAtMs = CurrentLogicMs() + 120L;
+                        postReplyAction = () =>
+                        {
+                            for (int i = 0; i < deferredDisconnects.Count; i++)
+                            {
+                                _scheduledDisconnects.Add(new ScheduledPeerDisconnect
+                                {
+                                    SessionId = deferredDisconnects[i],
+                                    ExecuteAtMs = disconnectAtMs,
+                                    Reason = RejectReason.SessionLocked,
+                                    Detail = "Character reset by admin; reconnect to choose a new starting location.",
+                                });
+                            }
+                        };
+                    }
+                    if (toKick.Count > 0)
+                        StepClustering(CurrentLogicMs(), forceRun: true);
+
+                    PrunePlayerCrewInvites(targetPid);
+
+                    bool resetOk = Economy.ResetPlayer(
+                        targetPid,
+                        boatIdx => Handovers.HasActiveHandover(boatIdx),
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        out string summary,
+                        out string resetErr);
+                    if (!resetOk)
+                        return toKick.Count > 0 ? ("Disconnected active session; " + resetErr) : resetErr;
+
+                    Handovers.PurgeMissingVessels(Database);
+                    var modDeleteDeltas = ModApi != null ? new List<ModStateDeltaEntry>() : null;
+                    if (ModApi != null)
+                        ModApi.PruneOrphanedState(Database, modDeleteDeltas);
+
+                    StepClustering(CurrentLogicMs(), forceRun: true);
+                    if (modDeleteDeltas != null && modDeleteDeltas.Count > 0)
+                        BroadcastModDeltas(1u, modDeleteDeltas);
+                    BroadcastCrewRosterToAllPlaying();
+                    return summary;
                 }
 
                 case "ban":
@@ -3291,6 +3414,20 @@ namespace SailwindCoop.WorldServer
             if (_disposed) return;
             if (_transport is LiteNetLibWorldTransport liteNet)
                 liteNet.PollEvents();
+        }
+
+        private void FlushScheduledDisconnects(long nowMs)
+        {
+            if (_scheduledDisconnects.Count == 0) return;
+            for (int i = _scheduledDisconnects.Count - 1; i >= 0; i--)
+            {
+                ScheduledPeerDisconnect d = _scheduledDisconnects[i];
+                if (nowMs >= d.ExecuteAtMs)
+                {
+                    _scheduledDisconnects.RemoveAt(i);
+                    _transport.DisconnectPeer(d.SessionId, d.Reason, d.Detail);
+                }
+            }
         }
 
         private void AdvanceDiceTables(long nowMs)
@@ -3589,6 +3726,7 @@ namespace SailwindCoop.WorldServer
             long logicNowMs = Math.Max(1L, clockNow + _logicOffsetMs);
 
             PollNetwork();
+            FlushScheduledDisconnects(logicNowMs);
 
             if (!_paused && (!Config.PauseWhenEmpty || PlayingCount > 0))
             {
@@ -4775,6 +4913,12 @@ namespace SailwindCoop.WorldServer
             var ids = new List<uint>(_sessionsById.Keys);
             for (int i = 0; i < ids.Count; i++)
                 _transport.DisconnectPeer(ids[i], RejectReason.None, "Server draining");
+            for (int i = 0; i < _scheduledDisconnects.Count; i++)
+            {
+                ScheduledPeerDisconnect sd = _scheduledDisconnects[i];
+                _transport.DisconnectPeer(sd.SessionId, sd.Reason, sd.Detail);
+            }
+            _scheduledDisconnects.Clear();
 
             foreach (var s in _sessionsById.Values)
             {
@@ -5287,7 +5431,8 @@ namespace SailwindCoop.WorldServer
                     }
                     else if (e.Visibility == ModVisibility.BubbleOnly)
                     {
-                        if (!CanReceiveBubbleOnlyDelta(target, e, sourceNetId))
+                        bool serverSystemDelete = sourceNetId == 1u && (e.DeltaFlags & ModStateDeltaFlags.Deleted) != 0;
+                        if (!serverSystemDelete && !CanReceiveBubbleOnlyDelta(target, e, sourceNetId))
                             continue;
                     }
 

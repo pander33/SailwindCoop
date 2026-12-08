@@ -273,9 +273,28 @@ Domain notes:
   `Runtime/Session/FastReconnectPolicy.cs` enables in-place P2P reconnects within `MaxOfflineSeconds = 300.0`
   when the client still holds the live world copy (`resume:v1:` token in `HelloMsg.WorldId`,
   `SaveSnapshotBeginMsg.RawBytes` `-1` resume / `-2` reject sentinels), skipping `JoinPause` and
-  save streaming. `Runtime/Session/LocalInstanceSlot.cs` acquires OS lock files across slots `0..63`
-  (`MaxSlots = 64`) so multiple local copies isolate `coop_identity.{N}.key`, `player-identity.{N}.txt`,
-  `coop_profile.{N}.dat`, and `.join`/`slot6.{N}.save`.
+  save streaming. `Runtime/Session/LocalInstanceSlot.cs` acquires non-shared OS lock files across
+  slots `0..63` (`MaxSlots = 64`, `MaxUiSlots = 16`) so single-window client switching (`Client #1..#16`:
+  `<`, `>`, `New Client`, 2-step `Reset Start`, `Leave to Title` in F8 and `[Client #N: Name]` +
+  `"Save checkpoint"` in 3D `GameMenuUI`) and multi-copy launches (`-coop-slot`, `-coop-client`,
+  `-coop-profile`, `-coop-name`, `-coop-fresh`, `Tools/start-copies.ps1` `-Fresh`/`-FreshAll`/`-NamePrefix`/
+  `-StartServer`/`-ResetServerWorld`/`-NoBuild`/`-ServerPort`) isolate `coop_identity.{N}.key`,
+  `player-identity.{N}.txt`, `coop_profile.{N}.dat`, `player-name.{N}.txt`, `selected_avatar.{N}.txt`
+  (`AvatarCatalog.ReloadForCurrentSlot`), `slot6.{N}.save`, `slot6_backup1..5.{N}.save`
+  (`SaveSync.ResolveSlotSavePath`/`ResolveSlotBackupPath`), and `slot6.{N}.save.ded-*.join` without
+  overwriting shared slot 0 BepInEx config when `CurrentSlot > 0` (using dirty-only name commits via
+  `CommitEditedPlayerNameIfDirty`). For title-screen standalone multi-client hosting without a vanilla
+  save, `Runtime/Session/EmbeddedHostController.cs` manages `StandaloneNewWorldName = "new-world"` under
+  `BepInEx/config/SailwindCoop/embedded-worlds/new-world` (`Host New Bubble World (Separate Starts)`,
+  `Continue Bubble World`, 2-step `New Bubble World`, and `Save Checkpoint`) under a single `prelocked`
+  `world.lock` transferred into `WorldServerHost`. Server admin `reset-player <netId|playerName|playerId|pubKeyHex>`
+  (`CrewMutationSubOp.ResetPlayer = 13` in `WorldServer/Economy/EconomyEngine.cs` and
+  `WorldServer/Core/WorldServerHost.cs`, console + `WorldAdminEnvelope` `255` + F8 `Reset`) evicts
+  online sessions (`+120 ms` deferred peer disconnect on remote self-reset), clears `PlayerBelt`/recursive
+  `ParentItemId` items, deletes parked solo cloned vessels (`>= 1000`, stripping dangling moorings and
+  purging `Handovers`), unclaims active/starter boats, preserves earned `GlobalSingleCrew.Treasury` in
+  `single_crew`, and prunes orphaned `ModStateScope.Player`/`Vessel`/`Item` entries in `ModApiStore` both
+  live (emitting `Deleted` deltas) and at each `CrewMutation` step during WAL replay.
 - **Mods:** after `HelloAck` the host sends `ModManifest` (107) and starts the world transfer only on
   the client's `ModSyncResult` (108); member state `CheckingMods`. A client with the same mods answers
   by itself; otherwise the F8 **Mods** section offers Download / Join anyway / Cancel. Files are

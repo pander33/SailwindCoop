@@ -178,6 +178,25 @@ namespace SailwindCoop.Avatar
             Outfits.Load(_outfitsPath, msg => Plugin.Logger?.LogWarning(msg));
         }
 
+        public static void ReloadForCurrentSlot()
+        {
+            _pendingSave = false;
+            _pendingBroadcast = false;
+            LoadSelection();
+            InvokeSelectionChanged();
+        }
+
+        private static string ResolveSelectionPath()
+        {
+            int slot = SailwindCoop.Runtime.LocalInstanceSlot.CurrentSlot;
+            if (slot <= 0)
+                return string.IsNullOrEmpty(_modDir) ? "" : Path.Combine(_modDir, SelectionFile);
+            string cfgDir = !string.IsNullOrWhiteSpace(Paths.ConfigPath) ? Paths.ConfigPath : _modDir;
+            if (string.IsNullOrEmpty(cfgDir)) return "";
+            return Path.Combine(cfgDir, "SailwindCoop",
+                SailwindCoop.Runtime.LocalInstanceSlot.FormatSlotFileName(SelectionFile, slot));
+        }
+
         private static void InvokeSelectionChanged()
         {
             try { OnSelectionChanged?.Invoke(CurrentSelection); }
@@ -188,9 +207,8 @@ namespace SailwindCoop.Avatar
         {
             try
             {
-                if (string.IsNullOrEmpty(_modDir)) { CurrentSelection = NpcAppearance.AutoKey; return; }
-                string path = Path.Combine(_modDir, SelectionFile);
-                if (!File.Exists(path)) { CurrentSelection = NpcAppearance.AutoKey; return; }
+                string path = ResolveSelectionPath();
+                if (string.IsNullOrEmpty(path) || !File.Exists(path)) { CurrentSelection = NpcAppearance.AutoKey; return; }
                 string raw = File.ReadAllText(path).Trim();
                 CurrentSelection = NpcAppearance.NormalizeNpcSelection(raw);
                 if (!string.IsNullOrEmpty(raw) && !string.Equals(raw, CurrentSelection, StringComparison.Ordinal))
@@ -216,8 +234,10 @@ namespace SailwindCoop.Avatar
         {
             try
             {
-                if (string.IsNullOrEmpty(_modDir)) return;
-                string path = Path.Combine(_modDir, SelectionFile);
+                string path = ResolveSelectionPath();
+                if (string.IsNullOrEmpty(path)) return;
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 File.WriteAllText(path, CurrentSelection ?? NpcAppearance.AutoKey);
             }
             catch (Exception e)

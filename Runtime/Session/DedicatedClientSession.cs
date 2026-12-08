@@ -523,17 +523,40 @@ namespace SailwindCoop.Runtime
             Stop("dispose", failed: false);
         }
 
+        public void InvalidateIdentity()
+        {
+            if (IsActive) return;
+            _identity = null;
+            PlayerId = Guid.Empty;
+        }
+
+        public bool TryGetCurrentSlotPlayerId(out Guid playerId)
+        {
+            if (_identity != null && _identity.PlayerId != Guid.Empty)
+            {
+                playerId = _identity.PlayerId;
+                return true;
+            }
+            string path = ResolveIdentityKeyPath(out _);
+            return IdentityCrypto.TryReadKeyFilePlayerId(path, out playerId);
+        }
+
+        private static string ResolveIdentityKeyPath(out string fileName)
+        {
+            string baseDir = !string.IsNullOrWhiteSpace(Paths.ConfigPath) ? Paths.ConfigPath : Path.GetTempPath();
+            int slot = LocalInstanceSlot.CurrentSlot;
+            fileName = LocalInstanceSlot.FormatSlotFileName("coop_identity.key", slot);
+            return Path.Combine(baseDir, "SailwindCoop", fileName);
+        }
+
         private void EnsureIdentityLoaded()
         {
             if (_identity != null) return;
-            string baseDir = !string.IsNullOrWhiteSpace(Paths.ConfigPath) ? Paths.ConfigPath : Path.GetTempPath();
-            int slot = LocalInstanceSlot.CurrentSlot;
-            string fileName = LocalInstanceSlot.FormatSlotFileName("coop_identity.key", slot);
-            string path = Path.Combine(baseDir, "SailwindCoop", fileName);
+            string path = ResolveIdentityKeyPath(out string fileName);
             _identity = IdentityCrypto.LoadOrCreateKeyFile(path);
             PlayerId = _identity.PlayerId;
-            if (slot > 0)
-                Plugin.Logger.LogInfo("[DedicatedClient] Multi-instance slot " + slot + ": using identity " + fileName);
+            if (LocalInstanceSlot.CurrentSlot > 0)
+                Plugin.Logger.LogInfo("[DedicatedClient] Multi-instance slot " + LocalInstanceSlot.CurrentSlot + ": using identity " + fileName);
         }
 
         void INetEventListener.OnPeerConnected(NetPeer peer)

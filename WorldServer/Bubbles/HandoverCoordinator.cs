@@ -40,6 +40,27 @@ namespace SailwindCoop.WorldServer
 
         public bool HasActiveHandover(ushort boatIndex) => _activeByBoat.ContainsKey(boatIndex);
 
+        public int PurgeMissingVessels(WorldDatabase db)
+        {
+            if (db == null || _activeByBoat.Count == 0) return 0;
+            var removeBoats = new List<ushort>();
+            foreach (var kv in _activeByBoat)
+            {
+                if (!db.VesselByBoatIndex.ContainsKey(kv.Key))
+                    removeBoats.Add(kv.Key);
+            }
+            for (int i = 0; i < removeBoats.Count; i++)
+            {
+                ushort b = removeBoats[i];
+                if (_activeByBoat.TryGetValue(b, out PendingHandover h))
+                {
+                    _activeByBoat.Remove(b);
+                    if (h != null) _activeById.Remove(h.HandoverId);
+                }
+            }
+            return removeBoats.Count;
+        }
+
         public void CollectHardDependencyEdges(List<HardDependencyEdge> edges)
         {
             if (edges == null) return;

@@ -184,7 +184,7 @@ namespace SailwindCoop.Runtime
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("Avatar", _button, GUILayout.Width(ButtonWidth), GUILayout.Height(FieldHeight)))
             {
-                if (_mode == Mode.Offline) ApplyPlayerName(_playerName);
+                if (_mode == Mode.Offline) CommitEditedPlayerNameIfDirty();
                 _coop.Voice?.SetMicTest(false);
                 _coop.ToggleAvatarMenu();
             }

@@ -1180,7 +1180,7 @@ namespace SailwindCoop.WorldServer
                         }
                         case 11:
                         {
-                            ReplayCrewMutation(br, record.OperationId);
+                            ReplayCrewMutation(br, ms, record.OperationId);
                             break;
                         }
                         case 12:
@@ -1541,6 +1541,7 @@ namespace SailwindCoop.WorldServer
             ReconcileSingleCrewPlayer = 10,
             RegisterSceneVessel = 11,
             DemoteGlobalSingleCrew = 12,
+            ResetPlayer = 13,
         }
 
         public bool ReconcileWorldForSoloTeamsMode(long nowUtcMs)
@@ -1709,7 +1710,8 @@ namespace SailwindCoop.WorldServer
                 else
                 {
                     VesselRecord singleUntouchedStarter = null;
-                    if (_db.IsNewWorld && anyOtherSpawned == 0 && _db.Vessels.Count == 1)
+                    bool starterAlreadyClaimed = isSingle && _db.GetOrCreateGlobalSingleCrew().StarterGrantClaimed;
+                    if (_db.IsNewWorld && anyOtherSpawned == 0 && _db.Vessels.Count == 1 && !starterAlreadyClaimed)
                     {
                         foreach (var v in _db.Vessels.Values)
                         {
@@ -2013,9 +2015,107 @@ namespace SailwindCoop.WorldServer
 
                 CommitCrewMutation(actorPlayerId != Guid.Empty ? actorPlayerId : crew.LeaderPlayerId, CrewMutationSubOp.SetSharedTreasury, nowUtcMs, bw =>
                 {
-                    bw.Write(crewId.ToByteArray());
+                    bw.Write(crew.CrewId.ToByteArray());
                     bw.Write(sharedTreasury);
-                }, () => ApplySetCrewSharedTreasury(crewId, sharedTreasury));
+                }, () => ApplySetCrewSharedTreasury(crew.CrewId, sharedTreasury));
+                return true;
+            }
+        }
+
+        public bool ResetPlayer(Guid playerId, long nowUtcMs, out string summary, out string error)
+            => ResetPlayer(playerId, null, nowUtcMs, out summary, out error);
+
+        public bool ResetPlayer(Guid playerId, Predicate<ushort> isBoatBusyExternal, long nowUtcMs, out string summary, out string error)
+        {
+            summary = "";
+            error = null;
+            if (playerId == Guid.Empty)
+            {
+                error = "Invalid player ID.";
+                return false;
+            }
+
+            lock (_txLock)
+            {
+                if (!_db.Players.TryGetValue(playerId, out PlayerRecord pr))
+                {
+                    error = "Player record not found.";
+                    return false;
+                }
+
+                var removeVessels = new List<Guid>();
+                var unclaimVessels = new List<Guid>();
+                if (_db.Crews.TryGetValue(pr.CrewId, out CrewRecord crew) && crew != null && !crew.IsGlobalSingleCrew)
+                {
+                    int otherMembers = 0;
+                    for (int i = 0; i < crew.MemberPlayerIds.Count; i++)
+                    {
+                        if (crew.MemberPlayerIds[i] != playerId)
+                            otherMembers++;
+                    }
+                    if (otherMembers == 0)
+                    {
+                        var ownedCandidates = new List<Guid>(crew.OwnedVesselIds.Count);
+                        for (int i = 0; i < crew.OwnedVesselIds.Count; i++)
+                        {
+                            Guid vid = crew.OwnedVesselIds[i];
+                            if (vid != Guid.Empty && !ownedCandidates.Contains(vid))
+                                ownedCandidates.Add(vid);
+                        }
+                        foreach (VesselRecord dvr in _db.Vessels.Values)
+                        {
+                            if (dvr != null && dvr.OwnerCrewId == crew.CrewId && !ownedCandidates.Contains(dvr.VesselId))
+                                ownedCandidates.Add(dvr.VesselId);
+                        }
+
+                        for (int i = 0; i < ownedCandidates.Count; i++)
+                        {
+                            Guid vid = ownedCandidates[i];
+                            if (!_db.Vessels.TryGetValue(vid, out VesselRecord vr))
+                                continue;
+
+                            bool inUse = vr.SimState != VesselSimState.Parked ||
+                                         vr.AssignedBubbleId != 0 ||
+                                         (isBoatBusyExternal != null && isBoatBusyExternal(vr.BoatIndex));
+                            if (!inUse)
+                            {
+                                foreach (var other in _db.Players.Values)
+                                {
+                                    if (other.PlayerId != playerId &&
+                                        other.SupportKind == SupportAnchorKind.Vessel &&
+                                        other.SupportVesselId == vid)
+                                    {
+                                        inUse = true;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if (!inUse && vr.BoatIndex >= WorldDatabase.FirstClonedBoatIndex)
+                            {
+                                if (!removeVessels.Contains(vid)) removeVessels.Add(vid);
+                            }
+                            else
+                            {
+                                if (!unclaimVessels.Contains(vid)) unclaimVessels.Add(vid);
+                            }
+                        }
+                    }
+                }
+
+                string targetName = string.IsNullOrWhiteSpace(pr.Name) ? playerId.ToString("N") : SanitizePlayerName(pr.Name);
+                CommitCrewMutation(playerId, CrewMutationSubOp.ResetPlayer, nowUtcMs, bw =>
+                {
+                    bw.Write(playerId.ToByteArray());
+                    bw.Write(removeVessels.Count);
+                    for (int i = 0; i < removeVessels.Count; i++) bw.Write(removeVessels[i].ToByteArray());
+                    bw.Write(unclaimVessels.Count);
+                    for (int i = 0; i < unclaimVessels.Count; i++) bw.Write(unclaimVessels[i].ToByteArray());
+                }, () => ApplyResetPlayer(playerId, removeVessels, unclaimVessels));
+
+                summary = "Reset character \"" + targetName + "\" (" + playerId.ToString("N") + ")" +
+                          ", removedClonedBoats=" + removeVessels.Count +
+                          ", unclaimedBoats=" + unclaimVessels.Count + ".";
                 return true;
             }
         }
@@ -2216,7 +2316,7 @@ namespace SailwindCoop.WorldServer
             AdvanceOp(nextOpId);
         }
 
-        private void ReplayCrewMutation(BinaryReader br, ulong opId)
+        private void ReplayCrewMutation(BinaryReader br, Stream stream, ulong opId)
         {
             var subOp = (CrewMutationSubOp)br.ReadByte();
             switch (subOp)
@@ -2342,8 +2442,26 @@ namespace SailwindCoop.WorldServer
                 }
                 case CrewMutationSubOp.DemoteGlobalSingleCrew:
                 {
+                    if (stream.Length - stream.Position < 16)
+                        throw new InvalidDataException("Truncated DemoteGlobalSingleCrew WAL record.");
                     Guid gcid = new Guid(br.ReadBytes(16));
                     ApplyDemoteGlobalSingleCrew(gcid);
+                    break;
+                }
+                case CrewMutationSubOp.ResetPlayer:
+                {
+                    if (stream.Length - stream.Position < 16 + 8)
+                        throw new InvalidDataException("Truncated ResetPlayer WAL record.");
+                    Guid pid = new Guid(br.ReadBytes(16));
+                    int remCount = ReadCheckedWalCount(br, stream, 4096, 16, "ResetPlayer.removeVessels");
+                    var remList = new List<Guid>(remCount);
+                    for (int i = 0; i < remCount; i++) remList.Add(new Guid(br.ReadBytes(16)));
+                    if (stream.Length - stream.Position < 4)
+                        throw new InvalidDataException("Truncated ResetPlayer.unclaimVessels count.");
+                    int unclCount = ReadCheckedWalCount(br, stream, 4096, 16, "ResetPlayer.unclaimVessels");
+                    var unclList = new List<Guid>(unclCount);
+                    for (int i = 0; i < unclCount; i++) unclList.Add(new Guid(br.ReadBytes(16)));
+                    ApplyResetPlayer(pid, remList, unclList);
                     break;
                 }
             }
@@ -2354,8 +2472,38 @@ namespace SailwindCoop.WorldServer
         {
             if (!_db.Crews.TryGetValue(globalCrewId, out CrewRecord crew) || crew == null) return;
             crew.IsGlobalSingleCrew = false;
-            if (crew.MemberPlayerIds.Count == 0 && crew.OwnedVesselIds.Count == 0)
+            if (crew.MemberPlayerIds.Count == 0)
             {
+                for (int i = 0; i < crew.OwnedVesselIds.Count; i++)
+                {
+                    if (_db.Vessels.TryGetValue(crew.OwnedVesselIds[i], out VesselRecord vr) && vr != null)
+                    {
+                        vr.OwnerCrewId = Guid.Empty;
+                        vr.OriginalOwnerPlayerId = Guid.Empty;
+                        vr.ActiveYardVisitId = Guid.Empty;
+                    }
+                }
+                foreach (VesselRecord dvr in _db.Vessels.Values)
+                {
+                    if (dvr != null && dvr.OwnerCrewId == globalCrewId)
+                    {
+                        dvr.OwnerCrewId = Guid.Empty;
+                        dvr.OriginalOwnerPlayerId = Guid.Empty;
+                        dvr.ActiveYardVisitId = Guid.Empty;
+                    }
+                }
+                crew.OwnedVesselIds.Clear();
+                if (_db.Contracts.Count > 0)
+                {
+                    var remContracts = new List<Guid>();
+                    foreach (var kv in _db.Contracts)
+                    {
+                        if (kv.Value != null && kv.Value.CrewId == globalCrewId)
+                            remContracts.Add(kv.Key);
+                    }
+                    for (int i = 0; i < remContracts.Count; i++)
+                        _db.Contracts.Remove(remContracts[i]);
+                }
                 _db.Crews.Remove(globalCrewId);
                 return;
             }
@@ -2562,7 +2710,8 @@ namespace SailwindCoop.WorldServer
                             break;
                         }
                     }
-                    if (!anyOtherSpawned)
+                    bool treasuryEmpty = (crew.Treasury[0] | crew.Treasury[1] | crew.Treasury[2] | crew.Treasury[3]) == 0;
+                    if (!anyOtherSpawned && crew.OwnedVesselIds.Count == 0 && treasuryEmpty)
                     {
                         for (int i = 0; i < 4; i++) crew.Treasury[i] = starterCurrency[i];
                         crew.StarterGrantClaimed = true;
@@ -2958,6 +3107,185 @@ namespace SailwindCoop.WorldServer
             pr.SupportBoatIndex = boatIndex;
             pr.SupportPos = new Vector3(0f, 1.8f, 0f);
             pr.SupportRot = Quaternion.identity;
+        }
+
+        private void ApplyResetPlayer(Guid playerId, IList<Guid> removeVessels, IList<Guid> unclaimVessels)
+        {
+            _db.ReleaseDisconnectedPlayerHands(playerId);
+
+            var removedItemIds = new HashSet<uint>();
+            foreach (var kv in _db.Items)
+            {
+                ItemRecord item = kv.Value;
+                if (item != null && item.HolderPlayerId == playerId && item.Placement == ItemPlacementKind.PlayerBelt)
+                    removedItemIds.Add(kv.Key);
+            }
+
+            if (removeVessels != null && removeVessels.Count > 0)
+            {
+                var removedVesselSet = new HashSet<Guid>();
+                var removedBoatIndices = new HashSet<ushort>();
+                for (int i = 0; i < removeVessels.Count; i++)
+                {
+                    Guid vid = removeVessels[i];
+                    if (vid == Guid.Empty) continue;
+                    removedVesselSet.Add(vid);
+                    if (_db.Vessels.TryGetValue(vid, out VesselRecord vr))
+                    {
+                        removedBoatIndices.Add(vr.BoatIndex);
+                        if (_db.VesselByBoatIndex.TryGetValue(vr.BoatIndex, out Guid mapped) && mapped == vid)
+                            _db.VesselByBoatIndex.Remove(vr.BoatIndex);
+                        _db.Vessels.Remove(vid);
+                    }
+                    foreach (var crew in _db.Crews.Values)
+                        crew.OwnedVesselIds.Remove(vid);
+                }
+
+                if (removedBoatIndices.Count > 0)
+                {
+                    foreach (VesselRecord surviving in _db.Vessels.Values)
+                    {
+                        if (surviving?.Moorings == null || surviving.Moorings.Count == 0)
+                            continue;
+                        for (int m = surviving.Moorings.Count - 1; m >= 0; m--)
+                        {
+                            MooringLinkDto link = surviving.Moorings[m];
+                            if (link != null && link.IsVesselTarget && removedBoatIndices.Contains(link.TargetBoatIndex))
+                                surviving.Moorings.RemoveAt(m);
+                        }
+                    }
+                }
+
+                if (removedVesselSet.Count > 0)
+                {
+                    foreach (var kv in _db.Items)
+                    {
+                        ItemRecord item = kv.Value;
+                        if (item != null && removedVesselSet.Contains(item.VesselId) &&
+                            (item.Placement == ItemPlacementKind.VesselDeck ||
+                             item.Placement == ItemPlacementKind.Container ||
+                             item.Placement == ItemPlacementKind.Fixture))
+                        {
+                            removedItemIds.Add(kv.Key);
+                        }
+                    }
+                }
+            }
+
+            if (unclaimVessels != null && unclaimVessels.Count > 0)
+            {
+                for (int i = 0; i < unclaimVessels.Count; i++)
+                {
+                    Guid vid = unclaimVessels[i];
+                    if (vid == Guid.Empty) continue;
+                    if (_db.Vessels.TryGetValue(vid, out VesselRecord vr))
+                    {
+                        vr.OwnerCrewId = Guid.Empty;
+                        vr.OriginalOwnerPlayerId = Guid.Empty;
+                        vr.ActiveYardVisitId = Guid.Empty;
+                    }
+                    foreach (var crew in _db.Crews.Values)
+                        crew.OwnedVesselIds.Remove(vid);
+                }
+            }
+
+            foreach (VesselRecord surviving in _db.Vessels.Values)
+            {
+                if (surviving != null && surviving.OriginalOwnerPlayerId == playerId)
+                    surviving.OriginalOwnerPlayerId = Guid.Empty;
+            }
+
+            CrewRecord oldCrew = null;
+            bool oldCrewRemoved = false;
+            if (_db.Players.TryGetValue(playerId, out PlayerRecord target))
+            {
+                if (_db.Crews.TryGetValue(target.CrewId, out oldCrew) && oldCrew != null)
+                {
+                    oldCrew.MemberPlayerIds.Remove(playerId);
+                    if (oldCrew.MemberPlayerIds.Count == 0)
+                    {
+                        if (!oldCrew.IsGlobalSingleCrew)
+                        {
+                            _db.Crews.Remove(oldCrew.CrewId);
+                            oldCrewRemoved = true;
+                        }
+                        else
+                        {
+                            oldCrew.LeaderPlayerId = Guid.Empty;
+                            bool treasuryEmpty = (oldCrew.Treasury[0] | oldCrew.Treasury[1] | oldCrew.Treasury[2] | oldCrew.Treasury[3]) == 0;
+                            if (oldCrew.OwnedVesselIds.Count == 0 && treasuryEmpty)
+                                oldCrew.StarterGrantClaimed = false;
+                        }
+                    }
+                    else if (oldCrew.LeaderPlayerId == playerId)
+                    {
+                        oldCrew.LeaderPlayerId = oldCrew.MemberPlayerIds[0];
+                    }
+                }
+                _db.Players.Remove(playerId);
+            }
+
+            if (_db.Contracts.Count > 0)
+            {
+                var removeContracts = new List<Guid>();
+                foreach (var kv in _db.Contracts)
+                {
+                    ContractRecord cr = kv.Value;
+                    if (cr == null) continue;
+                    if ((oldCrewRemoved && cr.CrewId == oldCrew.CrewId) ||
+                        (cr.OwnerPlayerId == playerId && !cr.IsCrewContract))
+                    {
+                        removeContracts.Add(kv.Key);
+                    }
+                }
+                for (int i = 0; i < removeContracts.Count; i++)
+                {
+                    Guid cid = removeContracts[i];
+                    if (_db.Contracts.TryGetValue(cid, out ContractRecord removedCr) && removedCr?.CargoItemIds != null)
+                    {
+                        for (int k = 0; k < removedCr.CargoItemIds.Count; k++)
+                        {
+                            uint cargoIid = removedCr.CargoItemIds[k];
+                            if (_db.Items.TryGetValue(cargoIid, out ItemRecord cargoItem) && cargoItem != null)
+                            {
+                                bool heldByOther = (cargoItem.Placement == ItemPlacementKind.PlayerHand ||
+                                                    cargoItem.Placement == ItemPlacementKind.PlayerBelt) &&
+                                                   cargoItem.HolderPlayerId != Guid.Empty &&
+                                                   cargoItem.HolderPlayerId != playerId;
+                                if (!heldByOther)
+                                    removedItemIds.Add(cargoIid);
+                            }
+                        }
+                    }
+                    _db.Contracts.Remove(cid);
+                    if (oldCrew != null && !oldCrewRemoved)
+                        oldCrew.ActiveContracts.Remove(cid);
+                }
+            }
+
+            if (removedItemIds.Count > 0)
+            {
+                bool addedChild;
+                do
+                {
+                    addedChild = false;
+                    foreach (var kv in _db.Items)
+                    {
+                        ItemRecord item = kv.Value;
+                        if (item != null && item.ParentItemId != 0 &&
+                            !removedItemIds.Contains(kv.Key) &&
+                            removedItemIds.Contains(item.ParentItemId))
+                        {
+                            removedItemIds.Add(kv.Key);
+                            addedChild = true;
+                        }
+                    }
+                }
+                while (addedChild);
+
+                foreach (uint iid in removedItemIds)
+                    _db.Items.Remove(iid);
+            }
         }
 
         private void FreezeCrewMembersToReserve(CrewRecord crew)

@@ -64,9 +64,25 @@ namespace SailwindCoop.Sync
             ?? CoopBehaviour.Instance?.SaveTransfer?.GetStagedLoadPath()
             ?? CurrentWorldPath();
 
+        internal static string ResolveSlotSavePath(int slot)
+        {
+            string raw = SaveSlots.GetSlotSavePath(slot);
+            if (slot == CoopSettingsLogic.DedicatedCoopSaveSlot && !string.IsNullOrEmpty(raw))
+                return LocalInstanceSlot.FormatSlotFileName(raw, LocalInstanceSlot.CurrentSlot);
+            return raw;
+        }
+
+        internal static string ResolveSlotBackupPath(int slot, int backupIndex)
+        {
+            string raw = SaveSlots.GetBackupPath(slot, backupIndex);
+            if (slot == CoopSettingsLogic.DedicatedCoopSaveSlot && !string.IsNullOrEmpty(raw))
+                return LocalInstanceSlot.FormatSlotFileName(raw, LocalInstanceSlot.CurrentSlot);
+            return raw;
+        }
+
         internal static string CurrentWorldPath()
         {
-            string primary = SaveSlots.GetCurrentSavePath();
+            string primary = ResolveSlotSavePath(SaveSlots.currentSlot);
             try
             {
                 string directory = Path.GetDirectoryName(primary);
@@ -185,7 +201,7 @@ namespace SailwindCoop.Sync
         {
             int slot = SaveSlots.currentSlot;
             var formatter = new BinaryFormatter();
-            string primary = SaveSlots.GetSlotSavePath(slot);
+            string primary = ResolveSlotSavePath(slot);
             if (_writingCargoCheckpoint)
             {
                 if (slot != _cargoCheckpointSlot) throw new InvalidOperationException("Co-op checkpoint slot changed");
@@ -195,7 +211,7 @@ namespace SailwindCoop.Sync
             }
             else
             {
-                AtomicSaveFile.WriteWorld(primary, index => SaveSlots.GetBackupPath(slot, index),
+                AtomicSaveFile.WriteWorld(primary, index => ResolveSlotBackupPath(slot, index),
                     stream => formatter.Serialize(stream, data));
                 PatchGuard.Run(() => {
                     if (string.Equals(_cachedHashPrimary, primary, StringComparison.Ordinal))
@@ -275,8 +291,9 @@ namespace SailwindCoop.Sync
                 if (CoopBehaviour.Instance?.SaveTransfer.ProtectLocalSlot == true) return false;
                 if (GuestConnected())
                 {
-                    // Don't write the host's world to the guest's disk; persist the guest's CHARACTER instead.
-                    if (GameState.playing && !GameState.currentlyLoading)
+                    // Don't write the host's world to the guest's disk; persist the guest's CHARACTER when active profile matches.
+                    if (GameState.playing && !GameState.currentlyLoading &&
+                        (CoopBehaviour.Instance == null || CoopBehaviour.Instance.CanSaveActiveClientProfile))
                     {
                         CoopProfile.SaveFromGame();
                         Plugin.Logger.LogInfo("[SavePatches] Host world not saved; guest character profile was written");
