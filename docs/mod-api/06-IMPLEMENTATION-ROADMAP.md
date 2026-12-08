@@ -1,100 +1,97 @@
-# 06. Дорожная карта реализации и матрица проверок
+# 06. Implementation Roadmap & Verification Matrix
 
-[Обзор архитектуры](README.md) · [Протокол `223..228`](01-REGISTRATION-AND-WIRE-PROTOCOL.md) · [Плагины сервера и Thunderstore](04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md)
+[Architecture Overview](README.md) · [Protocol `223..228`](01-REGISTRATION-AND-WIRE-PROTOCOL.md) · [Server Plugins & Thunderstore](04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md)
 
-Документ переводит спецификации [01](01-REGISTRATION-AND-WIRE-PROTOCOL.md)–[05](05-MODDER-COOKBOOK-AND-COMPAT-MAPPING.md) в конкретную структуру исходных файлов и 5 инкрементальных этапов реализации `M1`–`M5` на базе ветки `feat/dedicated-server`.
+This document summarizes the repository file layout, the five incremental stages (`M1`–`M5`), and the verification matrix covering headless smoke suites and live Unity Mono acceptance.
 
 ---
 
-## 1. Целевая структура новых и изменяемых файлов
+## 1. Module & File Layout
 
 ```text
 SailwindCoop/
   Net/
     Messages/
-      Messages.cs                      # MsgType 223..228 (250 остаётся неназначенным; 173..199 резерв main)
-      ModApiMessages.cs                # ModRegistrationRecord + DTO 223..228 + PayloadWriter/Reader
-      BubbleMessages.cs                # Расширение HelloExtMsg / HelloExtAckMsg
-    MessageDirection.cs                # Accept / AcceptOnWorldServer для 223..228
-    Protocol.cs                        # Version 134, ReadBody / WriteShared / ChannelForSend (без апгрейда 224)
+      Messages.cs                      # MsgType 223..228 (slot 250 remains unassigned; 173..199 reserved)
+      ModApiMessages.cs                # ModRegistrationRecord + DTOs 223..228 + ModStreamInspector
+      BubbleMessages.cs                # HelloExtMsg.ClientModApis / HelloExtAckMsg.EffectiveModApis
+    MessageDirection.cs                # Direction + AcceptOnWorldServer for 223..228
+    Protocol.cs                        # Version 134, ReadBody / WriteShared / ChannelForSend (no reliable upgrade for 224)
 
-  WorldServer/                         # Общий чистый .NET-код (net46 + net10.0)
+  WorldServer/                         # Shared pure .NET (net46 + net10.0)
     Storage/
       WorldModels.cs                   # WalOpKind.ModStateTransaction = 18
-      WalJournal.cs                    # Проигрывание Facts/Receipt для OpKind = 18
+      WalJournal.cs                    # Replay / receipt restore for OpKind = 18
     Mods/
-      ModApiStore.cs                   # 5 областей, контейнер Sidecars["modapi:v1"] ("SMA1"), 24/7 GC
-      ModApiRouter.cs                  # Перезапись SenderNetId, проверка BubbleEpoch, проксимити-фильтр, квоты
-      ServerPluginContracts.cs         # ISailwindServerPlugin, ISailwindServerContext, ModHookVerdict (без Loader!)
-      ServerModCompatCoordinator.cs    # Интеграция рукопожатия SMC3 и пиннинг WorldCritical
+      ModApiStore.cs                   # 5 scopes, Sidecars["modapi:v1"] ("SMA1"), Parked hours, 24/7 GC
+      ModApiRouter.cs                  # SenderNetId stamping, BubbleEpoch, proximity filter, token buckets, leases
+      ServerPluginContracts.cs         # ISailwindServerPlugin, ISailwindServerContext, ModHookVerdict (no loader)
+      ServerModCompatCoordinator.cs    # SMC3 pinning (with SMC2 migration), WorldCritical / SessionSymmetric enforcement
     Core/
-      ServerConfig.cs                  # EnableServerPlugins, ServerPluginsDirectory, ModApiMaxBytesPerMod, ModApiMaxTotalBytes
-      WorldServerHost.cs               # Маршрутизация 223..228, BubbleAssign -> Baseline, Prune, VesselElapsed
+      ServerConfig.cs                  # EnableServerPlugins, ServerPluginsDirectory, ModApiMaxBytesPerMod/TotalBytes
+      WorldServerHost.cs               # Dispatch 223..228, BubbleAssign -> Baseline, Prune, Parked hours
 
-  Server/                              # Только net10.0 консольный сервер (исключён из SailwindCoop.csproj)
-    Plugins/
-      ServerPluginLoader.cs            # Изолированный AssemblyLoadContext, безопасный вызов хуков
-    Program.cs                         # Команды modapi status / modapi prune <ModGuid> / plugins list
+  Server/                              # .NET 10 daemon only (excluded from SailwindCoop.csproj)
+    Program.cs                         # ServerPluginLoader (collectible AssemblyLoadContext), modapi status/prune, plugins list
 
-  ModApi/                              # Клиентский публичный SDK (net46, Full и Thunderstore идентичны)
-    ModApiContracts.cs                 # CoopModApi, ICoopModHandle, ModRegistrationSpec, интерфейсы сервисов
-    ModApiRuntime.cs                   # Реестр, диспетчер в Update/LateUpdate, кеш StateStore, потоки Channel 3
-    ModApiEntityAdapter.cs             # Обёртки CoordSpace, NetTransform, ShipItem-прокси, CustomPrefabs
-    ModApiBubbleAdapter.cs             # Аренда жёстких связей ModBubbleLinkLease с автопродлением
-    ModApiBridgeEntry.cs               # Стабильный вход для делегатов без ссылки на DLL (BridgeApiVersion = 1)
-    ModFaultTracker.cs                 # Изоляция исключений + circuit breaker (50 ошибок / 5 с)
+  ModApi/                              # Public client SDK (net46, Full == Thunderstore)
+    ModApiContracts.cs                 # CoopModApi, ICoopModHandle, ModRegistrationSpec, service interfaces
+    ModApiRuntime.cs                   # Registry, tick drain, StateCache, P2P/Dedicated/Embedded routing, Channel 3 streams
+    ModApiEntityAdapter.cs             # CoordSpace, NetTransform, ShipItem proxy moves, custom prefabs
+    ModApiBubbleAdapter.cs             # Auto-renewed ModBubbleLinkLease handles
+    ModApiBridgeEntry.cs               # Reflection entry point for CoopModBridge (BridgeApiVersion = 1)
+    ModFaultTracker.cs                 # Exception isolation + circuit breaker (> 50 faults / 5 s)
 
   Runtime/
-    CoopBehaviour.cs                   # SyncStep("ModApi.Tick") на слоте [active *Compat] + LateUpdate
+    CoopBehaviour.cs                   # SyncStep("ModApi.Tick") at [active *Compat] + LateTick + session hooks
 
   Tools/
     ModApiSdk/
-      CoopModBridge.cs                 # Однофайловый drop-in мост для авторов сторонних модов
-      README-MOD-API.md                # Быстрый старт и правила (английский язык)
-    ProtocolSmoke/                     # Тесты round-trip, границ и truncated 223..228 (250 всё ещё unknown)
-    WorldServerSmoke/                  # Тесты ModStateStore, SMA1, WAL OpKind 18, квот, ISailwindServerPlugin
-    RuntimeSmoke/                      # Тесты Mono.Cecil (Full == Thunderstore), scan-strings, ModFaultTracker
+      CoopModBridge.cs                 # Single-file drop-in bridge (C# 5.0+, zero SailwindCoop dependency)
+      README-MOD-API.md                # Quick-start guide for third-party modders
+    ProtocolSmoke/                     # Round-trip, bounds, truncation, MsgType 250 unknown check
+    WorldServerSmoke/                  # ModStateStore, SMA1, WAL OpKind 18, router quotas/leases, .NET 10 plugin loader
+    RuntimeSmoke/                      # Mono.Cecil (Full == Thunderstore), scan-strings, ModFaultTracker, CSharpCodeProvider bridge
 ```
 
 ---
 
-## 2. Пять инкрементальных этапов реализации (`M1`–`M5`)
+## 2. Incremental Implementation Stages (`M1`–`M5`)
 
-| Этап | Содержание работ | Критерий перехода к следующему этапу |
+| Stage | Scope | Exit Criteria |
 |---|---|---|
-| **M1. Протокол `223..228` и реестр рукопожатия** | Добавить `ModApiMessages.cs`, `MsgType 223..228`, правила `MessageDirection`, `Protocol.Version = 134`, расширить `HelloExt`/`HelloExtAck` и `SMC3` (`CompatPinnedCaps`), проверку коллизий `uint ModId`. На этом этапе игровые обработчики ещё пусты. | `ProtocolSmoke` проверяет round-trip, truncation, bounds, `MessageDirection`, запрет апгрейда `224` в `ReliableOrdered`, а `MsgType 250` остаётся неизвестным. `scan-strings.ps1` возвращает `0` на `Thunderstore`. |
-| **M2. Серверное ядро `ModApiStore`, WAL `18` и `ModApiRouter`** | Реализовать 5 областей `ModStateStore`, формат `Sidecars["modapi:v1"]` (`"SMA1"`), `WalOpKind.ModStateTransaction = 18` с `ReceiptCache`, расчёт `ElapsedGameHours` при пробуждении `Parked`, порядок `BubbleAssign -> ModStateBaseline`, токен-бакеты, перезапись `SenderNetId`, бинарный инспектор `ModStreamChunk` (блокировка `MZ`/`ELF`/`PK`) и 24/7 GC мёртвых предметов. | `WorldServerSmoke` проходит краш-тест WAL на `OpKind 18`, гонку CAS (`Conflict` vs `Applied`), сохранение/восстановление `SMA1`, проксимити-фильтр `224`, квоты флуда и блокировку `MZ`/`PK`. |
-| **M3. Клиентский `SailwindCoop.ModApi` и `CoopModBridge.cs`** | Реализовать `CoopModApi`, `ModApiRuntime`, `ModApiEntityAdapter` (`CoordSpace`, `NetTransform`, `ShipItem`, префабы), `ModApiBubbleAdapter` (`ModBubbleLinkLease`), `ModFaultTracker`, встроить тик в `CoopBehaviour`, написать однофайловый `Tools/ModApiSdk/CoopModBridge.cs`. | `RuntimeSmoke` (на `Debug`, `Full`, `Thunderstore`) подтверждает паритет `Full`/`Thunderstore`, circuit breaker `ModFaultTracker`, `CoopModBridge` без ссылки на DLL и `0` нарушений `Tools/scan-strings.ps1`. |
-| **M4. Загрузчик серверных плагинов `.NET 10`** | Вынести контракты `ISailwindServerPlugin` в `WorldServer/`, реализовать `ServerPluginLoader` только в `Server/` (`HEADLESS_SERVER`), подключить хуки `OnBeforeEconomyOp` / `OnBeforeItemOp` / `OnBeforeModStateWrite`, консольные команды и эталонный пример анти-гриф плагина. | В `SailwindCoop.dll` (Mono.Cecil check в `RuntimeSmoke`) отсутствует любая ссылка на `ServerPluginLoader` / `AssemblyLoadContext`; `WorldServerSmoke` тестирует загрузку и отклонение транзакции хуком. |
-| **M5. Документация, дымовые тесты и ручная приёмка** | Английский гайд `docs/MOD_API_GUIDE.md`, quick-start `Tools/ModApiSdk/README-MOD-API.md`, обновление `docs/RUNTIME_REFERENCE.md`, автотесты `WorldServerSmoke` и `RuntimeSmoke` (`Full`/`Debug`/`Thunderstore` + `CSharpCodeProvider` для `CoopModBridge.cs`); живая многоклиентская приёмка в Unity (`Tools/start-copies.ps1` + `DevConsole/devrun.ps1`) остаётся за рамками headless-сборки. | Все headless-сборки, `scan-strings.ps1`, `ProtocolSmoke`, `WorldServerSmoke`, `RuntimeSmoke`, `CompatSmoke.ps1` и `DevConsole/run-coop-smoke.ps1` зелёные; многоклиентские сценарии §3.2 проверяются в живой игре отдельно. |
+| **M1. Protocol `223..228` & Handshake Pinning** | Add `ModApiMessages.cs`, `MsgType 223..228`, `MessageDirection` rules, `Protocol.Version = 134`, `HelloExt`/`HelloExtAck` extensions, `SMC3` pinning (`SMC2` migration), and `ModId` collision detection. | `ProtocolSmoke` passes all round-trips, truncation bounds, non-upgraded `224`, and `250` unknown; `scan-strings.ps1` reports `0` on `Thunderstore`. |
+| **M2. Server `ModApiStore`, WAL `18` & `ModApiRouter`** | Implement 5 `ModStateScope` buckets, `SMA1` sidecar serialization, `WalOpKind = 18` idempotent CAS transactions, `Parked` `ElapsedGameHours`, `BubbleAssign -> ModStateBaseline` ordering, token-bucket throttling, binary/UTF-8 stream inspection, and `PruneOrphanedState`. | `WorldServerSmoke` passes crash WAL replay on `OpKind 18`, CAS `Conflict`/`Applied`, `SMA1` reload, `ToNearbyPeers`, rate-limit bursts, and `MZ`/`TAR` rejection. |
+| **M3. Client `SailwindCoop.ModApi` & `CoopModBridge.cs`** | Implement `CoopModApi`, `ModApiRuntime`, `ModApiEntityAdapter`, `ModApiBubbleAdapter`, `ModFaultTracker`, `CoopBehaviour` wiring, and C# 5.0 `CoopModBridge.cs`. | `RuntimeSmoke` (`Debug`, `Full`, `Thunderstore`) verifies `Full == Thunderstore` parity, `ModFaultTracker`, `CSharpCodeProvider` solo/bound `CoopModBridge`, and zero `scan-strings.ps1` hits. |
+| **M4. `.NET 10` Server Plugin Loader** | Isolate `ServerPluginLoader` in `Server/`, enforce path-traversal/symlink guards, expose `OnBeforeEconomyOp`/`OnBeforeItemOp`/`OnBeforeModStateWrite`/`OnBeforeModPacketRelay`, admin commands, and fault suspension. | `RuntimeSmoke` confirms zero `ServerPluginLoader`/`AssemblyLoadContext` in client `SailwindCoop.dll`; `WorldServerSmoke` exercises plugin ALC loading, veto hooks, endpoints, and circuit breaker. |
+| **M5. Documentation, Regression Suites & Unity Acceptance** | English modder guides ([docs/MOD_API_GUIDE.md](../MOD_API_GUIDE.md), [README-MOD-API.md](../../Tools/ModApiSdk/README-MOD-API.md), `docs/mod-api/*`), full headless smoke suites, and live Unity multi-client acceptance checklist. | All edition builds, `scan-strings.ps1`, `ProtocolSmoke`, `WorldServerSmoke`, `RuntimeSmoke`, `CompatSmoke.ps1`, and `DevConsole` checks pass; live Unity scenarios below await manual multi-instance verification. |
 
 ---
 
-## 3. Матрица обязательных проверок при разработке
+## 3. Verification Matrix
 
-### 3.1. Headless и сборочные проверки (запуск на каждом PR)
-1. **Сборка всех конфигураций (изолированно или через [Tools/verify-all.ps1](../../Tools/verify-all.ps1)):**
-   - `SailwindCoop.csproj` в `Debug`, `Full` и `Thunderstore`;
-   - `DevConsole/SailwindCoopDevConsole.csproj`;
+### 3.1. Headless & Build Checks
+1. **All configurations build cleanly:**
+   - `SailwindCoop.csproj` in `Debug`, `Full`, `DevConsole`, and `Thunderstore`;
+   - `Tools/DevConsole/DevConsole.csproj`;
    - `Server/SailwindCoop.Server.csproj` (`.NET 10`).
-2. **Политика Thunderstore:**
-   - `pwsh Tools/scan-strings.ps1 bin\Thunderstore\SailwindCoop.dll` -> строго `0 matching string(s)`;
-   - проверка в `RuntimeSmoke` (через Mono.Cecil), что публичный набор типов/методов `SailwindCoop.ModApi` в `bin\Full\SailwindCoop.dll` и `bin\Thunderstore\SailwindCoop.dll` идентичен, а `ServerPluginLoader` и `ModTransfer` не попали в `Thunderstore`.
+2. **Thunderstore compliance:**
+   - `pwsh Tools/scan-strings.ps1 bin\Thunderstore\SailwindCoop.dll` -> `0 matching string(s)`;
+   - Mono.Cecil check in `RuntimeSmoke` confirms identical `SailwindCoop.ModApi` public surface across `Full` and `Thunderstore` and zero server loader references.
 3. **`ProtocolSmoke`:**
-   - все сообщения `MsgType 223..228` проходят round-trip с заполненными полями и отсекают усечённые/битые пакеты;
-   - `224` (`ModPacketUnreliable`) ни при каких обстоятельствах не апгрейдится в `ReliableOrdered`;
-   - `250` по-прежнему не назначен.
+   - All `MsgType 223..228` populated round-trips pass, truncated payloads fail cleanly, `ModPacketUnreliable (224)` never upgrades to `ReliableOrdered`, and `MsgType 250` stays unknown.
 4. **`WorldServerSmoke`:**
-   - сериализация/восстановление `Sidecars["modapi:v1"]` (`SMA1`) и совместимость с мирами без него;
-   - WAL `OpKind = 18`: запись, намеренный обрыв хвоста, идемпотентный повтор с тем же `ClientRequestGuid`, CAS-конфликт при конкуренции;
-   - квоты (`900 B`, `8192 B`, rate-limit пакетов, потолок `2 МБ` на мод) и 24/7 GC после перехода `ItemRecord` в `Tombstone`;
-   - отказ инспектора `ModStreamChunk` на заголовках `MZ`, `ELF`, `PK\x03\x04`.
-5. **`CompatSmoke.ps1` и `Tools/pack.ps1 -Edition All`:** подтверждение целостности архивов `Full`, `Thunderstore` и `Server`.
+   - `SMC2 -> SMC3` migration and `WorldCritical`/`SessionSymmetric`/`ClientOptional` matrix;
+   - `SMA1` CRC save/reload, WAL `OpKind = 18` crash replay, `Conflict`/`Applied`/`DuplicateCached`, quotas (`64` keys, `2 MB`), and 24/7 GC;
+   - All `ModRoutingTarget` paths, rate limits, `1 MiB` synchronous PNG burst, `512 B` multi-byte UTF-8 boundary, and `VesselHandoverFreeze -> VesselHandoverSnapshot -> ModStateBaseline` gating;
+   - Dynamic `.NET 10` server plugin ALC isolation, path traversal guards, `OnBeforeEconomyOp` veto, and fault suspension.
+5. **`RuntimeSmoke`, `CompatSmoke.ps1`, & `DevConsole`:**
+   - Verified across `Full`, `Debug`, and `Thunderstore` assemblies.
 
-### 3.2. Живая многоклиентская приёмка в Unity / Mono
-Запуск через `Tools/start-copies.ps1 -Copies 3` + `SailwindCoop.Server` + запросы состояния через `Tools/DevConsole/devrun.ps1`:
-1. **Рукопожатие и отказы:** клиент без обязательного `SessionSymmetric` или `WorldCritical` мода получает понятный отказ с точным именем мода; клиент с тем же `ClientOptional` модом подключается к игроку без него — пакеты идут только совместимым пирам.
-2. **Сближение пузырей (`2400 м` -> `900 м` -> `1350 м`):** судно с кастомным `VesselScope`-состоянием появляется на горизонте на `2400 м` уже с применённым состоянием из `ModStateBaseline(BubblePrewarm)`; при удержании `ModBubbleLinkLease` суда не разделяются за `1350 м` до вызова `Dispose()`.
-3. **Передача владения и `Leader Failover`:** при `VesselHandover` и при принудительном завершении лидера (`kill`) новый лидер подхватывает ключи и `NetTransform`-интерполяцию объекта без рывка и дублей.
-4. **Пробуждение из `Parked`:** экипаж уплывает, возвращается через N игровых часов — `VesselSimulationAcquired` получает точный `ElapsedGameHours` и догоняет состояние.
-5. **Отказоустойчивость:** тестовый плагин со специально вставленным `throw` на каждом тике отключается `ModFaultTracker`-ом без падения игры и сбоя ванильных подсистем.
+### 3.2. Live Unity / Mono Multi-Client Acceptance
+Using `Tools/start-copies.ps1 -Copies 3` + `SailwindCoop.Server` + `Tools/DevConsole/devrun.ps1`:
+1. **Handshake rejections:** Joining without a required `SessionSymmetric` or `WorldCritical` mod displays the exact mod name/version; `ClientOptional` interoperates safely when absent on some peers.
+2. **Bubble horizon (`2400 m` -> `900 m` -> `1350 m`):** Custom `Vessel` state renders at `2400 m` via `ModStateBaseline(BubblePrewarm)`; active `ModBubbleLinkLease` prevents splitting past `1350 m` until `Dispose()`.
+3. **Handover & `Leader Failover`:** Ownership transfer and abrupt leader termination deliver synchronized `ModStateStore` state and smooth `NetTransform` interpolation to the new leader.
+4. **`Parked` catch-up:** Returning to an abandoned vessel hours later delivers exact `ElapsedGameHours` to `VesselSimulationAcquired`.
+5. **Fault containment:** A test mod throwing every tick is tripped by `ModFaultTracker` cleanly without crashing Sailwind or sibling mods.

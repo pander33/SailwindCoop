@@ -4,6 +4,8 @@
 
 Both client distributions of `SailwindCoop.dll` (**Full** and **Thunderstore**) expose the **exact same public `SailwindCoop.ModApi` API surface and wire protocol**. Only state, lifecycle events, and verified non-executable media streams travel over the network — mods are never transferred between peers.
 
+> For wire packet layouts (`MsgType 223..228`), `ModStateStore` internals (`SMA1`, `WalOpKind 18`), and five complete C# cookbook recipes, see the [Mod Network API Specification (`docs/mod-api/`)](mod-api/README.md) and [Modder Cookbook](mod-api/05-MODDER-COOKBOOK-AND-COMPAT-MAPPING.md).
+
 ---
 
 ## 1. Architecture Overview

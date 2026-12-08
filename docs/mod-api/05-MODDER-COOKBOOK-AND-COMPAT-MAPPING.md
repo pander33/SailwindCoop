@@ -1,19 +1,18 @@
-# 05. Рецепты для мододелов и эволюция `Sync/Compat`
+# 05. Modder Cookbook & `Sync/Compat` Evolution
 
-[Обзор архитектуры](README.md) · [Клиентский SDK](03-ENTITIES-COORDINATES-AND-CLIENT-SDK.md) · [Плагины сервера](04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md)
+[Architecture Overview](README.md) · [Client SDK](03-ENTITIES-COORDINATES-AND-CLIENT-SDK.md) · [Server Plugins & Thunderstore](04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md)
 
-Документ показывает пять эталонных C#-сценариев на `SailwindCoop.ModApi` (от простой окраски судна до серверного анти-гриф плагина на `.NET 10`) и определяет стратегию прекращения роста числа одноразовых `MsgType` для будущих адаптеров совместимости.
+This document presents five end-to-end C# integration patterns built on `SailwindCoop.ModApi` (from persistent boat paint to a `.NET 10` anti-grief server plugin) and defines how future `Sync/Compat` adapters avoid adding bespoke `MsgType` entries.
 
 ---
 
-## 1. Пять эталонных паттернов интеграции
+## 1. Five Reference Integration Recipes
 
-### Рецепт 1. Окраска/апгрейд судна с предзагрузкой на `2400 м` (архетип `BoatColors` / `SailCustomization`)
-**Задача:** владелец перекрашивает корпус в порту; цвет сохраняется в БД мира и виден другому экипажу ещё на горизонте (`BubblePrewarm`) до слияния пузырей.
+### Recipe 1. Vessel Paint / Upgrade with `2400 m` Prewarm (`BoatColors` / `SailCustomization` pattern)
+**Goal:** An owner repaints a hull in port; the tint persists in the world save and renders for oncoming crews at the `2400 m` horizon (`BubblePrewarm`) before bubbles merge.
 
 ```csharp
 using System;
-using System.IO;
 using SailwindCoop.ModApi;
 using UnityEngine;
 
@@ -49,7 +48,7 @@ public sealed class CustomPaintNetSync
             if (!_mod.Entities.TryGetBoatIndex(boatTransform, out ushort boatIndex)) return;
             ApplyVisualColor(boatTransform, color);
 
-            // В Solo IsInSession == false; запись в ModStateStore уходит только в мультиплеере.
+            // In Solo, IsInSession is false; ModStateStore writes happen only in multiplayer.
             if (!_mod.Authority.IsInSession) return;
             byte[] blob = EncodeColor(color);
             _mod.State.SetVesselState(boatIndex, KeyHullTint, blob, ModVisibility.Public);
@@ -63,17 +62,17 @@ public sealed class CustomPaintNetSync
         ApplyVisualColor(body, DecodeColor(blob));
     }
 
-    private static byte[] EncodeColor(Color c) { /* 12 байт: 3x finite float */ return Array.Empty<byte>(); }
+    private static byte[] EncodeColor(Color c) { /* 12 bytes: 3x finite float */ return Array.Empty<byte>(); }
     private static Color DecodeColor(byte[] b) => Color.white;
     private static void ApplyVisualColor(Transform body, Color c) { }
 }
 ```
-> **Результат:** `0` кастомных `MsgType`, автоматическое сохранение в `Sidecars["modapi:v1"]`, мгновенная окраска встречного корабля уже на `2400 м`.
+> **Result:** `0` custom `MsgType` IDs, automatic persistence in `Sidecars["modapi:v1"]`, and oncoming ship paint already applied at `2400 m`.
 
 ---
 
-### Рецепт 2. Крафт / готовка с `Parked` catch-up и анти-дюп транзакцией WAL (архетип `Vittles` / `BetterStoves`)
-**Задача:** в бочке бродит сусло (`ItemScope`), пока все уплыли с лодки (`Parked`); при возвращении время должно догнать брожение, а розлив в кружку должен списывать ресурс ровно 1 раз даже при одновременном клике двух игроков или обрыве сети.
+### Recipe 2. Crafting / Cooking with `Parked` Catch-up & Anti-Dupe WAL CAS (`Vittles` / `BetterStoves` pattern)
+**Goal:** Wort ferments inside a barrel (`Item` scope) while all players sail away (`Parked`); returning catches up the timer via `ElapsedGameHours`, and pouring a mug atomically consumes 1 dose even if two players click simultaneously.
 
 ```csharp
 public sealed class BrewBarrelNetSync
@@ -92,7 +91,7 @@ public sealed class BrewBarrelNetSync
             Requirement = ModRequirementPolicy.SessionSymmetric,
         });
 
-        // Догоняющий пересчёт при пробуждении судна из Parked:
+        // Deterministic catch-up when a vessel wakes from Parked:
         _mod.VesselSimulationAcquired += ctx =>
         {
             if (ctx.ElapsedGameHours <= 0.0) return;
@@ -108,9 +107,9 @@ public sealed class BrewBarrelNetSync
         DecodeState(raw, out int litersLeft, out float progress);
         if (litersLeft <= 0) return;
 
-        // Атомарная CAS-транзакция через WAL (WalOpKind.ModStateTransaction = 18):
-        // PutCas выставляет ModWritePolicy.TransactionalCasOnly (любой пир с проверкой expectedRevision),
-        // тогда как PutItem жёстко ставит BubbleLeaderOnly (не-лидер получил бы Rejected вместо Conflict).
+        // Atomic CAS WAL transaction (WalOpKind.ModStateTransaction = 18):
+        // PutCas selects ModWritePolicy.TransactionalCasOnly (any peer can contend on expectedRevision),
+        // whereas PutItem enforces BubbleLeaderOnly (non-leaders would get Rejected instead of Conflict).
         byte[] nextBlob = EncodeState(litersLeft - 1, progress);
         _mod.State.SubmitTransaction(tx =>
         {
@@ -121,7 +120,7 @@ public sealed class BrewBarrelNetSync
             if (receipt.Status == OperationReceiptStatus.Applied)
                 SpawnLocalVisualSplash(barrelItem);
             else if (receipt.Status == OperationReceiptStatus.Conflict)
-                RefreshBarrelUiFromCache(itemId); // Кто-то успел налить на полсекунды раньше
+                RefreshBarrelUiFromCache(itemId); // Another player poured 0.5 s earlier
         });
     }
 
@@ -132,12 +131,12 @@ public sealed class BrewBarrelNetSync
     private static void RefreshBarrelUiFromCache(uint itemId) { }
 }
 ```
-> **Результат:** защита от дюпа через `expectedRevision` + идемпотентность квитанций `OperationReceipt`, плюс детерминированный `ElapsedGameHours` без симуляции Unity на `.NET 10`-сервере.
+> **Result:** Dupe-proof optimistic concurrency via `ExpectedRevision` + idempotent `OperationReceipt` caching, plus deterministic `ElapsedGameHours` without simulating Unity on the `.NET 10` server.
 
 ---
 
-### Рецепт 3. 20 Гц питомец / абордажный крюк с `NetTransform` и арендой пузыря (архетип `FurstMate` / `ThrowingHooks`)
-**Задача:** синхронизировать плавное движение объекта по палубе (без дрожания от floating origin) и запретить разрыв пузыря, пока крюк зацеплен за чужое судно.
+### Recipe 3. 20 Hz Pet / Grappling Hook with `NetTransform` & Bubble Link Lease (`FurstMate` / `ThrowingHooks` pattern)
+**Goal:** Smoothly sync an entity moving across a rocking deck (immune to floating origin shifts) and prevent bubble splitting while tethered to another vessel.
 
 ```csharp
 public sealed class TetherOrPetSync
@@ -159,7 +158,7 @@ public sealed class TetherOrPetSync
             Requirement = ModRequirementPolicy.ClientOptional,
         });
 
-        // Автоматическая буферная интерполяция (~100 мс) + преобразование в мировой трансформ палубы:
+        // Buffered interpolation (~100 ms) transformed onto the target boat hull:
         _interp = _mod.Coords.CreateInterpolator(ModTransformSpace.BoatLocal, bufferSeconds: 0.10f);
 
         _mod.Net.RegisterUnreliableHandler(MsgPoseUnreliable, (ctx, r) =>
@@ -179,7 +178,7 @@ public sealed class TetherOrPetSync
             if (_mod.Authority.SimulatesBoat(hostBoatIdx))
             {
                 _sendTimer += dt;
-                if (_sendTimer >= 0.05f) // 20 Гц
+                if (_sendTimer >= 0.05f) // 20 Hz
                 {
                     _sendTimer = 0f;
                     BoatLocalPose pose = _mod.Coords.ToBoatLocal(hostBoatIdx, petVisualTransform.position, petVisualTransform.rotation);
@@ -217,8 +216,8 @@ public sealed class TetherOrPetSync
 
 ---
 
-### Рецепт 4. Пользовательские картинки / медиа на предмете (архетип `CustomPaintings`)
-**Задача:** игрок вставляет свою PNG-картинку до `1 МБ`; другие клиенты получают её по хешу SHA-256 через `Channel 3` без блокировки руля/лодки.
+### Recipe 4. User Artwork / Media Stream on an Item (`CustomPaintings` pattern)
+**Goal:** A player attaches a custom PNG texture up to `1 MiB`; peers fetch it safely over `Channel 3` keyed by SHA-256 without stalling helm or item sync.
 
 ```csharp
 public sealed class ArtworkNetSync
@@ -250,10 +249,10 @@ public sealed class ArtworkNetSync
         CacheTextureBySha256(sha256Hex, pngBytes);
         if (!_mod.Authority.IsInSession) return;
 
-        // 1. Закрепляем короткий SHA-256 на ItemId в ModStateStore (доплывёт и при BubblePrewarm).
+        // 1. Store SHA-256 digest on ItemId in ModStateStore (replicated on WorldJoin & BubblePrewarm).
         _mod.State.SetItemState(frameItemId, KeyImageHash, System.Text.Encoding.UTF8.GetBytes(sha256Hex), ModVisibility.Public);
 
-        // 2. Отдаём медиапоток (Channel 3); ModStreamChunk автоматически проверит \x89PNG и отсутствие MZ/ELF/PK.
+        // 2. Send binary PNG stream on Channel 3 (verified against MZ/ELF/PK signatures + SHA-256).
         _mod.Streams.SendMediaStream(0u, ModMediaKind.Png, pngBytes);
     }
 
@@ -265,8 +264,8 @@ public sealed class ArtworkNetSync
 
 ---
 
-### Рецепт 5. Серверный анти-гриф / аудит плагин на `.NET 10` (`ISailwindServerPlugin`)
-**Задача:** на публичном выделенном сервере ограничить темп транзакций новичков, защитить чужую лодку от выбрасывания груза и писать аудит без модификации клиентов.
+### Recipe 5. `.NET 10` Dedicated Server Anti-Grief / Audit Plugin (`ISailwindServerPlugin`)
+**Goal:** Rate-cap suspicious economy deltas and protect ships' cargo from non-crew griefing without modifying any client installation.
 
 ```csharp
 using System;
@@ -300,7 +299,7 @@ public sealed class PublicHarborGuardPlugin : ISailwindServerPlugin
 
     public ModHookVerdict OnBeforeItemOp(ItemOpHookContext op)
     {
-        // Например, запретить игрокам вне экипажа судна изменять чужой груз на судне:
+        // Prevent non-crew players from taking or dumping cargo on someone else's ship:
         if (op.OpKind == WalOpKind.CompoundItemOp && op.VesselId != Guid.Empty && !_ctx.IsPlayerInVesselCrew(op.VesselId, op.PlayerId))
             return ModHookVerdict.Deny("This vessel's cargo belongs to its crew.");
         return ModHookVerdict.Allow();
@@ -310,14 +309,10 @@ public sealed class PublicHarborGuardPlugin : ISailwindServerPlugin
 
 ---
 
-## 2. Стратегия заморозки пролиферации `MsgType` для `Sync/Compat`
+## 2. Freezing Bespoke `MsgType` Growth in `Sync/Compat`
 
-На момент `feat/dedicated-server` (`de7bd4b`) в каталоге `Sync/Compat/` находится **54** файла, в `ModMessages.cs` заняты биты `0..32` `ModFeatures`, а файл `ServerModCompatCoordinator.cs` вырос до ~3900 строк ручной сериализации по каждому адаптеру.
+Over time `Sync/Compat/` accumulated dozens of built-in adapter files consuming `ModFeatures` bits `0..32` and `MsgType 131..172`.
 
-Чтобы остановить рост одноразового кода в ядре:
-1. **Обратная совместимость не ломается:** уже существующие 33+ встроенных адаптера и `MsgType 131..172` (см. [docs/dedicated/05-COMPATIBILITY.md](../dedicated/05-COMPATIBILITY.md)) продолжают работать без переписывания.
-2. **Политика «Zero New Bespoke MsgType»:** любые **новые** адаптеры совместимости (#55, #56, ...) для популярных сторонних модов пишутся авторами или мейнтейнером **поверх `SailwindCoop.ModApi`** и `ModStateStore` (`Sidecars["modapi:v1"]`):
-   - не добавляются новые значения в `enum MsgType`;
-   - не тратятся оставшиеся биты `ModFeatures`;
-   - не раздувается монолитный `ServerModCompatCoordinator.cs`.
-3. Поэтапно старые адаптеры с простыми `Sidecar`-картами (вроде окраски или одноразовых стоек) могут переноситься на `ModStateStore` только при крупных переработках, если это даёт выигрыш без риска регрессий.
+Going forward:
+1. **Backwards compatibility preserved:** Existing built-in adapters (`MsgType 131..172`, see [docs/dedicated/05-COMPATIBILITY.md](../dedicated/05-COMPATIBILITY.md)) continue operating untouched.
+2. **Zero New Bespoke `MsgType` policy:** New compatibility integrations for third-party mods should be authored against `SailwindCoop.ModApi` and `ModStateStore` (`Sidecars["modapi:v1"]`) — without allocating new global `MsgType` slots, burning remaining `ModFeatures` bits, or bloating `ServerModCompatCoordinator`.

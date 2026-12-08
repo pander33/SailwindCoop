@@ -2,7 +2,7 @@
 
 This folder contains the zero-dependency drop-in bridge ([`CoopModBridge.cs`](CoopModBridge.cs)) for third-party BepInEx mods that want SailwindCoop multiplayer synchronization without taking a hard compile-time reference on `SailwindCoop.dll`.
 
-> For full reference documentation, server plugin details, and engine pitfalls, see [`docs/MOD_API_GUIDE.md`](../../docs/MOD_API_GUIDE.md).
+> For full reference documentation, server plugin details, and engine pitfalls, see [`docs/MOD_API_GUIDE.md`](../../docs/MOD_API_GUIDE.md) and the full [Mod Network API Specification & Cookbook](../../docs/mod-api/README.md).
 
 ## Choose Your Integration Tier
 

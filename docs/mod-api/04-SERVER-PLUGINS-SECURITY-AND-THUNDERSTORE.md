@@ -1,27 +1,27 @@
-# 04. Плагины .NET-сервера, квоты, изоляция сбоев и Thunderstore
+# 04. .NET Server Plugins, Quotas, Fault Isolation & Thunderstore
 
-[Обзор архитектуры](README.md) · [Протокол `223..228`](01-REGISTRATION-AND-WIRE-PROTOCOL.md) · [Авторитет и хранилище](02-AUTHORITY-BUBBLES-AND-STATE-STORE.md)
+[Architecture Overview](README.md) · [Protocol `223..228`](01-REGISTRATION-AND-WIRE-PROTOCOL.md) · [Authority & State Store](02-AUTHORITY-BUBBLES-AND-STATE-STORE.md)
 
-Документ задаёт архитектуру опциональных серверных плагинов `ISailwindServerPlugin` для выделенного `.NET 10`-демона (`SailwindCoop.Server`), систему квот и rate-limiting против DoS-спама и дюпа, а также строгое обоснование соответствия правилам модерации **Thunderstore** и сканеру [Tools/scan-strings.ps1](../../Tools/scan-strings.ps1).
+This document defines the optional `ISailwindServerPlugin` SDK for the `.NET 10` dedicated daemon (`SailwindCoop.Server`), DoS/anti-dupe quotas and rate limiting, fault containment, and compliance with **Thunderstore** policies and [Tools/scan-strings.ps1](../../Tools/scan-strings.ps1).
 
 ---
 
-## 1. Архитектура серверных плагинов `ISailwindServerPlugin`
+## 1. Server Plugin Architecture (`ISailwindServerPlugin`)
 
-### 1.1. Изоляция от клиентского плагина
-Весь код загрузки сторонних серверных сборок находится **исключительно** в [Server/SailwindCoop.Server.csproj](../../Server/SailwindCoop.Server.csproj) (`HEADLESS_SERVER`, `.NET 10`). Каталог `Server/` исключён из [SailwindCoop.csproj](../../SailwindCoop.csproj) (`<Compile Remove="Server\**\*.cs" />`).
+### 1.1. Strict Isolation from the Client Plugin
+All dynamic assembly loading lives **exclusively** inside [Server/SailwindCoop.Server.csproj](../../Server/SailwindCoop.Server.csproj) (`HEADLESS_SERVER`, `.NET 10`). The `Server/` directory is removed from [SailwindCoop.csproj](../../SailwindCoop.csproj) (`<Compile Remove="Server\**\*.cs" />`).
 
-Следствие: в клиентском `SailwindCoop.dll` (и в `Full`, и в `Thunderstore`) **физически нет** `Assembly.Load*`, `AssemblyLoadContext` или динамического исполнения внешних DLL. В `WorldServer/` объявляются только чистые интерфейсы контрактов без загрузчика.
+As a result, the client `SailwindCoop.dll` (both `Full` and `Thunderstore`) contains **zero** `AssemblyLoadContext` or `ServerPluginLoader` references; `WorldServer/Mods/ServerPluginContracts.cs` only declares pure contract interfaces.
 
-### 1.2. Настройки в `server.config.json` (выключено по умолчанию)
-В [ServerConfig.cs](../../WorldServer/Core/ServerConfig.cs) добавлены верхнеуровневые поля конфигурации:
-- `"EnableServerPlugins": false` — по умолчанию плагины отключены;
-- `"ServerPluginsDirectory": "server_plugins"` — путь к папке с серверными `.dll` рядом с корнем конфигурации/мира `SailwindCoop.Server` (проверяется на выход за корень, UNC-пути и reparse-точки/симлинки);
-- `"ModApiMaxBytesPerMod"` / `"ModApiMaxTotalBytes"` — верхние пределы памяти (по умолчанию `2 МБ` на мод и `15 МБ` всего в `ModStateStore`, ограничены сверху `DefaultMaxTotalBytes`).
+### 1.2. `server.config.json` Options (Disabled by Default)
+[ServerConfig.cs](../../WorldServer/Core/ServerConfig.cs) exposes top-level settings:
+- `"EnableServerPlugins": false` — plugins are off by default;
+- `"ServerPluginsDirectory": "server_plugins"` — folder resolved strictly under the server/world root (path traversal `..`, UNC paths, outside rooted paths, and reparse-point symlinks are rejected);
+- `"ModApiMaxBytesPerMod"` / `"ModApiMaxTotalBytes"` — memory caps (default `2 MB` per mod and `15 MB` total in `ModStateStore`, clamped under the 16 MiB sidecar ceiling).
 
-Каждый плагин загружается в собственный `AssemblyLoadContext` (с выводом версии API и перехватом исключений вокруг каждого хука). При ошибке инициализации одного плагина сервер логирует ошибку, отключает проблемный плагин или (если включён строгий режим) завершает старт с понятным сообщением.
+Each `.dll` loads inside its own collectible `PluginLoadContext` (`AssemblyLoadContext`). Faults during initialization or hook invocation are isolated without bringing down the server process.
 
-### 1.3. Контракты `ISailwindServerPlugin` и `ISailwindServerContext`
+### 1.3. `ISailwindServerPlugin` & `ISailwindServerContext` Contracts
 
 ```csharp
 namespace SailwindCoop.WorldServer
@@ -40,7 +40,6 @@ namespace SailwindCoop.WorldServer
         public static ModHookVerdict Allow() => default;
         public static ModHookVerdict Deny(string reason, bool notifyPlayer = true)
             => new ModHookVerdict(notifyPlayer ? ModHookDecision.DenyWithNotice : ModHookDecision.DenySilent, reason ?? "Action denied");
-        // конструктор...
     }
 
     public interface ISailwindServerPlugin
@@ -54,13 +53,13 @@ namespace SailwindCoop.WorldServer
         void Shutdown();
         void OnServerTick(long serverTick, double deltaSeconds);
 
-        // Сессия и модерация
+        // Session & admin hooks
         ModHookVerdict OnPeerAuthenticating(PeerAuthContext auth);
         void OnPeerJoined(PeerSessionSnapshot peer);
         void OnPeerLeft(PeerSessionSnapshot peer, string reason);
         bool OnConsoleOrAdminCommand(AdminCommandContext cmd);
 
-        // Анти-гриф / серверная авторитетная валидация
+        // Authoritative anti-grief / rule enforcement hooks
         ModHookVerdict OnBeforeEconomyOp(EconomyOpHookContext op);
         ModHookVerdict OnBeforeItemOp(ItemOpHookContext op);
         ModHookVerdict OnBeforeModStateWrite(ModStateWriteHookContext write);
@@ -69,52 +68,48 @@ namespace SailwindCoop.WorldServer
 }
 ```
 
-Через `ISailwindServerContext` серверный плагин получает:
-1. **`RegisterModEndpoint(string modGuid, ushort schemaVersion, IServerModEndpoint handler)`** — регистрирует серверный обработчик пакетов `ToWorldServer` (`ModPacketReliable`/`Unreliable`), тем самым позволяя стороннему моду держать чистую серверную бизнес-логику на `.NET 10`.
-2. **`State` (`IServerModStateAccessor`):** чтение (`TryGetGlobal`, `TryGetVessel`, `TryGetItem`, `TryGetPlayer`, `TryGetScene`) и запись/удаление (`TryWriteState`) с правами `ServerPluginOnly` и автоматической рассылкой `FromServerPlugin`-дельт.
-3. **Модерация и телеметрия:** `KickPeer`, `BanPlayer`, `SendModPacketToPeer`, `BroadcastModPacket`, `GetOnlinePeers`, `TryGetPeerByNetId`, `TryGetVesselOwnerCrew`, `IsPlayerInVesselCrew`, `LogInfo`, `LogWarning`.
+Through `ISailwindServerContext`, a `.NET 10` server plugin gains:
+1. **`RegisterModEndpoint(string modGuid, ushort schemaVersion, IServerModEndpoint handler)`:** receives `ModRoutingTarget.ToWorldServer` packets (`ModPacketReliable`/`ModPacketUnreliable`) for server-side logic without Unity dependencies.
+2. **`State` (`IServerModStateAccessor`):** reads (`TryGetGlobal`, `TryGetVessel`, `TryGetItem`, `TryGetPlayer`, `TryGetScene`) and writes (`TryWriteState`) with `ServerPluginOnly` privilege, automatically broadcasting `ModStateDeltaFlags.FromServerPlugin` deltas to eligible peers.
+3. **Moderation & queries:** `KickPeer`, `BanPlayer`, `SendModPacketToPeer`, `BroadcastModPacket`, `GetOnlinePeers`, `TryGetPeerByNetId`, `TryGetVesselOwnerCrew`, `IsPlayerInVesselCrew`, `LogInfo`, `LogWarning`.
 
-> **Важно для защиты от читов:** если владельцы публичного сервера хотят поставить анти-гриф / эвристический античит (лимит покупок в секунду, лог краж из трюмов чужих экипажей, блокировка аномальных телепортов, авто-приваты лодок на уровне `OnBeforeItemOp` и `OnBeforeEconomyOp`), всё это пишется внешним серверным плагином поверх `ISailwindServerPlugin` и не затрагивает кооператив с друзьями.
+> **Anti-cheat note:** Public servers wanting transaction rate caps, cargo crew-protection logs, teleport checks, or boat locks on `OnBeforeItemOp` / `OnBeforeEconomyOp` implement them as optional `.NET 10` server plugins without altering vanilla co-op for private friends.
 
 ---
 
-## 2. Квоты 24/7 сервера, защита от DoS и изоляция сбоев
+## 2. 24/7 Quotas, Rate Limiting & Fault Circuit Breaker
 
-Поскольку сервер принимает произвольные пакеты и блобы от клиентов в круглосуточном режиме, `RelayRouter` и `ModApiStore` вводят жёсткие, предсказуемые лимиты:
+`ModApiRouter` and `ModApiStore` enforce bounded per-peer and per-mod limits so rogue or buggy clients cannot exhaust dedicated server memory or flood channels:
 
-| Ресурс | Жёсткий предел по умолчанию | Поведение при превышении |
+| Resource | Default Limit | Exceeded Behavior |
 |---|---|---|
-| Регистраций сторонних модов на пира | `64` (общее окно `HelloExt.MaxCapabilities = 128`) | Отказ рукопожатия (`RejectReason.ModVersionMismatch`) |
-| `ModPacketReliable` (`223`) размер payload | `16 384 B` | Ошибка чтения / отброс пакета на `RelayRouter` |
-| `ModPacketReliable` частота на `(Peer, ModId)` | `30 pkt/s` и `128 КБ/с` (burst `60` пакетов) | Троттлинг + аудит-предупреждение; при хроническом флуде кик |
-| `ModPacketUnreliable` (`224`) размер payload | `900 B` (запрет апгрейда в `ReliableOrdered`) | Отброс до отправки и при десериализации |
-| `ModPacketUnreliable` частота на `(Peer, ModId)` | `60 pkt/s` и `36 КБ/с` (общий лимит пира `180 pkt/s`) | Молчаливый drop лишних дейтаграмм (без забивания канала `0`) |
-| `ModStateWrite` (`225`) размер одного значения | `8 192 B` (`MaxOpsPerWrite = 16`) | Отклонение с `OperationReceiptStatus.Rejected` |
-| `ModStateWrite` частота записи на пира | `20 write/s` (`StateWritesPerSecPerPeer`, общий токен-бакет на `ModStateWrite`) | Отказ / троттлинг |
-| Ключей в `ModStateStore` на `(ModId, Entity)` | `64` ключа | Отказ при создании нового ключа |
-| Суммарный объём на один `ModId` в мире | `2 097 152 B` (`2 МБ`) | Отказ записи сверх квоты без влияния на другие моды |
-| Суммарный контейнер `Sidecars["modapi:v1"]` | `16 777 216 B` (`16 МБ`, потолок `WorldDatabase`) | Жёсткий лимит БД мира (не ломает `LoadWorldState`) |
-| `ModStreamChunk` (`228`) длина одного блоба | `1 048 576 B` (`1 МБ`), чанк `<= 8 192 B` | Мгновенный `Abort` потока |
-| Параллельных `ModStreamChunk` на пира | `2` входящих потока на пира (`MaxInboundStreamsPerPeer`, 512 B инспекция до пересылки + streaming `140 frames/s`, `540 КБ/с`) | Отказ запуска третьего потока / `Abort` до таймаута (`30 с`) |
+| Registered ModApi entries per peer | `64` (`HelloExtMsg.MaxClientModApis`, alongside `MaxCapabilities = 128`) | Reject handshake (`RejectReason.ModVersionMismatch`) |
+| `ModPacketReliable` (`223`) payload | `16 384 B` | Read failure / router drop |
+| `ModPacketReliable` rate per `(Peer, ModId)` | `30 pkt/s` & `128 KB/s` (`2.0x` burst = `60` pkts) | Token-bucket drop (`DroppedByRateLimitCount++`) |
+| `ModPacketUnreliable` (`224`) payload | `900 B` (never upgraded to `ReliableOrdered`) | Dropped before send and on deserialization |
+| `ModPacketUnreliable` rate per `(Peer, ModId)` | `60 pkt/s` & `36 KB/s` (`180 pkt/s` total per peer) | Silent drop without stalling channel `0` |
+| `ModStateWrite` (`225`) value & batch size | `8 192 B` per op, `16` ops per batch | Rejected (`OperationReceiptStatus.Rejected`) |
+| `ModStateWrite` rate per peer | `20 write/s` (`StateWritesPerSecPerPeer`) | Dropped (`DroppedByRateLimitCount++`) |
+| Keys per `(ModId, Entity)` in `ModStateStore` | `64` keys (`MaxKeysPerEntity`) | Atomic rollback & `Rejected` |
+| Total storage per `ModId` | `2 097 152 B` (`2 MB`) | Rejected without impacting other mods |
+| Total `Sidecars["modapi:v1"]` container | `16 777 216 B` (`16 MB`, `WorldDatabase` ceiling) | Hard storage cap (`ModApiMaxTotalBytes`, default `15 MB`) |
+| `ModStreamChunk` (`228`) total size & chunk | `1 048 576 B` (`1 MiB`), chunk `<= 8 192 B` | Immediate `Abort` |
+| Concurrent inbound streams & stream rate | `2` streams per peer (`512 B` header buffer, `140 frames/s`, `540 KB/s`, `2.0x` burst covering 1 MiB) | `Abort` on excess streams/rate or `30 s` timeout |
+| `.NET 10` server plugin fault breaker | `> 50` exceptions within `5 s` in `ServerPluginHost` | Suspends faulted plugin & unregisters its endpoints |
 
 ---
 
-## 3. Соответствие политике **Thunderstore** и проверкам `Tools/pack.ps1`
+## 3. Thunderstore Compliance & `Tools/scan-strings.ps1`
 
-По итогам публикации версии `0.13.0` на Thunderstore все последующие релизы проходят ручную и автоматическую проверку модераторами. Архитектура `SailwindCoop.ModApi` спроектирована так, чтобы издание `Thunderstore` было **на 100% функционально идентичным** `Full` по сетевому API мододелов и при этом не создавало ни одного повода для отказа:
+Because Thunderstore strictly bans dynamic mod-code transfer, `SailwindCoop.ModApi` keeps both `Full` and `Thunderstore` builds **100% functionally identical** without introducing any banned strings or assemblies:
 
-1. **Никакого автоматического распространения кода модов:**
-   - API передает **только состояние и события** между уже установленными у игроков модами.
-   - Если у гостя отсутствует обязательный `SessionSymmetric` или `WorldCritical` мод, клиент `Thunderstore` выводит явный список отсутствующих модов с названием и версией для установки через менеджер модов — без попыток передачи DLL/архивов.
-2. **Структурная блокировка исполняемых файлов в `ModStreamChunk` (`228`):**
-   - `SailwindCoop.ModApi` не имеет API записи в `BepInEx/plugins` или на диск от имени другого мода: входящий поток `ModStreamChunk` отдаётся в память (`byte[]`) зарегистрированному обработчику, а его первые байты на этапе `Begin` проходят обязательную сигнатурную проверку:
-     - заголовки Windows PE (`MZ`), Linux `ELF`, Mach-O, а также контейнерные форматы архивов (`PK\x03\x04`, `Rar!`, `7z`, `GZip`) **безусловно отвергаются** и отправляющей, и серверной, и принимающей сторонами;
-     - разрешённые типы (`Png`, `Jpeg`, `Webp`, `OggVorbis`, `Utf8Json`) дополнительно проверяются по реальному заголовку медиаформата.
-3. **Отсутствие запрещённых лексем для [Tools/scan-strings.ps1](../../Tools/scan-strings.ps1):**
-   - Регулярное выражение сканера `#US`-кучи в `SailwindCoop.dll` проверяет наличие запрещённых слов и фраз вроде `download`, `upload`, `mod chunk`, `mod file`, `shared mods`, `not shared`, `coop-installed` и т.п.
-   - При реализации `SailwindCoop.ModApi` **запрещено** использовать слова `Download`, `Upload`, `ModFile`, `ModChunk` (а также любые фразы из шаблона `scan-strings.ps1`) в пространствах имён, именах классов, методов, enum-полях и строковых литералах клиентского кода:
-     - правильно: `ModStream`, `ModStreamChunkMsg`, `SendMediaStream`, `PublishState`, `FetchTemplate`, `SyncPolicy`;
-     - все строковые константы и идентификаторы проходят автоматический гейт `Tools/scan-strings.ps1 bin\Thunderstore\SailwindCoop.dll` и инспекцию через Mono.Cecil в `RuntimeSmoke`.
-4. **Одинаковые типы и `MsgType` в `Full` и `Thunderstore`:**
-   - Ни один `MsgType 223..228` и ни один класс `SailwindCoop.ModApi` не закрывается `#if !THUNDERSTORE`: автор стороннего мода компилируется один раз и работает с обеими редакциями `SailwindCoop`.
-   - Запрещённые для клиента `Thunderstore` классы (`ModSync.Download.cs`, `ModTransfer.cs`, `MsgType 109..111`, загрузчик `ServerPluginLoader`) остаются строго изолированы от клиентской сборки.
+1. **Zero executable or mod-archive distribution:**
+   - Only mod state, gameplay packets, and verified non-executable media streams move over the wire.
+   - Missing required `SessionSymmetric` / `WorldCritical` mods surface clear human-readable names/versions for manual mod-manager installation.
+2. **Structural executable blocking in `ModStreamChunk` (`228`):**
+   - Incoming `ModStreamChunk` payloads live only in memory (`byte[]`) — no plugin-dir write API exists — and `ModStreamInspector` blocks `MZ`, `ELF`, Mach-O, `PK`, `Rar!`, `7z`, `GZip`, `XZ`, `BZip2`, `Zstd`, `ar`, and `TAR` (`ustar`) across sender, router (`512 B` pre-inspect buffer), and receiver.
+3. **Zero forbidden identifiers/strings for [Tools/scan-strings.ps1](../../Tools/scan-strings.ps1):**
+   - Client/shared code strictly avoids `Download`, `Upload`, `ModFile`, `ModChunk`, `ShareMods`, and related strings matched by `scan-strings.ps1`.
+   - Every build passes `pwsh -NoProfile -File Tools\scan-strings.ps1 bin\Thunderstore\SailwindCoop.dll` with `0 matching string(s)` and Mono.Cecil `Full == Thunderstore` parity in `RuntimeSmoke`.
+4. **Identical public surface (`Full == Thunderstore`):**
+   - Zero `#if !THUNDERSTORE` guards exist inside `ModApi/` or `MsgType 223..228`; third-party mods built against one edition work seamlessly with the other.

@@ -1,14 +1,14 @@
-# 03. Клиентский SDK, сущности, координаты и мост без DLL
+# 03. Client SDK, Entities, Coordinates, and Zero-DLL Bridge
 
-[Обзор архитектуры](README.md) · [Протокол `223..228`](01-REGISTRATION-AND-WIRE-PROTOCOL.md) · [Авторитет и хранилище](02-AUTHORITY-BUBBLES-AND-STATE-STORE.md)
+[Architecture Overview](README.md) · [Protocol `223..228`](01-REGISTRATION-AND-WIRE-PROTOCOL.md) · [Authority & State Store](02-AUTHORITY-BUBBLES-AND-STATE-STORE.md)
 
-Документ описывает публичную поверхность `namespace SailwindCoop.ModApi`, безопасные обёртки над сложными механиками движка Sailwind (плавающее начало координат, двойной трансформ `ShipItem`, `playerObserver` vs `playerController`), динамическую связку пузырей, точный порядок кадров в `CoopBehaviour` и однофайловый мост `CoopModBridge.cs` без жёсткой зависимости от `SailwindCoop.dll`.
+This document details `namespace SailwindCoop.ModApi`, safe wrappers over Sailwind engine quirks (floating origin, dual `ShipItem` visual/physics transforms, `playerObserver` vs `playerController`), dynamic bubble links, `CoopBehaviour` frame scheduling, fault containment, and the zero-dependency single-file bridge `CoopModBridge.cs`.
 
 ---
 
-## 1. Публичная поверхность `namespace SailwindCoop.ModApi` (`ApiVersion = 1`)
+## 1. Public `namespace SailwindCoop.ModApi` (`ApiVersion = 1`)
 
-### 1.1. Точка входа `CoopModApi`
+### 1.1. Entry Point (`CoopModApi`)
 ```csharp
 namespace SailwindCoop.ModApi
 {
@@ -28,20 +28,19 @@ namespace SailwindCoop.ModApi
         public static bool IsInSession { get; }
         public static SessionTopology Topology { get; }
 
-        /// <summary>Регистрирует мод в сетевом контуре и возвращает постоянный дескриптор.</summary>
+        /// <summary>Registers a mod in the networking runtime and returns its handle.</summary>
         public static ICoopModHandle RegisterMod(ModRegistrationSpec spec);
 
-        /// <summary>Возвращает уже зарегистрированный дескриптор по ModGuid.</summary>
+        /// <summary>Looks up a previously registered mod handle by ModGuid.</summary>
         public static bool TryGetModHandle(string modGuid, out ICoopModHandle handle);
 
-        /// <summary>Безопасная обёртка для Harmony postfix/prefix: глотает исключения,
-        /// кормит ModFaultTracker и не ломает взаимодействие игры.</summary>
+        /// <summary>Fault-isolating guard for Harmony postfixes/prefixes and callbacks.</summary>
         public static void RunGuarded(ICoopModHandle mod, System.Action body);
     }
 }
 ```
 
-### 1.2. Дескриптор мода `ICoopModHandle` и доменные сервисы
+### 1.2. Mod Handle (`ICoopModHandle`) & Domain Services
 ```csharp
 namespace SailwindCoop.ModApi
 {
@@ -59,31 +58,30 @@ namespace SailwindCoop.ModApi
         IModBubbleService Bubbles { get; }
         IModStreamService Streams { get; }
 
-        /// <summary>Вызывается после получения JoinBootstrap + ModStateBaseline(WorldJoin)
-        /// до или сразу после снятия CatchUpBarrier.</summary>
+        /// <summary>Fires after JoinBootstrap + ModStateBaseline(WorldJoin) populate StateCache.</summary>
         event System.Action<ModSessionStartedContext> SessionStarted;
         event System.Action<ModSessionEndedContext> SessionEnded;
 
-        /// <summary>Локальный клиент стал BubbleLeader или унаследовал судно при Join/Prewarm/Handover/Failover.</summary>
+        /// <summary>Local client acquired simulation of a vessel (WorldJoin, VesselHandover, or Failover).</summary>
         event System.Action<VesselSimAcquiredContext> VesselSimulationAcquired;
         event System.Action<VesselSimReleasedContext> VesselSimulationReleased;
 
-        /// <summary>Предварительная подготовка визуала чужой лодки на 2400 м до слияния пузырей.</summary>
+        /// <summary>Another vessel entered the 2400 m prewarm ring with its state baseline loaded.</summary>
         event System.Action<VesselPrewarmContext> VesselPrewarmed;
 
-        /// <summary>Плавный/асинхронный цикл в слоте [active *Compat] кадра CoopBehaviour.Update.</summary>
+        /// <summary>Runs inside CoopBehaviour.Update at the [active *Compat] step after core sync ticks.</summary>
         event System.Action<float> NetworkTick;
         event System.Action<float> NetworkLateTick;
 
-        /// <summary>Подключён ли хотя бы один пир с совместимым (ModGuid, SchemaVersion) для ClientOptional.</summary>
+        /// <summary>True when at least one remote peer (or server endpoint) matches (ModGuid, SchemaVersion).</summary>
         bool HasActiveRemotePeer { get; }
         bool IsPeerCompatible(uint peerNetId);
     }
 }
 ```
 
-### 1.3. Сериализация и каналы `IModNetChannel`
-Чтобы мододелы не тащили зависимость от `LiteNetLib.Utils`, публичный SDK предоставляет собственные потокобезопасные/пуловые обёртки без лишних аллокаций:
+### 1.3. Payload Serialization & Messaging (`IModNetChannel`)
+Mods do not need to reference `LiteNetLib` directly — the SDK provides pooled writers and bounded readers:
 
 ```csharp
 public sealed class ModPayloadWriter : System.IDisposable
@@ -94,7 +92,7 @@ public sealed class ModPayloadWriter : System.IDisposable
     public void WriteInt(int value);
     public void WriteUInt(uint value);
     public void WriteLong(long value);
-    public void WriteFiniteFloat(float value, float fallback = 0f); // Защита от NaN/Infinity (ModCompatMath)
+    public void WriteFiniteFloat(float value, float fallback = 0f); // Clamps NaN/Infinity
     public void WriteVector3(UnityEngine.Vector3 value);
     public void WriteQuaternion(UnityEngine.Quaternion value);
     public void WriteGuid(System.Guid value);
@@ -137,7 +135,7 @@ public interface IModNetChannel
 }
 ```
 
-### 1.4. Клиентский кеш состояния и WAL-транзакции (`IModStateClient`)
+### 1.4. Replicated Cache & WAL Transactions (`IModStateClient`)
 ```csharp
 public sealed class ModStateTransactionBuilder
 {
@@ -160,14 +158,14 @@ public interface IModStateClient
     bool TryGetPlayer(System.Guid playerId, ushort keyId, out byte[] value, out uint revision);
     bool TryGetScene(string sceneKey, ushort keyId, out byte[] value, out uint revision);
 
-    /// <summary>Обычная запись состояния (без создания OperationReceipt) — используется
-    /// BubbleLeader для периодической синхронизации и чекпоинтов.</summary>
+    /// <summary>Fast state upsert (UpsertImmediate, no OperationReceipt) — used for
+    /// periodic state sync by the owning BubbleLeader or player.</summary>
     void SetVesselState(ushort boatIndex, ushort keyId, byte[] value, ModVisibility vis = ModVisibility.Public);
     void SetItemState(uint itemId, ushort keyId, byte[] value, ModVisibility vis = ModVisibility.Public);
     void SetPlayerState(System.Guid playerId, ushort keyId, byte[] value, ModVisibility vis = ModVisibility.OwnerOnly);
 
-    /// <summary>Атомарная WAL-транзакция (WalOpKind = 18) с идемпотентным ClientRequestGuid
-    /// и возвратом OperationReceiptStatus в callback.</summary>
+    /// <summary>Atomic WAL transaction (WalOpKind = 18) with idempotent ClientRequestGuid
+    /// and OperationReceiptStatus callback.</summary>
     System.Guid SubmitTransaction(
         System.Action<ModStateTransactionBuilder> build,
         System.Action<ModTransactionResult> onReceipt = null);
@@ -178,18 +176,18 @@ public interface IModStateClient
 
 ---
 
-## 2. Решения ловушек движка Sailwind для мододелов
+## 2. Solving Sailwind Engine Pitfalls
 
-Обычные ошибки при написании мультиплеерных модов под Sailwind возникают из-за четырёх особенностей игры ([CLAUDE.md](../../CLAUDE.md), [DESIGN.md](../../DESIGN.md)). SDK закрывает их готовыми примитивами:
+Common multiplayer bugs in Sailwind come from four engine quirks ([CLAUDE.md](../../CLAUDE.md), [DESIGN.md](../../DESIGN.md)). The SDK wraps all four safely:
 
-### 2.1. Плавающее начало координат (`IModCoordService`) и `NetTransform`
-`FloatingOriginManager` сдвигает сцену вокруг локального игрока: одна и та же точка океана имеет разные `transform.position` у двух экипажей.
-- **`ToReal(Vector3 localPos)` / `ToLocal(RealVector3 realPos)`:** обёртки над [CoordSpace.cs](../../Sync/Core/CoordSpace.cs) (`LocalToReal` / `RealToLocal`), которые также экспонируют `IsShiftingThisFrame`.
-- **`ToBoatLocal(ushort boatIndex, Vector3 worldPos, Quaternion worldRot)` / `TryToBoatWorld(BoatLocalPose pose, out Vector3 worldPos, out Quaternion worldRot)`:** переводят позу в локальную систему **тела судна** (родительский `Rigidbody` корпуса для версии игры 0.39+/1.0, а не сдвигающийся внутренний hull). На палубе этот формат абсолютно нечувствителен к floating origin и плавно следует за качкой волн.
-- **`CreateInterpolator(ModTransformSpace space, float bufferSeconds = 0.10f)`:** оборачивает [NetTransform.cs](../../Sync/Core/NetTransform.cs) и `NetClock` — сторонний мод с новым питомцем, лодкой или крюком получает готовую интерполяцию с 100 мс буфером и ограниченной экстраполяцией в 2 строки кода вместо ручного `Vector3.Lerp`.
+### 2.1. Floating Origin (`IModCoordService`) & `NetTransform`
+`FloatingOriginManager` continuously shifts the local Unity scene around the player: two crews see different raw `transform.position` coordinates for the same patch of ocean.
+- **`ToReal(Vector3 localPos)` / `ToLocal(RealVector3 realPos)`:** wrap [CoordSpace.cs](../../Sync/Core/CoordSpace.cs) (`LocalToReal` / `RealToLocal`), also exposing `IsShiftingThisFrame`.
+- **`ToBoatLocal(ushort boatIndex, Vector3 worldPos, Quaternion worldRot)` / `TryToBoatWorld(BoatLocalPose pose, out Vector3 worldPos, out Quaternion worldRot)`:** transform coordinates into the hull's physics body (`Rigidbody` parent in Sailwind 0.39+/1.0, immune to origin shifts and wave bobbing).
+- **`CreateInterpolator(ModTransformSpace space, float bufferSeconds = 0.10f)`:** wraps [NetTransform.cs](../../Sync/Core/NetTransform.cs) and `NetClock` — giving mod companions, pets, or grappling hooks buffered `100 ms` interpolation and bounded extrapolation without hand-rolled `Vector3.Lerp`.
 
-### 2.2. Двойной трансформ `ShipItem` и регистрация префабов (`IModEntityService`)
-Каждый `ShipItem` в Sailwind состоит из визуального `ShipItem.transform` (дочернего к `currentActualBoat`) и физического прокси `ItemRigidbody.transform` (дочернего к `currentWalkCol`). При смене позы только визуала физика и ванильные действия перезапишут её через кадр.
+### 2.2. Dual `ShipItem` Transform & Prefab Registration (`IModEntityService`)
+Every Sailwind `ShipItem` pairs a visual `ShipItem.transform` (under `currentActualBoat`) with a physics proxy `ItemRigidbody.transform` (under `currentWalkCol`). Moving only the visual transform is overwritten by physics on the very next frame.
 
 ```csharp
 public interface IModEntityService
@@ -201,64 +199,59 @@ public interface IModEntityService
 
     bool TryGetItemId(UnityEngine.Component shipItemOrSaveable, out uint itemId);
     bool TryGetItem(uint itemId, out UnityEngine.GameObject itemObject);
-    ushort GetItemSupportBoat(uint itemId); // ushort.MaxValue если на берегу или в руке
+    ushort GetItemSupportBoat(uint itemId); // ushort.MaxValue when on shore or held
 
-    /// <summary>Безопасно перемещает ShipItem вместе с ItemRigidbody прокси через хелперы ItemSync
-    /// (MoveProxyToItem / MoveItemToProxy) без рассинхрона WalkCol.</summary>
+    /// <summary>Moves both ShipItem visual and ItemRigidbody proxy safely via ItemSync helpers.</summary>
     bool TrySetItemPoseSafe(uint itemId, UnityEngine.Vector3 worldPos, UnityEngine.Quaternion worldRot, bool kinematic = false);
 
     bool TryGetPlayer(uint netId, out ModPlayerInfo info);
-    UnityEngine.Transform GetLocalPlayerRenderBody(); // Всегда playerObserver, никогда playerController!
+    UnityEngine.Transform GetLocalPlayerRenderBody(); // Always playerObserver, never playerController!
 
-    /// <summary>Добавляет префабы в детерминированный каталог до снапшота SharedPrefabRegistry
-    /// и автоматически обновляет ModRegistrationSpec.PrefabFingerprint.</summary>
+    /// <summary>Appends custom prefabs to SharedPrefabRegistry before world snapshot and
+    /// automatically updates ModRegistrationSpec.PrefabFingerprint.</summary>
     void RegisterCustomPrefabs(ICoopModHandle mod, System.Collections.Generic.IEnumerable<UnityEngine.GameObject> prefabs);
 }
 ```
-> **Контракт `playerObserver` и слоёв:** `GetLocalPlayerRenderBody()` всегда возвращает `PlayerEmbarkerNew.playerObserver`, а для удалённых игроков `TryGetPlayer` возвращает корневой трансформ и слой/маску камеры активного аватара, защищая моды от ~250-юнитового смещения `playerController` и от отбраковки первым слоем камеры (`cullingMask`).
+> **`playerObserver` & render layers:** `GetLocalPlayerRenderBody()` always returns `PlayerEmbarkerNew.playerObserver`, and `TryGetPlayer` returns the remote avatar root and render layer/culling info, avoiding the `~250`-unit offset of `playerController` and first-person camera culling masks.
 
-### 2.3. Динамические жёсткие связи пузырей (`IModBubbleService`)
-Для модов вроде абордажных крюков, буксировки судов или спускаемых шлюпок [BubbleClusterer.cs](../../WorldServer/Bubbles/BubbleClusterer.cs) поддерживает `HardDependencyEdge`. Мод не должен знать устройство кластеризатора — он просто арендует связь с TTL:
+### 2.3. Dynamic Cluster Links (`IModBubbleService`)
+For grappling hooks, ship-to-ship towing, or lowered dinghies, [BubbleClusterer.cs](../../WorldServer/Bubbles/BubbleClusterer.cs) supports dynamic `HardDependencyEdge` links without exposing clusterer internals to mods:
 
 ```csharp
 public interface IModBubbleService
 {
-    /// <summary>Запрещает BubbleSplit между двумя судами (например, пока зацеплен абордажный крюк
-    /// или идёт буксировка). Автоматически продлевается пока lease не Dispose() и сгорает через ttlSeconds
-    /// при аварийном вылете клиента.</summary>
+    /// <summary>Prevents BubbleSplit between boatIndexA and boatIndexB beyond 1350 m until
+    /// Dispose() or server TTL expiration on client disconnect/crash.</summary>
     ModBubbleLinkLease AcquireVesselLink(ushort boatIndexA, ushort boatIndexB, string reason, float ttlSeconds = 15f);
 }
 ```
-Клиентский `ModApiRuntime` отправляет запрос/продление аренды на сервер (`WorldServerHost._manualHardEdges`), очищает устаревшие рёбра по истечении TTL или при дисконнекте инициатора, не допуская вечной «склейки» пузырей.
+`ModApiRuntime` submits and renews active leases (`ModBubbleControlSubType.VesselLinkLease`) on `WorldServerHost`, cleaning up expired or disconnected leases automatically.
 
 ---
 
-## 3. Порядок тиков в `CoopBehaviour` и защита патчей
+## 3. `CoopBehaviour` Tick Order & Fault Containment
 
-### 3.1. Точное место в цикле [CoopBehaviour.cs](../../Runtime/CoopBehaviour.cs)
-1. **`Net.PollEvents()` / `EmbeddedHost.TickRealtime()` / `Dedicated.PollAndTick()`:** входящие `ModPacketReliable`, `ModPacketUnreliable`, `ModStateDelta`, `ModStateBaseline`, `ModStreamChunk` складываются в буфер кадра (или применяются в кеш `ModStateStore`), не дёргая пользовательские колбэки прямо посреди декодирования сети.
-2. **В `BuildSteps()` прямо на слоте `[active *Compat]`** (после `Boats.Tick/ApplyRemote`, `Env.Tick`, `Players.ApplyRemotes`, `Items.Tick/ApplyRemote/ApplyRemoteInstruments`):
+### 3.1. Exact Frame Order in [CoopBehaviour.cs](../../Runtime/CoopBehaviour.cs)
+1. **`Net.PollEvents()` / `EmbeddedHost.TickRealtime()` / `Dedicated.PollAndTick()`:** incoming `ModPacketReliable`, `ModPacketUnreliable`, `ModStateDelta`, `ModStateBaseline`, and `ModStreamChunk` messages buffer queued callbacks cleanly off the network decode path.
+2. **Inside `BuildSteps()` at `[active *Compat]`** (after `Boats`, `Env`, `Players`, `Items`, and built-in compat ticks finish):
    - `SyncStep("ModApi.Tick", () => ModApiRuntime.Tick(_dt))`:
-     - сначала доставляются накопившиеся входящие пакеты и `StateChanged` / `VesselPrewarmed` / `VesselSimulationAcquired`;
-     - затем вызываются подписчики `NetworkTick(_dt)`.
-   - К этому моменту все лодки, удалённые аватары игроков, предметы и их `ItemRigidbody` на палубе уже приведены в позу текущего кадра.
-3. **В `LateUpdate()`** ([AvatarSnapshotSender.cs](../../Runtime/AvatarSnapshotSender.cs)):
-   - `ModApiRuntime.LateTick(Time.deltaTime)` вызывается сразу после `AvatarSnapshotSender`, когда камера и `playerObserver` завершили зеркалирование позы игрока (важно для модов камеры, VR-рук и прикреплённых к голове объектов).
+     - drains queued `SessionStarted`, inbound packets, `StateChanged`, `VesselPrewarmed`, `VesselSimulationAcquired`, and `VesselSimulationReleased`;
+     - then invokes `NetworkTick(_dt)`.
+   - By this point, all vessels, remote player avatars, items, and `ItemRigidbody` proxies match the current frame pose.
+3. **Inside `LateUpdate()`** ([AvatarSnapshotSender.cs](../../Runtime/AvatarSnapshotSender.cs)):
+   - `ModApiRuntime.LateTick(Time.deltaTime)` runs right after `AvatarSnapshotSender` updates head/IK mirroring (ideal for VR/camera/head attachments).
 
-### 3.2. Контеймент ошибок `ModFaultTracker`
-Все доставки пакетов, события жизненного цикла, `NetworkTick` и вызовы `CoopModApi.RunGuarded(mod, ...)` исполняются внутри `try/catch` (при первых 5 ошибках и далее раз в 25 ошибок лог пишется через `Plugin.Logger.LogWarning`). Если обработчик конкретного мода бросает `> 50` необработанных исключений за окно `5 секунд`:
-- срабатывает circuit breaker: данный мод помечается `Faulted = true` для текущей сессии и перестаёт вызываться в `ModApiRuntime.Tick`;
-- игрок видит однократное уведомление в оверлее/консоли с именем проблемного мода;
-- сам `SailwindCoop`, остальные моды и ванильные взаимодействия не падают.
+### 3.2. `ModFaultTracker` Circuit Breaker
+Every mod callback, `NetworkTick`, `NetworkLateTick`, and `CoopModApi.RunGuarded` body executes inside exception isolation (logging the first 5 warnings and then every 25th). If a mod raises **`> 50` unhandled exceptions within `5 s`**, the circuit breaker marks it `Faulted` for the remainder of the session and stops invoking it in `ModApiRuntime.Tick` without destabilizing `SailwindCoop` or other mods.
 
 ---
 
-## 4. Однофайловый мост без зависимости `CoopModBridge.cs`
+## 4. Zero-Dependency Bridge (`Tools/ModApiSdk/CoopModBridge.cs`)
 
-Многие авторы модов не хотят добавлять жёсткую ссылку `<Reference Include="SailwindCoop.dll" />`, чтобы их мод не требовал `SailwindCoop` для одиночной игры и не ломался при обновлении плагина.
+Many modders prefer zero compile-time coupling so their mod stays optional for single-player users without referencing `SailwindCoop.dll`.
 
-В репозитории поставляется готовый шаблон **`Tools/ModApiSdk/CoopModBridge.cs`** (совместимый с `C# 5.0+` / `7.3+` / `net46`, копируется прямо в проект стороннего мода):
-- Использует **только типы BCL и `UnityEngine`** (`uint`, `ushort`, `Guid`, `byte[]`, `Vector3`, `Quaternion`, `GameObject`, `Component`) — ни одного типа из `SailwindCoop.dll` в публичных сигнатурах моста.
-- При первом обращении один раз ищет `Type.GetType("SailwindCoop.ModApi.CoopModApiBridgeEntry, SailwindCoop")` и связывает открытые делегаты (`Delegate.CreateDelegate`).
-- В одиночной игре без `SailwindCoop` все вызовы `IsInSession` возвращают `false`, `SimulatesBoat` — `true`, `Send...` — безопасный no-op: автор мода не пишет дублирующие обвязки.
-- На тике работает с **нулевой стоимостью рефлексии** (прямой вызов закешированных делегатов) и с версионным рукопожатием `BridgeApiVersion == 1`, гарантирующим обратную совместимость при будущих обновлениях `SailwindCoop`.
+**[`Tools/ModApiSdk/CoopModBridge.cs`](../../Tools/ModApiSdk/CoopModBridge.cs)** is a self-contained drop-in `.cs` file compatible with **C# 5.0+ / `net46`**:
+- Uses **only BCL and `UnityEngine` types** (`byte`, `uint`, `ushort`, `Guid`, `byte[]`, `Vector3`, `Quaternion`, `GameObject`, `Component`).
+- Binds once on construction against `SailwindCoop.ModApi.CoopModApiBridgeEntry` (`BridgeApiVersion == 1`) via `Delegate.CreateDelegate`.
+- In single-player without `SailwindCoop.dll`, `IsCoopLoaded == false`, `IsInSession == false`, `SimulatesBoat == true`, `CanControlItem == true`, packet sends act as safe no-ops, and `SetState`/`TryGetState`/`SubmitSingleCas` fall back to an in-memory cache.
+- Executes per-frame calls via cached delegates with **zero per-tick reflection allocations**.

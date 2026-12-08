@@ -1,189 +1,184 @@
-# 02. Авторитет, пузыри и серверное хранилище `ModStateStore`
+# 02. Authority, Bubbles, and Server `ModStateStore`
 
-[Обзор архитектуры](README.md) · [Протокол `223..228`](01-REGISTRATION-AND-WIRE-PROTOCOL.md) · [Клиентский SDK](03-ENTITIES-COORDINATES-AND-CLIENT-SDK.md)
+[Architecture Overview](README.md) · [Protocol `223..228`](01-REGISTRATION-AND-WIRE-PROTOCOL.md) · [Client SDK](03-ENTITIES-COORDINATES-AND-CLIENT-SDK.md)
 
-Документ задаёт единую модель полномочий для четырёх режимов запуска (`Offline`, `Legacy P2P`, `Embedded PeerHost`, `Dedicated Server`), интеграцию в машину состояний пузырей (`Join`, `BubblePrewarm`, `VesselHandover`, `Leader Failover`, `Parked` catch-up) и спецификацию серверного хранилища `ModStateStore` с журналом `WAL`.
+This document defines the unified authority model across all four runtime topologies (`Offline`, `Legacy P2P`, `Embedded PeerHost`, `Dedicated Server`), bubble lifecycle transitions (`Join`, `BubblePrewarm`, `VesselHandover`, `Leader Failover`, `Parked` catch-up), and the persistent `ModStateStore` + `WalJournal` storage format.
 
 ---
 
-## 1. Единая матрица авторитета (`IModAuthorityView`)
+## 1. Unified Authority Matrix (`IModAuthorityView`)
 
-Мод не должен различать P2P-хоста и выделенный сервер в игровой логике. Фасад `IModAuthorityView` опирается на существующий [CoopSessionContext.cs](../../Sync/Bubbles/CoopSessionContext.cs) и выдаёт одинаковые семантические ответы во всех топологиях:
+Mods should never branch manually between P2P host checks and dedicated-server roles. `IModAuthorityView` delegates to [CoopSessionContext.cs](../../Sync/Bubbles/CoopSessionContext.cs) and exposes consistent semantics across every topology:
 
-| Свойство / метод | Offline (Solo) | Legacy P2P Host | Legacy P2P Client | Embedded / Dedicated `BubbleLeader` | Embedded / Dedicated `BubbleMember` |
+| Member | Offline (Solo) | Legacy P2P Host | Legacy P2P Client | Embedded / Dedicated `BubbleLeader` | Embedded / Dedicated `BubbleMember` |
 |---|---|---|---|---|---|
 | `IsInSession` | `false` | `true` | `true` | `true` | `true` |
 | `Topology` | `Offline` | `LegacyP2P` | `LegacyP2P` | `EmbeddedBubble` / `Dedicated` | `EmbeddedBubble` / `Dedicated` |
 | `IsWorldAuthority` | `true` | `true` | `false` | `Embedded`: `true`, `Dedicated`: `false` | `false` |
 | `IsBubbleLeader` | `true` | `true` | `false` | `true` | `false` |
-| `SimulatesBoat(boatIdx)` | `true` | `true` | `false` | симулируемые лодки лидера | `false` |
-| `CanControlItem(itemId)` | `true` | `true` | удерживаемые/клиентские предметы | предметы симулируемых судов и свои в руках | свои удерживаемые предметы |
+| `SimulatesBoat(boatIdx)` | `true` | `true` | `false` | Active bubble's simulated boats | `false` |
+| `CanControlItem(itemId)` | `true` | `true` | Locally held items | Items on simulated boats + held items | Locally held items only |
 | `LocalNetId` | `0` | `1` | `>= 2` | `>= 2` | `>= 2` |
-| `LocalPlayerId` | Локальный GUID | Локальный GUID | Локальный GUID | Локальный GUID | Локальный GUID |
-| `BubbleId` / `BubbleEpoch` | `0` / `0` | `0` / `0` | `0` / `0` | Текущие `BubbleId` / `Epoch` | Текущие `BubbleId` / `Epoch` |
+| `LocalPlayerId` | Local GUID | Local GUID | Local GUID | Local GUID | Local GUID |
+| `BubbleId` / `BubbleEpoch` | `0` / `0` | `0` / `0` | `0` / `0` | Current `BubbleId` / `Epoch` | Current `BubbleId` / `Epoch` |
 
-> **Правило для мододела:** если код проверяет `if (Mod.Authority.SimulatesBoat(boatIdx))` вместо ручной проверки роли хоста, мод автоматически работает и в одиночной игре, и у хоста в LAN/Steam, и у динамического лидера пузыря на выделенном сервере на противоположном конце океана.
+> **Golden rule for modders:** Gating simulation with `if (Mod.Authority.SimulatesBoat(boatIdx))` instead of checking host status automatically supports single-player, LAN/Steam co-op hosts, and dynamic bubble leaders across dedicated ocean clusters.
 
 ---
 
-## 2. Жизненный цикл пузыря: Join, Prewarm, Handover, Failover и `Parked`
+## 2. Bubble Lifecycle: Join, Prewarm, Handover, Failover & `Parked`
 
-### 2.1. Первичный вход и порядок после `BubbleAssign`
-По правилу из [WorldServerHost.cs](../../WorldServer/Core/WorldServerHost.cs#L2185-L2207) любые срезы состояния обязаны отправляться **после `BubbleAssign` (`212`)**, чтобы сброс состояния пузыря на клиенте не затирал только что полученные данные:
+### 2.1. Initial Join Order (`BubbleAssign` -> `ModStateBaseline`)
+As enforced in [WorldServerHost.cs](../../WorldServer/Core/WorldServerHost.cs), mod state baselines are always sent **after** `BubbleAssign` (`212`) so bubble initialization on the client never clears freshly loaded mod state:
 
 ```text
-Клиент                            WorldServer
-  |--- HelloExt (ClientModApis) ----->|  Проверка Schema, ModId, WorldCritical
+Client                            WorldServer
+  |--- HelloExt (ClientModApis) ----->|  Validate Schema, ModId, WorldCritical
   |<-- HelloExtAck (EffectiveMods) ---|
   |<-- JoinBootstrap (template/DB) ---|
   |--- ClientBootstrapReady --------->|
-  |<-- BubbleAssign (BubbleId,Epoch)--|  Клиент инициализирует CoopSessionContext
-  |<-- ModStateBaseline(WorldJoin) ---|  Global + Player + все Vessel/Item/Scene текущего пузыря
-  |    [клиент применяет StateCache]  |
+  |<-- BubbleAssign (BubbleId,Epoch)--|  Client initializes CoopSessionContext
+  |<-- ModStateBaseline(WorldJoin) ---|  Global + Player + Bubble Vessel/Item/Scene + PeerDirectory
+  |    [client populates StateCache]  |
   |<-- CatchUpBarrier (210) ----------|
-  |<-- SpawnGrant (209) --------------|  Позиция/судно + ожидание загрузки сцены и барьеров на клиенте
+  |<-- SpawnGrant (209) --------------|  Spawn pose/vessel + await barriers & scene load
   |--- CatchUpAck (211) ------------->|
-  |    => ModApi: OnSessionStarted()  |
-  |    => ModApi: OnVesselSimulationAcquired(WorldJoin) для судов пузыря у BubbleLeader
+  |    => ModApi: SessionStarted      |
+  |    => ModApi: VesselSimulationAcquired(WorldJoin) for leader's simulated boats
 ```
 
-### 2.2. Сближение и предзагрузка на `2400 м` (`BubblePrewarm`)
-Когда два судна из разных пузырей сближаются в кольцо `2400 м` (выход `2800 м`), `WorldServerHost.EmitPrewarmNotifications` шлёт `BubblePrewarm` (`214`). Вместе с ним для предзагружаемого судна отправляется `ModStateBaseline(Reason = BubblePrewarm)`:
-- Включает `Vessel` и `Item` ключи судна (окраска корпуса/парусов, кастомные мачты, подвешенные предметы, мебель) с флагом видимости `Public` и `BubbleOnly`.
-- Когда лодка появляется в мире на `2400 м` ещё в кинематическом режиме, у модов уже есть все её визуальные ключи **до** физического слияния пузырей на `900 м`.
+In Legacy P2P, `OnP2PClientJoined` defers `SessionStarted` until the host's `ModStateBaseline(WorldJoin)` populates `StateCache` (with a `0.5 s` fallback guard for older P2P peers), guaranteeing mods can read initial state immediately inside `SessionStarted`.
 
-### 2.3. Передача владения (`VesselHandover`, `215..217`) и `Leader Failover`
+### 2.2. Horizon Approach & Prewarming at `2400 m` (`BubblePrewarm`)
+When two ships from distinct bubbles approach within `2400 m` (exit hysteresis `2800 m`), `WorldServerHost.EmitPrewarmNotifications` emits `BubblePrewarm` (`214`) followed by `ModStateBaseline(Reason = BubblePrewarm)`:
+- Includes `Vessel` and `Item` keys (custom hull paint, sail upgrades, mounted decor, carried items) with `Public` or `BubbleOnly` visibility.
+- Kinematic ships appearing at `2400 m` already have their visual state applied before bubbles merge at `900 m`.
+
+### 2.3. Ownership Transfer (`VesselHandover`, `215..217`) & `Leader Failover`
 
 ```text
-Старый BubbleLeader               WorldServer                 Новый BubbleLeader
+Old BubbleLeader                  WorldServer                 New BubbleLeader
   |                                    |                                 |
-  |<- VesselHandoverFreeze (215) ------|                                 |
+  |<- VesselHandoverFreeze (215) ------|  (StepClustering holds ModStateBaseline while active)
   |-- Flush ModStateWrite (Vessel/Item)|                                 |
   |-- OnVesselSimulationReleased()     |                                 |
   |-- VesselHandoverSnapshot (216) --->|                                 |
-  |                                    |-- Commit нового эпохального ----|
-  |                                    |   лидера и ModStateBaseline ---->| (Reason = VesselHandover)
-  |                                    |-- VesselHandoverCommit (217) --->|
-  |                                    |                                 |-- OnVesselSimulationAcquired(Handover)
+  |                                    |-- ModStateBaseline ------------>| (Reason = VesselHandover)
+  |                                    |-- VesselHandoverSnapshot (216)->|
+  |                                    |<- VesselHandoverCommit (217) ---|
+  |                                    |                                 |-- VesselSimulationAcquired(VesselHandover)
 ```
 
-Если старый `BubbleLeader` аварийно закрыл игру (`Alt+F4`), `HandoverCoordinator` через `1500 мс` проводит `Leader Failover`:
-- Новый лидер получает последние зафиксированные на сервере ревизии `ModStateStore` с причиной `Failover`, а `OnVesselSimulationAcquired` вызывается с `AcquireReason.Failover`.
-- Чтобы потери состояния не превышали 1–1.5 с, клиентский `ModApiRuntime` отправляет грязные `ModStateWrite` синхронно с окном `BubbleCheckpoint` (по умолчанию раз в `BubbleCheckpointIntervalMs`).
+If the previous `BubbleLeader` crashes (`Alt+F4`), `HandoverCoordinator` triggers `Leader Failover` after `1500 ms`:
+- The new leader receives the latest committed `ModStateStore` revisions with `Reason = Failover` (plus `ElapsedGameHours` / `ElapsedRealSeconds` even if `Entries` is empty), and `VesselSimulationAcquired` fires with `Reason = Failover`.
+- Because `ModApi` state writes are flushed alongside checkpoints and immediate updates, state loss stays bounded within the checkpoint window.
 
-### 2.4. Пробуждение судна из `Parked` и догоняющий пересчёт (`ElapsedGameHours`)
-Выделенный сервер не крутит Unity-скрипты сторонних модов в пустых архипелагах: когда от лодки ушли все игроки, её `VesselSimState` становится `Parked`, а момент парковки фиксируется в `VesselRecord.ParkedAtUtcMs` / `LastCheckpointTick` (и в мировом времени `WorldDatabase.GameDay` + `TimeOfDay`).
+### 2.4. Waking from `Parked` (`ElapsedGameHours` / `ElapsedRealSeconds`)
+Dedicated servers do not execute third-party Unity scripts in empty oceans. When all players leave a ship's range, its `VesselSimState` becomes `Parked`, recording wall-clock `VesselRecord.ParkedAtUtcMs` and world clock `ParkedGameHours`.
 
-При пробуждении судна для нового лидера `WorldServer` вычисляет:
+When a player returns or joins onto a `Parked` boat, `WorldServer` computes:
 - `double ElapsedRealSeconds = max(0, (nowUtcMs - vessel.ParkedAtUtcMs) / 1000.0)`
 - `double ElapsedGameHours = max(0, (nowGameTotalHours - parkedGameTotalHours))`
 
-Эти поля приходят в `ModStateBaselineMsg` (`Reason = WorldJoin` / `BubblePrewarm` / `VesselHandover`) и передаются в `VesselSimAcquiredContext`:
-- Мод (готовка, брожение, сушка белья, батарея, износ, жалованье экипажа) при получении симуляции просто продвигает свои таймеры в `ModStateStore` на `ElapsedGameHours` / `ElapsedRealSeconds` **одним детерминированным расчётом** — без симуляции Unity на сервере.
+Those durations arrive in `ModStateBaselineMsg` (`WorldJoin`, `VesselHandover`, or `Failover`) and are surfaced via `VesselSimAcquiredContext` so brewing, spoilage, battery drain, or crew wages advance deterministically in one step on acquisition.
 
 ---
 
-## 3. Архитектура `ModStateStore` на сервере
+## 3. Server `ModStateStore` Architecture
 
-### 3.1. Пять областей адресации (`ModStateScope`)
+### 3.1. Five Canonical Scopes (`ModStateScope`)
 
-| Область (`ModStateScope`) | Ключ в памяти и БД | Привязка жизненного цикла и GC | Типичное применение |
+| Scope (`ModStateScope`) | Canonical Key | Lifecycle & GC | Typical Use Cases |
 |---|---|---|---|
-| `Global = 0` | `(uint ModId, ushort KeyId)` | Живёт с миром; не удаляется пока есть данные | Глобальные мировые сиды (`TerraIncognita`, климат, события) |
-| `Vessel = 1` | `(Guid VesselId, uint ModId, ushort KeyId)` | Удаляется при удалении `VesselRecord` | Окраска корпуса/парусов, апгрейды верфи, сушилка, катер |
-| `Item = 2` | `(uint ItemId, uint ModId, ushort KeyId)` | Автоматически удаляется после удаления/очистки `ItemRecord` (`Tombstone`) | Содержимое банок/котла, износ инструмента, холст картины |
-| `Player = 3` | `(Guid PlayerId, uint ModId, ushort KeyId)` | Привязан к `PlayerRecord.PlayerId` | Прогресс компаньонов мода, личные квесты, статистика игрока |
-| `Scene = 4` | `(string SceneKey, uint ModId, ushort KeyId)` | `SceneKey` <= 64 ASCII-символов (порт, маяк, тайник) | Ворота сухого дока (`BetterPorts`), купленные дома, клады |
+| `Global = 0` | `(uint ModId, ushort KeyId)` | Lives with world save | World seeds, global weather/events |
+| `Vessel = 1` | `(Guid VesselId, uint ModId, ushort KeyId)` | Pruned when `VesselRecord` is deleted | Hull/sail colors, shipyard refits, drying racks |
+| `Item = 2` | `(uint ItemId, uint ModId, ushort KeyId)` | Pruned immediately when `ItemRecord` is removed or `Tombstone` | Barrel contents, stew pot state, canvas paintings |
+| `Player = 3` | `(Guid PlayerId, uint ModId, ushort KeyId)` | Bound to `PlayerRecord.PlayerId` | Personal companion stats, mod quest progress |
+| `Scene = 4` | `(string SceneKey, uint ModId, ushort KeyId)` | Sanitized ASCII `<= 64` chars | Drydock gates, owned houses, port stashes |
 
-> **Защита по `VesselId` вместо `ushort BoatIndex`:** на клиенте SDK принимает удобный `ushort boatIndex`, но перед отправкой и при сохранении на сервере ключ переводится в устойчивый `Guid VesselId`, а смена конфигурации палубы/верфи сохраняет историю лодки без смешивания индексов при покупке новых судов.
+> **Canonical `VesselId` resolution:** Client APIs accept `ushort boatIndex`, which `ModApiRuntime` resolves to `Guid VesselId` (and when a newly purchased boat sends `EntityGuid == Guid.Empty` with `EntityUInt = boatIndex`, `ModStateStore.CanonicalizeKey` resolves `VesselId` on the server so boat history never shifts when indices change).
 
-### 3.2. Политики видимости и прав записи
+### 3.2. Visibility & Write Policies
 
 ```csharp
 public enum ModVisibility : byte
 {
-    Public = 0,      // Отдаётся всем участникам при входе и при BubblePrewarm
-    OwnerOnly = 1,   // Только для Scope == Player: видит сам PlayerId (и ServerPlugin)
-    BubbleOnly = 2,  // Передаётся только клиентам текущего пузыря / при Prewarm
+    Public = 0,      // Visible to all peers on join and BubblePrewarm
+    OwnerOnly = 1,   // Scope == Player only: delivered strictly to owner PlayerId (and ServerPlugin)
+    BubbleOnly = 2,  // Delivered only to peers sharing the entity's bubble / Prewarm
 }
 
 public enum ModWritePolicy : byte
 {
-    /// <summary>По умолчанию для Vessel/Item: пишет только активный BubbleLeader
-    /// (с проверкой BubbleEpoch и SimulatesBoat).</summary>
+    /// <summary>Default for Vessel/Item: writable only by the active BubbleLeader
+    /// (verifying BubbleEpoch and simulated boat membership).</summary>
     BubbleLeaderOnly = 0,
 
-    /// <summary>Для Player-ключей пишет только сам владелец (EntityGuid == playerId);
-    /// для Vessel — экипаж OwnerCrewId или BubbleLeader; для Item — держатель или экипаж/BubbleLeader.</summary>
+    /// <summary>For Player keys: writable strictly by the owning PlayerId (EntityGuid == playerId);
+    /// for Vessel: crew member matching OwnerCrewId (or BubbleLeader if unowned);
+    /// for Item: holding player, else boat crew / BubbleLeader.</summary>
     EntityOwnerOnly = 1,
 
-    /// <summary>Для Global/Scene/общих досок: пишет любой аутентифицированный клиент
-    /// с совпадающим ModId и SchemaVersion.</summary>
+    /// <summary>Global/Scene/shared keys: writable by any authenticated client
+    /// matching (ModId, SchemaVersion).</summary>
     AnyAuthenticatedPeer = 2,
 
-    /// <summary>Изменение допускается только через ModStateWrite(CheckExpectedRevision) + WAL
-    /// (для атомарных списаний, забора лута, крафта).</summary>
+    /// <summary>Requires ModStateWriteMode.DurableWalTransaction with CheckExpectedRevision
+    /// (atomic CAS for craft/loot/spending).</summary>
     TransactionalCasOnly = 3,
 
-    /// <summary>Только серверный ISailwindServerPlugin или консоль администратора.</summary>
+    /// <summary>Writable only by ISailwindServerPlugin or world admin command.</summary>
     ServerPluginOnly = 4,
 }
 ```
 
-Для уже существующего ключа клиент не может «поднять себе права» повторной записью: сервер проверяет `existing.WritePolicy` и отклоняет неразрешённую запись с квитанцией `OperationReceiptStatus.Rejected` (а на уровне маршрутизации неавторизованных пакетов и lease инкрементируется `ModApiRouter.DroppedByAuthorityCount`).
+Clients cannot escalate or strip an existing key's `WritePolicy` or `Visibility` (even within later operations of the same batch): unauthorized writes return `OperationReceiptStatus.Rejected` (and invalid router traffic/leases increment `ModApiRouter.DroppedByAuthorityCount`).
 
 ---
 
-## 4. Стойкое хранение (`Sidecars["modapi:v1"]`), WAL и 24/7 GC
+## 4. Persistence (`Sidecars["modapi:v1"]`), WAL (`18`), and 24/7 GC
 
-### 4.1. Бинарный контейнер `SMA1` в `WorldDatabase.Sidecars`
-В [WorldDatabase.cs](../../WorldServer/Storage/WorldDatabase.cs#L41) все дополнительные данные мира хранятся в `Dictionary<string, byte[]> Sidecars`, где при загрузке установлен строгий предел `16 МБ` на один ключ (`ReadCheckedBytes(br, 16 * 1024 * 1024)`).
+### 4.1. `SMA1` Binary Container
+`ModStateStore` serializes persistent state into `WorldDatabase.Sidecars["modapi:v1"]`, protected by a 16 MiB sidecar ceiling in `WorldDatabase`:
 
-`ModApiStore` сериализует всё своё состояние в единственный ключ `Sidecars["modapi:v1"]`:
 ```text
 [uint32 Magic = 0x534D4131]       // "SMA1"
-[uint16 FormatVersion = 1]
-[int32  HighWaterCount]           // Таблица монотонных ревизий модов:
-  [uint32 ModId][uint32 HighWaterRevision] * HighWaterCount
-[int32  ParkedHoursCount]         // Накопленные игровые часы в Parked для каждого судна:
-  [Guid(16B) VesselId][double GameHours] * ParkedHoursCount
-[int32  EntryCount]               // 0 .. 65536 (только записи с Persistent == true)
-  Для каждой записи:
-    [uint32 ModId]
-    [uint16 SchemaVersion]
-    [byte   Scope]
-    [byte   Visibility]
-    [byte   WritePolicy]
-    [uint16 KeyId]
-    [Guid   EntityGuid]
-    [uint32 EntityUInt]
-    [string EntitySceneKey]       // BinaryWriter length-prefixed UTF-8, <= 64 chars
-    [uint32 Revision]
-    [int64  UpdatedUtcMs]
-    [int32  ValueLen]             // 0 .. 8192
-    [byte[] Value]
-[uint32 Crc32OfBody]              // Crc32 от содержимого начиная с FormatVersion
-```
-Преимущества:
-- Снимок `modapi:v1` автоматически попадает в `CheckpointWriter` (`SidecarsSha256`), в бэкапы поколений и в перенос миров между `EmbeddedWorldServer` и выделенным сервером без изменения формата `.manifest`.
-- Жёсткая общая квота `16 МБ` гарантированно укладывается в `WorldDatabase.LoadWorldState`.
-- Встроенный заголовок сохраняет `SchemaVersion` на случай миграции формата данных мода.
-
-### 4.2. Идемпотентные WAL-транзакции (`WalOpKind.ModStateTransaction = 18`)
-В [WorldModels.cs](../../WorldServer/Storage/WorldModels.cs#L385-L405) значения `WalOpKind` заканчиваются на `PlayerCreate = 17`. Для модов добавляется:
-```csharp
-WalOpKind.ModStateTransaction = 18
+  Body (starts here for CRC-32 calculation):
+    [uint16 FormatVersion = 1]
+    [int32  HighWaterCount]       // Monotonic per-mod revision table:
+      [uint32 ModId][uint32 HighWaterRevision] * HighWaterCount
+    [int32  ParkedHoursCount]     // Accumulated Parked game hours per vessel:
+      [Guid(16B) VesselId][double GameHours] * ParkedHoursCount
+    [int32  EntryCount]           // 0 .. 65536 (live entries with Persistent == true)
+      For each entry:
+        [uint32 ModId]
+        [uint16 SchemaVersion]
+        [byte   Scope]
+        [byte   Visibility]
+        [byte   WritePolicy]
+        [uint16 KeyId]
+        [Guid   EntityGuid]
+        [uint32 EntityUInt]
+        [string EntitySceneKey]   // BinaryWriter length-prefixed UTF-8, <= 64 chars
+        [uint32 Revision]
+        [int64  UpdatedUtcMs]
+        [int32  ValueLen]         // 0 .. 8192
+        [byte[] Value]
+[uint32 Crc32OfBody]              // Crc32 over Body bytes starting at FormatVersion
 ```
 
-Когда клиент отправляет `ModStateWriteMsg` с `WriteMode = 1` (`DurableWalTransaction`) и непустым `ClientRequestGuid`:
-1. `WorldServerHost` сначала проверяет `ReceiptCache.TryGet(session.PlayerId, msg.ClientRequestGuid, nowUtcMs, out existing)` — при сетевом повторе клиенту немедленно возвращается сохранённый `OperationReceiptMsg` без повторного применения.
-2. Запускаются опциональные серверные хуки `ISailwindServerPlugin.OnBeforeModStateWrite` (может отклонить гриферство/аномалию).
-3. Проверяются права (`ModWritePolicy`), квоты и (если выставлен `CheckExpectedRevision`) совпадение `ExpectedRevision == current.Revision` по **всем** операциям пакета. При любом конфликте ни один ключ в пакете не меняется, а в `OperationReceiptMsg` возвращается `OperationReceiptStatus.Conflict` + текущие ревизии.
-4. При успехе формируется `WalRecord` с `OpKind = 18`, `Facts` (детерминированный список операций `ModId`, `Scope`, `Key`, `NewRevision`, `OldValue`/`NewValue`) и `Receipt` (`OperationReceiptStatus.Applied`, новые ревизии ключей), пишется в `WalJournal.Append(...)` с `FileOptions.WriteThrough + Flush(true)`, затем обновляется `ModStateStore` и рассылается `ModStateDelta` подписанным/видящим пирам.
-5. При старте после аварии `WalJournal.OpenAndScan` доигрывает все записи `OpKind == 18`, чьи `OperationId > manifest.LastOperationId`, идемпотентно восстанавливая и состояние модов, и `ReceiptCache`.
+- Automatically covered by `CheckpointWriter` (`SidecarsSha256`) and backup fallbacks, preserving world portability across `EmbeddedWorldServer` and `SailwindCoop.Server`.
 
-### 4.3. Политика 24/7 очистки мусора (`ModStateStore.PruneOrphanedState`)
-Вызывается на каждом фоновом цикле чекпоинта в `WorldServerHost.WriteAndPruneCheckpoint()` и при старте после WAL-доигровки:
-1. **Предметы (`Scope == Item`):** если `ItemId` отсутствует в `Database.Items` или имеет `Placement == ItemPlacementKind.Tombstone`, соответствующие ключи удаляются сразу.
-2. **Суда (`Scope == Vessel`):** если `VesselId` отсутствует в `Database.Vessels`, соответствующие ключи и записи `_parkedGameHoursByVessel` удаляются автоматически.
-3. **Временно отсутствующие моды:** **никогда не удаляются автоматически** при рестарте без мода (админ мог временно обновить/отключить мод). Данные сохраняются в рамках квоты `2 МБ` на мод и удаляются только явной командой администратора сервера `modapi prune <ModGuid|ModId|0xHex>`.
+### 4.2. Idempotent WAL Transactions (`WalOpKind.ModStateTransaction = 18`)
+When a client submits `ModStateWriteMsg` with `WriteMode = DurableWalTransaction` (`1`) and a non-empty `ClientRequestGuid`:
+1. `WorldServerHost` checks `ReceiptCache.TryGet(playerId, ClientRequestGuid, ...)` first; retries immediately return `OperationReceiptStatus.DuplicateCached`.
+2. Active `ISailwindServerPlugin.OnBeforeModStateWrite` hooks validate the batch.
+3. Policy, quota, and (when `CheckExpectedRevision` is set) `ExpectedRevision == currentRevision` checks run across **all** ops atomically (staged intra-batch keys included). On conflict or policy denial, zero keys mutate and `OperationReceiptMsg` returns `Conflict` (with current revisions) or `Rejected`.
+4. On success, `WalRecord` (`OpKind = 18`) appends to `WalJournal` with `FileOptions.WriteThrough + Flush(true)`, updates `ModStateStore`, caches the receipt, and broadcasts filtered `ModStateDeltaMsg` updates.
+5. Crash recovery replays uncheckpointed `OpKind == 18` records above `manifest.LastOperationId` while `RestoreTransactionRecord` restores both state and receipts idempotently.
+
+### 4.3. 24/7 Garbage Collection (`ModStateStore.PruneOrphanedState`)
+Runs on startup (after WAL replay) and on every `WorldServerHost.WriteAndPruneCheckpoint()`:
+1. **`Scope == Item`:** immediately removes keys whose `ItemId` is absent from `Database.Items` or marked `ItemPlacementKind.Tombstone`.
+2. **`Scope == Vessel`:** immediately removes keys and `_parkedGameHoursByVessel` entries whose `VesselId` is absent from `Database.Vessels`.
+3. **Temporarily unloaded mods:** **never** auto-pruned on server restart (admins may update or temporarily disable a mod). Data remains within its `2 MB` per-mod quota until explicitly removed via admin command `modapi prune <ModGuid|ModId|0xHex>`.

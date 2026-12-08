@@ -1,102 +1,100 @@
-# Сетевой API для сторонних модов (`SailwindCoop.ModApi`) — технический проект
+# Third-Party Mod Network API (`SailwindCoop.ModApi`) — Engineering Specification
 
-Ветка `feat/mod-network-api` (база: `feat/dedicated-server`, `Protocol 134`, `SailwindCoop.Server` на `.NET 10`, плагин BepInEx на `net46`). Документы этого раздела задают полную инженерную спецификацию **публичного, версионируемого сетевого SDK** для сторонних мододелов и унификации будущих адаптеров совместимости.
+Branch `feat/mod-network-api` (`Protocol 134`, `.NET 10` `SailwindCoop.Server`, `net46` BepInEx plugin). This specification defines the **public, versioned networking and persistence SDK** for third-party Sailwind modders and future compatibility adapters.
 
-> **Статус реализации:** этапы `M1`–`M5` реализованы на ветке `feat/mod-network-api`: типы `SailwindCoop.ModApi`, пакеты `MsgType 223..228`, `WalOpKind.ModStateTransaction = 18` и загрузчик `ISailwindServerPlugin` собраны и покрыты автотестами (см. [docs/MOD_API_GUIDE.md](../MOD_API_GUIDE.md)).
+> **Implementation status:** Stages `M1`–`M5` are implemented on `feat/mod-network-api`: `SailwindCoop.ModApi` contracts, `MsgType 223..228`, `WalOpKind.ModStateTransaction = 18`, and the `.NET 10` `ISailwindServerPlugin` host/loader are built and covered by automated smoke suites (see [docs/MOD_API_GUIDE.md](../MOD_API_GUIDE.md) and [Tools/ModApiSdk/README-MOD-API.md](../../Tools/ModApiSdk/README-MOD-API.md)).
 
-## Карта документов спецификации
+## Specification Map
 
-| Документ | Область спецификации |
+| Document | Scope |
 |---|---|
-| [01. Регистрация модов и сетевой протокол](01-REGISTRATION-AND-WIRE-PROTOCOL.md) | `ModRegistrationSpec`, политики `ClientOptional` / `SessionSymmetric` / `WorldCritical`, интеграция в `HelloExt` (`200`), 6-байтная адресация `(uint ModId, ushort MessageId)`, точные бинарные форматы пакетов `MsgType 223..228` |
-| [02. Авторитет, пузыри и серверное хранилище `ModStateStore`](02-AUTHORITY-BUBBLES-AND-STATE-STORE.md) | Матрица ролей (`Offline` / `P2P` / `EmbeddedBubble` / `Dedicated`), переходы `Join` / `BubblePrewarm` / `VesselHandover` / `Leader Failover` / `Parked` catch-up, 5 областей хранения, контейнер `SMA1` (`Sidecars["modapi:v1"]`), WAL-операция `WalOpKind.ModStateTransaction = 18` и 24/7 GC |
-| [03. Клиентский SDK, сущности, координаты и мост без DLL](03-ENTITIES-COORDINATES-AND-CLIENT-SDK.md) | Публичный контракт `namespace SailwindCoop.ModApi`, обёртки над `CoordSpace` и `NetTransform`, работа с двойным трансформом `ShipItem`, регистрация кастомных префабов, динамические `ModBubbleLinkLease`, порядок тиков `CoopBehaviour`, защитник `RunGuarded` и однофайловый `CoopModBridge.cs` |
-| [04. Плагины .NET-сервера, квоты, изоляция сбоев и Thunderstore](04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md) | Опциональный SDK `ISailwindServerPlugin` для `.NET 10`-демона (`Server/`), хуки сессии/экономики/анти-грифа, токен-бакеты и лимиты памяти `ModStateStore`, circuit breaker `ModFaultTracker` и доказательство совместимости с правилами `Thunderstore` / `Tools/scan-strings.ps1` |
-| [05. Рецепты для мододелов и эволюция `Sync/Compat`](05-MODDER-COOKBOOK-AND-COMPAT-MAPPING.md) | 5 сквозных C#-примеров (окраска судов, крафт с `Parked` catch-up и WAL, AI/крюк с `NetTransform` и `BubbleLink`, обмен медиа через `Channel 3`, серверный анти-гриф плагин) и стратегия заморозки пролиферации `MsgType` для будущих адаптеров совместимости |
-| [06. Дорожная карта реализации и матрица проверок](06-IMPLEMENTATION-ROADMAP.md) | Целевая структура каталогов, 5 инкрементальных этапов `M1`–`M5`, сценарии `ProtocolSmoke`, `WorldServerSmoke`, `RuntimeSmoke`, `scan-strings.ps1` и живая многоклиентская приёмка в Unity |
+| [01. Registration & Wire Protocol](01-REGISTRATION-AND-WIRE-PROTOCOL.md) | `ModRegistrationSpec`, `ClientOptional` / `SessionSymmetric` / `WorldCritical` policies, `HelloExt` (`200`) integration, 6-byte `(uint ModId, ushort MessageId)` addressing, exact binary wire formats for `MsgType 223..228` |
+| [02. Authority, Bubbles & State Store](02-AUTHORITY-BUBBLES-AND-STATE-STORE.md) | Authority matrix (`Offline` / `P2P` / `EmbeddedBubble` / `Dedicated`), `Join` / `BubblePrewarm` / `VesselHandover` / `Leader Failover` / `Parked` catch-up transitions, 5 storage scopes, `SMA1` container (`Sidecars["modapi:v1"]`), `WalOpKind.ModStateTransaction = 18`, and 24/7 GC |
+| [03. Client SDK, Entities, Coordinates & Zero-DLL Bridge](03-ENTITIES-COORDINATES-AND-CLIENT-SDK.md) | Public `namespace SailwindCoop.ModApi`, `CoordSpace` and `NetTransform` wrappers, dual-transform `ShipItem` safety, custom prefab registration, dynamic `ModBubbleLinkLease`, `CoopBehaviour` tick order, `RunGuarded` fault isolation, and single-file `CoopModBridge.cs` |
+| [04. .NET Server Plugins, Quotas, Fault Isolation & Thunderstore](04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md) | Optional `ISailwindServerPlugin` SDK for the `.NET 10` daemon (`Server/`), session/economy/anti-grief hooks, router token buckets and `ModStateStore` quotas, `ModFaultTracker` circuit breaker, and **Thunderstore** / `Tools/scan-strings.ps1` compliance |
+| [05. Modder Cookbook & `Sync/Compat` Evolution](05-MODDER-COOKBOOK-AND-COMPAT-MAPPING.md) | 5 end-to-end C# examples (boat tint, brewing/cooking with `Parked` catch-up & WAL CAS, pet/grappling hook with `NetTransform` & `BubbleLink`, `Channel 3` PNG media streams, `.NET 10` server anti-grief guard) and freezing bespoke `MsgType` growth |
+| [06. Implementation Roadmap & Verification Matrix](06-IMPLEMENTATION-ROADMAP.md) | Target file layout, incremental stages `M1`–`M5`, `ProtocolSmoke`, `WorldServerSmoke`, `RuntimeSmoke`, `scan-strings.ps1`, and live Unity multi-client acceptance scenarios |
 
-Смежная базовая документация: [docs/dedicated/README.md](../dedicated/README.md), [docs/dedicated/05-COMPATIBILITY.md](../dedicated/05-COMPATIBILITY.md), [docs/RUNTIME_REFERENCE.md](../RUNTIME_REFERENCE.md).
+Related architecture docs: [docs/dedicated/README.md](../dedicated/README.md), [docs/dedicated/05-COMPATIBILITY.md](../dedicated/05-COMPATIBILITY.md), [docs/RUNTIME_REFERENCE.md](../RUNTIME_REFERENCE.md).
 
 ---
 
-## Главный принцип: «Напиши один раз для Solo, P2P и Dedicated Bubbles»
+## Core Principle: Write Once for Solo, P2P, and Dedicated Bubbles
 
-У Sailwind нет встроенного мультиплеера, а в архитектуре SailwindCoop сосуществуют четыре топологии выполнения:
-1. **Offline (одиночная игра):** `IsInSession == false`, локальный клиент одновременно является владельцем мира, всех судов и предметов.
-2. **Legacy P2P / Embedded PeerHost:** 1-клик кооператив через LAN или Steam с `EmbeddedWorldServer` внутри игры хоста.
-3. **Dedicated Server (`.NET 10`) — режим `BubbleLeader`:** выделенный сервер хранит БД мира, но не запускает Unity/PhysX; физику конкретного пузыря `(BubbleId, BubbleEpoch)` симулирует назначенный лидер пузыря.
-4. **Dedicated Server (`.NET 10`) — режим `BubbleMember`:** клиент находится рядом с чужой симуляцией и получает кинематические/реплицируемые состояния от лидера пузыря через `WorldServer`.
+Sailwind has no built-in multiplayer, and SailwindCoop runs across four distinct runtime topologies:
+1. **Offline (single-player):** `IsInSession == false`; the local player owns the world, all ships, and all items.
+2. **Legacy P2P / Embedded PeerHost:** 1-click co-op over LAN or Steam (classic `CoopNet` P2P or `EmbeddedWorldServer` inside the host game).
+3. **Dedicated Server (`.NET 10`) — `BubbleLeader`:** the dedicated server owns world persistence without running Unity/PhysX; boat physics inside a spatial bubble `(BubbleId, BubbleEpoch)` are simulated by the elected bubble leader.
+4. **Dedicated Server (`.NET 10`) — `BubbleMember`:** a client sailing near another leader receives kinematic/replicated boat and mod states relayed through `WorldServer`.
 
 ```text
 +-----------------------------------------------------------------------------+
-|   Сторонний BepInEx-мод (C# / Harmony)                                      |
-|   Вариант A: SoftDependency на SailwindCoop.dll (прямой SailwindCoop.ModApi)|
-|   Вариант B: Встроенный 1-файловый CoopModBridge.cs (0 внешних DLL)         |
+|   Third-Party BepInEx Mod (C# / Harmony)                                    |
+|   Option A: SoftDependency on SailwindCoop.dll (direct SailwindCoop.ModApi) |
+|   Option B: Single-file drop-in CoopModBridge.cs (0 external DLL refs)      |
 +--------------------------------------+--------------------------------------+
                                        |
                                        v
 +-----------------------------------------------------------------------------+
-|   SailwindCoop.ModApi (единый фасад внутри клиентского плагина)             |
-|   - Authority: SimulatesWorld / IsBubbleLeader / SimulatesBoat / Item       |
-|   - Net: SendReliable / SendUnreliable / BroadcastToBubble / Proximity      |
+|   SailwindCoop.ModApi (unified client facade)                               |
+|   - Authority: IsWorldAuthority / IsBubbleLeader / SimulatesBoat / Item     |
+|   - Net: SendToWorldServer / Bubble / SessionPeers / Boat / Proximity       |
 |   - State: Global / Vessel / Item / Player / Scene + CAS / WAL Transaction  |
-|   - Entities & Coords: CoordSpace, NetTransform, ShipItem-прокси, Prefabs   |
-|   - Bubbles: ModBubbleLinkLease (жёсткие рёбра против разрыва пузыря)       |
-|   - Streams: Media-поток (Channel 3) с проверкой заголовков (без EXE/DLL)   |
+|   - Entities & Coords: CoordSpace, NetTransform, ShipItem proxies, Prefabs  |
+|   - Bubbles: ModBubbleLinkLease (hard cluster edges against bubble splits)  |
+|   - Streams: Channel 3 non-exec media streams with header inspection        |
 +-------------+------------------------+------------------------+-------------+
-              | Solo (IsInSession=false)                        | Сеть (223..228)
+              | Solo (IsInSession=false)                        | Wire (223..228)
               v                                                 v
-  Локальные вызовы без ветвлений                  +----------------------------+
-  (IsBubbleLeader == true,                       |   WorldServer (.NET)       |
-   SimulatesBoat == true)                        |   (Embedded или Dedicated) |
-                                                 |  - ModStateStore + WAL(18) |
-                                                 |  - RelayRouter + квоты     |
-                                                 |  - Sidecar "modapi:v1"     |
-                                                 +-------------+--------------+
-                                                               | Только Dedicated Server
-                                                               | (.NET 10 CLI, EnableServerPlugins=true)
-                                                               v
-                                                 +----------------------------+
-                                                 | ISailwindServerPlugin[]    |
-                                                 | Анти-гриф, модерация,      |
-                                                 | аудит, серверная логика    |
-                                                 +----------------------------+
+  Direct local execution                          +----------------------------+
+  (IsBubbleLeader == true,                        |   WorldServer (.NET)       |
+   SimulatesBoat == true)                         |   (Embedded or Dedicated)  |
+                                                  |  - ModStateStore + WAL(18) |
+                                                  |  - ModApiRouter + quotas   |
+                                                  |  - Sidecar "modapi:v1"     |
+                                                  +-------------+--------------+
+                                                                | Dedicated Server Only
+                                                                | (.NET 10 CLI, EnableServerPlugins=true)
+                                                                v
+                                                  +----------------------------+
+                                                  | ISailwindServerPlugin[]    |
+                                                  | Anti-grief, moderation,    |
+                                                  | audit, server endpoints    |
+                                                  +----------------------------+
 ```
 
 ---
 
-## Почему `ModStateStore` решает проблему headless-сервера без Unity
+## Why `ModStateStore` Solves the Headless Dedicated Server Problem
 
-Автономный сервер `SailwindCoop.Server` работает на `.NET 10` без `UnityEngine.dll`, `Assembly-CSharp.dll` и `BepInEx` ([Server/SailwindCoop.Server.csproj](../../Server/SailwindCoop.Server.csproj)). Загружать обычные клиентские BepInEx-моды в процесс демона **невозможно и не нужно**.
+The standalone server `SailwindCoop.Server` targets `.NET 10` with zero references to `UnityEngine.dll`, `Assembly-CSharp.dll`, or `BepInEx` ([Server/SailwindCoop.Server.csproj](../../Server/SailwindCoop.Server.csproj)). Loading client BepInEx mods into the daemon process is neither possible nor necessary.
 
-Вместо этого 95% сторонних модов вообще не требуют серверного DLL-кода, потому что ядро `WorldServer` предоставляет универсальное типизированное key-value хранилище `ModStateStore`:
-- Мод хранит состояние, привязанное к каноническим сущностям мира (`Global`, `Vessel`, `Item`, `Player`, `Scene`), в непрозрачных версионированных блобах (до `8 КБ` на ключ) с метаданными прав записи и политикой видимости.
-- `WorldServer` автоматически:
-  - рассылает релевантные срезы состояния (`ModStateBaseline`, `227`) при входе в мир (до снятия `CatchUpBarrier`), при предзагрузке на горизонте (`BubblePrewarm` на `2400 м`) и при передаче владения судном (`VesselHandover`);
-  - отслеживает игровое и реальное время, пока лодка или регион находятся в `Parked`, и при пробуждении пузыря передаёт `ElapsedGameHours` / `ElapsedRealSeconds` новому лидеру для мгновенного догоняющего пересчёта (варка, сушка, порча, экипаж);
-  - гарантирует атомарность конкурентных операций (сравнение `ExpectedRevision` + запись факта в бинарный журнал `WalJournal` через `WalOpKind.ModStateTransaction = 18` и кеш идемпотентности `OperationReceipt`);
-  - очищает мусор 24/7 при удалении предметов (`Tombstone`) или судов.
+Instead, roughly 95% of third-party mods require **zero server-side DLL code**, because `WorldServer` provides a typed, replicated key-value state engine (`ModStateStore`):
+- Mods attach opaque versioned blobs (up to `8 KB` per key) to canonical world entities (`Global`, `Vessel`, `Item`, `Player`, `Scene`) with explicit write policies and visibility rules.
+- `WorldServer` automatically:
+  - delivers matching snapshots (`ModStateBaseline`, `227`) on world join (ordered after `BubbleAssign`), at horizon prewarm (`BubblePrewarm` at `2400 m`), and on vessel authority transfers (`VesselHandover` / `Failover`);
+  - tracks both in-game hours and wall-clock seconds while unoccupied ships are `Parked`, forwarding `ElapsedGameHours` / `ElapsedRealSeconds` when a bubble wakes so mods catch up brewing, drying, wear, or crew timers deterministically without Unity running on the server;
+  - enforces atomic optimistic concurrency (`ExpectedRevision` + `WalJournal` durability via `WalOpKind.ModStateTransaction = 18` + `ReceiptCache` idempotency);
+  - prunes orphaned state 24/7 when items become `Tombstone` or vessels are removed.
 
-Оставшиеся ~5% сценариев (публичные RP/эконом-серверы, анти-гриф, интеграция с Discord/веб-панелью, серверная валидация кастомных правил) закрываются опциональными чистыми `.NET 10`-плагинами `ISailwindServerPlugin`, подключаемыми только в `SailwindCoop.Server`.
+The remaining ~5% of scenarios (public economy/RP rules, anti-grief enforcement, Discord/web panel integration, custom server business logic) are served by optional pure `.NET 10` `ISailwindServerPlugin` assemblies loaded exclusively by `SailwindCoop.Server`.
 
 ---
 
-## Границы слоёв и модулей
+## Layer & Module Boundaries
 
-| Слой / каталог | Таргет и зависимости | Доступ к Unity | Наличие в `Thunderstore` | Ответственность |
+| Layer / File | Target & Dependencies | Unity Access | In `Thunderstore` | Responsibility |
 |---|---|---|---|---|
-| `Net/Messages/ModApiMessages.cs` | `net46` + `net10.0`, только `LiteNetLib` | Нет | Да (1:1 с `Full`) | Формат `MsgType 223..228`, `ModStateKey`, `ModRegistrationRecord`, жёсткие лимиты чтения |
-| `WorldServer/Mods/ModApiStore.cs`, `ModApiRouter.cs`, `ServerPluginContracts.cs` | `net46` + `net10.0`, чистый `.NET` | Нет (`UnityMathShim`) | Да | Хранилище `ModStateStore`, контейнер `SMA1`, квоты `ModApiRouter`, интерфейсы серверных хуков |
-| `Server/Plugins/ServerPluginLoader.cs` | Только `net10.0` (`SailwindCoop.Server`) | Нет | Нет (исключён из `SailwindCoop.csproj`) | Загрузка `ISailwindServerPlugin` из `server_plugins/` при `EnableServerPlugins = true` |
-| `ModApi/` (в `SailwindCoop.csproj`) | `net46` (Unity Mono) | Да (`CoordSpace`, `NetTransform`, `ItemSync`, `BoatSync`) | Да (1:1 с `Full`) | Реализация `CoopModApi`, `ModApiRuntime`, `ModFaultTracker`, привязка к `CoopBehaviour` |
-| `Tools/ModApiSdk/CoopModBridge.cs` | Один `.cs`-файл (копируется в сторонний мод) | Только `UnityEngine` + BCL | N/A (для авторов модов) | Мягкая интеграция без ссылки на `SailwindCoop.dll` с нулевой стоимостью рефлексии на тик |
+| `Net/Messages/ModApiMessages.cs` | `net46` + `net10.0`, `LiteNetLib` only | No | Yes (1:1 with `Full`) | Wire DTOs `MsgType 223..228`, `ModStateKey`, `ModRegistrationRecord`, bounded deserialization |
+| `WorldServer/Mods/ModApiStore.cs`, `ModApiRouter.cs`, `ServerPluginContracts.cs` | `net46` + `net10.0`, pure `.NET` | No (`UnityMathShim`) | Yes | `ModStateStore`, `SMA1` container, `ModApiRouter` quotas/leases, server plugin contracts (no loader) |
+| `Server/Program.cs` (`ServerPluginLoader`) | `.NET 10` only (`SailwindCoop.Server`) | No | No (excluded in `SailwindCoop.csproj`) | Collectible `AssemblyLoadContext` plugin loader from `server_plugins/` (`EnableServerPlugins = true`) |
+| `ModApi/` (in `SailwindCoop.csproj`) | `net46` (Unity Mono) | Yes (`CoordSpace`, `NetTransform`, `ItemSync`, `BoatSync`) | Yes (1:1 with `Full`) | Public `CoopModApi`, `ModApiRuntime`, `ModFaultTracker`, `CoopBehaviour` wiring |
+| `Tools/ModApiSdk/CoopModBridge.cs` | Single `.cs` file copied into mod project | `UnityEngine` + BCL only | N/A (for mod authors) | Zero-dependency reflection delegate bridge with no-op solo fallback |
 
 ---
 
-## Сквозные инварианты архитектуры
+## Cross-Cutting Invariants
 
-1. **Сохранность `F1` и резервов протокола.** Диапазон `173..199` остаётся свободным для параллельной ветки `main`; слот `250` остаётся неназначенным (проверяется в `ProtocolSmoke`). Весь API мододелов мультиплексируется всего через **6 значений `MsgType` (`223..228`)**.
-2. **Сохранность битов `ModFeatures`.** Биты `ModFeatures` (`ulong`, сейчас заняты `0..32`) остаются только за встроенными адаптерами в `Sync/Compat/`. Сторонние моды адресуются по 32-битному CRC-хешу от `ModGuid` и никогда не требуют правки ядра `SailwindCoop`.
-3. **Защита `BubbleAuthority` и подмены отправителя.** Входящие пакеты от клиента всегда проходя через `WorldServer` (или `EmbeddedHost`), который перезаписывает `SenderNetId` по данным аутентифицированной сессии и проверяет `BubbleEpoch`, исключая спуфинг и рассинхрон при `VesselHandover`.
-4. **Строгая совместимость с `Thunderstore`.** Ни один тип, метод, enum, строка или протокольный пакет `SailwindCoop.ModApi` не несёт механизма передачи кода или скачивания модов, не нарушает `Tools/scan-strings.ps1`, а поток `ModStreamChunk` (`228`) на бинарном уровне отвергает исполняемые заголовки (`MZ`, `ELF`) и ZIP-архивы (`PK\x03\x04`).
-5. **Изоляция сбоев.** Ошибка в обработчике стороннего мода перехватывается `ModFaultTracker`: логирование троттлится, а зациклившийся обработчик отключается для текущей сессии без падения `CoopBehaviour.Update`, соседних подсистем и других модов.
+1. **Preserve `F1` & Protocol Reserves:** `MsgType` slots `173..199` remain reserved for upstream gameplay messages and slot `250` remains unassigned (enforced by `ProtocolSmoke`). All modder networking multiplexes over just **6 `MsgType` values (`223..228`)**.
+2. **Preserve `ModFeatures` Bits:** The 64-bit `ModFeatures` bitmask remains strictly for built-in `Sync/Compat/` adapters. Third-party mods are identified by 32-bit CRC hashes of normalized `ModGuid` strings and never require edits to `SailwindCoop` core.
+3. **BubbleAuthority & Anti-Spoof:** Client-to-peer traffic flows through `WorldServer` (or `EmbeddedHost` / P2P host relay), which stamps the true sender `NetId` from the authenticated session and validates `BubbleEpoch`, eliminating spoofing and split-brain races during `VesselHandover`.
