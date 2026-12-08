@@ -5,7 +5,7 @@
 .DESCRIPTION
   Thunderstore  dist\SailwindCoop-<version>-thunderstore.zip   no mod download; mod manager package
   Full          dist\SailwindCoop-<version>.zip               everything; the install bundle with BepInEx
-  Server        dist\SailwindCoop-Server-<version>-<runtime>.zip   standalone headless .NET 8 server
+  Server        dist\SailwindCoop-Server-<version>-<runtime>.zip   standalone headless .NET 10 server
 
   "Full" and "Thunderstore" name the two editions of the code (with and without mod download), not
   kinds of archive. The full edition has exactly one archive, the install bundle, and it goes to
@@ -33,7 +33,7 @@ param(
     # Target runtime passed to Tools\pack-server.ps1 when -Edition Server or -IncludeServer is set.
     [ValidateNotNullOrEmpty()]
     [string]$ServerRuntime = 'win-x64',
-    # Package the dedicated server as self-contained (bundles .NET 8 runtime).
+    # Package the dedicated server as self-contained (bundles .NET 10 runtime).
     [switch]$ServerSelfContained,
     # Archive format for the dedicated server bundle.
     [ValidateSet('Zip', 'TarGz')]

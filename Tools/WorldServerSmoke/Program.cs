@@ -71,6 +71,7 @@ internal static class Program
             Test("Valheim-style world lifecycle (starter world regions, broadcast LAN discovery, and P2P->Dedicated redirect)", () => TestStarterWorldAndDedicatedRedirect(tempRoot));
             Test("Adjacent server.config.json 1-click world creation, JSON tolerances, WorldId generation, and ban persistence", () => TestAdjacentConfigAndOneClickWorldCreation(tempRoot));
             Test("Cycle 2 audit hardening: ImportOwner privilege gate, ephemeral CLI config isolation, orphan WAL guard, UDP Drain DisconnectMsg, and house/cargo bootstrap", () => TestCycle2AuditHardening(tempRoot));
+            Test("Panel readiness (.NET 10): checkpoint/WAL pruning, panel-snapshot telemetry, --inspect-save-json, and server.status.json", () => TestPanelTelemetryAndPruning(tempRoot));
         }
         finally
         {
@@ -3788,5 +3789,268 @@ internal static class Program
         Assert(exportedHeld != null && exportedHeld.Placement == ItemPlacementKind.WorldShore &&
                exportedHeld.HolderPlayerId == Guid.Empty && Math.Abs(exportedHeld.LocalPos.x - 42991f) < 0.01f,
             "Expected fullWorldExport to restore other player's held item using LastConfirmedPos");
+    }
+
+    private static void TestPanelTelemetryAndPruning(string tempRoot)
+    {
+        // 1. ServerConfig CheckpointKeepGenerations default omission and clamping
+        var defaultCfg = new ServerConfig { WorldId = "cfg-keep-default" };
+        Assert(!defaultCfg.ToJson().Contains("CheckpointKeepGenerations"), "Default CheckpointKeepGenerations should be omitted from minimal JSON");
+        var customCfg = ServerConfig.FromJson("{\"WorldId\":\"cfg-keep-custom\",\"CheckpointKeepGenerations\":1}");
+        Assert(customCfg.CheckpointKeepGenerations == 3, "Positive CheckpointKeepGenerations should clamp to >= 3");
+        Assert(ServerConfig.FromJson("{\"CheckpointKeepGenerations\":0}").CheckpointKeepGenerations == 0, "Zero CheckpointKeepGenerations disables pruning");
+        Assert(customCfg.ToJson().Contains("\"CheckpointKeepGenerations\": 3"), "Non-default CheckpointKeepGenerations should serialize");
+
+        // 2. CheckpointWriter + WalJournal pruning retains current, previous, and KeepGenerations newest
+        string pruneDir = Path.Combine(tempRoot, "prune-world");
+        var cp = new CheckpointWriter(pruneDir);
+        cp.AcquireWorldLock();
+        using (cp)
+        using (var wal = new WalJournal(pruneDir, rotateBytes: 4096))
+        {
+            wal.OpenAndScan(0UL, out _);
+            var snap = WorldDatabase.CreateStarterWorld("prune-id", 0);
+            var receipts = new List<OperationReceiptRecord>();
+            byte[] pad = new byte[1500];
+            for (int gen = 1; gen <= 6; gen++)
+            {
+                for (int r = 0; r < 3; r++)
+                {
+                    ulong opId = wal.Append(new WalRecord
+                    {
+                        OpKind = (ushort)WalOpKind.WalletTransfer,
+                        PlayerId = Guid.NewGuid(),
+                        ClientRequestGuid = Guid.NewGuid(),
+                        UtcMs = 1000L + r,
+                        Facts = pad,
+                    });
+                    snap.LastOperationId = opId;
+                }
+                cp.WriteCheckpoint(snap, receipts);
+            }
+
+            int oldSegCountBefore = Directory.GetFiles(Path.Combine(pruneDir, "operations"), "*.journal").Length;
+            Assert(oldSegCountBefore >= 3, "Expected multiple WAL segments before pruning, got " + oldSegCountBefore);
+
+            int prunedGens = cp.PruneOldGenerations(3, out ulong minRetainedOpId);
+            Assert(prunedGens == 3, "Expected oldest 3 generations (1..3) pruned, got " + prunedGens);
+            Assert(minRetainedOpId > 0UL, "Expected positive minRetainedOpId");
+            int prunedWals = wal.PruneCoveredSegments(minRetainedOpId);
+            Assert(prunedWals >= 1, "Expected at least 1 closed covered WAL segment pruned");
+
+            string[] remainingGenDirs = Directory.GetDirectories(Path.Combine(pruneDir, "generations"));
+            Assert(remainingGenDirs.Length == 3, "Expected exactly 3 generation directories retained");
+            Assert(Directory.Exists(Path.Combine(pruneDir, "generations", "000004")) &&
+                   Directory.Exists(Path.Combine(pruneDir, "generations", "000005")) &&
+                   Directory.Exists(Path.Combine(pruneDir, "generations", "000006")),
+                "Expected newest 3 generations (000004..000006) preserved");
+        }
+
+        // 3. BuildPanelStatusObject + panel-snapshot + status --json
+        string snapDir = Path.Combine(tempRoot, "snap-world");
+        const string extraBanKey = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        var snapCfg = new ServerConfig
+        {
+            WorldId = "snap-world-id",
+            WorldName = "Panel Telemetry World",
+            UseRealStarterWorld = true,
+            Port = 7799,
+            PublicEndpoint = "sail.example.org",
+            Passcode = "secret",
+            BlacklistIds = new List<string> { extraBanKey },
+        };
+        using (var host = new WorldServerHost(snapDir, new NullTransport(), snapCfg))
+        {
+            Guid pid = Guid.NewGuid();
+            host.Database.GetOrCreatePlayer(pid, "Capn", "");
+            string panelJson = host.ExecuteAdminCommand("panel-snapshot");
+            string statusJson = host.ExecuteAdminCommand("status --json");
+            using (var doc = System.Text.Json.JsonDocument.Parse(panelJson))
+            using (var docStatus = System.Text.Json.JsonDocument.Parse(statusJson))
+            {
+                Assert(doc.RootElement.GetProperty("worldId").GetString() == docStatus.RootElement.GetProperty("worldId").GetString() &&
+                       doc.RootElement.GetProperty("serverTick").GetInt64() == docStatus.RootElement.GetProperty("serverTick").GetInt64() &&
+                       doc.RootElement.GetProperty("vessels").GetArrayLength() == docStatus.RootElement.GetProperty("vessels").GetArrayLength(),
+                    "Expected status --json and panel-snapshot to match structurally");
+                var root = doc.RootElement;
+                Assert(root.GetProperty("worldName").GetString() == "Panel Telemetry World", "worldName mismatch");
+                Assert(root.GetProperty("protocolVersion").GetInt32() == Protocol.Version, "protocolVersion mismatch");
+                Assert(root.GetProperty("hasPasscode").GetBoolean(), "Expected hasPasscode true");
+                Assert(root.GetProperty("vessels").GetArrayLength() >= 1 &&
+                       root.GetProperty("vessels")[0].GetProperty("hullName").GetString() == "Dhow",
+                    "Expected Dhow vessel hullName");
+                var known = root.GetProperty("knownPlayers");
+                bool foundCapn = false;
+                bool foundBan = false;
+                foreach (var kp in known.EnumerateArray())
+                {
+                    if (kp.GetProperty("name").GetString() == "Capn") foundCapn = true;
+                    if (kp.GetProperty("playerId").GetString() == extraBanKey && kp.GetProperty("isBanned").GetBoolean())
+                        foundBan = true;
+                }
+                Assert(foundCapn && foundBan, "Expected Database player and extra BlacklistIds entry in knownPlayers");
+            }
+        }
+
+        // 4. Live SailwindCoop.Server CLI --inspect-save-json & --smoke-boot status file
+        string serverDll = Path.Combine(AppContext.BaseDirectory, "SailwindCoop.Server.dll");
+        Assert(File.Exists(serverDll), "Expected SailwindCoop.Server.dll next to test assembly");
+
+        string syntheticSave = Path.Combine(tempRoot, "synthetic.save");
+        File.WriteAllBytes(syntheticSave, BuildSyntheticNrbfSave(day: 7, timeOfDay: 14.5f, boatSceneIndex: 40));
+
+        var psiInspect = new ProcessStartInfo("dotnet", "\"" + serverDll + "\" --inspect-save-json \"" + syntheticSave + "\"")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        using (Process p = Process.Start(psiInspect))
+        {
+            string outJson = p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            Assert(p.ExitCode == 0, "--inspect-save-json exit code expected 0, got " + p.ExitCode);
+            using (var doc = System.Text.Json.JsonDocument.Parse(outJson))
+            {
+                var r = doc.RootElement;
+                Assert(r.GetProperty("valid").GetBoolean(), "Expected valid=true from --inspect-save-json");
+                Assert(r.GetProperty("gameDay").GetInt32() == 7, "Expected gameDay=7");
+                Assert(r.GetProperty("itemCount").GetInt32() == 1, "Expected 1 non-belt item, got " + r.GetProperty("itemCount").GetInt32());
+                Assert(r.GetProperty("ownedBoats").GetArrayLength() == 1 &&
+                       r.GetProperty("ownedBoats")[0].GetProperty("hullName").GetString() == "Cog",
+                    "Expected Cog boat in --inspect-save-json");
+            }
+        }
+
+        string cliServerDir = Path.Combine(tempRoot, "cli-status-server");
+        Directory.CreateDirectory(cliServerDir);
+        string statusOut = Path.Combine(cliServerDir, "custom.status.json");
+        var psiSmoke = new ProcessStartInfo("dotnet",
+            "\"" + serverDll + "\" --config \"" + Path.Combine(cliServerDir, "server.config.json") +
+            "\" --status-file \"" + statusOut + "\" --smoke-boot")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        using (Process p = Process.Start(psiSmoke))
+        {
+            p.StandardOutput.ReadToEnd();
+            p.WaitForExit();
+            Assert(p.ExitCode == 0, "--smoke-boot exit code expected 0, got " + p.ExitCode);
+        }
+        Assert(File.Exists(statusOut), "Expected --status-file output JSON");
+        using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(statusOut)))
+        {
+            var r = doc.RootElement;
+            Assert(r.GetProperty("state").GetString() == "stopped", "Expected final smoke state=stopped");
+            Assert(r.GetProperty("protocolVersion").GetInt32() == Protocol.Version, "Expected matching protocolVersion");
+        }
+    }
+
+    private static byte[] BuildSyntheticNrbfSave(int day, float timeOfDay, int boatSceneIndex)
+    {
+        using (var ms = new MemoryStream())
+        using (var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+        {
+            // SerializedStreamHeader: recordType=0, rootId=1, headerId=-1, major=1, minor=0
+            bw.Write((byte)0);
+            bw.Write(1);
+            bw.Write(-1);
+            bw.Write(1);
+            bw.Write(0);
+
+            // BinaryLibrary id=2
+            bw.Write((byte)12);
+            bw.Write(2);
+            bw.Write("Assembly-CSharp");
+
+            // ClassWithMembersAndTypes id=1: SaveContainer
+            bw.Write((byte)5);
+            bw.Write(1);
+            bw.Write("SaveContainer");
+            bw.Write(5); // memberCount
+            bw.Write("day");
+            bw.Write("time");
+            bw.Write("lastVisitedPort");
+            bw.Write("savedObjects");
+            bw.Write("savedPrefabs");
+            bw.Write((byte)0); bw.Write((byte)0); bw.Write((byte)0); // Primitives
+            bw.Write((byte)4); bw.Write((byte)4); // Class
+            bw.Write((byte)8); // Int32
+            bw.Write((byte)11); // Single
+            bw.Write((byte)8); // Int32
+            bw.Write("SaveObjectData[]"); bw.Write(2);
+            bw.Write("SavePrefabData[]"); bw.Write(2);
+            bw.Write(2); // libraryId
+
+            bw.Write(day);
+            bw.Write(timeOfDay);
+            bw.Write(0);
+            bw.Write((byte)9); bw.Write(10); // ref savedObjects
+            bw.Write((byte)9); bw.Write(20); // ref savedPrefabs
+
+            // ArraySingleObject id=10 length=1
+            bw.Write((byte)16);
+            bw.Write(10);
+            bw.Write(1);
+            bw.Write((byte)9); bw.Write(11);
+
+            // SaveObjectData id=11
+            bw.Write((byte)5);
+            bw.Write(11);
+            bw.Write("SaveObjectData");
+            bw.Write(3);
+            bw.Write("sceneIndex");
+            bw.Write("extraSetting");
+            bw.Write("customization");
+            bw.Write((byte)0); bw.Write((byte)0); bw.Write((byte)2); // Int32, Bool, Object
+            bw.Write((byte)8);
+            bw.Write((byte)1);
+            bw.Write(2);
+            bw.Write(boatSceneIndex);
+            bw.Write(true);
+            bw.Write((byte)9); bw.Write(12); // non-null customization ref
+
+            // Dummy SaveBoatCustomizationData id=12 (zero fields ->HasCustomization=true)
+            bw.Write((byte)5);
+            bw.Write(12);
+            bw.Write("SaveBoatCustomizationData");
+            bw.Write(0);
+            bw.Write(2);
+
+            // ArraySingleObject id=20 length=2 (1 belt slot=0 skipped, 1 world item slot=-1 counted)
+            bw.Write((byte)16);
+            bw.Write(20);
+            bw.Write(2);
+            bw.Write((byte)9); bw.Write(21);
+            bw.Write((byte)9); bw.Write(22);
+
+            // SavePrefabData id=21 (belt slot 0)
+            bw.Write((byte)5);
+            bw.Write(21);
+            bw.Write("SavePrefabData");
+            bw.Write(3);
+            bw.Write("prefabIndex");
+            bw.Write("inventorySlot");
+            bw.Write("instanceId");
+            bw.Write((byte)0); bw.Write((byte)0); bw.Write((byte)0);
+            bw.Write((byte)8); bw.Write((byte)8); bw.Write((byte)8);
+            bw.Write(2);
+            bw.Write(1);
+            bw.Write(0);
+            bw.Write(1001);
+
+            // SavePrefabData id=22 (world item slot -1)
+            bw.Write((byte)1); // ClassWithId referencing metadata id=21
+            bw.Write(22);
+            bw.Write(21);
+            bw.Write(2);
+            bw.Write(-1);
+            bw.Write(1002);
+
+            bw.Write((byte)11); // MessageEnd
+            return ms.ToArray();
+        }
     }
 }

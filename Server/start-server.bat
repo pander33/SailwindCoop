@@ -22,8 +22,8 @@ goto :scan_args
 
 if exist "%~dp0SailwindCoop.Server.exe" goto :run_pkg_exe
 if exist "%~dp0SailwindCoop.Server.dll" goto :run_pkg_dll
-if exist "%~dp0bin\Release\net8.0\SailwindCoop.Server.exe" goto :run_dev_rel
-if exist "%~dp0bin\Debug\net8.0\SailwindCoop.Server.exe" goto :run_dev_dbg
+if exist "%~dp0bin\Release\net10.0\SailwindCoop.Server.exe" goto :run_dev_rel
+if exist "%~dp0bin\Debug\net10.0\SailwindCoop.Server.exe" goto :run_dev_dbg
 if exist "%~dp0SailwindCoop.Server.csproj" goto :build_dev
 
 echo [SailwindCoop.Server] Neither SailwindCoop.Server.exe nor SailwindCoop.Server.dll was found in "%~dp0".
@@ -43,18 +43,18 @@ exit /b %ERRORLEVEL%
 
 :run_dev_rel
 if defined HAS_CONFIG_OR_WORLD goto :run_dev_rel_direct
-"%~dp0bin\Release\net8.0\SailwindCoop.Server.exe" --config "%~dp0server.config.json" %*
+"%~dp0bin\Release\net10.0\SailwindCoop.Server.exe" --config "%~dp0server.config.json" %*
 exit /b %ERRORLEVEL%
 :run_dev_rel_direct
-"%~dp0bin\Release\net8.0\SailwindCoop.Server.exe" %*
+"%~dp0bin\Release\net10.0\SailwindCoop.Server.exe" %*
 exit /b %ERRORLEVEL%
 
 :run_dev_dbg
 if defined HAS_CONFIG_OR_WORLD goto :run_dev_dbg_direct
-"%~dp0bin\Debug\net8.0\SailwindCoop.Server.exe" --config "%~dp0server.config.json" %*
+"%~dp0bin\Debug\net10.0\SailwindCoop.Server.exe" --config "%~dp0server.config.json" %*
 exit /b %ERRORLEVEL%
 :run_dev_dbg_direct
-"%~dp0bin\Debug\net8.0\SailwindCoop.Server.exe" %*
+"%~dp0bin\Debug\net10.0\SailwindCoop.Server.exe" %*
 exit /b %ERRORLEVEL%
 
 :build_dev
@@ -65,18 +65,18 @@ echo [SailwindCoop.Server] Building Server project...
 dotnet build "%~dp0SailwindCoop.Server.csproj" -c Release --nologo
 set "FAIL_RC=%ERRORLEVEL%"
 if not "%FAIL_RC%"=="0" goto :fail_with_wrapper_pause
-if exist "%~dp0bin\Release\net8.0\SailwindCoop.Server.exe" goto :run_dev_rel
-if exist "%~dp0bin\Release\net8.0\SailwindCoop.Server.dll" goto :run_dev_dll
+if exist "%~dp0bin\Release\net10.0\SailwindCoop.Server.exe" goto :run_dev_rel
+if exist "%~dp0bin\Release\net10.0\SailwindCoop.Server.dll" goto :run_dev_dll
 echo [SailwindCoop.Server] Build succeeded but server binary was not found.
 set "FAIL_RC=1"
 goto :fail_with_wrapper_pause
 
 :run_dev_dll
 if defined HAS_CONFIG_OR_WORLD goto :run_dev_dll_direct
-dotnet "%~dp0bin\Release\net8.0\SailwindCoop.Server.dll" --config "%~dp0server.config.json" %*
+dotnet "%~dp0bin\Release\net10.0\SailwindCoop.Server.dll" --config "%~dp0server.config.json" %*
 exit /b %ERRORLEVEL%
 :run_dev_dll_direct
-dotnet "%~dp0bin\Release\net8.0\SailwindCoop.Server.dll" %*
+dotnet "%~dp0bin\Release\net10.0\SailwindCoop.Server.dll" %*
 exit /b %ERRORLEVEL%
 
 :fail_with_wrapper_pause
@@ -96,8 +96,8 @@ exit /b 0
 :check_dotnet
 where dotnet >nul 2>&1
 if errorlevel 1 (
-    echo [SailwindCoop.Server] .NET 8 runtime ^(dotnet^) not found in PATH.
-    echo Install the .NET 8 Runtime or use a self-contained server package.
+    echo [SailwindCoop.Server] .NET 10 runtime ^(dotnet^) not found in PATH.
+    echo Install the .NET 10 Runtime or use a self-contained server package.
     exit /b 1
 )
 exit /b 0

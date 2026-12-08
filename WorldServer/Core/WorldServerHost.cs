@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -57,7 +58,7 @@ namespace SailwindCoop.WorldServer
     }
 
     /// <summary>
-    /// Shared authoritative server kernel run both by Dedicated SailwindCoop.Server (.NET 8)
+    /// Shared authoritative server kernel run both by Dedicated SailwindCoop.Server (.NET 10)
     /// and EmbeddedWorldServer inside PeerHost (net46). Holds 0 Unity scene/GPU dependencies.
     /// </summary>
     public sealed class WorldServerHost : IDisposable
@@ -387,7 +388,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 if (Checkpoints.CurrentGeneration <= 0)
-                    Checkpoints.WriteCheckpoint(Database.CloneSnapshot(), Receipts.Snapshot());
+                    WriteAndPruneCheckpoint();
 
                 ModCompat = new ServerModCompatCoordinator(Database, Config);
 
@@ -1777,6 +1778,8 @@ namespace SailwindCoop.WorldServer
                 }
 
                 case "status":
+                    if (string.Equals(arg, "--json", StringComparison.OrdinalIgnoreCase))
+                        return SimpleJson.SerializeObject(BuildPanelStatusObject(_draining ? "draining" : "running", 0, _clock.ElapsedMilliseconds / 1000L, ""));
                     return "World=" + Database.WorldId +
                            " Tick=" + Database.ServerTick +
                            " Day=" + Database.GameDay +
@@ -1787,8 +1790,11 @@ namespace SailwindCoop.WorldServer
                            " Gen=" + Checkpoints.CurrentGeneration +
                            " Paused=" + _paused;
 
+                case "panel-snapshot":
+                    return SimpleJson.SerializeObject(BuildPanelStatusObject(_draining ? "draining" : "running", 0, _clock.ElapsedMilliseconds / 1000L, ""));
+
                 case "save":
-                    GenerationManifest m = Checkpoints.WriteCheckpoint(Database.CloneSnapshot(), Receipts.Snapshot());
+                    GenerationManifest m = WriteAndPruneCheckpoint();
                     return "Saved checkpoint generation " + m.Generation + " at OpId=" + m.LastOperationId;
 
                 case "pause":
@@ -2021,7 +2027,7 @@ namespace SailwindCoop.WorldServer
             if (nowMs - _lastCheckpointMs >= cpIntervalMs)
             {
                 _lastCheckpointMs = nowMs;
-                Checkpoints.WriteCheckpoint(Database.CloneSnapshot(), Receipts.Snapshot());
+                WriteAndPruneCheckpoint();
             }
         }
 
@@ -2742,7 +2748,244 @@ namespace SailwindCoop.WorldServer
             _routingByNetId.Clear();
             _onlineSessionByPlayerId.Clear();
 
-            Checkpoints.WriteCheckpoint(Database.CloneSnapshot(), Receipts.Snapshot());
+            WriteAndPruneCheckpoint();
+        }
+
+        private GenerationManifest WriteAndPruneCheckpoint()
+        {
+            GenerationManifest manifest = Checkpoints.WriteCheckpoint(Database.CloneSnapshot(), Receipts.Snapshot());
+            if (Config.CheckpointKeepGenerations > 0)
+            {
+                Checkpoints.PruneOldGenerations(Config.CheckpointKeepGenerations, out ulong minRetainedOpId);
+                if (minRetainedOpId > 0UL)
+                    Wal?.PruneCoveredSegments(minRetainedOpId);
+            }
+            return manifest;
+        }
+
+        public static string DescribeBoatSceneIndex(int sceneIndex)
+        {
+            switch (sceneIndex)
+            {
+                case 10: return "Dhow";
+                case 20: return "Sanbuq";
+                case 30: return "Brig";
+                case 40: return "Cog";
+                case 50: return "Junk";
+                case 70: return "Jong";
+                case 80: return "Kakham";
+                default: return "Boat #" + sceneIndex.ToString(CultureInfo.InvariantCulture);
+            }
+        }
+
+        public Dictionary<string, object> BuildPanelStatusObject(string state, int boundPort, long uptimeSeconds, string serverVersion)
+        {
+            int actualPort = boundPort;
+            if (actualPort <= 0 && _transport is LiteNetLibWorldTransport liteNet)
+                actualPort = liteNet.BoundPort;
+            if (actualPort <= 0)
+                actualPort = Config.Port;
+
+            string resolvedState = !string.IsNullOrWhiteSpace(state)
+                ? state
+                : (_draining ? "draining" : "running");
+
+            string joinLink = "";
+            if (!string.IsNullOrWhiteSpace(Config.PublicEndpoint) && actualPort > 0)
+            {
+                try { joinLink = SteamJoinLink.FormatServer(Config.PublicEndpoint, actualPort); }
+                catch { joinLink = ""; }
+            }
+
+            ModCapabilityEntry[] pinnedRaw = ModCompat != null ? ModCompat.GetPinnedCapabilitiesSnapshot() : Array.Empty<ModCapabilityEntry>();
+            var pinnedMods = new List<object>(pinnedRaw.Length);
+            for (int i = 0; i < pinnedRaw.Length; i++)
+            {
+                ModCapabilityEntry entry = pinnedRaw[i];
+                if (entry == null || string.IsNullOrEmpty(entry.Guid)) continue;
+                pinnedMods.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "guid", entry.Guid },
+                    { "version", entry.Version ?? "" },
+                });
+            }
+
+            var onlineSorted = new List<WorldClientSession>(_sessionsById.Values);
+            onlineSorted.Sort((a, b) =>
+            {
+                int cmp = a.NetId.CompareTo(b.NetId);
+                return cmp != 0 ? cmp : a.SessionId.CompareTo(b.SessionId);
+            });
+
+            var pubKeyByPlayerId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var onlinePlayers = new List<object>(onlineSorted.Count);
+            for (int i = 0; i < onlineSorted.Count; i++)
+            {
+                WorldClientSession s = onlineSorted[i];
+                string pidHex = s.PlayerId != Guid.Empty ? s.PlayerId.ToString("N") : "";
+                if (!string.IsNullOrEmpty(pidHex) && !string.IsNullOrEmpty(s.IdentityPubKeyHex))
+                    pubKeyByPlayerId[pidHex] = s.IdentityPubKeyHex;
+
+                onlinePlayers.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "netId", s.NetId },
+                    { "playerId", pidHex },
+                    { "name", SanitizeForLog(s.PlayerName) },
+                    { "stage", s.Stage.ToString() },
+                    { "bubbleId", s.Routing.BubbleId },
+                    { "isBubbleLeader", s.Routing.IsBubbleLeader },
+                    { "aboardBoatIndex", s.AboardBoatIndex },
+                    { "pingMs", s.PingMs },
+                    { "endpoint", s.Endpoint ?? "" },
+                });
+            }
+
+            var adminSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var whitelistSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var blacklistSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            CollectNormalizedIds(Config.AdminIds, adminSet);
+            CollectNormalizedIds(Config.WhitelistIds, whitelistSet);
+            CollectNormalizedIds(Config.BlacklistIds, blacklistSet);
+
+            var knownList = new List<object>(Database.Players.Count + 8);
+            var seenKnownIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var sortedPlayers = new List<PlayerRecord>(Database.Players.Values);
+            sortedPlayers.Sort((a, b) => b.LastSeenUtcMs.CompareTo(a.LastSeenUtcMs));
+            for (int i = 0; i < sortedPlayers.Count; i++)
+            {
+                PlayerRecord pr = sortedPlayers[i];
+                string pidHex = pr.PlayerId != Guid.Empty ? pr.PlayerId.ToString("N") : "";
+                if (!string.IsNullOrEmpty(pidHex)) seenKnownIds.Add(pidHex);
+                pubKeyByPlayerId.TryGetValue(pidHex, out string pubHex);
+                bool isAdmin = Identity.IsAdmin(pr.PlayerId, pubHex) || adminSet.Contains(pidHex);
+                bool isWhitelisted = Identity.IsWhitelisted(pr.PlayerId, pubHex) || whitelistSet.Contains(pidHex);
+                bool isBanned = Identity.IsBanned(pr.PlayerId, pubHex) || blacklistSet.Contains(pidHex);
+                if (!string.IsNullOrEmpty(pubHex))
+                {
+                    if (adminSet.Contains(pubHex)) seenKnownIds.Add(pubHex);
+                    if (whitelistSet.Contains(pubHex)) seenKnownIds.Add(pubHex);
+                    if (blacklistSet.Contains(pubHex)) seenKnownIds.Add(pubHex);
+                }
+
+                knownList.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "playerId", pidHex },
+                    { "name", SanitizeForLog(pr.Name) },
+                    { "isOnline", pr.IsOnline },
+                    { "lastSeenUtcMs", pr.LastSeenUtcMs },
+                    { "currencies", pr.Currencies ?? new int[4] },
+                    { "supportBoatIndex", (int)pr.SupportBoatIndex },
+                    { "supportSceneKey", pr.SupportSceneKey ?? "" },
+                    { "isAdmin", isAdmin },
+                    { "isWhitelisted", isWhitelisted },
+                    { "isBanned", isBanned },
+                });
+            }
+
+            var extraIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string id in adminSet) if (!seenKnownIds.Contains(id)) extraIds.Add(id);
+            foreach (string id in whitelistSet) if (!seenKnownIds.Contains(id)) extraIds.Add(id);
+            foreach (string id in blacklistSet) if (!seenKnownIds.Contains(id)) extraIds.Add(id);
+            foreach (string id in extraIds)
+            {
+                knownList.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "playerId", id },
+                    { "name", "" },
+                    { "isOnline", false },
+                    { "lastSeenUtcMs", 0L },
+                    { "currencies", new int[4] },
+                    { "supportBoatIndex", 0 },
+                    { "supportSceneKey", "" },
+                    { "isAdmin", adminSet.Contains(id) },
+                    { "isWhitelisted", whitelistSet.Contains(id) },
+                    { "isBanned", blacklistSet.Contains(id) },
+                });
+            }
+
+            var sortedVessels = new List<VesselRecord>(Database.Vessels.Values);
+            sortedVessels.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
+            var vesselList = new List<object>(sortedVessels.Count);
+            for (int i = 0; i < sortedVessels.Count; i++)
+            {
+                VesselRecord v = sortedVessels[i];
+                int mooredCount = 0;
+                if (v.Moorings != null)
+                {
+                    for (int mIdx = 0; mIdx < v.Moorings.Count; mIdx++)
+                    {
+                        if (v.Moorings[mIdx].IsActive) mooredCount++;
+                    }
+                }
+                vesselList.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "vesselId", v.VesselId.ToString("N") },
+                    { "boatIndex", (int)v.BoatIndex },
+                    { "hullName", DescribeBoatSceneIndex(v.PrefabIndex) },
+                    { "simState", v.SimState.ToString() },
+                    { "bubbleId", v.AssignedBubbleId },
+                    { "x", v.RealPos.x },
+                    { "y", v.RealPos.y },
+                    { "z", v.RealPos.z },
+                    { "hullDamage", v.HullDamage },
+                    { "waterLevel", v.WaterLevel },
+                    { "oakum", v.Oakum },
+                    { "anchorSet", v.AnchorSet },
+                    { "mooredCount", mooredCount },
+                });
+            }
+
+            var requiredMods = Config.RequiredModGuids != null ? new List<string>(Config.RequiredModGuids) : new List<string>();
+            return new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "state", resolvedState },
+                { "version", serverVersion ?? "" },
+                { "protocolVersion", Protocol.Version },
+                { "boundPort", actualPort },
+                { "bindAddress", Config.BindAddress ?? "0.0.0.0" },
+                { "publicEndpoint", Config.PublicEndpoint ?? "" },
+                { "joinLink", joinLink },
+                { "uptimeSeconds", Math.Max(0L, uptimeSeconds) },
+                { "utcMs", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() },
+                { "worldId", Database.WorldId ?? "" },
+                { "worldName", Config.WorldName ?? "" },
+                { "bootstrapOrigin", WorldBootstrapOrigin ?? "" },
+                { "startRegion", ServerConfig.FormatRegionName(Database.StartRegion) },
+                { "serverTick", Database.ServerTick },
+                { "gameDay", Database.GameDay },
+                { "timeOfDay", Database.TimeOfDay },
+                { "paused", _paused },
+                { "draining", _draining },
+                { "pauseWhenEmpty", Config.PauseWhenEmpty },
+                { "sharedWallet", Config.SharedCrewWalletDefault },
+                { "allowSteamFriendJoin", Config.AllowSteamFriendJoin },
+                { "hasPasscode", !string.IsNullOrEmpty(Config.Passcode) },
+                { "maxClients", Math.Max(1, Config.MaxClients) },
+                { "generation", Checkpoints.CurrentGeneration },
+                { "lastOperationId", Database.LastOperationId },
+                { "replayedWalRecords", ReplayedWalRecords },
+                { "itemCount", Database.Items.Count },
+                { "vesselCount", Database.Vessels.Count },
+                { "activeBubbles", Clusterer.CurrentBubbles.Count },
+                { "onlineCount", PlayingCount },
+                { "connectedPeers", _sessionsById.Count },
+                { "requiredModGuids", requiredMods },
+                { "pinFirstClientMods", Config.PinFirstClientMods },
+                { "pinnedMods", pinnedMods },
+                { "onlinePlayers", onlinePlayers },
+                { "knownPlayers", knownList },
+                { "vessels", vesselList },
+            };
+        }
+
+        private static void CollectNormalizedIds(List<string> rawList, HashSet<string> dest)
+        {
+            if (rawList == null) return;
+            for (int i = 0; i < rawList.Count; i++)
+            {
+                if (IdentityStore.TryNormalizePersistentIdentifier(rawList[i], out string norm))
+                    dest.Add(norm);
+            }
         }
 
         /// <summary>Releases locks/streams without writing a clean shutdown checkpoint (for crash recovery tests).</summary>

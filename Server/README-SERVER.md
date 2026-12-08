@@ -1,12 +1,12 @@
 # SailwindCoop Dedicated WorldServer (`SailwindCoop.Server`)
 
-`SailwindCoop.Server` is the standalone, headless **.NET 8** authoritative server for SailwindCoop (`SailwindCoop.WorldServer`). It requires **no Unity runtime, no GPU, and no Sailwind game install**, persists world state with a crash-safe write-ahead log (`WAL`) and generational checkpoints, and coordinates multi-ship **Bubble Authority** so crews can sail independently across different archipelagos.
+`SailwindCoop.Server` is the standalone, headless **.NET 10** authoritative server for SailwindCoop (`SailwindCoop.WorldServer`). It requires **no Unity runtime, no GPU, and no Sailwind game install**, persists world state with a crash-safe write-ahead log (`WAL`) and generational checkpoints, and coordinates multi-ship **Bubble Authority** so crews can sail independently across different archipelagos.
 
 Both the **Full** and **Thunderstore** client editions use the same wire protocol and can play together on the same dedicated server.
 
 ## Requirements
 
-- **.NET 8.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
+- **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
 - Clients running a matching wire protocol (`Protocol.Version`, currently **133** in SailwindCoop `0.13.0`)
 
@@ -110,6 +110,8 @@ Flags defined in `Server/Program.cs`:
 | `--bind <ip>` | Override `BindAddress` (e.g. `0.0.0.0` or a specific interface IP). |
 | `--max-clients <n>` | Override `MaxClients` (`1..250`). |
 | `--inspect-save <file>` | Parse and print summary metadata (day, time, player pose, boats, item count) of a vanilla `slot*.save` file and exit `0`. |
+| `--inspect-save-json <file>` | Inspect a vanilla `slot*.save` and emit a single-line JSON preview (`day`, `timeOfDay`, objects/items, owned boats), then exit (`0` valid / `2` missing / `3` invalid). |
+| `--status-file <file>` | Write periodic atomic live JSON telemetry snapshots (default `logs/server.status.json`). |
 | `--smoke-boot` | Bind an ephemeral UDP port (`0`), step 5 server ticks, print `status`, write a checkpoint via `DrainAndSave()`, and exit `0`. |
 | `--no-pause` | Disable the error-pause prompt when launching `SailwindCoop.Server.exe` directly on Windows. |
 | `--help`, `-h` | Print CLI usage and interactive console commands, then exit `0`. |
@@ -163,6 +165,7 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | `TemplateChunksPerTickPerClient` | int | `16` | Max `TemplateChunk` packets sent per tick per downloading client. |
 | `JoinBootstrapChunkBytes` | int | `32768` | Chunk byte size for compressed `JoinBootstrap` transfer (`1024..65536`). |
 | `WalSegmentRotateBytes` | int | `16777216` | Maximum WAL journal segment size in bytes before rotating (default 16 MiB). |
+| `CheckpointKeepGenerations` | int | `10` | Recent checkpoint generation folders retained on disk (`0` = unlimited; minimum `3` when enabled). Old covered WAL journal segments are pruned automatically alongside checkpoint rotation. |
 | `ReceiptRetentionCount` | int | `16384` | Maximum operation receipts kept in memory for idempotency. |
 | `ReceiptRetentionHours` | int | `24` | Receipt retention window in hours. |
 
@@ -174,7 +177,7 @@ When running interactively in a terminal (`!Console.IsInputRedirected`), type an
 
 - `help` / `?` — lists available console commands.
 - `players` / `list` — shows online count and each connected player's `NetId`, name, stage, `Bubble`, `Boat`, ping, and `PlayerId`.
-- `status` — prints `WorldId`, `Tick`, `Day`, `Peers`, `Playing`, `Bubbles`, `OpId`, `Gen`, and `Paused`.
+- `status` — prints `WorldId`, `Tick`, `Day`, `Peers`, `Playing`, `Bubbles`, `OpId`, `Gen`, and `Paused` (or `status --json` / `panel-snapshot` for single-line structured JSON telemetry).
 - `save` — immediately writes a checkpoint generation.
 - `pause [on|off]` — toggles or sets global world pause and broadcasts `PauseState` to connected players.
 - `kick <netId|playerName>` — disconnects the matching online player.
@@ -187,6 +190,10 @@ When running interactively in a terminal (`!Console.IsInputRedirected`), type an
 - `stop` / `quit` / `exit` — drains connections, writes a final checkpoint, and exits cleanly (`Ctrl+C` / `SIGINT` triggers the same graceful shutdown).
 
 Authorized operators can invoke `status`, `players`, `save`, `pause`, `kick`, `ban`, `unban`, `whitelist`, `drain`, and `stop` remotely via `WorldAdminEnvelope` (`MsgType 255`) using either an operator keypair in `AdminIds` or `AdminToken`; privilege-escalating `op`, `deop`, and owner promotion (`ImportOwner`) require an operator identity in `AdminIds` (or the local server console), never `AdminToken` alone.
+
+## Companion Web Panel (`sailwind-server-panel`)
+
+For browser-based setup, live SSE console/status telemetry, drag-and-drop `slot*.save` preview/import with Trash recovery, scheduled backups, mod capability policies, and release updates, use the separate **.NET 10** web companion project **`sailwind-server-panel`**.
 
 ## Using an Existing Save (`Export World Pack`)
 

@@ -96,6 +96,7 @@ namespace SailwindCoop.WorldServer
 
         private readonly string _operationsDir;
         private readonly int _rotateBytes;
+        private readonly Dictionary<int, ulong> _segmentMaxOpId = new Dictionary<int, ulong>();
         private int _currentSegmentIndex = 1;
         private FileStream _stream;
         private bool _disposed;
@@ -127,12 +128,23 @@ namespace SailwindCoop.WorldServer
                 return allValid;
             }
 
+            bool sawIncompletePreviousSegment = false;
             for (int s = 0; s < segments.Count; s++)
             {
+                int segIdx = segments[s].Key;
                 string path = segments[s].Value;
                 bool isLast = s == segments.Count - 1;
-                if (!ScanSegment(path, isLast, allValid) && !isLast)
-                    break;
+                int beforeCount = allValid.Count;
+                bool clean = ScanSegment(path, isLast, allValid);
+                ulong segMax = 0UL;
+                for (int i = beforeCount; i < allValid.Count; i++)
+                {
+                    if (allValid[i].OperationId > segMax)
+                        segMax = allValid[i].OperationId;
+                }
+                _segmentMaxOpId[segIdx] = segMax;
+                if (!clean && !isLast)
+                    sawIncompletePreviousSegment = true;
             }
 
             for (int i = 0; i < allValid.Count; i++)
@@ -143,6 +155,10 @@ namespace SailwindCoop.WorldServer
             }
 
             _currentSegmentIndex = segments[segments.Count - 1].Key;
+            if (sawIncompletePreviousSegment)
+            {
+                _currentSegmentIndex++;
+            }
             OpenSegment(_currentSegmentIndex);
             if (_stream.Length >= _rotateBytes)
             {
@@ -181,8 +197,37 @@ namespace SailwindCoop.WorldServer
 
             _stream.Write(frame, 0, frame.Length);
             _stream.Flush(true);
+            if (!_segmentMaxOpId.TryGetValue(_currentSegmentIndex, out ulong segMaxOp) || record.OperationId > segMaxOp)
+                _segmentMaxOpId[_currentSegmentIndex] = record.OperationId;
             LastOperationId = Math.Max(LastOperationId, record.OperationId);
             return record.OperationId;
+        }
+
+        public int PruneCoveredSegments(ulong minRetainedOpId)
+        {
+            if (_disposed || minRetainedOpId == 0UL || !Directory.Exists(_operationsDir))
+                return 0;
+
+            List<KeyValuePair<int, string>> segments = DiscoverSegments();
+            int deleted = 0;
+            for (int i = 0; i < segments.Count; i++)
+            {
+                int segIdx = segments[i].Key;
+                if (segIdx >= _currentSegmentIndex)
+                    continue;
+                bool hasMax = _segmentMaxOpId.TryGetValue(segIdx, out ulong maxOp);
+                bool isEmptySegment = (!hasMax || maxOp == 0UL) && new FileInfo(segments[i].Value).Length == 0L;
+                if (!isEmptySegment && (!hasMax || maxOp == 0UL || maxOp > minRetainedOpId))
+                    continue;
+                try
+                {
+                    File.Delete(segments[i].Value);
+                    _segmentMaxOpId.Remove(segIdx);
+                    deleted++;
+                }
+                catch { }
+            }
+            return deleted;
         }
 
         public static string SegmentPath(string worldDir, int segmentIndex)

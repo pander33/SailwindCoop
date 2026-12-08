@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -32,6 +33,14 @@ namespace SailwindCoop.Server
 
         private static int Main(string[] args)
         {
+            try
+            {
+                var utf8NoBom = new UTF8Encoding(false);
+                Console.OutputEncoding = utf8NoBom;
+                Console.InputEncoding = utf8NoBom;
+            }
+            catch { }
+
             string baseDir = ResolveServerBaseDirectory();
             string configArg = null;
             string worldArg = null;
@@ -42,6 +51,8 @@ namespace SailwindCoop.Server
             string passcodeOverride = null;
             string importSaveArg = null;
             string inspectSavePath = null;
+            string inspectSaveJsonPath = null;
+            string statusFileArg = null;
             int? regionOverride = null;
             bool smokeBoot = false;
             bool noPause = false;
@@ -82,6 +93,18 @@ namespace SailwindCoop.Server
                         if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
                         { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --inspect-save."); return ReturnError(2, smokeBoot, noPause); }
                         inspectSavePath = Path.GetFullPath(args[++i]);
+                    }
+                    else if (string.Equals(arg, "--inspect-save-json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --inspect-save-json."); return ReturnError(2, smokeBoot, noPause); }
+                        inspectSaveJsonPath = Path.GetFullPath(args[++i]);
+                    }
+                    else if (string.Equals(arg, "--status-file", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --status-file."); return ReturnError(2, smokeBoot, noPause); }
+                        statusFileArg = Path.GetFullPath(args[++i]);
                     }
                     else if (string.Equals(arg, "--name", StringComparison.OrdinalIgnoreCase))
                     {
@@ -156,6 +179,8 @@ namespace SailwindCoop.Server
 
             if (!string.IsNullOrEmpty(inspectSavePath))
                 return ReturnError(InspectSaveFile(inspectSavePath), smokeBoot, noPause);
+            if (!string.IsNullOrEmpty(inspectSaveJsonPath))
+                return ReturnError(InspectSaveFileJson(inspectSaveJsonPath), smokeBoot, noPause);
 
             string configPath;
             string configDir;
@@ -197,6 +222,10 @@ namespace SailwindCoop.Server
                 Console.Error.WriteLine("[SailwindCoop.Server] Failed to read configuration: " + ex.Message);
                 return ReturnError(2, smokeBoot, noPause);
             }
+
+            string statusFilePath = !string.IsNullOrWhiteSpace(statusFileArg)
+                ? statusFileArg
+                : Path.Combine(configDir, "logs", "server.status.json");
 
             using (var logger = new ServerLogger(Path.Combine(configDir, "logs")))
             {
@@ -284,12 +313,13 @@ namespace SailwindCoop.Server
 
                     try
                     {
+                        var serverUptime = Stopwatch.StartNew();
                         using (var host = new WorldServerHost(worldDir, transport, cfg))
                         {
                             host.LogSink = logger.Info;
+                            int actualPort = transport.BoundPort;
                             try
                             {
-                                int actualPort = transport.BoundPort;
                                 ulong lanSessionId = LanBeacon.StableSessionId(host.Database.WorldId);
                                 transport.LanHostProvider = () =>
                                 {
@@ -327,6 +357,10 @@ namespace SailwindCoop.Server
 
                                 if (!string.IsNullOrWhiteSpace(cfg.PublicEndpoint) && actualPort > 0)
                                     logger.Info("Join link: " + SteamJoinLink.FormatServer(cfg.PublicEndpoint, actualPort));
+                                else if (cfg.AllowSteamFriendJoin && !smokeBoot && actualPort > 0)
+                                    logger.Info("Tip: Set PublicEndpoint in server.config.json to advertise 1-click internet Steam Friend Join (srv:<PublicEndpoint>:" + actualPort + ").");
+
+                                WriteStatusSnapshotSafe(statusFilePath, host, "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L);
 
                                 if (!smokeBoot && !Console.IsInputRedirected)
                                     logger.Info("Commands: help, players, status, save, pause [on|off], kick, ban, unban, op, whitelist, stop (or Ctrl+C)");
@@ -337,13 +371,17 @@ namespace SailwindCoop.Server
                                     for (int t = 0; t < 5; t++)
                                         host.Tick(baseMs + t * 50L);
                                     logger.Info("Smoke status: " + host.ExecuteAdminCommand("status"));
+                                    WriteStatusSnapshotSafe(statusFilePath, host, "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L);
                                     host.DrainAndSave();
+                                    WriteStatusSnapshotSafe(statusFilePath, host, "stopped", actualPort, serverUptime.ElapsedMilliseconds / 1000L);
                                     logger.Info("Smoke boot cleanly saved and exited.");
                                     return 0;
                                 }
 
-                                RunInteractiveLoop(host, cfg.TicksPerSecond, logger);
+                                RunInteractiveLoop(host, cfg.TicksPerSecond, logger, () =>
+                                    WriteStatusSnapshotSafe(statusFilePath, host, host.IsDraining ? "draining" : "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L));
                                 host.DrainAndSave();
+                                WriteStatusSnapshotSafe(statusFilePath, host, "stopped", actualPort, serverUptime.ElapsedMilliseconds / 1000L);
                                 logger.Info("Shutdown complete.");
                                 return 0;
                             }
@@ -481,7 +519,27 @@ namespace SailwindCoop.Server
             }
         }
 
-        private static void RunInteractiveLoop(WorldServerHost host, int ticksPerSecond, ServerLogger logger)
+        private static void WriteStatusSnapshotSafe(string statusFilePath, WorldServerHost host, string state, int boundPort, long uptimeSeconds)
+        {
+            if (string.IsNullOrWhiteSpace(statusFilePath) || host == null) return;
+            string tmpPath = statusFilePath + "." + Environment.ProcessId + ".tmp";
+            try
+            {
+                string dir = Path.GetDirectoryName(statusFilePath);
+                if (!string.IsNullOrEmpty(dir))
+                    Directory.CreateDirectory(dir);
+                var payload = host.BuildPanelStatusObject(state, boundPort, uptimeSeconds, ServerModVersion);
+                string json = SimpleJson.SerializeObject(payload, pretty: true);
+                File.WriteAllText(tmpPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.Move(tmpPath, statusFilePath, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            }
+        }
+
+        private static void RunInteractiveLoop(WorldServerHost host, int ticksPerSecond, ServerLogger logger, Action onStatusTick)
         {
             int stepMs = Math.Max(15, 1000 / Math.Max(1, Math.Min(60, ticksPerSecond)));
             var stopSignal = new ManualResetEventSlim(false);
@@ -530,17 +588,26 @@ namespace SailwindCoop.Server
                 inputThread.Start();
 
                 var sw = Stopwatch.StartNew();
+                long lastStatusWriteMs = 0;
                 while (!stopSignal.IsSet)
                 {
                     long startMs = sw.ElapsedMilliseconds;
 
+                    bool ranCommand = false;
                     while (commands.TryDequeue(out string cmd))
                     {
+                        ranCommand = true;
                         string reply = host.ExecuteAdminCommand(cmd);
                         logger.Info("[Admin] " + reply);
                     }
 
                     host.Tick(host.ClockMs);
+
+                    if (ranCommand || sw.ElapsedMilliseconds - lastStatusWriteMs >= 1500)
+                    {
+                        lastStatusWriteMs = sw.ElapsedMilliseconds;
+                        onStatusTick?.Invoke();
+                    }
 
                     int spentMs = (int)(sw.ElapsedMilliseconds - startMs);
                     int waitMs = stepMs - spentMs;
@@ -598,11 +665,108 @@ namespace SailwindCoop.Server
             }
         }
 
+        private static int InspectSaveFileJson(string path)
+        {
+            try
+            {
+                if (!File.Exists(path))
+                {
+                    Console.WriteLine(SimpleJson.SerializeObject(new Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        { "valid", false },
+                        { "error", "Save file not found: " + path },
+                    }, pretty: false));
+                    return 2;
+                }
+                byte[] bytes = File.ReadAllBytes(path);
+                if (!VanillaSaveImporter.TryParse(bytes, out ParsedVanillaSave parsed, out string err))
+                {
+                    Console.WriteLine(SimpleJson.SerializeObject(new Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        { "valid", false },
+                        { "error", string.IsNullOrWhiteSpace(err) ? "Failed to parse save." : err },
+                    }, pretty: false));
+                    return 3;
+                }
+
+                bool anyCustomizationSeen = false;
+                for (int i = 0; i < parsed.Objects.Count; i++)
+                {
+                    if (parsed.Objects[i].HasCustomization)
+                    {
+                        anyCustomizationSeen = true;
+                        break;
+                    }
+                }
+                var ownedBoats = new List<object>();
+                for (int i = 0; i < parsed.Objects.Count; i++)
+                {
+                    ParsedSaveObject o = parsed.Objects[i];
+                    if (o.SceneIndex <= 0 || o.SceneIndex >= ushort.MaxValue) continue;
+                    bool isOwnedBoat = anyCustomizationSeen
+                        ? (o.HasCustomization && o.ExtraSetting)
+                        : o.ExtraSetting;
+                    if (!isOwnedBoat) continue;
+                    ownedBoats.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        { "sceneIndex", o.SceneIndex },
+                        { "hullName", WorldServerHost.DescribeBoatSceneIndex(o.SceneIndex) },
+                        { "x", o.Position.x },
+                        { "y", o.Position.y },
+                        { "z", o.Position.z },
+                    });
+                }
+
+                int worldItemCount = 0;
+                for (int i = 0; i < parsed.Prefabs.Count; i++)
+                {
+                    ParsedSavePrefab sp = parsed.Prefabs[i];
+                    if (sp == null) continue;
+                    if (sp.InventorySlot >= 0 && sp.InventorySlot < 100) continue;
+                    worldItemCount++;
+                }
+
+                object playerPosObj = parsed.HasPlayerPose
+                    ? new Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        { "x", parsed.PlayerPosition.x },
+                        { "y", parsed.PlayerPosition.y },
+                        { "z", parsed.PlayerPosition.z },
+                    }
+                    : null;
+
+                Console.WriteLine(SimpleJson.SerializeObject(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "valid", true },
+                    { "error", "" },
+                    { "gameDay", Math.Max(1, parsed.GameDay) },
+                    { "timeOfDay", parsed.TimeOfDay },
+                    { "lastVisitedPort", parsed.LastVisitedPort },
+                    { "hasPlayerPose", parsed.HasPlayerPose },
+                    { "playerPos", playerPosObj },
+                    { "objectCount", parsed.Objects.Count },
+                    { "itemCount", worldItemCount },
+                    { "ownedBoats", ownedBoats },
+                }, pretty: false));
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(SimpleJson.SerializeObject(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "valid", false },
+                    { "error", ex.Message ?? "Failed to inspect save." },
+                }, pretty: false));
+                return 3;
+            }
+        }
+
         private static void PrintUsage()
         {
             Console.WriteLine("SailwindCoop.Server (defaults to server.config.json right next to the server executable)");
             Console.WriteLine("Options: (--config <file>) (--world <dir>) (--import-save <slot.save>) (--region alankh|emerald|aestrin)");
-            Console.WriteLine("         (--name <worldName>) (--passcode <code>) (--port <udpPort>) (--bind <ip>) (--max-clients <n>) (--no-pause)");
+            Console.WriteLine("         (--name <worldName>) (--passcode <code>) (--port <udpPort>) (--bind <ip>) (--max-clients <n>)");
+            Console.WriteLine("         (--inspect-save <slot.save>) (--inspect-save-json <slot.save>) (--status-file <file>) (--smoke-boot) (--no-pause)");
             Console.WriteLine("Quick start: Edit WorldName/WorldDirectory/StartRegion/ImportSave in server.config.json and run start-server.bat or ./start-server.sh.");
             Console.WriteLine("Tip: Drop any Sailwind slot*.save next to server.config.json (or into WorldDirectory) on first boot to import an existing save.");
             Console.WriteLine("Interactive console commands: help, players (list), status, save, pause [on|off], kick <netId|name>,");

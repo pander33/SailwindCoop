@@ -329,6 +329,7 @@ namespace SailwindCoop.WorldServer
         }
 
         public ModCapabilityEntry[] GetPinnedCapabilities() => _hasPinnedCaps ? CloneCapabilities(_pinnedCaps) : Array.Empty<ModCapabilityEntry>();
+        public ModCapabilityEntry[] GetPinnedCapabilitiesSnapshot() => GetPinnedCapabilities();
 
         public ModFeatures GetEffectiveModFeatures()
         {

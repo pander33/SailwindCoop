@@ -416,7 +416,7 @@ guest types the host's IP address. Steam mode needs no IP address, port forwardi
 Sailwind Co-op supports two multi-ship **WorldServer + Bubble Authority** workflows on top of the same wire protocol:
 
 - **Embedded Bubble Host (`Host Bubble World (Multi-Ship)`):** started by a player from a loaded save inside Sailwind so friends can connect over Steam or LAN while sailing separate ships in different archipelagos.
-- **Dedicated WorldServer (`SailwindCoop.Server`):** a standalone headless `.NET 8` server running persistently with zero Unity or GPU requirements, WAL persistence (`operations/*.journal`), and generational checkpoints.
+- **Dedicated WorldServer (`SailwindCoop.Server`):** a standalone headless `.NET 10` server running persistently with zero Unity or GPU requirements, WAL persistence (`operations/*.journal`), and generational checkpoints (with optional companion web UI in `sailwind-server-panel`).
 
 ### Embedded Bubble Host (`Host Bubble World (Multi-Ship)`)
 

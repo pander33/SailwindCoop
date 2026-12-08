@@ -22,7 +22,7 @@ namespace SailwindCoop.WorldServer
 
     /// <summary>
     /// Shared binary codec ("JBOT" 0x4A424F54) for JoinBootstrap payloads.
-    /// Compiled into both headless net8.0 WorldServer and Unity net46 client.
+    /// Compiled into both headless net10.0 WorldServer and Unity net46 client.
     /// </summary>
     public static class JoinBootstrapCodec
     {

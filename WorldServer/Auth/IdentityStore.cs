@@ -19,7 +19,7 @@ namespace SailwindCoop.WorldServer
 
     /// <summary>
     /// Passwordless zero-dependency secp256k1 BIP-340 Schnorr identity provider and server verifier.
-    /// Compatible with both net46 and net8.0 on Windows and Linux without native crypto DLLs.
+    /// Compatible with both net46 and net10.0 on Windows and Linux without native crypto DLLs.
     /// </summary>
     public static class IdentityCrypto
     {

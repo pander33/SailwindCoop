@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -9,22 +10,26 @@ namespace SailwindCoop.WorldServer
 {
     internal static class SimpleJson
     {
-        public static string SerializeObject(Dictionary<string, object> fields)
+        public static string SerializeObject(IDictionary<string, object> fields, bool pretty = true)
         {
             var sb = new StringBuilder(512);
-            sb.AppendLine("{");
+            if (pretty) sb.AppendLine("{");
+            else sb.Append('{');
             int idx = 0;
             int count = fields.Count;
             foreach (var kv in fields)
             {
                 idx++;
-                sb.Append("  \"");
-                AppendEscaped(sb, kv.Key);
+                if (pretty) sb.Append("  \"");
+                else sb.Append('"');
+                AppendEscaped(sb, kv.Key ?? "");
                 sb.Append("\": ");
                 AppendValue(sb, kv.Value);
-                sb.AppendLine(idx < count ? "," : "");
+                if (pretty) sb.AppendLine(idx < count ? "," : "");
+                else if (idx < count) sb.Append(", ");
             }
-            sb.AppendLine("}");
+            if (pretty) sb.AppendLine("}");
+            else sb.Append('}');
             return sb.ToString();
         }
 
@@ -51,6 +56,12 @@ namespace SailwindCoop.WorldServer
             {
                 sb.Append("null");
             }
+            else if (val is string strVal)
+            {
+                sb.Append('"');
+                AppendEscaped(sb, strVal);
+                sb.Append('"');
+            }
             else if (val is bool b)
             {
                 sb.Append(b ? "true" : "false");
@@ -58,6 +69,10 @@ namespace SailwindCoop.WorldServer
             else if (val is int i)
             {
                 sb.Append(i.ToString(CultureInfo.InvariantCulture));
+            }
+            else if (val is uint ui)
+            {
+                sb.Append(ui.ToString(CultureInfo.InvariantCulture));
             }
             else if (val is long l)
             {
@@ -67,15 +82,64 @@ namespace SailwindCoop.WorldServer
             {
                 sb.Append(ul.ToString(CultureInfo.InvariantCulture));
             }
-            else if (val is IList<string> list)
+            else if (val is short s16)
+            {
+                sb.Append(s16.ToString(CultureInfo.InvariantCulture));
+            }
+            else if (val is ushort u16)
+            {
+                sb.Append(u16.ToString(CultureInfo.InvariantCulture));
+            }
+            else if (val is byte b8)
+            {
+                sb.Append(b8.ToString(CultureInfo.InvariantCulture));
+            }
+            else if (val is float f)
+            {
+                if (float.IsNaN(f) || float.IsInfinity(f)) sb.Append("0");
+                else sb.Append(f.ToString("R", CultureInfo.InvariantCulture));
+            }
+            else if (val is double d)
+            {
+                if (double.IsNaN(d) || double.IsInfinity(d)) sb.Append("0");
+                else sb.Append(d.ToString("R", CultureInfo.InvariantCulture));
+            }
+            else if (val is IDictionary<string, object> obj)
+            {
+                sb.Append('{');
+                int idx = 0;
+                foreach (var kv in obj)
+                {
+                    if (idx++ > 0) sb.Append(", ");
+                    sb.Append('"');
+                    AppendEscaped(sb, kv.Key ?? "");
+                    sb.Append("\": ");
+                    AppendValue(sb, kv.Value);
+                }
+                sb.Append('}');
+            }
+            else if (val is System.Collections.IDictionary dict)
+            {
+                sb.Append('{');
+                int idx = 0;
+                foreach (System.Collections.DictionaryEntry de in dict)
+                {
+                    if (idx++ > 0) sb.Append(", ");
+                    sb.Append('"');
+                    AppendEscaped(sb, Convert.ToString(de.Key, CultureInfo.InvariantCulture) ?? "");
+                    sb.Append("\": ");
+                    AppendValue(sb, de.Value);
+                }
+                sb.Append('}');
+            }
+            else if (val is IEnumerable seq)
             {
                 sb.Append('[');
-                for (int n = 0; n < list.Count; n++)
+                int n = 0;
+                foreach (object elem in seq)
                 {
-                    if (n > 0) sb.Append(", ");
-                    sb.Append('"');
-                    AppendEscaped(sb, list[n] ?? "");
-                    sb.Append('"');
+                    if (n++ > 0) sb.Append(", ");
+                    AppendValue(sb, elem);
                 }
                 sb.Append(']');
             }
@@ -341,6 +405,8 @@ namespace SailwindCoop.WorldServer
         public string PublicEndpoint = "";
         public int MaxClients = 16;
         public int CheckpointIntervalSeconds = 60;
+        /// <summary>Maximum checkpoint generations retained during automatic pruning (0 = keep all; positive values clamped to >= 3).</summary>
+        public int CheckpointKeepGenerations = 10;
         public int BubbleCheckpointIntervalMs = 1500;
         public int HandoverTimeoutMs = 1500;
         public int CatchUpMaxPendingDeltas = 2048;
@@ -461,6 +527,7 @@ namespace SailwindCoop.WorldServer
             if (PinFirstClientMods != defaults.PinFirstClientMods) dict["PinFirstClientMods"] = PinFirstClientMods;
             if (AllowAllOnlineSleepFastForward != defaults.AllowAllOnlineSleepFastForward) dict["AllowAllOnlineSleepFastForward"] = AllowAllOnlineSleepFastForward;
             if (CheckpointIntervalSeconds != defaults.CheckpointIntervalSeconds) dict["CheckpointIntervalSeconds"] = CheckpointIntervalSeconds;
+            if (CheckpointKeepGenerations != defaults.CheckpointKeepGenerations) dict["CheckpointKeepGenerations"] = CheckpointKeepGenerations;
             if (BubbleCheckpointIntervalMs != defaults.BubbleCheckpointIntervalMs) dict["BubbleCheckpointIntervalMs"] = BubbleCheckpointIntervalMs;
             if (HandoverTimeoutMs != defaults.HandoverTimeoutMs) dict["HandoverTimeoutMs"] = HandoverTimeoutMs;
             if (CatchUpMaxPendingDeltas != defaults.CatchUpMaxPendingDeltas) dict["CatchUpMaxPendingDeltas"] = CatchUpMaxPendingDeltas;
@@ -498,6 +565,8 @@ namespace SailwindCoop.WorldServer
             cfg.PublicEndpoint = SimpleJson.GetString(map, "PublicEndpoint", cfg.PublicEndpoint);
             cfg.MaxClients = Math.Max(1, Math.Min(250, SimpleJson.GetInt(map, "MaxClients", cfg.MaxClients)));
             cfg.CheckpointIntervalSeconds = Math.Max(5, SimpleJson.GetInt(map, "CheckpointIntervalSeconds", cfg.CheckpointIntervalSeconds));
+            int keepGens = SimpleJson.GetInt(map, "CheckpointKeepGenerations", cfg.CheckpointKeepGenerations);
+            cfg.CheckpointKeepGenerations = keepGens <= 0 ? 0 : Math.Max(3, keepGens);
             cfg.BubbleCheckpointIntervalMs = Math.Max(100, SimpleJson.GetInt(map, "BubbleCheckpointIntervalMs", cfg.BubbleCheckpointIntervalMs));
             cfg.HandoverTimeoutMs = Math.Max(100, SimpleJson.GetInt(map, "HandoverTimeoutMs", cfg.HandoverTimeoutMs));
             cfg.CatchUpMaxPendingDeltas = Math.Max(64, SimpleJson.GetInt(map, "CatchUpMaxPendingDeltas", cfg.CatchUpMaxPendingDeltas));

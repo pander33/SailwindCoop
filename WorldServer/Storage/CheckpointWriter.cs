@@ -167,11 +167,12 @@ namespace SailwindCoop.WorldServer
 
             // Preserve the last validated pointer before switching current.manifest.
             if (File.Exists(_currentManifestPath) &&
-                TryLoadFromManifestPointer(_currentManifestPath, out _, out _, out _))
+                TryLoadFromManifestPointer(_currentManifestPath, out _, out _, out GenerationManifest prevManifest) &&
+                prevManifest != null)
             {
                 try
                 {
-                    byte[] prevBytes = File.ReadAllBytes(_currentManifestPath);
+                    byte[] prevBytes = Encoding.UTF8.GetBytes(prevManifest.ToJson());
                     AtomicSaveFile.Write(_previousManifestPath, s => s.Write(prevBytes, 0, prevBytes.Length), preserveBackup: false);
                 }
                 catch
@@ -183,6 +184,109 @@ namespace SailwindCoop.WorldServer
             AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length), preserveBackup: false);
             _nextGeneration = gen + 1;
             return manifest;
+        }
+
+        private struct GenerationEntry
+        {
+            public long Generation;
+            public string DirectoryPath;
+        }
+
+        public int PruneOldGenerations(int keepCount, out ulong minRetainedLastOpId)
+        {
+            minRetainedLastOpId = 0UL;
+            if (_disposed || keepCount <= 0 || !Directory.Exists(_generationsDir))
+                return 0;
+
+            int effectiveKeep = Math.Max(3, keepCount);
+            var protectedGens = new HashSet<long>();
+            TryProtectManifestPointer(_currentManifestPath, protectedGens);
+            TryProtectManifestPointer(_currentManifestPath + ".bak", protectedGens);
+            TryProtectManifestPointer(_previousManifestPath, protectedGens);
+            TryProtectManifestPointer(_previousManifestPath + ".bak", protectedGens);
+
+            string[] dirs;
+            try { dirs = Directory.GetDirectories(_generationsDir); }
+            catch { return 0; }
+
+            var entries = new List<GenerationEntry>(dirs.Length);
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                string name = Path.GetFileName(dirs[i]);
+                if (long.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out long gen) && gen > 0)
+                {
+                    entries.Add(new GenerationEntry { Generation = gen, DirectoryPath = dirs[i] });
+                }
+            }
+            if (entries.Count == 0)
+                return 0;
+
+            entries.Sort((a, b) => a.Generation.CompareTo(b.Generation));
+            for (int i = Math.Max(0, entries.Count - effectiveKeep); i < entries.Count; i++)
+                protectedGens.Add(entries[i].Generation);
+
+            int deleted = 0;
+            var retained = new List<GenerationEntry>(entries.Count);
+            for (int i = 0; i < entries.Count; i++)
+            {
+                GenerationEntry entry = entries[i];
+                if (protectedGens.Contains(entry.Generation))
+                {
+                    retained.Add(entry);
+                    continue;
+                }
+                try
+                {
+                    Directory.Delete(entry.DirectoryPath, recursive: true);
+                    deleted++;
+                }
+                catch
+                {
+                    retained.Add(entry);
+                }
+            }
+
+            if (retained.Count == 0)
+                return deleted;
+
+            ulong minOp = ulong.MaxValue;
+            for (int i = 0; i < retained.Count; i++)
+            {
+                string manPath = Path.Combine(retained[i].DirectoryPath, "manifest.json");
+                if (!TryReadManifestFile(manPath, out GenerationManifest gm))
+                {
+                    minRetainedLastOpId = 0UL;
+                    return deleted;
+                }
+                if (gm.LastOperationId < minOp)
+                    minOp = gm.LastOperationId;
+            }
+
+            minRetainedLastOpId = minOp == ulong.MaxValue ? 0UL : minOp;
+            return deleted;
+        }
+
+        private static void TryProtectManifestPointer(string pointerPath, HashSet<long> protectedGens)
+        {
+            if (TryReadManifestFile(pointerPath, out GenerationManifest m) && m.Generation > 0)
+                protectedGens.Add(m.Generation);
+        }
+
+        private static bool TryReadManifestFile(string path, out GenerationManifest manifest)
+        {
+            manifest = null;
+            try
+            {
+                if (!File.Exists(path)) return false;
+                string json = File.ReadAllText(path, Encoding.UTF8);
+                manifest = GenerationManifest.FromJson(json);
+                return manifest != null && manifest.Generation > 0;
+            }
+            catch
+            {
+                manifest = null;
+                return false;
+            }
         }
 
         public bool TryLoadLatestValid(

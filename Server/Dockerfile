@@ -1,10 +1,10 @@
-# Multi-stage build for SailwindCoop.Server (.NET 8 headless WorldServer)
+# Multi-stage build for SailwindCoop.Server (.NET 10 headless WorldServer)
 # Build from the repository root:
 #   docker build -f Server/Dockerfile -t sailwindcoop-server .
 # Run:
 #   docker run -d --name sailwind-server -p 7777:7777/udp -v sailwind_world:/world sailwindcoop-server
 
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 COPY libs/ libs/
@@ -17,7 +17,7 @@ COPY LICENSE ./
 RUN rm -rf Server/bin Server/obj \
     && dotnet publish Server/SailwindCoop.Server.csproj -c Release -o /app/publish --no-self-contained -p:PublishTrimmed=false
 
-FROM mcr.microsoft.com/dotnet/runtime:8.0 AS runtime
+FROM mcr.microsoft.com/dotnet/runtime:10.0 AS runtime
 WORKDIR /app
 
 COPY --from=build /app/publish/ /app/

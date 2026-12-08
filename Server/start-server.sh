@@ -19,8 +19,8 @@ fi
 
 if [ -f "$DLL_PATH" ]; then
     if ! command -v dotnet >/dev/null 2>&1; then
-        echo "[SailwindCoop.Server] Error: .NET 8 runtime ('dotnet') was not found in PATH." >&2
-        echo "Install the .NET 8 Runtime or use a self-contained server package." >&2
+        echo "[SailwindCoop.Server] Error: .NET 10 runtime ('dotnet') was not found in PATH." >&2
+        echo "Install the .NET 10 Runtime or use a self-contained server package." >&2
         exit 1
     fi
     exec dotnet "$DLL_PATH" "$@"
@@ -33,13 +33,13 @@ for arg in "$@"; do
     esac
 done
 
-DEV_BIN="$SCRIPT_DIR/bin/Release/net8.0/SailwindCoop.Server"
-DEV_DLL="$SCRIPT_DIR/bin/Release/net8.0/SailwindCoop.Server.dll"
+DEV_BIN="$SCRIPT_DIR/bin/Release/net10.0/SailwindCoop.Server"
+DEV_DLL="$SCRIPT_DIR/bin/Release/net10.0/SailwindCoop.Server.dll"
 DEV_PROJ="$SCRIPT_DIR/SailwindCoop.Server.csproj"
 
 if [ ! -f "$DEV_BIN" ] && [ ! -f "$DEV_DLL" ] && [ -f "$DEV_PROJ" ]; then
     if ! command -v dotnet >/dev/null 2>&1; then
-        echo "[SailwindCoop.Server] Error: .NET 8 SDK/runtime ('dotnet') was not found in PATH." >&2
+        echo "[SailwindCoop.Server] Error: .NET 10 SDK/runtime ('dotnet') was not found in PATH." >&2
         exit 1
     fi
     echo "[SailwindCoop.Server] Building Server project..."
@@ -56,7 +56,7 @@ fi
 
 if [ -f "$DEV_DLL" ]; then
     if ! command -v dotnet >/dev/null 2>&1; then
-        echo "[SailwindCoop.Server] Error: .NET 8 runtime ('dotnet') was not found in PATH." >&2
+        echo "[SailwindCoop.Server] Error: .NET 10 runtime ('dotnet') was not found in PATH." >&2
         exit 1
     fi
     if [ "$has_config_or_world" -eq 1 ]; then
