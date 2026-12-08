@@ -412,11 +412,12 @@ namespace SailwindCoop.Runtime
 
         private static ClientIdentity LoadOrCreateOwnerIdentity()
         {
+            string fileName = LocalInstanceSlot.FormatSlotFileName("coop_identity.key", LocalInstanceSlot.CurrentSlot);
             string keyPath = null;
             try
             {
                 if (!string.IsNullOrWhiteSpace(Paths.ConfigPath))
-                    keyPath = Path.Combine(Paths.ConfigPath, "SailwindCoop", "coop_identity.key");
+                    keyPath = Path.Combine(Paths.ConfigPath, "SailwindCoop", fileName);
             }
             catch
             {
@@ -424,7 +425,7 @@ namespace SailwindCoop.Runtime
             }
 
             if (string.IsNullOrWhiteSpace(keyPath))
-                keyPath = Path.Combine(Path.GetTempPath(), "SailwindCoop", "coop_identity.key");
+                keyPath = Path.Combine(Path.GetTempPath(), "SailwindCoop", fileName);
 
             return IdentityCrypto.LoadOrCreateKeyFile(keyPath);
         }

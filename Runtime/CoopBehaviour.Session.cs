@@ -272,28 +272,36 @@ namespace SailwindCoop.Runtime
 
         private static void SaveSuccessfulJoin(JoinTarget target, string resolvedName = "")
         {
-            Plugin.Cfg.LastJoinWasSteam.Value = target.Transport == JoinTransport.Steam;
-            Plugin.Cfg.LastJoinWasDedicated.Value = target.IsDedicated;
-            if (target.Transport == JoinTransport.Lan)
+            if (LocalInstanceSlot.CurrentSlot > 0) return;
+            try
             {
-                bool changedAddr = !string.Equals(Plugin.Cfg.LastJoinAddress.Value, target.Address, System.StringComparison.OrdinalIgnoreCase) ||
-                                   Plugin.Cfg.LastJoinPort.Value != target.Port;
-                Plugin.Cfg.LastJoinAddress.Value = target.Address;
-                Plugin.Cfg.LastJoinPort.Value = target.Port;
-                if (!string.IsNullOrWhiteSpace(resolvedName))
-                    Plugin.Cfg.LastJoinPlayerName.Value = resolvedName.Trim();
-                else if (changedAddr)
-                    Plugin.Cfg.LastJoinPlayerName.Value = "";
-            }
-            else
-            {
-                // Steam may not know the name yet; an older one of the same host is better than none.
-                string name = target.HostName.Length > 0 ? target.HostName : SteamLink.NameOf(ulong.Parse(target.Address));
-                if (!string.IsNullOrEmpty(name)) Plugin.Cfg.LastJoinPlayerName.Value = name;
-                else if (Plugin.Cfg.LastJoinSteamId.Value != target.Address) Plugin.Cfg.LastJoinPlayerName.Value = "";
-                Plugin.Cfg.LastJoinSteamId.Value = target.Address;
-                if (target.IsDedicated && target.Port > 0)
+                Plugin.Cfg.LastJoinWasSteam.Value = target.Transport == JoinTransport.Steam;
+                Plugin.Cfg.LastJoinWasDedicated.Value = target.IsDedicated;
+                if (target.Transport == JoinTransport.Lan)
+                {
+                    bool changedAddr = !string.Equals(Plugin.Cfg.LastJoinAddress.Value, target.Address, System.StringComparison.OrdinalIgnoreCase) ||
+                                       Plugin.Cfg.LastJoinPort.Value != target.Port;
+                    Plugin.Cfg.LastJoinAddress.Value = target.Address;
                     Plugin.Cfg.LastJoinPort.Value = target.Port;
+                    if (!string.IsNullOrWhiteSpace(resolvedName))
+                        Plugin.Cfg.LastJoinPlayerName.Value = resolvedName.Trim();
+                    else if (changedAddr)
+                        Plugin.Cfg.LastJoinPlayerName.Value = "";
+                }
+                else
+                {
+                    // Steam may not know the name yet; an older one of the same host is better than none.
+                    string name = target.HostName.Length > 0 ? target.HostName : SteamLink.NameOf(ulong.Parse(target.Address));
+                    if (!string.IsNullOrEmpty(name)) Plugin.Cfg.LastJoinPlayerName.Value = name;
+                    else if (Plugin.Cfg.LastJoinSteamId.Value != target.Address) Plugin.Cfg.LastJoinPlayerName.Value = "";
+                    Plugin.Cfg.LastJoinSteamId.Value = target.Address;
+                    if (target.IsDedicated && target.Port > 0)
+                        Plugin.Cfg.LastJoinPort.Value = target.Port;
+                }
+            }
+            catch (System.Exception e)
+            {
+                Plugin.Logger?.LogWarning("[Coop] Could not save last join target: " + e.Message);
             }
         }
 
@@ -880,6 +888,10 @@ namespace SailwindCoop.Runtime
         private int _dedicatedSavedTargetSlot;
         private bool _dedicatedSavedSlotActive;
         private bool _dedicatedSavedHasSlotFlag;
+        private bool _loadingDedicatedStagedWorld;
+
+        internal string GetDedicatedStagedLoadPath() =>
+            (_loadingDedicatedStagedWorld && Dedicated != null) ? Dedicated.Bootstrap.StagedLoadPath : null;
 
         private void RestoreDedicatedSlotState()
         {
@@ -1336,8 +1348,16 @@ namespace SailwindCoop.Runtime
             bool preserveOwnWorld = _bubbleStayInOwnWorld || (Dedicated != null && Dedicated.SkipDiskStageForLocalHost);
             if (GameState.playing && !GameState.currentlyLoading)
             {
+                _loadingDedicatedStagedWorld = false;
                 if (!preserveOwnWorld)
+                {
+                    Dedicated?.Bootstrap?.CommitStagedLoadFile();
                     _inHostWorldCopy = true;
+                }
+                else
+                {
+                    Dedicated?.Bootstrap?.ClearStagedLoadFile();
+                }
                 _clientCoopWorldLoaded = true;
                 _discardDedicatedWorldOnLoadEnd = false;
                 Dedicated?.NotifyWorldSceneLoaded();
@@ -1355,47 +1375,83 @@ namespace SailwindCoop.Runtime
                 _dedicatedSavedSlotActive = _dedicatedSavedHasSlotFlag && SaveSlots.slotsActive[slot];
             }
             _dedicatedWorldLoadCancelled = false;
+            _loadingDedicatedStagedWorld = !preserveOwnWorld && SavePatches.StagedLoadReady;
             SaveSlots.currentSlot = slot;
             if (_dedicatedSavedHasSlotFlag) SaveSlots.slotsActive[slot] = true;
 
-            for (float t = 0f; !GameState.currentlyLoading && t < 15f; t += Time.unscaledDeltaTime)
+            try
             {
-                if (loadGen != _dedicatedLoadGen) yield break;
-                if (_dedicatedWorldLoadCancelled || Dedicated == null || !Dedicated.IsActive)
+                for (float t = 0f; !GameState.currentlyLoading && t < 15f; t += Time.unscaledDeltaTime)
                 {
-                    RestoreDedicatedSlotState();
-                    yield break;
-                }
-                var menu = UnityEngine.Object.FindObjectOfType<StartMenu>();
-                int anims = 0;
-                if (menu != null && DedicatedStartMenuAnimsField != null)
-                {
-                    try { anims = (int)DedicatedStartMenuAnimsField.GetValue(menu); } catch { anims = 0; }
-                }
-                if (menu != null && anims == 0)
-                {
-                    SaveSlots.currentSlot = slot;
-                    menu.selectedContinue = true;
-                    try
+                    if (loadGen != _dedicatedLoadGen) yield break;
+                    if (_dedicatedWorldLoadCancelled || Dedicated == null || !Dedicated.IsActive)
                     {
-                        if (SaveSlots.slotsActive != null && slot >= 0 && slot < SaveSlots.slotsActive.Length)
-                            menu.ButtonClick(slot, 0);
-                        else if (DedicatedStartMenuLoadMethod != null)
-                            DedicatedStartMenuLoadMethod.Invoke(menu, new object[] { 0 });
+                        RestoreDedicatedSlotState();
+                        yield break;
                     }
-                    catch (System.Exception e)
+                    var menu = UnityEngine.Object.FindObjectOfType<StartMenu>();
+                    int anims = 0;
+                    if (menu != null && DedicatedStartMenuAnimsField != null)
                     {
-                        Plugin.Logger.LogError("[Dedicated] Failed starting bootstrap world load: " + e.Message);
+                        try { anims = (int)DedicatedStartMenuAnimsField.GetValue(menu); } catch { anims = 0; }
                     }
-                    if (GameState.currentlyLoading) break;
+                    if (menu != null && anims == 0)
+                    {
+                        SaveSlots.currentSlot = slot;
+                        menu.selectedContinue = true;
+                        try
+                        {
+                            if (SaveSlots.slotsActive != null && slot >= 0 && slot < SaveSlots.slotsActive.Length)
+                                menu.ButtonClick(slot, 0);
+                            else if (DedicatedStartMenuLoadMethod != null)
+                                DedicatedStartMenuLoadMethod.Invoke(menu, new object[] { 0 });
+                        }
+                        catch (System.Exception e)
+                        {
+                            Plugin.Logger.LogError("[Dedicated] Failed starting bootstrap world load: " + e.Message);
+                        }
+                        if (GameState.currentlyLoading) break;
+                    }
+                    yield return null;
                 }
-                yield return null;
-            }
 
-            for (float t = 0f; !GameState.playing && t < 60f; t += Time.unscaledDeltaTime)
-            {
+                for (float t = 0f; !GameState.playing && t < 60f; t += Time.unscaledDeltaTime)
+                {
+                    if (loadGen != _dedicatedLoadGen) yield break;
+                    if (_dedicatedWorldLoadCancelled || Dedicated == null || !Dedicated.IsActive)
+                    {
+                        while (GameState.currentlyLoading)
+                        {
+                            if (loadGen != _dedicatedLoadGen) yield break;
+                            yield return null;
+                        }
+                        if (loadGen != _dedicatedLoadGen) yield break;
+                        _discardDedicatedWorldOnLoadEnd = false;
+                        RestoreDedicatedSlotState();
+                        if (GameState.playing)
+                        {
+                            _inHostWorldCopy = false;
+                            _clientCoopWorldLoaded = false;
+                            Guarded("Returning to title after cancelled dedicated join", ReloadGameScenes);
+                        }
+                        yield break;
+                    }
+                    yield return null;
+                }
+
                 if (loadGen != _dedicatedLoadGen) yield break;
-                if (_dedicatedWorldLoadCancelled || Dedicated == null || !Dedicated.IsActive)
+                if (GameState.playing && !GameState.currentlyLoading && !_dedicatedWorldLoadCancelled && Dedicated != null && Dedicated.IsActive)
+                {
+                    if (!preserveOwnWorld)
+                    {
+                        Dedicated.Bootstrap?.CommitStagedLoadFile();
+                        _inHostWorldCopy = true;
+                    }
+                    _clientCoopWorldLoaded = true;
+                    _discardDedicatedWorldOnLoadEnd = false;
+                    Dedicated.NotifyWorldSceneLoaded();
+                }
+                else
                 {
                     while (GameState.currentlyLoading)
                     {
@@ -1405,45 +1461,25 @@ namespace SailwindCoop.Runtime
                     if (loadGen != _dedicatedLoadGen) yield break;
                     _discardDedicatedWorldOnLoadEnd = false;
                     RestoreDedicatedSlotState();
+                    TeardownSession("dedicated-load-timeout", saveClientProfile: false);
+                    _activeJoinTarget = null;
+                    _inHostWorldCopy = false;
+                    _clientCoopWorldLoaded = false;
+                    JoinFailure = "Dedicated world load timed out.";
+                    Notice(JoinFailure);
                     if (GameState.playing)
-                    {
-                        _inHostWorldCopy = false;
-                        _clientCoopWorldLoaded = false;
-                        Guarded("Returning to title after cancelled dedicated join", ReloadGameScenes);
-                    }
-                    yield break;
+                        Guarded("Returning to title after dedicated load timeout", ReloadGameScenes);
+                    if (_menuUI != null) _menuUI.Visible = true;
                 }
-                yield return null;
             }
-
-            if (loadGen != _dedicatedLoadGen) yield break;
-            if (GameState.playing && !GameState.currentlyLoading && !_dedicatedWorldLoadCancelled && Dedicated != null && Dedicated.IsActive)
+            finally
             {
-                if (!preserveOwnWorld)
-                    _inHostWorldCopy = true;
-                _clientCoopWorldLoaded = true;
-                _discardDedicatedWorldOnLoadEnd = false;
-                Dedicated.NotifyWorldSceneLoaded();
-            }
-            else
-            {
-                while (GameState.currentlyLoading)
+                if (loadGen == _dedicatedLoadGen)
                 {
-                    if (loadGen != _dedicatedLoadGen) yield break;
-                    yield return null;
+                    _loadingDedicatedStagedWorld = false;
+                    if (!GameState.currentlyLoading)
+                        Dedicated?.Bootstrap?.ClearStagedLoadFile();
                 }
-                if (loadGen != _dedicatedLoadGen) yield break;
-                _discardDedicatedWorldOnLoadEnd = false;
-                RestoreDedicatedSlotState();
-                TeardownSession("dedicated-load-timeout", saveClientProfile: false);
-                _activeJoinTarget = null;
-                _inHostWorldCopy = false;
-                _clientCoopWorldLoaded = false;
-                JoinFailure = "Dedicated world load timed out.";
-                Notice(JoinFailure);
-                if (GameState.playing)
-                    Guarded("Returning to title after dedicated load timeout", ReloadGameScenes);
-                if (_menuUI != null) _menuUI.Visible = true;
             }
         }
 
@@ -1683,7 +1719,9 @@ namespace SailwindCoop.Runtime
             GameState.lastVisitedPort = null; GameState.currentHouse = null;
             GameState.inPortMissionList = GameState.wasInSettingsMenu = false;
             GameState.loadedCargoIntoCart = GameState.unloadedCargoFromCart = false;
-            GameState.inCursorMenu = _menuUI != null && _menuUI.Visible;
+            MouseLook.ToggleMouseLookAndCursor(newState: false);
+            MouseLook.ToggleMouseLook(newState: false);
+            GameState.inCursorMenu = true;
             BoatCamera.on = false;
             // Left set, the autosave of the new scene would write the title screen over the current slot:
             // its timer starts at zero and only this flag holds it back when the game starts.
@@ -1811,6 +1849,11 @@ namespace SailwindCoop.Runtime
             bool keepFailedState = preserveDedicatedFailure && Dedicated != null && Dedicated.State == DedicatedClientState.Failed;
             Dedicated?.Stop(reason, failed: keepFailedState);
             if (Dedicated != null) Dedicated.SkipDiskStageForLocalHost = false;
+            if (!GameState.currentlyLoading)
+            {
+                _loadingDedicatedStagedWorld = false;
+                Dedicated?.Bootstrap?.ClearStagedLoadFile();
+            }
             EmbeddedHost?.Stop();
             if (!GameState.playing && !GameState.currentlyLoading)
                 RestoreDedicatedSlotState();
@@ -1821,6 +1864,7 @@ namespace SailwindCoop.Runtime
             Knockdown?.Clear();
             Sit?.Clear();
             PlayerSounds?.Clear();
+            _emoteWheel?.Cancel();
             _notifications?.Clear();
             Shipyard?.Clear();
             Missions?.Clear();

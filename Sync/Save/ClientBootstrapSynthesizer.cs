@@ -42,6 +42,61 @@ namespace SailwindCoop.Sync
         public string LastError { get; private set; } = "";
         public bool SkipDiskStage { get; set; }
         public byte[] LastSynthesizedSaveBytes { get; private set; }
+        internal string StagedLoadPath { get; private set; }
+        internal string StagedSlotTargetPath { get; private set; }
+
+        internal void ClearStagedLoadFile()
+        {
+            string staged = StagedLoadPath;
+            string target = StagedSlotTargetPath;
+            StagedLoadPath = null;
+            StagedSlotTargetPath = null;
+            if (!string.IsNullOrEmpty(staged))
+            {
+                try { if (File.Exists(staged)) File.Delete(staged); } catch { }
+            }
+
+            string dir = !string.IsNullOrEmpty(staged) ? Path.GetDirectoryName(staged)
+                : (!string.IsNullOrEmpty(target) ? Path.GetDirectoryName(target) : null);
+            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            {
+                try
+                {
+                    foreach (string orphan in Directory.GetFiles(dir, "*.ded-*.join"))
+                    {
+                        if (!string.Equals(orphan, staged, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { File.Delete(orphan); } catch { }
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+
+        internal void CommitStagedLoadFile()
+        {
+            string staged = StagedLoadPath;
+            string target = StagedSlotTargetPath;
+            StagedLoadPath = null;
+            StagedSlotTargetPath = null;
+            if (string.IsNullOrEmpty(staged)) return;
+            try
+            {
+                if (!string.IsNullOrEmpty(target) && File.Exists(staged))
+                {
+                    AtomicSaveFile.Commit(staged, target, File.Exists(target));
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[Bootstrap] Failed committing dedicated world slot: " + e.Message);
+            }
+            finally
+            {
+                try { if (File.Exists(staged)) File.Delete(staged); } catch { }
+            }
+        }
 
         public string TemplatePathFor(string sha256)
         {
@@ -154,7 +209,9 @@ namespace SailwindCoop.Sync
             try
             {
                 Directory.CreateDirectory(CacheRootDir);
-                AtomicSaveFile.Write(TemplatePathFor(actualSha), s => s.Write(assembled, 0, assembled.Length));
+                string templatePath = TemplatePathFor(actualSha);
+                if (!File.Exists(templatePath) || new FileInfo(templatePath).Length != assembled.Length)
+                    AtomicSaveFile.Write(templatePath, s => s.Write(assembled, 0, assembled.Length));
             }
             catch (Exception e)
             {
@@ -290,8 +347,15 @@ namespace SailwindCoop.Sync
                     try
                     {
                         int slot = CoopSettingsLogic.DedicatedCoopSaveSlot;
-                        string slotPath = SaveSlots.GetSlotSavePath(slot);
-                        AtomicSaveFile.Write(slotPath, s => s.Write(synthesized, 0, synthesized.Length), preserveBackup: File.Exists(slotPath));
+                        string rawSlotPath = SaveSlots.GetSlotSavePath(slot);
+                        string instanceSlotPath = LocalInstanceSlot.FormatSlotFileName(rawSlotPath, LocalInstanceSlot.CurrentSlot);
+                        ClearStagedLoadFile();
+                        string stagedPath = instanceSlotPath + ".ded-" + Guid.NewGuid().ToString("N") + ".join";
+                        AtomicSaveFile.Write(stagedPath, s => s.Write(synthesized, 0, synthesized.Length), preserveBackup: false);
+                        StagedLoadPath = stagedPath;
+                        StagedSlotTargetPath = instanceSlotPath;
+                        if (!SafeIsStagedLoadReady())
+                            AtomicSaveFile.Write(instanceSlotPath, s => s.Write(synthesized, 0, synthesized.Length), preserveBackup: File.Exists(instanceSlotPath));
                         ItemSync.Instance?.SetSaveBaseline(synthesizedContainer.savedPrefabs);
                     }
                     catch (Exception e)
@@ -444,7 +508,7 @@ namespace SailwindCoop.Sync
             sc.playerCurrency = new int[curLen];
             sc.currentCurrency = 0;
             sc.playerReputation = new int[repLen];
-            sc.savedMissions = new SaveMissionData[10];
+            sc.savedMissions = new SaveMissionData[5];
             sc.loggedMissions = new LoggedMission[10];
             sc.tradeReceipts = new TradeReceipt[12];
             sc.quests = null;
@@ -710,7 +774,7 @@ namespace SailwindCoop.Sync
             }
 
             Vector3 spawnPos = player != null ? player.SupportPos : Vector3.zero;
-            Quaternion spawnRot = player != null ? player.SupportRot : Quaternion.identity;
+            Quaternion spawnRot = player != null ? SanitizeRotation(player.SupportRot) : Quaternion.identity;
             if (player != null && player.SupportKind == SupportAnchorKind.Vessel)
             {
                 bool matchedVessel = false;
@@ -719,11 +783,10 @@ namespace SailwindCoop.Sync
                     VesselRecord vr = bootstrap.Vessels[i];
                     if (vr.VesselId == player.SupportVesselId || (player.SupportBoatIndex > 0 && vr.BoatIndex == player.SupportBoatIndex))
                     {
-                        Vector3 localOffset = (player.SupportPos.sqrMagnitude > 0.001f && player.SupportPos.sqrMagnitude < 10000f)
+                        Vector3 hullLocal = HasValidDeckOffset(player.SupportPos)
                             ? player.SupportPos
                             : new Vector3(0f, 2f, 0f);
-                        spawnPos = vr.RealPos + (vr.Rot * localOffset);
-                        spawnRot = vr.Rot;
+                        ResolveVesselSpawnPose(vr, hullLocal, player.SupportRot, out spawnPos, out spawnRot);
                         matchedVessel = true;
                         break;
                     }
@@ -732,9 +795,7 @@ namespace SailwindCoop.Sync
                 {
                     if (bootstrap.Vessels.Count > 0)
                     {
-                        VesselRecord fallback = bootstrap.Vessels[0];
-                        spawnPos = fallback.RealPos + new Vector3(0f, 2f, 0f);
-                        spawnRot = fallback.Rot;
+                        ResolveVesselSpawnPose(bootstrap.Vessels[0], new Vector3(0f, 2f, 0f), Quaternion.identity, out spawnPos, out spawnRot);
                     }
                     else
                     {
@@ -769,6 +830,99 @@ namespace SailwindCoop.Sync
                         null));
                 }
             }
+        }
+
+        private static bool HasValidDeckOffset(Vector3 pos)
+        {
+            if (float.IsNaN(pos.x) || float.IsNaN(pos.y) || float.IsNaN(pos.z) ||
+                float.IsInfinity(pos.x) || float.IsInfinity(pos.y) || float.IsInfinity(pos.z))
+                return false;
+            return pos != Vector3.zero && pos.sqrMagnitude < 10000f;
+        }
+
+        private static Quaternion SanitizeRotation(Quaternion q)
+        {
+            float normSq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+            if (normSq < 1e-4f || float.IsNaN(normSq) || float.IsInfinity(normSq))
+                return Quaternion.identity;
+            return q;
+        }
+
+        private static void ResolveVesselSpawnPose(
+            VesselRecord vr,
+            Vector3 hullLocalPos,
+            Quaternion hullLocalRot,
+            out Vector3 worldPos,
+            out Quaternion worldRot)
+        {
+            Vector3 hullOffset = Vector3.zero;
+            Quaternion hullInBody = Quaternion.identity;
+            if (!TryResolveLiveHullInBody(vr.BoatIndex, vr.PrefabIndex, out hullOffset, out hullInBody))
+                BoatSync.TryGetCachedHullInBody(vr.BoatIndex, out hullOffset, out hullInBody);
+
+            TryConvertHullLocalToBodyLocal(hullOffset, hullInBody, hullLocalPos, out Vector3 bodyLocalPos);
+            Quaternion safeBodyRot = SanitizeRotation(vr.Rot);
+            Quaternion bodyLocalRot = SanitizeRotation(hullInBody) * SanitizeRotation(hullLocalRot);
+            worldPos = vr.RealPos + (safeBodyRot * bodyLocalPos);
+            worldRot = safeBodyRot * bodyLocalRot;
+        }
+
+        private static bool TryResolveLiveHullInBody(ushort boatIndex, int sceneIndex, out Vector3 hullOffset, out Quaternion hullRot)
+        {
+            hullOffset = Vector3.zero;
+            hullRot = Quaternion.identity;
+            try
+            {
+                return TryResolveLiveHullInBodyCore(boatIndex, sceneIndex, out hullOffset, out hullRot);
+            }
+            catch
+            {
+                // Ignore when Unity scene objects or ECalls are unavailable (e.g. smoke harness).
+                hullOffset = Vector3.zero;
+                hullRot = Quaternion.identity;
+                return false;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool TryResolveLiveHullInBodyCore(ushort boatIndex, int sceneIndex, out Vector3 hullOffset, out Quaternion hullRot)
+        {
+            hullOffset = Vector3.zero;
+            hullRot = Quaternion.identity;
+            if (SaveLoadManager.instance == null) return false;
+            Transform liveHull = BoatLocator.FindByIndex(boatIndex, out _);
+            if (liveHull == null && sceneIndex > 0)
+            {
+                SaveableObject[] objs = SaveLoadManager.instance.GetCurrentObjects();
+                if (objs != null && sceneIndex < objs.Length && objs[sceneIndex] != null)
+                {
+                    BoatEmbarkCollider[] cols = objs[sceneIndex].GetComponentsInChildren<BoatEmbarkCollider>(true);
+                    if (cols != null && cols.Length == 1 && cols[0] != null && cols[0].transform.parent != null)
+                        liveHull = cols[0].transform.parent;
+                }
+            }
+            if (liveHull != null)
+            {
+                Transform liveBody = BoatSync.ResolveSaveableBody(liveHull);
+                if (liveBody != null)
+                {
+                    hullOffset = Quaternion.Inverse(liveBody.rotation) * (liveHull.position - liveBody.position);
+                    hullRot = Quaternion.Inverse(liveBody.rotation) * liveHull.rotation;
+                    BoatSync.TryCacheHullInBody(boatIndex, liveHull, liveBody);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        internal static bool TryConvertHullLocalToBodyLocal(
+            Vector3 hullOffsetInBody,
+            Quaternion hullRotInBody,
+            Vector3 hullLocalPos,
+            out Vector3 bodyLocalPos)
+        {
+            bodyLocalPos = hullOffsetInBody + (hullRotInBody * hullLocalPos);
+            return true;
         }
 
         internal static SaveContainer DeserializeOrCreateTemplate(byte[] templateBytes)
@@ -819,7 +973,12 @@ namespace SailwindCoop.Sync
             if (sc.savedObjects == null) sc.savedObjects = new List<SaveObjectData>();
             if (sc.savedPrefabs == null) sc.savedPrefabs = new List<SavePrefabData>();
             if (sc.charts == null) sc.charts = new List<ChartData>();
-            if (sc.savedMissions == null || sc.savedMissions.Length < 10) sc.savedMissions = new SaveMissionData[10];
+            if (sc.savedMissions == null || sc.savedMissions.Length != 5)
+            {
+                var prev = sc.savedMissions;
+                sc.savedMissions = new SaveMissionData[5];
+                if (prev != null) Array.Copy(prev, sc.savedMissions, Math.Min(prev.Length, sc.savedMissions.Length));
+            }
             if (sc.loggedMissions == null || sc.loggedMissions.Length < 10)
             {
                 var prev = sc.loggedMissions;
@@ -997,6 +1156,22 @@ namespace SailwindCoop.Sync
             LastSynthesizedSaveBytes = null;
             AppliedBaselineTick = 0L;
             LastError = "";
+            if (!SafeIsCurrentlyLoading())
+                ClearStagedLoadFile();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool SafeIsCurrentlyLoading()
+        {
+            try { return GameState.currentlyLoading; }
+            catch { return false; }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool SafeIsStagedLoadReady()
+        {
+            try { return SavePatches.StagedLoadReady; }
+            catch { return false; }
         }
 
         private static string SanitizeSha(string sha)

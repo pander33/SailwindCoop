@@ -397,6 +397,7 @@ namespace SailwindCoop.Sync
                 cb.Rb.interpolation = RigidbodyInterpolation.None;
 
             Transform body = cb.Rb.transform;
+            TryCacheHullInBody(cb.Index, cb.Boat, body);
             Vector3 hullOffset = Quaternion.Inverse(body.rotation) * (cb.Boat.position - body.position);
             Quaternion hullInBody = Quaternion.Inverse(body.rotation) * cb.Boat.rotation;
             Quaternion bodyRot = hullRot * Quaternion.Inverse(hullInBody);
@@ -695,6 +696,14 @@ namespace SailwindCoop.Sync
         /// <c>GetComponentInParent</c> skips inactive objects, and <c>BoatHorizonPerformanceSwitcher</c>
         /// deactivates exactly that object — the body — on a distant boat, which is still engaged.
         /// </summary>
+        private struct HullInBodyPose
+        {
+            public Vector3 Offset;
+            public Quaternion Rotation;
+        }
+
+        private static readonly Dictionary<ushort, HullInBodyPose> _hullInBodyByBoat = new Dictionary<ushort, HullInBodyPose>();
+
         private static Rigidbody FindBody(Transform hull)
         {
             for (Transform t = hull; t != null; t = t.parent)
@@ -703,6 +712,44 @@ namespace SailwindCoop.Sync
                 if (rb != null) return rb;
             }
             return null;
+        }
+
+        internal static Transform ResolveSaveableBody(Transform hull, Rigidbody rb = null)
+        {
+            if (rb != null) return rb.transform;
+            if (hull == null) return null;
+            Rigidbody parentRb = FindBody(hull);
+            if (parentRb != null) return parentRb.transform;
+            for (Transform t = hull; t != null; t = t.parent)
+            {
+                var saveable = t.GetComponent<SaveableObject>();
+                if (saveable != null) return saveable.transform;
+            }
+            return hull;
+        }
+
+        internal static void TryCacheHullInBody(ushort boatIndex, Transform hull, Transform body)
+        {
+            if (hull == null || body == null || boatIndex == BoatLocator.NoBoat) return;
+            var entry = new HullInBodyPose
+            {
+                Offset = Quaternion.Inverse(body.rotation) * (hull.position - body.position),
+                Rotation = Quaternion.Inverse(body.rotation) * hull.rotation,
+            };
+            _hullInBodyByBoat[boatIndex] = entry;
+        }
+
+        internal static bool TryGetCachedHullInBody(ushort boatIndex, out Vector3 hullOffset, out Quaternion hullRot)
+        {
+            if (boatIndex != BoatLocator.NoBoat && _hullInBodyByBoat.TryGetValue(boatIndex, out HullInBodyPose entry))
+            {
+                hullOffset = entry.Offset;
+                hullRot = entry.Rotation;
+                return true;
+            }
+            hullOffset = Vector3.zero;
+            hullRot = Quaternion.identity;
+            return false;
         }
 
         /// <summary>Take the body over unless another engaged hull already drives it. Also run from
@@ -834,6 +881,18 @@ namespace SailwindCoop.Sync
         private static System.Reflection.PropertyInfo _physPausedProp;
         private static bool _physPausedResolved;
 
+        private static void EnsurePhysicsPausedMember()
+        {
+            if (_physSwitcherType == null)
+                _physSwitcherType = Type.GetType("BoatPhysicsSwitcher, Assembly-CSharp");
+            if (_physSwitcherType != null && !_physPausedResolved)
+            {
+                _physPausedResolved = true;
+                _physPausedField = _physSwitcherType.GetField("paused");
+                _physPausedProp = _physPausedField == null ? _physSwitcherType.GetProperty("paused") : null;
+            }
+        }
+
         private void TrySetPhysicsPaused(ClientBoat cb, bool paused, bool restore = false)
         {
             try
@@ -841,12 +900,7 @@ namespace SailwindCoop.Sync
                 if (cb == null || cb.Boat == null) return;
                 if (FindSwitcher(cb) == null) return;
 
-                if (!_physPausedResolved)
-                {
-                    _physPausedResolved = true;
-                    _physPausedField = _physSwitcherType.GetField("paused");
-                    _physPausedProp = _physPausedField == null ? _physSwitcherType.GetProperty("paused") : null;
-                }
+                EnsurePhysicsPausedMember();
                 if (_physPausedField == null && _physPausedProp == null) return;
 
                 if (!restore)
@@ -912,9 +966,38 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        public bool TryGetSimulatedBodyPose(ushort boatIndex, out Vector3 realPos, out Quaternion rot, out Vector3 linVel, out Vector3 angVel)
+        {
+            Transform boat = GetBoatByIndex(boatIndex);
+            if (boat == null)
+            {
+                realPos = Vector3.zero;
+                rot = Quaternion.identity;
+                linVel = Vector3.zero;
+                angVel = Vector3.zero;
+                return false;
+            }
+            Rigidbody rb = FindBody(boat);
+            Transform body = ResolveSaveableBody(boat, rb);
+            TryCacheHullInBody(boatIndex, boat, body);
+            realPos = CoordSpace.LocalToReal(body.position);
+            rot = body.rotation;
+            if (rb != null && rb.isKinematic && _clientBoats.TryGetValue(boatIndex, out ClientBoat engagedCb) && engagedCb.Engaged)
+            {
+                linVel = engagedCb.Velocity;
+                angVel = engagedCb.AngularVelocity;
+            }
+            else
+            {
+                linVel = rb != null ? rb.velocity : Vector3.zero;
+                angVel = rb != null ? rb.angularVelocity : Vector3.zero;
+            }
+            return true;
+        }
+
         public bool FreezeForHandover(ushort boatIndex, out Vector3 realPos, out Quaternion rot, out Vector3 linVel, out Vector3 angVel)
         {
-            if (!TryGetSimulatedPose(boatIndex, out realPos, out rot, out linVel, out angVel))
+            if (!TryGetSimulatedBodyPose(boatIndex, out realPos, out rot, out linVel, out angVel))
                 return false;
 
             Transform boat = GetBoatByIndex(boatIndex);
@@ -1001,17 +1084,25 @@ namespace SailwindCoop.Sync
             if (rb != null && !bodyDrivenByOther)
             {
                 Transform body = rb.transform;
-                Vector3 hullOffset = Quaternion.Inverse(body.rotation) * (boat.position - body.position);
-                Quaternion hullInBody = Quaternion.Inverse(body.rotation) * boat.rotation;
-                Quaternion bodyRot = rot * Quaternion.Inverse(hullInBody);
-                body.SetPositionAndRotation(targetLocalPos - bodyRot * hullOffset, bodyRot);
+                TryCacheHullInBody(boatIndex, boat, body);
+                body.SetPositionAndRotation(targetLocalPos, rot);
 
                 if (_physSwitcherType == null)
                     _physSwitcherType = Type.GetType("BoatPhysicsSwitcher, Assembly-CSharp");
                 if (_physSwitcherType != null)
                 {
                     Component sw = rb.GetComponent(_physSwitcherType) ?? boat.GetComponentInChildren(_physSwitcherType);
-                    if (sw is Behaviour swBeh) swBeh.enabled = true;
+                    if (sw != null)
+                    {
+                        EnsurePhysicsPausedMember();
+                        try
+                        {
+                            if (_physPausedField != null) _physPausedField.SetValue(sw, false);
+                            else if (_physPausedProp != null) _physPausedProp.SetValue(sw, false, null);
+                        }
+                        catch { }
+                        if (sw is Behaviour swBeh) swBeh.enabled = true;
+                    }
                 }
 
                 SnapDetachedAnchorIfStretched(boat, body);
@@ -1040,6 +1131,7 @@ namespace SailwindCoop.Sync
                 RestoreClientBoat(cb);
             _clientBoats.Clear();
             _hostBoats.Clear();
+            _hullInBodyByBoat.Clear();
             _warnedUnknown.Clear();
             IgnoredImpacts = IgnoredOverflows = 0;
             _firstBoatNetId = 0;

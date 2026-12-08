@@ -176,7 +176,11 @@ namespace SailwindCoop.Runtime
 
         private static bool PrimaryVerticalPrefix(ref float __result)
         {
-            if (!GameMenuPause.HoldsMovement) return true;
+            try
+            {
+                if (!GameMenuPause.HoldsMovement) return true;
+            }
+            catch { return true; }
             __result = 0f;
             return false;
         }
@@ -343,6 +347,17 @@ namespace SailwindCoop.Runtime
                 if (_coop.ClientJoined || (GameState.playing && !_coop.LeavingWorld && !_coop.SavingBeforeJoin &&
                                            !_coop.HasPendingWorldJoin && !_window.JoinConfirmationAccepted))
                     _reopenTitle = false;
+                // Main menu relies on GameState.inCursorMenu and MouseLook.cursorEnabled for 3D UI clicks,
+                // except while StartMenu animations or New Game camera transitions are active.
+                if (!GameState.playing && !GameState.currentlyLoading && !GameState.changingStartRegion &&
+                    GameState.newGameRegion == PortRegion.none &&
+                    !IsMenuAnimating(_menu) && !_coop.ModalOverlayOpen &&
+                    (_settings == null || !_settings.Open) &&
+                    (!GameState.inCursorMenu || Cursor.lockState != CursorLockMode.None || !Cursor.visible || MouseLook.MouseLookIsEnabled()))
+                {
+                    MouseLook.ToggleMouseLookAndCursor(newState: false);
+                    MouseLook.ToggleMouseLook(newState: false);
+                }
                 // Not in the frame the title scene came: StartMenu.Start has to measure its logo first.
                 if (_reopenTitle && _place == Place.Closed && (_settings == null || !_settings.Open) &&
                     !GameState.playing && !GameState.currentlyLoading && Time.unscaledTime >= _boundAt + 1f)

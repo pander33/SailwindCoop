@@ -2138,6 +2138,32 @@ internal static class Program
             });
             Test("BoatDamageSync drives kinematic client bilge water visuals while ControlsSync keeps all HingeJoint nodes",
                 VerifyBilgeWaterVisualSyncWiring);
+            Test("LocalInstanceSlot allocates unique persistent slots across concurrent local copies", () => {
+                string slotDir = Path.Combine(dir, "instance-slots");
+                using (var lease0 = LocalInstanceSlot.AcquireInDirectory(slotDir))
+                {
+                    Assert(lease0.Slot == 0, "expected first lease to acquire slot 0, got " + lease0.Slot);
+                    using (var lease1 = LocalInstanceSlot.AcquireInDirectory(slotDir))
+                    {
+                        Assert(lease1.Slot == 1, "expected concurrent lease to acquire slot 1, got " + lease1.Slot);
+                    }
+                }
+                using (var reclaimed = LocalInstanceSlot.AcquireInDirectory(slotDir))
+                {
+                    Assert(reclaimed.Slot == 0, "expected disposed slot 0 to be reclaimed, got " + reclaimed.Slot);
+                }
+                Assert(LocalInstanceSlot.FormatSlotFileName("coop_identity.key", 0) == "coop_identity.key", "slot 0 file name changed");
+                Assert(LocalInstanceSlot.FormatSlotFileName("coop_identity.key", 1) == "coop_identity.1.key", "slot 1 identity suffix mismatch");
+                Assert(LocalInstanceSlot.FormatSlotFileName("coop_profile.dat", 2) == "coop_profile.2.dat", "slot 2 profile suffix mismatch");
+                Assert(LocalInstanceSlot.FormatSlotFileName("slot6.save", 0) == "slot6.save", "slot 0 dedicated world save name changed");
+                Assert(LocalInstanceSlot.FormatSlotFileName("slot6.save", 1) == "slot6.1.save", "slot 1 dedicated world save suffix mismatch");
+                Assert(LocalInstanceSlot.FormatSlotFileName("player-identity.txt", 1) == "player-identity.1.txt", "slot 1 player-identity suffix mismatch");
+                string rooted = Path.Combine(dir, "saves", "slot6.save");
+                Assert(LocalInstanceSlot.FormatSlotFileName(rooted, 0) == rooted, "slot 0 rooted path changed");
+                Assert(LocalInstanceSlot.FormatSlotFileName(rooted, 1) == Path.Combine(dir, "saves", "slot6.1.save"), "slot 1 rooted path lost directory prefix");
+            });
+            Test("Compiled SailwindCoop.dll wires cursor, body pose, 5-slot mission journal, and LocalInstanceSlot fixes",
+                VerifyDedicatedBugfixWiring);
             FastReconnectTests.Run(Test);
         }
         finally { Directory.Delete(dir, true); }
@@ -3177,7 +3203,7 @@ internal static class Program
             Type scType = container.GetType();
             Assert(scType.GetField("portDemands").GetValue(container) != null, "portDemands must not be null for SaveLoadManager.LoadGame");
             var savedMissions = (Array)scType.GetField("savedMissions").GetValue(container);
-            Assert(savedMissions != null && savedMissions.Length >= 10, "savedMissions must not be null and >= 10");
+            Assert(savedMissions != null && savedMissions.Length == 5, "savedMissions must be length 5 to match MissionListUI.missionButtons");
             var loggedMissions = (Array)scType.GetField("loggedMissions").GetValue(container);
             Assert(loggedMissions != null && loggedMissions.Length == 10, "loggedMissions must be length 10");
             for (int li = 0; li < loggedMissions.Length; li++)
@@ -3403,6 +3429,50 @@ internal static class Program
                     }
                     Assert(rotatedPlayerOk, "Boat-local player SupportPos was not rotated by VesselRecord.Rot");
                     Assert(unownedClearedOk, "Unowned template boat (sceneIndex=20) should have extraSetting=false");
+                    Assert(((Array)scType.GetField("savedMissions").GetValue(synthRich)).Length == 5,
+                        "EnsureLoadSafeFields must normalize legacy >5 savedMissions array down to 5");
+
+                    // Iteration 1 Regression: cached hull-in-body offset + rotation applied via ResolveVesselSpawnPose
+                    Type boatSyncType = asm.GetType("SailwindCoop.Sync.BoatSync", throwOnError: true);
+                    FieldInfo hullCacheField = boatSyncType.GetField("_hullInBodyByBoat", BindingFlags.NonPublic | BindingFlags.Static);
+                    Assert(hullCacheField != null, "BoatSync._hullInBodyByBoat missing");
+                    var hullDict = (System.Collections.IDictionary)hullCacheField.GetValue(null);
+                    hullDict.Clear();
+                    try
+                    {
+                        Type hullPoseType = boatSyncType.GetNestedType("HullInBodyPose", BindingFlags.NonPublic);
+                        object hullEntry = Activator.CreateInstance(hullPoseType);
+                        hullPoseType.GetField("Offset").SetValue(hullEntry, Activator.CreateInstance(vec3Type, 10f, 0f, 0f));
+                        hullPoseType.GetField("Rotation").SetValue(hullEntry, rotY90);
+                        ushort dtoBoatIdx = (ushort)dtoBoat.GetType().GetField("BoatIndex").GetValue(dtoBoat);
+                        hullDict[dtoBoatIdx] = hullEntry;
+
+                        object synthHull = synthContainerMethod.Invoke(null, new object[] { richBytes, expDto });
+                        var hullObjs = (System.Collections.IList)scType.GetField("savedObjects").GetValue(synthHull);
+                        bool hullOffsetApplied = false;
+                        foreach (object obj in hullObjs)
+                        {
+                            if ((int)sodType.GetField("sceneIndex").GetValue(obj) == 0)
+                            {
+                                object p = sodType.GetField("position").GetValue(obj);
+                                Type sVec3 = p.GetType();
+                                float px = (float)sVec3.GetField("x").GetValue(p);
+                                float py = (float)sVec3.GetField("y").GetValue(p);
+                                float pz = (float)sVec3.GetField("z").GetValue(p);
+                                // dtoBoat is rotated +90Y at (43000, 1, -10).
+                                // hullOffset=(10,0,0), hullRot=+90Y, hullLocal=(2,1,0)
+                                // => bodyLocal = (10,0,0) + rotY90*(2,1,0) = (10, 1, -2)
+                                // => world = (43000,1,-10) + rotY90*(10, 1, -2) = (42998, 2, -20)
+                                hullOffsetApplied = Math.Abs(px - 42998f) < 0.05f && Math.Abs(py - 2f) < 0.05f && Math.Abs(pz - (-20f)) < 0.05f;
+                                break;
+                            }
+                        }
+                        Assert(hullOffsetApplied, "ClientBootstrapSynthesizer must convert hull-local spawn via cached HullInBodyPose");
+                    }
+                    finally
+                    {
+                        hullDict.Clear();
+                    }
 
                     var synthPrefs = (System.Collections.IList)scType.GetField("savedPrefabs").GetValue(synthRich);
                     bool foundCrate = false, foundCarrier = false, foundHouse = false;
@@ -3537,6 +3607,125 @@ internal static class Program
                 (i.Operand is MemberReference mr && (mr.DeclaringType?.FullName == "BoatDamageWater" ||
                     (mr is GenericInstanceMethod gim && gim.GenericArguments.Any(a => a.FullName == "BoatDamageWater")))));
             Assert(!mentionsWater, "ControlsSync.RefreshNodes must leave BoatDamageWater HingeJoints in _nodes");
+        }
+    }
+
+    private static void VerifyDedicatedBugfixWiring()
+    {
+        string pluginPath = ItemReliabilityTests.PluginPath();
+        string repoDir = FindRepoRoot();
+        string isoRoot = ResolveGameRootDir(repoDir);
+        var resolver = new DefaultAssemblyResolver();
+        resolver.AddSearchDirectory(Path.GetDirectoryName(pluginPath));
+        resolver.AddSearchDirectory(Path.Combine(isoRoot, "Sailwind_Data", "Managed"));
+        resolver.AddSearchDirectory(Path.Combine(isoRoot, "BepInEx", "core"));
+
+        using (var plugin = AssemblyDefinition.ReadAssembly(pluginPath, new ReaderParameters { AssemblyResolver = resolver }))
+        {
+            var synth = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ClientBootstrapSynthesizer");
+            Assert(synth.Methods.Any(m => m.Name == "TryConvertHullLocalToBodyLocal"),
+                "ClientBootstrapSynthesizer must define TryConvertHullLocalToBodyLocal");
+            Assert(synth.Methods.Any(m => m.Name == "CommitStagedLoadFile"),
+                "ClientBootstrapSynthesizer must define CommitStagedLoadFile for deferred slot commit");
+            var coopSession = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
+            Assert(coopSession.NestedTypes.SelectMany(nt => nt.Methods).Concat(coopSession.Methods)
+                .Any(m => m.Body != null && m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "CommitStagedLoadFile")),
+                "CoopBehaviour must commit dedicated staged slot only after world load succeeds");
+            var applyBootstrap = synth.Methods.Single(m => m.Name == "ApplyBootstrapObjectsAndPlayer");
+            Assert(applyBootstrap.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ResolveVesselSpawnPose"),
+                "ClientBootstrapSynthesizer.ApplyBootstrapObjectsAndPlayer must wire ResolveVesselSpawnPose");
+            foreach (string mName in new[] { "ResetPersonalState", "EnsureLoadSafeFields" })
+            {
+                var method = synth.Methods.Single(m => m.Name == mName);
+                var instrs = method.Body.Instructions;
+                bool allocatedFive = false;
+                for (int i = 1; i < instrs.Count; i++)
+                {
+                    if (instrs[i].OpCode == Mono.Cecil.Cil.OpCodes.Newarr &&
+                        instrs[i].Operand is TypeReference tr && tr.Name == "SaveMissionData")
+                    {
+                        var prev = instrs[i - 1];
+                        Assert(prev.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_5,
+                            mName + " must allocate SaveMissionData[5], found " + prev.OpCode);
+                        allocatedFive = true;
+                    }
+                }
+                Assert(allocatedFive, mName + " did not allocate SaveMissionData[5]");
+            }
+
+            var missionSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.MissionSync");
+            var applyJournal = missionSync.Methods.Single(m => m.Name == "ApplyJournal");
+            Assert(applyJournal.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RefreshOpenPersonalJournal"),
+                "MissionSync.ApplyJournal must invoke RefreshOpenPersonalJournal");
+
+            var missionPatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.MissionPatches");
+            foreach (string hook in new[]
+            {
+                "PreEnablePortMissionUI", "PostDisablePortMissionUI", "PostSetMenuActive",
+                "PostSwitchMode", "PreExtraMenuActivate", "PostLoadGameNormalizeMissions",
+                "SyncPersonalMissionButtons", "NormalizePlayerMissionArray"
+            })
+                Assert(missionPatches.Methods.Any(m => m.Name == hook), "MissionPatches missing " + hook);
+            var refreshJournal = missionPatches.Methods.Single(m => m.Name == "RefreshOpenPersonalJournal");
+            Assert(!refreshJournal.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "DisplayMissions"),
+                "RefreshOpenPersonalJournal must update buttons quietly in-place without calling DisplayMissions");
+
+            var gameMenuUi = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.GameMenuUI");
+            var gameMenuTick = gameMenuUi.Methods.Single(m => m.Name == "Tick");
+            Assert(gameMenuTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsMenuAnimating"),
+                "GameMenuUI.Tick must check IsMenuAnimating before self-healing title cursor");
+            Assert(gameMenuTick.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "changingStartRegion"),
+                "GameMenuUI.Tick must respect GameState.changingStartRegion");
+
+            var savePatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SavePatches");
+            var worldReadPath = savePatches.Methods.Single(m => m.Name == "WorldReadPath");
+            Assert(worldReadPath.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "GetDedicatedStagedLoadPath"),
+                "SavePatches.WorldReadPath must check GetDedicatedStagedLoadPath for per-instance dedicated staging");
+
+            var embCtrl = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.EmbeddedHostController");
+            var ownerId = embCtrl.Methods.Single(m => m.Name == "LoadOrCreateOwnerIdentity");
+            Assert(ownerId.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "FormatSlotFileName"),
+                "EmbeddedHostController.LoadOrCreateOwnerIdentity must isolate coop_identity.key via LocalInstanceSlot.FormatSlotFileName");
+
+            var coopId = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.CoopIdentity");
+            var idLoad = coopId.Methods.Single(m => m.Name == "Load");
+            Assert(idLoad.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "FormatSlotFileName"),
+                "CoopIdentity.Load must isolate player-identity.txt via LocalInstanceSlot.FormatSlotFileName");
+
+            var coopMenu = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.CoopMenuUI");
+            var worldLeft = coopMenu.Methods.Single(m => m.Name == "WorldLeft");
+            bool setPrevInCursorMenu = false;
+            var wlInstrs = worldLeft.Body.Instructions;
+            for (int i = 1; i < wlInstrs.Count; i++)
+            {
+                if (wlInstrs[i].OpCode == Mono.Cecil.Cil.OpCodes.Stfld &&
+                    wlInstrs[i].Operand is FieldReference fr && fr.Name == "_previousInCursorMenu")
+                {
+                    Assert(wlInstrs[i - 1].OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_1,
+                        "CoopMenuUI.WorldLeft must restore _previousInCursorMenu = true");
+                    setPrevInCursorMenu = true;
+                }
+            }
+            Assert(setPrevInCursorMenu, "CoopMenuUI.WorldLeft must write _previousInCursorMenu");
+
+            var boatSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BoatSync");
+            var resolveBody = boatSync.Methods.Single(m => m.Name == "ResolveSaveableBody");
+            Assert(!resolveBody.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "GetComponentInParent"),
+                "BoatSync.ResolveSaveableBody must walk parents manually so deactivated boat bodies resolve");
+
+            var freezeForHandover = boatSync.Methods.Single(m => m.Name == "FreezeForHandover");
+            Assert(freezeForHandover.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "TryGetSimulatedBodyPose"),
+                "BoatSync.FreezeForHandover must call TryGetSimulatedBodyPose");
+
+            var bubble = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BubbleClientController");
+            foreach (string cap in new[] { "CaptureFarBoatState", "CaptureVesselCheckpoint" })
+            {
+                var m = bubble.Methods.Single(x => x.Name == cap);
+                Assert(m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "TryGetSimulatedBodyPose"),
+                    "BubbleClientController." + cap + " must call TryGetSimulatedBodyPose");
+                Assert(!m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "TryGetSimulatedPose"),
+                    "BubbleClientController." + cap + " must not call TryGetSimulatedPose");
+            }
         }
     }
 

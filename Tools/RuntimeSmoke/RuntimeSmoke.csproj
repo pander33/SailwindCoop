@@ -91,6 +91,7 @@
     <Compile Include="..\..\Runtime\Session\FastReconnectPolicy.cs" Link="FastReconnectPolicy.cs" />
     <Compile Include="..\..\Runtime\Session\ConnectionHints.cs" Link="ConnectionHints.cs" />
     <Compile Include="..\..\Runtime\Session\UpdateVersionCheck.cs" Link="UpdateVersionCheck.cs" />
+    <Compile Include="..\..\Runtime\Session\LocalInstanceSlot.cs" Link="LocalInstanceSlot.cs" />
     <Compile Include="..\..\Runtime\UI\CoopKeybindLogic.cs" Link="CoopKeybindLogic.cs" />
     <Compile Include="..\..\Avatar\NpcAppearance.cs" Link="Avatar\NpcAppearance.cs" />
     <Compile Include="..\..\Avatar\AvatarOutfitStore.cs" Link="Avatar\AvatarOutfitStore.cs" />

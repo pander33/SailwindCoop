@@ -499,9 +499,13 @@ namespace SailwindCoop.Runtime
         {
             if (_identity != null) return;
             string baseDir = !string.IsNullOrWhiteSpace(Paths.ConfigPath) ? Paths.ConfigPath : Path.GetTempPath();
-            string path = Path.Combine(baseDir, "SailwindCoop", "coop_identity.key");
+            int slot = LocalInstanceSlot.CurrentSlot;
+            string fileName = LocalInstanceSlot.FormatSlotFileName("coop_identity.key", slot);
+            string path = Path.Combine(baseDir, "SailwindCoop", fileName);
             _identity = IdentityCrypto.LoadOrCreateKeyFile(path);
             PlayerId = _identity.PlayerId;
+            if (slot > 0)
+                Plugin.Logger.LogInfo("[DedicatedClient] Multi-instance slot " + slot + ": using identity " + fileName);
         }
 
         void INetEventListener.OnPeerConnected(NetPeer peer)

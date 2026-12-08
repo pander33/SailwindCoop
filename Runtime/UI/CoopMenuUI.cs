@@ -1619,7 +1619,7 @@ namespace SailwindCoop.Runtime
             _previousCursorVisible = true;
             _previousLockState = CursorLockMode.None;
             _previousMouseLookEnabled = false;
-            _previousInCursorMenu = false;
+            _previousInCursorMenu = true;
         }
 
         private void ApplyCursorState()
@@ -1628,7 +1628,7 @@ namespace SailwindCoop.Runtime
             {
                 if (!_cursorCaptured)
                 {
-                    _openedInWorld = GameState.playing && !GameState.currentlyLoading;
+                    _openedInWorld = GameState.playing && !GameState.currentlyLoading && !GameState.justStarted;
                     _openedOverWorldMenu = _coop.GameMenu?.WorldMenuOpen == true;
                     _previousCursorVisible = Cursor.visible;
                     _previousLockState = Cursor.lockState;
@@ -1660,7 +1660,13 @@ namespace SailwindCoop.Runtime
                     (_previousInCursorMenu || (!_previousMouseLookEnabled && (_previousCursorVisible || _previousLockState == CursorLockMode.None)));
                 bool restoreGameplayInput = GameState.playing && !GameState.currentlyLoading &&
                     !(PageOpen != null && PageOpen()) && !hadInWorldCursor;
-                if (restoreGameplayInput)
+                if (!GameState.playing && !GameState.currentlyLoading &&
+                    !GameState.changingStartRegion && GameState.newGameRegion == PortRegion.none)
+                {
+                    MouseLook.ToggleMouseLookAndCursor(newState: false);
+                    MouseLook.ToggleMouseLook(newState: false);
+                }
+                else if (restoreGameplayInput)
                 {
                     MouseLook.ToggleMouseLookAndCursor(newState: true);
                     MouseLook.ToggleMouseLook(newState: true);

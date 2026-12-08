@@ -175,8 +175,30 @@ else {
         [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $archivePath)
     }
 
+    $shaLower = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $checksumLine = "$shaLower  $archiveName`n"
+    [System.IO.File]::WriteAllText("$archivePath.sha256", $checksumLine, [System.Text.UTF8Encoding]::new($false))
+
+    $sumsPath = Join-Path $outDir 'SHA256SUMS'
+    $sumsLines = New-Object 'System.Collections.Generic.SortedDictionary[string,string]' ([System.StringComparer]::Ordinal)
+    if (Test-Path -LiteralPath $sumsPath) {
+        foreach ($line in [System.IO.File]::ReadAllLines($sumsPath)) {
+            if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+                $entryFile = $Matches[2].Trim()
+                if ($entryFile.StartsWith("SailwindCoop-Server-$resolvedVersion-", [System.StringComparison]::OrdinalIgnoreCase) -and
+                    (Test-Path -LiteralPath (Join-Path $outDir $entryFile))) {
+                    $sumsLines[$entryFile] = $Matches[1].ToLowerInvariant()
+                }
+            }
+        }
+    }
+    $sumsLines[$archiveName] = $shaLower
+    $sumsText = ($sumsLines.GetEnumerator() | ForEach-Object { "$($_.Value)  $($_.Key)" }) -join "`n"
+    if ($sumsText.Length -gt 0) { $sumsText += "`n" }
+    [System.IO.File]::WriteAllText($sumsPath, $sumsText, [System.Text.UTF8Encoding]::new($false))
+
     $sizeMb = [math]::Round((Get-Item -LiteralPath $archivePath).Length / 1MB, 1)
-    Write-Host ("   " + $archivePath + "  " + $sizeMb + " MB")
+    Write-Host ("   " + $archivePath + "  " + $sizeMb + " MB  sha256:" + $shaLower.Substring(0, 12))
 }
 
 Get-ChildItem -LiteralPath $stageDir -Recurse -File | ForEach-Object {

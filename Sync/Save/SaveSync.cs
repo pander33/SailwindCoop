@@ -63,7 +63,9 @@ namespace SailwindCoop.Sync
         }
 
         private static string WorldReadPath() =>
-            CoopBehaviour.Instance?.SaveTransfer.GetStagedLoadPath() ?? CurrentWorldPath();
+            CoopBehaviour.Instance?.GetDedicatedStagedLoadPath()
+            ?? CoopBehaviour.Instance?.SaveTransfer?.GetStagedLoadPath()
+            ?? CurrentWorldPath();
 
         internal static string CurrentWorldPath()
         {
@@ -137,15 +139,20 @@ namespace SailwindCoop.Sync
 
         private static void BindSaveIterator(IEnumerator __result)
         {
-            if (!_requestCargoCheckpoint || __result == null) return;
-            _cargoCheckpointIterator = __result;
-            _cargoCheckpointSlot = SaveSlots.currentSlot;
+            try
+            {
+                if (!_requestCargoCheckpoint || __result == null) return;
+                _cargoCheckpointIterator = __result;
+                _cargoCheckpointSlot = SaveSlots.currentSlot;
+            }
+            catch { }
         }
 
         private static void BeginSaveStep(object __instance, out bool __state)
         {
             __state = _writingCargoCheckpoint;
-            _writingCargoCheckpoint = ReferenceEquals(__instance, _cargoCheckpointIterator);
+            try { _writingCargoCheckpoint = ReferenceEquals(__instance, _cargoCheckpointIterator); }
+            catch { _writingCargoCheckpoint = false; }
         }
 
         private static IEnumerable<CodeInstruction> StageWorldSave(IEnumerable<CodeInstruction> instructions)

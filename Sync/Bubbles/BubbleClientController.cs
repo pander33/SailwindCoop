@@ -306,11 +306,12 @@ namespace SailwindCoop.Sync
 
         internal static FarBoatStateMsg CaptureFarBoatState(ushort boatIndex, Transform boat, BoatSync boatSync, long serverTick)
         {
-            Vector3 realPos = CoordSpace.LocalToReal(boat.position);
-            Quaternion rot = boat.rotation;
+            Transform body = BoatSync.ResolveSaveableBody(boat);
+            Vector3 realPos = CoordSpace.LocalToReal(body != null ? body.position : boat.position);
+            Quaternion rot = body != null ? body.rotation : boat.rotation;
             Vector3 linVel = Vector3.zero;
             if (boatSync != null)
-                boatSync.TryGetSimulatedPose(boatIndex, out realPos, out rot, out linVel, out _);
+                boatSync.TryGetSimulatedBodyPose(boatIndex, out realPos, out rot, out linVel, out _);
 
             byte[] sailCompact = Array.Empty<byte>();
             RopeController[] ropes = boat.GetComponentsInChildren<RopeController>(true);
@@ -380,12 +381,13 @@ namespace SailwindCoop.Sync
 
         internal static VesselCheckpointDto CaptureVesselCheckpoint(ushort boatIndex, Transform boat, BoatSync boatSync, Guid vesselId = default)
         {
-            Vector3 realPos = CoordSpace.LocalToReal(boat.position);
-            Quaternion rot = boat.rotation;
+            Transform body = BoatSync.ResolveSaveableBody(boat);
+            Vector3 realPos = CoordSpace.LocalToReal(body != null ? body.position : boat.position);
+            Quaternion rot = body != null ? body.rotation : boat.rotation;
             Vector3 linVel = Vector3.zero;
             Vector3 angVel = Vector3.zero;
             if (boatSync != null)
-                boatSync.TryGetSimulatedPose(boatIndex, out realPos, out rot, out linVel, out angVel);
+                boatSync.TryGetSimulatedBodyPose(boatIndex, out realPos, out rot, out linVel, out angVel);
 
             CaptureBoatSubsystems(
                 boat,
