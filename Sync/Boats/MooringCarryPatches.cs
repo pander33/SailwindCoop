@@ -19,6 +19,8 @@ namespace SailwindCoop.Sync
                 prefix: Callback(nameof(PrePickup)), postfix: Callback(nameof(PostPickup))));
             hooks.Install(typeof(GoPointer), "DropItem", Type.EmptyTypes, m => harmony.Patch(m, prefix: Callback(nameof(PreDrop)), postfix: Callback(nameof(PostDrop))));
             hooks.Install(typeof(PickupableBoatMooringRope), "ThrowRopeTo", new[] { typeof(GPButtonDockMooring) }, m => harmony.Patch(m, postfix: Callback(nameof(PostThrow))));
+            hooks.Install(typeof(GPButtonDockMooring), "OnItemClick", new[] { typeof(PickupableItem) }, m => harmony.Patch(m, prefix: Callback(nameof(PreDockItemClick))));
+            hooks.Install(typeof(MooringRopeLengthAdjuster), "OnAltActivate", new[] { typeof(GoPointer) }, m => harmony.Patch(m, prefix: Callback(nameof(PreAdjusterAltActivate))));
             hooks.Install(typeof(PickupableBoatMooringRope), "OnTriggerEnter", new[] { typeof(UnityEngine.Collider) }, m => harmony.Patch(m, prefix: Callback(nameof(PreTrigger))));
             // Auto-moor on drop arrived with the 0.41 hull-color component.
             if (typeof(PickupableBoatMooringRope).Assembly.GetType("BoatCustomColors") != null)
@@ -40,6 +42,18 @@ namespace SailwindCoop.Sync
         {
             if ((item is PickupableBoatMooringRope || item is MooringRopeLengthAdjuster) && !InteractionContext.Suppressed)
                 return DedicatedBoatAccess.CanUsePickup(item);
+            return true;
+        }
+        private static bool PreDockItemClick(GPButtonDockMooring __instance, PickupableItem item)
+        {
+            if (!InteractionContext.Suppressed)
+                return DedicatedBoatAccess.CanUseDockMooring(__instance, item);
+            return true;
+        }
+        private static bool PreAdjusterAltActivate(MooringRopeLengthAdjuster __instance)
+        {
+            if (!InteractionContext.Suppressed && __instance != null)
+                return DedicatedBoatAccess.CanUsePickup(__instance);
             return true;
         }
         private static void PostPickup(PickupableItem item)
@@ -64,7 +78,8 @@ namespace SailwindCoop.Sync
                     ItemComponents.Read<bool>(__instance, "throwing")) return true;
 
                 // The game also drops a held end from ExtraUpdate when its length limit is exceeded.
-                if (!remote && !InteractionContext.HasInput && __instance.held?.GetHeldItem() != __instance) return true;
+                if (!remote && !InteractionContext.HasInput &&
+                    (__instance.held == null || __instance.held.GetHeldItem() != __instance)) return true;
                 var initialPosition = ItemComponents.Read<Vector3>(__instance, "initialPos");
                 GPButtonDockMooring dock = null;
                 if (!remote) dock = FindDropBollard(__instance, initialPosition);

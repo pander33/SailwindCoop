@@ -300,12 +300,16 @@ namespace SailwindCoop.Sync
             if (anyAlreadyMoored) return true;
 
             int attached = 0;
-            if (bm.mooringFront != null && bm.mooringFront.gameObject.activeInHierarchy)
+            if (bm.mooringFront != null &&
+                bm.mooringFront.gameObject.activeInHierarchy &&
+                (bm.mooringFront.transform.position - boat.position).sqrMagnitude <= 35f * 35f)
             {
                 GPButtonDockMooring frontDock = bm.mooringFront.GetComponent<GPButtonDockMooring>();
                 if (frontDock != null && TryMoorClosestFreeRope(bm.ropes, frontDock)) attached++;
             }
-            if (bm.mooringBack != null && bm.mooringBack.gameObject.activeInHierarchy)
+            if (bm.mooringBack != null &&
+                bm.mooringBack.gameObject.activeInHierarchy &&
+                (bm.mooringBack.transform.position - boat.position).sqrMagnitude <= 35f * 35f)
             {
                 GPButtonDockMooring backDock = bm.mooringBack.GetComponent<GPButtonDockMooring>();
                 if (backDock != null && TryMoorClosestFreeRope(bm.ropes, backDock)) attached++;
@@ -431,14 +435,24 @@ namespace SailwindCoop.Sync
 
         private void ReleaseMooringKinematicHold()
         {
-            _kinematicHoldDeadline = 0f;
             if (!_heldKinematicForMooring) return;
-            _heldKinematicForMooring = false;
-            if (_boundBoat == null || !SessionGateway.SimulatesBoat(_net, _boatId)) return;
+            if (_boundBoat == null || !SessionGateway.SimulatesBoat(_net, _boatId))
+            {
+                _kinematicHoldDeadline = 0f;
+                _heldKinematicForMooring = false;
+                return;
+            }
             Rigidbody rb = BoatSync.FindBody(_boundBoat);
-            if (rb == null) return;
+            if (rb == null)
+            {
+                _kinematicHoldDeadline = 0f;
+                _heldKinematicForMooring = false;
+                return;
+            }
             BoatLocalItems localItems = rb.GetComponent<BoatLocalItems>();
             if (localItems != null && !localItems.SafeToEnableBoatPhysics()) return;
+            _kinematicHoldDeadline = 0f;
+            _heldKinematicForMooring = false;
             rb.isKinematic = false;
         }
 

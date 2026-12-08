@@ -151,6 +151,12 @@ namespace SailwindCoop.Sync
                 }
             }
 
+            if (source.playerCurrency != null)
+                Array.Copy(source.playerCurrency, db.ImportedPlayerCurrency, Math.Min(db.ImportedPlayerCurrency.Length, source.playerCurrency.Length));
+            if (source.playerReputation != null)
+                Array.Copy(source.playerReputation, db.ImportedPlayerReputation, Math.Min(db.ImportedPlayerReputation.Length, source.playerReputation.Length));
+            db.ImportedCurrencyClaimed = ownerPlayerId != Guid.Empty;
+
             PlayerRecord ownerRecord = null;
             if (ownerPlayerId != Guid.Empty)
             {
@@ -171,6 +177,20 @@ namespace SailwindCoop.Sync
                 {
                     ownerRecord.SupportPos = db.DefaultSpawnPos;
                     ownerRecord.SupportRot = db.DefaultSpawnRot;
+                }
+                ownerRecord.HasCompletedInitialSpawn = true;
+                if (db.Crews.TryGetValue(ownerRecord.CrewId, out CrewRecord ownerCrew))
+                {
+                    ownerCrew.UseSharedTreasury = false;
+                    ownerCrew.StarterGrantClaimed = true;
+                    foreach (var v in db.Vessels.Values)
+                    {
+                        v.OwnerCrewId = ownerCrew.CrewId;
+                        if (v.OriginalOwnerPlayerId == Guid.Empty)
+                            v.OriginalOwnerPlayerId = ownerPlayerId;
+                        if (!ownerCrew.OwnedVesselIds.Contains(v.VesselId))
+                            ownerCrew.OwnedVesselIds.Add(v.VesselId);
+                    }
                 }
             }
             db.PersistSpawnSidecar();
@@ -294,7 +314,7 @@ namespace SailwindCoop.Sync
 
             byte[] bootstrapRaw = db.BuildJoinBootstrapRaw(player, db.ServerTick, fullWorldExport: true);
             JoinBootstrapData bootstrap = JoinBootstrapCodec.Decode(bootstrapRaw);
-            return ClientBootstrapSynthesizer.SynthesizeSaveBytes(templateBytes, bootstrap);
+            return ClientBootstrapSynthesizer.SynthesizeSaveBytesForExport(templateBytes, bootstrap);
         }
 
         private static string ResolveTargetSavePath(string targetSavePath)

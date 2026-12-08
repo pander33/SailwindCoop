@@ -1243,6 +1243,12 @@ namespace SailwindCoop.Sync
         {
             var good = item != null ? item.GetComponent<Good>() : null;
             if (good == null) return -1;
+            if (MissionSync.Instance != null)
+            {
+                int iid = InstanceIdOf(item);
+                if (iid > 0 && MissionSync.Instance.TryGetCrossCrewCargoSlot(iid, out int ccSlot))
+                    return ccSlot;
+            }
             int index = good.GetMissionIndex();
             if (index < 0 || MissionNamesProduct(item, index)) return index;
             // A Good made without IslandMarket.SpawnGood (a mod's purchase, for one) keeps the prefab's
@@ -1273,6 +1279,22 @@ namespace SailwindCoop.Sync
             try
             {
                 _pendingMissionGoods.Remove(instanceId);
+                if (SessionGateway.IsDedicatedPlaying &&
+                    MissionSync.Instance != null &&
+                    !MissionSync.Instance.IsLeaderInSameCrew())
+                {
+                    if (missionIndex < 0)
+                    {
+                        int localSlot = good.GetMissionIndex();
+                        if (localSlot >= 0 && good.GetAssignedMission() != null && MissionNamesProduct(item, localSlot))
+                            return;
+                    }
+                    else if (!MissionSync.Instance.ShouldAdoptForeignLeaderCargo(instanceId, PrefabIndexOf(item), missionIndex, good))
+                    {
+                        good.RegisterAsMissionless();
+                        return;
+                    }
+                }
                 if (missionIndex < 0) { good.RegisterAsMissionless(); return; }
                 var missions = PlayerMissions.missions;
                 var mission = missions != null && missionIndex < missions.Length ? missions[missionIndex] : null;

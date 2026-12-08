@@ -402,6 +402,18 @@ namespace SailwindCoop.WorldServer
                 };
             }
 
+            if (parsed.PlayerCurrency != null)
+            {
+                int copyLen = Math.Min(db.ImportedPlayerCurrency.Length, parsed.PlayerCurrency.Length);
+                Array.Copy(parsed.PlayerCurrency, db.ImportedPlayerCurrency, copyLen);
+            }
+            if (parsed.PlayerReputation != null)
+            {
+                int copyLen = Math.Min(db.ImportedPlayerReputation.Length, parsed.PlayerReputation.Length);
+                Array.Copy(parsed.PlayerReputation, db.ImportedPlayerReputation, copyLen);
+            }
+            db.ImportedCurrencyClaimed = false;
+
             db.PersistSpawnSidecar();
             return true;
         }

@@ -165,6 +165,24 @@ namespace SailwindCoop.WorldServer
 
         public IReadOnlyDictionary<uint, ActiveBubble> CurrentBubbles => _prevBubbles;
 
+        public void ResetPlayerBubbleAffinity(uint playerNetId)
+        {
+            if (playerNetId == 0u) return;
+            ulong playerKey = 0x1000000000000000UL | playerNetId;
+            _prevNodeBubble.Remove(playerKey);
+            if (_splitTimersMs.Count > 0)
+            {
+                var toRemove = new List<PairKey>();
+                foreach (var pk in _splitTimersMs.Keys)
+                {
+                    if (pk.A == playerKey || pk.B == playerKey)
+                        toRemove.Add(pk);
+                }
+                for (int i = 0; i < toRemove.Count; i++)
+                    _splitTimersMs.Remove(toRemove[i]);
+            }
+        }
+
         public static float ComputeMergeRadius(Vector3 posA, Vector3 velA, Vector3 posB, Vector3 velB)
         {
             Vector3 diff = posB - posA;

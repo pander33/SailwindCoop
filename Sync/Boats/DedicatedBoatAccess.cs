@@ -26,12 +26,39 @@ namespace SailwindCoop.Sync
             }
             if (boatIdx == BoatLocator.NoBoat)
             {
-                SaveableObject so = target.GetComponentInParent<SaveableObject>();
-                if (so != null && so.sceneIndex > 0)
-                    boatIdx = (ushort)so.sceneIndex;
+                for (Transform t = target; t != null; t = t.parent)
+                {
+                    SaveableObject so = t.GetComponent<SaveableObject>();
+                    if (so == null || so.sceneIndex <= 0) continue;
+                    if (so.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
+                    {
+                        int offset = so.sceneIndex - DynamicBoatCloneManager.FirstClonedSceneIndex;
+                        int baseIdx = DynamicBoatCloneManager.FirstClonedSceneIndex +
+                                      (offset / DynamicBoatCloneManager.ClonedSceneStride) * DynamicBoatCloneManager.ClonedSceneStride;
+                        boatIdx = (ushort)baseIdx;
+                        break;
+                    }
+                    if (so.customization != null)
+                    {
+                        boatIdx = (ushort)so.sceneIndex;
+                        break;
+                    }
+                }
             }
             if (boatIdx == BoatLocator.NoBoat || boatIdx == 0) return true;
             return CanUseBoatIndex(boatIdx, notify);
+        }
+
+        public static bool CanUseDockMooring(GPButtonDockMooring dock, PickupableItem item = null, bool notify = true)
+        {
+            if (item != null && !CanUsePickup(item, notify))
+                return false;
+            if (dock == null) return true;
+            if (!CanUseBoat(dock.transform, notify))
+                return false;
+            if (dock.spring != null && dock.spring.connectedBody != null)
+                return CanUseBoat(dock.spring.connectedBody.transform, notify);
+            return true;
         }
 
         public static bool CanUseBoat(Component target, bool notify = true)

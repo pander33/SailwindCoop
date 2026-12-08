@@ -70,14 +70,12 @@ namespace SailwindCoop.Sync
             {
                 var clicked = ClickedButtonRef != null ? ClickedButtonRef(__instance) : ClickedButton?.GetValue(__instance) as GoPointerButton;
                 var sticky = StickyClickedButtonRef != null ? StickyClickedButtonRef(__instance) : StickyClickedButton?.GetValue(__instance) as GoPointerButton;
-                if ((clicked is GPButtonRopeWinch || clicked is GPButtonSteeringWheel) &&
-                    !DedicatedBoatAccess.CanUseBoat(clicked))
+                if (IsBoatLockedButton(clicked))
                 {
                     ReleaseClick(__instance);
                     return false;
                 }
-                if ((sticky is GPButtonRopeWinch || sticky is GPButtonSteeringWheel) &&
-                    !DedicatedBoatAccess.CanUseBoat(sticky))
+                if (IsBoatLockedButton(sticky))
                 {
                     ReleaseClick(__instance);
                     return false;
@@ -100,6 +98,24 @@ namespace SailwindCoop.Sync
         {
             try { __state.Dispose(); }
             catch (Exception e) { Report(e); }
+        }
+
+        private static bool IsBoatLockedButton(GoPointerButton btn)
+        {
+            if (btn == null || InteractionContext.Suppressed) return false;
+            if (btn is DockPushCol)
+                return !DedicatedBoatAccess.CanUseBoat(GameState.currentBoat);
+            if (btn is GPButtonRopeWinch ||
+                btn is GPButtonSteeringWheel ||
+                btn is BilgePump ||
+                btn is GPButtonBoatPushCol ||
+                btn is GPButtonSailPusher ||
+                btn is MooringRopeLengthAdjuster ||
+                btn is GPButtonTrapdoor)
+            {
+                return !DedicatedBoatAccess.CanUseBoat(btn);
+            }
+            return false;
         }
 
         internal static void ReleaseClick(GoPointer pointer)

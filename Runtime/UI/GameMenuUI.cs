@@ -1258,18 +1258,22 @@ namespace SailwindCoop.Runtime
                     _coop.Dedicated.PendingSpawnOptions != null)
                 {
                     SpawnOptionsMsg spawnOpts = _coop.Dedicated.PendingSpawnOptions;
-                    body = "Choose your starting location\n" +
-                           (spawnOpts.CrewMode == 1 ? "Mode: Single Server Crew" : "Mode: Solo / Dynamic Teams");
                     SpawnOptionDto[] opts = spawnOpts.Options ?? Array.Empty<SpawnOptionDto>();
-                    for (int i = 0; i < opts.Length && rows.Count < Rows; i++)
+                    int maxRows = Rows;
+                    int shown = 0;
+                    for (int i = 0; i < opts.Length && rows.Count < maxRows; i++)
                     {
                         SpawnOptionDto opt = opts[i];
                         if (opt == null) continue;
                         string label = opt.StarterAmount > 0
                             ? opt.Title + " (" + opt.HullName + ", +" + opt.StarterAmount + ")"
-                            : opt.Title + " (" + opt.HullName + ")";
+                            : (string.IsNullOrEmpty(opt.HullName) ? opt.Title : opt.Title + " (" + opt.HullName + ")");
                         rows.Add(new Entry(Clip(label, RowWidth), () => _coop.Dedicated.SelectSpawnOption(opt)));
+                        shown++;
                     }
+                    body = "Choose your starting location\n" +
+                           (spawnOpts.CrewMode == 1 ? "Mode: Single Server Crew" : "Mode: Solo / Dynamic Teams") +
+                           (opts.Length > shown ? "\nShowing first " + shown + "/" + opts.Length + " (use Crew modal for rest)" : "");
                     primary = new Entry("Cancel", () => _window.EndSession("Connection cancelled"),
                                         !_coop.LeavingWorld && !_coop.SavingBeforeJoin && !_coop.FastReconnectFallbackPending && !GameState.currentlyLoading);
                 }
