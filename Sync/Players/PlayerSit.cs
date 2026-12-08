@@ -603,6 +603,7 @@ namespace SailwindCoop.Sync
                 Refs.SetPlayerControl(false);
 
             bool inputFree = coop != null && !GameState.inCursorMenu && !coop.CoopMenuOpen &&
+                             !coop.MenuTypingText &&
                              !Runtime.CoopKeybinds.SuppressGameplayInput &&
                              coop.GameMenu?.WorldMenuOpen != true && !coop.WorldGameplayPaused;
             if (inputFree)
@@ -798,6 +799,7 @@ namespace SailwindCoop.Sync
                    !GameState.currentlyLoading &&
                    !GameState.inCursorMenu &&
                    !coop.CoopMenuOpen &&
+                   !coop.MenuTypingText &&
                    coop.GameMenu?.WorldMenuOpen != true &&
                    !coop.WorldGameplayPaused;
         }

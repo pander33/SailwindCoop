@@ -688,7 +688,8 @@ namespace SailwindCoop.WorldServer
                 WorldId = br.ReadString();
                 ServerTick = br.ReadInt64();
                 GameDay = br.ReadInt32();
-                TimeOfDay = br.ReadSingle();
+                float rawTod = br.ReadSingle();
+                TimeOfDay = ServerChatEngine.NormalizeTimeOfDay(rawTod);
                 LastOperationId = br.ReadUInt64();
                 DomainRevision = br.ReadUInt32();
                 NextItemId = br.ReadUInt32();

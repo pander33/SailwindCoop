@@ -44,6 +44,7 @@ namespace SailwindCoop.Runtime
         public FinancedCargoSync FinancedCargo { get; private set; }
         public OfficeStateSync Offices { get; private set; }
         public DiceSync Dice { get; private set; }
+        public DiegeticChatSync Chat { get; private set; }
         public PlayerKnockdown Knockdown { get; private set; }
         public ItemCatchSync ItemCatch { get; private set; }
         public PlayerActionSoundSync PlayerSounds { get; private set; }
@@ -189,7 +190,7 @@ namespace SailwindCoop.Runtime
         internal bool AvatarConsumedEscapeThisFrame => _avatarEscapeFrame == Time.frameCount;
         public bool AvatarTypingText => _avatarUI != null && _avatarUI.IsTypingText;
         public bool DebugTypingText => Plugin.Cfg != null && Plugin.Cfg.EnableDebugPanel.Value && _debugPanel != null && _debugPanel.IsTypingText;
-        public bool MenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText;
+        public bool MenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText || (Chat != null && Chat.IsComposing);
         internal bool IsDedicatedActive => Dedicated != null && Dedicated.IsActive;
         internal bool IsDedicatedPlaying => Dedicated != null && Dedicated.State == DedicatedClientState.Playing;
         internal bool IsBubbleHosting => EmbeddedHost != null && EmbeddedHost.IsRunning;
@@ -207,6 +208,7 @@ namespace SailwindCoop.Runtime
             GameState.playing &&
             !GameState.currentlyLoading;
         internal bool WorldGameplayPaused => PlayingCoop && (Pause?.Active == true || HostPause?.Frozen == true);
+        internal bool IsMoneyHandOffering => _moneyHand != null && _moneyHand.IsOffering;
 
         public bool OverlayVisible
         {
@@ -293,6 +295,7 @@ namespace SailwindCoop.Runtime
             Net.PlayerGuid = CoopIdentity.Load(System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop")).ToString("N");
             Authority = new CoopSessionContext(() => Net != null && Net.Role == Role.Host);
             Dice = new DiceSync(Net) { AllowStakes = Plugin.Cfg.DiceStakes.Value };
+            Chat = new DiegeticChatSync(Net);
             Knockdown = new PlayerKnockdown(Net) { Enabled = Plugin.Cfg.KnockdownByItems.Value };
             ItemCatch = new ItemCatchSync(Net) { Enabled = Plugin.Cfg.CatchThrownItems.Value };
             PlayerSounds = new PlayerActionSoundSync(Net);
@@ -553,6 +556,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Origin catch-up", () => OriginCatchUp.Apply(_harmony), patchFault);
             PatchHealth.Install("Crest wave inputs", () => CrestWaterSync.Apply(_harmony), patchFault);
             PatchHealth.Install("Game menu", () => GameMenuUI.Apply(_harmony), patchFault);
+            PatchHealth.Install("HeraldChat", () => DiegeticChatPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Escape menu clock", () => GameMenuPause.Apply(_harmony), patchFault, required: true);
             PatchHealth.Install("Pause sun clock", () => EnvironmentSync.PatchSun(_harmony), patchFault);
 
@@ -815,6 +819,7 @@ namespace SailwindCoop.Runtime
             // After the avatars are placed: the belt copies hang at their hips.
             steps.Add(new SyncStep("Belts.Tick", () => Belts.Tick(_dt)));
             steps.Add(new SyncStep("Dice.Tick", () => Dice.Tick()));
+            steps.Add(new SyncStep("Chat.Tick", () => Chat.Tick(_dt)));
             _steps = steps.ToArray();
         }
 
@@ -1074,7 +1079,7 @@ namespace SailwindCoop.Runtime
         /// </summary>
         private bool EmoteWheelAllowed()
         {
-            if (CoopKeybinds.SuppressGameplayInput) return false;
+            if (CoopKeybinds.SuppressGameplayInput || MenuTypingText) return false;
             if (!PlayingCoop || Players == null || GameState.inBed != null) return false;
             if (_menuUI != null && _menuUI.Visible) return false;
             return _emoteWheel.IsOpen || !GameState.inCursorMenu;
@@ -1168,6 +1173,7 @@ namespace SailwindCoop.Runtime
             AvatarCatalog.FlushPending();
             _avatarUI?.Dispose();
             TeardownSession("destroy", saveClientProfile: true);
+            Chat?.Dispose();
             RadioCompat.Shutdown();
             EmbeddedHost?.Dispose();
             Voice?.Dispose();

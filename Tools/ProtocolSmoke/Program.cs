@@ -70,6 +70,7 @@ namespace ProtocolSmoke
             TestSaveSnapshotFastResumeSentinel(failures);
             TestRadioAndPaintingsProtocol(failures);
             TestModApiProtocol(failures);
+            TestDiegeticChatProtocol(failures, ref populated, ref truncated);
             foreach (PlayerSoundKind kind in Enum.GetValues(typeof(PlayerSoundKind)))
                 CheckPopulatedMessage(new PlayerSoundMsg { ActorNetId = 3, Kind = kind, Flags = 1, Param = 42 },
                     failures, ref populated, ref truncated);
@@ -1576,8 +1577,8 @@ namespace ProtocolSmoke
         private static void TestSaveSnapshotFastResumeSentinel(List<string> failures)
         {
             ushort protocolVersion = Convert.ToUInt16(typeof(Protocol).GetField("Version").GetRawConstantValue());
-            if (protocolVersion != 135)
-                failures.Add("Protocol.Version changed from 135 to " + protocolVersion);
+            if (protocolVersion != 136)
+                failures.Add("Protocol.Version changed from 136 to " + protocolVersion);
 
             var fastResume = new SaveSnapshotBeginMsg
             {
@@ -1842,6 +1843,158 @@ namespace ProtocolSmoke
                 failures.Add("ModPacketUnreliableMsg: accepted payload > 900 bytes");
         }
 
+        private static void TestDiegeticChatProtocol(List<string> failures, ref int populated, ref int truncated)
+        {
+            if (MessageDirection.Of(MsgType.ChatSend) != MsgFlow.ToHost ||
+                MessageDirection.Of(MsgType.ChatDeliver) != MsgFlow.ToClient ||
+                MessageDirection.Of(MsgType.ChatHistory) != MsgFlow.ToClient)
+            {
+                failures.Add("MessageDirection mismatch for Chat messages");
+            }
+            if (!MessageDirection.AcceptOnWorldServer(MsgType.ChatSend, senderHandshaked: true, senderIsBubbleLeader: false) ||
+                MessageDirection.AcceptOnWorldServer(MsgType.ChatDeliver, senderHandshaked: true, senderIsBubbleLeader: true) ||
+                MessageDirection.AcceptOnWorldServer(MsgType.ChatHistory, senderHandshaked: true, senderIsBubbleLeader: true))
+            {
+                failures.Add("AcceptOnWorldServer direction gate mismatch for Chat messages");
+            }
+            if (PeerExt.ChannelFor(MsgType.ChatHistory) != PeerExt.InteractiveChannel ||
+                PeerExt.ChannelFor(MsgType.ChatSend) != PeerExt.InteractiveChannel ||
+                PeerExt.ChannelFor(MsgType.ChatDeliver) != PeerExt.InteractiveChannel)
+            {
+                failures.Add("PeerExt.ChannelFor mismatch for Chat messages");
+            }
+
+            CheckPopulatedMessage(new ChatSendMsg
+            {
+                Channel = (byte)ChatChannel.Crew,
+                MediumKind = (byte)ChatMediumKind.ScrollWithInk,
+                ClientNonce = 42u,
+                Text = "Ветер попутный, идём к Dragon Cliffs!",
+            }, failures, ref populated, ref truncated);
+
+            CheckPopulatedMessage(new ChatSendMsg
+            {
+                Channel = (byte)ChatChannel.Global,
+                MediumKind = (byte)ChatMediumKind.ScrollWithInkAndTotem,
+                ClientNonce = 99u,
+                Text = "Totem and Ink message",
+            }, failures, ref populated, ref truncated);
+
+            var entry1 = new ChatEntryDto
+            {
+                MessageId = 101UL,
+                ServerUtcMs = 1733660000123L,
+                GameDay = 14,
+                GameTimeOfDay = 8.75f,
+                SenderNetId = 3u,
+                SenderName = "Капитан Alex",
+                SenderRegion = (byte)ChatRegionKind.Emerald,
+                Channel = (byte)ChatChannel.Global,
+                MediumKind = (byte)ChatMediumKind.ScrollWithInkAndTotem,
+                Text = "Доброе утро! Кто рядом с Emerald?",
+            };
+            var entry2 = new ChatEntryDto
+            {
+                MessageId = 102UL,
+                ServerUtcMs = 1733660015000L,
+                GameDay = 14,
+                GameTimeOfDay = 9.0f,
+                SenderNetId = 0u,
+                SenderName = "Harbormaster",
+                SenderRegion = (byte)ChatRegionKind.Unknown,
+                Channel = (byte)ChatChannel.System,
+                MediumKind = (byte)ChatMediumKind.ServerConsole,
+                Text = "Storm clearing near Al'Ankh.",
+            };
+
+            CheckPopulatedMessage(new ChatDeliverMsg
+            {
+                IsNotice = false,
+                Entry = entry1,
+            }, failures, ref populated, ref truncated);
+
+            CheckPopulatedMessage(new ChatDeliverMsg
+            {
+                IsNotice = true,
+                Entry = new ChatEntryDto
+                {
+                    SenderName = "Herald",
+                    Channel = (byte)ChatChannel.System,
+                    MediumKind = (byte)ChatMediumKind.ServerConsole,
+                    Text = "Strict mode: keep an Ink Set nearby to write.",
+                },
+            }, failures, ref populated, ref truncated);
+
+            CheckPopulatedMessage(new ChatHistoryMsg
+            {
+                ChatEnabled = true,
+                PolicyFlags = (byte)(ChatPolicyFlags.ShowSenderRegion | ChatPolicyFlags.AllowCrewChannel),
+                LatestMessageId = 102UL,
+                MaxMessageChars = 400,
+                Entries = new[] { entry1, entry2 },
+            }, failures, ref populated, ref truncated);
+
+            CheckPopulatedMessage(new ChatHistoryMsg
+            {
+                ChatEnabled = false,
+                PolicyFlags = (byte)ChatPolicyFlags.RequireInkSet,
+                LatestMessageId = 0UL,
+                MaxMessageChars = 240,
+                Entries = Array.Empty<ChatEntryDto>(),
+            }, failures, ref populated, ref truncated);
+
+            // Negative wire tests: invalid floats, negative day, invalid enum bytes, oversized header/count.
+            void ExpectBadChatDeliver(string label, int gameDay, float tod, byte reg, byte ch, byte med)
+            {
+                var w = new NetDataWriter();
+                w.Put(false);
+                w.Put(1UL);
+                w.Put(1000L);
+                w.Put(gameDay);
+                w.Put(tod);
+                w.Put(2u);
+                w.Put("Sailor");
+                w.Put(reg);
+                w.Put(ch);
+                w.Put(med);
+                w.Put("Test");
+                if (Protocol.ReadBody(MsgType.ChatDeliver, new NetDataReader(w.Data, 0, w.Length)) != null)
+                    failures.Add("ChatDeliverMsg accepted invalid wire payload: " + label);
+            }
+            ExpectBadChatDeliver("NaN GameTimeOfDay", 1, float.NaN, 0, 0, 0);
+            ExpectBadChatDeliver("Inf GameTimeOfDay", 1, float.PositiveInfinity, 0, 0, 0);
+            ExpectBadChatDeliver("Negative GameTimeOfDay", 1, -0.1f, 0, 0, 0);
+            ExpectBadChatDeliver("24.0 GameTimeOfDay", 1, 24.0f, 0, 0, 0);
+            ExpectBadChatDeliver("Negative GameDay", -1, 10f, 0, 0, 0);
+            ExpectBadChatDeliver("Invalid SenderRegion", 1, 10f, 99, 0, 0);
+            ExpectBadChatDeliver("Invalid Channel", 1, 10f, 0, 99, 0);
+            ExpectBadChatDeliver("Invalid MediumKind", 1, 10f, 0, 0, 99);
+
+            var badSendCh = new NetDataWriter();
+            badSendCh.Put((byte)99); badSendCh.Put((byte)0); badSendCh.Put(1u); badSendCh.Put("hi");
+            if (Protocol.ReadBody(MsgType.ChatSend, new NetDataReader(badSendCh.Data, 0, badSendCh.Length)) != null)
+                failures.Add("ChatSendMsg accepted invalid Channel");
+
+            var badSendMed = new NetDataWriter();
+            badSendMed.Put((byte)0); badSendMed.Put((byte)99); badSendMed.Put(1u); badSendMed.Put("hi");
+            if (Protocol.ReadBody(MsgType.ChatSend, new NetDataReader(badSendMed.Data, 0, badSendMed.Length)) != null)
+                failures.Add("ChatSendMsg accepted invalid MediumKind");
+
+            var badHistMaxChars = new NetDataWriter();
+            badHistMaxChars.Put(true); badHistMaxChars.Put((byte)0); badHistMaxChars.Put(1UL);
+            badHistMaxChars.Put((ushort)(ChatEntryDto.MaxTextChars + 1));
+            badHistMaxChars.Put((ushort)0);
+            if (Protocol.ReadBody(MsgType.ChatHistory, new NetDataReader(badHistMaxChars.Data, 0, badHistMaxChars.Length)) != null)
+                failures.Add("ChatHistoryMsg accepted MaxMessageChars > MaxTextChars");
+
+            var badHistCount = new NetDataWriter();
+            badHistCount.Put(true); badHistCount.Put((byte)0); badHistCount.Put(1UL);
+            badHistCount.Put((ushort)240);
+            badHistCount.Put((ushort)(ChatHistoryMsg.MaxEntries + 1));
+            if (Protocol.ReadBody(MsgType.ChatHistory, new NetDataReader(badHistCount.Data, 0, badHistCount.Length)) != null)
+                failures.Add("ChatHistoryMsg accepted entry count > MaxEntries");
+        }
+
         private static bool IsFastResumeSentinel(SaveSnapshotBeginMsg msg)
             => msg != null && msg.TotalBytes == 0 && msg.ChunkCount == 0 && msg.RawBytes == -1;
 
@@ -1901,7 +2054,7 @@ namespace ProtocolSmoke
                   a is AnchorSnapshotDto || a is MooringLinkDto || a is BoatDamageDto || a is DeckItemPoseDto ||
                   a is VesselCheckpointDto || a is SettledItemPoseDto || a is MarketGoodsDto || a is CurrencyRatesDto || a is ActiveEventsDto ||
                   a is ModRegistrationRecord || a is NegotiatedModApiEntry || a is ModStateWriteOp || a is ModStateDeltaEntry ||
-                  a is SpawnOptionDto || a is CrewMemberDto || a is BoatCrewOwnerDto || a is OnlinePlayerEntryDto || a is CrewInviteDto || a is MissionEntry))
+                  a is SpawnOptionDto || a is CrewMemberDto || a is BoatCrewOwnerDto || a is OnlinePlayerEntryDto || a is CrewInviteDto || a is MissionEntry || a is ChatEntryDto))
                 return a.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance).All(f => Equal(f.GetValue(a), f.GetValue(b)));
             return object.Equals(a, b);
         }

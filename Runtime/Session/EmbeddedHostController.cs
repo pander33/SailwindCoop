@@ -112,12 +112,18 @@ namespace SailwindCoop.Runtime
                             string curManBak = curMan + ".bak";
                             string prevMan = Path.Combine(targetWorldDir, "previous.manifest");
                             string prevManBak = prevMan + ".bak";
+                            string chatHist = Path.Combine(targetWorldDir, "chat_history.jsonl");
+                            string chatHistBak = chatHist + ".bak";
+                            string chatHistTmp = chatHist + ".tmp";
                             if (Directory.Exists(genDir)) Directory.Delete(genDir, recursive: true);
                             if (Directory.Exists(opDir)) Directory.Delete(opDir, recursive: true);
                             if (File.Exists(curMan)) File.Delete(curMan);
                             if (File.Exists(curManBak)) File.Delete(curManBak);
                             if (File.Exists(prevMan)) File.Delete(prevMan);
                             if (File.Exists(prevManBak)) File.Delete(prevManBak);
+                            if (File.Exists(chatHist)) File.Delete(chatHist);
+                            if (File.Exists(chatHistBak)) File.Delete(chatHistBak);
+                            if (File.Exists(chatHistTmp)) File.Delete(chatHistTmp);
                         }
                     }
                     byte[] saveBytes = File.ReadAllBytes(savePath);

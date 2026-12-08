@@ -27,6 +27,8 @@ namespace SailwindCoop.Runtime
         private string _title = "";
         private string _hint = "";
 
+        public bool IsOffering => _offering;
+
         // The same parchment plate, ink and game font as the gesture wheel.
         private Texture2D _paper;
         private GUIStyle _plateStyle, _titleStyle, _hintStyle;

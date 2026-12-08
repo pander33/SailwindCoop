@@ -146,6 +146,7 @@ namespace SailwindCoop.WorldServer
         public HandoverCoordinator Handovers { get; private set; }
         public EconomyEngine Economy { get; private set; }
         public ServerDiceEngine Dice { get; private set; }
+        public ServerChatEngine Chat { get; private set; }
         public ServerModCompatCoordinator ModCompat { get; private set; }
         public RelayRouter Router { get; private set; }
         public ServerPluginHost PluginHost { get; private set; }
@@ -430,6 +431,7 @@ namespace SailwindCoop.WorldServer
 
                 Economy = new EconomyEngine(Database, Wal, Receipts, Config.IsSingleCrewMode);
                 Dice = new ServerDiceEngine(Economy, deferRollAdvance: true);
+                Chat = new ServerChatEngine(Config, _worldDir);
                 PluginHost = new ServerPluginHost(EmitLog);
                 Economy.PluginHooks = PluginHost;
                 ModApi = new ModStateStore(Database, Economy, Wal, Receipts, Config, PluginHost);
@@ -968,6 +970,10 @@ namespace SailwindCoop.WorldServer
                     HandleCrewMissionRequest(session, crewMissionReq, wallNowMs);
                     break;
 
+                case ChatSendMsg chatSend:
+                    HandleChatSend(session, chatSend, wallNowMs);
+                    break;
+
                 case ClientBootstrapReadyMsg ready:
                     HandleClientBootstrapReady(session, ready, logicNowMs);
                     break;
@@ -988,6 +994,7 @@ namespace SailwindCoop.WorldServer
                         SendEconomyAuthorityToSession(session);
                         SendPersonalWalletSnapshot(session);
                         SendCrewMissionsToSession(session);
+                        SendChatHistoryToSession(session);
                         BroadcastCrewRosterToAllPlaying();
                         if (_paused)
                             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, BuildPauseStateMsg());
@@ -1286,6 +1293,109 @@ namespace SailwindCoop.WorldServer
             {
                 EnqueueEconomyReceiptToLoadingPeers(session.SessionId, shopReceipt);
                 BroadcastWalletStateToCrew(session.PlayerId, excludeSessionId: session.SessionId);
+            }
+        }
+
+        private void SendChatHistoryToSession(WorldClientSession session)
+        {
+            if (session == null || Chat == null) return;
+            Guid crewId = Guid.Empty;
+            if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
+                crewId = pr.CrewId;
+            ChatHistoryMsg hist = Chat.BuildHistoryForViewer(
+                crewId,
+                session.Routing.RealPos,
+                hasViewerPos: true,
+                limit: ChatHistoryMsg.MaxEntries);
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, hist);
+        }
+
+        private void HandleChatSend(WorldClientSession session, ChatSendMsg req, long wallNowMs)
+        {
+            if (session == null || session.Stage != PeerJoinStage.Playing || req == null || Chat == null)
+                return;
+
+            Guid crewId = Guid.Empty;
+            Vector3 realPos = session.Routing.RealPos;
+            if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
+                crewId = pr.CrewId;
+
+            if (!Chat.TrySubmitPlayerMessage(
+                    session.PlayerId,
+                    session.NetId,
+                    session.PlayerName,
+                    crewId,
+                    realPos,
+                    Database.GameDay,
+                    Database.TimeOfDay,
+                    req,
+                    wallNowMs,
+                    out ChatEntryDto entry,
+                    out Guid scopedCrewId,
+                    out string rejectNotice))
+            {
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new ChatDeliverMsg
+                {
+                    IsNotice = true,
+                    Entry = new ChatEntryDto
+                    {
+                        MessageId = 0UL,
+                        ServerUtcMs = wallNowMs,
+                        GameDay = Math.Max(0, Database.GameDay),
+                        GameTimeOfDay = ServerChatEngine.NormalizeTimeOfDay(Database.TimeOfDay),
+                        SenderNetId = 0u,
+                        SenderName = "Herald",
+                        SenderRegion = (byte)ChatRegionKind.Unknown,
+                        Channel = (byte)ChatChannel.System,
+                        MediumKind = (byte)ChatMediumKind.ServerConsole,
+                        Text = rejectNotice ?? "Message rejected.",
+                    },
+                });
+                return;
+            }
+
+            EmitLog("[Chat] [" + ((ChatChannel)entry.Channel) + "] " +
+                SanitizeForLog(entry.SenderName, 32) + ": " + SanitizeForLog(entry.Text, 80));
+            BroadcastChatDelivery(entry, scopedCrewId, session.SessionId, realPos);
+        }
+
+        private void BroadcastChatDelivery(ChatEntryDto entry, Guid scopedCrewId, uint senderSessionId, Vector3 senderRealPos)
+        {
+            var packet = new ChatDeliverMsg
+            {
+                IsNotice = false,
+                Entry = entry,
+            };
+            ChatChannel channel = (ChatChannel)entry.Channel;
+            ChatRegionKind senderRegion = ServerChatEngine.ClassifyRegion(senderRealPos);
+
+            foreach (var target in _sessionsById.Values)
+            {
+                if (target.Stage != PeerJoinStage.Playing)
+                    continue;
+
+                if (channel == ChatChannel.Global || channel == ChatChannel.System)
+                {
+                    _transport.SendToPeer(target.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, packet);
+                }
+                else if (channel == ChatChannel.Crew)
+                {
+                    if (target.SessionId == senderSessionId ||
+                        (scopedCrewId != Guid.Empty &&
+                         Database.Players.TryGetValue(target.PlayerId, out PlayerRecord tpr) &&
+                         tpr.CrewId == scopedCrewId))
+                    {
+                        _transport.SendToPeer(target.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, packet);
+                    }
+                }
+                else if (channel == ChatChannel.Region)
+                {
+                    if (target.SessionId == senderSessionId ||
+                        ServerChatEngine.IsRegionMessageVisibleTo(senderRealPos, true, senderRegion, target.Routing.RealPos))
+                    {
+                        _transport.SendToPeer(target.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, packet);
+                    }
+                }
             }
         }
 
@@ -1997,6 +2107,7 @@ namespace SailwindCoop.WorldServer
                     BroadcastCrewMissions(inv.CrewId, excludeSessionId: 0u, false, 0, 0, 0, 0, false);
                     if (prevCrewId != Guid.Empty && prevCrewId != inv.CrewId)
                         BroadcastCrewMissions(prevCrewId, excludeSessionId: 0u, false, 0, 0, 0, 0, false);
+                    SendChatHistoryToSession(session);
                     BroadcastCrewRosterToAllPlaying();
                     return;
                 }
@@ -2023,6 +2134,7 @@ namespace SailwindCoop.WorldServer
                     }
                     SendPersonalWalletSnapshot(session);
                     SendCrewMissionsToSession(session);
+                    SendChatHistoryToSession(session);
                     if (prevCrewId != Guid.Empty && Database.Crews.ContainsKey(prevCrewId))
                         BroadcastWalletStateForCrewId(prevCrewId);
                     BroadcastCrewRosterToAllPlaying();
@@ -2044,6 +2156,7 @@ namespace SailwindCoop.WorldServer
                     {
                         SendPersonalWalletSnapshot(kickedSess);
                         SendCrewMissionsToSession(kickedSess);
+                        SendChatHistoryToSession(kickedSess);
                     }
                     if (targetCrewId != Guid.Empty && Database.Crews.ContainsKey(targetCrewId))
                         BroadcastWalletStateForCrewId(targetCrewId);
@@ -2817,7 +2930,60 @@ namespace SailwindCoop.WorldServer
             {
                 case "help":
                 case "?":
-                    return "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat], save, pause [on|off], kick <netId|name>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|prune <guid>], plugins, drain, stop";
+                    return "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat], say <text>, chat [status|history [n]|clear], save, pause [on|off], kick <netId|name>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|prune <guid>], plugins, drain, stop";
+
+                case "say":
+                {
+                    if (string.IsNullOrWhiteSpace(arg))
+                        return "Usage: say <text>";
+                    if (Chat == null)
+                        return "Chat engine unavailable.";
+                    ChatEntryDto entry = Chat.PostSystemMessage(arg, Database.GameDay, Database.TimeOfDay, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                    if (entry.MessageId == 0UL || string.IsNullOrEmpty(entry.Text))
+                        return "Message is empty.";
+                    EmitLog("[Chat] [System] Harbormaster: " + SanitizeForLog(entry.Text, 80));
+                    BroadcastChatDelivery(entry, Guid.Empty, 0u, Vector3.zero);
+                    return "Broadcasted Herald message #" + entry.MessageId + ": " + SanitizeForLog(entry.Text, 80);
+                }
+
+                case "chat":
+                {
+                    if (Chat == null)
+                        return "Chat engine unavailable.";
+                    string[] sub = string.IsNullOrWhiteSpace(arg)
+                        ? Array.Empty<string>()
+                        : arg.Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
+                    string action = sub.Length > 0 ? sub[0].ToLowerInvariant() : "status";
+                    string param = sub.Length > 1 ? sub[1].Trim() : "";
+                    if (action == "status")
+                    {
+                        return "Chat: enabled=" + Config.ChatEnabled +
+                               " policy=" + Config.NormalizedChatPolicy +
+                               " showRegion=" + Config.ChatShowSenderRegion +
+                               " entries=" + Chat.EntryCount +
+                               " lastId=" + Chat.LatestMessageId;
+                    }
+                    if (action == "history")
+                    {
+                        int n = 10;
+                        if (!string.IsNullOrEmpty(param) && int.TryParse(param, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+                            n = Math.Max(1, Math.Min(50, parsed));
+                        string[] lines = Chat.GetRecentSummaryLines(n);
+                        if (lines.Length == 0) return "Chat history is empty.";
+                        return "Chat history (" + lines.Length + "):\n  " + string.Join("\n  ", lines);
+                    }
+                    if (action == "clear")
+                    {
+                        Chat.ClearHistory();
+                        foreach (var sess in _sessionsById.Values)
+                        {
+                            if (sess.Stage == PeerJoinStage.Playing)
+                                SendChatHistoryToSession(sess);
+                        }
+                        return "Cleared Herald chat history.";
+                    }
+                    return "Usage: chat [status|history [n]|clear]";
+                }
 
                 case "crew":
                     return ExecuteCrewAdminCommand(arg);
@@ -3221,6 +3387,12 @@ namespace SailwindCoop.WorldServer
                 BroadcastCrewMissions(targetCrew.CrewId, 0u, false, 0, 0, 0, 0, false);
                 if (prevCrew != Guid.Empty && prevCrew != targetCrew.CrewId)
                     BroadcastCrewMissions(prevCrew, 0u, false, 0, 0, 0, 0, false);
+                if (_onlineSessionByPlayerId.TryGetValue(pr.PlayerId, out uint cJoinSessId) &&
+                    _sessionsById.TryGetValue(cJoinSessId, out WorldClientSession cJoinSess) &&
+                    cJoinSess.Stage == PeerJoinStage.Playing)
+                {
+                    SendChatHistoryToSession(cJoinSess);
+                }
                 BroadcastCrewRosterToAllPlaying();
                 return "Moved " + SanitizeForLog(pr.Name) + " to crew \"" + SanitizeForLog(targetCrew.Name) + "\".";
             }
@@ -3239,6 +3411,7 @@ namespace SailwindCoop.WorldServer
                 {
                     SendPersonalWalletSnapshot(pSess);
                     SendCrewMissionsToSession(pSess);
+                    SendChatHistoryToSession(pSess);
                 }
                 if (prevCrew != Guid.Empty) BroadcastWalletStateForCrewId(prevCrew);
                 BroadcastCrewRosterToAllPlaying();
@@ -4821,6 +4994,14 @@ namespace SailwindCoop.WorldServer
                 { "knownPlayers", knownList },
                 { "vessels", vesselList },
                 { "crews", crewList },
+                { "chat", new Dictionary<string, object>(StringComparer.Ordinal)
+                    {
+                        { "enabled", Config.ChatEnabled },
+                        { "policy", Config.NormalizedChatPolicy },
+                        { "messageCount", Chat != null ? Chat.EntryCount : 0 },
+                        { "lastMessageId", Chat != null ? Chat.LatestMessageId : 0UL },
+                    }
+                },
             };
         }
 

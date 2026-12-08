@@ -704,5 +704,30 @@ namespace SailwindCoop.Sync
             renderLayer = 0;
             return false;
         }
+
+        internal bool TryGetPlacedPlayerRealPos(uint netId, out Vector3 realPos)
+        {
+            realPos = Vector3.zero;
+            if (!CoordSpace.Ready || netId == 0u) return false;
+
+            uint localNet = SessionGateway.LocalNetId(_net);
+            if (netId == localNet)
+            {
+                Transform body = ResolveLocalPlayerBodyNow();
+                if (body == null) return false;
+                realPos = CoordSpace.LocalToReal(body.position);
+                return true;
+            }
+
+            if (_remotes.TryGetValue(netId, out RemoteAvatar a) &&
+                a.Go != null &&
+                !a.WaitingForFirstPose &&
+                a.HasPoseFrame)
+            {
+                realPos = CoordSpace.LocalToReal(a.Go.transform.position);
+                return true;
+            }
+            return false;
+        }
     }
 }

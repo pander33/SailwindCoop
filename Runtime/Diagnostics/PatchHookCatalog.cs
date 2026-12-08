@@ -83,7 +83,7 @@ namespace SailwindCoop.Runtime
             _entries.Add(signature, entry);
             try
             {
-                var target = type?.GetMethod(method, BindingFlags.Instance | BindingFlags.Public |
+                var target = type?.GetMethod(method, BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public |
                     BindingFlags.NonPublic | BindingFlags.DeclaredOnly, null, args, null);
                 if (target == null || target.IsAbstract)
                 {

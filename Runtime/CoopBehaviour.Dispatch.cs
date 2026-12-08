@@ -179,6 +179,10 @@ namespace SailwindCoop.Runtime
                 case MsgType.DiceBaseline:
                 case MsgType.DiceJournal:
                     Dice.Receive(msg, fromPeer); break;
+                case MsgType.ChatSend:
+                case MsgType.ChatDeliver:
+                case MsgType.ChatHistory:
+                    Chat.OnMessage(type, msg, fromPeer); break;
                 case MsgType.ModManifest:
                     Mods.OnManifest((ModManifestMsg)msg); break;
                 case MsgType.ModSyncResult:
@@ -483,6 +487,7 @@ namespace SailwindCoop.Runtime
                             Forage.SendBaseline(fromPeer);
                             Shop.SendBaseline(fromPeer);
                             Dice.SendBaseline(netId);
+                            Chat.SendP2PBaseline(fromPeer);
                             SailwindCoop.ModApi.ModApiRuntime.OnP2PClientReady(netId, fromPeer);
                             ResendBoatState();
                             Net.BroadcastNotice(GameplayNoticeKind.PlayerReady, netId);
