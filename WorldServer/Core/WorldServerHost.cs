@@ -1114,7 +1114,7 @@ namespace SailwindCoop.WorldServer
                     {
                         if (wDelta.Delta[c] == 0) continue;
                         Guid reqGuid = BuildDeterministicWalletGuid(session.PlayerId, session.SubscriptionId, wDelta.Seq, c);
-                        Economy.ApplyBalanceAdjustment(session.PlayerId, reqGuid, c, wDelta.Delta[c], wallNowMs);
+                        Economy.ApplyBalanceAdjustment(session.PlayerId, reqGuid, c, wDelta.Delta[c], wallNowMs, WalOpKind.WalletDelta);
                     }
                     break;
 
@@ -3348,7 +3348,6 @@ namespace SailwindCoop.WorldServer
             if (_shutdownSaved) return;
             _shutdownSaved = true;
             _draining = true;
-            try { PluginHost?.ShutdownAll(); } catch { }
             long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var ids = new List<uint>(_sessionsById.Keys);
             for (int i = 0; i < ids.Count; i++)
@@ -3389,6 +3388,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            try { PluginHost?.ShutdownAll(); } catch { }
             WriteAndPruneCheckpoint();
         }
 
@@ -3650,6 +3650,8 @@ namespace SailwindCoop.WorldServer
                     { "guid", p.PluginGuid ?? "" },
                     { "name", p.DisplayName ?? "" },
                     { "version", p.Version ?? "" },
+                    { "apiVersion", p.ApiVersion },
+                    { "faulted", p.Suspended },
                     { "suspended", p.Suspended },
                     { "errorCount", p.ErrorCount },
                 });
@@ -3965,10 +3967,11 @@ namespace SailwindCoop.WorldServer
 
         private PeerSessionSnapshot BuildPeerSnapshot(WorldClientSession s)
         {
+            ushort aboardBoat = (s.AboardBoatIndex != 0 && s.AboardBoatIndex != ushort.MaxValue) ? s.AboardBoatIndex : (ushort)0;
             Vector3 pos = s.Routing.RealPos;
             if (pos == Vector3.zero &&
-                s.AboardBoatIndex != 0 &&
-                Database.TryGetVesselByBoatIndex(s.AboardBoatIndex, out VesselRecord aboardVessel) &&
+                aboardBoat != 0 &&
+                Database.TryGetVesselByBoatIndex(aboardBoat, out VesselRecord aboardVessel) &&
                 aboardVessel != null)
             {
                 pos = aboardVessel.RealPos;
@@ -3981,7 +3984,7 @@ namespace SailwindCoop.WorldServer
                 PlayerName = s.PlayerName,
                 BubbleId = s.Routing.BubbleId,
                 IsBubbleLeader = s.Routing.IsBubbleLeader,
-                AboardBoatIndex = s.AboardBoatIndex,
+                AboardBoatIndex = aboardBoat,
                 PingMs = s.PingMs,
                 RealX = pos.x,
                 RealY = pos.y,
@@ -3989,9 +3992,42 @@ namespace SailwindCoop.WorldServer
             };
         }
 
+        private static bool IsWindowsReservedDeviceName(string stem)
+        {
+            if (string.IsNullOrEmpty(stem)) return false;
+            switch (stem.ToLowerInvariant())
+            {
+                case "con":
+                case "prn":
+                case "aux":
+                case "nul":
+                case "com1":
+                case "com2":
+                case "com3":
+                case "com4":
+                case "com5":
+                case "com6":
+                case "com7":
+                case "com8":
+                case "com9":
+                case "lpt1":
+                case "lpt2":
+                case "lpt3":
+                case "lpt4":
+                case "lpt5":
+                case "lpt6":
+                case "lpt7":
+                case "lpt8":
+                case "lpt9":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         private static string SanitizePluginFolderName(string pluginGuid)
         {
-            string normalized = ModIdHasher.NormalizeGuid(pluginGuid);
+            string normalized = ModIdHasher.NormalizeGuid(pluginGuid).ToLowerInvariant();
             if (string.IsNullOrEmpty(normalized))
                 throw new InvalidOperationException("Plugin GUID must not be empty.");
             var sb = new StringBuilder(normalized.Length);
@@ -4006,26 +4042,45 @@ namespace SailwindCoop.WorldServer
             string safe = sb.ToString().Trim('.');
             if (string.IsNullOrEmpty(safe) || safe == "." || safe == "..")
                 throw new InvalidOperationException("Plugin GUID cannot map to a safe directory name.");
+            int dot = safe.IndexOf('.');
+            string stem = dot >= 0 ? safe.Substring(0, dot) : safe;
+            if (IsWindowsReservedDeviceName(stem))
+                safe = "_" + safe;
             return safe;
+        }
+
+        private static string TrimNonRootSep(string fullPath)
+        {
+            string root = Path.GetPathRoot(fullPath) ?? "";
+            return fullPath.Length > root.Length
+                ? fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                : fullPath;
         }
 
         private static bool HasReparsePointInPath(string rootDir, string targetDir)
         {
-            string rootTrimmed = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            string walk = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            StringComparison pathCmp = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            string rootTrimmed = TrimNonRootSep(Path.GetFullPath(rootDir));
+            string walk = TrimNonRootSep(Path.GetFullPath(targetDir));
             while (!string.IsNullOrEmpty(walk))
             {
-                if (Directory.Exists(walk))
+#if HEADLESS_SERVER
+                if (new DirectoryInfo(walk).LinkTarget != null || new FileInfo(walk).LinkTarget != null)
+                    return true;
+#endif
+                try
                 {
-                    var di = new DirectoryInfo(walk);
-                    if ((di.Attributes & FileAttributes.ReparsePoint) != 0)
+                    if ((File.GetAttributes(walk) & FileAttributes.ReparsePoint) != 0)
                         return true;
                 }
-                if (string.Equals(walk, rootTrimmed, StringComparison.OrdinalIgnoreCase))
+                catch (FileNotFoundException) { }
+                catch (DirectoryNotFoundException) { }
+
+                if (string.Equals(walk, rootTrimmed, pathCmp))
                     break;
                 DirectoryInfo parent = Directory.GetParent(walk);
                 if (parent == null) break;
-                walk = parent.FullName.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                walk = TrimNonRootSep(parent.FullName);
             }
             return false;
         }
@@ -4033,12 +4088,12 @@ namespace SailwindCoop.WorldServer
         private sealed class ScopedServerWorldView : ISailwindServerWorldView
         {
             private readonly WorldServerHost _host;
-            private readonly ISailwindServerPlugin _plugin;
+            private readonly string _immutablePluginGuid;
 
-            public ScopedServerWorldView(WorldServerHost host, ISailwindServerPlugin plugin)
+            public ScopedServerWorldView(WorldServerHost host, string immutablePluginGuid)
             {
                 _host = host;
-                _plugin = plugin;
+                _immutablePluginGuid = immutablePluginGuid ?? "";
             }
 
             public bool IsPaused => _host._paused;
@@ -4050,12 +4105,15 @@ namespace SailwindCoop.WorldServer
 
             public string GetPluginDataDirectory()
             {
-                string safeFolder = SanitizePluginFolderName(_plugin.PluginGuid);
-                string worldRoot = Path.GetFullPath(_host._worldDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                string pluginDataRoot = Path.GetFullPath(Path.Combine(worldRoot, "plugin_data"));
+                StringComparison pathCmp = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                string safeFolder = SanitizePluginFolderName(_immutablePluginGuid);
+                string worldRoot = TrimNonRootSep(Path.GetFullPath(_host._worldDir));
+                string pluginDataRoot = TrimNonRootSep(Path.GetFullPath(Path.Combine(worldRoot, "plugin_data")));
                 string resolved = Path.GetFullPath(Path.Combine(pluginDataRoot, safeFolder));
-                string expectedPrefix = pluginDataRoot + Path.DirectorySeparatorChar;
-                if (!resolved.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
+                string expectedPrefix = pluginDataRoot.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+                    ? pluginDataRoot
+                    : (pluginDataRoot + Path.DirectorySeparatorChar);
+                if (!resolved.StartsWith(expectedPrefix, pathCmp))
                     throw new InvalidOperationException("Plugin data directory escaped world directory.");
                 if (HasReparsePointInPath(worldRoot, resolved))
                     throw new InvalidOperationException("Symlink/reparse segment rejected inside plugin data directory.");
@@ -4079,13 +4137,29 @@ namespace SailwindCoop.WorldServer
                             if (v.Moorings[m].IsActive) mooredCount++;
                     }
                     Quaternion q = v.Rot;
-                    double siny = 2.0 * (q.w * q.y + q.x * q.z);
-                    double cosy = 1.0 - 2.0 * (q.x * q.x + q.y * q.y);
-                    float yawDeg = (float)(Math.Atan2(siny, cosy) * (180.0 / Math.PI));
-                    if (float.IsNaN(yawDeg) || float.IsInfinity(yawDeg)) yawDeg = 0f;
-                    else if (yawDeg < 0f) yawDeg += 360f;
-                    float speedMps = (float)Math.Sqrt((double)v.LinearVel.x * v.LinearVel.x + (double)v.LinearVel.z * v.LinearVel.z);
-                    if (float.IsNaN(speedMps) || float.IsInfinity(speedMps)) speedMps = 0f;
+                    double qLenSq = (double)q.x * q.x + (double)q.y * q.y + (double)q.z * q.z + (double)q.w * q.w;
+                    float yawDeg = 0f;
+                    if (qLenSq > 1e-10)
+                    {
+                        double invLen = 1.0 / Math.Sqrt(qLenSq);
+                        double qx = q.x * invLen, qy = q.y * invLen, qz = q.z * invLen, qw = q.w * invLen;
+                        double siny = 2.0 * (qw * qy + qx * qz);
+                        double cosy = 1.0 - 2.0 * (qx * qx + qy * qy);
+                        yawDeg = (float)(Math.Atan2(siny, cosy) * (180.0 / Math.PI));
+                        if (float.IsNaN(yawDeg) || float.IsInfinity(yawDeg)) yawDeg = 0f;
+                        else
+                        {
+                            if (yawDeg < 0f) yawDeg += 360f;
+                            if (yawDeg >= 360f) yawDeg -= 360f;
+                        }
+                    }
+
+                    float speedMps = 0f;
+                    if (v.SimState == VesselSimState.Simulated)
+                    {
+                        speedMps = (float)Math.Sqrt((double)v.LinearVel.x * v.LinearVel.x + (double)v.LinearVel.z * v.LinearVel.z);
+                        if (float.IsNaN(speedMps) || float.IsInfinity(speedMps)) speedMps = 0f;
+                    }
 
                     result.Add(new VesselWorldSnapshot
                     {
@@ -4128,14 +4202,17 @@ namespace SailwindCoop.WorldServer
                     if (!includeOffline && !isOnline) continue;
 
                     Vector3 pos = pr.SupportPos;
-                    ushort aboardBoat = isOnline ? sess.AboardBoatIndex : (pr.SupportKind == SupportAnchorKind.Vessel ? pr.SupportBoatIndex : (ushort)0);
+                    ushort aboardBoat = 0;
+                    string supportSceneKey = pr.SupportSceneKey ?? "";
                     if (isOnline)
                     {
+                        aboardBoat = (sess.AboardBoatIndex != 0 && sess.AboardBoatIndex != ushort.MaxValue) ? sess.AboardBoatIndex : (ushort)0;
                         pos = sess.Routing.RealPos;
-                        if (pos == Vector3.zero && sess.AboardBoatIndex != 0 &&
-                            _host.Database.TryGetVesselByBoatIndex(sess.AboardBoatIndex, out VesselRecord av) && av != null)
+                        if (aboardBoat != 0 &&
+                            _host.Database.TryGetVesselByBoatIndex(aboardBoat, out VesselRecord av) && av != null)
                         {
-                            pos = av.RealPos;
+                            if (pos == Vector3.zero)
+                                pos = av.RealPos;
                         }
                     }
                     else if (pr.SupportKind == SupportAnchorKind.Vessel)
@@ -4143,10 +4220,19 @@ namespace SailwindCoop.WorldServer
                         VesselRecord ov = null;
                         if (pr.SupportVesselId != Guid.Empty)
                             _host.Database.Vessels.TryGetValue(pr.SupportVesselId, out ov);
-                        if (ov == null && pr.SupportBoatIndex != 0)
+                        if (ov == null && pr.SupportBoatIndex != 0 && pr.SupportBoatIndex != ushort.MaxValue)
                             _host.Database.TryGetVesselByBoatIndex(pr.SupportBoatIndex, out ov);
                         if (ov != null)
-                            pos = ov.RealPos;
+                        {
+                            aboardBoat = ov.BoatIndex;
+                            pos = ov.RealPos + (ov.Rot * pr.SupportPos);
+                        }
+                        else
+                        {
+                            aboardBoat = 0;
+                            supportSceneKey = "";
+                            pos = _host.Database.DefaultSpawnPos;
+                        }
                     }
 
                     int[] curCopy = new int[4];
@@ -4163,8 +4249,8 @@ namespace SailwindCoop.WorldServer
                         IsBubbleLeader = isOnline && sess.Routing.IsBubbleLeader,
                         CrewId = pr.CrewId,
                         AboardBoatIndex = aboardBoat,
-                        SupportKind = pr.SupportKind,
-                        SupportSceneKey = pr.SupportSceneKey ?? "",
+                        SupportKind = aboardBoat != 0 ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore,
+                        SupportSceneKey = supportSceneKey,
                         X = pos.x,
                         Y = pos.y,
                         Z = pos.z,
@@ -4178,9 +4264,10 @@ namespace SailwindCoop.WorldServer
                 {
                     if (sess.Stage != PeerJoinStage.Playing || sess.PlayerId == Guid.Empty || !seen.Add(sess.PlayerId))
                         continue;
+                    ushort aboardBoat = (sess.AboardBoatIndex != 0 && sess.AboardBoatIndex != ushort.MaxValue) ? sess.AboardBoatIndex : (ushort)0;
                     Vector3 pos = sess.Routing.RealPos;
-                    if (pos == Vector3.zero && sess.AboardBoatIndex != 0 &&
-                        _host.Database.TryGetVesselByBoatIndex(sess.AboardBoatIndex, out VesselRecord av) && av != null)
+                    if (pos == Vector3.zero && aboardBoat != 0 &&
+                        _host.Database.TryGetVesselByBoatIndex(aboardBoat, out VesselRecord av) && av != null)
                     {
                         pos = av.RealPos;
                     }
@@ -4192,7 +4279,8 @@ namespace SailwindCoop.WorldServer
                         NetId = sess.NetId,
                         BubbleId = sess.Routing.BubbleId,
                         IsBubbleLeader = sess.Routing.IsBubbleLeader,
-                        AboardBoatIndex = sess.AboardBoatIndex,
+                        AboardBoatIndex = aboardBoat,
+                        SupportKind = aboardBoat != 0 ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore,
                         X = pos.x,
                         Y = pos.y,
                         Z = pos.z,
@@ -4204,6 +4292,8 @@ namespace SailwindCoop.WorldServer
 
             public IReadOnlyList<BubbleWorldSnapshot> GetActiveBubbles()
             {
+                if (_host._draining)
+                    return Array.Empty<BubbleWorldSnapshot>();
                 var list = new List<BubbleWorldSnapshot>(_host.Clusterer.CurrentBubbles.Count);
                 foreach (ActiveBubble b in _host.Clusterer.CurrentBubbles.Values)
                 {
@@ -4220,6 +4310,17 @@ namespace SailwindCoop.WorldServer
                     });
                 }
                 return list;
+            }
+
+            private static bool IsUnmutatedSyntheticStarterMarket(PortMarketRecord p)
+            {
+                if (p == null || p.PortId < 1 || p.PortId > 3 || p.PortRevision != 1u)
+                    return false;
+                if (p.Goods == null || p.Goods.Count != 3)
+                    return false;
+                return p.Goods[0].GoodId == 10 && Math.Abs(p.Goods[0].Supply - 40f) < 0.01f && Math.Abs(p.Goods[0].CurrentPrice - 20f) < 0.01f &&
+                       p.Goods[1].GoodId == 11 && Math.Abs(p.Goods[1].Supply - 25f) < 0.01f && Math.Abs(p.Goods[1].CurrentPrice - 45f) < 0.01f &&
+                       p.Goods[2].GoodId == 12 && Math.Abs(p.Goods[2].Supply - 15f) < 0.01f && Math.Abs(p.Goods[2].CurrentPrice - 80f) < 0.01f;
             }
 
             public EconomyWorldSnapshot GetEconomySnapshot()
@@ -4251,10 +4352,11 @@ namespace SailwindCoop.WorldServer
 
                 if (_host.Database.Markets.Count > 0)
                 {
-                    flags |= EconomySourceFlags.DatabaseMarkets;
+                    bool exportedAnyDbPort = false;
                     foreach (PortMarketRecord dbPort in _host.Database.Markets.Values)
                     {
-                        if (dbPort == null) continue;
+                        if (dbPort == null || IsUnmutatedSyntheticStarterMarket(dbPort)) continue;
+                        exportedAnyDbPort = true;
                         var goodsCopy = new MarketGoodsDto[dbPort.Goods != null ? dbPort.Goods.Count : 0];
                         for (int g = 0; g < goodsCopy.Length; g++)
                         {
@@ -4285,6 +4387,8 @@ namespace SailwindCoop.WorldServer
                             };
                         }
                     }
+                    if (exportedAnyDbPort)
+                        flags |= EconomySourceFlags.DatabaseMarkets;
                 }
 
                 if ((rates == null || rates.Length == 0) && _host.Database.CurrencyRates != null && _host.Database.CurrencyRates.Rates != null)
@@ -4360,7 +4464,8 @@ namespace SailwindCoop.WorldServer
             {
                 _host = host;
                 _plugin = plugin;
-                _world = new ScopedServerWorldView(host, plugin);
+                string validatedGuid = plugin?.PluginGuid ?? "";
+                _world = new ScopedServerWorldView(host, validatedGuid);
             }
 
             public long CurrentServerTick => _host.Database.ServerTick;

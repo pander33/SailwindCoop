@@ -191,7 +191,8 @@ namespace SailwindCoop.WorldServer
         public long UtcMs;
         public WalOpKind OpKind;
         public Guid PlayerId;
-        public int PortId;
+        public string PlayerName = "";
+        public int PortId = -1;
         public long AmountOrDelta;
         public int CurrencyIndex;
         public int ItemCount;
@@ -355,6 +356,7 @@ namespace SailwindCoop.WorldServer
         public string PluginGuid = "";
         public string DisplayName = "";
         public string Version = "";
+        public int ApiVersion;
         public bool Suspended;
         public int ErrorCount;
     }
@@ -650,6 +652,7 @@ namespace SailwindCoop.WorldServer
                     PluginGuid = p.Instance.PluginGuid ?? "",
                     DisplayName = p.Instance.DisplayName ?? "",
                     Version = p.Instance.Version ?? "",
+                    ApiVersion = p.Instance.TargetServerPluginApiVersion,
                     Suspended = p.Suspended,
                     ErrorCount = p.ErrorCount,
                 };

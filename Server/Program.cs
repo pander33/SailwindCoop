@@ -318,9 +318,11 @@ namespace SailwindCoop.Server
                         using (var host = new WorldServerHost(worldDir, transport, cfg))
                         {
                             host.LogSink = logger.Info;
-                            SeedBundledServerPluginsIfMissing(baseDir, configDir, cfg.ServerPluginsDirectory, logger.Info);
                             if (cfg.EnableServerPlugins)
+                            {
+                                SeedOrUpdateBundledServerPlugins(baseDir, configDir, cfg.ServerPluginsDirectory, logger.Info);
                                 pluginLoader.LoadFromConfig(host, configDir, logger.Info);
+                            }
                             int actualPort = transport.BoundPort;
                             try
                             {
@@ -405,21 +407,24 @@ namespace SailwindCoop.Server
             }
         }
 
-        private static void SeedBundledServerPluginsIfMissing(string baseDir, string configDir, string configuredPluginsDir, Action<string> log)
+        private static void SeedOrUpdateBundledServerPlugins(string baseDir, string configDir, string configuredPluginsDir, Action<string> log)
         {
             try
             {
                 string srcDir = Path.Combine(baseDir, "server_plugins");
-                if (!Directory.Exists(srcDir))
+                if (!Directory.Exists(srcDir) ||
+                    new DirectoryInfo(srcDir).LinkTarget != null ||
+                    (File.GetAttributes(srcDir) & FileAttributes.ReparsePoint) != 0)
                     return;
 
                 string targetDir = ServerPluginLoader.ResolveConfinedDirectory(configDir, configuredPluginsDir, null);
                 if (string.IsNullOrEmpty(targetDir))
                     return;
 
+                StringComparison pathCmp = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
                 string srcFull = Path.GetFullPath(srcDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
                 string targetFull = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                if (string.Equals(srcFull, targetFull, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(srcFull, targetFull, pathCmp))
                     return;
 
                 Directory.CreateDirectory(targetDir);
@@ -434,14 +439,37 @@ namespace SailwindCoop.Server
                     {
                         continue;
                     }
-                    if ((File.GetAttributes(srcPath) & FileAttributes.ReparsePoint) != 0)
+                    if (new FileInfo(srcPath).LinkTarget != null ||
+                        (File.GetAttributes(srcPath) & FileAttributes.ReparsePoint) != 0)
                         continue;
 
                     string dstPath = Path.Combine(targetDir, fileName);
-                    if (File.Exists(dstPath) ||
-                        File.Exists(dstPath + ".disabled") ||
-                        File.Exists(dstPath + ".removed"))
+                    if (new FileInfo(dstPath).LinkTarget != null)
+                        continue;
+                    try
                     {
+                        if ((File.GetAttributes(dstPath) & FileAttributes.ReparsePoint) != 0)
+                            continue;
+                    }
+                    catch (FileNotFoundException) { }
+                    catch (DirectoryNotFoundException) { }
+
+                    if (File.Exists(dstPath + ".removed"))
+                        continue;
+
+                    string disabledPath = dstPath + ".disabled";
+                    if (File.Exists(disabledPath))
+                    {
+                        if (new FileInfo(disabledPath).LinkTarget != null ||
+                            (File.GetAttributes(disabledPath) & FileAttributes.ReparsePoint) != 0)
+                            continue;
+                        UpdateFileIfHashDiffers(srcPath, disabledPath, log, fileName + ".disabled");
+                        continue;
+                    }
+
+                    if (File.Exists(dstPath))
+                    {
+                        UpdateFileIfHashDiffers(srcPath, dstPath, log, fileName);
                         continue;
                     }
 
@@ -453,6 +481,21 @@ namespace SailwindCoop.Server
             {
                 log?.Invoke("[ServerPluginLoader] Failed to seed bundled server plugins: " + ex.Message);
             }
+        }
+
+        private static void UpdateFileIfHashDiffers(string srcPath, string dstPath, Action<string> log, string label)
+        {
+            byte[] srcBytes = File.ReadAllBytes(srcPath);
+            byte[] dstBytes = File.ReadAllBytes(dstPath);
+            byte[] srcHash = System.Security.Cryptography.SHA256.HashData(srcBytes);
+            byte[] dstHash = System.Security.Cryptography.SHA256.HashData(dstBytes);
+            if (System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(srcHash, dstHash))
+                return;
+
+            string tmp = dstPath + "." + Environment.ProcessId + ".tmp";
+            File.WriteAllBytes(tmp, srcBytes);
+            File.Move(tmp, dstPath, overwrite: true);
+            log?.Invoke("[ServerPluginLoader] Updated bundled server plugin: " + label);
         }
 
         private static string ResolveServerBaseDirectory()

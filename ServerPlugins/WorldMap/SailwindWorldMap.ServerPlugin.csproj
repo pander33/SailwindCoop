@@ -22,4 +22,12 @@
       <Private>false</Private>
     </Reference>
   </ItemGroup>
+
+  <Target Name="CopyToLocalServerPlugins" AfterTargets="Build"
+          Condition="'$(SkipServerBinCopy)' != 'true' and Exists('..\..\Server\bin\$(Configuration)\net10.0')">
+    <MakeDir Directories="..\..\Server\bin\$(Configuration)\net10.0\server_plugins" />
+    <Copy SourceFiles="$(TargetPath)"
+          DestinationFiles="..\..\Server\bin\$(Configuration)\net10.0\server_plugins\$(TargetFileName)"
+          SkipUnchangedFiles="true" />
+  </Target>
 </Project>

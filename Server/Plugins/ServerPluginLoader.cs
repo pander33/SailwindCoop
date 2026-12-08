@@ -183,8 +183,7 @@ namespace SailwindCoop.Server
                 return "";
             }
 
-            string rootFull = Path.GetFullPath(string.IsNullOrWhiteSpace(baseRootDir) ? AppContext.BaseDirectory : baseRootDir)
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string rootFull = TrimNonRootSep(Path.GetFullPath(string.IsNullOrWhiteSpace(baseRootDir) ? AppContext.BaseDirectory : baseRootDir));
             string resolved = Path.IsPathRooted(raw)
                 ? Path.GetFullPath(raw)
                 : Path.GetFullPath(Path.Combine(rootFull, raw));
@@ -195,9 +194,12 @@ namespace SailwindCoop.Server
                 return "";
             }
 
-            string rootWithSep = rootFull + Path.DirectorySeparatorChar;
-            if (!resolved.StartsWith(rootWithSep, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(resolved, rootFull, StringComparison.OrdinalIgnoreCase))
+            string rootWithSep = rootFull.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+                ? rootFull
+                : rootFull + Path.DirectorySeparatorChar;
+            StringComparison pathCmp = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!resolved.StartsWith(rootWithSep, pathCmp) &&
+                !string.Equals(TrimNonRootSep(resolved), rootFull, pathCmp))
             {
                 log?.Invoke("[ServerPluginLoader] Rejected path outside confined server root: " + raw);
                 return "";
@@ -208,16 +210,24 @@ namespace SailwindCoop.Server
                 string walk = resolved;
                 while (!string.IsNullOrEmpty(walk))
                 {
-                    if (Directory.Exists(walk))
+                    if (new DirectoryInfo(walk).LinkTarget != null || new FileInfo(walk).LinkTarget != null)
                     {
-                        var di = new DirectoryInfo(walk);
-                        if ((di.Attributes & FileAttributes.ReparsePoint) != 0)
+                        log?.Invoke("[ServerPluginLoader] Rejected symlink target: " + walk);
+                        return "";
+                    }
+                    try
+                    {
+                        FileAttributes attrs = File.GetAttributes(walk);
+                        if ((attrs & FileAttributes.ReparsePoint) != 0)
                         {
                             log?.Invoke("[ServerPluginLoader] Rejected symlink/reparse directory segment: " + walk);
                             return "";
                         }
                     }
-                    if (string.Equals(walk.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), rootFull, StringComparison.OrdinalIgnoreCase))
+                    catch (FileNotFoundException) { }
+                    catch (DirectoryNotFoundException) { }
+
+                    if (string.Equals(TrimNonRootSep(walk), rootFull, pathCmp))
                         break;
                     DirectoryInfo parent = Directory.GetParent(walk);
                     if (parent == null) break;
@@ -230,6 +240,14 @@ namespace SailwindCoop.Server
             }
 
             return resolved;
+        }
+
+        private static string TrimNonRootSep(string fullPath)
+        {
+            string root = Path.GetPathRoot(fullPath) ?? "";
+            return fullPath.Length > root.Length
+                ? fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                : fullPath;
         }
 
         public void Dispose()

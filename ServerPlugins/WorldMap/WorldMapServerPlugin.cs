@@ -1,8 +1,8 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 
@@ -18,6 +18,8 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     private const double PositionsWriteIntervalSeconds = 2.0;
     private const double EconomyWriteIntervalSeconds = 5.0;
     private const int MaxTradeFeedEntries = 64;
+    private const int MaxCustomAtlasWireBytes = 16384;
+    private const int MaxCustomAtlasDecompressedBytes = 65536;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -30,10 +32,13 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     private string _dataDir = "";
     private string _leasePath = "";
     private string _atlasPath = "";
+    private string _customAtlasPath = "";
     private string _positionsPath = "";
     private string _economyPath = "";
 
     private readonly object _tradeLock = new();
+    private readonly object _ioLock = new();
+    private readonly object _statusLock = new();
     private readonly List<TradeFeedEntryDto> _recentTrades = new(MaxTradeFeedEntries);
     private ulong _tradeSeq;
     private ulong _lastWrittenTradeSeq = ulong.MaxValue;
@@ -43,7 +48,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     private double _posWriteAccum;
     private double _ecoWriteAccum;
     private DateTime _lastTickUtc = DateTime.UtcNow;
-    private bool _viewerActive;
+    private volatile bool _viewerActive;
     private bool _forceWriteAll;
 
     public int TargetServerPluginApiVersion => 2;
@@ -58,6 +63,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         _dataDir = context.World.GetPluginDataDirectory();
         _leasePath = Path.Combine(_dataDir, "viewer.lease");
         _atlasPath = Path.Combine(_dataDir, "atlas.json");
+        _customAtlasPath = Path.Combine(_dataDir, "custom_atlas.json");
         _positionsPath = Path.Combine(_dataDir, "positions.json");
         _economyPath = Path.Combine(_dataDir, "economy.json");
         _lastTickUtc = DateTime.UtcNow;
@@ -65,7 +71,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         context.RegisterModEndpoint(MapModGuid, 1, this);
 
         byte[] atlasBytes = ResolveInitialAtlasBytes();
-        WriteFileAtomic(_atlasPath, atlasBytes);
+        TryWriteFileAtomic(_atlasPath, atlasBytes);
 
         // Seed baseline snapshots once on startup so the panel renders immediately even before a viewer lease tick.
         FlushSnapshots(forceEconomy: true);
@@ -107,8 +113,9 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         _posWriteAccum += effectiveDt;
         _ecoWriteAccum += effectiveDt;
 
-        bool needPos = _forceWriteAll || _posWriteAccum >= PositionsWriteIntervalSeconds;
-        bool needEco = _forceWriteAll || _ecoWriteAccum >= EconomyWriteIntervalSeconds;
+        bool forceAll = _forceWriteAll;
+        bool needPos = forceAll || _posWriteAccum >= PositionsWriteIntervalSeconds;
+        bool needEco = forceAll || _ecoWriteAccum >= EconomyWriteIntervalSeconds;
 
         if (!needPos && !needEco)
         {
@@ -124,7 +131,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         if (needEco)
         {
             _ecoWriteAccum = 0.0;
-            WriteEconomySnapshotIfChanged(force: false);
+            WriteEconomySnapshotIfChanged(force: forceAll);
         }
     }
 
@@ -140,19 +147,72 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         string sub = (cmd.Arguments ?? "").Trim().ToLowerInvariant();
         if (sub == "flush")
         {
-            WriteFileAtomic(_atlasPath, ResolveInitialAtlasBytes());
+            TryWriteFileAtomic(_atlasPath, ResolveInitialAtlasBytes());
             FlushSnapshots(forceEconomy: true);
             cmd.Reply = "World map snapshots flushed to " + _dataDir;
             return true;
         }
 
+        if (sub == "reset-atlas")
+        {
+            bool deleteFailed = false;
+            lock (_ioLock)
+            {
+                try
+                {
+                    if (File.Exists(_customAtlasPath))
+                        File.Delete(_customAtlasPath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    deleteFailed = true;
+                    _ctx?.LogWarning("WorldMap reset-atlas failed to delete custom_atlas.json: " + ex.Message);
+                }
+            }
+            if (_ctx != null)
+            {
+                _ctx.State.TryWriteState(
+                    _modId,
+                    ModStateScope.Global,
+                    AtlasStateKeyId,
+                    Guid.Empty,
+                    0u,
+                    "",
+                    Array.Empty<byte>(),
+                    ModVisibility.Public,
+                    ModWritePolicy.ServerPluginOnly,
+                    persistent: true,
+                    delete: true,
+                    out _);
+            }
+            bool atlasWriteOk = TryWriteFileAtomic(_atlasPath, VanillaSailwindAtlas.BuildDefaultAtlasJsonBytes());
+            cmd.Reply = (deleteFailed || !atlasWriteOk)
+                ? "World map atlas reset completed with warnings (check server log)."
+                : "World map atlas reset to vanilla.";
+            return true;
+        }
+
+        ulong totalTrades;
+        int bufferedTrades;
+        lock (_tradeLock)
+        {
+            totalTrades = _tradeSeq;
+            bufferedTrades = _recentTrades.Count;
+        }
+        ulong ecoRev;
+        lock (_statusLock)
+        {
+            ecoRev = _lastWrittenEconomyRevision;
+        }
+
         cmd.Reply = string.Format(
             CultureInfo.InvariantCulture,
-            "worldmap: dir=\"{0}\" viewerActive={1} ecoRev={2} tradesBuffered={3}",
+            "worldmap: dir=\"{0}\" viewerActive={1} ecoRev={2} tradesTotal={3} tradesBuffered={4}",
             _dataDir,
             _viewerActive,
-            _lastWrittenEconomyRevision,
-            _tradeSeq);
+            ecoRev,
+            totalTrades,
+            bufferedTrades);
         return true;
     }
 
@@ -165,13 +225,16 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     {
         if (op == null || _ctx == null) return;
 
-        string actorName = "";
-        foreach (PlayerWorldSnapshot p in _ctx.World.GetPlayers(includeOffline: true))
+        string actorName = op.PlayerName ?? "";
+        if (string.IsNullOrEmpty(actorName) && op.PlayerId != Guid.Empty)
         {
-            if (p.PlayerId == op.PlayerId)
+            foreach (PlayerWorldSnapshot p in _ctx.World.GetPlayers(includeOffline: true))
             {
-                actorName = p.Name;
-                break;
+                if (p.PlayerId == op.PlayerId)
+                {
+                    actorName = p.Name;
+                    break;
+                }
             }
         }
 
@@ -198,37 +261,79 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
 
     public void OnModPacket(PeerSessionSnapshot sender, ushort messageId, byte[] payload, bool reliable)
     {
-        if (_ctx == null || messageId != AtlasPacketMessageId || payload == null || payload.Length < 4 || payload.Length > 16384)
+        if (_ctx == null || sender == null || messageId != AtlasPacketMessageId || payload == null || payload.Length < 4 || payload.Length > MaxCustomAtlasWireBytes)
             return;
+
+        if (!reliable)
+        {
+            _ctx.LogWarning("Rejected unreliable atlas packet from " + sender.PlayerName + ".");
+            return;
+        }
+
+        if (!sender.IsBubbleLeader)
+        {
+            _ctx.LogWarning("Rejected non-leader custom atlas update from " + sender.PlayerName + ".");
+            return;
+        }
 
         try
         {
-            using JsonDocument doc = JsonDocument.Parse(payload);
-            if (doc.RootElement.ValueKind != JsonValueKind.Object ||
-                !doc.RootElement.TryGetProperty("ports", out JsonElement portsEl) ||
-                portsEl.ValueKind != JsonValueKind.Array ||
-                portsEl.GetArrayLength() == 0)
+            byte[] jsonPayload = payload;
+            if (payload.Length >= 2 && payload[0] == 0x1F && payload[1] == 0x8B)
             {
+                byte[]? inflated = TryDecompressGzip(payload, MaxCustomAtlasDecompressedBytes);
+                if (inflated == null || inflated.Length < 4)
+                {
+                    _ctx.LogWarning("Rejected corrupt or oversized compressed atlas packet from " + sender.PlayerName + ".");
+                    return;
+                }
+                jsonPayload = inflated;
+            }
+
+            if (!TrySanitizeAtlasDocument(jsonPayload, out byte[] canonicalBytes, out int portCount))
+            {
+                _ctx.LogWarning("Rejected invalid atlas schema from " + sender.PlayerName + ".");
                 return;
             }
 
-            if (_ctx.State.TryWriteState(
+            TryWriteFileAtomic(_customAtlasPath, canonicalBytes);
+            TryWriteFileAtomic(_atlasPath, canonicalBytes);
+
+            byte[]? storedPayload = CompressAtlasIfFits(canonicalBytes, 7900);
+            if (storedPayload != null)
+            {
+                _ctx.State.TryWriteState(
                     _modId,
                     ModStateScope.Global,
                     AtlasStateKeyId,
                     Guid.Empty,
                     0u,
                     "",
-                    payload,
+                    storedPayload,
                     ModVisibility.Public,
                     ModWritePolicy.ServerPluginOnly,
                     persistent: true,
                     delete: false,
-                    out _))
-            {
-                WriteFileAtomic(_atlasPath, payload);
-                _ctx.LogInfo($"Updated custom world atlas ({portsEl.GetArrayLength()} ports) from {sender.PlayerName}.");
+                    out _);
             }
+            else
+            {
+                _ctx.State.TryWriteState(
+                    _modId,
+                    ModStateScope.Global,
+                    AtlasStateKeyId,
+                    Guid.Empty,
+                    0u,
+                    "",
+                    Array.Empty<byte>(),
+                    ModVisibility.Public,
+                    ModWritePolicy.ServerPluginOnly,
+                    persistent: true,
+                    delete: true,
+                    out _);
+            }
+
+            _ctx.LogInfo($"Updated custom world atlas ({portCount} ports) from {sender.PlayerName}.");
         }
         catch (Exception ex)
         {
@@ -238,38 +343,264 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
 
     private byte[] ResolveInitialAtlasBytes()
     {
+        try
+        {
+            byte[]? diskCustom = null;
+            lock (_ioLock)
+            {
+                if (File.Exists(_customAtlasPath))
+                    diskCustom = File.ReadAllBytes(_customAtlasPath);
+            }
+            if (diskCustom != null && TrySanitizeAtlasDocument(diskCustom, out byte[] canonicalDisk, out _))
+                return canonicalDisk;
+        }
+        catch
+        {
+            // Fall through to ModState / vanilla fallback
+        }
+
         if (_ctx != null &&
             _ctx.State.TryGetGlobal(_modId, AtlasStateKeyId, out byte[] stored, out _) &&
-            stored is { Length: > 2 and <= 65536 })
+            stored is { Length: > 2 and <= MaxCustomAtlasDecompressedBytes })
         {
-            try
+            byte[] candidate = stored;
+            if (stored.Length >= 2 && stored[0] == 0x1F && stored[1] == 0x8B)
             {
-                using JsonDocument doc = JsonDocument.Parse(stored);
-                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                    doc.RootElement.TryGetProperty("ports", out JsonElement ports) &&
-                    ports.ValueKind == JsonValueKind.Array &&
-                    ports.GetArrayLength() > 0)
-                {
-                    return stored;
-                }
+                candidate = TryDecompressGzip(stored, MaxCustomAtlasDecompressedBytes) ?? Array.Empty<byte>();
             }
-            catch
-            {
-                // Fallback to vanilla atlas
-            }
+            if (candidate.Length > 2 && TrySanitizeAtlasDocument(candidate, out byte[] canonicalStored, out _))
+                return canonicalStored;
         }
+
         return VanillaSailwindAtlas.BuildDefaultAtlasJsonBytes();
+    }
+
+    private static bool TrySanitizeAtlasDocument(byte[] utf8, out byte[] canonicalBytes, out int portCount)
+    {
+        canonicalBytes = Array.Empty<byte>();
+        portCount = 0;
+
+        WorldMapAtlasDocument? parsed = JsonSerializer.Deserialize<WorldMapAtlasDocument>(utf8, new JsonSerializerOptions
+        {
+            PropertyNameCaseInsensitive = true,
+        });
+        if (parsed == null || parsed.Ports == null || parsed.Ports.Length == 0 || parsed.Ports.Length > 256)
+            return false;
+
+        var cleanPorts = new List<AtlasPortDef>(parsed.Ports.Length);
+        var seenPortIds = new HashSet<int>();
+        for (int i = 0; i < parsed.Ports.Length; i++)
+        {
+            AtlasPortDef p = parsed.Ports[i];
+            if (p == null || !double.IsFinite(p.X) || !double.IsFinite(p.Z) || string.IsNullOrWhiteSpace(p.Name))
+                return false;
+            if (!seenPortIds.Add(p.PortIndex))
+                continue;
+            cleanPorts.Add(new AtlasPortDef
+            {
+                PortIndex = p.PortIndex,
+                Name = TruncateClean(p.Name, 64),
+                Region = p.Region,
+                Hub = p.Hub,
+                X = Math.Round(p.X, 2),
+                Z = Math.Round(p.Z, 2),
+            });
+        }
+        if (cleanPorts.Count == 0)
+            return false;
+
+        AtlasRegionDef[] regions;
+        if (parsed.Regions is { Length: > 0 and <= 32 })
+        {
+            var cleanRegions = new List<AtlasRegionDef>(parsed.Regions.Length);
+            var seenRegionIds = new HashSet<int>();
+            for (int i = 0; i < parsed.Regions.Length; i++)
+            {
+                AtlasRegionDef reg = parsed.Regions[i];
+                if (reg == null ||
+                    !double.IsFinite(reg.CenterX) ||
+                    !double.IsFinite(reg.CenterZ) ||
+                    !double.IsFinite(reg.RadiusMeters) ||
+                    reg.RadiusMeters <= 0.0 ||
+                    reg.RadiusMeters > 500_000.0 ||
+                    string.IsNullOrWhiteSpace(reg.Name))
+                {
+                    return false;
+                }
+                if (!seenRegionIds.Add(reg.Id))
+                    continue;
+                cleanRegions.Add(new AtlasRegionDef
+                {
+                    Id = reg.Id,
+                    Key = TruncateClean(reg.Key ?? "", 32),
+                    Name = TruncateClean(reg.Name, 64),
+                    Currency = TruncateClean(reg.Currency ?? "", 48),
+                    CurrencyIndex = reg.CurrencyIndex,
+                    Color = SanitizeHexColor(reg.Color),
+                    CenterX = Math.Round(reg.CenterX, 2),
+                    CenterZ = Math.Round(reg.CenterZ, 2),
+                    RadiusMeters = Math.Round(reg.RadiusMeters, 2),
+                });
+            }
+            if (cleanRegions.Count == 0) return false;
+            regions = cleanRegions.ToArray();
+        }
+        else
+        {
+            regions = VanillaSailwindAtlas.Regions;
+        }
+
+        AtlasCurrencyDef[] currencies;
+        if (parsed.Currencies is { Length: > 0 and <= 16 })
+        {
+            var cleanCurrencies = new List<AtlasCurrencyDef>(parsed.Currencies.Length);
+            var seenCurIds = new HashSet<int>();
+            for (int i = 0; i < parsed.Currencies.Length; i++)
+            {
+                AtlasCurrencyDef cur = parsed.Currencies[i];
+                if (cur == null || string.IsNullOrWhiteSpace(cur.Name))
+                    return false;
+                if (!seenCurIds.Add(cur.Id))
+                    continue;
+                cleanCurrencies.Add(new AtlasCurrencyDef
+                {
+                    Id = cur.Id,
+                    Key = TruncateClean(cur.Key ?? "", 32),
+                    Name = TruncateClean(cur.Name, 48),
+                    Symbol = TruncateClean(cur.Symbol ?? "", 8),
+                    ShortName = TruncateClean(cur.ShortName ?? cur.Name, 24),
+                });
+            }
+            if (cleanCurrencies.Count == 0) return false;
+            currencies = cleanCurrencies.ToArray();
+        }
+        else
+        {
+            currencies = VanillaSailwindAtlas.Currencies;
+        }
+
+        AtlasGoodDef[] goods;
+        if (parsed.Goods is { Length: > 0 and <= 512 })
+        {
+            var cleanGoods = new List<AtlasGoodDef>(parsed.Goods.Length);
+            var seenGoodIds = new HashSet<int>();
+            for (int i = 0; i < parsed.Goods.Length; i++)
+            {
+                AtlasGoodDef gd = parsed.Goods[i];
+                if (gd == null || string.IsNullOrWhiteSpace(gd.Name))
+                    return false;
+                if (!seenGoodIds.Add(gd.GoodIndex))
+                    continue;
+                cleanGoods.Add(new AtlasGoodDef
+                {
+                    GoodIndex = gd.GoodIndex,
+                    PrefabIndex = gd.PrefabIndex,
+                    Name = TruncateClean(gd.Name, 64),
+                    NativeRegion = gd.NativeRegion,
+                    Size = TruncateClean(gd.Size ?? "", 24),
+                });
+            }
+            if (cleanGoods.Count == 0) return false;
+            goods = cleanGoods.ToArray();
+        }
+        else
+        {
+            goods = VanillaSailwindAtlas.Goods;
+        }
+
+        double mpd = parsed.Projection != null && double.IsFinite(parsed.Projection.MetersPerDegree) && parsed.Projection.MetersPerDegree >= 100.0
+            ? parsed.Projection.MetersPerDegree
+            : 9000.0;
+        double latOff = parsed.Projection != null && double.IsFinite(parsed.Projection.LatZeroOffsetDeg)
+            ? parsed.Projection.LatZeroOffsetDeg
+            : 36.0;
+
+        var sanitized = new WorldMapAtlasDocument
+        {
+            SchemaVersion = 1,
+            Source = string.IsNullOrWhiteSpace(parsed.Source) ? "modded" : TruncateClean(parsed.Source, 32),
+            Projection = new AtlasProjectionDef { MetersPerDegree = mpd, LatZeroOffsetDeg = latOff },
+            Currencies = currencies,
+            Regions = regions,
+            Ports = cleanPorts.ToArray(),
+            Goods = goods,
+        };
+
+        canonicalBytes = VanillaSailwindAtlas.SerializeWithHash(sanitized);
+        portCount = cleanPorts.Count;
+        return canonicalBytes.Length <= MaxCustomAtlasDecompressedBytes;
+    }
+
+    private static string SanitizeHexColor(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "#888888";
+        string trimmed = raw.Trim();
+        if (trimmed.Length is 4 or 7 && trimmed[0] == '#')
+        {
+            for (int i = 1; i < trimmed.Length; i++)
+            {
+                char c = trimmed[i];
+                bool isHex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!isHex) return "#888888";
+            }
+            return trimmed;
+        }
+        return "#888888";
+    }
+
+    private static byte[]? CompressAtlasIfFits(byte[] raw, int maxCompressedBytes)
+    {
+        using var ms = new MemoryStream();
+        using (var gz = new GZipStream(ms, CompressionLevel.SmallestSize, leaveOpen: true))
+        {
+            gz.Write(raw, 0, raw.Length);
+        }
+        byte[] gzBytes = ms.ToArray();
+        if (gzBytes.Length <= maxCompressedBytes)
+            return gzBytes;
+        return raw.Length <= maxCompressedBytes ? raw : null;
+    }
+
+    private static byte[]? TryDecompressGzip(byte[] gzBytes, int maxOutBytes)
+    {
+        try
+        {
+            using var src = new MemoryStream(gzBytes, false);
+            using var gz = new GZipStream(src, CompressionMode.Decompress);
+            using var dst = new MemoryStream();
+            byte[] buf = new byte[4096];
+            int total = 0;
+            int n;
+            while ((n = gz.Read(buf, 0, buf.Length)) > 0)
+            {
+                total += n;
+                if (total > maxOutBytes)
+                    return null;
+                dst.Write(buf, 0, n);
+            }
+            return dst.ToArray();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string TruncateClean(string raw, int maxLen)
+    {
+        string s = raw.Trim();
+        return s.Length <= maxLen ? s : s[..maxLen];
     }
 
     private bool CheckLeaseActive(DateTime nowUtc)
     {
         try
         {
-            if (!File.Exists(_leasePath))
+            var fi = new FileInfo(_leasePath);
+            if (!fi.Exists)
                 return false;
-            DateTime leaseUtc = File.GetLastWriteTimeUtc(_leasePath);
-            double age = (nowUtc - leaseUtc).TotalSeconds;
-            return age <= LeaseActiveWindowSeconds;
+            double age = (nowUtc - fi.LastWriteTimeUtc).TotalSeconds;
+            return age >= -5.0 && age <= LeaseActiveWindowSeconds;
         }
         catch
         {
@@ -283,9 +614,9 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         WriteEconomySnapshotIfChanged(forceEconomy);
     }
 
-    private void WritePositionsSnapshot()
+    private bool WritePositionsSnapshot()
     {
-        if (_ctx == null) return;
+        if (_ctx == null) return false;
         IReadOnlyList<VesselWorldSnapshot> vessels = _ctx.World.GetVessels();
         IReadOnlyList<PlayerWorldSnapshot> players = _ctx.World.GetPlayers(includeOffline: true);
         IReadOnlyList<BubbleWorldSnapshot> bubbles = _ctx.World.GetActiveBubbles();
@@ -369,18 +700,18 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             Bubbles = bubbleDtos,
         };
 
-        WriteFileAtomic(_positionsPath, JsonSerializer.SerializeToUtf8Bytes(doc, JsonOptions));
+        return TryWriteFileAtomic(_positionsPath, JsonSerializer.SerializeToUtf8Bytes(doc, JsonOptions));
     }
 
-    private void WriteEconomySnapshotIfChanged(bool force)
+    private bool WriteEconomySnapshotIfChanged(bool force)
     {
-        if (_ctx == null) return;
+        if (_ctx == null) return false;
         ulong curEcoRev = _ctx.World.EconomyRevision;
         ulong curTradeSeq;
         lock (_tradeLock) curTradeSeq = _tradeSeq;
 
         if (!force && curEcoRev == _lastWrittenEconomyRevision && curTradeSeq == _lastWrittenTradeSeq)
-            return;
+            return true;
 
         EconomyWorldSnapshot snap = _ctx.World.GetEconomySnapshot();
         List<TradeFeedEntryDto> tradesCopy;
@@ -512,28 +843,56 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             RecentTrades = tradesCopy,
         };
 
-        WriteFileAtomic(_economyPath, JsonSerializer.SerializeToUtf8Bytes(doc, JsonOptions));
-        _lastWrittenEconomyRevision = curEcoRev;
-        _lastWrittenTradeSeq = curTradeSeq;
+        if (TryWriteFileAtomic(_economyPath, JsonSerializer.SerializeToUtf8Bytes(doc, JsonOptions)))
+        {
+            lock (_statusLock)
+            {
+                _lastWrittenEconomyRevision = curEcoRev;
+            }
+            _lastWrittenTradeSeq = curTradeSeq;
+            return true;
+        }
+        return false;
     }
 
     private static double SanitizeCoord(float v) => float.IsFinite(v) ? Math.Round(v, 2) : 0.0;
     private static double SanitizeFinite(float v) => float.IsFinite(v) ? Math.Round(v, 3) : 0.0;
 
-    private static void WriteFileAtomic(string path, byte[] bytes)
+    private bool TryWriteFileAtomic(string path, byte[] bytes)
     {
-        string dir = Path.GetDirectoryName(path) ?? ".";
-        Directory.CreateDirectory(dir);
-        string tmp = path + "." + Environment.ProcessId + ".tmp";
-        try
+        lock (_ioLock)
         {
-            File.WriteAllBytes(tmp, bytes);
-            File.Move(tmp, path, overwrite: true);
-        }
-        catch
-        {
-            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-            throw;
+            string dir = Path.GetDirectoryName(path) ?? ".";
+            string tmp = path + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N")[..6] + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(dir);
+                File.WriteAllBytes(tmp, bytes);
+                for (int attempt = 0; attempt < 2; attempt++)
+                {
+                    try
+                    {
+                        File.Move(tmp, path, overwrite: true);
+                        return true;
+                    }
+                    catch (IOException) when (attempt == 0)
+                    {
+                        Thread.Sleep(5);
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                _ctx?.LogWarning("WorldMap transient telemetry write skip (" + Path.GetFileName(path) + "): " + ex.Message);
+                return false;
+            }
+            catch
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+                throw;
+            }
         }
     }
 

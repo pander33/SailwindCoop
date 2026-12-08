@@ -1290,23 +1290,32 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         Assert(!string.IsNullOrEmpty(repoRoot), "Could not locate SailwindWorldMap.ServerPlugin.csproj repository root");
 
         string pluginProj = Path.Combine(repoRoot, "ServerPlugins", "WorldMap", "SailwindWorldMap.ServerPlugin.csproj");
-        string builtDll = Path.Combine(repoRoot, "ServerPlugins", "WorldMap", "bin", "Release", "net10.0", "SailwindWorldMap.ServerPlugin.dll");
-        if (!File.Exists(builtDll))
+        string pluginOutDir = Path.Combine(tempRoot, "plugin_build");
+        Directory.CreateDirectory(pluginOutDir);
+        string builtDll = Path.Combine(pluginOutDir, "SailwindWorldMap.ServerPlugin.dll");
+        var buildPsi = new ProcessStartInfo("dotnet")
         {
-            var buildPsi = new ProcessStartInfo("dotnet", "build \"" + pluginProj + "\" -c Release --nologo -v q")
-            {
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-            };
-            using (var proc = Process.Start(buildPsi))
-            {
-                string outStr = proc.StandardOutput.ReadToEnd();
-                string errStr = proc.StandardError.ReadToEnd();
-                Assert(proc.WaitForExit(60000) && proc.ExitCode == 0,
-                    "Failed compiling SailwindWorldMap.ServerPlugin: " + outStr + "\n" + errStr);
-            }
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        buildPsi.ArgumentList.Add("build");
+        buildPsi.ArgumentList.Add(pluginProj);
+        buildPsi.ArgumentList.Add("-c");
+        buildPsi.ArgumentList.Add("Release");
+        buildPsi.ArgumentList.Add("--no-dependencies");
+        buildPsi.ArgumentList.Add("-p:OutDir=" + pluginOutDir.Replace('\\', '/') + "/");
+        buildPsi.ArgumentList.Add("-p:SkipServerBinCopy=true");
+        buildPsi.ArgumentList.Add("--nologo");
+        buildPsi.ArgumentList.Add("-v");
+        buildPsi.ArgumentList.Add("q");
+        using (var proc = Process.Start(buildPsi))
+        {
+            string outStr = proc.StandardOutput.ReadToEnd();
+            string errStr = proc.StandardError.ReadToEnd();
+            Assert(proc.WaitForExit(60000) && proc.ExitCode == 0,
+                "Failed compiling SailwindWorldMap.ServerPlugin: " + outStr + "\n" + errStr);
         }
         Assert(File.Exists(builtDll), "Missing SailwindWorldMap.ServerPlugin.dll at " + builtDll);
 
@@ -1347,8 +1356,10 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             var loadedList = panelStatus["loadedServerPlugins"] as List<object>;
             Assert(loadedList != null && loadedList.Count == 1 &&
                    loadedList[0] is Dictionary<string, object> pi &&
-                   Equals(pi["guid"], "com.sailwind.worldmap"),
-                "Panel status should include com.sailwind.worldmap in loadedServerPlugins");
+                   Equals(pi["guid"], "com.sailwind.worldmap") &&
+                   Equals(pi["apiVersion"], 2) &&
+                   Equals(pi["faulted"], false),
+                "Panel status should include com.sailwind.worldmap (apiVersion=2, faulted=false) in loadedServerPlugins");
 
             string dataDir = Path.Combine(worldDir, "plugin_data", "com.sailwind.worldmap");
             string atlasPath = Path.Combine(dataDir, "atlas.json");
@@ -1363,6 +1374,14 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
                     "Expected 32 active vanilla Sailwind ports in atlas.json");
                 Assert(atlasDoc.RootElement.GetProperty("goods").GetArrayLength() == 63,
                     "Expected 63 vanilla Sailwind trade goods in atlas.json");
+            }
+
+            using (var initEcoDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(ecoPath)))
+            {
+                string initSrc = initEcoDoc.RootElement.GetProperty("sources").GetString() ?? "";
+                Assert(!initSrc.Contains("DatabaseMarkets"), "Unmutated synthetic starter Database.Markets must not leak into initial economy.json, got: " + initSrc);
+                Assert(initEcoDoc.RootElement.GetProperty("ports").GetArrayLength() == 0,
+                    "Expected 0 synthetic starter ports in initial economy.json");
             }
 
             // Verify zero-idle-write behavior when viewer.lease does not exist
@@ -1415,6 +1434,8 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
 
             var shopRec = host.Economy.BuyShopItem(idSailor.PlayerId, Guid.NewGuid(), 1, "chandlery", 0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out _);
             Assert(shopRec.Status == (byte)OperationReceiptStatus.Applied, "Expected BuyShopItem to commit in smoke world");
+            var wDeltaRec = host.Economy.ApplyBalanceAdjustment(idSailor.PlayerId, Guid.NewGuid(), 0, -25, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), WalOpKind.WalletDelta);
+            Assert(wDeltaRec.Status == (byte)OperationReceiptStatus.Applied, "Expected WalletDelta balance adjustment to commit in smoke world");
 
             for (int i = 1; i <= 6; i++)
                 host.Tick(tMs + i * 1000L);
@@ -1442,14 +1463,25 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             {
                 string srcText = ecoDoc.RootElement.GetProperty("sources").GetString() ?? "";
                 Assert(srcText.Contains("EconomyOverhaul"), "Expected EconomyOverhaul in economy.json sources, got: " + srcText);
+                foreach (var portEl in ecoDoc.RootElement.GetProperty("ports").EnumerateArray())
+                {
+                    int pid = portEl.GetProperty("portIndex").GetInt32();
+                    Assert(pid != 2 && pid != 3,
+                        "Unmutated synthetic starter port " + pid + " must not leak into economy.json");
+                }
                 Assert(ecoDoc.RootElement.GetProperty("demandEvents").GetArrayLength() == 1, "Expected 1 demand event in economy.json");
                 var tradesArr = ecoDoc.RootElement.GetProperty("recentTrades");
-                Assert(tradesArr.GetArrayLength() >= 1 && tradesArr[0].GetProperty("opKind").GetString() == "ShopBuy",
-                    "Expected ShopBuy recorded in economy.json recentTrades");
+                Assert(tradesArr.GetArrayLength() >= 2 &&
+                       tradesArr[0].GetProperty("opKind").GetString() == "ShopBuy" &&
+                       tradesArr[1].GetProperty("opKind").GetString() == "WalletDelta" &&
+                       tradesArr[1].GetProperty("portId").GetInt32() == -1,
+                    "Expected ShopBuy and WalletDelta (portId=-1) recorded in economy.json recentTrades");
             }
 
             string cmdReply = host.ExecuteAdminCommand("worldmap status");
             Assert(cmdReply.Contains("viewerActive=True", StringComparison.OrdinalIgnoreCase), "Expected worldmap console command reply, got: " + cmdReply);
+            string resetReply = host.ExecuteAdminCommand("worldmap reset-atlas");
+            Assert(resetReply.Contains("reset", StringComparison.OrdinalIgnoreCase), "Expected worldmap reset-atlas reply, got: " + resetReply);
 
             host.PluginHost.ShutdownAll();
             loader.Dispose();
