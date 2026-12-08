@@ -1,0 +1,1275 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using SailwindCoop.Server;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+
+internal static partial class Program
+{
+    private sealed class ModApiSmokeTransport : IWorldServerTransport
+    {
+        public struct SentPacket
+        {
+            public uint SessionId;
+            public byte Channel;
+            public DeliveryMethod Method;
+            public INetMessage Msg;
+        }
+
+        public struct DisconnectedPeer
+        {
+            public uint SessionId;
+            public RejectReason Reason;
+            public string Detail;
+        }
+
+        public readonly List<SentPacket> Sent = new List<SentPacket>();
+        public readonly List<DisconnectedPeer> Disconnects = new List<DisconnectedPeer>();
+
+        public void SendToPeer(uint peerSessionId, byte channel, DeliveryMethod method, INetMessage msg)
+        {
+            Sent.Add(new SentPacket { SessionId = peerSessionId, Channel = channel, Method = method, Msg = msg });
+        }
+
+        public void SendRawEnvelope(uint peerSessionId, byte channel, DeliveryMethod method, uint bubbleId, uint bubbleEpoch, uint senderNetId, MsgType innerType, ArraySegment<byte> innerPayload)
+        {
+            Sent.Add(new SentPacket
+            {
+                SessionId = peerSessionId,
+                Channel = channel,
+                Method = method,
+                Msg = new RelayStampedEnvelopeMsg
+                {
+                    BubbleId = bubbleId,
+                    BubbleEpoch = bubbleEpoch,
+                    TrueSenderNetId = senderNetId,
+                    InnerMsgType = innerType,
+                    InnerPayload = innerPayload.Array != null ? innerPayload.Skip(innerPayload.Offset).Take(innerPayload.Count).ToArray() : Array.Empty<byte>(),
+                },
+            });
+        }
+
+        public void SendRawDirect(uint peerSessionId, byte channel, DeliveryMethod method, MsgType msgType, ArraySegment<byte> payload)
+        {
+            byte[] buf = payload.Array ?? Array.Empty<byte>();
+            var r = new NetDataReader(buf, payload.Offset, payload.Offset + payload.Count);
+            INetMessage parsed = Protocol.ReadBody(msgType, r);
+            Sent.Add(new SentPacket { SessionId = peerSessionId, Channel = channel, Method = method, Msg = parsed });
+        }
+
+        public void DisconnectPeer(uint peerSessionId, RejectReason reason, string detail)
+        {
+            Disconnects.Add(new DisconnectedPeer { SessionId = peerSessionId, Reason = reason, Detail = detail ?? "" });
+        }
+    }
+
+    private static void SendModWireMsg(WorldServerHost host, uint sid, INetMessage msg)
+    {
+        var w = new NetDataWriter();
+        msg.Serialize(w);
+        byte[] b = w.CopyData();
+        host.OnPacketReceived(sid, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg.Type, new ArraySegment<byte>(b, 0, b.Length));
+    }
+
+    private static uint AuthenticateModClient(
+        WorldServerHost host,
+        ModApiSmokeTransport transport,
+        uint sid,
+        ClientIdentity id,
+        string name,
+        ModRegistrationRecord[] clientModApis,
+        out bool rejected)
+    {
+        host.OnPeerConnected(sid, "203.0.113." + sid + ":5000");
+        SendModWireMsg(host, sid, new HelloExtMsg
+        {
+            ProtocolVersion = Protocol.Version,
+            RequestedMode = 0,
+            WorldId = host.Config.WorldId,
+            PlayerName = name,
+            IdentityPubKey = id.PublicKey,
+        });
+        var ack0 = transport.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode == 0).Msg as HelloExtAckMsg;
+        Assert(ack0 != null, "Expected Mode 0 HelloExtAck for " + name);
+        byte[] sig = IdentityCrypto.Sign(id.PrivateKey, IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, host.Config.WorldId, id.PublicKey, ack0.ChallengeOrAck));
+
+        SendModWireMsg(host, sid, new HelloExtMsg
+        {
+            ProtocolVersion = Protocol.Version,
+            RequestedMode = 1,
+            WorldId = host.Config.WorldId,
+            PlayerName = name,
+            IdentityPubKey = id.PublicKey,
+            AuthSignature = sig,
+            CachedTemplateSha256 = host.Checkpoints.TemplateSha256,
+            Capabilities = Array.Empty<ModCapabilityEntry>(),
+            ClientModApis = clientModApis ?? Array.Empty<ModRegistrationRecord>(),
+        });
+
+        rejected = transport.Disconnects.Any(d => d.SessionId == sid);
+        var rej = transport.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is RejectMsg).Msg as RejectMsg;
+        if (rej != null || rejected)
+        {
+            rejected = true;
+            return 0u;
+        }
+
+        var ack1 = transport.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode != 0).Msg as HelloExtAckMsg;
+        Assert(ack1 != null && ack1.AssignedNetId != 0u, "Expected Mode 1 HelloExtAck with AssignedNetId for " + name);
+
+        SendModWireMsg(host, sid, new TemplateRequestMsg { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+        SendModWireMsg(host, sid, new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = 0, SceneLoadOk = true });
+        var barrier = transport.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is CatchUpBarrierMsg).Msg as CatchUpBarrierMsg;
+        Assert(barrier != null, "Expected CatchUpBarrier for " + name);
+        SendModWireMsg(host, sid, new CatchUpAckMsg { SubscriptionId = barrier.SubscriptionId, LastSeq = barrier.Seq });
+        return ack1.AssignedNetId;
+    }
+
+    private static ModRegistrationRecord MakeModRec(
+        string guid,
+        ModRequirementPolicy policy,
+        ushort schema = 1,
+        uint prefabFp = 0u,
+        string version = "1.0.0")
+    {
+        return new ModRegistrationRecord
+        {
+            ModGuid = guid,
+            DisplayName = guid,
+            ModVersion = version,
+            ModId = ModIdHasher.ComputeModId(guid),
+            SchemaVersion = schema,
+            Requirement = policy,
+            PrefabFingerprint = prefabFp,
+            Flags = 1u,
+        };
+    }
+
+    private static void TestModApiHandshakeAndSmc3Pinning(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "modapi-smc3");
+        var cfgNoPinSym = new ServerConfig
+        {
+            WorldId = "modapi-smc3-world",
+            WorldName = "ModApiPinWorld",
+            PinFirstClientMods = false,
+            Port = 0,
+        };
+
+        var wcMod = MakeModRec("com.smoke.worldcrit", ModRequirementPolicy.WorldCritical, schema: 2, prefabFp: 12345u);
+        var symMod = MakeModRec("com.smoke.symmetric", ModRequirementPolicy.SessionSymmetric, schema: 1);
+        var optMod = MakeModRec("com.smoke.optional", ModRequirementPolicy.ClientOptional, schema: 1);
+
+        var id1 = IdentityCrypto.GenerateIdentity();
+        var id2 = IdentityCrypto.GenerateIdentity();
+        var id3 = IdentityCrypto.GenerateIdentity();
+
+        // 1. First client pins ONLY WorldCritical into SMC3 when PinFirstClientMods=false; missing WorldCritical rejected; ClientOptional coexists
+        using (var host = new WorldServerHost(worldDir, new ModApiSmokeTransport(), cfgNoPinSym))
+        {
+            var t1 = (ModApiSmokeTransport)typeof(WorldServerHost)
+                .GetField("_transport", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .GetValue(host);
+
+            foreach (var cid in new[] { id1, id2, id3 })
+            {
+                var p = host.Database.GetOrCreatePlayer(cid.PlayerId, "Sailor", "");
+                p.SupportKind = SupportAnchorKind.Shore;
+                p.SupportPos = Vector3.zero;
+            }
+
+            uint net1 = AuthenticateModClient(host, t1, 10u, id1, "FirstPin", new[] { wcMod, symMod, optMod }, out bool rej1);
+            Assert(!rej1 && net1 != 0u, "First client must authenticate and pin WorldCritical");
+            ModRegistrationRecord[] pinned = host.ModCompat.GetPinnedModApisSnapshot();
+            Assert(pinned.Length == 1 && pinned[0].ModGuid == wcMod.ModGuid,
+                "Expected only WorldCritical mod pinned into SMC3 when PinFirstClientMods=false, got count=" + pinned.Length);
+
+            // Peer 2 missing WorldCritical -> rejected
+            AuthenticateModClient(host, t1, 11u, id2, "NoWc", new[] { symMod }, out bool rejNoWc);
+            Assert(rejNoWc, "Peer missing pinned WorldCritical mod must be rejected");
+
+            // Peer 2 with wrong Requirement policy (ClientOptional instead of WorldCritical) -> rejected
+            var badReq = MakeModRec("com.smoke.worldcrit", ModRequirementPolicy.ClientOptional, schema: 2, prefabFp: 12345u);
+            AuthenticateModClient(host, t1, 120u, id2, "BadReq", new[] { badReq, symMod }, out bool rejBadReq);
+            Assert(rejBadReq, "Peer with mismatched WorldCritical Requirement policy must be rejected");
+
+            // Peer 2 with wrong PrefabFingerprint -> rejected
+            var badFp = MakeModRec("com.smoke.worldcrit", ModRequirementPolicy.WorldCritical, schema: 2, prefabFp: 99999u);
+            AuthenticateModClient(host, t1, 12u, id2, "BadFp", new[] { badFp, symMod }, out bool rejBadFp);
+            Assert(rejBadFp, "Peer with mismatched WorldCritical PrefabFingerprint must be rejected");
+
+            // Peer 2 missing SessionSymmetric while Peer 1 is online -> rejected
+            AuthenticateModClient(host, t1, 13u, id2, "NoSym", new[] { wcMod }, out bool rejNoSym);
+            Assert(rejNoSym, "Peer missing SessionSymmetric mod of active online cohort must be rejected");
+
+            // Peer 2 matching wcMod + symMod without ClientOptional -> accepted!
+            uint net2 = AuthenticateModClient(host, t1, 14u, id2, "Match", new[] { wcMod, symMod }, out bool rejMatch);
+            Assert(!rejMatch && net2 != 0u, "Peer matching WorldCritical+SessionSymmetric without ClientOptional must join");
+            var ack2 = t1.Sent.Last(p => p.SessionId == 14u && p.Msg is HelloExtAckMsg a && a.Mode != 0).Msg as HelloExtAckMsg;
+            Assert(ack2.EffectiveModApis.Any(e => e.ModId == wcMod.ModId) &&
+                   ack2.EffectiveModApis.Any(e => e.ModId == symMod.ModId),
+                "Expected EffectiveModApis for peer 2 to include negotiated wcMod and symMod");
+
+            // Disconnect both online peers -> SessionSymmetric cohort resets, so id3 can join with wcMod + DIFFERENT SessionSymmetric
+            host.OnPeerDisconnected(10u, "bye1");
+            host.OnPeerDisconnected(14u, "bye2");
+            var symB = MakeModRec("com.smoke.sym_other", ModRequirementPolicy.SessionSymmetric, schema: 1);
+            uint net3 = AuthenticateModClient(host, t1, 15u, id3, "NewCohort", new[] { wcMod, symB }, out bool rej3);
+            Assert(!rej3 && net3 != 0u, "After active peers leave, SessionSymmetric cohort must reset");
+
+            host.DrainAndSave();
+        }
+
+        // 2. Restart from disk verifies SMC3 pin persistence
+        var tRestart = new ModApiSmokeTransport();
+        using (var host2 = new WorldServerHost(worldDir, tRestart, cfgNoPinSym))
+        {
+            ModRegistrationRecord[] reloaded = host2.ModCompat.GetPinnedModApisSnapshot();
+            Assert(reloaded.Length == 1 && reloaded[0].ModGuid == wcMod.ModGuid && reloaded[0].PrefabFingerprint == 12345u,
+                "Expected SMC3 pinned WorldCritical mod to reload after restart");
+
+            AuthenticateModClient(host2, tRestart, 20u, id2, "AfterRestartNoWc", Array.Empty<ModRegistrationRecord>(), out bool rejRestart);
+            Assert(rejRestart, "Persisted SMC3 WorldCritical pin must reject peer after server restart");
+        }
+
+        // 2b. PinFirstClientMods=true also pins SessionSymmetric permanently across cohorts
+        var cfgPinSym = new ServerConfig { WorldId = "modapi-pinsym", PinFirstClientMods = true, Port = 0 };
+        using (var hostPinSym = new WorldServerHost(Path.Combine(tempRoot, "modapi-pinsym"), new ModApiSmokeTransport(), cfgPinSym))
+        {
+            var tps = (ModApiSmokeTransport)typeof(WorldServerHost)
+                .GetField("_transport", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .GetValue(hostPinSym);
+            hostPinSym.Database.GetOrCreatePlayer(id1.PlayerId, "P1", "");
+            hostPinSym.Database.GetOrCreatePlayer(id2.PlayerId, "P2", "");
+            AuthenticateModClient(hostPinSym, tps, 21u, id1, "P1", new[] { symMod }, out bool rps1);
+            Assert(!rps1 && hostPinSym.ModCompat.GetPinnedModApisSnapshot().Any(m => m.ModGuid == symMod.ModGuid),
+                "PinFirstClientMods=true should pin SessionSymmetric into SMC3");
+            hostPinSym.OnPeerDisconnected(21u, "bye");
+            AuthenticateModClient(hostPinSym, tps, 22u, id2, "P2", Array.Empty<ModRegistrationRecord>(), out bool rps2);
+            Assert(rps2, "Pinned SessionSymmetric must reject later client even after first peer disconnects");
+        }
+
+        // 3. Empty-pinned world forbids later addition of WorldCritical, and legacy SMC2 migrates to SMC3
+        string emptyPinDir = Path.Combine(tempRoot, "modapi-empty-pin");
+        var emptyT = new ModApiSmokeTransport();
+        using (var hostEmpty = new WorldServerHost(emptyPinDir, emptyT, cfgNoPinSym))
+        {
+            hostEmpty.Database.GetOrCreatePlayer(id1.PlayerId, "SoloJoiner", "");
+            hostEmpty.Database.GetOrCreatePlayer(id2.PlayerId, "LateWcJoiner", "");
+            uint n1 = AuthenticateModClient(hostEmpty, emptyT, 30u, id1, "SoloJoiner", Array.Empty<ModRegistrationRecord>(), out bool rejE1);
+            Assert(!rejE1 && n1 != 0u, "First empty-mod join must succeed and pin empty WorldCritical set");
+            AuthenticateModClient(hostEmpty, emptyT, 31u, id2, "LateWcJoiner", new[] { wcMod }, out bool rejE2);
+            Assert(rejE2, "Adding a new WorldCritical mod to an empty-pinned world must be rejected");
+
+            // Check SMC2 sidecar upgrade preserves existing compat caps without losing empty _hasPinnedModApis
+            var legacyDb = WorldDatabase.CreateStarterWorld("smc2-mig", 0);
+            using (var ms = new MemoryStream())
+            using (var bw = new BinaryWriter(ms, Encoding.UTF8))
+            {
+                bw.Write(0x534D4332u); // "SMC2"
+                bw.Write(1);
+                bw.Write("com.legacy.cap");
+                bw.Write("1.2.0");
+                bw.Write(0UL);
+                legacyDb.Sidecars[ServerModCompatCoordinator.SidecarPinnedCaps] = ms.ToArray();
+            }
+            var migCoord = new ServerModCompatCoordinator(legacyDb, cfgNoPinSym);
+            ModCapabilityEntry[] migCaps = migCoord.GetPinnedCapabilitiesSnapshot();
+            Assert(migCaps.Length == 1 && migCaps[0].Guid == "com.legacy.cap" && migCaps[0].Version == "1.2.0",
+                "Migrated SMC2 should preserve existing compat capability entries");
+            Assert(migCoord.GetPinnedModApisSnapshot().Length == 0,
+                "Migrated SMC2 should not falsely report pinned ModApis yet");
+            Assert(migCoord.EvaluateClientModApis(id1.PlayerId, new[] { wcMod }, cfgNoPinSym, null, commitSessionPins: true, out _, out _, out _),
+                "Migrated SMC2 with unset _hasPinnedModApis must allow initial client WorldCritical pin into SMC3");
+            Assert(migCoord.GetPinnedModApisSnapshot().Length == 1 && migCoord.GetPinnedCapabilitiesSnapshot().Length == 1,
+                "Post-migration pin commit must write SMC3 while preserving migrated compat capabilities");
+        }
+    }
+
+    private static void TestModApiStoreScopesQuotasWalAndParked(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "modapi-store");
+        var cfg = new ServerConfig { WorldId = "modapi-store-world", WorldName = "ModApiStore", Port = 0 };
+        var modA = MakeModRec("com.smoke.store.a", ModRequirementPolicy.ClientOptional);
+        var modB = MakeModRec("com.smoke.store.b", ModRequirementPolicy.ClientOptional);
+        var id1 = IdentityCrypto.GenerateIdentity();
+        var id2 = IdentityCrypto.GenerateIdentity();
+
+        Guid vessel1Id;
+        uint boat1Idx;
+        uint itemOnBoatId;
+        uint orphanBoatIdx;
+
+        using (var host = new WorldServerHost(worldDir, new ModApiSmokeTransport(), cfg))
+        {
+            var t = (ModApiSmokeTransport)typeof(WorldServerHost)
+                .GetField("_transport", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .GetValue(host);
+
+            VesselRecord v1 = host.Database.AddStarterVessel(10, new Vector3(10f, 0f, 10f));
+            vessel1Id = v1.VesselId;
+            boat1Idx = v1.BoatIndex;
+
+            VesselRecord v2 = host.Database.AddStarterVessel(40, new Vector3(50f, 0f, 50f));
+            orphanBoatIdx = v2.BoatIndex;
+
+            itemOnBoatId = host.Database.AllocateItemId();
+            host.Database.Items[itemOnBoatId] = new ItemRecord
+            {
+                ItemId = itemOnBoatId,
+                PrefabIndex = 5,
+                Placement = ItemPlacementKind.VesselDeck,
+                VesselId = vessel1Id,
+                LocalPos = new Vector3(1f, 0.5f, 1f),
+                Health = 1f,
+                Amount = 1f,
+            };
+
+            var p1 = host.Database.GetOrCreatePlayer(id1.PlayerId, "Leader", "");
+            p1.SupportKind = SupportAnchorKind.Vessel;
+            p1.SupportVesselId = vessel1Id;
+            p1.SupportPos = Vector3.zero;
+
+            var p2 = host.Database.GetOrCreatePlayer(id2.PlayerId, "CrewBystander", "");
+            p2.SupportKind = SupportAnchorKind.Shore;
+            p2.SupportPos = new Vector3(5000f, 0f, 5000f);
+
+            host.Database.GameDay = 2;
+            host.Database.TimeOfDay = 10f;
+
+            uint net1 = AuthenticateModClient(host, t, 40u, id1, "Leader", new[] { modA, modB }, out bool r1);
+            uint net2 = AuthenticateModClient(host, t, 41u, id2, "CrewBystander", new[] { modA, modB }, out bool r2);
+            Assert(!r1 && !r2 && net1 != 0u && net2 != 0u, "Expected both clients to join store test");
+
+            var bubble1 = host.Clusterer.CurrentBubbles.Values.First(b => b.SimulatedBoatIndices.Contains((ushort)boat1Idx));
+            uint epoch1 = bubble1.BubbleEpoch;
+
+            // 1. Write across all 5 scopes + OwnerOnly / BubbleOnly filtering
+            t.Sent.Clear();
+            Guid req5Scopes = Guid.NewGuid();
+            SendModWireMsg(host, 40u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = req5Scopes,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modA.ModId,
+                BubbleEpoch = epoch1,
+                Ops = new[]
+                {
+                    new ModStateWriteOp { Scope = ModStateScope.Global, KeyId = 1, Visibility = ModVisibility.Public, WritePolicy = ModWritePolicy.AnyAuthenticatedPeer, Value = new byte[] { 10 } },
+                    new ModStateWriteOp { Scope = ModStateScope.Vessel, KeyId = 2, EntityUInt = boat1Idx, Visibility = ModVisibility.Public, WritePolicy = ModWritePolicy.BubbleLeaderOnly, Value = new byte[] { 20 } },
+                    new ModStateWriteOp { Scope = ModStateScope.Item, KeyId = 3, EntityUInt = itemOnBoatId, Visibility = ModVisibility.BubbleOnly, WritePolicy = ModWritePolicy.BubbleLeaderOnly, Value = new byte[] { 30 } },
+                    new ModStateWriteOp { Scope = ModStateScope.Player, KeyId = 4, EntityGuid = id1.PlayerId, Visibility = ModVisibility.OwnerOnly, WritePolicy = ModWritePolicy.EntityOwnerOnly, Value = new byte[] { 40 } },
+                    new ModStateWriteOp { Scope = ModStateScope.Scene, KeyId = 5, EntitySceneKey = "alankh_port", Visibility = ModVisibility.Public, WritePolicy = ModWritePolicy.AnyAuthenticatedPeer, Value = new byte[] { 50 } },
+                },
+            });
+
+            var rec5 = t.Sent.LastOrDefault(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(rec5 != null && rec5.ClientRequestGuid == req5Scopes && rec5.Status == (byte)OperationReceiptStatus.Applied,
+                "Expected Applied receipt for 5-scope WAL transaction");
+
+            // Check peer 2 (in different bubble 5 km away) receives Global + Vessel + Scene, but NOT OwnerOnly Player or BubbleOnly Item!
+            var peer2Deltas = t.Sent.Where(p => p.SessionId == 41u && p.Msg is ModStateDeltaMsg).Select(p => (ModStateDeltaMsg)p.Msg).SelectMany(d => d.Entries).ToArray();
+            Assert(peer2Deltas.Any(e => e.Scope == ModStateScope.Global && e.KeyId == 1), "Peer 2 should see Public Global delta");
+            Assert(peer2Deltas.Any(e => e.Scope == ModStateScope.Scene && e.KeyId == 5), "Peer 2 should see Public Scene delta");
+            Assert(!peer2Deltas.Any(e => e.Scope == ModStateScope.Item && e.KeyId == 3), "Distant Peer 2 must NOT receive BubbleOnly Item delta");
+            Assert(!peer2Deltas.Any(e => e.Scope == ModStateScope.Player && e.KeyId == 4), "Peer 2 must NOT receive OwnerOnly Player delta");
+
+            // 2. CAS conflict + atomic rollback + DuplicateCached idempotency
+            Guid reqConflict = Guid.NewGuid();
+            SendModWireMsg(host, 40u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = reqConflict,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modA.ModId,
+                BubbleEpoch = epoch1,
+                Ops = new[]
+                {
+                    new ModStateWriteOp { Scope = ModStateScope.Global, KeyId = 99, Visibility = ModVisibility.Public, WritePolicy = ModWritePolicy.AnyAuthenticatedPeer, Value = new byte[] { 99 } },
+                    new ModStateWriteOp { Scope = ModStateScope.Global, KeyId = 1, Visibility = ModVisibility.Public, WritePolicy = ModWritePolicy.TransactionalCasOnly, OpFlags = ModStateOpFlags.CheckExpectedRevision | ModStateOpFlags.Persistent, ExpectedRevision = 999u, Value = new byte[] { 11 } },
+                },
+            });
+            var conflictRec = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(conflictRec.Status == (byte)OperationReceiptStatus.Conflict, "Expected CAS Conflict receipt");
+            Assert(!host.ModApi.TryGetGlobal(modA.ModId, 99, out _, out _), "Failed atomic batch must roll back KeyId=99");
+
+            // Retry with exact ExpectedRevision=1 succeeds; repeating same ClientRequestGuid returns DuplicateCached!
+            Guid reqCasOk = Guid.NewGuid();
+            var casMsg = new ModStateWriteMsg
+            {
+                ClientRequestGuid = reqCasOk,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modA.ModId,
+                BubbleEpoch = epoch1,
+                Ops = new[]
+                {
+                    new ModStateWriteOp { Scope = ModStateScope.Global, KeyId = 1, Visibility = ModVisibility.Public, WritePolicy = ModWritePolicy.TransactionalCasOnly, OpFlags = ModStateOpFlags.CheckExpectedRevision | ModStateOpFlags.Persistent, ExpectedRevision = 1u, Value = new byte[] { 77 } },
+                },
+            };
+            SendModWireMsg(host, 40u, casMsg);
+            var casApplied = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(casApplied.Status == (byte)OperationReceiptStatus.Applied, "Expected CAS Applied with ExpectedRevision=1");
+
+            t.Sent.Clear();
+            SendModWireMsg(host, 40u, casMsg);
+            var casDup = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(casDup.Status == (byte)OperationReceiptStatus.DuplicateCached && casDup.OperationId == casApplied.OperationId,
+                "Expected DuplicateCached on idempotent ClientRequestGuid retry");
+
+            // Vessel write with EntityGuid=Guid.Empty and EntityUInt=boat1Idx canonicalizes to real vessel1Id (Cycle 2A #6)
+            SendModWireMsg(host, 40u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = Guid.NewGuid(),
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modA.ModId,
+                BubbleEpoch = epoch1,
+                Ops = new[]
+                {
+                    new ModStateWriteOp
+                    {
+                        Scope = ModStateScope.Vessel,
+                        KeyId = 202,
+                        EntityGuid = Guid.Empty,
+                        EntityUInt = boat1Idx,
+                        Visibility = ModVisibility.Public,
+                        WritePolicy = ModWritePolicy.BubbleLeaderOnly,
+                        Value = new byte[] { 0x77 },
+                    },
+                },
+            });
+            Assert(host.ModApi.TryGetVessel(vessel1Id, modA.ModId, 202, out byte[] v202, out _) && v202.Length == 1 && v202[0] == 0x77,
+                "Expected Guid.Empty + EntityUInt boatIndex vessel write to canonicalize onto real vessel1Id");
+
+            // 3. Multi-op batch reaches MaxKeysPerEntity (64) cleanly, then key #65 is rejected and batch rolls back
+            for (int batch = 0; batch < 3; batch++)
+            {
+                var batchOps = new ModStateWriteOp[16];
+                for (ushort k = 0; k < 16; k++)
+                    batchOps[k] = new ModStateWriteOp { Scope = ModStateScope.Global, KeyId = (ushort)(1000 + batch * 16 + k), WritePolicy = ModWritePolicy.AnyAuthenticatedPeer, Value = new byte[] { 1 } };
+                SendModWireMsg(host, 40u, new ModStateWriteMsg { ClientRequestGuid = Guid.NewGuid(), ModId = modA.ModId, Ops = batchOps });
+            }
+            var fill15 = new ModStateWriteOp[15];
+            for (ushort k = 0; k < 15; k++)
+                fill15[k] = new ModStateWriteOp { Scope = ModStateScope.Global, KeyId = (ushort)(1048 + k), WritePolicy = ModWritePolicy.AnyAuthenticatedPeer, Value = new byte[] { 1 } };
+            SendModWireMsg(host, 40u, new ModStateWriteMsg { ClientRequestGuid = Guid.NewGuid(), ModId = modA.ModId, Ops = fill15 });
+            Assert(host.ModApi.TryGetGlobal(modA.ModId, 1062, out _, out _), "Key #64 (1062) must fit within MaxKeysPerEntity=64");
+
+            var extraBatch = new[]
+            {
+                new ModStateWriteOp { Scope = ModStateScope.Global, KeyId = 9998, WritePolicy = ModWritePolicy.AnyAuthenticatedPeer, Value = new byte[] { 2 } },
+                new ModStateWriteOp { Scope = ModStateScope.Global, KeyId = 9999, WritePolicy = ModWritePolicy.AnyAuthenticatedPeer, Value = new byte[] { 1 } },
+            };
+            SendModWireMsg(host, 40u, new ModStateWriteMsg { ClientRequestGuid = Guid.NewGuid(), ModId = modA.ModId, Ops = extraBatch });
+            Assert(!host.ModApi.TryGetGlobal(modA.ModId, 9999, out _, out _), "Per-entity key quota (64) must block key #65");
+
+            // 3b. EntityOwnerOnly cross-player overwrite / visibility-downgrade rejection + intra-batch policy lock + BubbleOnly Player/Scene/nested-Item isolation + Deleted tombstone non-exhaustion
+            t.Sent.Clear();
+            uint chestItemId = host.Database.AllocateItemId();
+            uint nestedItemId = host.Database.AllocateItemId();
+            host.Database.Items[chestItemId] = new ItemRecord
+            {
+                ItemId = chestItemId,
+                PrefabIndex = 5,
+                Placement = ItemPlacementKind.VesselDeck,
+                VesselId = vessel1Id,
+            };
+            host.Database.Items[nestedItemId] = new ItemRecord
+            {
+                ItemId = nestedItemId,
+                PrefabIndex = 6,
+                Placement = ItemPlacementKind.Container,
+                ParentItemId = chestItemId,
+            };
+
+            Guid attackReq = Guid.NewGuid();
+            SendModWireMsg(host, 41u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = attackReq,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modB.ModId,
+                Ops = new[]
+                {
+                    new ModStateWriteOp
+                    {
+                        Scope = ModStateScope.Player,
+                        KeyId = 40,
+                        EntityGuid = id1.PlayerId,
+                        Visibility = ModVisibility.Public,
+                        WritePolicy = ModWritePolicy.EntityOwnerOnly,
+                        Value = new byte[] { 0xFA },
+                    },
+                },
+            });
+            var atkRec = t.Sent.Last(p => p.SessionId == 41u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(atkRec.Status == (byte)OperationReceiptStatus.Rejected &&
+                   !host.ModApi.TryGetPlayer(id1.PlayerId, modB.ModId, 40, out _, out _),
+                "EntityOwnerOnly must block remote solo bubble leader from writing/downgrading victim Player key");
+
+            // Intra-batch new-key metadata lock: op0 TransactionalCasOnly cannot be stripped by op1 AnyAuthenticatedPeer in same batch
+            Guid batchPolicyReq = Guid.NewGuid();
+            SendModWireMsg(host, 40u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = batchPolicyReq,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modB.ModId,
+                Ops = new[]
+                {
+                    new ModStateWriteOp { Scope = ModStateScope.Global, KeyId = 71, Visibility = ModVisibility.Public, WritePolicy = ModWritePolicy.TransactionalCasOnly, OpFlags = ModStateOpFlags.CheckExpectedRevision | ModStateOpFlags.Persistent, ExpectedRevision = 0u, Value = new byte[] { 1 } },
+                    new ModStateWriteOp { Scope = ModStateScope.Global, KeyId = 71, Visibility = ModVisibility.Public, WritePolicy = ModWritePolicy.AnyAuthenticatedPeer, Value = new byte[] { 2 } },
+                },
+            });
+            var bpRec = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(bpRec.Status == (byte)OperationReceiptStatus.Rejected && !host.ModApi.TryGetGlobal(modB.ModId, 71, out _, out _),
+                "Intra-batch second op on new key must not bypass op0 TransactionalCasOnly");
+
+            // BubbleOnly Player / Scene / nested-Container Item must NOT leak to distant Peer 2
+            t.Sent.Clear();
+            Guid bubScopeReq = Guid.NewGuid();
+            SendModWireMsg(host, 40u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = bubScopeReq,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modB.ModId,
+                BubbleEpoch = epoch1,
+                Ops = new[]
+                {
+                    new ModStateWriteOp { Scope = ModStateScope.Player, KeyId = 81, EntityGuid = id1.PlayerId, Visibility = ModVisibility.BubbleOnly, WritePolicy = ModWritePolicy.EntityOwnerOnly, Value = new byte[] { 11 } },
+                    new ModStateWriteOp { Scope = ModStateScope.Scene, KeyId = 82, EntitySceneKey = "bub_priv", Visibility = ModVisibility.BubbleOnly, WritePolicy = ModWritePolicy.AnyAuthenticatedPeer, Value = new byte[] { 22 } },
+                    new ModStateWriteOp { Scope = ModStateScope.Item, KeyId = 83, EntityUInt = nestedItemId, Visibility = ModVisibility.BubbleOnly, WritePolicy = ModWritePolicy.BubbleLeaderOnly, Value = new byte[] { 33 } },
+                },
+            });
+            var bScopeRec = t.Sent.Last(p => p.SessionId == 40u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(bScopeRec.Status == (byte)OperationReceiptStatus.Applied, "Expected BubbleOnly Player/Scene/nested-Item batch Applied");
+            var leakDeltas = t.Sent.Where(p => p.SessionId == 41u && p.Msg is ModStateDeltaMsg).Select(p => (ModStateDeltaMsg)p.Msg).SelectMany(d => d.Entries).ToArray();
+            Assert(!leakDeltas.Any(e => e.ModId == modB.ModId && (e.KeyId == 81 || e.KeyId == 82 || e.KeyId == 83)),
+                "Distant Peer 2 must NOT receive BubbleOnly Player, Scene, or nested-container Item deltas");
+
+            // Delete churn must not add tombstones to EntryCount
+            int countBeforeDel = host.ModApi.EntryCount;
+            for (int d = 0; d < 20; d++)
+            {
+                host.ModApi.TryWriteState(modB.ModId, ModStateScope.Global, (ushort)(2000 + d), Guid.Empty, 0u, "", Array.Empty<byte>(),
+                    ModVisibility.Public, ModWritePolicy.AnyAuthenticatedPeer, true, delete: true, out _);
+            }
+            Assert(host.ModApi.EntryCount == countBeforeDel, "Deleting absent keys must not allocate EntryCount tombstones");
+            host.Database.Items.Remove(nestedItemId);
+            host.Database.Items.Remove(chestItemId);
+
+            // Seed orphan boat & modB entry for GC & prune checks, then disconnect peer 1 -> Parked boat, advance game time, reconnect -> ElapsedGameHours!
+            host.ModApi.TryWriteState(modB.ModId, ModStateScope.Vessel, 5, v2.VesselId, 0u, "", new byte[] { 5 }, ModVisibility.Public, ModWritePolicy.ServerPluginOnly, true, false, out _);
+            host.Database.Vessels.Remove(v2.VesselId);
+            host.Database.VesselByBoatIndex.Remove((ushort)orphanBoatIdx);
+            host.Database.Items[itemOnBoatId].Placement = ItemPlacementKind.Tombstone;
+
+            host.OnPeerDisconnected(40u, "park-test");
+            host.Tick(host.ClockMs + 500L);
+            Assert(host.Clusterer.CurrentBubbles.Values.All(b => !b.SimulatedBoatIndices.Contains((ushort)boat1Idx)),
+                "Expected vessel1 to park when Peer 1 disconnects");
+
+            // Advance game clock by 12.5 hours while vessel1 is parked
+            host.Database.GameDay = 3;
+            host.Database.TimeOfDay = 0f; // Day 2 10:00 + 14h? Day 2*24+10 = 58, Day 3*24+0 = 72 => +14.0 game hours!
+            // Save checkpoint BEFORE simulated crash test
+            host.DrainAndSave();
+        }
+
+        // Crash WAL replay check: write another durable WAL ModStateTransaction record (Scene KeyId=777) AFTER checkpoint and crash-dispose!
+        using (var hostMid = new WorldServerHost(worldDir, new ModApiSmokeTransport(), cfg))
+        {
+            var tMid = (ModApiSmokeTransport)typeof(WorldServerHost)
+                .GetField("_transport", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .GetValue(hostMid);
+            uint nCrash = AuthenticateModClient(hostMid, tMid, 50u, id1, "CrashTester", new[] { modA }, out _);
+            Assert(nCrash != 0u, "CrashTester join failed");
+            Guid reqCrash = Guid.NewGuid();
+            SendModWireMsg(hostMid, 50u, new ModStateWriteMsg
+            {
+                ClientRequestGuid = reqCrash,
+                WriteMode = ModStateWriteMode.DurableWalTransaction,
+                ModId = modA.ModId,
+                Ops = new[]
+                {
+                    new ModStateWriteOp { Scope = ModStateScope.Scene, KeyId = 777, EntitySceneKey = "crash_scene", WritePolicy = ModWritePolicy.AnyAuthenticatedPeer, Value = new byte[] { 0xAB, 0xCD } },
+                },
+            });
+            var recCrash = tMid.Sent.LastOrDefault(p => p.SessionId == 50u && p.Msg is OperationReceiptMsg).Msg as OperationReceiptMsg;
+            Assert(recCrash != null && recCrash.Status == (byte)OperationReceiptStatus.Applied,
+                "Expected crash-test WAL OpKind=18 write to apply before crash");
+            hostMid.SimulateCrashDispose();
+        }
+
+        // Restart host -> must replay KeyId=777 from WAL tail, prune Tombstone itemOnBoatId & orphan v2, preserve SMA1 Global KeyId=1 (val=77),
+        // and deliver ElapsedGameHours (~14h) when Leader rejoins parked vessel1!
+        var tWake = new ModApiSmokeTransport();
+        using (var hostWake = new WorldServerHost(worldDir, tWake, cfg))
+        {
+            Assert(hostWake.ReplayedWalRecords >= 1, "Expected WAL tail replay after SimulateCrashDispose");
+            Assert(hostWake.ModApi.TryGetGlobal(modA.ModId, 1, out byte[] g1, out uint rev1) && g1.Length == 1 && g1[0] == 77 && rev1 == 6u,
+                "Expected KeyId=1 value=77 rev=6 from SMA1 sidecar (got rev=" + rev1 + ")");
+            Assert(hostWake.ModApi.TryGetScene("crash_scene", modA.ModId, 777, out byte[] g777, out _) && g777.SequenceEqual(new byte[] { 0xAB, 0xCD }),
+                "Expected WAL OpKind=18 crash replay to recover Scene KeyId=777");
+            Assert(!hostWake.ModApi.TryGetItem(itemOnBoatId, modA.ModId, 3, out _, out _),
+                "Expected GC on startup to prune Tombstone item state");
+
+            hostWake.Database.GameDay = 3;
+            hostWake.Database.TimeOfDay = 0f;
+            uint nWake = AuthenticateModClient(hostWake, tWake, 60u, id1, "Leader", new[] { modA }, out bool rejWake);
+            Assert(!rejWake && nWake != 0u, "Leader wake rejoin failed");
+
+            var assignIdx = tWake.Sent.FindIndex(p => p.SessionId == 60u && p.Msg is BubbleAssignMsg ba && ba.SimulatedBoatIndices.Contains((ushort)boat1Idx));
+            var wakeBaselineIdx = tWake.Sent.FindIndex(p => p.SessionId == 60u && p.Msg is ModStateBaselineMsg mb &&
+                mb.Entries != null && mb.Entries.Any(e => e.ModId == modA.ModId && e.Scope == ModStateScope.Vessel && e.KeyId == 2));
+            Assert(assignIdx >= 0 && wakeBaselineIdx > assignIdx,
+                $"Expected BubbleAssign before ModStateBaseline on wake (assign={assignIdx}, baseline={wakeBaselineIdx})");
+
+            var wakeBaseline = (ModStateBaselineMsg)tWake.Sent[wakeBaselineIdx].Msg;
+            Assert(wakeBaseline.ElapsedGameHours >= 13.5, "Expected >= 13.5 ElapsedGameHours on wake, got " + wakeBaseline.ElapsedGameHours);
+
+            Assert(hostWake.ModApi.TryGetPlayer(id1.PlayerId, modB.ModId, 81, out _, out _) &&
+                   hostWake.ModApi.TryGetScene("bub_priv", modB.ModId, 82, out _, out _),
+                "Expected modB live entries (Player 81 + Scene 82) before modapi prune");
+            string pruneReply = hostWake.ExecuteAdminCommand("modapi prune " + modB.ModGuid);
+            Assert(pruneReply.Contains("Pruned 2 "), "Expected modapi prune admin command to prune 2 entries, got: " + pruneReply);
+            Assert(!hostWake.ModApi.TryGetPlayer(id1.PlayerId, modB.ModId, 81, out _, out _) &&
+                   !hostWake.ModApi.TryGetScene("bub_priv", modB.ModId, 82, out _, out _),
+                "Expected modapi prune to delete modB live entries");
+
+            // 4. Parked -> Prewarming -> Parked -> Simulated preserves parked ElapsedGameHours and clears ParkedAtUtcMs
+            VesselRecord vWake = hostWake.Database.Vessels[vessel1Id];
+            long stepClock = Math.Max(hostWake.ClockMs, 1000L) + 500L;
+            hostWake.OnPeerDisconnected(60u, "repark");
+            hostWake.Tick(stepClock);
+            Assert(vWake.SimState == VesselSimState.Parked, "Expected vessel parked after disconnect");
+            long savedParkMs = vWake.ParkedAtUtcMs;
+
+            // Walk a peer into prewarm range (~1800m from v1 at (10,0,10)), tick -> Prewarming, then walk away -> Parked
+            uint nScout = AuthenticateModClient(hostWake, tWake, 61u, id2, "Scout", new[] { modA }, out _);
+            SendModWireMsg(hostWake, 61u, new PlayerStateMsg { NetId = nScout, Frame = CoordFrame.World, Pos = new Vector3(1800f, 0f, 10f), Rot = Quaternion.identity });
+            stepClock += 500L;
+            hostWake.Tick(stepClock);
+            Assert(vWake.SimState == VesselSimState.Prewarming, "Expected Prewarming when Scout within 2400m (got " + vWake.SimState + ")");
+            SendModWireMsg(hostWake, 61u, new PlayerStateMsg { NetId = nScout, Frame = CoordFrame.World, Pos = new Vector3(4000f, 0f, 10f), Rot = Quaternion.identity });
+            stepClock += 500L;
+            hostWake.Tick(stepClock);
+            Assert(vWake.SimState == VesselSimState.Parked && vWake.ParkedAtUtcMs == savedParkMs,
+                "Parked -> Prewarming -> Parked must preserve original ParkedAtUtcMs and parked game hours");
+
+            hostWake.Database.GameDay = 4;
+            hostWake.Database.TimeOfDay = 0f; // +24h since Day 3 00:00
+            tWake.Sent.Clear();
+            SendModWireMsg(hostWake, 61u, new PlayerStateMsg { NetId = nScout, Frame = CoordFrame.World, Pos = new Vector3(10f, 0f, 10f), Rot = Quaternion.identity });
+            stepClock += 500L;
+            hostWake.Tick(stepClock);
+            var postPrewarmBase = tWake.Sent.LastOrDefault(p => p.SessionId == 61u && p.Msg is ModStateBaselineMsg).Msg as ModStateBaselineMsg;
+            Assert(postPrewarmBase != null && postPrewarmBase.ElapsedGameHours >= 23.5,
+                "Expected >= 23.5 ElapsedGameHours after Parked->Prewarming->Parked->Simulated, got " + (postPrewarmBase?.ElapsedGameHours ?? -1));
+            Assert(vWake.ParkedAtUtcMs == 0L, "Expected ClearVesselParked to reset ParkedAtUtcMs to 0");
+        }
+    }
+
+    private static void TestModApiRouterStreamsAndBubbleLeases(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "modapi-router");
+        var cfg = new ServerConfig { WorldId = "modapi-router-world", WorldName = "ModApiRouter", Port = 0 };
+        var mod = MakeModRec("com.smoke.router", ModRequirementPolicy.ClientOptional);
+        var id1 = IdentityCrypto.GenerateIdentity();
+        var id2 = IdentityCrypto.GenerateIdentity();
+        var id3 = IdentityCrypto.GenerateIdentity();
+
+        var transport = new ModApiSmokeTransport();
+        using (var host = new WorldServerHost(worldDir, transport, cfg))
+        {
+            VesselRecord v1 = host.Database.AddStarterVessel(10, new Vector3(0f, 0f, 0f));
+            VesselRecord v2 = host.Database.AddStarterVessel(40, new Vector3(2000f, 0f, 0f)); // > 1350m apart initially
+            var p1 = host.Database.GetOrCreatePlayer(id1.PlayerId, "NearA", "");
+            p1.SupportKind = SupportAnchorKind.Shore;
+            p1.SupportPos = new Vector3(0f, 0f, 0f);
+            var p2 = host.Database.GetOrCreatePlayer(id2.PlayerId, "NearB", "");
+            p2.SupportKind = SupportAnchorKind.Shore;
+            p2.SupportPos = new Vector3(25f, 0f, 0f);
+            var p3 = host.Database.GetOrCreatePlayer(id3.PlayerId, "FarC", "");
+            p3.SupportKind = SupportAnchorKind.Shore;
+            p3.SupportPos = new Vector3(2000f, 0f, 0f);
+
+            uint n1 = AuthenticateModClient(host, transport, 70u, id1, "NearA", new[] { mod }, out _);
+            uint n2 = AuthenticateModClient(host, transport, 71u, id2, "NearB", new[] { mod }, out _);
+            uint n3 = AuthenticateModClient(host, transport, 72u, id3, "FarC", new[] { mod }, out _);
+
+            // Sync Peer 3 far away
+            SendModWireMsg(host, 72u, new PlayerStateMsg { NetId = n3, Frame = CoordFrame.World, Pos = new Vector3(2000f, 0f, 0f), Rot = Quaternion.identity });
+            host.Tick(host.ClockMs + 500L);
+
+            // 1. Reliable ToNearbyPeers (6) must fail wire Deserialize!
+            var badRelWriter = new NetDataWriter();
+            new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToNearbyPeers, ModId = mod.ModId, MessageId = 1 }.Serialize(badRelWriter);
+            Assert(Protocol.ReadBody(MsgType.ModPacketReliable, new NetDataReader(badRelWriter.CopyData())) == null,
+                "ModPacketReliable with RoutingTarget=ToNearbyPeers (6) must be rejected at wire deserialize");
+
+            // 2. Anti-spoof PeerNetId + Unreliable ToNearbyPeers distance filtering
+            transport.Sent.Clear();
+            SendModWireMsg(host, 70u, new ModPacketUnreliableMsg
+            {
+                RoutingTarget = ModRoutingTarget.ToNearbyPeers,
+                Flags = ModPacketUnreliableMsg.FlagHasProximityRange | ModPacketUnreliableMsg.FlagRequireSchemaMatch,
+                ModId = mod.ModId,
+                MessageId = 7,
+                PeerNetId = 999u, // spoofed!
+                ProximityMeters = 100,
+                Payload = new byte[] { 1, 2, 3 },
+            });
+            var nearDelivery = transport.Sent.FirstOrDefault(p => p.SessionId == 71u && p.Msg is ModPacketUnreliableMsg);
+            Assert(nearDelivery.Msg is ModPacketUnreliableMsg unrel && unrel.PeerNetId == n1 && nearDelivery.Method == DeliveryMethod.Unreliable,
+                "Expected ToNearbyPeers Unreliable relay to overwrite spoofed PeerNetId with true NetId");
+            Assert(!transport.Sent.Any(p => p.SessionId == 72u && p.Msg is ModPacketUnreliableMsg),
+                "Expected 2000m distant PeerC to be excluded by 100m ToNearbyPeers proximity filter");
+
+            // 3. Media stream: block MZ / PK executable headers on wire & router, reject bad SHA-256 on End, accept valid PNG stream
+            byte[] mzData = new byte[] { 0x4D, 0x5A, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00 };
+            byte[] mzSha;
+            using (var sha = SHA256.Create()) mzSha = sha.ComputeHash(mzData);
+            var badStreamWriter = new NetDataWriter();
+            new ModStreamChunkMsg
+            {
+                ModId = mod.ModId,
+                StreamId = 1u,
+                PeerNetId = n2,
+                Stage = ModStreamStage.Begin,
+                MediaKind = ModMediaKind.RawNonExec,
+                TotalBytes = (uint)mzData.Length,
+                HeaderSha256 = mzSha,
+                Data = mzData,
+            }.Serialize(badStreamWriter);
+            Assert(Protocol.ReadBody(MsgType.ModStreamChunk, new NetDataReader(badStreamWriter.CopyData())) == null,
+                "ModStreamChunk with MZ header must be rejected at wire Deserialize");
+
+            byte[] pngData = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01, 0x02, 0x03, 0x04 };
+            byte[] pngSha;
+            using (var sha = SHA256.Create()) pngSha = sha.ComputeHash(pngData);
+            byte[] wrongSha = (byte[])pngSha.Clone();
+            wrongSha[0] ^= 0xFF;
+            transport.Sent.Clear();
+            SendModWireMsg(host, 70u, new ModStreamChunkMsg
+            {
+                ModId = mod.ModId,
+                StreamId = 9u,
+                PeerNetId = n2,
+                Stage = ModStreamStage.Begin,
+                MediaKind = ModMediaKind.Png,
+                TotalBytes = (uint)pngData.Length,
+                HeaderSha256 = wrongSha,
+                Data = pngData,
+            });
+            SendModWireMsg(host, 70u, new ModStreamChunkMsg
+            {
+                ModId = mod.ModId,
+                StreamId = 9u,
+                PeerNetId = n2,
+                Stage = ModStreamStage.End,
+                MediaKind = ModMediaKind.Png,
+                TotalBytes = (uint)pngData.Length,
+                HeaderSha256 = wrongSha,
+            });
+            Assert(host.ModRouter.RejectedStreamsCount >= 1 &&
+                   transport.Sent.Any(p => p.SessionId == 70u && p.Msg is ModStreamChunkMsg ab && ab.StreamId == 9u && ab.Stage == ModStreamStage.Abort),
+                "Expected SHA-256 mismatch stream End to abort and increment RejectedStreamsCount");
+
+            transport.Sent.Clear();
+            SendModWireMsg(host, 70u, new ModStreamChunkMsg
+            {
+                ModId = mod.ModId,
+                StreamId = 2u,
+                PeerNetId = n2,
+                Stage = ModStreamStage.Begin,
+                MediaKind = ModMediaKind.Png,
+                TotalBytes = (uint)pngData.Length,
+                HeaderSha256 = pngSha,
+                Data = pngData,
+            });
+            SendModWireMsg(host, 70u, new ModStreamChunkMsg
+            {
+                ModId = mod.ModId,
+                StreamId = 2u,
+                PeerNetId = n2,
+                Stage = ModStreamStage.End,
+                MediaKind = ModMediaKind.Png,
+                TotalBytes = (uint)pngData.Length,
+                HeaderSha256 = pngSha,
+            });
+            Assert(transport.Sent.Any(p => p.SessionId == 71u && p.Msg is ModStreamChunkMsg okBegin && okBegin.Stage == ModStreamStage.Begin) &&
+                   transport.Sent.Any(p => p.SessionId == 71u && p.Msg is ModStreamChunkMsg okEnd && okEnd.Stage == ModStreamStage.End),
+                "Expected valid PNG stream Begin+End to forward to PeerB");
+
+            // 3b. Chunk-split MZ & TAR (ustar at 257) + NUL/bad-UTF8 Json + CreditAck validation
+            // 1-byte Begin split ("MZ") fails wire deserialize
+            var splitMzWriter = new NetDataWriter();
+            new ModStreamChunkMsg
+            {
+                ModId = mod.ModId, StreamId = 31u, PeerNetId = n2, Stage = ModStreamStage.Begin,
+                MediaKind = ModMediaKind.RawNonExec, TotalBytes = 64u, HeaderSha256 = pngSha, Data = new byte[] { 0x4D },
+            }.Serialize(splitMzWriter);
+            Assert(Protocol.ReadBody(MsgType.ModStreamChunk, new NetDataReader(splitMzWriter.CopyData())) == null,
+                "Expected 1-byte MZ Begin split to fail wire Deserialize");
+
+            // Non-empty CreditAck fails wire deserialize
+            var badAckWriter = new NetDataWriter();
+            new ModStreamChunkMsg
+            {
+                ModId = mod.ModId, StreamId = 32u, PeerNetId = n2, Stage = ModStreamStage.CreditAck,
+                MediaKind = ModMediaKind.RawNonExec, TotalBytes = 64u, Data = new byte[] { 1 },
+            }.Serialize(badAckWriter);
+            Assert(Protocol.ReadBody(MsgType.ModStreamChunk, new NetDataReader(badAckWriter.CopyData())) == null,
+                "Expected non-empty CreditAck to fail wire Deserialize");
+
+            // TAR ("ustar" at offset 257) split across Begin (8 bytes) + Data (292 bytes) must be buffered & aborted before reaching PeerB
+            byte[] tarPayload = new byte[300];
+            Encoding.ASCII.GetBytes("TARHDR__").CopyTo(tarPayload, 0);
+            Encoding.ASCII.GetBytes("ustar").CopyTo(tarPayload, 257);
+            byte[] tarSha;
+            using (var sha = SHA256.Create()) tarSha = sha.ComputeHash(tarPayload);
+            transport.Sent.Clear();
+            long rejBeforeTar = host.ModRouter.RejectedStreamsCount;
+            SendModWireMsg(host, 70u, new ModStreamChunkMsg
+            {
+                ModId = mod.ModId, StreamId = 33u, PeerNetId = n2, Stage = ModStreamStage.Begin,
+                MediaKind = ModMediaKind.RawNonExec, TotalBytes = 300u, HeaderSha256 = tarSha,
+                Data = tarPayload.Take(8).ToArray(),
+            });
+            SendModWireMsg(host, 70u, new ModStreamChunkMsg
+            {
+                ModId = mod.ModId, StreamId = 33u, PeerNetId = n2, Stage = ModStreamStage.Data,
+                MediaKind = ModMediaKind.RawNonExec, TotalBytes = 300u, ChunkIndex = 1,
+                Data = tarPayload.Skip(8).ToArray(),
+            });
+            Assert(host.ModRouter.RejectedStreamsCount > rejBeforeTar &&
+                   !transport.Sent.Any(p => p.SessionId == 71u && p.Msg is ModStreamChunkMsg sc && sc.StreamId == 33u),
+                "Chunk-split TAR stream must be rejected in router before forwarding Begin to PeerB");
+
+            // 3c. Far/unauthorized VesselLinkLease must be rejected (and PeerDirectory entry contains PeerName)
+            VesselRecord vFar = host.Database.AddStarterVessel(50, new Vector3(12000f, 0f, 0f));
+            byte[] badLease = new byte[12];
+            Buffer.BlockCopy(BitConverter.GetBytes(mod.ModId), 0, badLease, 0, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(v1.BoatIndex), 0, badLease, 4, 2);
+            Buffer.BlockCopy(BitConverter.GetBytes(vFar.BoatIndex), 0, badLease, 6, 2);
+            Buffer.BlockCopy(BitConverter.GetBytes(20000u), 0, badLease, 8, 4);
+            long authDropBefore = host.ModRouter.DroppedByAuthorityCount;
+            SendModWireMsg(host, 72u, new BubbleControlEnvelopeMsg { SubType = (ushort)ModBubbleControlSubType.VesselLinkLease, Payload = badLease });
+            SendModWireMsg(host, 70u, new BubbleControlEnvelopeMsg { SubType = (ushort)ModBubbleControlSubType.VesselLinkLease, Payload = badLease });
+            Assert(host.ModRouter.DroppedByAuthorityCount >= authDropBefore + 2,
+                "Expected unauthorized/far VesselLinkLease attempts to be dropped");
+
+            // 4. Cross-bubble VesselLinkLease holds v1 and v2 in a single bubble past 1350m until release + 10s hold expiry
+            byte[] leasePayload = new byte[12];
+            Buffer.BlockCopy(BitConverter.GetBytes(mod.ModId), 0, leasePayload, 0, 4);
+            Buffer.BlockCopy(BitConverter.GetBytes(v1.BoatIndex), 0, leasePayload, 4, 2);
+            Buffer.BlockCopy(BitConverter.GetBytes(v2.BoatIndex), 0, leasePayload, 6, 2);
+            Buffer.BlockCopy(BitConverter.GetBytes(25000u), 0, leasePayload, 8, 4);
+            SendModWireMsg(host, 70u, new BubbleControlEnvelopeMsg
+            {
+                SubType = (ushort)ModBubbleControlSubType.VesselLinkLease,
+                Payload = leasePayload,
+            });
+            // Place v1 at 0 and v2 at 2000m (well past 1350m split threshold), move p3 onto v2
+            p1.SupportKind = SupportAnchorKind.Vessel; p1.SupportVesselId = v1.VesselId;
+            p3.SupportKind = SupportAnchorKind.Vessel; p3.SupportVesselId = v2.VesselId;
+            long tMs = host.ClockMs + 1000L;
+            host.Tick(tMs);
+            host.Tick(tMs + 2500L); // Settle merge handover before split-hold window
+            host.Tick(tMs + 15000L); // Past 10s split hysteresis, still within 25s lease!
+            Assert(host.Clusterer.CurrentBubbles.Values.Any(b => b.SimulatedBoatIndices.Contains(v1.BoatIndex) && b.SimulatedBoatIndices.Contains(v2.BoatIndex)),
+                "Active VesselLinkLease must keep two ships > 1350m apart merged in one bubble");
+
+            // Now release lease -> ships > 1350m must split after split hold
+            byte[] relPayload = new byte[8];
+            Buffer.BlockCopy(leasePayload, 0, relPayload, 0, 8);
+            SendModWireMsg(host, 70u, new BubbleControlEnvelopeMsg
+            {
+                SubType = (ushort)ModBubbleControlSubType.VesselLinkRelease,
+                Payload = relPayload,
+            });
+            host.Tick(tMs + 16000L);
+            host.Tick(tMs + 28000L);
+            Assert(!host.Clusterer.CurrentBubbles.Values.Any(b => b.SimulatedBoatIndices.Contains(v1.BoatIndex) && b.SimulatedBoatIndices.Contains(v2.BoatIndex)),
+                "Releasing VesselLinkLease must allow >1350m ships to split after hold");
+
+            // 5. Router targets (ToBubbleLeader, ToBubbleMembers, ToBoatSimulators, ToAllSessionPeers, ToSpecificPlayer), rate limits, 512B UTF-8 split, 1MB stream burst & handover gate
+            long routerClock = Math.Max(host.ClockMs, tMs + 28000L) + 1000L;
+            p2.SupportKind = SupportAnchorKind.Vessel;
+            p2.SupportVesselId = v1.VesselId;
+            host.Tick(routerClock);
+
+            ActiveBubble v1Bubble = host.Clusterer.CurrentBubbles.Values.First(b =>
+                b.SimulatedBoatIndices.Contains(v1.BoatIndex) && b.MemberNetIds.Contains(n1) && b.MemberNetIds.Contains(n2));
+            uint ldrNet = v1Bubble.LeaderNetId;
+            uint memNet = v1Bubble.MemberNetIds.First(m => m != ldrNet);
+            uint ldrSid = ldrNet == n1 ? 70u : 71u;
+            uint memSid = memNet == n1 ? 70u : 71u;
+
+            // 5a. ToBubbleLeader (member -> leader AND leader -> self)
+            transport.Sent.Clear();
+            SendModWireMsg(host, memSid, new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToBubbleLeader, ModId = mod.ModId, MessageId = 101, Payload = new byte[] { 1 } });
+            SendModWireMsg(host, ldrSid, new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToBubbleLeader, ModId = mod.ModId, MessageId = 102, Payload = new byte[] { 2 } });
+            Assert(transport.Sent.Any(p => p.SessionId == ldrSid && p.Msg is ModPacketReliableMsg rm && rm.MessageId == 101 && rm.PeerNetId == memNet) &&
+                   transport.Sent.Any(p => p.SessionId == ldrSid && p.Msg is ModPacketReliableMsg rm && rm.MessageId == 102 && rm.PeerNetId == ldrNet),
+                "Expected ToBubbleLeader delivery for member->leader and leader->self");
+
+            // 5b. ToBubbleMembers (member denied, leader -> member delivered)
+            transport.Sent.Clear();
+            long dropAuthBefore = host.ModRouter.DroppedByAuthorityCount;
+            SendModWireMsg(host, memSid, new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToBubbleMembers, ModId = mod.ModId, MessageId = 103, Payload = new byte[] { 3 } });
+            Assert(host.ModRouter.DroppedByAuthorityCount > dropAuthBefore &&
+                   !transport.Sent.Any(p => p.Msg is ModPacketReliableMsg rm && rm.MessageId == 103),
+                "Non-leader ToBubbleMembers must be dropped by authority");
+            SendModWireMsg(host, ldrSid, new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToBubbleMembers, ModId = mod.ModId, MessageId = 104, Payload = new byte[] { 4 } });
+            Assert(transport.Sent.Any(p => p.SessionId == memSid && p.Msg is ModPacketReliableMsg rm && rm.MessageId == 104 && rm.PeerNetId == ldrNet),
+                "Leader ToBubbleMembers must deliver to bubble member");
+
+            // 5c. ToBoatSimulators (member -> leader, leader -> member)
+            transport.Sent.Clear();
+            SendModWireMsg(host, memSid, new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToBoatSimulators, ScopeRef = v1.BoatIndex, BubbleEpoch = v1Bubble.BubbleEpoch, ModId = mod.ModId, MessageId = 105, Payload = new byte[] { 5 } });
+            SendModWireMsg(host, ldrSid, new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToBoatSimulators, ScopeRef = v1.BoatIndex, BubbleEpoch = v1Bubble.BubbleEpoch, ModId = mod.ModId, MessageId = 106, Payload = new byte[] { 6 } });
+            Assert(transport.Sent.Any(p => p.SessionId == ldrSid && p.Msg is ModPacketReliableMsg rm && rm.MessageId == 105 && rm.PeerNetId == memNet) &&
+                   transport.Sent.Any(p => p.SessionId == memSid && p.Msg is ModPacketReliableMsg rm && rm.MessageId == 106 && rm.PeerNetId == ldrNet),
+                "Expected ToBoatSimulators bidirectional delivery on simulated vessel");
+
+            // 5d. ToAllSessionPeers & ToSpecificPlayer
+            transport.Sent.Clear();
+            SendModWireMsg(host, ldrSid, new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToAllSessionPeers, ModId = mod.ModId, MessageId = 107, Payload = new byte[] { 7 } });
+            SendModWireMsg(host, ldrSid, new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToSpecificPlayer, PeerNetId = n3, ModId = mod.ModId, MessageId = 108, Payload = new byte[] { 8 } });
+            Assert(transport.Sent.Any(p => p.SessionId == memSid && p.Msg is ModPacketReliableMsg rm && rm.MessageId == 107) &&
+                   transport.Sent.Any(p => p.SessionId == 72u && p.Msg is ModPacketReliableMsg rm && rm.MessageId == 107) &&
+                   transport.Sent.Any(p => p.SessionId == 72u && p.Msg is ModPacketReliableMsg rm && rm.MessageId == 108 && rm.PeerNetId == ldrNet) &&
+                   !transport.Sent.Any(p => p.SessionId == memSid && p.Msg is ModPacketReliableMsg rm && rm.MessageId == 108),
+                "Expected ToAllSessionPeers (all remote) and ToSpecificPlayer (target-only) routing");
+
+            // 5e. Token-bucket rate limit drops excess reliable packets (>30/s burst 2.0 = 60)
+            long dropRateBefore = host.ModRouter.DroppedByRateLimitCount;
+            for (int rIdx = 0; rIdx < 65; rIdx++)
+                SendModWireMsg(host, 72u, new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToAllSessionPeers, ModId = mod.ModId, MessageId = 109, Payload = new byte[] { 1 } });
+            Assert(host.ModRouter.DroppedByRateLimitCount > dropRateBefore,
+                "Expected >60 synchronous reliable packets to trigger DroppedByRateLimitCount");
+
+            // 5f. Multi-byte UTF-8 JSON split across 512-byte pre-inspect header boundary (Cycle 2A #2)
+            routerClock += 3000L;
+            host.Tick(routerClock);
+            string splitJson = "{\"msg\":\"" + new string('a', 503) + "\u20AC\"}"; // Byte 511..513 holds 3-byte Euro sign
+            byte[] splitJsonBytes = Encoding.UTF8.GetBytes(splitJson);
+            byte[] splitJsonSha;
+            using (var sha = SHA256.Create()) splitJsonSha = sha.ComputeHash(splitJsonBytes);
+            transport.Sent.Clear();
+            SendModWireMsg(host, 70u, new ModStreamChunkMsg
+            {
+                ModId = mod.ModId, StreamId = 40u, PeerNetId = n2, Stage = ModStreamStage.Begin,
+                MediaKind = ModMediaKind.Utf8Json, TotalBytes = (uint)splitJsonBytes.Length, HeaderSha256 = splitJsonSha,
+                Data = splitJsonBytes.Take(256).ToArray(),
+            });
+            SendModWireMsg(host, 70u, new ModStreamChunkMsg
+            {
+                ModId = mod.ModId, StreamId = 40u, PeerNetId = n2, Stage = ModStreamStage.Data,
+                MediaKind = ModMediaKind.Utf8Json, TotalBytes = (uint)splitJsonBytes.Length, ChunkIndex = 1,
+                Data = splitJsonBytes.Skip(256).ToArray(),
+            });
+            SendModWireMsg(host, 70u, new ModStreamChunkMsg
+            {
+                ModId = mod.ModId, StreamId = 40u, PeerNetId = n2, Stage = ModStreamStage.End,
+                MediaKind = ModMediaKind.Utf8Json, TotalBytes = (uint)splitJsonBytes.Length,
+            });
+            Assert(transport.Sent.Any(p => p.SessionId == 71u && p.Msg is ModStreamChunkMsg sc && sc.StreamId == 40u && sc.Stage == ModStreamStage.End) &&
+                   !transport.Sent.Any(p => p.Msg is ModStreamChunkMsg ab && ab.StreamId == 40u && ab.Stage == ModStreamStage.Abort),
+                "Multi-byte UTF-8 JSON char straddling 512B pre-inspect boundary must forward without false abort");
+
+            // 5g. Max 1 MiB synchronous stream burst fits within StreamFramesPerSecPerPeer=140 / StreamBytesPerSecPerPeer=540KB (Cycle 2A #3)
+            routerClock += 3000L;
+            host.Tick(routerClock);
+            byte[] bigPng = new byte[ModStreamInspector.MaxStreamTotalBytes];
+            new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }.CopyTo(bigPng, 0);
+            byte[] bigPngSha;
+            using (var sha = SHA256.Create()) bigPngSha = sha.ComputeHash(bigPng);
+            transport.Sent.Clear();
+            SendModWireMsg(host, 70u, new ModStreamChunkMsg
+            {
+                ModId = mod.ModId, StreamId = 41u, PeerNetId = n2, Stage = ModStreamStage.Begin,
+                MediaKind = ModMediaKind.Png, TotalBytes = (uint)bigPng.Length, HeaderSha256 = bigPngSha,
+                Data = bigPng.Take(ModStreamInspector.MaxStreamChunkBytes).ToArray(),
+            });
+            for (int cIdx = 1; cIdx < 128; cIdx++)
+            {
+                var slice = new byte[ModStreamInspector.MaxStreamChunkBytes];
+                Buffer.BlockCopy(bigPng, cIdx * ModStreamInspector.MaxStreamChunkBytes, slice, 0, ModStreamInspector.MaxStreamChunkBytes);
+                SendModWireMsg(host, 70u, new ModStreamChunkMsg
+                {
+                    ModId = mod.ModId, StreamId = 41u, PeerNetId = n2, Stage = ModStreamStage.Data,
+                    MediaKind = ModMediaKind.Png, TotalBytes = (uint)bigPng.Length, ChunkIndex = (ushort)cIdx, Data = slice,
+                });
+            }
+            SendModWireMsg(host, 70u, new ModStreamChunkMsg
+            {
+                ModId = mod.ModId, StreamId = 41u, PeerNetId = n2, Stage = ModStreamStage.End,
+                MediaKind = ModMediaKind.Png, TotalBytes = (uint)bigPng.Length,
+            });
+            Assert(transport.Sent.Any(p => p.SessionId == 71u && p.Msg is ModStreamChunkMsg sc && sc.StreamId == 41u && sc.Stage == ModStreamStage.Begin) &&
+                   transport.Sent.Any(p => p.SessionId == 71u && p.Msg is ModStreamChunkMsg sc && sc.StreamId == 41u && sc.Stage == ModStreamStage.End) &&
+                   !transport.Sent.Any(p => p.Msg is ModStreamChunkMsg ab && ab.StreamId == 41u && ab.Stage == ModStreamStage.Abort),
+                "1 MiB (MaxStreamTotalBytes) synchronous PNG stream burst must complete without rate-limit abort");
+
+            // 5h. Active 2-hop leader handover holds ModStateBaseline(VesselHandover) in StepClustering until VesselHandoverSnapshotMsg (Cycle 2A #1.2)
+            host.ModApi.TryWriteState(mod.ModId, ModStateScope.Vessel, 901, v1.VesselId, 0u, "", new byte[] { 0x5A },
+                ModVisibility.Public, ModWritePolicy.BubbleLeaderOnly, persistent: true, delete: false, out _);
+            PlayerRecord oldLdrPlayer = ldrSid == 70u ? p1 : p2;
+            oldLdrPlayer.SupportKind = SupportAnchorKind.Shore;
+            oldLdrPlayer.SupportVesselId = Guid.Empty;
+            SendModWireMsg(host, ldrSid, new PlayerStateMsg { NetId = ldrNet, Frame = CoordFrame.World, Pos = new Vector3(6000f, 0f, 0f), Rot = Quaternion.identity });
+            routerClock += 500L;
+            host.Tick(routerClock);
+            transport.Sent.Clear();
+            routerClock += 10250L;
+            host.Tick(routerClock);
+            var freeze = transport.Sent.LastOrDefault(p => p.SessionId == ldrSid && p.Msg is VesselHandoverFreezeMsg).Msg as VesselHandoverFreezeMsg;
+            Assert(freeze != null && host.Handovers.HasActiveHandover(v1.BoatIndex),
+                "Expected StepClustering to initiate active 2-hop VesselHandoverFreeze for boat " + v1.BoatIndex);
+            Assert(!transport.Sent.Any(p => p.SessionId == memSid && p.Msg is ModStateBaselineMsg mb && mb.Reason == ModBaselineReason.VesselHandover),
+                "StepClustering must NOT emit premature ModStateBaseline(VesselHandover) while Freeze is awaiting snapshot");
+            transport.Sent.Clear();
+            SendModWireMsg(host, ldrSid, new VesselHandoverSnapshotMsg
+            {
+                HandoverId = freeze.HandoverId,
+                NewEpoch = freeze.NewEpoch,
+                BoatIndex = v1.BoatIndex,
+                Generation = 1u,
+                Tick = 1L,
+            });
+            Assert(transport.Sent.Any(p => p.SessionId == memSid && p.Msg is ModStateBaselineMsg mb &&
+                                           mb.Reason == ModBaselineReason.VesselHandover &&
+                                           mb.Entries.Any(e => e.ModId == mod.ModId && e.Scope == ModStateScope.Vessel && e.KeyId == 901)),
+                "VesselHandoverSnapshotMsg must emit ModStateBaseline(VesselHandover) to new bubble leader immediately before snapshot forward");
+        }
+    }
+
+    private static void TestDynamicNet10ServerPluginLoader(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "server-plugin-world");
+        string srcDir = Path.Combine(tempRoot, "server-plugin-src");
+        string pluginsDir = Path.Combine(worldDir, "server_plugins");
+        Directory.CreateDirectory(srcDir);
+        Directory.CreateDirectory(pluginsDir);
+
+        string worldServerDll = typeof(WorldServerHost).Assembly.Location;
+        Assert(!string.IsNullOrEmpty(worldServerDll) && File.Exists(worldServerDll), "Could not locate SailwindCoop.Server.dll");
+
+        string pluginCs = @"using System;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+
+public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoint
+{
+    public const uint SmokeModId = 0x12345678;
+    private ISailwindServerContext _ctx;
+    private int _joinedCount;
+    private int _leftCount;
+    public int TargetServerPluginApiVersion => 1;
+    public string PluginGuid => ""com.smoke.serverplugin"";
+    public string DisplayName => ""Smoke Server Plugin"";
+    public string Version => ""1.0.0"";
+
+    public void Initialize(ISailwindServerContext context)
+    {
+        _ctx = context;
+        _ctx.RegisterModEndpoint(""com.smoke.servermod"", 1, this);
+    }
+
+    public void Shutdown() { }
+    public void OnServerTick(long serverTick, double deltaSeconds) { }
+
+    public ModHookVerdict OnPeerAuthenticating(PeerAuthContext auth)
+    {
+        if (string.Equals(auth.PlayerName, ""BannedByPlugin"", StringComparison.Ordinal))
+            return ModHookVerdict.Deny(""Denied by SmokeServerPlugin"");
+        return ModHookVerdict.Allow();
+    }
+
+    public void OnPeerJoined(PeerSessionSnapshot peer) { _joinedCount++; }
+    public void OnPeerLeft(PeerSessionSnapshot peer, string reason) { _leftCount++; }
+
+    public bool OnConsoleOrAdminCommand(AdminCommandContext cmd)
+    {
+        if (string.Equals(cmd.Command, ""smoke-counts"", StringComparison.OrdinalIgnoreCase))
+        {
+            cmd.Reply = _joinedCount + "","" + _leftCount;
+            return true;
+        }
+        if (string.Equals(cmd.Command, ""smoke-fault"", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException(""Intentional fault for circuit breaker test"");
+        if (string.Equals(cmd.Command, ""smoke-ping"", StringComparison.OrdinalIgnoreCase))
+        {
+            uint modId = ModIdHasher.ComputeModId(""com.smoke.servermod"");
+            _ctx.State.TryWriteState(modId, ModStateScope.Global, 42, Guid.Empty, 0u, """", new byte[] { 0x55, 0xAA },
+                ModVisibility.Public, ModWritePolicy.ServerPluginOnly, persistent: true, delete: false, out uint rev);
+            cmd.Reply = ""smoke-pong rev="" + rev;
+            return true;
+        }
+        return false;
+    }
+
+    public void OnModPacket(PeerSessionSnapshot sender, ushort messageId, byte[] payload, bool reliable)
+    {
+        uint modId = ModIdHasher.ComputeModId(""com.smoke.servermod"");
+        _ctx.SendModPacketToPeer(sender.NetId, modId, (ushort)(messageId + 1), new byte[] { 0x7E }, reliable: true);
+    }
+
+    public ModHookVerdict OnBeforeEconomyOp(EconomyOpHookContext op)
+    {
+        if (op.TotalCostOrDelta >= 12345)
+            return ModHookVerdict.Deny(""Vetoed by SmokeServerPlugin net="" + op.ActorNetId);
+        return ModHookVerdict.Allow();
+    }
+
+    public ModHookVerdict OnBeforeItemOp(ItemOpHookContext op) => ModHookVerdict.Allow();
+    public ModHookVerdict OnBeforeModStateWrite(ModStateWriteHookContext write) => ModHookVerdict.Allow();
+    public ModHookVerdict OnBeforeModPacketRelay(ModPacketRelayHookContext packet) => ModHookVerdict.Allow();
+}";
+        File.WriteAllText(Path.Combine(srcDir, "SmokeServerPlugin.cs"), pluginCs, Encoding.UTF8);
+
+        string csproj = $@"<Project Sdk=""Microsoft.NET.Sdk"">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <OutDir>{pluginsDir}\</OutDir>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include=""SmokeServerPlugin.cs"" />
+    <Reference Include=""SailwindCoop.Server"">
+      <HintPath>{worldServerDll}</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>";
+        File.WriteAllText(Path.Combine(srcDir, "SmokeServerPlugin.csproj"), csproj, Encoding.UTF8);
+
+        var psi = new ProcessStartInfo("dotnet", "build \"" + Path.Combine(srcDir, "SmokeServerPlugin.csproj") + "\" -c Release --nologo -v q")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true,
+        };
+        using (var proc = Process.Start(psi))
+        {
+            string outStr = proc.StandardOutput.ReadToEnd();
+            string errStr = proc.StandardError.ReadToEnd();
+            Assert(proc.WaitForExit(60000) && proc.ExitCode == 0,
+                "Failed compiling temporary .NET 10 server plugin: " + outStr + "\n" + errStr);
+        }
+
+        // Verify path-traversal & // UNC & rooted outside-root rejection first
+        foreach (string badDir in new[] { "..\\..\\escape", "//127.0.0.1/share/plugins", Path.Combine(Path.GetTempPath(), "outside_plugins") })
+        {
+            var badCfg = new ServerConfig { WorldId = "sp-bad", Port = 0, EnableServerPlugins = true, ServerPluginsDirectory = badDir };
+            using (var hostBad = new WorldServerHost(worldDir, new ModApiSmokeTransport(), badCfg))
+            using (var badLoader = new ServerPluginLoader())
+            {
+                int badCount = badLoader.LoadFromConfig(hostBad, worldDir);
+                Assert(badCount == 0, "Expected unsafe ServerPluginsDirectory '" + badDir + "' to load 0 plugins");
+            }
+        }
+
+        // Now load cleanly into real WorldServerHost
+        var cfg = new ServerConfig { WorldId = "sp-world", WorldName = "ServerPluginWorld", Port = 0, EnableServerPlugins = true, ServerPluginsDirectory = "server_plugins" };
+        var transport = new ModApiSmokeTransport();
+        var mod = MakeModRec("com.smoke.servermod", ModRequirementPolicy.ClientOptional);
+        var idAllowed = IdentityCrypto.GenerateIdentity();
+        var idDenied = IdentityCrypto.GenerateIdentity();
+
+        using (var host = new WorldServerHost(worldDir, transport, cfg))
+        using (var loader = new ServerPluginLoader())
+        {
+            int loaded = loader.LoadFromConfig(host, worldDir);
+            Assert(loaded == 1 && host.PluginHost.PluginCount == 1, "Expected 1 dynamic .NET 10 plugin loaded, got " + loaded);
+
+            host.Database.GetOrCreatePlayer(idAllowed.PlayerId, "AllowedSailor", "");
+            host.Database.GetOrCreatePlayer(idDenied.PlayerId, "BannedByPlugin", "");
+
+            // 1. OnPeerAuthenticating deny + pre-Playing disconnect must NOT trigger OnPeerLeft
+            AuthenticateModClient(host, transport, 80u, idDenied, "BannedByPlugin", new[] { mod }, out bool rejByPlugin);
+            Assert(rejByPlugin, "Expected OnPeerAuthenticating to reject BannedByPlugin");
+            host.OnPeerConnected(82u, "203.0.113.82:5000");
+            SendModWireMsg(host, 82u, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 0,
+                WorldId = cfg.WorldId,
+                PlayerName = "EarlyDrop",
+                IdentityPubKey = idAllowed.PublicKey,
+            });
+            var ackEarly0 = transport.Sent.Last(p => p.SessionId == 82u && p.Msg is HelloExtAckMsg a && a.Mode == 0).Msg as HelloExtAckMsg;
+            byte[] sigEarly = IdentityCrypto.Sign(idAllowed.PrivateKey,
+                IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, cfg.WorldId, idAllowed.PublicKey, ackEarly0.ChallengeOrAck));
+            SendModWireMsg(host, 82u, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 1,
+                WorldId = cfg.WorldId,
+                PlayerName = "EarlyDrop",
+                IdentityPubKey = idAllowed.PublicKey,
+                AuthSignature = sigEarly,
+                CachedTemplateSha256 = host.Checkpoints.TemplateSha256,
+                Capabilities = Array.Empty<ModCapabilityEntry>(),
+                ClientModApis = new[] { mod },
+            });
+            transport.Sent.Clear();
+            host.OnPeerDisconnected(82u, "pre-catchup-abort");
+            Assert(host.ExecuteAdminCommand("smoke-counts") == "0,0",
+                "Disconnecting before CatchUpAck/Playing must NOT fire OnPeerJoined or OnPeerLeft (got " + host.ExecuteAdminCommand("smoke-counts") + ")");
+            Assert(!transport.Sent.Any(p => p.Msg is ModStateDeltaMsg dm && dm.ModId == ModStateStore.SystemPeerDirectoryModId),
+                "Disconnecting before Playing must NOT broadcast PeerDirectory delete delta");
+
+            // 2. Join allowed sailor + verify endpoint echo & ServerPluginOnly delta emission
+            uint netOk = AuthenticateModClient(host, transport, 81u, idAllowed, "AllowedSailor", new[] { mod }, out bool rejOk);
+            Assert(!rejOk && netOk != 0u, "AllowedSailor should join");
+
+            string cmdReply = host.ExecuteAdminCommand("smoke-ping");
+            Assert(cmdReply.Contains("smoke-pong rev=1"), "Expected plugin admin command reply, got: " + cmdReply);
+            Assert(transport.Sent.Any(p => p.SessionId == 81u && p.Msg is ModStateDeltaMsg dm &&
+                                           dm.ModId == mod.ModId && dm.Entries.Any(e => (e.DeltaFlags & ModStateDeltaFlags.FromServerPlugin) != 0 && e.KeyId == 42)),
+                "Expected FromServerPlugin state delta pushed to connected peer");
+
+            // 3. ToWorldServer custom packet handled by IServerModEndpoint
+            transport.Sent.Clear();
+            SendModWireMsg(host, 81u, new ModPacketReliableMsg
+            {
+                RoutingTarget = ModRoutingTarget.ToWorldServer,
+                ModId = mod.ModId,
+                MessageId = 10,
+                Payload = new byte[] { 1 },
+            });
+            Assert(transport.Sent.Any(p => p.SessionId == 81u && p.Msg is ModPacketReliableMsg reply && reply.MessageId == 11 && reply.Payload.SequenceEqual(new byte[] { 0x7E })),
+                "Expected IServerModEndpoint to reply via SendModPacketToPeer");
+
+            // 4. OnBeforeEconomyOp veto + ActorNetId + TransferWallet validation ordering check
+            var ecoVerdict = host.Economy.ApplyBalanceAdjustment(idAllowed.PlayerId, Guid.NewGuid(), 0, 12345, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            string vetoText = ecoVerdict.ResultPayload != null ? Encoding.UTF8.GetString(ecoVerdict.ResultPayload) : "";
+            Assert(ecoVerdict.Status != (byte)OperationReceiptStatus.Applied && vetoText.Contains("net=" + netOk),
+                "Expected OnBeforeEconomyOp hook to receive ActorNetId=" + netOk + " and veto (got: " + vetoText + ")");
+            var transferFundsErr = host.Economy.TransferWallet(idAllowed.PlayerId, idDenied.PlayerId, Guid.NewGuid(), 0, 12345, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            string transferText = transferFundsErr.ResultPayload != null ? Encoding.UTF8.GetString(transferFundsErr.ResultPayload) : "";
+            Assert(!transferText.Contains("Vetoed by SmokeServerPlugin"),
+                "Expected TransferWallet validation (offline/funds) to run before OnBeforeEconomyOp hook");
+
+            // 5. Fault circuit breaker suspends plugin after > 50 errors in 5s
+            for (int f = 0; f < 52; f++)
+                host.ExecuteAdminCommand("smoke-fault");
+            var infos = host.PluginHost.GetPluginInfos();
+            Assert(infos.Length == 1 && infos[0].Suspended && infos[0].ErrorCount == 51,
+                $"Expected faulted plugin Suspended after 51 faults (suspended={infos.FirstOrDefault()?.Suspended}, errs={infos.FirstOrDefault()?.ErrorCount})");
+
+            host.PluginHost.ShutdownAll();
+            loader.Dispose();
+        }
+    }
+}

@@ -1,0 +1,533 @@
+using System;
+using System.Collections.Generic;
+using SailwindCoop.Net;
+
+namespace SailwindCoop.WorldServer
+{
+    public enum ModHookDecision : byte
+    {
+        Allow = 0,
+        DenySilent = 1,
+        DenyWithNotice = 2,
+    }
+
+    public readonly struct ModHookVerdict
+    {
+        public readonly ModHookDecision Decision;
+        public readonly string Reason;
+
+        public ModHookVerdict(ModHookDecision decision, string reason = "")
+        {
+            Decision = decision;
+            Reason = reason ?? "";
+        }
+
+        public static ModHookVerdict Allow() => default;
+
+        public static ModHookVerdict Deny(string reason, bool notifyPlayer = true)
+            => new ModHookVerdict(notifyPlayer ? ModHookDecision.DenyWithNotice : ModHookDecision.DenySilent, reason ?? "Action denied");
+
+        public bool IsDenied => Decision != ModHookDecision.Allow;
+    }
+
+    public sealed class PeerAuthContext
+    {
+        public uint SessionId;
+        public Guid PlayerId;
+        public string PlayerName = "";
+        public string Endpoint = "";
+        public string IdentityPubKeyHex = "";
+        public bool IsAdmin;
+        public ModRegistrationRecord[] ClientModApis = Array.Empty<ModRegistrationRecord>();
+    }
+
+    public sealed class PeerSessionSnapshot
+    {
+        public uint SessionId;
+        public uint NetId;
+        public Guid PlayerId;
+        public string PlayerName = "";
+        public uint BubbleId;
+        public bool IsBubbleLeader;
+        public ushort AboardBoatIndex;
+        public int PingMs;
+    }
+
+    public sealed class AdminCommandContext
+    {
+        public string CommandLine = "";
+        public string Command = "";
+        public string Arguments = "";
+        public string Reply = "";
+    }
+
+    public sealed class EconomyOpHookContext
+    {
+        public WalOpKind OpKind;
+        public Guid PlayerId;
+        public uint ActorNetId;
+        public int PortId;
+        public long TotalCostOrDelta;
+        public int CurrencyIndex;
+        public uint TargetItemId;
+        public ushort TargetBoatIndex;
+    }
+
+    public sealed class ItemOpHookContext
+    {
+        public WalOpKind OpKind;
+        public Guid PlayerId;
+        public uint ActorNetId;
+        public uint ItemId;
+        public Guid VesselId;
+        public int PrefabIndex;
+    }
+
+    public sealed class ModStateWriteHookContext
+    {
+        public Guid PlayerId;
+        public uint ActorNetId;
+        public uint ModId;
+        public bool IsDurableWal;
+        public ModStateScope Scope;
+        public ushort KeyId;
+        public Guid EntityGuid;
+        public uint EntityUInt;
+        public string EntitySceneKey = "";
+        public bool IsDelete;
+        public int ValueBytes;
+    }
+
+    public sealed class ModPacketRelayHookContext
+    {
+        public uint SenderNetId;
+        public Guid SenderPlayerId;
+        public uint ModId;
+        public ushort MessageId;
+        public ModRoutingTarget RoutingTarget;
+        public bool Reliable;
+        public int PayloadBytes;
+    }
+
+    public interface IServerModEndpoint
+    {
+        void OnModPacket(
+            PeerSessionSnapshot sender,
+            ushort messageId,
+            byte[] payload,
+            bool reliable);
+    }
+
+    public interface IServerModStateAccessor
+    {
+        bool TryGetGlobal(uint modId, ushort keyId, out byte[] value, out uint revision);
+        bool TryGetVessel(Guid vesselId, uint modId, ushort keyId, out byte[] value, out uint revision);
+        bool TryGetItem(uint itemId, uint modId, ushort keyId, out byte[] value, out uint revision);
+        bool TryGetPlayer(Guid playerId, uint modId, ushort keyId, out byte[] value, out uint revision);
+        bool TryGetScene(string sceneKey, uint modId, ushort keyId, out byte[] value, out uint revision);
+
+        bool TryWriteState(
+            uint modId,
+            ModStateScope scope,
+            ushort keyId,
+            Guid entityGuid,
+            uint entityUInt,
+            string sceneKey,
+            byte[] value,
+            ModVisibility visibility,
+            ModWritePolicy writePolicy,
+            bool persistent,
+            bool delete,
+            out uint newRevision);
+    }
+
+    public interface ISailwindServerContext
+    {
+        long CurrentServerTick { get; }
+        int GameDay { get; }
+        float TimeOfDay { get; }
+        string WorldId { get; }
+        IServerModStateAccessor State { get; }
+
+        void RegisterModEndpoint(string modGuid, ushort schemaVersion, IServerModEndpoint handler);
+        void SendModPacketToPeer(uint targetNetId, uint modId, ushort messageId, byte[] payload, bool reliable = true);
+        void BroadcastModPacket(uint modId, ushort messageId, byte[] payload, bool reliable = true, uint bubbleId = 0u);
+
+        IReadOnlyList<PeerSessionSnapshot> GetOnlinePeers();
+        bool TryGetPeerByNetId(uint netId, out PeerSessionSnapshot peer);
+        bool TryGetVesselOwnerCrew(Guid vesselId, out Guid crewId);
+        bool IsPlayerInVesselCrew(Guid vesselId, Guid playerId);
+
+        void KickPeer(uint netId, string reason);
+        void BanPlayer(Guid playerId, string reason);
+        void LogInfo(string message);
+        void LogWarning(string message);
+    }
+
+    public interface ISailwindServerPlugin
+    {
+        int TargetServerPluginApiVersion { get; }
+        string PluginGuid { get; }
+        string DisplayName { get; }
+        string Version { get; }
+
+        void Initialize(ISailwindServerContext context);
+        void Shutdown();
+        void OnServerTick(long serverTick, double deltaSeconds);
+
+        ModHookVerdict OnPeerAuthenticating(PeerAuthContext auth);
+        void OnPeerJoined(PeerSessionSnapshot peer);
+        void OnPeerLeft(PeerSessionSnapshot peer, string reason);
+        bool OnConsoleOrAdminCommand(AdminCommandContext cmd);
+
+        ModHookVerdict OnBeforeEconomyOp(EconomyOpHookContext op);
+        ModHookVerdict OnBeforeItemOp(ItemOpHookContext op);
+        ModHookVerdict OnBeforeModStateWrite(ModStateWriteHookContext write);
+        ModHookVerdict OnBeforeModPacketRelay(ModPacketRelayHookContext packet);
+    }
+
+    public sealed class ServerPluginRegistrationInfo
+    {
+        public string PluginGuid = "";
+        public string DisplayName = "";
+        public string Version = "";
+        public bool Suspended;
+        public int ErrorCount;
+    }
+
+    internal sealed class RegisteredServerEndpoint
+    {
+        public string ModGuid = "";
+        public uint ModId;
+        public ushort SchemaVersion;
+        public IServerModEndpoint Handler;
+        public RegisteredServerPlugin Owner;
+    }
+
+    internal sealed class RegisteredServerPlugin
+    {
+        public ISailwindServerPlugin Instance;
+        public IDisposable LoaderHandle;
+        public bool Suspended;
+        public int ErrorCount;
+        public long WindowStartUtcMs;
+        public int WindowErrors;
+    }
+
+    /// <summary>
+    /// Fault-isolated pure .NET host holding active ISailwindServerPlugin registrations
+    /// without referencing System.Runtime.Loader or Reflection.Assembly.Load.
+    /// </summary>
+    public sealed class ServerPluginHost
+    {
+        private const int MaxPluginErrorsPerWindow = 50;
+        private const long ErrorWindowMs = 5000L;
+
+        private readonly List<RegisteredServerPlugin> _plugins = new List<RegisteredServerPlugin>();
+        private readonly Dictionary<uint, RegisteredServerEndpoint> _endpointsByModId = new Dictionary<uint, RegisteredServerEndpoint>();
+        private readonly Action<string> _log;
+
+        public ServerPluginHost(Action<string> log = null)
+        {
+            _log = log;
+        }
+
+        public int PluginCount => _plugins.Count;
+
+        public void RegisterPlugin(ISailwindServerPlugin plugin, ISailwindServerContext context, IDisposable loaderHandle = null)
+        {
+            if (plugin == null) throw new ArgumentNullException(nameof(plugin));
+            if (plugin.TargetServerPluginApiVersion != 1)
+                throw new InvalidOperationException("Unsupported server plugin API version: " + plugin.TargetServerPluginApiVersion);
+            if (!ModIdHasher.IsValidModGuid(plugin.PluginGuid, allowReservedCoopPrefix: true))
+                throw new InvalidOperationException("Invalid server plugin GUID: " + plugin.PluginGuid);
+
+            for (int i = 0; i < _plugins.Count; i++)
+            {
+                if (string.Equals(_plugins[i].Instance.PluginGuid, plugin.PluginGuid, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Duplicate server plugin GUID: " + plugin.PluginGuid);
+            }
+
+            var entry = new RegisteredServerPlugin
+            {
+                Instance = plugin,
+                LoaderHandle = loaderHandle,
+            };
+            _plugins.Add(entry);
+            try
+            {
+                plugin.Initialize(context);
+            }
+            catch
+            {
+                _plugins.Remove(entry);
+                RemoveOwnedEndpoints(entry);
+                throw;
+            }
+        }
+
+        internal void RegisterEndpoint(RegisteredServerPlugin owner, string modGuid, ushort schemaVersion, IServerModEndpoint handler)
+        {
+            if (!ModIdHasher.IsValidModGuid(modGuid, allowReservedCoopPrefix: false))
+                throw new ArgumentException("Invalid ModGuid for server endpoint: " + modGuid, nameof(modGuid));
+            if (schemaVersion == 0)
+                throw new ArgumentOutOfRangeException(nameof(schemaVersion));
+            if (handler == null)
+                throw new ArgumentNullException(nameof(handler));
+
+            uint modId = ModIdHasher.ComputeModId(modGuid);
+            if (modId == ModStateStore.SystemPeerDirectoryModId)
+                throw new ArgumentException("Reserved ModId collision for server endpoint: " + modGuid, nameof(modGuid));
+            if (_endpointsByModId.ContainsKey(modId))
+                throw new InvalidOperationException("Server endpoint already registered for ModId 0x" + modId.ToString("X8"));
+
+            _endpointsByModId[modId] = new RegisteredServerEndpoint
+            {
+                ModGuid = ModIdHasher.NormalizeGuid(modGuid),
+                ModId = modId,
+                SchemaVersion = schemaVersion,
+                Handler = handler,
+                Owner = owner,
+            };
+        }
+
+        internal RegisteredServerPlugin FindOwnerByPlugin(ISailwindServerPlugin plugin)
+        {
+            for (int i = 0; i < _plugins.Count; i++)
+            {
+                if (ReferenceEquals(_plugins[i].Instance, plugin))
+                    return _plugins[i];
+            }
+            return null;
+        }
+
+        public bool HasEndpoint(uint modId, out ushort schemaVersion)
+        {
+            if (_endpointsByModId.TryGetValue(modId, out RegisteredServerEndpoint ep) &&
+                (ep.Owner == null || !ep.Owner.Suspended))
+            {
+                schemaVersion = ep.SchemaVersion;
+                return true;
+            }
+            schemaVersion = 0;
+            return false;
+        }
+
+        public bool DispatchModPacket(uint modId, PeerSessionSnapshot sender, ushort messageId, byte[] payload, bool reliable)
+        {
+            if (!_endpointsByModId.TryGetValue(modId, out RegisteredServerEndpoint ep))
+                return false;
+            if (ep.Owner != null && ep.Owner.Suspended)
+                return false;
+            try
+            {
+                ep.Handler.OnModPacket(sender, messageId, payload ?? Array.Empty<byte>(), reliable);
+                return true;
+            }
+            catch (Exception e)
+            {
+                RecordPluginFault(ep.Owner, "OnModPacket", e);
+                return true;
+            }
+        }
+
+        public void TickAll(long serverTick, double dtSeconds)
+        {
+            for (int i = 0; i < _plugins.Count; i++)
+            {
+                RegisteredServerPlugin p = _plugins[i];
+                if (p.Suspended) continue;
+                try { p.Instance.OnServerTick(serverTick, dtSeconds); }
+                catch (Exception e) { RecordPluginFault(p, "OnServerTick", e); }
+            }
+        }
+
+        public ModHookVerdict EvaluateAuthenticating(PeerAuthContext ctx)
+        {
+            for (int i = 0; i < _plugins.Count; i++)
+            {
+                RegisteredServerPlugin p = _plugins[i];
+                if (p.Suspended) continue;
+                try
+                {
+                    ModHookVerdict v = p.Instance.OnPeerAuthenticating(ctx);
+                    if (v.IsDenied) return v;
+                }
+                catch (Exception e) { RecordPluginFault(p, "OnPeerAuthenticating", e); }
+            }
+            return ModHookVerdict.Allow();
+        }
+
+        public void NotifyPeerJoined(PeerSessionSnapshot peer)
+        {
+            for (int i = 0; i < _plugins.Count; i++)
+            {
+                RegisteredServerPlugin p = _plugins[i];
+                if (p.Suspended) continue;
+                try { p.Instance.OnPeerJoined(peer); }
+                catch (Exception e) { RecordPluginFault(p, "OnPeerJoined", e); }
+            }
+        }
+
+        public void NotifyPeerLeft(PeerSessionSnapshot peer, string reason)
+        {
+            for (int i = 0; i < _plugins.Count; i++)
+            {
+                RegisteredServerPlugin p = _plugins[i];
+                if (p.Suspended) continue;
+                try { p.Instance.OnPeerLeft(peer, reason); }
+                catch (Exception e) { RecordPluginFault(p, "OnPeerLeft", e); }
+            }
+        }
+
+        public bool TryHandleAdminCommand(AdminCommandContext cmd)
+        {
+            for (int i = 0; i < _plugins.Count; i++)
+            {
+                RegisteredServerPlugin p = _plugins[i];
+                if (p.Suspended) continue;
+                try
+                {
+                    if (p.Instance.OnConsoleOrAdminCommand(cmd))
+                        return true;
+                }
+                catch (Exception e) { RecordPluginFault(p, "OnConsoleOrAdminCommand", e); }
+            }
+            return false;
+        }
+
+        public ModHookVerdict EvaluateBeforeEconomyOp(EconomyOpHookContext op)
+        {
+            for (int i = 0; i < _plugins.Count; i++)
+            {
+                RegisteredServerPlugin p = _plugins[i];
+                if (p.Suspended) continue;
+                try
+                {
+                    ModHookVerdict v = p.Instance.OnBeforeEconomyOp(op);
+                    if (v.IsDenied) return v;
+                }
+                catch (Exception e) { RecordPluginFault(p, "OnBeforeEconomyOp", e); }
+            }
+            return ModHookVerdict.Allow();
+        }
+
+        public ModHookVerdict EvaluateBeforeItemOp(ItemOpHookContext op)
+        {
+            for (int i = 0; i < _plugins.Count; i++)
+            {
+                RegisteredServerPlugin p = _plugins[i];
+                if (p.Suspended) continue;
+                try
+                {
+                    ModHookVerdict v = p.Instance.OnBeforeItemOp(op);
+                    if (v.IsDenied) return v;
+                }
+                catch (Exception e) { RecordPluginFault(p, "OnBeforeItemOp", e); }
+            }
+            return ModHookVerdict.Allow();
+        }
+
+        public ModHookVerdict EvaluateBeforeModStateWrite(ModStateWriteHookContext write)
+        {
+            for (int i = 0; i < _plugins.Count; i++)
+            {
+                RegisteredServerPlugin p = _plugins[i];
+                if (p.Suspended) continue;
+                try
+                {
+                    ModHookVerdict v = p.Instance.OnBeforeModStateWrite(write);
+                    if (v.IsDenied) return v;
+                }
+                catch (Exception e) { RecordPluginFault(p, "OnBeforeModStateWrite", e); }
+            }
+            return ModHookVerdict.Allow();
+        }
+
+        public ModHookVerdict EvaluateBeforeModPacketRelay(ModPacketRelayHookContext packet)
+        {
+            for (int i = 0; i < _plugins.Count; i++)
+            {
+                RegisteredServerPlugin p = _plugins[i];
+                if (p.Suspended) continue;
+                try
+                {
+                    ModHookVerdict v = p.Instance.OnBeforeModPacketRelay(packet);
+                    if (v.IsDenied) return v;
+                }
+                catch (Exception e) { RecordPluginFault(p, "OnBeforeModPacketRelay", e); }
+            }
+            return ModHookVerdict.Allow();
+        }
+
+        public ServerPluginRegistrationInfo[] GetPluginInfos()
+        {
+            var arr = new ServerPluginRegistrationInfo[_plugins.Count];
+            for (int i = 0; i < _plugins.Count; i++)
+            {
+                RegisteredServerPlugin p = _plugins[i];
+                arr[i] = new ServerPluginRegistrationInfo
+                {
+                    PluginGuid = p.Instance.PluginGuid ?? "",
+                    DisplayName = p.Instance.DisplayName ?? "",
+                    Version = p.Instance.Version ?? "",
+                    Suspended = p.Suspended,
+                    ErrorCount = p.ErrorCount,
+                };
+            }
+            return arr;
+        }
+
+        public void ShutdownAll()
+        {
+            for (int i = _plugins.Count - 1; i >= 0; i--)
+            {
+                RegisteredServerPlugin p = _plugins[i];
+                try { p.Instance.Shutdown(); }
+                catch (Exception e) { _log?.Invoke("[ServerPlugin] Shutdown error for " + p.Instance.PluginGuid + ": " + e.Message); }
+                try { p.LoaderHandle?.Dispose(); } catch { }
+            }
+            _plugins.Clear();
+            _endpointsByModId.Clear();
+        }
+
+        private void RemoveOwnedEndpoints(RegisteredServerPlugin owner)
+        {
+            if (owner == null) return;
+            var remove = new List<uint>();
+            foreach (var kv in _endpointsByModId)
+            {
+                if (ReferenceEquals(kv.Value.Owner, owner))
+                    remove.Add(kv.Key);
+            }
+            for (int i = 0; i < remove.Count; i++)
+                _endpointsByModId.Remove(remove[i]);
+        }
+
+        private void RecordPluginFault(RegisteredServerPlugin p, string site, Exception e)
+        {
+            if (p == null) return;
+            p.ErrorCount++;
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (p.WindowStartUtcMs == 0 || now - p.WindowStartUtcMs > ErrorWindowMs)
+            {
+                p.WindowStartUtcMs = now;
+                p.WindowErrors = 1;
+            }
+            else
+            {
+                p.WindowErrors++;
+            }
+
+            if (p.ErrorCount <= 5 || p.ErrorCount % 25 == 0)
+                _log?.Invoke("[ServerPlugin] Fault in " + p.Instance.PluginGuid + " (" + site + "): " + e.Message);
+
+            if (!p.Suspended && p.WindowErrors > MaxPluginErrorsPerWindow)
+            {
+                p.Suspended = true;
+                RemoveOwnedEndpoints(p);
+                _log?.Invoke("[ServerPlugin] Suspended " + p.Instance.PluginGuid + " after repeated faults.");
+            }
+        }
+    }
+}

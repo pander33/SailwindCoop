@@ -678,5 +678,31 @@ namespace SailwindCoop.Sync
             _renderCamAt = now + 0.5f;
             return best;
         }
+
+        internal bool TryGetModPlayerInfo(uint netId, out Transform avatarRoot, out ushort aboardBoatIndex, out int renderLayer)
+        {
+            uint localNet = SessionGateway.LocalNetId(_net);
+            if (netId != 0u && netId == localNet)
+            {
+                avatarRoot = ResolveLocalPlayerBodyNow();
+                int boatIdx = LocalBoatIndex;
+                aboardBoatIndex = boatIdx >= 0 && boatIdx <= ushort.MaxValue ? (ushort)boatIdx : BoatLocator.NoBoat;
+                renderLayer = avatarRoot != null ? avatarRoot.gameObject.layer : 0;
+                return avatarRoot != null;
+            }
+            if (_remotes.TryGetValue(netId, out RemoteAvatar a) && a.Go != null)
+            {
+                avatarRoot = a.Go.transform;
+                aboardBoatIndex = a.HasPoseFrame && a.LastPoseFrame == CoordFrame.Boat
+                    ? a.LastPoseBoatIndex
+                    : BoatLocator.NoBoat;
+                renderLayer = a.Go.layer;
+                return true;
+            }
+            avatarRoot = null;
+            aboardBoatIndex = BoatLocator.NoBoat;
+            renderLayer = 0;
+            return false;
+        }
     }
 }

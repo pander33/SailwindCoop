@@ -83,6 +83,10 @@ namespace SailwindCoop.Runtime
                     case MsgType.SaveSnapshotEnd:
                         SaveTransfer.OnEnd((SaveSnapshotEndMsg)msg);
                         return;
+                    case MsgType.ModStateDelta:
+                    case MsgType.ModStateBaseline:
+                        SailwindCoop.ModApi.ModApiRuntime.HandleWireMessage(type, msg, fromPeer);
+                        return;
                     default:
                         return;
                 }
@@ -95,6 +99,13 @@ namespace SailwindCoop.Runtime
             if (type == MsgType.RadioAudio)
             {
                 RadioCompat.OnAudio((RadioAudioMsg)msg, fromPeer);
+                return;
+            }
+            if (SailwindCoop.ModApi.ModApiRuntime.HandleWireMessage(type, msg, fromPeer))
+                return;
+            if (type == MsgType.OperationReceipt)
+            {
+                SailwindCoop.ModApi.ModApiRuntime.OnOperationReceipt((OperationReceiptMsg)msg);
                 return;
             }
             Items.BeforeReceive(type, msg);
@@ -469,6 +480,7 @@ namespace SailwindCoop.Runtime
                             Forage.SendBaseline(fromPeer);
                             Shop.SendBaseline(fromPeer);
                             Dice.SendBaseline(netId);
+                            SailwindCoop.ModApi.ModApiRuntime.OnP2PClientReady(netId, fromPeer);
                             ResendBoatState();
                             Net.BroadcastNotice(GameplayNoticeKind.PlayerReady, netId);
                         }

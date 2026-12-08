@@ -73,6 +73,7 @@ namespace SailwindCoop.Runtime
         public BubbleClientController Bubbles { get; }
         public VesselHandoverClient Handovers { get; }
         public FarBoatRenderer FarBoats { get; }
+        internal string LocalPlayerName => _playerName;
         public CrestPhaseSlewer WaveSlewer { get; }
 
         public DedicatedClientState State { get; private set; } = DedicatedClientState.Idle;
@@ -404,6 +405,7 @@ namespace SailwindCoop.Runtime
 
             State = DedicatedClientState.Playing;
             Plugin.Logger?.LogInfo("[Dedicated] Scene ready; CatchUpAck sent (Sub=" + subId + ", NetId=" + AssignedNetId + ")");
+            SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, Bootstrap.LastBootstrap);
         }
 
         public void Send(INetMessage msg, DeliveryMethod method = DeliveryMethod.ReliableOrdered)
@@ -639,6 +641,7 @@ namespace SailwindCoop.Runtime
                             SteamTicketOpt = string.IsNullOrEmpty(_passcode) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(_passcode),
                             CachedTemplateSha256 = _sentCachedSha,
                             Capabilities = GetLocalCapabilities(),
+                            ClientModApis = SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords(),
                             GameBuild = Application.version ?? "",
                         }, DeliveryMethod.ReliableOrdered);
                         break;
@@ -664,6 +667,7 @@ namespace SailwindCoop.Runtime
                     catch { }
 
                     Bootstrap.OnHelloExtAck(ack, Send, _sentCachedSha);
+                    SailwindCoop.ModApi.ModApiRuntime.OnDedicatedHandshakeAck(ack.EffectiveModApis, AssignedNetId, PlayerId);
                     State = Bootstrap.TemplateReady ? DedicatedClientState.LoadingBootstrap : DedicatedClientState.FetchingTemplate;
 
                     Send(new TimeSyncMsg
@@ -757,6 +761,7 @@ namespace SailwindCoop.Runtime
                     bool promoted = assign.LeaderNetId != 0u && assign.LeaderNetId == AssignedNetId;
                     if (Bubbles.OnBubbleAssign(assign, AssignedNetId, isDedicatedClient: true) || promoted)
                         WaveSlewer.Clear();
+                    SailwindCoop.ModApi.ModApiRuntime.OnDedicatedBubbleAssign(assign, AssignedNetId);
                     break;
 
                 case BubblePrewarmMsg prewarm:
@@ -773,9 +778,11 @@ namespace SailwindCoop.Runtime
                     {
                         WaveSlewer.BeginPrewarm(prewarm);
                     }
+                    SailwindCoop.ModApi.ModApiRuntime.OnDedicatedBubblePrewarm(prewarm.IncomingVessels);
                     break;
 
                 case VesselHandoverFreezeMsg freeze:
+                    SailwindCoop.ModApi.ModApiRuntime.OnBeforeHandoverFreeze(freeze.BoatIndices);
                     Handovers.OnFreeze(freeze, ServerTick, Send);
                     break;
 
@@ -841,7 +848,10 @@ namespace SailwindCoop.Runtime
                 default:
                     if ((State == DedicatedClientState.LoadingBootstrap ||
                          (State == DedicatedClientState.WaitingCatchUp && !_worldSceneLoaded)) &&
-                        ServerModCompatCoordinator.IsHandledMsgType(type))
+                        (ServerModCompatCoordinator.IsHandledMsgType(type) ||
+                         type == MsgType.ModStateBaseline ||
+                         type == MsgType.ModStateDelta ||
+                         type == MsgType.OperationReceipt))
                     {
                         if (_pendingModBaselines.Count < 4096)
                         {

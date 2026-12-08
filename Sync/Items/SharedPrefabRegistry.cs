@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Security.Cryptography;
+using System.Text;
+using SailwindCoop.Net;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
@@ -13,6 +15,8 @@ namespace SailwindCoop.Sync
         internal static bool TryGetDirectory(out GameObject[] entries)
         {
             var directory = PrefabsDirectory.instance;
+            if (directory != null && directory.shipItems != null && CustomPrefabsByIndex.Count > 0)
+                ApplyCustomPrefabsToDirectory(directory);
             entries = directory != null && directory.shipItems != null ? directory.directory : null;
             return entries != null && entries.Length > 0;
         }
@@ -139,6 +143,78 @@ namespace SailwindCoop.Sync
             names.Sort(StringComparer.Ordinal);
             writer.Write(names.Count);
             foreach (string name in names) writer.Write(name);
+        }
+
+        private static readonly Dictionary<string, List<string>> CustomPrefabNamesByMod =
+            new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<int, GameObject> CustomPrefabsByIndex =
+            new Dictionary<int, GameObject>();
+
+        private static void ApplyCustomPrefabsToDirectory(PrefabsDirectory dir)
+        {
+            if (dir == null || CustomPrefabsByIndex.Count == 0) return;
+            GameObject[] currentDir = dir.directory;
+            int neededLen = currentDir != null ? currentDir.Length : 0;
+            foreach (int idx in CustomPrefabsByIndex.Keys)
+            {
+                if (idx + 1 > neededLen) neededLen = idx + 1;
+            }
+            if (currentDir == null || neededLen > currentDir.Length)
+            {
+                var resized = new GameObject[neededLen];
+                if (currentDir != null)
+                    Array.Copy(currentDir, resized, currentDir.Length);
+                currentDir = resized;
+                dir.directory = currentDir;
+            }
+            foreach (KeyValuePair<int, GameObject> kv in CustomPrefabsByIndex)
+            {
+                if (kv.Value != null && currentDir[kv.Key] == null)
+                    currentDir[kv.Key] = kv.Value;
+            }
+        }
+
+        internal static uint RegisterCustomModPrefabs(string modGuid, IEnumerable<GameObject> prefabs)
+        {
+            if (string.IsNullOrWhiteSpace(modGuid) || prefabs == null)
+                return 0u;
+
+            var names = new SortedSet<string>(StringComparer.Ordinal);
+            if (CustomPrefabNamesByMod.TryGetValue(modGuid, out List<string> prev))
+            {
+                for (int i = 0; i < prev.Count; i++)
+                    names.Add(prev[i]);
+            }
+
+            foreach (GameObject go in prefabs)
+            {
+                if (go == null) continue;
+                string name = string.IsNullOrEmpty(go.name) ? "" : go.name.Trim();
+                if (name.Length > 0) names.Add(name);
+
+                SaveablePrefab sav = go.GetComponent<SaveablePrefab>();
+                if (sav != null && sav.prefabIndex > 0)
+                    CustomPrefabsByIndex[sav.prefabIndex] = go;
+            }
+
+            PrefabsDirectory dir = PrefabsDirectory.instance;
+            if (dir != null)
+                ApplyCustomPrefabsToDirectory(dir);
+
+            var sortedList = new List<string>(names);
+            CustomPrefabNamesByMod[modGuid] = sortedList;
+            if (sortedList.Count == 0) return 0u;
+
+            using (var ms = new MemoryStream(sortedList.Count * 32))
+            using (var bw = new BinaryWriter(ms, Encoding.UTF8))
+            {
+                bw.Write(sortedList.Count);
+                for (int i = 0; i < sortedList.Count; i++)
+                    bw.Write(sortedList[i]);
+                bw.Flush();
+                uint crc = Crc32.Compute(ms.ToArray());
+                return crc == 0u ? 1u : crc;
+            }
         }
     }
 }
