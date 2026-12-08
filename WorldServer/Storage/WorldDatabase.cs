@@ -370,7 +370,8 @@ namespace SailwindCoop.WorldServer
             string name,
             string avatar,
             bool sharedTreasuryDefault,
-            bool deferStarterGrant)
+            bool deferStarterGrant,
+            Guid explicitCrewId = default(Guid))
         {
             if (Players.TryGetValue(playerId, out PlayerRecord existing))
             {
@@ -396,7 +397,7 @@ namespace SailwindCoop.WorldServer
             CrewRecord crew;
             if (sharedTreasuryDefault)
             {
-                crew = GetOrCreateGlobalSingleCrew();
+                crew = GetOrCreateGlobalSingleCrewWithId("Server Crew", explicitCrewId);
                 if (crew.LeaderPlayerId == Guid.Empty)
                     crew.LeaderPlayerId = playerId;
                 if (!crew.MemberPlayerIds.Contains(playerId))
@@ -418,7 +419,7 @@ namespace SailwindCoop.WorldServer
             {
                 crew = new CrewRecord
                 {
-                    CrewId = Guid.NewGuid(),
+                    CrewId = explicitCrewId != Guid.Empty ? explicitCrewId : Guid.NewGuid(),
                     Name = (name ?? "Sailor") + "'s Crew",
                     LeaderPlayerId = playerId,
                     UseSharedTreasury = false,

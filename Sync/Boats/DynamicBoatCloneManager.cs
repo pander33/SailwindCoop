@@ -446,6 +446,10 @@ namespace SailwindCoop.Sync
                             clonedMoorings.ropes[i] = clonedRope;
                             if (clonedRope != null)
                             {
+                                clonedRope.held = null;
+                                if (clonedRope.gameObject.layer == 2) clonedRope.gameObject.layer = 0;
+                                Collider ropeCol = clonedRope.GetComponent<Collider>();
+                                if (ropeCol != null) ropeCol.enabled = true;
                                 if (srcTemplateRope != null)
                                     ropeRemap[srcTemplateRope] = clonedRope;
                                 if (_ropeSpring != null) _ropeSpring.SetValue(clonedRope, null);
@@ -477,13 +481,27 @@ namespace SailwindCoop.Sync
                     for (int a = 0; a < copiedAdjusters.Length; a++)
                     {
                         MooringRopeLengthAdjuster adj = copiedAdjusters[a];
-                        if (adj == null || adj.mooringRope == null) continue;
+                        if (adj == null) continue;
+                        adj.held = null;
+                        if (adj.gameObject.layer == 2) adj.gameObject.layer = 0;
+                        if (adj.mooringRope == null) continue;
                         if (ropeRemap.TryGetValue(adj.mooringRope, out PickupableBoatMooringRope remappedRope))
                         {
                             adj.mooringRope = remappedRope;
                             if (_ropeLengthAdjuster != null)
                                 _ropeLengthAdjuster.SetValue(remappedRope, adj);
                         }
+                    }
+                }
+                PickupableItem[] copiedPickups = clonedBody.GetComponentsInChildren<PickupableItem>(true);
+                if (copiedPickups != null)
+                {
+                    for (int p = 0; p < copiedPickups.Length; p++)
+                    {
+                        PickupableItem pi = copiedPickups[p];
+                        if (pi == null) continue;
+                        pi.held = null;
+                        if (pi.gameObject.layer == 2) pi.gameObject.layer = 0;
                     }
                 }
 

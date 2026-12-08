@@ -55,6 +55,7 @@ namespace SailwindCoop.WorldServer
         public bool SupportsInteractiveSpawn;
         public ushort AboardBoatIndex;
         public Vector3 PendingTeleportTargetPos;
+        public ushort PendingTeleportTargetBoatIndex;
         public long PendingTeleportGuardUntilMs;
         public bool DegradedHost;
         public ModFeatures ModFeatures = ~ModFeatures.None;
@@ -1890,7 +1891,28 @@ namespace SailwindCoop.WorldServer
 
             int region = Math.Max(0, Math.Min(2, (int)msg.Region));
             int kind = Config.IsSingleCrewMode && msg.Kind == 1 ? 1 : 0;
-            CompletePlayerSpawnAndNotify(session, kind, region, msg.VesselId, logicNowMs, wallNowMs);
+            bool anyOtherSpawned = false;
+            foreach (var op in Database.Players.Values)
+            {
+                if (op.PlayerId != session.PlayerId && op.HasCompletedInitialSpawn)
+                {
+                    anyOtherSpawned = true;
+                    break;
+                }
+            }
+            bool preserveImported = !Database.IsNewWorld &&
+                                    !Database.ImportedCurrencyClaimed &&
+                                    Database.Vessels.Count > 0 &&
+                                    !anyOtherSpawned &&
+                                    (kind == 1 || region == Database.StartRegion);
+            CompletePlayerSpawnAndNotify(
+                session,
+                kind,
+                region,
+                msg.VesselId,
+                logicNowMs,
+                wallNowMs,
+                preserveExistingWorldSpawn: preserveImported);
             BeginBootstrapForSession(session, logicNowMs);
         }
 
@@ -2171,6 +2193,7 @@ namespace SailwindCoop.WorldServer
                     session.AboardBoatIndex = vr.BoatIndex;
                     session.Routing.RealPos = vr.RealPos;
                     session.PendingTeleportTargetPos = vr.RealPos;
+                    session.PendingTeleportTargetBoatIndex = vr.BoatIndex;
                     session.PendingTeleportGuardUntilMs = logicNowMs + 3000L;
                     Clusterer.ResetPlayerBubbleAffinity(session.NetId);
                     StepClustering(logicNowMs, forceRun: true);
@@ -2755,15 +2778,36 @@ namespace SailwindCoop.WorldServer
 
             if (!IsReasonablePos(realPos))
                 return;
+            bool teleportGuardActive = false;
             if (session.PendingTeleportGuardUntilMs > 0L)
             {
                 long nowMs = CurrentLogicMs();
-                if (nowMs <= session.PendingTeleportGuardUntilMs &&
-                    (realPos - session.PendingTeleportTargetPos).sqrMagnitude > 400f * 400f)
+                if (nowMs > session.PendingTeleportGuardUntilMs)
                 {
-                    return;
+                    session.PendingTeleportGuardUntilMs = 0L;
+                    session.PendingTeleportTargetBoatIndex = 0;
                 }
-                session.PendingTeleportGuardUntilMs = 0L;
+                else if (state.Frame == CoordFrame.Boat)
+                {
+                    if (!allowBoatAttach || vr == null || vr.BoatIndex != session.PendingTeleportTargetBoatIndex)
+                        return;
+                    // Confirmed arrival aboard destination boat: release teleport guard.
+                    session.PendingTeleportGuardUntilMs = 0L;
+                    session.PendingTeleportTargetBoatIndex = 0;
+                }
+                else
+                {
+                    if ((realPos - session.PendingTeleportTargetPos).sqrMagnitude > 400f * 400f)
+                        return;
+                    // While BoatTeleport waits near target vessel before embark, update routing
+                    // position without clearing the guard or overwriting pr.SupportVesselId.
+                    teleportGuardActive = true;
+                }
+            }
+            if (teleportGuardActive)
+            {
+                session.Routing.RealPos = realPos;
+                return;
             }
             if (allowBoatAttach && vr != null)
             {

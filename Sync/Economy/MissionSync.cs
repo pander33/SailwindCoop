@@ -497,6 +497,7 @@ namespace SailwindCoop.Sync
                 {
                     if (port == null || good == null)
                         return;
+                    int goodSlot = -1;
                     if (_crossCrewCargo.TryGetValue(msg.InstanceId, out CrossCrewCargoEntry cargoInfo))
                     {
                         if (cargoInfo.DestinationPort != msg.PortIndex)
@@ -504,6 +505,7 @@ namespace SailwindCoop.Sync
                             ReplyDelivery(fromPeer, msg, false, "You are at the wrong port!");
                             return;
                         }
+                        goodSlot = cargoInfo.Slot;
                         _crossCrewCargo.Remove(msg.InstanceId);
                     }
                     else if (good.GetAssignedMission() != null)
@@ -511,9 +513,6 @@ namespace SailwindCoop.Sync
                         ReplyDelivery(fromPeer, msg, false, "You cannot deliver another crew's contract cargo.");
                         return;
                     }
-                    int goodSlot = good.GetMissionIndex();
-                    if (goodSlot < 0 || goodSlot >= Slots)
-                        return;
                     good.gameObject.tag = "Untagged";
                     item.DestroyItem();
                     ItemSync.Instance?.HostRefreshNextTick();
@@ -812,6 +811,20 @@ namespace SailwindCoop.Sync
             _lastDeliveredPortIndex = -1;
             _crossCrewCargo.Clear();
             MissionText = "—";
+        }
+
+        internal bool IsLeaderInSameCrew()
+            => !SessionGateway.IsDedicatedPlaying || IsDedicatedSameCrewAsLeader();
+
+        internal bool TryGetCrossCrewCargoSlot(int instanceId, out int slot)
+        {
+            if (instanceId > 0 && _crossCrewCargo.TryGetValue(instanceId, out CrossCrewCargoEntry entry))
+            {
+                slot = entry.Slot;
+                return true;
+            }
+            slot = -1;
+            return false;
         }
 
         private static bool IsDedicatedSameCrewAsLeader()

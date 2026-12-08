@@ -974,6 +974,21 @@ namespace SailwindCoop.WorldServer
                     return existing;
                 }
 
+                Guid deterministicCrewId = Guid.Empty;
+                if (sharedTreasuryDefault)
+                {
+                    foreach (var existingCrew in _db.Crews.Values)
+                    {
+                        if (existingCrew.IsGlobalSingleCrew)
+                        {
+                            deterministicCrewId = existingCrew.CrewId;
+                            break;
+                        }
+                    }
+                }
+                if (deterministicCrewId == Guid.Empty)
+                    deterministicCrewId = Guid.NewGuid();
+
                 ulong nextOpId = Math.Max(_wal.LastOperationId, _db.LastOperationId) + 1;
                 byte[] facts = EncodeFacts(bw =>
                 {
@@ -983,6 +998,7 @@ namespace SailwindCoop.WorldServer
                     bw.Write(avatar ?? "");
                     bw.Write(sharedTreasuryDefault);
                     bw.Write(deferStarterGrant);
+                    bw.Write(deterministicCrewId.ToByteArray());
                 });
                 _wal.Append(new WalRecord
                 {
@@ -994,7 +1010,7 @@ namespace SailwindCoop.WorldServer
                     Facts = facts,
                 });
 
-                PlayerRecord created = _db.GetOrCreatePlayerWithOptions(playerId, name, avatar, sharedTreasuryDefault, deferStarterGrant);
+                PlayerRecord created = _db.GetOrCreatePlayerWithOptions(playerId, name, avatar, sharedTreasuryDefault, deferStarterGrant, deterministicCrewId);
                 AdvanceOp(nextOpId);
                 return created;
             }
@@ -1144,7 +1160,8 @@ namespace SailwindCoop.WorldServer
                             string pAvatar = br.ReadString();
                             bool sharedTreasury = ms.Position < ms.Length && br.ReadBoolean();
                             bool deferStarter = ms.Position < ms.Length && br.ReadBoolean();
-                            _db.GetOrCreatePlayerWithOptions(pid, pName, pAvatar, sharedTreasury, deferStarter);
+                            Guid explicitCrewId = (ms.Position + 16 <= ms.Length) ? new Guid(br.ReadBytes(16)) : Guid.Empty;
+                            _db.GetOrCreatePlayerWithOptions(pid, pName, pAvatar, sharedTreasury, deferStarter, explicitCrewId);
                             AdvanceOp(record.OperationId);
                             break;
                         }
@@ -2434,47 +2451,7 @@ namespace SailwindCoop.WorldServer
                             }
                         }
                     }
-                    if (oldCrew.SavedMissions != null && oldCrew.SavedMissions.Count > 0)
-                    {
-                        for (int mi = 0; mi < oldCrew.SavedMissions.Count && global.SavedMissions.Count < 5; mi++)
-                        {
-                            MissionEntry om = oldCrew.SavedMissions[mi];
-                            bool usedSlot = false;
-                            for (int gm = 0; gm < global.SavedMissions.Count; gm++)
-                            {
-                                if (global.SavedMissions[gm].MissionIndex == om.MissionIndex) { usedSlot = true; break; }
-                            }
-                            if (usedSlot)
-                            {
-                                byte freeSlot = 255;
-                                for (byte s = 0; s < 5; s++)
-                                {
-                                    bool busy = false;
-                                    for (int gm = 0; gm < global.SavedMissions.Count; gm++)
-                                    {
-                                        if (global.SavedMissions[gm].MissionIndex == s) { busy = true; break; }
-                                    }
-                                    if (!busy) { freeSlot = s; break; }
-                                }
-                                if (freeSlot == 255) continue;
-                                om.MissionIndex = freeSlot;
-                            }
-                            global.SavedMissions.Add(om);
-                        }
-                        oldCrew.SavedMissions.Clear();
-                    }
-                    if (oldCrew.ActiveContracts != null && oldCrew.ActiveContracts.Count > 0)
-                    {
-                        for (int ci = 0; ci < oldCrew.ActiveContracts.Count; ci++)
-                        {
-                            Guid contractId = oldCrew.ActiveContracts[ci];
-                            if (_db.Contracts.TryGetValue(contractId, out ContractRecord cr) && cr != null)
-                                cr.CrewId = global.CrewId;
-                            if (!global.ActiveContracts.Contains(contractId))
-                                global.ActiveContracts.Add(contractId);
-                        }
-                        oldCrew.ActiveContracts.Clear();
-                    }
+                    TransferCrewMissionsOnDisband(oldCrew, global);
                     _db.Crews.Remove(oldCrew.CrewId);
                 }
             }
@@ -2744,6 +2721,7 @@ namespace SailwindCoop.WorldServer
                             oldCrew.Treasury[c] = 0;
                         }
                     }
+                    TransferCrewMissionsOnDisband(oldCrew, targetCrew);
                     _db.Crews.Remove(oldCrew.CrewId);
                 }
                 else if (oldCrew.LeaderPlayerId == playerId && oldCrew.MemberPlayerIds.Count > 0)
@@ -2811,7 +2789,10 @@ namespace SailwindCoop.WorldServer
                         }
                     }
                     if (!oldCrew.IsGlobalSingleCrew)
+                    {
+                        TransferCrewMissionsOnDisband(oldCrew, soloCrew);
                         _db.Crews.Remove(oldCrew.CrewId);
+                    }
                     else
                     {
                         oldCrew.LeaderPlayerId = Guid.Empty;
@@ -2827,6 +2808,52 @@ namespace SailwindCoop.WorldServer
                         // Keep explicit team status so remaining solo leader can continue inviting.
                     }
                 }
+            }
+        }
+
+        private void TransferCrewMissionsOnDisband(CrewRecord oldCrew, CrewRecord targetCrew)
+        {
+            if (oldCrew == null || targetCrew == null) return;
+            if (oldCrew.SavedMissions != null && oldCrew.SavedMissions.Count > 0)
+            {
+                for (int mi = 0; mi < oldCrew.SavedMissions.Count && targetCrew.SavedMissions.Count < 5; mi++)
+                {
+                    MissionEntry om = oldCrew.SavedMissions[mi];
+                    bool usedSlot = false;
+                    for (int gm = 0; gm < targetCrew.SavedMissions.Count; gm++)
+                    {
+                        if (targetCrew.SavedMissions[gm].MissionIndex == om.MissionIndex) { usedSlot = true; break; }
+                    }
+                    if (usedSlot)
+                    {
+                        byte freeSlot = 255;
+                        for (byte s = 0; s < 5; s++)
+                        {
+                            bool busy = false;
+                            for (int gm = 0; gm < targetCrew.SavedMissions.Count; gm++)
+                            {
+                                if (targetCrew.SavedMissions[gm].MissionIndex == s) { busy = true; break; }
+                            }
+                            if (!busy) { freeSlot = s; break; }
+                        }
+                        if (freeSlot == 255) continue;
+                        om.MissionIndex = freeSlot;
+                    }
+                    targetCrew.SavedMissions.Add(om);
+                }
+                oldCrew.SavedMissions.Clear();
+            }
+            if (oldCrew.ActiveContracts != null && oldCrew.ActiveContracts.Count > 0)
+            {
+                for (int ci = 0; ci < oldCrew.ActiveContracts.Count; ci++)
+                {
+                    Guid contractId = oldCrew.ActiveContracts[ci];
+                    if (_db.Contracts.TryGetValue(contractId, out ContractRecord cr) && cr != null)
+                        cr.CrewId = targetCrew.CrewId;
+                    if (!targetCrew.ActiveContracts.Contains(contractId))
+                        targetCrew.ActiveContracts.Add(contractId);
+                }
+                oldCrew.ActiveContracts.Clear();
             }
         }
 

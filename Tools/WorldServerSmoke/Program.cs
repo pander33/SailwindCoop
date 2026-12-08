@@ -86,6 +86,7 @@ internal static partial class Program
             Test("Crew-scoped 5-slot missions isolation, cargo reward, and restart persistence", () => TestCrewScopedMissionsPersistenceAndIsolation(tempRoot));
             Test("Cold wake-up mooring TargetRealPos/NeedsInitialDockMooring manifest and 5s SettlingAfterJoin leader penalty", () => TestColdWakeupMooringManifestAndJoinSettlePenalty(tempRoot));
             Test("Cycle 1 review regressions: mode-switch preservation, pre-Playing gates, teleport manifest & pose guard, WalletDelta Shared flag, DeliverCargo empty clear, and CLI", () => TestCycle1ReviewServerRegressions(tempRoot));
+            Test("Cycle 2 review regressions: WAL PlayerCreate CrewId determinism, Leave/Join mission preservation, imported SpawnSelect preservation, and short-range teleport guard", () => TestCycle2ReviewServerRegressions(tempRoot));
         }
         finally
         {
@@ -5533,6 +5534,165 @@ internal static partial class Program
                        !postTeleportBubble.SimulatedBoatIndices.Contains(10) &&
                        dock10.SimState == VesselSimState.Parked,
                     "Teleporting player must move immediately into #1000 bubble and leave distant #10 parked without 10s hysteresis");
+            }
+        }
+    }
+
+    private static void TestCycle2ReviewServerRegressions(string tempRoot)
+    {
+        // 1. WAL PlayerCreate CrewId determinism across crash + LeaveCrewToSolo / JoinCrew mission preservation
+        string walDir = Path.Combine(tempRoot, "c2-wal-crewid");
+        var walCfg = new ServerConfig
+        {
+            WorldId = "c2-wal-id",
+            Port = 0,
+            UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+        Guid pid1, expectedCrewId;
+        using (var t = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(t.Start("127.0.0.1", 0, 16), "c2 wal bind failed");
+            int port = t.BoundPort;
+            var host = new WorldServerHost(walDir, t, walCfg);
+            try
+            {
+                using (var c1 = new TestUdpClient())
+                {
+                    JoinInteractiveClient(host, port, walCfg, c1, "WalSkipper", _ => new SpawnSelectMsg { Kind = 0, Region = 0 });
+                    PumpUntilAll(() => host.PlayingCount == 1, 5000, host, c1);
+                    pid1 = c1.Identity.PlayerId;
+
+                    c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "DurableWalTeam", BoolArg = true });
+                    c1.Send(new CrewMissionRequestMsg
+                    {
+                        Op = CrewMissionOp.AcceptOrUpdateSlot,
+                        Slot = 0,
+                        Missions = new[] { new MissionEntry { MissionIndex = 0, OriginPort = 1, DestinationPort = 2, GoodPrefabIndex = 77, GoodCount = 2, TotalPrice = 320 } },
+                    });
+                    PumpUntilAll(() =>
+                    {
+                        PlayerRecord pr = host.Database.Players[pid1];
+                        return host.Database.Crews.TryGetValue(pr.CrewId, out CrewRecord cr) &&
+                               cr.Name == "DurableWalTeam" &&
+                               cr.UseSharedTreasury &&
+                               cr.SavedMissions.Count == 1;
+                    }, 5000, host, c1);
+
+                    expectedCrewId = host.Database.Players[pid1].CrewId;
+                }
+            }
+            finally
+            {
+                host.SimulateCrashDispose();
+            }
+        }
+
+        using (var hostReplayed = new WorldServerHost(walDir, new NullTransport(), walCfg))
+        {
+            Assert(hostReplayed.Database.Players.TryGetValue(pid1, out PlayerRecord rPr), "Expected replayed PlayerRecord");
+            Assert(rPr.CrewId == expectedCrewId, "WAL PlayerCreate must deterministically preserve CrewId across replay");
+            Assert(hostReplayed.Database.Crews.TryGetValue(expectedCrewId, out CrewRecord rCrew) &&
+                   rCrew.Name == "DurableWalTeam" &&
+                   rCrew.UseSharedTreasury &&
+                   rCrew.SavedMissions.Count == 1 &&
+                   rCrew.SavedMissions[0].GoodPrefabIndex == 77,
+                "Expected team name, treasury, and crew missions to survive crash WAL replay");
+
+            // Leaving solo from sole-member explicit team preserves SavedMissions
+            Assert(hostReplayed.Economy.LeaveCrewToSolo(pid1, pid1, false, 999999L, out string leaveErr), "Expected LeaveCrewToSolo to succeed: " + leaveErr);
+            Guid soloCrewId = hostReplayed.Database.Players[pid1].CrewId;
+            Assert(soloCrewId != expectedCrewId && hostReplayed.Database.Crews[soloCrewId].SavedMissions.Count == 1,
+                "LeaveCrewToSolo from sole-member explicit team must preserve SavedMissions");
+
+            // Joining another crew as sole member also preserves non-conflicting SavedMissions
+            PlayerRecord partner = hostReplayed.Database.GetOrCreatePlayer(Guid.NewGuid(), "Partner", "");
+            Guid partnerCrewId = partner.CrewId;
+            Assert(hostReplayed.Economy.JoinCrew(pid1, partnerCrewId, 1000000L, out string joinErr), "Expected JoinCrew to succeed: " + joinErr);
+            Assert(hostReplayed.Database.Crews[partnerCrewId].SavedMissions.Any(m => m.GoodPrefabIndex == 77),
+                "JoinCrew from empty departing crew must preserve SavedMissions");
+        }
+
+        // 2. Imported save with interactive SpawnSelect in home region preserves ImportedPlayerCurrency, ImportedPlayerReputation, DefaultSpawnPos, and fleet
+        string impDir = Path.Combine(tempRoot, "c2-import-interactive");
+        Directory.CreateDirectory(impDir);
+        string impCfgPath = Path.Combine(impDir, "server.config.json");
+        File.WriteAllText(impCfgPath, "{\"WorldId\":\"c2-imp-id\",\"CrewMode\":\"solo_teams\",\"SpawnPolicy\":\"player_choice\"}", Encoding.UTF8);
+        WorldDatabase impSeed = WorldDatabase.CreateDefault("c2-imp-id");
+        impSeed.IsNewWorld = false;
+        impSeed.StartRegion = 1;
+        impSeed.DefaultSpawnPos = new Vector3(120111f, 3f, 80111f);
+        impSeed.DefaultSpawnRot = Quaternion.identity;
+        impSeed.ImportedPlayerCurrency = new[] { 10, 777, 20, 30 };
+        impSeed.ImportedPlayerReputation = new[] { 5, 45, 0, 0 };
+        impSeed.PersistSpawnSidecar();
+        using (var cp = new CheckpointWriter(impDir))
+        {
+            cp.EnsureTemplate(Encoding.UTF8.GetBytes("SW_NEUTRAL_TEMPLATE_V1\n"), overwrite: true);
+            cp.WriteCheckpoint(impSeed, Array.Empty<OperationReceiptRecord>());
+        }
+        ServerConfig impCfg = ServerConfig.LoadOrCreate(impDir);
+        using (var tImp = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(tImp.Start("127.0.0.1", 0, 16), "c2 imported interactive bind failed");
+            using (var hostImp = new WorldServerHost(impDir, tImp, impCfg))
+            using (var cImp = new TestUdpClient())
+            {
+                JoinInteractiveClient(hostImp, tImp.BoundPort, impCfg, cImp, "ImporterHero", _ => new SpawnSelectMsg { Kind = 0, Region = 1 });
+                PumpUntilAll(() => hostImp.PlayingCount == 1, 5000, hostImp, cImp);
+                PlayerRecord hero = hostImp.Database.Players[cImp.Identity.PlayerId];
+                Assert(hero.Currencies[1] == 777 && hero.Reputation[1] == 45,
+                    "Interactive SpawnSelect in home region on fresh imported world must preserve imported currency & reputation");
+                Assert((hero.SupportPos - impSeed.DefaultSpawnPos).sqrMagnitude < 1f,
+                    "Expected imported DefaultSpawnPos preserved for first interactive player");
+                Assert(hostImp.Database.Vessels.Values.All(v => v.OwnerCrewId == hero.CrewId),
+                    "Expected imported unowned fleet claimed by first interactive player");
+            }
+        }
+
+        // 3. Same-bubble (<= 400m) TeleportToCrewVessel guard blocks stale oldBoat Boat-frame and preserves vessel during World-frame wait
+        string nearTpDir = Path.Combine(tempRoot, "c2-near-teleport");
+        var nearTpCfg = new ServerConfig { WorldId = "c2-near-tp", Port = 0, UseRealStarterWorld = true, CrewMode = ServerConfig.CrewModeSoloTeams, SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice };
+        using (var tNear = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(tNear.Start("127.0.0.1", 0, 16), "near teleport bind failed");
+            int port = tNear.BoundPort;
+            using (var hostNear = new WorldServerHost(nearTpDir, tNear, nearTpCfg))
+            using (var c1 = new TestUdpClient())
+            using (var c2 = new TestUdpClient())
+            {
+                JoinInteractiveClient(hostNear, port, nearTpCfg, c1, "Near1", _ => new SpawnSelectMsg { Kind = 0, Region = 0 });
+                JoinInteractiveClient(hostNear, port, nearTpCfg, c2, "Near2", _ => new SpawnSelectMsg { Kind = 0, Region = 0 }, c1);
+                PumpUntilAll(() => hostNear.PlayingCount == 2, 5000, hostNear, c1, c2);
+
+                VesselRecord v10 = hostNear.Database.Vessels.Values.First(v => v.BoatIndex == 10);
+                VesselRecord v1000 = hostNear.Database.Vessels.Values.First(v => v.BoatIndex == 1000);
+                Assert((v10.RealPos - v1000.RealPos).magnitude < 400f, "Expected cloned starter boat in harbour within 400m of pier starter");
+
+                c2.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "HarbourTeam", BoolArg = true });
+                PumpUntilAll(() => hostNear.Database.Crews[hostNear.Database.Players[c2.Identity.PlayerId].CrewId].IsExplicitTeam, 5000, hostNear, c1, c2);
+                c2.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = c1.Identity.PlayerId });
+                PumpUntilAll(() => c1.ReceivedCrewRosters.Any(r => r.PendingInvites.Length > 0), 5000, hostNear, c1, c2);
+                uint inv = c1.ReceivedCrewRosters.Last(r => r.PendingInvites.Length > 0).PendingInvites[0].InviteId;
+                c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = inv });
+                PumpUntilAll(() => hostNear.Database.Players[c1.Identity.PlayerId].CrewId == hostNear.Database.Players[c2.Identity.PlayerId].CrewId, 5000, hostNear, c1, c2);
+
+                int gBefore = c1.SpawnGrants;
+                c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.TeleportToCrewVessel, TargetVesselId = v1000.VesselId });
+                // Send stale <=400m CoordFrame.Boat packet referencing #10, and intermediate TickTargetBoat World hold at v1000.RealPos
+                c1.Send(new PlayerStateMsg { NetId = c1.AssignedNetId, Frame = CoordFrame.Boat, BoatIndex = 10, Pos = Vector3.zero, Rot = Quaternion.identity });
+                c1.Send(new PlayerStateMsg { NetId = c1.AssignedNetId, Frame = CoordFrame.World, Pos = v1000.RealPos, Rot = Quaternion.identity });
+                PumpUntilAll(() => c1.SpawnGrants > gBefore, 5000, hostNear, c1, c2);
+                PumpAllClients(hostNear, new[] { c1, c2 }, 5);
+
+                PlayerRecord c1Pr = hostNear.Database.Players[c1.Identity.PlayerId];
+                Assert(c1Pr.SupportKind == SupportAnchorKind.Vessel && c1Pr.SupportBoatIndex == 1000,
+                    "Short-range teleport guard must reject stale #10 Boat pose and retain #1000 support during World-frame wait");
+
+                // Confirming arrival on target boat #1000 releases the guard cleanly
+                c1.Send(new PlayerStateMsg { NetId = c1.AssignedNetId, Frame = CoordFrame.Boat, BoatIndex = 1000, Pos = new Vector3(0.5f, 1.5f, 0f), Rot = Quaternion.identity });
+                PumpUntilAll(() => Math.Abs(hostNear.Database.Players[c1.Identity.PlayerId].SupportPos.x - 0.5f) < 0.05f, 3000, hostNear, c1, c2);
             }
         }
     }
