@@ -62,5 +62,81 @@ namespace SailwindCoop.Net
             return (string.IsNullOrEmpty(holder) ? "A crewmate" : holder) + " plays with a later mod version, " +
                    theirs + " (you have " + mine + "). You can still play together.";
         }
+
+        /// <summary>
+        /// True when <paramref name="hostBuild"/> and <paramref name="guestBuild"/> belong to the same
+        /// Sailwind <c>Major.Minor</c> release line (for example <c>1.0</c>, <c>1.0.1</c>, <c>1.0-beta</c>),
+        /// or when <paramref name="hostBuild"/> is unset. Hotfix patches share one release line while
+        /// save format (<c>SaveLoadManager.gameVersion</c>), mod lists and <c>JoinWorldManifest</c>
+        /// verify actual world and item compatibility before loading.
+        /// </summary>
+        public static bool SameGameFamily(string hostBuild, string guestBuild)
+        {
+            if (string.IsNullOrWhiteSpace(hostBuild)) return true;
+            if (string.IsNullOrWhiteSpace(guestBuild)) return false;
+
+            string hostTrimmed = hostBuild.Trim();
+            string guestTrimmed = guestBuild.Trim();
+            if (string.Equals(hostTrimmed, guestTrimmed, StringComparison.Ordinal)) return true;
+
+            return TryParseGameFamily(hostTrimmed, out int hostMajor, out int hostMinor) &&
+                   TryParseGameFamily(guestTrimmed, out int guestMajor, out int guestMinor) &&
+                   hostMajor == guestMajor &&
+                   hostMinor == guestMinor;
+        }
+
+        public static bool TryParseGameFamily(string text, out int major, out int minor)
+        {
+            major = 0;
+            minor = 0;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+
+            string s = text.Trim();
+            int i = 0;
+            if (s.Length >= 2 && (s[0] == 'v' || s[0] == 'V') && IsAsciiDigit(s[1]))
+                i = 1;
+
+            if (!TryReadNonNegativeInt(s, ref i, out major)) return false;
+            if (i >= s.Length || s[i] != '.') return false;
+            i++;
+            if (!TryReadNonNegativeInt(s, ref i, out minor)) return false;
+
+            while (i < s.Length && s[i] == '.')
+            {
+                i++;
+                if (i >= s.Length) return false;
+                if (IsAsciiDigit(s[i]))
+                {
+                    if (!TryReadNonNegativeInt(s, ref i, out _)) return false;
+                    continue;
+                }
+                if (IsAsciiLetter(s[i])) return true;
+                return false;
+            }
+
+            if (i == s.Length) return true;
+            char next = s[i];
+            return next == '-' || next == '_' || next == '+' || next == ' ' || IsAsciiLetter(next);
+        }
+
+        private static bool TryReadNonNegativeInt(string s, ref int index, out int value)
+        {
+            value = 0;
+            int start = index;
+            long acc = 0;
+            while (index < s.Length && IsAsciiDigit(s[index]))
+            {
+                acc = acc * 10 + (s[index] - '0');
+                if (acc > int.MaxValue) return false;
+                index++;
+            }
+            if (index == start) return false;
+            value = (int)acc;
+            return true;
+        }
+
+        private static bool IsAsciiDigit(char c) => c >= '0' && c <= '9';
+
+        private static bool IsAsciiLetter(char c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
     }
 }

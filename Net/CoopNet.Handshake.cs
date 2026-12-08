@@ -449,12 +449,15 @@ namespace SailwindCoop.Net
                 detail = ModVersions.ProtocolMismatch(Protocol.Version, h.ProtocolVersion, ModVersion);
                 return RejectReason.ProtocolMismatch;
             }
-            if (!string.IsNullOrEmpty(GameBuild) && !string.Equals(GameBuild, h.GameBuild, StringComparison.Ordinal))
+            if (!ModVersions.SameGameFamily(GameBuild, h.GameBuild))
             {
                 detail = "host Sailwind " + GameBuild + ", guest Sailwind " +
-                    (string.IsNullOrEmpty(h.GameBuild) ? "unknown" : h.GameBuild);
+                    (string.IsNullOrWhiteSpace(h.GameBuild) ? "unknown" : h.GameBuild.Trim());
                 return RejectReason.GameBuildMismatch;
             }
+            if (!string.IsNullOrWhiteSpace(GameBuild) && !string.IsNullOrWhiteSpace(h.GameBuild) &&
+                !string.Equals(GameBuild.Trim(), h.GameBuild.Trim(), StringComparison.Ordinal))
+                _log("[CoopNet] Client runs Sailwind " + h.GameBuild.Trim() + ", host " + GameBuild.Trim() + ": same release line, accepted");
             // A different mod version is not a reason to refuse: the protocol number alone says whether
             // two builds understand each other (F1). Hosts up to 0.4.2 answered ModVersionMismatch here.
             if (!string.IsNullOrEmpty(ModVersion) && !string.IsNullOrEmpty(h.ModVersion) && h.ModVersion != ModVersion)

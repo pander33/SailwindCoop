@@ -1,7 +1,9 @@
 # Runtime reference
 
-Current implementation: plugin 0.13.0 (Protocol 133), Sailwind 0.41.1 / 1.0. The Hello handshake compares
-the players' game versions before the host sends the world.
+Current implementation: plugin 0.13.0 (Protocol 133), Sailwind 0.41.1 / 1.0 / 1.0.1. The Hello handshake compares
+the players' `Major.Minor` game release line before the host sends the world (hotfix patches within one line,
+such as `1.0` and `1.0.1`, are accepted and verified through `SaveLoadManager.gameVersion`, `ModSync`, and
+`JoinWorldManifest`).
 Architecture and mandatory development rules: [CLAUDE.md](../CLAUDE.md).
 Verification status and the only active task list: [СОСТОЯНИЕ.md](../СОСТОЯНИЕ.md).
 Protocol numbers within subsystem descriptions identify when a feature was introduced.

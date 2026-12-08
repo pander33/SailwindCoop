@@ -352,6 +352,27 @@ internal static class Program
                 Assert(newer.StartsWith("the host's mod is older than yours (protocol 92, host 89)") && newer.EndsWith("The host has to update the mod"), "host is behind");
                 Assert(ModVersions.Clean("  0.4.3 ") == "0.4.3" && ModVersions.Clean(new string('9', ModVersions.MaxLength + 1)) == "" && ModVersions.Clean(null) == "", "clean");
             });
+            Test("handshake accepts hotfix patches within one Major.Minor game release line and rejects other lines", () => {
+                Assert(ModVersions.SameGameFamily("1.0", "1.0.1") && ModVersions.SameGameFamily("1.0.1", "1.0"), "1.0 <-> 1.0.1");
+                Assert(ModVersions.SameGameFamily("1.0-beta", "1.0.1") && ModVersions.SameGameFamily("1.0.1-beta", "1.0"), "beta suffix <-> patch");
+                Assert(ModVersions.SameGameFamily("v1.0", "1.0.2") && ModVersions.SameGameFamily("1.0b", "1.0.1") &&
+                    ModVersions.SameGameFamily("1.0.beta", "1.0.1.4"), "v-prefix, letter suffix, dotted beta, 4-part");
+                Assert(ModVersions.SameGameFamily("0.41", "0.41.1") && ModVersions.SameGameFamily("0.40.1", "0.40"), "0.x release lines");
+                Assert(!ModVersions.SameGameFamily("1.0.1", "0.41.1") && !ModVersions.SameGameFamily("0.41.1", "1.0"), "0.41 vs 1.0");
+                Assert(!ModVersions.SameGameFamily("1.0.1", "1.1") && !ModVersions.SameGameFamily("0.40.1", "0.41"), "minor mismatch");
+                Assert(!ModVersions.SameGameFamily("2.0", "1.0"), "major mismatch");
+                Assert(!ModVersions.SameGameFamily("1.0.1", "") && !ModVersions.SameGameFamily("1.0.1", null) &&
+                    !ModVersions.SameGameFamily("1.0.1", "   ") && !ModVersions.SameGameFamily("1.0.1", "unknown"), "missing or unknown guest build");
+                Assert(ModVersions.SameGameFamily("", "1.0.1") && ModVersions.SameGameFamily(null, "") &&
+                    ModVersions.SameGameFamily("  ", "1.0"), "unset host build");
+                Assert(ModVersions.SameGameFamily("custom-dev", "custom-dev") &&
+                    !ModVersions.SameGameFamily("custom-dev", "custom-other"), "non-numeric exact match fallback");
+                foreach (string bad in new[] { "", " ", "1", "v1", "1.", "1.0.", "1..0", "1.0..1", "1.0.-beta", ".1.0", "1.99999999999999", "1.0/bad", "dev" })
+                {
+                    Assert(!ModVersions.TryParseGameFamily(bad, out _, out _), "accepted malformed family: " + bad);
+                    Assert(!ModVersions.SameGameFamily("1.0", bad), "matched 1.0 against malformed build: " + bad);
+                }
+            });
             Test("a mission reward is divided equally and nothing is created or lost", () => {
                 foreach (int total in new[] { 0, 1, 3, 4, 100, 101, 999, 12345 })
                     for (int players = 1; players <= 5; players++)
@@ -1999,6 +2020,8 @@ internal static class Program
             });
             Test("BoatDamageSync drives kinematic client bilge water visuals while ControlsSync keeps all HingeJoint nodes",
                 VerifyBilgeWaterVisualSyncWiring);
+            Test("CoopNet.ValidateHello checks Major.Minor game family via ModVersions.SameGameFamily",
+                VerifyGameFamilyHandshakeWiring);
             FastReconnectTests.Run(Test);
         }
         finally { Directory.Delete(dir, true); }
@@ -2679,6 +2702,22 @@ internal static class Program
                 (i.Operand is MemberReference mr && (mr.DeclaringType?.FullName == "BoatDamageWater" ||
                     (mr is GenericInstanceMethod gim && gim.GenericArguments.Any(a => a.FullName == "BoatDamageWater")))));
             Assert(!mentionsWater, "ControlsSync.RefreshNodes must leave BoatDamageWater HingeJoints in _nodes");
+        }
+    }
+
+    private static void VerifyGameFamilyHandshakeWiring()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var coopNet = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.CoopNet");
+            var validate = coopNet.Methods.Single(m => m.Name == "ValidateHello");
+            var instructions = validate.Body.Instructions.ToList();
+            int familyCall = instructions.FindIndex(i => i.Operand is MethodReference mr &&
+                mr.DeclaringType.FullName == "SailwindCoop.Net.ModVersions" && mr.Name == "SameGameFamily");
+            int mismatchCode = instructions.FindIndex(i =>
+                (i.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_7 || (i.Operand is sbyte sb && sb == 7) || (i.Operand is int iv && iv == 7)));
+            Assert(familyCall >= 0, "CoopNet.ValidateHello must call ModVersions.SameGameFamily");
+            Assert(mismatchCode > familyCall, "GameBuildMismatch (7) must be gated by ModVersions.SameGameFamily");
         }
     }
 
