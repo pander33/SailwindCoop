@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO.Compression;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -20,6 +21,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     private const int MaxTradeFeedEntries = 64;
     private const int MaxCustomAtlasWireBytes = 16384;
     private const int MaxCustomAtlasDecompressedBytes = 65536;
+    private const double MaxTelemetryWindMps = 250.0;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -49,6 +51,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     private double _ecoWriteAccum;
     private DateTime _lastTickUtc = DateTime.UtcNow;
     private volatile bool _viewerActive;
+    private volatile bool _hostSupportsBubbleWind = true;
     private bool _forceWriteAll;
 
     public int TargetServerPluginApiVersion => 2;
@@ -613,8 +616,21 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
 
     private static string TruncateClean(string raw, int maxLen)
     {
-        string s = raw.Trim();
-        return s.Length <= maxLen ? s : s[..maxLen];
+        if (string.IsNullOrEmpty(raw) || maxLen <= 0)
+            return "";
+        var sb = new StringBuilder(raw.Length);
+        for (int i = 0; i < raw.Length; i++)
+        {
+            char c = raw[i];
+            if (char.IsControl(c) || char.GetUnicodeCategory(c) == UnicodeCategory.Format)
+                continue;
+            sb.Append(c);
+        }
+        string s = sb.ToString().Trim();
+        if (s.Length <= maxLen)
+            return s;
+        int cut = char.IsHighSurrogate(s[maxLen - 1]) ? maxLen - 1 : maxLen;
+        return cut > 0 ? s[..cut] : "";
     }
 
     private bool CheckLeaseActive(DateTime nowUtc)
@@ -646,10 +662,36 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         IReadOnlyList<PlayerWorldSnapshot> players = _ctx.World.GetPlayers(includeOffline: true);
         IReadOnlyList<BubbleWorldSnapshot> bubbles = _ctx.World.GetActiveBubbles();
 
+        var windByBubble = new Dictionary<uint, (double X, double Z)>(bubbles.Count);
+        var bubbleDtos = new List<MapBubbleDto>(bubbles.Count);
+        for (int i = 0; i < bubbles.Count; i++)
+        {
+            BubbleWorldSnapshot b = bubbles[i];
+            bool hasBubbleWind = TryReadBubbleWind(b, out double wx, out double wz);
+            if (hasBubbleWind && b.BubbleId != 0)
+            {
+                windByBubble[b.BubbleId] = (wx, wz);
+            }
+            bubbleDtos.Add(new MapBubbleDto
+            {
+                BubbleId = b.BubbleId,
+                LeaderNetId = b.LeaderNetId,
+                CentroidX = SanitizeCoord(b.CentroidX),
+                CentroidZ = SanitizeCoord(b.CentroidZ),
+                HasWind = hasBubbleWind,
+                WindX = wx,
+                WindZ = wz,
+                MemberNetIds = b.MemberNetIds,
+                SimulatedBoatIndices = b.SimulatedBoatIndices,
+            });
+        }
+
         var vesselDtos = new List<MapVesselDto>(vessels.Count);
         for (int i = 0; i < vessels.Count; i++)
         {
             VesselWorldSnapshot v = vessels[i];
+            (double X, double Z) bw = default;
+            bool hasWind = v.SimState == VesselSimState.Simulated && v.BubbleId != 0 && windByBubble.TryGetValue(v.BubbleId, out bw);
             vesselDtos.Add(new MapVesselDto
             {
                 VesselId = v.VesselId.ToString("N"),
@@ -668,6 +710,9 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
                 HullDamage = SanitizeFinite(v.HullDamage),
                 WaterLevel = SanitizeFinite(v.WaterLevel),
                 Oakum = SanitizeFinite(v.Oakum),
+                HasWind = hasWind,
+                WindX = hasWind ? bw.X : 0.0,
+                WindZ = hasWind ? bw.Z : 0.0,
             });
         }
 
@@ -692,21 +737,6 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
                 Currencies = p.Currencies,
                 IsSleeping = p.IsSleeping,
                 LastSeenUtcMs = p.LastSeenUtcMs,
-            });
-        }
-
-        var bubbleDtos = new List<MapBubbleDto>(bubbles.Count);
-        for (int i = 0; i < bubbles.Count; i++)
-        {
-            BubbleWorldSnapshot b = bubbles[i];
-            bubbleDtos.Add(new MapBubbleDto
-            {
-                BubbleId = b.BubbleId,
-                LeaderNetId = b.LeaderNetId,
-                CentroidX = SanitizeCoord(b.CentroidX),
-                CentroidZ = SanitizeCoord(b.CentroidZ),
-                MemberNetIds = b.MemberNetIds,
-                SimulatedBoatIndices = b.SimulatedBoatIndices,
             });
         }
 
@@ -880,6 +910,52 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryReadBubbleWindDirect(BubbleWorldSnapshot b, out float wx, out float wz)
+    {
+        if (!b.HasWind)
+        {
+            wx = 0f;
+            wz = 0f;
+            return false;
+        }
+        wx = b.WindX;
+        wz = b.WindZ;
+        return true;
+    }
+
+    private bool TryReadBubbleWind(BubbleWorldSnapshot b, out double wx, out double wz)
+    {
+        wx = 0.0;
+        wz = 0.0;
+        if (!_hostSupportsBubbleWind)
+            return false;
+
+        try
+        {
+            if (!TryReadBubbleWindDirect(b, out float rawX, out float rawZ))
+                return false;
+
+            double cleanX = rawX;
+            double cleanZ = rawZ;
+            if (!double.IsFinite(cleanX) || !double.IsFinite(cleanZ) ||
+                Math.Abs(cleanX) > MaxTelemetryWindMps || Math.Abs(cleanZ) > MaxTelemetryWindMps)
+            {
+                return false;
+            }
+
+            wx = Math.Round(cleanX, 3);
+            wz = Math.Round(cleanZ, 3);
+            return true;
+        }
+        catch (Exception ex) when (ex is MissingFieldException or TypeLoadException)
+        {
+            _hostSupportsBubbleWind = false;
+            _ctx?.LogWarning("WorldMap disabled live wind telemetry because host BubbleWorldSnapshot lacks wind fields: " + ex.Message);
+            return false;
+        }
+    }
+
     private static double SanitizeCoord(float v) => float.IsFinite(v) ? Math.Round(v, 2) : 0.0;
     private static double SanitizeFinite(float v) => float.IsFinite(v) ? Math.Round(v, 3) : 0.0;
 
@@ -954,6 +1030,9 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         public double HullDamage { get; init; }
         public double WaterLevel { get; init; }
         public double Oakum { get; init; }
+        public bool HasWind { get; init; }
+        public double WindX { get; init; }
+        public double WindZ { get; init; }
     }
 
     private sealed class MapPlayerDto
@@ -981,6 +1060,9 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         public uint LeaderNetId { get; init; }
         public double CentroidX { get; init; }
         public double CentroidZ { get; init; }
+        public bool HasWind { get; init; }
+        public double WindX { get; init; }
+        public double WindZ { get; init; }
         public uint[] MemberNetIds { get; init; } = [];
         public ushort[] SimulatedBoatIndices { get; init; } = [];
     }

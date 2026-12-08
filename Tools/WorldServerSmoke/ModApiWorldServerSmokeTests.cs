@@ -1304,7 +1304,7 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         buildPsi.ArgumentList.Add(pluginProj);
         buildPsi.ArgumentList.Add("-c");
         buildPsi.ArgumentList.Add("Release");
-        buildPsi.ArgumentList.Add("--no-dependencies");
+        buildPsi.ArgumentList.Add("-p:SailwindServerDllPath=" + typeof(WorldServerHost).Assembly.Location);
         buildPsi.ArgumentList.Add("-p:OutDir=" + pluginOutDir.Replace('\\', '/') + "/");
         buildPsi.ArgumentList.Add("-p:SkipServerBinCopy=true");
         buildPsi.ArgumentList.Add("--nologo");
@@ -1419,6 +1419,15 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
                 Rot = starterVessel.Rot,
                 HeadRot = starterVessel.Rot,
             });
+            tMs += 500L;
+            host.Tick(tMs);
+            SendModWireMsg(host, 91u, new EnvStateMsg
+            {
+                Tick = host.Database.ServerTick,
+                Wind = new Vector3(7.5f, 0f, -4.25f),
+                BaseWind = new Vector3(7.5f, 0f, -4.25f),
+                WindRot = Quaternion.identity,
+            });
             SendModWireMsg(host, 91u, new EconomyStateMsg
             {
                 AckSeq = 0u,
@@ -1448,6 +1457,18 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
                 Assert(Math.Abs(v0.GetProperty("x").GetDouble() - 12345.5) < 1.0, "Expected updated vessel X in positions.json");
                 Assert(Math.Abs(v0.GetProperty("headingDeg").GetDouble() - 45.0) < 2.0, "Expected ~45 deg heading in positions.json");
                 Assert(v0.GetProperty("speedKnots").GetDouble() > 9.0, "Expected speedKnots > 9 in positions.json");
+                Assert(v0.GetProperty("hasWind").GetBoolean(), "Expected hasWind=true on simulated vessel in positions.json");
+                Assert(Math.Abs(v0.GetProperty("windX").GetDouble() - 7.5) < 0.01 &&
+                       Math.Abs(v0.GetProperty("windZ").GetDouble() - (-4.25)) < 0.01,
+                    "Expected vessel live wind vector (7.5, -4.25) in positions.json");
+
+                var bubblesArr = posDoc.RootElement.GetProperty("bubbles");
+                Assert(bubblesArr.GetArrayLength() >= 1, "Expected active bubble in positions.json");
+                var b0 = bubblesArr[0];
+                Assert(b0.GetProperty("hasWind").GetBoolean(), "Expected hasWind=true on active bubble in positions.json");
+                Assert(Math.Abs(b0.GetProperty("windX").GetDouble() - 7.5) < 0.01 &&
+                       Math.Abs(b0.GetProperty("windZ").GetDouble() - (-4.25)) < 0.01,
+                    "Expected bubble live wind vector (7.5, -4.25) in positions.json");
 
                 var playersArr = posDoc.RootElement.GetProperty("players");
                 bool foundOnline = false;
@@ -1457,6 +1478,46 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
                         foundOnline = true;
                 }
                 Assert(foundOnline, "Expected online player Navigator in positions.json");
+            }
+
+            // Spoofed/corrupt wind (> 250 m/s) must be rejected without overwriting valid bubble wind
+            SendModWireMsg(host, 91u, new EnvStateMsg
+            {
+                Tick = host.Database.ServerTick,
+                Wind = new Vector3(1e9f, 0f, 1e9f),
+                BaseWind = new Vector3(1e9f, 0f, 1e9f),
+                WindRot = Quaternion.identity,
+            });
+            for (int i = 7; i <= 9; i++)
+                host.Tick(tMs + i * 1000L);
+            using (var spoofPosDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(posPath)))
+            {
+                var v0 = spoofPosDoc.RootElement.GetProperty("vessels")[0];
+                var b0 = spoofPosDoc.RootElement.GetProperty("bubbles")[0];
+                Assert(v0.GetProperty("hasWind").GetBoolean() &&
+                       Math.Abs(v0.GetProperty("windX").GetDouble() - 7.5) < 0.01 &&
+                       Math.Abs(v0.GetProperty("windZ").GetDouble() - (-4.25)) < 0.01 &&
+                       b0.GetProperty("hasWind").GetBoolean() &&
+                       Math.Abs(b0.GetProperty("windX").GetDouble() - 7.5) < 0.01 &&
+                       Math.Abs(b0.GetProperty("windZ").GetDouble() - (-4.25)) < 0.01,
+                    "Out-of-range EnvState wind (1e9) must be rejected without clobbering valid (7.5, -4.25) wind");
+            }
+
+            // Advance past 15s LiveWindTtlMs without fresh EnvStateMsg -> live wind expires to false
+            File.WriteAllText(Path.Combine(dataDir, "viewer.lease"), "", Encoding.UTF8);
+            for (int i = 10; i <= 22; i += 2)
+                host.Tick(tMs + i * 1000L);
+            using (var expiredPosDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(posPath)))
+            {
+                var v0 = expiredPosDoc.RootElement.GetProperty("vessels")[0];
+                var b0 = expiredPosDoc.RootElement.GetProperty("bubbles")[0];
+                Assert(!v0.GetProperty("hasWind").GetBoolean() &&
+                       v0.GetProperty("windX").GetDouble() == 0.0 &&
+                       v0.GetProperty("windZ").GetDouble() == 0.0 &&
+                       !b0.GetProperty("hasWind").GetBoolean() &&
+                       b0.GetProperty("windX").GetDouble() == 0.0 &&
+                       b0.GetProperty("windZ").GetDouble() == 0.0,
+                    "Bubble and vessel live wind must expire to hasWind=false once LiveWindTtlMs (15s) elapses");
             }
 
             using (var ecoDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(ecoPath)))

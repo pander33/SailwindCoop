@@ -104,11 +104,18 @@ namespace SailwindCoop.WorldServer
             public int WavePhaseCount;
         }
 
+        private const float MaxTelemetryWindMps = 250f;
+        private const long LiveWindTtlMs = 15000L;
+
         private sealed class BubbleWaveState
         {
             public float[] Phases = Array.Empty<float>();
             public WaveCycleDto Cycle = new WaveCycleDto { CurrentTime = -1f };
             public bool HasCycle;
+            public bool HasWind;
+            public Vector3 LiveWind;
+            public uint WindLeaderNetId;
+            public long LastWindLogicMs;
         }
 
         private uint _nextNetId = 2; // NetId 1 is reserved for WorldServer itself
@@ -863,9 +870,11 @@ namespace SailwindCoop.WorldServer
                     }
 
                     if (session.Routing.IsBubbleLeader &&
+                        stateBubble != null &&
+                        stateBubble.LeaderNetId == session.NetId &&
                         (type == MsgType.EnvState || type == MsgType.WavePhases))
                     {
-                        CacheLeaderWaveState(session.Routing.BubbleId, type, payload);
+                        CacheLeaderWaveState(session.Routing.BubbleId, session.NetId, type, payload);
                     }
                     Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload, method);
                 }
@@ -3761,10 +3770,18 @@ namespace SailwindCoop.WorldServer
             if (_bubbleWaveStateByBubbleId.Count > 0)
             {
                 var staleIds = new List<uint>();
-                foreach (uint id in _bubbleWaveStateByBubbleId.Keys)
+                foreach (KeyValuePair<uint, BubbleWaveState> kv in _bubbleWaveStateByBubbleId)
                 {
-                    if (!Clusterer.CurrentBubbles.ContainsKey(id))
-                        staleIds.Add(id);
+                    if (!Clusterer.CurrentBubbles.TryGetValue(kv.Key, out ActiveBubble ab) || ab == null)
+                    {
+                        staleIds.Add(kv.Key);
+                    }
+                    else if (kv.Value != null && kv.Value.HasWind && kv.Value.WindLeaderNetId != ab.LeaderNetId)
+                    {
+                        kv.Value.HasWind = false;
+                        kv.Value.WindLeaderNetId = 0u;
+                        kv.Value.LastWindLogicMs = 0L;
+                    }
                 }
                 for (int i = 0; i < staleIds.Count; i++)
                     _bubbleWaveStateByBubbleId.Remove(staleIds[i]);
@@ -3992,7 +4009,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void CacheLeaderWaveState(uint bubbleId, MsgType type, ArraySegment<byte> payload)
+        private void CacheLeaderWaveState(uint bubbleId, uint senderNetId, MsgType type, ArraySegment<byte> payload)
         {
             if (payload.Array == null || payload.Count <= 0)
                 return;
@@ -4000,25 +4017,42 @@ namespace SailwindCoop.WorldServer
             {
                 var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                 INetMessage decoded = Protocol.ReadBody(type, reader);
-                if (decoded is EnvStateMsg env && env.HasCrest &&
-                    IsFinite(env.CrestOceanTime) && IsFinite(env.CrestDistanceToLand) &&
-                    IsFinite(env.CrestWindWavesWeight) && IsFinite(env.Wind))
+                if (decoded is EnvStateMsg env)
                 {
+                    if (!IsFinite(env.Wind) ||
+                        Math.Abs(env.Wind.x) > MaxTelemetryWindMps ||
+                        Math.Abs(env.Wind.y) > MaxTelemetryWindMps ||
+                        Math.Abs(env.Wind.z) > MaxTelemetryWindMps)
+                    {
+                        return;
+                    }
+
                     if (!_bubbleWaveStateByBubbleId.TryGetValue(bubbleId, out BubbleWaveState state))
                     {
                         state = new BubbleWaveState();
                         _bubbleWaveStateByBubbleId[bubbleId] = state;
                     }
-                    bool validTime = env.CrestOceanTime > 0f;
-                    state.HasCycle = validTime;
-                    state.Cycle = new WaveCycleDto
+                    state.HasWind = true;
+                    state.LiveWind = env.Wind;
+                    state.WindLeaderNetId = senderNetId;
+                    state.LastWindLogicMs = CurrentLogicMs();
+
+                    if (env.HasCrest &&
+                        IsFinite(env.CrestOceanTime) &&
+                        IsFinite(env.CrestDistanceToLand) &&
+                        IsFinite(env.CrestWindWavesWeight))
                     {
-                        ServerTick = env.Tick > 0L ? env.Tick : CurrentLogicMs(),
-                        CurrentTime = validTime ? env.CrestOceanTime : -1f,
-                        DistanceToLand = env.CrestDistanceToLand,
-                        WindWeight = env.CrestWindWavesWeight,
-                        WindDir = env.Wind,
-                    };
+                        bool validTime = env.CrestOceanTime > 0f;
+                        state.HasCycle = validTime;
+                        state.Cycle = new WaveCycleDto
+                        {
+                            ServerTick = env.Tick > 0L ? env.Tick : CurrentLogicMs(),
+                            CurrentTime = validTime ? env.CrestOceanTime : -1f,
+                            DistanceToLand = env.CrestDistanceToLand,
+                            WindWeight = env.CrestWindWavesWeight,
+                            WindDir = env.Wind,
+                        };
+                    }
                 }
                 else if (decoded is WavePhasesMsg wp && wp.Sets != null && wp.Sets.Length > 0)
                 {
@@ -4477,6 +4511,7 @@ namespace SailwindCoop.WorldServer
             _routingByNetId.Clear();
             _onlineSessionByPlayerId.Clear();
             _pendingJoinWakeElapsedByNetId.Clear();
+            _bubbleWaveStateByBubbleId.Clear();
 
             double drainGameHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);
             foreach (VesselRecord vr in Database.Vessels.Values)
@@ -5480,12 +5515,20 @@ namespace SailwindCoop.WorldServer
 
             public IReadOnlyList<BubbleWorldSnapshot> GetActiveBubbles()
             {
-                if (_host._draining)
+                if (_host._shutdownSaved || _host._sessionsById.Count == 0)
                     return Array.Empty<BubbleWorldSnapshot>();
+                long nowLogicMs = _host.CurrentLogicMs();
                 var list = new List<BubbleWorldSnapshot>(_host.Clusterer.CurrentBubbles.Count);
                 foreach (ActiveBubble b in _host.Clusterer.CurrentBubbles.Values)
                 {
                     if (b == null) continue;
+                    BubbleWaveState ws = null;
+                    _host._bubbleWaveStateByBubbleId.TryGetValue(b.BubbleId, out ws);
+                    bool hasWind = ws != null &&
+                                   ws.HasWind &&
+                                   ws.WindLeaderNetId == b.LeaderNetId &&
+                                   (nowLogicMs - ws.LastWindLogicMs) >= 0L &&
+                                   (nowLogicMs - ws.LastWindLogicMs) <= LiveWindTtlMs;
                     list.Add(new BubbleWorldSnapshot
                     {
                         BubbleId = b.BubbleId,
@@ -5495,6 +5538,9 @@ namespace SailwindCoop.WorldServer
                         CentroidZ = b.Centroid.z,
                         MemberNetIds = b.MemberNetIds != null ? b.MemberNetIds.ToArray() : Array.Empty<uint>(),
                         SimulatedBoatIndices = b.SimulatedBoatIndices != null ? b.SimulatedBoatIndices.ToArray() : Array.Empty<ushort>(),
+                        HasWind = hasWind,
+                        WindX = hasWind ? ws.LiveWind.x : 0f,
+                        WindZ = hasWind ? ws.LiveWind.z : 0f,
                     });
                 }
                 return list;

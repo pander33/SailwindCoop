@@ -17,8 +17,10 @@ COPY LICENSE ./
 
 RUN rm -rf Server/bin Server/obj \
     && dotnet publish Server/SailwindCoop.Server.csproj -c Release -o /app/publish --no-self-contained -p:PublishTrimmed=false \
-    && mkdir -p /app/publish/server_plugins \
-    && dotnet build ServerPlugins/WorldMap/SailwindWorldMap.ServerPlugin.csproj -c Release -o /app/publish/server_plugins --no-dependencies -p:SkipServerBinCopy=true
+    && mkdir -p /app/publish/server_plugins /tmp/worldmap-plugin \
+    && dotnet build ServerPlugins/WorldMap/SailwindWorldMap.ServerPlugin.csproj -c Release -p:SailwindServerDllPath=/app/publish/SailwindCoop.Server.dll -p:OutDir=/tmp/worldmap-plugin/ -p:SkipServerBinCopy=true --nologo -v quiet \
+    && cp /tmp/worldmap-plugin/SailwindWorldMap.ServerPlugin.dll /app/publish/server_plugins/SailwindWorldMap.ServerPlugin.dll \
+    && rm -rf /tmp/worldmap-plugin
 
 FROM mcr.microsoft.com/dotnet/runtime:10.0 AS runtime
 WORKDIR /app

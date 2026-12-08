@@ -6,17 +6,21 @@
     <Nullable>enable</Nullable>
     <AssemblyName>SailwindWorldMap.ServerPlugin</AssemblyName>
     <RootNamespace>SailwindWorldMap.ServerPlugin</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>0.13.0</Version>
     <Deterministic>true</Deterministic>
     <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\Server\SailwindCoop.Server.csproj">
+    <ProjectReference Include="..\..\Server\SailwindCoop.Server.csproj" Condition="'$(SailwindServerDllPath)' == ''">
       <Private>false</Private>
       <ExcludeAssets>runtime</ExcludeAssets>
     </ProjectReference>
+    <Reference Include="SailwindCoop.Server" Condition="'$(SailwindServerDllPath)' != ''">
+      <HintPath>$(SailwindServerDllPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="LiteNetLib">
       <HintPath>..\..\libs\LiteNetLib.dll</HintPath>
       <Private>false</Private>

@@ -116,6 +116,9 @@ namespace SailwindCoop.WorldServer
         public float CentroidZ;
         public uint[] MemberNetIds = Array.Empty<uint>();
         public ushort[] SimulatedBoatIndices = Array.Empty<ushort>();
+        public bool HasWind;
+        public float WindX;
+        public float WindZ;
     }
 
     public sealed class PortMarketWorldSnapshot
