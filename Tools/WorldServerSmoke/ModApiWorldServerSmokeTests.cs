@@ -86,7 +86,8 @@ internal static partial class Program
         ClientIdentity id,
         string name,
         ModRegistrationRecord[] clientModApis,
-        out bool rejected)
+        out bool rejected,
+        ModCapabilityEntry[] capabilities = null)
     {
         host.OnPeerConnected(sid, "203.0.113." + sid + ":5000");
         SendModWireMsg(host, sid, new HelloExtMsg
@@ -110,7 +111,7 @@ internal static partial class Program
             IdentityPubKey = id.PublicKey,
             AuthSignature = sig,
             CachedTemplateSha256 = host.Checkpoints.TemplateSha256,
-            Capabilities = Array.Empty<ModCapabilityEntry>(),
+            Capabilities = capabilities ?? Array.Empty<ModCapabilityEntry>(),
             ClientModApis = clientModApis ?? Array.Empty<ModRegistrationRecord>(),
         });
 
@@ -1267,6 +1268,188 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             var infos = host.PluginHost.GetPluginInfos();
             Assert(infos.Length == 1 && infos[0].Suspended && infos[0].ErrorCount == 51,
                 $"Expected faulted plugin Suspended after 51 faults (suspended={infos.FirstOrDefault()?.Suspended}, errs={infos.FirstOrDefault()?.ErrorCount})");
+
+            host.PluginHost.ShutdownAll();
+            loader.Dispose();
+        }
+    }
+
+    internal static void TestServerPluginApiV2AndWorldMapPlugin(string tempRoot)
+    {
+        string repoRoot = null;
+        var probeDir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (probeDir != null)
+        {
+            if (File.Exists(Path.Combine(probeDir.FullName, "ServerPlugins", "WorldMap", "SailwindWorldMap.ServerPlugin.csproj")))
+            {
+                repoRoot = probeDir.FullName;
+                break;
+            }
+            probeDir = probeDir.Parent;
+        }
+        Assert(!string.IsNullOrEmpty(repoRoot), "Could not locate SailwindWorldMap.ServerPlugin.csproj repository root");
+
+        string pluginProj = Path.Combine(repoRoot, "ServerPlugins", "WorldMap", "SailwindWorldMap.ServerPlugin.csproj");
+        string builtDll = Path.Combine(repoRoot, "ServerPlugins", "WorldMap", "bin", "Release", "net10.0", "SailwindWorldMap.ServerPlugin.dll");
+        if (!File.Exists(builtDll))
+        {
+            var buildPsi = new ProcessStartInfo("dotnet", "build \"" + pluginProj + "\" -c Release --nologo -v q")
+            {
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            using (var proc = Process.Start(buildPsi))
+            {
+                string outStr = proc.StandardOutput.ReadToEnd();
+                string errStr = proc.StandardError.ReadToEnd();
+                Assert(proc.WaitForExit(60000) && proc.ExitCode == 0,
+                    "Failed compiling SailwindWorldMap.ServerPlugin: " + outStr + "\n" + errStr);
+            }
+        }
+        Assert(File.Exists(builtDll), "Missing SailwindWorldMap.ServerPlugin.dll at " + builtDll);
+
+        string worldDir = Path.Combine(tempRoot, "worldmap-plugin-world");
+        string pluginsDir = Path.Combine(worldDir, "server_plugins");
+        Directory.CreateDirectory(pluginsDir);
+        File.Copy(builtDll, Path.Combine(pluginsDir, "SailwindWorldMap.ServerPlugin.dll"), overwrite: true);
+
+        var cfg = new ServerConfig
+        {
+            WorldId = "wm-world",
+            WorldName = "WorldMapSmokeWorld",
+            Port = 0,
+            EnableServerPlugins = true,
+            ServerPluginsDirectory = "server_plugins",
+            UseRealStarterWorld = true,
+        };
+        var transport = new ModApiSmokeTransport();
+        var ecoCaps = new[]
+        {
+            new ModCapabilityEntry
+            {
+                Guid = "DogEggz.EconomyOverhaul",
+                Version = "1.1.0",
+                FeatureFlags = (ulong)(ModFeatures.SharedMarkets | ModFeatures.EconomyOverhaul),
+            },
+        };
+        var idSailor = IdentityCrypto.GenerateIdentity();
+
+        using (var host = new WorldServerHost(worldDir, transport, cfg))
+        using (var loader = new ServerPluginLoader())
+        {
+            int loaded = loader.LoadFromConfig(host, worldDir);
+            Assert(loaded == 1 && host.PluginHost.PluginCount == 1, "Expected WorldMap plugin loaded cleanly");
+
+            Dictionary<string, object> panelStatus = host.BuildPanelStatusObject("running", 7777, 10, "0.13.0");
+            Assert((bool)panelStatus["enableServerPlugins"], "Panel status should report enableServerPlugins=true");
+            var loadedList = panelStatus["loadedServerPlugins"] as List<object>;
+            Assert(loadedList != null && loadedList.Count == 1 &&
+                   loadedList[0] is Dictionary<string, object> pi &&
+                   Equals(pi["guid"], "com.sailwind.worldmap"),
+                "Panel status should include com.sailwind.worldmap in loadedServerPlugins");
+
+            string dataDir = Path.Combine(worldDir, "plugin_data", "com.sailwind.worldmap");
+            string atlasPath = Path.Combine(dataDir, "atlas.json");
+            string posPath = Path.Combine(dataDir, "positions.json");
+            string ecoPath = Path.Combine(dataDir, "economy.json");
+            Assert(File.Exists(atlasPath) && File.Exists(posPath) && File.Exists(ecoPath),
+                "WorldMap plugin must write initial atlas.json, positions.json, and economy.json on Initialize");
+
+            using (var atlasDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(atlasPath)))
+            {
+                Assert(atlasDoc.RootElement.GetProperty("ports").GetArrayLength() == 32,
+                    "Expected 32 active vanilla Sailwind ports in atlas.json");
+                Assert(atlasDoc.RootElement.GetProperty("goods").GetArrayLength() == 63,
+                    "Expected 63 vanilla Sailwind trade goods in atlas.json");
+            }
+
+            // Verify zero-idle-write behavior when viewer.lease does not exist
+            string idlePosBefore = File.ReadAllText(posPath, Encoding.UTF8);
+            VesselRecord starterVessel = host.Database.Vessels.Values.First();
+            float origX = starterVessel.RealPos.x;
+            starterVessel.RealPos = new Vector3(origX + 777f, starterVessel.RealPos.y, starterVessel.RealPos.z);
+            long tMs = host.ClockMs;
+            for (int i = 1; i <= 5; i++)
+                host.Tick(tMs + i * 1000L);
+            string idlePosAfter = File.ReadAllText(posPath, Encoding.UTF8);
+            Assert(string.Equals(idlePosBefore, idlePosAfter, StringComparison.Ordinal),
+                "WorldMap plugin must NOT rewrite positions.json while viewer.lease is absent/idle");
+
+            // Now activate viewer.lease + live player + vessel motion + Economy Overhaul + WAL BuyShopItem
+            File.WriteAllText(Path.Combine(dataDir, "viewer.lease"), "", Encoding.UTF8);
+            uint netSailor = AuthenticateModClient(host, transport, 91u, idSailor, "Navigator", Array.Empty<ModRegistrationRecord>(), out bool rej, ecoCaps);
+            Assert(!rej && netSailor != 0u, "Navigator should join cleanly");
+
+            starterVessel.RealPos = new Vector3(12345.5f, 0f, -23456.75f);
+            float yaw45 = (float)(Math.PI / 4.0);
+            starterVessel.Rot = new Quaternion(0f, (float)Math.Sin(yaw45 * 0.5), 0f, (float)Math.Cos(yaw45 * 0.5));
+            starterVessel.LinearVel = new Vector3(3.0f, 0f, 4.0f); // 5 m/s -> ~9.72 knots
+
+            // Move tick >= 250ms first so BubbleClusterer creates a bubble & sets EconomyLeader, then send EconomyStateMsg
+            tMs += 6000L;
+            host.Tick(tMs);
+            SendModWireMsg(host, 91u, new PlayerStateMsg
+            {
+                NetId = netSailor,
+                Tick = host.Database.ServerTick,
+                Frame = CoordFrame.World,
+                BoatIndex = starterVessel.BoatIndex,
+                Pos = starterVessel.RealPos,
+                Rot = starterVessel.Rot,
+                HeadRot = starterVessel.Rot,
+            });
+            SendModWireMsg(host, 91u, new EconomyStateMsg
+            {
+                AckSeq = 0u,
+                VanillaStock = false,
+                HasFx = true,
+                FxDay = 7,
+                Rates = new[] { 1.0, 0.25, 0.5, 2.0 },
+                Closes = new[] { 1.0, 0.24, 0.51, 1.95 },
+                HasDemand = true,
+                Events = new[] { new MarketEvent { Id = 101, Demand = 0, Producer = 15, Good = 28, StartDay = 5, Amount = 12f, Added = 4f } },
+                Ports = new[] { new MarketPort { Port = 0, Bonus = 0.2f, Supply = new[] { 0f, 42f, 15.5f } } },
+            });
+
+            var shopRec = host.Economy.BuyShopItem(idSailor.PlayerId, Guid.NewGuid(), 1, "chandlery", 0, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out _);
+            Assert(shopRec.Status == (byte)OperationReceiptStatus.Applied, "Expected BuyShopItem to commit in smoke world");
+
+            for (int i = 1; i <= 6; i++)
+                host.Tick(tMs + i * 1000L);
+
+            using (var posDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(posPath)))
+            {
+                var vesselsArr = posDoc.RootElement.GetProperty("vessels");
+                Assert(vesselsArr.GetArrayLength() >= 1, "Expected vessel in positions.json");
+                var v0 = vesselsArr[0];
+                Assert(Math.Abs(v0.GetProperty("x").GetDouble() - 12345.5) < 1.0, "Expected updated vessel X in positions.json");
+                Assert(Math.Abs(v0.GetProperty("headingDeg").GetDouble() - 45.0) < 2.0, "Expected ~45 deg heading in positions.json");
+                Assert(v0.GetProperty("speedKnots").GetDouble() > 9.0, "Expected speedKnots > 9 in positions.json");
+
+                var playersArr = posDoc.RootElement.GetProperty("players");
+                bool foundOnline = false;
+                foreach (var pEl in playersArr.EnumerateArray())
+                {
+                    if (pEl.GetProperty("name").GetString() == "Navigator" && pEl.GetProperty("isOnline").GetBoolean())
+                        foundOnline = true;
+                }
+                Assert(foundOnline, "Expected online player Navigator in positions.json");
+            }
+
+            using (var ecoDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(ecoPath)))
+            {
+                string srcText = ecoDoc.RootElement.GetProperty("sources").GetString() ?? "";
+                Assert(srcText.Contains("EconomyOverhaul"), "Expected EconomyOverhaul in economy.json sources, got: " + srcText);
+                Assert(ecoDoc.RootElement.GetProperty("demandEvents").GetArrayLength() == 1, "Expected 1 demand event in economy.json");
+                var tradesArr = ecoDoc.RootElement.GetProperty("recentTrades");
+                Assert(tradesArr.GetArrayLength() >= 1 && tradesArr[0].GetProperty("opKind").GetString() == "ShopBuy",
+                    "Expected ShopBuy recorded in economy.json recentTrades");
+            }
+
+            string cmdReply = host.ExecuteAdminCommand("worldmap status");
+            Assert(cmdReply.Contains("viewerActive=True", StringComparison.OrdinalIgnoreCase), "Expected worldmap console command reply, got: " + cmdReply);
 
             host.PluginHost.ShutdownAll();
             loader.Dispose();

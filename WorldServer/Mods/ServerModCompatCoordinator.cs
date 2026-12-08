@@ -167,6 +167,7 @@ namespace SailwindCoop.WorldServer
         private ClimateStateMsg _climateState;
         private uint _economicEventsRevision;
         private readonly Dictionary<int, EconomicEventEntry> _economicEvents = new Dictionary<int, EconomicEventEntry>();
+        private ulong _compatEconomyRevision = 1UL;
         private readonly Dictionary<uint, EncounterBubbleState> _encountersByBubble = new Dictionary<uint, EncounterBubbleState>();
         private uint _latestEncounterBubbleId;
         private readonly List<EncounterStoredEntry> _encounterSpawns = new List<EncounterStoredEntry>();
@@ -2265,6 +2266,7 @@ namespace SailwindCoop.WorldServer
                     _economicEvents[e.Port] = e;
             }
             _economicEventsRevision = Math.Max(msg.Revision, _economicEventsRevision + 1u);
+            _compatEconomyRevision++;
             SaveEconomicEvents();
             Broadcast(transport, peers, sender.NetId, ModFeatures.EconomicEvents, msg);
             return true;
@@ -2471,6 +2473,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            _compatEconomyRevision++;
             SaveMarket();
             Broadcast(transport, peers, sender.NetId, feature, msg);
             return true;
@@ -2562,6 +2565,7 @@ namespace SailwindCoop.WorldServer
                 (msg.Shops != null && msg.Shops.Length > 0))
             {
                 _hasMarket = true;
+                _compatEconomyRevision++;
                 SaveMarket();
             }
 
@@ -3351,6 +3355,7 @@ namespace SailwindCoop.WorldServer
             _climateState = null;
             _economicEventsRevision = 0u;
             _economicEvents.Clear();
+            _compatEconomyRevision++;
             _encountersByBubble.Clear();
             _latestEncounterBubbleId = 0u;
             _encounterSpawns.Clear();
@@ -3756,6 +3761,7 @@ namespace SailwindCoop.WorldServer
                     _marketFxShops[i] = IsFinite(v) ? v : 0.0;
                 }
             }
+            _compatEconomyRevision++;
         });
 
         private void SaveSailDamage() => WriteSidecar(SidecarSailDamage, w =>
@@ -3985,7 +3991,87 @@ namespace SailwindCoop.WorldServer
                 };
                 _economicEvents[e.Port] = e;
             }
+            _compatEconomyRevision++;
         });
+
+        internal ulong CompatEconomyRevision => _compatEconomyRevision;
+
+        internal void PopulateEconomySnapshot(
+            out EconomySourceFlags flags,
+            out int fxDay,
+            out double[] rates,
+            out double[] closes,
+            out List<PortMarketWorldSnapshot> livePorts,
+            out DemandEventWorldSnapshot[] demandEvents,
+            out RegionalEventWorldSnapshot[] regionalEvents)
+        {
+            flags = EconomySourceFlags.None;
+            fxDay = 0;
+            rates = Array.Empty<double>();
+            closes = Array.Empty<double>();
+            livePorts = new List<PortMarketWorldSnapshot>(_marketPorts.Count);
+            demandEvents = Array.Empty<DemandEventWorldSnapshot>();
+            regionalEvents = Array.Empty<RegionalEventWorldSnapshot>();
+
+            if (_hasMarket)
+            {
+                flags |= _marketVanillaStock ? EconomySourceFlags.VanillaTradeBook : EconomySourceFlags.EconomyOverhaul;
+                if (_marketHasFx)
+                {
+                    fxDay = _marketFxDay;
+                    rates = _marketRates != null ? (double[])_marketRates.Clone() : Array.Empty<double>();
+                    closes = _marketCloses != null ? (double[])_marketCloses.Clone() : Array.Empty<double>();
+                }
+                foreach (var kv in _marketPorts)
+                {
+                    MarketPort mp = kv.Value;
+                    livePorts.Add(new PortMarketWorldSnapshot
+                    {
+                        PortIndex = mp.Port,
+                        Bonus = mp.Bonus,
+                        Supply = mp.Supply != null ? (float[])mp.Supply.Clone() : Array.Empty<float>(),
+                        PortRevision = 0u,
+                        DatabaseGoods = Array.Empty<MarketGoodsDto>(),
+                    });
+                }
+                if (_marketHasDemand && _marketEvents != null && _marketEvents.Length > 0)
+                {
+                    demandEvents = new DemandEventWorldSnapshot[_marketEvents.Length];
+                    for (int i = 0; i < _marketEvents.Length; i++)
+                    {
+                        MarketEvent ev = _marketEvents[i];
+                        demandEvents[i] = new DemandEventWorldSnapshot
+                        {
+                            EventId = ev.Id,
+                            DemandPort = ev.Demand,
+                            ProducerPort = ev.Producer,
+                            GoodIndex = ev.Good,
+                            StartDay = ev.StartDay,
+                            Amount = ev.Amount,
+                            Added = ev.Added,
+                        };
+                    }
+                }
+            }
+
+            if (_economicEvents.Count > 0)
+            {
+                flags |= EconomySourceFlags.EconomicEvents;
+                regionalEvents = new RegionalEventWorldSnapshot[_economicEvents.Count];
+                int idx = 0;
+                foreach (var kv in _economicEvents)
+                {
+                    EconomicEventEntry ev = kv.Value;
+                    regionalEvents[idx++] = new RegionalEventWorldSnapshot
+                    {
+                        PortIndex = ev.Port,
+                        EventCode = ev.Event,
+                        StartDay = ev.StartDay,
+                        EndDay = ev.EndDay,
+                    };
+                }
+            }
+        }
 
         private void SaveEncounters() => WriteSidecar(SidecarEncounters, w =>
         {

@@ -65,6 +65,7 @@
   <ItemGroup>
     <Compile Remove="Tools\**\*.cs" />
     <Compile Remove="Server\**\*.cs" />
+    <Compile Remove="ServerPlugins\**\*.cs" />
     <Compile Remove="bin\**\*.cs" />
     <Compile Remove="obj\**\*.cs" />
   </ItemGroup>

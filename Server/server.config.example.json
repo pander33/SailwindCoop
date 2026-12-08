@@ -13,5 +13,7 @@
   "AdminIds": [],
   "WhitelistIds": [],
   "BlacklistIds": [],
-  "WorldId": ""
+  "WorldId": "",
+  "EnableServerPlugins": true,
+  "ServerPluginsDirectory": "server_plugins"
 }

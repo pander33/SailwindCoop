@@ -66,6 +66,10 @@ try {
         dotnet build Server\SailwindCoop.Server.csproj -c Release --nologo
     }
 
+    Invoke-Step 'Build WorldMap ServerPlugin (Release)' {
+        dotnet build ServerPlugins\WorldMap\SailwindWorldMap.ServerPlugin.csproj -c Release --nologo
+    }
+
     Invoke-Step 'ProtocolSmoke' {
         dotnet run --project Tools\ProtocolSmoke\ProtocolSmoke.csproj -c Release --nologo
     }

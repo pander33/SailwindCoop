@@ -318,6 +318,7 @@ namespace SailwindCoop.Server
                         using (var host = new WorldServerHost(worldDir, transport, cfg))
                         {
                             host.LogSink = logger.Info;
+                            SeedBundledServerPluginsIfMissing(baseDir, configDir, cfg.ServerPluginsDirectory, logger.Info);
                             if (cfg.EnableServerPlugins)
                                 pluginLoader.LoadFromConfig(host, configDir, logger.Info);
                             int actualPort = transport.BoundPort;
@@ -401,6 +402,56 @@ namespace SailwindCoop.Server
                         return ReturnError(4, smokeBoot, noPause);
                     }
                 }
+            }
+        }
+
+        private static void SeedBundledServerPluginsIfMissing(string baseDir, string configDir, string configuredPluginsDir, Action<string> log)
+        {
+            try
+            {
+                string srcDir = Path.Combine(baseDir, "server_plugins");
+                if (!Directory.Exists(srcDir))
+                    return;
+
+                string targetDir = ServerPluginLoader.ResolveConfinedDirectory(configDir, configuredPluginsDir, null);
+                if (string.IsNullOrEmpty(targetDir))
+                    return;
+
+                string srcFull = Path.GetFullPath(srcDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string targetFull = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (string.Equals(srcFull, targetFull, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                Directory.CreateDirectory(targetDir);
+                string[] srcDlls = Directory.GetFiles(srcDir, "*.dll", SearchOption.TopDirectoryOnly);
+                for (int i = 0; i < srcDlls.Length; i++)
+                {
+                    string srcPath = Path.GetFullPath(srcDlls[i]);
+                    string fileName = Path.GetFileName(srcPath);
+                    if (string.IsNullOrEmpty(fileName) ||
+                        fileName.StartsWith("SailwindCoop.", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(fileName, "LiteNetLib.dll", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    if ((File.GetAttributes(srcPath) & FileAttributes.ReparsePoint) != 0)
+                        continue;
+
+                    string dstPath = Path.Combine(targetDir, fileName);
+                    if (File.Exists(dstPath) ||
+                        File.Exists(dstPath + ".disabled") ||
+                        File.Exists(dstPath + ".removed"))
+                    {
+                        continue;
+                    }
+
+                    File.Copy(srcPath, dstPath, overwrite: false);
+                    log?.Invoke("[ServerPluginLoader] Seeded bundled server plugin: " + fileName);
+                }
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke("[ServerPluginLoader] Failed to seed bundled server plugins: " + ex.Message);
             }
         }
 

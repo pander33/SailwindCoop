@@ -3628,10 +3628,33 @@ namespace SailwindCoop.WorldServer
                 { "requiredModGuids", requiredMods },
                 { "pinFirstClientMods", Config.PinFirstClientMods },
                 { "pinnedMods", pinnedMods },
+                { "enableServerPlugins", Config.EnableServerPlugins },
+                { "loadedServerPlugins", BuildLoadedServerPluginsStatus() },
                 { "onlinePlayers", onlinePlayers },
                 { "knownPlayers", knownList },
                 { "vessels", vesselList },
             };
+        }
+
+        private List<object> BuildLoadedServerPluginsStatus()
+        {
+            ServerPluginRegistrationInfo[] infos = PluginHost != null
+                ? PluginHost.GetPluginInfos()
+                : Array.Empty<ServerPluginRegistrationInfo>();
+            var list = new List<object>(infos.Length);
+            for (int i = 0; i < infos.Length; i++)
+            {
+                ServerPluginRegistrationInfo p = infos[i];
+                list.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "guid", p.PluginGuid ?? "" },
+                    { "name", p.DisplayName ?? "" },
+                    { "version", p.Version ?? "" },
+                    { "suspended", p.Suspended },
+                    { "errorCount", p.ErrorCount },
+                });
+            }
+            return list;
         }
 
         private static void CollectNormalizedIds(List<string> rawList, HashSet<string> dest)
@@ -3940,27 +3963,404 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        private static PeerSessionSnapshot BuildPeerSnapshot(WorldClientSession s) => new PeerSessionSnapshot
+        private PeerSessionSnapshot BuildPeerSnapshot(WorldClientSession s)
         {
-            SessionId = s.SessionId,
-            NetId = s.NetId,
-            PlayerId = s.PlayerId,
-            PlayerName = s.PlayerName,
-            BubbleId = s.Routing.BubbleId,
-            IsBubbleLeader = s.Routing.IsBubbleLeader,
-            AboardBoatIndex = s.AboardBoatIndex,
-            PingMs = s.PingMs,
-        };
+            Vector3 pos = s.Routing.RealPos;
+            if (pos == Vector3.zero &&
+                s.AboardBoatIndex != 0 &&
+                Database.TryGetVesselByBoatIndex(s.AboardBoatIndex, out VesselRecord aboardVessel) &&
+                aboardVessel != null)
+            {
+                pos = aboardVessel.RealPos;
+            }
+            return new PeerSessionSnapshot
+            {
+                SessionId = s.SessionId,
+                NetId = s.NetId,
+                PlayerId = s.PlayerId,
+                PlayerName = s.PlayerName,
+                BubbleId = s.Routing.BubbleId,
+                IsBubbleLeader = s.Routing.IsBubbleLeader,
+                AboardBoatIndex = s.AboardBoatIndex,
+                PingMs = s.PingMs,
+                RealX = pos.x,
+                RealY = pos.y,
+                RealZ = pos.z,
+            };
+        }
+
+        private static string SanitizePluginFolderName(string pluginGuid)
+        {
+            string normalized = ModIdHasher.NormalizeGuid(pluginGuid);
+            if (string.IsNullOrEmpty(normalized))
+                throw new InvalidOperationException("Plugin GUID must not be empty.");
+            var sb = new StringBuilder(normalized.Length);
+            for (int i = 0; i < normalized.Length; i++)
+            {
+                char c = normalized[i];
+                if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_')
+                    sb.Append(c);
+                else
+                    sb.Append('_');
+            }
+            string safe = sb.ToString().Trim('.');
+            if (string.IsNullOrEmpty(safe) || safe == "." || safe == "..")
+                throw new InvalidOperationException("Plugin GUID cannot map to a safe directory name.");
+            return safe;
+        }
+
+        private static bool HasReparsePointInPath(string rootDir, string targetDir)
+        {
+            string rootTrimmed = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string walk = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            while (!string.IsNullOrEmpty(walk))
+            {
+                if (Directory.Exists(walk))
+                {
+                    var di = new DirectoryInfo(walk);
+                    if ((di.Attributes & FileAttributes.ReparsePoint) != 0)
+                        return true;
+                }
+                if (string.Equals(walk, rootTrimmed, StringComparison.OrdinalIgnoreCase))
+                    break;
+                DirectoryInfo parent = Directory.GetParent(walk);
+                if (parent == null) break;
+                walk = parent.FullName.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            return false;
+        }
+
+        private sealed class ScopedServerWorldView : ISailwindServerWorldView
+        {
+            private readonly WorldServerHost _host;
+            private readonly ISailwindServerPlugin _plugin;
+
+            public ScopedServerWorldView(WorldServerHost host, ISailwindServerPlugin plugin)
+            {
+                _host = host;
+                _plugin = plugin;
+            }
+
+            public bool IsPaused => _host._paused;
+            public int StartRegion => _host.Database.StartRegion;
+
+            public ulong EconomyRevision => unchecked(
+                (ulong)_host.Database.DomainRevision +
+                (_host.ModCompat != null ? _host.ModCompat.CompatEconomyRevision : 0UL));
+
+            public string GetPluginDataDirectory()
+            {
+                string safeFolder = SanitizePluginFolderName(_plugin.PluginGuid);
+                string worldRoot = Path.GetFullPath(_host._worldDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string pluginDataRoot = Path.GetFullPath(Path.Combine(worldRoot, "plugin_data"));
+                string resolved = Path.GetFullPath(Path.Combine(pluginDataRoot, safeFolder));
+                string expectedPrefix = pluginDataRoot + Path.DirectorySeparatorChar;
+                if (!resolved.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Plugin data directory escaped world directory.");
+                if (HasReparsePointInPath(worldRoot, resolved))
+                    throw new InvalidOperationException("Symlink/reparse segment rejected inside plugin data directory.");
+                Directory.CreateDirectory(resolved);
+                return resolved;
+            }
+
+            public IReadOnlyList<VesselWorldSnapshot> GetVessels()
+            {
+                var vessels = new List<VesselRecord>(_host.Database.Vessels.Values);
+                vessels.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
+                var result = new List<VesselWorldSnapshot>(vessels.Count);
+                for (int i = 0; i < vessels.Count; i++)
+                {
+                    VesselRecord v = vessels[i];
+                    if (v == null) continue;
+                    int mooredCount = 0;
+                    if (v.Moorings != null)
+                    {
+                        for (int m = 0; m < v.Moorings.Count; m++)
+                            if (v.Moorings[m].IsActive) mooredCount++;
+                    }
+                    Quaternion q = v.Rot;
+                    double siny = 2.0 * (q.w * q.y + q.x * q.z);
+                    double cosy = 1.0 - 2.0 * (q.x * q.x + q.y * q.y);
+                    float yawDeg = (float)(Math.Atan2(siny, cosy) * (180.0 / Math.PI));
+                    if (float.IsNaN(yawDeg) || float.IsInfinity(yawDeg)) yawDeg = 0f;
+                    else if (yawDeg < 0f) yawDeg += 360f;
+                    float speedMps = (float)Math.Sqrt((double)v.LinearVel.x * v.LinearVel.x + (double)v.LinearVel.z * v.LinearVel.z);
+                    if (float.IsNaN(speedMps) || float.IsInfinity(speedMps)) speedMps = 0f;
+
+                    result.Add(new VesselWorldSnapshot
+                    {
+                        VesselId = v.VesselId,
+                        BoatIndex = v.BoatIndex,
+                        PrefabIndex = v.PrefabIndex,
+                        HullName = DescribeBoatSceneIndex(v.PrefabIndex),
+                        OwnerCrewId = v.OwnerCrewId,
+                        SimState = v.SimState,
+                        BubbleId = v.AssignedBubbleId,
+                        X = v.RealPos.x,
+                        Y = v.RealPos.y,
+                        Z = v.RealPos.z,
+                        HeadingDeg = yawDeg,
+                        SpeedMps = speedMps,
+                        AnchorSet = v.AnchorSet,
+                        MooredCount = mooredCount,
+                        HullDamage = v.HullDamage,
+                        WaterLevel = v.WaterLevel,
+                        Oakum = v.Oakum,
+                    });
+                }
+                return result;
+            }
+
+            public IReadOnlyList<PlayerWorldSnapshot> GetPlayers(bool includeOffline = true)
+            {
+                var result = new List<PlayerWorldSnapshot>(_host.Database.Players.Count + 4);
+                var seen = new HashSet<Guid>();
+                foreach (PlayerRecord pr in _host.Database.Players.Values)
+                {
+                    if (pr == null || pr.PlayerId == Guid.Empty) continue;
+                    seen.Add(pr.PlayerId);
+
+                    WorldClientSession sess = null;
+                    if (_host._onlineSessionByPlayerId.TryGetValue(pr.PlayerId, out uint sid))
+                        _host._sessionsById.TryGetValue(sid, out sess);
+
+                    bool isOnline = sess != null && sess.Stage == PeerJoinStage.Playing;
+                    if (!includeOffline && !isOnline) continue;
+
+                    Vector3 pos = pr.SupportPos;
+                    ushort aboardBoat = isOnline ? sess.AboardBoatIndex : (pr.SupportKind == SupportAnchorKind.Vessel ? pr.SupportBoatIndex : (ushort)0);
+                    if (isOnline)
+                    {
+                        pos = sess.Routing.RealPos;
+                        if (pos == Vector3.zero && sess.AboardBoatIndex != 0 &&
+                            _host.Database.TryGetVesselByBoatIndex(sess.AboardBoatIndex, out VesselRecord av) && av != null)
+                        {
+                            pos = av.RealPos;
+                        }
+                    }
+                    else if (pr.SupportKind == SupportAnchorKind.Vessel)
+                    {
+                        VesselRecord ov = null;
+                        if (pr.SupportVesselId != Guid.Empty)
+                            _host.Database.Vessels.TryGetValue(pr.SupportVesselId, out ov);
+                        if (ov == null && pr.SupportBoatIndex != 0)
+                            _host.Database.TryGetVesselByBoatIndex(pr.SupportBoatIndex, out ov);
+                        if (ov != null)
+                            pos = ov.RealPos;
+                    }
+
+                    int[] curCopy = new int[4];
+                    if (pr.Currencies != null)
+                        Array.Copy(pr.Currencies, curCopy, Math.Min(4, pr.Currencies.Length));
+
+                    result.Add(new PlayerWorldSnapshot
+                    {
+                        PlayerId = pr.PlayerId,
+                        Name = SanitizeForLog(pr.Name),
+                        IsOnline = isOnline,
+                        NetId = isOnline ? sess.NetId : 0u,
+                        BubbleId = isOnline ? sess.Routing.BubbleId : 0u,
+                        IsBubbleLeader = isOnline && sess.Routing.IsBubbleLeader,
+                        CrewId = pr.CrewId,
+                        AboardBoatIndex = aboardBoat,
+                        SupportKind = pr.SupportKind,
+                        SupportSceneKey = pr.SupportSceneKey ?? "",
+                        X = pos.x,
+                        Y = pos.y,
+                        Z = pos.z,
+                        Currencies = curCopy,
+                        IsSleeping = pr.IsSleeping,
+                        LastSeenUtcMs = pr.LastSeenUtcMs,
+                    });
+                }
+
+                foreach (WorldClientSession sess in _host._sessionsById.Values)
+                {
+                    if (sess.Stage != PeerJoinStage.Playing || sess.PlayerId == Guid.Empty || !seen.Add(sess.PlayerId))
+                        continue;
+                    Vector3 pos = sess.Routing.RealPos;
+                    if (pos == Vector3.zero && sess.AboardBoatIndex != 0 &&
+                        _host.Database.TryGetVesselByBoatIndex(sess.AboardBoatIndex, out VesselRecord av) && av != null)
+                    {
+                        pos = av.RealPos;
+                    }
+                    result.Add(new PlayerWorldSnapshot
+                    {
+                        PlayerId = sess.PlayerId,
+                        Name = SanitizeForLog(sess.PlayerName),
+                        IsOnline = true,
+                        NetId = sess.NetId,
+                        BubbleId = sess.Routing.BubbleId,
+                        IsBubbleLeader = sess.Routing.IsBubbleLeader,
+                        AboardBoatIndex = sess.AboardBoatIndex,
+                        X = pos.x,
+                        Y = pos.y,
+                        Z = pos.z,
+                    });
+                }
+
+                return result;
+            }
+
+            public IReadOnlyList<BubbleWorldSnapshot> GetActiveBubbles()
+            {
+                var list = new List<BubbleWorldSnapshot>(_host.Clusterer.CurrentBubbles.Count);
+                foreach (ActiveBubble b in _host.Clusterer.CurrentBubbles.Values)
+                {
+                    if (b == null) continue;
+                    list.Add(new BubbleWorldSnapshot
+                    {
+                        BubbleId = b.BubbleId,
+                        BubbleEpoch = b.BubbleEpoch,
+                        LeaderNetId = b.LeaderNetId,
+                        CentroidX = b.Centroid.x,
+                        CentroidZ = b.Centroid.z,
+                        MemberNetIds = b.MemberNetIds != null ? b.MemberNetIds.ToArray() : Array.Empty<uint>(),
+                        SimulatedBoatIndices = b.SimulatedBoatIndices != null ? b.SimulatedBoatIndices.ToArray() : Array.Empty<ushort>(),
+                    });
+                }
+                return list;
+            }
+
+            public EconomyWorldSnapshot GetEconomySnapshot()
+            {
+                EconomySourceFlags flags = EconomySourceFlags.None;
+                int fxDay = 0;
+                double[] rates = Array.Empty<double>();
+                double[] closes = Array.Empty<double>();
+                var portMap = new Dictionary<int, PortMarketWorldSnapshot>();
+                DemandEventWorldSnapshot[] demandEvents = Array.Empty<DemandEventWorldSnapshot>();
+                RegionalEventWorldSnapshot[] regionalEvents = Array.Empty<RegionalEventWorldSnapshot>();
+
+                if (_host.ModCompat != null)
+                {
+                    _host.ModCompat.PopulateEconomySnapshot(
+                        out flags,
+                        out fxDay,
+                        out rates,
+                        out closes,
+                        out List<PortMarketWorldSnapshot> livePorts,
+                        out demandEvents,
+                        out regionalEvents);
+                    for (int i = 0; i < livePorts.Count; i++)
+                    {
+                        PortMarketWorldSnapshot p = livePorts[i];
+                        portMap[p.PortIndex] = p;
+                    }
+                }
+
+                if (_host.Database.Markets.Count > 0)
+                {
+                    flags |= EconomySourceFlags.DatabaseMarkets;
+                    foreach (PortMarketRecord dbPort in _host.Database.Markets.Values)
+                    {
+                        if (dbPort == null) continue;
+                        var goodsCopy = new MarketGoodsDto[dbPort.Goods != null ? dbPort.Goods.Count : 0];
+                        for (int g = 0; g < goodsCopy.Length; g++)
+                        {
+                            MarketGoodsDto src = dbPort.Goods[g];
+                            goodsCopy[g] = new MarketGoodsDto
+                            {
+                                GoodId = src.GoodId,
+                                Supply = src.Supply,
+                                BasePrice = src.BasePrice,
+                                CurrentPrice = src.CurrentPrice,
+                            };
+                        }
+
+                        if (portMap.TryGetValue(dbPort.PortId, out PortMarketWorldSnapshot existing))
+                        {
+                            existing.PortRevision = dbPort.PortRevision;
+                            existing.DatabaseGoods = goodsCopy;
+                        }
+                        else
+                        {
+                            portMap[dbPort.PortId] = new PortMarketWorldSnapshot
+                            {
+                                PortIndex = dbPort.PortId,
+                                Bonus = float.NaN,
+                                Supply = Array.Empty<float>(),
+                                PortRevision = dbPort.PortRevision,
+                                DatabaseGoods = goodsCopy,
+                            };
+                        }
+                    }
+                }
+
+                if ((rates == null || rates.Length == 0) && _host.Database.CurrencyRates != null && _host.Database.CurrencyRates.Rates != null)
+                {
+                    rates = (double[])_host.Database.CurrencyRates.Rates.Clone();
+                    if (fxDay <= 0) fxDay = _host.Database.CurrencyRates.FxDay;
+                }
+
+                var ports = new List<PortMarketWorldSnapshot>(portMap.Values);
+                ports.Sort((a, b) => a.PortIndex.CompareTo(b.PortIndex));
+
+                var contracts = new List<ContractWorldSnapshot>();
+                foreach (ContractRecord c in _host.Database.Contracts.Values)
+                {
+                    if (c == null || c.Completed || c.Abandoned) continue;
+                    contracts.Add(new ContractWorldSnapshot
+                    {
+                        ContractId = c.ContractId,
+                        OriginPortId = c.OriginPortId,
+                        DestinationPortId = c.DestinationPortId,
+                        GoodPrefabIndex = c.GoodPrefabIndex,
+                        GoodCount = c.GoodCount,
+                        DeliveredCount = c.DeliveredCount,
+                        TotalPrice = c.TotalPrice,
+                        CurrencyIndex = c.CurrencyIndex,
+                        DueDay = c.DueDay,
+                        CrewId = c.CrewId,
+                        Completed = c.Completed,
+                    });
+                }
+
+                var crews = new List<CrewWorldSnapshot>(_host.Database.Crews.Count);
+                foreach (CrewRecord cr in _host.Database.Crews.Values)
+                {
+                    if (cr == null) continue;
+                    int[] treasury = new int[4];
+                    if (cr.Treasury != null)
+                        Array.Copy(cr.Treasury, treasury, Math.Min(4, cr.Treasury.Length));
+                    crews.Add(new CrewWorldSnapshot
+                    {
+                        CrewId = cr.CrewId,
+                        Name = SanitizeForLog(cr.Name),
+                        UseSharedTreasury = cr.UseSharedTreasury,
+                        Treasury = treasury,
+                        MemberCount = cr.MemberPlayerIds != null ? cr.MemberPlayerIds.Count : 0,
+                        OwnedVesselIds = cr.OwnedVesselIds != null ? cr.OwnedVesselIds.ToArray() : Array.Empty<Guid>(),
+                    });
+                }
+
+                return new EconomyWorldSnapshot
+                {
+                    EconomyRevision = EconomyRevision,
+                    Sources = flags,
+                    FxDay = fxDay,
+                    CurrencyRates = rates ?? Array.Empty<double>(),
+                    CurrencyCloses = closes ?? Array.Empty<double>(),
+                    Ports = ports.ToArray(),
+                    DemandEvents = demandEvents ?? Array.Empty<DemandEventWorldSnapshot>(),
+                    RegionalEvents = regionalEvents ?? Array.Empty<RegionalEventWorldSnapshot>(),
+                    ActiveContracts = contracts.ToArray(),
+                    Crews = crews.ToArray(),
+                };
+            }
+        }
 
         private sealed class ScopedServerPluginContext : ISailwindServerContext
         {
             private readonly WorldServerHost _host;
             private readonly ISailwindServerPlugin _plugin;
+            private readonly ScopedServerWorldView _world;
 
             public ScopedServerPluginContext(WorldServerHost host, ISailwindServerPlugin plugin)
             {
                 _host = host;
                 _plugin = plugin;
+                _world = new ScopedServerWorldView(host, plugin);
             }
 
             public long CurrentServerTick => _host.Database.ServerTick;
@@ -3968,6 +4368,7 @@ namespace SailwindCoop.WorldServer
             public float TimeOfDay => _host.Database.TimeOfDay;
             public string WorldId => _host.Database.WorldId ?? "";
             public IServerModStateAccessor State => _host.ModApi;
+            public ISailwindServerWorldView World => _world;
 
             public void RegisterModEndpoint(string modGuid, ushort schemaVersion, IServerModEndpoint handler)
             {
@@ -4057,7 +4458,7 @@ namespace SailwindCoop.WorldServer
                 foreach (WorldClientSession s in _host._sessionsByNetId.Values)
                 {
                     if (s.Stage == PeerJoinStage.Playing)
-                        list.Add(BuildPeerSnapshot(s));
+                        list.Add(_host.BuildPeerSnapshot(s));
                 }
                 return list;
             }
@@ -4066,7 +4467,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (_host._sessionsByNetId.TryGetValue(netId, out WorldClientSession s) && s.Stage == PeerJoinStage.Playing)
                 {
-                    peer = BuildPeerSnapshot(s);
+                    peer = _host.BuildPeerSnapshot(s);
                     return true;
                 }
                 peer = null;

@@ -77,6 +77,7 @@ internal static partial class Program
             Test("ModApi M2: 5 state scopes, OwnerOnly/BubbleOnly privacy, batch quotas/rollback, SMA1 CRC, GC, Parked hours, and WAL OpKind 18", () => TestModApiStoreScopesQuotasWalAndParked(tempRoot));
             Test("ModApi M2/M4: ModApiRouter anti-spoof, proximity filter, quotas, PNG vs MZ/ELF/PK streams, and VesselLinkLease > 1350m", () => TestModApiRouterStreamsAndBubbleLeases(tempRoot));
             Test("ModApi M4 (.NET 10): ServerPluginLoader ALC isolation, traversal guard, endpoint/state/economy hooks, circuit breaker, and unload", () => TestDynamicNet10ServerPluginLoader(tempRoot));
+            Test("ModApi v2 + WorldMapPlugin: ISailwindServerWorldView, OnAfterEconomyOpCommitted, viewer.lease idle gate, and Economy Overhaul export", () => TestServerPluginApiV2AndWorldMapPlugin(tempRoot));
         }
         finally
         {

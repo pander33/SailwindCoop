@@ -146,10 +146,13 @@ Create a `.NET 10` library (`<TargetFramework>net10.0</TargetFramework>`) refere
 - `ISailwindServerContext` exposes:
   - `RegisterModEndpoint(modGuid, schemaVersion, handler)` (`ModRoutingTarget.ToWorldServer`)
   - `State` (`IServerModStateAccessor` with `ServerPluginOnly` write privilege, triggering `FromServerPlugin` deltas to eligible clients)
-  - `SendModPacketToPeer`, `BroadcastModPacket`, `GetOnlinePeers`, `TryGetPeerByNetId`, `TryGetVesselOwnerCrew`, `IsPlayerInVesselCrew`, `KickPeer`, `BanPlayer`, `LogInfo`, `LogWarning`
+  - `World` (`ISailwindServerWorldView` API v2: `GetPluginDataDirectory()` confined to `<worldDir>/plugin_data/<guid>/`, `GetVessels()`, `GetPlayers(includeOffline)`, `GetActiveBubbles()`, `GetEconomySnapshot()`, `EconomyRevision`, `IsPaused`, `StartRegion`)
+  - `SendModPacketToPeer`, `BroadcastModPacket`, `GetOnlinePeers` (with `RealX`/`RealY`/`RealZ`), `TryGetPeerByNetId`, `TryGetVesselOwnerCrew`, `IsPlayerInVesselCrew`, `KickPeer`, `BanPlayer`, `LogInfo`, `LogWarning`
 - Lifecycle & server-authoritative guard hooks:
   - `OnPeerAuthenticating`, `OnPeerJoined`, `OnPeerLeft`, `OnServerTick`, `OnConsoleOrAdminCommand`
   - `OnBeforeEconomyOp`, `OnBeforeItemOp`, `OnBeforeModStateWrite`, `OnBeforeModPacketRelay` -> return `ModHookVerdict.Deny("...", notifyPlayer: true)` to block griefing or enforce custom server rules.
+  - Optional `ISailwindServerEconomyObserver.OnAfterEconomyOpCommitted(EconomyOpCommittedContext)` receives post-commit WAL economy operations (`TradeSale`, `ShopBuy`, `BoatPurchase`, `ShipyardRefit`, `MissionAccept`, `MissionDeliver`, `WalletTransfer`, `DiceSettle`).
+- **Bundled Server Plugin (`server_plugins/SailwindWorldMap.ServerPlugin.dll`):** ships out of the box (`TargetServerPluginApiVersion = 2`) and exports on-demand `atlas.json`, `positions.json`, and `economy.json` snapshots for the companion web management panel while sleeping at zero idle I/O when `viewer.lease` is inactive.
 - Repeated exceptions (`> 50` within `5 s` in `ServerPluginHost`) automatically suspend the offending plugin and unregister its endpoints without taking down the server.
 - Built-in server console / admin commands:
   - `plugins` / `plugins list`

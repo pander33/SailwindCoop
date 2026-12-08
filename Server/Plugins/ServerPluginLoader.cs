@@ -169,7 +169,7 @@ namespace SailwindCoop.Server
             return loadedNow;
         }
 
-        private static string ResolveConfinedDirectory(string baseRootDir, string configuredDir, Action<string> log)
+        internal static string ResolveConfinedDirectory(string baseRootDir, string configuredDir, Action<string> log)
         {
             string raw = string.IsNullOrWhiteSpace(configuredDir) ? "server_plugins" : configuredDir.Trim();
             if (raw.StartsWith("\\\\", StringComparison.Ordinal) ||
