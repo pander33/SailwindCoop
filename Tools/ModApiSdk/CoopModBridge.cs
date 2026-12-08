@@ -1,0 +1,617 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using UnityEngine;
+
+namespace SailwindCoop.ModBridge
+{
+    /// <summary>
+    /// Drop-in single-file bridge for third-party Sailwind mods with ZERO compile-time dependency on
+    /// SailwindCoop.dll. Uses Reflection + Delegate.CreateDelegate once at initialization, then runs
+    /// with zero reflection overhead per frame. When SailwindCoop is not installed, all methods
+    /// seamlessly fall back to single-player behavior (local authority = true, state stored in-memory,
+    /// packet sends act as safe no-ops).
+    ///
+    /// Compatible with C# 5.0+ and .NET Framework 4.6 (Unity Mono / net46).
+    /// </summary>
+    public sealed class CoopModBridge
+    {
+        public const int RequiredBridgeApiVersion = 1;
+
+        public const byte TopologyOffline = 0;
+        public const byte TopologyLegacyP2P = 1;
+        public const byte TopologyEmbeddedBubble = 2;
+        public const byte TopologyDedicated = 3;
+
+        public const byte PolicyClientOptional = 0;
+        public const byte PolicySessionSymmetric = 1;
+        public const byte PolicyWorldCritical = 2;
+
+        public const byte RouteToWorldServer = 0;
+        public const byte RouteToBubbleLeader = 1;
+        public const byte RouteToBubbleMembers = 2;
+        public const byte RouteToAllSessionPeers = 3;
+        public const byte RouteToSpecificPlayer = 4;
+        public const byte RouteToBoatSimulators = 5;
+        public const byte RouteToNearbyPeers = 6;
+
+        public const byte ScopeGlobal = 0;
+        public const byte ScopeVessel = 1;
+        public const byte ScopeItem = 2;
+        public const byte ScopePlayer = 3;
+        public const byte ScopeScene = 4;
+
+        public const byte VisibilityPublic = 0;
+        public const byte VisibilityOwnerOnly = 1;
+        public const byte VisibilityBubbleOnly = 2;
+
+        public const byte MediaPng = 1;
+        public const byte MediaJpeg = 2;
+        public const byte MediaWebp = 3;
+        public const byte MediaOggVorbis = 4;
+        public const byte MediaUtf8Json = 5;
+        public const byte MediaRawNonExec = 6;
+
+        public const byte ReceiptApplied = 0;
+        public const byte ReceiptDuplicateCached = 1;
+        public const byte ReceiptRejected = 2;
+        public const byte ReceiptConflict = 3;
+
+        private delegate uint RegisterModDel(string modGuid, string displayName, string modVersion, ushort schemaVersion, byte requirementPolicy, uint configFingerprint);
+        private delegate bool SetLifecycleCallbacksDel(
+            string modGuid,
+            Action<byte, uint, Guid, bool, bool> onSessionStarted,
+            Action<string> onSessionEnded,
+            Action<ushort, Guid, byte, double, double> onVesselAcquired,
+            Action<ushort, Guid, string> onVesselReleased,
+            Action<ushort, Guid> onVesselPrewarmed,
+            Action<float> onNetworkTick);
+        private delegate bool RegisterPacketHandlerDel(string modGuid, ushort messageId, bool reliable, Action<uint, ushort, bool, byte[]> handler);
+        private delegate void SendPacketDel(string modGuid, byte routingTarget, ushort messageId, uint targetNetId, ushort scopeRef, bool reliable, byte[] rawPayload);
+        private delegate bool TryGetStateDel(string modGuid, byte scope, ushort keyId, ushort boatIndex, uint itemId, Guid playerId, string sceneKey, out byte[] value, out uint revision);
+        private delegate bool SetStateDel(string modGuid, byte scope, ushort keyId, ushort boatIndex, uint itemId, Guid playerId, string sceneKey, byte[] value, byte visibility);
+        private delegate Guid SubmitSingleCasDel(string modGuid, byte scope, ushort keyId, ushort boatIndex, uint itemId, Guid playerId, string sceneKey, byte[] value, uint expectedRevision, Action<Guid, ulong, byte, uint[], string> onReceipt);
+        private delegate bool RegisterStateChangedDel(string modGuid, Action<byte, ushort, ushort, Guid, uint, Guid, string, uint, bool, bool, bool, byte[]> onStateChanged);
+        private delegate bool SimulatesBoatDel(string modGuid, ushort boatIndex);
+        private delegate bool CanControlItemDel(string modGuid, uint itemId);
+        private delegate bool TryGetBoatIndexDel(string modGuid, Transform boatOrChild, out ushort boatIndex);
+        private delegate bool TryGetBoatBodyDel(string modGuid, ushort boatIndex, out Transform boatBody);
+        private delegate bool TryGetItemIdDel(string modGuid, Component itemOrSaveable, out uint itemId);
+        private delegate bool TryGetItemDel(string modGuid, uint itemId, out GameObject itemObject);
+        private delegate bool TrySetItemPoseSafeDel(string modGuid, uint itemId, Vector3 worldPos, Quaternion worldRot, bool kinematic);
+        private delegate Transform GetLocalPlayerRenderBodyDel(string modGuid);
+        private delegate void ToBoatLocalDel(string modGuid, ushort boatIndex, Vector3 worldPos, Quaternion worldRot, out Vector3 localPos, out Quaternion localRot);
+        private delegate bool TryToBoatWorldDel(string modGuid, ushort boatIndex, Vector3 localPos, Quaternion localRot, out Vector3 worldPos, out Quaternion worldRot);
+        private delegate uint AcquireVesselLinkDel(string modGuid, ushort boatIndexA, ushort boatIndexB, string reason, float ttlSeconds);
+        private delegate uint SendMediaStreamDel(string modGuid, uint targetNetId, byte mediaKind, byte[] data);
+        private delegate bool RegisterStreamHandlerDel(string modGuid, byte mediaKind, Action<uint, uint, byte, byte[]> handler);
+
+        private static readonly object BindLock = new object();
+        private static bool _bindAttempted;
+        private static bool _bound;
+        private static int _bridgeVersion;
+
+        private static Func<bool> _isInSession;
+        private static Func<byte> _getTopology;
+        private static RegisterModDel _registerMod;
+        private static SetLifecycleCallbacksDel _setLifecycleCallbacks;
+        private static RegisterPacketHandlerDel _registerPacketHandler;
+        private static SendPacketDel _sendPacket;
+        private static TryGetStateDel _tryGetState;
+        private static SetStateDel _setState;
+        private static SubmitSingleCasDel _submitSingleCas;
+        private static RegisterStateChangedDel _registerStateChanged;
+        private static SimulatesBoatDel _simulatesBoat;
+        private static CanControlItemDel _canControlItem;
+        private static TryGetBoatIndexDel _tryGetBoatIndex;
+        private static TryGetBoatBodyDel _tryGetBoatBody;
+        private static TryGetItemIdDel _tryGetItemId;
+        private static TryGetItemDel _tryGetItem;
+        private static TrySetItemPoseSafeDel _trySetItemPoseSafe;
+        private static GetLocalPlayerRenderBodyDel _getLocalPlayerRenderBody;
+        private static Func<Vector3, Vector3> _toRealPos;
+        private static Func<Vector3, Vector3> _toLocalPos;
+        private static ToBoatLocalDel _toBoatLocal;
+        private static TryToBoatWorldDel _tryToBoatWorld;
+        private static AcquireVesselLinkDel _acquireVesselLink;
+        private static Action<uint> _releaseVesselLink;
+        private static SendMediaStreamDel _sendMediaStream;
+        private static RegisterStreamHandlerDel _registerStreamHandler;
+        private static Action<string, Action> _runGuarded;
+
+        private struct SoloStateKey : IEquatable<SoloStateKey>
+        {
+            public byte Scope;
+            public ushort KeyId;
+            public ushort BoatIndex;
+            public uint ItemId;
+            public Guid PlayerId;
+            public string SceneKey;
+
+            public bool Equals(SoloStateKey other)
+            {
+                return Scope == other.Scope &&
+                       KeyId == other.KeyId &&
+                       BoatIndex == other.BoatIndex &&
+                       ItemId == other.ItemId &&
+                       PlayerId == other.PlayerId &&
+                       string.Equals(SceneKey, other.SceneKey, StringComparison.Ordinal);
+            }
+
+            public override bool Equals(object obj)
+            {
+                return obj is SoloStateKey && Equals((SoloStateKey)obj);
+            }
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int h = Scope;
+                    h = (h * 397) ^ KeyId;
+                    h = (h * 397) ^ BoatIndex;
+                    h = (h * 397) ^ (int)ItemId;
+                    h = (h * 397) ^ PlayerId.GetHashCode();
+                    h = (h * 397) ^ (SceneKey != null ? StringComparer.Ordinal.GetHashCode(SceneKey) : 0);
+                    return h;
+                }
+            }
+        }
+
+        private sealed class SoloStateEntry
+        {
+            public byte[] Value;
+            public uint Revision;
+        }
+
+        private readonly object _soloLock = new object();
+        private readonly Dictionary<SoloStateKey, SoloStateEntry> _soloState = new Dictionary<SoloStateKey, SoloStateEntry>();
+        private uint _soloRevSeq = 1u;
+
+        public string ModGuid { get; private set; }
+        public uint ModId { get; private set; }
+
+        public event Action<byte, uint, Guid, bool, bool> SessionStarted;
+        public event Action<string> SessionEnded;
+        public event Action<ushort, Guid, byte, double, double> VesselSimulationAcquired;
+        public event Action<ushort, Guid, string> VesselSimulationReleased;
+        public event Action<ushort, Guid> VesselPrewarmed;
+        public event Action<float> NetworkTick;
+        public event Action<byte, ushort, ushort, Guid, uint, Guid, string, uint, bool, bool, bool, byte[]> StateChanged;
+
+        public CoopModBridge(
+            string modGuid,
+            string displayName,
+            string modVersion,
+            ushort schemaVersion = 1,
+            byte requirementPolicy = PolicySessionSymmetric,
+            uint configFingerprint = 0u)
+        {
+            if (string.IsNullOrEmpty(modGuid))
+                throw new ArgumentException("modGuid must not be null or empty.", "modGuid");
+
+            ModGuid = modGuid.Trim();
+            if (EnsureBound())
+            {
+                ModId = _registerMod(ModGuid, displayName ?? ModGuid, modVersion ?? "1.0.0", schemaVersion, requirementPolicy, configFingerprint);
+                _setLifecycleCallbacks(
+                    ModGuid,
+                    RaiseSessionStarted,
+                    RaiseSessionEnded,
+                    RaiseVesselAcquired,
+                    RaiseVesselReleased,
+                    RaiseVesselPrewarmed,
+                    RaiseNetworkTick);
+                _registerStateChanged(ModGuid, RaiseStateChanged);
+            }
+        }
+
+        public static bool IsCoopLoaded
+        {
+            get { return EnsureBound(); }
+        }
+
+        public static int BridgeApiVersion
+        {
+            get
+            {
+                EnsureBound();
+                return _bridgeVersion;
+            }
+        }
+
+        public static bool IsInSession
+        {
+            get { return EnsureBound() && _isInSession(); }
+        }
+
+        public static byte Topology
+        {
+            get { return EnsureBound() ? _getTopology() : TopologyOffline; }
+        }
+
+        public bool RegisterPacketHandler(ushort messageId, bool reliable, Action<uint, ushort, bool, byte[]> handler)
+        {
+            if (handler == null) return false;
+            if (!EnsureBound()) return false;
+            return _registerPacketHandler(ModGuid, messageId, reliable, handler);
+        }
+
+        public void SendPacket(byte routingTarget, ushort messageId, byte[] rawPayload, uint targetNetId = 0u, ushort scopeRef = 0, bool reliable = true)
+        {
+            if (!EnsureBound()) return;
+            _sendPacket(ModGuid, routingTarget, messageId, targetNetId, scopeRef, reliable, rawPayload);
+        }
+
+        public bool TryGetState(byte scope, ushort keyId, out byte[] value, out uint revision, ushort boatIndex = 0, uint itemId = 0u, Guid playerId = default(Guid), string sceneKey = "")
+        {
+            if (EnsureBound())
+                return _tryGetState(ModGuid, scope, keyId, boatIndex, itemId, playerId, sceneKey ?? "", out value, out revision);
+
+            lock (_soloLock)
+            {
+                SoloStateEntry entry;
+                SoloStateKey key = MakeKey(scope, keyId, boatIndex, itemId, playerId, sceneKey);
+                if (_soloState.TryGetValue(key, out entry) && entry.Value != null)
+                {
+                    value = CloneBytes(entry.Value);
+                    revision = entry.Revision;
+                    return true;
+                }
+            }
+            value = null;
+            revision = 0u;
+            return false;
+        }
+
+        public bool SetState(byte scope, ushort keyId, byte[] value, ushort boatIndex = 0, uint itemId = 0u, Guid playerId = default(Guid), string sceneKey = "", byte visibility = VisibilityPublic)
+        {
+            if (EnsureBound())
+                return _setState(ModGuid, scope, keyId, boatIndex, itemId, playerId, sceneKey ?? "", value, visibility);
+
+            uint newRev;
+            bool deleted = value == null;
+            byte[] copy = deleted ? null : CloneBytes(value);
+            lock (_soloLock)
+            {
+                SoloStateKey key = MakeKey(scope, keyId, boatIndex, itemId, playerId, sceneKey);
+                newRev = _soloRevSeq++;
+                if (newRev == 0u) newRev = _soloRevSeq++;
+                _soloState[key] = new SoloStateEntry { Value = copy, Revision = newRev };
+            }
+            RaiseStateChanged(scope, keyId, boatIndex, Guid.Empty, itemId, playerId, sceneKey ?? "", newRev, deleted, false, false, copy ?? new byte[0]);
+            return true;
+        }
+
+        public Guid SubmitSingleCas(
+            byte scope,
+            ushort keyId,
+            byte[] value,
+            uint expectedRevision,
+            Action<Guid, ulong, byte, uint[], string> onReceipt = null,
+            ushort boatIndex = 0,
+            uint itemId = 0u,
+            Guid playerId = default(Guid),
+            string sceneKey = "")
+        {
+            if (EnsureBound())
+                return _submitSingleCas(ModGuid, scope, keyId, boatIndex, itemId, playerId, sceneKey ?? "", value, expectedRevision, onReceipt);
+
+            Guid reqId = Guid.NewGuid();
+            uint newRev = 0u;
+            bool conflict = false;
+            bool deleted = value == null;
+            byte[] copy = deleted ? null : CloneBytes(value);
+
+            lock (_soloLock)
+            {
+                SoloStateKey key = MakeKey(scope, keyId, boatIndex, itemId, playerId, sceneKey);
+                SoloStateEntry existing;
+                uint curRev = (_soloState.TryGetValue(key, out existing) && existing.Value != null) ? existing.Revision : 0u;
+                if (curRev != expectedRevision)
+                {
+                    conflict = true;
+                }
+                else
+                {
+                    newRev = _soloRevSeq++;
+                    if (newRev == 0u) newRev = _soloRevSeq++;
+                    _soloState[key] = new SoloStateEntry { Value = copy, Revision = newRev };
+                }
+            }
+
+            if (conflict)
+            {
+                if (onReceipt != null)
+                    onReceipt(reqId, 0UL, ReceiptConflict, new uint[0], "Solo CAS revision mismatch.");
+                return reqId;
+            }
+
+            RaiseStateChanged(scope, keyId, boatIndex, Guid.Empty, itemId, playerId, sceneKey ?? "", newRev, deleted, false, false, copy ?? new byte[0]);
+            if (onReceipt != null)
+                onReceipt(reqId, newRev, ReceiptApplied, new uint[] { newRev }, "");
+            return reqId;
+        }
+
+        public bool SimulatesBoat(ushort boatIndex)
+        {
+            return EnsureBound() ? _simulatesBoat(ModGuid, boatIndex) : true;
+        }
+
+        public bool CanControlItem(uint itemId)
+        {
+            return EnsureBound() ? _canControlItem(ModGuid, itemId) : true;
+        }
+
+        public bool TryGetBoatIndex(Transform boatOrChild, out ushort boatIndex)
+        {
+            if (EnsureBound())
+                return _tryGetBoatIndex(ModGuid, boatOrChild, out boatIndex);
+            boatIndex = ushort.MaxValue;
+            return false;
+        }
+
+        public bool TryGetBoatBody(ushort boatIndex, out Transform boatBody)
+        {
+            if (EnsureBound())
+                return _tryGetBoatBody(ModGuid, boatIndex, out boatBody);
+            boatBody = null;
+            return false;
+        }
+
+        public bool TryGetItemId(Component itemOrSaveable, out uint itemId)
+        {
+            if (EnsureBound())
+                return _tryGetItemId(ModGuid, itemOrSaveable, out itemId);
+            itemId = 0u;
+            return false;
+        }
+
+        public bool TryGetItem(uint itemId, out GameObject itemObject)
+        {
+            if (EnsureBound())
+                return _tryGetItem(ModGuid, itemId, out itemObject);
+            itemObject = null;
+            return false;
+        }
+
+        public bool TrySetItemPoseSafe(uint itemId, Vector3 worldPos, Quaternion worldRot, bool kinematic = false)
+        {
+            return EnsureBound() && _trySetItemPoseSafe(ModGuid, itemId, worldPos, worldRot, kinematic);
+        }
+
+        public Transform GetLocalPlayerRenderBody()
+        {
+            return EnsureBound() ? _getLocalPlayerRenderBody(ModGuid) : null;
+        }
+
+        public static Vector3 ToRealPos(Vector3 localPos)
+        {
+            return EnsureBound() ? _toRealPos(localPos) : localPos;
+        }
+
+        public static Vector3 ToLocalPos(Vector3 realPos)
+        {
+            return EnsureBound() ? _toLocalPos(realPos) : realPos;
+        }
+
+        public void ToBoatLocal(ushort boatIndex, Vector3 worldPos, Quaternion worldRot, out Vector3 localPos, out Quaternion localRot)
+        {
+            if (EnsureBound())
+            {
+                _toBoatLocal(ModGuid, boatIndex, worldPos, worldRot, out localPos, out localRot);
+                return;
+            }
+            localPos = worldPos;
+            localRot = worldRot;
+        }
+
+        public bool TryToBoatWorld(ushort boatIndex, Vector3 localPos, Quaternion localRot, out Vector3 worldPos, out Quaternion worldRot)
+        {
+            if (EnsureBound())
+                return _tryToBoatWorld(ModGuid, boatIndex, localPos, localRot, out worldPos, out worldRot);
+            worldPos = localPos;
+            worldRot = localRot;
+            return false;
+        }
+
+        public uint AcquireVesselLink(ushort boatIndexA, ushort boatIndexB, string reason, float ttlSeconds = 15f)
+        {
+            return EnsureBound() ? _acquireVesselLink(ModGuid, boatIndexA, boatIndexB, reason ?? "", ttlSeconds) : 0u;
+        }
+
+        public static void ReleaseVesselLink(uint leaseTokenId)
+        {
+            if (leaseTokenId != 0u && EnsureBound())
+                _releaseVesselLink(leaseTokenId);
+        }
+
+        public uint SendMediaStream(uint targetNetId, byte mediaKind, byte[] data)
+        {
+            return EnsureBound() ? _sendMediaStream(ModGuid, targetNetId, mediaKind, data) : 0u;
+        }
+
+        public bool RegisterStreamHandler(byte mediaKind, Action<uint, uint, byte, byte[]> handler)
+        {
+            return handler != null && EnsureBound() && _registerStreamHandler(ModGuid, mediaKind, handler);
+        }
+
+        public void RunGuarded(Action body)
+        {
+            if (body == null) return;
+            if (EnsureBound())
+            {
+                _runGuarded(ModGuid, body);
+                return;
+            }
+            try { body(); }
+            catch (Exception) { }
+        }
+
+        private void RaiseSessionStarted(byte topology, uint localNetId, Guid localPlayerId, bool isBubbleLeader, bool isWorldAuthority)
+        {
+            Action<byte, uint, Guid, bool, bool> cb = SessionStarted;
+            if (cb != null) cb(topology, localNetId, localPlayerId, isBubbleLeader, isWorldAuthority);
+        }
+
+        private void RaiseSessionEnded(string reason)
+        {
+            Action<string> cb = SessionEnded;
+            if (cb != null) cb(reason);
+        }
+
+        private void RaiseVesselAcquired(ushort boatIndex, Guid vesselId, byte reason, double elapsedHours, double elapsedRealSec)
+        {
+            Action<ushort, Guid, byte, double, double> cb = VesselSimulationAcquired;
+            if (cb != null) cb(boatIndex, vesselId, reason, elapsedHours, elapsedRealSec);
+        }
+
+        private void RaiseVesselReleased(ushort boatIndex, Guid vesselId, string reason)
+        {
+            Action<ushort, Guid, string> cb = VesselSimulationReleased;
+            if (cb != null) cb(boatIndex, vesselId, reason);
+        }
+
+        private void RaiseVesselPrewarmed(ushort boatIndex, Guid vesselId)
+        {
+            Action<ushort, Guid> cb = VesselPrewarmed;
+            if (cb != null) cb(boatIndex, vesselId);
+        }
+
+        private void RaiseNetworkTick(float dt)
+        {
+            Action<float> cb = NetworkTick;
+            if (cb != null) cb(dt);
+        }
+
+        private void RaiseStateChanged(
+            byte scope,
+            ushort keyId,
+            ushort boatIndex,
+            Guid vesselId,
+            uint itemId,
+            Guid playerId,
+            string sceneKey,
+            uint revision,
+            bool deleted,
+            bool fromServerPlugin,
+            bool isBaseline,
+            byte[] value)
+        {
+            Action<byte, ushort, ushort, Guid, uint, Guid, string, uint, bool, bool, bool, byte[]> cb = StateChanged;
+            if (cb != null)
+                cb(scope, keyId, boatIndex, vesselId, itemId, playerId, sceneKey, revision, deleted, fromServerPlugin, isBaseline, value);
+        }
+
+        private static SoloStateKey MakeKey(byte scope, ushort keyId, ushort boatIndex, uint itemId, Guid playerId, string sceneKey)
+        {
+            return new SoloStateKey
+            {
+                Scope = scope,
+                KeyId = keyId,
+                BoatIndex = boatIndex,
+                ItemId = itemId,
+                PlayerId = playerId,
+                SceneKey = sceneKey ?? "",
+            };
+        }
+
+        private static byte[] CloneBytes(byte[] src)
+        {
+            if (src == null || src.Length == 0) return new byte[0];
+            byte[] copy = new byte[src.Length];
+            Buffer.BlockCopy(src, 0, copy, 0, src.Length);
+            return copy;
+        }
+
+        private static bool EnsureBound()
+        {
+            if (_bindAttempted) return _bound;
+            lock (BindLock)
+            {
+                if (_bindAttempted) return _bound;
+                _bindAttempted = true;
+                try
+                {
+                    Type entryType = FindBridgeEntryType();
+                    if (entryType == null)
+                    {
+                        _bound = false;
+                        return false;
+                    }
+
+                    Func<int> getVer = Bind<Func<int>>(entryType, "GetApiVersion");
+                    int ver = getVer();
+                    if (ver < RequiredBridgeApiVersion)
+                    {
+                        _bound = false;
+                        return false;
+                    }
+
+                    _bridgeVersion = ver;
+                    _isInSession = Bind<Func<bool>>(entryType, "IsInSession");
+                    _getTopology = Bind<Func<byte>>(entryType, "GetTopology");
+                    _registerMod = Bind<RegisterModDel>(entryType, "RegisterMod");
+                    _setLifecycleCallbacks = Bind<SetLifecycleCallbacksDel>(entryType, "SetLifecycleCallbacks");
+                    _registerPacketHandler = Bind<RegisterPacketHandlerDel>(entryType, "RegisterPacketHandler");
+                    _sendPacket = Bind<SendPacketDel>(entryType, "SendPacket");
+                    _tryGetState = Bind<TryGetStateDel>(entryType, "TryGetState");
+                    _setState = Bind<SetStateDel>(entryType, "SetState");
+                    _submitSingleCas = Bind<SubmitSingleCasDel>(entryType, "SubmitSingleCas");
+                    _registerStateChanged = Bind<RegisterStateChangedDel>(entryType, "RegisterStateChangedCallback");
+                    _simulatesBoat = Bind<SimulatesBoatDel>(entryType, "SimulatesBoat");
+                    _canControlItem = Bind<CanControlItemDel>(entryType, "CanControlItem");
+                    _tryGetBoatIndex = Bind<TryGetBoatIndexDel>(entryType, "TryGetBoatIndex");
+                    _tryGetBoatBody = Bind<TryGetBoatBodyDel>(entryType, "TryGetBoatBody");
+                    _tryGetItemId = Bind<TryGetItemIdDel>(entryType, "TryGetItemId");
+                    _tryGetItem = Bind<TryGetItemDel>(entryType, "TryGetItem");
+                    _trySetItemPoseSafe = Bind<TrySetItemPoseSafeDel>(entryType, "TrySetItemPoseSafe");
+                    _getLocalPlayerRenderBody = Bind<GetLocalPlayerRenderBodyDel>(entryType, "GetLocalPlayerRenderBody");
+                    _toRealPos = Bind<Func<Vector3, Vector3>>(entryType, "ToRealPos");
+                    _toLocalPos = Bind<Func<Vector3, Vector3>>(entryType, "ToLocalPos");
+                    _toBoatLocal = Bind<ToBoatLocalDel>(entryType, "ToBoatLocal");
+                    _tryToBoatWorld = Bind<TryToBoatWorldDel>(entryType, "TryToBoatWorld");
+                    _acquireVesselLink = Bind<AcquireVesselLinkDel>(entryType, "AcquireVesselLink");
+                    _releaseVesselLink = Bind<Action<uint>>(entryType, "ReleaseVesselLink");
+                    _sendMediaStream = Bind<SendMediaStreamDel>(entryType, "SendMediaStream");
+                    _registerStreamHandler = Bind<RegisterStreamHandlerDel>(entryType, "RegisterStreamHandler");
+                    _runGuarded = Bind<Action<string, Action>>(entryType, "RunGuarded");
+                    _bound = true;
+                }
+                catch
+                {
+                    _bound = false;
+                }
+                return _bound;
+            }
+        }
+
+        private static Type FindBridgeEntryType()
+        {
+            Type t = Type.GetType("SailwindCoop.ModApi.CoopModApiBridgeEntry, SailwindCoop", false);
+            if (t != null) return t;
+
+            Assembly[] assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            for (int i = 0; i < assemblies.Length; i++)
+            {
+                try
+                {
+                    t = assemblies[i].GetType("SailwindCoop.ModApi.CoopModApiBridgeEntry", false);
+                    if (t != null) return t;
+                }
+                catch
+                {
+                }
+            }
+            return null;
+        }
+
+        private static TDelegate Bind<TDelegate>(Type entryType, string methodName) where TDelegate : class
+        {
+            MethodInfo mi = entryType.GetMethod(methodName, BindingFlags.Public | BindingFlags.Static);
+            if (mi == null)
+                throw new MissingMethodException(entryType.FullName, methodName);
+            return Delegate.CreateDelegate(typeof(TDelegate), mi, true) as TDelegate;
+        }
+    }
+}

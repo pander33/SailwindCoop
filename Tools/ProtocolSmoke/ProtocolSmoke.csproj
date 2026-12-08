@@ -35,6 +35,7 @@
     <Compile Include="..\..\Net\ModManifest.cs" Link="Net\ModManifest.cs" />
     <Compile Include="..\..\Net\ModVersions.cs" Link="Net\ModVersions.cs" />
     <Compile Include="..\..\Net\Messages\ModMessages.cs" Link="Net\Messages\ModMessages.cs" />
+    <Compile Include="..\..\Net\Messages\ModApiMessages.cs" Link="Net\Messages\ModApiMessages.cs" />
     <Compile Include="..\..\Net\Messages\ClotheslineMessages.cs" Link="Net\Messages\ClotheslineMessages.cs" />
     <Compile Include="..\..\Net\Messages\SailPaintMessage.cs" Link="Net\Messages\SailPaintMessage.cs" />
     <Compile Include="..\..\Net\Messages\SeaLifeMessages.cs" Link="Net\Messages\SeaLifeMessages.cs" />

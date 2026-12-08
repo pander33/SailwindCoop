@@ -383,6 +383,7 @@ namespace SailwindCoop.Runtime
                 {
                     _hasSessionLostRealtime = false;
                     EconomyOverhaulCompat.OnGuestWorldLoaded(Net);
+                    SailwindCoop.ModApi.ModApiRuntime.OnP2PClientJoined();
                 }
                 else
                 {
@@ -590,6 +591,7 @@ namespace SailwindCoop.Runtime
                 Charts?.RemoveActor(netId);
                 Voice?.OnPeerRemoved(netId);
                 CustomPaintingsCompat.ClearRemoteActor(netId);
+                SailwindCoop.ModApi.ModApiRuntime.OnP2PPeerLeft(netId);
             };
             Net.OnPlayerLeft += netId =>
             {
@@ -612,6 +614,7 @@ namespace SailwindCoop.Runtime
                 Charts?.RemoveActor(netId);
                 Voice?.OnPeerRemoved(netId);
                 CustomPaintingsCompat.ClearRemoteActor(netId);
+                SailwindCoop.ModApi.ModApiRuntime.OnP2PPeerLeft(netId);
                 Pause.Release(netId);
             };
 
@@ -789,6 +792,7 @@ namespace SailwindCoop.Runtime
             if (BetterNpcBoatsCompat.SyncEnabled) steps.Add(new SyncStep("BetterNpcBoats.Tick", () => BetterNpcBoatsCompat.Tick(_dt)));
             if (RandomEncountersCompat.SyncEnabled) steps.Add(new SyncStep("RandomEncounters.Tick", RandomEncountersCompat.Tick));
             if (SeaLifeCompat.Enabled) steps.Add(new SyncStep("SeaLife.Tick", SeaLifeCompat.Tick));
+            steps.Add(new SyncStep("ModApi.Tick", () => SailwindCoop.ModApi.ModApiRuntime.Tick(_dt)));
             steps.Add(new SyncStep("Charts.Tick", () => Charts.Tick(_dt)));
             steps.Add(new SyncStep("Dirt.Tick", () => Dirt.Tick(_dt)));
             steps.Add(new SyncStep("WindTotem.Tick", () => WindTotem.Tick(_dt)));

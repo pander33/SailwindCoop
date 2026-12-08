@@ -16,7 +16,7 @@ using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _passed;
     private static int _failed;
@@ -72,6 +72,10 @@ internal static class Program
             Test("Adjacent server.config.json 1-click world creation, JSON tolerances, WorldId generation, and ban persistence", () => TestAdjacentConfigAndOneClickWorldCreation(tempRoot));
             Test("Cycle 2 audit hardening: ImportOwner privilege gate, ephemeral CLI config isolation, orphan WAL guard, UDP Drain DisconnectMsg, and house/cargo bootstrap", () => TestCycle2AuditHardening(tempRoot));
             Test("Panel readiness (.NET 10): checkpoint/WAL pruning, panel-snapshot telemetry, --inspect-save-json, and server.status.json", () => TestPanelTelemetryAndPruning(tempRoot));
+            Test("ModApi M1/M2: SMC3 pinning, WorldCritical/SessionSymmetric/ClientOptional matrix, collision guard, and SMC2 migration", () => TestModApiHandshakeAndSmc3Pinning(tempRoot));
+            Test("ModApi M2: 5 state scopes, OwnerOnly/BubbleOnly privacy, batch quotas/rollback, SMA1 CRC, GC, Parked hours, and WAL OpKind 18", () => TestModApiStoreScopesQuotasWalAndParked(tempRoot));
+            Test("ModApi M2/M4: ModApiRouter anti-spoof, proximity filter, quotas, PNG vs MZ/ELF/PK streams, and VesselLinkLease > 1350m", () => TestModApiRouterStreamsAndBubbleLeases(tempRoot));
+            Test("ModApi M4 (.NET 10): ServerPluginLoader ALC isolation, traversal guard, endpoint/state/economy hooks, circuit breaker, and unload", () => TestDynamicNet10ServerPluginLoader(tempRoot));
         }
         finally
         {

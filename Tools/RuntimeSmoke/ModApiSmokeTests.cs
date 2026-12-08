@@ -1,0 +1,593 @@
+using System;
+using System.CodeDom.Compiler;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using Microsoft.CSharp;
+using Mono.Cecil;
+using SailwindCoop.ModApi;
+
+internal static class ModApiSmokeTests
+{
+    private static void Assert(bool cond, string reason)
+    {
+        if (!cond) throw new Exception(reason);
+    }
+
+    public static void Run(Action<string, Action> test, string tempRoot, Func<string> findRepoRoot, Func<string, string> resolveGameRoot)
+    {
+        test("ModFaultTracker circuit breaker trips >50 faults/5s, decays across windows, and resets cleanly", TestModFaultTracker);
+        test("Mono.Cecil ModApi audit: MsgType 223..228, Protocol 134, zero ServerPluginLoader, Full==Thunderstore parity", () => TestCecilModApiParityAndIsolation(findRepoRoot));
+        test("CoopModBridge.cs compiles with zero SailwindCoop ref via CSharpCodeProvider and runs Solo + Bound", () => TestZeroDependencyBridgeCompilationAndModes(tempRoot, findRepoRoot, resolveGameRoot));
+    }
+
+    private static void TestModFaultTracker()
+    {
+        int notices = 0;
+        string lastNotice = "";
+        var tracker = new ModFaultTracker("SmokeFaultMod", onTrippedNotice: msg => { notices++; lastNotice = msg; });
+
+        // 50 errors inside 5000ms window keep circuit open/healthy; 51st trips breaker
+        long t0 = 10000L;
+        for (int i = 0; i < ModFaultTracker.DefaultMaxErrorsPerWindow; i++)
+        {
+            bool ran = tracker.ExecuteGuarded("TestTick", t0 + i * 10L, () => throw new InvalidOperationException("boom"));
+            Assert(!ran && !tracker.IsTripped, "Expected fault #" + (i + 1) + " not to trip yet");
+        }
+
+        // Window expiry resets counter and prevents tripping on spaced errors
+        bool ranSpaced = tracker.ExecuteGuarded("TestTick", t0 + ModFaultTracker.DefaultWindowDurationMs + 500L, () => throw new InvalidOperationException("spaced"));
+        Assert(!ranSpaced && !tracker.IsTripped && tracker.WindowErrors == 1, "Expected expired window to reset WindowErrors to 1");
+
+        // Now exceed 50 within one fresh window
+        long t1 = t0 + ModFaultTracker.DefaultWindowDurationMs + 600L;
+        for (int i = 1; i <= ModFaultTracker.DefaultMaxErrorsPerWindow; i++)
+            tracker.ExecuteGuarded("TestTick", t1 + i, () => throw new InvalidOperationException("flood"));
+
+        Assert(tracker.IsTripped && notices == 1 && lastNotice.Contains("SmokeFaultMod"),
+            "Expected >50 errors within 5s to trip circuit breaker once");
+
+        bool invokedAfterTrip = false;
+        bool executedAfterTrip = tracker.ExecuteGuarded("TestTick", t1 + 1000L, () => { invokedAfterTrip = true; });
+        Assert(!executedAfterTrip && !invokedAfterTrip, "Tripped ModFaultTracker must suppress subsequent callbacks");
+
+        tracker.ResetForNewSession();
+        Assert(!tracker.IsTripped && tracker.TotalErrors == 0 && tracker.WindowErrors == 0,
+            "ResetForNewSession must restore ModFaultTracker");
+        bool healthyAgain = tracker.ExecuteGuarded("TestTick", t1 + 2000L, () => { invokedAfterTrip = true; });
+        Assert(healthyAgain && invokedAfterTrip, "Reset tracker must execute callbacks normally");
+    }
+
+    private static void TestCecilModApiParityAndIsolation(Func<string> findRepoRoot)
+    {
+        string activePath = ItemReliabilityTests.PluginPath();
+        Assert(File.Exists(activePath), "Active SailwindCoop.dll missing: " + activePath);
+        AuditSingleAssembly(activePath);
+
+        string repoRoot = findRepoRoot();
+        string fullDll = Path.Combine(repoRoot, "bin", "Full", "SailwindCoop.dll");
+        string tsDll = Path.Combine(repoRoot, "bin", "Thunderstore", "SailwindCoop.dll");
+        if (File.Exists(fullDll) && File.Exists(tsDll))
+        {
+            AuditSingleAssembly(fullDll);
+            AuditSingleAssembly(tsDll);
+
+            using (var fullAsm = AssemblyDefinition.ReadAssembly(fullDll))
+            using (var tsAsm = AssemblyDefinition.ReadAssembly(tsDll))
+            {
+                Dictionary<string, List<string>> fullSigs = CollectModApiSignatures(fullAsm);
+                Dictionary<string, List<string>> tsSigs = CollectModApiSignatures(tsAsm);
+                Assert(fullSigs.Count > 0 && fullSigs.Count == tsSigs.Count,
+                    $"ModApi public type count mismatch between Full ({fullSigs.Count}) and Thunderstore ({tsSigs.Count})");
+                foreach (var kv in fullSigs)
+                {
+                    Assert(tsSigs.TryGetValue(kv.Key, out List<string> other), "Thunderstore missing ModApi type " + kv.Key);
+                    Assert(kv.Value.SequenceEqual(other),
+                        "ModApi public surface differs on " + kv.Key + ":\nFULL: " + string.Join("; ", kv.Value) +
+                        "\nTS: " + string.Join("; ", other));
+                }
+            }
+        }
+    }
+
+    private static void AuditSingleAssembly(string dllPath)
+    {
+        using (var asm = AssemblyDefinition.ReadAssembly(dllPath))
+        {
+            TypeDefinition msgTypeEnum = asm.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.MsgType");
+            foreach (int code in new[] { 223, 224, 225, 226, 227, 228 })
+            {
+                Assert(msgTypeEnum.Fields.Any(f => f.HasConstant && Convert.ToInt32(f.Constant) == code),
+                    dllPath + " missing MsgType " + code);
+            }
+            Assert(!msgTypeEnum.Fields.Any(f => f.HasConstant && Convert.ToInt32(f.Constant) == 250),
+                dllPath + " must keep MsgType 250 unassigned");
+
+            // Forbidden server loader & AssemblyLoadContext leakage check
+            foreach (TypeDefinition t in asm.MainModule.GetTypes())
+            {
+                Assert(!t.FullName.Contains("ServerPluginLoader"), dllPath + " must not contain ServerPluginLoader");
+                foreach (MethodDefinition m in t.Methods)
+                {
+                    if (!m.HasBody) continue;
+                    foreach (var ins in m.Body.Instructions)
+                    {
+                        if (ins.Operand is MemberReference mr)
+                        {
+                            string decl = mr.DeclaringType != null ? mr.DeclaringType.FullName : "";
+                            Assert(!decl.Contains("AssemblyLoadContext") && !decl.Contains("ServerPluginLoader"),
+                                dllPath + " method " + t.FullName + "." + m.Name + " references forbidden server loader type " + decl);
+                        }
+                    }
+
+                    if (t.Namespace == "SailwindCoop.ModApi")
+                    {
+                        var instrs = m.Body.Instructions;
+                        for (int i = 0; i < instrs.Count; i++)
+                        {
+                            if (instrs[i].Operand is MethodReference gm && gm.Name == "get_Instance" &&
+                                gm.DeclaringType != null && gm.DeclaringType.FullName == "SailwindCoop.Runtime.CoopBehaviour")
+                            {
+                                bool checkedWithUnityOp = false;
+                                for (int j = i + 1; j < Math.Min(instrs.Count, i + 14); j++)
+                                {
+                                    if (instrs[j].Operand is MethodReference ur &&
+                                        ur.DeclaringType != null &&
+                                        ur.DeclaringType.FullName == "UnityEngine.Object" &&
+                                        (ur.Name == "op_Equality" || ur.Name == "op_Inequality" || ur.Name == "op_Implicit"))
+                                    {
+                                        checkedWithUnityOp = true;
+                                        break;
+                                    }
+                                }
+                                Assert(checkedWithUnityOp, dllPath + " " + t.FullName + "." + m.Name + " uses CoopBehaviour.Instance without UnityEngine.Object null check");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static Dictionary<string, List<string>> CollectModApiSignatures(AssemblyDefinition asm)
+    {
+        var map = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (TypeDefinition t in asm.MainModule.Types.Where(t => t.IsPublic && t.Namespace == "SailwindCoop.ModApi").OrderBy(t => t.FullName, StringComparer.Ordinal))
+        {
+            var members = new List<string>();
+            members.Add("kind:" + (t.IsInterface ? "iface" : t.IsEnum ? "enum" : t.IsValueType ? "struct" : "class"));
+            foreach (var f in t.Fields.Where(f => f.IsPublic).OrderBy(f => f.Name, StringComparer.Ordinal))
+                members.Add("F:" + f.FieldType.FullName + " " + f.Name);
+            foreach (var p in t.Properties.OrderBy(p => p.Name, StringComparer.Ordinal))
+                members.Add("P:" + p.PropertyType.FullName + " " + p.Name);
+            foreach (var e in t.Events.OrderBy(e => e.Name, StringComparer.Ordinal))
+                members.Add("E:" + e.EventType.FullName + " " + e.Name);
+            foreach (var m in t.Methods.Where(m => m.IsPublic).OrderBy(m => m.Name + ":" + m.Parameters.Count, StringComparer.Ordinal))
+                members.Add("M:" + m.ReturnType.FullName + " " + m.Name + "(" + string.Join(",", m.Parameters.Select(pa => pa.ParameterType.FullName)) + ")");
+            map[t.FullName] = members;
+        }
+        return map;
+    }
+
+    private static void TestZeroDependencyBridgeCompilationAndModes(string tempRoot, Func<string> findRepoRoot, Func<string, string> resolveGameRoot)
+    {
+        string repoRoot = findRepoRoot();
+        string bridgePath = Path.Combine(repoRoot, "Tools", "ModApiSdk", "CoopModBridge.cs");
+        Assert(File.Exists(bridgePath), "Missing zero-dep bridge file: " + bridgePath);
+
+        string isoRoot = resolveGameRoot(repoRoot);
+        string managedDir = Path.Combine(isoRoot, "Sailwind_Data", "Managed");
+        string unityCoreDll = Path.Combine(managedDir, "UnityEngine.CoreModule.dll");
+        string netstandardDll = Path.Combine(managedDir, "netstandard.dll");
+        Assert(File.Exists(unityCoreDll), "Missing UnityEngine.CoreModule.dll at " + unityCoreDll);
+
+        string runnerSource = @"using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Reflection;
+using SailwindCoop.ModBridge;
+using UnityEngine;
+
+public static class BridgeSmokeProgram
+{
+    public static int Main(string[] args)
+    {
+        if (args.Length >= 1 && args[0] == ""solo"")
+        {
+            VerifySoloOffline();
+            return 0;
+        }
+        if (args.Length >= 5 && args[0] == ""bound"")
+        {
+            VerifyBoundToSailwindCoop(args[1], args[2], args[3], args[4]);
+            return 0;
+        }
+        throw new ArgumentException(""Unexpected BridgeSmokeProgram args"");
+    }
+
+    private static void VerifySoloOffline()
+    {
+        if (CoopModBridge.IsCoopLoaded) throw new Exception(""Expected IsCoopLoaded=false without SailwindCoop"");
+        if (CoopModBridge.IsInSession) throw new Exception(""Expected IsInSession=false offline"");
+        if (CoopModBridge.Topology != CoopModBridge.TopologyOffline) throw new Exception(""Expected TopologyOffline=0"");
+        if (CoopModBridge.TopologyEmbeddedBubble != 2 || CoopModBridge.TopologyDedicated != 3)
+            throw new Exception(""Topology constants swapped in CoopModBridge"");
+
+        var bridge = new CoopModBridge(""com.smoke.solobridge"", ""SoloBridge"", ""1.0.0"");
+        if (!bridge.SimulatesBoat(1)) throw new Exception(""Solo SimulatesBoat(1) must return true"");
+        if (!bridge.CanControlItem(55u)) throw new Exception(""Solo CanControlItem(55) must return true"");
+
+        bridge.SendPacket(CoopModBridge.RouteToBubbleMembers, 1, new byte[] { 1, 2 });
+        if (!bridge.SetState(CoopModBridge.ScopeVessel, 9, new byte[] { 42, 43 }, boatIndex: 1))
+            throw new Exception(""Solo SetState failed"");
+        byte[] got;
+        uint rev;
+        if (!bridge.TryGetState(CoopModBridge.ScopeVessel, 9, out got, out rev, boatIndex: 1) ||
+            got == null || got.Length != 2 || got[0] != 42 || rev == 0u)
+            throw new Exception(""Solo TryGetState mismatch"");
+
+        byte casStatus = 255;
+        bridge.SubmitSingleCas(CoopModBridge.ScopeVessel, 9, new byte[] { 99 }, rev,
+            (req, opId, st, revs, err) => { casStatus = st; }, boatIndex: 1);
+        if (casStatus != CoopModBridge.ReceiptApplied) throw new Exception(""Expected solo CAS Applied=0, got "" + casStatus);
+
+        byte conflictStatus = 255;
+        bridge.SubmitSingleCas(CoopModBridge.ScopeVessel, 9, new byte[] { 100 }, rev,
+            (req, opId, st, revs, err) => { conflictStatus = st; }, boatIndex: 1);
+        if (conflictStatus != CoopModBridge.ReceiptConflict) throw new Exception(""Expected stale solo CAS Conflict=3, got "" + conflictStatus);
+
+        byte zeroConflictStatus = 255;
+        bridge.SubmitSingleCas(CoopModBridge.ScopeVessel, 9, new byte[] { 101 }, 0u,
+            (req, opId, st, revs, err) => { zeroConflictStatus = st; }, boatIndex: 1);
+        if (zeroConflictStatus != CoopModBridge.ReceiptConflict) throw new Exception(""Expected solo expectedRevision=0 on existing key to return Conflict=3, got "" + zeroConflictStatus);
+
+        if (!bridge.SetState(CoopModBridge.ScopeVessel, 9, null, boatIndex: 1))
+            throw new Exception(""Solo delete via SetState(null) failed"");
+        byte[] afterDelVal;
+        uint afterDelRev;
+        if (bridge.TryGetState(CoopModBridge.ScopeVessel, 9, out afterDelVal, out afterDelRev, boatIndex: 1))
+            throw new Exception(""Solo TryGetState must return false after SetState(null)"");
+
+        byte createAfterDelStatus = 255;
+        bridge.SubmitSingleCas(CoopModBridge.ScopeVessel, 9, new byte[] { 77 }, 0u,
+            (req, opId, st, revs, err) => { createAfterDelStatus = st; }, boatIndex: 1);
+        if (createAfterDelStatus != CoopModBridge.ReceiptApplied)
+            throw new Exception(""Expected solo CAS create with expectedRevision=0 after delete to return Applied=0, got "" + createAfterDelStatus);
+
+        bool guardedCalled = false;
+        bridge.RunGuarded(() => { guardedCalled = true; });
+        bridge.RunGuarded(() => { throw new InvalidOperationException(""contained""); });
+        if (!guardedCalled) throw new Exception(""RunGuarded failed offline"");
+    }
+
+    private static void VerifyBoundToSailwindCoop(string pluginPath, string managedDir, string bepDir, string libsDir)
+    {
+        AppDomain.CurrentDomain.AssemblyResolve += (s, args) =>
+        {
+            string name = new AssemblyName(args.Name).Name + "".dll"";
+            string pDir = Path.GetDirectoryName(pluginPath);
+            string[] dirs = new[] { pDir, managedDir, bepDir, libsDir };
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                string cand = Path.Combine(dirs[i], name);
+                if (File.Exists(cand)) return Assembly.LoadFrom(cand);
+            }
+            return null;
+        };
+
+        Assembly pluginAsm = Assembly.LoadFrom(pluginPath);
+
+        if (!CoopModBridge.IsCoopLoaded) throw new Exception(""Expected IsCoopLoaded=true with SailwindCoop loaded"");
+        if (CoopModBridge.BridgeApiVersion != 1) throw new Exception(""Expected BridgeApiVersion=1"");
+        if (CoopModBridge.IsInSession) throw new Exception(""Expected IsInSession=false before session"");
+
+        var bridge = new CoopModBridge(""com.smoke.boundbridge"", ""BoundBridge"", ""1.0.0"");
+        if (bridge.ModId == 0u) throw new Exception(""Bound bridge RegisterMod returned ModId=0"");
+        if (!bridge.SimulatesBoat(1)) throw new Exception(""Idle SimulatesBoat must return true"");
+        if (!bridge.CanControlItem(55u)) throw new Exception(""Idle CanControlItem must return true"");
+
+        if (!bridge.SetState(CoopModBridge.ScopeGlobal, 12, new byte[] { 7, 8, 9 }))
+            throw new Exception(""Bound offline SetState failed"");
+        byte[] got;
+        uint rev;
+        if (!bridge.TryGetState(CoopModBridge.ScopeGlobal, 12, out got, out rev) ||
+            got == null || got.Length != 3 || got[2] != 9 || rev == 0u)
+            throw new Exception(""Bound offline TryGetState failed"");
+
+        byte casStatus = 255;
+        bridge.SubmitSingleCas(CoopModBridge.ScopeGlobal, 12, new byte[] { 10 }, rev,
+            (req, opId, st, revs, err) => { casStatus = st; });
+        if (casStatus != CoopModBridge.ReceiptApplied) throw new Exception(""Expected bound offline CAS Applied=0, got "" + casStatus);
+
+        byte conflictStatus = 255;
+        bridge.SubmitSingleCas(CoopModBridge.ScopeGlobal, 12, new byte[] { 11 }, rev,
+            (req, opId, st, revs, err) => { conflictStatus = st; });
+        if (conflictStatus != CoopModBridge.ReceiptConflict) throw new Exception(""Expected stale bound offline CAS Conflict=3, got "" + conflictStatus);
+
+        // Verify bound SetState(null) deletes matching solo behavior, and raw unprefixed bridge packet loopback works!
+        if (!bridge.SetState(CoopModBridge.ScopeGlobal, 12, null))
+            throw new Exception(""Bound offline delete via SetState(null) failed"");
+        if (bridge.TryGetState(CoopModBridge.ScopeGlobal, 12, out got, out rev))
+            throw new Exception(""Bound offline TryGetState must return false after SetState(null)"");
+
+        byte[] rawRx = null;
+        bridge.RegisterPacketHandler(77, true, (senderNet, msgId, rel, payload) => { rawRx = payload; });
+        bridge.SendPacket(CoopModBridge.RouteToBubbleLeader, 77, new byte[] { 0xDE, 0xAD, 0xBE }, reliable: true);
+        Type rtType = pluginAsm.GetType(""SailwindCoop.ModApi.ModApiRuntime"");
+        if (rtType == null) throw new Exception(""Failed to reflect ModApiRuntime for Tick"");
+        rtType.GetMethod(""Tick"", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { 0.016f });
+        if (rawRx == null || rawRx.Length != 3 || rawRx[0] != 0xDE || rawRx[1] != 0xAD || rawRx[2] != 0xBE)
+            throw new Exception(""Bound bridge raw unprefixed packet loopback mismatch (got len="" + (rawRx != null ? rawRx.Length.ToString() : ""null"") + "")"");
+
+        // Verify ModPayloadWriter.WriteRawBytes + ModPayloadReader.ReadRemainingBytes produce exact unprefixed bytes
+        Type wType = pluginAsm.GetType(""SailwindCoop.ModApi.ModPayloadWriter"");
+        Type rType = pluginAsm.GetType(""SailwindCoop.ModApi.ModPayloadReader"");
+        object pw = Activator.CreateInstance(wType, new object[] { 128 });
+        wType.GetMethod(""WriteRawBytes"").Invoke(pw, new object[] { new byte[] { 0x41, 0x42, 0x43 }, 0, 3 });
+        byte[] rawWritten = (byte[])wType.GetMethod(""ToArray"").Invoke(pw, null);
+        ((IDisposable)pw).Dispose();
+        if (rawWritten == null || rawWritten.Length != 3 || rawWritten[0] != 0x41 || rawWritten[2] != 0x43)
+            throw new Exception(""ModPayloadWriter.WriteRawBytes prepended unexpected header or mutated bytes"");
+        object pr = Activator.CreateInstance(rType, new object[] { rawWritten });
+        byte[] rawRead = (byte[])rType.GetMethod(""ReadRemainingBytes"").Invoke(pr, null);
+        if (rawRead == null || rawRead.Length != 3 || rawRead[1] != 0x42 || (int)rType.GetProperty(""RemainingBytes"").GetValue(pr, null) != 0)
+            throw new Exception(""ModPayloadReader.ReadRemainingBytes mismatch"");
+
+        // Verify CoopModBridge.SetState preserves VisibilityBubbleOnly on Global & Scene scopes (Cycle 2B #3)
+        if (!bridge.SetState(CoopModBridge.ScopeGlobal, 501, new byte[] { 1 }, visibility: CoopModBridge.VisibilityBubbleOnly))
+            throw new Exception(""Bound SetState Global VisibilityBubbleOnly failed"");
+        if (!bridge.SetState(CoopModBridge.ScopeScene, 502, new byte[] { 2 }, sceneKey: ""vis_port"", visibility: CoopModBridge.VisibilityBubbleOnly))
+            throw new Exception(""Bound SetState Scene VisibilityBubbleOnly failed"");
+
+        MethodInfo tryGetHandleMi = rtType.GetMethod(""TryGetHandleById"", BindingFlags.NonPublic | BindingFlags.Static);
+        object[] thArgs = new object[] { bridge.ModId, null };
+        if (tryGetHandleMi == null || !(bool)tryGetHandleMi.Invoke(null, thArgs) || thArgs[1] == null)
+            throw new Exception(""Failed to reflect ModHandle via TryGetHandleById"");
+        var cacheDict = (IDictionary)thArgs[1].GetType().GetField(""StateCache"").GetValue(thArgs[1]);
+        bool sawGlobalVis = false;
+        bool sawSceneVis = false;
+        foreach (DictionaryEntry de in cacheDict)
+        {
+            ushort kId = (ushort)de.Key.GetType().GetField(""KeyId"").GetValue(de.Key);
+            byte visByte = Convert.ToByte(de.Value.GetType().GetField(""Visibility"").GetValue(de.Value));
+            if (kId == 501 && visByte == CoopModBridge.VisibilityBubbleOnly) sawGlobalVis = true;
+            if (kId == 502 && visByte == CoopModBridge.VisibilityBubbleOnly) sawSceneVis = true;
+        }
+        if (!sawGlobalVis || !sawSceneVis)
+            throw new Exception(""SetState VisibilityBubbleOnly was not preserved in StateCache for Global/Scene (2B #3)"");
+        bridge.SetState(CoopModBridge.ScopeGlobal, 501, null);
+        bridge.SetState(CoopModBridge.ScopeScene, 502, null, sceneKey: ""vis_port"");
+
+        // Verify Dedicated WaitingCatchUpAck ordering & 0-entry Failover baseline VesselSimulationAcquired (Cycle 2A #1.1, #1.3)
+        var lcBridge = new CoopModBridge(""com.smoke.lifecycle"", ""LifecycleSmoke"", ""1.0.0"");
+        var evLog = new List<string>();
+        bool cacheReadyAtStart = false;
+        lcBridge.SessionStarted += delegate(byte topo, uint net, Guid pid, bool isLdr, bool isAuth)
+        {
+            evLog.Add(""SessionStarted"");
+            byte[] bVal;
+            uint bRev;
+            if (lcBridge.TryGetState(CoopModBridge.ScopeGlobal, 88, out bVal, out bRev) && bVal != null && bVal.Length == 1 && bVal[0] == 0x5A)
+                cacheReadyAtStart = true;
+        };
+        lcBridge.SessionEnded += delegate(string rsn) { evLog.Add(""SessionEnded""); };
+        lcBridge.VesselSimulationAcquired += delegate(ushort bIdx, Guid vId, byte rsn, double hrs, double secs)
+        {
+            evLog.Add(""Acq:"" + bIdx + "":"" + rsn + "":"" + hrs.ToString(""0.##"", CultureInfo.InvariantCulture));
+        };
+        lcBridge.StateChanged += delegate(byte sc, ushort kId, ushort bIdx, Guid vId, uint iId, Guid pId, string sKey, uint r, bool del, bool fromPlg, bool isBase, byte[] val)
+        {
+            evLog.Add(""State:"" + kId);
+        };
+
+        MethodInfo tickMi = rtType.GetMethod(""Tick"", BindingFlags.Public | BindingFlags.Static);
+        MethodInfo ackMi = rtType.GetMethod(""OnDedicatedHandshakeAck"", BindingFlags.NonPublic | BindingFlags.Static);
+        MethodInfo assignMi = rtType.GetMethod(""OnDedicatedBubbleAssign"", BindingFlags.NonPublic | BindingFlags.Static);
+        MethodInfo catchUpMi = rtType.GetMethod(""OnDedicatedCatchUpComplete"", BindingFlags.NonPublic | BindingFlags.Static);
+        MethodInfo baseMi = rtType.GetMethod(""OnModStateBaseline"", BindingFlags.NonPublic | BindingFlags.Static);
+        MethodInfo p2pJoinMi = rtType.GetMethod(""OnP2PClientJoined"", BindingFlags.NonPublic | BindingFlags.Static);
+        MethodInfo teardownMi = rtType.GetMethod(""OnSessionTeardown"", BindingFlags.NonPublic | BindingFlags.Static);
+
+        Type assignType = pluginAsm.GetType(""SailwindCoop.Net.BubbleAssignMsg"");
+        Type baseType = pluginAsm.GetType(""SailwindCoop.Net.ModStateBaselineMsg"");
+        Type entryType = pluginAsm.GetType(""SailwindCoop.Net.ModStateDeltaEntry"");
+        Type reasonEnum = pluginAsm.GetType(""SailwindCoop.Net.ModBaselineReason"");
+        Type scopeEnum = pluginAsm.GetType(""SailwindCoop.Net.ModStateScope"");
+
+        Guid smokePid = Guid.NewGuid();
+        ackMi.Invoke(null, new object[] { null, 5u, smokePid });
+
+        object assignJoin = Activator.CreateInstance(assignType);
+        assignType.GetField(""LeaderNetId"").SetValue(assignJoin, 5u);
+        assignType.GetField(""SimulatedBoatIndices"").SetValue(assignJoin, new ushort[] { 3 });
+        assignMi.Invoke(null, new object[] { assignJoin, 5u });
+
+        object entryJoin = Activator.CreateInstance(entryType);
+        entryType.GetField(""ModId"").SetValue(entryJoin, lcBridge.ModId);
+        entryType.GetField(""Scope"").SetValue(entryJoin, Enum.ToObject(scopeEnum, (byte)0));
+        entryType.GetField(""KeyId"").SetValue(entryJoin, (ushort)10);
+        entryType.GetField(""Revision"").SetValue(entryJoin, 1u);
+        entryType.GetField(""Value"").SetValue(entryJoin, new byte[] { 0x42 });
+        Array joinEntries = Array.CreateInstance(entryType, 1);
+        joinEntries.SetValue(entryJoin, 0);
+
+        object baseJoin = Activator.CreateInstance(baseType);
+        baseType.GetField(""BaselineId"").SetValue(baseJoin, 1u);
+        baseType.GetField(""BatchIndex"").SetValue(baseJoin, 0u);
+        baseType.GetField(""BatchCount"").SetValue(baseJoin, 1u);
+        baseType.GetField(""Reason"").SetValue(baseJoin, Enum.ToObject(reasonEnum, (byte)0));
+        baseType.GetField(""ElapsedGameHours"").SetValue(baseJoin, 4.25);
+        baseType.GetField(""Entries"").SetValue(baseJoin, joinEntries);
+        baseMi.Invoke(null, new object[] { baseJoin });
+
+        catchUpMi.Invoke(null, new object[] { ""w1"", 5u, smokePid, null });
+        tickMi.Invoke(null, new object[] { 0.016f });
+        if (evLog.Count != 3 || evLog[0] != ""SessionStarted"" || evLog[1] != ""Acq:3:0:4.25"" || evLog[2] != ""State:10"")
+            throw new Exception(""Dedicated WaitingCatchUpAck ordering mismatch: "" + string.Join("","", evLog.ToArray()));
+
+        object assignFailover = Activator.CreateInstance(assignType);
+        assignType.GetField(""LeaderNetId"").SetValue(assignFailover, 5u);
+        assignType.GetField(""SimulatedBoatIndices"").SetValue(assignFailover, new ushort[] { 3, 7 });
+        assignMi.Invoke(null, new object[] { assignFailover, 5u });
+
+        object baseFailover = Activator.CreateInstance(baseType);
+        baseType.GetField(""BaselineId"").SetValue(baseFailover, 2u);
+        baseType.GetField(""BatchIndex"").SetValue(baseFailover, 0u);
+        baseType.GetField(""BatchCount"").SetValue(baseFailover, 1u);
+        baseType.GetField(""Reason"").SetValue(baseFailover, Enum.ToObject(reasonEnum, (byte)2));
+        baseType.GetField(""ElapsedGameHours"").SetValue(baseFailover, 6.5);
+        baseType.GetField(""Entries"").SetValue(baseFailover, Array.CreateInstance(entryType, 0));
+        baseMi.Invoke(null, new object[] { baseFailover });
+        tickMi.Invoke(null, new object[] { 0.016f });
+        if (evLog.Count != 4 || evLog[3] != ""Acq:7:2:6.5"")
+            throw new Exception(""Empty Failover baseline did not flush single VesselSimulationAcquired: "" + string.Join("","", evLog.ToArray()));
+
+        teardownMi.Invoke(null, new object[] { ""smoke-ded"" });
+        if (evLog.Count != 5 || evLog[4] != ""SessionEnded"")
+            throw new Exception(""OnSessionTeardown did not emit SessionEnded"");
+
+        // Verify P2P client OnP2PClientJoined defers SessionStarted until WorldJoin baseline populates StateCache (Cycle 2A #7)
+        evLog.Clear();
+        cacheReadyAtStart = false;
+        p2pJoinMi.Invoke(null, null);
+        tickMi.Invoke(null, new object[] { 0.016f });
+        if (evLog.Count != 0)
+            throw new Exception(""OnP2PClientJoined must defer SessionStarted until WorldJoin baseline arrives"");
+
+        object entryP2p = Activator.CreateInstance(entryType);
+        entryType.GetField(""ModId"").SetValue(entryP2p, lcBridge.ModId);
+        entryType.GetField(""Scope"").SetValue(entryP2p, Enum.ToObject(scopeEnum, (byte)0));
+        entryType.GetField(""KeyId"").SetValue(entryP2p, (ushort)88);
+        entryType.GetField(""Revision"").SetValue(entryP2p, 2u);
+        entryType.GetField(""Value"").SetValue(entryP2p, new byte[] { 0x5A });
+        Array p2pEntries = Array.CreateInstance(entryType, 1);
+        p2pEntries.SetValue(entryP2p, 0);
+
+        object baseP2p = Activator.CreateInstance(baseType);
+        baseType.GetField(""BaselineId"").SetValue(baseP2p, 3u);
+        baseType.GetField(""BatchIndex"").SetValue(baseP2p, 0u);
+        baseType.GetField(""BatchCount"").SetValue(baseP2p, 1u);
+        baseType.GetField(""Reason"").SetValue(baseP2p, Enum.ToObject(reasonEnum, (byte)0));
+        baseType.GetField(""Entries"").SetValue(baseP2p, p2pEntries);
+        baseMi.Invoke(null, new object[] { baseP2p });
+        tickMi.Invoke(null, new object[] { 0.016f });
+        if (!cacheReadyAtStart || evLog.Count != 2 || evLog[0] != ""SessionStarted"" || evLog[1] != ""State:88"")
+            throw new Exception(""P2P WorldJoin baseline must populate StateCache before SessionStarted (ready="" + cacheReadyAtStart + "", ev="" + string.Join("","", evLog.ToArray()) + "")"");
+        teardownMi.Invoke(null, new object[] { ""smoke-p2p"" });
+
+        // Verify P2P OwnerOnly delta filter isolates Player keys per recipient PlayerId (Cycle 3 #2)
+        MethodInfo filterMi = rtType.GetMethod(""FilterP2PVisibleDeltas"", BindingFlags.NonPublic | BindingFlags.Static);
+        if (filterMi == null) throw new Exception(""Missing ModApiRuntime.FilterP2PVisibleDeltas"");
+        Type visEnum = pluginAsm.GetType(""SailwindCoop.Net.ModVisibility"");
+        Type listType = typeof(List<>).MakeGenericType(entryType);
+        object deltaList = Activator.CreateInstance(listType);
+        Guid alicePid = Guid.NewGuid();
+        Guid bobPid = Guid.NewGuid();
+
+        object alicePriv = Activator.CreateInstance(entryType);
+        entryType.GetField(""ModId"").SetValue(alicePriv, lcBridge.ModId);
+        entryType.GetField(""Scope"").SetValue(alicePriv, Enum.ToObject(scopeEnum, (byte)3)); // Player
+        entryType.GetField(""Visibility"").SetValue(alicePriv, Enum.ToObject(visEnum, (byte)1)); // OwnerOnly
+        entryType.GetField(""KeyId"").SetValue(alicePriv, (ushort)1);
+        entryType.GetField(""EntityGuid"").SetValue(alicePriv, alicePid);
+
+        object bobPriv = Activator.CreateInstance(entryType);
+        entryType.GetField(""ModId"").SetValue(bobPriv, lcBridge.ModId);
+        entryType.GetField(""Scope"").SetValue(bobPriv, Enum.ToObject(scopeEnum, (byte)3));
+        entryType.GetField(""Visibility"").SetValue(bobPriv, Enum.ToObject(visEnum, (byte)1));
+        entryType.GetField(""KeyId"").SetValue(bobPriv, (ushort)2);
+        entryType.GetField(""EntityGuid"").SetValue(bobPriv, bobPid);
+
+        object pubGlob = Activator.CreateInstance(entryType);
+        entryType.GetField(""ModId"").SetValue(pubGlob, lcBridge.ModId);
+        entryType.GetField(""Scope"").SetValue(pubGlob, Enum.ToObject(scopeEnum, (byte)0)); // Global
+        entryType.GetField(""Visibility"").SetValue(pubGlob, Enum.ToObject(visEnum, (byte)0)); // Public
+        entryType.GetField(""KeyId"").SetValue(pubGlob, (ushort)3);
+
+        MethodInfo addMi = listType.GetMethod(""Add"");
+        addMi.Invoke(deltaList, new object[] { alicePriv });
+        addMi.Invoke(deltaList, new object[] { bobPriv });
+        addMi.Invoke(deltaList, new object[] { pubGlob });
+
+        var filteredForBob = (IList)filterMi.Invoke(null, new object[] { deltaList, bobPid });
+        if (filteredForBob.Count != 2)
+            throw new Exception(""Expected FilterP2PVisibleDeltas for Bob to keep 2 entries, got "" + filteredForBob.Count);
+        foreach (object item in filteredForBob)
+        {
+            ushort k = (ushort)entryType.GetField(""KeyId"").GetValue(item);
+            if (k == 1) throw new Exception(""OwnerOnly entry for Alice leaked into Bob delta batch"");
+        }
+    }
+}";
+
+        string compileDir = Path.Combine(tempRoot, "bridge-compile-" + Guid.NewGuid().ToString("N"));
+        string soloAppBase = Path.Combine(compileDir, "solo-domain");
+        Directory.CreateDirectory(soloAppBase);
+        File.Copy(unityCoreDll, Path.Combine(soloAppBase, "UnityEngine.CoreModule.dll"), true);
+        if (File.Exists(netstandardDll)) File.Copy(netstandardDll, Path.Combine(soloAppBase, "netstandard.dll"), true);
+
+        string outExe = Path.Combine(soloAppBase, "ZeroDepBridgeMod.exe");
+
+        using (var provider = new CSharpCodeProvider())
+        {
+            var cp = new CompilerParameters
+            {
+                GenerateExecutable = true,
+                GenerateInMemory = false,
+                OutputAssembly = outExe,
+                TreatWarningsAsErrors = true,
+            };
+            cp.ReferencedAssemblies.Add("System.dll");
+            cp.ReferencedAssemblies.Add("System.Core.dll");
+            cp.ReferencedAssemblies.Add(unityCoreDll);
+            if (File.Exists(netstandardDll)) cp.ReferencedAssemblies.Add(netstandardDll);
+
+            string bridgeSrc = File.ReadAllText(bridgePath);
+            CompilerResults res = provider.CompileAssemblyFromSource(cp, bridgeSrc, runnerSource);
+            if (res.Errors.HasErrors)
+            {
+                var errs = string.Join("\n", res.Errors.Cast<CompilerError>().Select(e => e.ToString()));
+                throw new Exception("CoopModBridge.cs CSharpCodeProvider compile failed (zero SailwindCoop ref):\n" + errs);
+            }
+        }
+
+        // Verify ZeroDepBridgeMod.exe genuinely has NO reference to SailwindCoop!
+        using (var compiledDef = AssemblyDefinition.ReadAssembly(outExe))
+        {
+            Assert(!compiledDef.MainModule.AssemblyReferences.Any(r => r.Name.IndexOf("SailwindCoop", StringComparison.OrdinalIgnoreCase) >= 0),
+                "CoopModBridge.cs must compile with zero reference to SailwindCoop");
+        }
+
+        // Run Solo/Uninstalled domain
+        var soloSetup = new AppDomainSetup { ApplicationBase = soloAppBase };
+        AppDomain soloDomain = AppDomain.CreateDomain("ModBridgeSoloDomain", null, soloSetup);
+        try
+        {
+            int soloRc = soloDomain.ExecuteAssembly(outExe, new[] { "solo" });
+            Assert(soloRc == 0, "ModBridgeSoloDomain returned non-zero exit code: " + soloRc);
+        }
+        finally
+        {
+            AppDomain.Unload(soloDomain);
+        }
+
+        // Run Bound domain with active SailwindCoop.dll
+        string pluginPath = ItemReliabilityTests.PluginPath();
+        string bepDir = Path.Combine(isoRoot, "BepInEx", "core");
+        string libsDir = Path.Combine(repoRoot, "libs");
+        var boundSetup = new AppDomainSetup { ApplicationBase = soloAppBase };
+        AppDomain boundDomain = AppDomain.CreateDomain("ModBridgeBoundDomain", null, boundSetup);
+        try
+        {
+            int boundRc = boundDomain.ExecuteAssembly(outExe, new[] { "bound", pluginPath, managedDir, bepDir, libsDir });
+            Assert(boundRc == 0, "ModBridgeBoundDomain returned non-zero exit code: " + boundRc);
+        }
+        finally
+        {
+            AppDomain.Unload(boundDomain);
+        }
+    }
+}
