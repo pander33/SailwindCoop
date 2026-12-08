@@ -152,7 +152,16 @@ namespace SailwindCoop.Net
 
         public void Clear() { _hosts.Clear(); }
 
-        private static bool IsLoopback(string address) => address != null && address.StartsWith("127.", StringComparison.Ordinal);
+        internal static bool IsLoopback(string address)
+        {
+            if (string.IsNullOrWhiteSpace(address)) return false;
+            string clean = address.Trim();
+            if (clean.StartsWith("[", StringComparison.Ordinal) && clean.EndsWith("]", StringComparison.Ordinal) && clean.Length > 2)
+                clean = clean.Substring(1, clean.Length - 2).Trim();
+            if (string.Equals(clean, "localhost", StringComparison.OrdinalIgnoreCase))
+                return true;
+            return IPAddress.TryParse(clean, out IPAddress ip) && IPAddress.IsLoopback(ip);
+        }
     }
 
     /// <summary>
@@ -169,8 +178,10 @@ namespace SailwindCoop.Net
             public string Host;
             public int Port;
             public IPEndPoint Resolved;
+            public bool IsLiteralIp;
             public bool Resolving;
             public float NextResolveAt;
+            public float ResolvedRefreshAt;
             public bool SentInitial;
         }
         private readonly EventBasedNetListener _listener = new EventBasedNetListener();
@@ -203,8 +214,11 @@ namespace SailwindCoop.Net
             if (_net == null && !Start(now)) return;
             _net.PollEvents();
             _list.Expire(now);
-            TickNewlyResolvedWatched();
-            if (now < _nextQuery) return;
+            if (now < _nextQuery)
+            {
+                TickNewlyResolvedWatched();
+                return;
+            }
             _nextQuery = now + QueryInterval;
             if (port0 > 0 && port0 <= 65535) Query(port0);
             if (port1 > 0 && port1 <= 65535 && port1 != port0) Query(port1);
@@ -216,15 +230,23 @@ namespace SailwindCoop.Net
         /// <summary>Every frame. <paramref name="ports"/> are the ports a host may listen on.</summary>
         public void Tick(bool wanted, float now, params int[] ports)
         {
-            if (!wanted) { Stop(); return; }
+            if (!wanted) { if (_net != null) Stop(); return; }
             _now = now;
             if (_net == null && !Start(now)) return;
             _net.PollEvents();
             _list.Expire(now);
-            if (now < _nextQuery) return;
+            if (now < _nextQuery)
+            {
+                TickNewlyResolvedWatched();
+                return;
+            }
             _nextQuery = now + QueryInterval;
-            for (int i = 0; i < ports.Length; i++)
-                if (ports[i] > 0 && ports[i] <= 65535 && Array.IndexOf(ports, ports[i]) == i) Query(ports[i]);
+            if (ports != null)
+            {
+                for (int i = 0; i < ports.Length; i++)
+                    if (ports[i] > 0 && ports[i] <= 65535 && Array.IndexOf(ports, ports[i]) == i) Query(ports[i]);
+            }
+            QueryWatched(now);
         }
 
         public void Stop()
@@ -270,6 +292,14 @@ namespace SailwindCoop.Net
         {
             if (string.IsNullOrWhiteSpace(host) || port < 1 || port > 65535) return;
             string clean = host.Trim();
+            if (clean.StartsWith("[", StringComparison.Ordinal) && clean.EndsWith("]", StringComparison.Ordinal) && clean.Length > 2)
+                clean = clean.Substring(1, clean.Length - 2).Trim();
+            if (clean.Length == 0) return;
+
+            bool isIpLiteral = IPAddress.TryParse(clean, out IPAddress parsedIp);
+            if (isIpLiteral && parsedIp.AddressFamily != AddressFamily.InterNetwork)
+                return;
+
             lock (_watchLock)
             {
                 for (int i = 0; i < _watched.Count; i++)
@@ -278,11 +308,15 @@ namespace SailwindCoop.Net
                         return;
                 }
                 if (_watched.Count >= MaxWatchedEndpoints)
-                    return;
+                    _watched.RemoveAt(0);
 
-                var entry = new WatchedEndpoint { Host = clean, Port = port };
-                if (IPAddress.TryParse(clean, out IPAddress ip) && ip.AddressFamily == AddressFamily.InterNetwork)
-                    entry.Resolved = new IPEndPoint(ip, port);
+                var entry = new WatchedEndpoint
+                {
+                    Host = clean,
+                    Port = port,
+                    IsLiteralIp = isIpLiteral,
+                    Resolved = isIpLiteral ? new IPEndPoint(parsedIp, port) : null,
+                };
                 _watched.Add(entry);
             }
         }
@@ -290,6 +324,59 @@ namespace SailwindCoop.Net
         public void ClearWatchedEndpoints()
         {
             lock (_watchLock) { _watched.Clear(); }
+        }
+
+        public bool MatchesLiveHost(LanHost live, string address, int port)
+        {
+            if (live == null || live.Port != port || string.IsNullOrWhiteSpace(address)) return false;
+            string clean = address.Trim();
+            if (clean.StartsWith("[", StringComparison.Ordinal) && clean.EndsWith("]", StringComparison.Ordinal) && clean.Length > 2)
+                clean = clean.Substring(1, clean.Length - 2).Trim();
+            if (string.Equals(live.Address, clean, StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (LanHostList.IsLoopback(clean) && LanHostList.IsLoopback(live.Address))
+                return true;
+            lock (_watchLock)
+            {
+                IPAddress cleanResolved = null;
+                IPAddress liveResolved = null;
+                for (int i = 0; i < _watched.Count; i++)
+                {
+                    WatchedEndpoint e = _watched[i];
+                    if (e.Port != port || e.Resolved == null) continue;
+                    string resolvedStr = e.Resolved.Address.ToString();
+                    if (string.Equals(e.Host, clean, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (string.Equals(live.Address, resolvedStr, StringComparison.OrdinalIgnoreCase))
+                            return true;
+                        cleanResolved = e.Resolved.Address;
+                    }
+                    if (string.Equals(e.Host, live.Address, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (string.Equals(resolvedStr, clean, StringComparison.OrdinalIgnoreCase))
+                            return true;
+                        liveResolved = e.Resolved.Address;
+                    }
+                    if (cleanResolved != null && liveResolved != null && cleanResolved.Equals(liveResolved))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        public bool TryGetLiveHost(string address, int port, out LanHost match)
+        {
+            LanHost[] snapshot = Hosts;
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                if (MatchesLiveHost(snapshot[i], address, port))
+                {
+                    match = snapshot[i];
+                    return true;
+                }
+            }
+            match = null;
+            return false;
         }
 
         private void TickNewlyResolvedWatched()
@@ -325,54 +412,74 @@ namespace SailwindCoop.Net
                         e.SentInitial = true;
                         if (w == null) { w = new NetDataWriter(); LanBeacon.WriteQuery(w); }
                         try { _net.SendUnconnectedMessage(w, e.Resolved); } catch { }
+                        if (!e.IsLiteralIp && !e.Resolving && now >= e.ResolvedRefreshAt)
+                            StartResolveWatched(e, now);
                     }
                     else if (!e.Resolving && now >= e.NextResolveAt)
                     {
-                        e.Resolving = true;
-                        e.NextResolveAt = now + 15f;
-                        string targetHost = e.Host;
-                        int targetPort = e.Port;
-                        ThreadPool.QueueUserWorkItem(_ =>
-                        {
-                            IPEndPoint found = null;
-                            try
-                            {
-                                IPAddress[] addrs = Dns.GetHostAddresses(targetHost);
-                                for (int a = 0; a < addrs.Length; a++)
-                                {
-                                    if (addrs[a].AddressFamily == AddressFamily.InterNetwork)
-                                    {
-                                        found = new IPEndPoint(addrs[a], targetPort);
-                                        break;
-                                    }
-                                }
-                            }
-                            catch { }
-                            lock (_watchLock)
-                            {
-                                e.Resolved = found;
-                                e.Resolving = false;
-                            }
-                        });
+                        StartResolveWatched(e, now);
                     }
                 }
             }
+        }
+
+        private void StartResolveWatched(WatchedEndpoint e, float now)
+        {
+            e.Resolving = true;
+            e.NextResolveAt = now + 15f;
+            string targetHost = e.Host;
+            int targetPort = e.Port;
+            ThreadPool.QueueUserWorkItem(_ =>
+            {
+                IPEndPoint found = null;
+                try
+                {
+                    IPAddress[] addrs = Dns.GetHostAddresses(targetHost);
+                    for (int a = 0; a < addrs.Length; a++)
+                    {
+                        if (addrs[a].AddressFamily == AddressFamily.InterNetwork)
+                        {
+                            found = new IPEndPoint(addrs[a], targetPort);
+                            break;
+                        }
+                    }
+                }
+                catch { }
+                lock (_watchLock)
+                {
+                    if (found != null)
+                    {
+                        if (e.Resolved == null || !e.Resolved.Equals(found))
+                            e.SentInitial = false;
+                        e.Resolved = found;
+                        e.ResolvedRefreshAt = now + 60f;
+                    }
+                    else
+                    {
+                        e.ResolvedRefreshAt = now + 15f;
+                    }
+                    e.Resolving = false;
+                }
+            });
         }
 
         private void OnDatagram(IPEndPoint remote, NetPacketReader reader, UnconnectedMessageType type)
         {
             if (remote == null || !LanBeacon.TryReadReply(reader, out LanHost host)) return;
             string addr = remote.Address.ToString();
-            lock (_watchLock)
+            if (!IPAddress.IsLoopback(remote.Address))
             {
-                for (int i = 0; i < _watched.Count; i++)
+                lock (_watchLock)
                 {
-                    WatchedEndpoint e = _watched[i];
-                    if (e.Resolved != null && e.Port == remote.Port && e.Resolved.Address.Equals(remote.Address) &&
-                        !IPAddress.TryParse(e.Host, out _))
+                    for (int i = 0; i < _watched.Count; i++)
                     {
-                        addr = e.Host;
-                        break;
+                        WatchedEndpoint e = _watched[i];
+                        if (e.Resolved != null && e.Port == remote.Port && e.Resolved.Address.Equals(remote.Address) &&
+                            !IPAddress.TryParse(e.Host, out _))
+                        {
+                            addr = e.Host;
+                            break;
+                        }
                     }
                 }
             }

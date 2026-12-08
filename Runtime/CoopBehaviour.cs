@@ -408,7 +408,7 @@ namespace SailwindCoop.Runtime
             Dedicated = new DedicatedClientSession(Authority, Boats, CrestWater, Net.Clock)
             {
                 OnGameMessage = DispatchDedicatedMessage,
-                OnWorldLoadRequested = (slot, grant) => StartCoroutine(LoadDedicatedBootstrapWorld(slot, grant)),
+                OnWorldLoadRequested = StartDedicatedWorldLoad,
                 OnDisconnected = HandleDedicatedDisconnected,
             };
             Dedicated.Bubbles.OnMemberDeparted = netId =>

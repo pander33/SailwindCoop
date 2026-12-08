@@ -240,7 +240,7 @@ namespace SailwindCoop.Runtime
             _playerName = trimmedName.Length > 128 ? trimmedName.Substring(0, 128) : trimmedName;
             string rawAvatar = avatar ?? "";
             _avatar = rawAvatar.Length > BubbleWire.MaxAvatarChars ? "npc:auto" : rawAvatar;
-            _coopSlot = CoopSettingsLogic.ClampSaveSlot(coopSlot);
+            _coopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot;
             _passcode = passcode ?? "";
             _cachedCapabilities = CollectCapabilitiesWithRuntimeFlags();
             WorldId = "";
@@ -527,11 +527,33 @@ namespace SailwindCoop.Runtime
         void INetEventListener.OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
         {
             if (_stopping || !IsActive) return;
+            TryReadDisconnectPayload(disconnectInfo);
             if (string.IsNullOrEmpty(LastError))
                 LastError = "Disconnected from dedicated server (" + disconnectInfo.Reason + ").";
             string msg = LastError;
             Stop("peer-disconnected:" + disconnectInfo.Reason, failed: true);
             OnDisconnected?.Invoke(msg);
+        }
+
+        private void TryReadDisconnectPayload(DisconnectInfo info)
+        {
+            try
+            {
+                var data = info.AdditionalData;
+                if (data == null || data.EndOfData) return;
+                MsgType type = Protocol.PeekType(data);
+                if (type == MsgType.Reject && Protocol.ReadBody(type, data) is RejectMsg rej)
+                {
+                    LastRejectReason = rej.Reason;
+                    string detail = string.IsNullOrEmpty(rej.Detail) ? rej.Reason.ToString() : rej.Detail;
+                    LastError = "Rejected (" + rej.Reason + "): " + detail;
+                }
+                else if (type == MsgType.Disconnect && Protocol.ReadBody(type, data) is DisconnectMsg disc && !string.IsNullOrEmpty(disc.Reason))
+                {
+                    LastError = disc.Reason;
+                }
+            }
+            catch { }
         }
 
         void INetEventListener.OnNetworkReceive(NetPeer peer, NetPacketReader reader, byte channelNumber, DeliveryMethod deliveryMethod)

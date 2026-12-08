@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.Serialization.Formatters.Binary;
@@ -288,7 +289,7 @@ namespace SailwindCoop.Sync
                 {
                     try
                     {
-                        int slot = CoopSettingsLogic.ClampSaveSlot(coopSlot);
+                        int slot = CoopSettingsLogic.DedicatedCoopSaveSlot;
                         string slotPath = SaveSlots.GetSlotSavePath(slot);
                         AtomicSaveFile.Write(slotPath, s => s.Write(synthesized, 0, synthesized.Length), preserveBackup: File.Exists(slotPath));
                         ItemSync.Instance?.SetSaveBaseline(synthesizedContainer.savedPrefabs);
@@ -332,6 +333,7 @@ namespace SailwindCoop.Sync
             SaveContainer container = DeserializeOrCreateTemplate(templateBytes);
             if (bootstrap == null) return container;
 
+            ResetPersonalState(container);
             if (container.modData == null)
                 container.modData = new Dictionary<string, string>();
             Guid worldGuid = DeriveWorldGuid(bootstrap.WorldId);
@@ -342,7 +344,6 @@ namespace SailwindCoop.Sync
             container.time = bootstrap.TimeOfDay;
 
             PlayerRecord player = bootstrap.Player ?? new PlayerRecord();
-            container.playerGold = 0;
             int curLen = (container.playerCurrency != null && container.playerCurrency.Length > 0)
                 ? container.playerCurrency.Length
                 : 4;
@@ -362,23 +363,51 @@ namespace SailwindCoop.Sync
             container.food = player.Food;
             container.water = player.Water;
             container.sleep = player.Sleep;
-            container.vitamins = player.Vitamins;
-            container.protein = player.Protein;
+            container.vitamins = player.Vitamins > 0f ? player.Vitamins : 100f;
+            container.protein = player.Protein > 0f ? player.Protein : 100f;
             container.alcohol = player.Alcohol;
+            container.tobaccoWhite = player.Tobacco;
 
             var vesselSceneMap = new Dictionary<Guid, int>();
             ApplyBootstrapObjectsAndPlayer(container, bootstrap, player, vesselSceneMap);
+
+            var itemById = new Dictionary<uint, ItemRecord>(bootstrap.Items.Count);
+            for (int i = 0; i < bootstrap.Items.Count; i++)
+            {
+                ItemRecord item = bootstrap.Items[i];
+                if (item != null && item.ItemId != 0 && !itemById.ContainsKey(item.ItemId))
+                    itemById[item.ItemId] = item;
+            }
 
             var rebuiltPrefabs = new List<SavePrefabData>(bootstrap.Items.Count);
             for (int i = 0; i < bootstrap.Items.Count; i++)
             {
                 ItemRecord item = bootstrap.Items[i];
-                int parentObj = 0;
-                if (item.Placement == ItemPlacementKind.VesselDeck &&
-                    vesselSceneMap.TryGetValue(item.VesselId, out int vScene))
-                    parentObj = vScene;
+                DecodeItemMetadataKey(item.SceneKey, out int encodedParentObj, out int encodedInvSlot);
 
-                rebuiltPrefabs.Add(new SavePrefabData(
+                int parentObj = encodedParentObj;
+                if (item.VesselId != Guid.Empty &&
+                    vesselSceneMap.TryGetValue(item.VesselId, out int vScene) &&
+                    (item.Placement == ItemPlacementKind.VesselDeck ||
+                     item.Placement == ItemPlacementKind.Container ||
+                     item.Placement == ItemPlacementKind.Fixture))
+                {
+                    parentObj = vScene;
+                }
+
+                if (parentObj == 0 && item.ParentItemId != 0 &&
+                    (item.Placement == ItemPlacementKind.Container || item.Placement == ItemPlacementKind.Fixture))
+                {
+                    parentObj = ResolveContainerAncestorParentObject(item, itemById, vesselSceneMap);
+                }
+
+                int invSlot = item.Placement == ItemPlacementKind.PlayerBelt
+                    ? (int)item.SlotKey
+                    : (encodedInvSlot >= 100 ? encodedInvSlot : -1);
+
+                int crateId = item.ParentItemId > 0 ? unchecked((int)item.ParentItemId) : 0;
+
+                var prefab = new SavePrefabData(
                     item.LocalPos,
                     item.LocalRot,
                     item.PrefabIndex,
@@ -386,15 +415,92 @@ namespace SailwindCoop.Sync
                     item.Nailed,
                     item.Health,
                     item.Amount,
-                    item.Placement == ItemPlacementKind.PlayerBelt ? (int)item.SlotKey : -1,
-                    0,
+                    invSlot,
+                    crateId,
                     -1,
                     parentObj,
                     0,
-                    unchecked((int)item.ItemId)));
+                    unchecked((int)item.ItemId));
+                if (item.ExtraValues != null && item.ExtraValues.Length >= 5)
+                {
+                    prefab.extraValue0 = item.ExtraValues[0];
+                    prefab.extraValue1 = item.ExtraValues[1];
+                    prefab.extraValue2 = item.ExtraValues[2];
+                    prefab.extraValue3 = item.ExtraValues[3];
+                    prefab.extraValue4 = item.ExtraValues[4];
+                }
+                rebuiltPrefabs.Add(prefab);
             }
             container.savedPrefabs = rebuiltPrefabs;
-            return container;
+            return EnsureLoadSafeFields(container);
+        }
+
+        internal static void ResetPersonalState(SaveContainer sc)
+        {
+            if (sc == null) return;
+            sc.playerGold = 0;
+            int curLen = (sc.playerCurrency != null && sc.playerCurrency.Length > 0) ? sc.playerCurrency.Length : 4;
+            int repLen = (sc.playerReputation != null && sc.playerReputation.Length > 0) ? sc.playerReputation.Length : 4;
+            sc.playerCurrency = new int[curLen];
+            sc.currentCurrency = 0;
+            sc.playerReputation = new int[repLen];
+            sc.savedMissions = new SaveMissionData[10];
+            sc.loggedMissions = new LoggedMission[10];
+            sc.tradeReceipts = new TradeReceipt[12];
+            sc.quests = null;
+            sc.playerKnownPrices = null;
+            sc.currencyDayLogs = null;
+            sc.foodDebt = 100f;
+            sc.sleepDebt = 100f;
+            sc.tobaccoWhite = 0f;
+            sc.tobaccoGreen = 0f;
+            sc.tobaccoBlack = 0f;
+            sc.tobaccoBrown = 0f;
+            EnsureLoadSafeFields(sc);
+        }
+
+        private static int ResolveContainerAncestorParentObject(
+            ItemRecord item,
+            Dictionary<uint, ItemRecord> itemById,
+            Dictionary<Guid, int> vesselSceneMap)
+        {
+            ItemRecord chainCur = item;
+            for (int depth = 0; depth < 8 && chainCur != null && chainCur.ParentItemId != 0; depth++)
+            {
+                if (!itemById.TryGetValue(chainCur.ParentItemId, out ItemRecord anc) || anc == null)
+                    break;
+                if (anc.VesselId != Guid.Empty && vesselSceneMap.TryGetValue(anc.VesselId, out int ancVesselScene))
+                    return ancVesselScene;
+                DecodeItemMetadataKey(anc.SceneKey, out int ancParentObj, out _);
+                if (ancParentObj > 0)
+                    return ancParentObj;
+                chainCur = anc;
+            }
+            return 0;
+        }
+
+        internal static void DecodeItemMetadataKey(string sceneKey, out int parentObject, out int inventorySlot)
+        {
+            parentObject = 0;
+            inventorySlot = -1;
+            if (string.IsNullOrWhiteSpace(sceneKey))
+                return;
+
+            string[] parts = sceneKey.Split(';');
+            for (int i = 0; i < parts.Length; i++)
+            {
+                string part = parts[i].Trim();
+                if (part.StartsWith("parent:", StringComparison.Ordinal))
+                {
+                    if (int.TryParse(part.Substring(7), NumberStyles.Integer, CultureInfo.InvariantCulture, out int p) && p > 0)
+                        parentObject = p;
+                }
+                else if (part.StartsWith("inv:", StringComparison.Ordinal))
+                {
+                    if (int.TryParse(part.Substring(4), NumberStyles.Integer, CultureInfo.InvariantCulture, out int inv) && inv >= 100)
+                        inventorySlot = inv;
+                }
+            }
         }
 
         public static byte[] SynthesizeSaveBytes(byte[] templateBytes, JoinBootstrapData bootstrap)
@@ -425,6 +531,80 @@ namespace SailwindCoop.Sync
             return null;
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsValidSceneIndexInRuntimeRegistry(int sceneIdx)
+        {
+            if (sceneIdx <= 0) return false;
+            try
+            {
+                if (SaveLoadManager.instance == null) return true;
+                SaveableObject[] objs = SaveLoadManager.instance.GetCurrentObjects();
+                return objs == null || (sceneIdx < objs.Length && objs[sceneIdx] != null);
+            }
+            catch
+            {
+                return true;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool IsAnchorOrMooringRopeInScene(int sceneIdx)
+        {
+            if (sceneIdx <= 0) return false;
+            try
+            {
+                if (SaveLoadManager.instance == null) return false;
+                SaveableObject[] objs = SaveLoadManager.instance.GetCurrentObjects();
+                if (objs == null || sceneIdx >= objs.Length) return false;
+                SaveableObject so = objs[sceneIdx];
+                return so != null && (so.anchor != null || so.GetComponent<PickupableBoatMooringRope>() != null);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static SaveBoatCustomizationData TryCloneLiveSceneBoatCustomization(int sceneIdx)
+        {
+            if (sceneIdx <= 0) return null;
+            try
+            {
+                if (SaveLoadManager.instance == null) return null;
+                SaveableObject so = SaveLoadManager.instance.GetObject(sceneIdx);
+                return so != null && so.customization != null ? so.customization.GetData() : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void ApplyVesselCustomizationToSaveObject(SaveObjectData obj, VesselRecord vr, int sceneIdx)
+        {
+            if (obj == null || vr == null) return;
+            if ((vr.PartLayout == null || vr.PartLayout.Length == 0) &&
+                (vr.HullColors == null || vr.HullColors.Length == 0))
+                return;
+
+            if (obj.customization == null)
+            {
+                obj.customization = TryCloneLiveSceneBoatCustomization(sceneIdx) ??
+                    new SaveBoatCustomizationData { masts = Array.Empty<bool>() };
+            }
+            if (vr.PartLayout != null && vr.PartLayout.Length > 0)
+            {
+                if (obj.customization.partActiveOptions == null)
+                    obj.customization.partActiveOptions = new List<int>();
+                else
+                    obj.customization.partActiveOptions.Clear();
+                obj.customization.partActiveOptions.AddRange(vr.PartLayout);
+            }
+            if (vr.HullColors != null && vr.HullColors.Length > 0)
+                obj.customization.customColors = (int[])vr.HullColors.Clone();
+        }
+
         private static void ApplyBootstrapObjectsAndPlayer(
             SaveContainer container,
             JoinBootstrapData bootstrap,
@@ -437,6 +617,15 @@ namespace SailwindCoop.Sync
             var objsBySceneIndex = new Dictionary<int, List<SaveObjectData>>();
             var usedObjs = new HashSet<SaveObjectData>();
             SaveObjectData playerObj = null;
+            for (int i = container.savedObjects.Count - 1; i >= 0; i--)
+            {
+                SaveObjectData existingObj = container.savedObjects[i];
+                if (existingObj == null || existingObj.sceneIndex < 0 ||
+                    (existingObj.sceneIndex > 0 && !IsValidSceneIndexInRuntimeRegistry(existingObj.sceneIndex)))
+                {
+                    container.savedObjects.RemoveAt(i);
+                }
+            }
             for (int i = 0; i < container.savedObjects.Count; i++)
             {
                 SaveObjectData existingObj = container.savedObjects[i];
@@ -469,12 +658,13 @@ namespace SailwindCoop.Sync
                     obj.extraValue = vr.WaterLevel;
                     obj.extraValue1 = vr.HullDamage;
                     obj.extraValue2 = vr.Oakum;
+                    ApplyVesselCustomizationToSaveObject(obj, vr, obj.sceneIndex);
                     vesselSceneMap[vr.VesselId] = obj.sceneIndex;
                 }
                 else
                 {
-                    int sceneIdx = vr.BoatIndex > 0 ? vr.BoatIndex : vr.PrefabIndex;
-                    if (sceneIdx > 0)
+                    int sceneIdx = vr.PrefabIndex > 0 ? vr.PrefabIndex : vr.BoatIndex;
+                    if (sceneIdx > 0 && IsValidSceneIndexInRuntimeRegistry(sceneIdx))
                     {
                         var created = new SaveObjectData(
                             vr.RealPos,
@@ -488,10 +678,34 @@ namespace SailwindCoop.Sync
                             null,
                             null,
                             null);
+                        ApplyVesselCustomizationToSaveObject(created, vr, sceneIdx);
                         container.savedObjects.Add(created);
                         usedObjs.Add(created);
                         vesselSceneMap[vr.VesselId] = sceneIdx;
                     }
+                    else if (sceneIdx > 0)
+                    {
+                        Plugin.Logger?.LogWarning("[Bootstrap] Skipping unknown vessel sceneIndex=" + sceneIdx + " not present in local SaveLoadManager registry.");
+                    }
+                }
+            }
+
+            // Clear ownership on any unowned boats and strip stale anchors/mooring ropes from template.save.
+            for (int i = container.savedObjects.Count - 1; i >= 0; i--)
+            {
+                SaveObjectData existingObj = container.savedObjects[i];
+                if (existingObj == null) continue;
+                if (existingObj.sceneIndex > 0 && !usedObjs.Contains(existingObj))
+                {
+                    if (existingObj.customization == null &&
+                        (IsAnchorOrMooringRopeInScene(existingObj.sceneIndex) ||
+                         (existingObj.texture == null && existingObj.textures == null)))
+                    {
+                        container.savedObjects.RemoveAt(i);
+                        continue;
+                    }
+                    existingObj.extraSetting = false;
+                    existingObj.extraValue = 0f;
                 }
             }
 
@@ -499,14 +713,32 @@ namespace SailwindCoop.Sync
             Quaternion spawnRot = player != null ? player.SupportRot : Quaternion.identity;
             if (player != null && player.SupportKind == SupportAnchorKind.Vessel)
             {
+                bool matchedVessel = false;
                 for (int i = 0; i < bootstrap.Vessels.Count; i++)
                 {
                     VesselRecord vr = bootstrap.Vessels[i];
                     if (vr.VesselId == player.SupportVesselId || (player.SupportBoatIndex > 0 && vr.BoatIndex == player.SupportBoatIndex))
                     {
-                        spawnPos = vr.RealPos + new Vector3(0f, 2f, 0f);
+                        Vector3 localOffset = (player.SupportPos.sqrMagnitude > 0.001f && player.SupportPos.sqrMagnitude < 10000f)
+                            ? player.SupportPos
+                            : new Vector3(0f, 2f, 0f);
+                        spawnPos = vr.RealPos + (vr.Rot * localOffset);
                         spawnRot = vr.Rot;
+                        matchedVessel = true;
                         break;
+                    }
+                }
+                if (!matchedVessel)
+                {
+                    if (bootstrap.Vessels.Count > 0)
+                    {
+                        VesselRecord fallback = bootstrap.Vessels[0];
+                        spawnPos = fallback.RealPos + new Vector3(0f, 2f, 0f);
+                        spawnRot = fallback.Rot;
+                    }
+                    else
+                    {
+                        spawnPos = Vector3.zero;
                     }
                 }
             }
@@ -587,15 +819,52 @@ namespace SailwindCoop.Sync
             if (sc.savedObjects == null) sc.savedObjects = new List<SaveObjectData>();
             if (sc.savedPrefabs == null) sc.savedPrefabs = new List<SavePrefabData>();
             if (sc.charts == null) sc.charts = new List<ChartData>();
-            if (sc.savedMissions == null) sc.savedMissions = new SaveMissionData[5];
-            if (sc.loggedMissions == null) sc.loggedMissions = new LoggedMission[10];
+            if (sc.savedMissions == null || sc.savedMissions.Length < 10) sc.savedMissions = new SaveMissionData[10];
+            if (sc.loggedMissions == null || sc.loggedMissions.Length < 10)
+            {
+                var prev = sc.loggedMissions;
+                sc.loggedMissions = new LoggedMission[10];
+                if (prev != null) Array.Copy(prev, sc.loggedMissions, Math.Min(prev.Length, sc.loggedMissions.Length));
+            }
+            for (int i = 0; i < sc.loggedMissions.Length; i++)
+            {
+                if (sc.loggedMissions[i] == null)
+                    sc.loggedMissions[i] = new LoggedMission();
+            }
             if (sc.dayLogs == null) sc.dayLogs = new DaySheet[21];
-            if (sc.tradeReceipts == null) sc.tradeReceipts = new TradeReceipt[7];
+            if (sc.tradeReceipts == null || sc.tradeReceipts.Length < 12)
+            {
+                var prevTr = sc.tradeReceipts;
+                sc.tradeReceipts = new TradeReceipt[12];
+                if (prevTr != null) Array.Copy(prevTr, sc.tradeReceipts, Math.Min(prevTr.Length, sc.tradeReceipts.Length));
+            }
             if (sc.portDemands == null) sc.portDemands = new int[0][];
-            if (sc.playerCurrency == null || sc.playerCurrency.Length == 0) sc.playerCurrency = new int[4];
-            if (sc.playerReputation == null || sc.playerReputation.Length == 0) sc.playerReputation = new int[4];
+            if (sc.playerCurrency == null || sc.playerCurrency.Length < 4)
+            {
+                var prevCur = sc.playerCurrency;
+                sc.playerCurrency = new int[4];
+                if (prevCur != null) Array.Copy(prevCur, sc.playerCurrency, prevCur.Length);
+            }
+            if (sc.playerReputation == null || sc.playerReputation.Length < 4)
+            {
+                var prevRep = sc.playerReputation;
+                sc.playerReputation = new int[4];
+                if (prevRep != null) Array.Copy(prevRep, sc.playerReputation, prevRep.Length);
+            }
             if (sc.modData == null) sc.modData = new Dictionary<string, string>();
             if (sc.gameVersion < 1) sc.gameVersion = 1;
+            float qNormSq = (float)sc.wavesRotation.x * (float)sc.wavesRotation.x +
+                            (float)sc.wavesRotation.y * (float)sc.wavesRotation.y +
+                            (float)sc.wavesRotation.z * (float)sc.wavesRotation.z +
+                            (float)sc.wavesRotation.w * (float)sc.wavesRotation.w;
+            if (qNormSq < 1e-4f || float.IsNaN(qNormSq) || float.IsInfinity(qNormSq))
+                sc.wavesRotation = Quaternion.identity;
+            if (sc.wavesInertia <= 0.1f || float.IsNaN(sc.wavesInertia) || float.IsInfinity(sc.wavesInertia))
+                sc.wavesInertia = 10f;
+            if (sc.wavesMagnitude <= 0.1f || float.IsNaN(sc.wavesMagnitude) || float.IsInfinity(sc.wavesMagnitude))
+                sc.wavesMagnitude = 5f;
+            if (sc.foodDebt <= 0f || float.IsNaN(sc.foodDebt) || float.IsInfinity(sc.foodDebt)) sc.foodDebt = 100f;
+            if (sc.sleepDebt <= 0f || float.IsNaN(sc.sleepDebt) || float.IsInfinity(sc.sleepDebt)) sc.sleepDebt = 100f;
             // SaveLoadManager.LoadGame iterates currencyDayLogs[0..3] without inner null checks when currencyDayLogs != null.
             if (sc.currencyDayLogs != null)
             {
@@ -625,8 +894,13 @@ namespace SailwindCoop.Sync
             sc.food = 100f;
             sc.water = 100f;
             sc.sleep = 100f;
-            sc.vitamins = 1f;
-            sc.protein = 1f;
+            sc.vitamins = 100f;
+            sc.protein = 100f;
+            sc.foodDebt = 100f;
+            sc.sleepDebt = 100f;
+            sc.wavesRotation = Quaternion.identity;
+            sc.wavesInertia = 10f;
+            sc.wavesMagnitude = 5f;
             sc.savedObjects = new List<SaveObjectData>();
             sc.savedPrefabs = new List<SavePrefabData>();
             sc.modData = new Dictionary<string, string>();
@@ -648,6 +922,8 @@ namespace SailwindCoop.Sync
                     SaveBoatCustomizationData cust = obj.customization != null ? obj.customization.GetData() : null;
                     // Start unowned in the neutral template; SynthesizeSaveContainer activates only server-owned vessels.
                     bool extra = cust != null ? false : obj.extraSetting;
+                    if (obj.anchor != null)
+                        extra = false;
                     if (obj.GetComponent<PickupableBoatMooringRope>() != null)
                         extra = false;
                     sc.savedObjects.Add(new SaveObjectData(

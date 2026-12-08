@@ -136,6 +136,50 @@ internal static class LanSearchTests
                 }
                 Check(found.Length == 1 && found[0].HostName == "Remote VPS" && found[0].IsDedicated && found[0].Port == host.LocalPort,
                     "watched remote host not discovered via unicast");
+                Check(search.MatchesLiveHost(found[0], "localhost", host.LocalPort), "localhost should match live loopback host");
+                Check(search.MatchesLiveHost(found[0], "[127.0.0.1]", host.LocalPort), "bracketed loopback should match live loopback host");
+            }
+            finally { search.Stop(); host.Stop(); }
+        });
+        test("LanHostList loopback & LanSearch WatchEndpoint handle localhost, brackets, IPv6, and FIFO cap", () =>
+        {
+            Check(LanHostList.IsLoopback("localhost") && LanHostList.IsLoopback("127.0.0.1") && LanHostList.IsLoopback("[::1]") &&
+                  !LanHostList.IsLoopback("127.example.com"),
+                "IsLoopback failed");
+            var listener = new EventBasedNetListener();
+            NetManager host = null;
+            listener.NetworkReceiveUnconnectedEvent += (remote, reader, type) =>
+            {
+                if (!LanBeacon.IsQuery(reader)) return;
+                var w = new NetDataWriter();
+                LanBeacon.WriteReply(w, Sample(505, "Bracket Watch"));
+                host.SendUnconnectedMessage(w, remote);
+            };
+            host = new NetManager(listener) { AutoRecycle = true, UnconnectedMessagesEnabled = true, IPv6Enabled = false };
+            Check(host.Start(), "host socket");
+            var search = new LanSearch(null);
+            try
+            {
+                // Null ports param must be safe
+                search.Tick(true, 0f, (int[])null);
+                // IPv6 literal should be ignored cleanly without throwing or taking capacity
+                search.WatchEndpoint("::1", 7777);
+                for (int i = 1; i <= LanSearch.MaxWatchedEndpoints; i++)
+                    search.WatchEndpoint("192.0.2." + i, 7777 + i);
+                // Adding one more must FIFO-evict the oldest (192.0.2.1) so [127.0.0.1] still fits
+                search.WatchEndpoint("[127.0.0.1]", host.LocalPort);
+
+                var clock = Stopwatch.StartNew();
+                LanHost[] found = new LanHost[0];
+                while (clock.ElapsedMilliseconds < 3000 && found.Length == 0)
+                {
+                    host.PollEvents();
+                    search.Tick(true, clock.ElapsedMilliseconds / 1000f, new int[0]);
+                    found = search.Hosts;
+                    Thread.Sleep(10);
+                }
+                Check(found.Length == 1 && search.MatchesLiveHost(found[0], "localhost", host.LocalPort),
+                    "FIFO-admitted [127.0.0.1] did not answer params-overload Tick");
             }
             finally { search.Stop(); host.Stop(); }
         });

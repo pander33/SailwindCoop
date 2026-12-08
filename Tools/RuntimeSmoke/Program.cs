@@ -322,6 +322,25 @@ internal static class Program
                     t.Transport == JoinTransport.Lan && t.Address == "203.0.113.5" && t.Port == 7777 && t.IsDedicated, "invite link dedicated");
                 Assert(JoinPreferences.TryParseUniversal("+sailwind_coop_join 76561198000000000", "7777", "Skipper", out t) &&
                     t.Transport == JoinTransport.Steam && t.Address == "76561198000000000" && !t.IsDedicated, "invite link steam");
+                Assert(JoinPreferences.TryParseUniversal("  \"203.0.113.10:17777\"\r\n  ", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Lan && t.Address == "203.0.113.10" && t.Port == 17777, "quoted CRLF universal");
+                Assert(JoinPreferences.TryParseUniversal("+sailwind_coop_join srv:[steam:76561198012345678]:7777", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Steam && t.IsDedicated && t.Address == "76561198012345678" && t.Port == 7777,
+                    "invite link srv:[steam:id]:port");
+                Assert(JoinPreferences.TryParseUniversal("srv:steam:76561198012345678:7778", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Steam && t.IsDedicated && t.Address == "76561198012345678" && t.Port == 7778,
+                    "srv:steam:id:port");
+                Assert(!JoinPreferences.TryParseUniversal("srv:192.168.1:7777", "7777", "Skipper", out _),
+                    "srv: malformed 3-octet IPv4 should be rejected");
+                Assert(!JoinPreferences.TryParseUniversal("srv:", "7777", "Skipper", out _) &&
+                    !JoinPreferences.TryParseUniversal("srv:   ", "7777", "Skipper", out _),
+                    "bare srv: prefix should be rejected instead of falling back to 127.0.0.1");
+                Assert(JoinPreferences.TryParseUniversal("\"+sailwind_coop_join\" \"srv:203.0.113.5:7777\"", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Lan && t.IsDedicated && t.Address == "203.0.113.5" && t.Port == 7777,
+                    "separately quoted invite tokens srv failed");
+                Assert(JoinPreferences.TryParseUniversal("\"+sailwind_coop_join\" \"76561198012345678\"", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Steam && !t.IsDedicated && t.Address == "76561198012345678",
+                    "separately quoted invite tokens steam failed");
             });
             Test("a repeated join request is told from a join to another host", () => {
                 var lan = new JoinTarget(JoinTransport.Lan, "Host.Example", 7777, "A");
@@ -3157,9 +3176,18 @@ internal static class Program
 
             Type scType = container.GetType();
             Assert(scType.GetField("portDemands").GetValue(container) != null, "portDemands must not be null for SaveLoadManager.LoadGame");
-            Assert(scType.GetField("savedMissions").GetValue(container) != null, "savedMissions must not be null");
-            Assert(scType.GetField("loggedMissions").GetValue(container) != null, "loggedMissions must not be null");
-            Assert(scType.GetField("tradeReceipts").GetValue(container) != null, "tradeReceipts must not be null");
+            var savedMissions = (Array)scType.GetField("savedMissions").GetValue(container);
+            Assert(savedMissions != null && savedMissions.Length >= 10, "savedMissions must not be null and >= 10");
+            var loggedMissions = (Array)scType.GetField("loggedMissions").GetValue(container);
+            Assert(loggedMissions != null && loggedMissions.Length == 10, "loggedMissions must be length 10");
+            for (int li = 0; li < loggedMissions.Length; li++)
+                Assert(loggedMissions.GetValue(li) != null, "loggedMissions[" + li + "] must be initialized non-null");
+            var tradeReceipts = (Array)scType.GetField("tradeReceipts").GetValue(container);
+            Assert(tradeReceipts != null && tradeReceipts.Length >= 12, "tradeReceipts must have >= 12 entries");
+            Assert((float)scType.GetField("foodDebt").GetValue(container) >= 100f && (float)scType.GetField("sleepDebt").GetValue(container) >= 100f,
+                "Expected positive foodDebt/sleepDebt >= 100");
+            Assert((float)scType.GetField("wavesInertia").GetValue(container) > 0f && (float)scType.GetField("wavesMagnitude").GetValue(container) > 0f,
+                "Expected positive wave inertia/magnitude defaults");
             Assert(scType.GetField("currencyDayLogs").GetValue(container) == null, "unpopulated currencyDayLogs must be null so DayLog.LoadData(null) is never called");
             Assert((int)scType.GetField("gameVersion").GetValue(container) >= 1, "gameVersion must be >= 1");
 
@@ -3186,6 +3214,217 @@ internal static class Program
             Assert(ok && importArgs[2] != null, "VanillaSaveImporter failed to import synthesized NRBF SaveContainer: " + importArgs[4]);
             var vesselsDict = (System.Collections.IDictionary)dbType.GetField("Vessels").GetValue(importArgs[2]);
             Assert(vesselsDict.Count == 1, "Expected 1 imported owned vessel from NRBF SaveContainer, got " + vesselsDict.Count);
+
+            // Cycle 1 Regression: rich SaveContainer -> VanillaSaveImporter / WorldPackExporter / ClientBootstrapSynthesizer fidelity
+            Assembly unityCore = AppDomain.CurrentDomain.GetAssemblies()
+                .FirstOrDefault(a => string.Equals(a.GetName().Name, "UnityEngine.CoreModule", StringComparison.OrdinalIgnoreCase))
+                ?? Assembly.Load("UnityEngine.CoreModule");
+            Type vec3Type = unityCore.GetType("UnityEngine.Vector3", throwOnError: true);
+            Type quatType = unityCore.GetType("UnityEngine.Quaternion", throwOnError: true);
+            object rotY90 = Activator.CreateInstance(quatType, 0f, 0.70710677f, 0f, 0.70710677f);
+
+            object richSc = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(scType);
+            scType.GetField("gameVersion").SetValue(richSc, 41);
+            scType.GetField("time").SetValue(richSc, -1f);
+            scType.GetField("day").SetValue(richSc, 1);
+            scType.GetField("currentCurrency").SetValue(richSc, 1); // Emerald -> StartRegion=1
+            scType.GetField("playerCurrency").SetValue(richSc, new[] { 10, 777, 20, 30 });
+            scType.GetField("playerReputation").SetValue(richSc, new[] { 5, 15, 25, 35, 0, 0, 0, 0 });
+            scType.GetField("food").SetValue(richSc, 85f);
+            scType.GetField("water").SetValue(richSc, 80f);
+            scType.GetField("sleep").SetValue(richSc, 75f);
+            scType.GetField("vitamins").SetValue(richSc, 0f);
+            scType.GetField("protein").SetValue(richSc, 0f);
+            scType.GetField("foodDebt").SetValue(richSc, 0f);
+            scType.GetField("sleepDebt").SetValue(richSc, 0f);
+            scType.GetField("modData").SetValue(richSc, new Dictionary<string, string>());
+            // Force ObjectNullMultiple NRBF compression record with 200 trailing nulls near stream
+            scType.GetField("savedMissions").SetValue(richSc, Array.CreateInstance(scType.Assembly.GetType("SaveMissionData", throwOnError: true), 200));
+
+            Assembly acs = scType.Assembly;
+            Type sodType = acs.GetType("SaveObjectData", throwOnError: true);
+            Type spdType = acs.GetType("SavePrefabData", throwOnError: true);
+            Type custType = acs.GetType("SaveBoatCustomizationData", throwOnError: true);
+
+            object scObjList = scType.GetField("savedObjects").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
+            object scPrefList = scType.GetField("savedPrefabs").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
+            scType.GetField("savedObjects").SetValue(richSc, scObjList);
+            scType.GetField("savedPrefabs").SetValue(richSc, scPrefList);
+
+            object identityQuat = quatType.GetProperty("identity").GetValue(null);
+            object playerSo = Activator.CreateInstance(sodType,
+                Activator.CreateInstance(vec3Type, 42990f, 3f, -20f),
+                identityQuat,
+                identityQuat,
+                0,
+                false,
+                0f, 0f, 0f,
+                null, null, null);
+
+            object custData = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(custType);
+            custType.GetField("partActiveOptions").SetValue(custData, new List<int> { 1, 2, 3 });
+            custType.GetField("customColors").SetValue(custData, new[] { 11, 22, 33 });
+
+            object ownedBoat = Activator.CreateInstance(sodType,
+                Activator.CreateInstance(vec3Type, 43000f, 1f, -10f),
+                rotY90,
+                identityQuat,
+                10,
+                true,
+                0f, 0f, 0f,
+                null, null, custData);
+
+            object emptyCust = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(custType);
+            custType.GetField("partActiveOptions").SetValue(emptyCust, new List<int>());
+            custType.GetField("customColors").SetValue(emptyCust, Array.Empty<int>());
+            object unownedBoat = Activator.CreateInstance(sodType,
+                Activator.CreateInstance(vec3Type, 43100f, 1f, -10f),
+                identityQuat,
+                identityQuat,
+                20,
+                false,
+                0f, 0f, 0f,
+                null, null, emptyCust);
+
+            ((System.Collections.IList)scObjList).Add(playerSo);
+            ((System.Collections.IList)scObjList).Add(ownedBoat);
+            ((System.Collections.IList)scObjList).Add(unownedBoat);
+
+            object MakePrefab(int instanceId, int prefabIdx, int parentObj, int crateId, int invSlot, float ev0, float ev4, float x = 1f, float y = 2f, float z = 3f)
+            {
+                object sp = Activator.CreateInstance(spdType,
+                    Activator.CreateInstance(vec3Type, x, y, z),
+                    identityQuat,
+                    prefabIdx,
+                    false,
+                    false,
+                    1f,
+                    1f,
+                    invSlot,
+                    crateId,
+                    -1,
+                    parentObj,
+                    0,
+                    instanceId);
+                spdType.GetField("extraValue0").SetValue(sp, ev0);
+                spdType.GetField("extraValue4").SetValue(sp, ev4);
+                return sp;
+            }
+            ((System.Collections.IList)scPrefList).Add(MakePrefab(500, 30, 10, 0, -1, 0f, 0f));                          // Crate on owned boat
+            ((System.Collections.IList)scPrefList).Add(MakePrefab(501, 31, 0, 500, -1, 11f, 44f));                       // Item inside crate (itemParentObject=0!) + extraValue0..4
+            ((System.Collections.IList)scPrefList).Add(MakePrefab(502, 32, 0, 0, 2, 0f, 0f));                            // Personal belt item (skipped in NRBF world import, kept on ownerRecord)
+            ((System.Collections.IList)scPrefList).Add(MakePrefab(503, 33, 0, 0, 105, 0f, 0f, 10f, 1f, 10f));              // CargoCarrier slot >= 100 far from Emerald (43 km away!)
+            ((System.Collections.IList)scPrefList).Add(MakePrefab(504, 34, 900, 0, -1, 0f, 0f, 0.5f, 1f, -0.5f));          // House-local prop near (0,0,0), 43 km from Emerald spawn!
+
+            byte[] richBytes;
+            using (var ms = new MemoryStream())
+            {
+                new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter().Serialize(ms, richSc);
+                richBytes = ms.ToArray();
+            }
+
+            object[] richImportArgs = new object[] { richBytes, "rich-nrbf", null, null, null };
+            Assert((bool)tryImport.Invoke(null, richImportArgs) && richImportArgs[2] != null,
+                "VanillaSaveImporter failed rich SaveContainer import: " + richImportArgs[4]);
+            object richDb = richImportArgs[2];
+            Assert(Math.Abs((float)dbType.GetField("TimeOfDay").GetValue(richDb) - 10f) < 0.01f, "NRBF TimeOfDay fallback failed");
+            Assert((int)dbType.GetField("StartRegion").GetValue(richDb) == 1, "NRBF StartRegion inference from currentCurrency failed");
+            var richVessels = (System.Collections.IDictionary)dbType.GetField("Vessels").GetValue(richDb);
+            object importedBoat = null;
+            foreach (object kv in richVessels.Values) { importedBoat = kv; break; }
+            Assert(importedBoat != null, "Expected imported boat");
+            int[] nrbfPartLayout = (int[])importedBoat.GetType().GetField("PartLayout").GetValue(importedBoat);
+            int[] nrbfHullColors = (int[])importedBoat.GetType().GetField("HullColors").GetValue(importedBoat);
+            Assert(nrbfPartLayout != null && nrbfPartLayout.Length == 3 && nrbfPartLayout[1] == 2 &&
+                   nrbfHullColors != null && nrbfHullColors.Length == 3 && nrbfHullColors[2] == 33,
+                "Expected NRBF VanillaSaveImporter to preserve boat PartLayout and HullColors");
+            var richItems = (System.Collections.IDictionary)dbType.GetField("Items").GetValue(richDb);
+            Assert(!richItems.Contains(502u) && richItems.Contains(500u) && richItems.Contains(501u) && richItems.Contains(503u) && richItems.Contains(504u),
+                "Expected NRBF import to skip belt 502 while preserving crate 501, CargoCarrier 503, and house item 504");
+            object crateChild = richItems[501u];
+            Type itemRecType = crateChild.GetType();
+            Assert((uint)itemRecType.GetField("ParentItemId").GetValue(crateChild) == 500u, "Crate ParentItemId=500 lost");
+            float[] evs = (float[])itemRecType.GetField("ExtraValues").GetValue(crateChild);
+            Assert(evs != null && evs.Length >= 5 && Math.Abs(evs[0] - 11f) < 0.01f && Math.Abs(evs[4] - 44f) < 0.01f,
+                "Item ExtraValues[0..4] lost");
+
+            // Export with ownerPlayerId + check owner record & synthesized client container
+            Type exporterType = asm.GetType("SailwindCoop.Sync.WorldPackExporter", throwOnError: true);
+            MethodInfo exportWorld = exporterType.GetMethod("ExportSaveToWorldDirectory", BindingFlags.Public | BindingFlags.Static);
+            string richWorldDir = Path.Combine(Path.GetTempPath(), "sailwind-rich-export-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Guid ownerPid = Guid.NewGuid();
+                exportWorld.Invoke(null, new object[] { richBytes, richWorldDir, "RichWorld", ownerPid });
+
+                Type cpType = asm.GetType("SailwindCoop.WorldServer.CheckpointWriter", throwOnError: true);
+                using (var cp = (IDisposable)Activator.CreateInstance(cpType, new object[] { richWorldDir }))
+                {
+                    object[] loadArgs = new object[] { null, null, null };
+                    Assert((bool)cpType.GetMethod("TryLoadLatestValid").Invoke(cp, loadArgs), "CheckpointWriter failed loading rich export");
+                    object exportedDb = loadArgs[0];
+                    var expPlayers = (System.Collections.IDictionary)dbType.GetField("Players").GetValue(exportedDb);
+                    Assert(expPlayers.Contains(ownerPid), "Owner player must be seeded by WorldPackExporter");
+                    object expOwner = expPlayers[ownerPid];
+                    int[] expCurr = (int[])expOwner.GetType().GetField("Currencies").GetValue(expOwner);
+                    uint[] expBelt = (uint[])expOwner.GetType().GetField("BeltItemIds").GetValue(expOwner);
+                    Assert(expCurr[1] == 777 && expBelt[2] == 502u, "Owner currency or belt item not preserved in export");
+
+                    byte[] expRaw = (byte[])buildBootstrapRaw.Invoke(exportedDb, new object[] { ownerPid, 1L, false });
+                    object expDto = decodeBootstrap.Invoke(null, new object[] { expRaw });
+                    // Place owner on rotated vessel (90 deg Y) at local offset (2, 1, 0) -> world rotated offset (0, 1, -2)
+                    var dtoVessels = (System.Collections.IList)expDto.GetType().GetField("Vessels").GetValue(expDto);
+                    object dtoBoat = dtoVessels[0];
+                    object dtoPlayer = expDto.GetType().GetField("Player").GetValue(expDto);
+                    Type supKindEnum = dtoPlayer.GetType().GetField("SupportKind").FieldType;
+                    dtoPlayer.GetType().GetField("SupportKind").SetValue(dtoPlayer, Enum.ToObject(supKindEnum, 1)); // SupportAnchorKind.Vessel
+                    dtoPlayer.GetType().GetField("SupportVesselId").SetValue(dtoPlayer, dtoBoat.GetType().GetField("VesselId").GetValue(dtoBoat));
+                    dtoPlayer.GetType().GetField("SupportPos").SetValue(dtoPlayer, Activator.CreateInstance(vec3Type, 2f, 1f, 0f));
+
+                    object synthRich = synthContainerMethod.Invoke(null, new object[] { richBytes, expDto });
+                    var synthObjs = (System.Collections.IList)scType.GetField("savedObjects").GetValue(synthRich);
+                    bool rotatedPlayerOk = false;
+                    bool unownedClearedOk = false;
+                    foreach (object obj in synthObjs)
+                    {
+                        int idx = (int)sodType.GetField("sceneIndex").GetValue(obj);
+                        bool extra = (bool)sodType.GetField("extraSetting").GetValue(obj);
+                        if (idx == 0)
+                        {
+                            object p = sodType.GetField("position").GetValue(obj);
+                            Type sVec3Type = p.GetType();
+                            float px = (float)sVec3Type.GetField("x").GetValue(p);
+                            float py = (float)sVec3Type.GetField("y").GetValue(p);
+                            float pz = (float)sVec3Type.GetField("z").GetValue(p);
+                            rotatedPlayerOk = Math.Abs(px - 43000f) < 0.05f && Math.Abs(py - 2f) < 0.05f && Math.Abs(pz - (-12f)) < 0.05f;
+                        }
+                        if (idx == 20 && !extra)
+                            unownedClearedOk = true;
+                    }
+                    Assert(rotatedPlayerOk, "Boat-local player SupportPos was not rotated by VesselRecord.Rot");
+                    Assert(unownedClearedOk, "Unowned template boat (sceneIndex=20) should have extraSetting=false");
+
+                    var synthPrefs = (System.Collections.IList)scType.GetField("savedPrefabs").GetValue(synthRich);
+                    bool foundCrate = false, foundCarrier = false, foundHouse = false;
+                    foreach (object sp in synthPrefs)
+                    {
+                        int iid = (int)spdType.GetField("instanceId").GetValue(sp);
+                        int cid = (int)spdType.GetField("crateId").GetValue(sp);
+                        int islot = (int)spdType.GetField("inventorySlot").GetValue(sp);
+                        int ipar = (int)spdType.GetField("itemParentObject").GetValue(sp);
+                        float ev0 = (float)spdType.GetField("extraValue0").GetValue(sp);
+                        float ev4 = (float)spdType.GetField("extraValue4").GetValue(sp);
+                        if (iid == 501 && cid == 500 && ipar == 10 && Math.Abs(ev0 - 11f) < 0.01f && Math.Abs(ev4 - 44f) < 0.01f) foundCrate = true;
+                        if (iid == 503 && islot == 105) foundCarrier = true;
+                        if (iid == 504 && ipar == 900) foundHouse = true;
+                    }
+                    Assert(foundCrate && foundCarrier && foundHouse, "Expected crateId/extraValue/CargoCarrier/house parent round-trip in SynthesizeSaveContainer");
+                }
+            }
+            finally
+            {
+                try { if (Directory.Exists(richWorldDir)) Directory.Delete(richWorldDir, true); } catch { }
+            }
         }
         finally
         {

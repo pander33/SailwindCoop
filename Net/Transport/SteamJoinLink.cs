@@ -1,5 +1,7 @@
 using System;
 using System.Globalization;
+using System.Net;
+using System.Net.Sockets;
 
 namespace SailwindCoop.Net
 {
@@ -76,6 +78,7 @@ namespace SailwindCoop.Net
         public static bool TryParseTarget(string connect, out JoinLinkTarget target)
         {
             target = default(JoinLinkTarget);
+            connect = TrimQuotes(connect);
             if (string.IsNullOrEmpty(connect)) return false;
             return TryParseTarget(
                 connect.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries),
@@ -89,8 +92,9 @@ namespace SailwindCoop.Net
 
             for (int i = 0; i + 1 < args.Length; i++)
             {
-                if (!string.Equals(args[i], Token, StringComparison.OrdinalIgnoreCase)) continue;
-                string value = args[i + 1];
+                string token = TrimQuotes(args[i]);
+                if (!string.Equals(token, Token, StringComparison.OrdinalIgnoreCase)) continue;
+                string value = TrimQuotes(args[i + 1]);
                 if (string.IsNullOrEmpty(value)) return false;
 
                 if (value.StartsWith(ServerPrefix, StringComparison.OrdinalIgnoreCase))
@@ -112,9 +116,26 @@ namespace SailwindCoop.Net
             return false;
         }
 
+        private static string TrimQuotes(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            string trimmed = text.Trim();
+            while (trimmed.Length >= 2)
+            {
+                char q = trimmed[0];
+                if ((q != '"' && q != '\'') ||
+                    trimmed[trimmed.Length - 1] != q ||
+                    trimmed.IndexOf(q, 1) != trimmed.Length - 1)
+                    break;
+                trimmed = trimmed.Substring(1, trimmed.Length - 2).Trim();
+            }
+            return trimmed;
+        }
+
         private static bool TryParseServerEndpoint(string raw, out JoinLinkTarget target)
         {
             target = default(JoinLinkTarget);
+            raw = TrimQuotes(raw);
             if (string.IsNullOrWhiteSpace(raw)) return false;
 
             string host;
@@ -127,6 +148,14 @@ namespace SailwindCoop.Net
                 host = raw.Substring(1, closeBracket - 1);
                 portStr = raw.Substring(closeBracket + 2);
             }
+            else if (raw.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
+            {
+                int colon = raw.LastIndexOf(':');
+                if (colon <= 6 || colon + 1 >= raw.Length)
+                    return false;
+                host = raw.Substring(0, colon);
+                portStr = raw.Substring(colon + 1);
+            }
             else
             {
                 int colon = raw.IndexOf(':');
@@ -136,6 +165,7 @@ namespace SailwindCoop.Net
                 portStr = raw.Substring(colon + 1);
             }
 
+            host = TrimQuotes(host);
             if (string.IsNullOrWhiteSpace(host)) return false;
             for (int i = 0; i < host.Length; i++)
             {
@@ -144,7 +174,19 @@ namespace SailwindCoop.Net
                     return false;
             }
 
-            if (!int.TryParse(portStr, NumberStyles.None, CultureInfo.InvariantCulture, out int port))
+            if (host.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
+            {
+                string rawId = host.Substring(6).Trim();
+                if (rawId.Length != 17 || !ulong.TryParse(rawId, NumberStyles.None, CultureInfo.InvariantCulture, out ulong sid) || sid == 0UL)
+                    return false;
+                host = "steam:" + rawId;
+            }
+            else if (!TryNormalizeLinkHost(ref host))
+            {
+                return false;
+            }
+
+            if (!int.TryParse(portStr.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int port))
                 return false;
             if (port < 1 || port > 65535)
                 return false;
@@ -156,6 +198,30 @@ namespace SailwindCoop.Net
                 Port = port,
             };
             return true;
+        }
+
+        private static bool TryNormalizeLinkHost(ref string host)
+        {
+            bool digitsAndDots = true;
+            for (int i = 0; i < host.Length; i++)
+            {
+                char c = host[i];
+                if (c != '.' && (c < '0' || c > '9')) { digitsAndDots = false; break; }
+            }
+            IPAddress parsed;
+            if (digitsAndDots)
+            {
+                if (host.Split('.').Length != 4 || !IPAddress.TryParse(host, out parsed)) return false;
+                host = parsed.ToString();
+                return true;
+            }
+            if (host.IndexOf(':') >= 0)
+            {
+                if (!IPAddress.TryParse(host, out parsed) || parsed.AddressFamily != AddressFamily.InterNetworkV6) return false;
+                host = parsed.ToString();
+                return true;
+            }
+            return Uri.CheckHostName(host) == UriHostNameType.Dns;
         }
     }
 }

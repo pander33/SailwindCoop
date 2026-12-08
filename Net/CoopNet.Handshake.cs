@@ -57,7 +57,7 @@ namespace SailwindCoop.Net
         private static bool TryProtocolOfKey(string key, out int protocol)
         {
             protocol = 0;
-            const string prefix = "SailwindCoop:";
+            string prefix = Protocol.P2PConnectionKeyPrefix;
             return key != null && key.StartsWith(prefix, StringComparison.Ordinal) &&
                    int.TryParse(key.Substring(prefix.Length), out protocol);
         }

@@ -273,16 +273,45 @@ namespace SailwindCoop.WorldServer
         public bool Start(string bindAddress, int port, int maxClients)
         {
             _maxClients = Math.Max(1, maxClients);
-            IPAddress ipv4 = IPAddress.Any;
-            if (!string.IsNullOrWhiteSpace(bindAddress) &&
-                !string.Equals(bindAddress, "0.0.0.0", StringComparison.Ordinal) &&
-                IPAddress.TryParse(bindAddress.Trim(), out IPAddress parsed))
+            string trimmed = bindAddress != null ? bindAddress.Trim() : "";
+            if (string.IsNullOrEmpty(trimmed) ||
+                string.Equals(trimmed, "0.0.0.0", StringComparison.Ordinal) ||
+                string.Equals(trimmed, "::", StringComparison.Ordinal))
             {
-                ipv4 = parsed;
+                _net.IPv6Enabled = Socket.OSSupportsIPv6;
+                return _net.Start(IPAddress.Any, IPAddress.IPv6Any, port);
             }
-            return ipv4.AddressFamily == AddressFamily.InterNetworkV6
-                ? _net.Start(IPAddress.Any, ipv4, port)
-                : _net.Start(ipv4, IPAddress.IPv6Any, port);
+
+            if (string.Equals(trimmed, "localhost", StringComparison.OrdinalIgnoreCase))
+            {
+                _net.IPv6Enabled = Socket.OSSupportsIPv6;
+                return _net.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, port);
+            }
+
+            if (!IPAddress.TryParse(trimmed, out IPAddress parsed))
+                return false;
+
+            if (parsed.Equals(IPAddress.Any) || parsed.Equals(IPAddress.IPv6Any))
+            {
+                _net.IPv6Enabled = Socket.OSSupportsIPv6;
+                return _net.Start(IPAddress.Any, IPAddress.IPv6Any, port);
+            }
+
+            if (IPAddress.IsLoopback(parsed))
+            {
+                _net.IPv6Enabled = Socket.OSSupportsIPv6;
+                return _net.Start(IPAddress.Loopback, IPAddress.IPv6Loopback, port);
+            }
+
+            if (parsed.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                if (!Socket.OSSupportsIPv6) return false;
+                _net.IPv6Enabled = true;
+                return _net.Start(IPAddress.Loopback, parsed, port);
+            }
+
+            _net.IPv6Enabled = false;
+            return _net.Start(parsed, IPAddress.IPv6Loopback, port);
         }
 
         private int _maxClients = 32;
@@ -366,15 +395,31 @@ namespace SailwindCoop.WorldServer
         public void DisconnectPeer(uint peerSessionId, RejectReason reason, string detail)
         {
             if (!_peersById.TryGetValue(peerSessionId, out NetPeer peer)) return;
+            NetDataWriter shutdownWriter = null;
+            string safeDetail = detail ?? "";
+            if (safeDetail.Length > 240) safeDetail = safeDetail.Substring(0, 240);
             if (reason != RejectReason.None)
             {
-                SendToPeer(peerSessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new RejectMsg
+                var rej = new RejectMsg
                 {
                     Reason = reason,
-                    Detail = detail ?? "",
-                });
+                    Detail = safeDetail,
+                };
+                SendToPeer(peerSessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, rej);
+                shutdownWriter = Protocol.Write(rej);
             }
-            try { peer.Disconnect(); } catch { }
+            else if (!string.IsNullOrWhiteSpace(safeDetail))
+            {
+                var disc = new DisconnectMsg { Reason = safeDetail };
+                SendToPeer(peerSessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, disc);
+                shutdownWriter = Protocol.Write(disc);
+            }
+            try
+            {
+                if (shutdownWriter != null) peer.Disconnect(shutdownWriter);
+                else peer.Disconnect();
+            }
+            catch { }
         }
 
         private void PrunePendingAccepts()
@@ -400,7 +445,11 @@ namespace SailwindCoop.WorldServer
             int inflight = Math.Max(_peersById.Count, _net.ConnectedPeersCount) + _pendingAcceptTicks.Count;
             if (_peersById.Count >= _maxClients || _net.ConnectedPeersCount >= _maxClients || inflight >= _maxClients + 8)
             {
-                request.Reject();
+                request.Reject(Protocol.Write(new RejectMsg
+                {
+                    Reason = RejectReason.ServerFull,
+                    Detail = "Server is full.",
+                }));
                 return;
             }
             string incomingKey = "";
@@ -415,7 +464,9 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (incomingKey != null && incomingKey.StartsWith("sailwind_coop_", StringComparison.Ordinal))
+            if (incomingKey != null &&
+                (incomingKey.StartsWith(Protocol.P2PConnectionKeyPrefix, StringComparison.Ordinal) ||
+                 incomingKey.StartsWith("sailwind_coop_", StringComparison.Ordinal)))
             {
                 request.Reject(Protocol.Write(new RejectMsg
                 {

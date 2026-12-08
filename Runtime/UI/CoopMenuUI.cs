@@ -33,6 +33,7 @@ namespace SailwindCoop.Runtime
         private bool _previousInCursorMenu;
         private CursorLockMode _previousLockState;
         private string _joinIp;
+        private string _universalJoinInput = "";
         private string _port;
         private string _bubblePort;
         private bool _bubbleSteamRelayWanted;
@@ -267,6 +268,9 @@ namespace SailwindCoop.Runtime
             _playerName = Plugin.Cfg.PlayerName.Value;
             _steamModeWanted = Plugin.Cfg.UseSteam.Value;
             _steamJoinId = Plugin.Cfg.SteamJoinId.Value ?? "";
+            _universalJoinInput = !string.IsNullOrWhiteSpace(_joinIp) && !string.Equals(_joinIp, "127.0.0.1", StringComparison.Ordinal)
+                ? _joinIp
+                : _steamJoinId;
         }
 
         public bool Visible
@@ -913,7 +917,12 @@ namespace SailwindCoop.Runtime
                 GUILayout.BeginHorizontal();
                 GUILayout.Label("Join", _muted, GUILayout.Width(CaptionWidth));
                 GUI.SetNextControlName("CoopMenuField_JoinIp");
-                _joinIp = GUILayout.TextField(_joinIp, _textField, GUILayout.Height(FieldHeight));
+                string editedJoinIp = GUILayout.TextField(_joinIp, 128, _textField, GUILayout.Height(FieldHeight));
+                if (!string.Equals(editedJoinIp, _joinIp, StringComparison.Ordinal))
+                {
+                    _joinIp = editedJoinIp;
+                    _universalJoinInput = editedJoinIp;
+                }
                 GUI.enabled = canJoin;
                 if (GUILayout.Button("Join", _primaryButton, GUILayout.Width(64f), GUILayout.Height(FieldHeight))) Join();
                 if (GUILayout.Button("Dedicated", _button, GUILayout.Width(82f), GUILayout.Height(FieldHeight))) JoinDedicatedSmart();
@@ -988,9 +997,18 @@ namespace SailwindCoop.Runtime
         {
             // Through the address field, so the join is remembered and retried like a typed one.
             bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == host.Port;
-            _joinIp = ownPort ? host.Address : host.Address + ":" + host.Port;
-            if (host.IsDedicated) JoinDedicated();
-            else Join();
+            _joinIp = ownPort ? host.Address : JoinPreferences.FormatEndpoint(host.Address, host.Port);
+            _universalJoinInput = _joinIp;
+            if (host.IsDedicated)
+            {
+                JoinDedicated();
+            }
+            else
+            {
+                _steamModeWanted = false;
+                Plugin.Cfg.UseSteam.Value = false;
+                JoinUniversal(_joinIp);
+            }
         }
 
         private void DrawTechnicalSettings()
@@ -1043,28 +1061,40 @@ namespace SailwindCoop.Runtime
 
         private void JoinDedicatedSmart()
         {
-            string raw = (_joinIp ?? "").Trim();
-            if (raw.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
+            string clean = JoinPreferences.StripQuotesAndLineBreaks(_joinIp);
+            if (!JoinPreferences.TryParseUniversal(clean, _port, _playerName, out JoinTarget target))
             {
-                if (!TryParseSteamDedicatedEndpoint(raw.Substring(6), out string steamHost, out int steamPort))
-                {
-                    _status = "Use steam:<17-digit SteamID> or steam:<17-digit SteamID>:<port>";
-                    return;
-                }
-                ApplyPlayerName(_playerName);
-                Plugin.Cfg.SteamJoinId.Value = steamHost.Substring(6);
+                _status = "Enter an IP, domain, IP:port, srv:<host>, or steam:<SteamID> for Dedicated";
+                return;
+            }
+            ApplyPlayerName(target.PlayerName);
+            if (target.Transport == JoinTransport.Steam)
+            {
+                int steamPort = target.Port > 0
+                    ? target.Port
+                    : (int.TryParse(_port, out int fp) && fp > 0 ? fp : Plugin.Cfg.Port.Value);
+                _steamJoinId = target.Address;
+                _universalJoinInput = clean;
+                Plugin.Cfg.SteamJoinId.Value = target.Address;
+                string steamHost = "steam:" + target.Address;
                 _coop.StartDedicatedClientSession(steamHost, steamPort);
                 _status = "Joining dedicated server " + steamHost + ":" + steamPort;
                 return;
             }
-            JoinDedicated();
+            bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
+            _joinIp = ownPort ? target.Address : JoinPreferences.FormatEndpoint(target.Address, target.Port);
+            _universalJoinInput = _joinIp;
+            Plugin.Cfg.JoinIp.Value = _joinIp;
+            if (ownPort) Plugin.Cfg.Port.Value = target.Port;
+            _coop.StartDedicatedClientSession(target.Address, target.Port);
+            _status = "Joining dedicated server " + JoinPreferences.FormatEndpoint(target.Address, target.Port);
         }
 
         private void JoinDedicatedFromSteamField()
         {
-            string raw = (_steamJoinId ?? "").Trim();
+            string raw = JoinPreferences.StripQuotesAndLineBreaks(_steamJoinId);
             if (raw.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
-                raw = raw.Substring(6);
+                raw = raw.Substring(6).Trim();
             if (!TryParseSteamDedicatedEndpoint(raw, out string steamHost, out int steamPort))
             {
                 _status = "Enter the 17-digit Steam ID of the dedicated / bubble host";
@@ -1072,6 +1102,7 @@ namespace SailwindCoop.Runtime
             }
             ApplyPlayerName(_playerName);
             _steamJoinId = steamHost.Substring(6);
+            _universalJoinInput = _steamJoinId;
             Plugin.Cfg.SteamJoinId.Value = _steamJoinId;
             _coop.StartDedicatedClientSession(steamHost, steamPort);
             _status = "Joining dedicated server " + steamHost + ":" + steamPort;
@@ -1388,7 +1419,7 @@ namespace SailwindCoop.Runtime
                 _coop.SubmitPasscodeAndRetry(code);
             }
             GUILayout.EndHorizontal();
-            if (Event.current.type == EventType.KeyDown &&
+            if (!CoopKeybinds.SuppressGameplayInput && Event.current.type == EventType.KeyDown &&
                 (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter))
             {
                 string code = _passcodeField;
@@ -1457,7 +1488,20 @@ namespace SailwindCoop.Runtime
                 {
                     _coop.Bookmarks.TogglePin(entry.Transport, entry.Address, entry.Port, _coop.BookmarksPath, entry.IsDedicated);
                 }
-                GUILayout.Label(entry.DisplayLabel, _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true), GUILayout.Height(22f));
+                string label = entry.DisplayLabel;
+                if (entry.Transport == JoinTransport.Lan && _coop.LanSearch != null && _viewLanHosts != null)
+                {
+                    for (int h = 0; h < _viewLanHosts.Length; h++)
+                    {
+                        LanHost liveBm = _viewLanHosts[h];
+                        if (_coop.LanSearch.MatchesLiveHost(liveBm, entry.Address, entry.Port))
+                        {
+                            label += " [" + liveBm.Players + "/" + liveBm.MaxPlayers + "]";
+                            break;
+                        }
+                    }
+                }
+                GUILayout.Label(label, _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true), GUILayout.Height(22f));
                 GUI.enabled = canJoin;
                 if (GUILayout.Button("Join", _smallButton, GUILayout.Width(54f), GUILayout.Height(22f)))
                     JoinBookmark(entry);

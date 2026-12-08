@@ -153,24 +153,106 @@ namespace SailwindCoop.WorldServer
 
         private void SaveConfigSafe()
         {
-            try { Config.Save(Config.ResolveSavePath(_worldDir)); } catch { }
+            try
+            {
+                string savePath = Config.ResolveSavePath(_worldDir);
+                if (string.IsNullOrWhiteSpace(Config.ConfigFilePath) && !File.Exists(savePath))
+                    return;
+
+                if (File.Exists(savePath))
+                {
+                    ServerConfig onDisk = ServerConfig.FromJson(File.ReadAllText(savePath, Encoding.UTF8));
+                    onDisk.WorldId = Config.WorldId;
+                    onDisk.AdminIds = new List<string>(Config.AdminIds ?? new List<string>());
+                    onDisk.WhitelistIds = new List<string>(Config.WhitelistIds ?? new List<string>());
+                    onDisk.BlacklistIds = new List<string>(Config.BlacklistIds ?? new List<string>());
+                    onDisk.Save(savePath);
+                }
+                else
+                {
+                    Config.Save(savePath);
+                }
+            }
+            catch (Exception ex)
+            {
+                EmitLog("Failed to save server.config.json: " + SanitizeForLog(ex.Message, 120));
+            }
         }
 
-        private bool TryResolveOnlinePlayerId(string token, out string resolvedId, out WorldClientSession matchedSession)
+        private bool TryResolveTargetIdentifier(string token, out string resolvedId, out string error)
         {
-            matchedSession = null;
-            resolvedId = token != null ? token.Trim() : "";
-            if (resolvedId.Length == 0) return false;
-            if (uint.TryParse(resolvedId, out uint nid) &&
-                resolvedId.Length <= 10 &&
-                _sessionsByNetId.TryGetValue(nid, out WorldClientSession sess) &&
-                sess.PlayerId != Guid.Empty)
+            resolvedId = "";
+            error = "";
+            string trimmed = token != null ? token.Trim() : "";
+            if (trimmed.Length == 0)
             {
-                matchedSession = sess;
-                resolvedId = sess.PlayerId.ToString("N");
+                error = "Missing identifier.";
+                return false;
+            }
+
+            if (uint.TryParse(trimmed, out uint nid) && trimmed.Length <= 10)
+            {
+                if (_sessionsByNetId.TryGetValue(nid, out WorldClientSession sess) && sess.PlayerId != Guid.Empty)
+                {
+                    resolvedId = sess.PlayerId.ToString("N");
+                    return true;
+                }
+                error = "No online player with NetId " + nid + ".";
+                return false;
+            }
+
+            if (IdentityStore.TryNormalizePersistentIdentifier(trimmed, out string normalized))
+            {
+                resolvedId = normalized;
                 return true;
             }
-            return true;
+
+            var nameMatches = new List<WorldClientSession>();
+            foreach (var sess in _sessionsByNetId.Values)
+            {
+                if (sess.PlayerId != Guid.Empty && string.Equals(sess.PlayerName, trimmed, StringComparison.OrdinalIgnoreCase))
+                    nameMatches.Add(sess);
+            }
+            if (nameMatches.Count == 1)
+            {
+                resolvedId = nameMatches[0].PlayerId.ToString("N");
+                return true;
+            }
+            if (nameMatches.Count > 1)
+            {
+                error = "Multiple online players match \"" + SanitizeForLog(trimmed) + "\"; specify NetId or PlayerId.";
+                return false;
+            }
+
+            error = "Unknown identifier \"" + SanitizeForLog(trimmed) + "\". Use an online NetId, PlayerId GUID, or 64-char public key.";
+            return false;
+        }
+
+        internal static bool HasExistingCheckpointArtifacts(string worldDir)
+        {
+            if (File.Exists(Path.Combine(worldDir, "current.manifest")) ||
+                File.Exists(Path.Combine(worldDir, "current.manifest.bak")) ||
+                File.Exists(Path.Combine(worldDir, "previous.manifest")) ||
+                File.Exists(Path.Combine(worldDir, "previous.manifest.bak")))
+                return true;
+            string gensDir = Path.Combine(worldDir, "generations");
+            try
+            {
+                if (Directory.Exists(gensDir) &&
+                    (Directory.GetDirectories(gensDir).Length > 0 || Directory.GetFiles(gensDir).Length > 0))
+                    return true;
+            }
+            catch { }
+
+            string opsDir = Path.Combine(worldDir, "operations");
+            try
+            {
+                if (Directory.Exists(opsDir) && Directory.GetFiles(opsDir, "*.journal").Length > 0)
+                    return true;
+            }
+            catch { }
+
+            return false;
         }
 
         public WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig = null)
@@ -183,9 +265,7 @@ namespace SailwindCoop.WorldServer
             {
                 Config.WorldId = Guid.NewGuid().ToString("N");
                 if (!string.IsNullOrWhiteSpace(Config.ConfigFilePath))
-                {
-                    try { Config.Save(Config.ConfigFilePath); } catch { }
-                }
+                    SaveConfigSafe();
             }
             try
             {
@@ -221,33 +301,49 @@ namespace SailwindCoop.WorldServer
                     if (!string.IsNullOrEmpty(Database.WorldId) && Database.WorldId != Config.WorldId)
                     {
                         Config.WorldId = Database.WorldId;
-                        if (!string.IsNullOrWhiteSpace(Config.ConfigFilePath))
-                        {
-                            try { Config.Save(Config.ConfigFilePath); } catch { }
-                        }
+                        SaveConfigSafe();
                     }
                 }
                 else
                 {
-                    string droppedSave = VanillaSaveImporter.FindDroppedSaveFile(_worldDir, Config.ImportSavePath, Config.SecondarySaveSearchDir);
+                    if (HasExistingCheckpointArtifacts(_worldDir))
+                    {
+                        throw new InvalidDataException("Existing world checkpoints in '" + _worldDir + "' are corrupted or unreadable; refusing to overwrite with a blank world.");
+                    }
+
+                    string droppedSave;
+                    string explicitSave = !string.IsNullOrWhiteSpace(Config.ImportSavePath) ? Config.ImportSavePath : Config.ImportSave;
+                    if (!string.IsNullOrWhiteSpace(explicitSave))
+                    {
+                        string candidate = explicitSave.Trim();
+                        if (!Path.IsPathRooted(candidate))
+                        {
+                            string baseDir = !string.IsNullOrWhiteSpace(Config.ConfigFilePath)
+                                ? (Path.GetDirectoryName(Config.ConfigFilePath) ?? _worldDir)
+                                : (!string.IsNullOrWhiteSpace(Config.SecondarySaveSearchDir) ? Config.SecondarySaveSearchDir : _worldDir);
+                            candidate = Path.Combine(baseDir, candidate);
+                        }
+                        string resolvedExplicit = Path.GetFullPath(candidate);
+                        if (!File.Exists(resolvedExplicit))
+                            throw new InvalidDataException("Explicit import save file not found: '" + resolvedExplicit + "'.");
+                        if (!VanillaSaveImporter.LooksLikeNrbfSaveFile(resolvedExplicit))
+                            throw new InvalidDataException("Explicit import save file is not a valid Sailwind save: '" + resolvedExplicit + "'.");
+                        droppedSave = resolvedExplicit;
+                    }
+                    else
+                    {
+                        droppedSave = VanillaSaveImporter.FindDroppedSaveFile(_worldDir, null, Config.SecondarySaveSearchDir);
+                    }
                     if (droppedSave != null)
                     {
                         byte[] rawSaveBytes = File.ReadAllBytes(droppedSave);
-                        if (VanillaSaveImporter.TryImportToDatabase(rawSaveBytes, Config.WorldId, out WorldDatabase importedDb, out _, out string importErr))
-                        {
-                            importedDb.PersistSpawnSidecar();
-                            Checkpoints.EnsureTemplate(rawSaveBytes, overwrite: true);
-                            Database = importedDb;
-                            WorldBootstrapOrigin = "imported:" + Path.GetFileName(droppedSave);
-                        }
-                        else
-                        {
-                            Checkpoints.EnsureTemplate();
-                            Database = Config.UseRealStarterWorld
-                                ? WorldDatabase.CreateStarterWorld(Config.WorldId, Config.StartRegion)
-                                : WorldDatabase.CreateDefault(Config.WorldId);
-                            WorldBootstrapOrigin = "new-world(import-failed:" + importErr + ")";
-                        }
+                        if (!VanillaSaveImporter.TryImportToDatabase(rawSaveBytes, Config.WorldId, out WorldDatabase importedDb, out _, out string importErr))
+                            throw new InvalidDataException("Failed to import save '" + droppedSave + "': " + importErr);
+
+                        importedDb.PersistSpawnSidecar();
+                        Checkpoints.EnsureTemplate(rawSaveBytes, overwrite: true);
+                        Database = importedDb;
+                        WorldBootstrapOrigin = "imported:" + Path.GetFileName(droppedSave);
                     }
                     else
                     {
@@ -260,10 +356,7 @@ namespace SailwindCoop.WorldServer
                     if (Config.WorldId != Database.WorldId)
                     {
                         Config.WorldId = Database.WorldId;
-                        if (!string.IsNullOrWhiteSpace(Config.ConfigFilePath))
-                        {
-                            try { Config.Save(Config.ConfigFilePath); } catch { }
-                        }
+                        SaveConfigSafe();
                     }
                 }
 
@@ -1557,7 +1650,8 @@ namespace SailwindCoop.WorldServer
 
             bool isInProc = !string.IsNullOrEmpty(session.Endpoint) &&
                             session.Endpoint.StartsWith("inproc:", StringComparison.OrdinalIgnoreCase);
-            bool authorized = isInProc || Identity.IsAdmin(session.PlayerId, session.IdentityPubKeyHex, token);
+            bool isIdentityAdmin = isInProc || Identity.IsAdmin(session.PlayerId, session.IdentityPubKeyHex, "");
+            bool authorized = isIdentityAdmin || Identity.IsAdmin(session.PlayerId, session.IdentityPubKeyHex, token);
             if (!authorized)
             {
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new WorldAdminEnvelopeMsg
@@ -1575,6 +1669,23 @@ namespace SailwindCoop.WorldServer
             string replyText;
             switch ((WorldAdminSubType)msg.SubType)
             {
+                case WorldAdminSubType.None:
+                {
+                    string normalizedCmd = arg != null ? arg.TrimStart() : "";
+                    if (!isIdentityAdmin &&
+                        (normalizedCmd.StartsWith("op ", StringComparison.OrdinalIgnoreCase) ||
+                         normalizedCmd.StartsWith("deop ", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(normalizedCmd, "op", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(normalizedCmd, "deop", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        replyText = "Denied: only operators in AdminIds or console can run op/deop.";
+                    }
+                    else
+                    {
+                        replyText = ExecuteAdminCommand(arg);
+                    }
+                    break;
+                }
                 case WorldAdminSubType.StatusQuery:
                     replyText = ExecuteAdminCommand("status");
                     break;
@@ -1592,9 +1703,21 @@ namespace SailwindCoop.WorldServer
                     break;
                 case WorldAdminSubType.ImportOwner:
                 {
+                    if (!isIdentityAdmin)
+                    {
+                        replyText = "Denied: only operators in AdminIds or console can register owner identity.";
+                        break;
+                    }
                     string pid = session.PlayerId != Guid.Empty ? session.PlayerId.ToString("N") : "";
                     if (!string.IsNullOrEmpty(pid))
+                    {
                         Identity.GrantAdmin(pid);
+                        if (!IdentityStore.ContainsMatchingIdentifier(Config.AdminIds, pid))
+                        {
+                            Config.AdminIds.Add(pid);
+                            SaveConfigSafe();
+                        }
+                    }
                     replyText = !string.IsNullOrEmpty(pid)
                         ? "Owner identity registered: " + pid
                         : "Owner identity unavailable.";
@@ -1604,7 +1727,7 @@ namespace SailwindCoop.WorldServer
                     replyText = ExecuteAdminCommand("pause " + arg);
                     break;
                 default:
-                    replyText = ExecuteAdminCommand(arg);
+                    replyText = "Unsupported admin envelope subtype: " + msg.SubType;
                     break;
             }
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new WorldAdminEnvelopeMsg
@@ -1670,9 +1793,18 @@ namespace SailwindCoop.WorldServer
 
                 case "pause":
                 {
-                    bool nextPaused = string.Equals(arg, "on", StringComparison.OrdinalIgnoreCase) ||
-                                      string.Equals(arg, "true", StringComparison.OrdinalIgnoreCase) ||
-                                      (string.IsNullOrEmpty(arg) && !_paused);
+                    bool nextPaused;
+                    if (string.IsNullOrEmpty(arg))
+                        nextPaused = !_paused;
+                    else if (string.Equals(arg, "on", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(arg, "true", StringComparison.OrdinalIgnoreCase))
+                        nextPaused = true;
+                    else if (string.Equals(arg, "off", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(arg, "false", StringComparison.OrdinalIgnoreCase))
+                        nextPaused = false;
+                    else
+                        return "Usage: pause [on|off]";
+
                     if (nextPaused != _paused)
                     {
                         _paused = nextPaused;
@@ -1717,8 +1849,8 @@ namespace SailwindCoop.WorldServer
 
                 case "ban":
                 {
-                    if (!TryResolveOnlinePlayerId(arg, out string banId, out _))
-                        return "Usage: ban <netId|playerId|pubKeyHex>";
+                    if (!TryResolveTargetIdentifier(arg, out string banId, out string err))
+                        return string.IsNullOrWhiteSpace(arg) ? "Usage: ban <netId|playerId|pubKeyHex>" : err;
                     Identity.Ban(banId);
                     if (!IdentityStore.ContainsMatchingIdentifier(Config.BlacklistIds, banId))
                     {
@@ -1744,12 +1876,16 @@ namespace SailwindCoop.WorldServer
                 {
                     if (string.IsNullOrWhiteSpace(arg))
                         return "Usage: unban <playerId|pubKeyHex>";
-                    bool memRemoved = Identity.Unban(arg);
-                    int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.BlacklistIds, arg);
+                    string lookup = arg.Trim();
+                    if (!IdentityStore.TryNormalizePersistentIdentifier(lookup, out string norm) &&
+                        !TryResolveTargetIdentifier(lookup, out norm, out string err))
+                        return err;
+                    bool memRemoved = Identity.Unban(norm);
+                    int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.BlacklistIds, norm);
                     if (cfgRemoved > 0) SaveConfigSafe();
                     return (memRemoved || cfgRemoved > 0)
-                        ? ("Unbanned identifier " + arg.Trim())
-                        : ("Identifier not found in ban list: " + arg.Trim());
+                        ? ("Unbanned identifier " + norm)
+                        : ("Identifier not found in ban list: " + norm);
                 }
 
                 case "bans":
@@ -1760,8 +1896,8 @@ namespace SailwindCoop.WorldServer
 
                 case "op":
                 {
-                    if (!TryResolveOnlinePlayerId(arg, out string opId, out _))
-                        return "Usage: op <netId|playerId|pubKeyHex>";
+                    if (!TryResolveTargetIdentifier(arg, out string opId, out string err))
+                        return string.IsNullOrWhiteSpace(arg) ? "Usage: op <netId|playerId|pubKeyHex>" : err;
                     Identity.GrantAdmin(opId);
                     if (!IdentityStore.ContainsMatchingIdentifier(Config.AdminIds, opId))
                     {
@@ -1774,13 +1910,15 @@ namespace SailwindCoop.WorldServer
                 case "deop":
                 {
                     if (string.IsNullOrWhiteSpace(arg))
-                        return "Usage: deop <playerId|pubKeyHex>";
-                    bool memRemoved = Identity.RevokeAdmin(arg);
-                    int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.AdminIds, arg);
+                        return "Usage: deop <netId|playerId|pubKeyHex>";
+                    if (!TryResolveTargetIdentifier(arg, out string deopId, out string err))
+                        return err;
+                    bool memRemoved = Identity.RevokeAdmin(deopId);
+                    int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.AdminIds, deopId);
                     if (cfgRemoved > 0) SaveConfigSafe();
                     return (memRemoved || cfgRemoved > 0)
-                        ? ("Revoked admin from " + arg.Trim())
-                        : ("Admin not found: " + arg.Trim());
+                        ? ("Revoked admin from " + deopId)
+                        : ("Admin not found: " + deopId);
                 }
 
                 case "ops":
@@ -1804,33 +1942,41 @@ namespace SailwindCoop.WorldServer
                     }
                     if (action == "add")
                     {
-                        if (!TryResolveOnlinePlayerId(target, out string wlId, out _))
-                            return "Usage: whitelist add <netId|playerId|pubKeyHex>";
+                        if (!TryResolveTargetIdentifier(target, out string wlId, out string err))
+                            return string.IsNullOrWhiteSpace(target) ? "Usage: whitelist add <netId|playerId|pubKeyHex>" : err;
                         Identity.AddWhitelist(wlId);
                         if (!IdentityStore.ContainsMatchingIdentifier(Config.WhitelistIds, wlId))
                         {
                             Config.WhitelistIds.Add(wlId);
                             SaveConfigSafe();
                         }
+                        DisconnectNonWhitelistedPeers();
                         return "Added to whitelist: " + wlId;
                     }
                     if (action == "remove")
                     {
                         if (string.IsNullOrWhiteSpace(target))
-                            return "Usage: whitelist remove <playerId|pubKeyHex>";
-                        bool memRemoved = Identity.RemoveWhitelist(target);
-                        int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.WhitelistIds, target);
+                            return "Usage: whitelist remove <netId|playerId|pubKeyHex>";
+                        if (!TryResolveTargetIdentifier(target, out string wlRemoveId, out string err))
+                            return err;
+                        bool memRemoved = Identity.RemoveWhitelist(wlRemoveId);
+                        int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.WhitelistIds, wlRemoveId);
                         if (cfgRemoved > 0) SaveConfigSafe();
+                        DisconnectNonWhitelistedPeers();
                         return (memRemoved || cfgRemoved > 0)
-                            ? ("Removed from whitelist: " + target)
-                            : ("Not in whitelist: " + target);
+                            ? ("Removed from whitelist: " + wlRemoveId)
+                            : ("Not in whitelist: " + wlRemoveId);
                     }
-                    return "Usage: whitelist [list|add <netId|playerId>|remove <playerId>]";
+                    return "Usage: whitelist [list|add <netId|playerId>|remove <netId|playerId>]";
                 }
 
                 case "drain":
                     _draining = true;
                     return "Draining server; new joins disabled.";
+
+                case "stop":
+                    _draining = true;
+                    return "Draining server; new joins disabled (use server console 'stop' or SIGTERM to exit process).";
 
                 default:
                     return "Unknown command: " + cmd + " (type 'help' for commands)";
@@ -1849,7 +1995,8 @@ namespace SailwindCoop.WorldServer
             {
                 Database.ServerTick++;
                 // Sailwind SaveContainer.time / Sun.sun.globalTime is measured in hours [0..24), 24 min real-time per day.
-                Database.TimeOfDay += 24f / (Math.Max(1, Config.TicksPerSecond) * 1440f);
+                int tps = Math.Max(1, Math.Min(60, Config.TicksPerSecond));
+                Database.TimeOfDay += 24f / (tps * 1440f);
                 while (Database.TimeOfDay >= 24f)
                 {
                     Database.TimeOfDay -= 24f;
@@ -2548,9 +2695,30 @@ namespace SailwindCoop.WorldServer
             return 0u;
         }
 
+        private void DisconnectNonWhitelistedPeers()
+        {
+            var toKick = new List<uint>();
+            foreach (var sess in _sessionsById.Values)
+            {
+                if (sess.Stage == PeerJoinStage.Connected || sess.PlayerId == Guid.Empty)
+                    continue;
+                if (!Identity.IsAdmin(sess.PlayerId, sess.IdentityPubKeyHex) &&
+                    !Identity.IsWhitelisted(sess.PlayerId, sess.IdentityPubKeyHex))
+                {
+                    toKick.Add(sess.SessionId);
+                }
+            }
+            for (int i = 0; i < toKick.Count; i++)
+            {
+                _transport.DisconnectPeer(toKick[i], RejectReason.SessionLocked, "Player is not on the server allowlist.");
+                OnPeerDisconnected(toKick[i], "admin-whitelist");
+            }
+        }
+
         public void DrainAndSave()
         {
             _draining = true;
+            long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var ids = new List<uint>(_sessionsById.Keys);
             for (int i = 0; i < ids.Count; i++)
                 _transport.DisconnectPeer(ids[i], RejectReason.None, "Server draining");
@@ -2558,7 +2726,16 @@ namespace SailwindCoop.WorldServer
             foreach (var s in _sessionsById.Values)
             {
                 if (s.PlayerId != Guid.Empty)
+                {
                     Database.ReleaseDisconnectedPlayerHands(s.PlayerId);
+                    Dice.HandlePlayerDisconnected(s.PlayerId, nowUtcMs, out _);
+                    if (Database.Players.TryGetValue(s.PlayerId, out PlayerRecord pr))
+                    {
+                        pr.IsOnline = false;
+                        pr.CurrentNetId = 0;
+                        pr.CurrentBubbleId = 0;
+                    }
+                }
             }
             _sessionsById.Clear();
             _sessionsByNetId.Clear();

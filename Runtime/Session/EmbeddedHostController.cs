@@ -93,6 +93,9 @@ namespace SailwindCoop.Runtime
                 if (hasSave)
                     SourceSavePath = savePath;
 
+                ClientIdentity ownerIdentity = LoadOrCreateOwnerIdentity();
+                _ownerPlayerId = ownerIdentity.PlayerId;
+
                 bool hasCheckpoint = HasValidWorldCheckpoint(targetWorldDir);
                 bool shouldReexport = hasSave && (!hasCheckpoint || forceExportFromSave);
 
@@ -118,11 +121,8 @@ namespace SailwindCoop.Runtime
                         }
                     }
                     byte[] saveBytes = File.ReadAllBytes(savePath);
-                    WorldPackExporter.ExportSaveToWorldDirectory(saveBytes, targetWorldDir, worldName);
+                    WorldPackExporter.ExportSaveToWorldDirectory(saveBytes, targetWorldDir, worldName, ownerIdentity.PlayerId);
                 }
-
-                ClientIdentity ownerIdentity = LoadOrCreateOwnerIdentity();
-                _ownerPlayerId = ownerIdentity.PlayerId;
 
                 ServerConfig cfg = PrepareServerConfig(targetWorldDir, port, enableSteam, worldName, overrideConfig, ownerIdentity);
                 AdminToken = cfg.AdminToken ?? "";

@@ -20,7 +20,7 @@ namespace SailwindCoop.WorldServer
         public int SchemaVersion = CurrentSchemaVersion;
         public long ServerTick;
         public int GameDay = 1;
-        public float TimeOfDay = 0.35f;
+        public float TimeOfDay = 10.0f;
         public ulong LastOperationId;
         public uint DomainRevision = 1;
         public uint NextItemId = 1000u;
@@ -131,8 +131,6 @@ namespace SailwindCoop.WorldServer
 
         public void PersistSpawnSidecar()
         {
-            if (DefaultSpawnPos == Vector3.zero && StartRegion == 0 && !IsNewWorld)
-                return;
             using (var ms = new MemoryStream(36))
             using (var bw = new BinaryWriter(ms))
             {
@@ -360,7 +358,14 @@ namespace SailwindCoop.WorldServer
 
         public byte[] BuildJoinBootstrapRaw(Guid playerId, long baselineTick, bool fullWorldExport = false)
         {
-            PlayerRecord player = Players.TryGetValue(playerId, out var pr) ? pr : new PlayerRecord { PlayerId = playerId };
+            PlayerRecord player = Players.TryGetValue(playerId, out var pr)
+                ? pr
+                : new PlayerRecord
+                {
+                    PlayerId = playerId,
+                    SupportPos = fullWorldExport ? DefaultSpawnPos : Vector3.zero,
+                    SupportRot = fullWorldExport ? DefaultSpawnRot : Quaternion.identity,
+                };
             Vector3 spawnPos = player.SupportPos;
             if (player.SupportKind == SupportAnchorKind.Vessel && Vessels.TryGetValue(player.SupportVesselId, out var sv))
                 spawnPos = sv.RealPos;
@@ -379,12 +384,31 @@ namespace SailwindCoop.WorldServer
                 if (item.Placement == ItemPlacementKind.PlayerHand)
                 {
                     if (playerId != Guid.Empty && item.HolderPlayerId == playerId)
+                    {
                         localItems.Add(item);
+                    }
+                    else if (fullWorldExport)
+                    {
+                        bool onLastVessel = item.LastConfirmedKind == SupportAnchorKind.Vessel &&
+                                            item.LastConfirmedVesselId != Guid.Empty &&
+                                            Vessels.ContainsKey(item.LastConfirmedVesselId);
+                        ItemRecord restored = item.Clone();
+                        restored.Placement = onLastVessel ? ItemPlacementKind.VesselDeck : ItemPlacementKind.WorldShore;
+                        restored.VesselId = onLastVessel ? item.LastConfirmedVesselId : Guid.Empty;
+                        restored.ParentItemId = 0u;
+                        restored.HolderPlayerId = Guid.Empty;
+                        restored.SlotKey = 0;
+                        restored.SceneKey = item.LastConfirmedSceneKey ?? "";
+                        restored.LocalPos = item.LastConfirmedPos;
+                        restored.LocalRot = item.LastConfirmedRot;
+                        localItems.Add(restored);
+                    }
                     continue;
                 }
                 if (item.Placement == ItemPlacementKind.PlayerBelt)
                 {
-                    if (playerId != Guid.Empty && item.HolderPlayerId == playerId)
+                    if ((playerId != Guid.Empty && item.HolderPlayerId == playerId) ||
+                        (fullWorldExport && item.HolderPlayerId == Guid.Empty))
                         localItems.Add(item);
                     continue;
                 }
@@ -417,7 +441,7 @@ namespace SailwindCoop.WorldServer
                 if (cur.Placement == ItemPlacementKind.PlayerHand || cur.Placement == ItemPlacementKind.PlayerBelt)
                     return cur.HolderPlayerId == playerId;
                 if (cur.Placement == ItemPlacementKind.VesselDeck)
-                    return Vessels.TryGetValue(cur.VesselId, out var iv) && (iv.RealPos - spawnPos).sqrMagnitude <= 3000f * 3000f;
+                    return cur.VesselId != Guid.Empty && Vessels.ContainsKey(cur.VesselId);
                 if ((cur.Placement == ItemPlacementKind.Container || cur.Placement == ItemPlacementKind.Fixture) && cur.ParentItemId != 0)
                 {
                     if (Items.TryGetValue(cur.ParentItemId, out ItemRecord parent))
@@ -425,12 +449,16 @@ namespace SailwindCoop.WorldServer
                         cur = parent;
                         continue;
                     }
-                    if (cur.VesselId != Guid.Empty && Vessels.TryGetValue(cur.VesselId, out var cv))
-                        return (cv.RealPos - spawnPos).sqrMagnitude <= 3000f * 3000f;
+                    if (cur.VesselId != Guid.Empty && Vessels.ContainsKey(cur.VesselId))
+                        return true;
                     return false;
                 }
-                if (cur.VesselId != Guid.Empty && Vessels.TryGetValue(cur.VesselId, out var ov))
-                    return (ov.RealPos - spawnPos).sqrMagnitude <= 3000f * 3000f;
+                if (cur.VesselId != Guid.Empty && Vessels.ContainsKey(cur.VesselId))
+                    return true;
+                if (!string.IsNullOrEmpty(cur.SceneKey) &&
+                    (cur.SceneKey.IndexOf("parent:", StringComparison.Ordinal) >= 0 ||
+                     cur.SceneKey.IndexOf("inv:", StringComparison.Ordinal) >= 0))
+                    return true;
                 return (cur.LocalPos - spawnPos).sqrMagnitude <= 3000f * 3000f;
             }
             return false;
@@ -446,6 +474,7 @@ namespace SailwindCoop.WorldServer
 
         public byte[] SerializeWorldState()
         {
+            PersistSpawnSidecar();
             using (var ms = new MemoryStream(8192))
             using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
             {
@@ -532,6 +561,7 @@ namespace SailwindCoop.WorldServer
                     byte[] blob = ReadCheckedBytes(br, 16 * 1024 * 1024);
                     Sidecars[key] = blob;
                 }
+                RestoreSpawnSidecar();
             }
         }
 

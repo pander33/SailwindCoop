@@ -443,11 +443,77 @@ namespace SailwindCoop.WorldServer
 
         public IdentityStore(ServerConfig config)
         {
-            _whitelist = new HashSet<string>(config?.WhitelistIds ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
-            _blacklist = new HashSet<string>(config?.BlacklistIds ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
-            _admins = new HashSet<string>(config?.AdminIds ?? new List<string>(), StringComparer.OrdinalIgnoreCase);
+            _whitelist = BuildNormalizedSet(config?.WhitelistIds);
+            _blacklist = BuildNormalizedSet(config?.BlacklistIds);
+            _admins = BuildNormalizedSet(config?.AdminIds);
             _passcode = config?.Passcode ?? "";
             _adminToken = config?.AdminToken ?? "";
+        }
+
+        private static HashSet<string> BuildNormalizedSet(List<string> rawList)
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (rawList == null) return set;
+            for (int i = 0; i < rawList.Count; i++)
+            {
+                string item = rawList[i];
+                if (string.IsNullOrWhiteSpace(item)) continue;
+                if (TryNormalizePersistentIdentifier(item, out string normalized))
+                    set.Add(normalized);
+                else
+                    set.Add(item.Trim());
+            }
+            return set;
+        }
+
+        public static bool TryNormalizePersistentIdentifier(string raw, out string normalized)
+        {
+            normalized = "";
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            string s = raw.Trim();
+            if (Guid.TryParse(s, out Guid g))
+            {
+                if (g == Guid.Empty) return false;
+                normalized = g.ToString("N");
+                return true;
+            }
+            if (s.Length == 64 && IsHexString(s))
+            {
+                normalized = s.ToLowerInvariant();
+                return true;
+            }
+            return false;
+        }
+
+        private static bool IsHexString(string s)
+        {
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!ok) return false;
+            }
+            return true;
+        }
+
+        private static bool TryDerivePlayerIdFromHexKey(string hex64, out Guid playerId)
+        {
+            playerId = Guid.Empty;
+            if (string.IsNullOrWhiteSpace(hex64)) return false;
+            string s = hex64.Trim();
+            if (s.Length != 64 || !IsHexString(s)) return false;
+            try
+            {
+                byte[] pub = new byte[32];
+                for (int i = 0; i < 32; i++)
+                    pub[i] = Convert.ToByte(s.Substring(i * 2, 2), 16);
+                playerId = IdentityCrypto.DerivePlayerId(pub);
+                return playerId != Guid.Empty;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         public static bool MatchesIdentifier(string entry, string target)
@@ -458,7 +524,13 @@ namespace SailwindCoop.WorldServer
             string b = target.Trim();
             if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
                 return true;
-            return Guid.TryParse(a, out Guid ga) && Guid.TryParse(b, out Guid gb) && ga == gb;
+            if (Guid.TryParse(a, out Guid ga) && Guid.TryParse(b, out Guid gb) && ga != Guid.Empty && ga == gb)
+                return true;
+            if (Guid.TryParse(b, out Guid gt) && gt != Guid.Empty && TryDerivePlayerIdFromHexKey(a, out Guid da) && da == gt)
+                return true;
+            if (Guid.TryParse(a, out Guid gte) && gte != Guid.Empty && TryDerivePlayerIdFromHexKey(b, out Guid db) && db == gte)
+                return true;
+            return false;
         }
 
         public static bool ContainsMatchingIdentifier(List<string> list, string target)
@@ -489,7 +561,9 @@ namespace SailwindCoop.WorldServer
 
         public void GrantAdmin(string playerOrPubKey)
         {
-            if (!string.IsNullOrWhiteSpace(playerOrPubKey))
+            if (TryNormalizePersistentIdentifier(playerOrPubKey, out string normalized))
+                _admins.Add(normalized);
+            else if (!string.IsNullOrWhiteSpace(playerOrPubKey))
                 _admins.Add(playerOrPubKey.Trim());
         }
 
@@ -500,7 +574,9 @@ namespace SailwindCoop.WorldServer
 
         public void AddWhitelist(string playerOrPubKey)
         {
-            if (!string.IsNullOrWhiteSpace(playerOrPubKey))
+            if (TryNormalizePersistentIdentifier(playerOrPubKey, out string normalized))
+                _whitelist.Add(normalized);
+            else if (!string.IsNullOrWhiteSpace(playerOrPubKey))
                 _whitelist.Add(playerOrPubKey.Trim());
         }
 
@@ -525,13 +601,35 @@ namespace SailwindCoop.WorldServer
 
         public bool IsAdmin(Guid playerId, string pubKeyHex = "", string suppliedToken = "")
         {
-            if (playerId != Guid.Empty &&
-                (_admins.Contains(playerId.ToString("N")) || _admins.Contains(playerId.ToString("D"))))
-                return true;
-            if (!string.IsNullOrEmpty(pubKeyHex) && _admins.Contains(pubKeyHex))
+            if (MatchesSet(_admins, playerId, pubKeyHex))
                 return true;
             if (!string.IsNullOrEmpty(_adminToken) && !string.IsNullOrEmpty(suppliedToken))
                 return FixedTimeEqualsUtf8(_adminToken, suppliedToken);
+            return false;
+        }
+
+        public bool IsWhitelisted(Guid playerId, string pubKeyHex = "")
+        {
+            if (_whitelist.Count == 0) return true;
+            return MatchesSet(_whitelist, playerId, pubKeyHex);
+        }
+
+        private static bool MatchesSet(HashSet<string> set, Guid playerId, string pubKeyHex)
+        {
+            if (set.Count == 0) return false;
+            if (playerId != Guid.Empty &&
+                (set.Contains(playerId.ToString("N")) || set.Contains(playerId.ToString("D"))))
+                return true;
+            if (!string.IsNullOrEmpty(pubKeyHex) && set.Contains(pubKeyHex))
+                return true;
+            if (playerId != Guid.Empty)
+            {
+                foreach (string entry in set)
+                {
+                    if (entry.Length == 64 && TryDerivePlayerIdFromHexKey(entry, out Guid derived) && derived == playerId)
+                        return true;
+                }
+            }
             return false;
         }
 
@@ -547,7 +645,9 @@ namespace SailwindCoop.WorldServer
 
         public void Ban(string playerOrSteamId)
         {
-            if (!string.IsNullOrWhiteSpace(playerOrSteamId))
+            if (TryNormalizePersistentIdentifier(playerOrSteamId, out string normalized))
+                _blacklist.Add(normalized);
+            else if (!string.IsNullOrWhiteSpace(playerOrSteamId))
                 _blacklist.Add(playerOrSteamId.Trim());
         }
 
@@ -558,11 +658,9 @@ namespace SailwindCoop.WorldServer
 
         public bool IsBanned(Guid playerId, string pubKeyHex = "")
         {
-            if (_blacklist.Contains(playerId.ToString("N")) || _blacklist.Contains(playerId.ToString("D")))
+            if (MatchesSet(_blacklist, playerId, pubKeyHex))
                 return true;
-            if (!string.IsNullOrEmpty(pubKeyHex) && _blacklist.Contains(pubKeyHex))
-                return true;
-            if (_steamBindings.TryGetValue(playerId, out string steamId) && _blacklist.Contains(steamId))
+            if (playerId != Guid.Empty && _steamBindings.TryGetValue(playerId, out string steamId) && _blacklist.Contains(steamId))
                 return true;
             return false;
         }
@@ -658,10 +756,7 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
 
-            if (_whitelist.Count > 0 &&
-                !_whitelist.Contains(playerId.ToString("N")) &&
-                !_whitelist.Contains(playerId.ToString("D")) &&
-                !_whitelist.Contains(pubHex))
+            if (_whitelist.Count > 0 && !IsAdmin(playerId, pubHex) && !IsWhitelisted(playerId, pubHex))
             {
                 rejectReason = RejectReason.SessionLocked;
                 detail = "Player is not on the server allowlist.";

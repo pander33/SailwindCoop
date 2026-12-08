@@ -13,7 +13,7 @@ namespace SailwindCoop.WorldServer
         public int SchemaVersion = WorldDatabase.CurrentSchemaVersion;
         public long BaselineTick;
         public int GameDay = 1;
-        public float TimeOfDay = 0.35f;
+        public float TimeOfDay = 10.0f;
         public uint DomainRevision = 1;
         public PlayerRecord Player = new PlayerRecord();
         public List<VesselRecord> Vessels = new List<VesselRecord>();
@@ -83,14 +83,14 @@ namespace SailwindCoop.WorldServer
                 PlayerRecord player = WorldDatabase.ReadPlayer(br);
 
                 int vCount = br.ReadInt32();
-                if (vCount < 0 || vCount > MaxVessels)
+                if (vCount < 0 || vCount > MaxVessels || vCount > ms.Length - ms.Position)
                     throw new InvalidDataException("Invalid vessel count in JoinBootstrap: " + vCount);
                 var vessels = new List<VesselRecord>(vCount);
                 for (int i = 0; i < vCount; i++)
                     vessels.Add(WorldDatabase.ReadVessel(br));
 
                 int iCount = br.ReadInt32();
-                if (iCount < 0 || iCount > MaxItems)
+                if (iCount < 0 || iCount > MaxItems || iCount > ms.Length - ms.Position)
                     throw new InvalidDataException("Invalid item count in JoinBootstrap: " + iCount);
                 var items = new List<ItemRecord>(iCount);
                 for (int i = 0; i < iCount; i++)

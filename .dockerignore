@@ -1,0 +1,17 @@
+.git/
+.vs/
+.idea/
+[Bb]in/
+[Oo]bj/
+dist/
+publish/
+build/
+BepInEx/
+plugins/
+Server/world/
+Server/logs/
+Server/server.config.json
+Server/server.config.json.bak
+*.save
+*.log
+*.pdb

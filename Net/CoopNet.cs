@@ -56,7 +56,7 @@ namespace SailwindCoop.Net
     public sealed partial class CoopNet
     {
         // Connection key gates wrong builds out at the LiteNetLib layer too.
-        private static string ConnKey => "SailwindCoop:" + Protocol.Version;
+        private static string ConnKey => Protocol.P2PConnectionKeyPrefix + Protocol.Version;
 
         private readonly Action<string> _log;
         private readonly EventBasedNetListener _listener = new EventBasedNetListener();

@@ -18,6 +18,8 @@ namespace SailwindCoop.WorldServer
         public float ExtraValue1;
         public float ExtraValue2;
         public bool HasCustomization;
+        public int[] PartLayout = Array.Empty<int>();
+        public int[] HullColors = Array.Empty<int>();
     }
 
     public sealed class ParsedSavePrefab
@@ -31,6 +33,7 @@ namespace SailwindCoop.WorldServer
         public bool IsNailed;
         public float ItemHealth;
         public float ItemAmount;
+        public float[] ExtraValues = new float[5];
         public int ItemMissionIndex = -1;
         public int ItemParentObject;
         public int DaysInStorage;
@@ -40,7 +43,7 @@ namespace SailwindCoop.WorldServer
     public sealed class ParsedVanillaSave
     {
         public int GameDay = 1;
-        public float TimeOfDay = 0.35f;
+        public float TimeOfDay = 10.0f;
         public int GameVersion = 1;
         public int LastVisitedPort = -1;
         public int CurrentCurrency;
@@ -50,8 +53,8 @@ namespace SailwindCoop.WorldServer
         public float Food = 100f;
         public float Water = 100f;
         public float Sleep = 100f;
-        public float Vitamins = 1f;
-        public float Protein = 1f;
+        public float Vitamins = 100f;
+        public float Protein = 100f;
         public float Alcohol;
         public bool HasPlayerPose;
         public Vector3 PlayerPosition;
@@ -68,7 +71,7 @@ namespace SailwindCoop.WorldServer
     public static class VanillaSaveImporter
     {
         private const int MaxSaveBytes = 64 * 1024 * 1024;
-        private const int MaxRecords = 300000;
+        private const int MaxRecords = 2000000;
         private const int MaxArrayLen = 8 * 1024 * 1024;
 
         private sealed class NrbfRef
@@ -187,6 +190,7 @@ namespace SailwindCoop.WorldServer
 
             db = WorldDatabase.CreateDefault(worldId);
             db.IsNewWorld = false;
+            db.StartRegion = (parsed.CurrentCurrency >= 0 && parsed.CurrentCurrency <= 2) ? parsed.CurrentCurrency : 0;
             db.GameDay = Math.Max(1, parsed.GameDay);
             db.TimeOfDay = parsed.TimeOfDay;
             if (parsed.HasPlayerPose)
@@ -278,6 +282,8 @@ namespace SailwindCoop.WorldServer
                     WaterLevel = obj.ExtraValue,
                     HullDamage = obj.ExtraValue1,
                     Oakum = obj.ExtraValue2,
+                    PartLayout = obj.PartLayout != null ? (int[])obj.PartLayout.Clone() : Array.Empty<int>(),
+                    HullColors = obj.HullColors != null ? (int[])obj.HullColors.Clone() : Array.Empty<int>(),
                     SimState = VesselSimState.Parked,
                 };
                 db.Vessels[vessel.VesselId] = vessel;
@@ -301,9 +307,8 @@ namespace SailwindCoop.WorldServer
             {
                 ParsedSavePrefab sp = parsed.Prefabs[i];
                 if (sp == null) continue;
-                // Personal belt items (inventorySlot >= 0 && !isSold or belt range) belong to the single-player character;
-                // skip personal belt slots so every connecting player starts with their own server profile belt.
-                if (sp.InventorySlot >= 0)
+                // Personal belt slots are 0..4 (< 100); inventorySlot >= 100 identifies CargoCarrier items.
+                if (sp.InventorySlot >= 0 && sp.InventorySlot < 100)
                     continue;
 
                 uint itemId = sp.InstanceId > 0 && !db.Items.ContainsKey((uint)sp.InstanceId)
@@ -314,7 +319,14 @@ namespace SailwindCoop.WorldServer
 
                 Guid deckVesselId = Guid.Empty;
                 bool onDeck = sp.ItemParentObject > 0 && boatByScene.TryGetValue(sp.ItemParentObject, out deckVesselId);
-                ItemPlacementKind placement = onDeck ? ItemPlacementKind.VesselDeck : ItemPlacementKind.WorldShore;
+                bool inCrate = sp.CrateId > 0;
+                ItemPlacementKind placement = inCrate
+                    ? ItemPlacementKind.Container
+                    : (onDeck ? ItemPlacementKind.VesselDeck : ItemPlacementKind.WorldShore);
+
+                string sceneKey = EncodeItemMetadataKey(
+                    nonBoatParent: (!onDeck && sp.ItemParentObject > 0) ? sp.ItemParentObject : 0,
+                    nonBeltSlot: sp.InventorySlot >= 100 ? sp.InventorySlot : -1);
 
                 db.Items[itemId] = new ItemRecord
                 {
@@ -322,16 +334,36 @@ namespace SailwindCoop.WorldServer
                     PrefabIndex = sp.PrefabIndex,
                     Placement = placement,
                     VesselId = onDeck ? deckVesselId : Guid.Empty,
-                    SlotKey = 0,
+                    ParentItemId = inCrate ? (uint)sp.CrateId : 0u,
+                    SlotKey = (sp.InventorySlot >= 0 && sp.InventorySlot <= 255) ? (byte)sp.InventorySlot : (byte)0,
+                    SceneKey = sceneKey,
                     LocalPos = sp.Position,
                     LocalRot = sp.Rotation,
                     Nailed = sp.IsNailed,
                     Health = sp.ItemHealth,
                     Amount = sp.ItemAmount,
+                    ExtraValues = sp.ExtraValues != null ? (float[])sp.ExtraValues.Clone() : new float[5],
+                    LastConfirmedKind = onDeck ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore,
+                    LastConfirmedVesselId = onDeck ? deckVesselId : Guid.Empty,
+                    LastConfirmedSceneKey = sceneKey,
+                    LastConfirmedPos = sp.Position,
+                    LastConfirmedRot = sp.Rotation,
                 };
             }
 
+            db.PersistSpawnSidecar();
             return true;
+        }
+
+        internal static string EncodeItemMetadataKey(int nonBoatParent, int nonBeltSlot)
+        {
+            if (nonBoatParent <= 0 && nonBeltSlot < 100)
+                return "";
+            if (nonBoatParent > 0 && nonBeltSlot >= 100)
+                return "parent:" + nonBoatParent + ";inv:" + nonBeltSlot;
+            if (nonBoatParent > 0)
+                return "parent:" + nonBoatParent;
+            return "inv:" + nonBeltSlot;
         }
 
         public static bool TryParse(byte[] rawSaveBytes, out ParsedVanillaSave result, out string error)
@@ -359,18 +391,22 @@ namespace SailwindCoop.WorldServer
                     return false;
                 }
 
+                float rawTime = GetFloat(root, "time", 10.0f);
+                float normalizedTime = (float.IsNaN(rawTime) || float.IsInfinity(rawTime) || rawTime < 0f) ? 10.0f : (rawTime % 24f);
+                float rawVit = GetFloat(root, "vitamins", 100f);
+                float rawProt = GetFloat(root, "protein", 100f);
                 var parsed = new ParsedVanillaSave
                 {
                     GameDay = GetInt(root, "day", 1),
-                    TimeOfDay = GetFloat(root, "time", 0.35f),
+                    TimeOfDay = normalizedTime,
                     GameVersion = GetInt(root, "gameVersion", 1),
                     LastVisitedPort = GetInt(root, "lastVisitedPort", -1),
                     CurrentCurrency = GetInt(root, "currentCurrency", 0),
                     Food = GetFloat(root, "food", 100f),
                     Water = GetFloat(root, "water", 100f),
                     Sleep = GetFloat(root, "sleep", 100f),
-                    Vitamins = GetFloat(root, "vitamins", 1f),
-                    Protein = GetFloat(root, "protein", 1f),
+                    Vitamins = rawVit > 0f ? rawVit : 100f,
+                    Protein = rawProt > 0f ? rawProt : 100f,
                     Alcohol = GetFloat(root, "alcohol", 0f),
                 };
 
@@ -392,6 +428,15 @@ namespace SailwindCoop.WorldServer
                 ExtractListElements(reader, GetField(root, "savedObjects"), elem =>
                 {
                     if (!(elem is NrbfInstance inst)) return;
+                    object custObj = reader.Resolve(GetField(inst, "customization"));
+                    int[] partLayout = Array.Empty<int>();
+                    int[] hullColors = Array.Empty<int>();
+                    if (custObj is NrbfInstance custInst)
+                    {
+                        partLayout = ExtractIntList(reader, GetField(custInst, "partActiveOptions"));
+                        if (reader.Resolve(GetField(custInst, "customColors")) is int[] hc && hc.Length > 0)
+                            hullColors = (int[])hc.Clone();
+                    }
                     var obj = new ParsedSaveObject
                     {
                         SceneIndex = GetInt(inst, "sceneIndex", -1),
@@ -402,7 +447,9 @@ namespace SailwindCoop.WorldServer
                         ExtraValue = GetFloat(inst, "extraValue", 0f),
                         ExtraValue1 = GetFloat(inst, "extraValue1", 0f),
                         ExtraValue2 = GetFloat(inst, "extraValue2", 0f),
-                        HasCustomization = reader.Resolve(GetField(inst, "customization")) != null,
+                        HasCustomization = custObj != null,
+                        PartLayout = partLayout,
+                        HullColors = hullColors,
                     };
                     if (obj.SceneIndex == 0)
                     {
@@ -427,6 +474,14 @@ namespace SailwindCoop.WorldServer
                         IsNailed = GetBool(inst, "isNailed", false),
                         ItemHealth = GetFloat(inst, "itemHealth", 0f),
                         ItemAmount = GetFloat(inst, "itemAmount", 0f),
+                        ExtraValues = new[]
+                        {
+                            GetFloat(inst, "extraValue0", 0f),
+                            GetFloat(inst, "extraValue1", 0f),
+                            GetFloat(inst, "extraValue2", 0f),
+                            GetFloat(inst, "extraValue3", 0f),
+                            GetFloat(inst, "extraValue4", 0f),
+                        },
                         ItemMissionIndex = GetInt(inst, "itemMissionIndex", -1),
                         ItemParentObject = GetInt(inst, "itemParentObject", 0),
                         DaysInStorage = GetInt(inst, "daysInStorage", 0),
@@ -463,6 +518,26 @@ namespace SailwindCoop.WorldServer
                 for (int i = 0; i < directArr.Length; i++)
                     onItem(reader.Resolve(directArr[i]));
             }
+        }
+
+        private static int[] ExtractIntList(NrbfParser reader, object listField)
+        {
+            object resolved = reader.Resolve(listField);
+            if (resolved is int[] direct)
+                return direct.Length > 0 ? (int[])direct.Clone() : Array.Empty<int>();
+            if (resolved is NrbfInstance listInst)
+            {
+                int size = GetInt(listInst, "_size", -1);
+                if (reader.Resolve(GetField(listInst, "_items")) is int[] items)
+                {
+                    int count = size >= 0 ? Math.Min(size, items.Length) : items.Length;
+                    if (count <= 0) return Array.Empty<int>();
+                    var copy = new int[count];
+                    Array.Copy(items, copy, count);
+                    return copy;
+                }
+            }
+            return Array.Empty<int>();
         }
 
         private static Vector3 ReadVec3(NrbfParser reader, object raw)
@@ -667,9 +742,10 @@ namespace SailwindCoop.WorldServer
                     {
                         int objectId = _br.ReadInt32();
                         int length = _br.ReadInt32();
-                        if (length < 0 || length > MaxArrayLen)
-                            throw new InvalidDataException("NRBF primitive array length out of bounds: " + length);
                         byte primType = _br.ReadByte();
+                        int maxPrimitiveLen = primType == 2 ? MaxSaveBytes : MaxArrayLen;
+                        if (length < 0 || length > maxPrimitiveLen)
+                            throw new InvalidDataException("NRBF primitive array length out of bounds: " + length);
                         object arr = ReadPrimitiveArray(primType, length);
                         _objects[objectId] = arr;
                         return arr;
@@ -682,11 +758,27 @@ namespace SailwindCoop.WorldServer
                         int length = _br.ReadInt32();
                         if (length < 0 || length > MaxArrayLen)
                             throw new InvalidDataException("NRBF array length out of bounds: " + length);
+                        long remaining = _br.BaseStream.Length - _br.BaseStream.Position;
+                        if (length > 0 && remaining < 1)
+                            throw new InvalidDataException("Unexpected EOF reading NRBF array.");
+                        if (remaining < 5 && length > Math.Max(1L, remaining / 2) * 255L)
+                            throw new InvalidDataException("NRBF array length exceeds remaining stream capacity: " + length);
                         var arr = new object[length];
                         _objects[objectId] = arr;
                         int pendingNulls = 0;
                         for (int i = 0; i < length; i++)
+                        {
+                            if (pendingNulls > 0)
+                            {
+                                pendingNulls--;
+                                continue;
+                            }
                             arr[i] = ReadValueSlot(ref pendingNulls);
+                            if (pendingNulls > length - i - 1)
+                                throw new InvalidDataException("NRBF null run exceeds array bounds.");
+                        }
+                        if (pendingNulls != 0)
+                            throw new InvalidDataException("NRBF trailing null run after array.");
                         return arr;
                     }
 
@@ -770,6 +862,8 @@ namespace SailwindCoop.WorldServer
                     }
                     inst.Fields[def.FieldNames[i]] = val;
                 }
+                if (pendingNulls != 0)
+                    throw new InvalidDataException("NRBF null run crossed class boundary.");
                 return inst;
             }
 
@@ -785,10 +879,10 @@ namespace SailwindCoop.WorldServer
                 for (int r = 0; r < rank; r++)
                 {
                     int len = _br.ReadInt32();
-                    if (len < 0 || len > MaxArrayLen)
+                    if (len < 0 || len > MaxSaveBytes)
                         throw new InvalidDataException("Invalid NRBF array dimension: " + len);
                     total *= len;
-                    if (total > MaxArrayLen)
+                    if (total > MaxSaveBytes)
                         throw new InvalidDataException("NRBF array total elements out of bounds.");
                 }
 
@@ -802,6 +896,10 @@ namespace SailwindCoop.WorldServer
                 byte elemBinaryType = _br.ReadByte();
                 object elemAddInfo = ReadAdditionalTypeInfo(elemBinaryType);
 
+                int maxLen = elemBinaryType == 0 && (byte)elemAddInfo == 2 ? MaxSaveBytes : MaxArrayLen;
+                if (total > maxLen)
+                    throw new InvalidDataException("NRBF array total elements out of bounds.");
+
                 int count = (int)total;
                 if (elemBinaryType == 0)
                 {
@@ -810,16 +908,66 @@ namespace SailwindCoop.WorldServer
                     return primArr;
                 }
 
+                long remaining = _br.BaseStream.Length - _br.BaseStream.Position;
+                if (count > 0 && remaining < 1)
+                    throw new InvalidDataException("Unexpected EOF reading NRBF binary array.");
+                if (remaining < 5 && count > Math.Max(1L, remaining / 2) * 255L)
+                    throw new InvalidDataException("NRBF binary array exceeds remaining stream capacity.");
+
                 var arr = new object[count];
                 _objects[objectId] = arr;
                 int pendingNulls = 0;
                 for (int i = 0; i < count; i++)
+                {
+                    if (pendingNulls > 0)
+                    {
+                        pendingNulls--;
+                        continue;
+                    }
                     arr[i] = ReadValueSlot(ref pendingNulls);
+                    if (pendingNulls > count - i - 1)
+                        throw new InvalidDataException("NRBF null run exceeds array bounds.");
+                }
+                if (pendingNulls != 0)
+                    throw new InvalidDataException("NRBF trailing null run after binary array.");
                 return arr;
+            }
+
+            private static int PrimitiveByteSize(byte primType)
+            {
+                switch (primType)
+                {
+                    case 1:
+                    case 2:
+                    case 10:
+                    case 17:
+                        return 1;
+                    case 3:
+                    case 7:
+                    case 14:
+                        return 2;
+                    case 8:
+                    case 11:
+                    case 15:
+                        return 4;
+                    case 6:
+                    case 9:
+                    case 12:
+                    case 13:
+                    case 16:
+                        return 8;
+                    default:
+                        return 1;
+                }
             }
 
             private object ReadPrimitiveArray(byte primType, int length)
             {
+                long remaining = _br.BaseStream.Length - _br.BaseStream.Position;
+                long required = (long)length * PrimitiveByteSize(primType);
+                if (required < 0 || required > remaining)
+                    throw new InvalidDataException("NRBF primitive array exceeds remaining stream bytes: " + length);
+
                 switch (primType)
                 {
                     case 2: // Byte

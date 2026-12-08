@@ -46,89 +46,112 @@ namespace SailwindCoop.Server
             bool smokeBoot = false;
             bool noPause = false;
 
-            for (int i = 0; i < args.Length; i++)
+            for (int p = 0; p < args.Length; p++)
             {
-                string arg = args[i];
-                if (string.Equals(arg, "--config", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --config."); return ReturnError(2, smokeBoot, noPause); }
-                    configArg = args[++i];
-                }
-                else if (string.Equals(arg, "--world", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --world."); return ReturnError(2, smokeBoot, noPause); }
-                    worldArg = args[++i];
-                }
-                else if (string.Equals(arg, "--import-save", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --import-save."); return ReturnError(2, smokeBoot, noPause); }
-                    importSaveArg = args[++i];
-                }
-                else if (string.Equals(arg, "--inspect-save", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --inspect-save."); return ReturnError(2, smokeBoot, noPause); }
-                    inspectSavePath = Path.GetFullPath(args[++i]);
-                }
-                else if (string.Equals(arg, "--name", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --name."); return ReturnError(2, smokeBoot, noPause); }
-                    nameOverride = args[++i];
-                }
-                else if (string.Equals(arg, "--passcode", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --passcode."); return ReturnError(2, smokeBoot, noPause); }
-                    passcodeOverride = args[++i];
-                }
-                else if (string.Equals(arg, "--region", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --region."); return ReturnError(2, smokeBoot, noPause); }
-                    if (!ServerConfig.TryParseRegion(args[++i], out int r))
-                    {
-                        Console.Error.WriteLine("[SailwindCoop.Server] Invalid --region value (use alankh, emerald, or aestrin).");
-                        return ReturnError(2, smokeBoot, noPause);
-                    }
-                    regionOverride = r;
-                }
-                else if (string.Equals(arg, "--port", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (i + 1 >= args.Length ||
-                        !int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int p) ||
-                        p < 0 || p > 65535)
-                    {
-                        Console.Error.WriteLine("[SailwindCoop.Server] Invalid --port value.");
-                        return ReturnError(2, smokeBoot, noPause);
-                    }
-                    portOverride = p;
-                }
-                else if (string.Equals(arg, "--bind", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --bind."); return ReturnError(2, smokeBoot, noPause); }
-                    bindOverride = args[++i];
-                }
-                else if (string.Equals(arg, "--max-clients", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (i + 1 >= args.Length ||
-                        !int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int m) ||
-                        m < 1 || m > 256)
-                    {
-                        Console.Error.WriteLine("[SailwindCoop.Server] Invalid --max-clients value.");
-                        return ReturnError(2, smokeBoot, noPause);
-                    }
-                    maxClientsOverride = m;
-                }
-                else if (string.Equals(arg, "--smoke-boot", StringComparison.OrdinalIgnoreCase))
-                {
+                if (string.Equals(args[p], "--smoke-boot", StringComparison.OrdinalIgnoreCase))
                     smokeBoot = true;
-                }
-                else if (string.Equals(arg, "--no-pause", StringComparison.OrdinalIgnoreCase))
-                {
+                else if (string.Equals(args[p], "--no-pause", StringComparison.OrdinalIgnoreCase))
                     noPause = true;
-                }
-                else if (string.Equals(arg, "--help", StringComparison.OrdinalIgnoreCase) || arg == "-h")
+            }
+
+            try
+            {
+                for (int i = 0; i < args.Length; i++)
                 {
-                    PrintUsage();
-                    return 0;
+                    string arg = args[i];
+                    if (string.Equals(arg, "--config", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --config."); return ReturnError(2, smokeBoot, noPause); }
+                        configArg = Path.GetFullPath(args[++i]);
+                    }
+                    else if (string.Equals(arg, "--world", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --world."); return ReturnError(2, smokeBoot, noPause); }
+                        worldArg = Path.GetFullPath(args[++i]);
+                    }
+                    else if (string.Equals(arg, "--import-save", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --import-save."); return ReturnError(2, smokeBoot, noPause); }
+                        importSaveArg = Path.GetFullPath(args[++i]);
+                    }
+                    else if (string.Equals(arg, "--inspect-save", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --inspect-save."); return ReturnError(2, smokeBoot, noPause); }
+                        inspectSavePath = Path.GetFullPath(args[++i]);
+                    }
+                    else if (string.Equals(arg, "--name", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --name."); return ReturnError(2, smokeBoot, noPause); }
+                        nameOverride = args[++i];
+                    }
+                    else if (string.Equals(arg, "--passcode", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --passcode."); return ReturnError(2, smokeBoot, noPause); }
+                        passcodeOverride = args[++i];
+                    }
+                    else if (string.Equals(arg, "--region", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --region."); return ReturnError(2, smokeBoot, noPause); }
+                        if (!ServerConfig.TryParseRegion(args[++i], out int r))
+                        {
+                            Console.Error.WriteLine("[SailwindCoop.Server] Invalid --region value (use alankh, emerald, or aestrin).");
+                            return ReturnError(2, smokeBoot, noPause);
+                        }
+                        regionOverride = r;
+                    }
+                    else if (string.Equals(arg, "--port", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length ||
+                            !int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int p) ||
+                            p < 0 || p > 65535)
+                        {
+                            Console.Error.WriteLine("[SailwindCoop.Server] Invalid --port value.");
+                            return ReturnError(2, smokeBoot, noPause);
+                        }
+                        portOverride = p;
+                    }
+                    else if (string.Equals(arg, "--bind", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --bind."); return ReturnError(2, smokeBoot, noPause); }
+                        bindOverride = args[++i];
+                    }
+                    else if (string.Equals(arg, "--max-clients", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length ||
+                            !int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int m) ||
+                            m < 1 || m > 250)
+                        {
+                            Console.Error.WriteLine("[SailwindCoop.Server] Invalid --max-clients value (1..250).");
+                            return ReturnError(2, smokeBoot, noPause);
+                        }
+                        maxClientsOverride = m;
+                    }
+                    else if (string.Equals(arg, "--smoke-boot", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(arg, "--no-pause", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // Already pre-scanned above.
+                    }
+                    else if (string.Equals(arg, "--help", StringComparison.OrdinalIgnoreCase) || arg == "-h")
+                    {
+                        PrintUsage();
+                        return 0;
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine("[SailwindCoop.Server] Unknown option: " + arg + " (run with --help for usage).");
+                        return ReturnError(2, smokeBoot, noPause);
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("[SailwindCoop.Server] Invalid command line argument: " + ex.Message);
+                return ReturnError(2, smokeBoot, noPause);
             }
 
             if (!string.IsNullOrEmpty(inspectSavePath))
@@ -143,28 +166,28 @@ namespace SailwindCoop.Server
             {
                 if (!string.IsNullOrWhiteSpace(configArg))
                 {
-                    configPath = Path.GetFullPath(configArg);
+                    configPath = configArg;
                     configDir = Path.GetDirectoryName(configPath);
                     if (string.IsNullOrWhiteSpace(configDir)) configDir = baseDir;
-                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, out createdNewConfig);
+                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, out createdNewConfig, defaultWorldDirectory: "world");
                     worldDir = !string.IsNullOrWhiteSpace(worldArg)
-                        ? Path.GetFullPath(worldArg)
+                        ? worldArg
                         : cfg.ResolveWorldDirectory(configDir);
                     cfg.SecondarySaveSearchDir = configDir;
                 }
                 else if (!string.IsNullOrWhiteSpace(worldArg))
                 {
-                    worldDir = Path.GetFullPath(worldArg);
+                    worldDir = worldArg;
                     configDir = worldDir;
                     configPath = Path.Combine(worldDir, "server.config.json");
-                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, out createdNewConfig);
+                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, out createdNewConfig, defaultWorldDirectory: ".");
                     cfg.SecondarySaveSearchDir = "";
                 }
                 else
                 {
                     configDir = baseDir;
                     configPath = Path.Combine(baseDir, "server.config.json");
-                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, out createdNewConfig);
+                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, out createdNewConfig, defaultWorldDirectory: "world");
                     worldDir = cfg.ResolveWorldDirectory(baseDir);
                     cfg.SecondarySaveSearchDir = baseDir;
                 }
@@ -180,46 +203,46 @@ namespace SailwindCoop.Server
                 if (createdNewConfig)
                     logger.Info("Created default server.config.json at \"" + configPath + "\"");
 
-                bool cfgDirty = false;
-                if (portOverride.HasValue) { cfg.Port = portOverride.Value; cfgDirty = true; }
-                if (!string.IsNullOrEmpty(bindOverride)) { cfg.BindAddress = bindOverride; cfgDirty = true; }
-                if (maxClientsOverride.HasValue) { cfg.MaxClients = maxClientsOverride.Value; cfgDirty = true; }
-                if (!string.IsNullOrWhiteSpace(nameOverride)) { cfg.WorldName = nameOverride.Trim(); cfgDirty = true; }
-                if (passcodeOverride != null) { cfg.Passcode = passcodeOverride; cfgDirty = true; }
-                if (regionOverride.HasValue) { cfg.StartRegion = regionOverride.Value; cfgDirty = true; }
-                if (cfgDirty)
-                {
-                    try { cfg.Save(cfg.ResolveSavePath(worldDir)); }
-                    catch (Exception ex)
-                    {
-                        logger.Error("Failed to save configuration: " + ex.Message);
-                        return ReturnError(2, smokeBoot, noPause);
-                    }
-                }
+                // Apply CLI overrides in memory for this run without mutating server.config.json on disk.
+                if (portOverride.HasValue) cfg.Port = portOverride.Value;
+                if (!string.IsNullOrEmpty(bindOverride)) cfg.BindAddress = bindOverride;
+                if (maxClientsOverride.HasValue) cfg.MaxClients = maxClientsOverride.Value;
+                if (!string.IsNullOrWhiteSpace(nameOverride)) cfg.WorldName = nameOverride.Trim();
+                if (passcodeOverride != null) cfg.Passcode = passcodeOverride;
+                if (regionOverride.HasValue) cfg.StartRegion = regionOverride.Value;
 
                 bool hasExistingWorld = File.Exists(Path.Combine(worldDir, "current.manifest")) ||
-                                        File.Exists(Path.Combine(worldDir, "previous.manifest"));
+                                        File.Exists(Path.Combine(worldDir, "previous.manifest")) ||
+                                        WorldServerHost.HasExistingCheckpointArtifacts(worldDir);
                 if (!string.IsNullOrWhiteSpace(importSaveArg))
                 {
-                    string fullImport = Path.GetFullPath(importSaveArg);
-                    if (!hasExistingWorld && !VanillaSaveImporter.LooksLikeNrbfSaveFile(fullImport))
+                    if (!hasExistingWorld && !VanillaSaveImporter.LooksLikeNrbfSaveFile(importSaveArg))
                     {
-                        logger.Error("Save file not found or not a valid Sailwind save: " + fullImport);
+                        logger.Error("Save file not found or not a valid Sailwind save: " + importSaveArg);
                         return ReturnError(2, smokeBoot, noPause);
                     }
-                    cfg.ImportSavePath = fullImport;
+                    cfg.ImportSavePath = importSaveArg;
                 }
                 else if (!string.IsNullOrWhiteSpace(cfg.ImportSave))
                 {
                     string rawImport = cfg.ImportSave.Trim();
-                    string resolvedImport = Path.IsPathRooted(rawImport)
-                        ? Path.GetFullPath(rawImport)
-                        : Path.GetFullPath(Path.Combine(configDir, rawImport));
-                    if (!Path.IsPathRooted(rawImport) && !File.Exists(resolvedImport))
+                    string resolvedImport;
+                    try
                     {
-                        string worldRelative = Path.GetFullPath(Path.Combine(worldDir, rawImport));
-                        if (File.Exists(worldRelative))
-                            resolvedImport = worldRelative;
+                        resolvedImport = Path.IsPathRooted(rawImport)
+                            ? Path.GetFullPath(rawImport)
+                            : Path.GetFullPath(Path.Combine(configDir, rawImport));
+                        if (!Path.IsPathRooted(rawImport) && !File.Exists(resolvedImport))
+                        {
+                            string worldRelative = Path.GetFullPath(Path.Combine(worldDir, rawImport));
+                            if (File.Exists(worldRelative))
+                                resolvedImport = worldRelative;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.Error("Invalid ImportSave path in server.config.json: " + ex.Message);
+                        return ReturnError(2, smokeBoot, noPause);
                     }
                     if (!hasExistingWorld && !VanillaSaveImporter.LooksLikeNrbfSaveFile(resolvedImport))
                     {
@@ -229,23 +252,34 @@ namespace SailwindCoop.Server
                     cfg.ImportSavePath = resolvedImport;
                 }
 
-                if (OperatingSystem.IsWindows() && !smokeBoot)
-                {
-                    try
-                    {
-                        string displayName = string.IsNullOrWhiteSpace(cfg.WorldName) ? "Sailwind Server" : cfg.WorldName.Trim();
-                        Console.Title = "SailwindCoop.Server - " + displayName + " (UDP " + cfg.Port + ")";
-                    }
-                    catch { }
-                }
-
                 using (var transport = new LiteNetLibWorldTransport(15, 45000))
                 {
-                    if (!transport.Start(cfg.BindAddress, smokeBoot ? 0 : cfg.Port, cfg.MaxClients))
+                    bool transportStarted;
+                    try
+                    {
+                        transportStarted = transport.Start(cfg.BindAddress, smokeBoot ? 0 : cfg.Port, cfg.MaxClients);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.Error("Failed to bind UDP socket on " + cfg.BindAddress + ":" + cfg.Port + ": " + ex.Message);
+                        return ReturnError(3, smokeBoot, noPause);
+                    }
+
+                    if (!transportStarted)
                     {
                         logger.Error("Failed to bind UDP socket on " + cfg.BindAddress + ":" + cfg.Port +
-                            ". Check if another server instance is already running or another program uses port " + cfg.Port + ".");
+                            ". Verify BindAddress and check if another program already uses port " + cfg.Port + ".");
                         return ReturnError(3, smokeBoot, noPause);
+                    }
+
+                    if (OperatingSystem.IsWindows() && !smokeBoot)
+                    {
+                        try
+                        {
+                            string displayName = string.IsNullOrWhiteSpace(cfg.WorldName) ? "Sailwind Server" : cfg.WorldName.Trim();
+                            Console.Title = "SailwindCoop.Server - " + displayName + " (UDP " + transport.BoundPort + ")";
+                        }
+                        catch { }
                     }
 
                     try
@@ -346,12 +380,12 @@ namespace SailwindCoop.Server
                 return false;
             if (Console.IsInputRedirected || Console.IsOutputRedirected)
                 return false;
-            if (string.Equals(Environment.GetEnvironmentVariable("SAILWIND_SERVER_WRAPPER"), "1", StringComparison.Ordinal))
-                return false;
+            bool isWrapper = string.Equals(Environment.GetEnvironmentVariable("SAILWIND_SERVER_WRAPPER"), "1", StringComparison.Ordinal);
             try
             {
-                var pids = new uint[2];
-                return GetConsoleProcessList(pids, 2) == 1u;
+                var pids = new uint[4];
+                uint maxExplorerPids = isWrapper ? 2u : 1u;
+                return GetConsoleProcessList(pids, 4) <= maxExplorerPids;
             }
             catch
             {
@@ -383,19 +417,35 @@ namespace SailwindCoop.Server
             public ServerLogger(string logDirectory)
             {
                 LogFilePath = Path.Combine(logDirectory, "server.log");
+                FileStream fs = null;
                 try
                 {
                     Directory.CreateDirectory(logDirectory);
-                    string prevPath = Path.Combine(logDirectory, "server.prev.log");
-                    if (File.Exists(LogFilePath) && new FileInfo(LogFilePath).Length > 0)
+                    fs = new FileStream(LogFilePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
+                    if (fs.Length > 0)
                     {
-                        try { File.Copy(LogFilePath, prevPath, overwrite: true); } catch { }
+                        string prevPath = Path.Combine(logDirectory, "server.prev.log");
+                        try
+                        {
+                            using (var prevFs = new FileStream(prevPath, FileMode.Create, FileAccess.Write, FileShare.Read))
+                            {
+                                fs.Position = 0;
+                                fs.CopyTo(prevFs);
+                            }
+                        }
+                        catch { }
+                        fs.SetLength(0);
+                        fs.Position = 0;
                     }
-                    var fs = new FileStream(LogFilePath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
-                    _writer = new StreamWriter(fs, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)) { AutoFlush = true };
+                    _writer = new StreamWriter(fs, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), 4096, leaveOpen: false)
+                    {
+                        AutoFlush = true,
+                    };
+                    fs = null;
                 }
                 catch
                 {
+                    try { fs?.Dispose(); } catch { }
                     _writer = null;
                 }
             }
@@ -433,17 +483,23 @@ namespace SailwindCoop.Server
 
         private static void RunInteractiveLoop(WorldServerHost host, int ticksPerSecond, ServerLogger logger)
         {
-            int stepMs = Math.Max(15, 1000 / Math.Max(1, ticksPerSecond));
+            int stepMs = Math.Max(15, 1000 / Math.Max(1, Math.Min(60, ticksPerSecond)));
             var stopSignal = new ManualResetEventSlim(false);
             var commands = new ConcurrentQueue<string>();
 
-            Console.CancelKeyPress += (sender, e) =>
+            ConsoleCancelEventHandler cancelHandler = (sender, e) =>
             {
                 e.Cancel = true;
                 stopSignal.Set();
             };
+            Console.CancelKeyPress += cancelHandler;
 
-            if (!Console.IsInputRedirected)
+            IDisposable sigTermReg = null;
+            IDisposable sigHupReg = null;
+            try { sigTermReg = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; stopSignal.Set(); }); } catch { }
+            try { sigHupReg = PosixSignalRegistration.Create(PosixSignal.SIGHUP, ctx => { ctx.Cancel = true; stopSignal.Set(); }); } catch { }
+
+            try
             {
                 var inputThread = new Thread(() =>
                 {
@@ -472,60 +528,74 @@ namespace SailwindCoop.Server
                     Name = "ServerConsoleInput",
                 };
                 inputThread.Start();
-            }
 
-            var sw = Stopwatch.StartNew();
-            while (!stopSignal.IsSet)
-            {
-                long startMs = sw.ElapsedMilliseconds;
-
-                while (commands.TryDequeue(out string cmd))
+                var sw = Stopwatch.StartNew();
+                while (!stopSignal.IsSet)
                 {
-                    string reply = host.ExecuteAdminCommand(cmd);
-                    logger.Info("[Admin] " + reply);
+                    long startMs = sw.ElapsedMilliseconds;
+
+                    while (commands.TryDequeue(out string cmd))
+                    {
+                        string reply = host.ExecuteAdminCommand(cmd);
+                        logger.Info("[Admin] " + reply);
+                    }
+
+                    host.Tick(host.ClockMs);
+
+                    int spentMs = (int)(sw.ElapsedMilliseconds - startMs);
+                    int waitMs = stepMs - spentMs;
+                    if (waitMs > 0)
+                        stopSignal.Wait(waitMs);
                 }
-
-                host.Tick(host.ClockMs);
-
-                int spentMs = (int)(sw.ElapsedMilliseconds - startMs);
-                int waitMs = stepMs - spentMs;
-                if (waitMs > 0)
-                    stopSignal.Wait(waitMs);
+            }
+            finally
+            {
+                Console.CancelKeyPress -= cancelHandler;
+                try { sigTermReg?.Dispose(); } catch { }
+                try { sigHupReg?.Dispose(); } catch { }
             }
         }
 
         private static int InspectSaveFile(string path)
         {
-            if (!File.Exists(path))
+            try
             {
-                Console.Error.WriteLine("Save file not found: " + path);
-                return 2;
+                if (!File.Exists(path))
+                {
+                    Console.Error.WriteLine("Save file not found: " + path);
+                    return 2;
+                }
+                byte[] bytes = File.ReadAllBytes(path);
+                if (!VanillaSaveImporter.TryParse(bytes, out ParsedVanillaSave parsed, out string err))
+                {
+                    Console.Error.WriteLine("Failed to parse save: " + err);
+                    return 3;
+                }
+                Console.WriteLine("Save=\"" + path + "\" day=" + parsed.GameDay + " time=" + parsed.TimeOfDay.ToString("F2", CultureInfo.InvariantCulture) +
+                    " lastPort=" + parsed.LastVisitedPort + " objects=" + parsed.Objects.Count + " prefabs=" + parsed.Prefabs.Count);
+                if (parsed.HasPlayerPose)
+                    Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "  player pos=({0:F1},{1:F1},{2:F1}) rot=({3:F3},{4:F3},{5:F3},{6:F3})",
+                        parsed.PlayerPosition.x, parsed.PlayerPosition.y, parsed.PlayerPosition.z,
+                        parsed.PlayerRotation.x, parsed.PlayerRotation.y, parsed.PlayerRotation.z, parsed.PlayerRotation.w));
+                for (int i = 0; i < parsed.Objects.Count; i++)
+                {
+                    ParsedSaveObject o = parsed.Objects[i];
+                    if (o.HasCustomization || o.ExtraSetting)
+                    {
+                        Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                            "  obj idx={0} boat={1} extra={2} pos=({3:F1},{4:F1},{5:F1}) rot=({6:F3},{7:F3},{8:F3},{9:F3})",
+                            o.SceneIndex, o.HasCustomization, o.ExtraSetting,
+                            o.Position.x, o.Position.y, o.Position.z,
+                            o.Rotation.x, o.Rotation.y, o.Rotation.z, o.Rotation.w));
+                    }
+                }
+                return 0;
             }
-            byte[] bytes = File.ReadAllBytes(path);
-            if (!VanillaSaveImporter.TryParse(bytes, out ParsedVanillaSave parsed, out string err))
+            catch (Exception ex)
             {
-                Console.Error.WriteLine("Failed to parse save: " + err);
+                Console.Error.WriteLine("Failed to inspect save: " + ex.Message);
                 return 3;
             }
-            Console.WriteLine("Save=\"" + path + "\" day=" + parsed.GameDay + " time=" + parsed.TimeOfDay.ToString("F2", CultureInfo.InvariantCulture) +
-                " lastPort=" + parsed.LastVisitedPort + " objects=" + parsed.Objects.Count + " prefabs=" + parsed.Prefabs.Count);
-            if (parsed.HasPlayerPose)
-                Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "  player pos=({0:F1},{1:F1},{2:F1}) rot=({3:F3},{4:F3},{5:F3},{6:F3})",
-                    parsed.PlayerPosition.x, parsed.PlayerPosition.y, parsed.PlayerPosition.z,
-                    parsed.PlayerRotation.x, parsed.PlayerRotation.y, parsed.PlayerRotation.z, parsed.PlayerRotation.w));
-            for (int i = 0; i < parsed.Objects.Count; i++)
-            {
-                ParsedSaveObject o = parsed.Objects[i];
-                if (o.HasCustomization || o.ExtraSetting)
-                {
-                    Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-                        "  obj idx={0} boat={1} extra={2} pos=({3:F1},{4:F1},{5:F1}) rot=({6:F3},{7:F3},{8:F3},{9:F3})",
-                        o.SceneIndex, o.HasCustomization, o.ExtraSetting,
-                        o.Position.x, o.Position.y, o.Position.z,
-                        o.Rotation.x, o.Rotation.y, o.Rotation.z, o.Rotation.w));
-                }
-            }
-            return 0;
         }
 
         private static void PrintUsage()

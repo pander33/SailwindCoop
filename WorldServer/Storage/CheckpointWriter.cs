@@ -269,6 +269,7 @@ namespace SailwindCoop.WorldServer
                     foreach (var kv in loadedSidecars)
                         loaded.Sidecars[kv.Key] = kv.Value;
                 }
+                loaded.RestoreSpawnSidecar();
                 db = loaded;
                 return true;
             }

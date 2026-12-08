@@ -96,10 +96,17 @@ namespace SailwindCoop.WorldServer
                 {
                     case '\\': sb.Append("\\\\"); break;
                     case '"': sb.Append("\\\""); break;
+                    case '\b': sb.Append("\\b"); break;
+                    case '\f': sb.Append("\\f"); break;
                     case '\n': sb.Append("\\n"); break;
                     case '\r': sb.Append("\\r"); break;
                     case '\t': sb.Append("\\t"); break;
-                    default: sb.Append(c); break;
+                    default:
+                        if (c < 0x20)
+                            sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                        else
+                            sb.Append(c);
+                        break;
                 }
             }
         }
@@ -172,6 +179,7 @@ namespace SailwindCoop.WorldServer
             char c = s[pos];
             if (c == '"') return ParseString(s, ref pos);
             if (c == '[') return ParseStringArray(s, ref pos);
+            if (c == '{') return ParseObjectInternal(s, ref pos);
             if (c == 't' && MatchKeyword(s, ref pos, "true")) return true;
             if (c == 'f' && MatchKeyword(s, ref pos, "false")) return false;
             if (c == 'n' && MatchKeyword(s, ref pos, "null")) return null;
@@ -189,7 +197,8 @@ namespace SailwindCoop.WorldServer
             while (pos < s.Length)
             {
                 SkipWhitespace(s, ref pos);
-                items.Add(ParseString(s, ref pos));
+                object elem = ParseValue(s, ref pos);
+                if (elem is string str) items.Add(str);
                 SkipWhitespace(s, ref pos);
                 if (pos < s.Length && s[pos] == ',')
                 {
@@ -209,10 +218,31 @@ namespace SailwindCoop.WorldServer
             int start = pos;
             if (s[pos] == '-') pos++;
             while (pos < s.Length && char.IsDigit(s[pos])) pos++;
+            bool isFloat = false;
+            if (pos < s.Length && s[pos] == '.')
+            {
+                isFloat = true;
+                pos++;
+                while (pos < s.Length && char.IsDigit(s[pos])) pos++;
+            }
+            if (pos < s.Length && (s[pos] == 'e' || s[pos] == 'E'))
+            {
+                isFloat = true;
+                pos++;
+                if (pos < s.Length && (s[pos] == '+' || s[pos] == '-')) pos++;
+                while (pos < s.Length && char.IsDigit(s[pos])) pos++;
+            }
             string slice = s.Substring(start, pos - start);
-            if (!long.TryParse(slice, NumberStyles.Integer, CultureInfo.InvariantCulture, out long val))
-                throw new InvalidDataException("Invalid integer token: " + slice);
-            return val;
+            if (!isFloat && long.TryParse(slice, NumberStyles.Integer, CultureInfo.InvariantCulture, out long val))
+                return val;
+            if (double.TryParse(slice, NumberStyles.Float, CultureInfo.InvariantCulture, out double dval) &&
+                !double.IsNaN(dval) && !double.IsInfinity(dval))
+            {
+                if (dval >= long.MaxValue) return long.MaxValue;
+                if (dval <= long.MinValue) return long.MinValue;
+                return (long)dval;
+            }
+            throw new InvalidDataException("Invalid number token: " + slice);
         }
 
         private static string ParseString(string s, ref int pos)
@@ -231,10 +261,27 @@ namespace SailwindCoop.WorldServer
                     {
                         case '\\': sb.Append('\\'); break;
                         case '"': sb.Append('"'); break;
+                        case 'b': sb.Append('\b'); break;
+                        case 'f': sb.Append('\f'); break;
                         case 'n': sb.Append('\n'); break;
                         case 'r': sb.Append('\r'); break;
                         case 't': sb.Append('\t'); break;
                         case '/': sb.Append('/'); break;
+                        case 'u':
+                            if (pos + 4 > s.Length) throw new InvalidDataException("Incomplete \\u escape in JSON string.");
+                            string hex = s.Substring(pos, 4);
+                            for (int hi = 0; hi < 4; hi++)
+                            {
+                                char hc = hex[hi];
+                                bool isHex = (hc >= '0' && hc <= '9') || (hc >= 'a' && hc <= 'f') || (hc >= 'A' && hc <= 'F');
+                                if (!isHex)
+                                    throw new InvalidDataException("Invalid \\u escape in JSON string: \\u" + hex);
+                            }
+                            if (!int.TryParse(hex, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out int cp))
+                                throw new InvalidDataException("Invalid \\u escape in JSON string: \\u" + hex);
+                            sb.Append((char)cp);
+                            pos += 4;
+                            break;
                         default: sb.Append(esc); break;
                     }
                 }
@@ -262,7 +309,12 @@ namespace SailwindCoop.WorldServer
             => map.TryGetValue(key, out object v) && v is string s ? s : fallback;
 
         public static int GetInt(Dictionary<string, object> map, string key, int fallback)
-            => map.TryGetValue(key, out object v) && v is long l ? (int)l : fallback;
+        {
+            if (!map.TryGetValue(key, out object v) || !(v is long l)) return fallback;
+            if (l > int.MaxValue) return int.MaxValue;
+            if (l < int.MinValue) return int.MinValue;
+            return (int)l;
+        }
 
         public static long GetLong(Dictionary<string, object> map, string key, long fallback)
             => map.TryGetValue(key, out object v) && v is long l ? l : fallback;
@@ -435,31 +487,32 @@ namespace SailwindCoop.WorldServer
             if (map.TryGetValue("StartRegion", out object rawReg))
             {
                 if (rawReg is long rl)
-                    cfg.StartRegion = Math.Max(0, Math.Min(2, (int)rl));
+                    cfg.StartRegion = (int)Math.Max(0L, Math.Min(2L, rl));
                 else if (rawReg is string rs && TryParseRegion(rs, out int parsedReg))
                     cfg.StartRegion = parsedReg;
             }
             cfg.ImportSave = SimpleJson.GetString(map, "ImportSave", cfg.ImportSave) ?? "";
             cfg.BindAddress = SimpleJson.GetString(map, "BindAddress", cfg.BindAddress);
             cfg.Port = SimpleJson.GetInt(map, "Port", cfg.Port);
+            if (cfg.Port < 1 || cfg.Port > 65535) cfg.Port = 7777;
             cfg.PublicEndpoint = SimpleJson.GetString(map, "PublicEndpoint", cfg.PublicEndpoint);
-            cfg.MaxClients = SimpleJson.GetInt(map, "MaxClients", cfg.MaxClients);
-            cfg.CheckpointIntervalSeconds = SimpleJson.GetInt(map, "CheckpointIntervalSeconds", cfg.CheckpointIntervalSeconds);
-            cfg.BubbleCheckpointIntervalMs = SimpleJson.GetInt(map, "BubbleCheckpointIntervalMs", cfg.BubbleCheckpointIntervalMs);
-            cfg.HandoverTimeoutMs = SimpleJson.GetInt(map, "HandoverTimeoutMs", cfg.HandoverTimeoutMs);
-            cfg.CatchUpMaxPendingDeltas = SimpleJson.GetInt(map, "CatchUpMaxPendingDeltas", cfg.CatchUpMaxPendingDeltas);
-            cfg.CatchUpMaxLoadSeconds = SimpleJson.GetInt(map, "CatchUpMaxLoadSeconds", cfg.CatchUpMaxLoadSeconds);
+            cfg.MaxClients = Math.Max(1, Math.Min(250, SimpleJson.GetInt(map, "MaxClients", cfg.MaxClients)));
+            cfg.CheckpointIntervalSeconds = Math.Max(5, SimpleJson.GetInt(map, "CheckpointIntervalSeconds", cfg.CheckpointIntervalSeconds));
+            cfg.BubbleCheckpointIntervalMs = Math.Max(100, SimpleJson.GetInt(map, "BubbleCheckpointIntervalMs", cfg.BubbleCheckpointIntervalMs));
+            cfg.HandoverTimeoutMs = Math.Max(100, SimpleJson.GetInt(map, "HandoverTimeoutMs", cfg.HandoverTimeoutMs));
+            cfg.CatchUpMaxPendingDeltas = Math.Max(64, SimpleJson.GetInt(map, "CatchUpMaxPendingDeltas", cfg.CatchUpMaxPendingDeltas));
+            cfg.CatchUpMaxLoadSeconds = Math.Max(5, SimpleJson.GetInt(map, "CatchUpMaxLoadSeconds", cfg.CatchUpMaxLoadSeconds));
             cfg.AllowSteamFriendJoin = SimpleJson.GetBool(map, "AllowSteamFriendJoin", cfg.AllowSteamFriendJoin);
             cfg.AllowAllOnlineSleepFastForward = SimpleJson.GetBool(map, "AllowAllOnlineSleepFastForward", cfg.AllowAllOnlineSleepFastForward);
             cfg.SharedCrewWalletDefault = SimpleJson.GetBool(map, "SharedCrewWalletDefault", cfg.SharedCrewWalletDefault);
             cfg.PauseWhenEmpty = SimpleJson.GetBool(map, "PauseWhenEmpty", cfg.PauseWhenEmpty);
-            cfg.TicksPerSecond = SimpleJson.GetInt(map, "TicksPerSecond", cfg.TicksPerSecond);
-            cfg.TemplateChunkBytes = SimpleJson.GetInt(map, "TemplateChunkBytes", cfg.TemplateChunkBytes);
-            cfg.TemplateChunksPerTickPerClient = SimpleJson.GetInt(map, "TemplateChunksPerTickPerClient", cfg.TemplateChunksPerTickPerClient);
-            cfg.JoinBootstrapChunkBytes = SimpleJson.GetInt(map, "JoinBootstrapChunkBytes", cfg.JoinBootstrapChunkBytes);
-            cfg.WalSegmentRotateBytes = SimpleJson.GetInt(map, "WalSegmentRotateBytes", cfg.WalSegmentRotateBytes);
-            cfg.ReceiptRetentionCount = SimpleJson.GetInt(map, "ReceiptRetentionCount", cfg.ReceiptRetentionCount);
-            cfg.ReceiptRetentionHours = SimpleJson.GetInt(map, "ReceiptRetentionHours", cfg.ReceiptRetentionHours);
+            cfg.TicksPerSecond = Math.Max(1, Math.Min(60, SimpleJson.GetInt(map, "TicksPerSecond", cfg.TicksPerSecond)));
+            cfg.TemplateChunkBytes = Math.Max(1024, Math.Min(65536, SimpleJson.GetInt(map, "TemplateChunkBytes", cfg.TemplateChunkBytes)));
+            cfg.TemplateChunksPerTickPerClient = Math.Max(1, Math.Min(256, SimpleJson.GetInt(map, "TemplateChunksPerTickPerClient", cfg.TemplateChunksPerTickPerClient)));
+            cfg.JoinBootstrapChunkBytes = Math.Max(1024, Math.Min(65536, SimpleJson.GetInt(map, "JoinBootstrapChunkBytes", cfg.JoinBootstrapChunkBytes)));
+            cfg.WalSegmentRotateBytes = Math.Max(64 * 1024, SimpleJson.GetInt(map, "WalSegmentRotateBytes", cfg.WalSegmentRotateBytes));
+            cfg.ReceiptRetentionCount = Math.Max(64, SimpleJson.GetInt(map, "ReceiptRetentionCount", cfg.ReceiptRetentionCount));
+            cfg.ReceiptRetentionHours = Math.Max(1, SimpleJson.GetInt(map, "ReceiptRetentionHours", cfg.ReceiptRetentionHours));
             cfg.Passcode = SimpleJson.GetString(map, "Passcode", cfg.Passcode);
             cfg.AdminToken = SimpleJson.GetString(map, "AdminToken", cfg.AdminToken);
             cfg.AdminIds = SimpleJson.GetStringList(map, "AdminIds");
@@ -467,15 +520,16 @@ namespace SailwindCoop.WorldServer
             cfg.BlacklistIds = SimpleJson.GetStringList(map, "BlacklistIds");
             cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
+            cfg.UseRealStarterWorld = true;
             return cfg;
         }
 
         public static ServerConfig LoadOrCreateFromFile(string configFilePath, string templateFallbackPath = null)
         {
-            return LoadOrCreateFromFile(configFilePath, out _);
+            return LoadOrCreateFromFile(configFilePath, out _, defaultWorldDirectory: "world");
         }
 
-        public static ServerConfig LoadOrCreateFromFile(string configFilePath, out bool createdNew)
+        public static ServerConfig LoadOrCreateFromFile(string configFilePath, out bool createdNew, string defaultWorldDirectory = "world")
         {
             if (string.IsNullOrWhiteSpace(configFilePath))
                 throw new ArgumentException("Config file path must not be empty.", nameof(configFilePath));
@@ -507,6 +561,7 @@ namespace SailwindCoop.WorldServer
 
             var created = new ServerConfig
             {
+                WorldDirectory = string.IsNullOrWhiteSpace(defaultWorldDirectory) ? "world" : defaultWorldDirectory.Trim(),
                 UseRealStarterWorld = true,
                 ConfigFilePath = fullPath,
             };
@@ -521,7 +576,7 @@ namespace SailwindCoop.WorldServer
                 throw new ArgumentException("World directory must not be empty.", nameof(worldDir));
 
             Directory.CreateDirectory(worldDir);
-            return LoadOrCreateFromFile(Path.Combine(worldDir, "server.config.json"));
+            return LoadOrCreateFromFile(Path.Combine(worldDir, "server.config.json"), out _, defaultWorldDirectory: ".");
         }
 
         public void Save(string path)

@@ -52,7 +52,7 @@ namespace SailwindCoop.Runtime
         }
 
         private const int Rows = 5, PauseRows = 5;
-        private const int BodyLines = 4, BodyWidth = 48, RowWidth = 37, FieldLength = 64;
+        private const int BodyLines = 4, BodyWidth = 48, RowWidth = 37, FieldLength = 64, AddressFieldLength = 128;
         private const int MaxFailures = 3;
         // The page is a copy of the game's recovery page; these places on it were tried in game 0.39.
         private const float BodyY = 1.25f, FirstRowY = 0.82f, RowStep = 0.255f, PrimaryY = -0.48f, BackY = -0.82f, FrontZ = -0.10f;
@@ -199,7 +199,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        internal bool Typing => _place != Place.Closed && (_typing || _window.ViewNeedsPasscode || (_settings != null && _settings.TypingName));
+        internal bool Typing => _place != Place.Closed && (_typing || _window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt || (_settings != null && _settings.TypingName));
 
         // The game reads Escape here and, with none of its own pages open, would open its menu again
         // over the page. Escape closes the page and the menu together, as on the game's other pages.
@@ -375,7 +375,7 @@ namespace SailwindCoop.Runtime
                 if (_place == Place.Closed) return;
                 if (_settings != null && _settings.Open) return;
 
-                if (_window.ViewNeedsPasscode && !_coop.ModalOverlayOpen && !CoopKeybinds.SuppressGameplayInput)
+                if ((_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) && !_coop.ModalOverlayOpen && !CoopKeybinds.SuppressGameplayInput)
                     ReadPasscodeTyping();
                 else if (_place == Place.Title && !_typing && !_coop.ModalOverlayOpen && !_coop.AvatarConsumedEscapeThisFrame &&
                     !CoopKeybinds.SuppressGameplayInput && Input.GetKeyDown(KeyCode.Escape)) Back();
@@ -810,6 +810,7 @@ namespace SailwindCoop.Runtime
         {
             // The game ignores its own buttons while its menus slide; so does this one.
             if (IsMenuAnimating(_menu)) return;
+            if (_window.Visible) _window.Visible = false;
             Invoke("DisableStartMenu");
             ShowPage(Place.Title);
         }
@@ -845,7 +846,13 @@ namespace SailwindCoop.Runtime
 
             if (_pauseBody != null)
             {
-                if (_coop.Net.Role == Role.Host && _coop.Net.State == LinkState.Connected)
+                if (_coop.IsBubbleHosting)
+                {
+                    int bubblePort = _coop.BubbleHostPort > 0 ? _coop.BubbleHostPort : Plugin.Cfg.Port.Value;
+                    _pauseBody.text = "Hosting Bubble World (port " + bubblePort + ")" +
+                                      (_coop.WorldGameplayPaused ? "\nWorld paused" : "");
+                }
+                else if (_coop.Net.Role == Role.Host && _coop.Net.State == LinkState.Connected)
                 {
                     _pauseBody.text = "Hosting co-op (" + _coop.Net.PeerCount + "/" + Plugin.Cfg.MaxClients.Value + " guests)" +
                                       (_coop.WorldGameplayPaused ? "\nWorld paused" : "");
@@ -961,6 +968,8 @@ namespace SailwindCoop.Runtime
         private void Back()
         {
             if (_typing) { _typing = false; Refresh(); return; }
+            if (_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) { CancelPasscodeTyped(); Refresh(); return; }
+            if (_window.ViewConfirmWorldJoin) { _coop.CancelWorldJoin(); Refresh(); return; }
             if (_confirmEndSession) { CancelEndSessionConfirm(); return; }
             Place was = _place;
             ClosePage();
@@ -971,6 +980,12 @@ namespace SailwindCoop.Runtime
 
         private void ClosePage()
         {
+            _passcodeText = "";
+            if ((_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) && !_coop.IsDedicatedActive)
+                _coop.DismissJoinFailure();
+            if ((_window.ViewConfirmWorldJoin || _coop.HasPendingWorldJoin) && !_reopenTitle &&
+                !_coop.SavingBeforeJoin && !_coop.LeavingWorld && !_window.JoinConfirmationAccepted)
+                _coop.CancelWorldJoin();
             ResetPageState();
             if (_page != null) _page.SetActive(false);
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
@@ -1095,7 +1110,7 @@ namespace SailwindCoop.Runtime
             }
             string before = _passcodeText;
             bool control = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
-            if (control && Input.GetKeyDown(KeyCode.V)) _passcodeText += (GUIUtility.systemCopyBuffer ?? "").Trim();
+            if (control && Input.GetKeyDown(KeyCode.V)) _passcodeText += (GUIUtility.systemCopyBuffer ?? "").Replace("\r", "").Replace("\n", "").Trim();
             foreach (char c in Input.inputString)
             {
                 if (c == '\b') { if (_passcodeText.Length > 0) _passcodeText = _passcodeText.Substring(0, _passcodeText.Length - 1); }
@@ -1117,7 +1132,7 @@ namespace SailwindCoop.Runtime
             string field = _typedText ?? "";
             string before = field;
             bool control = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
-            if (control && Input.GetKeyDown(KeyCode.V)) field += (GUIUtility.systemCopyBuffer ?? "").Trim();
+            if (control && Input.GetKeyDown(KeyCode.V)) field += (GUIUtility.systemCopyBuffer ?? "").Replace("\r", "").Replace("\n", "").Trim();
             foreach (char c in Input.inputString)
             {
                 if (c == '\b') { if (field.Length > 0) field = field.Substring(0, field.Length - 1); }
@@ -1130,7 +1145,7 @@ namespace SailwindCoop.Runtime
                 }
                 else if (!char.IsControl(c)) field += c;
             }
-            if (field.Length > FieldLength) field = field.Substring(0, FieldLength);
+            if (field.Length > AddressFieldLength) field = field.Substring(0, AddressFieldLength);
             if (field == before) return;
             _typedText = field;
             _window.UniversalJoinField = field;
@@ -1209,13 +1224,13 @@ namespace SailwindCoop.Runtime
                 }
                 primary = new Entry("Cancel", CancelEndSessionConfirm);
             }
-            else if (mode == CoopMenuUI.Mode.Offline && _window.ViewNeedsPasscode)
+            else if (mode == CoopMenuUI.Mode.Offline && (_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt))
             {
                 string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";
                 string masked = new string('*', Math.Min(20, _passcodeText.Length));
                 body = (_window.ViewPasscodeWrong ? "Incorrect passcode for " : "Passcode required for ") +
                        _coop.JoinDestination + ".\nType the server passcode and press Enter.";
-                rows.Add(new Entry("Passcode: " + masked + caret, SubmitPasscodeTyped));
+                rows.Add(new Entry("Passcode: " + masked + caret, () => { }));
                 rows.Add(new Entry("Cancel", CancelPasscodeTyped));
                 primary = new Entry("Join", SubmitPasscodeTyped);
             }
@@ -1326,15 +1341,13 @@ namespace SailwindCoop.Runtime
                 SavedHostEntry[] bookmarks = _window.ViewBookmarks;
                 if (bookmarks != null && rows.Count < room)
                 {
+                    SteamFriendInfo[] liveFriends = _window.SteamReady ? _window.SteamFriends : null;
                     int added = 0;
                     for (int i = 0; i < bookmarks.Length && rows.Count < room && added < 2; i++)
                     {
                         SavedHostEntry entry = bookmarks[i];
-                        if (entry == null || IsBookmarkAlreadyShownLive(entry, hosts)) continue;
-                        if (!string.IsNullOrEmpty(_window.ViewSavedTarget) &&
-                            (string.Equals(entry.DisplayLabel, _window.ViewSavedTarget, StringComparison.OrdinalIgnoreCase) ||
-                             string.Equals(entry.ShortEndpoint, _window.ViewSavedTarget, StringComparison.OrdinalIgnoreCase) ||
-                             (!string.IsNullOrWhiteSpace(entry.HostName) && _window.ViewSavedTarget.StartsWith(entry.HostName.Trim(), StringComparison.OrdinalIgnoreCase))))
+                        if (entry == null || IsBookmarkAlreadyShownLive(entry, hosts, _coop.LanSearch, liveFriends)) continue;
+                        if (IsSameAsSavedTarget(entry))
                             continue;
                         SavedHostEntry chosen = entry;
                         rows.Add(new Entry("Saved: " + chosen.DisplayLabel, () => _window.JoinBookmark(chosen), canJoin));
@@ -1383,18 +1396,55 @@ namespace SailwindCoop.Runtime
             return prefix + clipped + suffix;
         }
 
-        private static bool IsBookmarkAlreadyShownLive(SavedHostEntry entry, LanHost[] liveHosts)
+        private static bool IsSameAsSavedTarget(SavedHostEntry entry)
         {
+            if (entry == null) return false;
+            bool savedSteam = Plugin.Cfg.LastJoinWasSteam.Value;
+            bool savedDedicated = Plugin.Cfg.LastJoinWasDedicated.Value;
+            if (entry.IsDedicated != savedDedicated) return false;
+            if (savedSteam)
+            {
+                if (entry.Transport != JoinTransport.Steam) return false;
+                if (!string.Equals(entry.Address, Plugin.Cfg.LastJoinSteamId.Value, StringComparison.Ordinal))
+                    return false;
+                return !savedDedicated || entry.Port <= 0 || entry.Port == Plugin.Cfg.LastJoinPort.Value;
+            }
+            if (entry.Transport != JoinTransport.Lan) return false;
+            string savedAddr = Plugin.Cfg.LastJoinAddress.Value;
+            int savedPort = Plugin.Cfg.LastJoinPort.Value;
+            if (string.IsNullOrWhiteSpace(savedAddr) || entry.Port != savedPort) return false;
+            return string.Equals(entry.Address, savedAddr, StringComparison.OrdinalIgnoreCase) ||
+                   (LanHostList.IsLoopback(entry.Address) && LanHostList.IsLoopback(savedAddr));
+        }
+
+        private static bool IsBookmarkAlreadyShownLive(
+            SavedHostEntry entry,
+            LanHost[] liveHosts,
+            LanSearch lanSearch,
+            SteamFriendInfo[] liveFriends)
+        {
+            if (entry.Transport == JoinTransport.Steam)
+            {
+                if (liveFriends == null) return false;
+                for (int i = 0; i < liveFriends.Length; i++)
+                {
+                    SteamFriendInfo f = liveFriends[i];
+                    if (f.Hosting && f.IsDedicated == entry.IsDedicated &&
+                        string.Equals(f.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), entry.Address, StringComparison.Ordinal))
+                        return true;
+                }
+                return false;
+            }
             if (entry.Transport != JoinTransport.Lan || liveHosts == null) return false;
-            bool entryLoop = string.Equals(entry.Address, "localhost", StringComparison.OrdinalIgnoreCase) ||
-                             (entry.Address != null && entry.Address.StartsWith("127.", StringComparison.Ordinal));
+            if (lanSearch != null && lanSearch.TryGetLiveHost(entry.Address, entry.Port, out _))
+                return true;
             for (int i = 0; i < liveHosts.Length; i++)
             {
                 LanHost h = liveHosts[i];
                 if (h.Port != entry.Port) continue;
                 if (string.Equals(h.Address, entry.Address, StringComparison.OrdinalIgnoreCase))
                     return true;
-                if (entryLoop && h.Address != null && h.Address.StartsWith("127.", StringComparison.Ordinal))
+                if (LanHostList.IsLoopback(entry.Address) && LanHostList.IsLoopback(h.Address))
                     return true;
             }
             return false;

@@ -70,6 +70,7 @@ internal static class Program
             Test("Live acceptance regressions: staggered split timers & stale LastCheckpointTick reset on restart", () => TestRestartResetsStaleLastCheckpointTick(tempRoot));
             Test("Valheim-style world lifecycle (starter world regions, broadcast LAN discovery, and P2P->Dedicated redirect)", () => TestStarterWorldAndDedicatedRedirect(tempRoot));
             Test("Adjacent server.config.json 1-click world creation, JSON tolerances, WorldId generation, and ban persistence", () => TestAdjacentConfigAndOneClickWorldCreation(tempRoot));
+            Test("Cycle 2 audit hardening: ImportOwner privilege gate, ephemeral CLI config isolation, orphan WAL guard, UDP Drain DisconnectMsg, and house/cargo bootstrap", () => TestCycle2AuditHardening(tempRoot));
         }
         finally
         {
@@ -94,6 +95,14 @@ internal static class Program
         string srv = SteamJoinLink.FormatServer("127.0.0.1", 7777);
         Assert(SteamJoinLink.TryParseTarget(srv, out JoinLinkTarget t) && t.Kind == JoinLinkTargetKind.DedicatedServer && t.Host == "127.0.0.1" && t.Port == 7777,
             "SteamJoinLink srv parse failed");
+
+        Assert(SteamJoinLink.TryParseTarget("  \"" + SteamJoinLink.Token + " 'srv:[steam:76561198012345678]:7788'\"  ", out JoinLinkTarget steamSrvTarget) &&
+            steamSrvTarget.Kind == JoinLinkTargetKind.DedicatedServer &&
+            steamSrvTarget.Host == "steam:76561198012345678" &&
+            steamSrvTarget.Port == 7788,
+            "SteamJoinLink quoted srv:[steam:id]:port parse failed");
+        Assert(!SteamJoinLink.TryParseTarget("+sailwind_coop_join srv:192.168.1:7777", out _),
+            "SteamJoinLink should reject malformed 3-octet IPv4 host");
 
         string longAvatar = "npc:custom|" + new string('a', 2048 - "npc:custom|".Length);
         var hello = new HelloExtMsg
@@ -168,6 +177,37 @@ internal static class Program
         store.Ban(id1.PlayerId.ToString("N"));
         Assert(!store.AuthorizeJoin(hello, "w1", Protocol.Version, challenge, out _, out RejectReason rBan, out _) && rBan == RejectReason.SessionLocked,
             "Banned identity must be rejected");
+        store.Unban(id1.PlayerId.ToString("N"));
+
+        // 64-hex public key ban must block derived PlayerId GUID, and unban must clear it
+        string id1HexKey = IdentityCrypto.ToHex(id1.PublicKey);
+        store.Ban(id1HexKey);
+        Assert(!store.AuthorizeJoin(hello, "w1", Protocol.Version, challenge, out _, out RejectReason rHexBan, out _) && rHexBan == RejectReason.SessionLocked,
+            "Banned 64-hex key must reject matching PlayerId");
+        store.Unban(id1HexKey);
+        Assert(store.AuthorizeJoin(hello, "w1", Protocol.Version, challenge, out _, out _, out _),
+            "Unbanning 64-hex key must restore access");
+
+        // Whitelist mode: non-whitelisted rejected, admin bypasses whitelist even if not explicitly whitelisted
+        ClientIdentity idAdmin = IdentityCrypto.GenerateIdentity();
+        byte[] adminSig = IdentityCrypto.Sign(idAdmin.PrivateKey, IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, "w1", idAdmin.PublicKey, challenge));
+        var adminHello = new HelloExtMsg
+        {
+            ProtocolVersion = Protocol.Version,
+            RequestedMode = 1,
+            WorldId = "w1",
+            PlayerName = "Adm",
+            IdentityPubKey = idAdmin.PublicKey,
+            AuthSignature = adminSig,
+            SteamTicketOpt = Encoding.UTF8.GetBytes("secret42"),
+        };
+        ClientIdentity idOther = IdentityCrypto.GenerateIdentity();
+        store.AddWhitelist(IdentityCrypto.ToHex(idOther.PublicKey));
+        Assert(!store.AuthorizeJoin(hello, "w1", Protocol.Version, challenge, out _, out RejectReason rWl, out _) && rWl == RejectReason.SessionLocked,
+            "Non-whitelisted non-admin must be rejected when Whitelist is active");
+        store.GrantAdmin(IdentityCrypto.ToHex(idAdmin.PublicKey));
+        Assert(store.AuthorizeJoin(adminHello, "w1", Protocol.Version, challenge, out _, out _, out _),
+            "Admin must bypass whitelist when Whitelist is active");
     }
 
     private static void TestWalRecovery(string tempRoot)
@@ -3139,7 +3179,7 @@ internal static class Program
                 Assert(p2pClient.Start(), "p2pClient start failed");
                 try
                 {
-                    p2pClient.Connect("127.0.0.1", port, "sailwind_coop_" + Protocol.Version);
+                    p2pClient.Connect("127.0.0.1", port, Protocol.P2PConnectionKeyPrefix + Protocol.Version);
                     var sw = Stopwatch.StartNew();
                     while (!disconnected && sw.ElapsedMilliseconds < 3000)
                     {
@@ -3148,14 +3188,127 @@ internal static class Program
                         Thread.Sleep(10);
                     }
                     Assert(disconnected && rejectMarker == Protocol.DedicatedRedirectMarker,
-                        "Expected SW_REDIRECT_DEDICATED reject marker for P2P client key, got '" + (rejectMarker ?? "<null>") + "'");
+                        "Expected SW_REDIRECT_DEDICATED reject marker for SailwindCoop:133 key, got '" + (rejectMarker ?? "<null>") + "'");
                 }
                 finally
                 {
                     p2pClient.Stop();
                 }
 
+                // Also verify legacy lowercase sailwind_coop_ prefix still redirects
+                rejectMarker = null;
+                disconnected = false;
+                var legacyClient = new NetManager(p2pListener) { AutoRecycle = true, IPv6Enabled = false };
+                Assert(legacyClient.Start(), "legacyClient start failed");
+                try
+                {
+                    legacyClient.Connect("127.0.0.1", port, "sailwind_coop_" + Protocol.Version);
+                    var sw = Stopwatch.StartNew();
+                    while (!disconnected && sw.ElapsedMilliseconds < 3000)
+                    {
+                        host.Tick(host.ClockMs);
+                        legacyClient.PollEvents();
+                        Thread.Sleep(10);
+                    }
+                    Assert(disconnected && rejectMarker == Protocol.DedicatedRedirectMarker,
+                        "Expected SW_REDIRECT_DEDICATED for legacy P2P key, got '" + (rejectMarker ?? "<null>") + "'");
+                }
+                finally
+                {
+                    legacyClient.Stop();
+                }
+
                 host.DrainAndSave();
+            }
+        }
+
+        // 3. Real UDP passcode rejection delivers RejectReason.SessionLocked in DisconnectInfo.AdditionalData
+        string passDir = Path.Combine(tempRoot, "passcode-udp-test");
+        var passCfg = new ServerConfig
+        {
+            WorldId = "passcode-udp-id",
+            WorldName = "Passcode Server",
+            Passcode = "opensesame",
+            UseRealStarterWorld = true,
+            Port = 0,
+        };
+        using (var pt = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(pt.Start("127.0.0.1", 0, 10), "passcode transport start failed");
+            using (var passHost = new WorldServerHost(passDir, pt, passCfg))
+            {
+                RejectReason gotReason = RejectReason.None;
+                string gotDetail = "";
+                bool passDisc = false;
+                ClientIdentity cid = IdentityCrypto.GenerateIdentity();
+                var cListener = new EventBasedNetListener();
+                cListener.PeerConnectedEvent += p =>
+                {
+                    p.Send(Protocol.Write(new HelloExtMsg
+                    {
+                        ProtocolVersion = Protocol.Version,
+                        RequestedMode = 0,
+                        WorldId = passCfg.WorldId,
+                        PlayerName = "NoPass",
+                        IdentityPubKey = cid.PublicKey,
+                    }), PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
+                };
+                cListener.NetworkReceiveEvent += (p, reader, chNum, method) =>
+                {
+                    try
+                    {
+                        if (reader.AvailableBytes < 1) return;
+                        MsgType mt = Protocol.PeekType(reader);
+                        if (mt == MsgType.HelloExtAck && Protocol.ReadBody(mt, reader) is HelloExtAckMsg ack && ack.Mode == 0)
+                        {
+                            byte[] hash = IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, passCfg.WorldId, cid.PublicKey, ack.ChallengeOrAck);
+                            p.Send(Protocol.Write(new HelloExtMsg
+                            {
+                                ProtocolVersion = Protocol.Version,
+                                RequestedMode = 1,
+                                WorldId = passCfg.WorldId,
+                                PlayerName = "NoPass",
+                                IdentityPubKey = cid.PublicKey,
+                                AuthSignature = IdentityCrypto.Sign(cid.PrivateKey, hash),
+                            }), PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
+                        }
+                    }
+                    finally { reader.Recycle(); }
+                };
+                cListener.PeerDisconnectedEvent += (peer, info) =>
+                {
+                    passDisc = true;
+                    if (info.AdditionalData != null && info.AdditionalData.AvailableBytes >= 2)
+                    {
+                        if ((MsgType)info.AdditionalData.GetByte() == MsgType.Reject)
+                        {
+                            var rej = new RejectMsg();
+                            rej.Deserialize(info.AdditionalData);
+                            gotReason = rej.Reason;
+                            gotDetail = rej.Detail ?? "";
+                        }
+                    }
+                };
+                var udpClient = new NetManager(cListener) { AutoRecycle = true, ChannelsCount = PeerExt.ChannelCount, IPv6Enabled = false };
+                Assert(udpClient.Start(), "udpClient start failed");
+                try
+                {
+                    udpClient.Connect("127.0.0.1", pt.BoundPort, LiteNetLibWorldTransport.ConnectionKey);
+                    var sw = Stopwatch.StartNew();
+                    while (!passDisc && sw.ElapsedMilliseconds < 4000)
+                    {
+                        passHost.Tick(passHost.ClockMs);
+                        udpClient.PollEvents();
+                        Thread.Sleep(10);
+                    }
+                    Assert(passDisc && gotReason == RejectReason.SessionLocked &&
+                           gotDetail.IndexOf("passcode", StringComparison.OrdinalIgnoreCase) >= 0,
+                        "Expected DisconnectInfo.AdditionalData RejectReason.SessionLocked passcode prompt, got reason=" + gotReason + " detail=" + gotDetail);
+                }
+                finally
+                {
+                    udpClient.Stop();
+                }
             }
         }
 
@@ -3245,6 +3398,10 @@ internal static class Program
                 "Expected deop to persist removal from AdminIds");
 
             Assert(host.ExecuteAdminCommand("whitelist add " + testPubKey).Contains("Added to whitelist"), "Expected whitelist add");
+            Assert(host.ExecuteAdminCommand("whitelist add Jack").Contains("Unknown identifier"),
+                "Expected invalid name whitelist add to be rejected rather than storing raw 'Jack'");
+            Assert(!ServerConfig.FromJson(File.ReadAllText(configPath, Encoding.UTF8)).WhitelistIds.Contains("Jack"),
+                "Did not expect raw 'Jack' in WhitelistIds");
             Assert(host.ExecuteAdminCommand("whitelist list").Contains(testPubKey), "Expected whitelist list");
             Assert(ServerConfig.FromJson(File.ReadAllText(configPath, Encoding.UTF8)).WhitelistIds.Contains(testPubKey),
                 "Expected whitelist add persisted");
@@ -3346,5 +3503,290 @@ internal static class Program
             "Expected null when secondarySearchDir is omitted");
         Assert(string.Equals(VanillaSaveImporter.FindDroppedSaveFile(emptyWorldDir, null, serverRoot), adjacentSave, StringComparison.OrdinalIgnoreCase),
             "Expected FindDroppedSaveFile to locate adjacent slot0.save via secondarySearchDir");
+
+        // ServerConfig / SimpleJson hardening: Unicode \uXXXX escapes, floats, unknown nested objects, Port clamp, and LoadOrCreate WorldDirectory="."
+        ServerConfig jsonHardCfg = ServerConfig.FromJson("{\"WorldName\": \"\\u041C\\u0438\\u0440 \\\"Sail\\\"\", \"Port\": 99999, \"TicksPerSecond\": 120, \"UnknownBlock\": {\"arr\": [1, 2.5, true, {\"x\": 3}]}}");
+        Assert(jsonHardCfg.WorldName == "\u041C\u0438\u0440 \"Sail\"", "SimpleJson \\uXXXX or escaped quote failed: " + jsonHardCfg.WorldName);
+        Assert(jsonHardCfg.Port == 7777 && jsonHardCfg.TicksPerSecond == 60 && jsonHardCfg.UseRealStarterWorld,
+            "Expected invalid port fallback 7777, TPS clamp 60, and UseRealStarterWorld=true from FromJson");
+        string dotWorldDir = Path.Combine(tempRoot, "dot-world-dir");
+        ServerConfig dotCfg = ServerConfig.LoadOrCreate(dotWorldDir);
+        Assert(dotCfg.WorldDirectory == "." && dotCfg.UseRealStarterWorld, "LoadOrCreate(worldDir) must use WorldDirectory='.' and UseRealStarterWorld=true");
+
+        // WorldServerHost must abort (InvalidDataException) on corrupt current.manifest rather than wiping world data
+        string corruptDir = Path.Combine(tempRoot, "corrupt-checkpoint");
+        Directory.CreateDirectory(corruptDir);
+        File.WriteAllText(Path.Combine(corruptDir, "current.manifest"), "corrupt-not-a-manifest");
+        bool threwCorrupt = false;
+        try
+        {
+            using (new WorldServerHost(corruptDir, new NullTransport(), new ServerConfig { WorldId = "corrupt-id", Port = 0 })) { }
+        }
+        catch (InvalidDataException)
+        {
+            threwCorrupt = true;
+        }
+        Assert(threwCorrupt, "Expected WorldServerHost to throw InvalidDataException instead of overwriting corrupt current.manifest");
+
+        // WorldServerHost must abort on failed explicit ImportSavePath
+        string badImportDir = Path.Combine(tempRoot, "bad-import");
+        string badSavePath = Path.Combine(tempRoot, "bad.save");
+        File.WriteAllBytes(badSavePath, new byte[] { 1, 2, 3, 4 });
+        bool threwImport = false;
+        try
+        {
+            using (new WorldServerHost(badImportDir, new NullTransport(), new ServerConfig { WorldId = "bad-imp", ImportSavePath = badSavePath, Port = 0 })) { }
+        }
+        catch (InvalidDataException)
+        {
+            threwImport = true;
+        }
+        Assert(threwImport, "Expected WorldServerHost to throw InvalidDataException on corrupt explicit ImportSavePath");
+
+        // DrainAndSave must refund active dice bets before persisting world state
+        string diceRefundDir = Path.Combine(tempRoot, "dice-refund-world");
+        var diceRefundCfg = new ServerConfig { WorldId = "dice-refund-id", Port = 0, UseRealStarterWorld = true };
+        ClientIdentity roller = IdentityCrypto.GenerateIdentity();
+        using (var server = new EmbeddedWorldServer(diceRefundDir, diceRefundCfg))
+        {
+            uint sid = server.ConnectLocalPeer("inproc:dicerefund");
+            server.DeliverFromPeer(sid, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 0,
+                WorldId = diceRefundCfg.WorldId,
+                PlayerName = "BetRefund",
+                IdentityPubKey = roller.PublicKey,
+            });
+            byte[] ch = Array.Empty<byte>();
+            while (server.TryDequeueToPeer(sid, out EmbeddedServerPacket p0))
+                if (p0.ReadMessage() is HelloExtAckMsg a0 && a0.Mode == 0) ch = a0.ChallengeOrAck;
+            server.DeliverFromPeer(sid, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 1,
+                WorldId = diceRefundCfg.WorldId,
+                PlayerName = "BetRefund",
+                IdentityPubKey = roller.PublicKey,
+                AuthSignature = IdentityCrypto.Sign(roller.PrivateKey, IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, diceRefundCfg.WorldId, roller.PublicKey, ch)),
+                CachedTemplateSha256 = server.Host.Checkpoints.TemplateSha256,
+            });
+            server.DeliverFromPeer(sid, PeerExt.FileTransferChannel, DeliveryMethod.ReliableOrdered, new TemplateRequestMsg
+            {
+                TemplateSha256 = server.Host.Checkpoints.TemplateSha256,
+                ResumeChunkIndex = -1,
+            });
+            ulong baseTick = 0;
+            uint betNetId = 0;
+            while (server.TryDequeueToPeer(sid, out EmbeddedServerPacket p1))
+            {
+                INetMessage m1 = p1.ReadMessage();
+                if (m1 is HelloExtAckMsg a1) betNetId = a1.AssignedNetId;
+                else if (m1 is JoinBootstrapEndMsg jb) baseTick = (ulong)jb.BaselineTick;
+            }
+            server.DeliverFromPeer(sid, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = (long)baseTick, SceneLoadOk = true });
+            uint subId = 0;
+            while (server.TryDequeueToPeer(sid, out EmbeddedServerPacket p2))
+                if (p2.ReadMessage() is CatchUpBarrierMsg cb) subId = cb.SubscriptionId;
+            server.DeliverFromPeer(sid, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                new CatchUpAckMsg { SubscriptionId = subId, LastSeq = 1 });
+
+            Assert(server.Host.Database.Players.TryGetValue(roller.PlayerId, out PlayerRecord pr), "Expected BetRefund PlayerRecord");
+            int startGold = pr.Currencies[0];
+            Guid dp2 = Guid.NewGuid();
+            PlayerRecord pr2 = server.Host.Database.GetOrCreatePlayer(dp2, "DiceMate", "");
+            pr2.Currencies[0] = 1000;
+            Assert(server.Host.Dice.HandleRequest(roller.PlayerId, betNetId, "BetRefund", 1, new DiceRequestMsg { TableId = 99, BoatIndex = 1, Action = DiceAction.Place }, 10), "dice place");
+            Assert(server.Host.Dice.HandleRequest(roller.PlayerId, betNetId, "BetRefund", 1, new DiceRequestMsg { TableId = 99, BoatIndex = 1, Action = DiceAction.Join }, 11), "dice join 1");
+            Assert(server.Host.Dice.HandleRequest(dp2, 99u, "DiceMate", 1, new DiceRequestMsg { TableId = 99, BoatIndex = 1, Action = DiceAction.Join }, 12), "dice join 2");
+            Assert(server.Host.Dice.HandleRequest(roller.PlayerId, betNetId, "BetRefund", 1, new DiceRequestMsg { TableId = 99, BoatIndex = 1, Action = DiceAction.SetStake, Stake = 250, Mask = 0 }, 13), "dice stake");
+            Assert(server.Host.Dice.HandleRequest(dp2, 99u, "DiceMate", 1, new DiceRequestMsg { TableId = 99, BoatIndex = 1, Action = DiceAction.Ready, Flag = true }, 14), "dice ready");
+            Assert(server.Host.Dice.HandleRequest(roller.PlayerId, betNetId, "BetRefund", 1, new DiceRequestMsg { TableId = 99, BoatIndex = 1, Action = DiceAction.Start }, 15), "dice start");
+            Assert(pr.Currencies[0] == startGold - 250, "Expected 250 stake deducted before DrainAndSave");
+            server.DrainAndSave();
+            Assert(pr.Currencies[0] == startGold && pr2.Currencies[0] == 1000 && !pr.IsOnline,
+                "Expected DrainAndSave to refund dice stake and mark player offline, got " + pr.Currencies[0] + " vs " + startGold);
+        }
+    }
+
+    private static void TestCycle2AuditHardening(string tempRoot)
+    {
+        // 1. SteamJoinLink separately quoted tokens & SimpleJson invalid \uXXXX + large StartRegion clamp
+        Assert(SteamJoinLink.TryParseTarget("\"" + SteamJoinLink.Token + "\" \"srv:127.0.0.1:7777\"", out JoinLinkTarget qt) &&
+            qt.Kind == JoinLinkTargetKind.DedicatedServer && qt.Host == "127.0.0.1" && qt.Port == 7777,
+            "SteamJoinLink failed on separately-quoted tokens");
+
+        bool invalidHexThrew = false;
+        try { ServerConfig.FromJson("{\"WorldName\": \"\\u 041\"}"); }
+        catch (InvalidDataException) { invalidHexThrew = true; }
+        Assert(invalidHexThrew, "SimpleJson should reject whitespace inside \\uXXXX escape");
+
+        ServerConfig regClamp = ServerConfig.FromJson("{\"StartRegion\": 4294967297}");
+        Assert(regClamp.StartRegion == 2, "Expected 64-bit StartRegion overflow clamp to 2 without int wrap, got " + regClamp.StartRegion);
+
+        // 2. ImportOwner privilege escalation gate (AdminToken alone cannot promote itself via ImportOwner)
+        string privDir = Path.Combine(tempRoot, "priv-gate");
+        var privCfg = new ServerConfig { WorldId = "priv-gate-id", AdminToken = "tok-secret", Port = 0, UseRealStarterWorld = true };
+        var cap = new CapturingTransport();
+        using (var host = new WorldServerHost(privDir, cap, privCfg))
+        {
+            ClientIdentity tokenCaller = IdentityCrypto.GenerateIdentity();
+            uint sid = 77u;
+            host.OnPeerConnected(sid, "198.51.100.4:7777");
+            void SendCap(INetMessage m)
+            {
+                var w = new NetDataWriter();
+                m.Serialize(w);
+                byte[] b = w.CopyData();
+                host.OnPacketReceived(sid, PeerExt.ChannelFor(m.Type), DeliveryMethod.ReliableOrdered, m.Type, new ArraySegment<byte>(b, 0, b.Length));
+            }
+            SendCap(new HelloExtMsg { ProtocolVersion = Protocol.Version, RequestedMode = 0, WorldId = privCfg.WorldId, PlayerName = "TokenOnly", IdentityPubKey = tokenCaller.PublicKey });
+            var ack0 = cap.Sent.Last(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode == 0).Msg as HelloExtAckMsg;
+            byte[] sig = IdentityCrypto.Sign(tokenCaller.PrivateKey, IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, privCfg.WorldId, tokenCaller.PublicKey, ack0.ChallengeOrAck));
+            SendCap(new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 1,
+                WorldId = privCfg.WorldId,
+                PlayerName = "TokenOnly",
+                IdentityPubKey = tokenCaller.PublicKey,
+                AuthSignature = sig,
+                CachedTemplateSha256 = host.Checkpoints.TemplateSha256,
+            });
+            SendCap(new TemplateRequestMsg { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+            var ack1 = cap.Sent.Last(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode == 1).Msg as HelloExtAckMsg;
+            var jbEnd = cap.Sent.Last(p => p.SessionId == sid && p.Msg is JoinBootstrapEndMsg).Msg as JoinBootstrapEndMsg;
+            SendCap(new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = jbEnd.BaselineTick, SceneLoadOk = true });
+            var barrier = cap.Sent.Last(p => p.SessionId == sid && p.Msg is CatchUpBarrierMsg).Msg as CatchUpBarrierMsg;
+            SendCap(new CatchUpAckMsg { SubscriptionId = barrier.SubscriptionId, LastSeq = 1 });
+
+            cap.Sent.Clear();
+            byte[] tokenPayload = Encoding.UTF8.GetBytes("token:tok-secret\n");
+            SendCap(new WorldAdminEnvelopeMsg { SubType = (ushort)WorldAdminSubType.ImportOwner, Payload = tokenPayload });
+            var replyEnv = cap.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is WorldAdminEnvelopeMsg).Msg as WorldAdminEnvelopeMsg;
+            string replyText = replyEnv != null ? Encoding.UTF8.GetString(replyEnv.Payload ?? Array.Empty<byte>()) : "";
+            Assert(replyText.StartsWith("Denied:", StringComparison.Ordinal),
+                "Expected AdminToken-only ImportOwner to be denied, got: " + replyText);
+            Assert(!IdentityStore.ContainsMatchingIdentifier(host.Config.AdminIds, tokenCaller.PlayerId.ToString("N")),
+                "Token-only caller must not be added to AdminIds");
+            Assert(host.ExecuteAdminCommand("stop").Contains("Draining"), "Expected stop admin command to drain cleanly");
+        }
+
+        // 3. SaveConfigSafe must preserve on-disk Port/Passcode when ephemeral CLI overrides are applied in memory
+        string isoRoot = Path.Combine(tempRoot, "cli-override-iso");
+        Directory.CreateDirectory(isoRoot);
+        string isoCfgPath = Path.Combine(isoRoot, "server.config.json");
+        var baseDiskCfg = new ServerConfig { WorldId = "cli-iso-id", WorldName = "DiskName", Port = 8888, Passcode = "diskpass", UseRealStarterWorld = true };
+        baseDiskCfg.Save(isoCfgPath);
+        ServerConfig runtimeCfg = ServerConfig.LoadOrCreateFromFile(isoCfgPath);
+        runtimeCfg.Port = 9999;
+        runtimeCfg.Passcode = "cli-temp-pass";
+        runtimeCfg.WorldName = "TempCliName";
+        ClientIdentity newOp = IdentityCrypto.GenerateIdentity();
+        using (var host = new WorldServerHost(runtimeCfg.ResolveWorldDirectory(isoRoot), new NullTransport(), runtimeCfg))
+        {
+            Assert(host.ExecuteAdminCommand("op " + IdentityCrypto.ToHex(newOp.PublicKey)).Contains("Granted"), "op failed");
+        }
+        ServerConfig afterSave = ServerConfig.FromJson(File.ReadAllText(isoCfgPath, Encoding.UTF8));
+        Assert(afterSave.Port == 8888 && afterSave.Passcode == "diskpass" && afterSave.WorldName == "DiskName" &&
+               IdentityStore.ContainsMatchingIdentifier(afterSave.AdminIds, newOp.PlayerId.ToString("N")),
+            "Expected SaveConfigSafe to persist AdminIds without clobbering disk Port/Passcode/WorldName with ephemeral CLI overrides");
+
+        // 4. Orphaned WAL journal without manifests aborts startup
+        string orphanDir = Path.Combine(tempRoot, "orphan-wal");
+        Directory.CreateDirectory(Path.Combine(orphanDir, "operations"));
+        File.WriteAllBytes(Path.Combine(orphanDir, "operations", "000001.journal"), new byte[16]);
+        bool threwOrphan = false;
+        try { using (new WorldServerHost(orphanDir, new NullTransport(), new ServerConfig { WorldId = "orphan-id", Port = 0 })) { } }
+        catch (InvalidDataException) { threwOrphan = true; }
+        Assert(threwOrphan, "Expected WorldServerHost to abort when orphaned WAL journal exists without manifests");
+
+        // 5. Real UDP DisconnectPeer with RejectReason.None + detail delivers DisconnectMsg in AdditionalData
+        string drainDir = Path.Combine(tempRoot, "drain-udp-msg");
+        var drainCfg = new ServerConfig { WorldId = "drain-udp-id", UseRealStarterWorld = true, Port = 0 };
+        using (var dt = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(dt.Start("127.0.0.1", 0, 10), "loopback transport start failed");
+            using (var drainHost = new WorldServerHost(drainDir, dt, drainCfg))
+            {
+                string discDetail = "";
+                bool gotDisc = false;
+                bool connected = false;
+                var cl = new EventBasedNetListener();
+                cl.PeerConnectedEvent += _ => connected = true;
+                cl.PeerDisconnectedEvent += (_, info) =>
+                {
+                    gotDisc = true;
+                    if (info.AdditionalData != null && info.AdditionalData.AvailableBytes >= 2)
+                    {
+                        MsgType mt = Protocol.PeekType(info.AdditionalData);
+                        if (mt == MsgType.Disconnect && Protocol.ReadBody(mt, info.AdditionalData) is DisconnectMsg dm)
+                            discDetail = dm.Reason ?? "";
+                    }
+                };
+                var client = new NetManager(cl) { AutoRecycle = true, ChannelsCount = PeerExt.ChannelCount, IPv6Enabled = false };
+                Assert(client.Start(), "client start failed");
+                try
+                {
+                    client.Connect("127.0.0.1", dt.BoundPort, LiteNetLibWorldTransport.ConnectionKey);
+                    var sw = Stopwatch.StartNew();
+                    while ((!connected || drainHost.ConnectedPeerCount == 0) && sw.ElapsedMilliseconds < 3000)
+                    {
+                        drainHost.Tick(drainHost.ClockMs);
+                        client.PollEvents();
+                        Thread.Sleep(10);
+                    }
+                    Assert(connected && drainHost.ConnectedPeerCount == 1, "UDP client did not connect");
+                    drainHost.DrainAndSave();
+                    sw.Restart();
+                    while (!gotDisc && sw.ElapsedMilliseconds < 3000)
+                    {
+                        dt.PollEvents();
+                        client.PollEvents();
+                        Thread.Sleep(10);
+                    }
+                    Assert(gotDisc && discDetail == "Server draining",
+                        "Expected DrainAndSave to deliver 'Server draining' via DisconnectInfo.AdditionalData, got '" + discDetail + "'");
+                }
+                finally { client.Stop(); }
+            }
+        }
+
+        // 6. House item (parent:) and CargoCarrier (inv:) at house-local/distant coordinates stay relevant in join bootstrap,
+        //    and fullWorldExport preserves another player's PlayerHand item via LastConfirmedPose
+        WorldDatabase db = WorldDatabase.CreateStarterWorld("house-cargo-world", 1); // Emerald spawn ~(42990, 3, -20)
+        Guid pOwner = Guid.NewGuid();
+        Guid pHolder = Guid.NewGuid();
+        db.GetOrCreatePlayer(pOwner, "Owner", "");
+        db.GetOrCreatePlayer(pHolder, "Holder", "");
+        uint houseItem = db.AllocateItemId();
+        uint cargoItem = db.AllocateItemId();
+        uint heldItem = db.AllocateItemId();
+        db.Items[houseItem] = new ItemRecord
+        {
+            ItemId = houseItem, PrefabIndex = 34, Placement = ItemPlacementKind.WorldShore,
+            SceneKey = "parent:900", LocalPos = new Vector3(0.5f, 1.0f, -0.5f), Health = 1f, Amount = 1f,
+        };
+        db.Items[cargoItem] = new ItemRecord
+        {
+            ItemId = cargoItem, PrefabIndex = 35, Placement = ItemPlacementKind.WorldShore,
+            SceneKey = "inv:105", LocalPos = new Vector3(10f, 1f, 10f), Health = 1f, Amount = 1f,
+        };
+        db.Items[heldItem] = new ItemRecord
+        {
+            ItemId = heldItem, PrefabIndex = 36, Placement = ItemPlacementKind.PlayerHand, HolderPlayerId = pHolder,
+            LastConfirmedKind = SupportAnchorKind.Shore, LastConfirmedPos = new Vector3(42991f, 2f, -19f), Health = 1f, Amount = 1f,
+        };
+        JoinBootstrapData joinView = JoinBootstrapCodec.Decode(db.BuildJoinBootstrapRaw(pOwner, 1L, fullWorldExport: false));
+        Assert(joinView.Items.Any(i => i.ItemId == houseItem) && joinView.Items.Any(i => i.ItemId == cargoItem),
+            "Expected parent: house item and inv: CargoCarrier item to survive 3000m relevance filter");
+        Assert(!joinView.Items.Any(i => i.ItemId == heldItem), "Other player's PlayerHand item should not appear in joiner's world bootstrap");
+
+        JoinBootstrapData fullView = JoinBootstrapCodec.Decode(db.BuildJoinBootstrapRaw(pOwner, 1L, fullWorldExport: true));
+        ItemRecord exportedHeld = fullView.Items.FirstOrDefault(i => i.ItemId == heldItem);
+        Assert(exportedHeld != null && exportedHeld.Placement == ItemPlacementKind.WorldShore &&
+               exportedHeld.HolderPlayerId == Guid.Empty && Math.Abs(exportedHeld.LocalPos.x - 42991f) < 0.01f,
+            "Expected fullWorldExport to restore other player's held item using LastConfirmedPos");
     }
 }
