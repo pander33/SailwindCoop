@@ -862,7 +862,9 @@ namespace SailwindCoop.WorldServer
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Unknown player or currency.");
 
                 byte targetMode = deltaWasShared ? (byte)2 : (byte)1;
-                int[] wallet = ResolveExplicitWalletTarget(p, targetMode);
+                int[] wallet = TryResolveExplicitWalletTarget(p, targetMode);
+                if (wallet == null)
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Shared crew treasury is no longer active for this player.");
                 long nextBalance = (long)wallet[currencyIndex] + deltaAmount;
                 if (nextBalance < 0 || nextBalance > int.MaxValue)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient or overflowing balance for wallet delta.");
@@ -905,7 +907,18 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private int[] ResolveExplicitWalletTarget(PlayerRecord p, byte targetMode)
+        public bool IsPlayerUsingSharedWallet(Guid playerId)
+        {
+            lock (_txLock)
+            {
+                if (!_db.Players.TryGetValue(playerId, out PlayerRecord p))
+                    return false;
+                ResolveActiveWallet(p, out CrewRecord sharedCrew);
+                return sharedCrew != null;
+            }
+        }
+
+        private int[] TryResolveExplicitWalletTarget(PlayerRecord p, byte targetMode)
         {
             if (targetMode == 2)
             {
@@ -914,7 +927,7 @@ namespace SailwindCoop.WorldServer
                 {
                     return crew.Treasury;
                 }
-                return p.Currencies;
+                return null;
             }
             if (targetMode == 1)
             {
@@ -1503,7 +1516,7 @@ namespace SailwindCoop.WorldServer
         {
             if (currencyIndex >= 0 && currencyIndex < 4 && _db.Players.TryGetValue(playerId, out PlayerRecord p))
             {
-                int[] target = ResolveExplicitWalletTarget(p, targetMode);
+                int[] target = TryResolveExplicitWalletTarget(p, targetMode);
                 if (target != null && currencyIndex < target.Length)
                     target[currencyIndex] = Math.Max(0, SaturatingAdd(target[currencyIndex], deltaAmount));
             }

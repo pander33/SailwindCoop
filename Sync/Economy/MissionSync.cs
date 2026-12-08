@@ -33,6 +33,15 @@ namespace SailwindCoop.Sync
             internal int DestinationPort;
         }
         private readonly Dictionary<int, CrossCrewCargoEntry> _crossCrewCargo = new Dictionary<int, CrossCrewCargoEntry>();
+        private sealed class ExpectedForeignCargoSpawn
+        {
+            internal int PrefabIndex;
+            internal int Slot;
+            internal int Remaining;
+            internal float ExpiresAtRealtime;
+        }
+        private readonly List<ExpectedForeignCargoSpawn> _expectedForeignCargoSpawns = new List<ExpectedForeignCargoSpawn>();
+        private readonly HashSet<int> _foreignAcceptedCargoIds = new HashSet<int>();
 
         public string MissionText { get; private set; } = "—";
 
@@ -170,6 +179,30 @@ namespace SailwindCoop.Sync
             var roster = ded != null ? ded.LatestCrewRoster : null;
             if (roster != null && msg.CrewId != Guid.Empty && roster.CrewId != Guid.Empty && msg.CrewId != roster.CrewId)
                 return;
+
+            if (SessionGateway.IsDedicatedPlaying && !IsDedicatedSameCrewAsLeader() && msg.Missions != null)
+            {
+                var prev = PlayerMissions.missions;
+                for (int i = 0; i < msg.Missions.Length; i++)
+                {
+                    MissionEntry me = msg.Missions[i];
+                    if (me.MissionIndex >= Slots || me.GoodPrefabIndex <= 0 || me.GoodCount <= 0)
+                        continue;
+                    Mission prevM = prev != null && me.MissionIndex < prev.Length ? prev[me.MissionIndex] : null;
+                    bool sameExisting = false;
+                    if (prevM != null)
+                    {
+                        try
+                        {
+                            SaveMissionData pd = prevM.PrepareSaveData();
+                            sameExisting = pd.goodPrefabIndex == me.GoodPrefabIndex && pd.destinationPort == me.DestinationPort;
+                        }
+                        catch { }
+                    }
+                    if (!sameExisting)
+                        RegisterExpectedForeignCargoSpawn(me.GoodPrefabIndex, me.MissionIndex, me.GoodCount);
+                }
+            }
 
             ApplyJournal(msg.Missions ?? Array.Empty<MissionEntry>());
             bool includeMod = EconomyOverhaulCompat.Present;
@@ -318,6 +351,7 @@ namespace SailwindCoop.Sync
                     MissionPatches.RefreshOpenPersonalJournal();
                 }
                 catch { }
+                RegisterExpectedForeignCargoSpawn(d.goodPrefabIndex, assignedSlot, d.goodCount);
                 SendCrewMissionSnapshot(CrewMissionOp.AcceptOrUpdateSlot, slot: (byte)assignedSlot);
             }
 
@@ -575,7 +609,7 @@ namespace SailwindCoop.Sync
                 {
                     int slot = _lastDeliveredSlot;
                     string[] parts = msg.Text.Split(':');
-                    if (parts.Length >= 2 && int.TryParse(parts[1], out int parsedSlot))
+                    if (parts.Length >= 2 && int.TryParse(parts[1], out int parsedSlot) && parsedSlot >= 0 && parsedSlot < Slots)
                         slot = parsedSlot;
                     Mission localM = PlayerMissions.missions != null && slot >= 0 && slot < PlayerMissions.missions.Length
                         ? PlayerMissions.missions[slot]
@@ -810,7 +844,57 @@ namespace SailwindCoop.Sync
             _lastDeliveredSlot = -1;
             _lastDeliveredPortIndex = -1;
             _crossCrewCargo.Clear();
+            _expectedForeignCargoSpawns.Clear();
+            _foreignAcceptedCargoIds.Clear();
             MissionText = "—";
+        }
+
+        private void RegisterExpectedForeignCargoSpawn(int prefabIndex, int slot, int count)
+        {
+            if (prefabIndex <= 0 || slot < 0 || slot >= Slots || count <= 0)
+                return;
+            float now = SafeRealtimeSinceStartup();
+            for (int i = _expectedForeignCargoSpawns.Count - 1; i >= 0; i--)
+            {
+                if (_expectedForeignCargoSpawns[i].ExpiresAtRealtime < now || _expectedForeignCargoSpawns[i].Remaining <= 0)
+                    _expectedForeignCargoSpawns.RemoveAt(i);
+            }
+            _expectedForeignCargoSpawns.Add(new ExpectedForeignCargoSpawn
+            {
+                PrefabIndex = prefabIndex,
+                Slot = slot,
+                Remaining = count,
+                ExpiresAtRealtime = now + 20f,
+            });
+        }
+
+        internal bool ShouldAdoptForeignLeaderCargo(int instanceId, int prefabIndex, int missionIndex, Good good)
+        {
+            if (instanceId > 0 && _foreignAcceptedCargoIds.Contains(instanceId))
+                return true;
+            if (good != null && good.GetMissionIndex() == missionIndex && good.GetAssignedMission() != null)
+                return true;
+
+            float now = SafeRealtimeSinceStartup();
+            for (int i = 0; i < _expectedForeignCargoSpawns.Count; i++)
+            {
+                ExpectedForeignCargoSpawn exp = _expectedForeignCargoSpawns[i];
+                if (exp.ExpiresAtRealtime >= now && exp.Remaining > 0 &&
+                    exp.PrefabIndex == prefabIndex && exp.Slot == missionIndex)
+                {
+                    exp.Remaining--;
+                    if (instanceId > 0)
+                        _foreignAcceptedCargoIds.Add(instanceId);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static float SafeRealtimeSinceStartup()
+        {
+            try { return Time.realtimeSinceStartup; }
+            catch { return 0f; }
         }
 
         internal bool IsLeaderInSameCrew()

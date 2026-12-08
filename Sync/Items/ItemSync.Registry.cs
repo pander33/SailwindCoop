@@ -1281,12 +1281,19 @@ namespace SailwindCoop.Sync
                 _pendingMissionGoods.Remove(instanceId);
                 if (SessionGateway.IsDedicatedPlaying &&
                     MissionSync.Instance != null &&
-                    !MissionSync.Instance.IsLeaderInSameCrew() &&
-                    missionIndex < 0)
+                    !MissionSync.Instance.IsLeaderInSameCrew())
                 {
-                    int localSlot = good.GetMissionIndex();
-                    if (localSlot >= 0 && good.GetAssignedMission() != null && MissionNamesProduct(item, localSlot))
+                    if (missionIndex < 0)
+                    {
+                        int localSlot = good.GetMissionIndex();
+                        if (localSlot >= 0 && good.GetAssignedMission() != null && MissionNamesProduct(item, localSlot))
+                            return;
+                    }
+                    else if (!MissionSync.Instance.ShouldAdoptForeignLeaderCargo(instanceId, PrefabIndexOf(item), missionIndex, good))
+                    {
+                        good.RegisterAsMissionless();
                         return;
+                    }
                 }
                 if (missionIndex < 0) { good.RegisterAsMissionless(); return; }
                 var missions = PlayerMissions.missions;

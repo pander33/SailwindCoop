@@ -1201,7 +1201,9 @@ namespace SailwindCoop.WorldServer
                         if (rec.Status == (byte)OperationReceiptStatus.Rejected)
                             anyRejected = true;
                     }
-                    BroadcastWalletStateToCrew(session.PlayerId, excludeSessionId: anyRejected ? 0u : session.SessionId);
+                    bool activeShared = Economy.IsPlayerUsingSharedWallet(session.PlayerId);
+                    bool modeMismatch = deltaShared != activeShared;
+                    BroadcastWalletStateToCrew(session.PlayerId, excludeSessionId: (anyRejected || modeMismatch) ? 0u : session.SessionId);
                     break;
                 }
 
@@ -1778,7 +1780,7 @@ namespace SailwindCoop.WorldServer
                         Guid.Empty,
                         logicNowMs,
                         wallNowMs,
-                        preserveExistingWorldSpawn: !Database.IsNewWorld);
+                        preserveExistingWorldSpawn: ShouldPreserveImportedSpawn(session.PlayerId, 0, Database.StartRegion));
                 }
             }
 
@@ -1891,20 +1893,6 @@ namespace SailwindCoop.WorldServer
 
             int region = Math.Max(0, Math.Min(2, (int)msg.Region));
             int kind = Config.IsSingleCrewMode && msg.Kind == 1 ? 1 : 0;
-            bool anyOtherSpawned = false;
-            foreach (var op in Database.Players.Values)
-            {
-                if (op.PlayerId != session.PlayerId && op.HasCompletedInitialSpawn)
-                {
-                    anyOtherSpawned = true;
-                    break;
-                }
-            }
-            bool preserveImported = !Database.IsNewWorld &&
-                                    !Database.ImportedCurrencyClaimed &&
-                                    Database.Vessels.Count > 0 &&
-                                    !anyOtherSpawned &&
-                                    (kind == 1 || region == Database.StartRegion);
             CompletePlayerSpawnAndNotify(
                 session,
                 kind,
@@ -1912,8 +1900,20 @@ namespace SailwindCoop.WorldServer
                 msg.VesselId,
                 logicNowMs,
                 wallNowMs,
-                preserveExistingWorldSpawn: preserveImported);
+                preserveExistingWorldSpawn: ShouldPreserveImportedSpawn(session.PlayerId, kind, region));
             BeginBootstrapForSession(session, logicNowMs);
+        }
+
+        private bool ShouldPreserveImportedSpawn(Guid joiningPlayerId, int kind, int region)
+        {
+            if (Database.IsNewWorld || Database.ImportedCurrencyClaimed || Database.Vessels.Count == 0)
+                return false;
+            foreach (var op in Database.Players.Values)
+            {
+                if (op.PlayerId != joiningPlayerId && op.HasCompletedInitialSpawn)
+                    return false;
+            }
+            return kind == 1 || region == Database.StartRegion;
         }
 
         private void CompletePlayerSpawnAndNotify(

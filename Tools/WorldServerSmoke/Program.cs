@@ -87,6 +87,7 @@ internal static partial class Program
             Test("Cold wake-up mooring TargetRealPos/NeedsInitialDockMooring manifest and 5s SettlingAfterJoin leader penalty", () => TestColdWakeupMooringManifestAndJoinSettlePenalty(tempRoot));
             Test("Cycle 1 review regressions: mode-switch preservation, pre-Playing gates, teleport manifest & pose guard, WalletDelta Shared flag, DeliverCargo empty clear, and CLI", () => TestCycle1ReviewServerRegressions(tempRoot));
             Test("Cycle 2 review regressions: WAL PlayerCreate CrewId determinism, Leave/Join mission preservation, imported SpawnSelect preservation, and short-range teleport guard", () => TestCycle2ReviewServerRegressions(tempRoot));
+            Test("Cycle 3 review regressions: imported server_region 2nd player boat grant & shared-to-personal WalletDelta rejection", () => TestCycle3ReviewServerRegressions(tempRoot));
         }
         finally
         {
@@ -5693,6 +5694,105 @@ internal static partial class Program
                 // Confirming arrival on target boat #1000 releases the guard cleanly
                 c1.Send(new PlayerStateMsg { NetId = c1.AssignedNetId, Frame = CoordFrame.Boat, BoatIndex = 1000, Pos = new Vector3(0.5f, 1.5f, 0f), Rot = Quaternion.identity });
                 PumpUntilAll(() => Math.Abs(hostNear.Database.Players[c1.Identity.PlayerId].SupportPos.x - 0.5f) < 0.05f, 3000, hostNear, c1, c2);
+            }
+        }
+    }
+
+    private static void TestCycle3ReviewServerRegressions(string tempRoot)
+    {
+        // 1. Imported save + SpawnPolicy=server_region in solo_teams: Player 1 inherits imported world, Player 2 gets a starter/cloned boat
+        string impRegionDir = Path.Combine(tempRoot, "c3-import-server-region");
+        Directory.CreateDirectory(impRegionDir);
+        File.WriteAllText(
+            Path.Combine(impRegionDir, "server.config.json"),
+            "{\"WorldId\":\"c3-srv-reg-id\",\"CrewMode\":\"solo_teams\",\"SpawnPolicy\":\"server_region\"}",
+            Encoding.UTF8);
+        WorldDatabase impSeed = WorldDatabase.CreateDefault("c3-srv-reg-id");
+        impSeed.IsNewWorld = false;
+        impSeed.StartRegion = 1;
+        impSeed.DefaultSpawnPos = new Vector3(120222f, 3f, 80222f);
+        impSeed.DefaultSpawnRot = Quaternion.identity;
+        impSeed.ImportedPlayerCurrency = new[] { 0, 888, 0, 0 };
+        impSeed.ImportedPlayerReputation = new[] { 0, 60, 0, 0 };
+        impSeed.PersistSpawnSidecar();
+        using (var cp = new CheckpointWriter(impRegionDir))
+        {
+            cp.EnsureTemplate(Encoding.UTF8.GetBytes("SW_NEUTRAL_TEMPLATE_V1\n"), overwrite: true);
+            cp.WriteCheckpoint(impSeed, Array.Empty<OperationReceiptRecord>());
+        }
+        ServerConfig impCfg = ServerConfig.LoadOrCreate(impRegionDir);
+        using (var t = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(t.Start("127.0.0.1", 0, 16), "c3 server_region bind failed");
+            using (var host = new WorldServerHost(impRegionDir, t, impCfg))
+            using (var c1 = new TestUdpClient())
+            using (var c2 = new TestUdpClient())
+            {
+                void JoinServerRegion(TestUdpClient cl, string playerName, params TestUdpClient[] existing)
+                {
+                    var all = new List<TestUdpClient>(existing) { cl }.ToArray();
+                    cl.SupportsInteractiveSpawn = true;
+                    cl.Connect(t.BoundPort, impCfg.WorldId, playerName);
+                    PumpUntilAll(() => cl.Peer != null && cl.Peer.ConnectionState == ConnectionState.Connected, 5000, host, all);
+                    cl.SendHello(impCfg.WorldId, playerName, host.Checkpoints.TemplateSha256);
+                    PumpUntilAll(() => cl.BootstrapEnds == 1, 5000, host, all);
+                    cl.Send(new ClientBootstrapReadyMsg { SessionId = cl.AssignedNetId, AppliedBaselineTick = cl.BaselineTick, SceneLoadOk = true });
+                    PumpUntilAll(() => cl.SpawnGrants == 1 && cl.CatchUpBarriers >= 1, 5000, host, all);
+                    cl.Send(new CatchUpAckMsg { SubscriptionId = cl.SubscriptionId, LastSeq = cl.MaxBarrierSeq });
+                }
+
+                JoinServerRegion(c1, "FirstImporter");
+                PumpUntilAll(() => host.PlayingCount == 1, 5000, host, c1);
+                PlayerRecord p1 = host.Database.Players[c1.Identity.PlayerId];
+                Assert(p1.Currencies[1] == 888 && p1.Reputation[1] == 60,
+                    "Expected Player 1 in server_region imported world to claim imported currency/rep");
+
+                JoinServerRegion(c2, "SecondRegionJoiner", c1);
+                PumpUntilAll(() => host.PlayingCount == 2, 5000, host, c1, c2);
+                PlayerRecord p2 = host.Database.Players[c2.Identity.PlayerId];
+                CrewRecord crew2 = host.Database.Crews[p2.CrewId];
+                Assert(crew2.OwnedVesselIds.Count >= 1 && host.Database.Vessels.TryGetValue(crew2.OwnedVesselIds[0], out VesselRecord v2) && v2.PrefabIndex == 80,
+                    "Player 2 joining imported solo_teams server under SpawnPolicy=server_region must receive a region #1 starter/cloned vessel");
+            }
+        }
+
+        // 2. Shared-to-personal WalletDelta race: stale bit-31=1 delta after LeaveCrewToSolo is rejected cleanly & resynced to sender
+        string raceDir = Path.Combine(tempRoot, "c3-wallet-race");
+        var raceCfg = new ServerConfig
+        {
+            WorldId = "c3-race-id",
+            Port = 0,
+            UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+        using (var tRace = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(tRace.Start("127.0.0.1", 0, 16), "c3 wallet race bind failed");
+            using (var host = new WorldServerHost(raceDir, tRace, raceCfg))
+            using (var c1 = new TestUdpClient())
+            {
+                JoinInteractiveClient(host, tRace.BoundPort, raceCfg, c1, "Racer", _ => new SpawnSelectMsg { Kind = 0, Region = 0 });
+                PumpUntilAll(() => host.PlayingCount == 1, 5000, host, c1);
+
+                PlayerRecord pr = host.Database.Players[c1.Identity.PlayerId];
+                c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "TempShared", BoolArg = true });
+                PumpUntilAll(() => host.Database.Crews[pr.CrewId].UseSharedTreasury, 5000, host, c1);
+                int reserveBefore = pr.PersonalReserve[0];
+                Assert(reserveBefore >= 500, "Expected starter gold frozen into PersonalReserve");
+
+                // Leave team back to personal wallet, then send a late in-flight shared WalletDelta (bit 31 = 1)
+                c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.LeaveToSolo });
+                PumpUntilAll(() => !host.Database.Crews[pr.CrewId].UseSharedTreasury && pr.Currencies[0] == reserveBefore, 5000, host, c1);
+
+                c1.ReceivedWallets.Clear();
+                c1.Send(new WalletDeltaMsg { Seq = 0x80000007u, Delta = new[] { -50, 0, 0, 0 } });
+                PumpUntilAll(() => c1.ReceivedWallets.Any(w => !w.Shared && (w.AckSeq & 0x7FFFFFFFu) == 7u), 5000, host, c1);
+                Assert(pr.Currencies[0] == reserveBefore,
+                    "Stale bit-31 shared WalletDelta after LeaveToSolo must NOT deduct personal wallet (got " + pr.Currencies[0] + ", expected " + reserveBefore + ")");
+                WalletStateMsg resync = c1.ReceivedWallets.Last(w => !w.Shared && (w.AckSeq & 0x7FFFFFFFu) == 7u);
+                Assert(resync.Currency[0] == reserveBefore,
+                    "Expected rejected shared delta to resync sender's authoritative personal balance");
             }
         }
     }
