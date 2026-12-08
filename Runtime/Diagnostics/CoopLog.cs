@@ -5,36 +5,11 @@ using BepInEx.Logging;
 namespace SailwindCoop.Runtime
 {
     /// <summary>
-    /// Master gate for everything this mod writes to <c>BepInEx/LogOutput.log</c>.
-    /// <b>Off by default</b> — a normal session is silent; logging is turned on from the co-op menu
-    /// (F8 → Logging) when something needs diagnosing, and the choice persists in the config file.
-    ///
-    /// <para>Why a gate at all: several log sites sit on the per-packet path. A handler that throws on
-    /// every inbound snapshot would otherwise dump a full stack trace ~100 times a second with four
-    /// guests connected, and the resulting disk I/O is itself a frame hitch — the very thing the
-    /// exception containment around it exists to prevent. Sites that can repeat per packet must ALSO
-    /// throttle themselves (<see cref="ReportError"/> / <see cref="ShouldReport"/>); the gate alone is
-    /// not enough once a user has switched logging on.</para>
-    ///
-    /// <para><b>Errors are the one exception to the gate.</b> This mod wraps every per-frame step, every
-    /// Harmony patch and the whole receive path in try/catch. Before, an escaping exception at least
-    /// reached <c>LogOutput.log</c> through BepInEx's own Unity log listener; now it is caught and handed
-    /// to this class, so gating errors too would make a hard failure — Harmony patches not applying, a
-    /// subsystem throwing every frame — produce literally no trace anywhere. The mod would load, connect,
-    /// silently ignore every interaction, and the log would look identical to a healthy session. So
-    /// <see cref="LogError"/>/<see cref="LogFatal"/> always reach the sink, under a small global budget
-    /// (<see cref="SilentErrorBurst"/> lines, then one per <see cref="SilentErrorIntervalSec"/>) that keeps
-    /// the "silent session" promise honest: a broken build writes a handful of lines, not a log file.
-    /// Everything else — info, messages, warnings — stays fully gated.</para>
-    ///
-    /// <para>Diagnostics a REMOTE peer can trigger (malformed payloads, unknown message types) must stay
-    /// on the gated path via <see cref="ShouldReport"/>: a spoofed UDP stream on the port must never be
-    /// able to make a user who asked for silence write to disk.</para>
-    ///
-    /// <para>This deliberately mirrors <see cref="ManualLogSource"/>'s method names so the ~250
-    /// existing <c>Plugin.Logger.LogX(...)</c> call sites keep compiling untouched. Note that the
-    /// argument (usually a concatenated string) is still built by the caller even when logging is off —
-    /// acceptable because the sites that repeat are throttled before they build anything.</para>
+    /// Controls output to <c>BepInEx/LogOutput.log</c>. The F8 Logging setting persists across sessions.
+    /// With logging off, only errors and fatal failures reach the sink, subject to <see cref="SilentErrorBurst"/>
+    /// and <see cref="SilentErrorIntervalSec"/>. This keeps failures in guarded game hooks diagnosable.
+    /// <para>Use <see cref="ShouldReport"/> for diagnostics triggered by a peer. Throttle per-packet messages
+    /// before formatting them, even with logging enabled: repeated stack traces can stall a frame on disk I/O.</para>
     /// </summary>
     public sealed class CoopLog
     {
@@ -113,7 +88,7 @@ namespace SailwindCoop.Runtime
         }
 
         /// <summary>
-        /// Report a repeating internal failure. Builds the message only when it will actually be written,
+        /// Report a repeating internal failure. Builds the message only when the log will emit it,
         /// so a subsystem throwing every frame costs nothing while suppressed. Reaches the log even with
         /// logging off (bounded) — a silent hard failure is indistinguishable from "the mod isn't there".
         /// </summary>

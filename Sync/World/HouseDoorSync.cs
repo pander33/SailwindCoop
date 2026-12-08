@@ -190,7 +190,7 @@ namespace SailwindCoop.Sync
         }
         private static void PostActivate(GPButtonHouseDoor __instance, bool __state)
             => PatchGuard.Run(() => {
-                // Only a real click that actually moved the door is an interaction.
+                // Publish a click only if it changed the door position.
                 if (__instance == null || InteractionContext.Suppressed || !InteractionContext.HasInput ||
                     __instance.IsOpen() == __state) return;
                 HouseDoorSync.Instance?.LocalChanged(__instance, __instance.IsOpen());

@@ -6,10 +6,9 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Host-authoritative boat transform sync. P2 extends the original single-current-boat
-    /// model to all embarkable boats in the loaded save (main ship + dinghies), addressed by
-    /// <see cref="BoatLocator"/> index. This keeps the host boat moving for a guest who has
-    /// disembarked and gives remote player poses an unambiguous boat-local frame.
+    /// Replicates the host transform of each loaded embarkable boat, including dinghies.
+    /// The <see cref="BoatLocator"/> index identifies the frame for players aboard and keeps
+    /// the boat moving on guests even after they step ashore.
     /// </summary>
     public sealed class BoatSync
     {
@@ -130,9 +129,7 @@ namespace SailwindCoop.Sync
 
         public BoatSync(CoopNet net) { _net = net; }
 
-        // -----------------------------------------------------------------
         // Host: author all embarkable boats
-        // -----------------------------------------------------------------
 
         /// <summary>No boat moves this fast (m/s); a sample-to-sample speed above it is a teleport.</summary>
         private const float TeleportSpeed = 200f;
@@ -263,9 +260,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // -----------------------------------------------------------------
         // Client: receive/apply boat poses
-        // -----------------------------------------------------------------
 
         public void OnBoatState(BoatStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
@@ -521,9 +516,7 @@ namespace SailwindCoop.Sync
             return BoatLocator.FindByIndex(index);
         }
 
-        // -----------------------------------------------------------------
         // Host boat discovery
-        // -----------------------------------------------------------------
 
         private void RefreshHostBoats(float dt)
         {
@@ -581,9 +574,7 @@ namespace SailwindCoop.Sync
             _refreshRemove.Clear();
         }
 
-        // -----------------------------------------------------------------
         // Client slave / restore
-        // -----------------------------------------------------------------
 
         public void RefreshOwnedBoats()
         {

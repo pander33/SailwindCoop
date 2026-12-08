@@ -29,11 +29,8 @@ namespace SailwindCoop.Net
     }
 
     /// <summary>
-    /// F2 + F3: maps stable <c>uint NetId</c> &lt;-&gt; game objects, tracks players as a
-    /// dictionary (not a "second player" singleton), and records ownership/authority.
-    ///
-    /// The host is the sole id allocator. Clients only ever learn ids from the host
-    /// (via SpawnObject / HelloAck), so ids never collide.
+    /// Maps stable network IDs to game objects and tracks each player and its authority.
+    /// Only the host assigns IDs. Clients receive them through SpawnObject and HelloAck.
     /// </summary>
     public sealed class NetRegistry
     {

@@ -63,7 +63,7 @@ $workDir = Join-Path ([System.IO.Path]::GetTempPath()) ("sw_devrun_" + [Guid]::N
 New-Item -ItemType Directory -Force -Path $workDir | Out-Null
 
 try {
-    # Unique assembly name every call so Mono never returns a cached previously loaded snippet assembly
+    # Give each snippet a fresh assembly name so Mono loads the new code.
     $asmName = "snippet_{0}_{1}" -f ([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()), $PID
     $csPath = Join-Path $workDir "$asmName.cs"
     $rspPath = Join-Path $workDir 'refs.rsp'

@@ -56,7 +56,7 @@ namespace SailwindCoop.Runtime
                     Kv(sb, "net.serverTick.ms", net.Clock.ServerTick.ToString(ci));
                 }
 
-                // --- время -------------------------------------------------------------
+                // время
                 sb.Append('\n');
                 Kv(sb, "unity.Time.time", F(Time.time));
                 Kv(sb, "unity.Time.unscaledTime", F(Time.unscaledTime));
@@ -73,7 +73,7 @@ namespace SailwindCoop.Runtime
                     Kv(sb, "water.phases.adopted", coop.CrestWater.PhasesApplied ? "1" : "0");
                 }
 
-                // --- начало координат --------------------------------------------------
+                // начало координат
                 sb.Append('\n');
                 var fo = FloatingOriginManager.instance;
                 if (fo != null)
@@ -83,7 +83,7 @@ namespace SailwindCoop.Runtime
                 }
                 else Kv(sb, "origin", "null");
 
-                // --- океан -------------------------------------------------------------
+                // океан
                 sb.Append('\n');
                 var ocean = OceanRenderer.Instance;
                 if (ocean == null)
@@ -97,7 +97,7 @@ namespace SailwindCoop.Runtime
                     Kv(sb, "crest.root.y", F(ocean.transform.position.y));
                 }
 
-                // --- ветер / волновая инерция -----------------------------------------
+                // ветер / волновая инерция
                 sb.Append('\n');
                 Kv(sb, "wind.current", V(global::Wind.currentWind));
                 Kv(sb, "wind.base", V(global::Wind.currentBaseWind));
@@ -112,7 +112,7 @@ namespace SailwindCoop.Runtime
                 }
                 Kv(sb, "gameState.distanceToLand", F(GameState.distanceToLand));
 
-                // --- лодка и вода под ней ---------------------------------------------
+                // лодка и вода под ней
                 // Плавающее начало координат у хоста и клиента совпадает (проверено замером), но
                 // печатаем и локальную, и реальную позицию: если разойдётся origin, это сразу видно,
                 // и сравнивать надо будет реальные координаты.
@@ -147,7 +147,7 @@ namespace SailwindCoop.Runtime
                         Kv(sb, "freeboard", F(probe.position.y - cw.ProbeHeight(4)));
                 }
 
-                // --- наборы волн Гершнера ---------------------------------------------
+                // наборы волн Гершнера
                 sb.Append('\n');
                 var updater = UnityEngine.Object.FindObjectOfType<OceanUpdaterCrest>();
                 Kv(sb, "oceanUpdaterCrest.found", updater != null ? "1" : "0");

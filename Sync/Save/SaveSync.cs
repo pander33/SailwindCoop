@@ -14,11 +14,8 @@ using SailwindCoop.Runtime;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// P4.4 — save policy. We play in the HOST's world (host's save). A connected guest must not write
-    /// the world to disk: autosave, sleep-save and manual save would all clobber the guest's own local
-    /// save with the host's world (or spawn junk saves). <see cref="SavePatches"/> blocks the single
-    /// choke point <c>SaveLoadManager.SaveGame(bool)</c> on the client; the host saves normally. The guard
-    /// is dynamic (role + link state) so single-player saving is restored the moment the guest disconnects.
+    /// Guards <c>SaveLoadManager.SaveGame(bool)</c> while a guest plays in the host world. Automatic, sleep and
+    /// manual saves all pass through this method. Recheck the session on each call so disconnect restores local saving.
     /// </summary>
     public static class SavePatches
     {

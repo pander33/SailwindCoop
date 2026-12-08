@@ -12,19 +12,9 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// MusicMod (Viking-D-Mike, com.vikingdmike.musicmod) adds a lute, a xiao flute, nakers and a hurdy-gurdy. They are
-    /// ordinary ShipItems, so item sync already carries them, but every note is read from this machine's keyboard and
-    /// played from the item's own AudioSource, so a crewmate's playing was silent everywhere else.
-    ///
-    /// Lute and nakers: each keypress calls InstrumentoItem.Golpe(note), a one-shot. We send it and call Golpe on the
-    /// crewmate's copy. Flute and hurdy-gurdy: FlautaItem.LeerTeclas(activo) polls the keys every frame for a held note,
-    /// with crossfades and a pitch glide, and the hurdy-gurdy adds a drone while play mode is on. We send play mode and
-    /// the held note when either changes. On the other machines the item is not in anyone's hand there (held is null),
-    /// so MusicMod calls LeerTeclas(false); a prefix turns that into true for an instrument a crewmate is playing, and
-    /// the key reads inside LeerTeclas are rerouted to answer from that crewmate's state. MusicMod's own sound code
-    /// then plays it exactly as it does for the player holding it.
-    ///
-    /// Built against 1.1.2. All reflected, because the mod may be absent, and a miss turns this off with a warning.
+    /// Replicates instrument input for Viking-D-Mike's MusicMod 1.1.2. Lute and drum strikes travel as individual events.
+    /// Flute and hurdy-gurdy packets carry play mode and note index. The receiver supplies that input to MusicMod
+    /// so its own audio code handles pitch changes, crossfades and the drone.
     /// </summary>
     public static class MusicModCompat
     {
@@ -47,10 +37,10 @@ namespace SailwindCoop.Sync
         private static readonly MethodInfo InputGetKeyDown = AccessTools.Method(typeof(Input), nameof(Input.GetKeyDown), new[] { typeof(KeyCode) });
         private static readonly MethodInfo InputGetKey = AccessTools.Method(typeof(Input), nameof(Input.GetKey), new[] { typeof(KeyCode) });
 
-        // While this machine plays a crewmate's strike, Golpe must not send it back.
+        // Ignore strikes triggered by incoming packets when capturing local input.
         private static bool _applying;
 
-        /// <summary>A crewmate is playing this flute or hurdy-gurdy. Key is this machine's binding for their note.</summary>
+        /// <summary>Tracks a remote sustained note and the local key that plays it.</summary>
         private class RemoteVoice
         {
             public uint Actor;
@@ -68,7 +58,7 @@ namespace SailwindCoop.Sync
         private static readonly Dictionary<AudioSource, SourceScaleState> _sourceScales = new Dictionary<AudioSource, SourceScaleState>();
         private static readonly Dictionary<ShipItem, RemoteVoice> _remote = new Dictionary<ShipItem, RemoteVoice>();
 
-        /// <summary>What we last told the crew about each held-note instrument in our own hands.</summary>
+        /// <summary>Last play mode and note index sent for a locally held instrument.</summary>
         private struct SentState
         {
             public bool Playing;
@@ -78,11 +68,8 @@ namespace SailwindCoop.Sync
         private static readonly Dictionary<ShipItem, SentState> _sent = new Dictionary<ShipItem, SentState>();
         private static readonly List<ShipItem> _scratch = new List<ShipItem>();
 
-        // Instruments found by instance id. A lute strike arrives per keypress, and a scene-wide search for each one
-        // would be far too slow.
 
-        // A voice outlives the instrument leaving its player's hands by at most this long. A held note is sent after
-        // the pickup, so this only covers a pickup that has not registered here yet.
+        // Allow a note packet to arrive before the corresponding pickup becomes visible.
         private const float VoiceGrace = 2f;
         private const float TickInterval = 0.5f;
         private static float _nextTick;
@@ -145,7 +132,7 @@ namespace SailwindCoop.Sync
                     prefix: new HarmonyMethod(typeof(MusicModCompat), nameof(ReadPrefix)),
                     postfix: new HarmonyMethod(typeof(MusicModCompat), nameof(FluteReadPostfix)),
                     transpiler: new HarmonyMethod(typeof(MusicModCompat), nameof(FluteReadTranspiler)));
-                // The hurdy-gurdy's drone and crank run off its own activo before it calls the flute's LeerTeclas.
+                // Set activo before the hurdy-gurdy updates its drone and crank.
                 if (_gurdyRead != null)
                     harmony.Patch(_gurdyRead, prefix: new HarmonyMethod(typeof(MusicModCompat), nameof(ReadPrefix)));
             }
@@ -204,7 +191,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // === Sending ===
+        // Capturing local input
 
         private static void StrikePrefix(ShipItem __instance)
         {
@@ -262,7 +249,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // === Receiving ===
+        // Instrument playback
 
         public static void OnRemoteNote(CrewNoteMsg packet)
         {
@@ -271,7 +258,7 @@ namespace SailwindCoop.Sync
 
             var item = ItemSync.Instance?.FindSharedItem(packet.ItemInstanceId, packet.PrefabIndex);
             if (item == null || !_instrumentType.IsInstanceOfType(item)) return;
-            // Our own hands win: the player here picked it up, and their keys drive it.
+            // Local input takes over as soon as the instrument is picked up here.
             if (item.held != null)
             {
                 _remote.Remove(item);
@@ -312,8 +299,7 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>
-        /// Drops voices whose instrument is gone, has come into our own hands, or is no longer in any crewmate's hands
-        /// (put down, or its player left). Called from the item tick.
+        /// Release sustained notes when the instrument disappears, changes to local control or loses its remote holder.
         /// </summary>
         public static void ClearRemoteActor(uint actor)
         {
@@ -349,7 +335,7 @@ namespace SailwindCoop.Sync
             _scratch.Clear();
         }
 
-        // A crewmate's flute or hurdy-gurdy plays as if it were in a hand here.
+        // Enable sustained playback on the receiver even though its local player is empty-handed.
         private static void ReadPrefix(ShipItem __instance, ref bool activo)
         {
             try
@@ -373,7 +359,7 @@ namespace SailwindCoop.Sync
                 bool isDown = ci.Calls(InputGetKeyDown);
                 if (isDown || ci.Calls(InputGetKey))
                 {
-                    // The KeyCode is already on the stack; add `this` after it and call our (KeyCode, ShipItem) version.
+                    // Preserve the KeyCode operand and push the instrument as the second argument.
                     var self = new CodeInstruction(OpCodes.Ldarg_0);
                     self.labels.AddRange(ci.labels);
                     self.blocks.AddRange(ci.blocks);
@@ -390,8 +376,7 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogWarning("[MusicCompat] Found no key reads in the flute's LeerTeclas; held notes from crewmates will be silent.");
         }
 
-        // The flute's loop sets the last key reported down as the note, then keeps it while it is still held, so
-        // answering "down" and "held" for the crewmate's note every frame plays exactly that note.
+        // Report both a press and a hold for the remote note. The flute uses those checks to select and sustain it.
         public static bool KeyDown(KeyCode code, ShipItem self)
         {
             if (_remote.Count != 0 && self != null && self.held == null && _remote.TryGetValue(self, out var voice))
@@ -410,10 +395,9 @@ namespace SailwindCoop.Sync
 
         private static void Report(Exception error) => Plugin.Logger.LogWarning("[MusicCompat] " + error.Message);
 
-        // === Helpers ===
+        // Note and instrument lookup
 
-        // Notes travel as indices, because each player binds their own keys; the receiver plays it through whatever
-        // key it has bound to that index. Two notes bound to one key here would play the higher of the two.
+        // Resolve the transmitted note index against local bindings. If indices share a key, MusicMod selects the higher one.
         private static KeyCode KeyFor(ShipItem item, int note)
         {
             if (note < 0) return KeyCode.None;

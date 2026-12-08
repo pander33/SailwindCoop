@@ -4,10 +4,8 @@ using UnityEngine;
 namespace SailwindCoop.Net
 {
     /// <summary>
-    /// Host's environment snapshot. Wind, sun/time-of-day and moon are simple global
-    /// state; the client mirrors them so the sky, lighting, flags and sails match.
-    /// Weather/storms are NOT here yet — they hang off wandering storms and scene
-    /// <c>WeatherSet</c> references that don't serialize, and need their own pass.
+    /// Carries wind, sun and moon state, wave parameters and the host simulation rate.
+    /// Wandering storm positions and activity travel separately in <see cref="StormStateMsg"/>.
     /// </summary>
     public sealed class EnvStateMsg : INetMessage
     {
@@ -31,18 +29,11 @@ namespace SailwindCoop.Net
         public Quaternion WavesRot;
         public float WavesInertia;
         public float WavesMagnitude;
-        // --- вода (Crest) --------------------------------------------------------------
-        // OceanTime — это ровно OceanRenderer.CurrentTime хоста, то есть тот самый аргумент, из
-        // которого Crest строит фазу Гершнера. Клиент не подставляет его напрямую: он ведёт
-        // собственные часы и лишь подтягивается к этому значению (см. CrestWaterSync).
-        //
-        // Дальше — ВХОДЫ свободно бегущего цикла OceanUpdaterCrest, а не его выходы. Цикл
-        // (`currentMult` растёт по локальному deltaTime, на переполнении меняет местами
-        // wavesUp/wavesDown и задаёт направление) стартует с загрузки сцены, поэтому у хоста и
-        // гостя он идёт вразнобой: у одного набор волн растёт, у другого тот же набор затухает.
-        // Синхронизируем состояние цикла и даём апдейтеру гостя пересчитать веса самому — так
-        // спектр продолжает жить и отвечать на погоду, а поверхность не дёргается ступеньками
-        // от записи готовых весов 4 раза в секунду.
+        // вода (Crest)
+        // CrestOceanTime задаёт фазу волн у хоста. CrestWaterSync плавно подводит часы клиента к этому времени.
+        // OceanUpdaterCrest начинает цикл при загрузке сцены, поэтому на разных машинах один набор волн
+        // может одновременно усиливаться и затухать. Передаём входы цикла: клиент сам пересчитывает
+        // веса каждый кадр, и поверхность воды плавно реагирует на погоду между пакетами.
         public bool HasCrest;
         public float CrestOceanTime;
         public float CrestCurrentMult;

@@ -1083,7 +1083,7 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        // ---- Individual message handlers & validation -----------------------
+        // Individual message handlers & validation
 
         private bool HandleBoatColor(BoatColorStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
@@ -2425,7 +2425,7 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        // ---- Relay helpers --------------------------------------------------
+        // Relay helpers
 
         private static void Broadcast(
             IWorldServerTransport transport,
@@ -2698,7 +2698,7 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        // ---- Persistence: Sidecars save/load --------------------------------
+        // Persistence: Sidecars save/load
 
         private void ReloadFromDatabase()
         {
@@ -3600,7 +3600,7 @@ namespace SailwindCoop.WorldServer
             Filter = src.Filter,
         };
 
-        // ---- Small pure helpers ---------------------------------------------
+        // Small pure helpers
 
         private static void AddBaseline(List<ModCompatBaselineItem> list, INetMessage msg)
         {

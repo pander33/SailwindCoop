@@ -8,9 +8,7 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class ItemSync
     {
-        // -----------------------------------------------------------------
         // Lifecycle: spawn/despawn (host authoritative)
-        // -----------------------------------------------------------------
 
         private static readonly FieldInfo FarLodFlag = typeof(ShipItem).GetField("farLod");
         private static readonly FieldInfo FarLodTemplate = typeof(RefsDirectory).GetField("LODtemplateFar");

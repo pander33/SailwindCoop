@@ -439,7 +439,7 @@ namespace SailwindCoop.Avatar
             return true;
         }
 
-        // ---- Template acquisition & sanitization -----------------------------------------------------
+        // Template acquisition & sanitization
 
         private static void EnsureTemplate()
         {
@@ -816,7 +816,7 @@ namespace SailwindCoop.Avatar
             return index;
         }
 
-        // ---- Shared color & renderer helpers ---------------------------------------------------------
+        // Shared color & renderer helpers
 
         private static Material EnsureOwnedMaterial(GameObject model, Material sourceMat)
         {
@@ -922,7 +922,7 @@ namespace SailwindCoop.Avatar
             return _sharedBlock;
         }
 
-        // ---- World NPC key & catalog helpers ---------------------------------------------------------
+        // World NPC key & catalog helpers
 
         private static string BuildLegacyKey(CharacterCustomizer cc)
         {

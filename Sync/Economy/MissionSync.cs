@@ -8,12 +8,9 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// P4.3 — shared mission journal + reward-to-both (separate-money model). The mission log is
-    /// host-authoritative: the host broadcasts <c>PlayerMissions.missions</c> as a read-only mirror so
-    /// the client's mission UI shows the same active missions. Accepting/abandoning stays on the host
-    /// (the client's mission buttons remain HostOnly; the mission goods spawn host-side and replicate via
-    /// ItemSync). Delivery (<c>PortDude.OnTriggerEnter</c>) always runs on the host; a client forwards
-    /// the trigger for goods it carries (<see cref="RequestDeliver"/>). Slots: 0..4.
+    /// Mirrors the host's five mission slots on each guest. Guests forward accept, abandon and delivery
+    /// requests to the host, which updates the journal and splits delivery proceeds among players in the world.
+    /// Mission cargo replicates through item sync.
     /// </summary>
     public sealed class MissionSync
     {
@@ -72,9 +69,7 @@ namespace SailwindCoop.Sync
             peer.Send(new MissionJournalMsg { Missions = entries }, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
-        // -----------------------------------------------------------------
         // Host: build the wire journal + a cheap change signature.
-        // -----------------------------------------------------------------
 
         private string BuildSignature(bool includeMod, out MissionEntry[] entries)
         {
@@ -130,9 +125,7 @@ namespace SailwindCoop.Sync
             return sb.ToString();
         }
 
-        // -----------------------------------------------------------------
         // Client: mirror the journal + receive reward.
-        // -----------------------------------------------------------------
 
         public void OnMissionJournal(MissionJournalMsg msg, LiteNetLib.NetPeer fromPeer)
         {
@@ -178,11 +171,9 @@ namespace SailwindCoop.Sync
             catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] ApplyJournal: " + ex.Message); }
         }
 
-        // -----------------------------------------------------------------
         // Accept / abandon — host-authoritative (mediated). The mission OFFER list is generated per
         // machine (depends on personal reputation/prices), so a client sends the FULL mission spec and
         // the host accepts THAT, not an offer-list index. Goods spawn host-side and replicate via ItemSync.
-        // -----------------------------------------------------------------
 
         /// <summary>Client: forward an accept to the host instead of running it locally. Returns true if forwarded.</summary>
         public bool RequestAccept(Mission mission)
@@ -282,10 +273,8 @@ namespace SailwindCoop.Sync
             catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] OnMissionAbandon: " + ex.Message); }
         }
 
-        // -----------------------------------------------------------------
         // Delivery by a client. The host copy of a carried good has no collider, so the trigger
         // can't fire there; the client forwards it instead.
-        // -----------------------------------------------------------------
 
         private int _lastDeliverId;
         private float _lastDeliverAt;

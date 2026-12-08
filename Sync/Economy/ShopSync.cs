@@ -18,7 +18,7 @@ namespace SailwindCoop.Sync
     ///   <item>A sold good is destroyed locally; <see cref="ItemSync.NotifySold"/> tells the host to
     ///   despawn its authoritative copy so it disappears for everyone.</item>
     /// </list>
-    /// This class is just the thin bridge that <see cref="ShopPatches"/> calls; it holds the overlay text.
+    /// Provides the <see cref="ShopPatches"/> entry points and stores the shop overlay text.
     /// </summary>
     public sealed class ShopSync
     {
@@ -52,10 +52,8 @@ namespace SailwindCoop.Sync
             Remember("sold id=" + instanceId);
         }
 
-        // -----------------------------------------------------------------
         // Shelf stock. Each machine builds a shop's stock for itself, so an item bought on one machine
         // would stay for sale on the others, next to the bought one.
-        // -----------------------------------------------------------------
 
         /// <summary>
         /// How far apart the same shelf place may be measured on two machines. Kept below the gap

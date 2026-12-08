@@ -24,7 +24,7 @@ namespace SailwindCoop.Runtime
 		private static Material fontMaterial;
 		private static float fontRetryAt;
 
-		// ---- textures -------------------------------------------------------------------------
+		// textures
 
 		/// <summary>Six pip faces and a plain tile for the bevels, drawn once.</summary>
 		public static Texture2D Atlas()
@@ -215,7 +215,7 @@ namespace SailwindCoop.Runtime
 			}
 		}
 
-		// ---- meshes ---------------------------------------------------------------------------
+		// meshes
 
 		/// <summary>A die: the six faces of the atlas on a box with beveled edges and corners.</summary>
 		public static Mesh DieMesh()
@@ -401,7 +401,7 @@ namespace SailwindCoop.Runtime
 			}
 		}
 
-		// ---- the board's font -----------------------------------------------------------------
+		// the board's font
 
 		/// <summary>
 		/// A TextMesh made in code has no font material. The game's own labels have one that is hidden by

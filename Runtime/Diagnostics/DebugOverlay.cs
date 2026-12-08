@@ -7,9 +7,8 @@ using UnityEngine;
 namespace SailwindCoop.Runtime
 {
     /// <summary>
-    /// Lightweight IMGUI diagnostics: mode, link state, bubble authority, RTT, clock offset,
-    /// peers, boats, registry size, last error. On from Stage 0 so every later step is observable.
-    /// Toggle from the co-op menu.
+    /// Shows connection and world diagnostics in the co-op menu: link state, authority, round-trip time,
+    /// clock offset, peer and boat counts, registry size, and the most recent error.
     /// </summary>
     public sealed class DebugOverlay
     {
@@ -316,7 +315,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        // --- interaction diagnostics (Stage 2 debug) ---
+        // interaction diagnostics (Stage 2 debug)
         private static GoPointer _gp;
         private static FieldInfo _fPointed, _fHit, _fSticky;
         private static PlayerEmbarkerNew _emb;

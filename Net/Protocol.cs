@@ -5,11 +5,8 @@ using LiteNetLib.Utils;
 namespace SailwindCoop.Net
 {
     /// <summary>
-    /// Single (de)serialization entry point (F1). Every packet on the wire is:
-    ///   [ byte msgType ][ message payload ]
-    /// Bump <see cref="Version"/> whenever the wire format of any message changes
-    /// in a non-backward-compatible way; the handshake compares versions and a
-    /// mismatch is rejected with a clear reason.
+    /// Encodes each packet as a one-byte message type followed by its payload.
+    /// Increment <see cref="Version"/> when a change breaks wire compatibility. The handshake rejects mismatched versions.
     /// </summary>
     public static class Protocol
     {

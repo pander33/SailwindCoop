@@ -12,14 +12,8 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// HooksHangMore (bryon82, com.raddude.hookshangmore) lets a fishing rod, broom, chip log, quadrant, knife,
-    /// hammer, oar, anemometer or a boat's anchor hang on a lamp hook. It does not use HangableItem, so the ItemHung
-    /// path never sees it: AttachableItemHolder keeps the item in a dictionary local to each machine and sets
-    /// `attached` on the item's rigidbody. Everyone else only got an ordinary drop at the hand, so the rod fell to the
-    /// deck on their screens.
-    ///
-    /// Built against 2.2.3. All reflected, because the mod may be absent, and a miss turns this off with a warning.
-    /// Its buckets, kettles, pots, mugs and fish do use HangableItem and sync through ItemHung already.
+    /// Synchronizes the holder dictionary in bryon82's HooksHangMore 2.2.3. Lamp hooks can hold ordinary tools
+    /// that bypass the game's HangableItem events. Items using HangableItem already send ItemHung.
     /// </summary>
     public static class HooksHangMoreCompat
     {
@@ -45,11 +39,10 @@ namespace SailwindCoop.Sync
         private static PropertyInfo _holder;       // internal AttachableItemHolder Holder (on AttachableItem)
         private static PropertyInfo _attachedItems; // internal static Dictionary<PickupableItem, AttachableItemHolder>
 
-        // While this machine applies a crewmate's change, HooksHangMore's own methods must not broadcast it back.
+        // Suppress outgoing hook events during remote playback.
         private static bool _applying;
 
-        // An attach is sent while the item is still in the hanger's hand, ahead of the drop, and it may name an item
-        // this machine has not spawned yet. It waits here until the item is at rest.
+        // Queue the attachment until the item exists and its drop has been applied.
         private class PendingAttach
         {
             public HookAttachmentMsg Packet;
@@ -123,11 +116,10 @@ namespace SailwindCoop.Sync
             _applying = false;
         }
 
-        // === Sending ===
+        // Local hook events
 
-        // HooksHangMore's own trigger path re-attaches items while a save loads, on every machine from its own data,
-        // and its OnDestroy paths detach what goes out of range. Only a hand starts or ends a real change: the click
-        // path runs with the item held, and OnPickup runs after GoPointer.PickUpItem has set held.
+        // Only publish hand interactions. The same attach and detach methods also run during save loading and unloading.
+        // On pickup the game sets the held flag before the detach callback.
 
         private static void AttachPostfix(Component __instance, PickupableItem item)
         {
@@ -185,7 +177,7 @@ namespace SailwindCoop.Sync
         private static void Send(HookAttachmentMsg packet, NetPeer except = null)
             => SessionGateway.SendMod(Net, packet, ModFeatures.HooksHangMore, DeliveryMethod.ReliableOrdered, except);
 
-        /// <summary>Host: the save data for a hook's anchor is not in the join snapshot, so tell the joiner everything.</summary>
+        /// <summary>Include existing hook attachments when a peer joins. The world snapshot omits anchor attachments.</summary>
         public static void ResyncTo(NetPeer peer)
         {
             if (!Active || !Host || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.HooksHangMore)) return;
@@ -197,7 +189,7 @@ namespace SailwindCoop.Sync
                     peer.Send(packet, DeliveryMethod.ReliableOrdered);
         }
 
-        // === Receiving ===
+        // Remote hook updates
 
         public static void OnRemoteAttachment(HookAttachmentMsg packet, NetPeer sender)
         {
@@ -263,7 +255,7 @@ namespace SailwindCoop.Sync
             var item = Resolve(packet);
             if (item == null) return false;
 
-            // Still on its way out of a crewmate's hands: the drop that follows the attach would undo this.
+            // Wait for the pending drop before applying the attachment.
             if (item is Anchor anchor)
             {
                 if (AnchorSync.Instance.IsCarried(anchor)) return false;
@@ -286,7 +278,7 @@ namespace SailwindCoop.Sync
             _applying = true;
             try
             {
-                // AttachItem adds to a dictionary and throws on a second add, and a hook holds one thing.
+                // Clear any existing occupant before inserting into the holder dictionary.
                 DetachLocally(item);
                 var occupant = _attachedItem.GetValue(holder, null) as PickupableItem;
                 if (occupant != null) DetachLocally(occupant);

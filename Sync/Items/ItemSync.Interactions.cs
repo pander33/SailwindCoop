@@ -309,9 +309,7 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        // -----------------------------------------------------------------
         // Held alt-actions (hammer/oar/eat/drink) — client forward, host replay
-        // -----------------------------------------------------------------
 
         /// <summary>
         /// Client: the player consumed the item (ate food → it will DestroyItem locally). Tell the host
@@ -474,12 +472,10 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        // -----------------------------------------------------------------
         // Cargo storage — local money, shared membership. The player loads/unloads a port carrier with
         // their OWN wallet (vanilla runs locally); only the physical membership is synced, exactly like a
         // crate: the item's CargoPort rides every state message and ApplyCargoMembership mirrors it
         // (visual-only, no wallet). This method just triggers a state send when membership changes locally.
-        // -----------------------------------------------------------------
 
         /// <summary>A cargo membership change happened locally (load/unload). Client forwards the request;
         /// the host mirrors it and broadcasts authoritative state.</summary>
@@ -884,12 +880,10 @@ namespace SailwindCoop.Sync
             catch { return Vector3.zero; }
         }
 
-        // -----------------------------------------------------------------
         // Client-authored runtime items (fishing, shop buy). Such an item is created on the client
         // (RNG id) but must be host-authoritative. The client asks the host to create the real twin;
         // the host's SpawnObject then replicates it and the client remaps its local copy (ResolveClient
         // via _pendingClientItems). Sold goods take the inverse path: NotifySold tells the host to destroy.
-        // -----------------------------------------------------------------
 
         /// <summary>
         /// Client: a runtime item was just authored locally (a caught fish, or a good just bought with

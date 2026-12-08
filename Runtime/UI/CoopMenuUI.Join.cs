@@ -46,10 +46,8 @@ namespace SailwindCoop.Runtime
             Visible = true;
         }
 
-        // -----------------------------------------------------------------
         // The co-op page of the game's own menu (GameMenuUI): the same session, read from the same
         // snapshot and changed by the same actions as this window.
-        // -----------------------------------------------------------------
 
         internal void RefreshView() => Snapshot();
         internal Mode ViewMode => _mode;

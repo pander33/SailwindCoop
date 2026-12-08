@@ -7,9 +7,8 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// P3 foundation: host-authoritative replication for existing save-loaded ShipItem objects.
-    /// Spawn/despawn and containers are later P3 passes; this layer gives pickup/drop/held-pose
-    /// sync for items that exist in both peers' copies of the same save.
+    /// Replicates item lifetime, ownership and pose. Peers use network IDs to track the same item
+    /// through pickups, drops and transfers between containers.
     /// </summary>
     public sealed partial class ItemSync
     {
@@ -1625,9 +1624,7 @@ namespace SailwindCoop.Sync
             ResetItemPose(e);
         }
 
-        // -----------------------------------------------------------------
         // Per-type state (cooking / consumption)
-        // -----------------------------------------------------------------
 
         private readonly List<ShipItem> _heldFromBeltScratch = new List<ShipItem>();
 
@@ -1725,7 +1722,6 @@ namespace SailwindCoop.Sync
             catch { return null; }
         }
 
-        // -----------------------------------------------------------------
         // Рыбалка: косметика заброса. Леска/боббер — локальная физика держащего; остальные машины
         // видели удочку «без лески» (боббер висит у удилища на min-длине). Держащий (rod.held != null —
         // поле ставит только машина реального держателя) стримит позицию боббера (real-space) + длину
@@ -1733,7 +1729,6 @@ namespace SailwindCoop.Sync
         // к цели, а длину подставляет в currentTargetLength — ванильный ExtraLateUpdate сам лерпит
         // linearLimit и рисует леску (UpdateRope). Поток пропал (дроп/дисконнект) → таймаут, физика
         // боббера возвращается.
-        // -----------------------------------------------------------------
 
         // Protocol 75 retires the legacy unclocked RodState stream; keep its wire slot reserved.
         public void OnRodState(RodStateMsg msg, LiteNetLib.NetPeer fromPeer) { }

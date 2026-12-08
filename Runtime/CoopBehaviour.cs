@@ -7,9 +7,8 @@ using UnityEngine;
 namespace SailwindCoop.Runtime
 {
     /// <summary>
-    /// F5 — the single MonoBehaviour that owns the network loop. Pumps
-    /// <see cref="CoopNet.PollEvents"/> on the Unity main thread, hosts the mouse
-    /// driven co-op menu, and drives Stage 1+ Sync components.
+    /// Runs <see cref="CoopNet.PollEvents"/> and the synchronization components on the Unity main thread.
+    /// Also owns the in-game co-op menu.
     /// </summary>
     public sealed partial class CoopBehaviour : MonoBehaviour
     {

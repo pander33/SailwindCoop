@@ -467,9 +467,7 @@ namespace SailwindCoop.Runtime
             if (tm != null) tm.transform.localScale = Vector3.one * textScale;
         }
 
-        // -----------------------------------------------------------------
         // Open / Close / Navigation
-        // -----------------------------------------------------------------
 
         internal void OpenPage()
         {
@@ -598,9 +596,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        // -----------------------------------------------------------------
         // Actions
-        // -----------------------------------------------------------------
 
         private void OnPlayerNamePressed()
         {
@@ -795,9 +791,7 @@ namespace SailwindCoop.Runtime
             Refresh();
         }
 
-        // -----------------------------------------------------------------
         // Refresh
-        // -----------------------------------------------------------------
 
         internal void Refresh()
         {

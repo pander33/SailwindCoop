@@ -127,7 +127,7 @@ namespace SailwindCoop.Sync
             return __exception;
         }
 
-        // ---- Market bonus ------------------------------------------------------------
+        // Market bonus
 
         /// <summary>EO's capacity bonus of a port, NaN when it keeps no record for it.</summary>
         internal static float MarketBonus(int port)
@@ -184,7 +184,7 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Fault("trade book refresh", e); }
         }
 
-        // ---- Currencies --------------------------------------------------------------
+        // Currencies
 
         private static object FxState()
         {
@@ -295,7 +295,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // ---- Demand events -------------------------------------------------------------
+        // Demand events
 
         private static IList Events()
         {

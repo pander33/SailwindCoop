@@ -3,7 +3,7 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// F4 — buffered interpolation/extrapolation for one remote transform.
+    /// Buffers remote transform samples for interpolation and extrapolation.
     ///
     /// Snapshots arrive over Unreliable with a host tick; we don't apply them raw
     /// (that would jitter with every late/lost/jittered packet). Instead we buffer

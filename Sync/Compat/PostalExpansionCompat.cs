@@ -12,17 +12,10 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Postal Expansion (DogEggz, com.DogEggz.postalexpansion) adds a Mail tab with express, urgent and golden mail,
-    /// registered and anonymous letters delivered to a place within delivery hours, its own reward rules and two new
-    /// cargo items. It keeps what kind of mail a mission is in tables beside the Mission object, and builds its boards
-    /// fresh every time one is shown. Co-op's boards came from the host's vanilla lists and rebuilt each mission from its
-    /// plain fields, so guests never saw the Mail tab's offers, saw the host's special mail as plain express mail, could
-    /// not deliver a letter at its place, and could hand a letter in at the office for its full reward.
-    ///
-    /// Now the host builds every tab with Postal Expansion's own lists, the kind of mail and the letter's id travel with
-    /// each mission and are attached on the guest through Postal Expansion's own marking code, an accept names the offer
-    /// by what it is rather than by its place on the page, and only the host completes a letter, at its place, in its
-    /// hours. Built against 1.1.3; every member is reflected and a miss turns this off with a warning.
+    /// Synchronizes mission boards and letter deliveries for DogEggz's Postal Expansion (1.1.3).
+    /// Guests request offers from the host. A mission snapshot carries the mail kind and letter ID
+    /// so the guest can restore the metadata Postal Expansion stores outside the Mission object.
+    /// Init checks the reflected plugin API before enabling postal sync.
     /// </summary>
     public static class PostalExpansionCompat
     {
@@ -364,9 +357,9 @@ namespace SailwindCoop.Sync
             return m;
         }
 
-        // ================================================================== mission metadata
+        // Mission metadata
 
-        /// <summary>What kind of Postal Expansion mail a mission is, and the letter's id.</summary>
+        /// <summary>Read the mail kind and letter identifier for a mission snapshot.</summary>
         public static void Describe(Mission mission, out byte kind, out string letterId)
         {
             kind = KindNone;
@@ -387,7 +380,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        /// <summary>Marks a mission rebuilt from the wire the way Postal Expansion marks its own, without changing its numbers.</summary>
+        /// <summary>Reattach Postal Expansion metadata to a received mission while preserving its synchronized values.</summary>
         public static void Attach(Mission mission, byte kind, string letterId)
         {
             if (!SyncEnabled || mission == null || kind == KindNone) return;
@@ -407,7 +400,7 @@ namespace SailwindCoop.Sync
                             Plugin.Logger.LogWarning($"[PostalCompat] No letter '{letterId}' here; the host may run another Postal Expansion version.");
                             return;
                         }
-                        // Attach also sets the letter's name, fixed gold and route distance, which match the host's.
+                        // Attach restores the letter name, payout and route distance from its definition.
                         int price = mission.totalPrice, due = mission.dueDay;
                         float distance = mission.distance;
                         (anon ? _anonAttach : _regAttach).Invoke(anon ? _anonSet : _regSet, new[] { mission, def });
@@ -439,7 +432,7 @@ namespace SailwindCoop.Sync
             return AccessTools.Property(def.GetType(), "Id")?.GetValue(def, null) as string ?? "";
         }
 
-        /// <summary>The name the host's delivery toast should use for special mail, or null for anything else.</summary>
+        /// <summary>Resolve the special-mail label for the host's delivery notification. Ordinary missions return null.</summary>
         public static string DisplayName(Mission mission)
         {
             if (!SyncEnabled || mission == null) return null;
@@ -459,9 +452,9 @@ namespace SailwindCoop.Sync
             catch { return false; }
         }
 
-        // ================================================================== boards
+        // Mission board paging
 
-        /// <summary>Guest: which of Postal Expansion's tabs the open board shows (0 local, 1 world, 2 mail).</summary>
+        /// <summary>Read the guest's selected tab index (local 0, world 1, mail 2).</summary>
         public static byte CurrentTab(bool isWorld)
         {
             if (SyncEnabled && MissionListUI.instance != null)
@@ -478,7 +471,7 @@ namespace SailwindCoop.Sync
             return list ?? new List<Mission>();
         }
 
-        /// <summary>Host: one page of a port's board for a tab, built by Postal Expansion itself.</summary>
+        /// <summary>Build the requested page from the host port's offers for this tab.</summary>
         public static bool TryBuildBoard(Port port, byte tab, int page, out Mission[] missions, out int total)
         {
             missions = null;
@@ -504,7 +497,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        /// <summary>Host: the offer a guest accepted, found in a freshly built list by what it is.</summary>
+        /// <summary>Match the accepted offer against the current host list after the board has been rebuilt.</summary>
         public static Mission FindOffer(Port port, byte tab, MissionEntry want)
         {
             try
@@ -532,7 +525,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        /// <summary>Host: redraw the host's own open board after a guest's accept, through Postal Expansion's paging.</summary>
+        /// <summary>Refresh the visible host page after a guest takes an offer.</summary>
         public static bool RefreshHostBoard(MissionListUI ui)
         {
             if (!SyncEnabled || ui == null) return false;
@@ -555,7 +548,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // ================================================================== delivery
+        // Letter delivery
 
         /// <summary>
         /// Host: check delivery hours and claim the letter as Postal Expansion does at a drop-off.

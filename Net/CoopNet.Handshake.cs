@@ -8,9 +8,7 @@ namespace SailwindCoop.Net
 {
     public sealed partial class CoopNet
     {
-        // -----------------------------------------------------------------
         // LiteNetLib callbacks
-        // -----------------------------------------------------------------
 
         private void OnConnectionRequest(ConnectionRequest request)
         {
@@ -321,9 +319,7 @@ namespace SailwindCoop.Net
             }
         }
 
-        // -----------------------------------------------------------------
         // Handshake (host side)
-        // -----------------------------------------------------------------
 
         private void HandleHello(NetPeer peer, HelloMsg hello)
         {
@@ -473,7 +469,7 @@ namespace SailwindCoop.Net
                 return RejectReason.SessionLocked;
             }
             string hostWorld = WorldIdProvider() ?? "";
-            // Only enforce when both sides actually know their world (Stage 0 may not).
+            // Compare world identities only after both peers know which world they have loaded.
             if (!string.IsNullOrEmpty(hostWorld) && !string.IsNullOrEmpty(h.WorldId) && h.WorldId != hostWorld)
             {
                 detail = "different worlds/saves";
@@ -482,9 +478,7 @@ namespace SailwindCoop.Net
             return RejectReason.None;
         }
 
-        // -----------------------------------------------------------------
         // Handshake (client side)
-        // -----------------------------------------------------------------
 
         private void HandleHelloAck(HelloAckMsg ack)
         {

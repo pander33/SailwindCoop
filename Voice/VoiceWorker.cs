@@ -32,8 +32,8 @@ namespace SailwindCoop.Voice
     }
 
     /// <summary>
-    /// Dedicated background DSP/codec thread (F5-compliant: zero UnityEngine calls,
-    /// zero steady-state GC allocations). Owns RNNoise + Opus encoder/decoders and jitter buffers.
+    /// Processes microphone and playback audio on a background thread. Owns the RNNoise state, Opus codecs and
+    /// jitter buffers. Steady-state processing allocates no managed memory and uses no Unity APIs.
     /// </summary>
     internal sealed class VoiceWorker : IDisposable
     {

@@ -510,20 +510,9 @@ namespace SailwindCoop.Runtime
         }
 
         /// <summary>
-        /// Is a join still occupying the host? True while the save is being produced/sent, and then
-        /// while the join-freeze is up.
-        ///
-        /// The freeze half matters as much as the transfer half, and used to be missing: the flag was
-        /// dropped the instant the bytes went out, but <see cref="Pause"/> stays held until that client
-        /// reports <c>ClientWorldLoaded</c> — up to 120 s. A second joiner sailed straight through the
-        /// queue and called <c>SaveGame</c> with <c>timeScale == 0</c>, which is the very deadlock this
-        /// serialization exists to prevent. <see cref="JoinPause"/> already owns that window (it has its
-        /// own timeout, is refcounted per client and is cleared on teardown), so asking it is both
-        /// correct and free of new lifetime state.
-        ///
-        /// The transfer half self-expires: a coroutine killed mid-flight (scene teardown, the object
-        /// going away) may never run its <c>finally</c>, and a flag stuck true used to mean every future
-        /// join in the process hung forever on the wait below — silently, with logging off.
+        /// Keeps the save slot occupied through transfer and the technical pause while a guest loads.
+        /// Starting another save during that pause can deadlock the game. Expire the slot if scene teardown
+        /// interrupts the streaming coroutine before its cleanup runs.
         /// </summary>
         private bool JoinInFlight()
         {
@@ -545,14 +534,8 @@ namespace SailwindCoop.Runtime
         }
 
         /// <summary>
-        /// Serializes joins. With MaxClients &gt; 1 two clients can hand-shake moments apart, and the two
-        /// coroutines then interleave: client A takes the join-freeze (<c>timeScale = 0</c>) while
-        /// client B is still waiting for a save window and asks the game to save — the exact "save while
-        /// the clock is stopped" deadlock the ordering fix below was meant to remove. B would burn its
-        /// 15 s + 10 s waits and then the pause's 120 s safety timeout. One at a time.
-        ///
-        /// <c>yield return null</c> resumes on the next frame regardless of <c>timeScale</c>, so this
-        /// wait still progresses while the host is frozen for the client ahead in the queue.
+        /// Queues overlapping joins so a second guest cannot request a save during the first guest’s loading pause.
+        /// The coroutine yields frames while waiting, so it can resume even when game time is stopped.
         /// </summary>
         private IEnumerator StreamSaveToClient(LiteNetLib.NetPeer peer, uint netId)
         {

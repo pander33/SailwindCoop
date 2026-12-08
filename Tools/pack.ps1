@@ -28,7 +28,7 @@
 param(
     [ValidateSet('All', 'Full', 'Thunderstore', 'Server')]
     [string]$Edition = 'Full',
-    # Also package the standalone dedicated server via Tools\pack-server.ps1.
+    # Include the standalone dedicated server built by Tools\pack-server.ps1.
     [switch]$IncludeServer,
     # Target runtime passed to Tools\pack-server.ps1 when -Edition Server or -IncludeServer is set.
     [ValidateNotNullOrEmpty()]
@@ -41,8 +41,7 @@ param(
     # Packaging-only update: preserve the published plugin instead of building development code.
     # Takes an install bundle or an archive made before it (the plugin files at the root).
     [string]$PublishedArchive,
-    # Where the archives, the staging folders and the loader cache go; dist\ of the repository by
-    # default. A trial run into another folder leaves the archives in dist\ as they are.
+    # Output directory for archives, staging and the loader cache. Defaults to dist\ in the repository.
     [string]$OutputDirectory
 )
 
@@ -76,15 +75,13 @@ function IncludeLoader([string]$target) {
         if (-not (Test-Path (Join-Path $target $file))) { Fail "BepInEx loader file missing: $file" }
     }
 
-    # The third-party notices and Doorstop's source are files of the repository (Tools\ReleaseNotices),
-    # not downloads: the archive is then the same on every run and builds without a network. Where
-    # each came from is in Tools\ReleaseNotices\SOURCES.md.
+    # Read notices and Doorstop source from Tools\ReleaseNotices so packaging uses the checked-in copies.
+    # See SOURCES.md in that directory for their origins.
     $notices = Join-Path $PSScriptRoot 'ReleaseNotices'
     foreach ($file in 'BepInEx-LICENSE.txt', 'Doorstop-LICENSE.txt', 'Harmony-LICENSE.txt', 'Cecil-LICENSE.txt', 'MonoMod-LICENSE.txt', 'Opus-LICENSE.txt', 'RNNoise-LICENSE.txt') {
         if (-not (Test-Path (Join-Path $notices $file))) { Fail "Tools\ReleaseNotices\$file is missing" }
     }
-    # Doorstop is LGPL: the source that ships beside the binary must be of the binary's version, and
-    # that version is decided by the loader archive, not by this script.
+    # The Doorstop source archive must match the binary version in the pinned loader bundle.
     $doorstopVersion = (Get-Content (Join-Path $target '.doorstop_version') -Raw).Trim()
     $doorstopSource = "UnityDoorstop-$doorstopVersion-source.zip"
     if (-not (Test-Path (Join-Path $notices $doorstopSource))) {
@@ -134,9 +131,8 @@ $iconWidth = BigEndianInt $icon 16
 $iconHeight = BigEndianInt $icon 20
 if ($iconWidth -ne 256 -or $iconHeight -ne 256) { Fail "icon.png is ${iconWidth}x${iconHeight}, Thunderstore needs 256x256" }
 
-# The documents hold both editions' text. <!--full--> ... <!--/full--> is left out of the Thunderstore
-# archive; <!--thunderstore: ... --> is text only that archive gets. The full archive keeps the first
-# and drops the second. Mod download must not be described on the Thunderstore page.
+# Keep <!--full--> blocks in the Full archive and <!--thunderstore: ... --> blocks in the Thunderstore archive.
+# This keeps mod-download instructions out of the Thunderstore listing.
 $forbiddenInThunderstoreDocs = '(?i)full edition|полн\w+ редакци|sharing|ShareMods|AllowModDownload|\*\*Download\*\*|coop-installed|mods?\b.{0,60}download|download.{0,60}\bmods?\b|скач\w*.{0,40}мод|мод\w*.{0,40}скач'
 
 function EditionDocument([string]$source, [string]$target, [string]$name) {
@@ -186,8 +182,8 @@ function Pack([string]$name) {
         $current = [System.IO.File]::ReadAllText($newReadme)
         $readmePath = Join-Path $stage 'README.md'
         $published = [System.IO.File]::ReadAllText($readmePath)
-        # The README is English only since 0.7.1 (sections are '##'); a README published before has
-        # '###' sections and a Russian half, whose installation section is left as it was.
+        # README files before 0.7.1 use level-three headings and include Russian installation instructions.
+        # Preserve those instructions when repackaging an older release.
         $pattern = '(?s)#{2,3} [^\r\n]*Installation\r?\n.*?(?=\r?\n#{2,3} )'
         $replacement = [regex]::Match($current, $pattern).Value
         if (-not $replacement -or -not [regex]::IsMatch($published, $pattern)) { Fail 'README section missing: Installation' }
@@ -210,14 +206,14 @@ function Pack([string]$name) {
 
     if ($name -eq 'Thunderstore') {
         Copy-Item $manifestPath $stage
-        # The edition must not carry the code that sends, receives or installs mod files...
+        # Check that the Thunderstore assembly excludes mod transfer and installation code.
         $dll = [System.IO.File]::ReadAllBytes((Join-Path $stage 'SailwindCoop.dll'))
         $text = [System.Text.Encoding]::ASCII.GetString($dll)
         # Type and member names, case-sensitive: 'Download' and 'Upload' cover every name built on them.
         foreach ($word in 'Download', 'Upload', 'ModFile', 'ModTransfer', 'ShareMods', 'RestartRequired', 'InstalledNames') {
             if ($text.Contains($word)) { Fail "the Thunderstore SailwindCoop.dll contains '$word'" }
         }
-        # ...nor the menu and log text of that feature.
+        # Check menu and log strings for the same feature.
         $psExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
         & $psExe -NoProfile -File (Join-Path $PSScriptRoot 'scan-strings.ps1') (Join-Path $stage 'SailwindCoop.dll')
         if ($LASTEXITCODE -ne 0) { Fail 'the Thunderstore SailwindCoop.dll contains mod download text (see above)' }

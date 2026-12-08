@@ -10,20 +10,20 @@ namespace SailwindCoop.Net
     /// </summary>
     public enum MsgType : byte
     {
-        // --- handshake / session (ReliableOrdered) ---
+        // handshake / session (ReliableOrdered)
         Hello = 1,        // client -> host : version + worldId + name
         HelloAck = 2,     // host -> client : accepted, assigned NetId, server tick
         Reject = 3,       // host -> client : refused, with reason
         Disconnect = 4,   // both          : graceful leave, reason
 
-        // --- clock (Unreliable) ---
+        // clock (Unreliable)
         TimeSync = 10,    // both          : round-trip clock estimation (F4)
 
-        // --- object lifecycle (ReliableOrdered) — Stage 1+ ---
+        // object lifecycle (ReliableOrdered) — Stage 1+
         SpawnObject = 20,
         DespawnObject = 21,
 
-        // --- state snapshots (Unreliable) — Stage 1+ ---
+        // state snapshots (Unreliable) — Stage 1+
         PlayerState = 30,
         BoatState = 31,
         EnvState = 32,
@@ -32,10 +32,10 @@ namespace SailwindCoop.Net
         MooringState = 35,
         BoatDamageState = 36,
 
-        // --- discrete control events (ReliableOrdered) — Stage 1+ ---
+        // discrete control events (ReliableOrdered) — Stage 1+
         ControlEvent = 40,
 
-        // --- interaction (ReliableOrdered) — Stage 2 ---
+        // interaction (ReliableOrdered) — Stage 2
         InteractRequest = 50,
         ControlRequest = 51,   // client -> host : "I adjusted rope #i to this length"
         SteerRequest = 52,     // client -> host : "I turned wheel #i to this input"
@@ -62,7 +62,7 @@ namespace SailwindCoop.Net
         BoatPurchase = 74,     // both : a purchasable boat was bought — mark it purchased on the other peer
         AvatarChange = 75,     // both : this player switched to a different NPC avatar appearance mid-session
 
-        // --- save streaming (ReliableOrdered) — host streams its world save to a joining client ---
+        // save streaming (ReliableOrdered) — host streams its world save to a joining client
         SaveSnapshotBegin = 76, // host -> client : a save transfer is starting (total size, chunk count, game version)
         SaveSnapshotChunk = 77, // host -> client : one chunk of the serialized SaveContainer bytes
         SaveSnapshotEnd = 78,   // host -> client : transfer complete (final signal; client merges + loads)
@@ -96,7 +96,7 @@ namespace SailwindCoop.Net
         HouseDoor = 106,        // client -> host : requested target; host -> clients : island house door target
         AnchorRequest = 88,     // client -> host : pickup/held pose/drop of the addressed boat anchor
 
-        // --- mod sharing (ReliableOrdered) — between HelloAck and the world transfer ---
+        // mod sharing (ReliableOrdered) — between HelloAck and the world transfer
         ModManifest = 107,      // host -> client : the host's shared mods (plugins, files, hashes)
         ModSyncResult = 108,    // client -> host : proceed with the join / leaving
 #if !THUNDERSTORE

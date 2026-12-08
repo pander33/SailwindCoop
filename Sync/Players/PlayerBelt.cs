@@ -137,7 +137,7 @@ namespace SailwindCoop.Sync
             PositionRootForAvatar(avatar, _players.LocalAvatarBody(), _localView);
         }
 
-        // ---------------------------------------------------------------- local belt
+        // local belt
 
         private static void ScanLocalSlots(int[] prefabs, out byte lit, out bool any)
         {
@@ -182,7 +182,7 @@ namespace SailwindCoop.Sync
             SessionGateway.Send(_net, _outboundMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
-        // ---------------------------------------------------------------- remote belts
+        // remote belts
 
         public void OnBeltState(BeltStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {

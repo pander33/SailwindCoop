@@ -6,24 +6,10 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Stage 1 — replicate the host's boat controls (host -> client).
-    ///
-    /// Two channels, because Sailwind splits "input" and "result":
-    /// <list type="bullet">
-    /// <item><b>Rope lengths</b> — every <c>RopeController.currentLength</c>. Drives the
-    /// rope-state visuals that follow length directly: sail reef/furl, anchor payout.</item>
-    /// <item><b>Node rotations</b> — the local rotation of each moving mechanical part:
-    /// sail booms (on a <c>HingeJoint</c>) and the rudder. A boom's angle is physics/wind-driven within limits set
-    /// by the rope, so it diverges on the kinematic client; we replicate the real rotation
-    /// instead. Boom/rudder rigidbodies are made kinematic on the client so the simulation
-    /// stops fighting the value (restored on disconnect). Winch cranks are not in this list and
-    /// are not sent as transforms either: their angle is the integral of the rope length, so each
-    /// machine derives it from the lengths above (`ControlsWinches.cs`).</item>
-    /// </list>
-    ///
-    /// Both lists are enumerated identically on host and client (same boat → same order);
-    /// rotations are slerped each frame for smoothness between the ~12 Hz snapshots.
-    /// Stage 2 (shared control) will instead route client adjustments as ownership requests.
+    /// Synchronizes rope lengths and the local rotations of booms and rudders. Guests send control adjustments to the host.
+    /// Rope length determines reefing, anchor payout and winch crank motion. Wind and physics also affect boom angle,
+    /// so the host sends that rotation explicitly. Guests interpolate node rotations and keep the corresponding
+    /// rigidbodies kinematic until disconnect. Both peers enumerate controls in the same order on each boat.
     /// </summary>
     public sealed partial class ControlsSync
     {
@@ -192,9 +178,7 @@ namespace SailwindCoop.Sync
             return "—";
         }
 
-        // -----------------------------------------------------------------
         // Host: capture and broadcast lengths + node rotations
-        // -----------------------------------------------------------------
 
         public void Tick(float dt)
         {
@@ -229,9 +213,7 @@ namespace SailwindCoop.Sync
             SendState(null, false, periodic: true);
         }
 
-        // -----------------------------------------------------------------
         // Client: receive
-        // -----------------------------------------------------------------
 
         private ControlStateMsg _scratchState;
 
@@ -420,7 +402,7 @@ namespace SailwindCoop.Sync
 
         /// <summary>
         /// Client per-frame: (1) forward any rope the local player just adjusted to the
-        /// host as a request (Stage 2), and (2) smoothly drive each node toward its latest
+        /// host as a request, and (2) smoothly drive each node toward its latest
         /// target rotation.
         /// </summary>
         public void ApplyClient(float dt)
@@ -751,9 +733,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // -----------------------------------------------------------------
         // Host: apply a client's control request (Stage 2)
-        // -----------------------------------------------------------------
 
         public void OnControlRequest(ControlRequestMsg msg, LiteNetLib.NetPeer fromPeer)
         {
@@ -791,9 +771,7 @@ namespace SailwindCoop.Sync
             _controlsActiveUntil = Time.unscaledTime + ControlStreamPolicy.ControlTailSec;
         }
 
-        // -----------------------------------------------------------------
         // Helpers
-        // -----------------------------------------------------------------
 
         internal void NotifyLocalWinchChanged(GPButtonRopeWinch winch)
         {

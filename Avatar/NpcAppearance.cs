@@ -790,7 +790,7 @@ namespace SailwindCoop.Avatar
 
         public bool GlovesOwnHands => Values[16] != 0 || HasPartColors(16);
 
-        // ---- Serialization / key helpers -------------------------------------------------------------
+        // Serialization / key helpers
 
         public string Serialize()
         {
@@ -960,7 +960,7 @@ namespace SailwindCoop.Avatar
 
         public static ulong DefaultUnseededAutoSeed => ComputeIdentitySeed("", "Player");
 
-        // ---- Identity seeding & peer collision resolution -------------------------------------------
+        // Identity seeding & peer collision resolution
 
         public static ulong ComputeIdentitySeed(string playerGuid, string playerName)
         {

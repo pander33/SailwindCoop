@@ -9,10 +9,8 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Stage 1 — mutual player presence. Sends this machine's player pose (in real
-    /// space) at the snapshot rate, and renders every other player as a smoothed
-    /// remote avatar via <see cref="NetTransform"/>. The host relays clients' poses
-    /// to other clients so 3+ players already work without a rewrite (F2/F3 spirit).
+    /// Sends local player poses at the snapshot rate. The host relays poses to the rest of the crew.
+    /// Remote avatars interpolate between samples in their world or boat-local frame.
     /// </summary>
     public sealed partial class PlayerSync
     {

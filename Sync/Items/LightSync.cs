@@ -8,8 +8,8 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// P2 shared visual state for lanterns/lights. Full item pose/ownership remains P3; this
-    /// layer only mirrors whether a known scene light is on and its fuel/health scalar.
+    /// Replicates the on/off state and fuel or health value of known scene lights.
+    /// ItemSync handles ownership and movement.
     /// </summary>
     public sealed class LightSync
     {

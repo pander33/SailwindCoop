@@ -5,7 +5,7 @@ using SailwindCoop.Net;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// P4.5 — buying a boat at the shipyard. A purchasable boat is already in the scene (pre-placed at the
+    /// Replicates purchases at the shipyard. Each purchasable boat is already in the scene (pre-placed at the
     /// dock); <c>PurchasableBoat.PurchaseBoat()</c> just flips <c>SaveableObject.extraSetting = true</c> and
     /// deducts the buyer's gold. <see cref="BoatLocator"/> excludes unpurchased boats and includes purchased
     /// ones, so once a boat is marked bought, <see cref="BoatSync"/> picks it up and streams it automatically.
@@ -93,12 +93,10 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[ShipyardSync] OnBoatPurchase: " + e.Message); }
         }
 
-        // -----------------------------------------------------------------
         // Ownership changed without PurchaseBoat. Other mods set SaveableObject.extraSetting
         // themselves (Economy Overhaul's rentals, returns, seizures and buy-backs), so the host
         // watches the flag of every purchasable boat and sends each change, both ways. Once a second:
         // a mod that flips the flag only for the length of one call is never seen.
-        // -----------------------------------------------------------------
 
         private readonly System.Collections.Generic.Dictionary<int, bool> _ownership = new System.Collections.Generic.Dictionary<int, bool>();
         private float _ownershipTimer;

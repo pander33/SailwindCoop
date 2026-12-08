@@ -3,8 +3,7 @@
   Lists the string literals of a .NET assembly that match a pattern.
 
 .DESCRIPTION
-  Used by Tools/pack.ps1 to prove that the Thunderstore edition carries no text of the mod download it
-  was built without. Reads the #US (user string) heap, where every literal of the code lives.
+  Tools/pack.ps1 scans the #US (user string) heap for text belonging to the Full edition’s mod-download feature.
   Exits with status 1 when something matches.
 
 .EXAMPLE
@@ -12,7 +11,7 @@
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Path,
-    # Download wording in any case; the two captions exactly as the full edition shows them.
+    # Match download terms case-insensitively and the two Full-edition captions exactly as displayed.
     [string]$Pattern = '(?i:download|upload)|Sharing:|RESTART THE GAME|mod chunk|mod file|(?i:mods\b.{0,20}\b(were|are) installed)|waiting for a game restart|compared or shared|coop-installed|shared mods|not shared'
 )
 

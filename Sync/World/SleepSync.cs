@@ -27,7 +27,7 @@ namespace SailwindCoop.Sync
 		public const float PersonalWarp = 4f;
 		private const float PresencePeriod = 0.25f, PresenceResend = 2f;
 		private const float RestedSleep = 99.99f;
-		/// <summary>The game puts a player in a bed to sleep below this.</summary>
+		/// <summary>Sleep meter values at or above this threshold mark the player as rested.</summary>
 		private const float NeedsSleepBelow = 99f;
 		private const float AlarmPeriod = 10f;
 		private const float DeferredEntranceRetryPeriod = 1f;

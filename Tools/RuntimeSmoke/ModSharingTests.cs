@@ -205,7 +205,7 @@ internal static class ModSharingTests
                 Assert(Directory.GetFileSystemEntries(client).Length == 0, fault + ": something was installed");
             }
 
-            // A manifest whose hash does not match the bytes the host actually has.
+            // A manifest whose hash differs from the host file contents.
             mods[0].Files[0].Hash = new byte[32];
             using (var download = new ModDownload(staging, client, wanted))
                 ExpectFailure(() => Transfer(download, host, mods, null));

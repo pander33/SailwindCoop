@@ -117,9 +117,7 @@ namespace SailwindCoop.Runtime
             (_recoveryUI != null && _recoveryUI.activeInHierarchy) ||
             (_confirmQuitUI != null && _confirmQuitUI.activeInHierarchy));
 
-        // -----------------------------------------------------------------
         // Patch: Escape on the page
-        // -----------------------------------------------------------------
 
         internal static void Apply(Harmony harmony)
         {
@@ -331,9 +329,7 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
-        // -----------------------------------------------------------------
         // Tick
-        // -----------------------------------------------------------------
 
         public void Tick()
         {
@@ -584,9 +580,7 @@ namespace SailwindCoop.Runtime
             Forget();
         }
 
-        // -----------------------------------------------------------------
         // Building from the game's menu
-        // -----------------------------------------------------------------
 
         // The menu is looked for, not waited for: twice a second until the scene's one is found. It
         // goes with its scene (a join from a loaded world starts the scenes over), and so does the page.
@@ -814,9 +808,7 @@ namespace SailwindCoop.Runtime
             entry.localPosition = new Vector3(settings.localPosition.x, target, settings.localPosition.z);
         }
 
-        // -----------------------------------------------------------------
         // Opening and closing
-        // -----------------------------------------------------------------
 
         internal static bool IsMenuAnimating(StartMenu menu)
             => menu != null && AnimsPlaying != null && (int)AnimsPlaying.GetValue(menu) > 0;
@@ -1042,9 +1034,7 @@ namespace SailwindCoop.Runtime
             call.Invoke(_menu, null);
         }
 
-        // -----------------------------------------------------------------
         // Pressing and typing
-        // -----------------------------------------------------------------
 
         private void Press(Row row)
         {
@@ -1167,9 +1157,7 @@ namespace SailwindCoop.Runtime
             _refreshAt = 0f;
         }
 
-        // -----------------------------------------------------------------
         // What is shown
-        // -----------------------------------------------------------------
 
         private void Refresh()
         {

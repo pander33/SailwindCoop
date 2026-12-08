@@ -339,7 +339,7 @@ namespace SailwindCoop.Net
     /// A client's request to set one steering wheel's input (it turned the wheel). The boat
     /// steers off the old <c>Rudder</c>: the wheel's <c>currentInput</c> drives the rudder
     /// hinge's spring target. The host sets the same wheel's <c>currentInput</c> and re-applies
-    /// the rudder rotation, so the host's boat actually turns and BoatSync carries the new
+    /// the rudder rotation, so the host boat turns and BoatSync carries the new
     /// heading back to everyone. Index = position in the boat's steering-wheel enumeration.
     /// </summary>
     public sealed class SteerRequestMsg : INetMessage, IBoatLayoutMessage

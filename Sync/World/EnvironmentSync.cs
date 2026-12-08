@@ -7,17 +7,9 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Stage 1 — global environment (host -> client): wind, sun/time-of-day, moon.
-    /// These are simple global singletons, so they don't need interpolation; we send
-    /// a few snapshots a second and the client writes them straight onto the engine.
-    ///
-    /// Wind is the one subtlety: <c>Wind.Update</c> drifts <c>currentWind</c> toward its
-    /// own random targets and would fight us between snapshots, so on the client we
-    /// disable the Wind component and drive its static fields directly (restored on
-    /// disconnect). The sun advances smoothly on its own; we just re-anchor its time
-    /// each snapshot, which stays imperceptible since the sun moves slowly.
-    ///
-    /// Weather/storms are deliberately out of scope here — see <see cref="EnvStateMsg"/>.
+    /// Applies the host wind and celestial state on guests. Disable the guest Wind component while connected
+    /// so its random targets cannot compete with the received values. The sun advances locally between snapshots.
+    /// <see cref="WeatherStormSync"/> synchronizes wandering storms.
     /// </summary>
     public sealed class EnvironmentSync
     {
@@ -80,9 +72,7 @@ namespace SailwindCoop.Sync
             global::Wind.windRotation = Quaternion.Slerp(_rotFrom, _rotTo, _windT);
         }
 
-        // -----------------------------------------------------------------
         // Host: capture and broadcast
-        // -----------------------------------------------------------------
 
         private static bool IsDedicatedSlave()
         {
@@ -222,9 +212,7 @@ namespace SailwindCoop.Sync
             return _waves;
         }
 
-        // -----------------------------------------------------------------
         // Client: apply
-        // -----------------------------------------------------------------
 
         public void OnEnvState(EnvStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {

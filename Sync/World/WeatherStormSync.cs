@@ -6,14 +6,9 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Stage 1.4 (deferred) — wandering storms. Weather visuals (rain/cloud/fog, ocean colour) are
-    /// derived from synced inputs: storm proximity, wind, time and the boat's region, so they track
-    /// closely on their own for the shared-boat model. The one drift source is that each machine
-    /// integrates the per-frame wind drift of <c>WanderingStorm</c> over its own frame times, so storm
-    /// positions slowly diverge. The host therefore re-anchors every storm's real-space position and
-    /// active flag a couple of times a second; the local storm sim keeps running (cheap, keeps emission
-    /// and the short between-snapshot drift smooth) and is corrected each snapshot. No <c>WeatherSet</c>
-    /// scene objects are serialized — only storm transforms.
+    /// Keeps wandering storms aligned between peers. Each machine advances storms using its local frame time,
+    /// so the host periodically sends positions in real space and active flags to correct drift.
+    /// Weather effects continue to render locally between updates.
     /// </summary>
     public sealed class WeatherStormSync
     {

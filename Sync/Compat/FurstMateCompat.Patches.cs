@@ -8,7 +8,7 @@ namespace SailwindCoop.Sync
 {
     public static partial class FurstMateCompat
     {
-        // ================================================================== guest: dog and cat puppets
+        // Dog and cat playback
 
         private static bool DogUpdatePrefix(Component __instance, out float __state)
         {
@@ -31,7 +31,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // Host: a howl for being left alone starts a timer inside UpdateVoice; that timer moving is the howl.
+        // UpdateVoice advances the solitude timer when the dog howls. Observe that transition on the host.
         private static void DogUpdatePostfix(Component __instance, float __state)
         {
             try
@@ -75,7 +75,7 @@ namespace SailwindCoop.Sync
                 Call1(isDog ? _dHush : _cHush, pet, BoxFalse);
                 if (pose == null || pose.Gen != gen) return;
 
-                // Shown or hidden: FurstMate keeps a pet "below" until her person boards.
+                // Mirror the pet's visibility when its player boards.
                 var placedField = isDog ? _dPlaced : _cPlaced;
                 var model = Get<GameObject>(_wModel, pet);
                 var box = Get<BoxCollider>(isDog ? _dBox : _cBox, pet);
@@ -123,7 +123,7 @@ namespace SailwindCoop.Sync
             catch (Exception error) { PatchGuard.Fail(Report, error); }
         }
 
-        // ================================================================== guest: booby puppet
+        // Bird playback
 
         private static bool BuildBirdPuppet(object keeper, BoatRefs boat, float size)
         {
@@ -191,7 +191,7 @@ namespace SailwindCoop.Sync
                     _birdMotion.Apply(root, _birdGen);
 
                     if (Get<int>(_fState, bird) != pose.State) Call1(_fSetState, bird, BoxInt(pose.State));
-                    // One-shot animations pulse State for a few frames; when the clip itself differs for a while, play it.
+                    // Brief actions use a State pulse. A longer clip change can be played directly.
                     if (wantAnim != null && wantAnim.isActiveAndEnabled && pose.Hash != 0 && !wantAnim.IsInTransition(0))
                     {
                         if (wantAnim.GetCurrentAnimatorStateInfo(0).shortNameHash != pose.Hash)
@@ -212,11 +212,11 @@ namespace SailwindCoop.Sync
             catch (Exception error) { PatchGuard.Fail(Report, error); }
         }
 
-        // ================================================================== guest suppression
+        // Guest AI overrides
 
         private static bool GuestSkipPrefix() => !GuestWorld;
 
-        // ================================================================== host: events
+        // Host pet events
 
         private static void SendEvent(byte pet, byte ev, string name, Vector3 v, int i)
         {
@@ -256,7 +256,7 @@ namespace SailwindCoop.Sync
             catch (Exception error) { PatchGuard.Fail(Report, error); }
         }
 
-        // The cat's pounce lasts only until her animator enters it, which a 10 Hz pose can miss.
+        // Send the pounce as an event because it can finish between two pose samples.
         private static void WalkerSetStatePostfix(Component __instance, int s)
         {
             try
@@ -270,7 +270,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                // Wing beats follow the animator on every machine (Beats), so only calls go over the wire.
+                // Each animator supplies wing beats locally. Only bird calls need an event.
                 if (Host && sound != "beat") SendEvent(PetBird, EvSay, sound, Vector3.zero, 0);
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); }
@@ -300,7 +300,7 @@ namespace SailwindCoop.Sync
             catch (Exception error) { PatchGuard.Fail(Report, error); }
         }
 
-        // Host: the dropped fish is FurstMate's own code plus the item sync broadcast it could not know about.
+        // Publish the dropped fish through item sync after FurstMate creates it.
         private static bool HostDropFishPrefix(object __instance, Vector3 at)
         {
             if (!Host) return true;
@@ -328,7 +328,7 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        // Guest: the fish in her bill is the host's fish, not one this machine rolls.
+        // Display the fish selected by the host.
         private static bool GuestFishLookPrefix(object __instance, ref GameObject __result)
         {
             if (!Guest) return true;
@@ -357,7 +357,7 @@ namespace SailwindCoop.Sync
 
         private static bool NotePrefix() => !_replaying;
 
-        // ================================================================== host: "you" includes the crew
+        // Crew-aware player lookup
 
         private static bool CrewmateAboard(BoatRefs boat, Transform frame, Vector3 near, bool home, out Vector3 feetWorld)
         {
@@ -421,7 +421,7 @@ namespace SailwindCoop.Sync
             catch (Exception error) { PatchGuard.Fail(Report, error); }
         }
 
-        // ================================================================== guest: interactions go to the host
+        // Forwarding guest interactions
 
         private static void Request(byte kind, Action<BinaryWriter> body)
         {
@@ -632,7 +632,7 @@ namespace SailwindCoop.Sync
             Guid world = _dogPurchaseWorld;
             if (PendingPurchases.ContainsKey(world)) return false;
             float asked = Get<float>(_pBuyAskedAt, plugin);
-            if (Dog != null || Time.time - asked > 8f) return true; // FurstMate's own first click: the price, or why not
+            if (Dog != null || Time.time - asked > 8f) return true; // Let FurstMate show the purchase price or explain why the purchase is unavailable.
             if (world == System.Guid.Empty)
             {
                 Note("The host's dog shop is still loading. Try again shortly.");

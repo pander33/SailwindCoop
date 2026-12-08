@@ -130,9 +130,7 @@ namespace SailwindCoop.Sync
 
         public SaveTransferSync(CoopNet net) { _net = net; }
 
-        // -----------------------------------------------------------------
         // Host: serialize + stream the current save file.
-        // -----------------------------------------------------------------
 
         internal bool TryPrepareWorldCompatibility(out byte[] data, out string problem)
         {
@@ -362,9 +360,7 @@ namespace SailwindCoop.Sync
             return -1;
         }
 
-        // -----------------------------------------------------------------
         // Client: reassemble, merge, load.
-        // -----------------------------------------------------------------
 
         public void OnBegin(SaveSnapshotBeginMsg msg)
         {

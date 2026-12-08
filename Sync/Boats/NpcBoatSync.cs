@@ -95,9 +95,7 @@ namespace SailwindCoop.Sync
         /// <summary>Сколько кораблей клиент сейчас ведёт по сети. Для оверлея и дампа.</summary>
         public int SlavedCount => _client.Count;
 
-        // -----------------------------------------------------------------
         // Хост: сбор и рассылка
-        // -----------------------------------------------------------------
 
         public void TickHost()
         {
@@ -200,9 +198,7 @@ namespace SailwindCoop.Sync
             return (short)v;
         }
 
-        // -----------------------------------------------------------------
         // Клиент: приём и применение
-        // -----------------------------------------------------------------
 
         public void OnNpcBoatState(NpcBoatStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {

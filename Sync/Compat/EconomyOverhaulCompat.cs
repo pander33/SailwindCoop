@@ -11,37 +11,14 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Co-op with the Economy Overhaul mod (<c>DogEggz.EconomyOverhaul</c>). It keeps one economy
-    /// state per machine (<c>EconomyOverhaul.World.State</c>, loaded from the host's save on a guest)
-    /// and is written for one player with one loan book. Analysis and the choices: <c>ECONOMY_OVERHAUL_PLAN.md</c>.
-    ///
-    /// <para>What this does, all by reflection; without the mod, or when a member moved, that part is
-    /// left out and logged once:</para>
-    /// <list type="bullet">
-    /// <item>Finance belongs to the host (option A). On a client the daily loan and rental processing
-    /// does not run (it would charge the host's loans to the guest), the loan, rental, repayment and
-    /// bankruptcy actions are refused with a notice, nothing EO debits reaches the client's wallet, and
-    /// financed cargo cannot be used there.</item>
-    /// <item>EO's trade book creates and destroys goods itself (<c>BulkTrade.Execute</c>), past the
-    /// game's market calls that <see cref="ItemPatches"/> hook. On a client the goods it creates are
-    /// handed to the host as client-authored items (and put into the cart once the host's id lands), and
-    /// the goods it destroys are consumed on the host.</item>
-    /// <item>A plank repair on a client (<c>WoodPlanks.Finish</c> writes the hull directly) goes to the
-    /// host as damage requests, and the plank is consumed there.</item>
-    /// <item>Pole bracing on a client (<c>PoleBrace.Push</c> pushes the bodies directly) goes to the host
-    /// through the deck force path.</item>
-    /// <item>Mission modifiers and the offered crate count (1.2.0), kept by EO per offer object,
-    /// travel with a client's accept and with the journal (<see cref="MissionSync"/>).</item>
-    /// <item>Trade offices (1.2.0) belong to the host, as finance does: on a client the office's
-    /// midnight (wages, fleet fees) does not run, and converting, upgrades, the treasury, wages, crew
-    /// and the fleet are refused. A unique item bought at an office with the client's own wallet goes
-    /// to the host as a client-authored item. EO's "Prepare to uninstall" is the host's.</item>
-    /// <item>A plank or pole resized while attached (1.2.0) sends its new state: a resting item is
-    /// not streamed.</item>
-    /// <para>The office state is mirrored from the host (<see cref="OfficeStateSync"/>,
-    /// <c>EconomyOverhaulCompat.Office.cs</c>); a client skips its fleet's trades and refuses moving or
-    /// restyling a clerk, so its copy changes only through that mirror.</para>
-    /// </list>
+    /// Adapts DogEggz.EconomyOverhaul through reflection. Missing plugin members disable the affected integration.
+    /// <para>The host owns loans, rentals, bankruptcy, financed cargo and trade-office administration. Guests
+    /// mirror office state through <see cref="OfficeStateSync"/> and skip the daily fees and fleet trades.</para>
+    /// <para>Trade-book purchases create items outside the regular market hooks. Register guest purchases with
+    /// the host before adding them to the cart, and consume sold goods on the host. Route plank repairs and
+    /// pole forces to the host, and publish size changes for attached planks and poles.</para>
+    /// <para>Offer-specific mission modifiers and crate counts travel with guest requests and the shared journal
+    /// through <see cref="MissionSync"/>.</para>
     /// </summary>
     internal static partial class EconomyOverhaulCompat
     {
@@ -96,10 +73,8 @@ namespace SailwindCoop.Sync
         private static void Fault(string where, Exception e) =>
             Plugin.Logger?.ReportError("[EconomyOverhaul] " + where, e.Message, ref _faults);
 
-        // -----------------------------------------------------------------
         // Patches. Installed from CoopBehaviour.Start: the loader may start this plugin before EO,
         // so its assembly is looked up once every plugin has loaded.
-        // -----------------------------------------------------------------
 
         internal static void Apply(Harmony harmony)
         {
@@ -231,7 +206,7 @@ namespace SailwindCoop.Sync
         private static HarmonyMethod Hook(string name) => name == null ? null
             : new HarmonyMethod(typeof(EconomyOverhaulCompat).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic));
 
-        // ---- Finance ---------------------------------------------------------
+        // Finance
 
         // A guest purchase bypasses EO's local purchase-button finalizer on the host.
         internal static void CompleteRemoteBuyback(PurchasableBoat boat)
@@ -270,7 +245,7 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        // ---- Trade office items and attached rods (1.2.0) ---------------------
+        // Trade office items and attached rods (1.2.0)
 
         // Bought with the client's own wallet and put down at the office (Object.Instantiate): the
         // host authors the shared twin. The host's own purchase is found by its item scan.
@@ -414,7 +389,7 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        // ---- Trade book goods -------------------------------------------------
+        // Trade book goods
 
         private const int TradeLoan = 1; // EconomyOverhaul.TradeAction: Buy, Loan, Sell
         private const int TradeSell = 2;
@@ -553,7 +528,7 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Fault("trade sale", e); }
         }
 
-        // ---- Planks ------------------------------------------------------------
+        // Planks
 
         private static ShipItem _activePlank;
         private static bool _activePlankDestroyed;
@@ -620,7 +595,7 @@ namespace SailwindCoop.Sync
             return __exception;
         }
 
-        // ---- Poles -------------------------------------------------------------
+        // Poles
 
         private static IEnumerable<CodeInstruction> PoleForces(IEnumerable<CodeInstruction> instructions)
         {
@@ -652,7 +627,7 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Fault("pole push", e); }
         }
 
-        // ---- Missions ------------------------------------------------------------
+        // Missions
 
         private static FieldInfo _offers, _sources, _state, _offeredCounts;
         private static MethodInfo _category;

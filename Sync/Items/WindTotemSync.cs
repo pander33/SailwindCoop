@@ -4,7 +4,7 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Phase 1 — the wind totem orb (<c>WindTotemOrb</c>, a non-ShipItem PickupableItem).
+    /// Synchronizes the wind totem orb (<c>WindTotemOrb</c>, a non-ShipItem PickupableItem).
     /// While a player holds the orb the vanilla orb drives <c>Wind.instance.ForceNewWind</c>
     /// every frame, steering the global wind. Wind is host-authoritative
     /// (<see cref="EnvironmentSync"/> disables the client's local Wind sim), so a client

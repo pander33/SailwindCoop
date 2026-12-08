@@ -156,9 +156,7 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        // -----------------------------------------------------------------
         // Hand to hand
-        // -----------------------------------------------------------------
 
         private struct Incoming
         {
@@ -298,7 +296,6 @@ namespace SailwindCoop.Sync
             if (_offerActive && _offerTo == netId) _offerActive = false;
         }
 
-        // -----------------------------------------------------------------
         // Shared wallet (host option Economy/SharedWallet)
         //
         // The host's PlayerGold.currency is the crew's wallet. A client sets its own money aside,
@@ -306,7 +303,6 @@ namespace SailwindCoop.Sync
         // usual. Whatever the game changed is sent to the host as a difference; the host adds it
         // and sends the new balance back. Nothing in the shops, the shipyard or the port has to
         // know about it.
-        // -----------------------------------------------------------------
 
         // Host
         private bool _hostShared;

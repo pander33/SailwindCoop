@@ -7,7 +7,7 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Stage 2 — replicate the boat's mooring lines (leaving / arriving at a dock).
+    /// Replicates mooring and unmooring at docks.
     ///
     /// <para>Decompile facts: a rope <c>IsMoored()</c> iff <c>mooredToSpring != null</c>;
     /// the state-changing methods are <c>Unmoor()</c> (triggered by <c>OnPickup</c> — grabbing the
@@ -157,9 +157,7 @@ namespace SailwindCoop.Sync
             return mooring != null && mooring.ropes != null ? mooring.ropes : Array.Empty<PickupableBoatMooringRope>();
         }
 
-        // -----------------------------------------------------------------
         // Called from the Harmony postfixes when a LOCAL mooring action happens
-        // -----------------------------------------------------------------
 
         public void NotifyLocalUnmoor(PickupableBoatMooringRope rope) => NotifyLocal(rope, MooringKind.Unmoor, Vector3.zero, 0f);
 
@@ -233,9 +231,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // -----------------------------------------------------------------
         // Receivers
-        // -----------------------------------------------------------------
 
         /// <summary>Client: apply the host's mooring action.</summary>
         public void OnMooringState(MooringStateMsg msg, LiteNetLib.NetPeer fromPeer)
@@ -421,9 +417,7 @@ namespace SailwindCoop.Sync
             if (spring != null) spring.maxDistance = Mathf.Sqrt(Mathf.Max(0f, lengthSq)); // Sqrt of a negative is NaN in the joint
         }
 
-        // -----------------------------------------------------------------
         // Helpers
-        // -----------------------------------------------------------------
 
         // mooredToSpring is private — reach it reflectively to set the spring's max distance.
         private static System.Reflection.FieldInfo _fLengthAdjuster;

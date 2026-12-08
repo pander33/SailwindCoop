@@ -349,12 +349,10 @@ namespace SailwindCoop.Net
         }
     }
 
-    // ---------------------------------------------------------------------
     // Mod sharing. After HelloAck the host sends the list of its shared mods and
     // holds the world transfer until the client answers. A client that lacks some
     // of them may download the files (by manifest index, never by path), install
     // them and restart; nothing is installed without the player's consent.
-    // ---------------------------------------------------------------------
 
     /// <summary>Host -> client: the host's shared mods. Sent once, right after HelloAck.</summary>
     public sealed class ModManifestMsg : INetMessage

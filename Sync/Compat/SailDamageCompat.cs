@@ -12,22 +12,9 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Sail Damage (FluffyJesus / Кэп, kap.saildamage) tears sails from overload and swing hits, cuts holes in the canvas,
-    /// costs thrust, and is mended with sailcloth or at the shipyard. Every machine tore its own copy of the sails from
-    /// its own physics, so the crew saw different holes and the host's boat lost thrust nobody else could see.
-    ///
-    /// The host's copy is the real one. Guests never accrue damage (the three accrual methods are skipped there). Every
-    /// machine compares each sail's six values (damage, patches, and both studding sail sides; DamageModel.Snapshot)
-    /// against the last synced ones, keyed by Sail Damage's own save key (boat scene index, mast, sail prefab, ordinal),
-    /// which names the same sail on every machine. The host broadcasts what changed; a guest's change (mending by hand,
-    /// a paid repair, the test keys) goes to the host, which applies it and passes it on.
-    ///
-    /// A sail object seen for the first time takes the synced value for its key instead of being read as a change. The
-    /// shipyard rebuilds every sail, and the machine that did not place the order rebuilds them from data that carries
-    /// no damage: read as a change, that was a free repair for the whole crew. A paid repair (DamageModel.Mend) runs on
-    /// the new objects right after the rebuild, so it is hooked and sent directly.
-    ///
-    /// Built against 1.0.5. All reflected, because the mod may be absent, and a miss turns this off with a warning.
+    /// Synchronizes sail damage and repairs for Sail Damage 1.0.5 by FluffyJesus / Кэп.
+    /// The host simulates wear. Peers identify sails by save key so a replacement sail created at the shipyard
+    /// inherits its recorded damage. A paid repair is published separately when Mend runs.
     /// </summary>
     public static class SailDamageCompat
     {
@@ -36,7 +23,7 @@ namespace SailwindCoop.Sync
 
         private const float ScanInterval = 0.5f;
         private const float RefreshInterval = 1f;
-        // Overload grows a little every physics step; one percent keeps a storm to a few packets a second per sail.
+        // Batch small overload increments while the sail continues taking damage.
         private const float SendStep = 0.01f;
         private const float Same = 0.0001f;
 
@@ -59,20 +46,19 @@ namespace SailwindCoop.Sync
         private static readonly List<MethodInfo> _accrual = new List<MethodInfo>();
         private static MethodInfo _sew;          // SailMending: internal static float Sew(Sail, ShipItemSailcloth, float, string)
 
-        // Bolts of sailcloth used up by sewing since the last scan. Sewing takes a little every frame, so the amount
-        // goes out with the scan instead of on each change.
+        // Collect sailcloth consumption between scans to avoid sending a quantity update every sewing frame.
         private static readonly HashSet<ShipItem> _sewnBolts = new HashSet<ShipItem>();
 
         private static bool _applying;
-        // A guest sends nothing until the host's state has arrived: before that, its sails carry its own save's damage.
+        // Wait for the host snapshot before publishing changes from a guest's sails.
         private static bool _baselined;
         private static SailDamageMsg _pendingBaseline;
 
-        // Last value synced for each sail key. A key with no entry is a whole sail on a guest, and unseen on the host.
+        // Damage last synchronized by save key. Missing keys mean intact on guests and unobserved on the host.
         private static readonly Dictionary<string, float[]> _synced = new Dictionary<string, float[]>();
         private static readonly Dictionary<string, SailRepairQueue> _repairs = new Dictionary<string, SailRepairQueue>();
         private static readonly HashSet<Sail> _known = new HashSet<Sail>();
-        // Each key's value at the previous scan: a change smaller than SendStep still goes out once it stops moving.
+        // Keep the previous sample so a final sub-threshold change can be sent when wear stops.
         private static readonly Dictionary<string, float[]> _lastScan = new Dictionary<string, float[]>();
         private static Sail[] _sails = new Sail[0];
         private static float _nextScan, _nextRefresh;
@@ -175,7 +161,7 @@ namespace SailwindCoop.Sync
 
         private static object Model => _instance.GetValue(null);
 
-        // Only the host's physics tears sails.
+        // Damage accrual runs on the authoritative peer.
         private static bool AccrualPrefix()
         {
             return !SyncEnabled || !Active || Host;
@@ -214,9 +200,9 @@ namespace SailwindCoop.Sync
             if (Active && cloth != null) _sewnBolts.Add(cloth);
         }
 
-        // === Scanning ===
+        // Periodic damage sampling
 
-        /// <summary>Called from the item tick.</summary>
+        /// <summary>Sample sail state during the item update.</summary>
         public static void Tick()
         {
             if (!SyncEnabled || !Active) return;
@@ -235,7 +221,7 @@ namespace SailwindCoop.Sync
                 _nextScan = now + ScanInterval;
                 if (_sewnBolts.Count > 0)
                 {
-                    // A used-up bolt is destroyed through ShipItem.DestroyItem, which item sync already sends.
+                    // Item sync already publishes destruction of a fully consumed sailcloth bolt.
                     foreach (var bolt in _sewnBolts)
                         if (bolt != null) ItemSync.Instance?.NotifyItemStateChanged(bolt, "sailcloth used");
                     _sewnBolts.Clear();
@@ -273,7 +259,7 @@ namespace SailwindCoop.Sync
 
                     if (_known.Add(sail))
                     {
-                        // First sight. The host takes what it has as the starting point for a key it has never seen.
+                        // Seed previously unknown keys from the host sail on its first scan.
                         if (!hasSynced) { _synced[key] = snap; continue; }
                         if (Differs(snap, synced, Same)) Apply(sail, synced);
                         continue;
@@ -298,7 +284,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        /// <summary>Host: everything a joiner needs, including sails of boats the host has not come near yet.</summary>
+        /// <summary>Send the joiner stored sail damage, including records for boats outside the host's loaded area.</summary>
         public static void ResyncTo(NetPeer peer)
         {
             if (!Active || !SessionGateway.IsP2PHost(Net) || Model == null || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.SailDamage)) return;
@@ -321,7 +307,7 @@ namespace SailwindCoop.Sync
 
         }
 
-        // === Receiving ===
+        // Applying incoming damage
 
         public static void OnRemote(SailDamageMsg packet, NetPeer sender)
         {
@@ -349,7 +335,7 @@ namespace SailwindCoop.Sync
                         _baselined = true;
                         return;
                     }
-                    // The guest's own save put damage on its sails; the host's state replaces all of it.
+                    // Replace the guest's saved damage with the incoming baseline.
                     _applying = true;
                     try { _deserialize.Invoke(Model, new object[] { "" }); }
                     finally { _applying = false; }
@@ -435,14 +421,14 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // === Helpers ===
+        // Damage model access
 
         private static void Apply(Sail sail, float[] values)
         {
             _applying = true;
             try
             {
-                // Mend also hands the canvas back from the torn one; Restore with zeros would leave it torn.
+                // Mend reinstates the canvas. Zeroing the snapshot alone leaves the torn visual in place.
                 if (!Differs(values, Whole, Same)) _mend.Invoke(Model, new object[] { sail });
                 else _restore.Invoke(Model, new object[] { sail, (float[])values.Clone() });
             }
@@ -516,7 +502,7 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        // Small steps wait until they add up, but reaching whole, or a sail tearing away, goes out at once.
+        // Publish full repair and tear-off immediately even when the delta is below the regular threshold.
         private static bool Worth(float[] now, float[] last)
         {
             if (Differs(now, last, SendStep)) return true;

@@ -21,7 +21,7 @@ param(
     # Number of the first copy to start; 1 is the copy that writes Player.log.
     [ValidateRange(1, 5)][int]$First = 1,
     [string]$GameDir = (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent),
-    # Pause between copies, so the first one takes the BepInEx log and port 7778 of DevConsole.
+    # Delay between launches so the first copy claims the BepInEx log and DevConsole port 7778.
     [ValidateRange(0, 60)][int]$DelaySeconds = 3
 )
 

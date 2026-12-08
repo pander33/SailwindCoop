@@ -2,7 +2,7 @@
 
   <!--
     Sailwind LAN Co-op — BepInEx plugin.
-    Targets net46 (Unity 2019 Mono / .NET 4.x). Builds straight into the game's
+    Targets net46 (Unity 2019 Mono / .NET 4.x). The Full release build writes to the game’s
     BepInEx/plugins/SailwindCoop folder. See DESIGN.md.
   -->
   <PropertyGroup>
@@ -21,7 +21,7 @@
     <BepInExCore>$(GameDir)\BepInEx\core</BepInExCore>
     <PluginDir>$(GameDir)\BepInEx\plugins\SailwindCoop</PluginDir>
 
-    <!-- Drop the build output directly into the plugin folder. -->
+    <!-- Release builds go directly into the game’s plugin directory. -->
     <OutputPath>$(PluginDir)\</OutputPath>
     <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
 
@@ -50,7 +50,7 @@
     <IntermediateOutputPath>obj\Debug\</IntermediateOutputPath>
   </PropertyGroup>
 
-  <!-- A configuration the SDK does not know gets no optimisation by default; this one is a release build. -->
+  <!-- Enable release optimization for the custom Thunderstore configuration. -->
   <PropertyGroup Condition="'$(Configuration)'=='Thunderstore'">
     <Optimize>true</Optimize>
   </PropertyGroup>
@@ -76,7 +76,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- BCL reference assemblies so net46 builds without the targeting pack installed.
+    <!-- Reference assemblies allow net46 builds without a locally installed targeting pack.
          Compile-time only; never shipped (Unity provides the runtime BCL). -->
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <!-- Roslyn Unity analyzers (compile-time only): catches UnityEngine.Object null-propagation bugs (UNT0007/UNT0008),

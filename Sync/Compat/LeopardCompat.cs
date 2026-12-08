@@ -339,7 +339,7 @@ namespace SailwindCoop.Sync
         private static void Send(LeopardStateMsg msg, NetPeer except = null)
             => SessionGateway.SendMod(Net, msg, ModFeatures.Leopard, DeliveryMethod.ReliableOrdered, except: except);
 
-        // ---- Bell ----
+        // Bell
 
         private static void PostBellActivate()
         {
@@ -351,7 +351,7 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[LeopardCompat] PostBellActivate: " + e.Message); }
         }
 
-        // ---- Gunports ----
+        // Gunports
 
         private static bool PreTrapdoorActivate(GPButtonTrapdoor __instance)
         {
@@ -391,7 +391,7 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[LeopardCompat] PostTrapdoorActivate: " + e.Message); }
         }
 
-        // ---- Carriages ----
+        // Carriages
 
         private struct CarriageMoveState
         {
@@ -452,7 +452,7 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[LeopardCompat] PostCarriageMove: " + e.Message); }
         }
 
-        // ---- Cannons ----
+        // Cannons
 
         private static bool PreCannonActivate(Component __instance)
         {
@@ -521,7 +521,7 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[LeopardCompat] PostCannonFire: " + e.Message); }
         }
 
-        // ---- Cutter launch & hoist ----
+        // Cutter launch & hoist
 
         private static bool PreCutterLaunch(out bool __state)
         {
@@ -583,7 +583,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // ---- Cutter rowing (OarController) ----
+        // Cutter rowing (OarController)
 
         // Runs every frame while cutter is active: plain try/catch, zero allocations.
         private static void PostOarExtraLateUpdate(GoPointerButton __instance)
@@ -693,7 +693,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // ---- Network receive & resync ----
+        // Network receive & resync
 
         public static void OnRemote(LeopardStateMsg msg, NetPeer fromPeer)
         {

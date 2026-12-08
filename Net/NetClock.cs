@@ -3,13 +3,9 @@ using System.Diagnostics;
 namespace SailwindCoop.Net
 {
     /// <summary>
-    /// F4 — shared network time. Both sides keep a monotonic millisecond clock
-    /// (<see cref="LocalTick"/>). The client estimates the host clock offset and
-    /// round-trip time from TimeSync ping-pongs so that snapshot ticks from the
-    /// host can be expressed on a common timeline for interpolation.
-    ///
-    /// On the host, offset is 0 (it IS the authority). On the client, offset is a
-    /// smoothed estimate of (hostClock - localClock).
+    /// Places snapshots on the host timeline for interpolation. Both peers measure milliseconds with
+    /// <see cref="LocalTick"/>. TimeSync exchanges provide the round-trip estimate and a smoothed offset
+    /// (host clock minus local clock). The host uses zero offset.
     /// </summary>
     public sealed class NetClock
     {

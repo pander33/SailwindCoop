@@ -10,17 +10,8 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Viking Horn (Viking-D-Mike, com.hornmod.vikinghorn) adds a horn sold at Siren Song. It is an ordinary ShipItem,
-    /// so item sync already carries it, and the raise to the mouth is a change of hold offsets that the held item pose
-    /// stream already shows. The sound is not: HornItem plays its own AudioSource while the local player holds the
-    /// activate key, and on every other machine the horn is in no hand there, so it stays silent.
-    ///
-    /// We send "blowing" and "stopped" on the MusicMod instrument packet (kind Horn). The receiver plays the horn's
-    /// AudioSource once per blow, like HornItem does, and skips HornItem.ExtraLateUpdate while the crewmate blows,
-    /// because that method fades out any horn that is not in a hand here. On "stopped" it runs again and does its own
-    /// fade out.
-    ///
-    /// Built against 1.0.1. All reflected, because the mod may be absent, and a miss turns this off with a warning.
+    /// Replicates Viking-D-Mike's Viking Horn 1.0.1 using start and stop events on the instrument channel.
+    /// Item sync supplies the held pose. During remote playback, suppress the horn's idle fade until the stop event.
     /// </summary>
     public static class VikingHornCompat
     {
@@ -32,10 +23,10 @@ namespace SailwindCoop.Sync
 
         private static Type _hornType;          // HornItem (global namespace)
         private static MethodInfo _lateUpdate;  // public override void ExtraLateUpdate()
-        private static FieldInfo _using;        // private bool usando: true for a frame the player is blowing
+        private static FieldInfo _using;        // Blow input flag sampled before HornItem resets it
         private static FieldInfo _baseVolume;   // private float volumenOriginal
 
-        // Horns a crewmate is blowing, with the time we last heard about it.
+        // Last activity time for each remotely played horn
         private class RemoteBlow
         {
             public uint Actor;
@@ -46,7 +37,7 @@ namespace SailwindCoop.Sync
         private static readonly HashSet<ShipItem> _sentBlowing = new HashSet<ShipItem>();
         private static readonly List<ShipItem> _scratch = new List<ShipItem>();
 
-        // Same grace as MusicMod: a blow outlives the horn leaving its player's hands by at most this long.
+        // Allow for pickup replication to arrive after the initial blow event.
         private const float BlowGrace = 2f;
         private const float TickInterval = 0.5f;
         private static float _nextTick;
@@ -139,8 +130,7 @@ namespace SailwindCoop.Sync
             if (!sound.isPlaying) sound.Play();
         }
 
-        // Runs before HornItem clears usando at the end of ExtraLateUpdate, so it sees this frame's blowing.
-        // Returning false keeps a crewmate's horn sounding here.
+        // Sample usando before ExtraLateUpdate resets it. Skip the idle fade while a remote blow is active.
         private static bool LateUpdatePrefix(ShipItem __instance)
         {
             try { return ReadHorn(__instance); }
@@ -169,7 +159,7 @@ namespace SailwindCoop.Sync
                 return true;
             }
 
-            // Left our hands while blowing (dropped, stowed): tell the crew it stopped.
+            // Publish the stop transition when the local player releases or stows the horn.
             if (_sentBlowing.Remove(__instance)) Send(__instance, false);
 
             return !_remote.ContainsKey(__instance);
@@ -178,7 +168,7 @@ namespace SailwindCoop.Sync
         private static bool Send(ShipItem horn, bool blowing)
             => CrewMusic.Send(horn, CrewNoteKind.Horn, -1, blowing);
 
-        /// <summary>Called by MusicModCompat.OnRemoteNote, which has already relayed the packet on the host.</summary>
+        /// <summary>Apply a horn event after the instrument handler has handled forwarding.</summary>
         public static void OnRemoteHorn(CrewNoteMsg packet)
         {
             if (!SyncEnabled) return;
@@ -236,7 +226,7 @@ namespace SailwindCoop.Sync
             _scratch.Clear();
         }
 
-        /// <summary>Drops blows whose horn is gone, came into our hands, or is no longer in a crewmate's hands.</summary>
+        /// <summary>End remote playback when the horn disappears or changes hands away from its remote player.</summary>
         public static void Tick()
         {
             if (_remote.Count == 0 || Time.unscaledTime < _nextTick) return;

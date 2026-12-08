@@ -157,7 +157,7 @@ namespace SailwindCoop.Server
                     else if (string.Equals(arg, "--smoke-boot", StringComparison.OrdinalIgnoreCase) ||
                              string.Equals(arg, "--no-pause", StringComparison.OrdinalIgnoreCase))
                     {
-                        // Already pre-scanned above.
+                        // Startup reads these flags before argument validation so they also apply to early failures.
                     }
                     else if (string.Equals(arg, "--help", StringComparison.OrdinalIgnoreCase) || arg == "-h")
                     {

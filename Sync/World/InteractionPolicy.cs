@@ -25,7 +25,7 @@ namespace SailwindCoop.Sync
     /// </summary>
     public static class InteractionPolicy
     {
-        // Touches the host's authoritative world — blocked on the client (P4 = host-only for now).
+        // These actions modify the shared world and run only on the host.
         private static readonly System.Collections.Generic.HashSet<string> HostOnly =
             new System.Collections.Generic.HashSet<string>
             {

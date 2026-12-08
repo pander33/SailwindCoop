@@ -13,20 +13,9 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// FurstMate (Dixiecapt, com.roy.furstmate) adds ship's pets: a shepherd dog bought on Bone Isle, a ship's cat won in
-    /// the Gold Rock City tavern, and a wild booby who visits at sea and can be tamed. Each machine ran its own pets from
-    /// its own save, with AI that follows only that machine's player, so every crewmate saw different animals or none.
-    ///
-    /// The host's pets are the crew's pets. The host runs FurstMate's AI as usual, with "you" widened to the nearest
-    /// crewmate aboard when the host is not (DeckWalker.PlayerAboard / PlayerFeet, GameBird.PlayerAboard / PlayerFeet).
-    /// Guests keep FurstMate's own pet objects, built from the host's state, as puppets: their AI ticks are skipped and
-    /// their pose, animator state and sounds come from the host. Everything a guest does to a pet (feed, pet, commands,
-    /// Here, buying the dog, taming the cat or the booby, a booby begging) runs locally for its own notes and item use,
-    /// and is sent to the host, which applies it once to the real pet. The booby's dropped fish is made on the host and
-    /// synced as an ordinary item.
-    ///
-    /// Built against FurstMate 0.9.6 (closed source, read from its release DLL). Every member is reflected; a miss turns
-    /// the whole sync off with a warning, and FurstMate then runs per machine as it did before.
+    /// Shares pets from Dixiecapt's FurstMate 0.9.6. Reflection bindings follow the released DLL.
+    /// The host or bubble leader runs pet AI. Guests render its poses and events and send interactions back to it.
+    /// Missing bindings disable pet synchronization.
     /// </summary>
     public static partial class FurstMateCompat
     {
@@ -46,7 +35,7 @@ namespace SailwindCoop.Sync
         private static bool Host => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
             SessionGateway.IsHostOrBubbleLeader(Net);
 
-        // ---- message kinds inside PacketType.FurstMate ----
+        // FurstMate packet payload tags
         private const byte MsgWorld = 1, MsgDogPose = 2, MsgCatPose = 3, MsgBirdPose = 4, MsgEvent = 5;
         private const byte MsgDogPurchase = 6, MsgDogPurchaseWorld = 7;
         private const byte ReqDogCmd = 10, ReqSleepSpot = 11, ReqPet = 12, ReqFeed = 13, ReqHere = 14, ReqBuyDog = 15,
@@ -61,7 +50,7 @@ namespace SailwindCoop.Sync
         private static bool _dedicatedDogWorldSent;
         private static Dictionary<Guid, DogPurchaseJournal.Charge> PendingPurchases => CoopProfile.DogPurchases.Pending;
 
-        // ---- reflection ----
+        // Reflected FurstMate API
         private static Type _plugin, _walker, _dog, _cat, _catKeeper, _birdKeeper, _flight, _gameBird, _perches, _home, _sounds,
                             _command, _stage, _mode, _body;
         private static FieldInfo _pInstance, _pDog, _pFood, _pBoughtDay, _pHadDog, _pBuyAskedAt, _pPrice, _pSpots;
@@ -122,17 +111,16 @@ namespace SailwindCoop.Sync
 
         private static readonly List<string> _missing = new List<string>();
 
-        // ---- runtime state ----
-        private static bool _replaying;          // host applying a guest's request: FurstMate's notes stay off the host's screen
+        // Session state
+        private static bool _replaying;          // Suppress host notifications while replaying a guest interaction.
         private static float _nextPose, _nextWorld;
         private static string _lastWorldHomes;
-        private static string _dogLoop = "";     // host: the loop clip the dog last asked for
+        private static string _dogLoop = "";     // Remember the last loop requested by the host dog.
         private static readonly Dictionary<object, Vector3> _subFeet = new Dictionary<object, Vector3>();
         private static int _subFrame = -1;
 
-        // Guest puppets: the host instance they stand for, and the latest pose. NoGen is a value no host instance has,
-        // so the host's first world message always applies, including "no pet", which removes a pet this guest's own
-        // save built before the session (otherwise left frozen on deck, since 0 == 0 never looked like a change).
+        // The first snapshot must also apply an absent pet. A guest may already have loaded one from its own save.
+        // Use a sentinel outside the host generation range to force that initial reconciliation.
         private const int NoGen = int.MinValue;
         private static int _dogGen = NoGen, _catGen = NoGen, _birdGen = NoGen;
         private static string _dogSave, _catSave;
@@ -186,7 +174,7 @@ namespace SailwindCoop.Sync
         }
         private static BirdPose _birdPose;
         private static float _nextDogBox, _nextCatBox;
-        private static GameObject _guestFish;     // guest: the fish the host's booby carries
+        private static GameObject _guestFish;     // Fish held by the remote bird
         private static float _hashMismatchSince = -1f;
 
         private class PetPose
@@ -209,7 +197,7 @@ namespace SailwindCoop.Sync
             public float Norm;
         }
 
-        // ================================================================== detection
+        // Plugin discovery
 
         public static void Init()
         {
@@ -356,7 +344,7 @@ namespace SailwindCoop.Sync
             return c;
         }
 
-        // ================================================================== patches
+        // Harmony registration
 
         private static HarmonyLib.Harmony _harmony;
 
@@ -376,7 +364,7 @@ namespace SailwindCoop.Sync
                 MethodInfo Own(Type t, string n, params Type[] a) => AccessTools.Method(t, n, a);
                 MethodInfo Require(MethodInfo m, string label) => m ?? throw new MissingMethodException("FurstMate", label);
 
-                // Guests: FurstMate's own decisions and save loading stay off; the host's state builds the pets.
+                // Replace guest pet saves and AI updates with the host's snapshots.
                 var guestSkips = new[]
                 {
                     Require(Own(_plugin, "DogTick"), "FurstMatePlugin.DogTick"),
@@ -394,7 +382,7 @@ namespace SailwindCoop.Sync
                 dedicated.Patch(Require(Own(_cat, "Update"), "ShipCat.Update"), prefix: H(nameof(CatUpdatePrefix)));
                 dedicated.Patch(Require(Own(_birdKeeper, "LateUpdate"), "BirdKeeper.LateUpdate"), postfix: H(nameof(BirdLateUpdatePostfix)));
 
-                // Host: what the pets say and do, for the crew.
+                // Capture pet events on the host.
                 dedicated.Patch(_dSay, prefix: H(nameof(DogSayPrefix)));
                 dedicated.Patch(_dBark, postfix: H(nameof(DogBarkPostfix)));
                 dedicated.Patch(_dRunLoop, prefix: H(nameof(DogRunLoopPrefix)));
@@ -407,13 +395,13 @@ namespace SailwindCoop.Sync
                 dedicated.Patch(Require(Own(_gameBird, "FishLook"), "GameBird.FishLook"), prefix: H(nameof(GuestFishLookPrefix)));
                 dedicated.Patch(_pNote, prefix: H(nameof(NotePrefix)));
 
-                // Host: "you" is the nearest crewmate aboard when the host is not.
+                // When the host is ashore, pets can follow the nearest player on deck.
                 dedicated.Patch(_wPlayerAboard, postfix: H(nameof(WalkerPlayerAboardPostfix)));
                 dedicated.Patch(Require(Own(_walker, "PlayerFeet"), "DeckWalker.PlayerFeet"), postfix: H(nameof(WalkerPlayerFeetPostfix)));
                 dedicated.Patch(Require(AccessTools.PropertyGetter(_gameBird, "PlayerAboard"), "GameBird.get_PlayerAboard"), postfix: H(nameof(BirdPlayerAboardPostfix)));
                 dedicated.Patch(Require(AccessTools.PropertyGetter(_gameBird, "PlayerFeet"), "GameBird.get_PlayerFeet"), postfix: H(nameof(BirdPlayerFeetPostfix)));
 
-                // Guests: what they do to a pet goes to the host.
+                // Forward local guest interactions.
                 dedicated.Patch(_dGive, prefix: H(nameof(GuestGivePrefix)));
                 dedicated.Patch(Require(Own(_dog, "MarkSleepSpot"), "ShepherdDog.MarkSleepSpot"), prefix: H(nameof(GuestSleepSpotPrefix)));
                 dedicated.Patch(Require(Own(_dog, "GetPetted"), "ShepherdDog.GetPetted"), prefix: H(nameof(PetUntilPrefix)), postfix: H(nameof(DogPettedPostfix)));
@@ -464,7 +452,7 @@ namespace SailwindCoop.Sync
 
         private static void Report(Exception error) => Plugin.Logger.LogWarning("[FurstMateCompat] " + error.Message);
 
-        // ================================================================== helpers
+        // Pet and world lookups
 
         private static object PluginInst => _pInstance?.GetValue(null);
         private static object CatKeeperInst => _kInstance?.GetValue(null);
@@ -509,7 +497,7 @@ namespace SailwindCoop.Sync
             return so != null ? so.sceneIndex : -1;
         }
 
-        /// <summary>A pet's ship or home by save index, as FurstMate itself resolves its save.</summary>
+        /// <summary>Resolve a saved ship or home index using FurstMate's lookup rules.</summary>
         private static BoatRefs ResolveBoat(int sceneIndex)
         {
             if (sceneIndex < 0 || SaveLoadManager.instance == null) return null;
@@ -562,7 +550,7 @@ namespace SailwindCoop.Sync
             return walk.InverseTransformPoint(cc.transform.position);
         }
 
-        // ================================================================== tick (from the item tick)
+        // Periodic pet updates
 
         public static void Tick()
         {

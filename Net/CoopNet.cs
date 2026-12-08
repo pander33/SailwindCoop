@@ -47,12 +47,8 @@ namespace SailwindCoop.Net
     }
 
     /// <summary>
-    /// Transport + session layer (F1/F5). Wraps LiteNetLib, drives the Hello
-    /// handshake and TimeSync, and routes decoded gameplay messages to a callback.
-    /// Pure transport/session here — no game-object access (that lives in Sync/).
-    ///
-    /// All public methods are expected to be called from the Unity main thread;
-    /// <see cref="PollEvents"/> must run every frame (F5).
+    /// Owns the LiteNetLib session, connection handshake and clock synchronization. Delivers decoded gameplay
+    /// messages to the registered callback. In the Unity plugin, call <see cref="PollEvents"/> on the main thread every frame.
     /// </summary>
     public sealed partial class CoopNet
     {
@@ -426,9 +422,7 @@ namespace SailwindCoop.Net
             return false;
         }
 
-        // -----------------------------------------------------------------
         // Lifecycle
-        // -----------------------------------------------------------------
 
         public void StartHost(int port)
         {
@@ -670,9 +664,7 @@ namespace SailwindCoop.Net
             };
         }
 
-        // -----------------------------------------------------------------
         // Per-frame pump (F5: main thread only)
-        // -----------------------------------------------------------------
 
         public void PollEvents()
         {

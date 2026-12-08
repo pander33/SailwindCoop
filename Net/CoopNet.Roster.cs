@@ -148,9 +148,7 @@ namespace SailwindCoop.Net
             if (Role == Role.Client) OnGameplayNotice?.Invoke(msg);
         }
 
-        // -----------------------------------------------------------------
         // TimeSync (both sides)
-        // -----------------------------------------------------------------
 
         private readonly TimeSyncMsg _outboundTimeSync = new TimeSyncMsg();
         private readonly TimeSyncMsg _outboundTimeSyncReply = new TimeSyncMsg { IsReply = true };
@@ -179,9 +177,7 @@ namespace SailwindCoop.Net
             }
         }
 
-        // -----------------------------------------------------------------
         // Avatar change (both sides)
-        // -----------------------------------------------------------------
 
         /// <summary>Called by the client or host to announce that the local player switched
         /// avatar appearance. The host rebroadcasts to everyone except the originator.</summary>
@@ -228,9 +224,7 @@ namespace SailwindCoop.Net
             return SailwindCoop.Avatar.NpcAppearance.NormalizeNpcSelection(raw);
         }
 
-        // -----------------------------------------------------------------
         // Outbound helpers for Sync layers (Stage 1+).
-        // -----------------------------------------------------------------
 
         private bool ClientGameplaySendSuppressed(MsgType type)
         {

@@ -7,9 +7,7 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class PlayerSync
     {
-        // -----------------------------------------------------------------
         // Outbound: send my pose
-        // -----------------------------------------------------------------
 
         internal void SendLocalPose(float unscaledDt)
         {

@@ -343,7 +343,7 @@ namespace SailwindCoop.Sync
             return count;
         }
 
-        // ---------------- tarps ----------------
+        // tarps
 
         private static void PreTarpMake(ShipItem __0, out object __state)
         {

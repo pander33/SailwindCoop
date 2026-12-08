@@ -9,9 +9,7 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class PlayerSync
     {
-        // -----------------------------------------------------------------
         // Inbound: a player pose arrived
-        // -----------------------------------------------------------------
 
         private static bool TryGetPoseRealPos(CoordFrame frame, ushort boatIndex, Vector3 pos, out Vector3 realPos)
         {
@@ -232,9 +230,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // -----------------------------------------------------------------
         // Per-frame: drive remote avatars from their buffers
-        // -----------------------------------------------------------------
 
         public void ApplyRemotes()
         {
@@ -577,9 +573,7 @@ namespace SailwindCoop.Sync
             _emote = EmoteId.None;
         }
 
-        // -----------------------------------------------------------------
         // Helpers
-        // -----------------------------------------------------------------
 
         /// <summary>
         /// Resolves the local player, upgrading from the camera fallback as soon as the real one exists.

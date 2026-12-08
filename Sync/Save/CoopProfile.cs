@@ -19,7 +19,7 @@ namespace SailwindCoop.Sync
     /// <see cref="MergeInto"/> before it is loaded, so the guest enters the host's world with its
     /// own wallet/reputation.</para>
     ///
-    /// <para>Phase 2 adds the guest's PERSONAL BELT inventory (the 5 <c>GPButtonInventorySlot</c> slots).
+    /// <para>The profile also stores the guest’s belt inventory (the 5 <c>GPButtonInventorySlot</c> slots).
     /// Belt items are captured into the profile's <c>savedPrefabs</c> (each carries <c>inventorySlot</c>
     /// 0..4, <c>itemParentObject==0</c>). The merge <see cref="StripPersonalBelt"/> removes the HOST's
     /// belt items from the streamed world (so they don't load into the guest's belt) and injects the
@@ -44,9 +44,7 @@ namespace SailwindCoop.Sync
             catch { return false; }
         }
 
-        // -----------------------------------------------------------------
         // Save (guest -> disk): gather character fields from the live game.
-        // -----------------------------------------------------------------
 
         /// <summary>Reads the local player's character state into a profile <see cref="SaveContainer"/>
         /// and writes it to disk. Each field is guarded so a single missing engine member degrades
@@ -169,9 +167,7 @@ namespace SailwindCoop.Sync
             return p != null && p.itemParentObject <= 0 && p.inventorySlot >= 0 && p.inventorySlot < 100;
         }
 
-        // -----------------------------------------------------------------
         // Merge (disk -> host's streamed save): overlay character fields.
-        // -----------------------------------------------------------------
 
         /// <summary>If a profile exists, copies its character fields onto <paramref name="host"/>
         /// (the host's streamed world save) so the merged save loads the host's world with the

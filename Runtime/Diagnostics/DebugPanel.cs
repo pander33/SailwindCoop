@@ -341,9 +341,7 @@ namespace SailwindCoop.Runtime
             GUILayout.EndHorizontal();
         }
 
-        // -----------------------------------------------------------------
         // 1. Gold — local (each machine sets its own wallet)
-        // -----------------------------------------------------------------
 
         private void DrawGold()
         {
@@ -388,9 +386,7 @@ namespace SailwindCoop.Runtime
             catch (Exception e) { _status = "gold: " + e.Message; Plugin.Logger.LogWarning("[DebugPanel] gold: " + e); }
         }
 
-        // -----------------------------------------------------------------
         // 2. Reputation — local (unlocks mission offers in the office)
-        // -----------------------------------------------------------------
 
         private void DrawReputation()
         {
@@ -423,9 +419,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        // -----------------------------------------------------------------
         // 3. World — host-only (replicates via EnvironmentSync / BoatSync)
-        // -----------------------------------------------------------------
 
         private void DrawWorld()
         {
@@ -578,7 +572,6 @@ namespace SailwindCoop.Runtime
             try { return m.GetPortName(); } catch { return m.name; }
         }
 
-        // -----------------------------------------------------------------
         // 3.5 Телепорт по островам — через ванильные RecoveryPort (точка спавна игрока на причале +
         // выверенная позиция лодки GetBoatPos, всё в shifting-пространстве). Хост двигает ЛОДКУ
         // (рецепт ванильного Recovery: отшвартовать, поднять якорь, обнулить скорость, поставить в
@@ -590,7 +583,6 @@ namespace SailwindCoop.Runtime
         // DebugBoatTeleporter): под GameState.recovering, по этапам с ожиданием шагов физики,
         // в конце швартуется к причалу. Перенос одним вызовом вне recovering опрокидывал лодку
         // у хоста после остановки мира.
-        // -----------------------------------------------------------------
 
         private List<RecoveryPort> _recoveryPorts;
         private Vector2 _islandScroll;
@@ -909,9 +901,7 @@ namespace SailwindCoop.Runtime
             catch { return false; }
         }
 
-        // -----------------------------------------------------------------
         // Link simulation — this machine as a LAN client (delay, jitter and loss below LiteNetLib)
-        // -----------------------------------------------------------------
 
         private void DrawLinkSimulation()
         {
@@ -924,9 +914,7 @@ namespace SailwindCoop.Runtime
             GUILayout.Label(_viewLinkSimState, _label);
         }
 
-        // -----------------------------------------------------------------
         // Boat bodies — slaved (client/member) & simulated (bubble leader)
-        // -----------------------------------------------------------------
 
         private void DrawBoatBodies()
         {
@@ -992,9 +980,7 @@ namespace SailwindCoop.Runtime
             return result;
         }
 
-        // -----------------------------------------------------------------
         // 4. Item spawn — host (the new saveable auto-replicates via ItemSync)
-        // -----------------------------------------------------------------
 
         private void DrawItemSpawn()
         {
@@ -1099,7 +1085,6 @@ namespace SailwindCoop.Runtime
             return _emb;
         }
 
-        // -----------------------------------------------------------------
 
         private void EnsureStyles()
         {

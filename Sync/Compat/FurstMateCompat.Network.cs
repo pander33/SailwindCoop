@@ -11,7 +11,7 @@ namespace SailwindCoop.Sync
 {
     public static partial class FurstMateCompat
     {
-        // ---- world ----
+        // World snapshot
 
         private static void SendWorld()
         {
@@ -65,7 +65,7 @@ namespace SailwindCoop.Sync
                 try { Call(_hLoad, null, homes); } catch { }
             }
 
-            // ---- dog ----
+            // Dog state
             if (plugin != null)
             {
                 _pFood.SetValue(plugin, dogFood);
@@ -96,7 +96,7 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            // ---- cat ----
+            // Cat state
             if (keeper != null)
             {
                 _kFood.SetValue(keeper, catFood);
@@ -129,7 +129,7 @@ namespace SailwindCoop.Sync
                 if (cat != null && cat.gameObject.activeSelf == sunk) cat.gameObject.SetActive(!sunk);
             }
 
-            // ---- bird ----
+            // Bird state
             if (bk != null)
             {
                 _bStage.SetValue(bk, Enum.ToObject(_stage, stage));
@@ -147,7 +147,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        /// <summary>FurstMate's own save line: "2|sceneIndex|px|py|pz|fx|fy|fz|..." (the dog's command is field 8).</summary>
+        /// <summary>Read the scene index, position and forward vector from the pet save record. Field 8 holds the dog command.</summary>
         private static bool TryParseSave(string s, out int idx, out Vector3 pos, out Vector3 fwd, out string cmd, int cmdField)
         {
             idx = -1; pos = fwd = Vector3.zero; cmd = null;
@@ -167,7 +167,7 @@ namespace SailwindCoop.Sync
             catch { return Enum.ToObject(_command, 0); }
         }
 
-        // ---- poses ----
+        // Pose replication
 
         private static void SendPoses()
         {
@@ -451,7 +451,7 @@ namespace SailwindCoop.Sync
             ReplyDogPurchase(sender, world, purchase, receipt);
         }
 
-        // ================================================================== host: requests
+        // Guest request handlers
 
         private static void OnRequest(byte kind, BinaryReader r, NetPeer sender)
         {
@@ -569,10 +569,10 @@ namespace SailwindCoop.Sync
             {
                 _replaying = false;
             }
-            _nextWorld = 0f; // the crew sees the result on the next tick
+            _nextWorld = 0f; // The next state update publishes the outcome.
         }
 
-        // ================================================================== receive
+        // Incoming pet messages
 
         public static void Receive(PetMessage message, NetPeer sender)
         {

@@ -7,9 +7,7 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class PlayerSync
     {
-        // -----------------------------------------------------------------
         // Avatar selection: called by CoopBehaviour on handshake / change
-        // -----------------------------------------------------------------
 
         private static Material _primBodyMat;
         private static Material _primHeadMat;

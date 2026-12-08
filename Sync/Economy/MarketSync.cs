@@ -7,26 +7,12 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// One set of markets for the crew when Economy Overhaul runs on the host and the client (stage 7 of
-    /// <c>ECONOMY_OVERHAUL_PLAN.md</c>). Without it every machine runs EO's market simulation with its
-    /// own random rolls, so stock, prices, demand events and currency rates drift apart within hours.
-    ///
-    /// <para>The host's markets are the crew's. The host sends each ready client the stock of every
-    /// port's market (<c>IslandMarket.currentSupply</c>, from which the game and EO compute prices),
-    /// EO's capacity bonus per port, its currency rates and its demand events: what changed since the
-    /// last state sent to that client, checked once a second, and everything every 20 s. A client that
-    /// has had one stops EO's market cycle, its demand rolls and its currency day (<see cref="Mirrors"/>)
-    /// and shows the host's values.</para>
-    ///
-    /// <para>A client's own trades (the trade book, shops, the currency booth) change its copy at once,
-    /// so the price it pays is the one it saw. What a trade changed is measured around the trade
-    /// (<see cref="BeginTrade"/>/<see cref="EndTrade"/>) and sent as <see cref="EconomyDeltaMsg"/>; the
-    /// host adds it to its markets and acknowledges it in the next state (<c>AckSeq</c>). Until then the
-    /// client keeps showing its change on top of the host's values, as the shared wallet does.</para>
-    ///
-    /// <para>Left per machine: price reports of other ports (the trade book's rumours), EO's trader
-    /// fleet and its visible hulls, cargo condition, mission warehouses. The fleet's own trades on a
-    /// client change that client's copy only until the next state.</para>
+    /// Mirrors the host’s Economy Overhaul markets on guests. The host checks for changes every second and sends
+    /// a full snapshot every 20 seconds. Snapshots carry port supply, capacity bonuses, currency rates and demand events.
+    /// <para>A guest applies its trade immediately at the displayed price and sends the difference in an
+    /// <see cref="EconomyDeltaMsg"/>. Until the host acknowledges its sequence number, the guest applies the pending
+    /// delta on top of incoming snapshots. <see cref="Mirrors"/> gates local market simulation.</para>
+    /// <para>Price rumours, trader hulls, cargo condition and mission warehouses remain local.</para>
     /// </summary>
     public sealed class MarketSync
     {
@@ -52,7 +38,7 @@ namespace SailwindCoop.Sync
         internal bool TradeInProgress => _tradeDepth != 0;
 
 
-        // ---- Markets of this world ------------------------------------------------
+        // Markets of this world
 
         private Port[] _portsSeen;
         private Port[] _marketOwners = Array.Empty<Port>();
@@ -124,7 +110,7 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.ReportError("[Markets] Tick failed", e, ref _failures); }
         }
 
-        // ---- Host --------------------------------------------------------------------
+        // Host
 
         private sealed class PeerView
         {
@@ -306,7 +292,7 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[Markets] OnEconomyDelta: " + e.Message); }
         }
 
-        // ---- Client -------------------------------------------------------------------
+        // Client
 
         private bool _mirrors;
         private uint _seq;

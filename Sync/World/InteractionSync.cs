@@ -10,23 +10,10 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Stage 2 — general shared interaction. Everything a player can click on the boat is a
-    /// <see cref="GoPointerButton"/>: cleats, quick-release levers, mooring lines, hatches, etc.
-    /// Continuous drags (winch/wheel) already flow as values through <see cref="ControlsSync"/>;
-    /// this handles the <i>discrete</i> press/alt-press interactions that don't.
-    ///
-    /// <para>The flow follows F3 (request → host applies → state syncs back): when the local
-    /// client triggers a button, a Harmony postfix forwards a <see cref="ControlEventMsg"/> with
-    /// the button's index (its position in the boat's <c>GetComponentsInChildren&lt;GoPointerButton&gt;</c>
-    /// order — identical on both machines). The host looks the button up and <b>replays the same
-    /// handler</b>, so the authoritative game logic runs host-side and the result reaches everyone
-    /// through the normal control/state broadcasts.</para>
-    ///
-    /// <para>Two safety exclusions on the <c>Activate</c> (primary) path, because replaying it on
-    /// the host with the host's own pointer would hijack the host: continuous grabs
-    /// (<c>GPButtonRopeWinch</c>/<c>GPButtonSteeringWheel</c>, handled by the value channel) and
-    /// pickups (<c>PickupableItem</c>, which would put the item in the host's hands). Their
-    /// <c>AltActivate</c> (untie/unmoor/quick-release) is still forwarded.</para>
+    /// Forwards discrete boat button presses to the host. A <see cref="ControlEventMsg"/> identifies the button
+    /// by its index in the boat hierarchy. The host replays the handler and publishes the resulting state.
+    /// Continuous winch and wheel adjustments travel through <see cref="ControlsSync"/>. Replaying a primary grab
+    /// or pickup would take over the host’s pointer. Alternate actions such as quick release can be forwarded.
     /// </summary>
     public sealed class InteractionSync
     {
@@ -155,9 +142,7 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        // -----------------------------------------------------------------
         // Boat binding (both roles need a consistent button index)
-        // -----------------------------------------------------------------
 
         public void Tick(float dt)
         {
@@ -239,9 +224,7 @@ namespace SailwindCoop.Sync
                                   (boat != null ? " ('" + boat.name + "')" : ""));
         }
 
-        // -----------------------------------------------------------------
         // Client: a local interaction happened (called from the Harmony postfix)
-        // -----------------------------------------------------------------
 
         /// <summary>
         /// Forward the local player's discrete interaction to the host. No-op unless we're a
@@ -276,9 +259,7 @@ namespace SailwindCoop.Sync
             Remember("out " + kind + " #" + idx + " '" + ButtonLabel(btn) + "'");
         }
 
-        // -----------------------------------------------------------------
         // Host: replay a client's interaction authoritatively
-        // -----------------------------------------------------------------
 
         public void OnControlEvent(ControlEventMsg msg, LiteNetLib.NetPeer fromPeer)
         {
@@ -496,9 +477,7 @@ namespace SailwindCoop.Sync
         internal static Rigidbody BoatForceBody(Transform hull)
             => hull != null ? hull.GetComponent<Rigidbody>() ?? hull.GetComponentInParent<Rigidbody>() : null;
 
-        // -----------------------------------------------------------------
         // Helpers
-        // -----------------------------------------------------------------
 
         /// <summary>
         /// Whether this interaction is handled elsewhere or is unsafe to replay host-side.

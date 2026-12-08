@@ -7,10 +7,9 @@ using SailwindCoop.Net;
 namespace SailwindCoop.Voice
 {
     /// <summary>
-    /// F5-compliant background audio codec worker for Sailwind Radio:
-    /// resamples host stereo PCM to 48 kHz, paces TX stereo Opus packets at 20 ms after an 80 ms prime burst,
-    /// and decodes incoming guest stereo Opus packets with FEC/PLC packet-loss concealment.
-    /// Zero UnityEngine calls anywhere in this class.
+    /// Runs radio encoding and decoding off the Unity thread. Resamples host stereo PCM to 48 kHz,
+    /// primes transmission with 80 ms of audio, then sends one stereo Opus frame every 20 ms.
+    /// Incoming audio uses forward error correction and packet-loss concealment.
     /// </summary>
     internal sealed class RadioAudioWorker : IDisposable
     {

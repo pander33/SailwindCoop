@@ -104,7 +104,7 @@ namespace SailwindCoop.Sync
         private static ShapeGerstnerBatched[] GetInertiaWaves(OceanUpdaterCrest u) => InertiaWavesRef != null ? InertiaWavesRef(u) : (ShapeGerstnerBatched[])InertiaWavesField.GetValue(u);
         private static void ResetUpdaterTimer(OceanUpdaterCrest u) { if (TimerRef != null) TimerRef(u) = 0f; else if (TimerField != null) TimerField.SetValue(u, 0f); }
 
-        // --- часы ---------------------------------------------------------------------
+        // часы
         private TimeProviderCustom _provider;
         private OceanRenderer _patched;       // куда поставили провайдер (снимать надо там же)
         private TimeProviderBase _previous;   // что там было до нас
@@ -114,7 +114,7 @@ namespace SailwindCoop.Sync
         private float _hostTimeScale = 1f;
         private bool _haveHostTime;
 
-        // --- форма волны --------------------------------------------------------------
+        // форма волны
         private OceanUpdaterCrest _updater;
         private bool _wavesFailed;
         private bool _directionSeeded;
@@ -132,9 +132,7 @@ namespace SailwindCoop.Sync
         /// <summary>Диагностика: остаток расхождения часов с хостом (с).</summary>
         public float SlewError => _slewError;
 
-        // =================================================================================
         // Часы
-        // =================================================================================
 
         /// <summary>
         /// Клиент, раз в кадр. Провайдер живёт, только пока есть чему следовать: вне сессии Crest
@@ -244,9 +242,7 @@ namespace SailwindCoop.Sync
             _slewError = 0f;
         }
 
-        // =================================================================================
         // Форма волны
-        // =================================================================================
 
         private OceanUpdaterCrest Updater()
         {
@@ -387,7 +383,6 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // =================================================================================
         // Положение волны в пространстве (_phases)
         //
         // Измерено дампами с обеих машин 2026-08-13. Два инерционных набора расходились ВО ВСЕХ
@@ -400,7 +395,6 @@ namespace SailwindCoop.Sync
         //
         // Ничто производное это не чинит — расхождение в истории, а не в текущих значениях.
         // Клиент перенимает массив хоста целиком. Подробнее: Net.WavePhasesMsg.
-        // =================================================================================
 
         /// <summary>Как часто хост переотправляет фазы. Между отправками локальные сдвиги начала
         /// координат снова слегка разводят массивы, но сдвиг — событие редкое, и направление волн
@@ -509,14 +503,12 @@ namespace SailwindCoop.Sync
         /// <summary>Диагностика: перенимал ли клиент фазы хоста хоть раз.</summary>
         public bool PhasesApplied { get; private set; }
 
-        // =================================================================================
         // Покадровый замер высоты воды (для дампа)
         //
         // SampleHeightHelper.Sample() ставит запрос в очередь и отдаёт результат лишь на следующем
         // кадре. Дамп, опрашивавший девять свежих точек разом, получал false и печатал нули —
         // первые дампы поэтому были бесполезны по воде. Поэтому опрашиваем те же точки каждый
         // кадр, а дамп печатает последний готовый результат.
-        // =================================================================================
 
         /// <summary>Шаг сетки замера, м.</summary>
         private const float ProbeStep = 20f;
@@ -571,13 +563,11 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < 9; i++) { _probeValid[i] = false; _probeHeights[i] = 0f; }
         }
 
-        // =================================================================================
         // Local inputs of the wave cycle. OceanUpdaterCrest.DCTInertiaUpdate scales the inertia
         // waves by GameState.distanceToLand and by a quarter while GameState.eyesFullyClosed — both
         // of the LOCAL player. A host asleep alone floated its boat on quarter-height waves while
         // the client on the same deck saw full ones; players far apart saw different seas. On a
         // client the updater runs with the host's two values, restored right after.
-        // =================================================================================
         private static bool _haveHostInputs;
         private static float _hostDistanceToLand;
         private static bool _hostEyesClosed;

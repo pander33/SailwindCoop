@@ -3,20 +3,10 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// The crux of multiplayer in Sailwind: the world uses a *floating origin* — it
-    /// periodically recenters around the local player, so the same physical spot has a
-    /// different local <c>transform.position</c> on each machine (their origins have
-    /// drifted by different amounts).
-    ///
-    /// <see cref="FloatingOriginManager"/> exposes the mapping between the local
-    /// (shifting) space and a stable "real" space that is identical on every client.
-    /// So everything on the wire travels in REAL space; we convert at the edges.
-    ///
-    ///   send:    real = LocalToReal(transform.position)
-    ///   receive: local = RealToLocal(real); transform.position = local
-    ///
-    /// The origin only ever translates — it never rotates the world — so rotations are
-    /// the same in both spaces and need no conversion.
+    /// Converts between Unity world positions and stable real-space coordinates. Each peer recenters its own
+    /// floating origin, so the same world location can have different <c>Transform.position</c> values.
+    /// Convert world-space network positions on send and receive. Floating-origin shifts only translate
+    /// the world, so rotations require no adjustment.
     /// </summary>
     public static class CoordSpace
     {

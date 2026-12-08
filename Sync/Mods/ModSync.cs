@@ -110,9 +110,7 @@ namespace SailwindCoop.Sync
 
         private static string PluginsRoot => BepInEx.Paths.PluginPath;
 
-        // -----------------------------------------------------------------
         // Session lifecycle
-        // -----------------------------------------------------------------
 
         /// <summary>Host: hash the shared mods once, when the session starts.</summary>
         public void BeginHost()
@@ -178,9 +176,7 @@ namespace SailwindCoop.Sync
 #endif
         }
 
-        // -----------------------------------------------------------------
         // Host
-        // -----------------------------------------------------------------
 
         /// <summary>Host: a client finished the handshake. Sends the manifest; the world transfer
         /// starts when the client answers.</summary>
@@ -244,9 +240,7 @@ namespace SailwindCoop.Sync
             HostProceed?.Invoke(peer, netId);
         }
 
-        // -----------------------------------------------------------------
         // Per-frame
-        // -----------------------------------------------------------------
 
         public void Tick()
         {
@@ -270,9 +264,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // -----------------------------------------------------------------
         // Client
-        // -----------------------------------------------------------------
 
         /// <summary>Client: the host's mod list arrived. Answers at once when nothing differs.</summary>
         public void OnManifest(ModManifestMsg msg)
@@ -429,9 +421,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // -----------------------------------------------------------------
         // Menu
-        // -----------------------------------------------------------------
 
         public ModSyncView BuildView()
         {
@@ -760,9 +750,7 @@ namespace SailwindCoop.Sync
             (bytes / (1024f * 1024f)).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
 #endif
 
-        // -----------------------------------------------------------------
         // Loader
-        // -----------------------------------------------------------------
 
         private static List<LoadedPlugin> LoadedPlugins()
         {

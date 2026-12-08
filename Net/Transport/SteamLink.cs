@@ -571,7 +571,7 @@ namespace SailwindCoop.Net
 
     /// <summary>
     /// Steam peer-to-peer datagrams on a channel of our own. Steam does the NAT traversal and falls back
-    /// to its relay servers. Packets travel unreliable: LiteNetLib above already resends what matters.
+    /// to its relay servers. Steam sends unreliable packets. LiteNetLib handles retransmission for reliable channels.
     /// Send/TryReceive/Close run on the tunnel thread; the native API is thread-safe, and these calls
     /// avoid the wrapper's shared buffers.
     /// </summary>
