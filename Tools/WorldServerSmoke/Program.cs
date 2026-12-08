@@ -77,6 +77,7 @@ internal static partial class Program
             Test("ModApi M2: 5 state scopes, OwnerOnly/BubbleOnly privacy, batch quotas/rollback, SMA1 CRC, GC, Parked hours, and WAL OpKind 18", () => TestModApiStoreScopesQuotasWalAndParked(tempRoot));
             Test("ModApi M2/M4: ModApiRouter anti-spoof, proximity filter, quotas, PNG vs MZ/ELF/PK streams, and VesselLinkLease > 1350m", () => TestModApiRouterStreamsAndBubbleLeases(tempRoot));
             Test("ModApi M4 (.NET 10): ServerPluginLoader ALC isolation, traversal guard, endpoint/state/economy hooks, circuit breaker, and unload", () => TestDynamicNet10ServerPluginLoader(tempRoot));
+            Test("Dedicated hardening: world.lock FileShare.Read PID readability and CheckpointWriter exclusive write lock", () => TestDedicatedWorldLockShareRead(tempRoot));
         }
         finally
         {
@@ -4809,6 +4810,39 @@ internal static partial class Program
 
             bw.Write((byte)11); // MessageEnd
             return ms.ToArray();
+        }
+    }
+
+    private static void TestDedicatedWorldLockShareRead(string tempRoot)
+    {
+        string lockWorldDir = Path.Combine(tempRoot, "world-lock-share");
+        Directory.CreateDirectory(lockWorldDir);
+        using (var writer = new CheckpointWriter(lockWorldDir))
+        {
+            writer.AcquireWorldLock();
+            string lockPath = Path.Combine(lockWorldDir, "world.lock");
+            Assert(File.Exists(lockPath), "Expected AcquireWorldLock to create world.lock");
+
+            bool writeProbeThrew = false;
+            try
+            {
+                using (var exclusive = new FileStream(lockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                }
+            }
+            catch (IOException)
+            {
+                writeProbeThrew = true;
+            }
+            Assert(writeProbeThrew, "Expected FileShare.None write probe to fail while world.lock is held");
+
+            using (var readerStream = new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var sr = new StreamReader(readerStream, Encoding.UTF8))
+            {
+                string lockText = sr.ReadToEnd();
+                Assert(lockText.Contains("pid=" + Process.GetCurrentProcess().Id, StringComparison.Ordinal),
+                    "Expected world.lock to remain readable with PID while held: " + lockText);
+            }
         }
     }
 }

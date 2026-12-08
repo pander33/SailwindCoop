@@ -81,3 +81,4 @@
 
 # Third-party notices go into the release archive byte for byte: the same on every checkout
 Tools/ReleaseNotices/*.txt text eol=lf
+**/Dockerfile text eol=lf
