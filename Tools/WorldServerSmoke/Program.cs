@@ -3169,6 +3169,31 @@ internal static class Program
 
     private static void TestAdjacentConfigAndOneClickWorldCreation(string tempRoot)
     {
+        // 0. Minecraft-style first-launch compact config creation (15 essential fields, no internal clutter)
+        string freshRoot = Path.Combine(tempRoot, "fresh-first-launch");
+        string freshConfigPath = Path.Combine(freshRoot, "server.config.json");
+        ServerConfig freshCfg = ServerConfig.LoadOrCreateFromFile(freshConfigPath, out bool createdNew);
+        Assert(createdNew, "Expected createdNew=true on first-launch LoadOrCreateFromFile");
+        Assert(File.Exists(freshConfigPath), "Expected server.config.json to be created on first launch");
+        Assert(Guid.TryParseExact(freshCfg.WorldId, "N", out _), "Expected valid auto-generated WorldId on first launch");
+        string freshRaw = File.ReadAllText(freshConfigPath, Encoding.UTF8);
+        Assert(freshRaw.Contains("\"WorldName\"") && freshRaw.Contains("\"WorldDirectory\"") && freshRaw.Contains("\"StartRegion\""),
+            "Expected essential world keys in generated config");
+        Assert(!freshRaw.Contains("\"TemplateChunkBytes\"") && !freshRaw.Contains("\"WalSegmentRotateBytes\"") && !freshRaw.Contains("\"CatchUpMaxPendingDeltas\""),
+            "Did not expect internal tuning clutter in default generated server.config.json");
+
+        ServerConfig secondLoad = ServerConfig.LoadOrCreateFromFile(freshConfigPath, out bool createdSecond);
+        Assert(!createdSecond && secondLoad.WorldId == freshCfg.WorldId, "Expected createdNew=false when loading existing config");
+
+        var customAdv = new ServerConfig { TicksPerSecond = 30 };
+        customAdv.RequiredModGuids.Add("com.example.mod");
+        string customAdvJson = customAdv.ToJson();
+        Assert(customAdvJson.Contains("\"TicksPerSecond\": 30") && customAdvJson.Contains("\"com.example.mod\""),
+            "Expected non-default advanced fields to serialize when overridden");
+        ServerConfig parsedAdv = ServerConfig.FromJson(customAdvJson);
+        Assert(parsedAdv.TicksPerSecond == 30 && parsedAdv.RequiredModGuids.Contains("com.example.mod"),
+            "Expected non-default advanced fields to round-trip cleanly");
+
         string serverRoot = Path.Combine(tempRoot, "one-click-server");
         Directory.CreateDirectory(serverRoot);
         string configPath = Path.Combine(serverRoot, "server.config.json");
@@ -3208,13 +3233,103 @@ internal static class Program
             Assert(host.WorldBootstrapOrigin == "new-world", "Expected new-world origin, got " + host.WorldBootstrapOrigin);
             Assert(host.Database.VesselByBoatIndex.ContainsKey(40), "Expected Aestrin Cog (sceneIndex 40) in new world");
 
-            const string banPubKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-            host.ExecuteAdminCommand("ban " + banPubKey);
+            Assert(host.ExecuteAdminCommand("help").Contains("players"), "Expected help command to list players");
+
+            const string testPubKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            Assert(host.ExecuteAdminCommand("op " + testPubKey).Contains("Granted admin"), "Expected op confirmation");
+            Assert(host.ExecuteAdminCommand("ops").Contains(testPubKey), "Expected ops list to include testPubKey");
+            Assert(ServerConfig.FromJson(File.ReadAllText(configPath, Encoding.UTF8)).AdminIds.Contains(testPubKey),
+                "Expected op to persist AdminIds to adjacent server.config.json");
+            Assert(host.ExecuteAdminCommand("deop " + testPubKey).Contains("Revoked admin"), "Expected deop confirmation");
+            Assert(!ServerConfig.FromJson(File.ReadAllText(configPath, Encoding.UTF8)).AdminIds.Contains(testPubKey),
+                "Expected deop to persist removal from AdminIds");
+
+            Assert(host.ExecuteAdminCommand("whitelist add " + testPubKey).Contains("Added to whitelist"), "Expected whitelist add");
+            Assert(host.ExecuteAdminCommand("whitelist list").Contains(testPubKey), "Expected whitelist list");
+            Assert(ServerConfig.FromJson(File.ReadAllText(configPath, Encoding.UTF8)).WhitelistIds.Contains(testPubKey),
+                "Expected whitelist add persisted");
+            Assert(host.ExecuteAdminCommand("whitelist remove " + testPubKey).Contains("Removed from whitelist"), "Expected whitelist remove");
+
+            host.ExecuteAdminCommand("ban " + testPubKey);
             ServerConfig afterBan = ServerConfig.FromJson(File.ReadAllText(configPath, Encoding.UTF8));
-            Assert(afterBan.BlacklistIds.Contains(banPubKey), "Expected ban to persist to adjacent server.config.json");
+            Assert(afterBan.BlacklistIds.Contains(testPubKey), "Expected ban to persist to adjacent server.config.json");
+            Assert(host.ExecuteAdminCommand("bans").Contains(testPubKey), "Expected bans command to show banned id");
+            Assert(host.ExecuteAdminCommand("unban " + testPubKey).Contains("Unbanned"), "Expected unban confirmation");
+            ServerConfig afterUnban = ServerConfig.FromJson(File.ReadAllText(configPath, Encoding.UTF8));
+            Assert(!afterUnban.BlacklistIds.Contains(testPubKey), "Expected unban to remove id from adjacent server.config.json");
+
             Assert(!File.Exists(Path.Combine(expectedWorldDir, "server.config.json")),
                 "Did not expect duplicate server.config.json inside custom WorldDirectory when launched via adjacent config");
             host.DrainAndSave();
+        }
+
+        // Live join/leave LogSink, players list, and kick-by-name
+        string logWorldDir = Path.Combine(tempRoot, "live-log-world");
+        var logCfg = new ServerConfig { WorldId = "live-log-world-id", Port = 0, UseRealStarterWorld = true };
+        ClientIdentity joiner = IdentityCrypto.GenerateIdentity();
+        var capturedLogs = new List<string>();
+        using (var server = new EmbeddedWorldServer(logWorldDir, logCfg))
+        {
+            server.Host.LogSink = capturedLogs.Add;
+            uint sid = server.ConnectLocalPeer("inproc:logtest");
+            server.DeliverFromPeer(sid, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 0,
+                WorldId = logCfg.WorldId,
+                PlayerName = "LogTester",
+                IdentityPubKey = joiner.PublicKey,
+            });
+            byte[] ch = Array.Empty<byte>();
+            while (server.TryDequeueToPeer(sid, out EmbeddedServerPacket p0))
+            {
+                if (p0.ReadMessage() is HelloExtAckMsg a0 && a0.Mode == 0)
+                    ch = a0.ChallengeOrAck;
+            }
+            byte[] sigHash = IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, logCfg.WorldId, joiner.PublicKey, ch);
+            server.DeliverFromPeer(sid, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 1,
+                WorldId = logCfg.WorldId,
+                PlayerName = "LogTester",
+                IdentityPubKey = joiner.PublicKey,
+                AuthSignature = IdentityCrypto.Sign(joiner.PrivateKey, sigHash),
+                CachedTemplateSha256 = server.Host.Checkpoints.TemplateSha256,
+            });
+            server.DeliverFromPeer(sid, PeerExt.FileTransferChannel, DeliveryMethod.ReliableOrdered, new TemplateRequestMsg
+            {
+                TemplateSha256 = server.Host.Checkpoints.TemplateSha256,
+                ResumeChunkIndex = -1,
+            });
+            ulong baseTick = 0;
+            uint netId = 0;
+            while (server.TryDequeueToPeer(sid, out EmbeddedServerPacket p1))
+            {
+                INetMessage m1 = p1.ReadMessage();
+                if (m1 is HelloExtAckMsg a1) netId = a1.AssignedNetId;
+                else if (m1 is JoinBootstrapEndMsg jb) baseTick = (ulong)jb.BaselineTick;
+            }
+            server.DeliverFromPeer(sid, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = (long)baseTick, SceneLoadOk = true });
+            uint subId = 0;
+            while (server.TryDequeueToPeer(sid, out EmbeddedServerPacket p2))
+            {
+                if (p2.ReadMessage() is CatchUpBarrierMsg cb) subId = cb.SubscriptionId;
+            }
+            server.DeliverFromPeer(sid, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                new CatchUpAckMsg { SubscriptionId = subId, LastSeq = 3 });
+
+            string playersText = server.Host.ExecuteAdminCommand("players");
+            Assert(playersText.Contains("LogTester") && playersText.Contains("NetId=" + netId),
+                "Expected players command to display LogTester and NetId, got: " + playersText);
+
+            string kickReply = server.Host.ExecuteAdminCommand("kick LogTester");
+            Assert(kickReply.Contains("Kicked NetId " + netId), "Expected kick-by-name to succeed, got: " + kickReply);
+            Assert(capturedLogs.Any(l => l.Contains("authenticated") && l.Contains("LogTester")), "Expected authenticated log");
+            Assert(capturedLogs.Any(l => l.Contains("joined the world") && l.Contains("LogTester")), "Expected joined log");
+            Assert(capturedLogs.Any(l => l.Contains("left the world") && l.Contains("LogTester")), "Expected left log");
+            server.DrainAndSave();
         }
 
         // Secondary dropped-save search picks up slot*.save sitting next to server.config.json

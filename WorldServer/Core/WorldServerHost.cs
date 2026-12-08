@@ -130,6 +130,48 @@ namespace SailwindCoop.WorldServer
         public bool IsDraining => _draining;
         public long ReplayedWalRecords { get; private set; }
         public string WorldBootstrapOrigin { get; private set; } = "loaded";
+        /// <summary>Optional sink invoked for live player/admin activity messages.</summary>
+        public Action<string> LogSink;
+
+        private void EmitLog(string message)
+        {
+            if (string.IsNullOrEmpty(message)) return;
+            try { LogSink?.Invoke(message); } catch { }
+        }
+
+        private static string SanitizeForLog(string value, int maxLen = 48)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            var sb = new StringBuilder(Math.Min(value.Length, maxLen));
+            for (int i = 0; i < value.Length && sb.Length < maxLen; i++)
+            {
+                char c = value[i];
+                sb.Append(char.IsControl(c) ? ' ' : c);
+            }
+            return sb.ToString().Trim();
+        }
+
+        private void SaveConfigSafe()
+        {
+            try { Config.Save(Config.ResolveSavePath(_worldDir)); } catch { }
+        }
+
+        private bool TryResolveOnlinePlayerId(string token, out string resolvedId, out WorldClientSession matchedSession)
+        {
+            matchedSession = null;
+            resolvedId = token != null ? token.Trim() : "";
+            if (resolvedId.Length == 0) return false;
+            if (uint.TryParse(resolvedId, out uint nid) &&
+                resolvedId.Length <= 10 &&
+                _sessionsByNetId.TryGetValue(nid, out WorldClientSession sess) &&
+                sess.PlayerId != Guid.Empty)
+            {
+                matchedSession = sess;
+                resolvedId = sess.PlayerId.ToString("N");
+                return true;
+            }
+            return true;
+        }
 
         public WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig = null)
         {
@@ -321,6 +363,8 @@ namespace SailwindCoop.WorldServer
             if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
                 return;
 
+            uint oldNetId = session.NetId;
+            string oldName = session.PlayerName;
             bool hadMembership = session.NetId != 0u &&
                                  (session.Stage == PeerJoinStage.Playing || session.Stage == PeerJoinStage.WaitingCatchUpAck);
             long logicNowMs = CurrentLogicMs();
@@ -376,6 +420,13 @@ namespace SailwindCoop.WorldServer
 
             if (hadMembership && !_draining)
                 StepClustering(logicNowMs, forceRun: true);
+
+            if (oldNetId != 0u)
+            {
+                EmitLog("Player \"" + SanitizeForLog(oldName) + "\" left the world (NetId=" + oldNetId +
+                    ", reason=" + SanitizeForLog(string.IsNullOrWhiteSpace(reason) ? "disconnect" : reason, 48) +
+                    ", Online=" + PlayingCount + "/" + Config.MaxClients + ")");
+            }
         }
 
         public void OnPeerLatencyUpdated(uint sessionId, int pingMs)
@@ -630,6 +681,9 @@ namespace SailwindCoop.WorldServer
                         session.Stage = PeerJoinStage.Playing;
                         session.Routing.IsPlaying = true;
                         StepClustering(logicNowMs, forceRun: true);
+                        EmitLog("Player \"" + SanitizeForLog(session.PlayerName) + "\" joined the world (NetId=" + session.NetId +
+                            ", Bubble=" + session.Routing.BubbleId +
+                            ", Online=" + PlayingCount + "/" + Config.MaxClients + ")");
                         SendBubbleDiceBaselineToSession(session, session.Routing.BubbleId);
                         SendEconomyAuthorityToSession(session);
                         if (_paused)
@@ -1086,6 +1140,9 @@ namespace SailwindCoop.WorldServer
 
             if (!Identity.AuthorizeJoin(hello, Config.WorldId, Protocol.Version, session.Challenge, out Guid playerId, out RejectReason rejectReason, out string detail))
             {
+                EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
+                    (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
+                    ": " + SanitizeForLog(detail, 120));
                 _transport.DisconnectPeer(session.SessionId, rejectReason, detail);
                 _sessionsById.Remove(session.SessionId);
                 return;
@@ -1093,6 +1150,9 @@ namespace SailwindCoop.WorldServer
 
             if (ModCompat != null && !ModCompat.EvaluateCapabilities(hello, Config, out RejectReason modReject, out string modDetail, out _))
             {
+                EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
+                    (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
+                    ": " + SanitizeForLog(modDetail, 120));
                 _transport.DisconnectPeer(session.SessionId, modReject, modDetail);
                 _sessionsById.Remove(session.SessionId);
                 return;
@@ -1141,6 +1201,9 @@ namespace SailwindCoop.WorldServer
             _onlineSessionByPlayerId[playerId] = session.SessionId;
             _sessionsByNetId[netId] = session;
             _routingByNetId[netId] = session.Routing;
+
+            EmitLog("Player \"" + SanitizeForLog(session.PlayerName) + "\" authenticated from " +
+                SanitizeForLog(session.Endpoint, 64) + " (NetId=" + netId + ", PlayerId=" + playerId.ToString("N") + ")");
 
             ModFeatures effectiveModFeatures = Config.PinFirstClientMods && ModCompat != null
                 ? ModCompat.GetEffectiveModFeatures()
@@ -1505,6 +1568,10 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            EmitLog("Remote admin [" + SanitizeForLog(session.PlayerName) + " NetId=" + session.NetId + "]: " +
+                (WorldAdminSubType)msg.SubType +
+                (string.IsNullOrWhiteSpace(arg) ? "" : " " + SanitizeForLog(arg, 64)));
+
             string replyText;
             switch ((WorldAdminSubType)msg.SubType)
             {
@@ -1556,6 +1623,36 @@ namespace SailwindCoop.WorldServer
 
             switch (cmd)
             {
+                case "help":
+                case "?":
+                    return "Commands: status, players (list), save, pause [on|off], kick <netId|name>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <playerId>, ops, whitelist [list|add|remove] [id], drain, stop";
+
+                case "players":
+                case "list":
+                {
+                    var list = new List<WorldClientSession>(_sessionsByNetId.Values);
+                    list.Sort((a, b) => a.NetId.CompareTo(b.NetId));
+                    var sb = new StringBuilder();
+                    sb.Append("Players online: ").Append(PlayingCount).Append('/').Append(Config.MaxClients);
+                    if (_sessionsByNetId.Count != PlayingCount)
+                        sb.Append(" (").Append(_sessionsByNetId.Count).Append(" connected)");
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        WorldClientSession s = list[i];
+                        sb.Append('\n')
+                          .Append("  NetId=").Append(s.NetId)
+                          .Append(" \"").Append(SanitizeForLog(s.PlayerName)).Append('"')
+                          .Append(" [").Append(s.Stage).Append(']')
+                          .Append(" Bubble=").Append(s.Routing.BubbleId)
+                          .Append(s.Routing.IsBubbleLeader ? "*" : "");
+                        if (s.AboardBoatIndex != 0)
+                            sb.Append(" Boat=").Append(s.AboardBoatIndex);
+                        sb.Append(" Ping=").Append(s.PingMs).Append("ms")
+                          .Append(" PlayerId=").Append(s.PlayerId.ToString("N"));
+                    }
+                    return sb.ToString();
+                }
+
                 case "status":
                     return "World=" + Database.WorldId +
                            " Tick=" + Database.ServerTick +
@@ -1591,22 +1688,42 @@ namespace SailwindCoop.WorldServer
                 }
 
                 case "kick":
+                {
+                    if (string.IsNullOrWhiteSpace(arg))
+                        return "Usage: kick <netId|playerName>";
                     if (uint.TryParse(arg, out uint kickNetId) && _sessionsByNetId.TryGetValue(kickNetId, out WorldClientSession kSess))
                     {
                         _transport.DisconnectPeer(kSess.SessionId, RejectReason.SessionLocked, "Kicked by operator.");
                         OnPeerDisconnected(kSess.SessionId, "admin-kick");
                         return "Kicked NetId " + kickNetId;
                     }
-                    return "Unknown NetId.";
+                    var nameMatches = new List<WorldClientSession>();
+                    foreach (var sess in _sessionsByNetId.Values)
+                    {
+                        if (string.Equals(sess.PlayerName, arg, StringComparison.OrdinalIgnoreCase))
+                            nameMatches.Add(sess);
+                    }
+                    if (nameMatches.Count == 1)
+                    {
+                        WorldClientSession target = nameMatches[0];
+                        _transport.DisconnectPeer(target.SessionId, RejectReason.SessionLocked, "Kicked by operator.");
+                        OnPeerDisconnected(target.SessionId, "admin-kick");
+                        return "Kicked NetId " + target.NetId + " (\"" + SanitizeForLog(target.PlayerName) + "\")";
+                    }
+                    if (nameMatches.Count > 1)
+                        return "Multiple players match \"" + SanitizeForLog(arg) + "\"; use kick <netId>.";
+                    return "Unknown NetId or player name.";
+                }
 
                 case "ban":
-                    if (string.IsNullOrWhiteSpace(arg))
-                        return "Usage: ban <playerId|pubKeyHex>";
-                    Identity.Ban(arg);
-                    if (!Config.BlacklistIds.Contains(arg))
+                {
+                    if (!TryResolveOnlinePlayerId(arg, out string banId, out _))
+                        return "Usage: ban <netId|playerId|pubKeyHex>";
+                    Identity.Ban(banId);
+                    if (!IdentityStore.ContainsMatchingIdentifier(Config.BlacklistIds, banId))
                     {
-                        Config.BlacklistIds.Add(arg);
-                        try { Config.Save(Config.ResolveSavePath(_worldDir)); } catch { }
+                        Config.BlacklistIds.Add(banId);
+                        SaveConfigSafe();
                     }
                     var toKick = new List<uint>();
                     foreach (var sess in _sessionsById.Values)
@@ -1619,14 +1736,104 @@ namespace SailwindCoop.WorldServer
                         _transport.DisconnectPeer(toKick[i], RejectReason.SessionLocked, "Banned by operator.");
                         OnPeerDisconnected(toKick[i], "admin-ban");
                     }
-                    return "Banned identifier " + arg;
+                    return "Banned identifier " + banId;
+                }
+
+                case "unban":
+                case "pardon":
+                {
+                    if (string.IsNullOrWhiteSpace(arg))
+                        return "Usage: unban <playerId|pubKeyHex>";
+                    bool memRemoved = Identity.Unban(arg);
+                    int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.BlacklistIds, arg);
+                    if (cfgRemoved > 0) SaveConfigSafe();
+                    return (memRemoved || cfgRemoved > 0)
+                        ? ("Unbanned identifier " + arg.Trim())
+                        : ("Identifier not found in ban list: " + arg.Trim());
+                }
+
+                case "bans":
+                case "banlist":
+                    return (Config.BlacklistIds == null || Config.BlacklistIds.Count == 0)
+                        ? "Ban list is empty."
+                        : ("Banned (" + Config.BlacklistIds.Count + "): " + string.Join(", ", Config.BlacklistIds));
+
+                case "op":
+                {
+                    if (!TryResolveOnlinePlayerId(arg, out string opId, out _))
+                        return "Usage: op <netId|playerId|pubKeyHex>";
+                    Identity.GrantAdmin(opId);
+                    if (!IdentityStore.ContainsMatchingIdentifier(Config.AdminIds, opId))
+                    {
+                        Config.AdminIds.Add(opId);
+                        SaveConfigSafe();
+                    }
+                    return "Granted admin to " + opId;
+                }
+
+                case "deop":
+                {
+                    if (string.IsNullOrWhiteSpace(arg))
+                        return "Usage: deop <playerId|pubKeyHex>";
+                    bool memRemoved = Identity.RevokeAdmin(arg);
+                    int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.AdminIds, arg);
+                    if (cfgRemoved > 0) SaveConfigSafe();
+                    return (memRemoved || cfgRemoved > 0)
+                        ? ("Revoked admin from " + arg.Trim())
+                        : ("Admin not found: " + arg.Trim());
+                }
+
+                case "ops":
+                case "admins":
+                    return (Config.AdminIds == null || Config.AdminIds.Count == 0)
+                        ? "Admin list is empty."
+                        : ("Admins (" + Config.AdminIds.Count + "): " + string.Join(", ", Config.AdminIds));
+
+                case "whitelist":
+                {
+                    string[] sub = string.IsNullOrWhiteSpace(arg)
+                        ? Array.Empty<string>()
+                        : arg.Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
+                    string action = sub.Length > 0 ? sub[0].ToLowerInvariant() : "list";
+                    string target = sub.Length > 1 ? sub[1].Trim() : "";
+                    if (action == "list")
+                    {
+                        return (Config.WhitelistIds == null || Config.WhitelistIds.Count == 0)
+                            ? "Whitelist is empty (all players allowed)."
+                            : ("Whitelist (" + Config.WhitelistIds.Count + "): " + string.Join(", ", Config.WhitelistIds));
+                    }
+                    if (action == "add")
+                    {
+                        if (!TryResolveOnlinePlayerId(target, out string wlId, out _))
+                            return "Usage: whitelist add <netId|playerId|pubKeyHex>";
+                        Identity.AddWhitelist(wlId);
+                        if (!IdentityStore.ContainsMatchingIdentifier(Config.WhitelistIds, wlId))
+                        {
+                            Config.WhitelistIds.Add(wlId);
+                            SaveConfigSafe();
+                        }
+                        return "Added to whitelist: " + wlId;
+                    }
+                    if (action == "remove")
+                    {
+                        if (string.IsNullOrWhiteSpace(target))
+                            return "Usage: whitelist remove <playerId|pubKeyHex>";
+                        bool memRemoved = Identity.RemoveWhitelist(target);
+                        int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.WhitelistIds, target);
+                        if (cfgRemoved > 0) SaveConfigSafe();
+                        return (memRemoved || cfgRemoved > 0)
+                            ? ("Removed from whitelist: " + target)
+                            : ("Not in whitelist: " + target);
+                    }
+                    return "Usage: whitelist [list|add <netId|playerId>|remove <playerId>]";
+                }
 
                 case "drain":
                     _draining = true;
                     return "Draining server; new joins disabled.";
 
                 default:
-                    return "Unknown command: " + cmd;
+                    return "Unknown command: " + cmd + " (type 'help' for commands)";
             }
         }
 

@@ -3,13 +3,6 @@ setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0"
 set "SAILWIND_SERVER_WRAPPER=1"
 
-if not exist "%~dp0server.config.json" (
-    if exist "%~dp0server.config.example.json" (
-        copy /y "%~dp0server.config.example.json" "%~dp0server.config.json" >nul
-        echo [SailwindCoop.Server] Created default server.config.json next to start-server.bat.
-    )
-)
-
 set "HAS_CONFIG_OR_WORLD="
 for %%A in (%*) do (
     if /i "%%~A"=="--config" set "HAS_CONFIG_OR_WORLD=1"

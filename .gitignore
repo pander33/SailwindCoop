@@ -138,3 +138,4 @@ DESIGN.md
 /Server/server.config.json
 /Server/server.config.json.bak
 /Server/world/
+/Server/logs/

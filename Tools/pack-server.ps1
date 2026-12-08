@@ -120,9 +120,7 @@ foreach ($rel in $bundleSources) {
     }
     elseif ($leaf -eq 'server.config.example.json') {
         $cfgText = ([System.IO.File]::ReadAllText($src) -replace "`r`n", "`n")
-        [System.Text.UTF8Encoding]$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-        [System.IO.File]::WriteAllText($dst, $cfgText, $utf8NoBom)
-        [System.IO.File]::WriteAllText((Join-Path $stageDir 'server.config.json'), $cfgText, $utf8NoBom)
+        [System.IO.File]::WriteAllText($dst, $cfgText, [System.Text.UTF8Encoding]::new($false))
     }
     else {
         Copy-Item -LiteralPath $src -Destination $dst -Force
@@ -140,7 +138,6 @@ $requiredFiles = @(
     'SailwindCoop.Server.runtimeconfig.json',
     'LiteNetLib.dll',
     'README-SERVER.md',
-    'server.config.json',
     'server.config.example.json',
     'start-server.bat',
     'start-server.sh'
@@ -149,6 +146,9 @@ foreach ($req in $requiredFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $stageDir $req))) {
         Fail "$req is missing from staged server directory: $stageDir"
     }
+}
+if (Test-Path -LiteralPath (Join-Path $stageDir 'server.config.json')) {
+    Fail "server.config.json must not be pre-bundled in server archives (created on first launch so updates never overwrite user config)"
 }
 
 if ($NoZip) {

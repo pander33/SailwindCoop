@@ -383,41 +383,44 @@ namespace SailwindCoop.WorldServer
 
         public string ToJson()
         {
+            var defaults = new ServerConfig();
             var dict = new Dictionary<string, object>(StringComparer.Ordinal)
             {
-                { "WorldId", WorldId ?? "" },
                 { "WorldName", WorldName ?? "" },
                 { "WorldDirectory", string.IsNullOrWhiteSpace(WorldDirectory) ? "world" : WorldDirectory.Trim() },
                 { "StartRegion", FormatRegionName(StartRegion) },
-                { "ImportSave", ImportSave ?? "" },
-                { "BindAddress", BindAddress ?? "0.0.0.0" },
                 { "Port", Port },
+                { "BindAddress", BindAddress ?? "0.0.0.0" },
                 { "PublicEndpoint", PublicEndpoint ?? "" },
                 { "MaxClients", MaxClients },
                 { "Passcode", Passcode ?? "" },
-                { "SharedCrewWalletDefault", SharedCrewWalletDefault },
                 { "PauseWhenEmpty", PauseWhenEmpty },
+                { "SharedCrewWalletDefault", SharedCrewWalletDefault },
                 { "AllowSteamFriendJoin", AllowSteamFriendJoin },
-                { "AllowAllOnlineSleepFastForward", AllowAllOnlineSleepFastForward },
-                { "AdminToken", AdminToken ?? "" },
                 { "AdminIds", AdminIds ?? new List<string>() },
                 { "WhitelistIds", WhitelistIds ?? new List<string>() },
                 { "BlacklistIds", BlacklistIds ?? new List<string>() },
-                { "RequiredModGuids", RequiredModGuids ?? new List<string>() },
-                { "PinFirstClientMods", PinFirstClientMods },
-                { "CheckpointIntervalSeconds", CheckpointIntervalSeconds },
-                { "BubbleCheckpointIntervalMs", BubbleCheckpointIntervalMs },
-                { "HandoverTimeoutMs", HandoverTimeoutMs },
-                { "CatchUpMaxPendingDeltas", CatchUpMaxPendingDeltas },
-                { "CatchUpMaxLoadSeconds", CatchUpMaxLoadSeconds },
-                { "TicksPerSecond", TicksPerSecond },
-                { "TemplateChunkBytes", TemplateChunkBytes },
-                { "TemplateChunksPerTickPerClient", TemplateChunksPerTickPerClient },
-                { "JoinBootstrapChunkBytes", JoinBootstrapChunkBytes },
-                { "WalSegmentRotateBytes", WalSegmentRotateBytes },
-                { "ReceiptRetentionCount", ReceiptRetentionCount },
-                { "ReceiptRetentionHours", ReceiptRetentionHours },
+                { "WorldId", WorldId ?? "" },
             };
+
+            if (!string.IsNullOrWhiteSpace(ImportSave)) dict["ImportSave"] = ImportSave.Trim();
+            if (!string.IsNullOrEmpty(AdminToken)) dict["AdminToken"] = AdminToken;
+            if (RequiredModGuids != null && RequiredModGuids.Count > 0) dict["RequiredModGuids"] = RequiredModGuids;
+            if (PinFirstClientMods != defaults.PinFirstClientMods) dict["PinFirstClientMods"] = PinFirstClientMods;
+            if (AllowAllOnlineSleepFastForward != defaults.AllowAllOnlineSleepFastForward) dict["AllowAllOnlineSleepFastForward"] = AllowAllOnlineSleepFastForward;
+            if (CheckpointIntervalSeconds != defaults.CheckpointIntervalSeconds) dict["CheckpointIntervalSeconds"] = CheckpointIntervalSeconds;
+            if (BubbleCheckpointIntervalMs != defaults.BubbleCheckpointIntervalMs) dict["BubbleCheckpointIntervalMs"] = BubbleCheckpointIntervalMs;
+            if (HandoverTimeoutMs != defaults.HandoverTimeoutMs) dict["HandoverTimeoutMs"] = HandoverTimeoutMs;
+            if (CatchUpMaxPendingDeltas != defaults.CatchUpMaxPendingDeltas) dict["CatchUpMaxPendingDeltas"] = CatchUpMaxPendingDeltas;
+            if (CatchUpMaxLoadSeconds != defaults.CatchUpMaxLoadSeconds) dict["CatchUpMaxLoadSeconds"] = CatchUpMaxLoadSeconds;
+            if (TicksPerSecond != defaults.TicksPerSecond) dict["TicksPerSecond"] = TicksPerSecond;
+            if (TemplateChunkBytes != defaults.TemplateChunkBytes) dict["TemplateChunkBytes"] = TemplateChunkBytes;
+            if (TemplateChunksPerTickPerClient != defaults.TemplateChunksPerTickPerClient) dict["TemplateChunksPerTickPerClient"] = TemplateChunksPerTickPerClient;
+            if (JoinBootstrapChunkBytes != defaults.JoinBootstrapChunkBytes) dict["JoinBootstrapChunkBytes"] = JoinBootstrapChunkBytes;
+            if (WalSegmentRotateBytes != defaults.WalSegmentRotateBytes) dict["WalSegmentRotateBytes"] = WalSegmentRotateBytes;
+            if (ReceiptRetentionCount != defaults.ReceiptRetentionCount) dict["ReceiptRetentionCount"] = ReceiptRetentionCount;
+            if (ReceiptRetentionHours != defaults.ReceiptRetentionHours) dict["ReceiptRetentionHours"] = ReceiptRetentionHours;
+
             return SimpleJson.SerializeObject(dict);
         }
 
@@ -469,6 +472,11 @@ namespace SailwindCoop.WorldServer
 
         public static ServerConfig LoadOrCreateFromFile(string configFilePath, string templateFallbackPath = null)
         {
+            return LoadOrCreateFromFile(configFilePath, out _);
+        }
+
+        public static ServerConfig LoadOrCreateFromFile(string configFilePath, out bool createdNew)
+        {
             if (string.IsNullOrWhiteSpace(configFilePath))
                 throw new ArgumentException("Config file path must not be empty.", nameof(configFilePath));
 
@@ -493,25 +501,17 @@ namespace SailwindCoop.WorldServer
                     loaded.WorldId = Guid.NewGuid().ToString("N");
                     loaded.Save(fullPath);
                 }
+                createdNew = false;
                 return loaded;
             }
 
-            ServerConfig created;
-            if (!string.IsNullOrWhiteSpace(templateFallbackPath) && File.Exists(templateFallbackPath))
+            var created = new ServerConfig
             {
-                string templateJson = File.ReadAllText(templateFallbackPath, Encoding.UTF8);
-                created = FromJson(templateJson);
-                if (IsPlaceholderOrEmptyWorldId(created.WorldId))
-                    created.WorldId = Guid.NewGuid().ToString("N");
-            }
-            else
-            {
-                created = new ServerConfig();
-            }
-
-            created.UseRealStarterWorld = true;
-            created.ConfigFilePath = fullPath;
+                UseRealStarterWorld = true,
+                ConfigFilePath = fullPath,
+            };
             created.Save(fullPath);
+            createdNew = true;
             return created;
         }
 

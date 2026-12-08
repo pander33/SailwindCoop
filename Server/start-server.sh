@@ -4,11 +4,6 @@ set -eu
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
-if [ ! -f "$SCRIPT_DIR/server.config.json" ] && [ -f "$SCRIPT_DIR/server.config.example.json" ]; then
-    cp "$SCRIPT_DIR/server.config.example.json" "$SCRIPT_DIR/server.config.json"
-    echo "[SailwindCoop.Server] Created default server.config.json next to start-server.sh."
-fi
-
 BIN_PATH="$SCRIPT_DIR/SailwindCoop.Server"
 DLL_PATH="$SCRIPT_DIR/SailwindCoop.Server.dll"
 

@@ -450,10 +450,77 @@ namespace SailwindCoop.WorldServer
             _adminToken = config?.AdminToken ?? "";
         }
 
+        public static bool MatchesIdentifier(string entry, string target)
+        {
+            if (string.IsNullOrWhiteSpace(entry) || string.IsNullOrWhiteSpace(target))
+                return false;
+            string a = entry.Trim();
+            string b = target.Trim();
+            if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
+                return true;
+            return Guid.TryParse(a, out Guid ga) && Guid.TryParse(b, out Guid gb) && ga == gb;
+        }
+
+        public static bool ContainsMatchingIdentifier(List<string> list, string target)
+        {
+            if (list == null || string.IsNullOrWhiteSpace(target)) return false;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (MatchesIdentifier(list[i], target))
+                    return true;
+            }
+            return false;
+        }
+
+        public static int RemoveMatchingIdentifier(List<string> list, string target)
+        {
+            if (list == null || string.IsNullOrWhiteSpace(target)) return 0;
+            int removed = 0;
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                if (MatchesIdentifier(list[i], target))
+                {
+                    list.RemoveAt(i);
+                    removed++;
+                }
+            }
+            return removed;
+        }
+
         public void GrantAdmin(string playerOrPubKey)
         {
             if (!string.IsNullOrWhiteSpace(playerOrPubKey))
                 _admins.Add(playerOrPubKey.Trim());
+        }
+
+        public bool RevokeAdmin(string playerOrPubKey)
+        {
+            return RemoveFromSet(_admins, playerOrPubKey);
+        }
+
+        public void AddWhitelist(string playerOrPubKey)
+        {
+            if (!string.IsNullOrWhiteSpace(playerOrPubKey))
+                _whitelist.Add(playerOrPubKey.Trim());
+        }
+
+        public bool RemoveWhitelist(string playerOrPubKey)
+        {
+            return RemoveFromSet(_whitelist, playerOrPubKey);
+        }
+
+        private static bool RemoveFromSet(HashSet<string> set, string target)
+        {
+            if (set == null || string.IsNullOrWhiteSpace(target)) return false;
+            var toRemove = new List<string>();
+            foreach (string existing in set)
+            {
+                if (MatchesIdentifier(existing, target))
+                    toRemove.Add(existing);
+            }
+            for (int i = 0; i < toRemove.Count; i++)
+                set.Remove(toRemove[i]);
+            return toRemove.Count > 0;
         }
 
         public bool IsAdmin(Guid playerId, string pubKeyHex = "", string suppliedToken = "")
@@ -482,6 +549,11 @@ namespace SailwindCoop.WorldServer
         {
             if (!string.IsNullOrWhiteSpace(playerOrSteamId))
                 _blacklist.Add(playerOrSteamId.Trim());
+        }
+
+        public bool Unban(string playerOrPubKey)
+        {
+            return RemoveFromSet(_blacklist, playerOrPubKey);
         }
 
         public bool IsBanned(Guid playerId, string pubKeyHex = "")
