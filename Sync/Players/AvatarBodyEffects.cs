@@ -58,11 +58,19 @@ namespace SailwindCoop.Sync
         private float _heatProbeAt;
         private bool _nearHeatSource;
 
+        private float _oarStart;
         private float _oarUntil;
         private float _oarWakeAccum;
+        private float _oarAudioLevel;
+        private AudioSource _lastOarAudio;
+        private AudioLowPassFilter _oarAudioFilter;
+        private float _oarAudioOrigSpatialBlend;
+        private float _oarAudioOrigMinDist;
+        private float _oarAudioOrigMaxDist;
 
         private ShipItem _eyeItem;
         private Transform _eyeParent;
+        private uint _eyeNetId;
         private Vector3 _eyeLocalPos;
         private Quaternion _eyeLocalRot;
         private bool _inEyeOverrides;
@@ -100,9 +108,11 @@ namespace SailwindCoop.Sync
             _wetFactor = Mathf.Clamp01(factor);
         }
 
-        public void TriggerOarStroke(float durationSec = 0.45f)
+        public void TriggerOarStroke(float durationSec = 1.0f)
         {
-            _oarUntil = Mathf.Max(_oarUntil, Time.unscaledTime + durationSec);
+            float now = Time.unscaledTime;
+            _oarStart = now;
+            _oarUntil = now + Mathf.Max(0.1f, durationSec);
         }
 
         public void Tick(
@@ -126,7 +136,6 @@ namespace SailwindCoop.Sync
             Transform simSpace = boat != null ? boat : Refs.shiftingWorld;
 
             TickExhale(avatarRoot, body, head, headWorldRot, layer, simSpace);
-            TickPipeEmber(netId, avatarRoot, head, rightHand, layer);
             TickWetDrips(avatarRoot, body, head, layer, simSpace);
 
             float chill = ComputeCurrentChillFactor(avatarRoot);
@@ -158,12 +167,13 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        internal static bool CanShiftRemoteHeldItem(uint netId)
+        internal static bool CanShiftRemoteHeldItem(uint netId, byte overlayKind = 0)
         {
-            if (netId == 0u) return false;
-            ShipItem held = ItemSync.Instance?.HeldItemOf(netId);
-            if (held == null || held.held != null || held.big) return false;
-            if (held is ShipItemFishingRod || held is ShipItemChipLog || held is ShipItemOar || held is ShipItemBroom)
+            ShipItem held = netId == 0u ? ItemSync.Instance?.LocalHeldItem : ItemSync.Instance?.HeldItemOf(netId);
+            if (held == null || (netId != 0u && held.held != null) || held.big) return false;
+            if (held is ShipItemFishingRod)
+                return overlayKind == AvatarActionOverlays.KindRodCast;
+            if (held is ShipItemChipLog || held is ShipItemOar || held is ShipItemBroom)
                 return false;
             return true;
         }
@@ -215,7 +225,8 @@ namespace SailwindCoop.Sync
                 if (localHeld == null) return false;
                 if (localHeld is ShipItemSpyglass localSpy)
                 {
-                    if (localSpy.heldRotationOffset < -10f) return false;
+                    float eyeBlend = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-22f, 0f, localSpy.heldRotationOffset));
+                    if (eyeBlend <= 0.001f) return false;
                     float zoom = 0f;
                     try
                     {
@@ -227,8 +238,8 @@ namespace SailwindCoop.Sync
                     Vector3 sPos = localSpy.transform.position;
                     Vector3 rightWorld = sPos - sRot * new Vector3(0f, 0.015f, 0.04f);
                     Vector3 leftWorld = sPos + sRot * new Vector3(-0.02f, -0.02f, 0.14f + 0.06f * zoom);
-                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false, smooth: false);
-                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false, smooth: false);
+                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false, smooth: false, targetWeight: eyeBlend);
+                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false, smooth: false, targetWeight: eyeBlend);
                     return true;
                 }
                 if (localHeld is ShipItemQuadrant localQuad)
@@ -248,39 +259,18 @@ namespace SailwindCoop.Sync
             if (held == null || held.held != null)
             {
                 _oarWakeAccum = 0f;
+                StopRemoteOarAudio();
                 return false;
             }
 
             if (held is ShipItemOar oar)
             {
-                if (Time.unscaledTime < _oarUntil && oar.waterPos != null && oar.wakeParticles != null &&
-                    oar.wakeParticles.gameObject.activeInHierarchy)
-                {
-                    oar.waterPos.localPosition = Vector3.zero;
-                    oar.waterPos.localRotation = Quaternion.identity;
-                    float reach = Mathf.Max(1.1f, oar.waterPosDistance);
-                    oar.waterPos.Translate(Vector3.forward * reach, Space.Self);
-                    try
-                    {
-                        if (oar.height == null) oar.height = new SampleHeightHelper();
-                        Vector3 wp = oar.waterPos.position;
-                        oar.height.Init(wp);
-                        if (oar.height.Sample(out float waterY))
-                            oar.waterPos.position = new Vector3(wp.x, waterY + oar.waterPosHeight, wp.z);
-                    }
-                    catch { }
-                    _oarWakeAccum += Time.deltaTime * 16f;
-                    int emit = Mathf.FloorToInt(_oarWakeAccum);
-                    if (emit > 0)
-                    {
-                        _oarWakeAccum -= emit;
-                        oar.wakeParticles.Emit(Mathf.Min(emit, 4));
-                    }
-                }
+                TickRemoteOar(netId, oar, avatarRoot, ik, lying, emoteActive);
                 return false;
             }
 
             _oarWakeAccum = 0f;
+            StopRemoteOarAudio();
             if (lying || emoteActive) return false;
 
             Quaternion faceRot = (headWorldRot.x == 0f && headWorldRot.y == 0f && headWorldRot.z == 0f && headWorldRot.w == 0f)
@@ -292,7 +282,9 @@ namespace SailwindCoop.Sync
 
             if (held is ShipItemSpyglass spy)
             {
-                if (spy.heldRotationOffset < -10f) return false;
+                ItemComponents.TickRemoteSpyglassSlew(spy, Time.deltaTime);
+                float eyeBlend = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-22f, 0f, spy.heldRotationOffset));
+                if (eyeBlend <= 0.001f) return false;
                 float zoom = 0f;
                 try
                 {
@@ -300,16 +292,20 @@ namespace SailwindCoop.Sync
                     else if (SpyZoomField != null) zoom = Mathf.Clamp01((float)SpyZoomField.GetValue(spy));
                 }
                 catch { }
-                SaveEyePose(spy);
-                Vector3 spyPos = eyePos + faceRot * new Vector3(0.048f, -0.025f, 0.16f + 0.05f * zoom);
-                spy.transform.position = spyPos;
-                spy.transform.rotation = faceRot;
+                SaveEyePose(spy, netId);
+                Vector3 handPos = spy.transform.position;
+                Quaternion handRot = spy.transform.rotation;
+                Vector3 eyeTargetPos = eyePos + faceRot * new Vector3(0.048f, -0.025f, 0.16f + 0.05f * zoom);
+                spy.transform.position = Vector3.Lerp(handPos, eyeTargetPos, eyeBlend);
+                spy.transform.rotation = Quaternion.Slerp(handRot, faceRot, eyeBlend);
                 if (ik != null)
                 {
-                    Vector3 rightWorld = spyPos - faceRot * new Vector3(0f, 0.015f, 0.04f);
-                    Vector3 leftWorld = spyPos + faceRot * new Vector3(-0.02f, -0.02f, 0.14f + 0.06f * zoom);
-                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false, smooth: false);
-                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false, smooth: false);
+                    Vector3 sPos = spy.transform.position;
+                    Quaternion sRot = spy.transform.rotation;
+                    Vector3 rightWorld = sPos - sRot * new Vector3(0f, 0.015f, 0.04f);
+                    Vector3 leftWorld = sPos + sRot * new Vector3(-0.02f, -0.02f, 0.14f + 0.06f * zoom);
+                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false, smooth: false, targetWeight: 1f);
+                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false, smooth: false, targetWeight: eyeBlend);
                 }
                 return true;
             }
@@ -322,7 +318,7 @@ namespace SailwindCoop.Sync
                     else if (QuadInspectField != null) inspecting = (bool)QuadInspectField.GetValue(quad);
                 }
                 catch { }
-                SaveEyePose(quad);
+                SaveEyePose(quad, netId);
                 Vector3 quadOffset = inspecting ? new Vector3(0.015f, -0.11f, 0.28f) : new Vector3(0.042f, -0.032f, 0.22f);
                 Vector3 quadPos = eyePos + faceRot * quadOffset;
                 quad.transform.position = quadPos;
@@ -345,21 +341,22 @@ namespace SailwindCoop.Sync
         /// Moves a remote 1-handed held prop (pipe, elixir, bottle, oakum) along with an active right-hand
         /// action overlay trajectory (e.g. raising pipe/elixir to lips) and restores it before physics/net ticks.
         /// </summary>
-        public void ApplyOverlayHeldItemShift(uint netId, Vector3 worldShift)
+        public void ApplyOverlayHeldItemShift(uint netId, Vector3 worldShift, byte overlayKind = 0)
         {
-            if (_inEyeOverrides || worldShift.sqrMagnitude <= 1e-6f || !CanShiftRemoteHeldItem(netId))
+            if (_inEyeOverrides || worldShift.sqrMagnitude <= 1e-6f || !CanShiftRemoteHeldItem(netId, overlayKind))
                 return;
-            ShipItem held = ItemSync.Instance?.HeldItemOf(netId);
+            ShipItem held = netId == 0u ? ItemSync.Instance?.LocalHeldItem : ItemSync.Instance?.HeldItemOf(netId);
             if (held == null) return;
-            SaveEyePose(held);
+            SaveEyePose(held, netId);
             held.transform.position += worldShift;
         }
 
-        private void SaveEyePose(ShipItem item)
+        private void SaveEyePose(ShipItem item, uint netId)
         {
             if (item == null) return;
             _eyeItem = item;
             _eyeParent = item.transform.parent;
+            _eyeNetId = netId;
             _eyeLocalPos = item.transform.localPosition;
             _eyeLocalRot = item.transform.localRotation;
             if (!_inEyeOverrides)
@@ -373,12 +370,14 @@ namespace SailwindCoop.Sync
         {
             ShipItem item = _eyeItem;
             Transform parent = _eyeParent;
+            uint eyeNetId = _eyeNetId;
             _eyeItem = null;
             _eyeParent = null;
+            _eyeNetId = 0u;
             if (removeFromList && _inEyeOverrides)
                 ActiveEyeOverrides.Remove(this);
             _inEyeOverrides = false;
-            if (item != null && item.held == null && item.transform.parent == parent)
+            if (item != null && item.transform.parent == parent && (eyeNetId == 0u ? item.held != null : item.held == null))
             {
                 item.transform.localPosition = _eyeLocalPos;
                 item.transform.localRotation = _eyeLocalRot;
@@ -398,8 +397,10 @@ namespace SailwindCoop.Sync
             _wetFactor = 0f;
             _heatProbeAt = 0f;
             _nearHeatSource = false;
+            _oarStart = 0f;
             _oarUntil = 0f;
             _oarWakeAccum = 0f;
+            StopRemoteOarAudio();
 
             DestroyObj(_pipeExhale);
             _pipeExhale = null;
@@ -450,8 +451,10 @@ namespace SailwindCoop.Sync
                 _pipeExhale.Play();
         }
 
-        private void TickPipeEmber(uint netId, Transform avatarRoot, Transform head, Transform rightHand, int layer)
+        public void TickPipeEmber(uint netId, Transform avatarRoot, Transform head, Transform rightHand)
         {
+            if (avatarRoot == null) return;
+            int layer = avatarRoot.gameObject.layer;
             float now = Time.unscaledTime;
             if (_inhaling && now >= _inhaleUntil)
                 _inhaling = false;
@@ -1278,6 +1281,174 @@ namespace SailwindCoop.Sync
             tex.Apply();
             _sharedSoftTex = tex;
             return tex;
+        }
+
+        private void TickRemoteOar(
+            uint netId,
+            ShipItemOar oar,
+            Transform avatarRoot,
+            AvatarArmIk ik,
+            bool lying,
+            bool emoteActive)
+        {
+            float now = Time.unscaledTime;
+            bool activelyRowing = now < _oarUntil;
+            float rowProgress = activelyRowing
+                ? Mathf.Clamp01((now - _oarStart) / Mathf.Max(0.01f, _oarUntil - _oarStart))
+                : 0f;
+
+            Transform boat = null;
+            bool syncedOverWater = false;
+            if (ItemSync.Instance != null && ItemSync.Instance.TryGetRemoteOarInfo(oar, out boat, out syncedOverWater))
+            {
+                // resolved boat + synced isOverWater flag from ItemSync
+            }
+            else
+            {
+                syncedOverWater = oar.amount >= 0.5f;
+            }
+
+            bool isOverWater = boat != null && (activelyRowing || syncedOverWater);
+
+            if (oar.waterPos != null)
+            {
+                oar.waterPos.localPosition = Vector3.zero;
+                oar.waterPos.localRotation = Quaternion.identity;
+                if (isOverWater)
+                {
+                    float reach = oar.waterPosDistance > 0.01f ? oar.waterPosDistance : 1.1f;
+                    oar.waterPos.Translate(Vector3.forward * reach, Space.Self);
+                    try
+                    {
+                        if (oar.height == null) oar.height = new SampleHeightHelper();
+                        Vector3 wp = oar.waterPos.position;
+                        oar.height.Init(wp);
+                        if (oar.height.Sample(out float waterY))
+                            oar.waterPos.position = new Vector3(wp.x, waterY + oar.waterPosHeight, wp.z);
+                    }
+                    catch { }
+                    ApplyRemoteOarSideTilt(oar, avatarRoot, boat);
+                }
+
+                if (isOverWater && activelyRowing)
+                {
+                    oar.waterPos.Translate(Vector3.down * oar.rowDipHeight, Space.World);
+                    Vector3 worldTarget = oar.waterPos.position + avatarRoot.forward;
+                    oar.waterPos.LookAt(worldTarget, Vector3.up);
+                    oar.waterPos.Rotate(Vector3.right * (-36f * (-1f + 2f * rowProgress)), Space.Self);
+                    ApplyRemoteOarSideTilt(oar, avatarRoot, boat);
+                }
+            }
+
+            if (oar.wakeParticles != null)
+            {
+                if (isOverWater && activelyRowing && oar.wakeParticles.gameObject.activeInHierarchy)
+                {
+                    _oarWakeAccum += Time.deltaTime * 16f;
+                    int emit = Mathf.FloorToInt(_oarWakeAccum);
+                    if (emit > 0)
+                    {
+                        _oarWakeAccum -= emit;
+                        oar.wakeParticles.Emit(Mathf.Min(emit, 4));
+                    }
+                }
+                else
+                {
+                    _oarWakeAccum = 0f;
+                    if (oar.wakeParticles.isPlaying) oar.wakeParticles.Stop();
+                }
+            }
+
+            UpdateRemoteOarAudio(netId, oar, isOverWater, activelyRowing);
+
+            if (!lying && !emoteActive && ik != null)
+            {
+                Vector3 shaft = oar.transform.forward;
+                Vector3 oarPos = oar.transform.position;
+                Vector3 rightWorld = oarPos - shaft * 0.10f;
+                Vector3 leftWorld = oarPos + shaft * 0.22f;
+                ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false, smooth: false);
+                ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false, smooth: false);
+            }
+        }
+
+        private static void ApplyRemoteOarSideTilt(ShipItemOar oar, Transform avatarRoot, Transform boat)
+        {
+            if (oar == null || oar.waterPos == null || avatarRoot == null || boat == null) return;
+            float angle = Vector3.Angle(avatarRoot.forward, boat.forward);
+            bool aftSide = boat.InverseTransformPoint(oar.transform.position).z < 0f;
+            float tiltDeg = ((aftSide && angle < 90f) || (!aftSide && angle >= 90f)) ? 20f : -20f;
+            oar.waterPos.Rotate(Vector3.forward * tiltDeg, Space.Self);
+        }
+
+        private void UpdateRemoteOarAudio(uint netId, ShipItemOar oar, bool isOverWater, bool activelyRowing)
+        {
+            AudioSource src = oar != null ? oar.audio : null;
+            if (src == null || !src.gameObject.activeInHierarchy)
+            {
+                StopRemoteOarAudio();
+                return;
+            }
+
+            if (!ReferenceEquals(_lastOarAudio, src))
+            {
+                StopRemoteOarAudio();
+                _lastOarAudio = src;
+                _oarAudioFilter = null;
+                _oarAudioOrigSpatialBlend = src.spatialBlend;
+                _oarAudioOrigMinDist = src.minDistance;
+                _oarAudioOrigMaxDist = src.maxDistance;
+            }
+
+            float dt = Mathf.Max(Time.deltaTime, 0f);
+            float target = activelyRowing ? 1f : (isOverWater ? 0.16f : 0f);
+            float rate = activelyRowing ? 5f : 1.5f;
+            _oarAudioLevel = Mathf.MoveTowards(_oarAudioLevel, target, dt * rate);
+
+            float master = PlayerActionAudioCatalog.CrewVolume;
+            if (_oarAudioLevel <= 0.002f || master <= 0.001f || SailwindCoop.Runtime.CoopBehaviour.Instance?.WorldGameplayPaused == true)
+            {
+                if (src.isPlaying) src.Stop();
+                src.volume = 0f;
+                if (_oarAudioFilter != null && _oarAudioFilter.enabled)
+                    WorldAudioOcclusion.ApplyFilterAndGetGain(src, ref _oarAudioFilter, 0f);
+                return;
+            }
+
+            src.spatialBlend = 1f;
+            src.minDistance = 2f;
+            src.maxDistance = Mathf.Max(28f, _oarAudioOrigMaxDist);
+            var players = SailwindCoop.Runtime.CoopBehaviour.Instance?.Players;
+            float occ = players != null ? players.GetRemoteAudioOcclusion(netId) : 0f;
+            float occGain = WorldAudioOcclusion.ApplyFilterAndGetGain(src, ref _oarAudioFilter, occ);
+            src.volume = _oarAudioLevel * master * occGain;
+            if (!src.isPlaying && src.clip != null)
+            {
+                src.loop = true;
+                src.Play();
+            }
+        }
+
+        private void StopRemoteOarAudio()
+        {
+            _oarAudioLevel = 0f;
+            AudioSource src = _lastOarAudio;
+            _lastOarAudio = null;
+            if (src != null)
+            {
+                try
+                {
+                    if (src.isPlaying) src.Stop();
+                    src.volume = 0f;
+                    src.spatialBlend = _oarAudioOrigSpatialBlend;
+                    src.minDistance = _oarAudioOrigMinDist;
+                    src.maxDistance = _oarAudioOrigMaxDist;
+                    if (_oarAudioFilter != null && _oarAudioFilter.enabled)
+                        WorldAudioOcclusion.ApplyFilterAndGetGain(src, ref _oarAudioFilter, 0f);
+                }
+                catch { }
+            }
+            _oarAudioFilter = null;
         }
 
         private static void DestroyObj(Component c)

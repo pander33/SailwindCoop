@@ -26,6 +26,12 @@ namespace SailwindCoop.Sync
             internal ParticleSystem FishParticles;
             internal AudioSource FishTensionAudio;
             internal Transform FishRotator;
+            internal Transform RodSpinner;
+            internal float RodSpinnerSpeed;
+            internal float RodScrollRollSpeed;
+            internal bool RodSpinnerResolved;
+            internal float LastAppliedTargetLength;
+            internal bool HasLastTargetLength;
             internal GameObject LastAppliedFishPrefab;
             internal Mesh LastAppliedFishMesh;
             internal GameObject LastCapturedFishPrefab;
@@ -77,6 +83,9 @@ namespace SailwindCoop.Sync
         private static readonly AccessTools.FieldRef<ShipItemFishingRod, float> RefRodBend = CreateFieldRef<ShipItemFishingRod, float>("currentRodBend");
         private static readonly AccessTools.FieldRef<ShipItemFishingRod, GameObject> RefRodStaticBobber = CreateFieldRef<ShipItemFishingRod, GameObject>("staticBobber");
         private static readonly AccessTools.FieldRef<ShipItemFishingRod, FishingRodFish> RefRodFish = CreateFieldRef<ShipItemFishingRod, FishingRodFish>("fish");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, Transform> RefRodSpinner = CreateFieldRef<ShipItemFishingRod, Transform>("spinner");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, float> RefRodSpinnerSpeed = CreateFieldRef<ShipItemFishingRod, float>("spinnerSpeed");
+        private static readonly AccessTools.FieldRef<ShipItemFishingRod, float> RefRodScrollRollSpeed = CreateFieldRef<ShipItemFishingRod, float>("scrollRollSpeed");
         private static readonly Action<ShipItemFishingRod> CallRodUpdateBend = CreateAction<ShipItemFishingRod>("UpdateBend");
         private static readonly Action<ShipItemFishingRod> CallRodUpdateRope = CreateAction<ShipItemFishingRod>("UpdateRope");
 
@@ -564,7 +573,7 @@ namespace SailwindCoop.Sync
                 child.Body.isKinematic = msg.Kinematic;
                 if (!msg.Kinematic) child.Body.velocity = msg.Velocity;
             }
-            SessionGateway.Send(_net, state, _net.ReceivingUnreliable ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, state, SessionGateway.CanSendUnreliable(_net) ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
         }
         private static void CopyInstrument(InstrumentBody source, InstrumentBody target)
         {
@@ -603,6 +612,7 @@ namespace SailwindCoop.Sync
         {
             child.Pose.Clear(); child.Rotator.Clear(); child.Visuals.Clear(); child.Latest = null;
             child.SettledAtTick = long.MinValue;
+            child.HasLastTargetLength = false;
             child.Playback.Reset(preservePlayback);
         }
 
@@ -646,6 +656,21 @@ namespace SailwindCoop.Sync
             {
                 var rod = child.Rod;
                 if (RefRodTargetLength != null) RefRodTargetLength(rod) = targetLength; else ItemComponents.Set(rod, "currentTargetLength", targetLength);
+                if (!child.RodSpinnerResolved)
+                {
+                    child.RodSpinnerResolved = true;
+                    child.RodSpinner = RefRodSpinner != null ? RefRodSpinner(rod) : ItemComponents.Read<Transform>(rod, "spinner");
+                    child.RodSpinnerSpeed = RefRodSpinnerSpeed != null ? RefRodSpinnerSpeed(rod) : ItemComponents.Read<float>(rod, "spinnerSpeed");
+                    child.RodScrollRollSpeed = RefRodScrollRollSpeed != null ? RefRodScrollRollSpeed(rod) : ItemComponents.Read<float>(rod, "scrollRollSpeed");
+                }
+                if (child.HasLastTargetLength)
+                {
+                    float deltaLen = targetLength - child.LastAppliedTargetLength;
+                    if (Mathf.Abs(deltaLen) > 1e-5f && child.RodSpinner != null && Mathf.Abs(child.RodScrollRollSpeed) > 1e-5f)
+                        child.RodSpinner.Rotate(Vector3.right, deltaLen * (child.RodSpinnerSpeed / child.RodScrollRollSpeed), Space.Self);
+                }
+                child.LastAppliedTargetLength = targetLength;
+                child.HasLastTargetLength = true;
                 if (RefRodReelVolume != null) RefRodReelVolume(rod) = reelVolume; else ItemComponents.Set(rod, "targetReelVolume", reelVolume);
                 // Don't leave remote input/throw coroutines latched when simulation later returns to this machine.
                 if (RefRodActivated != null) RefRodActivated(rod) = false; else ItemComponents.Set(rod, "activated", false);

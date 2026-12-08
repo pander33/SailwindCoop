@@ -113,6 +113,13 @@ namespace SailwindCoop.Sync
         private IAuthorityContext Auth => Runtime.CoopBehaviour.Instance?.Authority;
         private bool IsAuthoringAny => Auth != null && Auth.HasBubbleAssignment ? Auth.IsBubbleLeader : _net.Role == Role.Host;
         private bool CanSimulateBoat(ushort index) => Auth != null && Auth.HasBubbleAssignment ? Auth.SimulatesBoat(index) : _net.Role == Role.Host;
+        public static bool IsHandoverAwaitingSnapshot(ushort boatIndex)
+        {
+            var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
+            if (ded == null) return false;
+            return (ded.Bubbles != null && ded.Bubbles.IsHandoverAwaitingSnapshot(boatIndex)) ||
+                   (ded.Handovers != null && ded.Handovers.IsHandoverAwaitingSnapshot(boatIndex));
+        }
         private bool ShouldSlaveBoat(ushort index) => Auth != null && Auth.HasBubbleAssignment ? Auth.DrivesRemoteBoat(index) : _net.Role == Role.Client;
         private bool SessionConnected =>
             (_net != null && _net.State == LinkState.Connected) ||
@@ -194,7 +201,7 @@ namespace SailwindCoop.Sync
 
             foreach (var hb in _hostBoats.Values)
             {
-                if (!CanSimulateBoat(hb.Index) || hb.Boat == null || ShipyardSync.Suspended(hb.Index))
+                if (!CanSimulateBoat(hb.Index) || IsHandoverAwaitingSnapshot(hb.Index) || hb.Boat == null || ShipyardSync.Suspended(hb.Index))
                 {
                     hb.HaveLast = hb.HaveSent = false;
                     continue;
@@ -289,10 +296,15 @@ namespace SailwindCoop.Sync
             double serverNow = localNow + _net.Clock.OffsetMs;
             if (msg.Tick > cb.LastRecvTick)
             {
-                bool stationaryKeepalive = cb.HaveRecvPose &&
-                    msg.RealVel.sqrMagnitude <= 0.0025f &&
-                    (msg.RealPos - cb.LastRecvPos).sqrMagnitude <= IdlePosEpsilon * IdlePosEpsilon &&
-                    Quaternion.Angle(msg.Rot, cb.LastRecvRot) <= IdleRotEpsilonDeg;
+                long tickGap = cb.HaveRecvPose ? msg.Tick - cb.LastRecvTick : 0L;
+                bool stationaryKeepalive = cb.HaveRecvPose && (
+                    (msg.RealVel.sqrMagnitude <= 0.0025f &&
+                     (msg.RealPos - cb.LastRecvPos).sqrMagnitude <= IdlePosEpsilon * IdlePosEpsilon &&
+                     Quaternion.Angle(msg.Rot, cb.LastRecvRot) <= IdleRotEpsilonDeg) ||
+                    (tickGap >= 400L &&
+                     msg.RealVel.sqrMagnitude < 0.04f &&
+                     (msg.RealPos - cb.LastRecvPos).sqrMagnitude < 1f &&
+                     Quaternion.Angle(msg.Rot, cb.LastRecvRot) < 15f));
                 cb.LastRecvPos = msg.RealPos;
                 cb.LastRecvRot = msg.Rot;
                 cb.LastRecvTick = msg.Tick;
@@ -1027,6 +1039,31 @@ namespace SailwindCoop.Sync
             cb.AngularVelocity = angVel;
             TryClaimBody(cb);
             cb.Engaged = true;
+
+            if (_net != null && CoordSpace.Ready)
+            {
+                long seedTick = _net.Clock.ServerTick;
+                double localNow = _net.Clock.LocalTimeMs;
+                double serverNow = localNow + _net.Clock.OffsetMs;
+                Vector3 hullRealPos = CoordSpace.LocalToReal(boat.position);
+                Quaternion hullRot = boat.rotation;
+                Vector3 hullRealVel = linVel * Mathf.Max(0f, Time.timeScale);
+                cb.Net.Clear();
+                cb.Playback.Reset();
+                cb.Net.Push(seedTick, hullRealPos, hullRot, hullRealVel);
+                cb.Playback.Observe(seedTick, serverNow, localNow);
+                cb.LastRecvPos = hullRealPos;
+                cb.LastRecvRot = hullRot;
+                cb.LastRecvTick = seedTick;
+                cb.HaveRecvPose = true;
+                cb.RenderTick = seedTick;
+                if (cb.Rb != null)
+                {
+                    cb.LastBodyRot = cb.Rb.transform.rotation;
+                    cb.HaveLastRot = true;
+                }
+            }
+            SetMotion(cb);
 
             if (carry)
             {

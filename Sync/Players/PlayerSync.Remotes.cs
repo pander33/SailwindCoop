@@ -95,6 +95,25 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        private double EstimateRelayThrottleMs(in PlayerPoseSample sample)
+        {
+            if (SessionGateway.IsDedicatedPlaying || _net.Role != Role.Client) return 0.0;
+            Transform localBody = LocalPlayerBody ?? _localPlayer;
+            if (localBody == null || !CoordSpace.Ready) return 0.0;
+            if (sample.Frame == CoordFrame.Boat)
+            {
+                Transform localBoat = CurrentBoat();
+                ushort localBoatIdx = localBoat != null ? BoatLocator.IndexOf(localBoat) : BoatLocator.NoBoat;
+                if (localBoatIdx != BoatLocator.NoBoat && localBoatIdx == sample.BoatIndex) return 0.0;
+            }
+            if (!TryGetPoseRealPos(sample.Frame, sample.BoatIndex, sample.Pos, out Vector3 sampleReal)) return 0.0;
+            Vector3 localReal = CoordSpace.LocalToReal(localBody.position);
+            const float marginRadiusSq = 235f * 235f;
+            return (sampleReal - localReal).sqrMagnitude > marginRadiusSq
+                ? PlayerStreamPolicy.DistantRelayIntervalSec * 1000.0
+                : 0.0;
+        }
+
         public void OnPlayerState(PlayerStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
             // Host relays a client's pose to the other clients (skip the sender).
@@ -109,6 +128,12 @@ namespace SailwindCoop.Sync
                 ? CoopBehaviour.Instance.Dedicated.AssignedNetId
                 : _net.MyNetId;
             if (msg.NetId == 0 || msg.NetId == myNetId) return;
+            // In Dedicated mode, drop packets not coming from server/host or targeting actors outside
+            // the current bubble so late Unreliable poses after bubble splits never leave frozen zombies.
+            if (SessionGateway.IsDedicatedPlaying &&
+                (!SessionGateway.IsFromServerOrHost(_net, fromPeer) ||
+                 CoopBehaviour.Instance?.Dedicated?.Bubbles?.HasMember(msg.NetId) != true))
+                return;
             // A pose relayed just before the player left may arrive after the roster that dropped them.
             if (_gone.Contains(msg.NetId)) return;
 
@@ -134,9 +159,16 @@ namespace SailwindCoop.Sync
             bool stationaryKeepalive = a.HasLastRecvSample &&
                 PlayerPoseSample.IsStationaryKeepalive(in a.LastRecvSample, (byte)a.Emote, in sample, msg.Emote);
             if (stationaryKeepalive)
+            {
                 a.Playback.ObserveIdle(sample.Tick, serverNow, localNow);
+            }
             else
-                a.Playback.Observe(sample.Tick, serverNow, localNow);
+            {
+                bool stationaryTail = a.HasLastRecvSample &&
+                    sample.Tick - a.LastRecvSample.Tick <= PlayerStreamPolicy.StationaryKeepaliveMinGapMs &&
+                    PlayerPoseSample.IsStationaryPose(in a.LastRecvSample, (byte)a.Emote, in sample, msg.Emote);
+                a.Playback.Observe(sample.Tick, serverNow, localNow, stationaryTail, EstimateRelayThrottleMs(in sample));
+            }
             if (!a.History.Push(sample)) return;
             a.LastRecvSample = sample;
             a.HasLastRecvSample = true;
@@ -406,8 +438,17 @@ namespace SailwindCoop.Sync
                 ? Vector3.Lerp(from.HandL, to.HandL, fraction) : from.HandL;
             if ((from.Hands & PlayerStateMsg.Lying) != 0)
             {
-                avatar.LieHead = from.LieHead;
-                avatar.LieDir = from.LieDir;
+                bool bothLying = (to.Hands & PlayerStateMsg.Lying) != 0;
+                avatar.LieHead = bothLying ? Vector3.Lerp(from.LieHead, to.LieHead, fraction) : from.LieHead;
+                if (bothLying)
+                {
+                    Vector3 lerpedDir = Vector3.Lerp(from.LieDir, to.LieDir, fraction);
+                    avatar.LieDir = lerpedDir.sqrMagnitude > 1e-6f ? lerpedDir : from.LieDir;
+                }
+                else
+                {
+                    avatar.LieDir = from.LieDir;
+                }
             }
         }
 
@@ -458,7 +499,12 @@ namespace SailwindCoop.Sync
             a.EmoteFilter = null;
             a.ActionOverlays.Clear();
             a.BodyEffects.Clear();
-            if (a.Rig != null) a.Rig.BodyEffects = null;
+            ObserverRotaryHands.ClearAvatar(a.NetId);
+            if (a.Rig != null)
+            {
+                a.Rig.BodyEffects = null;
+                a.Rig.RotaryAnchor = default;
+            }
             if (a.Go != null)
             {
                 a.Go.SetActive(false);
@@ -504,6 +550,14 @@ namespace SailwindCoop.Sync
         internal float GetRemoteAudioOcclusion(uint netId)
             => _remotes.TryGetValue(netId, out var a) ? a.AudioOcclusion.Value : 0f;
 
+        internal bool TryGetAvatarPlaybackTick(uint netId, out double renderTick)
+        {
+            renderTick = 0.0;
+            if (_net == null || !_remotes.TryGetValue(netId, out var a) || a.WaitingForFirstPose)
+                return false;
+            return a.Playback.TryPeekTick(_net.Clock.LocalTimeMs, out renderTick);
+        }
+
         public void PlayRemoteActionSound(PlayerSoundMsg msg)
         {
             if (msg == null || !_remotes.TryGetValue(msg.ActorNetId, out var a) || a.Go == null) return;
@@ -533,6 +587,7 @@ namespace SailwindCoop.Sync
             }
             _gone.Clear();
             _remotes.Clear();
+            ObserverRotaryHands.ClearAll();
             _remoteAvatarFile.Clear();
             _npcRetryAt.Clear();
             _voiceOrigins.Clear();
@@ -1016,12 +1071,12 @@ namespace SailwindCoop.Sync
                 visualUnderwater,
                 CoopSettingsLogic.ClampVoiceWavesMode(Plugin.Cfg.VoiceVisualMode.Value));
 
+            ShipItem heldRemote = ItemSync.Instance?.HeldItemOf(a.NetId);
             if (a.NpcLoco != null)
             {
                 bool pureSitNpc = !lying && a.Sitting && a.LeanMode == SitGeometry.LeanMode.None;
                 bool inWater = StepSignal.Swims(a.Hands);
                 bool grounded = StepSignal.Ground(a.Hands) != StepGround.None;
-                ShipItem heldRemote = ItemSync.Instance?.HeldItemOf(a.NetId);
                 ComputeDeckTilt(a.RenderedPose?.Boat, a.Go.transform, out float deckRoll, out float deckPitch);
 
                 a.NpcLoco.SetPlanarVelocity(
@@ -1103,49 +1158,85 @@ namespace SailwindCoop.Sync
                 emoteTookHand = rightEmote || leftEmote;
                 bool rightRelative = rightEmote, leftRelative = leftEmote;
                 bool rightSmooth = rightEmote, leftSmooth = leftEmote;
+                bool rotaryRight = false, rotaryLeft = false;
+                RemoteRotaryAnchor rotaryAnchor = default;
 
                 if (chartNav && !suppressHandsForLie)
                 {
+                    ObserverRotaryHands.ClearAvatar(a.NetId);
                     if (!rightEmote) { right = true; rightTarget = a.Go.transform.InverseTransformPoint(navRightW); rightSmooth = true; }
                     if (!leftEmote) { left = true; leftTarget = a.Go.transform.InverseTransformPoint(navLeftW); leftSmooth = true; }
                 }
-                else if (!suppressHandsForLie && a.VoiceVisual.ShoutCupHold > 0.001f)
+                else
                 {
-                    float cupYaw = a.NpcLoco != null ? a.NpcLoco.TargetYaw : 0f;
-                    if (VoiceAvatarVisuals.TryGetShoutCupHand(
-                        true,
-                        lying,
-                        chartNav,
-                        emoteTookHand,
-                        AvatarBodyEffects.IsHoldingTwoHandedEyeItem(a.NetId),
-                        right,
-                        left,
-                        LookPitch(a),
-                        out bool cupRight,
-                        out float cx,
-                        out float cy,
-                        out float cz,
-                        cupYaw))
+                    if (!suppressHandsForLie && !emoteTookHand && heldRemote == null &&
+                        right && left && a.RenderedPose?.Boat != null &&
+                        ObserverRotaryHands.TryResolve(
+                            a.NetId,
+                            a.RenderedPose.Boat,
+                            a.Go.transform,
+                            a.HandR,
+                            a.HandL,
+                            out Vector3 alignedR,
+                            out Vector3 alignedL,
+                            out rotaryAnchor))
                     {
-                        if (cupRight)
+                        rightTarget = alignedR;
+                        leftTarget = alignedL;
+                        rightSmooth = false;
+                        leftSmooth = false;
+                        rotaryRight = true;
+                        rotaryLeft = true;
+                    }
+                    else
+                    {
+                        ObserverRotaryHands.ClearAvatar(a.NetId);
+                    }
+
+                    if (!suppressHandsForLie && a.VoiceVisual.ShoutCupHold > 0.001f)
+                    {
+                        float cupYaw = a.NpcLoco != null ? a.NpcLoco.TargetYaw : 0f;
+                        if (VoiceAvatarVisuals.TryGetShoutCupHand(
+                            true,
+                            lying,
+                            chartNav,
+                            emoteTookHand,
+                            AvatarBodyEffects.IsHoldingTwoHandedEyeItem(a.NetId),
+                            right,
+                            left,
+                            LookPitch(a),
+                            out bool cupRight,
+                            out float cx,
+                            out float cy,
+                            out float cz,
+                            cupYaw))
                         {
-                            right = rightRelative = rightSmooth = true;
-                            rightTarget = new Vector3(cx, cy, cz);
-                            rightHasWrist = true;
-                            rightWrist = new AvatarPoseMath.BoneEuler(-24f, -35f, -15f);
-                        }
-                        else
-                        {
-                            left = leftRelative = leftSmooth = true;
-                            leftTarget = new Vector3(cx, cy, cz);
-                            leftHasWrist = true;
-                            leftWrist = new AvatarPoseMath.BoneEuler(-24f, 35f, 15f);
+                            if (cupRight)
+                            {
+                                right = rightRelative = rightSmooth = true;
+                                rightTarget = new Vector3(cx, cy, cz);
+                                rightHasWrist = true;
+                                rightWrist = new AvatarPoseMath.BoneEuler(-24f, -35f, -15f);
+                                rotaryRight = false;
+                                rotaryAnchor.AnchorRight = false;
+                            }
+                            else
+                            {
+                                left = leftRelative = leftSmooth = true;
+                                leftTarget = new Vector3(cx, cy, cz);
+                                leftHasWrist = true;
+                                leftWrist = new AvatarPoseMath.BoneEuler(-24f, 35f, 15f);
+                                rotaryLeft = false;
+                                rotaryAnchor.AnchorLeft = false;
+                            }
                         }
                     }
                 }
 
-                ik.SetTarget(true, right, rightTarget, rightRelative, rightSmooth, rightHasWrist, rightWrist);
-                ik.SetTarget(false, left, leftTarget, leftRelative, leftSmooth, leftHasWrist, leftWrist);
+                ik.SetTarget(true, right, rightTarget, rightRelative, rightSmooth, rightHasWrist, rightWrist, lockstep: rotaryRight);
+                ik.SetTarget(false, left, leftTarget, leftRelative, leftSmooth, leftHasWrist, leftWrist, lockstep: rotaryLeft);
+                if (a.Rig != null)
+                    a.Rig.RotaryAnchor = (rotaryRight || rotaryLeft) ? rotaryAnchor : default;
                 showOfferCoin = rightEmote && a.Emote == EmoteId.Offer;
             }
 

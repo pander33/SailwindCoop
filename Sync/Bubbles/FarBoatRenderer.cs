@@ -27,8 +27,11 @@ namespace SailwindCoop.Sync
             public RigidbodyInterpolation PrevInterp;
             public Behaviour PhysSwitcher;
             public bool PrevSwitcherEnabled;
+            public bool Snapped;
             public byte[] SailCompact;
             public bool SailsDirty;
+            public RopeController[] Ropes;
+            public Transform RopesHull;
         }
 
         private static System.Type _physSwitcherType;
@@ -106,12 +109,6 @@ namespace SailwindCoop.Sync
                 Transform boat = BoatLocator.FindByIndex(entry.BoatIndex);
                 if (boat == null) continue;
 
-                if (entry.SailsDirty && entry.SailCompact != null)
-                {
-                    ApplyCompactSails(boat, entry.SailCompact);
-                    entry.SailsDirty = false;
-                }
-
                 Rigidbody rb = FindBody(boat);
                 if (!entry.TookPhysics && rb != null)
                 {
@@ -134,9 +131,21 @@ namespace SailwindCoop.Sync
                 Transform target = rb != null ? rb.transform : boat;
                 entry.TargetTransform = target;
                 entry.Hull = boat;
-                target.SetPositionAndRotation(
-                    Vector3.Lerp(target.position, localPos, Mathf.Clamp01(dt * 6f)),
-                    Quaternion.Slerp(target.rotation, entry.Rot, Mathf.Clamp01(dt * 6f)));
+                bool firstPlace = !entry.Snapped;
+                if (firstPlace)
+                {
+                    target.SetPositionAndRotation(localPos, entry.Rot);
+                    entry.Snapped = true;
+                }
+                else if (dt > 0f)
+                {
+                    float blend = 1f - Mathf.Exp(-6f * dt);
+                    target.SetPositionAndRotation(
+                        Vector3.Lerp(target.position, localPos, blend),
+                        Quaternion.Slerp(target.rotation, entry.Rot, blend));
+                }
+                ApplyCompactSails(entry, boat, dt, firstPlace);
+                entry.SailsDirty = false;
                 BoatSync.SnapDetachedAnchorIfStretched(boat, target);
             }
 
@@ -163,6 +172,9 @@ namespace SailwindCoop.Sync
         {
             if (entry == null || !entry.TookPhysics) return;
             entry.TookPhysics = false;
+            entry.Snapped = false;
+            entry.Ropes = null;
+            entry.RopesHull = null;
             if (entry.Rb != null)
             {
                 BoatSync.SnapDetachedAnchorIfStretched(entry.Hull, entry.TargetTransform);
@@ -177,19 +189,36 @@ namespace SailwindCoop.Sync
             entry.Hull = null;
         }
 
-        private static void ApplyCompactSails(Transform boat, byte[] compact)
+        private static void ApplyCompactSails(FarEntry entry, Transform boat, float dt, bool immediate)
         {
-            RopeController[] ropes = boat.GetComponentsInChildren<RopeController>(true);
+            byte[] compact = entry.SailCompact;
+            if (compact == null || compact.Length == 0) return;
+            if (entry.Ropes == null || entry.RopesHull != boat)
+            {
+                entry.Ropes = boat.GetComponentsInChildren<RopeController>(true);
+                entry.RopesHull = boat;
+            }
+            RopeController[] ropes = entry.Ropes;
             if (ropes == null || ropes.Length == 0) return;
+            float sailBlend = dt > 0f ? 1f - Mathf.Exp(-8f * dt) : 0f;
             int idx = 0;
             for (int i = 0; i < ropes.Length && idx < compact.Length; i++)
             {
                 RopeController rc = ropes[i];
                 if (rc == null || rc is RopeControllerAnchor || rc is RopeControllerSteeringWheel) continue;
                 float targetLen = compact[idx++] / 255f;
-                if (Mathf.Abs(rc.currentLength - targetLen) > 0.005f)
+                float diff = Mathf.Abs(rc.currentLength - targetLen);
+                if (immediate || diff <= 0.002f)
                 {
-                    rc.currentLength = targetLen;
+                    if (diff > 0.0001f)
+                    {
+                        rc.currentLength = targetLen;
+                        rc.changed = true;
+                    }
+                }
+                else if (sailBlend > 0f)
+                {
+                    rc.currentLength = Mathf.Lerp(rc.currentLength, targetLen, sailBlend);
                     rc.changed = true;
                 }
             }

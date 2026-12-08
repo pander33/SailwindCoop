@@ -63,6 +63,8 @@ namespace SailwindCoop.WorldServer
     /// </summary>
     public sealed class WorldServerHost : IDisposable
     {
+        public const ushort BubbleRelayExcludeSenderSubType = 0x5201;
+
         private readonly string _worldDir;
         private readonly IWorldServerTransport _transport;
         private readonly Dictionary<uint, WorldClientSession> _sessionsById = new Dictionary<uint, WorldClientSession>();
@@ -70,22 +72,32 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<uint, PeerEndpointInfo> _routingByNetId = new Dictionary<uint, PeerEndpointInfo>();
         private readonly Dictionary<Guid, uint> _onlineSessionByPlayerId = new Dictionary<Guid, uint>();
         private readonly List<HardDependencyEdge> _manualHardEdges = new List<HardDependencyEdge>();
-        private readonly Dictionary<uint, HashSet<ushort>> _lastSentPrewarmByNetId = new Dictionary<uint, HashSet<ushort>>();
+        private readonly Dictionary<uint, PeerPrewarmState> _prewarmStateByNetId = new Dictionary<uint, PeerPrewarmState>();
         private readonly Dictionary<uint, BubbleWaveState> _bubbleWaveStateByBubbleId = new Dictionary<uint, BubbleWaveState>();
         private readonly Stopwatch _clock = Stopwatch.StartNew();
+
+        private sealed class PeerPrewarmState
+        {
+            public readonly HashSet<ushort> SentBoats = new HashSet<ushort>();
+            public bool WasLeader;
+            public uint WaveSourceBubbleId;
+            public uint WaveTargetLeaderNetId;
+        }
 
         private sealed class BubbleWaveState
         {
             public float[] Phases = Array.Empty<float>();
-            public WaveCycleDto Cycle = new WaveCycleDto();
+            public WaveCycleDto Cycle = new WaveCycleDto { CurrentTime = -1f };
+            public bool HasCycle;
         }
 
         private uint _nextNetId = 2; // NetId 1 is reserved for WorldServer itself
         private uint _nextSubscriptionId = 1;
-        private long _lastTickLogicMs;
+        private long _logicOffsetMs;
         private long _lastClusterTickMs = -1000;
         private long _lastCheckpointMs;
         private bool _draining;
+        private bool _shutdownSaved;
         private bool _paused;
         private uint _pauseRevision;
         private bool _disposed;
@@ -98,7 +110,7 @@ namespace SailwindCoop.WorldServer
         };
 
         public long ClockMs => _clock.ElapsedMilliseconds;
-        private long CurrentLogicMs() => _lastTickLogicMs > 0 ? Math.Max(_lastTickLogicMs, ClockMs) : ClockMs;
+        private long CurrentLogicMs() => ClockMs + _logicOffsetMs;
         public long TemplateChunksSentCount { get; private set; }
         public long RejectedByDirectionGateCount { get; private set; }
 
@@ -180,17 +192,27 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private static string UnwrapQuotes(string token)
+        {
+            string s = token != null ? token.Trim() : "";
+            if (s.Length >= 2 && s[0] == '"' && s[s.Length - 1] == '"')
+                s = s.Substring(1, s.Length - 2).Trim();
+            return s;
+        }
+
         private bool TryResolveTargetIdentifier(string token, out string resolvedId, out string error)
         {
             resolvedId = "";
             error = "";
-            string trimmed = token != null ? token.Trim() : "";
+            string trimmed = UnwrapQuotes(token);
             if (trimmed.Length == 0)
             {
                 error = "Missing identifier.";
                 return false;
             }
 
+            bool parsedAsMissingNetId = false;
+            uint missingNetId = 0;
             if (uint.TryParse(trimmed, out uint nid) && trimmed.Length <= 10)
             {
                 if (_sessionsByNetId.TryGetValue(nid, out WorldClientSession sess) && sess.PlayerId != Guid.Empty)
@@ -198,8 +220,8 @@ namespace SailwindCoop.WorldServer
                     resolvedId = sess.PlayerId.ToString("N");
                     return true;
                 }
-                error = "No online player with NetId " + nid + ".";
-                return false;
+                parsedAsMissingNetId = true;
+                missingNetId = nid;
             }
 
             if (IdentityStore.TryNormalizePersistentIdentifier(trimmed, out string normalized))
@@ -225,7 +247,26 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
 
-            error = "Unknown identifier \"" + SanitizeForLog(trimmed) + "\". Use an online NetId, PlayerId GUID, or 64-char public key.";
+            var knownMatches = new List<PlayerRecord>();
+            foreach (var pr in Database.Players.Values)
+            {
+                if (pr != null && pr.PlayerId != Guid.Empty && string.Equals(pr.Name, trimmed, StringComparison.OrdinalIgnoreCase))
+                    knownMatches.Add(pr);
+            }
+            if (knownMatches.Count == 1)
+            {
+                resolvedId = knownMatches[0].PlayerId.ToString("N");
+                return true;
+            }
+            if (knownMatches.Count > 1)
+            {
+                error = "Multiple known players match \"" + SanitizeForLog(trimmed) + "\"; specify PlayerId GUID.";
+                return false;
+            }
+
+            error = parsedAsMissingNetId
+                ? ("No online player with NetId " + missingNetId + ".")
+                : ("Unknown identifier \"" + SanitizeForLog(trimmed) + "\". Use an online NetId, PlayerId GUID, or 64-char public key.");
             return false;
         }
 
@@ -362,7 +403,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 Economy = new EconomyEngine(Database, Wal, Receipts);
-                Dice = new ServerDiceEngine(Economy);
+                Dice = new ServerDiceEngine(Economy, deferRollAdvance: true);
 
                 List<WalRecord> replayRecords;
                 List<WalRecord> allValid = Wal.OpenAndScan(checkpointOpId, out replayRecords);
@@ -468,7 +509,7 @@ namespace SailwindCoop.WorldServer
             {
                 _sessionsByNetId.Remove(session.NetId);
                 _routingByNetId.Remove(session.NetId);
-                _lastSentPrewarmByNetId.Remove(session.NetId);
+                _prewarmStateByNetId.Remove(session.NetId);
             }
 
             if (session.PlayerId != Guid.Empty &&
@@ -634,10 +675,10 @@ namespace SailwindCoop.WorldServer
                             RejectedByDirectionGateCount++;
                             return;
                         }
-                        if (petReq.Data.Length >= 33 && (petReq.Data[0] == 8 || petReq.Data[0] == 9))
+                        if (petReq.Data.Length >= 41 && (petReq.Data[0] == 15 || petReq.Data[0] == 18))
                         {
                             var purchaseBytes = new byte[16];
-                            Buffer.BlockCopy(petReq.Data, 17, purchaseBytes, 0, 16);
+                            Buffer.BlockCopy(petReq.Data, 25, purchaseBytes, 0, 16);
                             ModCompat?.RecordPetPurchaseRequester(session.Routing.BubbleId, new Guid(purchaseBytes), session.SessionId, session.NetId);
                         }
                     }
@@ -669,6 +710,55 @@ namespace SailwindCoop.WorldServer
                 if (session.Stage == PeerJoinStage.Playing &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble stateBubble))
                 {
+                    if (type == MsgType.BubbleControlEnvelope && session.Routing.IsBubbleLeader)
+                    {
+                        if (payload.Array == null)
+                        {
+                            RejectedByDirectionGateCount++;
+                            return;
+                        }
+                        var envReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                        if (!(Protocol.ReadBody(MsgType.BubbleControlEnvelope, envReader) is BubbleControlEnvelopeMsg env))
+                        {
+                            RejectedByDirectionGateCount++;
+                            return;
+                        }
+                        if (env.SubType == BubbleRelayExcludeSenderSubType)
+                        {
+                            if (env.Payload == null || env.Payload.Length < 6)
+                            {
+                                RejectedByDirectionGateCount++;
+                                return;
+                            }
+                            var innerReader = new NetDataReader(env.Payload, 0, env.Payload.Length);
+                            uint excludeNetId = innerReader.GetUInt();
+                            MsgType innerType = (MsgType)innerReader.GetByte();
+                            if (innerType != MsgType.ControlEvent &&
+                                innerType != MsgType.PumpStroke &&
+                                innerType != MsgType.ItemRequest)
+                            {
+                                RejectedByDirectionGateCount++;
+                                return;
+                            }
+                            if (Protocol.ReadBody(innerType, innerReader) == null)
+                            {
+                                RejectedByDirectionGateCount++;
+                                return;
+                            }
+                            Router.RelayBubbleBroadcast(
+                                session.Routing,
+                                stateBubble,
+                                _routingByNetId,
+                                innerType,
+                                new ArraySegment<byte>(env.Payload, 5, env.Payload.Length - 5),
+                                method,
+                                excludeNetId);
+                            return;
+                        }
+                        RejectedByDirectionGateCount++;
+                        return;
+                    }
+
                     if (session.Routing.IsBubbleLeader &&
                         (type == MsgType.EnvState || type == MsgType.WavePhases))
                     {
@@ -961,7 +1051,7 @@ namespace SailwindCoop.WorldServer
                     {
                         IsReply = true,
                         ClientSendTick = tSync.ClientSendTick,
-                        ServerTick = ClockMs,
+                        ServerTick = CurrentLogicMs(),
                     });
                     break;
 
@@ -1041,7 +1131,8 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (Dice.HandleRequest(session.PlayerId, session.NetId, session.PlayerName, session.Routing.BubbleId, diceReq, wallNowMs, out uint tableId, out uint displacedBubbleId) &&
+            long logicNowMs = CurrentLogicMs();
+            if (Dice.HandleRequest(session.PlayerId, session.NetId, session.PlayerName, session.Routing.BubbleId, diceReq, wallNowMs, out uint tableId, out uint displacedBubbleId, logicNowMs, out List<Guid> refundedPlayerIds) &&
                 tableId != 0)
             {
                 bool syncWallets =
@@ -1054,6 +1145,18 @@ namespace SailwindCoop.WorldServer
                     diceReq.Action == DiceAction.Remove ||
                     diceReq.Action == DiceAction.Leave;
                 BroadcastDiceTableState(session.Routing.BubbleId, tableId, syncWallets, sendBaseline: diceReq.Action == DiceAction.Place);
+                if (refundedPlayerIds != null)
+                {
+                    for (int i = 0; i < refundedPlayerIds.Count; i++)
+                    {
+                        if (_onlineSessionByPlayerId.TryGetValue(refundedPlayerIds[i], out uint rSessId) &&
+                            _sessionsById.TryGetValue(rSessId, out WorldClientSession rSess) &&
+                            rSess.Stage == PeerJoinStage.Playing)
+                        {
+                            SendPersonalWalletSnapshot(rSess);
+                        }
+                    }
+                }
                 if (displacedBubbleId != 0 && displacedBubbleId != session.Routing.BubbleId &&
                     Clusterer.CurrentBubbles.TryGetValue(displacedBubbleId, out ActiveBubble displacedBubble))
                 {
@@ -1121,7 +1224,7 @@ namespace SailwindCoop.WorldServer
                     {
                         _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new DiceBaselineMsg
                         {
-                            Revision = view.Revision,
+                            Revision = Dice.MaxRevision,
                             Tables = baselineIds,
                         });
                     }
@@ -1181,6 +1284,13 @@ namespace SailwindCoop.WorldServer
             if (session.Stage != PeerJoinStage.Connected)
                 return;
 
+            if (_draining)
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Server is shutting down.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+
             if (hello == null || hello.ProtocolVersion != Protocol.Version)
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.ProtocolMismatch, "Protocol mismatch.");
@@ -1213,7 +1323,7 @@ namespace SailwindCoop.WorldServer
                     SessionId = session.SessionId,
                     AssignedNetId = 0u,
                     PlayerId = Guid.Empty,
-                    ServerTick = ClockMs,
+                    ServerTick = logicNowMs,
                     ChallengeOrAck = session.Challenge,
                     TemplateSha256 = Checkpoints.TemplateSha256,
                     TemplateRawBytes = Checkpoints.TemplateBytes.Length,
@@ -1310,7 +1420,7 @@ namespace SailwindCoop.WorldServer
                 SessionId = session.SessionId,
                 AssignedNetId = netId,
                 PlayerId = playerId,
-                ServerTick = ClockMs,
+                ServerTick = logicNowMs,
                 ChallengeOrAck = session.Challenge,
                 TemplateSha256 = Checkpoints.TemplateSha256,
                 TemplateRawBytes = Checkpoints.TemplateBytes.Length,
@@ -1827,9 +1937,10 @@ namespace SailwindCoop.WorldServer
 
                 case "kick":
                 {
-                    if (string.IsNullOrWhiteSpace(arg))
+                    string targetArg = UnwrapQuotes(arg);
+                    if (string.IsNullOrWhiteSpace(targetArg))
                         return "Usage: kick <netId|playerName>";
-                    if (uint.TryParse(arg, out uint kickNetId) && _sessionsByNetId.TryGetValue(kickNetId, out WorldClientSession kSess))
+                    if (uint.TryParse(targetArg, out uint kickNetId) && _sessionsByNetId.TryGetValue(kickNetId, out WorldClientSession kSess))
                     {
                         _transport.DisconnectPeer(kSess.SessionId, RejectReason.SessionLocked, "Kicked by operator.");
                         OnPeerDisconnected(kSess.SessionId, "admin-kick");
@@ -1838,7 +1949,7 @@ namespace SailwindCoop.WorldServer
                     var nameMatches = new List<WorldClientSession>();
                     foreach (var sess in _sessionsByNetId.Values)
                     {
-                        if (string.Equals(sess.PlayerName, arg, StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(sess.PlayerName, targetArg, StringComparison.OrdinalIgnoreCase))
                             nameMatches.Add(sess);
                     }
                     if (nameMatches.Count == 1)
@@ -1849,7 +1960,7 @@ namespace SailwindCoop.WorldServer
                         return "Kicked NetId " + target.NetId + " (\"" + SanitizeForLog(target.PlayerName) + "\")";
                     }
                     if (nameMatches.Count > 1)
-                        return "Multiple players match \"" + SanitizeForLog(arg) + "\"; use kick <netId>.";
+                        return "Multiple players match \"" + SanitizeForLog(targetArg) + "\"; use kick <netId>.";
                     return "Unknown NetId or player name.";
                 }
 
@@ -1883,15 +1994,19 @@ namespace SailwindCoop.WorldServer
                     if (string.IsNullOrWhiteSpace(arg))
                         return "Usage: unban <playerId|pubKeyHex>";
                     string lookup = arg.Trim();
-                    if (!IdentityStore.TryNormalizePersistentIdentifier(lookup, out string norm) &&
-                        !TryResolveTargetIdentifier(lookup, out norm, out string err))
-                        return err;
+                    string err = "";
+                    bool resolved = IdentityStore.TryNormalizePersistentIdentifier(lookup, out string norm) ||
+                                    TryResolveTargetIdentifier(lookup, out norm, out err);
+                    if (!resolved)
+                        norm = lookup;
                     bool memRemoved = Identity.Unban(norm);
                     int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.BlacklistIds, norm);
                     if (cfgRemoved > 0) SaveConfigSafe();
-                    return (memRemoved || cfgRemoved > 0)
-                        ? ("Unbanned identifier " + norm)
-                        : ("Identifier not found in ban list: " + norm);
+                    if (memRemoved || cfgRemoved > 0)
+                        return "Unbanned identifier " + SanitizeForLog(norm, 80);
+                    return resolved
+                        ? ("Identifier not found in ban list: " + norm)
+                        : err;
                 }
 
                 case "bans":
@@ -1915,16 +2030,20 @@ namespace SailwindCoop.WorldServer
 
                 case "deop":
                 {
-                    if (string.IsNullOrWhiteSpace(arg))
+                    string lookup = UnwrapQuotes(arg);
+                    if (string.IsNullOrWhiteSpace(lookup))
                         return "Usage: deop <netId|playerId|pubKeyHex>";
-                    if (!TryResolveTargetIdentifier(arg, out string deopId, out string err))
-                        return err;
+                    bool resolved = TryResolveTargetIdentifier(lookup, out string deopId, out string err);
+                    if (!resolved)
+                        deopId = lookup;
                     bool memRemoved = Identity.RevokeAdmin(deopId);
                     int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.AdminIds, deopId);
                     if (cfgRemoved > 0) SaveConfigSafe();
-                    return (memRemoved || cfgRemoved > 0)
-                        ? ("Revoked admin from " + deopId)
-                        : ("Admin not found: " + deopId);
+                    if (memRemoved || cfgRemoved > 0)
+                        return "Revoked admin from " + SanitizeForLog(deopId, 80);
+                    return resolved
+                        ? ("Admin not found: " + deopId)
+                        : err;
                 }
 
                 case "ops":
@@ -1961,24 +2080,40 @@ namespace SailwindCoop.WorldServer
                     }
                     if (action == "remove")
                     {
-                        if (string.IsNullOrWhiteSpace(target))
+                        string removeTarget = UnwrapQuotes(target);
+                        if (string.IsNullOrWhiteSpace(removeTarget))
                             return "Usage: whitelist remove <netId|playerId|pubKeyHex>";
-                        if (!TryResolveTargetIdentifier(target, out string wlRemoveId, out string err))
-                            return err;
+                        bool resolved = TryResolveTargetIdentifier(removeTarget, out string wlRemoveId, out string err);
+                        if (!resolved)
+                            wlRemoveId = removeTarget;
                         bool memRemoved = Identity.RemoveWhitelist(wlRemoveId);
                         int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.WhitelistIds, wlRemoveId);
                         if (cfgRemoved > 0) SaveConfigSafe();
                         DisconnectNonWhitelistedPeers();
-                        return (memRemoved || cfgRemoved > 0)
-                            ? ("Removed from whitelist: " + wlRemoveId)
-                            : ("Not in whitelist: " + wlRemoveId);
+                        if (memRemoved || cfgRemoved > 0)
+                            return "Removed from whitelist: " + SanitizeForLog(wlRemoveId, 80);
+                        return resolved
+                            ? ("Not in whitelist: " + wlRemoveId)
+                            : err;
                     }
                     return "Usage: whitelist [list|add <netId|playerId>|remove <netId|playerId>]";
                 }
 
                 case "drain":
-                    _draining = true;
-                    return "Draining server; new joins disabled.";
+                    if (string.IsNullOrEmpty(arg) ||
+                        string.Equals(arg, "on", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(arg, "true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _draining = true;
+                        return "Draining server; new joins disabled.";
+                    }
+                    if (string.Equals(arg, "off", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(arg, "false", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _draining = false;
+                        return "Drain cancelled; new joins enabled.";
+                    }
+                    return "Usage: drain [on|off]";
 
                 case "stop":
                     _draining = true;
@@ -1989,13 +2124,36 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        public void PollNetwork()
+        {
+            if (_disposed) return;
+            if (_transport is LiteNetLibWorldTransport liteNet)
+                liteNet.PollEvents();
+        }
+
+        private void AdvanceDiceTables(long nowMs)
+        {
+            long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            List<AdvancedDiceTable> advanced = Dice.AdvanceTables(nowMs, wallNowMs);
+            if (advanced == null) return;
+            for (int i = 0; i < advanced.Count; i++)
+            {
+                AdvancedDiceTable entry = advanced[i];
+                BroadcastDiceTableState(entry.BubbleId, entry.TableId, syncSeatedWallets: entry.Completed, sendBaseline: entry.Removed);
+                if (entry.Removed)
+                    Dice.PurgeIfRemoved(entry.TableId);
+            }
+        }
+
         public void Tick(long nowMs)
         {
             if (_disposed) return;
-            _lastTickLogicMs = nowMs;
+            long clockNow = ClockMs;
+            if (nowMs > clockNow + _logicOffsetMs)
+                _logicOffsetMs = nowMs - clockNow;
+            long logicNowMs = clockNow + _logicOffsetMs;
 
-            if (_transport is LiteNetLibWorldTransport liteNet)
-                liteNet.PollEvents();
+            PollNetwork();
 
             if (!_paused && (!Config.PauseWhenEmpty || PlayingCount > 0))
             {
@@ -2010,23 +2168,24 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            PumpTemplateTransfers(nowMs);
-            CheckLoadingDeadlines(nowMs);
+            PumpTemplateTransfers(logicNowMs);
+            CheckLoadingDeadlines(logicNowMs);
+            AdvanceDiceTables(logicNowMs);
 
-            if (nowMs - _lastClusterTickMs >= 250)
+            if (logicNowMs - _lastClusterTickMs >= 250)
             {
-                _lastClusterTickMs = nowMs;
-                StepClustering(nowMs, forceRun: false);
+                _lastClusterTickMs = logicNowMs;
+                StepClustering(logicNowMs, forceRun: false);
             }
 
-            var timeouts = Handovers.PollTimeouts(nowMs, Config.HandoverTimeoutMs, Database);
+            var timeouts = Handovers.PollTimeouts(logicNowMs, Config.HandoverTimeoutMs, Database);
             DispatchHandoverSnapshots(timeouts);
 
             long cpIntervalMs = Math.Max(5, Config.CheckpointIntervalSeconds) * 1000L;
-            if (_lastCheckpointMs == 0) _lastCheckpointMs = nowMs;
-            if (nowMs - _lastCheckpointMs >= cpIntervalMs)
+            if (_lastCheckpointMs == 0) _lastCheckpointMs = logicNowMs;
+            if (logicNowMs - _lastCheckpointMs >= cpIntervalMs)
             {
-                _lastCheckpointMs = nowMs;
+                _lastCheckpointMs = logicNowMs;
                 WriteAndPruneCheckpoint();
             }
         }
@@ -2172,7 +2331,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            // Emit BubbleAssign for every changed bubble
+            // Pass 1: Emit BubbleAssign for every changed bubble before any compat/sidecar/baseline messages.
             for (int t = 0; t < step.Transitions.Count; t++)
             {
                 BubbleTransition tr = step.Transitions[t];
@@ -2198,11 +2357,39 @@ namespace SailwindCoop.WorldServer
                     else
                         _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, assign);
 
-                    // Emit bubble-scoped compat baselines AFTER BubbleAssign so client OnLeaderChanged/Reset() does not wipe them.
                     if (sess.Stage == PeerJoinStage.Playing &&
                         (!prevBubblesByNetId.TryGetValue(netId, out uint prevBubbleId) || prevBubbleId != tr.BubbleId))
                     {
                         ModCompat?.OnPeerMovedBubble(prevBubbleId, tr.BubbleId);
+                    }
+                }
+            }
+
+            if (ModCompat != null)
+            {
+                var leaderByBubbleId = new Dictionary<uint, uint>(Clusterer.CurrentBubbles.Count);
+                foreach (var kv in Clusterer.CurrentBubbles)
+                    leaderByBubbleId[kv.Key] = kv.Value.LeaderNetId;
+                ModCompat.OnActiveBubblesChanged(
+                    new HashSet<uint>(Clusterer.CurrentBubbles.Keys),
+                    leaderByBubbleId,
+                    _transport,
+                    BuildActiveModCompatPeers(),
+                    prevBubblesByNetId);
+            }
+
+            // Pass 2: Emit bubble-scoped compat baselines, avatars, and dice baselines AFTER BubbleAssign and OnActiveBubblesChanged.
+            for (int t = 0; t < step.Transitions.Count; t++)
+            {
+                BubbleTransition tr = step.Transitions[t];
+                for (int m = 0; m < tr.MemberNetIds.Length; m++)
+                {
+                    uint netId = tr.MemberNetIds[m];
+                    if (!_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess)) continue;
+
+                    if (sess.Stage == PeerJoinStage.Playing &&
+                        (!prevBubblesByNetId.TryGetValue(netId, out uint prevBubbleId) || prevBubbleId != tr.BubbleId))
+                    {
                         ModCompat?.SendBubbleScopedSidecars(_transport, sess.SessionId, sess.ModFeatures, tr.BubbleId);
                     }
 
@@ -2225,8 +2412,6 @@ namespace SailwindCoop.WorldServer
                         SendBubbleDiceBaselineToSession(sess, tr.BubbleId);
                 }
             }
-
-            ModCompat?.OnActiveBubblesChanged(new HashSet<uint>(Clusterer.CurrentBubbles.Keys));
             RefreshPrimaryEconomyAuthority();
             EmitPrewarmNotifications(step);
             return step;
@@ -2246,27 +2431,59 @@ namespace SailwindCoop.WorldServer
                     _bubbleWaveStateByBubbleId.Remove(staleIds[i]);
             }
 
+            if (_prewarmStateByNetId.Count > 0)
+            {
+                var stalePeers = new List<uint>();
+                foreach (uint netId in _prewarmStateByNetId.Keys)
+                {
+                    if (!_sessionsByNetId.TryGetValue(netId, out WorldClientSession s) ||
+                        s.Stage != PeerJoinStage.Playing)
+                    {
+                        stalePeers.Add(netId);
+                    }
+                }
+                for (int i = 0; i < stalePeers.Count; i++)
+                    _prewarmStateByNetId.Remove(stalePeers[i]);
+            }
+
+            var transitionedBubbles = new HashSet<uint>();
+            for (int t = 0; t < step.Transitions.Count; t++)
+                transitionedBubbles.Add(step.Transitions[t].BubbleId);
+
+            long logicNowMs = CurrentLogicMs();
             for (int b = 0; b < step.Bubbles.Count; b++)
             {
                 ActiveBubble bubble = step.Bubbles[b];
                 var activePrewarmSet = new HashSet<ushort>(bubble.PrewarmBoatIndices);
-                _bubbleWaveStateByBubbleId.TryGetValue(bubble.BubbleId, out BubbleWaveState waveState);
 
-                int originStepsX = 0;
-                int originStepsZ = 0;
-                if (_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out WorldClientSession leaderSess) &&
-                    Database.Players.TryGetValue(leaderSess.PlayerId, out PlayerRecord leaderPr))
+                var groupOrder = new List<uint>();
+                var vesselsBySrcBubble = new Dictionary<uint, List<VesselRecord>>();
+                var activeWaveSourceOrder = new List<uint>();
+                for (int i = 0; i < bubble.PrewarmBoatIndices.Count; i++)
                 {
-                    Vector3 leaderPos = (leaderPr.SupportKind == SupportAnchorKind.Vessel &&
-                        Database.Vessels.TryGetValue(leaderPr.SupportVesselId, out VesselRecord lv))
-                        ? lv.RealPos
-                        : leaderPr.SupportPos;
-                    if (IsFinite(leaderPos))
+                    ushort boatIdx = bubble.PrewarmBoatIndices[i];
+                    if (!Database.TryGetVesselByBoatIndex(boatIdx, out VesselRecord vr))
+                        continue;
+
+                    uint srcBubbleId = (vr.AssignedBubbleId != 0u &&
+                        vr.AssignedBubbleId != bubble.BubbleId &&
+                        Clusterer.CurrentBubbles.TryGetValue(vr.AssignedBubbleId, out ActiveBubble srcB) &&
+                        srcB.LeaderNetId != 0u)
+                        ? vr.AssignedBubbleId
+                        : 0u;
+
+                    if (!vesselsBySrcBubble.TryGetValue(srcBubbleId, out List<VesselRecord> list))
                     {
-                        originStepsX = (int)Math.Round(leaderPos.x / 1000.0);
-                        originStepsZ = (int)Math.Round(leaderPos.z / 1000.0);
+                        list = new List<VesselRecord>();
+                        vesselsBySrcBubble[srcBubbleId] = list;
+                        groupOrder.Add(srcBubbleId);
+                        if (srcBubbleId != 0u)
+                            activeWaveSourceOrder.Add(srcBubbleId);
                     }
+                    list.Add(vr);
                 }
+
+                bool bubbleHadTransition = transitionedBubbles.Contains(bubble.BubbleId);
 
                 for (int m = 0; m < bubble.MemberNetIds.Count; m++)
                 {
@@ -2275,51 +2492,137 @@ namespace SailwindCoop.WorldServer
                         sess.Stage != PeerJoinStage.Playing)
                         continue;
 
-                    if (activePrewarmSet.Count == 0)
+                    if (!_prewarmStateByNetId.TryGetValue(memberNetId, out PeerPrewarmState state))
                     {
-                        _lastSentPrewarmByNetId.Remove(memberNetId);
-                        continue;
+                        state = new PeerPrewarmState();
+                        _prewarmStateByNetId[memberNetId] = state;
                     }
 
-                    if (!_lastSentPrewarmByNetId.TryGetValue(memberNetId, out HashSet<ushort> prevSet))
+                    bool isLeader = bubble.LeaderNetId == memberNetId;
+                    bool becameLeader = isLeader && !state.WasLeader;
+
+                    uint currentWaveSrcBubbleId = 0u;
+                    uint currentWaveLeaderNetId = 0u;
+                    if (activeWaveSourceOrder.Count > 0)
                     {
-                        prevSet = new HashSet<ushort>();
-                        _lastSentPrewarmByNetId[memberNetId] = prevSet;
+                        currentWaveSrcBubbleId = (state.WaveSourceBubbleId != 0u &&
+                            vesselsBySrcBubble.ContainsKey(state.WaveSourceBubbleId))
+                            ? state.WaveSourceBubbleId
+                            : activeWaveSourceOrder[0];
+                        if (Clusterer.CurrentBubbles.TryGetValue(currentWaveSrcBubbleId, out ActiveBubble waveSrcBubble))
+                            currentWaveLeaderNetId = waveSrcBubble.LeaderNetId;
                     }
 
-                    var newEntries = new List<VesselManifestDto>();
-                    for (int i = 0; i < bubble.PrewarmBoatIndices.Count; i++)
-                    {
-                        ushort boatIdx = bubble.PrewarmBoatIndices[i];
-                        if (!prevSet.Contains(boatIdx) && Database.TryGetVesselByBoatIndex(boatIdx, out VesselRecord vr))
-                            newEntries.Add(BuildVesselManifest(vr));
-                    }
-
-                    prevSet.Clear();
-                    for (int i = 0; i < bubble.PrewarmBoatIndices.Count; i++)
-                        prevSet.Add(bubble.PrewarmBoatIndices[i]);
-
-                    if (newEntries.Count > 0)
+                    bool hadActiveWave = state.WaveTargetLeaderNetId != 0u;
+                    if (hadActiveWave && currentWaveLeaderNetId == 0u)
                     {
                         _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new BubblePrewarmMsg
                         {
-                            TargetLeaderNetId = bubble.LeaderNetId,
+                            TargetLeaderNetId = 0u,
+                            LeaderOriginStepsX = 0,
+                            LeaderOriginStepsZ = 0,
+                            IncomingVessels = Array.Empty<VesselManifestDto>(),
+                            Cycle = new WaveCycleDto { ServerTick = logicNowMs, CurrentTime = -1f },
+                            PhasesWindAndInertia = Array.Empty<float>(),
+                        });
+                        state.WaveSourceBubbleId = 0u;
+                        state.WaveTargetLeaderNetId = 0u;
+                    }
+
+                    bool reemitActiveWave = currentWaveSrcBubbleId != 0u &&
+                        currentWaveLeaderNetId != 0u &&
+                        (currentWaveLeaderNetId != state.WaveTargetLeaderNetId ||
+                         currentWaveSrcBubbleId != state.WaveSourceBubbleId ||
+                         (isLeader && (becameLeader || bubbleHadTransition)));
+
+                    for (int g = 0; g < groupOrder.Count; g++)
+                    {
+                        uint srcBubbleId = groupOrder[g];
+                        List<VesselRecord> groupVessels = vesselsBySrcBubble[srcBubbleId];
+                        bool reemitGroup = srcBubbleId != 0u && srcBubbleId == currentWaveSrcBubbleId && reemitActiveWave;
+
+                        var manifests = new List<VesselManifestDto>(groupVessels.Count);
+                        for (int v = 0; v < groupVessels.Count; v++)
+                        {
+                            VesselRecord vr = groupVessels[v];
+                            if (!state.SentBoats.Contains(vr.BoatIndex))
+                                manifests.Add(BuildVesselManifest(vr));
+                        }
+                        if (manifests.Count == 0 && reemitGroup)
+                        {
+                            for (int v = 0; v < groupVessels.Count; v++)
+                                manifests.Add(BuildVesselManifest(groupVessels[v]));
+                        }
+                        if (manifests.Count == 0)
+                            continue;
+
+                        uint targetLeaderNetId = 0u;
+                        int originStepsX = 0;
+                        int originStepsZ = 0;
+                        BubbleWaveState srcWaveState = null;
+
+                        if (srcBubbleId != 0u &&
+                            Clusterer.CurrentBubbles.TryGetValue(srcBubbleId, out ActiveBubble srcBubble))
+                        {
+                            targetLeaderNetId = srcBubble.LeaderNetId;
+                            if (_sessionsByNetId.TryGetValue(srcBubble.LeaderNetId, out WorldClientSession leaderSess) &&
+                                Database.Players.TryGetValue(leaderSess.PlayerId, out PlayerRecord leaderPr))
+                            {
+                                Vector3 leaderPos = (leaderPr.SupportKind == SupportAnchorKind.Vessel &&
+                                    Database.Vessels.TryGetValue(leaderPr.SupportVesselId, out VesselRecord lv))
+                                    ? lv.RealPos
+                                    : leaderPr.SupportPos;
+                                if (IsFinite(leaderPos))
+                                {
+                                    // FloatingOriginManager.outCurrentOffset ≈ -realPos
+                                    originStepsX = -(int)Math.Round(leaderPos.x / 1000.0);
+                                    originStepsZ = -(int)Math.Round(leaderPos.z / 1000.0);
+                                }
+                            }
+                            _bubbleWaveStateByBubbleId.TryGetValue(srcBubbleId, out srcWaveState);
+                        }
+
+                        bool hasValidWaveCycle = srcWaveState != null &&
+                            srcWaveState.HasCycle &&
+                            IsFinite(srcWaveState.Cycle.CurrentTime) &&
+                            srcWaveState.Cycle.CurrentTime > 0f;
+
+                        _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new BubblePrewarmMsg
+                        {
+                            TargetLeaderNetId = targetLeaderNetId,
                             LeaderOriginStepsX = originStepsX,
                             LeaderOriginStepsZ = originStepsZ,
-                            IncomingVessels = newEntries.ToArray(),
-                            Cycle = waveState != null ? new WaveCycleDto
-                            {
-                                ServerTick = waveState.Cycle.ServerTick,
-                                CurrentTime = waveState.Cycle.CurrentTime,
-                                DistanceToLand = waveState.Cycle.DistanceToLand,
-                                WindWeight = waveState.Cycle.WindWeight,
-                                WindDir = waveState.Cycle.WindDir,
-                            } : new WaveCycleDto { ServerTick = Database.ServerTick },
-                            PhasesWindAndInertia = waveState != null && waveState.Phases.Length > 0
-                                ? (float[])waveState.Phases.Clone()
+                            IncomingVessels = manifests.ToArray(),
+                            Cycle = hasValidWaveCycle
+                                ? new WaveCycleDto
+                                {
+                                    ServerTick = srcWaveState.Cycle.ServerTick > 0L ? srcWaveState.Cycle.ServerTick : logicNowMs,
+                                    CurrentTime = srcWaveState.Cycle.CurrentTime,
+                                    DistanceToLand = srcWaveState.Cycle.DistanceToLand,
+                                    WindWeight = srcWaveState.Cycle.WindWeight,
+                                    WindDir = srcWaveState.Cycle.WindDir,
+                                }
+                                : new WaveCycleDto
+                                {
+                                    ServerTick = logicNowMs,
+                                    CurrentTime = -1f,
+                                },
+                            PhasesWindAndInertia = targetLeaderNetId != 0u && srcWaveState != null && srcWaveState.Phases.Length > 0
+                                ? (float[])srcWaveState.Phases.Clone()
                                 : Array.Empty<float>(),
                         });
+
+                        if (srcBubbleId != 0u && targetLeaderNetId != 0u)
+                        {
+                            state.WaveSourceBubbleId = srcBubbleId;
+                            state.WaveTargetLeaderNetId = targetLeaderNetId;
+                        }
                     }
+
+                    state.SentBoats.Clear();
+                    foreach (ushort boatIdx in activePrewarmSet)
+                        state.SentBoats.Add(boatIdx);
+                    state.WasLeader = isLeader;
                 }
             }
         }
@@ -2341,10 +2644,12 @@ namespace SailwindCoop.WorldServer
                         state = new BubbleWaveState();
                         _bubbleWaveStateByBubbleId[bubbleId] = state;
                     }
+                    bool validTime = env.CrestOceanTime > 0f;
+                    state.HasCycle = validTime;
                     state.Cycle = new WaveCycleDto
                     {
-                        ServerTick = env.Tick,
-                        CurrentTime = env.CrestOceanTime,
+                        ServerTick = env.Tick > 0L ? env.Tick : CurrentLogicMs(),
+                        CurrentTime = validTime ? env.CrestOceanTime : -1f,
                         DistanceToLand = env.CrestDistanceToLand,
                         WindWeight = env.CrestWindWavesWeight,
                         WindDir = env.Wind,
@@ -2723,6 +3028,8 @@ namespace SailwindCoop.WorldServer
 
         public void DrainAndSave()
         {
+            if (_shutdownSaved) return;
+            _shutdownSaved = true;
             _draining = true;
             long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var ids = new List<uint>(_sessionsById.Keys);
@@ -2858,7 +3165,7 @@ namespace SailwindCoop.WorldServer
                 if (!string.IsNullOrEmpty(pidHex)) seenKnownIds.Add(pidHex);
                 pubKeyByPlayerId.TryGetValue(pidHex, out string pubHex);
                 bool isAdmin = Identity.IsAdmin(pr.PlayerId, pubHex) || adminSet.Contains(pidHex);
-                bool isWhitelisted = Identity.IsWhitelisted(pr.PlayerId, pubHex) || whitelistSet.Contains(pidHex);
+                bool isWhitelisted = Identity.IsExplicitlyWhitelisted(pr.PlayerId, pubHex) || whitelistSet.Contains(pidHex);
                 bool isBanned = Identity.IsBanned(pr.PlayerId, pubHex) || blacklistSet.Contains(pidHex);
                 if (!string.IsNullOrEmpty(pubHex))
                 {
@@ -2883,9 +3190,22 @@ namespace SailwindCoop.WorldServer
             }
 
             var extraIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (string id in adminSet) if (!seenKnownIds.Contains(id)) extraIds.Add(id);
-            foreach (string id in whitelistSet) if (!seenKnownIds.Contains(id)) extraIds.Add(id);
-            foreach (string id in blacklistSet) if (!seenKnownIds.Contains(id)) extraIds.Add(id);
+            void CollectExtraIds(HashSet<string> sourceSet)
+            {
+                foreach (string id in sourceSet)
+                {
+                    if (seenKnownIds.Contains(id)) continue;
+                    if (id.Length == 64 && IdentityStore.TryDerivePlayerIdFromHexKey(id, out Guid derivedId) &&
+                        seenKnownIds.Contains(derivedId.ToString("N")))
+                    {
+                        continue;
+                    }
+                    extraIds.Add(id);
+                }
+            }
+            CollectExtraIds(adminSet);
+            CollectExtraIds(whitelistSet);
+            CollectExtraIds(blacklistSet);
             foreach (string id in extraIds)
             {
                 knownList.Add(new Dictionary<string, object>(StringComparer.Ordinal)
@@ -2994,6 +3314,7 @@ namespace SailwindCoop.WorldServer
             if (_disposed) return;
             _disposed = true;
             _draining = true;
+            _shutdownSaved = true;
             DetachTransportEvents();
             Wal?.Dispose();
             Checkpoints?.Dispose();
@@ -3004,7 +3325,7 @@ namespace SailwindCoop.WorldServer
         {
             if (_disposed) return;
             _disposed = true;
-            if (!_draining)
+            if (!_shutdownSaved)
             {
                 try { DrainAndSave(); } catch { }
             }

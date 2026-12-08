@@ -425,20 +425,27 @@ namespace SailwindCoop.Runtime
                 CrewMusic.ClearRemoteActor(netId);
                 ThrowingHooksCompat.ClearRemoteActor(netId);
                 CustomPaintingsCompat.ClearRemoteActor(netId);
+                LeopardCompat.ClearRemoteActor(netId);
                 Charts?.RemoveActor(netId);
             };
             Dedicated.Bubbles.OnLeaderChanged = isLeader =>
             {
                 Items?.OnBubbleAuthorityChanged(isLeader);
+                WindTotem?.OnBubbleAuthorityChanged(isLeader);
                 ThrowingHooksCompat.OnAuthorityChanged();
                 ClimateCompat.OnAuthorityChanged();
                 SailDamageCompat.OnAuthorityChanged();
                 RandomEncountersCompat.OnAuthorityChanged();
                 SeaLifeCompat.OnAuthorityChanged();
                 RadioCompat.OnAuthorityChanged();
+                FurstMateCompat.OnAuthorityChanged();
+                ClotheslineCompat.OnAuthorityChanged();
+                LeopardCompat.OnAuthorityChanged();
+                VirtualCrewCompat.OnAuthorityChanged();
             };
             Dedicated.Bubbles.OnLeaderNetIdChanged = _ =>
             {
+                OriginCatchUp.ForgetHostOffset();
                 if (!Authority.IsBubbleLeader)
                 {
                     Storms?.ResetClientResync();
@@ -760,8 +767,8 @@ namespace SailwindCoop.Runtime
             steps.Add(new SyncStep("Controls.Tick", () => Controls.Tick(SendDt)));
             steps.Add(new SyncStep("Controls.ApplyClient", () => Controls.ApplyClient(_dt)));
             // Held items, anchors, lines and orbs read the carrier's correction for this frame.
-            steps.Add(new SyncStep("Charts.TickCursors", () => Charts.TickCursors(Time.unscaledDeltaTime)));
             steps.Add(new SyncStep("Players.ApplyRemotes", () => Players.ApplyRemotes()));
+            steps.Add(new SyncStep("Charts.TickCursors", () => Charts.TickCursors(Time.unscaledDeltaTime)));
             steps.Add(new SyncStep("Voice.Tick", () => Voice.Tick(AllowVoiceKeybinds())));
             steps.Add(new SyncStep("Anchor.Tick", () => Anchor.Tick(SendDt)));
             steps.Add(new SyncStep("Anchor.ApplyRemote", () => Anchor.ApplyRemote()));
@@ -983,16 +990,34 @@ namespace SailwindCoop.Runtime
                 }
             }
 
-            bool linkActive = Net.State == LinkState.Connected &&
-                              (Net.Role == Role.Client ? ClientJoined : Net.ReadyPeerCount > 0);
+            bool dedicatedLinkActive = SessionGateway.IsDedicatedPlaying && Dedicated != null && Dedicated.IsConnected;
+            bool linkActive = dedicatedLinkActive || (Net.State == LinkState.Connected &&
+                              (Net.Role == Role.Client ? ClientJoined : Net.ReadyPeerCount > 0));
             bool loadingOrPaused = GameState.currentlyLoading ||
                                    SaveTransfer.Receiving ||
                                    SaveTransfer.Sending ||
                                    HostPause?.Frozen == true ||
                                    Pause?.Active == true;
-            float silenceMs = Net.WorstSilenceMs(out _linkPeerLabel);
-            Net.SampleTrafficStats(out long sentPkts, out long lostPkts, out int peerSetKey);
-            _linkHealth.Advance(Time.realtimeSinceStartup, linkActive, Net.WorstRttMs, silenceMs,
+            double rttMs;
+            float silenceMs;
+            long sentPkts;
+            long lostPkts;
+            int peerSetKey;
+            if (dedicatedLinkActive)
+            {
+                rttMs = Net.Clock.HasSample ? Net.Clock.RttMs : -1.0;
+                silenceMs = Dedicated.SilenceMs;
+                Dedicated.SampleTrafficStats(out sentPkts, out lostPkts);
+                peerSetKey = 1;
+                _linkPeerLabel = "server";
+            }
+            else
+            {
+                rttMs = Net.WorstRttMs;
+                silenceMs = Net.WorstSilenceMs(out _linkPeerLabel);
+                Net.SampleTrafficStats(out sentPkts, out lostPkts, out peerSetKey);
+            }
+            _linkHealth.Advance(Time.realtimeSinceStartup, linkActive, rttMs, silenceMs,
                 sentPkts, lostPkts, loadingOrPaused, _linkPeerLabel, peerSetKey);
             if (_linkHealth.TryTakeToast(out string linkToast) && Plugin.Cfg.ConnectionIndicator.Value)
                 _notifications?.Add(linkToast, 4f);

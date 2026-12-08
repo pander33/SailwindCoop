@@ -97,11 +97,12 @@ namespace SailwindCoop.Sync
         {
             if (!SessionGateway.IsBubbleLeader(_net)) return;
             Scan();
+            foreach (var pair in _targets)
+                SessionGateway.Send(_net, new HouseDoorMsg { Door = pair.Key, Open = pair.Value }, DeliveryMethod.ReliableOrdered);
             foreach (var pair in _doors)
             {
-                if (pair.Value == null) continue;
-                bool open = _targets.TryGetValue(pair.Key, out bool target) ? target : pair.Value.IsOpen();
-                if (open) SessionGateway.Send(_net, new HouseDoorMsg { Door = pair.Key, Open = true }, DeliveryMethod.ReliableOrdered);
+                if (pair.Value == null || _targets.ContainsKey(pair.Key)) continue;
+                SessionGateway.Send(_net, new HouseDoorMsg { Door = pair.Key, Open = pair.Value.IsOpen() }, DeliveryMethod.ReliableOrdered);
             }
         }
 

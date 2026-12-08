@@ -238,6 +238,27 @@ namespace SailwindCoop.Sync
             }
         }
 
+        public static void OnAuthorityChanged()
+        {
+            if (_remoteOarsShown)
+            {
+                var boat = _fBoat?.GetValue(null) as GameObject;
+                var oar = boat != null && _oarType != null ? boat.GetComponentInChildren(_oarType, true) : null;
+                if (oar != null)
+                {
+                    try { _mOarSetOars?.Invoke(oar, new object[] { false }); } catch { }
+                }
+            }
+            _applying = false;
+            _lastFireAllFrame = -1;
+            _lastLocalOarMask = 0;
+            _remoteOarMask = 0;
+            _remoteOarsShown = false;
+            _hostLocalOarMask = 0;
+            _hostRemoteOars.Clear();
+            _hostCombinedOarMask = 0;
+        }
+
         public static void Reset()
         {
             _applying = false;

@@ -9,15 +9,30 @@ namespace SailwindCoop.Sync
     {
         private static readonly FieldInfo InMotion = typeof(GPButtonTrapdoor).GetField("inMotion",
             BindingFlags.Instance | BindingFlags.NonPublic);
-        private const float TravelDegrees = 85f, DegreesPerSecond = 125f;
-        private const float ReplySeconds = 1.5f, ReturnSeconds = 0.15f;
+        private static readonly FieldInfo OpenAngleField = FindField(typeof(GPButtonTrapdoor), typeof(float),
+            "openAngle", "rotationAngle", "angle", "travelAngle", "openDegrees");
+        private static readonly FieldInfo OpenAxisField = FindField(typeof(GPButtonTrapdoor), typeof(Vector3),
+            "openAxis", "rotationAxis", "axis");
+        private const float DefaultTravelDegrees = 85f, DegreesPerSecond = 125f;
+        private const float ReplySeconds = 1.5f, ReturnSeconds = 0.12f;
+
+        private static FieldInfo FindField(System.Type type, System.Type fieldType, params string[] names)
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            for (int i = 0; i < names.Length; i++)
+            {
+                var field = type.GetField(names[i], flags);
+                if (field != null && field.FieldType == fieldType) return field;
+            }
+            return null;
+        }
 
         private sealed class View
         {
             public Transform Transform, Parent;
             public Vector3 StartPosition, EndPosition, SavedPosition, ReturnPosition;
             public Quaternion StartRotation, EndRotation, SavedRotation, ReturnRotation;
-            public float Started, ReplyDeadline, ReturnStarted = -1f;
+            public float Started, ReplyDeadline, ReturnStarted = -1f, TravelDegrees;
             public bool Target, Confirmed, Drawn;
         }
 
@@ -33,15 +48,25 @@ namespace SailwindCoop.Sync
             var tr = hatch.transform;
             bool target = !hatch.IsOpen();
             float direction = target ? 1f : -1f;
+            float travelDegrees = DefaultTravelDegrees;
+            if (OpenAngleField != null && OpenAngleField.GetValue(hatch) is float rawAngle &&
+                !float.IsNaN(rawAngle) && !float.IsInfinity(rawAngle) && Mathf.Abs(rawAngle) > 1e-3f)
+                travelDegrees = rawAngle;
+            Vector3 openAxis = Vector3.up;
+            if (OpenAxisField != null && OpenAxisField.GetValue(hatch) is Vector3 rawAxis &&
+                !float.IsNaN(rawAxis.x) && !float.IsNaN(rawAxis.y) && !float.IsNaN(rawAxis.z) &&
+                rawAxis.sqrMagnitude > 1e-6f)
+                openAxis = rawAxis.normalized;
             var view = new View
             {
                 Transform = tr, Parent = tr.parent, Target = target,
                 StartPosition = tr.localPosition, EndPosition = tr.localPosition,
                 StartRotation = tr.localRotation, EndRotation = tr.localRotation,
-                Started = Time.time, ReplyDeadline = Time.unscaledTime + ReplySeconds
+                Started = Time.unscaledTime, ReplyDeadline = Time.unscaledTime + ReplySeconds,
+                TravelDegrees = hatch.slideDistance == 0f ? Mathf.Abs(travelDegrees) : DefaultTravelDegrees
             };
             if (hatch.slideDistance == 0f)
-                view.EndRotation *= Quaternion.AngleAxis(-direction * TravelDegrees, Vector3.up);
+                view.EndRotation *= Quaternion.AngleAxis(-direction * travelDegrees, openAxis);
             else
             {
                 Vector3 travel = tr.up * (hatch.slideDistance * direction);
@@ -73,11 +98,12 @@ namespace SailwindCoop.Sync
             {
                 var hatch = entry.Key;
                 var view = entry.Value;
-                if (hatch == null || view.Transform.parent != view.Parent ||
-                    (view.ReturnStarted >= 0f && Time.unscaledTime - view.ReturnStarted >= ReturnSeconds) ||
-                    (view.Confirmed && hatch.IsOpen() == view.Target && !(bool)InMotion.GetValue(hatch)))
+                if (hatch == null || view.Transform == null || view.Transform.parent != view.Parent ||
+                    (view.ReturnStarted >= 0f && Time.unscaledTime - view.ReturnStarted >= ReturnSeconds))
                     _done.Add(hatch);
-                else if (!view.Confirmed && Time.unscaledTime >= view.ReplyDeadline)
+                else if (view.ReturnStarted < 0f &&
+                    ((!view.Confirmed && Time.unscaledTime >= view.ReplyDeadline) ||
+                     (view.Confirmed && hatch.IsOpen() == view.Target && (InMotion == null || !(bool)InMotion.GetValue(hatch)))))
                     BeginReturn(view);
             }
             foreach (var hatch in _done) _views.Remove(hatch);
@@ -86,7 +112,8 @@ namespace SailwindCoop.Sync
 
         private static void PredictedPose(View view, out Vector3 position, out Quaternion rotation)
         {
-            float progress = Mathf.Clamp01((Time.time - view.Started) * DegreesPerSecond / TravelDegrees);
+            float travel = view.TravelDegrees > 0f ? view.TravelDegrees : DefaultTravelDegrees;
+            float progress = Mathf.Clamp01((Time.unscaledTime - view.Started) * DegreesPerSecond / travel);
             position = Vector3.Lerp(view.StartPosition, view.EndPosition, progress);
             rotation = Quaternion.Slerp(view.StartRotation, view.EndRotation, progress);
         }

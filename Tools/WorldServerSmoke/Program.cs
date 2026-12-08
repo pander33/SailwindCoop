@@ -72,6 +72,7 @@ internal static class Program
             Test("Adjacent server.config.json 1-click world creation, JSON tolerances, WorldId generation, and ban persistence", () => TestAdjacentConfigAndOneClickWorldCreation(tempRoot));
             Test("Cycle 2 audit hardening: ImportOwner privilege gate, ephemeral CLI config isolation, orphan WAL guard, UDP Drain DisconnectMsg, and house/cargo bootstrap", () => TestCycle2AuditHardening(tempRoot));
             Test("Panel readiness (.NET 10): checkpoint/WAL pruning, panel-snapshot telemetry, --inspect-save-json, and server.status.json", () => TestPanelTelemetryAndPruning(tempRoot));
+            Test("Smoothness & visual sync fixes: BubbleControlEnvelope sender exclusion, ServerDiceEngine roll/clock fields, and PollNetwork", () => TestSmoothnessRelayDiceAndNetworkPoll(tempRoot));
         }
         finally
         {
@@ -1331,10 +1332,13 @@ internal static class Program
                 // Oversized Unreliable relay (> MTU) from client and direct from LiteNetLibWorldTransport must auto-upgrade cleanly
                 TestUdpClient leader = c1.AssignedNetId == c1.LeaderNetId ? c1 : c2;
                 TestUdpClient member = ReferenceEquals(leader, c1) ? c2 : c1;
+                float[] bigPhases = new float[1024];
+                for (int i = 0; i < bigPhases.Length; i++) bigPhases[i] = i * 0.5f;
+                leader.Send(new WavePhasesMsg { Sets = new[] { bigPhases } }, DeliveryMethod.Unreliable);
+                PumpUntil(() => member.ReceivedTypes.Contains(MsgType.WavePhases), 5000, host, c1, c2, c2);
+
                 byte[] bigPayload = new byte[4096];
                 for (int i = 0; i < bigPayload.Length; i++) bigPayload[i] = (byte)(i & 0x7F);
-                leader.Send(new BubbleControlEnvelopeMsg { SubType = 9, Payload = bigPayload }, DeliveryMethod.Unreliable);
-                PumpUntil(() => member.ReceivedTypes.Contains(MsgType.BubbleControlEnvelope), 5000, host, c1, c2, c2);
 
                 member.ReceivedTypes.Clear();
                 uint srvSess = 0u;
@@ -1546,8 +1550,9 @@ internal static class Program
             lp.SupportBoatIndex = homeVessel.BoatIndex;
             lp.SupportPos = Vector3.zero;
 
-            // Remote vessel starts out of range so initial join Prewarm isn't emitted before EnvState/WavePhases arrive
+            // Remote vessels start out of range so initial join Prewarm isn't emitted before EnvState/WavePhases arrive
             VesselRecord approachVessel = host.Database.AddStarterVessel(202, new Vector3(8000f, 0f, -2000f));
+            VesselRecord remoteActiveVessel = host.Database.AddStarterVessel(203, new Vector3(8000f, 0f, -2000f));
 
             uint deckItemId = host.Database.AllocateItemId();
             host.Database.Items[deckItemId] = new ItemRecord
@@ -1668,10 +1673,85 @@ internal static class Program
             Assert(host.Database.Items[deckItemId].ItemRevision == 3u && Math.Abs(host.Database.Items[deckItemId].LocalPos.z - 7f) < 0.01f,
                 "Explicit valid VesselId must also update VesselDeck item");
 
-            // Send EnvStateMsg + WavePhasesMsg as bubble leader, then move approachVessel into Prewarm ring (1600m away)
+            // Send EnvStateMsg + WavePhasesMsg as bubble leader 20u (distinct values), then move uncrewed approachVessel into Prewarm ring (1600m away)
             SendMsg(20u, new EnvStateMsg
             {
                 Tick = 42L,
+                Wind = new Vector3(1f, 0f, 2f),
+                WindRot = Quaternion.identity,
+                WavesRot = Quaternion.identity,
+                GlobalTime = 10f,
+                LocalTime = 10f,
+                Timescale = 1f,
+                HasCrest = true,
+                CrestOceanTime = 55.0f,
+                CrestCurrentMult = 0.4f,
+                CrestWavesUp = 1,
+                CrestTargetInertiaAngle = 15f,
+                CrestWindWavesWeight = 0.5f,
+                HostTimeScale = 1f,
+                CrestDistanceToLand = 250f,
+            });
+            SendMsg(20u, new WavePhasesMsg
+            {
+                Sets = new[] { new[] { 9.0f } },
+            });
+
+            cap.Sent.Clear();
+            approachVessel.RealPos = new Vector3(2600f, 0f, -2000f);
+            host.Tick(20000L);
+
+            var prewarmUncrewed = cap.Sent.LastOrDefault(p => p.SessionId == 20u && p.Msg is BubblePrewarmMsg).Msg as BubblePrewarmMsg;
+            Assert(prewarmUncrewed != null && prewarmUncrewed.IncomingVessels.Length == 1 && prewarmUncrewed.IncomingVessels[0].BoatIndex == approachVessel.BoatIndex,
+                "Expected BubblePrewarmMsg for approaching uncrewed vessel");
+            Assert(prewarmUncrewed.TargetLeaderNetId == 0u &&
+                   prewarmUncrewed.Cycle.CurrentTime < 0f &&
+                   prewarmUncrewed.PhasesWindAndInertia.Length == 0,
+                "Uncrewed approaching vessel (AssignedBubbleId == 0) must emit TargetLeaderNetId=0, CurrentTime < 0, and empty Phases");
+
+            // Connect & authenticate peer 21u seated aboard remoteActiveVessel (separate Bubble 2)
+            ClientIdentity remoteLeaderId = IdentityCrypto.GenerateIdentity();
+            PlayerRecord rp = host.Database.GetOrCreatePlayer(remoteLeaderId.PlayerId, "RemoteSkipper", "");
+            rp.SupportKind = SupportAnchorKind.Vessel;
+            rp.SupportVesselId = remoteActiveVessel.VesselId;
+            rp.SupportBoatIndex = remoteActiveVessel.BoatIndex;
+            rp.SupportPos = Vector3.zero;
+
+            host.OnPeerConnected(21u, "203.0.113.22:5000");
+            SendMsg(21u, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 0,
+                WorldId = bubbleCfg.WorldId,
+                PlayerName = "RemoteSkipper",
+                IdentityPubKey = remoteLeaderId.PublicKey,
+            });
+            var ack21_0 = cap.Sent.Last(p => p.SessionId == 21u && p.Msg is HelloExtAckMsg a && a.Mode == 0).Msg as HelloExtAckMsg;
+            byte[] h21 = IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, bubbleCfg.WorldId, remoteLeaderId.PublicKey, ack21_0.ChallengeOrAck);
+            SendMsg(21u, new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version,
+                RequestedMode = 1,
+                WorldId = bubbleCfg.WorldId,
+                PlayerName = "RemoteSkipper",
+                IdentityPubKey = remoteLeaderId.PublicKey,
+                AuthSignature = IdentityCrypto.Sign(remoteLeaderId.PrivateKey, h21),
+                CachedTemplateSha256 = host.Checkpoints.TemplateSha256,
+            });
+            var ack21_1 = cap.Sent.Last(p => p.SessionId == 21u && p.Msg is HelloExtAckMsg a && a.Mode != 0).Msg as HelloExtAckMsg;
+            Assert(ack21_1 != null && ack21_1.AssignedNetId != 0u, "RemoteSkipper should receive AssignedNetId");
+            uint peer21NetId = ack21_1.AssignedNetId;
+            SendMsg(21u, new TemplateRequestMsg { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+            SendMsg(21u, new ClientBootstrapReadyMsg { SessionId = 21u, AppliedBaselineTick = 0, SceneLoadOk = true });
+            var barrier21 = cap.Sent.Last(p => p.SessionId == 21u && p.Msg is CatchUpBarrierMsg).Msg as CatchUpBarrierMsg;
+            Assert(barrier21 != null, "Expected CatchUpBarrier for peer 21u");
+            SendMsg(21u, new CatchUpAckMsg { SubscriptionId = barrier21.SubscriptionId, LastSeq = barrier21.Seq });
+            Assert(host.PlayingCount == 2 && host.Clusterer.CurrentBubbles.Count == 2,
+                "Expected 2 Playing peers in 2 separate bubbles");
+
+            SendMsg(21u, new EnvStateMsg
+            {
+                Tick = 84L,
                 Wind = new Vector3(1f, 0f, 2f),
                 WindRot = Quaternion.identity,
                 WavesRot = Quaternion.identity,
@@ -1687,29 +1767,39 @@ internal static class Program
                 HostTimeScale = 1f,
                 CrestDistanceToLand = 420f,
             });
-            SendMsg(20u, new WavePhasesMsg
+            SendMsg(21u, new WavePhasesMsg
             {
                 Sets = new[] { new[] { 0.25f, 0.5f }, new[] { 1.25f } },
             });
 
             cap.Sent.Clear();
-            approachVessel.RealPos = new Vector3(2600f, 0f, -2000f);
-            host.Tick(20000L);
+            remoteActiveVessel.RealPos = new Vector3(2600f, 0f, -2000f);
+            SendMsg(21u, new PlayerStateMsg
+            {
+                Frame = CoordFrame.Boat,
+                BoatIndex = remoteActiveVessel.BoatIndex,
+                Pos = Vector3.zero,
+                Rot = Quaternion.identity,
+                Vel = Vector3.zero,
+            });
+            host.Tick(21000L);
 
             var prewarm = cap.Sent.LastOrDefault(p => p.SessionId == 20u && p.Msg is BubblePrewarmMsg).Msg as BubblePrewarmMsg;
-            Assert(prewarm != null && prewarm.IncomingVessels.Length == 1 && prewarm.IncomingVessels[0].BoatIndex == approachVessel.BoatIndex,
-                "Expected BubblePrewarmMsg for approaching vessel");
+            Assert(prewarm != null && prewarm.IncomingVessels.Length == 1 && prewarm.IncomingVessels[0].BoatIndex == remoteActiveVessel.BoatIndex,
+                "Expected BubblePrewarmMsg for approaching remoteActiveVessel");
+            Assert(prewarm.TargetLeaderNetId == peer21NetId,
+                "Expected BubblePrewarmMsg.TargetLeaderNetId == peer21NetId, got " + prewarm.TargetLeaderNetId);
             Assert(prewarm.PhasesWindAndInertia.Length == 3 &&
                    Math.Abs(prewarm.PhasesWindAndInertia[0] - 0.25f) < 0.001f &&
                    Math.Abs(prewarm.PhasesWindAndInertia[1] - 0.5f) < 0.001f &&
                    Math.Abs(prewarm.PhasesWindAndInertia[2] - 1.25f) < 0.001f,
-                "Expected BubblePrewarmMsg to attach flattened leader WavePhases");
+                "Expected BubblePrewarmMsg to attach Bubble 2 leader WavePhases");
             Assert(Math.Abs(prewarm.Cycle.CurrentTime - 123.5f) < 0.01f &&
                    Math.Abs(prewarm.Cycle.WindWeight - 0.75f) < 0.01f &&
                    Math.Abs(prewarm.Cycle.DistanceToLand - 420f) < 0.01f,
-                "Expected BubblePrewarmMsg.Cycle to attach cached leader Crest wave cycle");
-            Assert(prewarm.LeaderOriginStepsX == 1 && prewarm.LeaderOriginStepsZ == -2,
-                "Expected LeaderOriginStepsX=1, LeaderOriginStepsZ=-2, got " + prewarm.LeaderOriginStepsX + "," + prewarm.LeaderOriginStepsZ);
+                "Expected BubblePrewarmMsg.Cycle to attach Bubble 2 leader Crest wave cycle");
+            Assert(prewarm.LeaderOriginStepsX == -3 && prewarm.LeaderOriginStepsZ == 2,
+                "Expected LeaderOriginStepsX=-3, LeaderOriginStepsZ=2, got " + prewarm.LeaderOriginStepsX + "," + prewarm.LeaderOriginStepsZ);
         }
     }
 
@@ -2316,11 +2406,20 @@ internal static class Program
             Assert(pausedState.Phase == (byte)DicePhase.Paused, "Expected DiceAction.Presence(false) to pause active table");
 
             SendMsg(50u, new DiceRequestMsg { Action = DiceAction.Remove, TableId = tid1 });
-            var removedState = cap.Sent.Last(p => p.SessionId == 50u && p.Msg is DiceStateMsg).Msg as DiceStateMsg;
-            Assert(removedState.Phase == (byte)DicePhase.Removed &&
+            var foldingState = cap.Sent.Last(p => p.SessionId == 50u && p.Msg is DiceStateMsg).Msg as DiceStateMsg;
+            Assert(foldingState.Phase == (byte)DicePhase.Folding &&
                    host.Database.Players[idA.PlayerId].Currencies[0] == 200 &&
                    host.Database.Players[idC.PlayerId].Currencies[0] == 200,
-                "Expected owner Remove on Paused table to remove table and refund both stakes");
+                "Expected owner Remove on Paused table to enter Folding and refund both stakes immediately");
+
+            cap.Sent.Clear();
+            logicMs = Math.Max(logicMs, foldingState.AnchorTick + foldingState.PresentationAtMs) + DiceGame.FoldDurationMs + 50L;
+            host.Tick(logicMs);
+            var removedState = cap.Sent.LastOrDefault(p => p.SessionId == 50u && p.Msg is DiceStateMsg).Msg as DiceStateMsg;
+            var removedBaseline = cap.Sent.LastOrDefault(p => p.SessionId == 50u && p.Msg is DiceBaselineMsg).Msg as DiceBaselineMsg;
+            Assert(removedState != null && removedState.TableId == tid1 && removedState.Phase == (byte)DicePhase.Removed &&
+                   removedBaseline != null && !removedBaseline.Tables.Contains(tid1),
+                "Expected Tick after FoldDurationMs to advance Folding table to Removed and broadcast updated DiceBaseline");
 
             // 3. Advance tid2 Revision >= 4, merge B into Bubble 1 -> B gets DiceState + DiceBaseline
             SendMsg(50u, new DiceRequestMsg { Action = DiceAction.Place, TableId = 0, BoatIndex = vessel1.BoatIndex, X = 1f, Y = 1f, Z = 0f, Yaw = 0f });
@@ -3408,6 +3507,18 @@ internal static class Program
                 "Expected whitelist add persisted");
             Assert(host.ExecuteAdminCommand("whitelist remove " + testPubKey).Contains("Removed from whitelist"), "Expected whitelist remove");
 
+            // Legacy/corrupt raw entries in WhitelistIds/AdminIds can still be purged via remove/deop
+            host.Config.WhitelistIds.Add("LegacyRawEntry");
+            host.Identity.AddWhitelist("LegacyRawEntry");
+            Assert(host.ExecuteAdminCommand("whitelist remove LegacyRawEntry").Contains("Removed from whitelist"),
+                "Expected whitelist remove to clean legacy raw entry");
+            Assert(!host.Config.WhitelistIds.Contains("LegacyRawEntry"), "Expected LegacyRawEntry removed from WhitelistIds");
+            host.Config.AdminIds.Add("LegacyAdminEntry");
+            host.Identity.GrantAdmin("LegacyAdminEntry");
+            Assert(host.ExecuteAdminCommand("deop LegacyAdminEntry").Contains("Revoked admin"),
+                "Expected deop to clean legacy raw entry");
+            Assert(!host.Config.AdminIds.Contains("LegacyAdminEntry"), "Expected LegacyAdminEntry removed from AdminIds");
+
             host.ExecuteAdminCommand("ban " + testPubKey);
             ServerConfig afterBan = ServerConfig.FromJson(File.ReadAllText(configPath, Encoding.UTF8));
             Assert(afterBan.BlacklistIds.Contains(testPubKey), "Expected ban to persist to adjacent server.config.json");
@@ -3884,11 +3995,78 @@ internal static class Program
                 bool foundBan = false;
                 foreach (var kp in known.EnumerateArray())
                 {
-                    if (kp.GetProperty("name").GetString() == "Capn") foundCapn = true;
+                    if (kp.GetProperty("name").GetString() == "Capn")
+                    {
+                        foundCapn = true;
+                        Assert(!kp.GetProperty("isWhitelisted").GetBoolean(),
+                            "Expected isWhitelisted=false in panel telemetry when WhitelistIds is empty");
+                    }
                     if (kp.GetProperty("playerId").GetString() == extraBanKey && kp.GetProperty("isBanned").GetBoolean())
                         foundBan = true;
                 }
                 Assert(foundCapn && foundBan, "Expected Database player and extra BlacklistIds entry in knownPlayers");
+            }
+
+            host.ExecuteAdminCommand("whitelist add " + pid.ToString("N"));
+            using (var docWl = System.Text.Json.JsonDocument.Parse(host.ExecuteAdminCommand("panel-snapshot")))
+            {
+                bool capnWhitelisted = false;
+                foreach (var kp in docWl.RootElement.GetProperty("knownPlayers").EnumerateArray())
+                {
+                    if (kp.GetProperty("name").GetString() == "Capn" && kp.GetProperty("isWhitelisted").GetBoolean())
+                        capnWhitelisted = true;
+                }
+                Assert(capnWhitelisted, "Expected isWhitelisted=true after whitelist add");
+            }
+            host.ExecuteAdminCommand("whitelist remove " + pid.ToString("N"));
+            using (var docUnwl = System.Text.Json.JsonDocument.Parse(host.ExecuteAdminCommand("panel-snapshot")))
+            {
+                foreach (var kp in docUnwl.RootElement.GetProperty("knownPlayers").EnumerateArray())
+                {
+                    if (kp.GetProperty("name").GetString() == "Capn")
+                        Assert(!kp.GetProperty("isWhitelisted").GetBoolean(),
+                            "Expected isWhitelisted=false after removing last whitelist entry");
+                }
+            }
+
+            // Quoted / all-digit / offline-known-player name resolution + 64-hex PubKey deduplication + drain/Dispose persistence
+            ClientIdentity idOffline = IdentityCrypto.GenerateIdentity();
+            string offPubHex = IdentityCrypto.ToHex(idOffline.PublicKey);
+            string offPidHex = idOffline.PlayerId.ToString("N");
+            host.Database.GetOrCreatePlayer(idOffline.PlayerId, "12345", "");
+            Assert(host.ExecuteAdminCommand("ban \"12345\"").Contains(offPidHex),
+                "Expected quoted all-digit offline known player name to resolve for ban");
+            Assert(host.ExecuteAdminCommand("whitelist add " + offPubHex).Contains(offPubHex),
+                "Expected whitelist add by 64-hex PubKey");
+            using (var docDedup = System.Text.Json.JsonDocument.Parse(host.ExecuteAdminCommand("panel-snapshot")))
+            {
+                int matchingRows = 0;
+                foreach (var kp in docDedup.RootElement.GetProperty("knownPlayers").EnumerateArray())
+                {
+                    string kpId = kp.GetProperty("playerId").GetString();
+                    if (string.Equals(kpId, offPidHex, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(kpId, offPubHex, StringComparison.OrdinalIgnoreCase))
+                    {
+                        matchingRows++;
+                        Assert(kp.GetProperty("isBanned").GetBoolean() && kp.GetProperty("isWhitelisted").GetBoolean(),
+                            "Expected offline known player to reflect both ban and 64-hex PubKey whitelist");
+                    }
+                }
+                Assert(matchingRows == 1, "Expected exactly 1 knownPlayers row when 64-hex PubKey maps to known player, got " + matchingRows);
+            }
+
+            Assert(host.ExecuteAdminCommand("drain").Contains("Draining"), "Expected drain command confirmation");
+            Assert(host.IsDraining, "Expected host.IsDraining true after drain");
+            Assert(host.ExecuteAdminCommand("drain off").Contains("cancelled"), "Expected drain off confirmation");
+            Assert(!host.IsDraining, "Expected host.IsDraining false after drain off");
+            Assert(host.ExecuteAdminCommand("drain").Contains("Draining"), "Expected drain re-enabled");
+            host.Tick(host.ClockMs + 50);
+            long expectedTick = host.Database.ServerTick;
+            host.Dispose();
+            using (var reloadedHost = new WorldServerHost(snapDir, new NullTransport(), snapCfg))
+            {
+                Assert(reloadedHost.Database.ServerTick >= expectedTick && reloadedHost.Checkpoints.CurrentGeneration >= 2,
+                    "Expected Dispose() after drain command to still run DrainAndSave() checkpoint");
             }
         }
 
@@ -3945,6 +4123,582 @@ internal static class Program
             var r = doc.RootElement;
             Assert(r.GetProperty("state").GetString() == "stopped", "Expected final smoke state=stopped");
             Assert(r.GetProperty("protocolVersion").GetInt32() == Protocol.Version, "Expected matching protocolVersion");
+        }
+    }
+
+    private static void TestSmoothnessRelayDiceAndNetworkPoll(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "smoothness-relay-dice");
+        ClientIdentity idLeader = IdentityCrypto.GenerateIdentity();
+        ClientIdentity idSender = IdentityCrypto.GenerateIdentity();
+        ClientIdentity idBystander = IdentityCrypto.GenerateIdentity();
+        var cap = new CapturingTransport();
+        var cfg = new ServerConfig { WorldId = "smooth-world", Port = 0 };
+
+        using (var host = new WorldServerHost(worldDir, cap, cfg))
+        {
+            PlayerRecord pLeader = host.Database.GetOrCreatePlayer(idLeader.PlayerId, "Skipper", "");
+            pLeader.SupportKind = SupportAnchorKind.Shore;
+            pLeader.SupportPos = new Vector3(0f, 0f, 0f);
+            PlayerRecord pSender = host.Database.GetOrCreatePlayer(idSender.PlayerId, "Mate", "");
+            pSender.SupportKind = SupportAnchorKind.Shore;
+            pSender.SupportPos = new Vector3(5f, 0f, 0f);
+            PlayerRecord pBystander = host.Database.GetOrCreatePlayer(idBystander.PlayerId, "Bosun", "");
+            pBystander.SupportKind = SupportAnchorKind.Shore;
+            pBystander.SupportPos = new Vector3(10f, 0f, 0f);
+
+            // PollNetwork must pump without mutating simulation Database.ServerTick.
+            long tickBeforePoll = host.Database.ServerTick;
+            host.PollNetwork();
+            Assert(host.Database.ServerTick == tickBeforePoll, "PollNetwork must not increment Database.ServerTick");
+
+            void SendFrom(uint sid, INetMessage msg)
+            {
+                var w = new NetDataWriter();
+                msg.Serialize(w);
+                byte[] b = w.CopyData();
+                host.OnPacketReceived(sid, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg.Type, new ArraySegment<byte>(b, 0, b.Length));
+            }
+
+            uint AuthPeer(uint sid, ClientIdentity id, string name)
+            {
+                host.OnPeerConnected(sid, "203.0.113." + sid + ":" + (36000 + sid));
+                SendFrom(sid, new HelloExtMsg
+                {
+                    ProtocolVersion = Protocol.Version,
+                    RequestedMode = 0,
+                    WorldId = cfg.WorldId,
+                    PlayerName = name,
+                    IdentityPubKey = id.PublicKey,
+                });
+                var ack0 = cap.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode == 0).Msg as HelloExtAckMsg;
+                Assert(ack0 != null && ack0.ChallengeOrAck.Length == 32, "Challenge missing for " + name);
+                byte[] hash = IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, cfg.WorldId, id.PublicKey, ack0.ChallengeOrAck);
+                SendFrom(sid, new HelloExtMsg
+                {
+                    ProtocolVersion = Protocol.Version,
+                    RequestedMode = 1,
+                    WorldId = cfg.WorldId,
+                    PlayerName = name,
+                    Avatar = "",
+                    IdentityPubKey = id.PublicKey,
+                    AuthSignature = IdentityCrypto.Sign(id.PrivateKey, hash),
+                    CachedTemplateSha256 = host.Checkpoints.TemplateSha256,
+                    Capabilities = new[]
+                    {
+                        new ModCapabilityEntry
+                        {
+                            Guid = "com.roy.furstmate",
+                            Version = "0.9.6",
+                            FeatureFlags = (ulong)ModFeatures.FurstMate,
+                        },
+                    },
+                });
+                var ack1 = cap.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode != 0).Msg as HelloExtAckMsg;
+                Assert(ack1 != null && ack1.AssignedNetId != 0, "Auth failed for " + name);
+                SendFrom(sid, new TemplateRequestMsg { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+                SendFrom(sid, new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = 0, SceneLoadOk = true });
+                var barrier = cap.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is CatchUpBarrierMsg).Msg as CatchUpBarrierMsg;
+                Assert(barrier != null, "CatchUpBarrier missing for " + name);
+                SendFrom(sid, new CatchUpAckMsg { SubscriptionId = barrier.SubscriptionId, LastSeq = barrier.Seq });
+                return ack1.AssignedNetId;
+            }
+
+            uint net1 = AuthPeer(60u, idLeader, "Skipper");
+            uint net2 = AuthPeer(61u, idSender, "Mate");
+            uint net3 = AuthPeer(62u, idBystander, "Bosun");
+            var bubble = host.Clusterer.CurrentBubbles.Values.First();
+            uint leaderNet = bubble.LeaderNetId;
+            uint leaderSid = leaderNet == net1 ? 60u : (leaderNet == net2 ? 61u : 62u);
+            uint senderSid = leaderSid == 60u ? 61u : 60u;
+            uint senderNet = senderSid == 60u ? net1 : net2;
+            uint bystanderSid = leaderSid != 62u && senderSid != 62u ? 62u : (leaderSid != 61u && senderSid != 61u ? 61u : 60u);
+            uint bystanderNet = bystanderSid == 60u ? net1 : (bystanderSid == 61u ? net2 : net3);
+
+            // 1. BubbleControlEnvelope (0x5201) from BubbleLeader excludes both BubbleLeader and original sender
+            var innerMsg = new PumpStrokeMsg { BoatIndex = 0, Generation = 0, PumpIndex = 1, Rotation = 14.5f, Effort = 0f };
+            var envWriter = new NetDataWriter();
+            envWriter.Put(senderNet);
+            envWriter.Put((byte)innerMsg.Type);
+            innerMsg.Serialize(envWriter);
+
+            cap.Sent.Clear();
+            SendFrom(leaderSid, new BubbleControlEnvelopeMsg
+            {
+                SubType = WorldServerHost.BubbleRelayExcludeSenderSubType,
+                Payload = envWriter.CopyData(),
+            });
+            Assert(!cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is PumpStrokeMsg),
+                "Leader must not receive self-relayed PumpStroke");
+            Assert(!cap.Sent.Any(p => p.SessionId == senderSid && p.Msg is PumpStrokeMsg),
+                "Original sender must be excluded by BubbleRelayExcludeSenderSubType");
+            Assert(cap.Sent.Any(p => p.SessionId == bystanderSid && p.Msg is PumpStrokeMsg ps && Math.Abs(ps.Rotation - 14.5f) < 1e-4f),
+                "Bystander must receive unwrapped PumpStroke");
+
+            // Invalid inner type inside 0x5201 must increment RejectedByDirectionGateCount and broadcast nothing
+            var badWriter = new NetDataWriter();
+            badWriter.Put(senderNet);
+            badWriter.Put((byte)MsgType.BoatState);
+            new BoatStateMsg().Serialize(badWriter);
+            long dropsBefore = host.RejectedByDirectionGateCount;
+            cap.Sent.Clear();
+            SendFrom(leaderSid, new BubbleControlEnvelopeMsg
+            {
+                SubType = WorldServerHost.BubbleRelayExcludeSenderSubType,
+                Payload = badWriter.CopyData(),
+            });
+            Assert(host.RejectedByDirectionGateCount > dropsBefore && cap.Sent.Count == 0,
+                "Non-DualRole inner message inside 0x5201 envelope must be rejected");
+
+            // Invalid/truncated inner body inside 0x5201 must also be rejected without relaying
+            var truncatedInner = new NetDataWriter();
+            truncatedInner.Put(senderNet);
+            truncatedInner.Put((byte)MsgType.PumpStroke);
+            truncatedInner.Put((byte)0xFF);
+            dropsBefore = host.RejectedByDirectionGateCount;
+            cap.Sent.Clear();
+            SendFrom(leaderSid, new BubbleControlEnvelopeMsg
+            {
+                SubType = WorldServerHost.BubbleRelayExcludeSenderSubType,
+                Payload = truncatedInner.CopyData(),
+            });
+            Assert(host.RejectedByDirectionGateCount > dropsBefore && cap.Sent.Count == 0,
+                "Truncated/invalid inner body inside 0x5201 envelope must be rejected");
+
+            // Unknown SubType inside BubbleControlEnvelope must be rejected rather than falling through to relay
+            dropsBefore = host.RejectedByDirectionGateCount;
+            cap.Sent.Clear();
+            SendFrom(leaderSid, new BubbleControlEnvelopeMsg
+            {
+                SubType = 0x52FF,
+                Payload = new byte[] { 1, 2, 3, 4, 5, 6 },
+            });
+            Assert(host.RejectedByDirectionGateCount > dropsBefore && cap.Sent.Count == 0,
+                "Unknown BubbleControlEnvelope SubType must be rejected without relaying");
+
+            // 2. ServerDiceEngine via WorldServerHost populates Running/AnchorTick/PresentationAtMs and advances delayed roll
+            cap.Sent.Clear();
+            SendFrom(leaderSid, new DiceRequestMsg { TableId = 0, BoatIndex = 0, Action = DiceAction.Place, X = 1f, Y = 1f, Z = 1f });
+            DiceStateMsg placed = cap.Sent.LastOrDefault(p => p.Msg is DiceStateMsg).Msg as DiceStateMsg;
+            Assert(placed != null && placed.Running && (DicePhase)placed.Phase == DicePhase.Lobby,
+                "Placed dedicated Dice table must be Running=true in Lobby");
+
+            SendFrom(leaderSid, new DiceRequestMsg { TableId = placed.TableId, BoatIndex = 0, Action = DiceAction.Join });
+            SendFrom(senderSid, new DiceRequestMsg { TableId = placed.TableId, BoatIndex = 0, Action = DiceAction.Join });
+            SendFrom(leaderSid, new DiceRequestMsg { TableId = placed.TableId, BoatIndex = 0, Action = DiceAction.Start });
+            DiceStateMsg started = cap.Sent.LastOrDefault(p => p.Msg is DiceStateMsg).Msg as DiceStateMsg;
+            Assert(started != null && started.Running, "Started dedicated Dice table must remain Running=true");
+            uint activeSeatSid = started.Seat == 0 ? leaderSid : senderSid;
+            cap.Sent.Clear();
+            SendFrom(activeSeatSid, new DiceRequestMsg { TableId = placed.TableId, BoatIndex = 0, Action = DiceAction.Roll });
+            DiceStateMsg rolling = cap.Sent.LastOrDefault(p => p.Msg is DiceStateMsg).Msg as DiceStateMsg;
+            Assert(rolling != null && rolling.Running && rolling.PresentationAtMs >= 0 &&
+                   ((DicePhase)rolling.Phase == DicePhase.RollingInitial || (DicePhase)rolling.Phase == DicePhase.RollingReroll),
+                "Dedicated Roll must enter Rolling phase with non-negative PresentationAtMs");
+
+            cap.Sent.Clear();
+            host.Tick(host.ClockMs + DiceGame.RollDurationMs + 250L);
+            DiceStateMsg settled = cap.Sent.LastOrDefault(p => p.Msg is DiceStateMsg).Msg as DiceStateMsg;
+            Assert(settled != null && (DicePhase)settled.Phase != DicePhase.RollingInitial && (DicePhase)settled.Phase != DicePhase.RollingReroll,
+                "Host.Tick after RollDurationMs must advance Dice table out of Rolling phase");
+
+            // 2b. Dice monotonic Revision on Place replacement, Paused staked wallet snapshot refund, TableId==0 & removed-table Join rejection
+            Guid PlayerIdForSid(uint sid) => sid == leaderSid
+                ? (leaderNet == net1 ? idLeader.PlayerId : (leaderNet == net2 ? idSender.PlayerId : idBystander.PlayerId))
+                : (sid == senderSid
+                    ? (senderNet == net1 ? idLeader.PlayerId : (senderNet == net2 ? idSender.PlayerId : idBystander.PlayerId))
+                    : (bystanderNet == net1 ? idLeader.PlayerId : (bystanderNet == net2 ? idSender.PlayerId : idBystander.PlayerId)));
+
+            Guid leaderPlayerGuid = PlayerIdForSid(leaderSid);
+            Guid senderPlayerGuid = PlayerIdForSid(senderSid);
+            host.Database.Players[leaderPlayerGuid].Currencies[0] = 200;
+            host.Database.Players[senderPlayerGuid].Currencies[0] = 200;
+
+            cap.Sent.Clear();
+            SendFrom(senderSid, new DiceRequestMsg { TableId = 0, BoatIndex = 0, Action = DiceAction.Join });
+            var zeroJoinRes = cap.Sent.LastOrDefault(p => p.SessionId == senderSid && p.Msg is DiceResultMsg).Msg as DiceResultMsg;
+            Assert(zeroJoinRes != null && zeroJoinRes.Result == DiceResultKind.ResyncNeeded &&
+                   !host.Dice.GetBubbleTableIds(bubble.BubbleId).Contains(0u),
+                "Non-Place DiceAction with TableId=0 must be rejected without creating a ghost table");
+
+            // Finish/remove prior table before testing Place replacement & stale Join rejection
+            SendFrom(leaderSid, new DiceRequestMsg { TableId = placed.TableId, BoatIndex = 0, Action = DiceAction.Presence, Flag = false });
+            SendFrom(leaderSid, new DiceRequestMsg { TableId = placed.TableId, BoatIndex = 0, Action = DiceAction.Remove });
+            host.Tick(host.ClockMs + DiceGame.FoldDurationMs + 100L);
+
+            cap.Sent.Clear();
+            SendFrom(leaderSid, new DiceRequestMsg { TableId = 0, BoatIndex = 0, Action = DiceAction.Place, X = 2f, Y = 1f, Z = 2f });
+            DiceStateMsg tableA = cap.Sent.LastOrDefault(p => p.Msg is DiceStateMsg).Msg as DiceStateMsg;
+            Assert(tableA != null && tableA.TableId != 0u, "Expected new staked Dice table A");
+            SendFrom(leaderSid, new DiceRequestMsg { TableId = tableA.TableId, BoatIndex = 0, Action = DiceAction.Join });
+            SendFrom(senderSid, new DiceRequestMsg { TableId = tableA.TableId, BoatIndex = 0, Action = DiceAction.Join });
+            SendFrom(leaderSid, new DiceRequestMsg { TableId = tableA.TableId, BoatIndex = 0, Action = DiceAction.SetStake, Stake = 40, Mask = 0 });
+            SendFrom(leaderSid, new DiceRequestMsg { TableId = tableA.TableId, BoatIndex = 0, Action = DiceAction.Ready, Flag = true });
+            SendFrom(senderSid, new DiceRequestMsg { TableId = tableA.TableId, BoatIndex = 0, Action = DiceAction.Ready, Flag = true });
+            SendFrom(leaderSid, new DiceRequestMsg { TableId = tableA.TableId, BoatIndex = 0, Action = DiceAction.Presence, Flag = false });
+            DiceStateMsg pausedA = cap.Sent.LastOrDefault(p => p.Msg is DiceStateMsg ds && ds.TableId == tableA.TableId).Msg as DiceStateMsg;
+            Assert(pausedA != null && (DicePhase)pausedA.Phase == DicePhase.Paused &&
+                   host.Database.Players[leaderPlayerGuid].Currencies[0] == 160 &&
+                   host.Database.Players[senderPlayerGuid].Currencies[0] == 160,
+                "Expected staked Dice table A to enter Paused after deducting 40 coins from each seat");
+
+            cap.Sent.Clear();
+            SendFrom(leaderSid, new DiceRequestMsg { TableId = 0, BoatIndex = 0, Action = DiceAction.Place, X = 3f, Y = 1f, Z = 4f });
+            DiceStateMsg replacedB = cap.Sent.LastOrDefault(p => p.Msg is DiceStateMsg).Msg as DiceStateMsg;
+            DiceBaselineMsg replacedBase = cap.Sent.LastOrDefault(p => p.Msg is DiceBaselineMsg).Msg as DiceBaselineMsg;
+            WalletStateMsg leaderWalletRefund = cap.Sent.LastOrDefault(p => p.SessionId == leaderSid && p.Msg is WalletStateMsg w && !w.Shared).Msg as WalletStateMsg;
+            WalletStateMsg senderWalletRefund = cap.Sent.LastOrDefault(p => p.SessionId == senderSid && p.Msg is WalletStateMsg w && !w.Shared).Msg as WalletStateMsg;
+            Assert(replacedB != null && replacedB.TableId != tableA.TableId && replacedB.Revision > pausedA.Revision,
+                $"Expected Place replacement revision > pausedA.Revision ({pausedA.Revision}), got {replacedB?.Revision}");
+            Assert(replacedBase != null && replacedBase.Revision == host.Dice.MaxRevision &&
+                   replacedBase.Tables.Contains(replacedB.TableId) && !replacedBase.Tables.Contains(tableA.TableId),
+                "Expected Place replacement DiceBaselineMsg to use Dice.MaxRevision and drop replaced TableId");
+            Assert(leaderWalletRefund != null && leaderWalletRefund.Currency[0] == 200 &&
+                   senderWalletRefund != null && senderWalletRefund.Currency[0] == 200,
+                "Expected Place replacing Paused staked table to send personal WalletStateMsg refunds to both seated players");
+
+            cap.Sent.Clear();
+            SendFrom(senderSid, new DiceRequestMsg { TableId = tableA.TableId, BoatIndex = 0, Action = DiceAction.Join });
+            var staleReplacedJoin = cap.Sent.LastOrDefault(p => p.SessionId == senderSid && p.Msg is DiceResultMsg).Msg as DiceResultMsg;
+            Assert(staleReplacedJoin != null && staleReplacedJoin.Result == DiceResultKind.ResyncNeeded &&
+                   host.Dice.BuildStateForViewer(tableA.TableId, senderPlayerGuid) == null,
+                "Stale Join targeting replaced Dice table must be rejected");
+
+            cap.Sent.Clear();
+            SendFrom(leaderSid, new DiceRequestMsg { TableId = replacedB.TableId, BoatIndex = 0, Action = DiceAction.Remove });
+            DiceStateMsg foldingB = cap.Sent.LastOrDefault(p => p.Msg is DiceStateMsg ds && ds.TableId == replacedB.TableId).Msg as DiceStateMsg;
+            Assert(foldingB != null && (DicePhase)foldingB.Phase == DicePhase.Folding, "Expected replacedB to enter Folding on Remove");
+            host.Tick(foldingB.AnchorTick + foldingB.PresentationAtMs + DiceGame.FoldDurationMs + 200L);
+            Assert(!host.Dice.GetBubbleTableIds(bubble.BubbleId).Contains(replacedB.TableId),
+                "Removed Dice table must be purged after FoldDurationMs");
+            cap.Sent.Clear();
+            SendFrom(senderSid, new DiceRequestMsg { TableId = replacedB.TableId, BoatIndex = 0, Action = DiceAction.Join });
+            var staleRemovedJoin = cap.Sent.LastOrDefault(p => p.SessionId == senderSid && p.Msg is DiceResultMsg).Msg as DiceResultMsg;
+            Assert(staleRemovedJoin != null && staleRemovedJoin.Result == DiceResultKind.ResyncNeeded &&
+                   host.Dice.BuildStateForViewer(replacedB.TableId, senderPlayerGuid) == null &&
+                   host.Dice.GetBubbleTableIds(bubble.BubbleId).Length == 0,
+                "Stale Join after Folding -> Removed -> PurgeIfRemoved must be rejected without creating a ghost (0,0,0) table");
+
+            // 3. Monotonic CurrentLogicMs() and TimeSyncMsg after Tick(futureMs)
+            long futureMs = Math.Max(host.ClockMs, 60000L) + 5000L;
+            host.Tick(futureMs);
+            host.Tick(futureMs - 1000L);
+            cap.Sent.Clear();
+            SendFrom(senderSid, new TimeSyncMsg { IsReply = false, ClientSendTick = 98765L });
+            TimeSyncMsg timeReply = cap.Sent.LastOrDefault(p => p.SessionId == senderSid && p.Msg is TimeSyncMsg).Msg as TimeSyncMsg;
+            Assert(timeReply != null && timeReply.IsReply && timeReply.ClientSendTick == 98765L && timeReply.ServerTick >= futureMs,
+                "TimeSyncMsg reply must report monotonic CurrentLogicMs >= max Tick(futureMs)");
+
+            cap.Sent.Clear();
+            SendFrom(bystanderSid, new TimeSyncMsg { IsReply = false, ClientSendTick = 98766L });
+            TimeSyncMsg timeReply2 = cap.Sent.LastOrDefault(p => p.SessionId == bystanderSid && p.Msg is TimeSyncMsg).Msg as TimeSyncMsg;
+            Assert(timeReply2 != null && timeReply2.ServerTick >= timeReply.ServerTick,
+                "TimeSyncMsg ServerTick must stay monotonic across subsequent requests");
+
+            // 4. FurstMate PetRequestMsg tags 15/18 and PetStateMsg tag 6 offset-25 purchase Guid unicast routing
+            byte[] BuildPetPayload(byte tag, Guid worldId, Guid purchaseId, byte[] tail = null)
+            {
+                using (var ms = new MemoryStream())
+                using (var bw = new BinaryWriter(ms))
+                {
+                    bw.Write(tag);
+                    bw.Write(42L);
+                    bw.Write(worldId.ToByteArray());
+                    bw.Write(purchaseId.ToByteArray());
+                    if (tail != null && tail.Length > 0) bw.Write(tail);
+                    bw.Flush();
+                    return ms.ToArray();
+                }
+            }
+
+            Guid petWorld = Guid.NewGuid();
+            foreach (byte reqTag in new byte[] { 15, 18 })
+            {
+                Guid purchaseId = Guid.NewGuid();
+                uint requesterSid = reqTag == 15 ? senderSid : bystanderSid;
+                uint requesterNet = reqTag == 15 ? senderNet : bystanderNet;
+                uint otherFollowerSid = reqTag == 15 ? bystanderSid : senderSid;
+                byte[] reqTail = reqTag == 15 ? new byte[] { 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 100, 0, 0, 0, 1 } : null;
+
+                cap.Sent.Clear();
+                SendFrom(requesterSid, new PetRequestMsg
+                {
+                    Data = BuildPetPayload(reqTag, petWorld, purchaseId, reqTail),
+                });
+                Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is RelayStampedEnvelopeMsg env &&
+                        env.InnerMsgType == MsgType.PetRequest && env.TrueSenderNetId == requesterNet),
+                    $"FurstMate PetRequestMsg tag {reqTag} must forward to BubbleLeader");
+
+                cap.Sent.Clear();
+                SendFrom(leaderSid, new PetStateMsg
+                {
+                    Data = BuildPetPayload(6, petWorld, purchaseId, new byte[] { 1, 2, (byte)'o', (byte)'k' }),
+                });
+                Assert(cap.Sent.Any(p => p.SessionId == requesterSid && p.Msg is PetStateMsg ps && ps.Data[0] == 6),
+                    $"FurstMate PetStateMsg tag 6 must unicast back to requester for tag {reqTag}");
+                Assert(!cap.Sent.Any(p => p.SessionId == otherFollowerSid && p.Msg is PetStateMsg),
+                    $"FurstMate PetStateMsg tag 6 must not leak to non-requesting peer for tag {reqTag}");
+                Assert(!cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is PetStateMsg),
+                    $"FurstMate PetStateMsg tag 6 must not echo back to BubbleLeader for tag {reqTag}");
+            }
+        }
+
+        // 5. Prewarm regression: parked vessel does not clobber active wave prewarm, promotion & remote-leader change re-emit, explicit clear when last active remote-leader leaves
+        string prewarmDir = Path.Combine(tempRoot, "prewarm-reg");
+        var prewarmCap = new CapturingTransport();
+        var prewarmCfg = new ServerConfig { WorldId = "pw-reg-world", Port = 0, CheckpointIntervalSeconds = 120 };
+        using (var pwHost = new WorldServerHost(prewarmDir, prewarmCap, prewarmCfg))
+        {
+            void SendPw(uint sid, INetMessage msg)
+            {
+                var w = new NetDataWriter();
+                msg.Serialize(w);
+                byte[] b = w.CopyData();
+                pwHost.OnPacketReceived(sid, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg.Type, new ArraySegment<byte>(b, 0, b.Length));
+            }
+
+            uint AuthPw(uint sid, ClientIdentity id, string name, VesselRecord vessel, int pingMs)
+            {
+                PlayerRecord pr = pwHost.Database.GetOrCreatePlayer(id.PlayerId, name, "");
+                pr.SupportKind = SupportAnchorKind.Vessel;
+                pr.SupportVesselId = vessel.VesselId;
+                pr.SupportBoatIndex = vessel.BoatIndex;
+                pr.SupportPos = Vector3.zero;
+                pwHost.OnPeerConnected(sid, "203.0.113." + sid + ":5000");
+                pwHost.OnPeerLatencyUpdated(sid, pingMs);
+                SendPw(sid, new HelloExtMsg
+                {
+                    ProtocolVersion = Protocol.Version,
+                    RequestedMode = 0,
+                    WorldId = prewarmCfg.WorldId,
+                    PlayerName = name,
+                    IdentityPubKey = id.PublicKey,
+                });
+                var ack0 = prewarmCap.Sent.Last(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode == 0).Msg as HelloExtAckMsg;
+                byte[] h = IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, prewarmCfg.WorldId, id.PublicKey, ack0.ChallengeOrAck);
+                SendPw(sid, new HelloExtMsg
+                {
+                    ProtocolVersion = Protocol.Version,
+                    RequestedMode = 1,
+                    WorldId = prewarmCfg.WorldId,
+                    PlayerName = name,
+                    IdentityPubKey = id.PublicKey,
+                    AuthSignature = IdentityCrypto.Sign(id.PrivateKey, h),
+                    CachedTemplateSha256 = pwHost.Checkpoints.TemplateSha256,
+                });
+                var ack1 = prewarmCap.Sent.Last(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode != 0).Msg as HelloExtAckMsg;
+                SendPw(sid, new TemplateRequestMsg { TemplateSha256 = pwHost.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+                SendPw(sid, new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = 0, SceneLoadOk = true });
+                var barrier = prewarmCap.Sent.Last(p => p.SessionId == sid && p.Msg is CatchUpBarrierMsg).Msg as CatchUpBarrierMsg;
+                SendPw(sid, new CatchUpAckMsg { SubscriptionId = barrier.SubscriptionId, LastSeq = barrier.Seq });
+                return ack1.AssignedNetId;
+            }
+
+            VesselRecord homeVessel = pwHost.Database.AddStarterVessel(10, new Vector3(0f, 0f, 0f));
+            VesselRecord remoteVessel = pwHost.Database.AddStarterVessel(20, new Vector3(8000f, 0f, 0f));
+            VesselRecord parkedVessel = pwHost.Database.AddStarterVessel(30, new Vector3(-8000f, 0f, 0f));
+
+            ClientIdentity idA = IdentityCrypto.GenerateIdentity();
+            ClientIdentity idB = IdentityCrypto.GenerateIdentity();
+            ClientIdentity idC = IdentityCrypto.GenerateIdentity();
+            ClientIdentity idD = IdentityCrypto.GenerateIdentity();
+
+            pwHost.Tick(1000L);
+            uint netA = AuthPw(70u, idA, "LeaderA", homeVessel, 10);
+            uint netB = AuthPw(71u, idB, "FollowerB", homeVessel, 100);
+            uint netC = AuthPw(72u, idC, "RemoteLeaderC", remoteVessel, 10);
+            uint netD = AuthPw(73u, idD, "RemoteFollowerD", remoteVessel, 100);
+
+            SendPw(72u, new EnvStateMsg
+            {
+                Tick = 100L,
+                Wind = new Vector3(1f, 0f, 0f),
+                WindRot = Quaternion.identity,
+                WavesRot = Quaternion.identity,
+                GlobalTime = 12f,
+                LocalTime = 12f,
+                Timescale = 1f,
+                HasCrest = true,
+                CrestOceanTime = 77.5f,
+                CrestCurrentMult = 0.4f,
+                CrestWavesUp = 1,
+                CrestTargetInertiaAngle = 10f,
+                CrestWindWavesWeight = 0.6f,
+                HostTimeScale = 1f,
+                CrestDistanceToLand = 300f,
+            });
+            SendPw(72u, new WavePhasesMsg { Sets = new[] { new[] { 0.4f, 0.8f } } });
+
+            long pwTick = 2000L;
+            prewarmCap.Sent.Clear();
+            remoteVessel.RealPos = new Vector3(1600f, 0f, 0f);
+            SendPw(72u, new PlayerStateMsg { Frame = CoordFrame.Boat, BoatIndex = remoteVessel.BoatIndex, Pos = Vector3.zero, Rot = Quaternion.identity, Vel = Vector3.zero });
+            SendPw(73u, new PlayerStateMsg { Frame = CoordFrame.Boat, BoatIndex = remoteVessel.BoatIndex, Pos = Vector3.zero, Rot = Quaternion.identity, Vel = Vector3.zero });
+            pwHost.Tick(pwTick += 500L);
+
+            var activePrewarm = prewarmCap.Sent.LastOrDefault(p => p.SessionId == 70u && p.Msg is BubblePrewarmMsg).Msg as BubblePrewarmMsg;
+            Assert(activePrewarm != null && activePrewarm.TargetLeaderNetId == netC &&
+                   activePrewarm.IncomingVessels.Any(v => v.BoatIndex == remoteVessel.BoatIndex),
+                "Expected LeaderA to receive active BubblePrewarmMsg targeting RemoteLeaderC");
+
+            // Parked vessel enters prewarm AFTER active remote-leader prewarm (on opposite side so it stays uncrewed, AssignedBubbleId == 0): must emit parked manifest without explicit wave-clear
+            prewarmCap.Sent.Clear();
+            parkedVessel.RealPos = new Vector3(-1800f, 0f, 0f);
+            pwHost.Tick(pwTick += 500L);
+            var parkedMsgs = prewarmCap.Sent.Where(p => p.SessionId == 70u && p.Msg is BubblePrewarmMsg).Select(p => (BubblePrewarmMsg)p.Msg).ToList();
+            Assert(parkedMsgs.Count == 1 &&
+                   parkedMsgs[0].TargetLeaderNetId == 0u &&
+                   parkedMsgs[0].IncomingVessels.Length == 1 &&
+                   parkedMsgs[0].IncomingVessels[0].BoatIndex == parkedVessel.BoatIndex,
+                "Expected parked vessel arrival to send only parked manifest without explicit empty wave-clear");
+
+            // Promote FollowerB -> Leader while remoteVessel + parkedVessel remain in prewarm
+            prewarmCap.Sent.Clear();
+            pwHost.OnPeerDisconnected(70u, "promote-test");
+            pwHost.Tick(pwTick += 500L);
+            int bAssignIdx = prewarmCap.Sent.FindLastIndex(p => p.SessionId == 71u && p.Msg is BubbleAssignMsg ba && ba.LeaderNetId == netB);
+            int bPrewarmIdx = prewarmCap.Sent.FindLastIndex(p => p.SessionId == 71u && p.Msg is BubblePrewarmMsg bp && bp.TargetLeaderNetId == netC && bp.IncomingVessels.Length > 0);
+            Assert(bAssignIdx >= 0 && bPrewarmIdx > bAssignIdx,
+                $"Expected promoted FollowerB to receive active BubblePrewarmMsg after BubbleAssignMsg (assign={bAssignIdx}, prewarm={bPrewarmIdx})");
+
+            // Remote bubble leader failover (C -> D) while remoteVessel remains in prewarm: B must receive updated TargetLeaderNetId == netD
+            prewarmCap.Sent.Clear();
+            pwHost.OnPeerDisconnected(72u, "remote-failover");
+            pwHost.Tick(pwTick += 500L);
+            var updatedLeaderPrewarm = prewarmCap.Sent.LastOrDefault(p => p.SessionId == 71u && p.Msg is BubblePrewarmMsg bp && bp.TargetLeaderNetId == netD && bp.IncomingVessels.Length > 0).Msg as BubblePrewarmMsg;
+            Assert(updatedLeaderPrewarm != null && updatedLeaderPrewarm.IncomingVessels.Any(v => v.BoatIndex == remoteVessel.BoatIndex),
+                "Expected BubblePrewarmMsg re-emission with updated TargetLeaderNetId when remote prewarm leader changes");
+
+            // Remote vessel leaves prewarm while parkedVessel REMAINS in prewarm -> explicit wave-clear must be emitted
+            prewarmCap.Sent.Clear();
+            remoteVessel.RealPos = new Vector3(8000f, 0f, 0f);
+            SendPw(73u, new PlayerStateMsg { Frame = CoordFrame.Boat, BoatIndex = remoteVessel.BoatIndex, Pos = Vector3.zero, Rot = Quaternion.identity, Vel = Vector3.zero });
+            pwHost.Tick(pwTick += 500L);
+            var clearMsg = prewarmCap.Sent.LastOrDefault(p => p.SessionId == 71u && p.Msg is BubblePrewarmMsg).Msg as BubblePrewarmMsg;
+            Assert(clearMsg != null &&
+                   clearMsg.IncomingVessels.Length == 0 &&
+                   clearMsg.TargetLeaderNetId == 0u &&
+                   clearMsg.Cycle.CurrentTime < 0f,
+                "Expected explicit wave-clear BubblePrewarmMsg when last active remote-leader vessel leaves prewarm even if parked vessel remains");
+        }
+
+        // 6. SeaLife bubble-merge migration when OwnerNetId wins merged bubble leadership
+        string slDir = Path.Combine(tempRoot, "sealife-merge-reg");
+        var slCap = new CapturingTransport();
+        var slCfg = new ServerConfig { WorldId = "sl-merge-world", Port = 0, CheckpointIntervalSeconds = 120 };
+        using (var slHost = new WorldServerHost(slDir, slCap, slCfg))
+        {
+            void SendSl(uint sid, INetMessage msg)
+            {
+                var w = new NetDataWriter();
+                msg.Serialize(w);
+                byte[] b = w.CopyData();
+                slHost.OnPacketReceived(sid, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg.Type, new ArraySegment<byte>(b, 0, b.Length));
+            }
+
+            uint AuthSl(uint sid, ClientIdentity id, string name, Vector3 pos, int pingMs)
+            {
+                PlayerRecord pr = slHost.Database.GetOrCreatePlayer(id.PlayerId, name, "");
+                pr.SupportKind = SupportAnchorKind.Shore;
+                pr.SupportPos = pos;
+                slHost.OnPeerConnected(sid, "203.0.113." + sid + ":5000");
+                slHost.OnPeerLatencyUpdated(sid, pingMs);
+                SendSl(sid, new HelloExtMsg
+                {
+                    ProtocolVersion = Protocol.Version,
+                    RequestedMode = 0,
+                    WorldId = slCfg.WorldId,
+                    PlayerName = name,
+                    IdentityPubKey = id.PublicKey,
+                });
+                var ack0 = slCap.Sent.Last(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode == 0).Msg as HelloExtAckMsg;
+                byte[] h = IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, slCfg.WorldId, id.PublicKey, ack0.ChallengeOrAck);
+                SendSl(sid, new HelloExtMsg
+                {
+                    ProtocolVersion = Protocol.Version,
+                    RequestedMode = 1,
+                    WorldId = slCfg.WorldId,
+                    PlayerName = name,
+                    IdentityPubKey = id.PublicKey,
+                    AuthSignature = IdentityCrypto.Sign(id.PrivateKey, h),
+                    CachedTemplateSha256 = slHost.Checkpoints.TemplateSha256,
+                    Capabilities = new[]
+                    {
+                        new ModCapabilityEntry
+                        {
+                            Guid = "com.yourname.sailwind.sealifeplugin",
+                            Version = "0.1.20",
+                            FeatureFlags = (ulong)ModFeatures.SeaLife,
+                        },
+                    },
+                });
+                var ack1 = slCap.Sent.Last(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a && a.Mode != 0).Msg as HelloExtAckMsg;
+                SendSl(sid, new TemplateRequestMsg { TemplateSha256 = slHost.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+                SendSl(sid, new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = 0, SceneLoadOk = true });
+                var barrier = slCap.Sent.Last(p => p.SessionId == sid && p.Msg is CatchUpBarrierMsg).Msg as CatchUpBarrierMsg;
+                SendSl(sid, new CatchUpAckMsg { SubscriptionId = barrier.SubscriptionId, LastSeq = barrier.Seq });
+                return ack1.AssignedNetId;
+            }
+
+            ClientIdentity slA = IdentityCrypto.GenerateIdentity();
+            ClientIdentity slF = IdentityCrypto.GenerateIdentity();
+            ClientIdentity slB = IdentityCrypto.GenerateIdentity();
+
+            uint netA = AuthSl(80u, slA, "LeaderA", new Vector3(0f, 0f, 0f), 200);
+            uint netF = AuthSl(81u, slF, "FollowerF", new Vector3(5f, 0f, 0f), 200);
+            uint netB = AuthSl(82u, slB, "WinnerB", new Vector3(4000f, 0f, 0f), 20);
+            Assert(slHost.Clusterer.CurrentBubbles.Count == 2, "Expected 2 isolated bubbles before SeaLife merge");
+
+            // Bubble 1 (LeaderA) spawns FinWhale (srvId 1); Bubble 2 (WinnerB) spawns Orca (srvId 2)
+            SendSl(80u, new SeaLifeMsg
+            {
+                Action = SeaLifeAction.Spawn,
+                Tick = 10L,
+                Prefab = "FinWhale",
+                Scale = Vector3.one,
+                Spawn = new SeaLifePose { Id = 201u, Position = new Vector3(10f, 0f, 0f), Rotation = Quaternion.identity, Velocity = Vector3.forward, Swim = 1f },
+            });
+            SendSl(82u, new SeaLifeMsg
+            {
+                Action = SeaLifeAction.Spawn,
+                Tick = 11L,
+                Prefab = "Orca",
+                Scale = Vector3.one,
+                Spawn = new SeaLifePose { Id = 101u, Position = new Vector3(15f, 0f, 0f), Rotation = Quaternion.identity, Velocity = Vector3.forward, Swim = 1f },
+            });
+
+            // WinnerB approaches Bubble 1 -> merges into Bubble 1 with WinnerB winning leadership (RTT 20ms vs 200ms)
+            slCap.Sent.Clear();
+            SendSl(82u, new PlayerStateMsg { Frame = CoordFrame.World, Pos = new Vector3(10f, 0f, 0f), Rot = Quaternion.identity, Vel = Vector3.zero });
+            slHost.Tick(slHost.ClockMs + 500L);
+            Assert(slHost.Clusterer.CurrentBubbles.Count == 1, "Expected bubbles to merge into 1");
+            ActiveBubble merged = slHost.Clusterer.CurrentBubbles.Values.First();
+            Assert(merged.LeaderNetId == netB, "Expected WinnerB to win merged bubble leadership");
+
+            // A and F must receive BubbleAssign BEFORE WinnerB's migrated Orca Spawn, and NO Despawn for Orca (srvId 2)
+            int assignAIdx = slCap.Sent.FindLastIndex(p => p.SessionId == 80u && p.Msg is BubbleAssignMsg ba && ba.LeaderNetId == netB);
+            int spawnAIdx = slCap.Sent.FindIndex(p => p.SessionId == 80u && p.Msg is SeaLifeMsg sm && sm.Action == SeaLifeAction.Spawn && sm.Prefab == "Orca");
+            int assignFIdx = slCap.Sent.FindLastIndex(p => p.SessionId == 81u && p.Msg is BubbleAssignMsg ba && ba.LeaderNetId == netB);
+            int spawnFIdx = slCap.Sent.FindIndex(p => p.SessionId == 81u && p.Msg is SeaLifeMsg sm && sm.Action == SeaLifeAction.Spawn && sm.Prefab == "Orca");
+            Assert(assignAIdx >= 0 && spawnAIdx > assignAIdx, $"Expected BubbleAssign before migrated SeaLife Spawn for A (assign={assignAIdx}, spawn={spawnAIdx})");
+            Assert(assignFIdx >= 0 && spawnFIdx > assignFIdx, $"Expected BubbleAssign before migrated SeaLife Spawn for F (assign={assignFIdx}, spawn={spawnFIdx})");
+            uint orcaSrvId = ((SeaLifeMsg)slCap.Sent[spawnAIdx].Msg).Spawn.Id;
+            Assert(!slCap.Sent.Any(p => p.Msg is SeaLifeMsg sm && sm.Action == SeaLifeAction.Despawn && sm.DespawnId == orcaSrvId),
+                "Migrated SeaLife owned by new merged bubble leader must NOT be despawned");
+            Assert(slCap.Sent.Any(p => p.SessionId == 81u && p.Msg is SeaLifeMsg sm && sm.Action == SeaLifeAction.Despawn && sm.DespawnId != orcaSrvId),
+                "Demoted former leader's SeaLife must be despawned to former follower");
+
+            // Subsequent Pose update from WinnerB must still remap RawId=101 -> orcaSrvId and reach merged peers
+            slCap.Sent.Clear();
+            SendSl(82u, new SeaLifeMsg
+            {
+                Action = SeaLifeAction.Poses,
+                Tick = 20L,
+                Poses = new[] { new SeaLifePose { Id = 101u, Position = new Vector3(20f, 0f, 0f), Rotation = Quaternion.identity, Velocity = Vector3.forward, Swim = 1f } },
+            });
+            Assert(slCap.Sent.Any(p => p.SessionId == 80u && p.Msg is SeaLifeMsg sm && sm.Action == SeaLifeAction.Poses && sm.Poses[0].Id == orcaSrvId) &&
+                   slCap.Sent.Any(p => p.SessionId == 81u && p.Msg is SeaLifeMsg sm && sm.Action == SeaLifeAction.Poses && sm.Poses[0].Id == orcaSrvId),
+                "Expected subsequent SeaLife Poses from merged leader to route with preserved server ID");
         }
     }
 

@@ -115,7 +115,8 @@ namespace SailwindCoop.WorldServer
             IReadOnlyDictionary<uint, PeerEndpointInfo> peersByNetId,
             MsgType msgType,
             ArraySegment<byte> payload,
-            DeliveryMethod method)
+            DeliveryMethod method,
+            uint excludeNetId = 0u)
         {
             if (sender == null || bubble == null || peersByNetId == null ||
                 sender.BubbleId == 0 || sender.BubbleId != bubble.BubbleId)
@@ -136,7 +137,7 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < bubble.MemberNetIds.Count; i++)
             {
                 uint targetNetId = bubble.MemberNetIds[i];
-                if (targetNetId == sender.NetId) continue;
+                if (targetNetId == sender.NetId || (excludeNetId != 0u && targetNetId == excludeNetId)) continue;
                 if (!peersByNetId.TryGetValue(targetNetId, out PeerEndpointInfo member) || !member.IsPlaying) continue;
                 if (member.BubbleId != bubble.BubbleId) continue;
 

@@ -25,13 +25,17 @@ namespace SailwindCoop.Sync
         public static bool SyncEnabled { get; private set; }
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
+        private static bool Active => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
+            (SessionGateway.IsHostOrBubbleLeader(Net) || SessionGateway.HasRemoteModFeature(Net, ModFeatures.FurstMate));
         private static bool Guest => SyncEnabled &&
             (CoopBehaviour.Instance?.PlayingCoop == true || SessionGateway.IsDedicatedCatchingUp) &&
             !SessionGateway.IsHostOrBubbleLeader(Net) &&
             SessionGateway.HasRemoteModFeature(Net, ModFeatures.FurstMate);
-        private static bool GuestWorld => SyncEnabled &&
+        private static bool GuestWorld => SyncEnabled && !Host &&
             SessionGateway.HasRemoteModFeature(Net, ModFeatures.FurstMate) &&
-            (CoopBehaviour.Instance?.SaveTransfer?.LoadingHostWorld == true || SessionGateway.IsGuestWorld(Net));
+            (CoopBehaviour.Instance?.SaveTransfer?.LoadingHostWorld == true ||
+             SessionGateway.IsDedicatedCatchingUp ||
+             Guest);
         private static bool Host => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
             SessionGateway.IsHostOrBubbleLeader(Net);
 
@@ -131,10 +135,17 @@ namespace SailwindCoop.Sync
 
         private sealed class PetPlayback
         {
-            private readonly NetTransform _motion = new NetTransform();
+            private const float PetInterpDelayMs = 150f;
+            private readonly NetTransform _motion = new NetTransform
+            {
+                InterpDelayMs = PetInterpDelayMs,
+                SmoothUnderruns = true,
+            };
             private Transform _parent;
             private int _generation;
             private long _latest = long.MinValue;
+            private Vector3 _lastPos;
+            private bool _hasLast;
 
             public PetPlayback()
             {
@@ -142,7 +153,15 @@ namespace SailwindCoop.Sync
                 _motion.ToWorldRot = rotation => _parent != null ? _parent.rotation * rotation : rotation;
             }
 
-            public void Clear() { _generation = 0; _latest = long.MinValue; _parent = null; _motion.Clear(); }
+            public void Clear()
+            {
+                _generation = 0;
+                _latest = long.MinValue;
+                _parent = null;
+                _lastPos = Vector3.zero;
+                _hasLast = false;
+                _motion.Clear();
+            }
 
             public bool Push(long tick, int generation, Vector3 position, Quaternion rotation)
             {
@@ -151,9 +170,23 @@ namespace SailwindCoop.Sync
                 {
                     _motion.Clear();
                     _generation = generation;
+                    _hasLast = false;
                 }
-                _motion.Push(tick, position, rotation);
+                Vector3 vel = Vector3.zero;
+                if (_hasLast && tick > _latest)
+                {
+                    double dtSec = (tick - _latest) * 0.001;
+                    if (dtSec > 0.0001 && dtSec <= 2.0)
+                    {
+                        Vector3 diff = position - _lastPos;
+                        if (diff.sqrMagnitude <= 100f)
+                            vel = diff / (float)dtSec;
+                    }
+                }
+                _motion.Push(tick, position, rotation, vel);
                 if (tick < _latest) return false;
+                _lastPos = position;
+                _hasLast = true;
                 _latest = tick;
                 return true;
             }
@@ -162,7 +195,7 @@ namespace SailwindCoop.Sync
             {
                 if (target.parent == null || generation != _generation) return;
                 _parent = target.parent;
-                _motion.InterpDelayMs = Plugin.Cfg.InterpDelayMs.Value;
+                _motion.InterpDelayMs = Mathf.Max(PetInterpDelayMs, Plugin.Cfg.InterpDelayMs.Value);
                 _motion.Apply(target, Net.Clock.ServerTimeMs);
             }
         }
@@ -429,6 +462,25 @@ namespace SailwindCoop.Sync
         {
             try { _harmony?.UnpatchSelf(); } catch { }
             _harmony = null;
+        }
+
+        public static void OnAuthorityChanged()
+        {
+            _replaying = false;
+            _dedicatedDogWorldSent = false;
+            _dogGen = _catGen = _birdGen = NoGen;
+            _dogSave = _catSave = null;
+            _dogPose = _catPose = null;
+            _dogMotion.Clear();
+            _catMotion.Clear();
+            _birdMotion.Clear();
+            _birdPose = null;
+            _guestFish = null;
+            _lastWorldHomes = null;
+            _nextWorld = _nextPose = _nextDogBox = _nextCatBox = 0f;
+            _hashMismatchSince = -1f;
+            _dogLoop = null;
+            _subFeet.Clear();
         }
 
         public static void Reset()

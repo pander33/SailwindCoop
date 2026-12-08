@@ -14,6 +14,7 @@ namespace SailwindCoop.Sync
         private static readonly AccessTools.FieldRef<GoPointer, GoPointerButton> StickyClickedButtonRef = InitFieldRef<GoPointer, GoPointerButton>("stickyClickedButton");
         private static readonly AccessTools.FieldRef<GoPointerButton, GoPointer> StickyClickedByRef = InitFieldRef<GoPointerButton, GoPointer>("stickyClickedBy");
         private static readonly AccessTools.FieldRef<GPButtonSteeringWheel, TouchRotateHandle> WheelRotHandleRef = InitFieldRef<GPButtonSteeringWheel, TouchRotateHandle>("rotHandle");
+        private static readonly AccessTools.FieldRef<Rudder, float> RudderAngleOffsetRef = InitFieldRef<Rudder, float>("angleOffset");
 
         private static AccessTools.FieldRef<T, TField> InitFieldRef<T, TField>(string name)
         {
@@ -151,15 +152,36 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e) { Report(e); }
         }
-        private struct WheelState { internal bool Captured, Locked, Held; internal float Input; }
+        private struct WheelState { internal bool Captured, Locked, Held; internal float Input; internal Quaternion PreLocalRotation; }
         private sealed class WheelPresentation
         {
+            internal Quaternion RestRotation;
+            internal bool HasRest;
+            internal float Angle;
+            internal float ReturnStartAngle;
             internal Quaternion LocalRotation;
             internal float ReturnStarted = -1f;
+            internal bool Returning;
+            internal Rudder CachedRudder;
+            internal bool RudderChecked;
         }
-        private const float WheelReturnSeconds = 0.18f;
+        private const float WheelReturnSeconds = 0.28f;
         private static readonly ConditionalWeakTable<GPButtonSteeringWheel, WheelPresentation> WheelViews =
             new ConditionalWeakTable<GPButtonSteeringWheel, WheelPresentation>();
+        internal static void EnsureWheelRestRotation(GPButtonSteeringWheel wheel)
+        {
+            if (wheel == null) return;
+            if (!WheelViews.TryGetValue(wheel, out var view))
+            {
+                view = new WheelPresentation();
+                WheelViews.Add(wheel, view);
+            }
+            if (!view.HasRest)
+            {
+                view.RestRotation = wheel.transform.localRotation * Quaternion.AngleAxis(-wheel.currentInput, Vector3.right);
+                view.HasRest = true;
+            }
+        }
         private static void PreLock(GPButtonSteeringWheel __instance, out WheelState __state)
         {
             var state = new WheelState();
@@ -183,6 +205,7 @@ namespace SailwindCoop.Sync
                 {
                     __state.Input = __instance.currentInput;
                     __state.Held = ControlsSync.WheelHeld(__instance);
+                    __state.PreLocalRotation = __instance.transform.localRotation;
                     __state.Captured = true;
                 }
             }
@@ -197,47 +220,124 @@ namespace SailwindCoop.Sync
                     !__state.Input.Equals(__instance.currentInput) && !InteractionContext.Suppressed)
                     ControlsSync.Instance?.NotifyWheelInput(__instance);
                 if (__instance != null && !InteractionContext.Suppressed)
-                    PresentWheel(__instance);
+                {
+                    if (!ControlsSync.WheelHeld(__instance) &&
+                        ControlsSync.Instance != null &&
+                        ControlsSync.Instance.TryGetActiveRemoteWheelInput(__instance, out float remoteTarget))
+                    {
+                        using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                            ControlsSync.ApplyWheelDirect(__instance, remoteTarget, ControlsSync.Locked(__instance));
+                    }
+                    PresentWheel(
+                        __instance,
+                        __state.Captured ? __state.PreLocalRotation : __instance.transform.localRotation,
+                        __state.Captured ? __state.Input : __instance.currentInput);
+                }
             }
             catch (Exception e) { Report(e); }
         }
-        private static void PresentWheel(GPButtonSteeringWheel wheel)
+        private static void PresentWheel(GPButtonSteeringWheel wheel, Quaternion preLocalRot, float preInput)
         {
             var controls = ControlsSync.Instance;
             if (controls == null || !controls.IsRemotelySimulatedWheel(wheel))
             {
-                WheelViews.Remove(wheel);
+                if (WheelViews.TryGetValue(wheel, out var resetView))
+                {
+                    resetView.Returning = false;
+                    resetView.ReturnStarted = -1f;
+                    resetView.RudderChecked = false;
+                    resetView.CachedRudder = null;
+                }
+                return;
+            }
+
+            if (!WheelViews.TryGetValue(wheel, out var view))
+            {
+                view = new WheelPresentation();
+                WheelViews.Add(wheel, view);
+            }
+            if (!view.HasRest)
+            {
+                view.RestRotation = preLocalRot * Quaternion.AngleAxis(-preInput, Vector3.right);
+                view.HasRest = true;
+            }
+
+            var rotHandle = WheelRotHandleRef != null ? WheelRotHandleRef(wheel) : ItemComponents.Read<TouchRotateHandle>(wheel, "rotHandle");
+            if (ControlsSync.Grabbed(rotHandle))
+            {
+                view.Angle = wheel.currentInput;
+                view.Returning = true;
+                view.ReturnStarted = -1f;
                 return;
             }
 
             // Desktop input already updates the commanded angle this frame. Only the
             // visible wheel follows it locally. The host still simulates the rudder.
             bool steering = (StickyClickedByRef != null ? StickyClickedByRef(wheel) : ItemComponents.Read<GoPointer>(wheel, "stickyClickedBy")) != null ||
-                (Settings.steeringWithMouse && wheel.IsCliked());
-            bool returning = WheelViews.TryGetValue(wheel, out var view);
-            if (!steering && !returning) return;
-            var rotHandle = WheelRotHandleRef != null ? WheelRotHandleRef(wheel) : ItemComponents.Read<TouchRotateHandle>(wheel, "rotHandle");
-            if (ControlsSync.Grabbed(rotHandle))
-            {
-                WheelViews.Remove(wheel);
-                return;
-            }
+                (Settings.steeringWithMouse && wheel.IsCliked()) ||
+                HelmVRCompat.IsGrabbed(wheel);
             if (steering)
             {
-                view = WheelViews.GetValue(wheel, _ => new WheelPresentation());
-                view.LocalRotation = Quaternion.Euler(wheel.currentInput, 0f, 0f);
+                view.Angle = wheel.currentInput;
+                view.LocalRotation = view.RestRotation * Quaternion.AngleAxis(view.Angle, Vector3.right);
+                view.Returning = true;
                 view.ReturnStarted = -1f;
                 wheel.transform.localRotation = view.LocalRotation;
+                return;
+            }
+
+            float rudderWheelAngle = ComputeRudderDrivenWheelAngle(wheel, view);
+            if (view.Returning)
+            {
+                float now = Time.unscaledTime;
+                if (view.ReturnStarted < 0f)
+                {
+                    view.ReturnStarted = now;
+                    view.ReturnStartAngle = view.Angle;
+                }
+                float progress = (now - view.ReturnStarted) / WheelReturnSeconds;
+                if (progress >= 1f)
+                {
+                    view.Returning = false;
+                    view.ReturnStarted = -1f;
+                    view.Angle = rudderWheelAngle;
+                }
+                else
+                {
+                    view.Angle = Mathf.Lerp(view.ReturnStartAngle, rudderWheelAngle, Mathf.SmoothStep(0f, 1f, progress));
+                }
             }
             else
             {
-                float now = Time.unscaledTime;
-                if (view.ReturnStarted < 0f) view.ReturnStarted = now;
-                float progress = (now - view.ReturnStarted) / WheelReturnSeconds;
-                if (progress >= 1f) WheelViews.Remove(wheel);
-                else wheel.transform.localRotation = Quaternion.Slerp(view.LocalRotation, wheel.transform.localRotation,
-                    Mathf.SmoothStep(0f, 1f, progress));
+                view.Angle = rudderWheelAngle;
             }
+
+            view.LocalRotation = view.RestRotation * Quaternion.AngleAxis(view.Angle, Vector3.right);
+            wheel.transform.localRotation = view.LocalRotation;
+        }
+        private static float ComputeRudderDrivenWheelAngle(GPButtonSteeringWheel wheel, WheelPresentation view)
+        {
+            if (wheel.attachedRudder == null)
+                return wheel.currentInput;
+
+            float rudderY = wheel.attachedRudder.transform.localRotation.eulerAngles.y;
+            if (rudderY > 180f) rudderY -= 360f;
+            if (rudderY < -180f) rudderY += 360f;
+
+            if (!view.RudderChecked)
+            {
+                view.RudderChecked = true;
+                view.CachedRudder = wheel.attachedRudder.GetComponent<Rudder>();
+            }
+            if (view.CachedRudder != null)
+            {
+                float offset = RudderAngleOffsetRef != null
+                    ? RudderAngleOffsetRef(view.CachedRudder)
+                    : view.CachedRudder.currentAngle - rudderY;
+                float netRudder = Mathf.DeltaAngle(0f, rudderY + offset);
+                return netRudder * wheel.gearRatio;
+            }
+            return rudderY * wheel.gearRatio;
         }
         private static void PostTouchWheel(GPButtonSteeringWheel __instance, float rotation)
         {

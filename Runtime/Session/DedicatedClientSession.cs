@@ -79,6 +79,21 @@ namespace SailwindCoop.Runtime
         public bool IsActive => State != DedicatedClientState.Idle && State != DedicatedClientState.Failed;
         public bool IsConnected => _serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected;
         public bool IsServerPeer(NetPeer peer) => peer != null && ReferenceEquals(peer, _serverPeer);
+        public bool ReceivingUnreliable { get; private set; }
+        public float SilenceMs => _serverPeer != null ? _serverPeer.TimeSinceLastPacket : 0f;
+
+        public bool SampleTrafficStats(out long sent, out long lost)
+        {
+            if (_serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected)
+            {
+                sent = _serverPeer.Statistics.PacketsSent;
+                lost = _serverPeer.Statistics.PacketLoss;
+                return true;
+            }
+            sent = 0L;
+            lost = 0L;
+            return false;
+        }
         public string Host { get; private set; } = "";
         public int Port { get; private set; }
         public string WorldId { get; private set; } = "";
@@ -264,6 +279,7 @@ namespace SailwindCoop.Runtime
                 DisconnectTimeout = 45000,
                 AutoRecycle = false,
                 UnconnectedMessagesEnabled = false,
+                EnableStatistics = true,
             };
 
             if (overSteam)
@@ -479,6 +495,7 @@ namespace SailwindCoop.Runtime
                 EffectiveModFeatures = ModFeatures.None;
                 ServerPublicEndpoint = "";
                 IsEconomyAuthority = false;
+                ReceivingUnreliable = false;
 
                 State = failed ? DedicatedClientState.Failed : DedicatedClientState.Idle;
             }
@@ -562,6 +579,8 @@ namespace SailwindCoop.Runtime
 
         void INetEventListener.OnNetworkReceive(NetPeer peer, NetPacketReader reader, byte channelNumber, DeliveryMethod deliveryMethod)
         {
+            bool prevUnreliable = ReceivingUnreliable;
+            ReceivingUnreliable = deliveryMethod == DeliveryMethod.Unreliable;
             try
             {
                 if (reader.AvailableBytes < 1) return;
@@ -576,6 +595,7 @@ namespace SailwindCoop.Runtime
             }
             finally
             {
+                ReceivingUnreliable = prevUnreliable;
                 reader.Recycle();
             }
         }
@@ -734,13 +754,25 @@ namespace SailwindCoop.Runtime
                     break;
 
                 case BubbleAssignMsg assign:
-                    if (Bubbles.OnBubbleAssign(assign, AssignedNetId, isDedicatedClient: true))
+                    bool promoted = assign.LeaderNetId != 0u && assign.LeaderNetId == AssignedNetId;
+                    if (Bubbles.OnBubbleAssign(assign, AssignedNetId, isDedicatedClient: true) || promoted)
                         WaveSlewer.Clear();
                     break;
 
                 case BubblePrewarmMsg prewarm:
                     Bubbles.RegisterPrewarmVessels(prewarm.IncomingVessels);
-                    WaveSlewer.BeginPrewarm(prewarm);
+                    if (prewarm.IncomingVessels == null ||
+                        prewarm.IncomingVessels.Length == 0 ||
+                        !_authority.HasBubbleAssignment ||
+                        !_authority.IsBubbleLeader ||
+                        (AssignedNetId != 0u && prewarm.TargetLeaderNetId == AssignedNetId))
+                    {
+                        WaveSlewer.Clear();
+                    }
+                    else if (prewarm.TargetLeaderNetId != 0u)
+                    {
+                        WaveSlewer.BeginPrewarm(prewarm);
+                    }
                     break;
 
                 case VesselHandoverFreezeMsg freeze:

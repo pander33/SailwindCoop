@@ -61,6 +61,16 @@ namespace SailwindCoop.Sync
         private static readonly FieldInfo FieldCurrentBoat = AccessTools.Field(typeof(PlayerEmbarkerNew), "currentBoat");
         private static readonly FieldInfo FieldCurrentSmallCol = AccessTools.Field(typeof(PlayerEmbarkerNew), "currentSmallCol");
         private static readonly FieldInfo FieldFrameDelay = AccessTools.Field(typeof(PlayerEmbarkerNew), "frameDelay");
+        private static readonly AccessTools.FieldRef<GoPointer, GoPointerButton> RefStickyButton =
+            CreateSitPointerFieldRef("stickyClickedButton");
+        private static readonly AccessTools.FieldRef<GoPointer, GoPointerButton> RefClickedButton =
+            CreateSitPointerFieldRef("clickedButton");
+
+        private static AccessTools.FieldRef<GoPointer, GoPointerButton> CreateSitPointerFieldRef(string fieldName)
+        {
+            try { return AccessTools.FieldRefAccess<GoPointer, GoPointerButton>(fieldName); }
+            catch { return null; }
+        }
         private static readonly MethodInfo MethodTeleportToWalkCol = AccessTools.Method(typeof(PlayerEmbarkerNew), "TeleportToWalkCol", Type.EmptyTypes);
         private static readonly MethodInfo MethodPlayerEmbark = AccessTools.Method(typeof(PlayerEmbarkerNew), "PlayerEmbark", Type.EmptyTypes);
         private static readonly MethodInfo MethodPlayerDisembark = AccessTools.Method(typeof(PlayerEmbarkerNew), "PlayerDisembark", Type.EmptyTypes);
@@ -85,6 +95,8 @@ namespace SailwindCoop.Sync
         private float _glideT;
         private float _moveHoldSecs;
         private float _yawTurnRemaining;
+        private GoPointer _pointer;
+        private float _pointerRetryAt;
 
         internal float FeetOffset { get; private set; } = 0.6f;
         internal int IgnoreCrouchFrame { get; private set; } = -1;
@@ -456,6 +468,7 @@ namespace SailwindCoop.Sync
             _yawTurnRemaining = 0f;
 
             if (!wasSitting) return;
+            ReleaseStickyPointerButtons();
 
             CharacterController cc = Refs.charController;
             if (restorePosition && cc != null && hasReturn)
@@ -612,7 +625,7 @@ namespace SailwindCoop.Sync
                               GameInput.GetKey(InputName.MoveRight) ||
                               Mathf.Abs(GameInput.GetPrimaryHorizontal()) > 0.5f ||
                               Mathf.Abs(GameInput.GetPrimaryVertical()) > 0.5f;
-                if (moving)
+                if (moving && !IsPointerHoldingControl())
                 {
                     _moveHoldSecs += Time.unscaledDeltaTime;
                     if (_moveHoldSecs >= StandMoveHoldSecs)
@@ -703,6 +716,58 @@ namespace SailwindCoop.Sync
                 ? _seatItemFrame.InverseTransformPoint(_seatItem.transform.position)
                 : CoordSpace.LocalToReal(_seatItem.transform.position);
             return (curPos - _seatItemStartPos).sqrMagnitude <= MaxSeatItemDriftSqr;
+        }
+
+        private GoPointer ResolvePointer()
+        {
+            if (_pointer != null) return _pointer;
+            if (Time.unscaledTime < _pointerRetryAt) return null;
+            _pointerRetryAt = Time.unscaledTime + 1f;
+            try { _pointer = UnityEngine.Object.FindObjectOfType<GoPointer>(); }
+            catch { _pointer = null; }
+            return _pointer;
+        }
+
+        private static bool HasActivePointerButton(GoPointer pointer)
+        {
+            if (pointer == null) return false;
+            try
+            {
+                GoPointerButton sticky = RefStickyButton != null ? RefStickyButton(pointer) : null;
+                if (sticky != null) return true;
+                GoPointerButton clicked = RefClickedButton != null ? RefClickedButton(pointer) : null;
+                return clicked != null && clicked.IsCliked();
+            }
+            catch { return false; }
+        }
+
+        private bool IsPointerHoldingControl()
+        {
+            if (HelmVRCompat.TryGetHands(out GoPointer vrLeft, out GoPointer vrRight))
+                return HasActivePointerButton(vrRight) || HasActivePointerButton(vrLeft);
+            return HasActivePointerButton(ResolvePointer());
+        }
+
+        private void ReleaseStickyPointerButtons()
+        {
+            if (HelmVRCompat.TryGetHands(out GoPointer vrLeft, out GoPointer vrRight))
+            {
+                ReleaseStickyOnPointer(vrRight);
+                ReleaseStickyOnPointer(vrLeft);
+                return;
+            }
+            ReleaseStickyOnPointer(ResolvePointer());
+        }
+
+        private static void ReleaseStickyOnPointer(GoPointer pointer)
+        {
+            if (pointer == null) return;
+            try
+            {
+                GoPointerButton sticky = RefStickyButton != null ? RefStickyButton(pointer) : null;
+                if (sticky != null) sticky.UnStickyClick();
+            }
+            catch { }
         }
 
         private void RestorePlayerControl()

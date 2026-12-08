@@ -9,6 +9,7 @@ namespace SailwindCoop.Sync
     {
         private ControlTrack[] _ropeTracks = Array.Empty<ControlTrack>(), _wheelTracks = Array.Empty<ControlTrack>();
         private bool[] _ropeDirty = Array.Empty<bool>(), _wheelDirty = Array.Empty<bool>();
+        private bool[] _ropeSentUnreliable = Array.Empty<bool>(), _wheelSentUnreliable = Array.Empty<bool>();
         private float[] _wheelInput = Array.Empty<float>();
         // A held winch or wheel sends a request stream. Every snapshot already carries the latest
         // acknowledgement per control, so the guaranteed copy is sent at most this often instead of
@@ -38,10 +39,23 @@ namespace SailwindCoop.Sync
         {
             if (_fleet != null)
             {
-                foreach (var c in _fleet.Values) c.ResetClientResync();
+                foreach (var c in _fleet.Existing) c.ResetClientResync();
                 return;
             }
             _resyncAsked = false;
+            ResetControlTracks();
+            if (_remoteLenSlew.Length > 0) Array.Clear(_remoteLenSlew, 0, _remoteLenSlew.Length);
+            if (_remoteAckActor.Length > 0) Array.Clear(_remoteAckActor, 0, _remoteAckActor.Length);
+            if (_remoteAckRequest.Length > 0) Array.Clear(_remoteAckRequest, 0, _remoteAckRequest.Length);
+            if (_remoteTargetLen.Length > 0) Array.Clear(_remoteTargetLen, 0, _remoteTargetLen.Length);
+            if (_remoteWheelLeaseUntil.Length > 0) Array.Clear(_remoteWheelLeaseUntil, 0, _remoteWheelLeaseUntil.Length);
+            if (_remoteWheelApplied.Length > 0) Array.Clear(_remoteWheelApplied, 0, _remoteWheelApplied.Length);
+            if (_remoteWheelTarget.Length > 0) Array.Clear(_remoteWheelTarget, 0, _remoteWheelTarget.Length);
+            if (_ropeHostPending.Length > 0) Array.Clear(_ropeHostPending, 0, _ropeHostPending.Length);
+            if (_wheelHostPending.Length > 0) Array.Clear(_wheelHostPending, 0, _wheelHostPending.Length);
+            if (_ropeAckTick.Length > 0) Array.Clear(_ropeAckTick, 0, _ropeAckTick.Length);
+            _replyOwed = false;
+            _replyTimer = 0f;
         }
         private void AskResync()
         {
@@ -158,12 +172,15 @@ namespace SailwindCoop.Sync
         private void ResetControlTracks()
         {
             _ropeTracks = Tracks(_ropes.Length); _wheelTracks = Tracks(_wheels.Length);
-            _ropeDirty = new bool[_ropes.Length]; _wheelDirty = new bool[_wheels.Length]; _wheelInput = new float[_wheels.Length];
+            _ropeDirty = new bool[_ropes.Length]; _wheelDirty = new bool[_wheels.Length];
+            _ropeSentUnreliable = new bool[_ropes.Length]; _wheelSentUnreliable = new bool[_wheels.Length];
+            _wheelInput = new float[_wheels.Length];
         }
         private uint Request(ControlTrack track)
         { uint request = SessionCounters.NextRequest(); track.Gate.Begin(request); return request; }
         private void ApplyWheel(GPButtonSteeringWheel wheel, float input, bool locked)
         {
+            InputScopePatches.EnsureWheelRestRotation(wheel);
             wheel.currentInput = input;
             if (WheelLockedRef != null) WheelLockedRef(wheel) = locked;
             else
@@ -183,6 +200,7 @@ namespace SailwindCoop.Sync
         internal static void ApplyWheelDirect(GPButtonSteeringWheel wheel, float input, bool locked)
         {
             if (wheel == null) return;
+            InputScopePatches.EnsureWheelRestRotation(wheel);
             wheel.currentInput = input;
             if (WheelLockedRef != null) WheelLockedRef(wheel) = locked;
             else if (WheelLocked != null) WheelLocked.SetValue(wheel, locked);
@@ -224,7 +242,7 @@ namespace SailwindCoop.Sync
             if (SessionGateway.SimulatesBoat(_net, _boatId)) SendState(null, false, true);
             else if (SessionGateway.DrivesRemoteBoat(_net, _boatId))
             {
-                _wheelDirty[i] = false; _wheelInput[i] = wheel.currentInput; _wheelHostPending[i] = false;
+                _wheelDirty[i] = false; _wheelSentUnreliable[i] = false; _wheelInput[i] = wheel.currentInput; _wheelHostPending[i] = false;
                 SessionGateway.Send(_net, new WheelLockRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)i,
                     Locked = Locked(wheel), Input = wheel.currentInput, RequestId = Request(_wheelTracks[i]) }, DeliveryMethod.ReliableOrdered);
             }
@@ -244,6 +262,7 @@ namespace SailwindCoop.Sync
             uint actor = SessionGateway.SenderNetId(_net, peer);
             if (actor == 0 || !_wheelTracks[i].Requests.Accept(actor, msg.RequestId, false)) return;
             using (InteractionContext.Begin(InteractionSource.RemoteApply)) ApplyWheel(_wheels[i], msg.Input, msg.Locked);
+            if (i < _remoteWheelLeaseUntil.Length) _remoteWheelLeaseUntil[i] = 0f;
             _wheelTracks[i].Acknowledge(actor, msg.RequestId);
             SendState(null, false, true);
         }

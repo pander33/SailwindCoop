@@ -12,13 +12,17 @@ namespace SailwindCoop.Sync
 {
     internal static class BetterPortsDockSync
     {
+        private const float GateSlewDegPerSec = 90f;
         private static readonly HashSet<uint> _remoteInDock = new HashSet<uint>();
         private static FieldInfo _dryDock;
         private static bool? _clientSentInDock;
         private static bool? _remoteClosed;
         private static bool? _appliedClosed;
+        private static bool _targetClosed;
+        private static bool _hasTargetClosed;
         private static float _nextCheck;
         private static GameObject _lastDock;
+        private static GameObject _slewedDock;
         private static CoopLog.Repeat _faults;
 
         internal static bool Ready => _dryDock != null;
@@ -42,7 +46,10 @@ namespace SailwindCoop.Sync
             _clientSentInDock = null;
             _remoteClosed = null;
             _appliedClosed = null;
+            _targetClosed = false;
+            _hasTargetClosed = false;
             _lastDock = null;
+            _slewedDock = null;
             _nextCheck = 0f;
             _faults = default;
         }
@@ -54,34 +61,46 @@ namespace SailwindCoop.Sync
 
         internal static void Tick()
         {
-            if (!Ready || CoopBehaviour.Instance?.PlayingCoop != true || Time.unscaledTime < _nextCheck) return;
-            _nextCheck = Time.unscaledTime + 0.25f;
+            if (!Ready || CoopBehaviour.Instance?.PlayingCoop != true) return;
             try
             {
                 if (!TryDock(out var dock, out var mask, out var left, out var right)) return;
-                bool localInDock = IsLocalInFortDock(dock);
-                if (SessionGateway.IsP2PHost(Net))
+
+                if (Time.unscaledTime >= _nextCheck)
                 {
-                    bool closed = localInDock || _remoteInDock.Count > 0;
-                    Apply(closed, mask, left, right);
-                    if (_lastDock == dock && _appliedClosed == closed) return;
-                    _lastDock = dock;
-                    _appliedClosed = closed;
-                    SessionGateway.SendMod(Net, new BetterPortsDockMsg { Closed = closed }, ModFeatures.BetterPorts,
-                        DeliveryMethod.ReliableOrdered);
-                    return;
-                }
-                if (SessionGateway.IsP2PClientOrDedicated(Net))
-                {
-                    if (SessionGateway.HasRemoteModFeature(Net, ModFeatures.BetterPorts) && _clientSentInDock != localInDock)
+                    _nextCheck = Time.unscaledTime + 0.25f;
+                    bool localInDock = IsLocalInFortDock(dock);
+                    if (SessionGateway.IsP2PHost(Net))
                     {
-                        _clientSentInDock = localInDock;
-                        SessionGateway.SendMod(Net, new BetterPortsDockMsg { Closed = localInDock }, ModFeatures.BetterPorts,
+                        bool closed = localInDock || _remoteInDock.Count > 0;
+                        Apply(closed, mask, left, right, dock);
+                        if (_lastDock == dock && _appliedClosed == closed)
+                        {
+                            SlewGates(left, right);
+                            return;
+                        }
+                        _lastDock = dock;
+                        _appliedClosed = closed;
+                        SessionGateway.SendMod(Net, new BetterPortsDockMsg { Closed = closed }, ModFeatures.BetterPorts,
                             DeliveryMethod.ReliableOrdered);
+                        SlewGates(left, right);
+                        return;
                     }
-                    if (localInDock || _remoteClosed.HasValue)
-                        Apply(localInDock || (_remoteClosed ?? false), mask, left, right);
+                    if (SessionGateway.IsDedicatedPlaying || SessionGateway.IsClientOrBubbleMember(Net))
+                    {
+                        if (SessionGateway.HasRemoteModFeature(Net, ModFeatures.BetterPorts) && _clientSentInDock != localInDock)
+                        {
+                            _clientSentInDock = localInDock;
+                            SessionGateway.SendMod(Net, new BetterPortsDockMsg { Closed = localInDock }, ModFeatures.BetterPorts,
+                                DeliveryMethod.ReliableOrdered);
+                        }
+                        if (localInDock || _remoteClosed.HasValue)
+                            Apply(localInDock || (_remoteClosed ?? false), mask, left, right, dock);
+                    }
                 }
+
+                if (_hasTargetClosed && _slewedDock == dock)
+                    SlewGates(left, right);
             }
             catch (Exception error) { Warn(error); }
         }
@@ -136,13 +155,30 @@ namespace SailwindCoop.Sync
             return mask != null && left != null && right != null;
         }
 
-        private static void Apply(bool closed, Transform mask, Transform left, Transform right)
+        private static void Apply(bool closed, Transform mask, Transform left, Transform right, GameObject dock)
         {
             if (mask.gameObject.activeSelf != closed) mask.gameObject.SetActive(closed);
+            bool snap = !_hasTargetClosed || _slewedDock != dock || GameState.currentlyLoading;
+            _targetClosed = closed;
+            _hasTargetClosed = true;
+            _slewedDock = dock;
+            if (!snap) return;
             var leftRotation = closed ? Quaternion.identity : Quaternion.Euler(0f, 0f, 135f);
             var rightRotation = closed ? Quaternion.identity : Quaternion.Euler(0f, 0f, -135f);
             if (left.localRotation != leftRotation) left.localRotation = leftRotation;
             if (right.localRotation != rightRotation) right.localRotation = rightRotation;
+        }
+
+        private static void SlewGates(Transform left, Transform right)
+        {
+            float maxDeg = GateSlewDegPerSec * Time.unscaledDeltaTime;
+            if (maxDeg <= 0f) return;
+            var leftTarget = _targetClosed ? Quaternion.identity : Quaternion.Euler(0f, 0f, 135f);
+            var rightTarget = _targetClosed ? Quaternion.identity : Quaternion.Euler(0f, 0f, -135f);
+            if (left.localRotation != leftTarget)
+                left.localRotation = Quaternion.RotateTowards(left.localRotation, leftTarget, maxDeg);
+            if (right.localRotation != rightTarget)
+                right.localRotation = Quaternion.RotateTowards(right.localRotation, rightTarget, maxDeg);
         }
 
         private static void Warn(Exception error)

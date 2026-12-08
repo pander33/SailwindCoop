@@ -5,6 +5,7 @@ using System.Reflection;
 using BepInEx.Bootstrap;
 using HarmonyLib;
 using SailwindCoop.Runtime;
+using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
@@ -20,6 +21,9 @@ namespace SailwindCoop.Sync
         private static Func<object, object> _interactorGetter;
         private static Func<object, GoPointer> _leftPointerGetter;
         private static Func<object, GoPointer> _rightPointerGetter;
+        private static readonly GPButtonSteeringWheel[] _trackedWheels = new GPButtonSteeringWheel[4];
+        private static readonly float[] _trackedWheelInputs = new float[4];
+        private static int _trackedWheelCount;
         private static bool _ready;
 
         internal static void Install(Harmony harmony)
@@ -229,6 +233,7 @@ namespace SailwindCoop.Sync
                 }
                 if (coop.Knockdown?.Down != true)
                 {
+                    SyncGrabbedWheels();
                     if (coop.ItemCatch != null && TryGetHands(out var catchL, out var catchR))
                     {
                         if ((catchR != null && coop.ItemCatch.HandlePointer(catchR)) ||
@@ -249,8 +254,75 @@ namespace SailwindCoop.Sync
 
         private static void EndHandInput(ref InteractionContext.Scope __state)
         {
-            try { __state.Dispose(); }
+            try
+            {
+                SyncGrabbedWheels();
+                __state.Dispose();
+            }
             catch (Exception e) { Report(e); }
+        }
+
+        private static void SyncGrabbedWheels()
+        {
+            if (!_ready || _rotaryGrabs == null || InteractionContext.Suppressed)
+            {
+                ClearTrackedWheels();
+                return;
+            }
+            if (_rotaryGrabs.Count == 0)
+            {
+                if (_trackedWheelCount > 0) ClearTrackedWheels();
+                return;
+            }
+
+            var controls = ControlsSync.Instance;
+            int prevCount = _trackedWheelCount;
+            int nextCount = 0;
+
+            IDictionaryEnumerator enumerator = _rotaryGrabs.GetEnumerator();
+            try
+            {
+                while (enumerator.MoveNext() && nextCount < _trackedWheels.Length)
+                {
+                    if (!(enumerator.Key is GPButtonSteeringWheel wheel) || wheel == null)
+                        continue;
+
+                    float curInput = wheel.currentInput;
+                    bool foundPrev = false;
+                    float prevInput = curInput;
+                    for (int i = 0; i < prevCount; i++)
+                    {
+                        if (_trackedWheels[i] == wheel)
+                        {
+                            foundPrev = true;
+                            prevInput = _trackedWheelInputs[i];
+                            break;
+                        }
+                    }
+
+                    if (!foundPrev || Mathf.Abs(curInput - prevInput) > 0.0001f)
+                        controls?.NotifyWheelInput(wheel);
+
+                    _trackedWheels[nextCount] = wheel;
+                    _trackedWheelInputs[nextCount] = curInput;
+                    nextCount++;
+                }
+            }
+            finally
+            {
+                (enumerator as IDisposable)?.Dispose();
+            }
+
+            for (int i = nextCount; i < _trackedWheels.Length; i++)
+                _trackedWheels[i] = null;
+            _trackedWheelCount = nextCount;
+        }
+
+        private static void ClearTrackedWheels()
+        {
+            for (int i = 0; i < _trackedWheelCount; i++)
+                _trackedWheels[i] = null;
+            _trackedWheelCount = 0;
         }
 
         private static bool AllowPickup(GoPointer __instance, PickupableItem __0) =>

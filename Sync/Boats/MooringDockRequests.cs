@@ -9,10 +9,31 @@ namespace SailwindCoop.Sync
     public sealed partial class MooringSync
     {
         private sealed class DeferredDock { internal MooringRequestMsg Request; internal uint Actor; }
-        private const float DockRetrySeconds = 1f;
+        private sealed class PendingHandoverMooring
+        {
+            internal MooringLinkDto Link;
+            internal int RetriesRemaining;
+        }
+        private sealed class PendingThrow
+        {
+            internal PickupableBoatMooringRope Rope;
+            internal GPButtonDockMooring Dock;
+            internal Vector3 DockReal;
+            internal string DockId;
+            internal float LengthSq;
+            internal float Deadline;
+            internal bool DeferredDrop;
+        }
+        private const float DockRetrySeconds = 1f, ThrowVisualSeconds = 0.85f;
+        private const int MaxHandoverDockRetries = 20;
         private readonly Dictionary<ushort, DeferredDock> _dockRequests = new Dictionary<ushort, DeferredDock>();
         private readonly List<KeyValuePair<ushort, DeferredDock>> _dockRetryScratch = new List<KeyValuePair<ushort, DeferredDock>>();
+        private readonly Dictionary<ushort, PendingHandoverMooring> _pendingHandoverMoorings = new Dictionary<ushort, PendingHandoverMooring>();
+        private readonly List<ushort> _handoverRetryScratch = new List<ushort>();
+        private readonly Dictionary<ushort, PendingThrow> _pendingThrows = new Dictionary<ushort, PendingThrow>();
+        private readonly List<ushort> _pendingThrowDone = new List<ushort>();
         private float _nextDockRetry;
+        private float _nextHandoverRetry;
         private static string DockIdentity(GPButtonDockMooring dock)
         {
             if (dock == null) return "";
@@ -93,12 +114,431 @@ namespace SailwindCoop.Sync
             }
             _dockRetryScratch.Clear();
         }
+        internal bool HasPendingThrow(ushort index) => _pendingThrows.ContainsKey(index);
+
+        private void ClearPendingThrows()
+        {
+            _pendingThrows.Clear();
+            _pendingThrowDone.Clear();
+        }
+
+        private void ConsumePendingThrow(ushort index)
+        {
+            if (!_pendingThrows.TryGetValue(index, out var pending)) return;
+            _pendingThrows.Remove(index);
+            FlushDeferredThrowDrop(index, pending);
+        }
+
+        private void FlushDeferredThrowDrop(ushort index, PendingThrow pending)
+        {
+            if (pending == null || !pending.DeferredDrop) return;
+            var carry = CarryFor(index, 0);
+            if (carry?.Item == null || carry.Item.held != null) return;
+            RestoreCarry(carry);
+            carry.Holder = 0;
+            carry.Pose.Clear();
+            carry.RemoteHeldPose = null;
+            carry.HasVelHistory = false;
+            SendCarryRequest(carry, MooringCarryAction.Drop);
+        }
+
+        private void TickPendingThrows()
+        {
+            if (_pendingThrows.Count == 0 || !SessionGateway.IsConnected(_net)) return;
+            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId))
+            {
+                ClearPendingThrows();
+                return;
+            }
+            _pendingThrowDone.Clear();
+            float now = Time.unscaledTime;
+            foreach (var pair in _pendingThrows)
+            {
+                var p = pair.Value;
+                if (p.Rope == null || p.Rope.transform == null || p.Rope.IsMoored() ||
+                    !ItemComponents.Read<bool>(p.Rope, "throwing") || now >= p.Deadline)
+                    _pendingThrowDone.Add(pair.Key);
+            }
+            for (int i = 0; i < _pendingThrowDone.Count; i++)
+            {
+                ushort idx = _pendingThrowDone[i];
+                if (!_pendingThrows.TryGetValue(idx, out var p)) continue;
+                _pendingThrows.Remove(idx);
+                if (p.Rope != null && p.Rope.transform != null)
+                {
+                    if (p.Dock != null && CoordSpace.Ready) p.DockReal = CoordSpace.LocalToReal(p.Dock.transform.position);
+                    float lenSq = p.Rope.currentRopeLengthSquared > 0f ? p.Rope.currentRopeLengthSquared : p.LengthSq;
+                    using (InteractionContext.Begin(InteractionSource.LocalInput))
+                        NotifyLocal(p.Rope, MooringKind.Moor, p.DockReal, lenSq, p.DockId);
+                    MooringPatches.ForgetPickup(p.Rope);
+                }
+                FlushDeferredThrowDrop(idx, p);
+            }
+            _pendingThrowDone.Clear();
+        }
+
         internal void NotifyThrow(PickupableBoatMooringRope rope, GPButtonDockMooring dock)
         {
-            // The only Moor request of a client throw: its dock trigger is suppressed (SuppressCarryTrigger),
-            // so the local MoorTo runs later, while the host state is applied, and sends nothing.
-            if (SessionGateway.DrivesRemoteBoat(_net, _boatId) && InteractionContext.HasInput && !InteractionContext.Suppressed)
+            // Keep the guest's ~0.8 s ThrowRopeSequence visual alive instead of sending Moor at t = 0
+            // (which would trigger StopRopeMotion and snap the flying rope onto the bollard mid-air).
+            if (rope == null) return;
+            if (_fleet != null)
+            {
+                foreach (var c in _fleet.Values)
+                    if (c.IndexOf(rope) >= 0) { c.NotifyThrow(rope, dock); break; }
+                return;
+            }
+            if (!SessionGateway.DrivesRemoteBoat(_net, _boatId) || !InteractionContext.HasInput || InteractionContext.Suppressed) return;
+            int idx = IndexOf(rope);
+            if (idx < 0 || !ItemComponents.Read<bool>(rope, "throwing"))
+            {
                 NotifyLocalMoor(rope, dock);
+                return;
+            }
+            _pendingThrows[(ushort)idx] = new PendingThrow
+            {
+                Rope = rope,
+                Dock = dock,
+                DockReal = dock != null && CoordSpace.Ready ? CoordSpace.LocalToReal(dock.transform.position) : Vector3.zero,
+                DockId = DockIdentity(dock),
+                LengthSq = rope.currentRopeLengthSquared,
+                Deadline = Time.unscaledTime + ThrowVisualSeconds,
+                DeferredDrop = false
+            };
+        }
+
+        internal void CancelHandoverRetry(int idx)
+        {
+            if (idx >= 0) _pendingHandoverMoorings.Remove((ushort)idx);
+        }
+
+        internal void ApplyHandoverMoorings(ushort boatIndex, MooringLinkDto[] moorings)
+        {
+            if (_fleet != null)
+            {
+                var c = _fleet.Get(boatIndex);
+                if (c != null) c.ApplyHandoverMoorings(boatIndex, moorings);
+                else Plugin.Logger.LogWarning("[MooringSync] ApplyHandoverMoorings skipped: no context for boat=" + boatIndex);
+                return;
+            }
+            if (boatIndex != _boatId) return;
+            _pendingHandoverMoorings.Clear();
+            _nextHandoverRetry = 0f;
+            _dockRequests.Clear();
+            _missingApplyDock.Clear();
+            _remoteTargetLengthSq.Clear();
+            _clientStates.Clear();
+            _pendingLength.Clear();
+
+            var ropes = _bm != null ? _bm.ropes : null;
+            if (ropes == null || ropes.Length == 0)
+            {
+                RefetchBoat();
+                ropes = _bm != null ? _bm.ropes : null;
+            }
+            if (ropes == null || ropes.Length == 0) return;
+
+            bool[] active = new bool[ropes.Length];
+            GPButtonDockMooring[] sceneDocks = null;
+            if (moorings != null)
+            {
+                for (int i = 0; i < moorings.Length; i++)
+                {
+                    MooringLinkDto entry = moorings[i];
+                    if (entry == null || !entry.IsActive) continue;
+                    ushort index = entry.MooringIndex;
+                    if (index >= ropes.Length) continue;
+                    active[index] = true;
+                    var rope = ropes[index];
+                    if (rope == null) continue;
+                    if (rope.held != null || HasPendingThrow(index))
+                    {
+                        active[index] = true;
+                        continue;
+                    }
+
+                    GPButtonDockMooring dock = FindHandoverDock(entry, ref sceneDocks, rope, _boundBoat);
+                    if (dock != null)
+                    {
+                        ApplyHandoverLink(index, entry, rope, dock);
+                    }
+                    else
+                    {
+                        _pendingHandoverMoorings[index] = new PendingHandoverMooring
+                        {
+                            Link = entry,
+                            RetriesRemaining = MaxHandoverDockRetries,
+                        };
+                        if (_pendingHandoverMoorings.Count == 1)
+                            _nextHandoverRetry = Time.unscaledTime + DockRetrySeconds;
+                    }
+                }
+            }
+
+            // Clear any locally moored ropes omitted or marked inactive in the authoritative snapshot.
+            for (int i = 0; i < ropes.Length; i++)
+            {
+                if (active[i]) continue;
+                var rope = ropes[i];
+                if (rope == null || !rope.IsMoored() || rope.held != null || HasPendingThrow((ushort)i)) continue;
+                _applying = true;
+                try
+                {
+                    rope.Unmoor();
+                    rope.ResetRopePos();
+                }
+                catch (Exception e)
+                {
+                    Plugin.Logger.LogWarning("[MooringSync] ApplyHandoverMoorings unmoor boat=" + _boatId + " rope #" + i + ": " + e.Message);
+                }
+                finally { _applying = false; }
+                SendRopeState((ushort)i);
+            }
+        }
+
+        private void RetryHandoverMoorings()
+        {
+            if (_pendingHandoverMoorings.Count == 0 || !SessionGateway.IsConnected(_net)) return;
+            if (!SessionGateway.SimulatesBoat(_net, _boatId)) { _pendingHandoverMoorings.Clear(); return; }
+            if (Time.unscaledTime < _nextHandoverRetry) return;
+            _nextHandoverRetry = Time.unscaledTime + DockRetrySeconds;
+
+            var ropes = _bm != null ? _bm.ropes : null;
+            if (ropes == null) { RefetchBoat(); ropes = _bm != null ? _bm.ropes : null; }
+            if (ropes == null) return;
+
+            _handoverRetryScratch.Clear();
+            foreach (var pair in _pendingHandoverMoorings) _handoverRetryScratch.Add(pair.Key);
+            GPButtonDockMooring[] sceneDocks = null;
+            for (int i = 0; i < _handoverRetryScratch.Count; i++)
+            {
+                ushort idx = _handoverRetryScratch[i];
+                if (!_pendingHandoverMoorings.TryGetValue(idx, out var pending)) continue;
+                if (idx >= ropes.Length || ropes[idx] == null) { _pendingHandoverMoorings.Remove(idx); continue; }
+                var rope = ropes[idx];
+                bool carryHeld = _carries.TryGetValue(idx * 2, out var carry) &&
+                    (carry.Holder != 0 || (carry.Item != null && carry.Item.held != null));
+                if (rope.held != null || carryHeld || HasPendingThrow(idx) || rope.IsMoored())
+                {
+                    _pendingHandoverMoorings.Remove(idx);
+                    continue;
+                }
+                GPButtonDockMooring dock = FindHandoverDock(pending.Link, ref sceneDocks, rope, _boundBoat);
+                if (dock != null)
+                {
+                    _pendingHandoverMoorings.Remove(idx);
+                    ApplyHandoverLink(idx, pending.Link, rope, dock);
+                    continue;
+                }
+                if (--pending.RetriesRemaining <= 0)
+                {
+                    _pendingHandoverMoorings.Remove(idx);
+                    Plugin.Logger.LogWarning("[MooringSync] ApplyHandoverMoorings timed out waiting for dock boat=" + _boatId +
+                        " rope #" + idx + " dockId=" + pending.Link.TargetDockId + " vessel=" + pending.Link.IsVesselTarget);
+                }
+            }
+            _handoverRetryScratch.Clear();
+        }
+
+        private void ApplyHandoverLink(ushort index, MooringLinkDto entry, PickupableBoatMooringRope rope, GPButtonDockMooring dock)
+        {
+            float springLen = (!float.IsNaN(entry.SpringLength) && !float.IsInfinity(entry.SpringLength) && entry.SpringLength >= 0f)
+                ? entry.SpringLength
+                : 0f;
+            float lengthSq = springLen * springLen;
+            _applying = true;
+            try
+            {
+                _missingApplyDock.Remove(index);
+                _remoteTargetLengthSq.Remove(index);
+                if (_carries.TryGetValue(index * 2, out var carry))
+                {
+                    if (carry.Item != null && carry.Item.held == null)
+                        carry.Holder = 0;
+                    carry.RemoteHeldPose = null;
+                    RestoreCarry(carry);
+                    if (carry.Item != null && carry.Item.held == null && carry.Item.gameObject.layer == 2)
+                        carry.Item.gameObject.layer = 0;
+                }
+                else if (rope.held == null && rope.gameObject.layer == 2)
+                {
+                    rope.gameObject.layer = 0;
+                }
+                if (rope.IsMoored() && DockFor(rope) != dock)
+                    rope.Unmoor();
+                if (!rope.IsMoored())
+                {
+                    if (ItemComponents.Read<bool>(rope, "throwing")) StopRopeMotion(rope);
+                    rope.MoorTo(dock);
+                    RememberDock(dock);
+                }
+                ApplyLength(rope, lengthSq);
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[MooringSync] ApplyHandoverMoorings boat=" + _boatId + " rope #" + index + ": " + e.Message);
+                return;
+            }
+            finally { _applying = false; }
+            Remember("handover Moor #" + index);
+            SendRopeState(index);
+        }
+
+        private static GPButtonDockMooring FindHandoverDock(
+            MooringLinkDto entry,
+            ref GPButtonDockMooring[] sceneDocks,
+            PickupableBoatMooringRope rope = null,
+            Transform boat = null)
+        {
+            if (entry == null) return null;
+            if (entry.IsVesselTarget)
+            {
+                Transform targetBoat = BoatLocator.FindByIndex(entry.TargetBoatIndex);
+                if (targetBoat == null) return null;
+                Transform body = BoatSync.ResolveSaveableBody(targetBoat);
+                if (entry.TargetDockId != 0)
+                {
+                    GPButtonDockMooring pathMatch = FindVesselCleatByPathHash(targetBoat, entry.TargetDockId);
+                    if (pathMatch == null && body != null && body != targetBoat)
+                        pathMatch = FindVesselCleatByPathHash(body, entry.TargetDockId);
+                    if (pathMatch != null) return pathMatch;
+                }
+                GPButtonDockMooring match = FindVesselCleat(targetBoat, entry.TargetCleatIndex);
+                if (match == null && body != null && body != targetBoat)
+                    match = FindVesselCleat(body, entry.TargetCleatIndex);
+                return match;
+            }
+            if (entry.TargetDockId == 0) return null;
+            if (sceneDocks == null) sceneDocks = UnityEngine.Object.FindObjectsOfType<GPButtonDockMooring>();
+            GPButtonDockMooring hashMatch = null;
+            for (int i = 0; i < sceneDocks.Length; i++)
+            {
+                var d = sceneDocks[i];
+                if (d == null) continue;
+                Vector3 dockReal = CoordSpace.Ready ? CoordSpace.LocalToReal(d.transform.position) : d.transform.position;
+                if (BubbleClientController.ComputeStableDockHash(d.name, dockReal) != entry.TargetDockId) continue;
+                if (d.transform.GetSiblingIndex() == entry.TargetCleatIndex) return d;
+                if (hashMatch == null) hashMatch = d;
+            }
+            if (hashMatch != null) return hashMatch;
+
+            bool hasAnchor = TryGetRopeAnchorPos(rope, boat, out Vector3 anchorPos, out bool exactAnchor);
+            float maxSearchDist = hasAnchor
+                ? (Mathf.Max(0f, entry.SpringLength) + (exactAnchor ? 6f : 22f))
+                : float.MaxValue;
+            float maxSearchSqr = hasAnchor ? maxSearchDist * maxSearchDist : float.MaxValue;
+
+            GPButtonDockMooring quantMatch = null;
+            for (int i = 0; i < sceneDocks.Length; i++)
+            {
+                var d = sceneDocks[i];
+                if (d == null) continue;
+                if (hasAnchor && (d.transform.position - anchorPos).sqrMagnitude > maxSearchSqr) continue;
+                Vector3 dockReal = CoordSpace.Ready ? CoordSpace.LocalToReal(d.transform.position) : d.transform.position;
+                int qx = Mathf.RoundToInt(dockReal.x * 10f);
+                int qy = Mathf.RoundToInt(dockReal.y * 10f);
+                int qz = Mathf.RoundToInt(dockReal.z * 10f);
+                bool matchedNeighbor = false;
+                for (int dx = -1; dx <= 1 && !matchedNeighbor; dx++)
+                    for (int dy = -1; dy <= 1 && !matchedNeighbor; dy++)
+                        for (int dz = -1; dz <= 1; dz++)
+                        {
+                            if (dx == 0 && dy == 0 && dz == 0) continue;
+                            if (BubbleClientController.ComputeStableDockHashQuantized(d.name, qx + dx, qy + dy, qz + dz) == entry.TargetDockId)
+                            {
+                                matchedNeighbor = true;
+                                break;
+                            }
+                        }
+                if (!matchedNeighbor) continue;
+                if (d.transform.GetSiblingIndex() == entry.TargetCleatIndex) return d;
+                if (quantMatch == null) quantMatch = d;
+            }
+            if (quantMatch != null) return quantMatch;
+
+            if (!hasAnchor) return null;
+            float tolerance = exactAnchor ? 5f : 20f;
+            GPButtonDockMooring bestNameMatch = null;
+            bool bestSiblingMatch = false;
+            float bestDiff = float.MaxValue;
+            for (int i = 0; i < sceneDocks.Length; i++)
+            {
+                var d = sceneDocks[i];
+                if (d == null) continue;
+                if (entry.TargetBoatIndex != 0 && BubbleClientController.ComputeNameHash16(d.name) != entry.TargetBoatIndex) continue;
+                float dist = Vector3.Distance(d.transform.position, anchorPos);
+                float diff = entry.SpringLength > 0.01f ? Mathf.Abs(dist - entry.SpringLength) : dist;
+                if (diff > tolerance) continue;
+                bool siblingMatch = d.transform.GetSiblingIndex() == entry.TargetCleatIndex;
+                if (entry.TargetBoatIndex == 0 && !siblingMatch) continue;
+                if (bestNameMatch == null ||
+                    (siblingMatch && !bestSiblingMatch) ||
+                    (siblingMatch == bestSiblingMatch && diff < bestDiff))
+                {
+                    bestNameMatch = d;
+                    bestSiblingMatch = siblingMatch;
+                    bestDiff = diff;
+                }
+            }
+            return bestNameMatch;
+        }
+
+        private static bool TryGetRopeAnchorPos(PickupableBoatMooringRope rope, Transform boat, out Vector3 anchorPos, out bool exact)
+        {
+            if (rope != null)
+            {
+                if (!rope.IsMoored() && rope.held == null)
+                {
+                    anchorPos = rope.transform.position;
+                    exact = true;
+                    return true;
+                }
+                SpringJoint spring = GetMooredSpring(rope);
+                if (spring != null && spring.connectedBody != null)
+                {
+                    anchorPos = spring.connectedBody.transform.TransformPoint(spring.connectedAnchor);
+                    exact = true;
+                    return true;
+                }
+            }
+            if (boat != null)
+            {
+                anchorPos = boat.position;
+                exact = false;
+                return true;
+            }
+            anchorPos = Vector3.zero;
+            exact = false;
+            return false;
+        }
+
+        private static GPButtonDockMooring FindVesselCleatByPathHash(Transform root, int targetPathHash)
+        {
+            if (root == null || targetPathHash == 0) return null;
+            var cleats = root.GetComponentsInChildren<GPButtonDockMooring>(true);
+            if (cleats == null || cleats.Length == 0) return null;
+            for (int i = 0; i < cleats.Length; i++)
+            {
+                var d = cleats[i];
+                if (d != null && BubbleClientController.ComputeRelativeCleatPathHash(root, d.transform, d) == targetPathHash)
+                    return d;
+            }
+            return null;
+        }
+
+        private static GPButtonDockMooring FindVesselCleat(Transform root, int targetCleatIndex)
+        {
+            if (root == null) return null;
+            var cleats = root.GetComponentsInChildren<GPButtonDockMooring>(true);
+            if (cleats == null || cleats.Length == 0) return null;
+            for (int i = 0; i < cleats.Length; i++)
+            {
+                var d = cleats[i];
+                if (d != null && d.transform.GetSiblingIndex() == targetCleatIndex) return d;
+            }
+            if (targetCleatIndex >= 0 && targetCleatIndex < cleats.Length && cleats[targetCleatIndex] != null)
+                return cleats[targetCleatIndex];
+            return cleats.Length == 1 ? cleats[0] : null;
         }
     }
 }

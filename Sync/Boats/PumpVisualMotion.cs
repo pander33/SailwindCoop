@@ -8,11 +8,21 @@ namespace SailwindCoop.Sync
         private const double Response = 1.0 / 0.045;
         private double _remaining, _speed;
 
-        internal void Add(float angle) => _remaining += angle;
+        internal void Add(float angle)
+        {
+            if (float.IsNaN(angle) || float.IsInfinity(angle)) return;
+            _remaining += angle;
+        }
+
+        internal void Clear()
+        {
+            _remaining = 0;
+            _speed = 0;
+        }
 
         internal float Advance(float dt)
         {
-            if (_remaining == 0 && _speed == 0) return 0f;
+            if (dt <= 0f || (_remaining == 0 && _speed == 0)) return 0f;
 
             // Exact update of a critically damped rotation. A new batch changes
             // acceleration, while speed carries through the packet boundary.

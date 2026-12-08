@@ -100,7 +100,7 @@ namespace SailwindCoop.Sync
                 var items = ItemSync.Instance;
                 if (!_salesReady || InteractionContext.Suppressed || CargoTradeCapture.Active) return true;
                 var net = CoopBehaviour.Instance?.Net;
-                if (SessionGateway.IsP2PHost(net))
+                if (SessionGateway.IsHostOrBubbleLeader(net))
                 {
                     if (!EconomyOverhaulCompat.MarketsOn)
                         __state = CargoTradeCapture.Begin(false, false, hosting: true);

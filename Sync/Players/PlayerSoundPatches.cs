@@ -61,6 +61,7 @@ namespace SailwindCoop.Sync
         private static bool _inMissionRefresh;
         private static float _lastBroomSweepAt = -1f;
         private static float _lastOarRowAt = -1f;
+        private static float _lastOarRowActiveAt = -1f;
         private static float _lastOarRowProgress;
         private static ShipItemOar _lastOarInstance;
 
@@ -160,6 +161,7 @@ namespace SailwindCoop.Sync
             _inMissionRefresh = false;
             _lastBroomSweepAt = -1f;
             _lastOarRowAt = -1f;
+            _lastOarRowActiveAt = -1f;
             _lastOarRowProgress = 0f;
             _lastOarInstance = null;
         }
@@ -618,8 +620,10 @@ namespace SailwindCoop.Sync
 
                 float progress = OarRowProgressRef != null ? OarRowProgressRef(__instance) : (OarRowProgressField != null ? (float)OarRowProgressField.GetValue(__instance) : 0f);
                 float now = Time.unscaledTime;
-                bool newStroke = !ReferenceEquals(_lastOarInstance, __instance) || progress < _lastOarRowProgress - 0.05f;
-                if (newStroke || _lastOarRowAt < 0f || now - _lastOarRowAt >= 0.75f)
+                bool gapBreak = _lastOarRowActiveAt >= 0f && now - _lastOarRowActiveAt > 0.15f;
+                bool newStroke = !ReferenceEquals(_lastOarInstance, __instance) || progress < _lastOarRowProgress - 0.05f || gapBreak;
+                _lastOarRowActiveAt = now;
+                if (newStroke || _lastOarRowAt < 0f || now - _lastOarRowAt >= 1.0f)
                 {
                     _lastOarRowAt = now;
                     _lastOarInstance = __instance;

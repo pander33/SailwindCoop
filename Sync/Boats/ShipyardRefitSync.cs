@@ -283,7 +283,7 @@ namespace SailwindCoop.Sync
             if (hull == null) { SessionGateway.Send(_net, peer, new RefitStateMsg { BoatIndex = message.BoatIndex, Requester = actor,
                 RequestId = message.RequestId, Outcome = RefitOutcome.MissingObject }, DeliveryMethod.ReliableOrdered); return; }
             if (message.Baseline) { SendRefit(peer, hull.Committed); return; }
-            if (Suspended(hull.Id)) { _refitWaiting.Add(new Packet { Type = message.Type, Message = message, Peer = peer, EnvelopeSenderNetId = SessionGateway.IsDedicatedPlaying ? actor : 0u }); return; }
+            if (Suspended(hull.Id)) { _refitWaiting.Add(new Packet { Type = message.Type, Message = message, Peer = peer, EnvelopeSenderNetId = SessionGateway.IsDedicatedActive ? actor : 0u }); return; }
             var result = new RefitStateMsg { BoatIndex = hull.Id, Requester = actor, RequestId = message.RequestId };
             if (!_refits.TryBegin(actor, message.RequestId, result, out var previous)) { SendRefit(peer, previous); return; }
             result.Outcome = RefitOutcome.PartialFault;
@@ -390,12 +390,12 @@ namespace SailwindCoop.Sync
             {
                 // Unreliable packets are loss-tolerant by contract: keep only the newest of each type.
                 // A carried mooring part travels one per packet, so its address is part of the key.
-                uint coalesce = _net.ReceivingUnreliable ? (uint)type : 0u;
+                uint coalesce = SessionGateway.IsReceivingUnreliable(_net) ? (uint)type : 0u;
                 if (coalesce != 0 && message is MooringCarryBody carry)
                     coalesce |= ((uint)carry.Index << 8) | ((uint)carry.Part << 24);
                 if (message is ControlStateMsg cs && Protocol.IsPooledScratch(cs))
                     message = cs.Clone();
-                _waiting.Add(indexed.LayoutBoat, indexed.LayoutGeneration, new Packet { Type = type, Message = message, Peer = peer, EnvelopeSenderNetId = SessionGateway.IsDedicatedPlaying ? SessionGateway.SenderNetId(_net, peer) : 0u }, coalesce);
+                _waiting.Add(indexed.LayoutBoat, indexed.LayoutGeneration, new Packet { Type = type, Message = message, Peer = peer, EnvelopeSenderNetId = SessionGateway.IsDedicatedActive ? SessionGateway.SenderNetId(_net, peer) : 0u }, coalesce);
                 return true;
             }
             return false;

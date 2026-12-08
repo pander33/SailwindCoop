@@ -212,6 +212,7 @@ namespace SailwindCoop.Sync
             bool serverPush = Enabled && SessionGateway.IsServerPushInDedicated(Net) &&
                               SessionGateway.HasRemoteModFeature(Net, ModFeatures.SeaLife);
             if ((!IsGuest && !serverPush) || msg == null) return;
+            if (SessionGateway.IsHostOrBubbleLeader(Net)) return;
             try
             {
                 switch (msg.Action)
@@ -351,7 +352,11 @@ namespace SailwindCoop.Sync
         private sealed class Ghost
         {
             internal readonly GameObject Model;
-            internal readonly NetTransform Pose = new NetTransform { InterpDelayMs = 300 };
+            internal readonly NetTransform Pose = new NetTransform
+            {
+                InterpDelayMs = 150f,
+                SmoothUnderruns = true,
+            };
             private readonly AnimationState _animation;
             private long _animationTick = long.MinValue;
 

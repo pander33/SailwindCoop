@@ -26,8 +26,8 @@ namespace SailwindCoop.Sync
         private const float ReconcileDelay = 2.5f;
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => SessionGateway.IsP2PHost(Net);
-        private static bool Client => SessionGateway.IsP2PClientOrDedicated(Net);
+        private static bool Host => SessionGateway.IsHostOrBubbleLeader(Net);
+        private static bool Client => SessionGateway.IsClientOrBubbleMember(Net);
         private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
             (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.TentandPlank));
 
@@ -473,7 +473,7 @@ namespace SailwindCoop.Sync
                     _pendingRemote = msg.Payload;   // latest wins; applied from Tick once the mod's world is ready
                 }
 
-                if (Host)
+                if (SessionGateway.IsP2PHost(Net))
                 {
                     SessionGateway.SendMod(Net, msg, ModFeatures.TentandPlank, DeliveryMethod.ReliableOrdered, except: fromPeer);
                     _reconcileAt = Time.unscaledTime + ReconcileDelay;
@@ -565,7 +565,7 @@ namespace SailwindCoop.Sync
 
         public static void ResyncTo(NetPeer peer)
         {
-            if (!Host || !TarpSyncEnabled || peer == null) return;
+            if (!SessionGateway.IsP2PHost(Net) || !TarpSyncEnabled || peer == null) return;
             if (!SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.TentandPlank)) return;
             try
             {

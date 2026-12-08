@@ -47,6 +47,8 @@ namespace SailwindCoop.Sync
         // public currentInput drives the rudder hinge spring. We forward that value when the local
         // player turns a wheel; the host applies it so its boat actually turns (BoatSync echoes back).
         private float[] _steerLastSent = System.Array.Empty<float>();
+        private float[] _steerHeartbeatAt = System.Array.Empty<float>();
+        private const float SteerHeartbeatIntervalSec = 0.10f;
         private float _steerTimer;
         private MethodInfo _miApplyRudder;
 
@@ -56,11 +58,12 @@ namespace SailwindCoop.Sync
         private RudderNew _rudderNew;
         private Rudder _rudderOld;
 
-        // Client: the host's node rotations by host tick + which rigidbodies we forced kinematic.
+        // Client: the host's node rotations and rope lengths by host tick + which rigidbodies we forced kinematic.
         // Follows the hull timeline, with bounded catch-up if hinge packets arrive separately.
-        private struct RotSnapshot { public long Tick; public Quaternion[] Rots; }
+        private struct RotSnapshot { public long Tick; public Quaternion[] Rots; public float[] Lengths; }
         private readonly List<RotSnapshot> _rotBuf = new List<RotSnapshot>();
         private readonly Stack<Quaternion[]> _rotPool = new Stack<Quaternion[]>();
+        private readonly Stack<float[]> _lenPool = new Stack<float[]>();
         private readonly HingePlayback _hingePlayback = new HingePlayback();
         private const int MaxRotSnapshots = 32;
         /// <summary>How far behind the host clock the client plays node rotations (ms).</summary>
@@ -68,14 +71,23 @@ namespace SailwindCoop.Sync
         private Quaternion[] _targetRots = System.Array.Empty<Quaternion>();
         private bool _haveTargets;
         private readonly List<SavedBody> _kinematicSaved = new List<SavedBody>();
+        private bool _kinematicEnsured;
 
         // Per-rope capture and acknowledged input; held/pending protection has no timeout.
         private float[] _hostLen = System.Array.Empty<float>();
         private float[] _lastSentLen = System.Array.Empty<float>();
         private bool[] _ropeHostPending = System.Array.Empty<bool>();
+        private long[] _ropeAckTick = System.Array.Empty<long>();
+        private float[] _remoteTargetLen = System.Array.Empty<float>();
+        private bool[] _remoteLenSlew = System.Array.Empty<bool>();
+        private uint[] _remoteAckActor = System.Array.Empty<uint>();
+        private uint[] _remoteAckRequest = System.Array.Empty<uint>();
         private float[] _hostWheelInput = System.Array.Empty<float>();
         private bool[] _hostWheelLocked = System.Array.Empty<bool>();
         private bool[] _wheelHostPending = System.Array.Empty<bool>();
+        private float[] _remoteWheelTarget = System.Array.Empty<float>();
+        private float[] _remoteWheelApplied = System.Array.Empty<float>();
+        private float[] _remoteWheelLeaseUntil = System.Array.Empty<float>();
         private float _reqTimer;
 
         private int _lastReqIndex = -1;
@@ -94,7 +106,7 @@ namespace SailwindCoop.Sync
         private FieldInfo _fClicked;
 
         /// <summary>Client request rate (Hz): rope and steering input forwarded to the host.</summary>
-        public float ControlHz = 12f;
+        public float ControlHz = 20f;
         /// <summary>Host state rate (Hz). Sent only while something moves; the client interpolates
         /// between snapshots, so the rate sets how closely it follows a quick boom swing.</summary>
         public float StateHz = 20f;
@@ -184,25 +196,30 @@ namespace SailwindCoop.Sync
         {
             if (!SessionGateway.IsConnected(_net)) return;
             if (_fleet != null) { foreach (var c in _fleet.Values) c.Tick(dt); return; }
-            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
+            if (!SessionGateway.SimulatesBoat(_net, _boatId) || BoatSync.IsHandoverAwaitingSnapshot(_boatId)) return;
             _resyncAsked = false;
-            if (_kinematicSaved.Count > 0) RestoreKinematic();
+            if (_kinematicSaved.Count > 0 || _kinematicEnsured) RestoreKinematic();
 
             RefreshNodes();
-            // Before the send decisions: a crank follows the local length changes of the whole frame.
             var heldBtn = HeldButton();
+            SlewRemoteRopeLengths(dt, heldBtn);
+            SlewRemoteWheels(dt);
+            // Before the send decisions: a crank follows the local length changes of the whole frame.
             DriveCranks(dt, heldBtn);
-            if (_ropes.Length == 0 && _nodes.Length == 0) return;
+            if (_ropes.Length == 0 && _nodes.Length == 0 && _wheels.Length == 0) return;
 
             if (heldBtn != null && _boundBoat != null && heldBtn.transform.IsChildOf(_boundBoat))
                 _controlsActiveUntil = Time.unscaledTime + ControlStreamPolicy.ControlTailSec;
 
-            _replyTimer += Time.unscaledDeltaTime;
-            if (_replyOwed && _replyTimer >= ReplyInterval)
+            if (_replyOwed)
             {
-                _replyOwed = false; _replyTimer = 0f; _sendTimer = 0f;
-                SendState(null, false, true);
-                return;
+                _replyTimer += Time.unscaledDeltaTime;
+                if (_replyTimer >= ReplyInterval)
+                {
+                    _replyOwed = false; _replyTimer = 0f;
+                    SendState(null, false, true);
+                    return;
+                }
             }
 
             float interval = 1f / Mathf.Max(1f, StateHz);
@@ -236,7 +253,10 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < inputs.Length; i++) inputs[i] = _wheels[i] != null ? _wheels[i].currentInput : 0f;
             var lens = state.Lengths;
             for (int i = 0; i < _ropes.Length; i++)
-                lens[i] = _ropes[i] != null ? _ropes[i].currentLength : 0f;
+            {
+                var rc = _ropes[i];
+                lens[i] = rc == null ? 0f : rc.currentLength;
+            }
 
             var rots = state.Rotations;
             for (int i = 0; i < _nodes.Length; i++)
@@ -292,7 +312,10 @@ namespace SailwindCoop.Sync
                 _controlsActiveUntil = unscaledNow + ControlStreamPolicy.ControlTailSec;
                 _hingesMoving = true;
                 _lastHingeEvalAt = unscaledNow;
-                _stream.Sent(reliable);
+                if (_controlsActiveUntil > unscaledNow)
+                    _stream.MarkSentActive();
+                else
+                    _stream.Sent(reliable);
             }
             // Swap scratch and sent buffers so _sentState retains the transmitted values with zero allocations.
             _scratchState = _sentState;
@@ -329,7 +352,11 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < _wheels.Length; i++)
                 {
                     var wheel = _wheels[i];
-                    if (wheel == null || _wheelDirty[i] || !_wheelTracks[i].Receive(msg.WheelEpochs[i], msg.Tick, myNetId)) continue;
+                    if (wheel == null || _wheelDirty[i]) continue;
+                    uint pendingBefore = _wheelTracks[i].Gate.PendingRequest;
+                    if (!_wheelTracks[i].Receive(msg.WheelEpochs[i], msg.Tick, myNetId)) continue;
+                    if (pendingBefore != 0 || !_wheelTracks[i].Gate.Pending)
+                        _wheelSentUnreliable[i] = false;
                     _hostWheelInput[i] = msg.WheelInputs[i];
                     _hostWheelLocked[i] = msg.WheelLocks[i];
                     if (WheelHeld(wheel))
@@ -358,7 +385,13 @@ namespace SailwindCoop.Sync
                     {
                         var rc = _ropes[i];
                         if (rc == null) continue;
-                        if (_ropeDirty[i] || !_ropeTracks[i].Receive(msg.RopeEpochs[i], msg.Tick, myNetId)) continue;
+                        if (_ropeDirty[i]) continue;
+                        uint pendingBefore = _ropeTracks[i].Gate.PendingRequest;
+                        if (!_ropeTracks[i].Receive(msg.RopeEpochs[i], msg.Tick, myNetId)) continue;
+                        if (pendingBefore != 0 || !_ropeTracks[i].Gate.Pending)
+                            _ropeSentUnreliable[i] = false;
+                        if (pendingBefore != 0 && !_ropeTracks[i].Gate.Pending)
+                            _ropeAckTick[i] = freshPose ? msg.Tick : 0L;
                         _hostLen[i] = msg.Lengths[i];
                         if (IsLocalRopeHeld(rc, held))
                         {
@@ -372,30 +405,25 @@ namespace SailwindCoop.Sync
                         else
                         {
                             _ropeHostPending[i] = false;
-                            _lastSentLen[i] = msg.Lengths[i];
-                            if (!rc.currentLength.Equals(msg.Lengths[i]))
-                            {
-                                rc.currentLength = msg.Lengths[i];
-                                rc.changed = true;   // let the controller's Update re-apply
-                            }
                         }
                     }
                 }
             }
 
-            // Node rotations are buffered and slerped in ApplyClient for smoothness.
-            if (freshPose && (_nodes.Length > 0 || msg.Rotations.Length > 0))
+            // Node rotations and rope lengths are buffered together and interpolated in ApplyClient for smoothness.
+            bool nodesMatch = msg.Rotations.Length == _nodes.Length;
+            if (!nodesMatch && (_nodes.Length > 0 || msg.Rotations.Length > 0))
+                WarnMismatch("nodes", msg.Rotations.Length, _nodes.Length);
+
+            if (freshPose && (_nodes.Length > 0 || msg.Rotations.Length > 0 || _ropes.Length > 0 || msg.Lengths.Length > 0))
             {
-                if (msg.Rotations.Length != _nodes.Length)
+                if (nodesMatch)
                 {
-                    WarnMismatch("nodes", msg.Rotations.Length, _nodes.Length);
-                }
-                else
-                {
-                    EnsureKinematic();
-                    PushRotations(msg.Tick, msg.Rotations);
+                    if (_nodes.Length > 0) EnsureKinematic();
+                    float[] lens = ropesMatch ? msg.Lengths : System.Array.Empty<float>();
+                    PushRotations(msg.Tick, msg.Rotations, lens);
                     _targetRots = _rotBuf.Count > 0 ? _rotBuf[_rotBuf.Count - 1].Rots : System.Array.Empty<Quaternion>();
-                    _haveTargets = _targetRots.Length > 0;
+                    _haveTargets = _nodes.Length > 0 && _targetRots.Length > 0;
                 }
             }
         }
@@ -418,31 +446,98 @@ namespace SailwindCoop.Sync
             AskResync();
             GoPointerButton heldBtn = HeldButton();
             ForwardLocalRopeChanges(dt, heldBtn);
-            // Lengths received this frame are applied; the cranks they imply move before rendering.
-            DriveCranks(dt, heldBtn);
 
             // Steering: forward the wheel's input to the host while the local player turns it.
             // We do NOT drive the rudder locally — the host steers authoritatively and its rudder
             // angle comes back through the node-rotation sync below.
             ForwardSteering(dt, heldBtn);
 
-            if (!_haveTargets || _nodes.Length == 0) return;
-            if (_targetRots.Length != _nodes.Length) return;
-
-            // Every moving hinge (booms + rudder) follows the host's value — including the rudder
-            // of a wheel the local player is holding, so they see the real steering result.
-            double localNow = _net.Clock.LocalTimeMs;
-            double renderTick = localNow + _net.Clock.OffsetMs - InterpDelayMs;
-            var boats = Runtime.CoopBehaviour.Instance?.Boats;
-            if (boats != null && boats.TryGetRenderTick(_boatId, out double hullTick)) renderTick = hullTick;
-            renderTick = _hingePlayback.AdvanceExact(renderTick, _rotBuf[_rotBuf.Count - 1].Tick, localNow);
-            if (!PickRotations(renderTick, out Quaternion[] from, out Quaternion[] to, out float alpha))
-                return;
-            for (int i = 0; i < _nodes.Length; i++)
+            bool anyGrabbed = false;
+            for (int i = 0; i < _winches.Length; i++)
             {
-                var tr = _nodes[i].T;
-                if (tr == null || i >= from.Length || i >= to.Length) continue;
-                tr.localRotation = Quaternion.Slerp(from[i], to[i], alpha);
+                if (WinchHeld(_winches[i])) { anyGrabbed = true; break; }
+            }
+
+            if (_rotBuf.Count > 0)
+            {
+                // Every moving hinge (booms + rudder) and unheld rope follows the host's timeline —
+                // including the rudder of a wheel the local player is holding, so they see the real steering result.
+                double localNow = _net.Clock.LocalTimeMs;
+                double serverNow = localNow + _net.Clock.OffsetMs;
+                double renderTick = serverNow - InterpDelayMs;
+                var boats = Runtime.CoopBehaviour.Instance?.Boats;
+                if (boats != null && boats.TryGetRenderTick(_boatId, out double hullTick))
+                    renderTick = System.Math.Min(hullTick, serverNow - InterpDelayMs);
+                renderTick = _hingePlayback.AdvanceExact(renderTick, _rotBuf[_rotBuf.Count - 1].Tick, localNow);
+                if (PickRotations(renderTick, out Quaternion[] from, out Quaternion[] to,
+                    out float[] fromLens, out float[] toLens, out float alpha))
+                {
+                    ApplyInterpolatedRopes(heldBtn, anyGrabbed, renderTick, fromLens, toLens, alpha);
+                    if (_haveTargets && _nodes.Length > 0 && _targetRots.Length == _nodes.Length)
+                    {
+                        for (int i = 0; i < _nodes.Length; i++)
+                        {
+                            var tr = _nodes[i].T;
+                            if (tr == null || i >= from.Length || i >= to.Length) continue;
+                            tr.localRotation = Quaternion.Slerp(from[i], to[i], alpha);
+                        }
+                    }
+                }
+            }
+            else if (_ropes.Length > 0 && _hostLen.Length == _ropes.Length)
+            {
+                ApplyFallbackHostRopes(heldBtn, anyGrabbed);
+            }
+
+            // Lengths received/interpolated this frame are applied; the cranks they imply move before rendering.
+            DriveCranks(dt, heldBtn);
+        }
+
+        private void ApplyInterpolatedRopes(
+            GoPointerButton heldBtn, bool anyGrabbed, double renderTick,
+            float[] fromLens, float[] toLens, float alpha)
+        {
+            if (_ropes.Length == 0 || _hostLen.Length != _ropes.Length) return;
+            for (int i = 0; i < _ropes.Length; i++)
+            {
+                var rc = _ropes[i];
+                if (rc == null) continue;
+                if (IsLocalRopeHeld(rc, heldBtn, anyGrabbed)) continue;
+                if (_ropeDirty[i] || _ropeSentUnreliable[i] || _ropeTracks[i].Gate.Pending || _ropeHostPending[i]) continue;
+                if (i < _ropeAckTick.Length && _ropeAckTick[i] != 0)
+                {
+                    if (renderTick < _ropeAckTick[i]) continue;
+                    _ropeAckTick[i] = 0;
+                }
+
+                float targetLen = (fromLens != null && toLens != null &&
+                    i < fromLens.Length && i < toLens.Length)
+                    ? Mathf.Lerp(fromLens[i], toLens[i], alpha)
+                    : _hostLen[i];
+
+                _lastSentLen[i] = targetLen;
+                if (!rc.currentLength.Equals(targetLen))
+                {
+                    rc.currentLength = targetLen;
+                    rc.changed = true;   // let the controller's Update re-apply
+                }
+            }
+        }
+
+        private void ApplyFallbackHostRopes(GoPointerButton heldBtn, bool anyGrabbed)
+        {
+            for (int i = 0; i < _ropes.Length; i++)
+            {
+                var rc = _ropes[i];
+                if (rc == null) continue;
+                if (IsLocalRopeHeld(rc, heldBtn, anyGrabbed)) continue;
+                if (_ropeDirty[i] || _ropeSentUnreliable[i] || _ropeTracks[i].Gate.Pending || _ropeHostPending[i]) continue;
+                _lastSentLen[i] = _hostLen[i];
+                if (!rc.currentLength.Equals(_hostLen[i]))
+                {
+                    rc.currentLength = _hostLen[i];
+                    rc.changed = true;
+                }
             }
         }
 
@@ -461,56 +556,123 @@ namespace SailwindCoop.Sync
             if (rots != null && rots.Length > 0 && _rotPool.Count < 64) _rotPool.Push(rots);
         }
 
+        private float[] RentLens(int length)
+        {
+            while (_lenPool.Count > 0)
+            {
+                var pooled = _lenPool.Pop();
+                if (pooled.Length == length) return pooled;
+            }
+            return length == 0 ? System.Array.Empty<float>() : new float[length];
+        }
+
+        private void ReleaseLens(float[] lens)
+        {
+            if (lens != null && lens.Length > 0 && _lenPool.Count < 64) _lenPool.Push(lens);
+        }
+
         private void ClearRotBuf()
         {
-            for (int i = 0; i < _rotBuf.Count; i++) ReleaseRots(_rotBuf[i].Rots);
+            for (int i = 0; i < _rotBuf.Count; i++)
+            {
+                ReleaseRots(_rotBuf[i].Rots);
+                ReleaseLens(_rotBuf[i].Lengths);
+            }
             _rotBuf.Clear();
         }
 
-        private void PushRotations(long tick, Quaternion[] rots)
+        private void PushRotations(long tick, Quaternion[] rots, float[] lens)
         {
             if (rots == null) return;
+            float[] srcLens = lens ?? System.Array.Empty<float>();
             if (_rotBuf.Count > 0)
             {
                 var last = _rotBuf[_rotBuf.Count - 1];
                 if (tick < last.Tick) return;
                 if (tick == last.Tick)
                 {
-                    if (last.Rots != null && last.Rots.Length == rots.Length)
+                    Quaternion[] nextRots = last.Rots;
+                    if (nextRots != null && nextRots.Length == rots.Length)
                     {
-                        System.Array.Copy(rots, last.Rots, rots.Length);
+                        if (rots.Length > 0) System.Array.Copy(rots, nextRots, rots.Length);
                     }
                     else
                     {
-                        ReleaseRots(last.Rots);
-                        var replacement = RentRots(rots.Length);
-                        if (rots.Length > 0) System.Array.Copy(rots, replacement, rots.Length);
-                        _rotBuf[_rotBuf.Count - 1] = new RotSnapshot { Tick = tick, Rots = replacement };
+                        ReleaseRots(nextRots);
+                        nextRots = RentRots(rots.Length);
+                        if (rots.Length > 0) System.Array.Copy(rots, nextRots, rots.Length);
                     }
+
+                    float[] nextLens = last.Lengths;
+                    if (nextLens != null && nextLens.Length == srcLens.Length)
+                    {
+                        if (srcLens.Length > 0) System.Array.Copy(srcLens, nextLens, srcLens.Length);
+                    }
+                    else
+                    {
+                        ReleaseLens(nextLens);
+                        nextLens = RentLens(srcLens.Length);
+                        if (srcLens.Length > 0) System.Array.Copy(srcLens, nextLens, srcLens.Length);
+                    }
+
+                    _rotBuf[_rotBuf.Count - 1] = new RotSnapshot { Tick = tick, Rots = nextRots, Lengths = nextLens };
                     return;
                 }
-                // After an idle interval, start from the resting angle one step back. A gap in
-                // an active stream may instead be loss; interpolate across that whole gap.
+                // After an idle interval, start from the resting snapshot one step back unless this
+                // is a short slow trim (<= 1000 ms, small rot & rope delta) — interpolate across [last.Tick, tick].
                 long step = (long)(1000f / Mathf.Max(1f, StateHz));
                 long gap = tick - last.Tick;
                 bool resting = gap > 3 * step && WasResting();
-                if (resting || gap > 1000)
+                bool insertRest = gap > 1000 || (resting && !IsSmallSlowTrim(last.Rots, rots, last.Lengths, srcLens));
+                if (insertRest)
                 {
                     long restEnd = tick - (resting ? step : System.Math.Max(step, 150));
-                    var restCopy = RentRots(last.Rots.Length);
-                    if (last.Rots.Length > 0) System.Array.Copy(last.Rots, restCopy, last.Rots.Length);
-                    _rotBuf.Add(new RotSnapshot { Tick = restEnd, Rots = restCopy });
+                    int rLen = last.Rots != null ? last.Rots.Length : 0;
+                    var restCopy = RentRots(rLen);
+                    if (rLen > 0) System.Array.Copy(last.Rots, restCopy, rLen);
+                    int lLen = last.Lengths != null ? last.Lengths.Length : 0;
+                    var restLens = RentLens(lLen);
+                    if (lLen > 0) System.Array.Copy(last.Lengths, restLens, lLen);
+                    _rotBuf.Add(new RotSnapshot { Tick = restEnd, Rots = restCopy, Lengths = restLens });
                     _hingePlayback.MarkRest(last.Tick, restEnd);
                 }
             }
             var next = RentRots(rots.Length);
             if (rots.Length > 0) System.Array.Copy(rots, next, rots.Length);
-            _rotBuf.Add(new RotSnapshot { Tick = tick, Rots = next });
+            var nextL = RentLens(srcLens.Length);
+            if (srcLens.Length > 0) System.Array.Copy(srcLens, nextL, srcLens.Length);
+            _rotBuf.Add(new RotSnapshot { Tick = tick, Rots = next, Lengths = nextL });
             while (_rotBuf.Count > MaxRotSnapshots)
             {
                 ReleaseRots(_rotBuf[0].Rots);
+                ReleaseLens(_rotBuf[0].Lengths);
                 _rotBuf.RemoveAt(0);
             }
+        }
+
+        private static bool IsSmallSlowTrim(Quaternion[] prevRots, Quaternion[] nextRots, float[] prevLens, float[] nextLens)
+        {
+            if (prevRots != null && nextRots != null && prevRots.Length == nextRots.Length)
+            {
+                for (int i = 0; i < nextRots.Length; i++)
+                    if (Quaternion.Angle(prevRots[i], nextRots[i]) > 2.5f) return false;
+            }
+            else if (prevRots != null && nextRots != null && prevRots.Length != nextRots.Length)
+            {
+                return false;
+            }
+
+            if (prevLens != null && nextLens != null && prevLens.Length == nextLens.Length)
+            {
+                for (int i = 0; i < nextLens.Length; i++)
+                    if (Mathf.Abs(prevLens[i] - nextLens[i]) > 0.04f) return false;
+            }
+            else if (prevLens != null && nextLens != null && prevLens.Length != nextLens.Length)
+            {
+                return false;
+            }
+
+            return true;
         }
 
         private bool WasResting()
@@ -518,20 +680,42 @@ namespace SailwindCoop.Sync
             if (_rotBuf.Count < 2) return false;
             var previous = _rotBuf[_rotBuf.Count - 2].Rots;
             var latest = _rotBuf[_rotBuf.Count - 1].Rots;
+            if (previous == null || latest == null || previous.Length != latest.Length) return false;
             for (int i = 0; i < latest.Length; i++)
                 if (Quaternion.Angle(previous[i], latest[i]) > 0.3f) return false;
+            var prevLens = _rotBuf[_rotBuf.Count - 2].Lengths;
+            var latestLens = _rotBuf[_rotBuf.Count - 1].Lengths;
+            if (prevLens != null && latestLens != null && prevLens.Length == latestLens.Length)
+            {
+                for (int i = 0; i < latestLens.Length; i++)
+                    if (Mathf.Abs(prevLens[i] - latestLens[i]) > 1e-3f) return false;
+            }
             return true;
         }
 
         /// <summary>The two snapshots around <paramref name="renderTick"/>; before the first or after
         /// the last it holds that one (no extrapolation: a hinge does not overshoot the host).</summary>
-        private bool PickRotations(double renderTick, out Quaternion[] from, out Quaternion[] to, out float alpha)
+        private bool PickRotations(
+            double renderTick,
+            out Quaternion[] from, out Quaternion[] to,
+            out float[] fromLens, out float[] toLens,
+            out float alpha)
         {
-            from = to = null; alpha = 0f;
+            from = to = null; fromLens = toLens = null; alpha = 0f;
             int n = _rotBuf.Count;
             if (n == 0) return false;
-            if (renderTick <= _rotBuf[0].Tick) { from = to = _rotBuf[0].Rots; return true; }
-            if (renderTick >= _rotBuf[n - 1].Tick) { from = to = _rotBuf[n - 1].Rots; return true; }
+            if (renderTick <= _rotBuf[0].Tick)
+            {
+                from = to = _rotBuf[0].Rots;
+                fromLens = toLens = _rotBuf[0].Lengths;
+                return true;
+            }
+            if (renderTick >= _rotBuf[n - 1].Tick)
+            {
+                from = to = _rotBuf[n - 1].Rots;
+                fromLens = toLens = _rotBuf[n - 1].Lengths;
+                return true;
+            }
             for (int i = 0; i < n - 1; i++)
             {
                 var a = _rotBuf[i]; var b = _rotBuf[i + 1];
@@ -539,15 +723,21 @@ namespace SailwindCoop.Sync
                 // Older snapshots are no longer needed; keep the pair being played.
                 if (i > 0)
                 {
-                    for (int k = 0; k < i; k++) ReleaseRots(_rotBuf[k].Rots);
+                    for (int k = 0; k < i; k++)
+                    {
+                        ReleaseRots(_rotBuf[k].Rots);
+                        ReleaseLens(_rotBuf[k].Lengths);
+                    }
                     _rotBuf.RemoveRange(0, i);
                 }
                 long span = b.Tick - a.Tick;
                 alpha = span > 0 ? Mathf.Clamp01((float)((renderTick - a.Tick) / span)) : 1f;
                 from = a.Rots; to = b.Rots;
+                fromLens = a.Lengths; toLens = b.Lengths;
                 return true;
             }
             from = to = _rotBuf[n - 1].Rots;
+            fromLens = toLens = _rotBuf[n - 1].Lengths;
             return true;
         }
 
@@ -562,7 +752,7 @@ namespace SailwindCoop.Sync
             {
                 var wheel = _wheels[idx];
                 if (wheel == null || !_wheelHostPending[idx]) continue;
-                if (_wheelDirty[idx] || _wheelTracks[idx].Gate.Pending) { _wheelHostPending[idx] = false; continue; }
+                if (_wheelDirty[idx] || _wheelSentUnreliable[idx] || _wheelTracks[idx].Gate.Pending) { _wheelHostPending[idx] = false; continue; }
                 if (WheelHeld(wheel)) continue;
                 _wheelHostPending[idx] = false;
                 using (InteractionContext.Begin(InteractionSource.RemoteApply))
@@ -571,22 +761,39 @@ namespace SailwindCoop.Sync
 
             _steerTimer += dt;
             float interval = 1f / Mathf.Max(1f, ControlHz);
-            if (_steerTimer < interval) return;
-            _steerTimer = 0f;
+            bool sendWindow = _steerTimer >= interval;
+            if (sendWindow) _steerTimer %= interval;
 
+            float unscaledNow = Time.unscaledTime;
             for (int idx = 0; idx < _wheels.Length; idx++)
             {
                 var wheel = _wheels[idx];
-                if (wheel == null || !_wheelDirty[idx]) continue;
-                float input = _wheelInput[idx];
+                if (wheel == null) continue;
+                bool heldNow = WheelHeld(wheel);
+                if (!heldNow && idx < _steerHeartbeatAt.Length) _steerHeartbeatAt[idx] = 0f;
+                bool needReleaseFlush = !heldNow && (_wheelDirty[idx] || _wheelSentUnreliable[idx]);
+                bool needDirtySend = sendWindow && _wheelDirty[idx];
+                bool needHeartbeat = heldNow && !_wheelDirty[idx] && idx < _steerHeartbeatAt.Length && unscaledNow >= _steerHeartbeatAt[idx];
+                if (!needReleaseFlush && !needDirtySend && !needHeartbeat) continue;
+
+                bool useUnreliable = heldNow && SessionGateway.CanSendUnreliable(_net);
+                float input = (needDirtySend || needReleaseFlush) ? _wheelInput[idx] : wheel.currentInput;
+                _wheelInput[idx] = input;
                 _wheelHostPending[idx] = false;
+                uint requestId = (needDirtySend || needReleaseFlush)
+                    ? Request(_wheelTracks[idx])
+                    : SessionCounters.NextRequest();
                 SessionGateway.Send(_net, new SteerRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)idx,
-                    Input = input, RequestId = Request(_wheelTracks[idx]) }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    Input = input, RequestId = requestId },
+                    useUnreliable ? LiteNetLib.DeliveryMethod.Unreliable : LiteNetLib.DeliveryMethod.ReliableOrdered);
+                _wheelSentUnreliable[idx] = useUnreliable;
                 _steerLastSent[idx] = input; _wheelDirty[idx] = false;
+                if (heldNow && idx < _steerHeartbeatAt.Length)
+                    _steerHeartbeatAt[idx] = unscaledNow + SteerHeartbeatIntervalSec;
             }
         }
 
-        /// <summary>Host: apply a client's wheel input — set it and re-run the rudder rotation.</summary>
+        /// <summary>Host: apply a client's wheel input — slew it smoothly and re-run the rudder rotation.</summary>
         public void OnSteerRequest(SteerRequestMsg msg, LiteNetLib.NetPeer fromPeer)
         {
             if (_fleet != null)
@@ -597,7 +804,7 @@ namespace SailwindCoop.Sync
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "ControlsSync")) c.OnSteerRequest(msg, fromPeer);
                 return;
             }
-            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
+            if (!SessionGateway.SimulatesBoat(_net, _boatId) || BoatSync.IsHandoverAwaitingSnapshot(_boatId)) return;
             RefreshNodes();
             int i = msg.Index;
             if (i < 0 || i >= _wheels.Length) return;
@@ -607,7 +814,21 @@ namespace SailwindCoop.Sync
             if (actor == 0 || !_wheelTracks[i].Requests.Accept(actor, msg.RequestId, false)) return;
             try
             {
-                ApplyWheel(wheel, msg.Input, Locked(wheel));
+                if (Locked(wheel))
+                {
+                    if (i < _remoteWheelLeaseUntil.Length) _remoteWheelLeaseUntil[i] = 0f;
+                    _wheelTracks[i].Acknowledge(actor, msg.RequestId);
+                    _replyOwed = true;
+                    return;
+                }
+                if (!WheelHeld(wheel))
+                {
+                    float now = Time.unscaledTime;
+                    if (now > _remoteWheelLeaseUntil[i])
+                        _remoteWheelApplied[i] = wheel.currentInput;
+                    _remoteWheelTarget[i] = msg.Input;
+                    _remoteWheelLeaseUntil[i] = now + 0.25f;
+                }
                 _wheelTracks[i].Acknowledge(actor, msg.RequestId);
                 _replyOwed = true;
                 _controlsActiveUntil = Time.unscaledTime + ControlStreamPolicy.ControlTailSec;
@@ -616,6 +837,51 @@ namespace SailwindCoop.Sync
             {
                 Plugin.Logger.LogWarning("[ControlsSync] ApplyRudderRotation failed: " + e.Message);
             }
+        }
+
+        private void SlewRemoteWheels(float dt)
+        {
+            if (_remoteWheelLeaseUntil.Length != _wheels.Length) return;
+            float now = Time.unscaledTime;
+            float alpha = dt > 0f ? (1f - Mathf.Exp(-24f * dt)) : 0f;
+            for (int i = 0; i < _wheels.Length; i++)
+            {
+                var wheel = _wheels[i];
+                if (wheel == null) continue;
+                if (Locked(wheel) || now > _remoteWheelLeaseUntil[i] || WheelHeld(wheel))
+                {
+                    _remoteWheelLeaseUntil[i] = 0f;
+                    continue;
+                }
+                if (alpha <= 0f) continue;
+                float target = _remoteWheelTarget[i];
+                float diff = target - wheel.currentInput;
+                float next = Mathf.Abs(diff) <= 0.05f ? target : wheel.currentInput + diff * alpha;
+                _remoteWheelApplied[i] = next;
+                ApplyWheel(wheel, next, false);
+                float activeUntil = now + ControlStreamPolicy.ControlTailSec;
+                if (activeUntil > _controlsActiveUntil)
+                    _controlsActiveUntil = activeUntil;
+            }
+        }
+
+        internal bool TryGetActiveRemoteWheelInput(GPButtonSteeringWheel wheel, out float targetInput)
+        {
+            targetInput = 0f;
+            if (wheel == null || !SessionGateway.IsGameplayConnected(_net)) return false;
+            if (_fleet != null)
+            {
+                foreach (var c in _fleet.Values)
+                    if (c.TryGetActiveRemoteWheelInput(wheel, out targetInput))
+                        return true;
+                return false;
+            }
+            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return false;
+            int i = System.Array.IndexOf(_wheels, wheel);
+            if (i < 0 || i >= _remoteWheelLeaseUntil.Length) return false;
+            if (Locked(wheel) || Time.unscaledTime > _remoteWheelLeaseUntil[i]) return false;
+            targetInput = _remoteWheelApplied[i];
+            return true;
         }
 
         private static readonly HarmonyLib.AccessTools.FieldRef<GoPointer, GoPointerButton> StickyButtonRef =
@@ -667,12 +933,22 @@ namespace SailwindCoop.Sync
                 var w = _winches[i];
                 if (WinchHeld(w)) { anyGrabbed = true; break; }
             }
+
+            // Throttle intermediate held requests; release flushes reliably immediately.
+            _reqTimer += dt;
+            float interval = 1f / Mathf.Max(1f, ControlHz);
+            bool sendWindow = _reqTimer >= interval;
+            if (sendWindow) _reqTimer %= interval;
+
             // A grab protects the local node; an unheld divergence is never evidence of input.
+            // A remote anchor carry changes RopeControllerAnchor.currentLength locally, so only
+            // forward changes when LOCAL input holds the winch or anchor.
             for (int i = 0; i < _ropes.Length; i++)
             {
                 var rc = _ropes[i];
                 if (rc == null) continue;
-                if (IsLocalRopeHeld(rc, held, anyGrabbed))
+                bool heldNow = IsLocalInputHoldingRope(rc, held, anyGrabbed);
+                if (heldNow)
                 {
                     if (rc is RopeControllerAnchor anchorRope && (AnchorSync.Instance?.PreserveRope(anchorRope) ?? false))
                         _ropeHostPending[i] = false;
@@ -682,37 +958,36 @@ namespace SailwindCoop.Sync
                         _ropeHostPending[i] = false;
                     }
                 }
+                else if (rc is RopeControllerAnchor anchorRope && (AnchorSync.Instance?.PreserveRope(anchorRope) ?? false))
+                {
+                    _ropeHostPending[i] = false;
+                    _lastSentLen[i] = rc.currentLength;
+                }
                 else if (_ropeHostPending[i])
                 {
-                    if (_ropeDirty[i] || _ropeTracks[i].Gate.Pending)
+                    if (_ropeDirty[i] || _ropeSentUnreliable[i] || _ropeTracks[i].Gate.Pending)
                     {
                         _ropeHostPending[i] = false;
                     }
                     else
                     {
                         _ropeHostPending[i] = false;
-                        _lastSentLen[i] = _hostLen[i];
-                        if (!rc.currentLength.Equals(_hostLen[i]))
+                        if (_rotBuf.Count == 0)
                         {
-                            rc.currentLength = _hostLen[i];
-                            rc.changed = true;
+                            _lastSentLen[i] = _hostLen[i];
+                            if (!rc.currentLength.Equals(_hostLen[i]))
+                            {
+                                rc.currentLength = _hostLen[i];
+                                rc.changed = true;
+                            }
                         }
                     }
                 }
-            }
 
-            // Throttle the request stream; reliable delivery guarantees the final value lands.
-            _reqTimer += dt;
-            float interval = 1f / Mathf.Max(1f, ControlHz);
-            if (_reqTimer < interval) return;
-            _reqTimer = 0f;
-
-            for (int i = 0; i < _ropes.Length; i++)
-            {
-                var rc = _ropes[i];
-                if (rc == null) continue;
-                if (_ropeDirty[i])
+                bool needReleaseFlush = !heldNow && (_ropeDirty[i] || _ropeSentUnreliable[i]);
+                if (needReleaseFlush || (sendWindow && _ropeDirty[i]))
                 {
+                    bool useUnreliable = heldNow && SessionGateway.CanSendUnreliable(_net);
                     var req = new ControlRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)i,
                         Length = rc.currentLength, RequestId = Request(_ropeTracks[i]) };
                     // Still filled for a host that plays the crank pose it receives; this build's host
@@ -724,13 +999,61 @@ namespace SailwindCoop.Sync
                         req.WinchRotation = winch.transform.localRotation;
                     }
 
-                    SessionGateway.Send(_net, req, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(_net, req, useUnreliable ? LiteNetLib.DeliveryMethod.Unreliable : LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    _ropeSentUnreliable[i] = useUnreliable;
                     if (!rc.currentLength.Equals(_lastSentLen[i]))
                         RememberControlRequest(i, rc.currentLength, req.HasWinchRotation, incoming: false);
                     _lastSentLen[i] = rc.currentLength;
                     _ropeDirty[i] = false;
                 }
             }
+        }
+
+        private void SlewRemoteRopeLengths(float dt, GoPointerButton heldBtn)
+        {
+            if (_remoteLenSlew.Length != _ropes.Length || dt <= 0f) return;
+            bool anyGrabbed = false;
+            for (int i = 0; i < _winches.Length; i++)
+            {
+                if (WinchHeld(_winches[i])) { anyGrabbed = true; break; }
+            }
+            float alpha = 1f - Mathf.Exp(-22f * dt);
+            float activeUntil = Time.unscaledTime + ControlStreamPolicy.ControlTailSec;
+            for (int i = 0; i < _ropes.Length; i++)
+            {
+                if (!_remoteLenSlew[i]) continue;
+                var rc = _ropes[i];
+                if (rc == null || IsLocalRopeHeld(rc, heldBtn, anyGrabbed))
+                {
+                    _remoteLenSlew[i] = false;
+                    AcknowledgeDeferredRope(i);
+                    continue;
+                }
+                float target = _remoteTargetLen[i];
+                float diff = target - rc.currentLength;
+                if (Mathf.Abs(diff) <= 1e-4f)
+                {
+                    rc.currentLength = target;
+                    _remoteLenSlew[i] = false;
+                    AcknowledgeDeferredRope(i);
+                }
+                else
+                {
+                    rc.currentLength += diff * alpha;
+                }
+                rc.changed = true;
+                if (activeUntil > _controlsActiveUntil)
+                    _controlsActiveUntil = activeUntil;
+            }
+        }
+
+        private void AcknowledgeDeferredRope(int i)
+        {
+            if (i < 0 || i >= _ropeTracks.Length || i >= _remoteAckActor.Length || _remoteAckActor[i] == 0) return;
+            _ropeTracks[i].Acknowledge(_remoteAckActor[i], _remoteAckRequest[i]);
+            _remoteAckActor[i] = 0;
+            _remoteAckRequest[i] = 0;
+            _replyOwed = true;
         }
 
         // Host: apply a client's control request (Stage 2)
@@ -745,7 +1068,7 @@ namespace SailwindCoop.Sync
                 if (c != null && BoatLayout.Matches(msg.BoatIndex, msg.LayoutHash, c._layoutHash, "ControlsSync")) c.OnControlRequest(msg, fromPeer);
                 return;
             }
-            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
+            if (!SessionGateway.SimulatesBoat(_net, _boatId) || BoatSync.IsHandoverAwaitingSnapshot(_boatId)) return;
             RefreshNodes();
             int i = msg.Index;
             if (i < 0 || i >= _ropes.Length) return;
@@ -754,19 +1077,75 @@ namespace SailwindCoop.Sync
             uint actor = SessionGateway.SenderNetId(_net, fromPeer);
             if (actor == 0 || !_ropeTracks[i].Requests.Accept(actor, msg.RequestId, false)) return;
 
+            if (IsLocalRopeHeld(rc, HeldButton()))
+            {
+                if (_remoteAckActor[i] != 0)
+                {
+                    uint prevActor = _remoteAckActor[i];
+                    AcknowledgeDeferredRope(i);
+                    if (prevActor != actor) SendState(null, false, true);
+                }
+                _remoteLenSlew[i] = false;
+                _ropeTracks[i].Acknowledge(actor, msg.RequestId);
+                _replyOwed = true;
+                return;
+            }
+
             // F3: the host applies client input and broadcasts the resulting state. The crank pose
             // that comes with the request (msg.WinchRotation) is not applied: the crank is driven from
             // this length change on both machines (ControlsWinches.cs). A raw copy stepped at the
             // request rate and left the game's own delta reference behind, which turned into a rope
             // length jump the next time this machine grabbed the winch.
-            if (!rc.currentLength.Equals(msg.Length))
+            if (!rc.currentLength.Equals(msg.Length) || _remoteLenSlew[i])
             {
-                RememberControlRequest(i, msg.Length, msg.HasWinchRotation, incoming: true);
-                rc.currentLength = msg.Length;
-                rc.changed = true;
+                if (_remoteAckActor[i] != 0)
+                {
+                    uint prevActor = _remoteAckActor[i];
+                    AcknowledgeDeferredRope(i);
+                    if (prevActor != actor) SendState(null, false, true);
+                }
+
+                float currentTarget = _remoteLenSlew[i] ? _remoteTargetLen[i] : rc.currentLength;
+                if (!currentTarget.Equals(msg.Length))
+                    RememberControlRequest(i, msg.Length, msg.HasWinchRotation, incoming: true);
+
+                var winch = FindWinchForRope(rc);
+                float gearRatio = winch != null ? winch.gearRatio : 5f;
+                float jumpThresh = WinchCrank.JumpLengthForGear(gearRatio);
+                if (Mathf.Abs(msg.Length - rc.currentLength) > jumpThresh)
+                {
+                    rc.currentLength = msg.Length;
+                    rc.changed = true;
+                    _remoteLenSlew[i] = false;
+                }
+                else if (rc.currentLength.Equals(msg.Length))
+                {
+                    _remoteLenSlew[i] = false;
+                }
+                else
+                {
+                    _remoteTargetLen[i] = msg.Length;
+                    _remoteLenSlew[i] = true;
+                }
+            }
+            else if (_remoteAckActor[i] != 0)
+            {
+                uint prevActor = _remoteAckActor[i];
+                AcknowledgeDeferredRope(i);
+                if (prevActor != actor) SendState(null, false, true);
             }
 
-            _ropeTracks[i].Acknowledge(actor, msg.RequestId);
+            if (_remoteLenSlew[i])
+            {
+                _remoteAckActor[i] = actor;
+                _remoteAckRequest[i] = msg.RequestId;
+            }
+            else
+            {
+                _remoteAckActor[i] = 0;
+                _remoteAckRequest[i] = 0;
+                _ropeTracks[i].Acknowledge(actor, msg.RequestId);
+            }
             _replyOwed = true;
             _controlsActiveUntil = Time.unscaledTime + ControlStreamPolicy.ControlTailSec;
         }
@@ -814,6 +1193,8 @@ namespace SailwindCoop.Sync
             _hingesMoving = false;
             _controlsActiveUntil = 0f;
             _lastHingeEvalAt = 0f;
+            _replyOwed = false;
+            _replyTimer = 0f;
 
             _steerRope = null;
             _rudderNew = null;
@@ -828,9 +1209,19 @@ namespace SailwindCoop.Sync
                 _hostLen = System.Array.Empty<float>();
                 _lastSentLen = System.Array.Empty<float>();
                 _ropeHostPending = System.Array.Empty<bool>();
+                _ropeAckTick = System.Array.Empty<long>();
+                _remoteTargetLen = System.Array.Empty<float>();
+                _remoteLenSlew = System.Array.Empty<bool>();
+                _remoteAckActor = System.Array.Empty<uint>();
+                _remoteAckRequest = System.Array.Empty<uint>();
+                _steerLastSent = System.Array.Empty<float>();
+                _steerHeartbeatAt = System.Array.Empty<float>();
                 _hostWheelInput = System.Array.Empty<float>();
                 _hostWheelLocked = System.Array.Empty<bool>();
                 _wheelHostPending = System.Array.Empty<bool>();
+                _remoteWheelTarget = System.Array.Empty<float>();
+                _remoteWheelApplied = System.Array.Empty<float>();
+                _remoteWheelLeaseUntil = System.Array.Empty<float>();
                 ResetControlTracks();
                 ResetCranks();
                 return;
@@ -840,11 +1231,16 @@ namespace SailwindCoop.Sync
             _winches = boat.GetComponentsInChildren<GPButtonRopeWinch>(true);
             _wheels = boat.GetComponentsInChildren<GPButtonSteeringWheel>(true);
             _steerLastSent = new float[_wheels.Length];
+            _steerHeartbeatAt = new float[_wheels.Length];
             _hostWheelInput = new float[_wheels.Length];
             _hostWheelLocked = new bool[_wheels.Length];
             _wheelHostPending = new bool[_wheels.Length];
+            _remoteWheelTarget = new float[_wheels.Length];
+            _remoteWheelApplied = new float[_wheels.Length];
+            _remoteWheelLeaseUntil = new float[_wheels.Length];
             for (int i = 0; i < _wheels.Length; i++)
             {
+                if (_wheels[i] != null) InputScopePatches.EnsureWheelRestRotation(_wheels[i]);
                 float input = _wheels[i] != null ? _wheels[i].currentInput : 0f;
                 _steerLastSent[i] = input;
                 _hostWheelInput[i] = input;
@@ -860,6 +1256,11 @@ namespace SailwindCoop.Sync
             _hostLen = new float[_ropes.Length];
             _lastSentLen = new float[_ropes.Length];
             _ropeHostPending = new bool[_ropes.Length];
+            _ropeAckTick = new long[_ropes.Length];
+            _remoteTargetLen = new float[_ropes.Length];
+            _remoteLenSlew = new bool[_ropes.Length];
+            _remoteAckActor = new uint[_ropes.Length];
+            _remoteAckRequest = new uint[_ropes.Length];
             for (int i = 0; i < _ropes.Length; i++)
             {
                 float v = _ropes[i] != null ? _ropes[i].currentLength : 0f;
@@ -885,10 +1286,11 @@ namespace SailwindCoop.Sync
                                   (boat != null ? " ('" + boat.name + "')" : ""));
         }
 
-        /// <summary>Client: make the physics nodes kinematic so they hold the synced rotation.</summary>
+        /// <summary>Client: make the physics nodes and sails kinematic so they hold the synced rotation.</summary>
         private void EnsureKinematic()
         {
-            if (_kinematicSaved.Count > 0) return;   // already done for this boat
+            if (_kinematicEnsured || _kinematicSaved.Count > 0) return;   // already done for this boat
+            _kinematicEnsured = true;
             foreach (var n in _nodes)
             {
                 if (n.Rb == null) continue;
@@ -896,6 +1298,17 @@ namespace SailwindCoop.Sync
                 _kinematicSaved.Add(new SavedBody { Body = n.Rb, Kinematic = n.Rb.isKinematic, Interpolation = n.Rb.interpolation });
                 n.Rb.isKinematic = true;
                 n.Rb.interpolation = RigidbodyInterpolation.None;
+            }
+            Sail[] sails = _boundBoat != null ? _boundBoat.GetComponentsInChildren<Sail>(true) : System.Array.Empty<Sail>();
+            for (int i = 0; i < sails.Length; i++)
+            {
+                var sail = sails[i];
+                if (sail == null) continue;
+                var rb = sail.GetComponent<Rigidbody>();
+                if (rb == null || !_heldBodies.Add(rb)) continue;
+                _kinematicSaved.Add(new SavedBody { Body = rb, Kinematic = rb.isKinematic, Interpolation = rb.interpolation });
+                rb.isKinematic = true;
+                rb.interpolation = RigidbodyInterpolation.None;
             }
         }
 
@@ -907,6 +1320,7 @@ namespace SailwindCoop.Sync
 
         private void RestoreKinematic()
         {
+            _kinematicEnsured = false;
             foreach (var saved in _kinematicSaved)
             {
                 _heldBodies.Remove(saved.Body);
@@ -928,6 +1342,23 @@ namespace SailwindCoop.Sync
         {
             if (rope == null) return false;
             if (rope is RopeControllerAnchor anchorRope && (AnchorSync.Instance?.PreserveRope(anchorRope) ?? false)) return true;
+            if (held is GPButtonRopeWinch heldWinch && heldWinch.rope == rope) return true;
+            if (anyWinchGrabbed)
+            {
+                for (int i = 0; i < _winches.Length; i++)
+                {
+                    var w = _winches[i];
+                    if (w != null && w.rope == rope && WinchHeld(w)) return true;
+                }
+            }
+            if (held == null) return false;
+            return rope is RopeControllerSteeringWheel && held is GPButtonSteeringWheel && held.transform.IsChildOf(_boundBoat);
+        }
+
+        private bool IsLocalInputHoldingRope(RopeController rope, GoPointerButton held, bool anyWinchGrabbed = true)
+        {
+            if (rope == null) return false;
+            if (rope is RopeControllerAnchor anchorRope && (AnchorSync.Instance?.IsRopeLocallyHeld(anchorRope) ?? false)) return true;
             if (held is GPButtonRopeWinch heldWinch && heldWinch.rope == rope) return true;
             if (anyWinchGrabbed)
             {
@@ -972,6 +1403,7 @@ namespace SailwindCoop.Sync
             _winches = System.Array.Empty<GPButtonRopeWinch>();
             _wheels = System.Array.Empty<GPButtonSteeringWheel>();
             _steerLastSent = System.Array.Empty<float>();
+            _steerHeartbeatAt = System.Array.Empty<float>();
             _steerTimer = 0f;
             _steerRope = null;
             _rudderNew = null;
@@ -981,16 +1413,27 @@ namespace SailwindCoop.Sync
             _hostLen = System.Array.Empty<float>();
             _lastSentLen = System.Array.Empty<float>();
             _ropeHostPending = System.Array.Empty<bool>();
+            _ropeAckTick = System.Array.Empty<long>();
+            _remoteTargetLen = System.Array.Empty<float>();
+            _remoteLenSlew = System.Array.Empty<bool>();
+            _remoteAckActor = System.Array.Empty<uint>();
+            _remoteAckRequest = System.Array.Empty<uint>();
             _hostWheelInput = System.Array.Empty<float>();
             _hostWheelLocked = System.Array.Empty<bool>();
             _wheelHostPending = System.Array.Empty<bool>();
+            _remoteWheelTarget = System.Array.Empty<float>();
+            _remoteWheelApplied = System.Array.Empty<float>();
+            _remoteWheelLeaseUntil = System.Array.Empty<float>();
             ResetControlTracks();
             _haveTargets = false;
             ClearRotBuf();
             _rotPool.Clear();
+            _lenPool.Clear();
             _hingePlayback.Clear();
             _sendTimer = 0f;
             _reqTimer = 0f;
+            _replyOwed = false;
+            _replyTimer = 0f;
             _lastReqIndex = -1;
             _lastReqLength = 0f;
             _lastReqHasWinchRotation = false;

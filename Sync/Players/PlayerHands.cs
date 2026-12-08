@@ -11,7 +11,9 @@ namespace SailwindCoop.Sync
     internal sealed class LocalHandProbe
     {
         public bool HasRight, HasLeft;
+        public bool IsMooringHaul;
         public Vector3 RightWorld, LeftWorld;
+        public static bool ActiveMooringHaul { get; private set; }
 
         private Transform _reachAnchor;
         private Vector3 _reachLocal;
@@ -62,6 +64,8 @@ namespace SailwindCoop.Sync
             _lastWheelSpokeDeg = 0f;
             _unwrappedWheelDeg = 0f;
             HasRight = HasLeft = false;
+            IsMooringHaul = false;
+            ActiveMooringHaul = false;
             _reachAnchor = null;
         }
 
@@ -70,12 +74,15 @@ namespace SailwindCoop.Sync
         public void Sample(Vector3 bodyPos, Quaternion bodyRot)
         {
             HasRight = HasLeft = false;
+            IsMooringHaul = false;
             try { SampleHands(bodyPos, bodyRot); }
             catch (System.Exception e)
             {
                 HasRight = HasLeft = false;
+                IsMooringHaul = false;
                 Plugin.Logger.LogWarning("[PlayerHands] failed to sample player hands: " + e.Message);
             }
+            ActiveMooringHaul = IsMooringHaul;
         }
 
         private void SampleHands(Vector3 bodyPos, Quaternion bodyRot)
@@ -107,6 +114,10 @@ namespace SailwindCoop.Sync
             bool heldByLeftOnly = rightItem == null && leftItem != null;
             if (button != null && ((rightItem != null && button == rightItem) || (leftItem != null && button == leftItem)))
                 button = null;
+
+            IsMooringHaul = rightItem is PickupableBoatMooringRope || rightItem is MooringRopeLengthAdjuster ||
+                            leftItem is PickupableBoatMooringRope || leftItem is MooringRopeLengthAdjuster ||
+                            button is GPButtonDockMooring;
 
             if (!(button is GPButtonSteeringWheel))
                 _trackedWheel = null;
@@ -167,7 +178,11 @@ namespace SailwindCoop.Sync
 
             if (button is GPButtonSteeringWheel wheel)
             {
-                SampleSteeringWheelGrips(bodyPos, side, up, fwd, wheel, out Vector3 wheelR, out Vector3 wheelL);
+                RotaryGripGeometry.SampleSteeringWheelGrips(
+                    bodyPos, side, up, fwd,
+                    wheel, ResolveGripCollider(wheel),
+                    ref _trackedWheel, ref _lastWheelSpokeDeg, ref _unwrappedWheelDeg,
+                    out _, out _, out Vector3 wheelR, out Vector3 wheelL);
                 if (item != null)
                 {
                     if (!HasLeft) { LeftWorld = wheelL; HasLeft = true; }
@@ -182,7 +197,8 @@ namespace SailwindCoop.Sync
 
             if (button is GPButtonRopeWinch winch)
             {
-                SampleRotaryCrankGrips(side, winch, winch.rotHandle != null ? winch.rotHandle.transform : null,
+                RotaryGripGeometry.SampleRotaryCrankGrips(side, winch, ResolveGripCollider(winch),
+                    winch.rotHandle != null ? winch.rotHandle.transform : null,
                     WinchOrbitRadius, out Vector3 crankR, out Vector3 crankL);
                 if (item != null)
                 {
@@ -198,7 +214,8 @@ namespace SailwindCoop.Sync
 
             if (button is BilgePump pump)
             {
-                SampleRotaryCrankGrips(side, pump, null, PumpOrbitRadius, out Vector3 pumpR, out Vector3 pumpL);
+                RotaryGripGeometry.SampleRotaryCrankGrips(side, pump, ResolveGripCollider(pump),
+                    null, PumpOrbitRadius, out Vector3 pumpR, out Vector3 pumpL);
                 if (item != null)
                 {
                     if (!HasLeft) { LeftWorld = pumpL; HasLeft = true; }
@@ -211,7 +228,7 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            Vector3 grip = LocalColliderCenterWorld(button);
+            Vector3 grip = RotaryGripGeometry.ColliderCenterWorld(button, ResolveGripCollider(button));
             if (item != null)
             {
                 if (!HasLeft) { LeftWorld = grip; HasLeft = true; }
@@ -223,24 +240,57 @@ namespace SailwindCoop.Sync
             HasRight = true;
         }
 
-        private void SampleSteeringWheelGrips(
+        private static GoPointerButton HeldButton(GoPointer pointer)
+        {
+            if (pointer == null) return null;
+            var sticky = RefSticky != null ? RefSticky(pointer) : null;
+            if (sticky != null) return sticky;
+            var clicked = RefClicked != null ? RefClicked(pointer) : null;
+            return clicked != null && clicked.IsCliked() ? clicked : null;
+        }
+
+        private Collider ResolveGripCollider(GoPointerButton button)
+        {
+            if (!ReferenceEquals(button, _lastGripButton))
+            {
+                _lastGripButton = button;
+                _lastGripCollider = button != null ? button.GetComponent<Collider>() : null;
+            }
+            return _lastGripCollider;
+        }
+    }
+
+    internal static class RotaryGripGeometry
+    {
+        public const float DefaultWheelRadius = 0.23f;
+        public const float WheelWrapPeriodDeg = 3960f;
+        public const float WinchOrbitRadius = 0.13f;
+        public const float PumpOrbitRadius = 0.16f;
+        public const float CrankHalfGrip = 0.05f;
+
+        public static void SampleSteeringWheelGrips(
             Vector3 bodyPos,
             Vector3 bodyRight,
             Vector3 bodyUp,
             Vector3 bodyFwd,
             GPButtonSteeringWheel wheel,
+            Collider col,
+            ref GPButtonSteeringWheel trackedWheel,
+            ref float lastSpokeDeg,
+            ref float unwrappedDeg,
+            out Vector3 center,
+            out float radius,
             out Vector3 rightWorld,
             out Vector3 leftWorld)
         {
             Transform wt = wheel.transform;
-            Collider col = ResolveGripCollider(wheel);
 
             // GPButtonSteeringWheel rotates around local +X (wt.right is the wheel axle).
             Vector3 axle = wt.right;
             if (axle.sqrMagnitude < 1e-4f) axle = -bodyFwd;
             else axle.Normalize();
             if (Vector3.Dot(axle, bodyPos - wt.position) < 0f)
-                axle = -axle; // point toward the helmsman
+                axle = -axle;
 
             Vector3 rimUp = Vector3.ProjectOnPlane(bodyUp, axle);
             if (rimUp.sqrMagnitude < 1e-4f) rimUp = Vector3.up;
@@ -250,29 +300,29 @@ namespace SailwindCoop.Sync
             if (rimRight.sqrMagnitude < 1e-4f) rimRight = Vector3.Cross(axle, rimUp).normalized;
             else rimRight.Normalize();
 
-            MeasureLocalWheelGeometry(wt, col, axle, out Vector3 center, out float radius);
+            MeasureWheelGeometry(wt, col, axle, out center, out radius);
 
             Vector3 spoke = Vector3.ProjectOnPlane(wt.up, axle);
             float spokeDeg = spoke.sqrMagnitude > 1e-5f
                 ? Mathf.Atan2(Vector3.Dot(spoke, rimRight), Vector3.Dot(spoke, rimUp)) * Mathf.Rad2Deg
                 : 0f;
 
-            if (!ReferenceEquals(_trackedWheel, wheel))
+            if (!ReferenceEquals(trackedWheel, wheel))
             {
-                _trackedWheel = wheel;
-                _lastWheelSpokeDeg = spokeDeg;
-                _unwrappedWheelDeg = spokeDeg;
+                trackedWheel = wheel;
+                lastSpokeDeg = spokeDeg;
+                unwrappedDeg = spokeDeg;
             }
             else
             {
-                _unwrappedWheelDeg += Mathf.DeltaAngle(_lastWheelSpokeDeg, spokeDeg);
-                _lastWheelSpokeDeg = spokeDeg;
-                if (Mathf.Abs(_unwrappedWheelDeg) > WheelWrapPeriodDeg * 3f)
-                    _unwrappedWheelDeg -= Mathf.Round(_unwrappedWheelDeg / WheelWrapPeriodDeg) * WheelWrapPeriodDeg;
+                unwrappedDeg += Mathf.DeltaAngle(lastSpokeDeg, spokeDeg);
+                lastSpokeDeg = spokeDeg;
+                if (Mathf.Abs(unwrappedDeg) > WheelWrapPeriodDeg * 3f)
+                    unwrappedDeg -= Mathf.Round(unwrappedDeg / WheelWrapPeriodDeg) * WheelWrapPeriodDeg;
             }
 
             AvatarPoseMath.ComputeWheelRimGrips(
-                _unwrappedWheelDeg,
+                unwrappedDeg,
                 out float rAngleDeg,
                 out float lAngleDeg,
                 out float rLiftM,
@@ -284,7 +334,7 @@ namespace SailwindCoop.Sync
             leftWorld = center + (rimRight * Mathf.Sin(lRad) + rimUp * Mathf.Cos(lRad)) * radius + axle * lLiftM;
         }
 
-        private static void MeasureLocalWheelGeometry(
+        public static void MeasureWheelGeometry(
             Transform wt,
             Collider col,
             Vector3 axle,
@@ -327,13 +377,13 @@ namespace SailwindCoop.Sync
             if (localPlanarExt > 0.08f)
                 radius = Mathf.Clamp(localPlanarExt * 0.80f, 0.16f, 0.36f);
 
-            // Preserve axial depth offset of the wheel rim relative to shaft pivot without drifting off-axis
             center += axle * Vector3.Dot(colCenterWorld - center, axle);
         }
 
-        private void SampleRotaryCrankGrips(
+        public static void SampleRotaryCrankGrips(
             Vector3 bodyRight,
             GoPointerButton button,
+            Collider col,
             Transform handleTransform,
             float fallbackOrbitRadius,
             out Vector3 rightWorld,
@@ -353,41 +403,20 @@ namespace SailwindCoop.Sync
             }
             else
             {
-                Vector3 colCenter = LocalColliderCenterWorld(button);
+                Vector3 colCenter = ColliderCenterWorld(button, col);
                 if (Vector3.ProjectOnPlane(colCenter - bt.position, axle).sqrMagnitude >= 0.0036f)
                     handleCenter = colCenter;
                 else
                     handleCenter = bt.position + bt.up * fallbackOrbitRadius;
             }
 
-            // Align span with visual bodyRight so left and right forearms never cross on port vs starboard winches
             Vector3 gripSpan = Vector3.Dot(axle, bodyRight) >= 0f ? axle : -axle;
             rightWorld = handleCenter + gripSpan * CrankHalfGrip;
             leftWorld = handleCenter - gripSpan * CrankHalfGrip;
         }
 
-        private static GoPointerButton HeldButton(GoPointer pointer)
+        public static Vector3 ColliderCenterWorld(GoPointerButton button, Collider col)
         {
-            if (pointer == null) return null;
-            var sticky = RefSticky != null ? RefSticky(pointer) : null;
-            if (sticky != null) return sticky;
-            var clicked = RefClicked != null ? RefClicked(pointer) : null;
-            return clicked != null && clicked.IsCliked() ? clicked : null;
-        }
-
-        private Collider ResolveGripCollider(GoPointerButton button)
-        {
-            if (!ReferenceEquals(button, _lastGripButton))
-            {
-                _lastGripButton = button;
-                _lastGripCollider = button != null ? button.GetComponent<Collider>() : null;
-            }
-            return _lastGripCollider;
-        }
-
-        private Vector3 LocalColliderCenterWorld(GoPointerButton button)
-        {
-            Collider col = ResolveGripCollider(button);
             if (col != null)
             {
                 Transform ct = col.transform;
@@ -398,6 +427,402 @@ namespace SailwindCoop.Sync
                 if (col.enabled) return col.bounds.center;
             }
             return button.transform.position;
+        }
+    }
+
+    internal struct RemoteRotaryAnchor
+    {
+        public uint NetId;
+        public Transform AvatarRoot;
+        public GPButtonSteeringWheel Wheel;
+        public GPButtonRopeWinch Winch;
+        public BilgePump Pump;
+        public Collider ControlCollider;
+        public bool AnchorRight;
+        public bool AnchorLeft;
+
+        public bool IsValid =>
+            AvatarRoot != null &&
+            (AnchorRight || AnchorLeft) &&
+            ((Wheel != null && Wheel.gameObject.activeInHierarchy) ||
+             (Winch != null && Winch.gameObject.activeInHierarchy) ||
+             (Pump != null && Pump.gameObject.activeInHierarchy));
+    }
+
+    /// <summary>
+    /// Observer-side re-anchoring of remote avatar hand IK targets onto local boat rotary handles
+    /// (steering wheels, rope winches, bilge pumps) so avatar hands track the rendered handle on this
+    /// machine with zero phase lag and zero clock skew.
+    /// </summary>
+    internal static class ObserverRotaryHands
+    {
+        private const float MaxGrabRadiusSq = 2.15f * 2.15f;
+        private const float CacheRefreshSec = 2.0f;
+
+        private sealed class BoatRotaryCache
+        {
+            public Transform Boat;
+            public float RefreshedAt;
+            public GPButtonSteeringWheel[] Wheels;
+            public Collider[] WheelCols;
+            public GPButtonRopeWinch[] Winches;
+            public Collider[] WinchCols;
+            public BilgePump[] Pumps;
+            public Collider[] PumpCols;
+        }
+
+        private sealed class WheelTrack
+        {
+            public GPButtonSteeringWheel Wheel;
+            public float LastSpokeDeg;
+            public float UnwrappedDeg;
+        }
+
+        private static readonly System.Collections.Generic.Dictionary<Transform, BoatRotaryCache> _boats =
+            new System.Collections.Generic.Dictionary<Transform, BoatRotaryCache>();
+        private static readonly System.Collections.Generic.Dictionary<uint, WheelTrack> _wheels =
+            new System.Collections.Generic.Dictionary<uint, WheelTrack>();
+        private static readonly System.Collections.Generic.List<Transform> _pruneScratch =
+            new System.Collections.Generic.List<Transform>();
+
+        public static void ClearAvatar(uint netId) => _wheels.Remove(netId);
+
+        public static void ClearAll()
+        {
+            _boats.Clear();
+            _wheels.Clear();
+        }
+
+        public static bool TryResolve(
+            uint netId,
+            Transform boat,
+            Transform avatarRoot,
+            Vector3 decodedLocalR,
+            Vector3 decodedLocalL,
+            out Vector3 alignedLocalR,
+            out Vector3 alignedLocalL,
+            out RemoteRotaryAnchor anchor)
+        {
+            alignedLocalR = decodedLocalR;
+            alignedLocalL = decodedLocalL;
+            anchor = default;
+            if (boat == null || avatarRoot == null) return false;
+
+            BoatRotaryCache cache = GetOrRefreshCache(boat);
+            Vector3 avatarPos = avatarRoot.position;
+            Vector3 chestPos = avatarPos + avatarRoot.up * 1.0f;
+            Vector3 bodyRight = avatarRoot.right;
+            Vector3 bodyUp = avatarRoot.up;
+            Vector3 bodyFwd = avatarRoot.forward;
+
+            Vector3 decR = avatarRoot.TransformPoint(decodedLocalR);
+            Vector3 decL = avatarRoot.TransformPoint(decodedLocalL);
+            Vector3 decMid = (decR + decL) * 0.5f;
+            float decSpanSq = (decR - decL).sqrMagnitude;
+
+            if (decSpanSq >= 0.14f * 0.14f && cache.Wheels.Length > 0)
+            {
+                int bestWheelIdx = -1;
+                float bestScore = float.MaxValue;
+                GPButtonSteeringWheel bestWheel = null;
+                Collider bestCol = null;
+
+                for (int i = 0; i < cache.Wheels.Length; i++)
+                {
+                    GPButtonSteeringWheel wheel = cache.Wheels[i];
+                    if (wheel == null || !wheel.gameObject.activeInHierarchy) continue;
+                    Transform wt = wheel.transform;
+                    if (!WithinGrabRadius(wt.position, avatarPos, chestPos)) continue;
+
+                    Vector3 axle = wt.right;
+                    if (axle.sqrMagnitude < 1e-4f) axle = -bodyFwd;
+                    else axle.Normalize();
+                    if (Vector3.Dot(axle, chestPos - wt.position) < 0f) axle = -axle;
+
+                    RotaryGripGeometry.MeasureWheelGeometry(wt, cache.WheelCols[i], axle, out Vector3 center, out float radius);
+                    float maxDist = radius + 0.42f;
+                    float maxDistSq = maxDist * maxDist;
+                    float midDistSq = (decMid - center).sqrMagnitude;
+                    if (midDistSq > maxDistSq) continue;
+                    if ((decR - center).sqrMagnitude > maxDistSq || (decL - center).sqrMagnitude > maxDistSq) continue;
+
+                    float score = midDistSq;
+                    if (ControlsSync.Instance != null && ControlsSync.Instance.TryGetActiveRemoteWheelInput(wheel, out float wheelIn) && Mathf.Abs(wheelIn) > 0.01f)
+                        score *= 0.5f;
+
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        bestWheelIdx = i;
+                        bestWheel = wheel;
+                        bestCol = cache.WheelCols[i];
+                    }
+                }
+
+                if (bestWheelIdx >= 0)
+                {
+                    WheelTrack track = GetOrCreateWheelTrack(netId);
+                    RotaryGripGeometry.SampleSteeringWheelGrips(
+                        chestPos, bodyRight, bodyUp, bodyFwd,
+                        bestWheel, bestCol,
+                        ref track.Wheel, ref track.LastSpokeDeg, ref track.UnwrappedDeg,
+                        out _, out _, out Vector3 bestR, out Vector3 bestL);
+
+                    alignedLocalR = avatarRoot.InverseTransformPoint(bestR);
+                    alignedLocalL = avatarRoot.InverseTransformPoint(bestL);
+                    anchor = new RemoteRotaryAnchor
+                    {
+                        NetId = netId,
+                        AvatarRoot = avatarRoot,
+                        Wheel = bestWheel,
+                        ControlCollider = bestCol,
+                        AnchorRight = true,
+                        AnchorLeft = true,
+                    };
+                    return true;
+                }
+            }
+
+            if (decSpanSq <= 0.28f * 0.28f)
+            {
+                const float maxPivotMatchSq = 0.42f * 0.42f;
+                float bestScore = maxPivotMatchSq;
+                GPButtonRopeWinch bestWinch = null;
+                BilgePump bestPump = null;
+                Collider bestCol = null;
+
+                for (int i = 0; i < cache.Winches.Length; i++)
+                {
+                    GPButtonRopeWinch winch = cache.Winches[i];
+                    if (winch == null || !winch.gameObject.activeInHierarchy) continue;
+                    if (!WithinGrabRadius(winch.transform.position, avatarPos, chestPos)) continue;
+                    float dSq = (decMid - winch.transform.position).sqrMagnitude;
+                    if (dSq >= bestScore) continue;
+                    bestScore = dSq;
+                    bestWinch = winch;
+                    bestPump = null;
+                    bestCol = cache.WinchCols[i];
+                }
+
+                for (int i = 0; i < cache.Pumps.Length; i++)
+                {
+                    BilgePump pump = cache.Pumps[i];
+                    if (pump == null || !pump.gameObject.activeInHierarchy) continue;
+                    if (!WithinGrabRadius(pump.transform.position, avatarPos, chestPos)) continue;
+                    float dSq = (decMid - pump.transform.position).sqrMagnitude;
+                    if (dSq >= bestScore) continue;
+                    bestScore = dSq;
+                    bestWinch = null;
+                    bestPump = pump;
+                    bestCol = cache.PumpCols[i];
+                }
+
+                if (bestWinch != null)
+                {
+                    _wheels.Remove(netId);
+                    RotaryGripGeometry.SampleRotaryCrankGrips(
+                        bodyRight, bestWinch, bestCol,
+                        bestWinch.rotHandle != null ? bestWinch.rotHandle.transform : null,
+                        RotaryGripGeometry.WinchOrbitRadius, out Vector3 bestR, out Vector3 bestL);
+                    alignedLocalR = avatarRoot.InverseTransformPoint(bestR);
+                    alignedLocalL = avatarRoot.InverseTransformPoint(bestL);
+                    anchor = new RemoteRotaryAnchor
+                    {
+                        NetId = netId,
+                        AvatarRoot = avatarRoot,
+                        Winch = bestWinch,
+                        ControlCollider = bestCol,
+                        AnchorRight = true,
+                        AnchorLeft = true,
+                    };
+                    return true;
+                }
+
+                if (bestPump != null)
+                {
+                    _wheels.Remove(netId);
+                    RotaryGripGeometry.SampleRotaryCrankGrips(
+                        bodyRight, bestPump, bestCol,
+                        null, RotaryGripGeometry.PumpOrbitRadius, out Vector3 bestR, out Vector3 bestL);
+                    alignedLocalR = avatarRoot.InverseTransformPoint(bestR);
+                    alignedLocalL = avatarRoot.InverseTransformPoint(bestL);
+                    anchor = new RemoteRotaryAnchor
+                    {
+                        NetId = netId,
+                        AvatarRoot = avatarRoot,
+                        Pump = bestPump,
+                        ControlCollider = bestCol,
+                        AnchorRight = true,
+                        AnchorLeft = true,
+                    };
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        public static bool TryReanchorLate(in RemoteRotaryAnchor anchor, out Vector3 alignedLocalR, out Vector3 alignedLocalL)
+        {
+            alignedLocalR = Vector3.zero;
+            alignedLocalL = Vector3.zero;
+            if (!anchor.IsValid) return false;
+
+            Transform root = anchor.AvatarRoot;
+            Vector3 bodyRight = root.right;
+            Vector3 rightW, leftW;
+            if (anchor.Wheel != null)
+            {
+                WheelTrack track = GetOrCreateWheelTrack(anchor.NetId);
+                RotaryGripGeometry.SampleSteeringWheelGrips(
+                    root.position + root.up * 1.0f, bodyRight, root.up, root.forward,
+                    anchor.Wheel, anchor.ControlCollider,
+                    ref track.Wheel, ref track.LastSpokeDeg, ref track.UnwrappedDeg,
+                    out _, out _, out rightW, out leftW);
+            }
+            else if (anchor.Winch != null)
+            {
+                RotaryGripGeometry.SampleRotaryCrankGrips(
+                    bodyRight, anchor.Winch, anchor.ControlCollider,
+                    anchor.Winch.rotHandle != null ? anchor.Winch.rotHandle.transform : null,
+                    RotaryGripGeometry.WinchOrbitRadius, out rightW, out leftW);
+            }
+            else if (anchor.Pump != null)
+            {
+                RotaryGripGeometry.SampleRotaryCrankGrips(
+                    bodyRight, anchor.Pump, anchor.ControlCollider,
+                    null, RotaryGripGeometry.PumpOrbitRadius, out rightW, out leftW);
+            }
+            else
+            {
+                return false;
+            }
+
+            alignedLocalR = root.InverseTransformPoint(rightW);
+            alignedLocalL = root.InverseTransformPoint(leftW);
+            return true;
+        }
+
+        private static bool WithinGrabRadius(Vector3 targetPos, Vector3 avatarPos, Vector3 chestPos)
+            => (targetPos - avatarPos).sqrMagnitude <= MaxGrabRadiusSq ||
+               (targetPos - chestPos).sqrMagnitude <= MaxGrabRadiusSq;
+
+        private static WheelTrack GetOrCreateWheelTrack(uint netId)
+        {
+            if (!_wheels.TryGetValue(netId, out WheelTrack track))
+            {
+                track = new WheelTrack();
+                _wheels[netId] = track;
+            }
+            return track;
+        }
+
+        private static BoatRotaryCache GetOrRefreshCache(Transform boat)
+        {
+            float now = Time.unscaledTime;
+            if (_boats.TryGetValue(boat, out BoatRotaryCache cache) &&
+                cache.Boat != null &&
+                now - cache.RefreshedAt < CacheRefreshSec)
+                return cache;
+
+            if (_boats.Count > 8)
+            {
+                _pruneScratch.Clear();
+                foreach (var kv in _boats)
+                    if (kv.Key == null) _pruneScratch.Add(kv.Key);
+                for (int i = 0; i < _pruneScratch.Count; i++)
+                    _boats.Remove(_pruneScratch[i]);
+                _pruneScratch.Clear();
+            }
+
+            var wheels = boat.GetComponentsInChildren<GPButtonSteeringWheel>(true);
+            var winches = boat.GetComponentsInChildren<GPButtonRopeWinch>(true);
+            var pumps = boat.GetComponentsInChildren<BilgePump>(true);
+
+            cache = new BoatRotaryCache
+            {
+                Boat = boat,
+                RefreshedAt = now,
+                Wheels = wheels,
+                WheelCols = ResolveColliders(wheels),
+                Winches = winches,
+                WinchCols = ResolveColliders(winches),
+                Pumps = pumps,
+                PumpCols = ResolveColliders(pumps),
+            };
+            _boats[boat] = cache;
+            return cache;
+        }
+
+        private static Collider[] ResolveColliders<T>(T[] buttons) where T : GoPointerButton
+        {
+            var cols = new Collider[buttons.Length];
+            for (int i = 0; i < buttons.Length; i++)
+                cols[i] = buttons[i] != null ? buttons[i].GetComponent<Collider>() : null;
+            return cols;
+        }
+    }
+
+    internal static class ObserverMooringHands
+    {
+        private const float CacheRefreshSec = 2.0f;
+        private const float MatchRadiusSq = 0.45f * 0.45f;
+
+        private static PickupableBoatMooringRope[] _ropes;
+        private static MooringRopeLengthAdjuster[] _adjusters;
+        private static float _refreshedAt = -999f;
+
+        public static void ClearAll()
+        {
+            _ropes = null;
+            _adjusters = null;
+            _refreshedAt = -999f;
+        }
+
+        public static bool IsRemoteHauling(uint netId, AvatarArmIk ik)
+        {
+            if (netId == 0u || ik == null || !CrewMusic.Active) return false;
+            if (ItemSync.Instance?.HeldItemOf(netId) != null) return false;
+
+            bool hasR = ik.TryGetTargetWorld(true, out Vector3 rWorld);
+            bool hasL = ik.TryGetTargetWorld(false, out Vector3 lWorld);
+            if (!hasR && !hasL) return false;
+
+            float now = Time.unscaledTime;
+            if (_ropes == null || now - _refreshedAt >= CacheRefreshSec)
+            {
+                _ropes = Object.FindObjectsOfType<PickupableBoatMooringRope>();
+                _adjusters = Object.FindObjectsOfType<MooringRopeLengthAdjuster>();
+                _refreshedAt = now;
+            }
+
+            if (_ropes != null)
+            {
+                for (int i = 0; i < _ropes.Length; i++)
+                {
+                    var r = _ropes[i];
+                    if (r == null || r.held != null || r.gameObject.layer != 2) continue;
+                    Vector3 pos = r.transform.position;
+                    if ((hasR && (pos - rWorld).sqrMagnitude <= MatchRadiusSq) ||
+                        (hasL && (pos - lWorld).sqrMagnitude <= MatchRadiusSq))
+                        return true;
+                }
+            }
+
+            if (_adjusters != null)
+            {
+                for (int i = 0; i < _adjusters.Length; i++)
+                {
+                    var adj = _adjusters[i];
+                    if (adj == null || adj.held != null || adj.gameObject.layer != 2) continue;
+                    Vector3 pos = adj.transform.position;
+                    if ((hasR && (pos - rWorld).sqrMagnitude <= MatchRadiusSq) ||
+                        (hasL && (pos - lWorld).sqrMagnitude <= MatchRadiusSq))
+                        return true;
+                }
+            }
+
+            return false;
         }
     }
 
@@ -437,7 +862,9 @@ namespace SailwindCoop.Sync
             public Vector3 Smoothed;
             public bool SmoothedRelative;
             public bool HasSmoothed;
+            public bool Lockstep;
             public float Weight;
+            public float TargetWeight = 1f;
             public bool Usable => Upper != null && Lower != null && Hand != null;
         }
 
@@ -476,6 +903,18 @@ namespace SailwindCoop.Sync
         public float LeftWeight => _left.Weight;
         public bool RightActive => _right.Active;
         public bool LeftActive => _left.Active;
+
+        public bool TryGetTargetWorld(bool right, out Vector3 world)
+        {
+            Arm arm = right ? _right : _left;
+            if (arm.Active && !arm.TargetRelative && _root != null)
+            {
+                world = _root.TransformPoint(arm.Target);
+                return true;
+            }
+            world = Vector3.zero;
+            return false;
+        }
 
         /// <summary>
         /// World-space displacement applied to the right hand by an item-carrying action overlay
@@ -613,7 +1052,9 @@ namespace SailwindCoop.Sync
             bool relative = false,
             bool smooth = true,
             bool hasWrist = false,
-            AvatarPoseMath.BoneEuler wristEuler = default)
+            AvatarPoseMath.BoneEuler wristEuler = default,
+            bool lockstep = false,
+            float targetWeight = 1f)
         {
             Arm arm = right ? _right : _left;
             arm.HasOverlay = false;
@@ -622,6 +1063,8 @@ namespace SailwindCoop.Sync
             if (!active)
             {
                 arm.HasWrist = false;
+                arm.Lockstep = false;
+                arm.TargetWeight = 0f;
                 arm.ReturningFromOverlayOverride = false;
                 return;
             }
@@ -630,6 +1073,16 @@ namespace SailwindCoop.Sync
             arm.Smooth = smooth;
             arm.HasWrist = hasWrist;
             arm.WristEuler = wristEuler;
+            arm.Lockstep = lockstep;
+            arm.TargetWeight = Mathf.Clamp01(targetWeight);
+        }
+
+        public void UpdateLockstepTarget(bool right, Vector3 target)
+        {
+            Arm arm = right ? _right : _left;
+            if (!arm.Active || arm.TargetRelative || !arm.Lockstep) return;
+            if (arm.HasOverlay && arm.OverlayOverridesActive) return;
+            arm.Target = target;
         }
 
         /// <summary>Transient 1-frame procedural action overlay (drinking, eating, pipe, pour, oakum, climbing).</summary>
@@ -749,7 +1202,7 @@ namespace SailwindCoop.Sync
 
         private static void SnapArm(Arm arm)
         {
-            arm.Weight = arm.Active ? 1f : 0f;
+            arm.Weight = arm.Active ? arm.TargetWeight : 0f;
             arm.Smoothed = arm.Target;
             arm.SmoothedRelative = arm.TargetRelative;
             arm.HasSmoothed = arm.Active;
@@ -790,8 +1243,9 @@ namespace SailwindCoop.Sync
                 arm.ReturningFromOverlayOverride = false;
             }
 
+            float goalWeight = arm.HasOverlay ? 1f : (wantActive ? arm.TargetWeight : 0f);
             if (advanceFilter)
-                arm.Weight = Mathf.MoveTowards(arm.Weight, wantActive ? 1f : 0f, dt * 7.5f);
+                arm.Weight = Mathf.MoveTowards(arm.Weight, goalWeight, dt * 7.5f);
 
             if (arm.Weight <= 0.001f)
             {
@@ -817,9 +1271,14 @@ namespace SailwindCoop.Sync
                     arm.SmoothedRelative = effRelative;
                     arm.HasSmoothed = true;
                 }
+                else if (arm.Lockstep && !useOverlayPos && !effRelative &&
+                         (arm.Smoothed - effTarget).sqrMagnitude <= 0.08f * 0.08f)
+                {
+                    arm.Smoothed = effTarget;
+                }
                 else if (advanceFilter)
                 {
-                    float rate = effSmooth ? 16f : 42f;
+                    float rate = (arm.Lockstep && !useOverlayPos) ? 24f : (effSmooth ? 16f : 42f);
                     arm.Smoothed = Vector3.Lerp(arm.Smoothed, effTarget, 1f - Mathf.Exp(-rate * dt));
                 }
             }

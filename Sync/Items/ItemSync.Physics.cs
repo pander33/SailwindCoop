@@ -399,6 +399,11 @@ namespace SailwindCoop.Sync
                     InvalidatePuppetState(item);
                 }
                 SetRootCollider(item, !hidden);
+                if (item is ShipItemBroom)
+                {
+                    var cleaner = item.GetComponentInChildren<Cleaner>(true);
+                    if (cleaner != null) cleaner.enabled = !hidden;
+                }
             }
             catch { }
         }
@@ -429,6 +434,11 @@ namespace SailwindCoop.Sync
                     _hiddenVisuals.Remove(item);
                 }
                 SetRootCollider(item, !inInventory);
+                if (item is ShipItemBroom)
+                {
+                    var cleaner = item.GetComponentInChildren<Cleaner>(true);
+                    if (cleaner != null) cleaner.enabled = !inInventory;
+                }
                 if (irb != null)
                 {
                     _puppetAwaitingStart.Remove(item);   // a belt slot needs vanilla ItemRigidbody
@@ -452,6 +462,7 @@ namespace SailwindCoop.Sync
             LogItemTransition("before hidden " + reason, item);
             EnsureWorldParentState(item); // vanilla OnEnterInventory exits boats; mirror that on remote copies
             SetRemoteInventoryVisual(item, hidden: true);
+            if (item is ShipItemBroom) PrepareForRemotePose(item, false);
             SetPuppet(item, true);
             LogItemTransition("after hidden " + reason, item);
         }
@@ -469,6 +480,7 @@ namespace SailwindCoop.Sync
             LogItemTransition("before held " + reason, item);
             SetRemoteInventoryVisual(item, hidden: false);
             SetRootCollider(item, false);
+            if (item is ShipItemBroom) PrepareForRemotePose(item, true);
             SetPuppet(item, true);
             LogItemTransition("after held " + reason, item);
         }
@@ -481,6 +493,7 @@ namespace SailwindCoop.Sync
                 EnsureWorldParentState(item);
             SetRemoteInventoryVisual(item, hidden: false);
             RestoreInteractableLayer(item);
+            if (item is ShipItemBroom) PrepareForRemotePose(item, false);
             SetRootCollider(item, true);
             ClearStaleHangFlags(item);
             SetPuppet(item, false);
@@ -611,6 +624,7 @@ namespace SailwindCoop.Sync
                     EnsureWorldParentState(item);
                 SetRemoteInventoryVisual(item, hidden: false);
                 RestoreInteractableLayer(item);
+                if (item is ShipItemBroom) PrepareForRemotePose(item, false);
                 SetRootCollider(item, true);
                 SetPuppet(item, false);
                 MoveProxyToItem(item, kinematic: true, Vector3.zero);
@@ -652,7 +666,11 @@ namespace SailwindCoop.Sync
                 CancelPendingDynamic(item);
                 if (frame == CoordFrame.World)
                     EnsureWorldParentState(item);
+                if (!LocalHand(item))
+                    item.held = null;
+                if (item is ShipItemBroom) ClearRemoteBroomState(item);
                 SetRemoteInventoryVisual(item, hidden: false);
+                RestoreInteractableLayer(item);
                 SetRootCollider(item, false);
                 SetPuppet(item, true);
                 MoveProxyToItem(item, kinematic: true, Vector3.zero);
@@ -760,8 +778,10 @@ namespace SailwindCoop.Sync
                 if (ItemComponents.InStove(item)) return;
                 if (LocalHand(item)) return;
                 item.held = null;
+                if (item is ShipItemOar oar) Instance?.RecordRemoteOarAmount(oar, -1f);
                 SetRemoteInventoryVisual(item, hidden: false);
                 RestoreInteractableLayer(item);
+                if (item is ShipItemBroom) PrepareForRemotePose(item, false);
                 SetRootCollider(item, true);
                 ClearStaleHangFlags(item);
                 SetPuppet(item, false);
@@ -843,8 +863,10 @@ namespace SailwindCoop.Sync
                 if (!wasPuppetOrRemote) return;
 
                 item.held = null;
+                if (item is ShipItemOar oar) Instance?.RecordRemoteOarAmount(oar, -1f);
                 SetRemoteInventoryVisual(item, hidden: false);
                 RestoreInteractableLayer(item);
+                if (item is ShipItemBroom) PrepareForRemotePose(item, false);
                 SetRootCollider(item, true);
                 ClearStaleHangFlags(item);
                 SetPuppet(item, false);
@@ -980,40 +1002,25 @@ namespace SailwindCoop.Sync
                 RestoreLocalInventoryVisual(item, inInventory: false);
 
                 Transform p = pointer.transform;
-                if (p != null)
+                if (p != null && item.big)
                 {
                     Vector3 pos;
                     Quaternion rot;
-                    bool appliedBig = false;
-                    if (item.big)
+                    if (_fPointerBigItemLocalPos == null)
                     {
-                        if (_fPointerBigItemLocalPos == null)
-                        {
-                            _fPointerBigItemLocalPos = typeof(GoPointer).GetField("bigItemLocalPos", BindingFlags.NonPublic | BindingFlags.Instance);
-                            _fPointerDecolLocalPos = typeof(GoPointer).GetField("decolLocalPos", BindingFlags.NonPublic | BindingFlags.Instance);
-                            _fPointerBigItemLocalRot = typeof(GoPointer).GetField("bigItemLocalRot", BindingFlags.NonPublic | BindingFlags.Instance);
-                        }
-                        if (_fPointerBigItemLocalPos?.GetValue(pointer) is Vector3 localPos &&
-                            localPos.sqrMagnitude > 0.01f && localPos.sqrMagnitude < 36f)
-                        {
-                            pos = p.TransformPoint(localPos);
-                            rot = _fPointerBigItemLocalRot?.GetValue(pointer) is Quaternion localRot
-                                ? p.rotation * localRot
-                                : item.transform.rotation;
-                            appliedBig = true;
-                        }
-                        else
-                        {
-                            pos = Vector3.zero;
-                            rot = Quaternion.identity;
-                        }
+                        _fPointerBigItemLocalPos = typeof(GoPointer).GetField("bigItemLocalPos", BindingFlags.NonPublic | BindingFlags.Instance);
+                        _fPointerDecolLocalPos = typeof(GoPointer).GetField("decolLocalPos", BindingFlags.NonPublic | BindingFlags.Instance);
+                        _fPointerBigItemLocalRot = typeof(GoPointer).GetField("bigItemLocalRot", BindingFlags.NonPublic | BindingFlags.Instance);
+                    }
+                    if (_fPointerBigItemLocalPos?.GetValue(pointer) is Vector3 localPos &&
+                        localPos.sqrMagnitude > 0.01f && localPos.sqrMagnitude < 36f)
+                    {
+                        pos = p.TransformPoint(localPos);
+                        rot = _fPointerBigItemLocalRot?.GetValue(pointer) is Quaternion localRot
+                            ? p.rotation * localRot
+                            : item.transform.rotation;
                     }
                     else
-                    {
-                        pos = Vector3.zero;
-                        rot = Quaternion.identity;
-                    }
-                    if (!appliedBig)
                     {
                         pos = p.position + p.forward * Mathf.Max(0.7f, item.holdDistance) + p.up * item.holdHeight;
                         rot = p.rotation * Quaternion.Euler(item.heldRotationOffset, 0f, 0f);
@@ -1056,31 +1063,23 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private void PrepareForRemotePose(ShipItem item, bool held)
+        private static void PrepareForRemotePose(ShipItem item, bool held)
         {
             if (item == null) return;
             if (held)
             {
-                item.held = item is ShipItemBroom ? VisualPointer() : null;
+                item.held = null;
                 if (item.gameObject.layer != 2) item.gameObject.layer = 2;   // IgnoreRaycast while in a hand
             }
-            else if (item.gameObject.layer == 2)
+            else
             {
-                item.held = null;
-                RestoreInteractableLayer(item);   // restore so the pointer can hit it again after inventory/held states
+                if (item.held != null && !LocalHand(item)) item.held = null;
+                if (item is ShipItemBroom) Instance?.ClearRemoteBroomState(item);
+                if (item.gameObject.layer == 2)
+                {
+                    RestoreInteractableLayer(item);   // restore so the pointer can hit it again after inventory/held states
+                }
             }
-        }
-
-        private static GoPointer _visualPointer;
-        private static GoPointer VisualPointer()
-        {
-            try
-            {
-                if (_visualPointer == null)
-                    _visualPointer = UnityEngine.Object.FindObjectOfType<GoPointer>();
-                return _visualPointer;
-            }
-            catch { return null; }
         }
 
         private const float MaxDropSpeed = 15f;        // clamp so a bad/teleport-derived velocity can't launch an item off the ship
