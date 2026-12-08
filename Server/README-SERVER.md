@@ -8,7 +8,7 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 - **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
-- Clients running a matching wire protocol (`Protocol.Version`, currently **133** in SailwindCoop `0.13.0`)
+- Clients running a matching wire protocol (`Protocol.Version`, currently **134**)
 
 ## Quick Start
 
@@ -76,6 +76,8 @@ Run an ephemeral smoke check inside Docker:
 docker run --rm sailwindcoop-server --world /world --smoke-boot
 ```
 
+Because `Server/Dockerfile` sets `CMD ["--world", "/world"]` without `--config`, `/world/server.config.json`, `/world/logs/` (`server.log`, `server.prev.log`, `server.status.json`), and `/world/server_plugins/` all reside inside `/world` and persist in the mounted `-v sailwind_world:/world` volume.
+
 ## World Creation & Migrating an Existing Save
 
 `SailwindCoop.Server` creates or loads its world directly from the `server.config.json` sitting next to the executable / `start-server` launcher (similar to Valheim / Minecraft server folders):
@@ -91,8 +93,8 @@ docker run --rm sailwindcoop-server --world /world --smoke-boot
 ## How Players Join (No F8 Required)
 
 - **Local network / VPN:** Open **Co-op** on Sailwind's title screen. The server appears automatically as `[Server] <WorldName> 0/16` via UDP `LanBeacon` discovery — click once to join.
-- **Remote Internet / VPS:** Open **Co-op** → **Join by address / ID**, type `your-domain.com` or `203.0.113.10` (default port `7777` is automatic; add `:port` only for custom ports), and press **Enter**. The client auto-detects that the endpoint is a Dedicated `WorldServer` (`SW_REDIRECT_DEDICATED` + `LanBeacon`), Prompts inline for `Passcode` on the 3D scroll if configured, and saves the server in bookmarks where live online player counts (`3/16`) are pinged automatically on future launches.
-- **1-Click via Steam Friends:** Once one player is connected to a public server, Steam friends see `[Server] <FriendName>` in **Co-op** (and **Join Game** in Steam) and join in one click without typing an IP.
+- **Remote Internet / VPS (3D Co-op Scroll or F8):** Open **Co-op** -> **Join by address / ID** (or press **F8** and enter the target in the **Join** field) with `<host>` (defaults to port `7777`), `<host>:<port>`, `[ipv6]:port`, `srv:<host>[:<port>]`, or `steam:<17-digit SteamID>[:<port>]`, and press **Enter** (or **Join** / **Dedicated**). The client auto-detects Dedicated `WorldServer` endpoints (`SW_REDIRECT_DEDICATED` + `LanBeacon`) without switching tabs, prompts inline for `Passcode` on the 3D scroll if configured, and saves the server in bookmarks where live online player counts (`3/16`) are pinged automatically on future launches.
+- **1-Click via Steam Friends:** Set `PublicEndpoint` to your public hostname/IP and keep `AllowSteamFriendJoin` set to `true`. Once one player is connected, they broadcast `+sailwind_coop_join srv:<PublicEndpoint>:<Port>` in Steam Rich Presence so Steam friends see `[Server] <FriendName>` in **Co-op** (and **Join Game** in Steam) and join in one click without typing an IP.
 
 ## CLI Arguments
 
@@ -109,7 +111,7 @@ Flags defined in `Server/Program.cs`:
 | `--port <udpPort>` | Override `Port` (`0..65535`). |
 | `--bind <ip>` | Override `BindAddress` (e.g. `0.0.0.0` or a specific interface IP). |
 | `--max-clients <n>` | Override `MaxClients` (`1..250`). |
-| `--inspect-save <file>` | Parse and print summary metadata (day, time, player pose, boats, item count) of a vanilla `slot*.save` file and exit `0`. |
+| `--inspect-save <file>` | Parse and print summary metadata (day, time, player pose, boats, item count) of a vanilla `slot*.save` file and exit (`0` valid / `2` missing / `3` invalid). |
 | `--inspect-save-json <file>` | Inspect a vanilla `slot*.save` and emit a single-line JSON preview (`day`, `timeOfDay`, objects/items, owned boats), then exit (`0` valid / `2` missing / `3` invalid). |
 | `--status-file <file>` | Write periodic atomic live JSON telemetry snapshots (default `logs/server.status.json`). |
 | `--smoke-boot` | Bind an ephemeral UDP port (`0`), step 5 server ticks, print `status`, write a checkpoint via `DrainAndSave()`, and exit `0`. |
@@ -168,15 +170,19 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | `CheckpointKeepGenerations` | int | `10` | Recent checkpoint generation folders retained on disk (`0` = unlimited; minimum `3` when enabled). Old covered WAL journal segments are pruned automatically alongside checkpoint rotation. |
 | `ReceiptRetentionCount` | int | `16384` | Maximum operation receipts kept in memory for idempotency. |
 | `ReceiptRetentionHours` | int | `24` | Receipt retention window in hours. |
+| `EnableServerPlugins` | bool | `false` | Enables loading `.NET 10` `ISailwindServerPlugin` DLLs from `ServerPluginsDirectory` at startup. |
+| `ServerPluginsDirectory` | string | `"server_plugins"` | Subdirectory strictly confined inside the server/config root containing `.NET 10` server plugin DLLs. |
+| `ModApiMaxBytesPerMod` | int | `2097152` | Maximum `ModStateStore` byte budget per mod (`2 MiB`, clamped `65536..15728640`). |
+| `ModApiMaxTotalBytes` | int | `15728640` | Maximum total `ModStateStore` byte budget across all mods (`15 MiB`, clamped `65536..15728640`). |
 
 ## Logs, Console & Remote Admin Commands
 
-Live server events (authentication, player joins/leaves with `NetId`/`Bubble`/`Online`, rejected connections, and remote admin calls) are printed with timestamps to both stdout and `logs/server.log` (the previous run's log is rotated to `logs/server.prev.log`).
+Live server events (authentication, player joins/leaves with `NetId`/`Bubble`/`Online`, rejected connections, and remote admin calls) are printed with timestamps to both stdout and `logs/server.log` (the previous run's log is rotated to `logs/server.prev.log`). The server also writes periodic atomic JSON telemetry snapshots to `logs/server.status.json` (configurable via `--status-file`).
 
 When running interactively in a terminal (`!Console.IsInputRedirected`), type any of the following commands at stdin:
 
 - `help` / `?` — lists available console commands.
-- `players` / `list` — shows online count and each connected player's `NetId`, name, stage, `Bubble`, `Boat`, ping, and `PlayerId`.
+- `players` / `list` — shows online count and each connected player's `NetId`, name, stage, `Bubble` (`*` on leader), `Boat`, ping, and `PlayerId`.
 - `status` — prints `WorldId`, `Tick`, `Day`, `Peers`, `Playing`, `Bubbles`, `OpId`, `Gen`, and `Paused` (or `status --json` / `panel-snapshot` for single-line structured JSON telemetry).
 - `save` — immediately writes a checkpoint generation.
 - `pause [on|off]` — toggles or sets global world pause and broadcasts `PauseState` to connected players.
@@ -184,12 +190,24 @@ When running interactively in a terminal (`!Console.IsInputRedirected`), type an
 - `ban <netId|playerId|pubKeyHex>` — adds an online player's `PlayerId` (when given a `NetId`) or explicit identifier to `BlacklistIds`, saves `server.config.json`, and disconnects matching online sessions.
 - `unban <playerId|pubKeyHex>` (alias `pardon`) — removes an identifier from `BlacklistIds` and saves `server.config.json`.
 - `bans` (alias `banlist`) — prints banned identifiers.
-- `op <netId|playerId|pubKeyHex>` / `deop <playerId|pubKeyHex>` / `ops` — manages operator `AdminIds` in memory and in `server.config.json`.
-- `whitelist [list|add <netId|playerId>|remove <playerId>]` — manages allowlist `WhitelistIds` in memory and in `server.config.json`.
-- `drain` — blocks new client connections while preparing for shutdown.
-- `stop` / `quit` / `exit` — drains connections, writes a final checkpoint, and exits cleanly (`Ctrl+C` / `SIGINT` triggers the same graceful shutdown).
+- `op <netId|playerId|pubKeyHex>` / `deop <netId|playerId|pubKeyHex>` / `ops` (alias `admins`) — manages operator `AdminIds` in memory and in `server.config.json`.
+- `whitelist [list|add <netId|playerId|pubKeyHex>|remove <netId|playerId|pubKeyHex>]` — manages allowlist `WhitelistIds` in memory and in `server.config.json`, disconnecting non-whitelisted peers.
+- `modapi [status|prune <modGuid|0xModId>]` — prints `ModApiStore` / `ModApiRouter` counters (`entries`, `bytes`, dropped packets, rejected streams) or prunes persisted mod state entries for a mod.
+- `plugins` — lists loaded `.NET 10` server plugins, active/suspended state, and fault counts.
+- `drain [on|off]` — blocks new client connections (`on`, default) or cancels drain (`off`); while draining, standalone `SailwindCoop.Server` automatically writes a final checkpoint and exits cleanly once 0 peers remain connected.
+- `stop` / `quit` / `exit` — drains connections, writes a final checkpoint, and exits cleanly (`Ctrl+C` / `SIGINT`, `SIGTERM`, and `SIGHUP` trigger the same graceful shutdown).
 
-Authorized operators can invoke `status`, `players`, `save`, `pause`, `kick`, `ban`, `unban`, `whitelist`, `drain`, and `stop` remotely via `WorldAdminEnvelope` (`MsgType 255`) using either an operator keypair in `AdminIds` or `AdminToken`; privilege-escalating `op`, `deop`, and owner promotion (`ImportOwner`) require an operator identity in `AdminIds` (or the local server console), never `AdminToken` alone.
+Authorized operators can invoke `status`, `players`/`list`, `save`, `pause`, `kick`, `ban`, `unban`, `whitelist`, `modapi`, `plugins`, `drain`, and `stop` (which enables drain mode remotely) via `WorldAdminEnvelope` (`MsgType 255`) — including through the in-game **F8 -> SERVER ADMIN** card — using either an operator keypair in `AdminIds` or `AdminToken`; privilege-escalating `op`, `deop`, and owner promotion (`ImportOwner`) require an operator identity in `AdminIds` (or the local server console), never `AdminToken` alone.
+
+## Server Plugins (.NET 10)
+
+Optional server-side `.NET 10` plugins extend `SailwindCoop.Server` without modifying client builds:
+
+- Set `"EnableServerPlugins": true` in `server.config.json` and drop compiled `.NET 10` plugin `.dll`s into `server_plugins/` (configured via `ServerPluginsDirectory`).
+- Plugins implement `SailwindCoop.WorldServer.ISailwindServerPlugin` with `TargetServerPluginApiVersion => 1` (referencing `SailwindCoop.Server.dll` and `LiteNetLib.dll` with `<Private>false</Private>`).
+- `ServerPluginLoader` (`Server/Plugins/ServerPluginLoader.cs`) loads each `.dll` inside a collectible `AssemblyLoadContext` (`PluginLoadContext`), strictly enforcing path confinement under the server/config root (rejecting `..` traversal, UNC paths, outside rooted paths, and symlink/reparse directory segments).
+- Fault isolation in `ServerPluginHost` enforces a circuit breaker (`> 50` unhandled exceptions within `5 s` suspends the offending plugin and unregisters its endpoints without stopping the server).
+- See [`docs/MOD_API_GUIDE.md`](../docs/MOD_API_GUIDE.md) for the full `ISailwindServerContext` API, economy/item/state/relay guard hooks, and cookbook recipes.
 
 ## Companion Web Panel (`sailwind-server-panel`)
 
@@ -202,18 +220,23 @@ For browser-based setup, live SSE console/status telemetry, drag-and-drop `slot*
 3. The mod exports a ready-to-host directory at `BepInEx/WorldServerPack` containing `server.config.json`, `template.save`, and the initial checkpoint generation.
 4. Copy the contents of `BepInEx/WorldServerPack` into your server's `--world` directory, configure `PublicEndpoint` / `Port` / `Passcode` / `AdminIds` as needed, and start `SailwindCoop.Server`.
 
-## World Directory Layout
+## Server & World Directory Layout
 
-A live `--world` directory stores:
+By default (or when `--config <file>` is passed), `server.config.json`, `logs/` (`server.log`, `server.prev.log`, and `server.status.json`), and `server_plugins/` reside next to the server executable / launcher (or config file), while `WorldDirectory` (default `"world"`) stores the world data. When `--world <dir>` is passed without `--config`, `server.config.json`, `logs/`, and `server_plugins/` live inside `<world>/` (matching Docker).
 
-- `server.config.json` (plus `.bak` atomic backup)
-- `world.lock` (single-process lock preventing two server instances from corrupting the same world)
-- `template.save` (neutral world save template streamed only on client cache miss)
-- `operations/*.journal` (binary write-ahead log for durable economy/world operations)
-- `generations/<NNNNNN>/world-state.bin` + `current.manifest` / `previous.manifest` (atomic checkpoint snapshots)
+- `server.config.json` — written via atomic `.tmp` swap (`AtomicSaveFile.Write`, rotating `.bak` fallback on replace).
+- `logs/server.log`, `logs/server.prev.log`, `logs/server.status.json` — rotated logs and periodic atomic JSON status telemetry.
+- `server_plugins/` — optional `.NET 10` `ISailwindServerPlugin` DLLs (when `EnableServerPlugins` is `true`).
 
-## Connecting Players
+Inside `WorldDirectory`:
 
-1. **Unified In-Game Menu & F8 Join:** Open **Co-op** on Sailwind's title screen (or press **F8**), enter `<host>:<port>`, `<host>` (defaults to port `7777`), `[ipv6]:port`, `srv:<host>[:<port>]`, or `steam:<17-digit SteamID>[:<port>]` into the unified **Join** field, and click **Join** (or press **Enter**). Dedicated `WorldServer` endpoints redirect automatically without switching tabs or choosing between `Join` and `Dedicated`.
-2. **LAN Discovery & Live Bookmarks:** Servers on the local LAN/VPN appear automatically via UDP `LanBeacon`; saved bookmarks ping live player counts directly on the native 3D scroll, and password-protected servers prompt inline for `Passcode`.
-3. **1-Click Steam Friend Join:** Set `PublicEndpoint` to your public IP or domain and keep `AllowSteamFriendJoin` set to `true`. Any friend already playing on the server broadcasts `+sailwind_coop_join srv:<PublicEndpoint>:<Port>`, letting friends join directly from the Steam friends list or Steam **Join Game**.
+- `world.lock` — single-process lock (`FileShare.Read`, writing `pid=<pid>;utc=<timestamp>`) preventing two server instances from corrupting the same world while remaining readable for diagnostics.
+- `template.save` — neutral or imported world save template streamed only on client cache miss.
+- `operations/*.journal` — binary write-ahead log for durable economy/world operations.
+- `current.manifest` / `previous.manifest` — atomic checkpoint manifest pointers.
+- `generations/<NNNNNN>/` — full checkpoint generation directories containing:
+  - `manifest.json` (generation metadata and SHA-256 digests)
+  - `world-state.bin`
+  - `profiles.bin`
+  - `markets.bin`
+  - `sidecars/sidecars.pack` and individual `<key>.bin` sidecar files (`world_spawn`, `modapi:v1`, mod compat sidecars)

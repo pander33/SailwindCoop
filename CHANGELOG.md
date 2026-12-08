@@ -2,6 +2,44 @@
 
 All notable user-facing changes are documented in this file.
 
+## [Unreleased]
+
+Everyone must update to wire protocol **134**. Supports Sailwind 0.41.1 and 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
+
+### Added
+
+- **Dedicated `.NET 10` WorldServer (`SailwindCoop.Server`) & Multi-Ship Bubble Hosting (`Host Bubble World (Multi-Ship)`):**
+  - Sail separate ships across different archipelagos simultaneously without the 1 km limit via in-process **Host Bubble World (Multi-Ship)** (embedded `WorldServer`, **Sync World to Save**, optional Steam relay) or standalone headless `.NET 10` (`net10.0`) `SailwindCoop.Server`.
+  - Spatial **Bubble Authority** clustering (`~900..1350 m` merge/split hysteresis), `Parked` tracking for unoccupied ships, horizon `FarBoatState` silhouettes (`~6500 m`), wave-phase prewarm (`~2400 m` with `CrestPhaseSlewer`), `VesselHandover`, and `1500 ms` leader failover.
+  - Valheim/Minecraft-style world lifecycle: auto-generated `server.config.json` next to the launcher (`--world <dir>` self-contained mode for Docker), zero-Unity `VanillaSaveImporter` MS-NRBF import of vanilla `slot*.save` files (`--import-save`, `--inspect-save`, `--inspect-save-json`), automatic regional starter worlds (`alankh`/`emerald`/`aestrin`), **Export World Pack**, binary WAL persistence with automatic checkpoint pruning (`CheckpointKeepGenerations`), `world.lock` (`FileShare.Read`), atomic `logs/server.status.json` (`--status-file`), `SIGINT`/`SIGTERM`/`SIGHUP` graceful shutdown, and console/remote `WorldAdminEnvelope` commands (`players`/`list`, `status`, `save`, `pause`, `kick`, `ban`/`unban`/`bans`, `op`/`deop`/`ops`, `whitelist`, `modapi`, `plugins`, `drain [on|off]`, `stop`) plus in-game **F8 -> SERVER ADMIN**.
+- **Unified 3D `Co-op` join (`Join by address / ID`) & `[Server]` discovery:** live UDP `LanBeacon` `[Server]` entries, Steam friend `[Server]` Rich Presence (`srv:<host>:<port>`), live player-count pinging on saved bookmarks, automatic `SW_REDIRECT_DEDICATED` redirection from P2P handshakes, and inline `Passcode` prompt directly on the native 3D scroll.
+- **`SailwindCoop.ModApi` & `.NET 10` `ISailwindServerPlugin` SDK:**
+  - Public mod networking and persistent-state API identically exposed in both client editions: zero-dependency `Tools/ModApiSdk/CoopModBridge.cs`, typed `SailwindCoop.ModApi` (`ModPayloadWriter`/`ModPayloadReader`, `IModCoordService`, `IModEntityService.TrySetItemPoseSafe`/`RegisterCustomPrefabs`, `AcquireVesselLink`, `ModFaultTracker`), and `SMC3` capability negotiation (`ClientOptional`, `SessionSymmetric`, `WorldCritical`).
+  - Wire messages `223..228` supporting reliable (`<= 16 KB`) and non-upgrading unreliable (`<= 900 B`, `1..4000 m` proximity) packets, 5-scope WAL-backed `ModStateStore` (`Global`, `Vessel`, `Item`, `Player`, `Scene`, `SMA1` sidecar, `WalOpKind 18`, CAS transactions, `OwnerOnly`/`BubbleOnly` visibility), and signature-checked SHA-256 non-executable `ModStreamChunk` (`228`, `<= 1 MB`).
+  - Optional `.NET 10` `ISailwindServerPlugin` modules isolated in collectible `AssemblyLoadContext` (`Server/Plugins/ServerPluginLoader.cs`) with economy, item, state, and packet-relay guard hooks (`EnableServerPlugins`, `server_plugins/`).
+- **Fast in-place P2P reconnect & Dedicated `AutoReconnect`:** P2P guests can reconnect to the same host within `<= 5 min` (`300 s`) while remaining in the host's world copy without returning to the title screen, pausing the host world, or re-streaming the save (falling back automatically to full join when ineligible or on Dedicated/Bubble sessions); Dedicated sessions also support multi-attempt `AutoReconnect`.
+- **Structural 3D audio occlusion (`Audio.SoundOcclusion`):** muffles crew actions, footsteps, ship gear, and proximity voice chat through hull decks, cabin walls, closed hatches/doors, and island buildings (toggleable in **Co-op -> Settings -> Audio** and **F8 -> Settings**).
+- **Third-person local avatar & native-only procedural animations/IK/overlays:** your own sailor is now visible in third-person and detached/free-camera views, and all avatars build strictly from native game NPC parts (`avatar.bundle` removed) with calibrated `SyntyRigMap` + `AvatarPoseMath` 360-degree directional gait, two-bone `AvatarArmIk` (steering wheel spokes, winch cranks, bilge pumps, oars, brooms, large items, eye-level instruments), and pure-C# `AvatarActionOverlays` (eating, drinking, pipe smoking, tool strokes, oar rowing, fishing rod cast/reel, rigging climb, item catch, instruments, mooring hauling).
+- **Multi-instance slot isolation (`LocalInstanceSlot`):** OS lock-file slot allocation gives concurrent local game copies separate cryptographic identities and personal co-op profiles.
+
+### Changed
+
+- Enabled cross-patch joins within the same `Major.Minor` Sailwind release line (`0.41.1` / `1.0.x`), while validating `SaveLoadManager.gameVersion` and the shared prefab catalog (`SharedPrefabRegistry` / `JoinWorldManifest`) before loading a guest save slot.
+- Hardened `ModSync` automatic `BuiltInExcludes` (`HelmVR`, `DropSafety`, `EasySweeper`, `ReceiptAlert`, `Voyage Recorder`, and `New Beginnings`) so local VR, QoL, and startup-only plugins are not flagged as mismatches.
+
+### Mod Compatibility
+
+- **Sailwind Radio 1.7.3 (`local.sailwind.radio`):** host-authoritative device/playback state and stack chains (`RadioState`, `RadioRequest`), guest action/knob/stack relays, late-join track metadata, and 48 kHz stereo Opus audio streaming (`RadioAudio`).
+- **Custom Paintings 0.2.4 (`com.skeptic043.sailwind.custompaintings`):** runtime `PaintingPicture` attachment, client `RandomPictures` suppression, slideshow/fit/rotation/filter/background sync, and SHA-256 cached image chunk streaming.
+- **New Beginnings 1.9.1 (`com.skeptic043.sailwind.newbeginnings`) & Voyage Recorder 0.4.7 (`com.skeptic043.sailwind.voyagerecorder`):** automatic host `OffshoreHold` release when guests board the starter boat, deterministic shared world `GameId` seeding from `DiceJournal.SaveKey`, and `BuiltInExcludes` handling.
+
+### Performance, Visual Sync & Fixes
+
+- **Smoothness & visual sync:** decoupled 1–2 ms server network polling from 20 TPS `WorldServerHost.Tick` with monotonic `CurrentLogicMs`, preserved neutral steering wheel rest rotation and improved rotary winch/pump/anchor/mooring motion, added `SupportPoseBuffer` & `PlayerPlaybackClock` smoothing, improved `NpcBoatSync` & `FarBoatRenderer` sail/pose transitions, stabilized `ServerDiceEngine` & `DiceTableView` presentation timing, sustained remote oar/broom/instrument visuals, moved item drop ground probes off blocking frames, and enforced forward-only `CrestPhaseSlewer` wave prewarm alignment across bubble merges/failovers.
+- **Client bilge water visual level (`BilgeWaterVisualMath`):** smoothly slews guest bilge water levels and aligns `BoatDamageWater` rotation to the world horizon.
+- **Crest float offload & item AOI hysteresis:** offloads calm ocean-floating item bobbing to clients' synchronized Crest sea (`ClientFloatingOnCrest`) and applies distance-based AOI hysteresis (`<= 30 m`, `30–90 m`, `> 90 m`) on host item updates to cut bandwidth and CPU overhead.
+- **Mission journal & UI/physics fixes:** fixed 5-slot mission journal synchronization (`MissionSync.Slots = 5`), restored cursor and `MouseLook` state cleanly across native 3D/F8 menu transitions, and fixed multi-instance vessel body pose/slot isolation.
+
 ## [0.13.0] - 2026-12-06
 
 Everyone must update to wire protocol **132**. Supports Sailwind 0.41.1 and 1.0.

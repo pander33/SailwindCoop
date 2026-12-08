@@ -1,7 +1,7 @@
 # ⚓ Sailwind LAN/Steam Co-op
 
 [![Version](https://img.shields.io/github/v/release/pander33/SailwindCoop?label=version&color=blue)](https://github.com/pander33/SailwindCoop/releases/latest)
-[![Game](https://img.shields.io/badge/game-Sailwind%200.41.1%20%2F%201.0-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
+[![Game](https://img.shields.io/badge/game-Sailwind%200.41.1%20%2F%201.0.x-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
 [![BepInEx](https://img.shields.io/badge/BepInEx-5.x-orange)](https://github.com/BepInEx/BepInEx/releases)
 [![Players](https://img.shields.io/badge/players-2--11-brightgreen)](#features)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -10,8 +10,8 @@ A co-op multiplayer mod for Sailwind: sail one world together with up to ten fri
 local network, a VPN, or Steam.
 
 **Current Version:** 0.13.0
-**Wire Protocol:** 132. Every machine needs a build with protocol 132.
-**Requirements:** BepInEx 5.x, Sailwind 0.41.1 or 1.0
+**Wire Protocol:** 134. Every machine needs a build with protocol 134.
+**Requirements:** BepInEx 5.x, Sailwind 0.41.1 or 1.0.x (hotfix patches within the same Major.Minor release line, such as 1.0 and 1.0.1, can play together)
 
 The mod is in early development (v0.13.0). Expect bugs, and please report them.
 
@@ -31,16 +31,28 @@ The mod is in early development (v0.13.0). Expect bugs, and please report them.
   or pay once to open hot springs for everyone.
 - **3D proximity voice chat:** talk over LAN, VPN or Steam using push-to-talk (**V**) or open mic
   with RNNoise noise suppression, Opus 48 kHz audio, extended shout range, underwater muffling,
-  per-crewmate mute/volume controls and optional speaking visuals on avatars.
-- **Crewmates you can see and hear:** customizable modular NPC sailors with a live 3D Character
-  Studio, automatic look differentiation, walking/swimming/sitting/
-  leaning/bed poses, 3D footsteps, splashes and work sounds, pipe smoke, cold breath vapor, belt
-  items, burning lanterns and a gesture wheel (hold **G**).
+  structural hull, cabin and building sound occlusion (`Audio.SoundOcclusion`), per-crewmate
+  mute/volume controls and optional speaking visuals on avatars.
+- **Crewmates you can see and hear:** customizable modular NPC sailors built from native game NPC
+  parts with a live 3D Character Studio, automatic look differentiation, third-person and
+  free-camera visibility for your own sailor, procedural directional gait, two-bone arm IK (wheel,
+  winch, pump, oar, broom grips), tool/eating/drinking/smoking animations, walking/swimming/sitting/
+  leaning/bed poses, 3D footsteps, splashes and work sounds (muffled through decks, cabin walls
+  and buildings), pipe smoke, cold breath vapor, belt items, burning lanterns and a gesture wheel
+  (hold **G**).
 - **Deck dice:** a folding dice table for 2–5 players (Three Rounds and Liar's Dice), with optional
   coin stakes.
-- **Native 3D Co-op & pause menus:** **Co-op** on the title screen joins (with recent/pinned hosts
-  and automatic LAN discovery); **Escape** opens a native 3D pause menu with **Pause world** /
-  **Resume world**, **Co-op** and **Co-op Settings** (`General`, `Audio`, `Controls`).
+- **Multi-ship Bubble Worlds & Dedicated `.NET 10` Server:** host multi-ship worlds in-process
+  (**Host Bubble World (Multi-Ship)**) or run the standalone headless `.NET 10`
+  `SailwindCoop.Server` (with WAL persistence, checkpoints and optional `.NET 10` server plugins; see
+  [Server README](https://github.com/pander33/SailwindCoop/blob/main/Server/README-SERVER.md)) to sail
+  separate ships across different archipelagos without the 1 km limit, plus **fast in-place P2P
+  reconnect** without reloading the world.
+- **Native 3D Co-op & pause menus:** **Co-op** on the title screen joins via **Join by address /
+  ID**, live local games, `[Server]` dedicated worlds, Steam friends, and recent/pinned bookmarks
+  (with automatic dedicated-server detection and inline passcode entry); **Escape** opens a native
+  3D pause menu with **Pause world** / **Resume world**, **Co-op** and **Co-op Settings**
+  (`General`, `Audio`, `Controls`).
 
 Guest character progress (needs, belt, money) is kept in a local co-op profile on each guest's
 machine. Gameplay details are in [MULTIPLAYER_GUIDE.md](MULTIPLAYER_GUIDE.md); mods with co-op
@@ -86,12 +98,14 @@ Do not mix a manual install with a mod manager profile.
 **Host a game**). Give your friends your IP address (**Copy address**), or switch the menu to
 **Steam** first so Steam friends can join without one.
 
-**Join:** on the title screen choose **Co-op**. A game on your local network appears under
-**Games on this network**; otherwise type the host's address (`ip` or `ip:port`) and press
-**Join**. The host's world is sent to you and loaded into a dedicated hidden co-op save slot
-(`slot6.save` by default, so your single-player slots 1–6 stay untouched; vanilla slots 1–6
-remain selectable in **Co-op -> Settings -> General**). Joining from a loaded world saves it
-first and asks before leaving.
+**Join:** on the title screen choose **Co-op**. Live local games, `[Server]` dedicated worlds,
+active Steam friends and saved bookmarks appear on the scroll; otherwise select **Join by address /
+ID**, enter an address (`ip`, `domain`, or `ip:port`), `srv:<host>[:port]`, `steam:<SteamID>[:port]`,
+or 17-digit Steam ID, and press **Enter** (dedicated servers are detected automatically and prompt
+inline for **Passcode** if required). The host's world is sent to you and loaded into a dedicated
+hidden co-op save slot (`slot6.save` by default, so your single-player slots 1–6 stay untouched;
+vanilla slots 1–6 remain selectable in **Co-op -> Settings -> General**). Joining from a loaded
+world saves it first and asks before leaving.
 
 **Leave:** **Escape** -> **Co-op** -> **Disconnect**, or **F8** -> **Disconnect**.
 
@@ -118,6 +132,7 @@ in the file. The ones most often changed:
 | `Gameplay.KnockdownByItems` | true | Items thrown by other players knock you down (Space to get up) |
 | `Gameplay.CatchThrownItems` | true | Click Pick Up with an empty hand to catch a thrown item mid-air |
 | `Audio.CrewSoundsVolume` | 0.7 | Volume for other players' footsteps, splashes and work sounds |
+| `Audio.SoundOcclusion` | true | Muffle crew actions, footsteps, ship gear and voice through decks, cabin walls and buildings |
 | `Voice.VoiceEnabled` | true | Enable 3D spatial proximity voice chat |
 | `Voice.PushToTalkKey` | V | Hold key to talk in push-to-talk voice mode |
 | `Network.AutoReconnect` | true | Automatically try to reconnect after an unexpected drop |

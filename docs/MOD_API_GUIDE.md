@@ -20,22 +20,36 @@ Both client distributions of `SailwindCoop.dll` (**Full** and **Thunderstore**) 
 
 ## 2. Mod Registration & Compatibility Policies
 
-Mods call `CoopModApi.RegisterMod(ModRegistrationSpec)` once in `Awake()` or `Start()` (before joining a session):
+Decorate your BepInEx plugin with `[BepInDependency("com.sailwind.coop", BepInDependency.DependencyFlags.SoftDependency)]` (or `HardDependency`) so `SailwindCoop` initializes first, and call `CoopModApi.RegisterMod(ModRegistrationSpec)` once in `Awake()` or `Start()` (before joining a session):
 
 ```csharp
+using BepInEx;
 using SailwindCoop.ModApi;
 using SailwindCoop.Net;
 
-ICoopModHandle handle = CoopModApi.RegisterMod(new ModRegistrationSpec
+[BepInDependency("com.sailwind.coop", BepInDependency.DependencyFlags.SoftDependency)]
+public sealed class MyBoatModPlugin : BaseUnityPlugin
 {
-    ModGuid = "com.example.myboatmod",   // 3..96 chars: [a-zA-Z0-9._-], cannot start with com.sailwind.coop
-    DisplayName = "My Boat Mod",
-    ModVersion = "1.2.0",
-    SchemaVersion = 1,                    // bump when wire payload or state schema breaks compatibility
-    Requirement = ModRequirementPolicy.SessionSymmetric,
-    ConfigFingerprint = 0u,
-});
+    private ICoopModHandle _handle;
+
+    private void Awake()
+    {
+        _handle = CoopModApi.RegisterMod(new ModRegistrationSpec
+        {
+            ModGuid = "com.example.myboatmod",   // 3..96 chars [a-zA-Z0-9._-], no leading/trailing '.', not com.sailwind.coop[. *]
+            DisplayName = "My Boat Mod",
+            ModVersion = "1.2.0",
+            SchemaVersion = 1,                    // >= 1; bump when wire payload or state schema breaks compatibility
+            Requirement = ModRequirementPolicy.SessionSymmetric,
+            ConfigFingerprint = 0u,
+            PrefabFingerprint = 0u,               // auto-updated by RegisterCustomPrefabs, or set manually
+            Flags = 0u,                           // reserved mod metadata/capability flags
+        });
+    }
+}
 ```
+
+> **Registration Limits (`ModIdHasher.IsValidModGuid` & `ModApiRuntime`):** `ModGuid` must be `3..96` trimmed characters from `[a-zA-Z0-9._-]`, cannot start or end with `.`, and cannot equal `"com.sailwind.coop"` or start with `"com.sailwind.coop."` (case-insensitive). Each client can register at most `64` mods (`HelloExtMsg.MaxClientModApis`), and `SchemaVersion` must be `>= 1`. `PrefabFingerprint` tracks custom item tables (automatically updated by `RegisterCustomPrefabs`), and `Flags` carries optional `uint` mod metadata flags.
 
 ### `ModRequirementPolicy`
 
@@ -55,8 +69,8 @@ ICoopModHandle handle = CoopModApi.RegisterMod(new ModRegistrationSpec
 Use `handle.Authority` instead of hardcoding `Net.Role == Role.Host`! Under Multi-Bubble WorldServer, multiple bubble leaders run boat physics concurrently in different archipelagos:
 
 - `LocalNetId` / `LocalPlayerId`: current session IDs (`1u` for P2P host, server-assigned IDs in Dedicated/Embedded).
-- `IsWorldAuthority`: `true` only on P2P host or embedded-host owner. Always `false` on remote dedicated clients (world truth lives in `WorldServerHost`).
-- `IsBubbleLeader`: `true` on P2P host or the elected simulation leader of the local spatial bubble (`~900..1350 m` clustering hysteresis).
+- `IsWorldAuthority`: `true` in `Offline`/Solo, on P2P host, or on the embedded-host owner. Always `false` on remote dedicated clients (world truth lives in `WorldServerHost`).
+- `IsBubbleLeader`: `true` in `Offline`/Solo, on P2P host, or on the elected simulation leader of the local spatial bubble (`~900..1350 m` clustering hysteresis).
 - `SimulatesBoat(ushort boatIndex)`: **the canonical physics gate**. Returns `true` in Solo, on P2P host, or on the bubble leader currently assigned to `boatIndex`. Always `false` for slaved/puppet hulls.
 - `CanControlItem(uint itemId)`: returns `true` when the local client holds authority/ownership over the item.
 
@@ -65,16 +79,16 @@ In `CoopBehaviour`:
 1. Network decoding happens in `Net.PollEvents()` / `Dedicated.PollAndTick()`. Incoming mod packets and state deltas are queued/cached safely on decode.
 2. Inside `BuildSteps()` right at `SyncStep("ModApi.Tick")`:
    - Queued callbacks (`SessionStarted`, inbound packets, `StateChanged`, `VesselPrewarmed`, `VesselSimulationAcquired`, `VesselSimulationReleased`) drain in order.
-   - Then `NetworkTick(dt)` fires after `Boats`, `Env`, `Players`, `Items`, and built-in compat adapters have already updated all vessel and item transforms for the frame.
+   - Then `NetworkTick(dt)` fires after `Boats`, `Env`, `Players`, `Items`, and built-in compat adapters have already updated all vessel and item transforms for the frame (runs whenever the active session loop steps, including during reconnect waits).
 3. In `AvatarSnapshotSender.LateUpdate()`:
-   - `NetworkLateTick(dt)` runs after `playerObserver` mirroring completes.
+   - `NetworkLateTick(dt)` runs after `playerObserver` mirroring completes, and **only** executes while `IsMultiplayerConnected && !ClientAwaitingWorldSync` (unlike `NetworkTick`).
 4. Every mod handler and `NetworkTick` / `NetworkLateTick` subscriber executes under `ModFaultTracker` (circuit breaker: `> 50` unhandled exceptions in `5 s` mutes the faulted mod for the rest of the session without crashing `SailwindCoop` or other mods).
 
 ### Bubble Acquisition, `ElapsedGameHours`, and `AcquireVesselLink`
 - `VesselPrewarmed`: fired when another ship approaches within `2400 m`; `ModStateBaseline(BubblePrewarm)` has already populated `State` before this event.
 - `VesselSimulationAcquired`: fired after `BubbleAssign` and `ModStateBaseline` (`WorldJoin`, `VesselHandover`, or `Failover`). Inspect `ctx.ElapsedGameHours` and `ctx.ElapsedRealSeconds` to advance simulation timers (growth, spoilage, weathering) across offline/parked periods when a vessel wakes from `Parked`.
 - `VesselSimulationReleased`: fired when a vessel leaves local simulation (handover, split, unload).
-- **Dynamic Cluster Link (`IModBubbleService`):** Calling `handle.Bubbles.AcquireVesselLink(boatA, boatB, "towing", ttlSeconds: 15f)` holds two ships in the same bubble even past `1350 m` until `.Dispose()` or server TTL expiry on crash.
+- **Dynamic Cluster Link (`IModBubbleService`):** Calling `handle.Bubbles.AcquireVesselLink(boatA, boatB, "towing", ttlSeconds: 15f)` holds two ships in the same bubble even past `1350 m` until `.Dispose()` or server TTL expiry on crash (`ttlSeconds` clamped to `1..30 s`, auto-renewed while active; max `16` active leases per peer; caller must be the **bubble leader** actively simulating at least one of the two vessels with both vessels within simulated or prewarmed range `<= 2400 m`).
 
 ---
 
@@ -83,14 +97,14 @@ In `CoopBehaviour`:
 | Method / Wire Type | Channel & Reliability | Max Payload | Notes |
 |---|---|---|---|
 | `SendToWorldServer` (`223`) | `ReliableOrdered` | `16 384 B` | Only delivered to a `.NET 10` `ISailwindServerPlugin` registering `RegisterModEndpoint` on `WorldServer`. |
-| `SendToBubbleLeader` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Forwarded only to the bubble leader simulating the sender's bubble. |
-| `BroadcastToBubbleMembers` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Relayed within current `BubbleId`. |
-| `BroadcastToSessionPeers` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Relayed to every compatible peer across all bubbles. |
-| `BroadcastToBoatSimulators` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Filtered to peers in the bubble containing `boatIndex` (`ScopeRef = boatIndex`). |
+| `SendToBubbleLeader` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Forwarded to the bubble leader simulating the sender's bubble; loopbacks locally when the sender is already the bubble leader (or in `Offline`/Solo). |
+| `BroadcastToBubbleMembers` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | **Leader-only** (`IsBubbleLeader` / P2P host; packets from non-leaders are dropped). Relayed within current `BubbleId`; set `includeSelf: true` to loopback locally as well. |
+| `BroadcastToSessionPeers` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Relayed to every compatible peer across all bubbles; set `includeSelf: true` to include the sender. |
+| `BroadcastToBoatSimulators` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Targeted to `boatIndex` (`ScopeRef = boatIndex`): fans out to bubble members when sent by the bubble leader, and delivers **only to the bubble leader** when sent by a non-leader member. |
 | `SendToPlayer` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Direct unicast (`targetNetId`). |
-| `BroadcastNearbyUnreliable` (`224`) | **`Unreliable` ONLY** | `900 B` | `ModPacketUnreliable` (`224`) never upgrades to `ReliableOrdered`. Reliable `ToNearbyPeers` is rejected at the wire/router level. |
+| `BroadcastNearbyUnreliable` (`224`) | **`Unreliable` ONLY** | `900 B` | `ModPacketUnreliable` (`224`) never upgrades to `ReliableOrdered`. Clamps `maxRangeMeters` to `1..4000 m`. Reliable `ToNearbyPeers` is rejected at the wire/router level. |
 
-> **Security:** `WorldServer` always overwrites `PeerNetId` with the authenticated sender's real `NetId`, validates `BubbleEpoch` when set, and enforces per-peer token buckets (`30 pkt/s`, `128 KB/s` reliable; `60 pkt/s`, `36 KB/s` unreliable).
+> **Security & Rate Limits:** `WorldServer` always overwrites `PeerNetId` with the authenticated sender's real `NetId`, validates `BubbleEpoch` when set, and enforces both **per-`(Peer, ModId)`** token buckets (`30 pkt/s`, `128 KB/s` reliable; `60 pkt/s`, `36 KB/s` unreliable) and **per-peer** aggregate token buckets (`180 pkt/s` total unreliable across all mods, `20 write/s` state writes, `140 frames/s` & `540 KB/s` media streams).
 
 ---
 
@@ -108,12 +122,16 @@ Instead of writing manual `Resync` baselines and save patches, mods can store ke
 
 ### Write Policies & Visibility
 - `ModVisibility`: `Public` (`0`), `OwnerOnly` (`1`), `BubbleOnly` (`2`, delivered only to peers sharing the bubble with the vessel or the item's containing `VesselId`).
-- Immediate helpers (`SetVesselState`, `SetItemState`, `SetPlayerState`) use fast delta updates (`ModStateWriteMode.UpsertImmediate`).
-- Critical state (unlocks, durable cargo metadata, currency-linked state) uses `SubmitTransaction(build, onReceipt)` (`ModStateWriteMode.DurableWalTransaction` -> `WalOpKind.ModStateTransaction = 18`):
+- Immediate helpers use `ModStateWriteMode.UpsertImmediate` (passing `value: null` deletes the key):
+  - `SetVesselState(boatIndex, keyId, value, vis = ModVisibility.Public)` — enforces `ModWritePolicy.BubbleLeaderOnly` (`Public` visibility by default).
+  - `SetItemState(itemId, keyId, value, vis = ModVisibility.Public)` — enforces `ModWritePolicy.BubbleLeaderOnly` (`Public` visibility by default).
+  - `SetPlayerState(playerId, keyId, value, vis = ModVisibility.OwnerOnly)` — enforces `ModWritePolicy.EntityOwnerOnly` (`OwnerOnly` visibility by default).
+- Critical state (global world flags, port/scene state, unlocks, durable cargo metadata, currency-linked state) uses `SubmitTransaction(build, onReceipt)` (`ModStateWriteMode.DurableWalTransaction` -> `WalOpKind.ModStateTransaction = 18`):
+  - `ModStateTransactionBuilder` provides `PutGlobal`, `PutScene` (default `AnyAuthenticatedPeer`), `PutVessel`, `PutItem`, `PutPlayer`, `Delete`, and `PutCas` (`ModWritePolicy.TransactionalCasOnly` across any scope).
   - Atomic multi-op batch (up to `16` ops per transaction).
   - Supports optimistic concurrency (`expectedRevision`) returning `OperationReceiptStatus.Conflict` without partial commits.
   - Idempotent on `ClientRequestGuid` retry (`OperationReceiptStatus.DuplicateCached`).
-  - Quotas: up to `64` keys per `(ModId, Entity)`, `2 MB` per `ModId` (configurable via `ModApiMaxBytesPerMod`), `15 MB` total across all mods (`ModApiMaxTotalBytes`, safely inside `WorldDatabase`'s `16 MB` sidecar ceiling).
+  - Quotas: up to `65536` total entries (`MaxEntriesTotal`), `64` keys per `(ModId, Entity)`, `2 MB` per `ModId` (configurable via `ModApiMaxBytesPerMod`), `15 MB` total across all mods (`ModApiMaxTotalBytes`, safely inside `WorldDatabase`'s `16 MB` sidecar ceiling).
 
 ---
 
@@ -132,18 +150,20 @@ Instead of writing manual `Resync` baselines and save patches, mods can store ke
 ## 7. Non-Executable Media Streams (`IModStreamService`, `MsgType 228`)
 
 For custom paintings, chart overlays, or audio clips (`<= 1 MB`, `8 KB` chunks):
+- `SendMediaStream(uint targetNetId, ModMediaKind mediaKind, byte[] data)`: pass `targetNetId = 0u` to broadcast to compatible peers in your bubble (all compatible peers in P2P) or `targetNetId > 0u` to unicast to one peer. Returns a local `streamId` (`0u` if invalid or `Offline`). Call `AbortStream(streamId)` to cancel an active stream, and `RegisterStreamHandler(mediaKind, handler)` to receive completed payloads. Router allows at most `2` concurrent inbound streams per peer (`MaxInboundStreamsPerPeer`).
 - Allowed `ModMediaKind`: `Png` (`1`), `Jpeg` (`2`), `Webp` (`3`), `OggVorbis` (`4`), `Utf8Json` (`5`), `RawNonExec` (`6`).
-- On `Begin`, sender, router (`ModApiRouter`), and receiver all verify magic signatures (`PNG`/`JPEG`/`WebP`/`OggS` or valid JSON/text) and **unconditionally abort** executable headers (`MZ`, `ELF`, Mach-O) and archive containers (`PK\x03\x04`, `Rar!`, `7z`, `GZip`, `XZ`, `BZ2`, `Zstd`, `TAR`).
+- On `Begin` and completion, sender, router (`ModApiRouter`), and receiver verify magic signatures (`PNG`/`JPEG`/`WebP`/`OggS`) or `Utf8Json` (no NUL bytes, strict UTF-8, starts with `{` or `[`), and **unconditionally abort** executable headers (`MZ`, `ELF`, Mach-O) and archive containers (`PK\x03\x04`, `Rar!`, `7z`, `GZip`, `XZ`, `BZ2`, `Zstd`, Unix `ar` `!<arch>`, `TAR`).
 - Incremental SHA-256 verification runs across the stream before `Action<ModStreamReceivedContext>` is invoked in memory.
 
 ---
 
 ## 8. Dedicated `.NET 10` Server Plugins (`ISailwindServerPlugin`)
 
-Create a `.NET 10` library (`<TargetFramework>net10.0</TargetFramework>`) referencing `SailwindCoop.Server.dll` (and `LiteNetLib.dll` if needed) with `<Private>false</Private>`:
+Create a `.NET 10` library (`<TargetFramework>net10.0</TargetFramework>`) in `namespace SailwindCoop.WorldServer` implementing `ISailwindServerPlugin` (`int TargetServerPluginApiVersion => 1;`) and referencing `SailwindCoop.Server.dll` (and `LiteNetLib.dll` if needed) with `<Private>false</Private>`:
 - Compiled plugins live inside `server_plugins/` (configured by `ServerPluginsDirectory`, default `"server_plugins"`, confined strictly inside server root without symlinks/UNC paths, and enabled via `"EnableServerPlugins": true`).
 - `ServerPluginLoader` isolates each `.dll` inside a collectible `AssemblyLoadContext` (`PluginLoadContext`), sharing host contract assemblies (`SailwindCoop.Server`, `LiteNetLib`).
 - `ISailwindServerContext` exposes:
+  - Server & world metadata: `CurrentServerTick`, `GameDay`, `TimeOfDay`, `WorldId`
   - `RegisterModEndpoint(modGuid, schemaVersion, handler)` (`ModRoutingTarget.ToWorldServer`)
   - `State` (`IServerModStateAccessor` with `ServerPluginOnly` write privilege, triggering `FromServerPlugin` deltas to eligible clients)
   - `SendModPacketToPeer`, `BroadcastModPacket`, `GetOnlinePeers`, `TryGetPeerByNetId`, `TryGetVesselOwnerCrew`, `IsPlayerInVesselCrew`, `KickPeer`, `BanPlayer`, `LogInfo`, `LogWarning`
@@ -154,4 +174,4 @@ Create a `.NET 10` library (`<TargetFramework>net10.0</TargetFramework>`) refere
 - Built-in server console / admin commands:
   - `plugins` / `plugins list`
   - `modapi` / `modapi status`
-  - `modapi prune <ModGuid>` (requires `WorldServerHost` admin auth)
+  - `modapi prune <ModGuid|0xModId>` (requires `WorldServerHost` admin auth)

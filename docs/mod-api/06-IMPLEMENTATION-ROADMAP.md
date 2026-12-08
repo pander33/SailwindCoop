@@ -29,10 +29,11 @@ SailwindCoop/
       ServerModCompatCoordinator.cs    # SMC3 pinning (with SMC2 migration), WorldCritical / SessionSymmetric enforcement
     Core/
       ServerConfig.cs                  # EnableServerPlugins, ServerPluginsDirectory, ModApiMaxBytesPerMod/TotalBytes
-      WorldServerHost.cs               # Dispatch 223..228, BubbleAssign -> Baseline, Prune, Parked hours
+      WorldServerHost.cs               # Dispatch 223..228, BubbleAssign -> Baseline, Prune, Parked hours, modapi/plugins commands
 
   Server/                              # .NET 10 daemon only (excluded from SailwindCoop.csproj)
-    Program.cs                         # ServerPluginLoader (collectible AssemblyLoadContext), modapi status/prune, plugins list
+    Program.cs                         # CLI loop, host.PollNetwork(), delegates plugin loading
+    Plugins/ServerPluginLoader.cs      # Collectible AssemblyLoadContext, path-traversal/symlink guards, unload
 
   ModApi/                              # Public client SDK (net46, Full == Thunderstore)
     ModApiContracts.cs                 # CoopModApi, ICoopModHandle, ModRegistrationSpec, service interfaces
@@ -56,15 +57,17 @@ SailwindCoop/
 
 ---
 
-## 2. Incremental Implementation Stages (`M1`–`M5`)
+## 2. Incremental Implementation Stages (`M1`–`M5`) — Implemented on `main` (`Protocol 134`)
 
-| Stage | Scope | Exit Criteria |
+All stages `M1`–`M5` are implemented and merged on `main` (`Protocol.Version = 134`); automated headless smoke suites pass (`ProtocolSmoke`, `WorldServerSmoke`, `RuntimeSmoke`, `CompatSmoke.ps1`), while live multi-instance Unity verification (Section 3.2 below) remains open.
+
+| Stage | Scope & Status | Exit Criteria |
 |---|---|---|
-| **M1. Protocol `223..228` & Handshake Pinning** | Add `ModApiMessages.cs`, `MsgType 223..228`, `MessageDirection` rules, `Protocol.Version = 134`, `HelloExt`/`HelloExtAck` extensions, `SMC3` pinning (`SMC2` migration), and `ModId` collision detection. | `ProtocolSmoke` passes all round-trips, truncation bounds, non-upgraded `224`, and `250` unknown; `scan-strings.ps1` reports `0` on `Thunderstore`. |
-| **M2. Server `ModApiStore`, WAL `18` & `ModApiRouter`** | Implement 5 `ModStateScope` buckets, `SMA1` sidecar serialization, `WalOpKind = 18` idempotent CAS transactions, `Parked` `ElapsedGameHours`, `BubbleAssign -> ModStateBaseline` ordering, token-bucket throttling, binary/UTF-8 stream inspection, and `PruneOrphanedState`. | `WorldServerSmoke` passes crash WAL replay on `OpKind 18`, CAS `Conflict`/`Applied`, `SMA1` reload, `ToNearbyPeers`, rate-limit bursts, and `MZ`/`TAR` rejection. |
-| **M3. Client `SailwindCoop.ModApi` & `CoopModBridge.cs`** | Implement `CoopModApi`, `ModApiRuntime`, `ModApiEntityAdapter`, `ModApiBubbleAdapter`, `ModFaultTracker`, `CoopBehaviour` wiring, and C# 5.0 `CoopModBridge.cs`. | `RuntimeSmoke` (`Debug`, `Full`, `Thunderstore`) verifies `Full == Thunderstore` parity, `ModFaultTracker`, `CSharpCodeProvider` solo/bound `CoopModBridge`, and zero `scan-strings.ps1` hits. |
-| **M4. `.NET 10` Server Plugin Loader** | Isolate `ServerPluginLoader` in `Server/`, enforce path-traversal/symlink guards, expose `OnBeforeEconomyOp`/`OnBeforeItemOp`/`OnBeforeModStateWrite`/`OnBeforeModPacketRelay`, admin commands, and fault suspension. | `RuntimeSmoke` confirms zero `ServerPluginLoader`/`AssemblyLoadContext` in client `SailwindCoop.dll`; `WorldServerSmoke` exercises plugin ALC loading, veto hooks, endpoints, and circuit breaker. |
-| **M5. Documentation, Regression Suites & Unity Acceptance** | English modder guides ([docs/MOD_API_GUIDE.md](../MOD_API_GUIDE.md), [README-MOD-API.md](../../Tools/ModApiSdk/README-MOD-API.md), `docs/mod-api/*`), full headless smoke suites, and live Unity multi-client acceptance checklist. | All edition builds, `scan-strings.ps1`, `ProtocolSmoke`, `WorldServerSmoke`, `RuntimeSmoke`, `CompatSmoke.ps1`, and `DevConsole` checks pass; live Unity scenarios below await manual multi-instance verification. |
+| **M1. Protocol `223..228` & Handshake Pinning *(implemented on `main`)*** | Add `ModApiMessages.cs`, `MsgType 223..228`, `MessageDirection` rules, `Protocol.Version = 134`, `HelloExt`/`HelloExtAck` extensions, `SMC3` pinning (`SMC2` migration), and `ModId` collision detection. | `ProtocolSmoke` passes all round-trips (`165` types, `264` populated), truncation bounds (`42 226`), non-upgraded `224`, and `250` unknown; `scan-strings.ps1` reports `0` on `Thunderstore`. |
+| **M2. Server `ModApiStore`, WAL `18` & `ModApiRouter` *(implemented on `main`)*** | Implement 5 `ModStateScope` buckets, `SMA1` sidecar serialization, `WalOpKind = 18` idempotent CAS transactions, `Parked` `ElapsedGameHours`, `BubbleAssign -> ModStateBaseline` ordering, token-bucket throttling, binary/UTF-8 stream inspection, and `PruneOrphanedState`. | `WorldServerSmoke` (`31/31`) passes crash WAL replay on `OpKind 18`, CAS `Conflict`/`Applied`, `SMA1` reload, `ToNearbyPeers`, rate-limit bursts, and `MZ`/`TAR` rejection. |
+| **M3. Client `SailwindCoop.ModApi` & `CoopModBridge.cs` *(implemented on `main`)*** | Implement `CoopModApi`, `ModApiRuntime`, `ModApiEntityAdapter`, `ModApiBubbleAdapter`, `ModFaultTracker`, `CoopBehaviour` wiring, and C# 5.0 `CoopModBridge.cs`. | `RuntimeSmoke` (`298/298`, verified on `Debug`, `Full`, `Thunderstore`) confirms `Full == Thunderstore` parity, `ModFaultTracker`, `CSharpCodeProvider` solo/bound `CoopModBridge`, and zero `scan-strings.ps1` hits. |
+| **M4. `.NET 10` Server Plugin Loader *(implemented on `main`)*** | Isolate `ServerPluginLoader` in `Server/Plugins/`, enforce path-traversal/symlink guards, expose `OnBeforeEconomyOp`/`OnBeforeItemOp`/`OnBeforeModStateWrite`/`OnBeforeModPacketRelay`, admin commands (`modapi [status\|prune <modGuid\|0xModId>]`, `plugins`), and fault suspension. | `RuntimeSmoke` confirms zero `ServerPluginLoader`/`AssemblyLoadContext` in client `SailwindCoop.dll`; `WorldServerSmoke` exercises plugin ALC loading, veto hooks, endpoints, and circuit breaker. |
+| **M5. Documentation, Regression Suites & Unity Acceptance *(code & docs on `main`; live Unity acceptance open)*** | English modder guides ([docs/MOD_API_GUIDE.md](../MOD_API_GUIDE.md), [README-MOD-API.md](../../Tools/ModApiSdk/README-MOD-API.md), `docs/mod-api/*`), full headless smoke suites, and live Unity multi-client acceptance checklist. | All edition builds, `scan-strings.ps1`, `ProtocolSmoke`, `WorldServerSmoke`, `RuntimeSmoke`, `CompatSmoke.ps1`, and `DevConsole` checks pass; live Unity scenarios below await manual multi-instance verification. |
 
 ---
 
@@ -72,7 +75,7 @@ SailwindCoop/
 
 ### 3.1. Headless & Build Checks
 1. **All configurations build cleanly:**
-   - `SailwindCoop.csproj` in `Debug`, `Full`, `DevConsole`, and `Thunderstore`;
+   - `SailwindCoop.csproj` in `Debug`, `Release` (`Full`), and `Thunderstore`;
    - `Tools/DevConsole/DevConsole.csproj`;
    - `Server/SailwindCoop.Server.csproj` (`.NET 10`).
 2. **Thunderstore compliance:**

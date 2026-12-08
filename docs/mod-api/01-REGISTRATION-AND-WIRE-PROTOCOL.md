@@ -11,7 +11,7 @@ This document defines the third-party mod registration lifecycle in `SailwindCoo
 Third-party BepInEx mods register during `Awake()` or `Start()` via `CoopModApi.RegisterMod(spec)` (or via the single-file bridge `CoopModBridge`).
 
 ```csharp
-namespace SailwindCoop.ModApi
+namespace SailwindCoop.Net
 {
     public enum ModRequirementPolicy : byte
     {
@@ -27,14 +27,17 @@ namespace SailwindCoop.ModApi
         /// Pinned in the world's SMC3 compat sidecar and enforced after restarts.</summary>
         WorldCritical = 2,
     }
+}
 
+namespace SailwindCoop.ModApi
+{
     public sealed class ModRegistrationSpec
     {
         public string ModGuid { get; set; } = "";
         public string DisplayName { get; set; } = "";
         public string ModVersion { get; set; } = "";
         public ushort SchemaVersion { get; set; } = 1;
-        public ModRequirementPolicy Requirement { get; set; } = ModRequirementPolicy.SessionSymmetric;
+        public SailwindCoop.Net.ModRequirementPolicy Requirement { get; set; } = SailwindCoop.Net.ModRequirementPolicy.SessionSymmetric;
         public uint ConfigFingerprint { get; set; }
         public uint PrefabFingerprint { get; set; }
         public uint Flags { get; set; } // Reserved feature/lifecycle flags
@@ -60,7 +63,7 @@ Sending full string `ModGuid` headers on every 20 Hz packet would waste `~30–6
 uint modId = Crc32.Compute(Encoding.UTF8.GetBytes(modGuid.Trim().ToLowerInvariant()));
 ```
 
-- `ModId == 0` is forbidden (if `Crc32` evaluates to `0`, bit `1u` is forced; `ModStateStore.SystemPeerDirectoryModId = 0xFFFFFFFFu` is reserved for system peer directory entries).
+- `ModId == 0` is forbidden (if `Crc32` evaluates to `0`, bit `1u` is forced; `ModIdHasher.SystemPeerDirectoryModId = ModIdHasher.ComputeModId("com.sailwind.coop.modapi.peers")` is reserved for system peer directory entries).
 - `ModGuid` travels over the wire **only at handshake time**. Runtime messages carry just **6 bytes of addressing**: `uint ModId` + `ushort MessageId` (`0..65535` per mod).
 - **Handshake collision guard:** both `ServerModCompatCoordinator` and P2P `ModSync` verify `ModId == ComputeModId(NormalizeGuid(ModGuid))` and check `ModId -> ModGuid` uniqueness; collisions reject with `RejectReason.ModVersionMismatch` naming the conflicting mod.
 
@@ -167,7 +170,7 @@ Carries either immediate leader state updates or multi-op atomic WAL CAS transac
     [ushort KeyId]           // Mod-defined key ID within scope
     [Guid   EntityGuid]      // VesselId or PlayerId (Guid.Empty falls back to EntityUInt boat index on server)
     [uint   EntityUInt]      // ItemId (Item) or BoatIndex (Vessel)
-    [string EntitySceneKey]  // Sanitized ASCII key when Scope == Scene (<= 64 chars); else ""
+    [string EntitySceneKey]  // Sanitized single-line non-control token when Scope == Scene (<= 64 chars via ModIdHasher.SanitizeSceneKey); else ""
     [uint   ExpectedRevision]// Verified when CheckExpectedRevision flag set
     [int    ValueLen]        // 0 .. 8192 (MaxValueBytes = 8192)
     [byte[] Value]
@@ -204,7 +207,8 @@ Sent in chunks (`<= 32 768 B` per batch), reassembled atomically by `BaselineId`
 [double ElapsedRealSeconds]  // Wall-clock seconds elapsed while Parked
 [ushort EntryCount]          // 0 .. 256 entries per batch (can be 0 for Wake/Failover timing delivery)
   Repeated EntryCount times:
-    (same ModStateDeltaEntry encoding as ModStateDeltaMsg, batch <= 32768 B)
+    [uint   ModId]           // Prepended per entry (includeModId: true) so one baseline can carry multiple mods
+    (followed by the same ModStateDeltaEntry fields as ModStateDeltaMsg, batch <= 32768 B)
 ```
 
 ### `228` — `ModStreamChunkMsg`
@@ -218,7 +222,8 @@ In-memory stream for non-executable user media (`PNG`, `JPEG`, `WebP`, `OggVorbi
 [byte   MediaKind]           // Png=1, Jpeg=2, Webp=3, OggVorbis=4, Utf8Json=5, RawNonExec=6
 [uint   TotalBytes]          // 1 .. 1048576 (1 MiB)
 [ushort ChunkIndex]          // 0 .. 127 (Begin must be 0)
-[byte[] HeaderSha256]        // 32 bytes on Begin; 0 bytes on Data/End/Abort/CreditAck
+[int    HeaderSha256Len]   // Length prefix (32 on Begin, 0 otherwise) written by BubbleWire.PutBytesInt
+[byte[] HeaderSha256]        // 32 bytes on Begin; omitted when HeaderSha256Len == 0
 [int    DataLen]             // 0 .. 8192 (0 required on End/Abort/CreditAck)
 [byte[] Data]
 ```

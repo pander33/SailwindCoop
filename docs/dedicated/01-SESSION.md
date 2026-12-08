@@ -8,73 +8,70 @@
 
 | Контекст | Что делает | Где исполняется |
 |---|---|---|
-| **`WorldServer`** (`NetId = 1`, без аватара) | Вечный владелец мира, реестра `VesselId`/`ItemId`/`PlayerId`, WAL-журнала, рынков, миссий, верфи, костей, мировых часов, карты штормов и кластеризатора пузырей. Никогда не создаёт игрока в мире и не участвует в голосе | В **Режиме A (`PeerHost`)** — встроен как `EmbeddedWorldServer` в процессе хоста поверх `SteamLink`/UDP; в **Режиме B (`Dedicated`)** — отдельный консольный процесс `SailwindCoop.Server` (`.NET 8`, Windows/Linux/Docker, 0 GPU) |
-| **`BubbleLeader`** | Клиент `Sailwind.exe`, назначенный сервером владельцем физики активного пузыря `(BubbleId, BubbleEpoch)`. Считает `PhysX`, GPU `Crest`, парусную тягу, якоря, швартовы и свободные предметы в радиусе своего пузыря, рассылает `BoatState`/`ControlState` и периодические `BubbleCheckpoint` | На машине ведущего игрока внутри каждого пузыря (в `PeerHost` при игре в одном пузыре это сам хост, при уплывании гостя на второй лодке в другой архипелаг — гость становится `BubbleLeader` второго пузыря!) |
+| **`WorldServer`** (`NetId = 1`, без аватара) | Вечный владелец мира, реестра `VesselId`/`ItemId`/`PlayerId`, WAL-журнала, рынков, миссий, верфи, костей, мировых часов, карты штормов и кластеризатора пузырей. Никогда не создаёт игрока в мире и не участвует в голосе | В **Режиме A (`Host multi-ship world` / `PeerHost`)** — встроен в процесс хоста поверх `EmbeddedHostController` + `SteamLink`/UDP на базе активного `slot0..5.save` (классический P2P `CoopNet` также сохранён); в **Режиме B (`Dedicated`)** — отдельный консольный процесс `SailwindCoop.Server` (`.NET 10`, `net10.0`, Windows/Linux/Docker, 0 GPU) |
+| **`BubbleLeader`** | Клиент `Sailwind.exe`, назначенный сервером владельцем физики активного пузыря `(BubbleId, BubbleEpoch)`. Считает `PhysX`, GPU `Crest`, парусную тягу, якоря, швартовы и свободные предметы в радиусе своего пузыря, рассылает `BoatState`/`ControlState` и периодические `BubbleCheckpoint` | На машине ведущего игрока внутри каждого пузыря (при игре в одном пузыре это сам лидер, при уплывании другого экипажа на второй лодке в другой архипелаг — у того пузыря назначается свой `BubbleLeader`) |
 | **`BubbleMember`** | Остальные клиенты в том же `BubbleId` | Держат корпуса пузыря кинематическими (`BoatSync` + `NetTransform`), шлют команды управления в пузырь и синхронизируют фазы воды `CrestWaterSync` с лидером пузыря |
 
-Благодаря встроенному `EmbeddedWorldServer`, пользователи обычного Steam-кооператива продолжают нажимать одну кнопку **Host**, а их друзья — **Join Game** в Steam, но при этом получают снятие лимита 1 км, независимое плавание в разных архипелагах и сохранность мира. Выделенный сервер запускает **ровно ту же библиотеку `SailwindCoop.WorldServer`** без единой ссылки на `UnityEngine`.
+Благодаря встроенному `EmbeddedHostController` и действию **«Sync world to save»**, пользователи обычного Steam-кооператива могут запускать мульти-корабельную сессию в 1 клик поверх своего сохранения (с автоматическим редиректом друзей через единый 3D-экран входа и маркер `SW_REDIRECT_DEDICATED`), не упираться в старый потолок 1 км и плавать в разных архипелагах. Выделенный сервер запускает **ровно ту же кодовую базу `WorldServer/`** на `.NET 10` без единой ссылки на `UnityEngine.dll`.
 
-## Отвязка сетевого слоя `Net/` от Unity
+## Совместная компиляция сетевого слоя `Net/` без Unity
 
-Проверка `RuntimeSmoke` уже гарантирует, что `Net/` не ссылается на `Assembly-CSharp` и `UnityEngine.Time`, однако классы сообщений сейчас используют `UnityEngine.Vector3` и `UnityEngine.Quaternion`. Чтобы `SailwindCoop.Protocol` и `SailwindCoop.WorldServer` собирались под чистый `.NET 8` (без Unity DLL):
+Проверка `RuntimeSmoke` гарантирует, что `Net/` не ссылается на `Assembly-CSharp` и `UnityEngine.Time`. Чтобы `Net/` и `WorldServer/` напрямую компилировались как в `SailwindCoop.csproj` (`net46`), так и в `Server/SailwindCoop.Server.csproj` (`net10.0`, константа `HEADLESS_SERVER`) без дублирования DTO-классов:
 
-1. Ввести чистые структуры `NetVec3` (`float X, Y, Z`) и `NetQuat` (`float X, Y, Z, W`) с методами `Dot`, `SqrMagnitude`, `Normalized` и операторами явного/неявного преобразования в плагине (`#if UNITY_PLUGIN`).
-2. Заменить `System.Diagnostics` / `NetClock` без привязки к Unity (уже опирается на `Stopwatch`).
-3. Сохранить побайтовую идентичность сериализации `NetDataWriter` / `NetDataReader` с Protocol 132 (три float на вектор, четыре float на кватернион), чтобы existing-тесты `ProtocolSmoke` проходили без изменений.
+1. Файл [Net/Primitives/UnityMathShim.cs](../../Net/Primitives/UnityMathShim.cs) под `#if HEADLESS_SERVER` предоставляет совместимые структуры `UnityEngine.Vector2`, `UnityEngine.Vector3`, `UnityEngine.Quaternion` и `Mathf` с идентичными полями и методами, поэтому все сообщения продолжают использовать `Vector3` / `Quaternion` без отдельных обёрток `NetVec3`/`NetQuat`.
+2. `NetClock` работает чисто на `Stopwatch` без привязки к `UnityEngine.Time`, а главный цикл `Server/Program.cs` (`RunInteractiveLoop`) вызывает `host.PollNetwork()` с шагом ожидания `waitMs = 1..2 мс` и монотонными логическими часами `_logicOffsetMs` в `WorldServerHost`.
+3. Сериализация `NetDataWriter` / `NetDataReader` в [Protocol.cs](../../Net/Protocol.cs) сохраняет полную побайтовую идентичность на `Protocol 134` (`3` float на вектор, `4` float на кватернион), что проверяется в `ProtocolSmoke`.
 
-## Расширение протокола: резерв для `main` и блок `200..255`
+## Расширение протокола: резерв для P2P и блок `200..255`
 
-В [Messages.cs](../../Net/Messages/Messages.cs) объявлено 129 типов `MsgType` со значениями `1..166` (старший — `VittlesPourRequest = 166`; `93/94` зарезервированы историей в документации, `109..111` исключены в `#if !THUNDERSTORE`). Чтобы разработка фич на `main` могла идти параллельно без конфликтов нумерации:
+В [Messages.cs](../../Net/Messages/Messages.cs) объявлено **`166` значений `MsgType`** (`1..172` = **135** сообщений классического P2P и встроенных адаптеров, включая `167..169` Sailwind Radio и `170..172` Custom Paintings; `165` веток в `Protocol.Create` — `InteractRequest = 50` зарезервирован без кодека, `109..111` исключены в `#if !THUNDERSTORE`):
 
-- **`167..199` (33 ID):** строго зарезервированы под дальнейшее развитие обычной ветки `main`.
-- **`200..255`:** выделены под единый протокол `WorldServer` + `Bubble Authority` (с поднятием `Protocol.Version` при включении в сборку):
+- **`173..199` (27 ID):** строго зарезервированы под дальнейшее развитие классического P2P / встроенного функционала; слот `250` держится неназначенным для `ProtocolSmoke` (`229..253` не распределены).
+- **`200..222, 254..255`:** выделены под единый протокол `WorldServer` + `Bubble Authority` (`Protocol 133+`), а **`223..228`** — под публичный Mod Network API (`SailwindCoop.ModApi`, `Protocol 134`, см. [01-REGISTRATION-AND-WIRE-PROTOCOL.md](../mod-api/01-REGISTRATION-AND-WIRE-PROTOCOL.md)):
 
-| `MsgType` | Имя сообщения | Канал и доставка | Направление и ключевые поля (C# контракт) |
+| `MsgType` | Имя сообщения | Канал и доставка | Направление и ключевые поля (фактический C#-контракт) |
 |---|---|---|---|
-| `200` | `HelloExt` | `0`, ReliableOrdered | `Client -> WorldServer`: `int ProtocolVersion`, `byte RequestedMode`, `string WorldId`, `string PlayerName`, `string Avatar`, `byte[32] IdentityPubKey`, `byte[] AuthSignature`, `byte[] SteamTicketOpt`, `string CachedTemplateSha256`, `ModCapabilityEntry[] Capabilities`, `string GameBuild` |
-| `201` | `HelloExtAck` | `0`, ReliableOrdered | `WorldServer -> Client`: `byte Mode` (`0=PeerHost`, `1=Dedicated`), `string WorldId`, `ulong SessionId`, `uint AssignedNetId`, `Guid PlayerId`, `long ServerTick`, `byte[32] ChallengeOrAck`, `string TemplateSha256`, `int TemplateRawBytes`, `uint ServerFlags` (`AllowSteamFriendJoin` и др.) |
-| `202` | `TemplateRequest` | `3`, ReliableOrdered | `Client -> WorldServer`: `string TemplateSha256`, `int ResumeChunkIndex` |
-| `203` | `TemplateChunk` | `3`, ReliableOrdered | `WorldServer -> Client`: `int ChunkIndex`, `byte[] Data` (ограничение полосы на клиента, чтобы скачка шаблона не повышала RTT живых пузырей) |
+| `200` | `HelloExt` | `0`, ReliableOrdered | `Client -> WorldServer` (двухфазное: `RequestedMode=0` запрос вызова, `RequestedMode=1` подпись): `int ProtocolVersion`, `byte RequestedMode`, `string WorldId`, `string PlayerName`, `string Avatar`, `byte[] IdentityPubKey`, `byte[] AuthSignature`, `byte[] SteamTicketOpt` (используется для передачи `Passcode`), `string CachedTemplateSha256`, `ModCapabilityEntry[] Capabilities`, `string GameBuild`, `ModRegistrationRecord[] ClientModApis` |
+| `201` | `HelloExtAck` | `0`, ReliableOrdered | `WorldServer -> Client`: `byte Mode` (`0=Challenge`, `1=AuthAck`), `string WorldId`, `ulong SessionId`, `uint AssignedNetId`, `Guid PlayerId`, `long ServerTick`, `byte[] ChallengeOrAck`, `string TemplateSha256`, `int TemplateRawBytes`, `uint ServerFlags` (`HelloExtServerFlags`: `AllowSteamFriendJoin=1`, `AllowSleepFastForward=2`, `ReadOnlyAccess=4`), `ulong EffectiveModFeatures`, `string PublicEndpoint`, `NegotiatedModApiEntry[] EffectiveModApis` |
+| `202` | `TemplateRequest` | `3`, ReliableOrdered | `Client -> WorldServer`: `string TemplateSha256`, `int ResumeChunkIndex` (`-1` при попадании в локальный кэш — сразу запускает `JoinBootstrap`) |
+| `203` | `TemplateChunk` | `3`, ReliableOrdered | `WorldServer -> Client`: `int ChunkIndex`, `byte[] Data` (пошаговая подача по `Config.TemplateChunksPerTickPerClient`, чтобы скачка не повышала RTT живых пузырей) |
 | `204` | `TemplateEnd` | `3`, ReliableOrdered | `WorldServer -> Client`: `bool Ok`, `string TemplateSha256`, `string Error` |
-| `205..207` | `JoinBootstrapBegin / Chunk / End` | `2`, ReliableOrdered | `WorldServer -> Client`: сжатый gzip `JoinBootstrapDto` (~20–60 КБ): `WorldGlobalDto` (время, день, погода, `modData`), `PlayerProfileDto` (валюты, репутация, потребности, пояс `0..4`, 5 слотов миссий), `VesselsBootstrapDto[]` (все суда мира + `Refit`), `SpawnBubbleItemsDto[]`, `long BaselineTick` |
+| `205..207` | `JoinBootstrapBegin / Chunk / End` | `2`, ReliableOrdered | `WorldServer -> Client`: gzip-сжатый бинарный кодек `"JBOT"` (`0x4A424F54`, [JoinBootstrapCodec.cs](../../WorldServer/Storage/JoinBootstrapCodec.cs)): `WorldId`, `SchemaVersion`, `BaselineTick`, `GameDay`, `TimeOfDay`, `DomainRevision`, `PlayerRecord`, `VesselRecord[]`, релевантные игроку/спавну `ItemRecord[]` |
 | `208` | `ClientBootstrapReady` | `0`, ReliableOrdered | `Client -> WorldServer`: `ulong SessionId`, `long AppliedBaselineTick`, `bool SceneLoadOk`, `string Error` |
-| `209` | `SpawnGrant` | `0`, ReliableOrdered | `WorldServer -> Client`: `uint BubbleId`, `uint BubbleEpoch`, `uint LeaderNetId`, `byte SupportKind` (`0=Shore`, `1=Vessel`), `Guid VesselId`, `ushort BoatIndex`, `uint Generation`, `NetVec3 PosePos`, `NetQuat PoseRot`, `uint[] CatchUpBarrierSeq` |
-| `210` | `CatchUpBarrier` | `0/1/2`, ReliableOrdered | `WorldServer -> Client`: `uint SubscriptionId`, `byte ChannelIndex`, `uint Seq` (барьер окончания догрузки дельт за время загрузки Unity) |
-| `211` | `CatchUpAck` | `0`, ReliableOrdered | `Client -> WorldServer`: `uint SubscriptionId`, `uint LastSeq` — только после этого разблокируется ввод игрока |
-| `212` | `BubbleAssign` | `0`, ReliableOrdered | `WorldServer -> Bubble`: `uint BubbleId`, `uint BubbleEpoch`, `uint LeaderNetId`, `byte Reason` (`Spawn/Merge/Split/Failover/Park`), `uint[] MemberNetIds`, `ushort[] SimulatedBoatIndices`, `ushort[] SlavedBoatIndices` |
-| `213` | `FarBoatState` | `2`, Unreliable | `Leader -> WorldServer -> FarRing` (1–2 Гц): `ushort BoatIndex`, `uint Generation`, `long Tick`, `NetVec3 RealPos`, `NetQuat Rot`, `NetVec3 RealVel`, `byte[] SailUnrollCompact` |
+| `209` | `SpawnGrant` | `0`, ReliableOrdered | `WorldServer -> Client`: `uint BubbleId`, `uint BubbleEpoch`, `uint LeaderNetId`, `byte SupportKind` (`0=Shore`, `1=Vessel`), `Guid VesselId`, `ushort BoatIndex`, `uint Generation`, `Vector3 PosePos`, `Quaternion PoseRot`, `uint[] CatchUpBarrierSeq` |
+| `210` | `CatchUpBarrier` | `0/1/2`, ReliableOrdered | `WorldServer -> Client`: `uint SubscriptionId`, `byte ChannelIndex`, `uint Seq` (барьер окончания догрузки дельт и `ModStateBaseline` за время загрузки Unity) |
+| `211` | `CatchUpAck` | `0`, ReliableOrdered | `Client -> WorldServer`: `uint SubscriptionId`, `uint LastSeq` — только после этого открывается ввод игрока и переводится `Stage = Playing` |
+| `212` | `BubbleAssign` | `0`, ReliableOrdered | `WorldServer -> Bubble`: `uint BubbleId`, `uint BubbleEpoch`, `uint LeaderNetId`, `BubbleAssignReason Reason` (`Spawn=0`, `Merge=1`, `Split=2`, `Failover=3`, `Park=4`, `MemberChange=5`), `uint[] MemberNetIds`, `ushort[] SimulatedBoatIndices`, `ushort[] SlavedBoatIndices` |
+| `213` | `FarBoatState` | `2`, Unreliable | `Leader -> WorldServer -> FarRing` (2 Гц, `FarBoatIntervalSec = 0.5f`): `ushort BoatIndex`, `uint Generation`, `long Tick`, `Vector3 RealPos`, `Quaternion Rot`, `Vector3 RealVel`, `byte[] SailUnrollCompact` |
 | `214` | `BubblePrewarm` | `0`, ReliableOrdered | `WorldServer -> PrewarmTargets`: `uint TargetLeaderNetId`, `int LeaderOriginStepsX`, `int LeaderOriginStepsZ`, `VesselManifestDto[] IncomingVessels`, `WaveCycleDto Cycle`, `float[] PhasesWindAndInertia` |
 | `215` | `VesselHandoverFreeze` | `0`, ReliableOrdered | `WorldServer -> OldOwner`: `uint HandoverId`, `uint NewBubbleId`, `uint NewEpoch`, `uint NewLeaderNetId`, `ushort[] BoatIndices` |
-| `216` | `VesselHandoverSnapshot` | `0`, ReliableOrdered | `OldOwner -> WorldServer -> NewLeader`: `uint HandoverId`, `uint NewEpoch`, `ushort BoatIndex`, `uint Generation`, `long Tick`, `NetVec3 RealPos`, `NetQuat Rot`, `NetVec3 LinearVel`, `NetVec3 AngularVel`, `float[] RopeLengths`, `float RudderInput`, `bool WheelLocked`, `AnchorSnapshotDto Anchor`, `MooringLinkDto[] Moorings`, `BoatDamageDto Damage`, `DeckItemPoseDto[] LiveItems` |
+| `216` | `VesselHandoverSnapshot` | `0`, ReliableOrdered | `OldOwner -> WorldServer -> NewLeader`: `uint HandoverId`, `uint NewEpoch`, `ushort BoatIndex`, `uint Generation`, `long Tick`, `Vector3 RealPos`, `Quaternion Rot`, `Vector3 LinearVel`, `Vector3 AngularVel`, `float[] RopeLengths`, `float RudderInput`, `bool WheelLocked`, `AnchorSnapshotDto Anchor`, `MooringLinkDto[] Moorings`, `BoatDamageDto Damage`, `DeckItemPoseDto[] LiveItems` |
 | `217` | `VesselHandoverCommit` | `0`, ReliableOrdered | `NewLeader -> WorldServer -> Bubble`: `uint HandoverId`, `uint NewEpoch`, `ushort BoatIndex`, `long EngagedAtTick` |
 | `218` | `BubbleCheckpoint` | `2`, ReliableOrdered | `BubbleLeader -> WorldServer` (каждые `1,5 с` и при швартовке/якоре/остановке): `uint BubbleId`, `uint BubbleEpoch`, `long Tick`, `VesselCheckpointDto[]`, `SettledItemPoseDto[]` |
 | `219` | `MarketQuery` | `1`, ReliableOrdered | `Client -> WorldServer`: `uint RequestId`, `int PortId`, `uint LastKnownPortRevision` |
 | `220` | `MarketSnapshot` | `1`, ReliableOrdered | `WorldServer -> Client`: `uint RequestId`, `int PortId`, `uint PortRevision`, `MarketGoodsDto[]`, `CurrencyRatesDto`, `ActiveEventsDto[]` |
 | `221` | `OperationReceipt` | `1`, ReliableOrdered | `WorldServer -> Client`: `ulong OperationId`, `Guid ClientRequestGuid`, `byte Status`, `uint DomainRevision`, `byte[] ResultPayload` |
-| `222` | `RelayStampedEnvelope` | `0..2`, как вложено | `WorldServer -> BubbleLeader/Members`: `[uint BubbleId][uint BubbleEpoch][uint TrueSenderNetId][byte InnerMsgType][byte[] InnerPayload]`. Исключает подмену `SenderNetId` ведомым и передаёт лидеру пузыря источник запроса |
-| `254` | `BubbleControlEnvelope` | `0/2`, ReliableOrdered | Расширяемый суб-протокол пузыря: `[ushort SubType][byte[] Payload]` (новые подтипы без расхода 1-байтного `MsgType`) |
-| `255` | `WorldAdminEnvelope` | `0`, ReliableOrdered | Операторские команды и ответы: `[ushort SubType][byte[] Payload]` (`status`, `save`, `drain`, `kick`, `ban`, `import-owner`, `pause`) |
+| `222` | `RelayStampedEnvelope` | `0..2`, как вложено | `WorldServer -> BubbleLeader`: `[uint BubbleId][uint BubbleEpoch][uint TrueSenderNetId][byte InnerMsgType][byte[] InnerPayload]`. Исключает подмену `SenderNetId` ведомым и передаёт лидеру пузыря подлинный источник запроса |
+| `223..228` | `ModPacketReliable`, `ModPacketUnreliable`, `ModStateWrite`, `ModStateDelta`, `ModStateBaseline`, `ModStreamChunk` | `0` / `2` / `3` | Публичный SDK `SailwindCoop.ModApi`: мультиплексированный 6-байтовый транспорт модов `(uint ModId, ushort MessageId)`, состояние `ModStateStore` / `WAL(18)`, и потоки медиа `Channel 3` (см. [../mod-api/01-REGISTRATION-AND-WIRE-PROTOCOL.md](../mod-api/01-REGISTRATION-AND-WIRE-PROTOCOL.md)) |
+| `254` | `BubbleControlEnvelope` | `0/2`, как вложено / ReliableOrdered | `[ushort SubType][byte[] Payload]`: `0x5201` (`BubbleRelayExcludeSenderSubType` — ретрансляция `ControlEvent`/`PumpStroke`/`ItemRequest` от лидера без эха исходному ведомому), а также `100` (`ModBubbleControlSubType.VesselLinkLease`) и `101` (`VesselLinkRelease`) |
+| `255` | `WorldAdminEnvelope` | `0`, ReliableOrdered | Операторские команды/ответы (`WorldAdminSubType`: `None=0`, `StatusQuery=1`, `StatusReply=2`, `SaveNow=3`, `Drain=4`, `Kick=5`, `Ban=6`, `ImportOwner=7`, `PauseToggle=8`, `EconomyAuthority=9`, `CommandResult=100`); консоль `WorldServerHost.ExecuteAdminCommand`: `help`, `players` (`list`), `status [--json]`, `panel-snapshot`, `save`, `pause [on\|off]`, `kick`, `ban`, `unban`, `bans`, `op`, `deop`, `ops`, `whitelist`, `modapi`, `plugins`, `drain`, `stop` |
 
-## Рефактор маршрутизации в `MessageDirection`
+## Маршрутизация `MessageDirection` и `SessionGateway`
 
-В [MessageDirection.cs](../../Net/MessageDirection.cs) метод `Accept(MsgType type, bool receiverIsHost, bool senderHandshaked)` сейчас отвергает любой пакет `MsgFlow.ToHost`, если получатель работает в роли `Role.Client`. В пузырьковой архитектуре это сломает управление чужим судном, потому что `BubbleLeader` — это клиент, которому `WorldServer` пересылает `SteerRequest`, `ControlRequest`, `MooringRequest`, `AnchorRequest`, `DamageRequest`, `PushRequest`, `OarStroke`, `LightRequest`, `WheelLockRequest`, `MooringCarryRequest`, `DirtRequest`, `ItemOperationRequest` и т. д. от ведомых того же пузыря.
+В [MessageDirection.cs](../../Net/MessageDirection.cs) метод `Accept(MsgType type, bool receiverIsHost, bool senderHandshaked)` сохранён для классического P2P и клиентского гейта, а на стороне `WorldServerHost` добавлены хелперы и серверный гейт:
+- **`AcceptOnWorldServer(type, senderHandshaked, senderIsBubbleLeader)`** — допускает запросы из `IsBubbleLeaderRequest` и пакеты состояния от активного `BubbleLeader` (`IsBubbleBroadcastState`), а также совместимые реле (`IsWorldServerModCompatRelay`) и `GameplayNotice` от лидера пузыря.
+- **`IsBubbleLeaderRequest(type)`** — запросы ведомых на палубу/суда (`ControlRequest`, `SteerRequest`, `MooringRequest`, `DamageRequest`, `PushRequest`, `WheelLockRequest`, `MooringCarryRequest`, `DirtRequest`, `AnchorRequest`, `PumpStroke`, `OarStroke`, `LightRequest`, `OrbRequest`, `InstrumentRequest`, `ItemRequest`, `ItemOperationRequest`, `ChartRequest`, `WindRequest`, `FishCatch`, `ResyncRequest`, `TradeSale`, `TradePurchase`, `RefitRequest`, `MissionAccept/Abandon/Deliver`, запросы `Vittles`/`OvenDoor`/`Clothesline`/`Pet`/`PostalBoard`/`Radio`). Сервер проверяет членство в пузыре и оборачивает пакет в `RelayStampedEnvelope` (`222`) с подлинным `TrueSenderNetId` и текущим `BubbleEpoch`.
+- **`IsBubbleBroadcastState(type)`** — потоки состояния от `BubbleLeader` (`BoatState`, `ControlState`, `AnchorState`, `MooringState`, `BoatDamageState`, `NpcBoatState`, `EnvState`, `HatchSnapshot`, `MooringCarryState`, `DirtState`, `WavePhases`, `ItemState`, `LightState`, `ItemExtra`, `ItemOperationResult`, `InstrumentState`, `OrbState`, `ChartState`, `StormState`, `TradeSaleReceipt`, `RefitState`, `Mission*`, `BubbleControlEnvelope` `0x5201` и др.), которые сервер ретранслирует только участникам того же `BubbleId` (предварительно кешируя `EnvState` / `WavePhases` для `BubblePrewarm`); персональные пакеты (`PlayerState`, `RodState`, `BeltState`, `CrewNote`, `PlayerSound`, `ChartCursor`) пересылаются в пределах пузыря от любого его участника со штампом `TrueSenderNetId`.
+- **`SessionGateway` ([SessionGateway.cs](../../Sync/Bubbles/SessionGateway.cs)):** единый клиентский фасад (`SimulatesBoat`, `DrivesRemoteBoat`, `IsBubbleLeader`, `IsBubbleMember`, `RelayBubbleOrP2P`, `SenderNetId`) — на `BubbleLeader` принимает `RelayStampedEnvelope` только при совпадении `(BubbleId, BubbleEpoch)`.
 
-Поэтому `MsgFlow` разделяется на четыре чётких потока:
-1. **`ToWorldServer`** — рукопожатие, загрузка шаблона, профиль, экономика, миссии, оплата верфи, кости, `BubbleCheckpoint`, `VesselHandoverSnapshot`, `MarketQuery`, `ResyncRequest`. Принимается **только** на `WorldServer` (`Embedded` или `Dedicated`).
-2. **`ToBubbleLeader`** — физические запросы палубы и удержания предметов (`ControlRequest`, `SteerRequest`, `MooringRequest`, `AnchorRequest`, `DamageRequest`, `PushRequest`, `OarStroke`, `PumpStroke`, `WheelLockRequest`, `MooringCarryRequest`, `LightRequest`, `OrbRequest`, `InstrumentRequest`, `ItemRequest`).
-   - От клиента к `WorldServer`: сервер проверяет `senderHandshaked`, находит активный пузырь отправителя `(BubbleId, BubbleEpoch)`, заворачивает пакет в `RelayStampedEnvelope` с подлинным `TrueSenderNetId` (игнорируя любой ID внутри клиентского тела, если он там есть) и пересылает **только текущему `BubbleLeader`** (или исполняет локально в `PeerHost`, если лидер — сам хост).
-   - От `WorldServer` к клиенту: принимается **только** в `RelayStampedEnvelope` при условии, что `Packet.BubbleEpoch == LocalActiveBubbleEpoch` и этот клиент — текущий `BubbleLeader`.
-3. **`ToBubbleMembers`** — `BoatState`, `ControlState`, `AnchorState`, `MooringState`, `BoatDamageState`, `NpcBoatState`, `EnvState` (локальная погода пузыря), `ItemState`, `LightState`, `WavePhases`. Идут от `BubbleLeader` к `WorldServer` и ретранслируются без тяжелого разбора всем `BubbleMembers` с тем же `BubbleId`.
-4. **`WorldBroadcastOrTargeted`** — `SessionRoster`, `StormState`, `FarBoatState`, `OperationReceipt`, `WalletState`, `MissionJournal`, `VoiceData` (реле с фильтром дистанции внутри пузыря).
+## Вход без паролей, BIP-340 Schnorr (`coop_identity.key`) и 1-клик мост Steam
 
-## Вход без паролей, аутентификация профиля и 1-клик мост Steam
-
-### Профиль без ручных логинов (`coop_identity.key`)
+### Профиль без ручных логинов (`coop_identity.key` + `LocalInstanceSlot`)
 Чтобы обычным игрокам не приходилось регистрировать аккаунты или вводить пароли:
-1. При первом запуске клиент создаёт стойкую пару ключей в `BepInEx/config/SailwindCoop/coop_identity.key` (открытый `IdentityPubKey` 32 байта + секретный ключ подписи; `start-copies.ps1` для локальных тестов разных копий на одном ПК автоматически задаёт разные каталоги профилей или ключ экземпляра).
-2. На этапе `HelloExt` клиент передаёт `IdentityPubKey` и подпись `SessionChallenge`; `WorldServer` однозначно вычисляет постоянный `PlayerId = Hash128(IdentityPubKey)` (а если подключён через Steam — опционально привязывает `SteamID64` после проверки сессионного билета).
-3. Если один и тот же `PlayerId` пытается войти повторно с другого сокета (обрыв связи / быстрый реконнект), сервер закрывает старое полуоткрытое соединение, запускает освобождение рук/контролов старой сессии, ждёт подтверждения очистки и только затем пускает новое соединение.
-4. Для приватных серверов поддерживается простой белый/чёрный список по `PlayerId` / `SteamID64` или общий код доступа сервера (без передачи ключа по незашифрованным логам и ростеру).
+1. При первом запуске клиент создаёт 32-байтный приватный ключ `secp256k1` в `BepInEx/config/SailwindCoop/coop_identity.key` ([IdentityStore.cs](../../WorldServer/Auth/IdentityStore.cs)). При запуске нескольких локальных копий (`Tools/start-copies.ps1`) [LocalInstanceSlot.cs](../../Runtime/Session/LocalInstanceSlot.cs) выделяет каждой копии свой файл профиля/ключа (`coop_identity_2.key`, ...).
+2. Двухфазное рукопожатие `HelloExt`: сперва клиент шлёт `RequestedMode = 0` и получает в `HelloExtAck(Mode = 0)` одноразовый 32-байтный `ChallengeOrAck`; затем подписывает связку `(ProtocolVersion, WorldId, IdentityPubKey, Challenge)` алгоритмом **BIP-340 Schnorr** и отправляет `RequestedMode = 1` (вместе с кодом доступа `Passcode` в `SteamTicketOpt`, `Capabilities` и `ClientModApis`). Сервер проверяет подпись (`IdentityCrypto.Verify`) и детерминированно выводит постоянный `PlayerId = DerivePlayerId(IdentityPubKey)`.
+3. Если один и тот же `PlayerId` входит повторно с нового сокета (обрыв связи / быстрый реконнект), сервер закрывает старую сессию (`RejectReason.AlreadyConnected`, `reconnect-evicted`), вызывает `ReleaseDisconnectedPlayerHands` для возврата предметов из рук на `LastConfirmedSupport`, обновляет кости/передачу судов и пускает новое соединение.
+4. Для приватных серверов поддерживаются `WhitelistIds`, `BlacklistIds`, `AdminIds` (по `PlayerId` / hex `IdentityPubKey`) и общий `Passcode` (при требовании пароля 3D-меню `GameMenuUI` / F8 сразу открывает ввод без выхода в консоль).
 
 ### Мост `SteamJoinLink` для входа в 1 кнопку даже на выделенный сервер
 Расширяем [SteamJoinLink.cs](../../Net/Transport/SteamJoinLink.cs):
@@ -86,26 +83,24 @@
 В обычном кооперативе [SaveTransferSync.cs](../../Sync/Save/SaveTransferSync.cs) перекачивает всё живое сохранение хоста целиком (`SaveContainer`), пока `JoinPause` держит физику всех игроков на нуле (`Time.timeScale = 0`). В новой схеме живой мир **не останавливается никогда**:
 
 ```text
-1. HelloExt / HelloExtAck
-     └─ Сверка Protocol, WorldId, ModCapabilityManifest, подписи PlayerId и CachedTemplateSha256.
-2. TemplateCacheCheck (FileTransfer Ch.3, только при промахе кэша)
-     └─ Клиент проверяет BepInEx/cache/SailwindCoop/templates/<sha256>.save.
-        При отсутствии скачивает шаблон с сервера с ограничением скорости (до 16 чанков/тик).
-3. JoinBootstrap (BulkState Ch.2, ~20-60 КБ gzip)
-     └─ Сервер снимает срез на BaselineTick: WorldGlobalDto, PlayerProfileDto, VesselsBootstrapDto,
-        SpawnBubbleItemsDto (только предметы зоны появления и личного пояса!).
-4. Local SaveContainer Synthesis & LoadGame
-     └─ Клиент в памяти десериализует шаблон template.save, накладывает JoinBootstrapDto
-        (полностью очищая лишние свободные предметы шаблона и подставляя реальные лодки/вещи/профиль),
-        пишет во временный staged-путь и запускает штатный StartMenu.LoadGame(slot6).
-        (В это время мир на сервере и остальные пузыри продолжают плыть!)
-5. ClientWorldLoaded -> ClientBootstrapReady -> CatchUp & SpawnGrant
-     └─ За 3-8 секунд локальной загрузки сцены сервер складывает надёжные изменения этого
-        SubscriptionId в ограниченную очередь. Получив ClientBootstrapReady, сервер досылает
-        дельта-хвост, маркеры CatchUpBarrier по каналам и SpawnGrant.
-6. Engage & Playing
-     └─ Клиент применяет дельты, выставляет позу лодки (EngageSlave + Physics.SyncTransforms() либо
-        перенимает динамику как единственный BubbleLeader), шлёт CatchUpAck и снимает экран загрузки.
+1. HelloExt (Mode=0 -> Challenge) / HelloExt (Mode=1, BIP-340 + Passcode) -> HelloExtAck (Mode=1)
+     └─ Сверка Protocol 134, GameBuild (SameGameFamily), WorldId, Capabilities/ClientModApis (SMC3) и CachedTemplateSha256.
+2. TemplateCacheCheck (FileTransfer Ch.3)
+     └─ При попадании в кэш клиент шлёт TemplateRequest(ResumeChunkIndex = -1); при промахе скачивает
+        нейтральный шаблон (маркер SW_NEUTRAL_TEMPLATE_V1 или импортированный .save) с квотой чанков.
+3. JoinBootstrap (BulkState Ch.2)
+     └─ Сервер снимает срез "JBOT" на BaselineTick: WorldId, GameDay/TimeOfDay, PlayerRecord,
+        VesselRecord[], и релевантные ItemRecord[] (пояс/руки/суда/окрестность спавна <= 3000 м).
+4. Local SaveContainer Synthesis & LoadGame ([ClientBootstrapSynthesizer.cs](../../Sync/Save/ClientBootstrapSynthesizer.cs))
+     └─ При SW_NEUTRAL_TEMPLATE_V1 базовый SaveContainer снимается со сцены (или загружается из байтов .save),
+        очищаются чужие якоря/швартовы и накладываются суда/предметы/профиль. При Host multi-ship world с
+        SkipDiskStageForLocalHost = true владелец остаётся в сцене без перезагрузки; гость запускает LoadGame.
+5. ClientBootstrapReady -> BubbleAssign -> ModStateBaseline -> CatchUpBarrier & SpawnGrant
+     └─ Сервер сначала шлёт BubbleAssign (чтобы клиент настроил CoopSessionContext), затем compat-sidecars
+        и ModStateBaseline (WorldJoin), маркеры CatchUpBarrier (Ch.0/1/2) и SpawnGrant.
+6. CatchUpAck & Playing
+     └─ Клиент дожидается всех CatchUpBarrierSeq, снимает накопленные ModStateBaseline, встаёт на позу/судно,
+        шлёт CatchUpAck и снимает экран загрузки (другие пузыри при этом не ставились на паузу).
 ```
 
 Если очередь дельт на шаге 5 переполняется из-за сверхмедленного диска клиента (> 30 с загрузки), сервер обрывает попытку **только этого входа**, освобождая память, без малейшего влияния на других игроков.
@@ -114,8 +109,8 @@
 
 | Сценарий | Ожидаемое поведение |
 |---|---|
-| `SailwindCoop.Server` без Unity/GPU | Собирается под `.NET 8`, запускается под Windows/Linux, берет `world.lock`, переживает 0 подключений сутками |
-| `PeerHost` через Steam (1 клик) | Запускает `EmbeddedWorldServer` в процессе; друг жмёт «Join Game» в Steam и уплывает на второй лодке в другой архипелаг без лимита 1 км |
+| `SailwindCoop.Server` без Unity/GPU | Собирается под `.NET 10` (`net10.0`), запускается под Windows/Linux/Docker, держит `world.lock` с `FileShare.Read`, крутит `PollNetwork()` с задержкой `1–2 мс` и монотонными `_logicOffsetMs`, переживает 0 подключений сутками |
+| `Host multi-ship world` через Steam (1 клик) | `EmbeddedHostController` разворачивает активный `slot0..5.save` на ходу без перезагрузки сцены, а единый 3D-экран входа прозрачно перенаправляет друзей через `SW_REDIRECT_DEDICATED` и `SteamJoinLink` |
 | Вход на движущийся мир (`Dedicated`) | Клиент №3 заходит по кэшированному `template.save`, пока два экипажа плывут в разных морях; у них `0 мс` паузы и нет всплеска RTT |
 | Подмена `SenderNetId` или устаревший `BubbleEpoch` | Пакеты прежней эпохи отбрасываются на сервере и клиентах; `RelayStampedEnvelope` исключает спуфинг чужих команд |
 | Быстрый реконнект того же `PlayerId` | Старая сессия закрывается, удерживаемые предметы/контролы освобождаются, клиент возвращается в свой профиль и свою опору |

@@ -44,8 +44,10 @@ Domain notes:
 - **Winch cranks:** rope length (`RopeController.currentLength`) is authoritative; winch crank angles
   are never sent over the wire. Each machine derives handle rotation locally from length changes
   (`Sync/Boats/ControlsWinches.cs`, `Sync/Boats/WinchCrank.cs`) with exponential smoothing (~50 ms),
-  skipping drives while locally held, syncing `lastAngle` via reflection, and resetting accumulation
-  on length jumps > 0.25 (rollup/refit/load).
+  gating drives on `SessionGateway.IsGameplayConnected(_net)` (covering P2P, Embedded Bubble-Host, and
+  Dedicated), skipping drives while locally held, syncing `lastAngle` via reflection, and resetting
+  accumulation on length jumps > `WinchCrank.JumpLengthForGear(gearRatio)` (clamped `[0.25, 0.75]` for
+  `MaxStepDegrees = 540°` so quick-release on low-gear winches animates while load/refit jumps reset).
 - **Bilge pump:** actual movement and effort travel through the host. Pump visuals use the
   saveable hull index, including unowned hulls; the host applies pumping to water on owned hulls.
 - **Hatches:** `HatchState`/`HatchOpen` with deferred application after an interaction; a one-time
@@ -110,8 +112,14 @@ Domain notes:
   so the items' rigidbodies can initialize before insertion.
   Drying, spoiling, the heat left after the stove, a soup's spoiling and the fuel of a burning
   lamp or log belong to the host's world: the host does not take them from a drop or from a
-  report of a held item (`ItemSync.KeepWorldOwned`, `ItemDetails.TakeWorldOwned`), and the
-  holder takes only those from host states (`ApplyWorldOwned`). Protocol 120 guests send a
+  report of a held item (`ItemComponents.PreserveWorldOwned`, `ItemDetails.TakeWorldOwned`), and the
+  holder takes only those from host states (`ItemComponents.ApplyWorldOwned`). `Sync/Items/ItemStreamPolicy.cs`
+  adds two-tier resting wave-rock hysteresis on deck (`2.5 cm / 18°` wake threshold vs `5 mm / 1.5°` active),
+  AOI throttling (`15 Hz` within `30 m` or on occupied boats, `~5 Hz` / `0.20 s` at `30..90 m`, `0 Hz`
+  `DeferredFarSync` beyond `90 m` on unoccupied boats with `1.5 s` quiet flush), and client-side Crest
+  wave-bobbing offload (`ClientFloatingOnCrest` using hydrostatic draft + `SampleHeightHelper`, with
+  `<= 0.4 Hz` `SendOceanDriftCheckpoint` horizontal updates `> 35 cm`), while `ItemSync` runs
+  non-blocking `PendingDrop` ground ballistics (`0.60 s` window) on throws and drops. Protocol 120 guests send a
   field mask and the effects of the operation on existing items. The host merges them with the
   live state after dependencies are ready. It calculates drinking, ingredient spoilage and lamp
   oil transfer using current values. Sealing names its nail input separately. New items and
@@ -121,8 +129,13 @@ Domain notes:
   food's salted fraction against the current supply and the food's own requirement.
 - **Client's boat copy:** `BoatDamagePatches` skips `Impact`, `Overflow` and `DailyDamage` on a
   hull `BoatSync` drives and puts `waterLevel`/`waterIntakeChunk` back after `BoatDamage.Update`;
-  the pump and the bucket change water outside `Update`. A boat that is not the host's
-  `GameState.lastBoat` therefore takes no damage on any machine.
+  the pump and the bucket change water outside `Update`. `Sync/Boats/BilgeWaterVisualMath.cs` and
+  `BoatDamageSync.SyncClientWaterVisuals` drive the client's kinematic `BoatDamageWater` scale,
+  renderer visibility (`EffectiveLevel > 0.02`), `joint.connectedAnchor`, horizon-aligned world rotation,
+  and level smoothing (`_localPumpHoldUntil`) without unfreezing the joint. Under WorldServer/Bubble
+  authority, `Sync/Boats/BoatActivityPatches.cs` overrides `BoatHorizonPerformanceSwitcher.SetHidden`,
+  `BoatHorizon.DistanceCheck` (`closeToPlayer = true`), and `BoatMass.Update` so all simulated bubble
+  hulls past `1000 m` retain physics and cargo mass instead of restricting updates to `GameState.lastBoat`.
 - **Instruments, charts, dirt, orb:** watch/quadrant/scroll targets, chip log and fishing rod child
   poses, chart marks per map instance, hull dirt by UV stroke with a chunked PNG result, wind totem
   orb carry and the actual cast. Dirt is addressed by saveable scene index and surface index
@@ -136,7 +149,7 @@ Domain notes:
   the repair step, and a joining guest installs queued refits after its host world has loaded.
   Payment and UI are not replayed; the local preview stays out of the shared world and
   save. An exit rejected while the yard is moving the ship keeps the preview active.
-- **Sleep:** two forms (`Sync/SleepSync.cs`). The game's `FallAsleep` only
+- **Sleep:** two forms (`Sync/World/SleepSync.cs`). The game's `FallAsleep` only
   starts a *personal* sleep: dark screen, sleep need recovered at `PersonalWarp` (4), hunger and
   thirst frozen, no time warp, and
   **`GameState.sleeping` stays false** (on the host that flag freezes other players' boats and
@@ -184,7 +197,7 @@ Domain notes:
   the normal dynamic mesh mode if the release began with an already kinematic proxy. A deferred
   mesh drop gets its first dynamic step even if the item's vanilla idle timer has expired.
 - **Recovery:** the game's own (`Recovery.RecoverPlayer`: passed out, the Recover button of the
-  Escape menu, the world border). `Sync/RecoveryPatches.cs`. The host's recovery takes
+  Escape menu, the world border). `Sync/World/RecoveryPatches.cs`. The host's recovery takes
   the boat to the port with whoever is aboard; when `RecoverBoat` is done (its enumerator is
   wrapped, `Run`) a host with clients brings its origin to the offset a client ends on
   (`OriginCatchUp.AlignToLoadedOffset`), resends every change-only stream
@@ -206,11 +219,14 @@ Domain notes:
   mooring get unscaled time (`CoopBehaviour.SendDt`) — only ticks that use time for nothing but
   their send timers may. `ReloadGameScenes`
   must leave `GameState.loadingScenes` at zero: the recovery waits for it.
-- **Missions:** the journal is sent on change and to a client that finished loading; a guest takes
-  the journal only from the host.
+- **Missions:** `Sync/Economy/MissionSync.cs` enforces the vanilla 5-slot array (`MissionSync.Slots = 5`
+  via `NormalizePlayerMissionArray()` after loads and port UI resets); the journal is sent on change
+  and to a client that finished loading, quietly refreshing an open personal journal
+  (`RefreshOpenPersonalJournal`) and clearing stale `MissionDetailsUI`; a guest takes the journal only
+  from the host.
 - **House doors:** `HouseDoor` (106) carries the absolute target of island house doors.
 - **World pause:** Escape and F8 offer **Pause world** / **Resume world** in a loaded co-op session.
-  Escape retains its camera and cursor behavior. `Runtime/GameMenuPause.cs` hands the clock from
+  Escape retains its camera and cursor behavior. `Runtime/UI/GameMenuPause.cs` hands the clock from
   the stock menu to co-op on session start and back when the session ends. The Escape page follows
   the camera while the world runs. The host applies `PauseRequest` as a desired state and sends
   `PauseState` reliably, including the baseline for joining players. `JoinPause` owns the host
@@ -254,6 +270,12 @@ Domain notes:
   `slotsActive` on late scene init. Protocol 127 hardens `AtomicSaveFile` with OS/AV lock retries
   (`RetryIo`), `FlushFileBuffers`, `.prev` swap, backup rollback before `File.Replace`, off-thread
   save compression (`Task.Run`) before `Pause.Hold`, and paced chunk sending (`TickSend`).
+  `Runtime/Session/FastReconnectPolicy.cs` enables in-place P2P reconnects within `MaxOfflineSeconds = 300.0`
+  when the client still holds the live world copy (`resume:v1:` token in `HelloMsg.WorldId`,
+  `SaveSnapshotBeginMsg.RawBytes` `-1` resume / `-2` reject sentinels), skipping `JoinPause` and
+  save streaming. `Runtime/Session/LocalInstanceSlot.cs` acquires OS lock files across slots `0..63`
+  (`MaxSlots = 64`) so multiple local copies isolate `coop_identity.{N}.key`, `player-identity.{N}.txt`,
+  `coop_profile.{N}.dat`, and `.join`/`slot6.{N}.save`.
 - **Mods:** after `HelloAck` the host sends `ModManifest` (107) and starts the world transfer only on
   the client's `ModSyncResult` (108); member state `CheckingMods`. A client with the same mods answers
   by itself; otherwise the F8 **Mods** section offers Download / Join anyway / Cancel. Files are
@@ -290,7 +312,7 @@ Domain notes:
   `GRPart`, `VittlesButton`, `CoopHatch`, `MillButton`, `ClotheslineLine`, `PortLadder`) so their
   own adapters own their networking. Shipyard Expansion's per-sail data (`modData["SEboatSails.{sceneIndex}"]`)
   travels in `RefitBody.ModRig` and is applied through SE's `SailDataManager` by reflection
-  (`Sync/ShipyardExpansionRig.cs`). `NpcBoatPatches.PostUpdateKinematic` (last postfix) keeps a
+  (`Sync/Boats/ShipyardExpansionRig.cs`). `NpcBoatPatches.PostUpdateKinematic` (last postfix) keeps a
   driven body kinematic against Towable Boats' sleep postfix. `AnchorThrow` adds Anchor
   Improvements' throw to a client's anchor drop.
   Ship Shuffle 1.0.4 reads its saved berths from `GameState.modData` during the stock load.
@@ -322,7 +344,7 @@ Domain notes:
   `InteractionSync.CaptureBodyPush`; mission modifiers travel in `MissionEntry.ModModifiers`/`ModFlags`.
   The host watches `extraSetting` of every purchasable boat once a second and sends each change as
   `BoatPurchase` with `Owned` (both ways), since mods change ownership without `PurchaseBoat`.
-  Markets (`Sync/MarketSync.cs`, `Sync/EconomyOverhaulCompat.Markets.cs`): the host sends each
+  Markets (`Sync/Economy/MarketSync.cs`, `Sync/Compat/EconomyOverhaulCompat.Markets.cs`): the host sends each
   ready client what changed in every port's `IslandMarket.currentSupply`, EO's capacity bonus, its
   currency state and demand events (checked once a second, everything every 20 s); a client that
   got one skips EO's `Economy.Cycle`, `Demand.Midnight` and `Fx.AdvanceDay`. A client's trade
@@ -421,12 +443,12 @@ Domain notes:
   spent refilling food debt and the guest's shared-sleep catch-up. The reduction also applies
   with the FPS fix disabled.
 - **Steam transport:** a second way to carry the same LiteNetLib datagrams.
-  `Net/DatagramTunnel` forwards UDP between loopback sockets and an `IDatagramRelay` on its own
+  `Net/Transport/DatagramTunnel.cs` forwards UDP between loopback sockets and an `IDatagramRelay` on its own
   thread (a world load blocks `Update` longer than the disconnect timeout); `SteamRelay` is Steam
   P2P, unreliable, channel 4703. `CoopNet.StartSteamHost` is the normal LAN host plus the tunnel,
   so a Steam host can also accept LAN clients (only with `FriendsOnly` off); `StartSteamClient(steamId)` connects LiteNetLib to the
   loopback tunnel. Nothing in `Sync/`, `Protocol` or the handshake knows which transport is in use.
-  **All Steamworks types stay inside `SteamNative`/`SteamRelay` in `Net/SteamLink.cs`**; the
+  **All Steamworks types stay inside `SteamNative`/`SteamRelay` in `Net/Transport/SteamLink.cs`**; the
   `SteamLink` facade has none and guards every call, so a missing library or a stopped Steam client
   never affects LAN. Steam is started when the F8 menu is switched to Steam, or 3 s after launch
   when `Steam/UseSteam` is on or the game was started by Steam with a join request. Hosts advertise
@@ -449,11 +471,11 @@ Domain notes:
   *Personal* (default): wallets are personal (`PlayerGold.currency` on each machine; shops, shipyard and
   cargo run against the acting player's own wallet). A delivery reward is paid by the game into
   the host's wallet and `MissionSync.ForwardReward` divides it equally between the host and the
-  `Ready` clients (`Sync/WalletShare.cs`; the remainder stays with the host; reputation is not
-  divided). `Sync/WalletSync.cs` lets a player give money to another: `MoneyTransfer` (113, both
+  `Ready` clients (`Sync/Economy/WalletShare.cs`; the remainder stays with the host; reputation is not
+  divided). `Sync/Economy/WalletSync.cs` lets a player give money to another: `MoneyTransfer` (113, both
   directions) is debited by the giver, routed by the host and credited by the receiver; money with
   no receiver comes back with `Returned`. The only way to give is hand to
-  hand (`Runtime/MoneyHandUI.cs`): look at a player within
+  hand (`Runtime/UI/MoneyHandUI.cs`): look at a player within
   3 m and hold `UI.GiveKey` (H); the wheel sets the amount, the other player presses the key to
   take. That adds `MoneyOffer` (114: Offer / Withdraw / Take), which moves no money — on `Take`
   the giver calls the same `WalletSync.Give`. The held-out hand is `EmoteId.Offer` (not in the
@@ -464,7 +486,7 @@ Domain notes:
   does not have the island loaded keeps its copy. Buying is the alternative
   action on an unsold item (`ShipItem.OnAltActivate` -> `Shopkeeper.TryToSellItem`), so
   `ItemOperationPatches` must not open an operation capture for it.
-- **Belts of other players:** `Sync/PlayerBelt.cs`. A belt item is player-local (it leaves the
+- **Belts of other players:** `Sync/Players/PlayerBelt.cs`. A belt item is player-local (it leaves the
   shared set on `ClaimItemToBelt`) and the game's slots are a panel at the camera, so the others
   have nothing to show. Each machine sends its own player's five slots as `BeltState` (124:
   prefab index per slot, a bit per burning lamp) on change and every 5 s while not empty; the
@@ -473,7 +495,7 @@ Domain notes:
   with a light for a burning lamp. On the host, an item given a new id after coming back from
   the host's belt loses its author mark (`_authoredIdentity`), and a client waits for its own
   authored item only while it still holds that request (`ItemAuthoring.Awaits`).
-- **Forage spots (game 0.40):** `Sync/ForageSync.cs`. `WorldItemSpawner` spawns its item on every
+- **Forage spots (game 0.40):** `Sync/World/ForageSync.cs`. `WorldItemSpawner` spawns its item on every
   machine for itself (sold, no instance id, so `ItemSync` does not see it; the place is random
   per machine) and keeps the respawn time in `ItemSpawners.cooldowns`, which is in the save. The
   item gets an id only when taken in hand. A prefix/postfix of `WorldItemSpawner.Update` notices
@@ -490,26 +512,34 @@ Domain notes:
   Sailwind 0.41.1 registers finds during spawn. The host's item scan assigns an identity to
   unregistered finds from older or modded spawners. Guests receive the items and their long-range LOD through
   `ItemSync`'s normal spawn and late-join manifest.
-- **Teleport to boat:** `Sync/BoatTeleport.cs`, the F8 button. Local only, no message: it boards
+- **Teleport to boat:** `Sync/Boats/BoatTeleport.cs`, the F8 button. Local only, no message: it boards
   through `PlayerEmbarkerNew` (private `currentBoat`, `TeleportToWalkCol`, `PlayerEmbark`) and the
   pose goes out through `PlayerSync`.
 - **Avatar motion:** `Runtime/AvatarSnapshotSender.cs` captures the local observer after the
-  game's pose update in `LateUpdate` and sends on an unscaled timer. A remote avatar still renders
-  on its buffered timeline in `Update` after the boats and before the held objects. When extrapolation
+  game's pose update in `LateUpdate` and sends on an unscaled timer. `Sync/Players/PlayerSync.LocalAvatar.cs`
+  renders the local player's own 3rd-person avatar in `BoatCamera` or `FreeCam`/`PhotoMode` during both
+  solo and co-op play (keeping `NetId = 0` outside `_remotes`). Remote avatars still render
+  on their buffered timeline in `Update` after the boats and before the held objects. When extrapolation
   has run out, the avatar can blend a correction of up to 2.5 m, including after a long render frame.
   Nearby support changes carry the remaining correction into the new frame. Held poses use the
   carrier's correction for the current frame. `SupportHistory<T>` and `SupportPoseBuffer` preserve
   up to 128 out-of-order support-frame transitions (shore ↔ boat and boat A → B → A) without
   rewinding played frames or blocking relay to third observers; fishing-rod handoff restores the
   latest fish/line/body snapshot and timers before resuming native callbacks.
-- **Avatar arms:** `Sync/PlayerHands.cs`. The sender's `LocalHandProbe` reads
-  the held item and the held control from its own `GoPointer` and puts grip points into
-  `PlayerState` (`Hands` flags plus `HandR`/`HandL`, in the frame of the transmitted player pose).
-  The receiver's `AvatarArmIk` is a two-bone solver. An avatar has one `LateUpdate`
-  (`AvatarRigDriver`): model offset, then gait/look bones, then arm IK — keep that order.
-- **Crew sounds, poses, atmosphere & item catch:** `Sync/StepSignal.cs`, `Sync/PlayerSteps.cs`,
-  `Sync/PlayerActionAudio.cs`, `Sync/PlayerSit.cs`, `Sync/SitGeometry.cs`, `Sync/AvatarBodyEffects.cs`,
-  `Sync/ItemCatchSync.cs`. The sender packs ground type and water bits into `PlayerState.Hands`
+- **Avatar arms & calibrated skeleton:** `Sync/Players/PlayerHands.cs`, `Sync/Players/SyntyRigMap.cs`,
+  `Sync/Players/AvatarPoseMath.cs`, `Sync/Players/AvatarActionOverlays.cs`. `SyntyRigMap` calibrates
+  the native Synty NPC skeleton once via `BindLocalRot` to eliminate FBX axis skew; `AvatarPoseMath`
+  drives pure-C# 360-degree directional gait, crouch, sitting/leaning, swimming/diving, landing springs,
+  and sea-legs balance; `AvatarActionOverlays` layers procedural tool/action/instrument/mooring poses
+  (`PlayerSoundKind` events plus local `KindPlayInstrument = 250` and `KindMooringHaul = 251`). The
+  sender's `LocalHandProbe` reads the held item and held control from its own `GoPointer` and puts
+  grip points into `PlayerState` (`Hands` flags plus `HandR`/`HandL`, in the frame of the transmitted
+  player pose). The receiver's `AvatarArmIk` (`Sync/Players/PlayerHands.cs`) is a two-bone solver.
+  An avatar has one `LateUpdate` (`AvatarRigDriver` at order `100`): locomotion/overlays, visual root
+  offset/tilt, calibrated skeleton bones, eye-level held props, and arm/wrist IK — keep that order.
+- **Crew sounds, poses, atmosphere & item catch:** `Sync/Players/StepSignal.cs`, `Sync/Players/PlayerSteps.cs`,
+  `Sync/Players/PlayerActionAudio.cs`, `Sync/Players/PlayerSit.cs`, `Sync/Players/SitGeometry.cs`,
+  `Sync/Players/AvatarBodyEffects.cs`, `Sync/Items/ItemCatchSync.cs`. The sender packs ground type and water bits into `PlayerState.Hands`
   (no new fields) for local step cadence and splash detection (`SplashDetector`), while discrete 3D
   action sounds (eating, drinking, pouring, pipe, axe, knife, hammer, oakum, bilge pump, oars,
   fishing rod, broom, charts, rigging, mug heat, yawns/snoring/hunger, item catch, onsen coins)
@@ -520,11 +550,20 @@ Domain notes:
   navigator cursors (`ChartCursorMsg` `159`, `ChartLean`) drive remote avatar rigs and `AvatarBodyEffects`
   (pipe smoke/embers, wet drips, cold breath vapor, hot mug steam). `ItemCatchSync` opens a `0.28 s`
   empty-hand `PickUp` window (`Gameplay/CatchThrownItems`) to catch thrown `ShipItem`s mid-air and
-  cancel knockdown. Modular NPC sailor customization (`Avatar/NpcAppearance.cs`, `NpcSkinLibrary.cs`,
-  `AvatarOutfitStore.cs`, `NpcPreviewStudio.cs`) uses game-native Synty NPC skins exclusively
-  (`npc:auto` by default, migrating any legacy non-NPC selection), renders a live `Layer 30` 3D
-  Character Studio, restyles avatars in place, and differentiates colliding default/legacy NPC skins
-  by `NetId` (see `AVATAR_PIPELINE.md`).
+  cancel knockdown. `avatar.bundle` has been removed: modular NPC sailor customization (`Avatar/NpcAppearance.cs`,
+  `Avatar/NpcSkinLibrary.cs`, `Avatar/AvatarOutfitStore.cs`, `Avatar/NpcPreviewStudio.cs`,
+  `Avatar/AvatarSelectUI.cs`) uses game-native Synty NPC skins exclusively (`npc:auto` by default,
+  migrating legacy selections), renders a live `Layer 30` 3D Character Studio (`Customize` / `Outfits` /
+  `World NPCs`), restyles avatars in place, and differentiates colliding default/legacy NPC skins by `NetId`
+  (see `AVATAR_PIPELINE.md`).
+- **Structural 3D audio occlusion:** `Sync/World/WorldAudioOcclusion.cs` and `Sync/World/AudioOcclusionMath.cs`,
+  gated by `[Audio] SoundOcclusion` (default `true`, toggled in F8 and 3D `Co-op -> Settings -> Audio`).
+  Evaluates staggered `10 Hz` bidirectional `RaycastNonAlloc[128]` probes across `worldBoat`/`walkCol` and
+  shore colliders (including `DockPushCol` stone piers while ignoring railings/masts/items), resolves a
+  3-offset aperture cascade and `0.60 m` convex barrier clustering, drives a logarithmic `AudioLowPassFilter`
+  (`22 kHz -> 750 Hz`, automatically disabled in clear air) with a `0.45` gain floor (`0.85x` shout scale)
+  on remote steps, action/emote sounds, winches, and bilge pumps, and feeds `VoiceSync` ->
+  `VoiceSpeaker.OnAudioFilterRead` (`OnePoleLowPass`) with zero extra raycasts.
 - **4-channel packet routing (Protocol 127):** `PeerExt.ChannelFor` / `ChannelForSend` splits
   traffic across 4 LiteNetLib channels (`Interactive = 0`, `Market = 1`, `BulkState = 2`,
   `FileTransfer = 3`, `512 KB` socket buffers, Steam `MtuOverride = 1150`) to eliminate HoL
@@ -533,12 +572,12 @@ Domain notes:
 - **Lying in bed:** `PlayerState` flag `Lying` (same byte as `Hands`) plus `LieHead`/`LieDir`, the
   head point and the head-to-feet direction in the frame of `Pos` (boat or real space). The sender takes
   them from `GameState.inBed`; the receiver's `AvatarVisualOffsetDriver` lays the model on its back.
-- **Emotes:** hold `UI.EmoteKey` (G) for the wheel (`Runtime/EmoteWheelUI.cs`); `PlayerState`
+- **Emotes:** hold `UI.EmoteKey` (G) for the wheel (`Runtime/UI/EmoteWheelUI.cs`); `PlayerState`
   carries `Emote` plus `EmoteTick`, the host-clock start, and receivers compute the phase from it.
-  Gestures are procedural hand targets relative to the shoulder (`Sync/PlayerEmotes.cs`) played by
+  Gestures are procedural hand targets relative to the shoulder (`Sync/Players/PlayerEmotes.cs`) played by
   the same arm IK — there are no clips, so there are no dances. `Avatar/EmoteAudio.cs` plays
   `sounds/landho.wav` for "Land ho!". `EmoteId` values are wire values: append only.
-- **Deck dice:** `Sync/DiceSync.cs`. The
+- **Deck dice:** `Sync/Dice/DiceSync.cs`. The
   host owns every table: `DiceGame` is the pure rule model (RuntimeSmoke covers it), the host rolls
   with its own `System.Random`, and `DiceState` (119) is the full state of one table, sent on
   change to every `Ready` client, players or not. `DiceRequest` (118) carries the table's
@@ -549,12 +588,12 @@ Domain notes:
   a world. Tables are not saved: a table lives in the session and is removed when its owner leaves
   (`DiceSync.PlayerLeft`). A `Place` from a player who already owns a table moves it (the old one
   is removed at once) unless dice are being rolled at it; only the owner folds a table away, also
-  a paused one. `Runtime/DiceTableView.cs` builds the table from
+  a paused one. `Runtime/Dice/DiceTableView.cs` builds the table from
   primitives and plays the roll from the host clock (`DiceClock` stops with `timeScale` 0);
-  `Runtime/DiceTableInput.cs` is called from the `GoPointer.LateUpdate` prefix and returns
+  `Runtime/Dice/DiceTableInput.cs` is called from the `GoPointer.LateUpdate` prefix and returns
   "consumed" to skip the game's handler. There is no F8 panel: `DiceTableInput.Choose` maps the cup,
   the dice and the score board to actions for the pick-up and use buttons, and the gesture wheel
-  sector `EmoteId.DiceTable` (local, never sent) starts placement. `Runtime/DiceCloseUp.cs` is the
+  sector `EmoteId.DiceTable` (local, never sent) starts placement. `Runtime/Dice/DiceCloseUp.cs` is the
   close view (local, nothing sent): it moves the main camera above the table only between
   `Camera.onPreCull` and `onPostRender`, frees the cursor like the gesture wheel does, and
   `DiceTableInput.HandleCloseUp` maps the left and right mouse buttons to the same choices. It
@@ -573,15 +612,15 @@ Domain notes:
   no wild ones, ascending quantity/face bids, challenge loses one die, last survivor wins.
   Full hands exist only in the host's game model. Every outbound dice state uses
   `DiceSync.SendState`, including baseline and request replies: only the recipient's hand is
-  sent before a challenge, all hands afterwards. `DiceTableInput.Liar.cs` owns bid/peek controls;
-  `DiceTableView.Liar.cs` owns the cup row and hand/reveal meshes. The journal writes schema 4
+  sent before a challenge, all hands afterwards. `Runtime/Dice/DiceTableInput.Liar.cs` owns bid/peek controls;
+  `Runtime/Dice/DiceTableView.Liar.cs` owns the cup row and hand/reveal meshes. The journal writes schema 4
   (game mode) and reads schemas 3 and 4. This new mode has not been verified in game.
-  Visual maintenance: Runtime/DiceVisuals.cs owns the 8 × 128 px face atlas and procedural
-  meshes, DiceBoard.cs the score board, and DiceGameMaterials.cs the game-material source.
+  Visual maintenance: `Runtime/Dice/DiceVisuals.cs` owns the 8 × 128 px face atlas and procedural
+  meshes, `Runtime/Dice/DiceBoard.cs` the score board, and `Runtime/Dice/DiceGameMaterials.cs` the game-material source.
   Keep atlas indexing consistent with its 1024 × 128 layout. Roll/cup animation, writing/coin
   sounds, placement feedback and the close-up HUD are local presentation; changing them alone
   does not require wire changes. Close-up input has separate normal/Liar paths; verify both.
-- **Knocked over by an item:** `Sync/PlayerKnockdown.cs`. The hit player's own machine decides,
+- **Knocked over by an item:** `Sync/Players/PlayerKnockdown.cs`. The hit player's own machine decides,
   from the poses of free items it already has (`ItemSync.CollectLoose`), measuring each item's
   velocity in its parent's frame; no message. The fallen player is a capsule `Rigidbody` next to
   the `CharacterController`, in its parent (the walk copy on a boat); control is off, the
@@ -589,8 +628,8 @@ Domain notes:
   `onPostRender`. On the fall the GoPointer prefix (`InputScopePatches`) drops the held item and
   releases the held button once, then skips the pointer while the player lies. Space gets up. Others see the `Lying` flag (`PlayerSync.LocalLying`).
   Config `Gameplay/KnockdownByItems`.
-- **Co-op in the game's menu:** `Runtime/GameMenuUI.cs`, `Runtime/GameCoopSettingsUI.cs`,
-  `Runtime/CoopKeybinds.cs`, `Runtime/CoopKeybindLogic.cs`. The game's menus are 3D
+- **Co-op in the game's menu:** `Runtime/UI/GameMenuUI.cs`, `Runtime/UI/GameCoopSettingsUI.cs`,
+  `Runtime/UI/CoopKeybinds.cs`, `Runtime/UI/CoopKeybindLogic.cs`. The game's menus are 3D
   `StartMenuButton`s (a `GoPointerButton`) with `TextMesh` labels, clicked through
   `MouseButtonPointer` (`OnActivate()`). Copies of them, with the script swapped for
   `CoopMenuButton`, build a **Co-op** button under Settings on the title screen, a native 3D pause
@@ -624,20 +663,20 @@ Domain notes:
   regardless of `SteamMode`), probing 4 candidate LAN ports (`SearchPort`, `Cfg.Port`, `7777`, `LastJoinPort`)
   plus unicast probing bookmarked/recent remote IP or DNS servers (`LanSearch.WatchEndpoint` with
   off-thread DNS resolution).
-- **Player needs in Debug:** F8 → Settings → Debug opens `Runtime/DebugPanel.cs` when
+- **Player needs in Debug:** F8 → Settings → Debug opens `Runtime/Diagnostics/DebugPanel.cs` when
   `[Debug] EnableDebugPanel` is enabled. In a loaded world, the Food, Sleep and Water sliders
   show the current bars and set the selected bar to 0–100 for the local player.
 - **Wrong game version:** `CoopBehaviour` names game classes in its fields, so on a game that
   lacks one Unity does not create it and reports that only in `Player.log`. `Plugin.Awake` adds
-  it through `Runtime/StartupNotice.cs`, which then shows an on-screen notice and logs the reason
+  it through `Runtime/UI/StartupNotice.cs`, which then shows an on-screen notice and logs the reason
   past the logging switch. `StartupNotice` must not name a game class;
-  `StartupText` covers Sailwind `0.41.1` through `1.0.1` (`MinSupportedGame` / `SupportedGame`).
+  `Runtime/UI/StartupText.cs` covers Sailwind `0.41.1` through `1.0.1` (`MinSupportedGame` / `SupportedGame`).
 - **Proximity voice chat:** Protocol 128 adds spatial proximity voice chat over `CoopNet`
-  (`LAN`, VPN, and `Steam` P2P) using native win-x64 `/MT` `libs/native/sailwind_opus.dll`
-  (`libopus v1.5.2`) and `libs/native/sailwind_rnnoise.dll` (`rnnoise v0.2`, SSE2 dispatch), built
+  (`LAN`, VPN, and `Steam` P2P) and `WorldServer` (`RelayRouter.RelayVoice`) using native win-x64 `/MT`
+  `libs/native/sailwind_opus.dll` (`libopus v1.5.2`) and `libs/native/sailwind_rnnoise.dll` (`rnnoise v0.2`, SSE2 dispatch), built
   from upstream sources via `Tools/build-voice-natives.ps1` and staged under `native\` beside
   the plugin with BSD-3-Clause notices (`Opus-LICENSE.txt`, `RNNoise-LICENSE.txt`).
-  `Sync/VoiceSync.cs` captures `UnityEngine.Microphone` non-blockingly (`GetPosition` +
+  `Sync/Players/VoiceSync.cs` captures `UnityEngine.Microphone` non-blockingly (`GetPosition` +
   preallocated chunk `GetData`, `>250 ms` hitch skip) and pushes audio into a dedicated background
   thread (`Voice/VoiceWorker.cs`, `CoopVoiceWorker`, `0 UnityEngine` calls, `0` steady-state heap
   allocations). The worker resamples to `48 000 Hz` mono, runs `80 Hz` HPF, `RNNoise` denoising/VAD
@@ -646,19 +685,20 @@ Domain notes:
   FEC). `MsgType.VoiceData` (`160`) stays strictly `DeliveryMethod.Unreliable` on
   `InteractiveChannel` (`PeerExt.ChannelForSend` never upgrades it and drops frames larger than
   peer MTU), uses a pooled `VoiceDataMsg` scratch (`240 B` max), and is dispatched before
-  `Shipyard.Defer`. On the host, `VoiceSync.OnRemoteVoice` authenticates `SpeakerNetId` via
-  `PlayerNetIdForPeer` and relays through `CoopNet.RelayVoiceToNearbyPeers` without decoding,
+  `Shipyard.Defer`. On the host (and `WorldServer` `RelayRouter.RelayVoice`), the server stamps
+  authoritative `SpeakerNetId` via `PlayerNetIdForPeer` / session net id and relays without decoding,
   filtering out Ready peers beyond `70 m` normal / `135 m` shout cutoff (`EndOfBurst` markers
-  relay within `cutoff + 15 m`). Per-peer jitter buffers (`Voice/VoiceJitterBuffer.cs`) reorder
+  relay within `cutoff + 15 m` in P2P). Per-peer jitter buffers (`Voice/VoiceJitterBuffer.cs`) reorder
   `ushort` sequences, apply `N+1` Inband FEC on single-packet loss and up to `4` PLC frames, and
   feed `Voice/VoiceSpeaker.cs` (`1.0f` carrier `AudioClip` multiplied inside `OnAudioFilterRead`
   after Unity's 3D curve attenuation/panning, `dopplerLevel = 0`, `Normal 2.2..55 m` /
   `Shout 5..120 m` + `220 Hz` HPF, `550 Hz` underwater LPF via `Crest.SampleHeightHelper` gated off
-  when embarked inside an upright hull). Privacy-safe per-member keys (`SessionRosterMsg.Member.VoiceKey` from `VoiceKeyUtil.Derive`) persist per-crewmate mutes
+  when embarked inside an upright hull, plus structural `WorldAudioOcclusion` LPF/gain inside
+  `OnAudioFilterRead`). Privacy-safe per-member keys (`SessionRosterMsg.Member.VoiceKey` from `VoiceKeyUtil.Derive`) persist per-crewmate mutes
   and `0–200%` volumes atomically in `BepInEx/config/SailwindCoop/voice_peers.txt`
   (`Voice/VoicePrefsStore.cs`). Config keys live under `[Voice]` (`VoiceEnabled`,
   `CrewVoiceVolume`, `VoiceOpenMic`, `VoiceNoiseSuppression`, `VoiceInputDevice`, `VoiceMicGain`,
-  `VoiceVadThreshold`, `PushToTalkKey`, `VoiceShoutKey`, `VoiceVisualMode`), surfaced in 3D `GameCoopSettingsUI`
+  `VoiceVadThreshold`, `PushToTalkKey`, `VoiceShoutKey`, `VoiceVisualMode`) plus `[Audio] SoundOcclusion`, surfaced in 3D `GameCoopSettingsUI`
   (`Audio` + `Controls`) and `F8` (`VOICE CHAT` with `Avatar waves` `Always`/`Shout only`/`Off` and `Test Mic` loopback, plus per-peer `CREW`
   controls); Opus load failures degrade only `PatchHealth` `"VoiceChat"`. Speaking receivers also drive
   local zero-wire avatar feedback (`Voice/VoiceAvatarVisuals.cs`, `AvatarBodyEffects`, `PlayerSync`):
@@ -672,7 +712,7 @@ Domain notes:
   use a plain `try/catch` that reports through a never-throwing `Report` or `PatchGuard.Fail`.
 - **Scene searches:** avoid repeated full-scene searches in hot paths. Historical tests measured
   roughly 1.2 ms per search in their scene; that is not a universal cost. Ship items (lights
-  included) come from `Sync/ShipItemRegistry.cs` (a `ShipItem.Awake`
+  included) come from `Sync/Items/ShipItemRegistry.cs` (a `ShipItem.Awake`
   postfix; `Snapshot`/`Active` return exactly the items on active objects, and fall back to the
   search when the hook is missing; its check against that search, `Verify`, is compiled only in
   Debug). Temporary checks and measurements go under `#if DEBUG`, never into Release. `BoatLocator` caches the hulls of each registry boat and
@@ -680,12 +720,14 @@ Domain notes:
   change. Wind orbs bind from the `WindTotemOrb.Update` prefix, running a full orb scan only on
   world join, additive scene load, pending waiting orbs, or when the hook is absent.
 
-`SailwindCoop` runs both classic single-bubble P2P co-op and multi-ship **WorldServer + Bubble Authority** on the same codebase (`Protocol.Version = 134`, reserving `MsgType 173..199` for future expansion, assigning `200..222` to WorldServer/bubble messages, `223..228` to `SailwindCoop.ModApi`, and keeping `250` unassigned).
+## WorldServer, dedicated mode, and Bubble Authority
 
-- **Authoritative kernel & world lifecycle (`WorldServer/Core/WorldServerHost.cs`, `WorldModels.cs`, `WorldDatabase.cs`, `WorldServer/Storage/VanillaSaveImporter.cs`):**
-  Pure `.NET` world authority (`NetId = 1`, zero `UnityEngine`/`Assembly-CSharp`/`Crest` references) shared by standalone `.NET 10` `SailwindCoop.Server` (`Server/Program.cs`) and in-process `EmbeddedWorldServer` (`WorldServer/Core/EmbeddedWorldServer.cs`). Following Minecraft's update-safe server folder layout, release archives (`Tools/pack-server.ps1`) omit `server.config.json`; on first launch without flags (e.g. double-clicking `start-server.bat` / `SailwindCoop.Server.exe` on Windows or `./start-server.sh` / `./SailwindCoop.Server` on a VPS), `Program.cs` generates a compact server config `server.config.json` right next to the executable (`AppContext.BaseDirectory`), creates `logs/server.log` (rotating the prior run to `logs/server.prev.log`), writes periodic live telemetry snapshots to `--status-file` (default `logs/server.status.json`), auto-generates a unique `WorldId`, and resolves `WorldDirectory` (default `world`) relative to the config file; explicit `--world <dir>` without `--config` stays self-contained inside `<world>/server.config.json`. On first boot without an existing `current.manifest` / `previous.manifest`, `WorldServerHost` checks for any vanilla Sailwind `*.save` file in `WorldDirectory`, next to `server.config.json` (`SecondarySaveSearchDir`), or configured via `ImportSave` / `--import-save <file>` using `VanillaSaveImporter` (a pure-.NET, bounded MS-NRBF stream parser that extracts owned boats `customization != null && extraSetting`, deck/shore items excluding personal belt slots, day/time, currency rates, and `sceneIndex = 0` spawn pose without `BinaryFormatter.Deserialize`); if none is present, `WorldDatabase.CreateStarterWorld` generates a ready-to-play regional starter world (`StartRegion`: `"alankh"`/`0` Gold Rock City Dhow `10`, `"emerald"`/`1` Dragon Cliffs Kakham `80`, or `"aestrin"`/`2` Fort Aestrin Cog `40` at `Day 1, 10:00`, persisted in `world_spawn` sidecar). Persists vessels, items, players, crews, ports, contracts, and mod sidecars via `WalJournal` (`0x53574F50` magic, `CRC32`, `Flush(true)`, automatic truncated-tail recovery, and `PruneCoveredSegments`), `ReceiptCache` (idempotent `OperationReceipt` lookup), and `CheckpointWriter` (generational `world-state.bin` snapshots with `current.manifest` / `previous.manifest` fallback, `CheckpointKeepGenerations` / `PruneOldGenerations` 24/7 disk pruning, and `world.lock`).
-- **Authentication & configuration (`WorldServer/Auth/IdentityStore.cs`, `WorldServer/Core/ServerConfig.cs`):**
-  Passwordless secp256k1 BIP-340 Schnorr challenge-response (`coop_identity.key`, `PlayerId = Hash128(IdentityPubKey)`), optional `Passcode` (with inline passcode prompt on both the native 3D `GameMenuUI` scroll and F8), `WhitelistIds`, `BlacklistIds`, `AdminIds`, and remote/console operator commands (`help`, `players`/`list`, `status`, `status --json`, `panel-snapshot`, `save`, `pause`, `kick <netId|name>`, `ban`/`unban`, `bans`, `op`/`deop`/`ops`, `whitelist`, `drain`, `stop`, plus live `LogSink` join/leave/reject telemetry persisted to `logs/server.log` and config mutations persisted back to `ConfigFilePath`). `ServerConfig` (`SimpleJson` tolerant of UTF-8 BOM, comments, trailing commas, and string/int `StartRegion`) serializes essential settings cleanly (including `CheckpointKeepGenerations = 10` when non-default) while keeping optional/advanced tuning fields lossless when customized, and accepts CLI overrides (`--config`, `--world`, `--import-save`, `--region`, `--name`, `--passcode`, `--port`, `--bind`, `--max-clients`, `--inspect-save`, `--inspect-save-json`, `--status-file`, `--smoke-boot`, `--no-pause`, `--help`), integrating with the separate `.NET 10` web panel (`../sailwind-server-panel`).
+`SailwindCoop` runs both classic single-bubble P2P co-op and multi-ship **WorldServer + Bubble Authority** on the same codebase (`Protocol.Version = 134`, reserving `MsgType 173..199` for future expansion, assigning `200..222` and `254..255` to WorldServer/bubble messages, `223..228` to `SailwindCoop.ModApi`, and keeping `229..253` unassigned with `250` asserted unknown in `ProtocolSmoke`).
+
+- **Authoritative kernel & world lifecycle (`WorldServer/Core/WorldServerHost.cs`, `WorldModels.cs`, `WorldDatabase.cs`, `WorldServer/Storage/VanillaSaveImporter.cs`, `Server/Dockerfile`):**
+  Pure `.NET` world authority (`NetId = 1`, zero `UnityEngine`/`Assembly-CSharp`/`Crest` references) shared by standalone `.NET 10` `SailwindCoop.Server` (`Server/Program.cs`, packaged with a multi-stage `.NET 10` SDK/runtime `Server/Dockerfile`) and in-process `EmbeddedWorldServer` (`WorldServer/Core/EmbeddedWorldServer.cs`). Following Minecraft's update-safe server folder layout, release archives (`Tools/pack-server.ps1`) omit `server.config.json`; on first launch without flags (e.g. double-clicking `start-server.bat` / `SailwindCoop.Server.exe` on Windows or `./start-server.sh` / `./SailwindCoop.Server` on a VPS), `Program.cs` generates a compact server config `server.config.json` right next to the executable (`AppContext.BaseDirectory`), creates `logs/server.log` (rotating the prior run to `logs/server.prev.log`), writes periodic live telemetry snapshots to `--status-file` (default `logs/server.status.json`), auto-generates a unique `WorldId`, and resolves `WorldDirectory` (default `world`) relative to the config file; explicit `--world <dir>` without `--config` stays self-contained inside `<world>/server.config.json`. On first boot without an existing `current.manifest` / `previous.manifest`, `WorldServerHost` checks for any vanilla Sailwind `*.save` file in `WorldDirectory`, next to `server.config.json` (`SecondarySaveSearchDir`), or configured via `ImportSave` / `--import-save <file>` using `VanillaSaveImporter` (a pure-.NET, bounded MS-NRBF stream parser that extracts owned boats `customization != null && extraSetting`, deck/shore items excluding personal belt slots, day/time, currency rates, and `sceneIndex = 0` spawn pose without `BinaryFormatter.Deserialize`); if none is present, `WorldDatabase.CreateStarterWorld` generates a ready-to-play regional starter world (`StartRegion`: `"alankh"`/`0` Gold Rock City Dhow `10`, `"emerald"`/`1` Dragon Cliffs Kakham `80`, or `"aestrin"`/`2` Fort Aestrin Cog `40` at `Day 1, 10:00`, persisted in `world_spawn` sidecar). Persists vessels, items, players, crews, ports, contracts, and mod sidecars via `WalJournal` (`0x53574F50` magic, `CRC32`, `Flush(true)`, automatic truncated-tail recovery, and `PruneCoveredSegments`), `ReceiptCache` (idempotent `OperationReceipt` lookup), and `CheckpointWriter` (generational `world-state.bin` snapshots with `current.manifest` / `previous.manifest` fallback, `CheckpointKeepGenerations` / `PruneOldGenerations` 24/7 disk pruning, and `world.lock` opened via `FileShare.Read` in `AcquireWorldLock` so external tools/panels can read `pid=...` while exclusive write locking holds).
+- **Authentication, console commands & configuration (`WorldServer/Auth/IdentityStore.cs`, `WorldServer/Core/ServerConfig.cs`):**
+  Passwordless secp256k1 BIP-340 Schnorr challenge-response (`coop_identity.key`, `PlayerId = Hash128(IdentityPubKey)`), optional `Passcode` (with inline passcode prompt on both the native 3D `GameMenuUI` scroll and F8), `WhitelistIds` (with `IdentityStore.IsExplicitlyWhitelisted` returning `true` only on explicit `_whitelist` entries rather than open empty lists, backing `knownPlayers[*].isWhitelisted` telemetry), `BlacklistIds`, `AdminIds`, and remote/console operator commands (`help`, `players`/`list`, `status`, `status --json`, `panel-snapshot`, `save`, `pause`, `kick <netId|name>`, `ban`/`unban`, `bans`, `op`/`deop`/`ops`, `whitelist [list|add|remove]`, `modapi`, `plugins`, `drain [on|off]`, `stop`, with unified non-standard/corrupt entry cleanup in `whitelist remove`/`deop`/`unban`, separate `_draining` vs `_shutdownSaved` state so `drain [on|off]` refuses new joins and exits `RunInteractiveLoop` cleanly at `0` peers while `Dispose()` still writes a final checkpoint, live `LogSink` join/leave/reject telemetry persisted to `logs/server.log`, and config mutations persisted back to `ConfigFilePath`). `ServerConfig` (`SimpleJson` tolerant of UTF-8 BOM, comments, trailing commas, and string/int `StartRegion`) serializes essential settings cleanly (including `CheckpointKeepGenerations = 10` plus `EnableServerPlugins`, `ServerPluginsDirectory`, `ModApiMaxBytesPerMod`, and `ModApiMaxTotalBytes` when customized) while keeping optional/advanced tuning fields lossless, and accepts CLI overrides (`--config`, `--world`, `--import-save`, `--region`, `--name`, `--passcode`, `--port`, `--bind`, `--max-clients`, `--inspect-save`, `--inspect-save-json`, `--status-file`, `--smoke-boot`, `--no-pause`, `--help`), integrating with the separate `.NET 10` web panel (`../sailwind-server-panel`).
 - **Spatial clustering, handover & routing (`WorldServer/Bubbles/*`, `WorldServer/Routing/RelayRouter.cs`):**
   `BubbleClusterer` ticks at 4 Hz over a `2000 m` `SpatialGrid` with hysteresis rings (`6500/7500 m` horizon `FarBoatState`, `2400/2800 m` `BubblePrewarm`, `900..1100 m` closing-aware merge, `1350 m` + 10 s split hold), hard dependency edges (`TowOrMooring`, aboard/handover), and `Parked` state for unoccupied ships. `LeaderElection` applies a `+50` sticky bonus; `HandoverCoordinator` drives `VesselHandoverFreeze -> VesselHandoverSnapshot -> VesselHandoverCommit` and `1500 ms` `Leader Failover` from the latest `BubbleCheckpoint` (`1.5 s`). `RelayRouter` forwards `ToBubbleLeader` requests wrapped in `RelayStampedEnvelope` (`222`, stamping `TrueSenderNetId` and `BubbleEpoch` to prevent spoofing), relays `BubbleLeader` state streams within `BubbleId`, relays `FarBoatState` (`213`) to horizon bubbles, and filters `VoiceData` (`160`) by `70/135 m` range.
 - **Server mod compatibility & Mod Network API (`ServerModCompatCoordinator`, `ModApi/*`, `WorldServer/Mods/*`):**
@@ -698,16 +740,16 @@ Domain notes:
   - *Controls, winches, helm & deck:* `ControlsSync` raises held inputs (`ControlHz = 20f`) with unreliable held frames + reliable release, interpolates `RotSnapshot.Lengths` on the same `(renderTick, alpha)` as hinge joints, exposes actual `rc.currentLength` aligned with `Rotations` at `state.Tick`, defers requester acknowledgements during remote rope slew, keeps `_remoteWheelLeaseUntil` alive via steady-hold heartbeats without clobbering `ControlTrack.Gate`, ignores steering while `Locked(wheel)`, sets child `Sail` `Rigidbody`s kinematic on client boats, and preserves neutral wheel rest rotation via `InputScopePatches.EnsureWheelRestRotation` (`PreLocalRotation * AngleAxis(-preInput, Vector3.right)` + rudder offset wrap via `Mathf.DeltaAngle`). `BoatDamageSync.SyncClientWaterVisuals` slews bilge water level smoothly with `_localPumpHoldUntil` and aligns `BoatDamageWater` rotation to the world horizon; `BilgePumpSync` separates `HostMotion` (`PumpVisualMotion`) on simulators from local grab clears; `AnchorSync`, `MooringCarrySync`, and `MooringSync`/`MooringDockRequests` flush zero-velocity rest stops reliably, restore carry slaving on moored ropes, disambiguate cleats/docks for handover (`ApplyHandoverMoorings`), and reset cross-leader gates/revision caches in `ResetClientResync()` / `InvalidateHull()`.
   - *Buffers & NPC/Horizon:* `SupportPoseBuffer` resolves equal-tick cross-support collisions across `_history` and inserts idle rest anchors; `PlayerPlaybackClock` caps idle-tail latency inflation; `PlayerPoseSample.IsStationaryKeepalive` inspects hand/lie poses; `NpcBoatSync` separates near/active ships, keeps child sails kinematic, scales capture velocity by `Time.timeScale`, and restores body velocity on handover; `FarBoatRenderer` snaps on first spawn and slews sails smoothly.
   - *Dice, items, oars, charts & avatars:* `ServerDiceEngine` populates `Running`/`AnchorTick`/`PresentationAtMs`/`Rerolled`, defers `RollDurationMs` resolution to `AdvanceTables`, transitions `Remove` through `Folding -> Removed`, and assigns globally monotonic revisions (`_maxRevision`); `DiceTableView` evaluates fractional `NetClock.ServerTimeMs` and suppresses post-reveal cup shake/peek (`closingFromReveal`). `ItemOar`/`AvatarBodyEffects` sustain full 1.0 s remote oar strokes + water loops; remote `ShipItemBroom` renders via `DirtPatches.PreHold` (`AnimateRemoteBroomVisual`) without triggering local `PaintObject` cleaning; `ItemInstruments` animates compass sundials, rod spinner, spyglass elevation, `ChronometerLatitude`, and `ShipItemTotem` charging without wire schema edits; `ChartSync` skips measuring ruler previews (`color == 0`) and indexes cursor samples from `Players.TryGetAvatarPlaybackTick`; `ItemSync` runs non-blocking `PendingDrop` ground checks (`_pendingDropHits = 16`) + `DropBlendOffset` handovers; `AvatarBodyEffects` tracks `_eyeNetId` so both `0u` 3rd-person and remote props restore cleanly; `AvatarActionOverlays` adds pure-C# `KindPlayInstrument` (`250`) and `KindMooringHaul` (`251`); `CrewMusic` guards `Actor == 0` on all receivers.
-  - *Crest prewarm & mod compat:* `WorldServerHost.EmitPrewarmNotifications` isolates parked vessels (`TargetLeaderNetId = 0u`, `CurrentTime = -1f`) from remote-bubble `EnvState`/`WavePhases` prewarms (`vr.AssignedBubbleId`), computes `LeaderOriginSteps` with matching FloatingOrigin sign, and re-emits on leader promotions/failovers; `CrestPhaseSlewer` & `CrestWaterSync` enforce monotonic forward-only ocean time across bubble merges/switches; `ServerModCompatCoordinator` + compat adapters align `FurstMate` (`ReqBuyDog`/`Status` offset `25`, tags `15`/`18`/`6`, `GuestWorld` demotion), `SeaLife` (bubble-merge migration + disconnect despawn + leader receive block), `CustomPaintings` (Embedded host seeding + `WaitingCatchUp` deferral), `RandomEncounters` (`ClearAll` + `RestoreClientOverrides`), `VirtualCrew`, `NandCommand`, `Leopard`, `BetterStorm`, `Clothesline`, `BetterStoves`, and `BetterPorts`.
+  - *Crest prewarm & mod compat:* `WorldServerHost.EmitPrewarmNotifications` isolates parked vessels (`TargetLeaderNetId = 0u`, `CurrentTime = -1f`) from remote-bubble `EnvState`/`WavePhases` prewarms (`vr.AssignedBubbleId`), computes `LeaderOriginSteps` with matching FloatingOrigin sign, tracks `PeerPrewarmState.WaveHasCycle` / `WavePhaseCount` so late `EnvStateMsg`/`WavePhasesMsg` re-emit `BubblePrewarmMsg` without letting non-active bubbles overwrite `WaveSourceBubbleId`, and re-emits on leader promotions/failovers; `CrestPhaseSlewer` & `CrestWaterSync` enforce monotonic forward-only ocean time across bubble merges/switches; `ServerModCompatCoordinator` + compat adapters align `FurstMate` (`ReqBuyDog`/`Status` offset `25`, tags `15`/`18`/`6`, `GuestWorld` demotion), `SeaLife` (bubble-merge migration + disconnect despawn + leader receive block), `CustomPaintings` (Embedded host seeding + `WaitingCatchUp` deferral), `RandomEncounters` (`ClearAll` + `RestoreClientOverrides`), `VirtualCrew`, `NandCommand`, `Leopard`, `BetterStorm`, `Clothesline`, `BetterStoves`, and `BetterPorts`.
 - **Dedicated client & bubble runtime (`Runtime/Session/DedicatedClientSession.cs`, `Sync/Bubbles/BubbleClientController.cs`, `VesselHandoverClient.cs`, `FarBoatRenderer.cs`, `CrestPhaseSlewer.cs`, `Sync/Save/ClientBootstrapSynthesizer.cs`, `WorldPackExporter.cs`, `TradeWorldIdentity.cs`):**
   `DedicatedClientSession` manages the `Idle -> Connecting -> Handshaking -> FetchingTemplate -> LoadingBootstrap -> WaitingCatchUp -> Playing` lifecycle: 2-phase Schnorr `HelloExt`, SHA-256 `template.save` cache check (`ResumeChunkIndex = -1` bypass on cache hit), `ClientBootstrapSynthesizer` overlay into `slot6.save` (with deterministic `TradeWorldIdentity.Derive`), `CatchUpBarrier`/`SpawnGrant`/`CatchUpAck`, and `SteamLink.PublishDedicatedServer` (`+sailwind_coop_join srv:<host>:<port>` via `SteamJoinLink.FormatServer`). `BubbleClientController` applies `BubbleAssign`, dispatches `RelayStampedEnvelope`, emits 2 Hz `FarBoatState` and 1.5 s `BubbleCheckpoint`, and resets resync/carry states on leader transitions. `VesselHandoverClient` waits on `BoatLocalItems.SafeToEnableBoatPhysics()` before engaging dynamic leadership; `FarBoatRenderer` drives horizon hulls (`2400..7500 m`); `CrestPhaseSlewer` aligns Gerstner phases across differing `FloatingOriginManager` offsets at `0.35 rad/s`.
 - **Embedded Bubble Host & unified menu controls (`EmbeddedHostController`, `Runtime/UI/GameMenuUI.cs`, `Runtime/UI/CoopMenuUI*.cs`, `Runtime/Session/JoinPreferences.cs`, `Sync/Save/SaveSync.cs`):**
   `EmbeddedHostController` drives an in-process `EmbeddedWorldServer` directly from the host player's active single-player save (`slot0..5.save`) for multi-archipelago sailing without the 1 km cap: when started mid-game (`StartEmbeddedBubbleHostSession` -> `SaveAndStartEmbeddedBubbleHost`, outside bed/shipyard), it triggers a quick vanilla `SaveGame()`, exports the slot via `WorldPackExporter` into `BepInEx/config/SailwindCoop/embedded-worlds/slot-<N>/` (`template.save` + `WorldDatabase` + owner `AdminIds`), connects the local owner over loopback with `SkipDiskStageForLocalHost = true` / `_bubbleStayInOwnWorld = true` so the owner stays in the live scene without reloading (`LoadDedicatedBootstrapWorld`), keeps vanilla `SaveGame()` active for the owner's local bubble (`IsInOwnHostedBubbleWorld` in `SavePatches.GuestConnected()`) while `Sync World to Save` merges all distant bubbles from `WorldDatabase` back into `slot<N>.save`, and accepts 1-click joins over both Steam Relay (`SteamLink.OpenHost` + `DatagramTunnel` + `SteamLink.PublishDedicatedServer("steam:" + steamId, port, ...)` advertising `srv:[steam:<SteamID>]:<port>`) and LAN (`LanBeacon`) without pausing active players (`JoinPause`). The native 3D `GameMenuUI` `Co-op` page unifies live LAN/remote bookmarked servers (`[Server] <WorldName> 2/16`), Steam friends (P2P and Dedicated/Embedded Rich Presence), and offline bookmarks on one screen without requiring F8 or `Steam/LAN` mode toggling. `JoinPreferences.TryParseUniversal` accepts IP, domain, `IP:port`, 17-digit SteamID64, `steam:<id>[:port]`, `srv:<host>[:port]`, or pasted `+sailwind_coop_join` links in one field; `LiteNetLibWorldTransport` returns `Protocol.DedicatedRedirectMarker` (`SW_REDIRECT_DEDICATED`) if contacted with a P2P key so `CoopBehaviour.TickJoinFlow` transparently redirects to `DedicatedClientSession`. On unseeded servers (`SW_NEUTRAL_TEMPLATE_V1`), `ClientBootstrapSynthesizer` captures a live baseline `SaveContainer` from the title-screen scene (`EnsureLoadSafeFields`), sets `extraSetting = true` on server-owned vessels, and places `sceneIndex = 0` at the server's spawn pose.
 - **Verification & Cycles 1–3 hardening:**
   Three adversarial review-and-fix cycles tightened security, persistence, save bootstrap fidelity, and join/reconnect flows: `BindAddress` strictly isolates IPv4/IPv6 sockets (`IPv6Enabled = false` on concrete IPv4, `IPAddress.Loopback` pairing on concrete IPv6); `SaveConfigSafe` patches only persisted admin/list/world-id fields onto existing `server.config.json` without clobbering ephemeral CLI flags (`--port`, `--passcode`, `--name`, `--bind`, `--max-clients`, `--region`); `op`/`deop`/`ImportOwner` require `AdminIds` operator identity (never `AdminToken` alone); corrupt manifests, orphaned WAL journals, and invalid explicit `ImportSave` paths fail closed instead of silently recreating a starter world; `VanillaSaveImporter` handles NRBF `ObjectNullMultiple` reference compression and boat `PartLayout`/`HullColors`; `WorldDatabase.TryResolveItemRelevance` preserves house-local (`parent:`) and global `CargoCarrier` (`inv:`) items beyond 3000 m while `fullWorldExport` restores held items via `LastConfirmed*` poses; `ClientBootstrapSynthesizer` unifies `CoopSettingsLogic.DedicatedCoopSaveSlot` (`6`), propagates nested crate `parentObj`, strips stale template anchors/moorings, and seeds `SaveBoatCustomizationData` so default sails remain intact; `CoopBehaviour`/`LanSearch`/`SteamJoinLink`/`GameMenuUI`/`CoopMenuUI` add IPv6/multi-DNS/quote-safe parsing, unified LAN/Steam/Dedicated `Join`, multi-attempt dedicated `AutoReconnect`, and safe mid-load disconnect teardown.
-  `Tools/WorldServerSmoke/WorldServerSmoke.csproj` (`.NET 10`) tests zero-Unity assembly hygiene, secp256k1 identity/banlist, WAL crash-tail recovery, checkpoint fallback, 900/1350 m clustering, 1500 ms handover failover, 50-thread economy contention, live UDP 3-client isolation, template cache bypass, security gates, gameplay parity, FarBoat/Dice/reconnect hardening, compat sidecars/pinning/LAN beacon, 64-bit Protocol 133 Radio/CustomPaintings pinning & image transfer, Cycle 1 hardening/unicast/failover, Valheim/Minecraft world lifecycle, Cycle 2 audit hardening, `.NET 10` panel telemetry/pruning, `BubbleControlEnvelope` `0x5201` / monotonic `CurrentLogicMs()` / `ServerDiceEngine` / `EmitPrewarmNotifications` / `SeaLife` bubble-merge regressions, and `SailwindCoop.ModApi` handshake/SMC3/store/router/`ServerPluginLoader` tests (`30` tests). `Tools/RuntimeSmoke` includes Cecil and unit checks across bootstrap synthesis, bubble tick ordering, `FarBoatRenderer`, `MooringSync`, `ItemSync`, `CoopBehaviour`, `DedicatedModCapabilities`, `ModCapabilityMap`, `HostBookmarks` `v2`, `HasValidWorldCheckpoint`, `SessionGateway` `CanSendUnreliable`/`IsReceivingUnreliable` guards, `main` avatar animation/voice/stream-policy/bilge-water/fast-reconnect regressions, smoothness/visual-sync wiring, `ModApi` smoke tests, and LAN/Steam/universal join hardening (`298` tests). `Server/SailwindCoop.Server.csproj --smoke-boot` verifies headless UDP startup, tick loop, `logs/server.status.json` output, and clean `DrainAndSave()` shutdown.
+  `Tools/WorldServerSmoke/WorldServerSmoke.csproj` (`.NET 10`) tests zero-Unity assembly hygiene, secp256k1 identity/banlist, WAL crash-tail recovery, checkpoint fallback, 900/1350 m clustering, 1500 ms handover failover, 50-thread economy contention, live UDP 3-client isolation, template cache bypass, security gates, gameplay parity, FarBoat/Dice/reconnect hardening, compat sidecars/pinning/LAN beacon, 64-bit Protocol 133 Radio/CustomPaintings pinning & image transfer, Cycle 1 hardening/unicast/failover, Valheim/Minecraft world lifecycle, Cycle 2 audit hardening, `.NET 10` panel telemetry/pruning, `BubbleControlEnvelope` `0x5201` / monotonic `CurrentLogicMs()` / `ServerDiceEngine` / `EmitPrewarmNotifications` / `SeaLife` bubble-merge regressions, `SailwindCoop.ModApi` handshake/SMC3/store/router/`ServerPluginLoader` tests, and `world.lock` `FileShare.Read` (`31` tests). `Tools/RuntimeSmoke` includes Cecil and unit checks across bootstrap synthesis, bubble tick ordering, `FarBoatRenderer`, `MooringSync`, `ItemSync`, `CoopBehaviour`, `DedicatedModCapabilities`, `ModCapabilityMap`, `HostBookmarks` `v2`, `HasValidWorldCheckpoint`, `SessionGateway` `CanSendUnreliable`/`IsReceivingUnreliable` guards, `main` avatar animation/voice/stream-policy/bilge-water/fast-reconnect regressions, smoothness/visual-sync wiring, `ModApi` smoke tests, and LAN/Steam/universal join hardening (`298` tests). `Server/SailwindCoop.Server.csproj --smoke-boot` verifies headless UDP startup, tick loop, `logs/server.status.json` output, and clean `DrainAndSave()` shutdown.
 
-**Verification.** Smoke checks of 2026-12-08 (0.13.0, Protocol 134, merged branch `fix/smoothness-and-visual-sync` -> `main`): Full/Thunderstore/Debug/DevConsole/Server (`net10.0`) 0 errors / 0 warnings (`scan-strings.ps1`: 0), ProtocolSmoke 165/264/42226, RuntimeSmoke 298/298, WorldServerSmoke 30/30, CompatSmoke 53/53, `git diff --check` clean (11/11 steps in `Tools/verify-all.ps1`); `.NET Framework`/`.NET 10` smoke checks
+**Verification.** Smoke checks of 2026-12-08 (0.13.0, Protocol 134, `main` @ `907408d` + working tree): Full/Thunderstore/Debug/DevConsole/Server (`net10.0`) 0 errors / 0 warnings (`scan-strings.ps1`: 0), ProtocolSmoke 165/264/42226, RuntimeSmoke 298/298, WorldServerSmoke 31/31, CompatSmoke 53/53, `git diff --check` clean (11/11 steps in `Tools/verify-all.ps1`); `.NET Framework`/`.NET 10` smoke checks
 do not replace in-game Unity Mono acceptance in `СОСТОЯНИЕ.md` §3/§6. Every game acceptance is recorded in
 `СОСТОЯНИЕ.md` §3, with the list of what has not been verified in game — check it before claiming
 a subsystem works.

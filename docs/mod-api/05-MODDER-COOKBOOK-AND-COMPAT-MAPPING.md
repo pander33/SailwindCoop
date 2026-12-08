@@ -14,6 +14,7 @@ This document presents five end-to-end C# integration patterns built on `Sailwin
 ```csharp
 using System;
 using SailwindCoop.ModApi;
+using SailwindCoop.Net;
 using UnityEngine;
 
 public sealed class CustomPaintNetSync
@@ -75,6 +76,11 @@ public sealed class CustomPaintNetSync
 **Goal:** Wort ferments inside a barrel (`Item` scope) while all players sail away (`Parked`); returning catches up the timer via `ElapsedGameHours`, and pouring a mug atomically consumes 1 dose even if two players click simultaneously.
 
 ```csharp
+using SailwindCoop.ModApi;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+
 public sealed class BrewBarrelNetSync
 {
     private const ushort KeyBrewState = 10;
@@ -139,6 +145,11 @@ public sealed class BrewBarrelNetSync
 **Goal:** Smoothly sync an entity moving across a rocking deck (immune to floating origin shifts) and prevent bubble splitting while tethered to another vessel.
 
 ```csharp
+using SailwindCoop.ModApi;
+using SailwindCoop.Net;
+using SailwindCoop.Runtime;
+using UnityEngine;
+
 public sealed class TetherOrPetSync
 {
     private const ushort MsgPoseUnreliable = 1;
@@ -164,7 +175,7 @@ public sealed class TetherOrPetSync
         _mod.Net.RegisterUnreliableHandler(MsgPoseUnreliable, (ctx, r) =>
         {
             ushort boatIdx = r.ReadUShort();
-            long sampleTickMs = r.ReadLong();
+            long sampleTickMs = r.ReadLong(); // Sender Net.Clock.ServerTick (same timeline as ModNetInterpolator.Sample)
             Vector3 localPos = r.ReadVector3();
             Quaternion localRot = r.ReadQuaternion();
             _interp.BindBoat(boatIdx);
@@ -185,7 +196,9 @@ public sealed class TetherOrPetSync
                     _mod.Net.BroadcastToBoatSimulators(hostBoatIdx, MsgPoseUnreliable, w =>
                     {
                         w.WriteUShort(hostBoatIdx);
-                        w.WriteLong(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                        // ModNetInterpolator.Sample() compares against ModApiRuntime.CurrentInterpClockMs()
+                        // (Net.Clock.ServerTick), NOT Unix wall clock milliseconds.
+                        w.WriteLong(SailwindCoop.Runtime.CoopBehaviour.Instance.Net.Clock.ServerTick);
                         w.WriteVector3(pose.LocalPosition);
                         w.WriteQuaternion(pose.LocalRotation);
                     }, reliable: false);
@@ -220,6 +233,9 @@ public sealed class TetherOrPetSync
 **Goal:** A player attaches a custom PNG texture up to `1 MiB`; peers fetch it safely over `Channel 3` keyed by SHA-256 without stalling helm or item sync.
 
 ```csharp
+using SailwindCoop.ModApi;
+using SailwindCoop.Net;
+
 public sealed class ArtworkNetSync
 {
     private const ushort KeyImageHash = 1;

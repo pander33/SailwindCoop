@@ -86,6 +86,8 @@ Mods do not need to reference `LiteNetLib` directly — the SDK provides pooled 
 ```csharp
 public sealed class ModPayloadWriter : System.IDisposable
 {
+    public ModPayloadWriter(int initialCapacity = 128);
+    public int Length { get; }
     public void WriteByte(byte value);
     public void WriteBool(bool value);
     public void WriteUShort(ushort value);
@@ -99,7 +101,8 @@ public sealed class ModPayloadWriter : System.IDisposable
     public void WriteBoundedString(string value, int maxChars = 256);
     public void WriteBytes(byte[] data, int offset, int count);
     public void WriteRawBytes(byte[] data, int offset = 0, int count = -1);
-    public int Length { get; }
+    public byte[] ToArray();
+    public void Dispose();
 }
 
 public sealed class ModPayloadReader
@@ -182,7 +185,7 @@ Common multiplayer bugs in Sailwind come from four engine quirks ([CLAUDE.md](..
 
 ### 2.1. Floating Origin (`IModCoordService`) & `NetTransform`
 `FloatingOriginManager` continuously shifts the local Unity scene around the player: two crews see different raw `transform.position` coordinates for the same patch of ocean.
-- **`ToReal(Vector3 localPos)` / `ToLocal(RealVector3 realPos)`:** wrap [CoordSpace.cs](../../Sync/Core/CoordSpace.cs) (`LocalToReal` / `RealToLocal`), also exposing `IsShiftingThisFrame`.
+- **`ToReal(Vector3 localPos)` / `ToLocal(Vector3 realPos)`:** wrap [CoordSpace.cs](../../Sync/Core/CoordSpace.cs) (`LocalToReal` / `RealToLocal`), also exposing `IsShiftingThisFrame`.
 - **`ToBoatLocal(ushort boatIndex, Vector3 worldPos, Quaternion worldRot)` / `TryToBoatWorld(BoatLocalPose pose, out Vector3 worldPos, out Quaternion worldRot)`:** transform coordinates into the hull's physics body (`Rigidbody` parent in Sailwind 0.39+/1.0, immune to origin shifts and wave bobbing).
 - **`CreateInterpolator(ModTransformSpace space, float bufferSeconds = 0.10f)`:** wraps [NetTransform.cs](../../Sync/Core/NetTransform.cs) and `NetClock` — giving mod companions, pets, or grappling hooks buffered `100 ms` interpolation and bounded extrapolation without hand-rolled `Vector3.Lerp`.
 
@@ -233,16 +236,16 @@ public interface IModBubbleService
 
 ### 3.1. Exact Frame Order in [CoopBehaviour.cs](../../Runtime/CoopBehaviour.cs)
 1. **`Net.PollEvents()` / `EmbeddedHost.TickRealtime()` / `Dedicated.PollAndTick()`:** incoming `ModPacketReliable`, `ModPacketUnreliable`, `ModStateDelta`, `ModStateBaseline`, and `ModStreamChunk` messages buffer queued callbacks cleanly off the network decode path.
-2. **Inside `BuildSteps()` at `[active *Compat]`** (after `Boats`, `Env`, `Players`, `Items`, and built-in compat ticks finish):
+2. **Inside `BuildSteps()` at `[active *Compat]`** (runs every frame; after `Boats`, `Env`, `Players`, `Items`, and built-in compat ticks finish):
    - `SyncStep("ModApi.Tick", () => ModApiRuntime.Tick(_dt))`:
      - drains queued `SessionStarted`, inbound packets, `StateChanged`, `VesselPrewarmed`, `VesselSimulationAcquired`, and `VesselSimulationReleased`;
      - then invokes `NetworkTick(_dt)`.
    - By this point, all vessels, remote player avatars, items, and `ItemRigidbody` proxies match the current frame pose.
 3. **Inside `LateUpdate()`** ([AvatarSnapshotSender.cs](../../Runtime/AvatarSnapshotSender.cs)):
-   - `ModApiRuntime.LateTick(Time.deltaTime)` runs right after `AvatarSnapshotSender` updates head/IK mirroring (ideal for VR/camera/head attachments).
+   - While `IsMultiplayerConnected && !ClientAwaitingWorldSync`, `ModApiRuntime.LateTick(Time.deltaTime)` runs right after `AvatarSnapshotSender` updates head/IK mirroring (ideal for VR/camera/head attachments); unlike `ModApiRuntime.Tick`, it is skipped offline or while initial world sync is pending.
 
 ### 3.2. `ModFaultTracker` Circuit Breaker
-Every mod callback, `NetworkTick`, `NetworkLateTick`, and `CoopModApi.RunGuarded` body executes inside exception isolation (logging the first 5 warnings and then every 25th). If a mod raises **`> 50` unhandled exceptions within `5 s`**, the circuit breaker marks it `Faulted` for the remainder of the session and stops invoking it in `ModApiRuntime.Tick` without destabilizing `SailwindCoop` or other mods.
+Every mod callback, `NetworkTick`, `NetworkLateTick`, and `CoopModApi.RunGuarded` body executes inside exception isolation (logging the first 5 warnings and then every 25th). If a mod raises **`> 50` unhandled exceptions within `5 s`**, the circuit breaker sets `ModFaultTracker.IsTripped = true` for the remainder of the session and stops invoking it in `ModApiRuntime.Tick` without destabilizing `SailwindCoop` or other mods.
 
 ---
 
