@@ -314,7 +314,15 @@ namespace SailwindCoop.Net
             if (_links.Count >= MaxLinks) return null;
             // A host bound to one interface (Network/ListenIp) is reached from that same address.
             Socket socket = NewSocket(IPAddress.IsLoopback(_server.Address) ? IPAddress.Loopback : _server.Address);
-            socket.Connect(_server);
+            try
+            {
+                socket.Connect(_server);
+            }
+            catch
+            {
+                CloseQuietly(socket);
+                throw;
+            }
             var link = new Link { Peer = peer, Socket = socket, LastSeen = Now, Generation = gen };
             // Recorded before the first datagram is forwarded: the host asks about this endpoint as
             // soon as that datagram arrives.

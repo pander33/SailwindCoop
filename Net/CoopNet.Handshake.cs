@@ -57,7 +57,7 @@ namespace SailwindCoop.Net
         private static bool TryProtocolOfKey(string key, out int protocol)
         {
             protocol = 0;
-            const string prefix = "SailwindCoop:";
+            string prefix = Protocol.P2PConnectionKeyPrefix;
             return key != null && key.StartsWith(prefix, StringComparison.Ordinal) &&
                    int.TryParse(key.Substring(prefix.Length), out protocol);
         }
@@ -507,6 +507,14 @@ namespace SailwindCoop.Net
         private void HandleReject(RejectMsg rej)
         {
             if (Role != Role.Client) return;
+            if (rej != null && string.Equals(rej.Detail, Protocol.DedicatedRedirectMarker, StringComparison.Ordinal))
+            {
+                RedirectToDedicated = true;
+                State = LinkState.Rejected;
+                LastError = "";
+                _log("[CoopNet] Host is a Dedicated/Bubble WorldServer; redirecting client session.");
+                return;
+            }
             State = LinkState.Rejected;
             string detail = ModVersions.SanitizeWireToken(rej.Detail, 240);
             LastError = rej.Reason == RejectReason.GameBuildMismatch

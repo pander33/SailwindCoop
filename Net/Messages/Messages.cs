@@ -165,6 +165,36 @@ namespace SailwindCoop.Net
         PaintingState = 170,       // both : Custom Paintings picture hash + fit/background/rotation/filter
         PaintingImageRequest = 171,// both : request compressed picture bytes by SHA-256 hash (Channel 3)
         PaintingImageChunk = 172,  // both : 8 KB chunk of compressed picture bytes (Channel 3)
+
+        // 173..199 reserved for parallel development on main.
+
+        // Protocol 200+: unified WorldServer + Bubble Authority
+        HelloExt = 200,
+        HelloExtAck = 201,
+        TemplateRequest = 202,
+        TemplateChunk = 203,
+        TemplateEnd = 204,
+        JoinBootstrapBegin = 205,
+        JoinBootstrapChunk = 206,
+        JoinBootstrapEnd = 207,
+        ClientBootstrapReady = 208,
+        SpawnGrant = 209,
+        CatchUpBarrier = 210,
+        CatchUpAck = 211,
+        BubbleAssign = 212,
+        FarBoatState = 213,
+        BubblePrewarm = 214,
+        VesselHandoverFreeze = 215,
+        VesselHandoverSnapshot = 216,
+        VesselHandoverCommit = 217,
+        BubbleCheckpoint = 218,
+        MarketQuery = 219,
+        MarketSnapshot = 220,
+        OperationReceipt = 221,
+        RelayStampedEnvelope = 222,
+        // 223..253 unassigned (250 asserted unknown in ProtocolSmoke).
+        BubbleControlEnvelope = 254,
+        WorldAdminEnvelope = 255,
     }
 
     /// <summary>Why the host refused a client (sent in Reject).</summary>

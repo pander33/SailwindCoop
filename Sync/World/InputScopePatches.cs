@@ -203,9 +203,8 @@ namespace SailwindCoop.Sync
         }
         private static void PresentWheel(GPButtonSteeringWheel wheel)
         {
-            var net = CoopBehaviour.Instance?.Net;
-            if (net?.Role != Role.Client || net.State != LinkState.Connected ||
-                CoopBehaviour.Instance?.ClientAwaitingWorldSync == true)
+            var controls = ControlsSync.Instance;
+            if (controls == null || !controls.IsRemotelySimulatedWheel(wheel))
             {
                 WheelViews.Remove(wheel);
                 return;

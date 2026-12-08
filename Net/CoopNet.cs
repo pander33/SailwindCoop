@@ -57,7 +57,7 @@ namespace SailwindCoop.Net
     public sealed partial class CoopNet
     {
         // Connection key gates wrong builds out at the LiteNetLib layer too.
-        private static string ConnKey => "SailwindCoop:" + Protocol.Version;
+        private static string ConnKey => Protocol.P2PConnectionKeyPrefix + Protocol.Version;
 
         private readonly Action<string> _log;
         private readonly EventBasedNetListener _listener = new EventBasedNetListener();
@@ -101,6 +101,8 @@ namespace SailwindCoop.Net
         // Identity supplied by the runtime layer.
         public string ModVersion = "0.0.1";
         public string GameBuild = "";
+        /// <summary>Set when the remote peer identified itself as a Dedicated/Bubble WorldServer during a P2P connect attempt.</summary>
+        public bool RedirectToDedicated { get; private set; }
         public Func<string> WorldIdProvider = () => "";   // host's save identity ("" = unknown)
         public Func<bool> SuppressClientGameplaySend;
         public string PlayerName = "Player";
@@ -430,6 +432,7 @@ namespace SailwindCoop.Net
 
         public void StartHost(int port)
         {
+            RedirectToDedicated = false;
             Stop();
             NetTrafficStats.Reset();
             _net = NewManager();
@@ -543,6 +546,7 @@ namespace SailwindCoop.Net
 
         private void Connect(string ip, int port, int attempts, string hostLabel)
         {
+            RedirectToDedicated = false;
             HostLabel = hostLabel ?? "";
             NetTrafficStats.Reset();
             _net = NewManager();

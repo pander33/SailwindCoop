@@ -18,9 +18,9 @@ namespace SailwindCoop.Sync
         public static bool Ready { get; private set; }
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => Net?.Role == Role.Host;
-        private static bool Active => Ready && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (Host || (Net.HostModFeatures & ModFeatures.SailCustomization) != 0);
+        private static bool Host => SessionGateway.IsP2PHost(Net);
+        private static bool Active => Ready && SessionGateway.CanReceiveModState(Net) &&
+            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.SailCustomization));
 
         private static Type _stateType;
         private static MethodInfo _of, _set, _encode, _decode, _key;
@@ -63,7 +63,7 @@ namespace SailwindCoop.Sync
 
         public static void Tick()
         {
-            if (!Active || (!Host && !_baselined) || Time.unscaledTime < _scanAt) return;
+            if (!Active || CoopBehaviour.Instance?.PlayingCoop != true || (!Host && !_baselined) || Time.unscaledTime < _scanAt) return;
             _scanAt = Time.unscaledTime + 0.5f;
             try
             {
@@ -145,6 +145,11 @@ namespace SailwindCoop.Sync
                 if (message.BaselineEnd)
                 {
                     if (Host) return;
+                    if (CoopBehaviour.Instance?.IsInOwnHostedBubbleWorld == true && Paint.Count == 0)
+                    {
+                        _baselined = true;
+                        return;
+                    }
                     _baselined = true;
                     if (_pending.GetValue(null) is IDictionary pending)
                         pending.Clear();
@@ -158,7 +163,7 @@ namespace SailwindCoop.Sync
                     ApplyReceivedPaint();
                     return;
                 }
-                if (Host && (Net.FeaturesOf(peer) & ModFeatures.SailCustomization) == 0) return;
+                if (Host && !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.SailCustomization)) return;
                 if (message.Key.Length == 0 || SharedPaint(message.Paint) != message.Paint || !TryDecode(message.Paint, out _)) return;
                 Paint[message.Key] = message.Paint;
                 ApplyPending.Add(message.Key);
@@ -166,7 +171,7 @@ namespace SailwindCoop.Sync
                 {
                     Scan();
                     ApplyReceivedPaint();
-                    Net.SendMod(message, ModFeatures.SailCustomization, DeliveryMethod.ReliableOrdered, peer);
+                    SessionGateway.SendMod(Net, message, ModFeatures.SailCustomization, DeliveryMethod.ReliableOrdered, peer);
                 }
             }
             catch (Exception e) { Warn("receive committed paint", e); }
@@ -174,7 +179,7 @@ namespace SailwindCoop.Sync
 
         public static void ResyncTo(NetPeer peer)
         {
-            if (!Active || !Host || (Net.FeaturesOf(peer) & ModFeatures.SailCustomization) == 0) return;
+            if (!Active || !Host || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.SailCustomization)) return;
             try
             {
                 var installed = new Dictionary<string, Sail>(StringComparer.Ordinal);
@@ -289,7 +294,7 @@ namespace SailwindCoop.Sync
         {
             var msg = new SailPaintMsg { Key = key, Paint = paint };
             if (peer != null) peer.Send(msg, DeliveryMethod.ReliableOrdered);
-            else Net.SendMod(msg, ModFeatures.SailCustomization, DeliveryMethod.ReliableOrdered);
+            else SessionGateway.SendMod(Net, msg, ModFeatures.SailCustomization, DeliveryMethod.ReliableOrdered);
         }
 
         private static void Warn(string step, Exception e)

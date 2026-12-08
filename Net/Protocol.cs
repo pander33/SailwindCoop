@@ -53,8 +53,12 @@ namespace SailwindCoop.Net
         // 130: KnownRevision on ItemRequest, ActionUnavailable notice, and VittlesPourRequest moved to 166.
         // 131: BetterPortsDock bidirectional shipyard occupancy, extended VittlesAction cases, soaking-slot CookSlot encoding, and MaxSettings 192.
         // 132: merged main (VoiceData 160, SessionRoster VoiceKey) and dev/mod-compatibility (161-166, Vittles/BetterStoves/Clothesline/BetterPorts).
-        // 133: 64-bit ModFeatures, Sailwind Radio state/requests/stereo Opus audio (167-169), and Custom Paintings state/chunked picture transfer (170-172).
+        // 133: 64-bit ModFeatures, Sailwind Radio state/requests/stereo Opus audio (167-169), Custom Paintings (170-172), and WorldServer/Bubble Protocol 200..255.
         public const int Version = 133;
+        /// <summary>Connection key prefix sent by standard P2P CoopNet clients (<c>SailwindCoop:&lt;Protocol.Version&gt;</c>).</summary>
+        public const string P2PConnectionKeyPrefix = "SailwindCoop:";
+        /// <summary>Reject detail returned by a Dedicated / Bubble WorldServer when a client connects with a P2P key, triggering instant client redirect.</summary>
+        public const string DedicatedRedirectMarker = "SW_REDIRECT_DEDICATED";
 
         [System.ThreadStatic]
         private static NetDataWriter _sharedWriter;
@@ -181,14 +185,14 @@ namespace SailwindCoop.Net
                 else if (pooledNpcBoat) ((NpcBoatStateMsg)msg).DeserializeInto(r);
                 else msg.Deserialize(r);
                 // LiteNetLib getters can read beyond the logical packet length when the
-                // pooled backing array is larger; do not accept those stale buffer bytes.
-                if (r.AvailableBytes < 0) throw new System.IO.InvalidDataException("Read past packet boundary");
+                // pooled backing array is larger; reject both underflow and unconsumed trailing bytes.
+                if (r.AvailableBytes != 0) throw new System.IO.InvalidDataException("Invalid packet payload boundary (remaining=" + r.AvailableBytes + ")");
             }
             catch (Exception e)
             {
                 // Throttled: a corrupt or spoofed UDP stream on the port would otherwise write a line
                 // per datagram. ShouldReport increments first, so nothing is built when suppressed.
-#if PROTOCOL_SMOKE
+#if PROTOCOL_SMOKE || HEADLESS_SERVER
                 _malformedCount++;
                 _ = e;
 #else
@@ -343,7 +347,31 @@ namespace SailwindCoop.Net
                 case MsgType.ModFileChunk: return new ModFileChunkMsg();
                 case MsgType.ModFileEnd: return new ModFileEndMsg();
 #endif
-                // Stage 1+ message bodies are registered here as they land.
+                case MsgType.HelloExt: return new HelloExtMsg();
+                case MsgType.HelloExtAck: return new HelloExtAckMsg();
+                case MsgType.TemplateRequest: return new TemplateRequestMsg();
+                case MsgType.TemplateChunk: return new TemplateChunkMsg();
+                case MsgType.TemplateEnd: return new TemplateEndMsg();
+                case MsgType.JoinBootstrapBegin: return new JoinBootstrapBeginMsg();
+                case MsgType.JoinBootstrapChunk: return new JoinBootstrapChunkMsg();
+                case MsgType.JoinBootstrapEnd: return new JoinBootstrapEndMsg();
+                case MsgType.ClientBootstrapReady: return new ClientBootstrapReadyMsg();
+                case MsgType.SpawnGrant: return new SpawnGrantMsg();
+                case MsgType.CatchUpBarrier: return new CatchUpBarrierMsg();
+                case MsgType.CatchUpAck: return new CatchUpAckMsg();
+                case MsgType.BubbleAssign: return new BubbleAssignMsg();
+                case MsgType.FarBoatState: return new FarBoatStateMsg();
+                case MsgType.BubblePrewarm: return new BubblePrewarmMsg();
+                case MsgType.VesselHandoverFreeze: return new VesselHandoverFreezeMsg();
+                case MsgType.VesselHandoverSnapshot: return new VesselHandoverSnapshotMsg();
+                case MsgType.VesselHandoverCommit: return new VesselHandoverCommitMsg();
+                case MsgType.BubbleCheckpoint: return new BubbleCheckpointMsg();
+                case MsgType.MarketQuery: return new MarketQueryMsg();
+                case MsgType.MarketSnapshot: return new MarketSnapshotMsg();
+                case MsgType.OperationReceipt: return new OperationReceiptMsg();
+                case MsgType.RelayStampedEnvelope: return new RelayStampedEnvelopeMsg();
+                case MsgType.BubbleControlEnvelope: return new BubbleControlEnvelopeMsg();
+                case MsgType.WorldAdminEnvelope: return new WorldAdminEnvelopeMsg();
                 default: return null;
             }
         }
@@ -418,6 +446,9 @@ namespace SailwindCoop.Net
                 case MsgType.SaveSnapshotEnd:
                 case MsgType.PaintingImageRequest:
                 case MsgType.PaintingImageChunk:
+                case MsgType.TemplateRequest:
+                case MsgType.TemplateChunk:
+                case MsgType.TemplateEnd:
 #if !THUNDERSTORE
                 case MsgType.ModFileRequest:
                 case MsgType.ModFileChunk:
@@ -427,6 +458,11 @@ namespace SailwindCoop.Net
 
                 case MsgType.DirtState:
                 case MsgType.WavePhases:
+                case MsgType.JoinBootstrapBegin:
+                case MsgType.JoinBootstrapChunk:
+                case MsgType.JoinBootstrapEnd:
+                case MsgType.FarBoatState:
+                case MsgType.BubbleCheckpoint:
                     return BulkStateChannel;
 
                 case MsgType.EconomyState:
@@ -441,6 +477,9 @@ namespace SailwindCoop.Net
                 case MsgType.TradeSaleReceipt:
                 case MsgType.WalletState:
                 case MsgType.WalletDelta:
+                case MsgType.MarketQuery:
+                case MsgType.MarketSnapshot:
+                case MsgType.OperationReceipt:
                     return MarketChannel;
 
                 default:

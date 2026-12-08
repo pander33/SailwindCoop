@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <RootNamespace>SailwindCoop.Server</RootNamespace>
+    <AssemblyName>SailwindCoop.Server</AssemblyName>
+    <Version>0.13.0</Version>
+    <DefineConstants>$(DefineConstants);HEADLESS_SERVER</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="LiteNetLib">
+      <HintPath>..\libs\LiteNetLib.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\WorldServer\**\*.cs" Link="WorldServer\%(RecursiveDir)%(Filename)%(Extension)" />
+    <Compile Include="..\Net\Primitives\UnityMathShim.cs" Link="Net\Primitives\UnityMathShim.cs" />
+    <Compile Include="..\Net\Primitives\Crc32.cs" Link="Net\Primitives\Crc32.cs" />
+    <Compile Include="..\Net\Messages\*.cs" Link="Net\Messages\%(Filename)%(Extension)" />
+    <Compile Include="..\Net\Protocol.cs" Link="Net\Protocol.cs" />
+    <Compile Include="..\Net\MessageDirection.cs" Link="Net\MessageDirection.cs" />
+    <Compile Include="..\Net\BoatGenerationQueue.cs" Link="Net\BoatGenerationQueue.cs" />
+    <Compile Include="..\Net\BoatGenerationBook.cs" Link="Net\BoatGenerationBook.cs" />
+    <Compile Include="..\Net\ModManifest.cs" Link="Net\ModManifest.cs" />
+    <Compile Include="..\Net\ModVersions.cs" Link="Net\ModVersions.cs" />
+    <Compile Include="..\Net\WorldPauseReason.cs" Link="Net\WorldPauseReason.cs" />
+    <Compile Include="..\Net\VoiceFlags.cs" Link="Net\VoiceFlags.cs" />
+    <Compile Include="..\Net\NetRegistry.cs" Link="Net\NetRegistry.cs" />
+    <Compile Include="..\Net\Transport\SteamJoinLink.cs" Link="Net\Transport\SteamJoinLink.cs" />
+    <Compile Include="..\Net\Transport\LanDiscovery.cs" Link="Net\Transport\LanDiscovery.cs" />
+    <Compile Include="..\Sync\World\SleepTransitionState.cs" Link="Sync\World\SleepTransitionState.cs" />
+    <Compile Include="..\Sync\Boats\DeckForceTimeline.cs" Link="Sync\Boats\DeckForceTimeline.cs" />
+    <Compile Include="..\Sync\Economy\CargoTradeJournal.cs" Link="Sync\Economy\CargoTradeJournal.cs" />
+    <Compile Include="..\Sync\Save\AtomicSaveFile.cs" Link="Sync\Save\AtomicSaveFile.cs" />
+    <Compile Include="..\Sync\Save\SaveCompression.cs" Link="Sync\Save\SaveCompression.cs" />
+    <Compile Include="..\Sync\Dice\DiceGame.cs" Link="Sync\Dice\DiceGame.cs" />
+    <Compile Include="..\Sync\Dice\LiarDiceGame.cs" Link="Sync\Dice\LiarDiceGame.cs" />
+    <Compile Include="..\Sync\Bubbles\IAuthorityContext.cs" Link="Sync\Bubbles\IAuthorityContext.cs" />
+    <Compile Include="..\Sync\Bubbles\CoopSessionContext.cs" Link="Sync\Bubbles\CoopSessionContext.cs" />
+  </ItemGroup>
+</Project>

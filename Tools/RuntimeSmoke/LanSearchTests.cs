@@ -37,7 +37,11 @@ internal static class LanSearchTests
             }
             Check(!LanBeacon.IsQuery(new NetDataReader(new byte[] { 1, 2, 3 })) && !LanBeacon.IsQuery(new NetDataReader(new byte[64])), "noise taken for a query");
             var longName = new NetDataWriter(); LanBeacon.WriteReply(longName, Sample(name: new string('x', 100)));
-            Check(LanBeacon.TryReadReply(new NetDataReader(longName.Data, 0, longName.Length), out host) && host.HostName.Length == LanBeacon.MaxName, "long name not cut");
+            Check(LanBeacon.TryReadReply(new NetDataReader(longName.Data, 0, longName.Length), out host) && host.HostName.Length == LanBeacon.MaxName && !host.IsDedicated, "long name not cut");
+            var dedSample = Sample(99, "Dedicated World"); dedSample.IsDedicated = true;
+            var dedReply = new NetDataWriter(); LanBeacon.WriteReply(dedReply, dedSample);
+            Check(LanBeacon.TryReadReply(new NetDataReader(dedReply.Data, 0, dedReply.Length), out host) && host.IsDedicated && host.SessionId == 99, "dedicated flag not round-tripped");
+            Check(LanBeacon.StableSessionId("world-a") != 0 && LanBeacon.StableSessionId("world-a") == LanBeacon.StableSessionId("world-a") && LanBeacon.StableSessionId("") != 0, "stable session id");
         });
         test("LAN host list: one row per host, steady address, expiry", () =>
         {
@@ -99,6 +103,83 @@ internal static class LanSearchTests
                       found[0].ProtocolVersion == 92 && found[0].Address.Length > 0, "listed host fields");
                 search.Tick(false, clock.ElapsedMilliseconds / 1000f);
                 Check(!search.Running && search.Hosts.Length == 0, "search kept running or kept its list");
+            }
+            finally { search.Stop(); host.Stop(); }
+        });
+        test("watched remote unicast endpoint is probed even when its port is not in LAN scan ports", () =>
+        {
+            var listener = new EventBasedNetListener();
+            NetManager host = null;
+            listener.NetworkReceiveUnconnectedEvent += (remote, reader, type) =>
+            {
+                if (!LanBeacon.IsQuery(reader)) return;
+                var sample = Sample(404, "Remote VPS");
+                sample.IsDedicated = true;
+                var w = new NetDataWriter();
+                LanBeacon.WriteReply(w, sample);
+                host.SendUnconnectedMessage(w, remote);
+            };
+            host = new NetManager(listener) { AutoRecycle = true, UnconnectedMessagesEnabled = true, IPv6Enabled = false };
+            Check(host.Start(), "remote host socket");
+            var search = new LanSearch(null);
+            try
+            {
+                search.WatchEndpoint("127.0.0.1", host.LocalPort);
+                var clock = Stopwatch.StartNew();
+                LanHost[] found = new LanHost[0];
+                while (clock.ElapsedMilliseconds < 3000 && found.Length == 0)
+                {
+                    host.PollEvents();
+                    search.Tick(true, clock.ElapsedMilliseconds / 1000f, 0, 0, 0, 0);
+                    found = search.Hosts;
+                    Thread.Sleep(10);
+                }
+                Check(found.Length == 1 && found[0].HostName == "Remote VPS" && found[0].IsDedicated && found[0].Port == host.LocalPort,
+                    "watched remote host not discovered via unicast");
+                Check(search.MatchesLiveHost(found[0], "localhost", host.LocalPort), "localhost should match live loopback host");
+                Check(search.MatchesLiveHost(found[0], "[127.0.0.1]", host.LocalPort), "bracketed loopback should match live loopback host");
+            }
+            finally { search.Stop(); host.Stop(); }
+        });
+        test("LanHostList loopback & LanSearch WatchEndpoint handle localhost, brackets, IPv6, and FIFO cap", () =>
+        {
+            Check(LanHostList.IsLoopback("localhost") && LanHostList.IsLoopback("127.0.0.1") && LanHostList.IsLoopback("[::1]") &&
+                  !LanHostList.IsLoopback("127.example.com"),
+                "IsLoopback failed");
+            var listener = new EventBasedNetListener();
+            NetManager host = null;
+            listener.NetworkReceiveUnconnectedEvent += (remote, reader, type) =>
+            {
+                if (!LanBeacon.IsQuery(reader)) return;
+                var w = new NetDataWriter();
+                LanBeacon.WriteReply(w, Sample(505, "Bracket Watch"));
+                host.SendUnconnectedMessage(w, remote);
+            };
+            host = new NetManager(listener) { AutoRecycle = true, UnconnectedMessagesEnabled = true, IPv6Enabled = false };
+            Check(host.Start(), "host socket");
+            var search = new LanSearch(null);
+            try
+            {
+                // Null ports param must be safe
+                search.Tick(true, 0f, (int[])null);
+                // IPv6 literal should be ignored cleanly without throwing or taking capacity
+                search.WatchEndpoint("::1", 7777);
+                for (int i = 1; i <= LanSearch.MaxWatchedEndpoints; i++)
+                    search.WatchEndpoint("192.0.2." + i, 7777 + i);
+                // Adding one more must FIFO-evict the oldest (192.0.2.1) so [127.0.0.1] still fits
+                search.WatchEndpoint("[127.0.0.1]", host.LocalPort);
+
+                var clock = Stopwatch.StartNew();
+                LanHost[] found = new LanHost[0];
+                while (clock.ElapsedMilliseconds < 3000 && found.Length == 0)
+                {
+                    host.PollEvents();
+                    search.Tick(true, clock.ElapsedMilliseconds / 1000f, new int[0]);
+                    found = search.Hosts;
+                    Thread.Sleep(10);
+                }
+                Check(found.Length == 1 && search.MatchesLiveHost(found[0], "localhost", host.LocalPort),
+                    "FIFO-admitted [127.0.0.1] did not answer params-overload Tick");
             }
             finally { search.Stop(); host.Stop(); }
         });

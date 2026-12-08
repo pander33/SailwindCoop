@@ -19,7 +19,7 @@ namespace SailwindCoop.Sync
     {
         public static MissionSync Instance { get; private set; }
 
-        private const int Slots = 5;
+        internal const int Slots = 5;
 
         private readonly CoopNet _net;
         private string _lastSig = null;     // host: last broadcast journal signature
@@ -36,17 +36,17 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt)
         {
-            if (_net.Role != Role.Host || _net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsBubbleLeader(_net) || !SessionGateway.IsConnected(_net)) return;
             // The signature is a string, a list and an array: built 4 times a second, not every frame.
             _checkTimer += Time.unscaledDeltaTime;   // also while the host's world is held (timeScale 0)
             if (_lastSig != null && _checkTimer < CheckSeconds) return;
             _checkTimer = 0f;
-            bool includeMod = EconomyOverhaulCompat.Present && _net.HasModPeer(ModFeatures.EconomyOverhaul);
+            bool includeMod = EconomyOverhaulCompat.Present && (SessionGateway.IsDedicatedPlaying || _net.HasModPeer(ModFeatures.EconomyOverhaul));
             string sig = BuildSignature(includeMod, out var entries);
             if (sig == _lastSig) return;
             _lastSig = sig;
             var journal = new MissionJournalMsg { Missions = entries };
-            if (includeMod)
+            if (includeMod && !SessionGateway.IsDedicatedPlaying)
             {
                 var vanilla = (MissionEntry[])entries.Clone();
                 for (int i = 0; i < vanilla.Length; i++)
@@ -57,15 +57,17 @@ namespace SailwindCoop.Sync
                 }
                 _net.BroadcastForFeature(ModFeatures.EconomyOverhaul, journal, new MissionJournalMsg { Missions = vanilla });
             }
-            else _net.Broadcast(journal, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            else SessionGateway.Send(_net, journal, LiteNetLib.DeliveryMethod.ReliableOrdered);
             MissionText = entries.Length + " missions (host)";
         }
+
+        public void Resync() => _lastSig = null;
 
         /// <summary>Host: the journal for one client whose world has just loaded. The broadcast in
         /// <see cref="Tick"/> is change-only, and the load replaces whatever arrived before it.</summary>
         public void SendBaseline(LiteNetLib.NetPeer peer)
         {
-            if (_net.Role != Role.Host || peer == null) return;
+            if (!SessionGateway.IsP2PHost(_net) || peer == null) return;
             BuildSignature((_net.FeaturesOf(peer) & ModFeatures.EconomyOverhaul) != 0, out var entries);
             peer.Send(new MissionJournalMsg { Missions = entries }, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
@@ -134,7 +136,7 @@ namespace SailwindCoop.Sync
 
         public void OnMissionJournal(MissionJournalMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Client) return;
+            if (!SessionGateway.IsBubbleMember(_net) || msg?.Missions == null) return;
             // Always applied: the host sends only a change or the post-load baseline, and a world load
             // may have replaced the local journal since the previous one.
             ApplyJournal(msg.Missions);
@@ -144,9 +146,10 @@ namespace SailwindCoop.Sync
 
         private void ApplyJournal(MissionEntry[] entries)
         {
+            if (entries == null) return;
             try
             {
-                if (PlayerMissions.missions == null || PlayerMissions.missions.Length < Slots)
+                if (PlayerMissions.missions == null || PlayerMissions.missions.Length != Slots)
                     PlayerMissions.missions = new Mission[Slots];
                 var missions = PlayerMissions.missions;
                 for (int i = 0; i < missions.Length; i++) missions[i] = null;
@@ -167,8 +170,9 @@ namespace SailwindCoop.Sync
                     }
                     catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] mission " + e.MissionIndex + ": " + ex.Message); }
                 }
-                if ((_net.HostModFeatures & ModFeatures.EconomyOverhaul) != 0)
+                if (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyOverhaul) != 0)
                     EconomyOverhaulCompat.MirrorRecords(entries);
+                MissionPatches.RefreshOpenPersonalJournal();
                 Plugin.Logger.LogInfo("[MissionSync] journal mirrored: " + entries.Length + " missions");
             }
             catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] ApplyJournal: " + ex.Message); }
@@ -212,14 +216,14 @@ namespace SailwindCoop.Sync
                 return true;
             }
             // Economy Overhaul rolls modifiers per offer object on this machine; the host builds a new one.
-            if ((_net.HostModFeatures & ModFeatures.EconomyOverhaul) != 0 &&
+            if ((SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyOverhaul) != 0) &&
                 EconomyOverhaulCompat.ReadOffer(mission, out int modifiers, out bool world, out int offered))
             {
                 entry.ModModifiers = modifiers;
                 entry.ModFlags = (byte)(1 | (world ? 2 : 0));
                 entry.ModOffered = offered;
             }
-            _net.Broadcast(new MissionAcceptMsg { Mission = entry }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, new MissionAcceptMsg { Mission = entry }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[MissionSync] out accept dest=" + d.destinationPort + " good=" + d.goodPrefabIndex);
             return true;
         }
@@ -229,20 +233,20 @@ namespace SailwindCoop.Sync
         {
             if (!IsConnectedClient) return false;
             if (missionIndex < 0 || missionIndex >= Slots) return false;
-            _net.Broadcast(new MissionAbandonMsg { MissionIndex = (byte)missionIndex }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, new MissionAbandonMsg { MissionIndex = (byte)missionIndex }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[MissionSync] out abandon slot=" + missionIndex);
             return true;
         }
 
         public void OnMissionAccept(MissionAcceptMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Host) return;
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
             try
             {
                 var e = msg.Mission;
                 bool postal = e.PostalKind != PostalExpansionCompat.KindNone || e.PostalTab == 2;
                 if (postal && (!PostalExpansionCompat.SyncEnabled ||
-                    (_net.FeaturesOf(fromPeer) & ModFeatures.PostalExpansion) == 0)) return;
+                    (!SessionGateway.IsDedicatedPlaying && (_net.FeaturesOf(fromPeer) & ModFeatures.PostalExpansion) == 0))) return;
                 var data = new SaveMissionData(-1, e.OriginPort, e.DestinationPort, e.GoodPrefabIndex,
                     e.GoodCount, e.TotalPrice, e.InsuranceLevel, e.Distance, 0, e.DueDay);
                 var mission = postal
@@ -264,7 +268,7 @@ namespace SailwindCoop.Sync
 
         public void OnMissionAbandon(MissionAbandonMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Host) return;
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
             try
             {
                 int idx = msg.MissionIndex;
@@ -286,10 +290,7 @@ namespace SailwindCoop.Sync
         private int _lastDeliverId;
         private float _lastDeliverAt;
 
-        public bool IsConnectedClient =>
-            _net.Role == Role.Client &&
-            _net.State == LinkState.Connected &&
-            Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true;
+        public bool IsConnectedClient => SessionGateway.IsBubbleMember(_net) && SessionGateway.IsGameplayConnected(_net);
 
         /// <summary>Client: forward a delivery from the relevant vanilla or mod interaction.</summary>
         public bool RequestDeliver(ShipItem item, int portIndex, bool postalDropOff = false, uint requestId = 0,
@@ -305,7 +306,7 @@ namespace SailwindCoop.Sync
             if (id == _lastDeliverId && Time.realtimeSinceStartup - _lastDeliverAt < 1f) return false;
             _lastDeliverId = id;
             _lastDeliverAt = Time.realtimeSinceStartup;
-            _net.Broadcast(new MissionDeliverMsg { InstanceId = id, PrefabIndex = prefab, PortIndex = portIndex,
+            SessionGateway.Send(_net, new MissionDeliverMsg { InstanceId = id, PrefabIndex = prefab, PortIndex = portIndex,
                            PostalDropOff = postalDropOff, RequestId = requestId, StagedCargo = stagedCargo },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[MissionSync] out deliver item=" + id + " port=" + portIndex);
@@ -314,8 +315,8 @@ namespace SailwindCoop.Sync
 
         public void OnMissionDeliver(MissionDeliverMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Host) return;
-            if (msg.StagedCargo && (msg.PostalDropOff || (_net.FeaturesOf(fromPeer) & ModFeatures.MissionRework) == 0)) return;
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
+            if (msg.StagedCargo && (msg.PostalDropOff || (!SessionGateway.IsDedicatedPlaying && (_net.FeaturesOf(fromPeer) & ModFeatures.MissionRework) == 0))) return;
             if (!msg.PostalDropOff && msg.StagedCargo != MissionReworkCompat.HostUsesStaging) return;
             try
             {
@@ -336,7 +337,7 @@ namespace SailwindCoop.Sync
                 if (mission.destinationPort == port)
                 {
                     bool letter = PostalExpansionCompat.IsLetter(item.GetComponent<SaveablePrefab>());
-                    if (msg.PostalDropOff != letter || (letter &&
+                    if (msg.PostalDropOff != letter || (letter && !SessionGateway.IsDedicatedPlaying &&
                         (_net.FeaturesOf(fromPeer) & ModFeatures.PostalExpansion) == 0))
                     {
                         if (msg.PostalDropOff) ReplyDelivery(fromPeer, msg, false, "This letter cannot be delivered here.");
@@ -364,13 +365,13 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void ReplyDelivery(LiteNetLib.NetPeer peer, MissionDeliverMsg request, bool delivered, string text)
-            => peer?.Send(new MissionDeliverResultMsg { Delivered = delivered, Text = text, RequestId = request.RequestId },
+        private void ReplyDelivery(LiteNetLib.NetPeer peer, MissionDeliverMsg request, bool delivered, string text)
+            => SessionGateway.Send(_net, peer, new MissionDeliverResultMsg { Delivered = delivered, Text = text, RequestId = request.RequestId },
                           LiteNetLib.DeliveryMethod.ReliableOrdered);
 
         public void OnMissionDeliverResult(MissionDeliverResultMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Client) return;
+            if (!SessionGateway.IsBubbleMember(_net)) return;
             try
             {
                 if (msg.RequestId != 0 && !PostalExpansionCompat.CompleteLetterDelivery(msg.RequestId, msg.Delivered)) return;
@@ -387,8 +388,29 @@ namespace SailwindCoop.Sync
         /// </summary>
         public void ForwardReward(MissionRewardMsg reward)
         {
-            if (_net.Role != Role.Host || _net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsBubbleLeader(_net) || !SessionGateway.IsConnected(_net)) return;
             if (reward == null || (reward.Amount <= 0 && !reward.PostalLetter) || reward.Region < 0) return;
+            if (SessionGateway.IsDedicatedPlaying)
+            {
+                int others = Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles?.OtherMemberCount ?? 0;
+                if (others <= 0) return;
+                int dedPlayers = others + 1;
+                int dedTotal = reward.Amount;
+                int dedEach = WalletShare.Each(dedTotal, dedPlayers);
+                int dedHostKeeps = WalletShare.HostKeeps(dedTotal, dedPlayers);
+                if (dedEach > 0 && PlayerGold.currency != null && reward.Region < PlayerGold.currency.Length)
+                {
+                    PlayerGold.currency[reward.Region] -= dedTotal - dedHostKeeps;
+                    try { MoneyNotification.instance?.PlayNotif(dedHostKeeps, reward.Region); } catch { }
+                }
+                reward.Amount = dedEach;
+                reward.ExpectedReward = WalletShare.Each(reward.ExpectedReward, dedPlayers);
+                SessionGateway.Send(_net, reward, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                Plugin.Logger.LogInfo("[MissionSync] out reward (dedicated) region=" + reward.Region + " total=" + dedTotal +
+                                      " players=" + dedPlayers + " each=" + dedEach + " hostKeeps=" + dedHostKeeps +
+                                      " rep=" + reward.RepAmount);
+                return;
+            }
             uint[] guests = _net.ReadyClientIds();
             if (guests.Length == 0) return;
             if (WalletSync.Instance != null && WalletSync.Instance.Shared)
@@ -422,7 +444,7 @@ namespace SailwindCoop.Sync
 
         public void OnMissionReward(MissionRewardMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Client) return;
+            if (!SessionGateway.IsBubbleMember(_net)) return;
             try
             {
                 if (PlayerGold.currency != null && msg.Region >= 0 && msg.Region < PlayerGold.currency.Length &&
@@ -472,7 +494,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (IsConnectedClient)
+                if (!SessionGateway.IsDedicatedPlaying && _net.Role == Role.Client && SessionGateway.IsGameplayConnected(_net))
                 {
                     CoopProfile.SaveFromGame();
                     Plugin.Logger.LogInfo("[MissionSync] client profile saved: " + reason);
@@ -522,12 +544,15 @@ namespace SailwindCoop.Sync
             bool sellGood = TryPatchEconomy(harmony, "SellGood", nameof(PostEconomyChanged));
             bool receipt = TryPatchEconomy(harmony, "PrintReceipt", nameof(PostEconomyChanged));
             bool portDude = TryPatchPortDude(harmony);
+            bool journalUi = TryPatchJournalUi(harmony);
             Plugin.Logger.LogInfo("[MissionPatches] Mission patch: DeliverGood=" + deliver + ", Accept=" + accept +
                                   ", Abandon=" + abandon + ", BuyGood=" + buyGood + ", SellGood=" + sellGood +
-                                  ", PrintReceipt=" + receipt + ", PortDudeTrigger=" + portDude);
+                                  ", PrintReceipt=" + receipt + ", PortDudeTrigger=" + portDude +
+                                  ", JournalUi=" + journalUi);
             SailwindCoop.Runtime.PatchHealth.Report("Missions",
                 (deliver ? 1 : 0) + (accept ? 1 : 0) + (abandon ? 1 : 0) +
-                (buyGood ? 1 : 0) + (sellGood ? 1 : 0) + (receipt ? 1 : 0) + (portDude ? 1 : 0), 7);
+                (buyGood ? 1 : 0) + (sellGood ? 1 : 0) + (receipt ? 1 : 0) +
+                (portDude ? 1 : 0) + (journalUi ? 1 : 0), 8);
         }
 
         private static FieldInfo _fPortDudePort;
@@ -702,6 +727,294 @@ namespace SailwindCoop.Sync
         {
             try { MissionSync.Instance?.SaveGuestProfileNow("economy"); }
             catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] PostEconomyChanged: " + e.Message); }
+        }
+
+        private static FieldInfo _fMissionUiActive, _fMissionBook, _fMissionList, _fMissionDetails, _fMissionButtons;
+        private static FieldInfo _fDetailsUi, _fDetailsCurrentMission;
+        private static MethodInfo _mDetailsUpdateTexts;
+
+        private static bool TryPatchJournalUi(Harmony harmony)
+        {
+            try
+            {
+                var ml = typeof(MissionListUI);
+                _fMissionUiActive = AccessTools.Field(ml, "UIActive");
+                _fMissionBook = AccessTools.Field(ml, "book");
+                _fMissionList = AccessTools.Field(ml, "list");
+                _fMissionDetails = AccessTools.Field(ml, "details");
+                _fMissionButtons = AccessTools.Field(ml, "missionButtons");
+
+                var md = typeof(MissionDetailsUI);
+                _fDetailsUi = AccessTools.Field(md, "UI");
+                _fDetailsCurrentMission = AccessTools.Field(md, "currentMission");
+                _mDetailsUpdateTexts = AccessTools.Method(md, "UpdateTexts");
+
+                int patched = 0;
+                var enablePort = AccessTools.Method(ml, nameof(MissionListUI.EnablePortMissionUI),
+                    new[] { typeof(Mission[]), typeof(Transform), typeof(PortDude) });
+                if (enablePort != null)
+                {
+                    harmony.Patch(enablePort, prefix: new HarmonyMethod(typeof(MissionPatches), nameof(PreEnablePortMissionUI)));
+                    patched++;
+                }
+                var disablePort = AccessTools.Method(ml, nameof(MissionListUI.DisablePortMissionUI));
+                if (disablePort != null)
+                {
+                    harmony.Patch(disablePort, postfix: new HarmonyMethod(typeof(MissionPatches), nameof(PostDisablePortMissionUI)));
+                    patched++;
+                }
+                var setActive = AccessTools.Method(ml, nameof(MissionListUI.SetMenuActive), new[] { typeof(bool) });
+                if (setActive != null)
+                {
+                    harmony.Patch(setActive, postfix: new HarmonyMethod(typeof(MissionPatches), nameof(PostSetMenuActive)));
+                    patched++;
+                }
+                var switchMode = AccessTools.Method(ml, nameof(MissionListUI.SwitchMode), new[] { typeof(MissionListMode) });
+                if (switchMode != null)
+                {
+                    harmony.Patch(switchMode, postfix: new HarmonyMethod(typeof(MissionPatches), nameof(PostSwitchMode)));
+                    patched++;
+                }
+                var extraMenu = AccessTools.Method(typeof(GPButtonExtraMenus), nameof(GPButtonExtraMenus.OnActivate));
+                if (extraMenu != null)
+                {
+                    harmony.Patch(extraMenu, prefix: new HarmonyMethod(typeof(MissionPatches), nameof(PreExtraMenuActivate)));
+                    patched++;
+                }
+                var loadGame = AccessTools.Method(typeof(SaveLoadManager), nameof(SaveLoadManager.LoadGame), new[] { typeof(int) });
+                if (loadGame != null)
+                {
+                    harmony.Patch(loadGame, postfix: new HarmonyMethod(typeof(MissionPatches), nameof(PostLoadGameNormalizeMissions)));
+                    patched++;
+                }
+                return patched == 6;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[MissionPatches] JournalUi: " + e.Message);
+                return false;
+            }
+        }
+
+        internal static void NormalizePlayerMissionArray()
+        {
+            var src = PlayerMissions.missions;
+            if (src != null && src.Length == MissionSync.Slots) return;
+
+            var fixedArr = new Mission[MissionSync.Slots];
+            if (src != null)
+            {
+                int copyDirect = Math.Min(src.Length, MissionSync.Slots);
+                for (int i = 0; i < copyDirect; i++)
+                {
+                    if (src[i] != null)
+                    {
+                        src[i].missionIndex = i;
+                        fixedArr[i] = src[i];
+                    }
+                }
+                for (int i = copyDirect; i < src.Length; i++)
+                {
+                    if (src[i] == null) continue;
+                    for (int k = 0; k < fixedArr.Length; k++)
+                    {
+                        if (fixedArr[k] == null)
+                        {
+                            src[i].missionIndex = k;
+                            fixedArr[k] = src[i];
+                            break;
+                        }
+                    }
+                }
+            }
+            PlayerMissions.missions = fixedArr;
+        }
+
+        internal static bool IsPersonalJournalOpen()
+        {
+            try
+            {
+                var ui = MissionListUI.instance;
+                if (ui == null || GameState.inPortMissionList) return false;
+                bool active = _fMissionUiActive != null && (bool)_fMissionUiActive.GetValue(ui);
+                var book = _fMissionBook?.GetValue(ui) as GameObject;
+                return active || (book != null && book.activeSelf);
+            }
+            catch { return false; }
+        }
+
+        private static bool SyncPersonalMissionButtons(MissionListUI ui)
+        {
+            if (ui == null) return false;
+            NormalizePlayerMissionArray();
+            if (PlayerMissions.missions == null ||
+                !(_fMissionButtons?.GetValue(ui) is GPButtonListedMission[] buttons) ||
+                PlayerMissions.missions.Length != buttons.Length)
+                return false;
+
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                var btn = buttons[i];
+                if (btn == null) continue;
+                var m = PlayerMissions.missions[i];
+                if (m != null)
+                {
+                    btn.mission = m;
+                    if (btn.text != null) btn.text.text = m.missionName;
+                    btn.gameObject.SetActive(true);
+                }
+                else
+                {
+                    btn.mission = null;
+                    if (btn.text != null) btn.text.text = "";
+                    btn.gameObject.SetActive(false);
+                }
+            }
+            return true;
+        }
+
+        internal static void RefreshOpenPersonalJournal()
+        {
+            try
+            {
+                if (!IsPersonalJournalOpen()) return;
+                var ui = MissionListUI.instance;
+                if (!SyncPersonalMissionButtons(ui)) return;
+
+                var md = MissionDetailsUI.instance;
+                if (md == null) return;
+                var detailsObj = _fDetailsUi?.GetValue(md) as GameObject;
+                if (detailsObj == null || !detailsObj.activeSelf) return;
+
+                if (_fDetailsCurrentMission?.GetValue(md) is Mission shown && shown.missionIndex >= 0)
+                {
+                    Mission current = shown.missionIndex < PlayerMissions.missions.Length
+                        ? PlayerMissions.missions[shown.missionIndex]
+                        : null;
+                    if (!SameMissionContract(shown, current))
+                    {
+                        detailsObj.SetActive(false);
+                    }
+                    else if (!ReferenceEquals(current, shown))
+                    {
+                        _fDetailsCurrentMission.SetValue(md, current);
+                        _mDetailsUpdateTexts?.Invoke(md, null);
+                    }
+                }
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] RefreshOpenPersonalJournal: " + e.Message); }
+        }
+
+        private static bool SameMissionContract(Mission a, Mission b)
+        {
+            if (a == null || b == null) return false;
+            if (ReferenceEquals(a, b)) return true;
+            return a.missionIndex == b.missionIndex &&
+                   a.totalPrice == b.totalPrice &&
+                   a.goodCount == b.goodCount &&
+                   a.originPort == b.originPort &&
+                   a.destinationPort == b.destinationPort &&
+                   string.Equals(a.missionName, b.missionName, StringComparison.Ordinal);
+        }
+
+        private static void ClearMissionButtons(MissionListUI ui)
+        {
+            if (_fMissionButtons?.GetValue(ui) is GPButtonListedMission[] buttons)
+            {
+                for (int i = 0; i < buttons.Length; i++)
+                {
+                    var btn = buttons[i];
+                    if (btn == null) continue;
+                    btn.mission = null;
+                    if (btn.text != null) btn.text.text = "";
+                    btn.gameObject.SetActive(false);
+                }
+            }
+        }
+
+        private static void PreEnablePortMissionUI()
+        {
+            try
+            {
+                if (PlayerNeedsUI.instance != null && PlayerNeedsUI.instance.IsActive())
+                    PlayerNeedsUI.instance.CloseNeedsUI();
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] PreEnablePortMissionUI: " + e.Message); }
+        }
+
+        private static void PostLoadGameNormalizeMissions()
+        {
+            try { NormalizePlayerMissionArray(); }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] PostLoadGameNormalizeMissions: " + e.Message); }
+        }
+
+        private static void PostDisablePortMissionUI(MissionListUI __instance)
+        {
+            try
+            {
+                if (__instance == null || GameState.inPortMissionList) return;
+                // Port table leaves stale missionButtons and UIActive=true on close; clear both so the personal journal never shows port offers.
+                ClearMissionButtons(__instance);
+                _fMissionUiActive?.SetValue(__instance, false);
+                var book = _fMissionBook?.GetValue(__instance) as GameObject;
+                if (book != null) book.SetActive(false);
+                var details = _fMissionDetails?.GetValue(__instance) as GameObject;
+                if (details != null) details.SetActive(false);
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] PostDisablePortMissionUI: " + e.Message); }
+        }
+
+        private static void PostSetMenuActive(MissionListUI __instance, bool newState)
+        {
+            try
+            {
+                if (__instance == null || newState || GameState.inPortMissionList) return;
+                bool active = _fMissionUiActive != null && (bool)_fMissionUiActive.GetValue(__instance);
+                var book = _fMissionBook?.GetValue(__instance) as GameObject;
+                var list = _fMissionList?.GetValue(__instance) as GameObject;
+                if (active || (book != null && book.activeSelf) || (list != null && list.activeSelf))
+                    __instance.HideUI();
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] PostSetMenuActive: " + e.Message); }
+        }
+
+        private static void PostSwitchMode(MissionListUI __instance, MissionListMode mode)
+        {
+            try
+            {
+                if (__instance == null || GameState.inPortMissionList || mode != MissionListMode.currentMissions) return;
+                SyncPersonalMissionButtons(__instance);
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] PostSwitchMode: " + e.Message); }
+        }
+
+        private static bool PreExtraMenuActivate(GPButtonExtraMenus __instance)
+        {
+            try
+            {
+                if (__instance == null || __instance.type != GPButtonExtraMenus.ExtraMenusType.openMissionList)
+                    return true;
+                if (!IsPersonalJournalOpen() || PlayerNeedsUI.instance == null)
+                    return true;
+
+                __instance.SwitchMaterial(false);
+                if (__instance.otherButtons != null)
+                {
+                    for (int i = 0; i < __instance.otherButtons.Length; i++)
+                    {
+                        var other = __instance.otherButtons[i];
+                        if (other != null)
+                            other.SwitchMaterial(other.type == GPButtonExtraMenus.ExtraMenusType.openInventory);
+                    }
+                }
+                PlayerNeedsUI.instance.SwitchToInventory();
+                return false;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[MissionPatches] PreExtraMenuActivate: " + e.Message);
+                return true;
+            }
         }
     }
 }

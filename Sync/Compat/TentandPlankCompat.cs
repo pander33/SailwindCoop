@@ -26,10 +26,10 @@ namespace SailwindCoop.Sync
         private const float ReconcileDelay = 2.5f;
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => Net?.Role == Role.Host;
-        private static bool Client => Net?.Role == Role.Client;
-        private static bool Active => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (Host || (Net.HostModFeatures & ModFeatures.TentandPlank) != 0);
+        private static bool Host => SessionGateway.IsP2PHost(Net);
+        private static bool Client => SessionGateway.IsP2PClientOrDedicated(Net);
+        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
+            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.TentandPlank));
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -455,7 +455,7 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogWarning("[TentandPlankCompat] Tarp snapshot is too large to send (" + payload.Length + " chars); skipped.");
                 return;
             }
-            Net.SendMod(new TarpStateMsg { Payload = payload }, ModFeatures.TentandPlank, DeliveryMethod.ReliableOrdered);
+            SessionGateway.SendMod(Net, new TarpStateMsg { Payload = payload }, ModFeatures.TentandPlank, DeliveryMethod.ReliableOrdered);
         }
 
         public static void OnRemote(TarpStateMsg msg, NetPeer fromPeer)
@@ -475,7 +475,7 @@ namespace SailwindCoop.Sync
 
                 if (Host)
                 {
-                    Net.SendMod(msg, ModFeatures.TentandPlank, DeliveryMethod.ReliableOrdered, except: fromPeer);
+                    SessionGateway.SendMod(Net, msg, ModFeatures.TentandPlank, DeliveryMethod.ReliableOrdered, except: fromPeer);
                     _reconcileAt = Time.unscaledTime + ReconcileDelay;
                 }
             }
@@ -566,7 +566,7 @@ namespace SailwindCoop.Sync
         public static void ResyncTo(NetPeer peer)
         {
             if (!Host || !TarpSyncEnabled || peer == null) return;
-            if ((Net.FeaturesOf(peer) & ModFeatures.TentandPlank) == 0) return;
+            if (!SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.TentandPlank)) return;
             try
             {
                 if (!WorldReady()) return;

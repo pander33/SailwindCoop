@@ -248,7 +248,8 @@ namespace SailwindCoop.Sync
 
         public int GetLastBoatIndex(uint netId)
         {
-            if (netId == _net.MyNetId) return LocalBoatIndex;
+            uint myId = SessionGateway.LocalNetId(_net);
+            if (myId != 0u && netId == myId) return LocalBoatIndex;
             if (!_remotes.TryGetValue(netId, out RemoteAvatar avatar) || !avatar.HasPoseFrame)
                 return BoatLocator.NoBoat;
             return avatar.LastPoseFrame == CoordFrame.Boat

@@ -46,7 +46,8 @@ namespace SailwindCoop.Runtime
 			top.localRotation = Quaternion.Euler((1 - open) * 85, 0, 0);
 			for (int i = 0; i < legs.Length; i++) legs[i].localRotation = Quaternion.Euler((1 - open) * (i < 2 ? 85 : -85), 0, 0);
 			foreach (var die in dice) die.gameObject.SetActive(false);
-			int local = Array.FindIndex(state.Players, p => p.NetId == CoopBehaviour.Instance.Net.MyNetId);
+			uint me = SessionGateway.LocalNetId(CoopBehaviour.Instance?.Net);
+			int local = Array.FindIndex(state.Players, p => p.NetId == me);
 			bool peek = ShowLiarHand && state.Phase == (byte) DicePhase.LiarBidding;
 			for (int seat = 0; seat < 5; seat++)
 			{

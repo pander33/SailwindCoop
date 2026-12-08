@@ -1,5 +1,6 @@
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
+using SailwindCoop.Sync;
 
 namespace SailwindCoop
 {
@@ -14,6 +15,13 @@ namespace SailwindCoop
             get
             {
                 var coop = CoopBehaviour.Instance;
+                if (coop?.Dedicated != null && coop.Dedicated.IsActive)
+                {
+                    var state = coop.Dedicated.State;
+                    return state == DedicatedClientState.LoadingBootstrap ||
+                        state == DedicatedClientState.WaitingCatchUp ||
+                        (state == DedicatedClientState.Playing && GameState.playing && !GameState.currentlyLoading);
+                }
                 var net = coop?.Net;
                 if (net == null || net.Role == Role.None || net.State != LinkState.Connected)
                     return false;
@@ -28,7 +36,10 @@ namespace SailwindCoop
         {
             get
             {
-                var net = CoopBehaviour.Instance?.Net;
+                var coop = CoopBehaviour.Instance;
+                if (coop?.IsDedicatedPlaying == true)
+                    return SessionGateway.IsHostOrBubbleLeader(coop.Net);
+                var net = coop?.Net;
                 return net != null && net.Role == Role.Host && net.State == LinkState.Connected;
             }
         }

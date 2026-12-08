@@ -67,6 +67,8 @@ namespace SailwindCoop.Sync
         private readonly ChangeStream _stream = new ChangeStream();
         private StormStateMsg _sentState;
         private bool _resyncAsked;
+        /// <summary>Client: allow world resync request to fire again after bubble/leader transitions.</summary>
+        public void ResetClientResync() => _resyncAsked = false;
         /// <summary>Host: a client finished loading and has no world-stream state yet.</summary>
         public void Resync()
         {
@@ -85,9 +87,9 @@ namespace SailwindCoop.Sync
         public void Tick(float dt)
         {
             _climate.Tick();
-            if (_net.Role == Role.Client)
+            if (SessionGateway.IsBubbleMember(_net))
             {
-                if (_net.State != LinkState.Connected || !CoordSpace.Ready || !GameState.playing || GameState.currentlyLoading)
+                if (!SessionGateway.IsConnected(_net) || !CoordSpace.Ready || !GameState.playing || GameState.currentlyLoading)
                 {
                     _resyncAsked = false;
                     return;
@@ -95,12 +97,17 @@ namespace SailwindCoop.Sync
                 if (!_resyncAsked)
                 {
                     _resyncAsked = true;
-                    _net.Broadcast(new ResyncRequestMsg { Domain = ResyncDomain.World }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    SessionGateway.Send(_net, new ResyncRequestMsg { Domain = ResyncDomain.World }, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 }
                 _betterStorm.Tick();
                 return;
             }
-            if (_net.Role != Role.Host || _net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsBubbleLeader(_net) || !SessionGateway.IsConnected(_net))
+            {
+                _resyncAsked = false;
+                return;
+            }
+            _resyncAsked = false;
             if (!CoordSpace.Ready) return;
 
             float interval = 1f / Mathf.Max(0.5f, StormHz);
@@ -131,13 +138,14 @@ namespace SailwindCoop.Sync
             var mode = _stream.Next(Changed(_sentState, msg));
             if (mode == StreamSend.None) return;
             _sentState = msg;
-            _net.Broadcast(msg, mode == StreamSend.Reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
+            SessionGateway.Send(_net, msg, mode == StreamSend.Reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
         }
 
         public void OnStormState(StormStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Client || !CoordSpace.Ready || !GameState.playing ||
+            if (msg == null || !SessionGateway.IsBubbleMember(_net) || !CoordSpace.Ready || !GameState.playing ||
                 GameState.currentlyLoading || msg.Tick <= _lastStormTick) return;
+            if (!IsFinite(msg.Distance) || !IsFinite(msg.TotemAttraction)) return;
             ApplyAttraction(msg.TotemAttraction, msg.Revision, msg.Tick);
 
             var storms = GetStorms();
@@ -147,12 +155,16 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < n; i++)
             {
                 var s = storms[i];
-                if (s == null) continue;
-                s.transform.position = CoordSpace.RealToLocal(msg.Pos[i]);
+                if (s == null || msg.Pos == null || i >= msg.Pos.Length || msg.Active == null || i >= msg.Active.Length) continue;
+                Vector3 pos = msg.Pos[i];
+                if (!IsFinite(pos.x) || !IsFinite(pos.y) || !IsFinite(pos.z)) continue;
+                s.transform.position = CoordSpace.RealToLocal(pos);
                 s.active = msg.Active[i];
             }
             WeatherStorms.currentStormDistance = msg.Distance;
         }
+
+        private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
 
         private static WanderingStorm[] GetStorms()
         {

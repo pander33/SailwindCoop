@@ -63,7 +63,9 @@ namespace SailwindCoop.Sync
         }
 
         private static string WorldReadPath() =>
-            CoopBehaviour.Instance?.SaveTransfer.GetStagedLoadPath() ?? CurrentWorldPath();
+            CoopBehaviour.Instance?.GetDedicatedStagedLoadPath()
+            ?? CoopBehaviour.Instance?.SaveTransfer?.GetStagedLoadPath()
+            ?? CurrentWorldPath();
 
         internal static string CurrentWorldPath()
         {
@@ -137,15 +139,20 @@ namespace SailwindCoop.Sync
 
         private static void BindSaveIterator(IEnumerator __result)
         {
-            if (!_requestCargoCheckpoint || __result == null) return;
-            _cargoCheckpointIterator = __result;
-            _cargoCheckpointSlot = SaveSlots.currentSlot;
+            try
+            {
+                if (!_requestCargoCheckpoint || __result == null) return;
+                _cargoCheckpointIterator = __result;
+                _cargoCheckpointSlot = SaveSlots.currentSlot;
+            }
+            catch { }
         }
 
         private static void BeginSaveStep(object __instance, out bool __state)
         {
             __state = _writingCargoCheckpoint;
-            _writingCargoCheckpoint = ReferenceEquals(__instance, _cargoCheckpointIterator);
+            try { _writingCargoCheckpoint = ReferenceEquals(__instance, _cargoCheckpointIterator); }
+            catch { _writingCargoCheckpoint = false; }
         }
 
         private static IEnumerable<CodeInstruction> StageWorldSave(IEnumerable<CodeInstruction> instructions)
@@ -236,10 +243,11 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogError("[SavePatches] Save recovery failed: " + e); }
         }
 
-        /// <summary>True while in a client session or an unpromoted host world copy — saving the host's world locally is suppressed.</summary>
+        /// <summary>True while in a client/dedicated session or an unpromoted host world copy — saving the world locally is suppressed.</summary>
         private static bool GuestConnected()
         {
             var coop = CoopBehaviour.Instance;
+            if (coop != null && coop.IsDedicatedActive && !coop.IsInOwnHostedBubbleWorld) return true;
             var net = coop != null ? coop.Net : null;
             if (net != null && net.Role == Role.Client && net.State != LinkState.Idle) return true;
             return coop != null && coop.PendingJoinLeavesHostCopy && (net == null || net.Role != Role.Host);

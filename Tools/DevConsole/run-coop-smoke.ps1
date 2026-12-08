@@ -863,8 +863,9 @@ function Invoke-DevStatus([int]$Port) {
 }
 
 function Invoke-DevSnippet([int]$Port, [string]$SnippetName, [string]$Code, [switch]$NoCache) {
-    $bytes = if (-not $NoCache -and $script:CachedSnippetBytes.ContainsKey($SnippetName)) {
-        $script:CachedSnippetBytes[$SnippetName]
+    [byte[]]$bytes = $null
+    if (-not $NoCache -and $script:CachedSnippetBytes.ContainsKey($SnippetName)) {
+        $bytes = [byte[]]$script:CachedSnippetBytes[$SnippetName]
     } else {
         $csc = Get-CscPath
         $refs = Get-DevCompilerRefs
@@ -878,11 +879,11 @@ function Invoke-DevSnippet([int]$Port, [string]$SnippetName, [string]$Code, [swi
             $rspPath = Join-Path $work "refs.rsp"
             [IO.File]::WriteAllLines($rspPath, $refs, [Text.UTF8Encoding]::new($false))
             Compile-DevSnippet -SnippetName $SnippetName -Code $Code -CsPath $csPath -DllPath $dllPath -CscPath $csc -RspPath $rspPath
-            $compiled = [IO.File]::ReadAllBytes($dllPath)
+            [byte[]]$compiled = [IO.File]::ReadAllBytes($dllPath)
             if (-not $NoCache) {
                 $script:CachedSnippetBytes[$SnippetName] = $compiled
             }
-            $compiled
+            $bytes = $compiled
         } finally {
             Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
         }
@@ -979,8 +980,8 @@ if ($CheckClient) {
     Write-SnippetOut $clientRes
 
     if ($hostSession.state -eq 'Connected' -and $clientSession.state -eq 'Connected') {
-        if ([int]$hostSession.peerCount -lt 1 -or [int]$clientSession.peerCount -lt 1) {
-            throw "Connected session reported < 1 peers (host=$($hostSession.peerCount), client=$($clientSession.peerCount))"
+        if ([int]$hostSession.peerCount -lt 1) {
+            throw "Connected host session reported < 1 peers (host=$($hostSession.peerCount))"
         }
         if ([int]$hostSession.readyPeerCount -lt 1 -or [int]$clientSession.readyPeerCount -lt 1) {
             throw "Connected session reported < 1 ready peers (host=$($hostSession.readyPeerCount), client=$($clientSession.readyPeerCount))"

@@ -42,9 +42,8 @@ namespace SailwindCoop.Sync
 
         private static bool BeforeSharedCommand()
         {
-            var coop = CoopBehaviour.Instance;
-            var net = coop?.Net;
-            if (net?.Role != Role.Client || net.State != LinkState.Connected || coop.ClientAwaitingWorldSync) return true;
+            var net = CoopBehaviour.Instance?.Net;
+            if (!SessionGateway.IsP2PClientOrDedicated(net)) return true;
             CoopBehaviour.Notice("This NANDCommand action changes the shared world. Run it on the host.");
             return false;
         }

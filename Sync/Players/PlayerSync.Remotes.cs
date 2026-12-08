@@ -107,7 +107,10 @@ namespace SailwindCoop.Sync
             }
 
             // Never render ourselves.
-            if (msg.NetId == _net.MyNetId) return;
+            uint myNetId = CoopBehaviour.Instance?.Dedicated?.IsActive == true
+                ? CoopBehaviour.Instance.Dedicated.AssignedNetId
+                : _net.MyNetId;
+            if (msg.NetId == 0 || msg.NetId == myNetId) return;
             // A pose relayed just before the player left may arrive after the roster that dropped them.
             if (_gone.Contains(msg.NetId)) return;
 
@@ -124,11 +127,10 @@ namespace SailwindCoop.Sync
                 if (sample.Tick < a.LastPoseTick) InsertReorderedPose(a, in sample);
                 return;
             }
-            if (_net.Role == Role.Host)
-            {
+            if (SessionGateway.IsBubbleLeader(_net))
                 BoatAuthority.Instance?.Record(msg, fromPeer);
+            if (_net.Role == Role.Host)
                 _net.SetMemberBoat(msg.NetId, msg.Frame == CoordFrame.Boat ? msg.BoatIndex : BoatLocator.NoBoat);
-            }
             double localNow = _net.Clock.LocalTimeMs;
             double serverNow = localNow + _net.Clock.OffsetMs;
             bool stationaryKeepalive = a.HasLastRecvSample &&

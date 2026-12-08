@@ -45,21 +45,19 @@ namespace SailwindCoop.Sync
         {
             get
             {
-                var coop = CoopBehaviour.Instance;
-                var net = coop?.Net;
-                return net != null && net.State == LinkState.Connected &&
-                       (net.Role != Role.Client || !coop.ClientAwaitingWorldSync);
+                var net = CoopBehaviour.Instance?.Net;
+                return SessionGateway.IsGameplayConnected(net);
             }
         }
 
-        private static bool Client => InSession && CoopBehaviour.Instance.Net.Role == Role.Client;
+        private static bool Client => InSession && SessionGateway.IsP2PClientOrDedicated(CoopBehaviour.Instance?.Net);
 
         private static bool HostWithCrew
         {
             get
             {
                 var net = CoopBehaviour.Instance?.Net;
-                return InSession && net.Role == Role.Host && net.PeerCount > 0;
+                return InSession && SessionGateway.IsP2PHost(net) && net.PeerCount > 0;
             }
         }
 

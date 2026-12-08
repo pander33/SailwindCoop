@@ -354,17 +354,19 @@ namespace SailwindCoop.Sync
 
         private bool IsSessionWorldReady()
         {
-            if (_net == null || _net.State != LinkState.Connected || _net.Role == Role.None) return false;
+            if (_net == null || !SessionGateway.IsConnected(_net)) return false;
+            if (!SessionGateway.IsDedicatedPlaying && _net.Role == Role.None) return false;
             bool playing = false;
             bool loading = true;
             try { playing = GameState.playing; loading = GameState.currentlyLoading; }
             catch { return false; }
             if (!playing || loading) return false;
+            if (SessionGateway.IsDedicatedPlaying) return true;
             if (_net.Role == Role.Client)
             {
                 CoopBehaviour cb = CoopBehaviour.Instance;
                 if (cb != null) return cb.ClientJoined;
-                return _net.IsMemberReady(_net.MyNetId);
+                return _net.IsMemberReady(SessionGateway.LocalNetId(_net));
             }
             return true;
         }
@@ -451,7 +453,8 @@ namespace SailwindCoop.Sync
             bool shout = (msg.Flags & (byte)VoiceFlags.Shout) != 0;
             bool isEndMarker = (msg.Flags & (byte)VoiceFlags.EndOfBurst) != 0 && msg.Length == 0;
 
-            if (_net.Role == Role.Host)
+            uint myNetId = SessionGateway.LocalNetId(_net);
+            if (SessionGateway.IsP2PHost(_net))
             {
                 uint authNetId = _net.PlayerNetIdForPeer(fromPeer);
                 if (authNetId == 0 || !_net.IsMemberReady(authNetId)) return;
@@ -462,10 +465,14 @@ namespace SailwindCoop.Sync
                 _relayIsEndMarker = isEndMarker;
                 _net.RelayVoiceToNearbyPeers(msg, fromPeer, _relayFilterPredicate);
             }
+            else if (SessionGateway.IsDedicatedPlaying && !SessionGateway.IsFromServerOrHost(_net, fromPeer))
+            {
+                return;
+            }
 
             CoopConfig cfg = Plugin.Cfg;
             if (!CodecReady) return;
-            if (msg.SpeakerNetId == 0 || msg.SpeakerNetId == _net.MyNetId) return;
+            if (msg.SpeakerNetId == 0 || msg.SpeakerNetId == myNetId) return;
             VoicePrefsStore.Entry peerPrefs = GetPeerPrefsCached(msg.SpeakerNetId);
             if (peerPrefs.Muted || cfg.CrewVoiceVolume.Value * peerPrefs.Volume <= 0.005f) return;
 
@@ -485,7 +492,7 @@ namespace SailwindCoop.Sync
             }
             else
             {
-                if (!IsWithinCutoff(msg.SpeakerNetId, _net.MyNetId, shout, countDropOnRelay: false))
+                if (!IsWithinCutoff(msg.SpeakerNetId, myNetId, shout, countDropOnRelay: false))
                     return;
 
                 bool hasSeq = _peerLatestAudioSeq.TryGetValue(msg.SpeakerNetId, out PeerAudioSeqState prevSeq);
@@ -504,13 +511,15 @@ namespace SailwindCoop.Sync
                 }
 
                 float maxRange = shout ? VoiceSpeaker.ShoutMaxDistance : VoiceSpeaker.NormalMaxDistance;
-                if (!IsWithinRange(msg.SpeakerNetId, _net.MyNetId, maxRange))
+                if (!IsWithinRange(msg.SpeakerNetId, myNetId, maxRange))
                     return;
 
                 if (_speakers.TryGetValue(msg.SpeakerNetId, out VoiceSpeaker existingSpk) && existingSpk.IsVirtualized)
                     return;
 
                 VoicePeerAudio peerAudio = _worker.GetOrCreatePeerAudio(msg.SpeakerNetId);
+                if (SessionGateway.IsDedicatedPlaying && !_speakers.ContainsKey(msg.SpeakerNetId))
+                    _speakers[msg.SpeakerNetId] = new VoiceSpeaker(msg.SpeakerNetId, peerAudio, isLoopback: false);
                 if (peerAudio.PlaybackEnabled == 0)
                     peerAudio.PlaybackEnabled = 1;
             }
@@ -851,24 +860,25 @@ namespace SailwindCoop.Sync
             uint seq = 0;
             while (_worker.TryDequeueOutbound(ref seq, out byte flags, _outMsg.Buffer, out int length))
             {
-                if (_net == null || _net.State != LinkState.Connected) continue;
+                if (_net == null || !SessionGateway.IsConnected(_net)) continue;
 
-                _outMsg.SpeakerNetId = _net.MyNetId;
+                uint myNetId = SessionGateway.LocalNetId(_net);
+                _outMsg.SpeakerNetId = myNetId;
                 _outMsg.Sequence = (ushort)seq;
                 _outMsg.Flags = flags;
                 _outMsg.Length = length;
 
                 bool shout = (flags & (byte)VoiceFlags.Shout) != 0;
                 bool isEndMarker = (flags & (byte)VoiceFlags.EndOfBurst) != 0 && length == 0;
-                if (_net.Role == Role.Host)
+                if (SessionGateway.IsP2PHost(_net))
                 {
-                    _relaySpeakerNetId = _net.MyNetId;
+                    _relaySpeakerNetId = myNetId;
                     _relayShout = shout;
                     _relayIsEndMarker = isEndMarker;
                     _net.RelayVoiceToNearbyPeers(_outMsg, null, _relayFilterPredicate);
                 }
                 else
-                    _net.Broadcast(_outMsg, DeliveryMethod.Unreliable);
+                    SessionGateway.Send(_net, _outMsg, DeliveryMethod.Unreliable);
             }
         }
 
@@ -916,7 +926,8 @@ namespace SailwindCoop.Sync
 
         private bool TryGetRealOrigin(uint netId, bool asListener, out Vector3 realPos)
         {
-            if (_net != null && netId == _net.MyNetId)
+            uint myNetId = SessionGateway.LocalNetId(_net);
+            if (myNetId != 0 && netId == myNetId)
                 return asListener ? _players.TryGetLocalListenerRealPos(out realPos) : _players.TryGetLocalSpeakerRealPos(out realPos);
             return _players.TryGetRemoteVoiceRealPos(netId, out realPos);
         }
@@ -952,35 +963,39 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            SessionMemberInfo[] roster = _net.RosterRaw;
-            for (int i = 0; i < roster.Length; i++)
+            if (!SessionGateway.IsDedicatedPlaying)
             {
-                SessionMemberInfo m = roster[i];
-                if (m.NetId == 0 || m.NetId == _net.MyNetId || m.State != MemberJoinState.Ready)
-                    continue;
-                if (!_speakers.ContainsKey(m.NetId))
-                {
-                    VoicePeerAudio peer = _worker.GetOrCreatePeerAudio(m.NetId);
-                    _speakers[m.NetId] = new VoiceSpeaker(m.NetId, peer, isLoopback: false);
-                }
-            }
-
-            _pruneScratch.Clear();
-            foreach (uint netId in _speakers.Keys)
-            {
-                bool keep = false;
+                uint myNetId = SessionGateway.LocalNetId(_net);
+                SessionMemberInfo[] roster = _net.RosterRaw;
                 for (int i = 0; i < roster.Length; i++)
                 {
-                    if (roster[i].NetId == netId)
+                    SessionMemberInfo m = roster[i];
+                    if (m.NetId == 0 || m.NetId == myNetId || m.State != MemberJoinState.Ready)
+                        continue;
+                    if (!_speakers.ContainsKey(m.NetId))
                     {
-                        keep = true;
-                        break;
+                        VoicePeerAudio peer = _worker.GetOrCreatePeerAudio(m.NetId);
+                        _speakers[m.NetId] = new VoiceSpeaker(m.NetId, peer, isLoopback: false);
                     }
                 }
-                if (!keep) _pruneScratch.Add(netId);
+
+                _pruneScratch.Clear();
+                foreach (uint netId in _speakers.Keys)
+                {
+                    bool keep = false;
+                    for (int i = 0; i < roster.Length; i++)
+                    {
+                        if (roster[i].NetId == netId)
+                        {
+                            keep = true;
+                            break;
+                        }
+                    }
+                    if (!keep) _pruneScratch.Add(netId);
+                }
+                for (int i = 0; i < _pruneScratch.Count; i++)
+                    OnPeerRemoved(_pruneScratch[i]);
             }
-            for (int i = 0; i < _pruneScratch.Count; i++)
-                OnPeerRemoved(_pruneScratch[i]);
 
             Vector3 localRealPos = Vector3.zero;
             bool hasLocal = _players != null && _players.TryGetLocalListenerRealPos(out localRealPos);

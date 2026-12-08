@@ -24,9 +24,9 @@ namespace SailwindCoop.Sync
         {
             if (!Active || ItemSync.Instance == null || !ItemSync.Instance.TrySharedIdentity(item, out int id, out int prefab))
                 return false;
-            Net.Broadcast(new CrewNoteMsg
+            SessionGateway.Send(Net, new CrewNoteMsg
             {
-                Kind = kind, Actor = Net.MyNetId, ItemInstanceId = id, PrefabIndex = prefab,
+                Kind = kind, Actor = SessionGateway.LocalNetId(Net), ItemInstanceId = id, PrefabIndex = prefab,
                 Note = note, Playing = playing,
             }, DeliveryMethod.ReliableOrdered);
             return true;
@@ -35,12 +35,16 @@ namespace SailwindCoop.Sync
         internal static void Receive(CrewNoteMsg packet, NetPeer from)
         {
             if (!Active) return;
-            if (Net.Role == Role.Host)
+            if (SessionGateway.IsP2PHost(Net))
             {
                 packet.Actor = Net.PlayerNetIdForPeer(from);
                 Net.RelayExcept(packet, from, DeliveryMethod.ReliableOrdered);
             }
-            if (packet.Actor != Net.MyNetId) MusicModCompat.OnRemoteNote(packet);
+            else if (!SessionGateway.IsFromServerOrHost(Net, from))
+            {
+                return;
+            }
+            if (packet.Actor != SessionGateway.LocalNetId(Net)) MusicModCompat.OnRemoteNote(packet);
         }
 
         internal static void Tick()

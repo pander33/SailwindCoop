@@ -1,0 +1,1147 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    /// <summary>
+    /// Authoritative in-memory world state with deterministic binary serialization
+    /// and deep snapshotting for pause-free background checkpoints. Zero Unity dependencies.
+    /// </summary>
+    public sealed class WorldDatabase
+    {
+        public const int CurrentSchemaVersion = 1;
+
+        public string WorldId = "";
+        public int SchemaVersion = CurrentSchemaVersion;
+        public long ServerTick;
+        public int GameDay = 1;
+        public float TimeOfDay = 10.0f;
+        public ulong LastOperationId;
+        public uint DomainRevision = 1;
+        public uint NextItemId = 1000u;
+        public ushort NextBoatIndex = 1;
+        public bool IsNewWorld;
+        public int StartRegion;
+        public Vector3 DefaultSpawnPos;
+        public Quaternion DefaultSpawnRot = Quaternion.identity;
+        private const string SpawnSidecarKey = "world_spawn";
+
+        public readonly Dictionary<Guid, VesselRecord> Vessels = new Dictionary<Guid, VesselRecord>();
+        public readonly Dictionary<ushort, Guid> VesselByBoatIndex = new Dictionary<ushort, Guid>();
+        public readonly Dictionary<uint, ItemRecord> Items = new Dictionary<uint, ItemRecord>();
+        public readonly Dictionary<Guid, PlayerRecord> Players = new Dictionary<Guid, PlayerRecord>();
+        public readonly Dictionary<Guid, CrewRecord> Crews = new Dictionary<Guid, CrewRecord>();
+        public readonly Dictionary<int, PortMarketRecord> Markets = new Dictionary<int, PortMarketRecord>();
+        public readonly Dictionary<Guid, ContractRecord> Contracts = new Dictionary<Guid, ContractRecord>();
+        public readonly Dictionary<string, byte[]> Sidecars = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        public CurrencyRatesDto CurrencyRates = new CurrencyRatesDto
+        {
+            Rates = new[] { 1.0, 0.25, 0.5, 2.0 },
+            FxDay = 1,
+        };
+        public readonly List<ActiveEventsDto> ActiveEvents = new List<ActiveEventsDto>();
+
+        public static WorldDatabase CreateDefault(string worldId)
+        {
+            var db = new WorldDatabase
+            {
+                WorldId = string.IsNullOrEmpty(worldId) ? Guid.NewGuid().ToString("N") : worldId,
+            };
+
+            // Seed 3 canonical regions separated by >100 km real-space coordinates.
+            SeedPort(db, 1, new Vector3(0f, 0f, 0f), 101);
+            SeedPort(db, 2, new Vector3(120000f, 0f, 80000f), 201);
+            SeedPort(db, 3, new Vector3(-115000f, 0f, 95000f), 301);
+
+            // Seed starter vessels at Al'Ankh and Aestrin docks.
+            db.AddStarterVessel(101, new Vector3(20f, 0f, 15f));
+            db.AddStarterVessel(202, new Vector3(120025f, 0f, 80015f));
+            return db;
+        }
+
+        /// <summary>
+        /// Creates a brand-new playable Sailwind world using real engine boat sceneIndices and starter dock poses
+        /// (0 = Al'Ankh Gold Rock City Dhow, 1 = Emerald Dragon Cliffs Kakham, 2 = Aestrin Fort Aestrin Cog).
+        /// </summary>
+        public static WorldDatabase CreateStarterWorld(string worldId, int startRegion = 0)
+        {
+            int region = Math.Max(0, Math.Min(2, startRegion));
+            var db = new WorldDatabase
+            {
+                WorldId = string.IsNullOrEmpty(worldId) ? Guid.NewGuid().ToString("N") : worldId,
+                GameDay = 1,
+                TimeOfDay = 10.0f,
+                IsNewWorld = true,
+                StartRegion = region,
+            };
+
+            SeedPort(db, 1, new Vector3(-48892.3f, 1.9f, -45941.2f), 10);
+            SeedPort(db, 2, new Vector3(42990.0f, 1.9f, -41921.0f), 80);
+            SeedPort(db, 3, new Vector3(5211.5f, 1.9f, 42776.0f), 40);
+
+            ushort boatSceneIdx;
+            Vector3 boatPos;
+            Quaternion boatRot;
+            if (region == 1)
+            {
+                boatSceneIdx = 80;
+                boatPos = new Vector3(42994.3f, -0.9f, -41924.0f);
+                boatRot = new Quaternion(0f, 0.359f, 0f, -0.933f);
+                db.DefaultSpawnPos = new Vector3(42990.0f, 1.9f, -41921.0f);
+                db.DefaultSpawnRot = new Quaternion(0f, 0.359f, 0f, -0.933f);
+            }
+            else if (region == 2)
+            {
+                boatSceneIdx = 40;
+                boatPos = new Vector3(5215.7f, 0.0f, 42778.7f);
+                boatRot = new Quaternion(0f, 0.793f, 0f, -0.609f);
+                db.DefaultSpawnPos = new Vector3(5211.5f, 1.9f, 42776.0f);
+                db.DefaultSpawnRot = new Quaternion(0f, 0.793f, 0f, -0.609f);
+            }
+            else
+            {
+                boatSceneIdx = 10;
+                boatPos = new Vector3(-48888.1f, -0.6f, -45942.5f);
+                boatRot = new Quaternion(0.013f, -0.510f, 0.006f, -0.860f);
+                db.DefaultSpawnPos = new Vector3(-48892.3f, 1.9f, -45941.2f);
+                db.DefaultSpawnRot = new Quaternion(0f, 0.399f, 0f, -0.917f);
+            }
+
+            var starterBoat = new VesselRecord
+            {
+                VesselId = Guid.NewGuid(),
+                BoatIndex = boatSceneIdx,
+                Generation = 1,
+                PrefabIndex = boatSceneIdx,
+                RealPos = boatPos,
+                Rot = boatRot,
+                SimState = VesselSimState.Parked,
+            };
+            db.Vessels[starterBoat.VesselId] = starterBoat;
+            db.VesselByBoatIndex[boatSceneIdx] = starterBoat.VesselId;
+            db.NextBoatIndex = (ushort)(boatSceneIdx + 1);
+            db.PersistSpawnSidecar();
+            return db;
+        }
+
+        public void PersistSpawnSidecar()
+        {
+            using (var ms = new MemoryStream(36))
+            using (var bw = new BinaryWriter(ms))
+            {
+                bw.Write((byte)1);
+                bw.Write(IsNewWorld);
+                bw.Write(StartRegion);
+                WriteVec3(bw, DefaultSpawnPos);
+                WriteQuat(bw, DefaultSpawnRot);
+                Sidecars[SpawnSidecarKey] = ms.ToArray();
+            }
+        }
+
+        public void RestoreSpawnSidecar()
+        {
+            if (!Sidecars.TryGetValue(SpawnSidecarKey, out byte[] raw) || raw == null || raw.Length < 34)
+                return;
+            try
+            {
+                using (var ms = new MemoryStream(raw, false))
+                using (var br = new BinaryReader(ms))
+                {
+                    if (br.ReadByte() != 1) return;
+                    IsNewWorld = br.ReadBoolean();
+                    StartRegion = Math.Max(0, Math.Min(2, br.ReadInt32()));
+                    DefaultSpawnPos = ReadVec3(br);
+                    DefaultSpawnRot = ReadQuat(br);
+                }
+            }
+            catch { }
+        }
+
+        private static void SeedPort(WorldDatabase db, int portId, Vector3 worldPos, int boatPrefab)
+        {
+            var port = new PortMarketRecord
+            {
+                PortId = portId,
+                PortRevision = 1,
+                OfferSeedDay = db.GameDay,
+                WorldPos = worldPos,
+                Goods = new List<MarketGoodsDto>
+                {
+                    new MarketGoodsDto { GoodId = 10, Supply = 40f, BasePrice = 20f, CurrentPrice = 20f },
+                    new MarketGoodsDto { GoodId = 11, Supply = 25f, BasePrice = 45f, CurrentPrice = 45f },
+                    new MarketGoodsDto { GoodId = 12, Supply = 15f, BasePrice = 80f, CurrentPrice = 80f },
+                },
+                Shelves = new List<ShopShelfState>
+                {
+                    new ShopShelfState { PortId = portId, MerchantKey = "chandlery", SlotKey = 0, PrefabIndex = 88, Price = 50, CurrencyIndex = 0, SpawnPos = worldPos + new Vector3(5f, 1f, 2f) },
+                    new ShopShelfState { PortId = portId, MerchantKey = "chandlery", SlotKey = 1, PrefabIndex = 89, Price = 120, CurrencyIndex = 0, SpawnPos = worldPos + new Vector3(6f, 1f, 2f) },
+                    new ShopShelfState { PortId = portId, MerchantKey = "tavern", SlotKey = 0, PrefabIndex = 95, Price = 25, CurrencyIndex = 0, SpawnPos = worldPos + new Vector3(-4f, 1f, 3f) },
+                },
+                BoatListings = new List<BoatListingRecord>
+                {
+                    new BoatListingRecord { PortId = portId, BerthKey = 0, VesselId = Guid.NewGuid(), PrefabIndex = boatPrefab, Price = 1200, CurrencyIndex = 0, DockPos = worldPos + new Vector3(30f, 0f, 10f) },
+                    new BoatListingRecord { PortId = portId, BerthKey = 1, VesselId = Guid.NewGuid(), PrefabIndex = boatPrefab + 1, Price = 3500, CurrencyIndex = 0, DockPos = worldPos + new Vector3(45f, 0f, 10f) },
+                },
+            };
+            db.Markets[portId] = port;
+        }
+
+        public VesselRecord AddStarterVessel(int prefabIndex, Vector3 pos)
+        {
+            ushort idx = AllocateBoatIndex();
+            var vessel = new VesselRecord
+            {
+                VesselId = Guid.NewGuid(),
+                BoatIndex = idx,
+                Generation = 1,
+                PrefabIndex = prefabIndex,
+                RealPos = pos,
+                Rot = Quaternion.identity,
+                SimState = VesselSimState.Parked,
+            };
+            Vessels[vessel.VesselId] = vessel;
+            VesselByBoatIndex[vessel.BoatIndex] = vessel.VesselId;
+            return vessel;
+        }
+
+        public uint AllocateItemId()
+        {
+            while (Items.ContainsKey(NextItemId) || NextItemId == 0) NextItemId++;
+            return NextItemId++;
+        }
+
+        public ushort AllocateBoatIndex()
+        {
+            while (VesselByBoatIndex.ContainsKey(NextBoatIndex) || NextBoatIndex == 0 || NextBoatIndex == ushort.MaxValue)
+                NextBoatIndex++;
+            return NextBoatIndex++;
+        }
+
+        public PlayerRecord GetOrCreatePlayer(Guid playerId, string name, string avatar, bool sharedTreasuryDefault = false)
+        {
+            if (Players.TryGetValue(playerId, out PlayerRecord existing))
+            {
+                if (!string.IsNullOrEmpty(name)) existing.Name = name;
+                if (!string.IsNullOrEmpty(avatar)) existing.Avatar = avatar;
+                return existing;
+            }
+
+            Vector3 spawnPos = DefaultSpawnPos;
+            Quaternion spawnRot = DefaultSpawnRot;
+            if (spawnPos == Vector3.zero)
+            {
+                foreach (var v in Vessels.Values)
+                {
+                    spawnPos = v.RealPos + new Vector3(0f, 2f, 0f);
+                    spawnRot = v.Rot;
+                    break;
+                }
+                if (spawnPos == Vector3.zero && Markets.TryGetValue(1, out PortMarketRecord port))
+                    spawnPos = port.WorldPos;
+            }
+
+            var crew = new CrewRecord
+            {
+                CrewId = Guid.NewGuid(),
+                Name = (name ?? "Sailor") + "'s Crew",
+                UseSharedTreasury = sharedTreasuryDefault,
+            };
+            crew.MemberPlayerIds.Add(playerId);
+            Crews[crew.CrewId] = crew;
+
+            int[] starterCurrency = StartRegion == 1 ? new[] { 0, 1000, 0, 0 }
+                                  : StartRegion == 2 ? new[] { 0, 0, 400, 0 }
+                                  : new[] { 500, 0, 0, 0 };
+            string sceneKey = StartRegion == 1 ? "Emerald" : StartRegion == 2 ? "Aestrin" : "AlAnkh";
+
+            var player = new PlayerRecord
+            {
+                PlayerId = playerId,
+                Name = string.IsNullOrEmpty(name) ? "Sailor" : name,
+                Avatar = avatar ?? "",
+                Currencies = starterCurrency,
+                CurrentCurrency = Math.Max(0, Math.Min(2, StartRegion)),
+                CrewId = crew.CrewId,
+                SupportKind = SupportAnchorKind.Shore,
+                SupportSceneKey = sceneKey,
+                SupportPos = spawnPos,
+                SupportRot = spawnRot,
+            };
+            Players[playerId] = player;
+            return player;
+        }
+
+        public bool TryGetVesselByBoatIndex(ushort boatIndex, out VesselRecord vessel)
+        {
+            vessel = null;
+            return VesselByBoatIndex.TryGetValue(boatIndex, out Guid id) && Vessels.TryGetValue(id, out vessel);
+        }
+
+        public List<ItemRecord> ReleaseDisconnectedPlayerHands(Guid playerId)
+        {
+            var released = new List<ItemRecord>();
+            foreach (var item in Items.Values)
+            {
+                if (item.Placement != ItemPlacementKind.PlayerHand || item.HolderPlayerId != playerId)
+                    continue;
+
+                item.HolderPlayerId = Guid.Empty;
+                item.Placement = item.LastConfirmedKind == SupportAnchorKind.Vessel && item.LastConfirmedVesselId != Guid.Empty
+                    ? ItemPlacementKind.VesselDeck
+                    : ItemPlacementKind.WorldShore;
+                item.VesselId = item.LastConfirmedKind == SupportAnchorKind.Vessel ? item.LastConfirmedVesselId : Guid.Empty;
+                item.SceneKey = item.LastConfirmedSceneKey ?? "";
+                item.LocalPos = item.LastConfirmedPos;
+                item.LocalRot = item.LastConfirmedRot;
+                item.ItemRevision++;
+                released.Add(item);
+            }
+            return released;
+        }
+
+        public WorldDatabase CloneSnapshot()
+        {
+            var copy = new WorldDatabase
+            {
+                WorldId = WorldId,
+                SchemaVersion = SchemaVersion,
+                ServerTick = ServerTick,
+                GameDay = GameDay,
+                TimeOfDay = TimeOfDay,
+                LastOperationId = LastOperationId,
+                DomainRevision = DomainRevision,
+                NextItemId = NextItemId,
+                NextBoatIndex = NextBoatIndex,
+                IsNewWorld = IsNewWorld,
+                StartRegion = StartRegion,
+                DefaultSpawnPos = DefaultSpawnPos,
+                DefaultSpawnRot = DefaultSpawnRot,
+                CurrencyRates = new CurrencyRatesDto
+                {
+                    Rates = (double[])(CurrencyRates.Rates ?? Array.Empty<double>()).Clone(),
+                    FxDay = CurrencyRates.FxDay,
+                },
+            };
+
+            foreach (var kv in Vessels)
+            {
+                var v = kv.Value.Clone();
+                copy.Vessels[kv.Key] = v;
+                copy.VesselByBoatIndex[v.BoatIndex] = kv.Key;
+            }
+            foreach (var kv in Items) copy.Items[kv.Key] = kv.Value.Clone();
+            foreach (var kv in Players) copy.Players[kv.Key] = kv.Value.Clone();
+            foreach (var kv in Crews) copy.Crews[kv.Key] = kv.Value.Clone();
+            foreach (var kv in Markets) copy.Markets[kv.Key] = kv.Value.Clone();
+            foreach (var kv in Contracts) copy.Contracts[kv.Key] = kv.Value.Clone();
+            foreach (var kv in Sidecars) copy.Sidecars[kv.Key] = (byte[])kv.Value.Clone();
+            for (int i = 0; i < ActiveEvents.Count; i++)
+            {
+                var ev = ActiveEvents[i];
+                copy.ActiveEvents.Add(new ActiveEventsDto
+                {
+                    EventId = ev.EventId,
+                    PortId = ev.PortId,
+                    GoodId = ev.GoodId,
+                    StartDay = ev.StartDay,
+                    EndDay = ev.EndDay,
+                    Amount = ev.Amount,
+                });
+            }
+            return copy;
+        }
+
+        public byte[] BuildJoinBootstrapRaw(Guid playerId, long baselineTick, bool fullWorldExport = false)
+        {
+            PlayerRecord player = Players.TryGetValue(playerId, out var pr)
+                ? pr
+                : new PlayerRecord
+                {
+                    PlayerId = playerId,
+                    SupportPos = fullWorldExport ? DefaultSpawnPos : Vector3.zero,
+                    SupportRot = fullWorldExport ? DefaultSpawnRot : Quaternion.identity,
+                };
+            Vector3 spawnPos = player.SupportPos;
+            if (player.SupportKind == SupportAnchorKind.Vessel && Vessels.TryGetValue(player.SupportVesselId, out var sv))
+                spawnPos = sv.RealPos;
+
+            var vesselsSorted = new List<VesselRecord>(Vessels.Values);
+            vesselsSorted.Sort((a, b) =>
+            {
+                int cmp = a.BoatIndex.CompareTo(b.BoatIndex);
+                return cmp != 0 ? cmp : a.VesselId.CompareTo(b.VesselId);
+            });
+
+            var localItems = new List<ItemRecord>();
+            foreach (var item in Items.Values)
+            {
+                if (item.Placement == ItemPlacementKind.Tombstone) continue;
+                if (item.Placement == ItemPlacementKind.PlayerHand)
+                {
+                    if (playerId != Guid.Empty && item.HolderPlayerId == playerId)
+                    {
+                        localItems.Add(item);
+                    }
+                    else if (fullWorldExport)
+                    {
+                        bool onLastVessel = item.LastConfirmedKind == SupportAnchorKind.Vessel &&
+                                            item.LastConfirmedVesselId != Guid.Empty &&
+                                            Vessels.ContainsKey(item.LastConfirmedVesselId);
+                        ItemRecord restored = item.Clone();
+                        restored.Placement = onLastVessel ? ItemPlacementKind.VesselDeck : ItemPlacementKind.WorldShore;
+                        restored.VesselId = onLastVessel ? item.LastConfirmedVesselId : Guid.Empty;
+                        restored.ParentItemId = 0u;
+                        restored.HolderPlayerId = Guid.Empty;
+                        restored.SlotKey = 0;
+                        restored.SceneKey = item.LastConfirmedSceneKey ?? "";
+                        restored.LocalPos = item.LastConfirmedPos;
+                        restored.LocalRot = item.LastConfirmedRot;
+                        localItems.Add(restored);
+                    }
+                    continue;
+                }
+                if (item.Placement == ItemPlacementKind.PlayerBelt)
+                {
+                    if ((playerId != Guid.Empty && item.HolderPlayerId == playerId) ||
+                        (fullWorldExport && item.HolderPlayerId == Guid.Empty))
+                        localItems.Add(item);
+                    continue;
+                }
+                if (fullWorldExport || TryResolveItemRelevance(item, playerId, spawnPos))
+                    localItems.Add(item);
+            }
+            localItems.Sort((a, b) => a.ItemId.CompareTo(b.ItemId));
+
+            return JoinBootstrapCodec.Encode(new JoinBootstrapData
+            {
+                WorldId = WorldId,
+                SchemaVersion = CurrentSchemaVersion,
+                BaselineTick = baselineTick,
+                GameDay = GameDay,
+                TimeOfDay = TimeOfDay,
+                DomainRevision = DomainRevision,
+                Player = player,
+                Vessels = vesselsSorted,
+                Items = localItems,
+            });
+        }
+
+        private bool TryResolveItemRelevance(ItemRecord item, Guid playerId, Vector3 spawnPos)
+        {
+            ItemRecord cur = item;
+            for (int depth = 0; depth < 8 && cur != null; depth++)
+            {
+                if (cur.Placement == ItemPlacementKind.Tombstone)
+                    return false;
+                if (cur.Placement == ItemPlacementKind.PlayerHand || cur.Placement == ItemPlacementKind.PlayerBelt)
+                    return cur.HolderPlayerId == playerId;
+                if (cur.Placement == ItemPlacementKind.VesselDeck)
+                    return cur.VesselId != Guid.Empty && Vessels.ContainsKey(cur.VesselId);
+                if ((cur.Placement == ItemPlacementKind.Container || cur.Placement == ItemPlacementKind.Fixture) && cur.ParentItemId != 0)
+                {
+                    if (Items.TryGetValue(cur.ParentItemId, out ItemRecord parent))
+                    {
+                        cur = parent;
+                        continue;
+                    }
+                    if (cur.VesselId != Guid.Empty && Vessels.ContainsKey(cur.VesselId))
+                        return true;
+                    return false;
+                }
+                if (cur.VesselId != Guid.Empty && Vessels.ContainsKey(cur.VesselId))
+                    return true;
+                if (!string.IsNullOrEmpty(cur.SceneKey) &&
+                    (cur.SceneKey.IndexOf("parent:", StringComparison.Ordinal) >= 0 ||
+                     cur.SceneKey.IndexOf("inv:", StringComparison.Ordinal) >= 0))
+                    return true;
+                return (cur.LocalPos - spawnPos).sqrMagnitude <= 3000f * 3000f;
+            }
+            return false;
+        }
+
+        public byte[] BuildJoinBootstrapCompressed(Guid playerId, long baselineTick, out int rawBytes, out uint rawCrc32)
+        {
+            byte[] raw = BuildJoinBootstrapRaw(playerId, baselineTick);
+            rawBytes = raw.Length;
+            rawCrc32 = Crc32.Compute(raw);
+            return SaveCompression.Pack(raw) ?? raw;
+        }
+
+        public byte[] SerializeWorldState()
+        {
+            PersistSpawnSidecar();
+            using (var ms = new MemoryStream(8192))
+            using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
+            {
+                bw.Write(0x57535431u); // "WST1"
+                bw.Write(SchemaVersion);
+                bw.Write(WorldId ?? "");
+                bw.Write(ServerTick);
+                bw.Write(GameDay);
+                bw.Write(TimeOfDay);
+                bw.Write(LastOperationId);
+                bw.Write(DomainRevision);
+                bw.Write(NextItemId);
+                bw.Write(NextBoatIndex);
+
+                var vessels = new List<VesselRecord>(Vessels.Values);
+                vessels.Sort((a, b) =>
+                {
+                    int cmp = a.BoatIndex.CompareTo(b.BoatIndex);
+                    return cmp != 0 ? cmp : a.VesselId.CompareTo(b.VesselId);
+                });
+                bw.Write(vessels.Count);
+                for (int i = 0; i < vessels.Count; i++) WriteVessel(bw, vessels[i]);
+
+                var items = new List<ItemRecord>(Items.Values);
+                items.Sort((a, b) => a.ItemId.CompareTo(b.ItemId));
+                bw.Write(items.Count);
+                for (int i = 0; i < items.Count; i++) WriteItem(bw, items[i]);
+
+                var sidecarKeys = new List<string>(Sidecars.Keys);
+                sidecarKeys.Sort(StringComparer.Ordinal);
+                bw.Write(sidecarKeys.Count);
+                for (int i = 0; i < sidecarKeys.Count; i++)
+                {
+                    string key = sidecarKeys[i];
+                    byte[] val = Sidecars[key] ?? Array.Empty<byte>();
+                    bw.Write(key);
+                    bw.Write(val.Length);
+                    if (val.Length > 0) bw.Write(val);
+                }
+                return ms.ToArray();
+            }
+        }
+
+        public void LoadWorldState(byte[] data)
+        {
+            using (var ms = new MemoryStream(data, false))
+            using (var br = new BinaryReader(ms, Encoding.UTF8, true))
+            {
+                uint magic = br.ReadUInt32();
+                if (magic != 0x57535431u) throw new InvalidDataException("Invalid world-state.bin magic.");
+                SchemaVersion = br.ReadInt32();
+                WorldId = br.ReadString();
+                ServerTick = br.ReadInt64();
+                GameDay = br.ReadInt32();
+                TimeOfDay = br.ReadSingle();
+                LastOperationId = br.ReadUInt64();
+                DomainRevision = br.ReadUInt32();
+                NextItemId = br.ReadUInt32();
+                NextBoatIndex = br.ReadUInt16();
+
+                Vessels.Clear();
+                VesselByBoatIndex.Clear();
+                int vCount = ReadCheckedCount(br, 65536, 64);
+                for (int i = 0; i < vCount; i++)
+                {
+                    var v = ReadVessel(br);
+                    Vessels[v.VesselId] = v;
+                    VesselByBoatIndex[v.BoatIndex] = v.VesselId;
+                }
+
+                Items.Clear();
+                int iCount = ReadCheckedCount(br, 1000000, 32);
+                for (int i = 0; i < iCount; i++)
+                {
+                    var item = ReadItem(br);
+                    Items[item.ItemId] = item;
+                }
+
+                Sidecars.Clear();
+                int sCount = ReadCheckedCount(br, 65536, 6);
+                for (int i = 0; i < sCount; i++)
+                {
+                    string key = br.ReadString();
+                    byte[] blob = ReadCheckedBytes(br, 16 * 1024 * 1024);
+                    Sidecars[key] = blob;
+                }
+                RestoreSpawnSidecar();
+            }
+        }
+
+        public byte[] SerializeProfiles(IReadOnlyList<OperationReceiptRecord> receipts)
+        {
+            using (var ms = new MemoryStream(4096))
+            using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
+            {
+                bw.Write(0x50524F31u); // "PRO1"
+                var players = new List<PlayerRecord>(Players.Values);
+                players.Sort((a, b) => a.PlayerId.CompareTo(b.PlayerId));
+                bw.Write(players.Count);
+                for (int i = 0; i < players.Count; i++) WritePlayer(bw, players[i]);
+
+                var crews = new List<CrewRecord>(Crews.Values);
+                crews.Sort((a, b) => a.CrewId.CompareTo(b.CrewId));
+                bw.Write(crews.Count);
+                for (int i = 0; i < crews.Count; i++)
+                {
+                    var c = crews[i];
+                    WriteGuid(bw, c.CrewId);
+                    bw.Write(c.Name ?? "");
+                    bw.Write(c.UseSharedTreasury);
+                    for (int n = 0; n < 4; n++) bw.Write(c.Treasury[n]);
+                    bw.Write(c.MemberPlayerIds.Count);
+                    for (int n = 0; n < c.MemberPlayerIds.Count; n++) WriteGuid(bw, c.MemberPlayerIds[n]);
+                    bw.Write(c.OwnedVesselIds.Count);
+                    for (int n = 0; n < c.OwnedVesselIds.Count; n++) WriteGuid(bw, c.OwnedVesselIds[n]);
+                    bw.Write(c.ActiveContracts.Count);
+                    for (int n = 0; n < c.ActiveContracts.Count; n++) WriteGuid(bw, c.ActiveContracts[n]);
+                }
+
+                var contracts = new List<ContractRecord>(Contracts.Values);
+                contracts.Sort((a, b) => a.ContractId.CompareTo(b.ContractId));
+                bw.Write(contracts.Count);
+                for (int i = 0; i < contracts.Count; i++)
+                {
+                    var ct = contracts[i];
+                    WriteGuid(bw, ct.ContractId);
+                    bw.Write(ct.OriginPortId);
+                    bw.Write(ct.DestinationPortId);
+                    bw.Write(ct.GoodPrefabIndex);
+                    bw.Write(ct.GoodCount);
+                    bw.Write(ct.DeliveredCount);
+                    bw.Write(ct.TotalPrice);
+                    bw.Write(ct.CurrencyIndex);
+                    bw.Write(ct.DueDay);
+                    WriteGuid(bw, ct.OwnerPlayerId);
+                    WriteGuid(bw, ct.CrewId);
+                    bw.Write(ct.IsCrewContract);
+                    bw.Write(ct.Completed);
+                    bw.Write(ct.Abandoned);
+                    bw.Write(ct.CargoItemIds.Count);
+                    for (int n = 0; n < ct.CargoItemIds.Count; n++) bw.Write(ct.CargoItemIds[n]);
+                }
+
+                int rCount = receipts != null ? receipts.Count : 0;
+                bw.Write(rCount);
+                for (int i = 0; i < rCount; i++)
+                {
+                    var rec = receipts[i];
+                    bw.Write(rec.OperationId);
+                    WriteGuid(bw, rec.PlayerId);
+                    WriteGuid(bw, rec.ClientRequestGuid);
+                    bw.Write(rec.OpKind);
+                    bw.Write(rec.Status);
+                    bw.Write(rec.DomainRevision);
+                    bw.Write(rec.UtcMs);
+                    byte[] payload = rec.ResultPayload ?? Array.Empty<byte>();
+                    bw.Write(payload.Length);
+                    if (payload.Length > 0) bw.Write(payload);
+                }
+
+                return ms.ToArray();
+            }
+        }
+
+        public List<OperationReceiptRecord> LoadProfiles(byte[] data)
+        {
+            var receipts = new List<OperationReceiptRecord>();
+            using (var ms = new MemoryStream(data, false))
+            using (var br = new BinaryReader(ms, Encoding.UTF8, true))
+            {
+                if (br.ReadUInt32() != 0x50524F31u)
+                    throw new InvalidDataException("Invalid profiles.bin magic.");
+
+                Players.Clear();
+                int pCount = ReadCheckedCount(br, 100000, 64);
+                for (int i = 0; i < pCount; i++)
+                {
+                    var p = ReadPlayer(br);
+                    p.IsOnline = false;
+                    p.CurrentNetId = 0;
+                    p.CurrentBubbleId = 0;
+                    Players[p.PlayerId] = p;
+                }
+
+                Crews.Clear();
+                int cCount = ReadCheckedCount(br, 100000, 32);
+                for (int i = 0; i < cCount; i++)
+                {
+                    var c = new CrewRecord
+                    {
+                        CrewId = ReadGuid(br),
+                        Name = br.ReadString(),
+                        UseSharedTreasury = br.ReadBoolean(),
+                    };
+                    for (int n = 0; n < 4; n++) c.Treasury[n] = br.ReadInt32();
+                    int mLen = ReadCheckedCount(br, 10000, 16);
+                    for (int n = 0; n < mLen; n++) c.MemberPlayerIds.Add(ReadGuid(br));
+                    int vLen = ReadCheckedCount(br, 10000, 16);
+                    for (int n = 0; n < vLen; n++) c.OwnedVesselIds.Add(ReadGuid(br));
+                    int kLen = ReadCheckedCount(br, 10000, 16);
+                    for (int n = 0; n < kLen; n++) c.ActiveContracts.Add(ReadGuid(br));
+                    Crews[c.CrewId] = c;
+                }
+
+                Contracts.Clear();
+                int ctCount = ReadCheckedCount(br, 100000, 32);
+                for (int i = 0; i < ctCount; i++)
+                {
+                    var ct = new ContractRecord
+                    {
+                        ContractId = ReadGuid(br),
+                        OriginPortId = br.ReadInt32(),
+                        DestinationPortId = br.ReadInt32(),
+                        GoodPrefabIndex = br.ReadInt32(),
+                        GoodCount = br.ReadInt32(),
+                        DeliveredCount = br.ReadInt32(),
+                        TotalPrice = br.ReadInt32(),
+                        CurrencyIndex = br.ReadInt32(),
+                        DueDay = br.ReadInt32(),
+                        OwnerPlayerId = ReadGuid(br),
+                        CrewId = ReadGuid(br),
+                        IsCrewContract = br.ReadBoolean(),
+                        Completed = br.ReadBoolean(),
+                        Abandoned = br.ReadBoolean(),
+                    };
+                    int itemLen = ReadCheckedCount(br, 10000, 4);
+                    for (int n = 0; n < itemLen; n++) ct.CargoItemIds.Add(br.ReadUInt32());
+                    Contracts[ct.ContractId] = ct;
+                }
+
+                int rCount = ReadCheckedCount(br, 500000, 40);
+                for (int i = 0; i < rCount; i++)
+                {
+                    var rec = new OperationReceiptRecord
+                    {
+                        OperationId = br.ReadUInt64(),
+                        PlayerId = ReadGuid(br),
+                        ClientRequestGuid = ReadGuid(br),
+                        OpKind = br.ReadUInt16(),
+                        Status = br.ReadByte(),
+                        DomainRevision = br.ReadUInt32(),
+                        UtcMs = br.ReadInt64(),
+                    };
+                    rec.ResultPayload = ReadCheckedBytes(br, 1024 * 1024);
+                    receipts.Add(rec);
+                }
+            }
+            return receipts;
+        }
+
+        public byte[] SerializeMarkets()
+        {
+            using (var ms = new MemoryStream(4096))
+            using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
+            {
+                bw.Write(0x4D4B5431u); // "MKT1"
+                bw.Write(CurrencyRates.FxDay);
+                double[] rates = CurrencyRates.Rates ?? Array.Empty<double>();
+                bw.Write(rates.Length);
+                for (int i = 0; i < rates.Length; i++) bw.Write(rates[i]);
+
+                bw.Write(ActiveEvents.Count);
+                for (int i = 0; i < ActiveEvents.Count; i++)
+                {
+                    var ev = ActiveEvents[i];
+                    bw.Write(ev.EventId);
+                    bw.Write(ev.PortId);
+                    bw.Write(ev.GoodId);
+                    bw.Write(ev.StartDay);
+                    bw.Write(ev.EndDay);
+                    bw.Write(ev.Amount);
+                }
+
+                var markets = new List<PortMarketRecord>(Markets.Values);
+                markets.Sort((a, b) => a.PortId.CompareTo(b.PortId));
+                bw.Write(markets.Count);
+                for (int m = 0; m < markets.Count; m++)
+                {
+                    var p = markets[m];
+                    bw.Write(p.PortId);
+                    bw.Write(p.PortRevision);
+                    bw.Write(p.OfferSeedDay);
+                    WriteVec3(bw, p.WorldPos);
+
+                    bw.Write(p.Goods.Count);
+                    for (int i = 0; i < p.Goods.Count; i++)
+                    {
+                        var g = p.Goods[i];
+                        bw.Write(g.GoodId);
+                        bw.Write(g.Supply);
+                        bw.Write(g.BasePrice);
+                        bw.Write(g.CurrentPrice);
+                    }
+
+                    bw.Write(p.Shelves.Count);
+                    for (int i = 0; i < p.Shelves.Count; i++)
+                    {
+                        var s = p.Shelves[i];
+                        bw.Write(s.MerchantKey ?? "");
+                        bw.Write(s.SlotKey);
+                        bw.Write(s.PrefabIndex);
+                        bw.Write(s.Price);
+                        bw.Write(s.CurrencyIndex);
+                        WriteVec3(bw, s.SpawnPos);
+                        bw.Write(s.Sold);
+                    }
+
+                    bw.Write(p.BoatListings.Count);
+                    for (int i = 0; i < p.BoatListings.Count; i++)
+                    {
+                        var b = p.BoatListings[i];
+                        bw.Write(b.BerthKey);
+                        WriteGuid(bw, b.VesselId);
+                        bw.Write(b.PrefabIndex);
+                        bw.Write(b.Price);
+                        bw.Write(b.CurrencyIndex);
+                        WriteVec3(bw, b.DockPos);
+                        bw.Write(b.Purchased);
+                    }
+                }
+                return ms.ToArray();
+            }
+        }
+
+        public void LoadMarkets(byte[] data)
+        {
+            using (var ms = new MemoryStream(data, false))
+            using (var br = new BinaryReader(ms, Encoding.UTF8, true))
+            {
+                if (br.ReadUInt32() != 0x4D4B5431u)
+                    throw new InvalidDataException("Invalid markets.bin magic.");
+
+                int fxDay = br.ReadInt32();
+                int rCount = ReadCheckedCount(br, 64, 8);
+                double[] rates = new double[rCount];
+                for (int i = 0; i < rCount; i++) rates[i] = br.ReadDouble();
+                CurrencyRates = new CurrencyRatesDto { FxDay = fxDay, Rates = rates };
+
+                ActiveEvents.Clear();
+                int eCount = ReadCheckedCount(br, 10000, 24);
+                for (int i = 0; i < eCount; i++)
+                {
+                    ActiveEvents.Add(new ActiveEventsDto
+                    {
+                        EventId = br.ReadInt32(),
+                        PortId = br.ReadInt32(),
+                        GoodId = br.ReadInt32(),
+                        StartDay = br.ReadInt32(),
+                        EndDay = br.ReadInt32(),
+                        Amount = br.ReadSingle(),
+                    });
+                }
+
+                Markets.Clear();
+                int mCount = ReadCheckedCount(br, 4096, 16);
+                for (int i = 0; i < mCount; i++)
+                {
+                    var p = new PortMarketRecord
+                    {
+                        PortId = br.ReadInt32(),
+                        PortRevision = br.ReadUInt32(),
+                        OfferSeedDay = br.ReadInt32(),
+                        WorldPos = ReadVec3(br),
+                    };
+
+                    int gCount = ReadCheckedCount(br, 4096, 16);
+                    for (int n = 0; n < gCount; n++)
+                    {
+                        p.Goods.Add(new MarketGoodsDto
+                        {
+                            GoodId = br.ReadInt32(),
+                            Supply = br.ReadSingle(),
+                            BasePrice = br.ReadSingle(),
+                            CurrentPrice = br.ReadSingle(),
+                        });
+                    }
+
+                    int sCount = ReadCheckedCount(br, 4096, 16);
+                    for (int n = 0; n < sCount; n++)
+                    {
+                        p.Shelves.Add(new ShopShelfState
+                        {
+                            PortId = p.PortId,
+                            MerchantKey = br.ReadString(),
+                            SlotKey = br.ReadInt32(),
+                            PrefabIndex = br.ReadInt32(),
+                            Price = br.ReadInt32(),
+                            CurrencyIndex = br.ReadInt32(),
+                            SpawnPos = ReadVec3(br),
+                            Sold = br.ReadBoolean(),
+                        });
+                    }
+
+                    int bCount = ReadCheckedCount(br, 1024, 24);
+                    for (int n = 0; n < bCount; n++)
+                    {
+                        p.BoatListings.Add(new BoatListingRecord
+                        {
+                            PortId = p.PortId,
+                            BerthKey = br.ReadInt32(),
+                            VesselId = ReadGuid(br),
+                            PrefabIndex = br.ReadInt32(),
+                            Price = br.ReadInt32(),
+                            CurrencyIndex = br.ReadInt32(),
+                            DockPos = ReadVec3(br),
+                            Purchased = br.ReadBoolean(),
+                        });
+                    }
+
+                    Markets[p.PortId] = p;
+                }
+            }
+        }
+
+        internal static void WriteVessel(BinaryWriter bw, VesselRecord v)
+        {
+            WriteGuid(bw, v.VesselId);
+            bw.Write(v.BoatIndex);
+            bw.Write(v.Generation);
+            bw.Write(v.PrefabIndex);
+            WriteGuid(bw, v.OwnerCrewId);
+            bw.Write((byte)v.SimState);
+            bw.Write(v.AssignedBubbleId);
+            WriteVec3(bw, v.RealPos);
+            WriteQuat(bw, v.Rot);
+            WriteVec3(bw, v.LinearVel);
+            WriteVec3(bw, v.AngularVel);
+
+            float[] ropes = v.RopeLengths ?? Array.Empty<float>();
+            bw.Write(ropes.Length);
+            for (int i = 0; i < ropes.Length; i++) bw.Write(ropes[i]);
+
+            bw.Write(v.RudderInput);
+            bw.Write(v.WheelLocked);
+            bw.Write(v.AnchorSet);
+            bw.Write(v.AnchorHeld);
+            bw.Write(v.AnchorLength);
+
+            bw.Write(v.Moorings.Count);
+            for (int i = 0; i < v.Moorings.Count; i++)
+            {
+                var m = v.Moorings[i];
+                bw.Write(m.MooringIndex);
+                bw.Write(m.IsVesselTarget);
+                bw.Write(m.TargetDockId);
+                bw.Write(m.TargetBoatIndex);
+                bw.Write(m.TargetCleatIndex);
+                bw.Write(m.SpringLength);
+                bw.Write(m.IsActive);
+            }
+
+            bw.Write(v.HullDamage);
+            bw.Write(v.WaterLevel);
+            bw.Write(v.Oakum);
+
+            int[] parts = v.PartLayout ?? Array.Empty<int>();
+            bw.Write(parts.Length);
+            for (int i = 0; i < parts.Length; i++) bw.Write(parts[i]);
+
+            int[] colors = v.HullColors ?? Array.Empty<int>();
+            bw.Write(colors.Length);
+            for (int i = 0; i < colors.Length; i++) bw.Write(colors[i]);
+
+            WriteGuid(bw, v.ActiveYardVisitId);
+            bw.Write(v.LastCheckpointTick);
+            bw.Write(v.ParkedAtUtcMs);
+        }
+
+        internal static VesselRecord ReadVessel(BinaryReader br)
+        {
+            var v = new VesselRecord
+            {
+                VesselId = ReadGuid(br),
+                BoatIndex = br.ReadUInt16(),
+                Generation = br.ReadUInt32(),
+                PrefabIndex = br.ReadInt32(),
+                OwnerCrewId = ReadGuid(br),
+                SimState = (VesselSimState)br.ReadByte(),
+                AssignedBubbleId = br.ReadUInt32(),
+                RealPos = ReadVec3(br),
+                Rot = ReadQuat(br),
+                LinearVel = ReadVec3(br),
+                AngularVel = ReadVec3(br),
+            };
+            int rCount = ReadCheckedCount(br, 1024, 4);
+            v.RopeLengths = rCount == 0 ? Array.Empty<float>() : new float[rCount];
+            for (int i = 0; i < rCount; i++) v.RopeLengths[i] = br.ReadSingle();
+
+            v.RudderInput = br.ReadSingle();
+            v.WheelLocked = br.ReadBoolean();
+            v.AnchorSet = br.ReadBoolean();
+            v.AnchorHeld = br.ReadBoolean();
+            v.AnchorLength = br.ReadSingle();
+
+            int mCount = ReadCheckedCount(br, 256, 12);
+            for (int i = 0; i < mCount; i++)
+            {
+                v.Moorings.Add(new MooringLinkDto
+                {
+                    MooringIndex = br.ReadByte(),
+                    IsVesselTarget = br.ReadBoolean(),
+                    TargetDockId = br.ReadInt32(),
+                    TargetBoatIndex = br.ReadUInt16(),
+                    TargetCleatIndex = br.ReadInt32(),
+                    SpringLength = br.ReadSingle(),
+                    IsActive = br.ReadBoolean(),
+                });
+            }
+
+            v.HullDamage = br.ReadSingle();
+            v.WaterLevel = br.ReadSingle();
+            v.Oakum = br.ReadSingle();
+
+            int pCount = ReadCheckedCount(br, 1024, 4);
+            v.PartLayout = pCount == 0 ? Array.Empty<int>() : new int[pCount];
+            for (int i = 0; i < pCount; i++) v.PartLayout[i] = br.ReadInt32();
+
+            int cCount = ReadCheckedCount(br, 1024, 4);
+            v.HullColors = cCount == 0 ? Array.Empty<int>() : new int[cCount];
+            for (int i = 0; i < cCount; i++) v.HullColors[i] = br.ReadInt32();
+
+            v.ActiveYardVisitId = ReadGuid(br);
+            v.LastCheckpointTick = br.ReadInt64();
+            v.ParkedAtUtcMs = br.ReadInt64();
+            return v;
+        }
+
+        internal static void WriteItem(BinaryWriter bw, ItemRecord item)
+        {
+            bw.Write(item.ItemId);
+            bw.Write(item.PrefabIndex);
+            bw.Write(item.LifecycleRevision);
+            bw.Write(item.ItemRevision);
+            bw.Write((byte)item.Placement);
+            WriteGuid(bw, item.VesselId);
+            bw.Write(item.ParentItemId);
+            WriteGuid(bw, item.HolderPlayerId);
+            bw.Write(item.SlotKey);
+            bw.Write(item.SceneKey ?? "");
+            WriteVec3(bw, item.LocalPos);
+            WriteQuat(bw, item.LocalRot);
+            bw.Write(item.Nailed);
+            bw.Write((byte)item.LastConfirmedKind);
+            WriteGuid(bw, item.LastConfirmedVesselId);
+            bw.Write(item.LastConfirmedSceneKey ?? "");
+            WriteVec3(bw, item.LastConfirmedPos);
+            WriteQuat(bw, item.LastConfirmedRot);
+            bw.Write(item.Health);
+            bw.Write(item.Amount);
+            for (int i = 0; i < 5; i++) bw.Write(item.ExtraValues[i]);
+            bw.Write(item.LastTickUtcMs);
+            bw.Write(item.TombstoneReason ?? "");
+        }
+
+        internal static ItemRecord ReadItem(BinaryReader br)
+        {
+            var item = new ItemRecord
+            {
+                ItemId = br.ReadUInt32(),
+                PrefabIndex = br.ReadInt32(),
+                LifecycleRevision = br.ReadUInt32(),
+                ItemRevision = br.ReadUInt32(),
+                Placement = (ItemPlacementKind)br.ReadByte(),
+                VesselId = ReadGuid(br),
+                ParentItemId = br.ReadUInt32(),
+                HolderPlayerId = ReadGuid(br),
+                SlotKey = br.ReadByte(),
+                SceneKey = br.ReadString(),
+                LocalPos = ReadVec3(br),
+                LocalRot = ReadQuat(br),
+                Nailed = br.ReadBoolean(),
+                LastConfirmedKind = (SupportAnchorKind)br.ReadByte(),
+                LastConfirmedVesselId = ReadGuid(br),
+                LastConfirmedSceneKey = br.ReadString(),
+                LastConfirmedPos = ReadVec3(br),
+                LastConfirmedRot = ReadQuat(br),
+                Health = br.ReadSingle(),
+                Amount = br.ReadSingle(),
+            };
+            for (int i = 0; i < 5; i++) item.ExtraValues[i] = br.ReadSingle();
+            item.LastTickUtcMs = br.ReadInt64();
+            item.TombstoneReason = br.ReadString();
+            return item;
+        }
+
+        internal static void WritePlayer(BinaryWriter bw, PlayerRecord p)
+        {
+            WriteGuid(bw, p.PlayerId);
+            bw.Write(p.Name ?? "");
+            bw.Write(p.Avatar ?? "");
+            for (int i = 0; i < 4; i++) bw.Write(p.Currencies[i]);
+            bw.Write(p.CurrentCurrency);
+            for (int i = 0; i < 8; i++) bw.Write(p.Reputation[i]);
+            bw.Write(p.Food);
+            bw.Write(p.Water);
+            bw.Write(p.Sleep);
+            bw.Write(p.Vitamins);
+            bw.Write(p.Protein);
+            bw.Write(p.Alcohol);
+            bw.Write(p.Tobacco);
+            for (int i = 0; i < 5; i++) bw.Write(p.BeltItemIds[i]);
+            WriteGuid(bw, p.CrewId);
+            bw.Write((byte)p.SupportKind);
+            WriteGuid(bw, p.SupportVesselId);
+            bw.Write(p.SupportBoatIndex);
+            bw.Write(p.SupportSceneKey ?? "");
+            WriteVec3(bw, p.SupportPos);
+            WriteQuat(bw, p.SupportRot);
+        }
+
+        internal static PlayerRecord ReadPlayer(BinaryReader br)
+        {
+            var p = new PlayerRecord
+            {
+                PlayerId = ReadGuid(br),
+                Name = br.ReadString(),
+                Avatar = br.ReadString(),
+            };
+            for (int i = 0; i < 4; i++) p.Currencies[i] = br.ReadInt32();
+            p.CurrentCurrency = br.ReadInt32();
+            for (int i = 0; i < 8; i++) p.Reputation[i] = br.ReadInt32();
+            p.Food = br.ReadSingle();
+            p.Water = br.ReadSingle();
+            p.Sleep = br.ReadSingle();
+            p.Vitamins = br.ReadSingle();
+            p.Protein = br.ReadSingle();
+            p.Alcohol = br.ReadSingle();
+            p.Tobacco = br.ReadSingle();
+            for (int i = 0; i < 5; i++) p.BeltItemIds[i] = br.ReadUInt32();
+            p.CrewId = ReadGuid(br);
+            p.SupportKind = (SupportAnchorKind)br.ReadByte();
+            p.SupportVesselId = ReadGuid(br);
+            p.SupportBoatIndex = br.ReadUInt16();
+            p.SupportSceneKey = br.ReadString();
+            p.SupportPos = ReadVec3(br);
+            p.SupportRot = ReadQuat(br);
+            return p;
+        }
+
+        private static int ReadCheckedCount(BinaryReader br, int maxCount, int minBytesPerItem)
+        {
+            int count = br.ReadInt32();
+            long remaining = br.BaseStream.CanSeek ? (br.BaseStream.Length - br.BaseStream.Position) : int.MaxValue;
+            if (count < 0 || count > maxCount || (minBytesPerItem > 0 && (long)count * minBytesPerItem > remaining))
+                throw new InvalidDataException("Binary count exceeds bounds: " + count);
+            return count;
+        }
+
+        private static byte[] ReadCheckedBytes(BinaryReader br, int maxBytes)
+        {
+            int len = br.ReadInt32();
+            long remaining = br.BaseStream.CanSeek ? (br.BaseStream.Length - br.BaseStream.Position) : int.MaxValue;
+            if (len < 0 || len > maxBytes || len > remaining)
+                throw new InvalidDataException("Binary byte length exceeds bounds: " + len);
+            return len == 0 ? Array.Empty<byte>() : br.ReadBytes(len);
+        }
+
+        private static void WriteGuid(BinaryWriter bw, Guid g) => bw.Write(g.ToByteArray());
+        private static Guid ReadGuid(BinaryReader br)
+        {
+            byte[] b = br.ReadBytes(16);
+            if (b.Length != 16) throw new EndOfStreamException("Truncated Guid.");
+            return new Guid(b);
+        }
+        private static void WriteVec3(BinaryWriter bw, Vector3 v) { bw.Write(v.x); bw.Write(v.y); bw.Write(v.z); }
+        private static Vector3 ReadVec3(BinaryReader br) => new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+        private static void WriteQuat(BinaryWriter bw, Quaternion q) { bw.Write(q.x); bw.Write(q.y); bw.Write(q.z); bw.Write(q.w); }
+        private static Quaternion ReadQuat(BinaryReader br) => new Quaternion(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+    }
+}

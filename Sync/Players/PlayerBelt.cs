@@ -75,7 +75,7 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt)
         {
-            if (_net.Role == Role.None || _net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsConnected(_net)) return;
             SendLocal(dt);
             foreach (var pair in _views) PlaceView(pair.Key, pair.Value);
         }
@@ -86,7 +86,7 @@ namespace SailwindCoop.Sync
         /// </summary>
         public void LatePlace()
         {
-            if (_net.Role == Role.None || _net.State != LinkState.Connected) return;
+            if (!SessionGateway.IsConnected(_net)) return;
             foreach (var pair in _views)
             {
                 try { PositionRoot(pair.Key, pair.Value); }
@@ -176,10 +176,10 @@ namespace SailwindCoop.Sync
             _sentLit = lit;
             _sentOnce = true;
             _repeatTimer = 0f;
-            _outboundMsg.NetId = _net.MyNetId;
+            _outboundMsg.NetId = SessionGateway.LocalNetId(_net);
             _outboundMsg.Prefabs = _sentPrefabs;
             _outboundMsg.Lit = lit;
-            _net.Broadcast(_outboundMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            SessionGateway.Send(_net, _outboundMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
         // ---------------------------------------------------------------- remote belts
@@ -188,15 +188,19 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_net.Role == Role.Host)
+                if (SessionGateway.IsP2PHost(_net))
                 {
                     uint sender = _net.PlayerNetIdForPeer(fromPeer);
                     if (sender == 0) return;
                     msg.NetId = sender;
                     _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 }
-                if (msg.NetId == 0 || msg.NetId == _net.MyNetId || msg.Prefabs == null) return;
-                if (_net.Role == Role.Client)
+                else if (!SessionGateway.IsFromServerOrHost(_net, fromPeer))
+                {
+                    return;
+                }
+                if (msg.NetId == 0 || msg.NetId == SessionGateway.LocalNetId(_net) || msg.Prefabs == null) return;
+                if (!SessionGateway.IsDedicatedPlaying && _net.Role == Role.Client)
                 {
                     var roster = _net.RosterRaw;
                     if (roster.Length > 0)

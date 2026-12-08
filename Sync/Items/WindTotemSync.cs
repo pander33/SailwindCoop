@@ -29,13 +29,8 @@ namespace SailwindCoop.Sync
         public bool Active => _active;
         public Vector3 LastWind => _lastWind;
 
-        private bool IsConnectedSession =>
-            _net.State == LinkState.Connected &&
-            (_net.Role != Role.Client || Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true);
-        private bool IsClientSession =>
-            _net.Role == Role.Client &&
-            _net.State == LinkState.Connected &&
-            Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true;
+        private bool IsConnectedSession => SessionGateway.IsGameplayConnected(_net);
+        private bool IsClientSession => SessionGateway.IsBubbleMember(_net) && SessionGateway.IsGameplayConnected(_net);
 
         public WindTotemSync(CoopNet net) { _net = net; Instance = this; }
 
@@ -69,7 +64,7 @@ namespace SailwindCoop.Sync
             var mode = _windStream.Next(!_haveSentWind || (wind - _sentWind).sqrMagnitude > 1e-8f);
             if (mode == StreamSend.None) return;
             _sentWind = wind; _haveSentWind = true;
-            _net.Broadcast(new WindRequestMsg { Wind = wind, OrbId = carry.Id, RequestId = carry.Request },
+            SessionGateway.Send(_net, new WindRequestMsg { Wind = wind, OrbId = carry.Id, RequestId = carry.Request },
                 mode == StreamSend.Reliable ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
         }
         private readonly ChangeStream _windStream = new ChangeStream();
@@ -78,8 +73,8 @@ namespace SailwindCoop.Sync
 
         public void OnWindRequest(WindRequestMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Host) return;
-            uint actor = _net.PlayerNetIdForPeer(fromPeer); if (actor == 0) return;
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
+            uint actor = SessionGateway.SenderNetId(_net, fromPeer); if (actor == 0) return;
             var carry = FindOrb(msg.OrbId);
             if (carry == null || !carry.Order.Accept(actor, msg.RequestId, true)) return;
             var wind = global::Wind.instance;

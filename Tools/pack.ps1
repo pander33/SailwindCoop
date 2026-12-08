@@ -1,10 +1,11 @@
 ﻿<#
 .SYNOPSIS
-  Builds a release archive of one or both editions into dist\.
+  Builds a release archive of one or both editions (and optionally the dedicated server) into dist\.
 
 .DESCRIPTION
   Thunderstore  dist\SailwindCoop-<version>-thunderstore.zip   no mod download; mod manager package
   Full          dist\SailwindCoop-<version>.zip               everything; the install bundle with BepInEx
+  Server        dist\SailwindCoop-Server-<version>-<runtime>.zip   standalone headless .NET 10 server
 
   "Full" and "Thunderstore" name the two editions of the code (with and without mod download), not
   kinds of archive. The full edition has exactly one archive, the install bundle, and it goes to
@@ -18,13 +19,25 @@
 .EXAMPLE
   pwsh Tools/pack.ps1                      # complete manual-install bundle
   pwsh Tools/pack.ps1 -Edition All          # also build Thunderstore
+  pwsh Tools/pack.ps1 -Edition All -IncludeServer
+  pwsh Tools/pack.ps1 -Edition Server -ServerRuntime linux-x64
   pwsh Tools/pack.ps1 -Edition Thunderstore
   pwsh Tools/pack.ps1 -PublishedArchive dist\SailwindCoop-0.4.3.zip   # new packaging, published plugin
   pwsh Tools/pack.ps1 -Edition All -OutputDirectory $env:TEMP\pack-trial   # dist\ is not touched
 #>
 param(
-    [ValidateSet('All', 'Full', 'Thunderstore')]
+    [ValidateSet('All', 'Full', 'Thunderstore', 'Server')]
     [string]$Edition = 'Full',
+    # Also package the standalone dedicated server via Tools\pack-server.ps1.
+    [switch]$IncludeServer,
+    # Target runtime passed to Tools\pack-server.ps1 when -Edition Server or -IncludeServer is set.
+    [ValidateNotNullOrEmpty()]
+    [string]$ServerRuntime = 'win-x64',
+    # Package the dedicated server as self-contained (bundles .NET 10 runtime).
+    [switch]$ServerSelfContained,
+    # Archive format for the dedicated server bundle.
+    [ValidateSet('Zip', 'TarGz')]
+    [string]$ServerFormat = 'Zip',
     # Packaging-only update: preserve the published plugin instead of building development code.
     # Takes an install bundle or an archive made before it (the plugin files at the root).
     [string]$PublishedArchive,
@@ -34,6 +47,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $repo = Split-Path -Parent $PSScriptRoot
 $dist = if ($OutputDirectory) { [System.IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $repo 'dist' }
 if ($PublishedArchive) { $PublishedArchive = [System.IO.Path]::GetFullPath($PublishedArchive) }
@@ -99,6 +113,7 @@ function PublishedPluginFolder([string]$archive, [string]$unpackTo) {
 function Fail([string]$message) { throw "pack: $message" }
 
 if ($PublishedArchive -and $Edition -ne 'Full') { Fail '-PublishedArchive requires -Edition Full' }
+if ($PublishedArchive -and $IncludeServer) { Fail '-PublishedArchive cannot be combined with -IncludeServer' }
 
 $pluginSource = Get-Content (Join-Path $repo 'Plugin.cs') -Raw
 if ($pluginSource -notmatch 'public const string Version = "(\d+\.\d+\.\d+)"') { Fail 'Plugin.Version not found in Plugin.cs' }
@@ -181,7 +196,7 @@ function Pack([string]$name) {
         Remove-Item $newReadme
     }
     else {
-        & dotnet build (Join-Path $repo 'SailwindCoop.csproj') -c Release --nologo -v quiet "-p:Edition=$name" "-p:OutputPath=$stage\"
+        & dotnet build (Join-Path $repo 'SailwindCoop.csproj') -c Release --nologo -v quiet "-p:Edition=$name" "-p:OutputPath=$stage/"
         if ($LASTEXITCODE -ne 0) { Fail "$name build failed" }
         Get-ChildItem $stage -Filter *.pdb | Remove-Item -Force
 
@@ -203,13 +218,14 @@ function Pack([string]$name) {
             if ($text.Contains($word)) { Fail "the Thunderstore SailwindCoop.dll contains '$word'" }
         }
         # ...nor the menu and log text of that feature.
-        & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'scan-strings.ps1') (Join-Path $stage 'SailwindCoop.dll')
+        $psExe = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { 'powershell' }
+        & $psExe -NoProfile -File (Join-Path $PSScriptRoot 'scan-strings.ps1') (Join-Path $stage 'SailwindCoop.dll')
         if ($LASTEXITCODE -ne 0) { Fail 'the Thunderstore SailwindCoop.dll contains mod download text (see above)' }
     }
     elseif (-not $PublishedArchive) {
         $full = $manifest | ConvertTo-Json -Depth 5 | ConvertFrom-Json
         $full.description = $fullDescription
-        $full | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $stage 'manifest.json') -Encoding utf8NoBOM
+        [System.IO.File]::WriteAllText((Join-Path $stage 'manifest.json'), ($full | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
     }
 
     foreach ($file in @('SailwindCoop.dll', 'LiteNetLib.dll', 'sounds\landho.wav') + $steamLibraries + $voiceLibraries) {
@@ -227,5 +243,26 @@ function Pack([string]$name) {
     Get-ChildItem $archiveStage -Recurse -File | ForEach-Object { Write-Host ("     " + $_.FullName.Substring($archiveStage.Length + 1)) }
 }
 
-$editions = if ($Edition -eq 'All') { 'Thunderstore', 'Full' } else { , $Edition }
-foreach ($name in $editions) { Pack $name }
+function PackServer {
+    $packServerScript = Join-Path $PSScriptRoot 'pack-server.ps1'
+    if (-not (Test-Path -LiteralPath $packServerScript)) { Fail 'Tools\pack-server.ps1 not found' }
+    $serverParams = @{
+        Runtime         = $ServerRuntime
+        OutputDirectory = $dist
+        Format          = $ServerFormat
+        Version         = $version
+    }
+    if ($ServerSelfContained) { $serverParams.SelfContained = $true }
+    $global:LASTEXITCODE = 0
+    & $packServerScript @serverParams
+    if ($LASTEXITCODE -ne 0) { Fail "Server packaging failed with exit code $LASTEXITCODE" }
+}
+
+if ($Edition -eq 'Server') {
+    PackServer
+}
+else {
+    $editions = if ($Edition -eq 'All') { 'Thunderstore', 'Full' } else { , $Edition }
+    foreach ($name in $editions) { Pack $name }
+    if ($IncludeServer) { PackServer }
+}

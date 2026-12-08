@@ -28,11 +28,12 @@ namespace SailwindCoop.Sync
 
         internal void Tick(EnvironmentSync env, bool hostManualPause)
         {
-            bool remotePause = _net.Role == Role.Client && env.HasHostState &&
+            bool dedicatedPause = SessionGateway.IsDedicatedPlaying && HasState && Reasons != WorldPauseReason.None;
+            bool remotePause = !SessionGateway.IsDedicatedActive && _net.Role == Role.Client && env.HasHostState &&
                                env.SecondsSinceHostState < SharedSleepTiming.HostSnapshotTimeout &&
                                env.HostTimeScale <= 0.0001f;
-            Frozen = _net.State == LinkState.Connected && GameState.playing && !GameState.currentlyLoading &&
-                     (remotePause || hostManualPause);
+            Frozen = SessionGateway.IsConnected(_net) && GameState.playing && !GameState.currentlyLoading &&
+                     (remotePause || dedicatedPause || hostManualPause);
             UpdateControl();
         }
 

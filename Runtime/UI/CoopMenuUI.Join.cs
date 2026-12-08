@@ -18,7 +18,7 @@ namespace SailwindCoop.Runtime
             // Snapshotted for the layout: the admission row adds controls to the hosting screen.
             _hostingOverSteam = _net.Role == Role.Host && _net.OverSteam;
             _steamFriendsOnly = Plugin.Cfg.SteamFriendsOnly.Value;
-            if (!_steamMode) return;
+            if (!_steamMode && !PageWantsLanSearch) return;
             // Steam is started only here: on the first frame the menu is shown in Steam mode.
             if (!_steamInitTried)
             {
@@ -41,6 +41,7 @@ namespace SailwindCoop.Runtime
         {
             _steamModeWanted = true;
             _steamJoinId = hostId.ToString();
+            _universalJoinInput = _steamJoinId;
             _status = "Joining through Steam: " + (string.IsNullOrEmpty(_net.HostLabel) ? _steamJoinId : _net.HostLabel);
             Visible = true;
         }
@@ -61,6 +62,15 @@ namespace SailwindCoop.Runtime
         internal bool ViewRestartPending => _restartPending;
 #endif
         internal string ViewJoinFailure => _viewJoinFailure;
+        internal bool ViewNeedsPasscode => _viewNeedsPasscode;
+        internal bool ViewPasscodeWrong => _viewPasscodeWrong;
+        internal string ViewConnectingText => _viewConnectingText;
+        internal bool ViewIsBubbleHosting => _viewIsBubbleHosting;
+        internal int ViewBubbleHostPort => _viewBubbleHostPort;
+        internal string ViewBubbleHostSummary => _viewBubbleHostSummary;
+        internal bool ViewIsDedicated => _viewIsDedicated;
+        internal bool ViewDedicatedPlaying => _viewDedicatedPlaying;
+        internal string ViewDedicatedSummary => _viewDedicatedSummary;
         internal string ViewSavedTarget => _viewSavedTarget;
         internal string ViewHostAddress => _viewHostAddress;
         internal LanHost[] ViewLanHosts => _viewLanHosts;
@@ -80,8 +90,39 @@ namespace SailwindCoop.Runtime
             set { if (_steamMode) _steamJoinId = value ?? ""; else _joinIp = value ?? ""; }
         }
 
+        /// <summary>Universal single-input field for the 3D Co-op scroll (IP, domain, IP:port, SteamID, or invite link).</summary>
+        internal string UniversalJoinField
+        {
+            get => _universalJoinInput ?? "";
+            set
+            {
+                string v = value ?? "";
+                _universalJoinInput = v;
+                string clean = JoinPreferences.StripQuotesAndLineBreaks(v);
+                bool isSteamSyntax = clean.StartsWith("steam:", System.StringComparison.OrdinalIgnoreCase) ||
+                                     clean.StartsWith("srv:steam:", System.StringComparison.OrdinalIgnoreCase) ||
+                                     clean.StartsWith("srv:[steam:", System.StringComparison.OrdinalIgnoreCase) ||
+                                     JoinPreferences.TryParseSteam(clean, _playerName, out _) ||
+                                     (clean.IndexOf(SteamJoinLink.Token, System.StringComparison.OrdinalIgnoreCase) >= 0 &&
+                                      SteamJoinLink.TryParseTarget(clean, out JoinLinkTarget lt) &&
+                                      (lt.Kind == JoinLinkTargetKind.SteamPeer ||
+                                       (lt.Kind == JoinLinkTargetKind.DedicatedServer && lt.Host != null && lt.Host.StartsWith("steam:", System.StringComparison.OrdinalIgnoreCase))));
+                if (JoinPreferences.TryParseSteam(clean, _playerName, out JoinTarget st))
+                    _steamJoinId = st.Address;
+                else if (!isSteamSyntax)
+                    _joinIp = v;
+            }
+        }
+
         internal void Show() => SetVisible(true);
-        internal void JoinFromField() => Join();
+        internal void JoinFromField()
+        {
+            if (_steamMode)
+                JoinSteamFromField();
+            else
+                JoinUniversal(_joinIp);
+        }
+        internal void JoinFromUniversalField(string rawInput) => JoinUniversal(rawInput);
         internal void JoinLan(LanHost host) => JoinLanHost(host);
         internal void JoinSaved() => JoinSavedTarget();
         internal void JoinBookmark(SavedHostEntry entry)
@@ -92,6 +133,7 @@ namespace SailwindCoop.Runtime
             if (target.Transport == JoinTransport.Steam)
             {
                 _steamJoinId = target.Address;
+                _universalJoinInput = target.Address;
                 _steamModeWanted = true;
                 Plugin.Cfg.UseSteam.Value = true;
                 Plugin.Cfg.SteamJoinId.Value = target.Address;
@@ -100,6 +142,7 @@ namespace SailwindCoop.Runtime
             {
                 bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
                 _joinIp = ownPort ? target.Address : JoinPreferences.FormatEndpoint(target.Address, target.Port);
+                _universalJoinInput = _joinIp;
                 _steamModeWanted = false;
                 Plugin.Cfg.UseSteam.Value = false;
                 Plugin.Cfg.JoinIp.Value = _joinIp;
@@ -115,6 +158,13 @@ namespace SailwindCoop.Runtime
 
         internal void JoinFriend(SteamFriendInfo friend)
         {
+            if (friend.IsDedicated && !string.IsNullOrEmpty(friend.DedicatedHost) && friend.DedicatedPort > 0)
+            {
+                ApplyPlayerName(_playerName);
+                _coop.StartDedicatedClientSession(friend.DedicatedHost, friend.DedicatedPort);
+                _status = "Joining dedicated server " + friend.DedicatedHost + ":" + friend.DedicatedPort;
+                return;
+            }
             _steamJoinId = friend.Id.ToString();
             JoinSteamFromField();
         }
@@ -146,7 +196,7 @@ namespace SailwindCoop.Runtime
         internal string PlayerNameField => _playerName;
         internal void SetPlayerName(string name)
         {
-            if (_net.Role != Role.None) return;
+            if (_net.Role != Role.None || _coop.IsDedicatedActive || _coop.IsBubbleHosting) return;
             ApplyPlayerName(name);
         }
         internal void ClearStatus() => _status = "";
@@ -208,7 +258,12 @@ namespace SailwindCoop.Runtime
             GUILayout.BeginHorizontal();
             GUILayout.Label("Host ID", _muted, GUILayout.Width(CaptionWidth));
             GUI.SetNextControlName("CoopMenuField_SteamJoinId");
-            _steamJoinId = GUILayout.TextField(_steamJoinId, 20, _textField, GUILayout.Height(FieldHeight));
+            string editedSteam = GUILayout.TextField(_steamJoinId, 128, _textField, GUILayout.Height(FieldHeight));
+            if (!string.Equals(editedSteam, _steamJoinId, System.StringComparison.Ordinal))
+            {
+                _steamJoinId = editedSteam;
+                _universalJoinInput = editedSteam;
+            }
             GUI.enabled = canJoin;
             if (GUILayout.Button("Join", _primaryButton, GUILayout.Width(70f), GUILayout.Height(FieldHeight))) JoinSteamFromField();
             GUI.enabled = true;
@@ -223,18 +278,13 @@ namespace SailwindCoop.Runtime
                 SteamFriendInfo friend = _friends[i];
                 GUILayout.BeginHorizontal(i % 2 == 0 ? _rowAlt : _row);
                 GUILayout.Label(friend.Name, _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true));
-                GUILayout.Label(!friend.Hosting ? "in game" : friend.SameVersion ? "hosting" : "hosting, other version",
+                GUILayout.Label(!friend.Hosting ? "in game"
+                    : friend.IsDedicated ? (friend.SameVersion ? "dedicated server" : "dedicated, other version")
+                    : (friend.SameVersion ? "hosting" : "hosting, other version"),
                                 friend.Hosting && friend.SameVersion ? _cellGood : _cell, GUILayout.Width(136f));
-#if !THUNDERSTORE
-                GUI.enabled = friend.Hosting && PatchHealth.Blocker == null && !_restartPending && !_coop.HasPendingWorldJoin;
-#else
-                GUI.enabled = friend.Hosting && PatchHealth.Blocker == null && !_coop.HasPendingWorldJoin;
-#endif
+                GUI.enabled = canJoin && friend.Hosting && !_coop.HasPendingWorldJoin;
                 if (GUILayout.Button("Join", _smallButton, GUILayout.Width(KickColumn - 4f), GUILayout.Height(20f)))
-                {
-                    _steamJoinId = friend.Id.ToString();
-                    JoinSteamFromField();
-                }
+                    JoinFriend(friend);
                 GUI.enabled = true;
                 GUILayout.EndHorizontal();
             }
@@ -242,17 +292,12 @@ namespace SailwindCoop.Runtime
 
         private void JoinSteamFromField()
         {
-            if (!JoinPreferences.TryParseSteam(_steamJoinId, _playerName, out JoinTarget target))
+            if (string.IsNullOrWhiteSpace(_steamJoinId))
             {
-                _status = "Enter the Steam ID of the host (17 digits) or pick a friend";
+                _status = "Enter a 17-digit Steam ID, or click Join next to a friend below";
                 return;
             }
-            ApplyPlayerName(target.PlayerName);
-            _steamJoinId = target.Address;
-            Plugin.Cfg.SteamJoinId.Value = target.Address;
-            ulong hostId = ulong.Parse(target.Address);
-            _coop.StartSteamClientSession(hostId);
-            _status = "Joining over Steam: " + _coop.JoinDestination;
+            JoinUniversal(_steamJoinId);
         }
 
         private void Join()
@@ -262,24 +307,83 @@ namespace SailwindCoop.Runtime
                 JoinSteamFromField();
                 return;
             }
-            if (!JoinPreferences.TryParseLan(_joinIp, _port, _playerName, out JoinTarget target))
+            JoinUniversal(_joinIp);
+        }
+
+        private void JoinUniversal(string rawField)
+        {
+            string cleanRaw = JoinPreferences.StripQuotesAndLineBreaks(rawField);
+            if (!JoinPreferences.TryParseUniversal(cleanRaw, _port, _playerName, out JoinTarget target))
+            {
+                _status = "Enter a server address (IP or domain), IP:port, or 17-digit Steam ID";
+                return;
+            }
+            ApplyPlayerName(target.PlayerName);
+
+            if (target.Transport == JoinTransport.Steam)
+            {
+                _steamJoinId = target.Address;
+                _universalJoinInput = cleanRaw.Length > 0 ? cleanRaw : target.Address;
+                Plugin.Cfg.SteamJoinId.Value = target.Address;
+                if (target.IsDedicated)
+                {
+                    int dedPort = target.Port > 0 ? target.Port : (int.TryParse(_port, out int fp) && fp > 0 ? fp : Plugin.Cfg.Port.Value);
+                    string steamHost = "steam:" + target.Address;
+                    _coop.StartDedicatedClientSession(steamHost, dedPort);
+                    _status = "Joining dedicated server " + steamHost + ":" + dedPort;
+                }
+                else
+                {
+                    ulong hostId = ulong.Parse(target.Address);
+                    _coop.StartSteamClientSession(hostId);
+                    _status = "Joining over Steam: " + _coop.JoinDestination;
+                }
+                return;
+            }
+
+            bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
+            _joinIp = ownPort ? target.Address : JoinPreferences.FormatEndpoint(target.Address, target.Port);
+            _universalJoinInput = _joinIp;
+            Plugin.Cfg.JoinIp.Value = _joinIp;
+            if (ownPort) Plugin.Cfg.Port.Value = target.Port;
+
+            if (target.IsDedicated || IsDiscoveredDedicated(target.Address, target.Port))
+            {
+                _coop.StartDedicatedClientSession(target.Address, target.Port);
+                _status = "Joining dedicated server " + JoinPreferences.FormatEndpoint(target.Address, target.Port);
+                return;
+            }
+
+            // Even if not pre-discovered in LAN search (e.g. first join to a remote Internet VPS),
+            // CoopNet auto-redirects instantaneously if the remote host responds with DedicatedRedirectMarker.
+            _coop.StartClientSession(target.Address, target.Port);
+            _status = "Joining " + target.Label;
+        }
+
+        private void JoinDedicated()
+        {
+            string cleanIp = JoinPreferences.StripQuotesAndLineBreaks(_joinIp);
+            if (!JoinPreferences.TryParseLan(cleanIp, _port, _playerName, out JoinTarget target))
             {
                 _status = "Enter an IP address or a host name, and a port from 1 to 65535";
                 return;
             }
             ApplyPlayerName(target.PlayerName);
-            // The Port field is also the port this player hosts on. A port typed into the address
-            // belongs to that host alone and stays in the address.
             bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
-            _joinIp = ownPort ? target.Address : target.Label;
+            _joinIp = ownPort ? target.Address : JoinPreferences.FormatEndpoint(target.Address, target.Port);
+            _universalJoinInput = _joinIp;
             Plugin.Cfg.JoinIp.Value = _joinIp;
             if (ownPort) Plugin.Cfg.Port.Value = target.Port;
-            _coop.StartClientSession(target.Address, target.Port);
-            _status = "Joining " + target.Label;
+            _coop.StartDedicatedClientSession(target.Address, target.Port);
+            _status = "Joining dedicated server " + JoinPreferences.FormatEndpoint(target.Address, target.Port);
         }
+
+        private bool IsDiscoveredDedicated(string address, int port)
+            => _coop.LanSearch != null && _coop.LanSearch.TryGetLiveHost(address, port, out LanHost live) && live.IsDedicated;
 
         private void JoinSavedTarget()
         {
+            bool dedicated = Plugin.Cfg.LastJoinWasDedicated.Value;
             if (Plugin.Cfg.LastJoinWasSteam.Value)
             {
                 if (!JoinPreferences.TryParseSteam(Plugin.Cfg.LastJoinSteamId.Value, _playerName, out JoinTarget target))
@@ -288,10 +392,21 @@ namespace SailwindCoop.Runtime
                     return;
                 }
                 _steamJoinId = target.Address;
+                _universalJoinInput = target.Address;
                 _steamModeWanted = true;
                 ApplyPlayerName(target.PlayerName);
-                _coop.StartSteamClientSession(ulong.Parse(target.Address));
-                _status = "Joining over Steam: " + _coop.JoinDestination;
+                if (dedicated)
+                {
+                    int dedPort = Plugin.Cfg.LastJoinPort.Value > 0 ? Plugin.Cfg.LastJoinPort.Value : Plugin.Cfg.Port.Value;
+                    string steamHost = "steam:" + target.Address;
+                    _coop.StartDedicatedClientSession(steamHost, dedPort);
+                    _status = "Joining dedicated server " + steamHost + ":" + dedPort;
+                }
+                else
+                {
+                    _coop.StartSteamClientSession(ulong.Parse(target.Address));
+                    _status = "Joining over Steam: " + _coop.JoinDestination;
+                }
                 return;
             }
             string address = Plugin.Cfg.LastJoinAddress.Value;
@@ -303,8 +418,16 @@ namespace SailwindCoop.Runtime
                 return;
             }
             ApplyPlayerName(lanTarget.PlayerName);
-            _coop.StartClientSession(lanTarget.Address, lanTarget.Port);
-            _status = "Joining " + lanTarget.Label;
+            if (dedicated)
+            {
+                _coop.StartDedicatedClientSession(lanTarget.Address, lanTarget.Port);
+                _status = "Joining dedicated server " + lanTarget.Label;
+            }
+            else
+            {
+                _coop.StartClientSession(lanTarget.Address, lanTarget.Port);
+                _status = "Joining " + lanTarget.Label;
+            }
         }
 
         private void ApplyPlayerName(string name)
@@ -346,20 +469,6 @@ namespace SailwindCoop.Runtime
             if (!string.Equals(prev, name, System.StringComparison.Ordinal))
                 _coop.Players?.OnLocalSelectionChanged();
             return true;
-        }
-
-        private string StateText()
-        {
-            switch (_net.State)
-            {
-                case LinkState.Idle: return "OFFLINE";
-                case LinkState.Connecting: return "CONNECTING";
-                case LinkState.Handshaking: return "HANDSHAKE";
-                case LinkState.Connected: return _net.Role == Role.Host ? "HOSTING" : "CONNECTED";
-                case LinkState.Rejected: return "REJECTED";
-                case LinkState.Failed: return "FAILED";
-                default: return _net.State.ToString().ToUpperInvariant();
-            }
         }
     }
 }

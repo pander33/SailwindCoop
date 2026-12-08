@@ -113,7 +113,7 @@ namespace SailwindCoop.Sync
             {
                 if (__instance == null) return;
                 var net = Runtime.CoopBehaviour.Instance?.Net;
-                if (net == null || net.Role != Net.Role.Client || net.State != Net.LinkState.Connected) return;
+                if (!Sync.SessionGateway.IsConnected(net)) return;
                 var body = __instance.GetComponent<Rigidbody>();
                 if (body != null && !body.isKinematic && ControlsSync.HoldsBody(body)) body.isKinematic = true;
             }

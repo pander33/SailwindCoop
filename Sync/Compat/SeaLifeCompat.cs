@@ -35,8 +35,8 @@ namespace SailwindCoop.Sync
         internal static bool Enabled { get; private set; }
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool IsGuest => Enabled && Net?.Role == Role.Client && Net.State == LinkState.Connected &&
-            (Net.HostModFeatures & ModFeatures.SeaLife) != 0;
+        private static bool IsGuest => Enabled && (SessionGateway.IsBubbleMember(Net) || SessionGateway.IsDedicatedCatchingUp) &&
+            SessionGateway.HasRemoteModFeature(Net, ModFeatures.SeaLife);
 
         internal static void Install(Harmony harmony)
         {
@@ -97,8 +97,8 @@ namespace SailwindCoop.Sync
                         if (ghost.Model != null) ghost.Pose.Apply(ghost.Model.transform, Net.Clock.ServerTimeMs);
                     return;
                 }
-                if (Net.Role != Role.Host || CoopBehaviour.Instance?.PlayingCoop != true || !CoordSpace.Ready ||
-                    !Net.HasModPeer(ModFeatures.SeaLife) || Time.unscaledTime < _nextSample) return;
+                if (!SessionGateway.IsHostOrBubbleLeader(Net) || CoopBehaviour.Instance?.PlayingCoop != true || !CoordSpace.Ready ||
+                    !SessionGateway.HasAnyModPeer(Net, ModFeatures.SeaLife) || Time.unscaledTime < _nextSample) return;
                 _nextSample = Time.unscaledTime + SampleInterval;
 
                 long tick = Net.Clock.ServerTick;
@@ -122,12 +122,12 @@ namespace SailwindCoop.Sync
         {
             var message = new SeaLifeMsg { Action = SeaLifeAction.Poses, Tick = tick, Poses = Sample.ToArray() };
             Sample.Clear();
-            Net.SendMod(message, ModFeatures.SeaLife, DeliveryMethod.Unreliable);
+            SessionGateway.SendMod(Net, message, ModFeatures.SeaLife, DeliveryMethod.Unreliable);
         }
 
         internal static void ResyncTo(NetPeer peer)
         {
-            if (!Enabled || Net.Role != Role.Host || !CoordSpace.Ready || (Net.FeaturesOf(peer) & ModFeatures.SeaLife) == 0) return;
+            if (!Enabled || !SessionGateway.IsP2PHost(Net) || !CoordSpace.Ready || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.SeaLife)) return;
             try
             {
                 long tick = Net.Clock.ServerTick;
@@ -154,7 +154,7 @@ namespace SailwindCoop.Sync
                 {
                     if (!HostAnimals.TryGetValue(model, out var gone)) continue;
                     HostAnimals.Remove(model);
-                    Net.SendMod(new SeaLifeMsg { Action = SeaLifeAction.Despawn, DespawnId = gone.Id },
+                    SessionGateway.SendMod(Net, new SeaLifeMsg { Action = SeaLifeAction.Despawn, DespawnId = gone.Id },
                         ModFeatures.SeaLife, DeliveryMethod.ReliableOrdered, except);
                 }
             }
@@ -178,7 +178,7 @@ namespace SailwindCoop.Sync
                     Animation = new AnimationState(model, _swimParameter?.GetValue(species) as string),
                 };
                 HostAnimals.Add(model, animal);
-                Net.SendMod(SpawnMessage(animal, tick), ModFeatures.SeaLife, DeliveryMethod.ReliableOrdered, except);
+                SessionGateway.SendMod(Net, SpawnMessage(animal, tick), ModFeatures.SeaLife, DeliveryMethod.ReliableOrdered, except);
             }
         }
 
@@ -209,7 +209,9 @@ namespace SailwindCoop.Sync
 
         internal static void Receive(SeaLifeMsg msg)
         {
-            if (!IsGuest || msg == null) return;
+            bool serverPush = Enabled && SessionGateway.IsServerPushInDedicated(Net) &&
+                              SessionGateway.HasRemoteModFeature(Net, ModFeatures.SeaLife);
+            if ((!IsGuest && !serverPush) || msg == null) return;
             try
             {
                 switch (msg.Action)
@@ -325,6 +327,8 @@ namespace SailwindCoop.Sync
             _localWildlifeRemoved = false;
             _modelWarning = false;
         }
+
+        internal static void OnAuthorityChanged() => Reset();
 
         private static bool ValidPose(SeaLifePose pose) => pose.Id != 0 && Finite(pose.Position) && Finite(pose.Velocity) &&
             Finite(pose.Rotation.x) && Finite(pose.Rotation.y) && Finite(pose.Rotation.z) && Finite(pose.Rotation.w) &&

@@ -1375,7 +1375,7 @@ namespace SailwindCoop.Sync
                 // house. A copy in a remote hand has its root collider off (EnterRemoteHeldVisual) and gets
                 // a fresh enter when the drop re-enables it, so only an enabled collider keeps the house.
                 // Only the host's membership decides the save and the house cache.
-                Transform house = Instance != null && Instance._net.Role == Role.Host ? RestingHouseOf(item) : null;
+                Transform house = Instance != null && SessionGateway.IsBubbleLeader(Instance._net) ? RestingHouseOf(item) : null;
 
                 if (item.currentActualBoat != null && _mShipItemExitBoat != null)
                     _mShipItemExitBoat.Invoke(item, null);

@@ -41,9 +41,9 @@ namespace SailwindCoop.Sync
         private const float Same = 0.0001f;
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Host => Net?.Role == Role.Host;
-        private static bool Active => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
-            (Host || (Net.HostModFeatures & ModFeatures.SailDamage) != 0);
+        private static bool Host => SessionGateway.IsHostOrBubbleLeader(Net);
+        private static bool Active => SyncEnabled && SessionGateway.CanReceiveModState(Net) &&
+            (Host || SessionGateway.HasRemoteModFeature(Net, ModFeatures.SailDamage));
 
         public static bool IsInstalled { get; private set; }
         public static bool SyncEnabled { get; private set; }
@@ -66,6 +66,7 @@ namespace SailwindCoop.Sync
         private static bool _applying;
         // A guest sends nothing until the host's state has arrived: before that, its sails carry its own save's damage.
         private static bool _baselined;
+        private static SailDamageMsg _pendingBaseline;
 
         // Last value synced for each sail key. A key with no entry is a whole sail on a guest, and unseen on the host.
         private static readonly Dictionary<string, float[]> _synced = new Dictionary<string, float[]>();
@@ -150,6 +151,14 @@ namespace SailwindCoop.Sync
             }
         }
 
+        public static void OnAuthorityChanged()
+        {
+            _known.Clear();
+            _lastScan.Clear();
+            _repairs.Clear();
+            _nextScan = _nextRefresh = 0f;
+        }
+
         public static void Reset()
         {
             _synced.Clear();
@@ -159,6 +168,7 @@ namespace SailwindCoop.Sync
             _sewnBolts.Clear();
             _sails = new Sail[0];
             _baselined = false;
+            _pendingBaseline = null;
             _applying = false;
             _nextScan = _nextRefresh = 0f;
         }
@@ -213,6 +223,12 @@ namespace SailwindCoop.Sync
             try
             {
                 if (Model == null) return;
+                if (_pendingBaseline != null)
+                {
+                    var pb = _pendingBaseline;
+                    _pendingBaseline = null;
+                    OnRemote(pb, null);
+                }
                 if (!Host && !_baselined) return;
                 float now = Time.unscaledTime;
                 if (now < _nextScan) return;
@@ -285,7 +301,7 @@ namespace SailwindCoop.Sync
         /// <summary>Host: everything a joiner needs, including sails of boats the host has not come near yet.</summary>
         public static void ResyncTo(NetPeer peer)
         {
-            if (!Active || !Host || Model == null || (Net.FeaturesOf(peer) & ModFeatures.SailDamage) == 0) return;
+            if (!Active || !SessionGateway.IsP2PHost(Net) || Model == null || !SessionGateway.HasPeerModFeature(Net, peer, ModFeatures.SailDamage)) return;
             var entries = new List<SailDamageEntry>();
             var seen = new HashSet<string>();
             foreach (var sail in UnityEngine.Object.FindObjectsOfType<Sail>())
@@ -312,14 +328,27 @@ namespace SailwindCoop.Sync
             if (!Active || packet == null) return;
             try
             {
-                if (Model == null) return;
-
-                if (Host)
+                if (Model == null)
                 {
-                    if (packet.ReplaceAll || packet.RepairAck || (Net.FeaturesOf(sender) & ModFeatures.SailDamage) == 0) return;
+                    if (packet.ReplaceAll)
+                        _pendingBaseline = packet;
+                    return;
+                }
+
+                bool serverPush = SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(Net, sender);
+                bool replaceBaseline = packet.ReplaceAll && (serverPush || !Host);
+                if (Host && !replaceBaseline && !serverPush)
+                {
+                    if (packet.ReplaceAll || packet.RepairAck || !SessionGateway.HasPeerModFeature(Net, sender, ModFeatures.SailDamage)) return;
                 }
                 else if (packet.ReplaceAll)
                 {
+                    if ((packet.Entries == null || packet.Entries.Length == 0) &&
+                        CoopBehaviour.Instance?.IsInOwnHostedBubbleWorld == true)
+                    {
+                        _baselined = true;
+                        return;
+                    }
                     // The guest's own save put damage on its sails; the host's state replaces all of it.
                     _applying = true;
                     try { _deserialize.Invoke(Model, new object[] { "" }); }
@@ -333,13 +362,26 @@ namespace SailwindCoop.Sync
 
                 if (packet.Entries == null) return;
                 Dictionary<string, Sail> byKey = null;
-                var applied = Host ? new List<SailDamageEntry>() : null;
+                bool actingAsHost = Host && !replaceBaseline && !serverPush;
+                var applied = actingAsHost ? new List<SailDamageEntry>() : null;
                 foreach (var entry in packet.Entries)
                 {
                     if (entry == null || entry.Key == null || entry.Values == null || entry.Values.Length < 6) continue;
+                    bool finite = true;
+                    for (int j = 0; j < 6; j++)
+                    {
+                        float v = entry.Values[j];
+                        if (float.IsNaN(v) || float.IsInfinity(v) || v < 0f || v > 1f)
+                        {
+                            finite = false;
+                            break;
+                        }
+                    }
+                    if (!finite) continue;
+
                     if (byKey == null) byKey = SailsByKey();
                     byKey.TryGetValue(entry.Key, out var sail);
-                    if (Host)
+                    if (actingAsHost)
                     {
                         float[] authoritative;
                         if (sail != null)
@@ -377,13 +419,14 @@ namespace SailwindCoop.Sync
                             if (_pending.GetValue(Model) is Dictionary<string, float[]> pending)
                                 pending[entry.Key] = entry.Values;
                         }
+                        _synced[entry.Key] = (float[])entry.Values.Clone();
                     }
                 }
-                if (applied?.Count > 0)
+                if (applied?.Count > 0 && SessionGateway.IsHostOrBubbleLeader(Net))
                 {
                     var entries = applied.ToArray();
-                    sender.Send(new SailDamageMsg { RepairAck = true, Entries = entries }, DeliveryMethod.ReliableOrdered);
-                    Net.SendMod(new SailDamageMsg { Entries = entries }, ModFeatures.SailDamage, DeliveryMethod.ReliableOrdered, sender);
+                    SessionGateway.ReplyMod(Net, sender, new SailDamageMsg { RepairAck = true, Entries = entries }, DeliveryMethod.ReliableOrdered);
+                    SessionGateway.SendMod(Net, new SailDamageMsg { Entries = entries }, ModFeatures.SailDamage, DeliveryMethod.ReliableOrdered, sender);
                 }
             }
             catch (Exception e)
@@ -416,7 +459,7 @@ namespace SailwindCoop.Sync
         private static void Send(bool replaceAll, List<SailDamageEntry> entries)
         {
             var packet = new SailDamageMsg { ReplaceAll = replaceAll, Entries = entries.ToArray() };
-            Net.SendMod(packet, ModFeatures.SailDamage, DeliveryMethod.ReliableOrdered);
+            SessionGateway.SendMod(Net, packet, ModFeatures.SailDamage, DeliveryMethod.ReliableOrdered);
         }
 
         private static Dictionary<string, Sail> SailsByKey()

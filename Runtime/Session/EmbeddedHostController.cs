@@ -1,0 +1,525 @@
+using System;
+using System.IO;
+using System.Net;
+using System.Runtime.CompilerServices;
+using System.Text;
+using BepInEx;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+using SailwindCoop.WorldServer;
+
+namespace SailwindCoop.Runtime
+{
+    /// <summary>
+    /// Lifecycle controller for an in-process <see cref="WorldServerHost"/> backed by
+    /// <see cref="LiteNetLibWorldTransport"/> and an optional Steam <see cref="DatagramTunnel"/>.
+    /// </summary>
+    public sealed class EmbeddedHostController : IDisposable
+    {
+        private LiteNetLibWorldTransport _transport;
+        private WorldServerHost _host;
+        private DatagramTunnel _tunnel;
+        private Guid _ownerPlayerId;
+        private bool _running;
+        private bool _steamRelayActive;
+        private bool _steamHooksOwned;
+        private bool _lastSteamAdvertised;
+        private bool _disposed;
+
+        public bool IsRunning => _running && _host != null && _transport != null;
+        public int BoundPort => _transport != null ? _transport.BoundPort : 0;
+        public bool SteamRelayActive => _tunnel != null && _steamRelayActive;
+        public string WorldDirectory { get; private set; } = "";
+        public string SourceSavePath { get; private set; } = "";
+        public string AdminToken { get; private set; } = "";
+        public string LastError { get; private set; } = "";
+        public string SteamRelayNote { get; private set; } = "";
+        public WorldServerHost Host => _host;
+
+        public int PlayingCount => _host != null ? _host.PlayingCount : 0;
+        public int ConnectedPeerCount => _host != null ? _host.ConnectedPeerCount : 0;
+
+        public string SummaryText
+        {
+            get
+            {
+                if (!IsRunning)
+                {
+                    return string.IsNullOrEmpty(LastError)
+                        ? "Embedded host stopped"
+                        : "Embedded host stopped: " + LastError;
+                }
+
+                ServerConfig cfg = _host.Config;
+                string name = !string.IsNullOrEmpty(cfg?.WorldName) ? cfg.WorldName : (cfg?.WorldId ?? "world");
+                int max = cfg != null ? Math.Max(1, cfg.MaxClients) : 16;
+                string steam = SteamRelayActive ? "Steam:on" : "Steam:off";
+                return name + " (port " + BoundPort + ", players " + PlayingCount + "/" + max +
+                       ", peers " + ConnectedPeerCount + ", " + steam + ")";
+            }
+        }
+
+        public bool StartNewOrFromCurrentSave(
+            int port,
+            bool enableSteam,
+            string worldName = null,
+            ServerConfig overrideConfig = null,
+            string worldDirectory = null,
+            bool steamFriendsOnly = true,
+            bool forceExportFromSave = false)
+        {
+            if (_disposed)
+                throw new ObjectDisposedException(nameof(EmbeddedHostController));
+
+            Stop();
+            LastError = "";
+            SteamRelayNote = "";
+            SourceSavePath = "";
+
+            if (port < 0 || port > 65535)
+            {
+                LastError = "Port must be between 0 and 65535.";
+                return false;
+            }
+
+            string targetWorldDir = ResolveWorldDirectory(worldDirectory, worldName);
+            WorldDirectory = targetWorldDir;
+
+            try
+            {
+                Directory.CreateDirectory(targetWorldDir);
+
+                bool hasSave = TryFindCurrentVanillaSave(out string savePath);
+                if (hasSave)
+                    SourceSavePath = savePath;
+
+                ClientIdentity ownerIdentity = LoadOrCreateOwnerIdentity();
+                _ownerPlayerId = ownerIdentity.PlayerId;
+
+                bool hasCheckpoint = HasValidWorldCheckpoint(targetWorldDir);
+                bool shouldReexport = hasSave && (!hasCheckpoint || forceExportFromSave);
+
+                if (shouldReexport)
+                {
+                    if (hasCheckpoint)
+                    {
+                        using (var lockCheck = new CheckpointWriter(targetWorldDir))
+                        {
+                            lockCheck.AcquireWorldLock();
+                            string genDir = Path.Combine(targetWorldDir, "generations");
+                            string opDir = Path.Combine(targetWorldDir, "operations");
+                            string curMan = Path.Combine(targetWorldDir, "current.manifest");
+                            string curManBak = curMan + ".bak";
+                            string prevMan = Path.Combine(targetWorldDir, "previous.manifest");
+                            string prevManBak = prevMan + ".bak";
+                            if (Directory.Exists(genDir)) Directory.Delete(genDir, recursive: true);
+                            if (Directory.Exists(opDir)) Directory.Delete(opDir, recursive: true);
+                            if (File.Exists(curMan)) File.Delete(curMan);
+                            if (File.Exists(curManBak)) File.Delete(curManBak);
+                            if (File.Exists(prevMan)) File.Delete(prevMan);
+                            if (File.Exists(prevManBak)) File.Delete(prevManBak);
+                        }
+                    }
+                    byte[] saveBytes = File.ReadAllBytes(savePath);
+                    WorldPackExporter.ExportSaveToWorldDirectory(saveBytes, targetWorldDir, worldName, ownerIdentity.PlayerId);
+                }
+
+                ServerConfig cfg = PrepareServerConfig(targetWorldDir, port, enableSteam, worldName, overrideConfig, ownerIdentity);
+                AdminToken = cfg.AdminToken ?? "";
+
+                _transport = new LiteNetLibWorldTransport(updateTimeMs: 15, disconnectTimeoutMs: 45000, mtuOverride: enableSteam ? 1150 : 0)
+                {
+                    LanHostProvider = () => BuildLanHostInfo(Plugin.Version),
+                };
+                if (!_transport.Start(cfg.BindAddress, port, Math.Max(1, cfg.MaxClients)))
+                {
+                    LastError = "Could not bind embedded WorldServer UDP socket on " + cfg.BindAddress + ":" + port + ".";
+                    CleanupPartiallyStarted();
+                    return false;
+                }
+
+                _host = new WorldServerHost(targetWorldDir, _transport, cfg);
+                if (_ownerPlayerId != Guid.Empty)
+                    _host.Identity?.GrantAdmin(_ownerPlayerId.ToString("N"));
+
+                if (enableSteam)
+                    TryStartSteamHostRelay(cfg, steamFriendsOnly);
+
+                _running = true;
+                Plugin.Logger?.LogInfo("[EmbeddedHost] Started in '" + targetWorldDir + "' on port " + BoundPort +
+                                       (SteamRelayActive ? " with Steam relay active" : ""));
+                return true;
+            }
+            catch (Exception e)
+            {
+                LastError = e.Message;
+                Plugin.Logger?.LogError("[EmbeddedHost] Failed to start: " + e);
+                CleanupPartiallyStarted();
+                return false;
+            }
+        }
+
+        public void Tick(long clockMs)
+        {
+            if (!IsRunning)
+                return;
+
+            if (_steamRelayActive)
+                TickSteamBookkeeping();
+
+            _host.Tick(clockMs);
+        }
+
+        public void TickRealtime()
+        {
+            if (!IsRunning)
+                return;
+
+            Tick(_host.ClockMs);
+        }
+
+        public string SyncWorldToSave(string targetSavePath = null)
+        {
+            if (!IsRunning || _host?.Database == null)
+                throw new InvalidOperationException("Embedded host is not running.");
+
+            _host.Checkpoints?.WriteCheckpoint(_host.Database.CloneSnapshot(), _host.Receipts.Snapshot());
+
+            string resolvedTarget = !string.IsNullOrWhiteSpace(targetSavePath)
+                ? targetSavePath
+                : (!string.IsNullOrWhiteSpace(SourceSavePath) ? SourceSavePath : null);
+
+            string writtenPath = WorldPackExporter.ExportDatabaseToSave(
+                _host.Database,
+                resolvedTarget,
+                _host.Checkpoints?.TemplateBytes,
+                _ownerPlayerId,
+                preserveBackup: true);
+
+            Plugin.Logger?.LogInfo("[EmbeddedHost] Synced embedded world state to save: " + writtenPath);
+            return writtenPath;
+        }
+
+        public LanHost BuildLanHostInfo(string modVersion = "")
+        {
+            if (!IsRunning)
+                return null;
+
+            ServerConfig cfg = _host.Config;
+            int maxPlayers = cfg != null ? Math.Max(1, cfg.MaxClients) : 16;
+            int players = PlayingCount;
+            int connected = _host.ConnectedPeerCount;
+            return new LanHost
+            {
+                SessionId = LanBeacon.StableSessionId(cfg?.WorldId),
+                ProtocolVersion = Protocol.Version,
+                ModVersion = modVersion ?? "",
+                HostName = !string.IsNullOrEmpty(cfg?.WorldName) ? cfg.WorldName : "Sailwind Co-op",
+                Players = players,
+                MaxPlayers = maxPlayers,
+                Accepting = !_host.IsDraining && connected < maxPlayers,
+                Address = cfg != null ? (cfg.BindAddress ?? "") : "",
+                Port = BoundPort,
+                IsDedicated = true,
+            };
+        }
+
+        public void Stop()
+        {
+            bool wasActive = _running || _host != null || _transport != null || _tunnel != null || _steamHooksOwned;
+            _running = false;
+
+            if (_host != null)
+            {
+                try { _host.DrainAndSave(); }
+                catch (Exception e) { Plugin.Logger?.LogWarning("[EmbeddedHost] DrainAndSave error during stop: " + e.Message); }
+
+                try { _host.Dispose(); }
+                catch (Exception e) { Plugin.Logger?.LogWarning("[EmbeddedHost] Host dispose error during stop: " + e.Message); }
+
+                _host = null;
+            }
+
+            if (_transport != null)
+            {
+                try { _transport.Dispose(); }
+                catch (Exception e) { Plugin.Logger?.LogWarning("[EmbeddedHost] Transport dispose error during stop: " + e.Message); }
+
+                _transport = null;
+            }
+
+            CleanupSteamRelay();
+
+            if (wasActive)
+                Plugin.Logger?.LogInfo("[EmbeddedHost] Stopped.");
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            Stop();
+        }
+
+        private void CleanupPartiallyStarted()
+        {
+            _running = false;
+
+            if (_host != null)
+            {
+                try { _host.Dispose(); } catch { }
+                _host = null;
+            }
+
+            if (_transport != null)
+            {
+                try { _transport.Dispose(); } catch { }
+                _transport = null;
+            }
+
+            CleanupSteamRelay();
+        }
+
+        private void TryStartSteamHostRelay(ServerConfig cfg, bool steamFriendsOnly)
+        {
+            IDatagramRelay relay = SteamLink.OpenHost(steamFriendsOnly, publishPresence: false);
+            if (relay == null)
+            {
+                string err = SteamLink.Error;
+                SteamRelayNote = string.IsNullOrWhiteSpace(err)
+                    ? "Steam relay unavailable; hosting on UDP port only."
+                    : err + " Hosting on UDP port only.";
+                Plugin.Logger?.LogWarning("[EmbeddedHost] " + SteamRelayNote);
+                return;
+            }
+
+            IPAddress local = IPAddress.Loopback;
+            if (!string.IsNullOrWhiteSpace(cfg.BindAddress) &&
+                IPAddress.TryParse(cfg.BindAddress.Trim(), out IPAddress parsed) &&
+                parsed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
+                !parsed.Equals(IPAddress.Any))
+            {
+                local = parsed;
+            }
+
+            _tunnel = new DatagramTunnel(relay);
+            _steamHooksOwned = true;
+            SteamLink.PeerClosed = id => _tunnel?.DropPeer(id);
+            SteamLink.PeerAdmitted = _tunnel.NotifyPeerAdmitted;
+            _tunnel.StartHost(new IPEndPoint(local, _transport.BoundPort));
+
+            _steamRelayActive = true;
+            _lastSteamAdvertised = false;
+            UpdateSteamAdvertisement();
+        }
+
+        private void TickSteamBookkeeping()
+        {
+            try { SteamLink.Tick(); } catch { }
+            UpdateSteamAdvertisement();
+        }
+
+        private void UpdateSteamAdvertisement()
+        {
+            if (!_steamRelayActive || _host == null)
+                return;
+
+            ServerConfig cfg = _host.Config;
+            int max = cfg != null ? Math.Max(1, cfg.MaxClients) : 16;
+            bool shouldAdvertise = !_host.IsDraining && _host.PlayingCount < max;
+            if (shouldAdvertise == _lastSteamAdvertised)
+                return;
+
+            ulong steamId = SteamLink.MyId;
+            if (shouldAdvertise && steamId == 0UL)
+                return;
+
+            _lastSteamAdvertised = shouldAdvertise;
+            int port = _transport != null ? _transport.BoundPort : (cfg != null ? cfg.Port : 7777);
+            try { SteamLink.PublishDedicatedServer(shouldAdvertise ? "steam:" + steamId : "", port, shouldAdvertise); } catch { }
+        }
+
+        private void CleanupSteamRelay()
+        {
+            _steamRelayActive = false;
+            _lastSteamAdvertised = false;
+
+            if (_steamHooksOwned)
+            {
+                SteamLink.PeerClosed = null;
+                SteamLink.PeerAdmitted = null;
+                try { SteamLink.PublishDedicatedServer("", 0, false); } catch { }
+            }
+
+            if (_tunnel != null)
+            {
+                try { _tunnel.Stop(); } catch { }
+                _tunnel = null;
+            }
+
+            if (_steamHooksOwned)
+            {
+                try { SteamLink.CloseRelay(); } catch { }
+                _steamHooksOwned = false;
+            }
+        }
+
+        private static ServerConfig PrepareServerConfig(
+            string worldDir,
+            int port,
+            bool enableSteam,
+            string worldName,
+            ServerConfig overrideConfig,
+            ClientIdentity ownerIdentity)
+        {
+            ServerConfig cfg = overrideConfig ?? ServerConfig.LoadOrCreate(worldDir);
+            if (!string.IsNullOrWhiteSpace(worldName))
+                cfg.WorldName = worldName.Trim();
+            if (string.IsNullOrWhiteSpace(cfg.WorldId))
+                cfg.WorldId = Guid.NewGuid().ToString("N");
+            if (overrideConfig == null || string.IsNullOrWhiteSpace(overrideConfig.BindAddress))
+                cfg.BindAddress = "0.0.0.0";
+
+            cfg.Port = port;
+            cfg.AllowSteamFriendJoin = enableSteam;
+
+            if (string.IsNullOrWhiteSpace(cfg.AdminToken))
+                cfg.AdminToken = Guid.NewGuid().ToString("N");
+
+            if (cfg.AdminIds == null)
+                cfg.AdminIds = new System.Collections.Generic.List<string>();
+
+            if (ownerIdentity != null && ownerIdentity.PlayerId != Guid.Empty)
+            {
+                string adminId = ownerIdentity.PlayerId.ToString("N");
+                bool exists = false;
+                for (int i = 0; i < cfg.AdminIds.Count; i++)
+                {
+                    if (string.Equals(cfg.AdminIds[i], adminId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists)
+                    cfg.AdminIds.Add(adminId);
+            }
+
+            cfg.Save(Path.Combine(worldDir, "server.config.json"));
+            return cfg;
+        }
+
+        private static ClientIdentity LoadOrCreateOwnerIdentity()
+        {
+            string fileName = LocalInstanceSlot.FormatSlotFileName("coop_identity.key", LocalInstanceSlot.CurrentSlot);
+            string keyPath = null;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(Paths.ConfigPath))
+                    keyPath = Path.Combine(Paths.ConfigPath, "SailwindCoop", fileName);
+            }
+            catch
+            {
+                keyPath = null;
+            }
+
+            if (string.IsNullOrWhiteSpace(keyPath))
+                keyPath = Path.Combine(Path.GetTempPath(), "SailwindCoop", fileName);
+
+            return IdentityCrypto.LoadOrCreateKeyFile(keyPath);
+        }
+
+        private static string ResolveWorldDirectory(string explicitWorldDir, string worldName)
+        {
+            if (!string.IsNullOrWhiteSpace(explicitWorldDir))
+                return Path.GetFullPath(explicitWorldDir.Trim());
+
+            string root = null;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(Paths.ConfigPath))
+                    root = Path.Combine(Paths.ConfigPath, "SailwindCoop", "embedded-worlds");
+            }
+            catch
+            {
+                root = null;
+            }
+
+            if (string.IsNullOrWhiteSpace(root))
+                root = Path.Combine(Path.GetTempPath(), "SailwindCoop", "embedded-worlds");
+
+            string folder = SanitizeFolderName(worldName);
+            return Path.Combine(root, folder);
+        }
+
+        private static string SanitizeFolderName(string worldName)
+        {
+            if (string.IsNullOrWhiteSpace(worldName))
+                return "default";
+
+            char[] invalid = Path.GetInvalidFileNameChars();
+            var sb = new StringBuilder(worldName.Length);
+            string trimmed = worldName.Trim();
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                char ch = trimmed[i];
+                bool bad = false;
+                for (int j = 0; j < invalid.Length; j++)
+                {
+                    if (ch == invalid[j])
+                    {
+                        bad = true;
+                        break;
+                    }
+                }
+                sb.Append(bad ? '_' : ch);
+            }
+
+            string result = sb.ToString().Trim('.', ' ');
+            return result.Length == 0 ? "default" : result;
+        }
+
+        private static bool HasValidWorldCheckpoint(string worldDir)
+        {
+            return File.Exists(Path.Combine(worldDir, "template.save")) &&
+                   (File.Exists(Path.Combine(worldDir, "current.manifest")) ||
+                    File.Exists(Path.Combine(worldDir, "previous.manifest")));
+        }
+
+        private static bool TryFindCurrentVanillaSave(out string savePath)
+        {
+            savePath = null;
+            try
+            {
+                return TryFindCurrentVanillaSaveCore(out savePath);
+            }
+            catch
+            {
+                savePath = null;
+                return false;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static bool TryFindCurrentVanillaSaveCore(out string savePath)
+        {
+            savePath = null;
+            if (string.IsNullOrEmpty(UnityEngine.Application.persistentDataPath))
+                return false;
+
+            int slot = SaveSlots.currentSlot;
+            if (slot < CoopSettingsLogic.MinSaveSlot || slot > CoopSettingsLogic.MaxVanillaSaveSlot)
+                return false;
+
+            string candidate = SaveSlots.GetSlotSavePath(slot);
+            if (string.IsNullOrEmpty(candidate) || !File.Exists(candidate))
+                return false;
+            if (!AtomicSaveFile.LooksLikeValidSaveFile(candidate))
+                return false;
+
+            savePath = candidate;
+            return true;
+        }
+    }
+}

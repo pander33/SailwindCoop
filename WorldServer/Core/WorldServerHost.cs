@@ -1,0 +1,3028 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public enum PeerJoinStage : byte
+    {
+        Connected = 0,
+        Handshaked = 1,
+        StreamingTemplate = 2,
+        LoadingBootstrap = 3,
+        WaitingCatchUpAck = 4,
+        Playing = 5,
+    }
+
+    public sealed class WorldClientSession
+    {
+        public uint SessionId;
+        public uint NetId;
+        public Guid PlayerId;
+        public string IdentityPubKeyHex = "";
+        public string PlayerName = "";
+        public string Endpoint = "";
+        public PeerJoinStage Stage = PeerJoinStage.Connected;
+        public byte[] Challenge = Array.Empty<byte>();
+        public bool ChallengeIssued;
+        public long ConnectedAtMs;
+
+        public bool TemplateTransferActive;
+        public int TemplateNextChunkIndex;
+        public long TemplateStartedMs;
+
+        public uint SubscriptionId;
+        public long LoadingStartedMs;
+        public uint NextBarrierSeq = 1;
+        public uint CatchUpBarrierMaxSeq;
+        public uint LastWalletDeltaSeq;
+        public readonly Queue<KeyValuePair<byte, INetMessage>> CatchUpQueue = new Queue<KeyValuePair<byte, INetMessage>>();
+
+        public int PingMs = 20;
+        public float JitterMs = 2f;
+        public float LossRate;
+        public ushort AboardBoatIndex;
+        public bool DegradedHost;
+        public ModFeatures ModFeatures = ~ModFeatures.None;
+        public ModCapabilityEntry[] Capabilities = Array.Empty<ModCapabilityEntry>();
+
+        public readonly PeerEndpointInfo Routing = new PeerEndpointInfo();
+    }
+
+    /// <summary>
+    /// Shared authoritative server kernel run both by Dedicated SailwindCoop.Server (.NET 10)
+    /// and EmbeddedWorldServer inside PeerHost (net46). Holds 0 Unity scene/GPU dependencies.
+    /// </summary>
+    public sealed class WorldServerHost : IDisposable
+    {
+        private readonly string _worldDir;
+        private readonly IWorldServerTransport _transport;
+        private readonly Dictionary<uint, WorldClientSession> _sessionsById = new Dictionary<uint, WorldClientSession>();
+        private readonly Dictionary<uint, WorldClientSession> _sessionsByNetId = new Dictionary<uint, WorldClientSession>();
+        private readonly Dictionary<uint, PeerEndpointInfo> _routingByNetId = new Dictionary<uint, PeerEndpointInfo>();
+        private readonly Dictionary<Guid, uint> _onlineSessionByPlayerId = new Dictionary<Guid, uint>();
+        private readonly List<HardDependencyEdge> _manualHardEdges = new List<HardDependencyEdge>();
+        private readonly Dictionary<uint, HashSet<ushort>> _lastSentPrewarmByNetId = new Dictionary<uint, HashSet<ushort>>();
+        private readonly Dictionary<uint, BubbleWaveState> _bubbleWaveStateByBubbleId = new Dictionary<uint, BubbleWaveState>();
+        private readonly Stopwatch _clock = Stopwatch.StartNew();
+
+        private sealed class BubbleWaveState
+        {
+            public float[] Phases = Array.Empty<float>();
+            public WaveCycleDto Cycle = new WaveCycleDto();
+        }
+
+        private uint _nextNetId = 2; // NetId 1 is reserved for WorldServer itself
+        private uint _nextSubscriptionId = 1;
+        private long _lastTickLogicMs;
+        private long _lastClusterTickMs = -1000;
+        private long _lastCheckpointMs;
+        private bool _draining;
+        private bool _paused;
+        private uint _pauseRevision;
+        private bool _disposed;
+
+        private PauseStateMsg BuildPauseStateMsg() => new PauseStateMsg
+        {
+            Revision = _pauseRevision,
+            Reasons = _paused ? WorldPauseReason.Manual : WorldPauseReason.None,
+            HostTimeScale = _paused ? 0f : 1f,
+        };
+
+        public long ClockMs => _clock.ElapsedMilliseconds;
+        private long CurrentLogicMs() => _lastTickLogicMs > 0 ? Math.Max(_lastTickLogicMs, ClockMs) : ClockMs;
+        public long TemplateChunksSentCount { get; private set; }
+        public long RejectedByDirectionGateCount { get; private set; }
+
+        public ServerConfig Config { get; private set; }
+        public WorldDatabase Database { get; private set; }
+        public WalJournal Wal { get; private set; }
+        public ReceiptCache Receipts { get; private set; }
+        public CheckpointWriter Checkpoints { get; private set; }
+        public IdentityStore Identity { get; private set; }
+        public BubbleClusterer Clusterer { get; private set; }
+        public HandoverCoordinator Handovers { get; private set; }
+        public EconomyEngine Economy { get; private set; }
+        public ServerDiceEngine Dice { get; private set; }
+        public ServerModCompatCoordinator ModCompat { get; private set; }
+        public RelayRouter Router { get; private set; }
+
+        public int ConnectedPeerCount => _sessionsById.Count;
+        public int PlayingCount
+        {
+            get
+            {
+                int count = 0;
+                foreach (var s in _sessionsById.Values)
+                    if (s.Stage == PeerJoinStage.Playing) count++;
+                return count;
+            }
+        }
+        public int ActiveBubbleCount => Clusterer.CurrentBubbles.Count;
+        public bool IsPaused => _paused;
+        public bool IsDraining => _draining;
+        public long ReplayedWalRecords { get; private set; }
+        public string WorldBootstrapOrigin { get; private set; } = "loaded";
+        /// <summary>Optional sink invoked for live player/admin activity messages.</summary>
+        public Action<string> LogSink;
+
+        private void EmitLog(string message)
+        {
+            if (string.IsNullOrEmpty(message)) return;
+            try { LogSink?.Invoke(message); } catch { }
+        }
+
+        private static string SanitizeForLog(string value, int maxLen = 48)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            var sb = new StringBuilder(Math.Min(value.Length, maxLen));
+            for (int i = 0; i < value.Length && sb.Length < maxLen; i++)
+            {
+                char c = value[i];
+                sb.Append(char.IsControl(c) ? ' ' : c);
+            }
+            return sb.ToString().Trim();
+        }
+
+        private void SaveConfigSafe()
+        {
+            try
+            {
+                string savePath = Config.ResolveSavePath(_worldDir);
+                if (string.IsNullOrWhiteSpace(Config.ConfigFilePath) && !File.Exists(savePath))
+                    return;
+
+                if (File.Exists(savePath))
+                {
+                    ServerConfig onDisk = ServerConfig.FromJson(File.ReadAllText(savePath, Encoding.UTF8));
+                    onDisk.WorldId = Config.WorldId;
+                    onDisk.AdminIds = new List<string>(Config.AdminIds ?? new List<string>());
+                    onDisk.WhitelistIds = new List<string>(Config.WhitelistIds ?? new List<string>());
+                    onDisk.BlacklistIds = new List<string>(Config.BlacklistIds ?? new List<string>());
+                    onDisk.Save(savePath);
+                }
+                else
+                {
+                    Config.Save(savePath);
+                }
+            }
+            catch (Exception ex)
+            {
+                EmitLog("Failed to save server.config.json: " + SanitizeForLog(ex.Message, 120));
+            }
+        }
+
+        private bool TryResolveTargetIdentifier(string token, out string resolvedId, out string error)
+        {
+            resolvedId = "";
+            error = "";
+            string trimmed = token != null ? token.Trim() : "";
+            if (trimmed.Length == 0)
+            {
+                error = "Missing identifier.";
+                return false;
+            }
+
+            if (uint.TryParse(trimmed, out uint nid) && trimmed.Length <= 10)
+            {
+                if (_sessionsByNetId.TryGetValue(nid, out WorldClientSession sess) && sess.PlayerId != Guid.Empty)
+                {
+                    resolvedId = sess.PlayerId.ToString("N");
+                    return true;
+                }
+                error = "No online player with NetId " + nid + ".";
+                return false;
+            }
+
+            if (IdentityStore.TryNormalizePersistentIdentifier(trimmed, out string normalized))
+            {
+                resolvedId = normalized;
+                return true;
+            }
+
+            var nameMatches = new List<WorldClientSession>();
+            foreach (var sess in _sessionsByNetId.Values)
+            {
+                if (sess.PlayerId != Guid.Empty && string.Equals(sess.PlayerName, trimmed, StringComparison.OrdinalIgnoreCase))
+                    nameMatches.Add(sess);
+            }
+            if (nameMatches.Count == 1)
+            {
+                resolvedId = nameMatches[0].PlayerId.ToString("N");
+                return true;
+            }
+            if (nameMatches.Count > 1)
+            {
+                error = "Multiple online players match \"" + SanitizeForLog(trimmed) + "\"; specify NetId or PlayerId.";
+                return false;
+            }
+
+            error = "Unknown identifier \"" + SanitizeForLog(trimmed) + "\". Use an online NetId, PlayerId GUID, or 64-char public key.";
+            return false;
+        }
+
+        internal static bool HasExistingCheckpointArtifacts(string worldDir)
+        {
+            if (File.Exists(Path.Combine(worldDir, "current.manifest")) ||
+                File.Exists(Path.Combine(worldDir, "current.manifest.bak")) ||
+                File.Exists(Path.Combine(worldDir, "previous.manifest")) ||
+                File.Exists(Path.Combine(worldDir, "previous.manifest.bak")))
+                return true;
+            string gensDir = Path.Combine(worldDir, "generations");
+            try
+            {
+                if (Directory.Exists(gensDir) &&
+                    (Directory.GetDirectories(gensDir).Length > 0 || Directory.GetFiles(gensDir).Length > 0))
+                    return true;
+            }
+            catch { }
+
+            string opsDir = Path.Combine(worldDir, "operations");
+            try
+            {
+                if (Directory.Exists(opsDir) && Directory.GetFiles(opsDir, "*.journal").Length > 0)
+                    return true;
+            }
+            catch { }
+
+            return false;
+        }
+
+        public WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig = null)
+        {
+            _worldDir = worldDir ?? throw new ArgumentException("World directory must not be empty.", nameof(worldDir));
+            _transport = transport ?? throw new ArgumentNullException(nameof(transport));
+
+            Config = overrideConfig ?? ServerConfig.LoadOrCreate(_worldDir);
+            if (ServerConfig.IsPlaceholderOrEmptyWorldId(Config.WorldId))
+            {
+                Config.WorldId = Guid.NewGuid().ToString("N");
+                if (!string.IsNullOrWhiteSpace(Config.ConfigFilePath))
+                    SaveConfigSafe();
+            }
+            try
+            {
+                Checkpoints = new CheckpointWriter(_worldDir);
+                Checkpoints.AcquireWorldLock();
+
+                Receipts = new ReceiptCache(Config.ReceiptRetentionCount, Config.ReceiptRetentionHours);
+                Wal = new WalJournal(_worldDir, Config.WalSegmentRotateBytes);
+                Identity = new IdentityStore(Config);
+                Clusterer = new BubbleClusterer();
+                Handovers = new HandoverCoordinator();
+                Router = new RelayRouter(_transport);
+
+                List<OperationReceiptRecord> checkpointReceipts;
+                ulong checkpointOpId = 0UL;
+                if (Checkpoints.TryLoadLatestValid(out WorldDatabase loadedDb, out checkpointReceipts, out GenerationManifest loadedManifest))
+                {
+                    Checkpoints.EnsureTemplate();
+                    Database = loadedDb;
+                    Database.RestoreSpawnSidecar();
+                    WorldBootstrapOrigin = "checkpoint-gen-" + loadedManifest.Generation;
+                    // ClockMs resets to 0 on every process start; clear per-process runtime vessel state
+                    // so fresh checkpoints aren't rejected against an earlier process's LastCheckpointTick.
+                    foreach (var vessel in Database.Vessels.Values)
+                    {
+                        vessel.LastCheckpointTick = 0L;
+                        vessel.AssignedBubbleId = 0u;
+                        vessel.SimState = VesselSimState.Parked;
+                    }
+                    checkpointOpId = loadedManifest.LastOperationId;
+                    for (int i = 0; i < checkpointReceipts.Count; i++)
+                        Receipts.Add(checkpointReceipts[i]);
+                    if (!string.IsNullOrEmpty(Database.WorldId) && Database.WorldId != Config.WorldId)
+                    {
+                        Config.WorldId = Database.WorldId;
+                        SaveConfigSafe();
+                    }
+                }
+                else
+                {
+                    if (HasExistingCheckpointArtifacts(_worldDir))
+                    {
+                        throw new InvalidDataException("Existing world checkpoints in '" + _worldDir + "' are corrupted or unreadable; refusing to overwrite with a blank world.");
+                    }
+
+                    string droppedSave;
+                    string explicitSave = !string.IsNullOrWhiteSpace(Config.ImportSavePath) ? Config.ImportSavePath : Config.ImportSave;
+                    if (!string.IsNullOrWhiteSpace(explicitSave))
+                    {
+                        string candidate = explicitSave.Trim();
+                        if (!Path.IsPathRooted(candidate))
+                        {
+                            string baseDir = !string.IsNullOrWhiteSpace(Config.ConfigFilePath)
+                                ? (Path.GetDirectoryName(Config.ConfigFilePath) ?? _worldDir)
+                                : (!string.IsNullOrWhiteSpace(Config.SecondarySaveSearchDir) ? Config.SecondarySaveSearchDir : _worldDir);
+                            candidate = Path.Combine(baseDir, candidate);
+                        }
+                        string resolvedExplicit = Path.GetFullPath(candidate);
+                        if (!File.Exists(resolvedExplicit))
+                            throw new InvalidDataException("Explicit import save file not found: '" + resolvedExplicit + "'.");
+                        if (!VanillaSaveImporter.LooksLikeNrbfSaveFile(resolvedExplicit))
+                            throw new InvalidDataException("Explicit import save file is not a valid Sailwind save: '" + resolvedExplicit + "'.");
+                        droppedSave = resolvedExplicit;
+                    }
+                    else
+                    {
+                        droppedSave = VanillaSaveImporter.FindDroppedSaveFile(_worldDir, null, Config.SecondarySaveSearchDir);
+                    }
+                    if (droppedSave != null)
+                    {
+                        byte[] rawSaveBytes = File.ReadAllBytes(droppedSave);
+                        if (!VanillaSaveImporter.TryImportToDatabase(rawSaveBytes, Config.WorldId, out WorldDatabase importedDb, out _, out string importErr))
+                            throw new InvalidDataException("Failed to import save '" + droppedSave + "': " + importErr);
+
+                        importedDb.PersistSpawnSidecar();
+                        Checkpoints.EnsureTemplate(rawSaveBytes, overwrite: true);
+                        Database = importedDb;
+                        WorldBootstrapOrigin = "imported:" + Path.GetFileName(droppedSave);
+                    }
+                    else
+                    {
+                        Checkpoints.EnsureTemplate();
+                        Database = Config.UseRealStarterWorld
+                            ? WorldDatabase.CreateStarterWorld(Config.WorldId, Config.StartRegion)
+                            : WorldDatabase.CreateDefault(Config.WorldId);
+                        WorldBootstrapOrigin = "new-world";
+                    }
+                    if (Config.WorldId != Database.WorldId)
+                    {
+                        Config.WorldId = Database.WorldId;
+                        SaveConfigSafe();
+                    }
+                }
+
+                Economy = new EconomyEngine(Database, Wal, Receipts);
+                Dice = new ServerDiceEngine(Economy);
+
+                List<WalRecord> replayRecords;
+                List<WalRecord> allValid = Wal.OpenAndScan(checkpointOpId, out replayRecords);
+                for (int i = 0; i < allValid.Count; i++)
+                {
+                    WalRecord rec = allValid[i];
+                    Receipts.Add(new OperationReceiptRecord
+                    {
+                        OperationId = rec.OperationId,
+                        PlayerId = rec.PlayerId,
+                        ClientRequestGuid = rec.ClientRequestGuid,
+                        OpKind = rec.OpKind,
+                        Status = (byte)OperationReceiptStatus.Applied,
+                        DomainRevision = Database.DomainRevision,
+                        UtcMs = rec.UtcMs,
+                        ResultPayload = rec.Receipt,
+                    });
+                }
+                for (int i = 0; i < replayRecords.Count; i++)
+                {
+                    Economy.ApplyWalReplay(replayRecords[i]);
+                    ReplayedWalRecords++;
+                }
+
+                if (Checkpoints.CurrentGeneration <= 0)
+                    WriteAndPruneCheckpoint();
+
+                ModCompat = new ServerModCompatCoordinator(Database, Config);
+
+                if (_transport is LiteNetLibWorldTransport liteNet)
+                {
+                    liteNet.PeerConnected += OnPeerConnected;
+                    liteNet.PeerDisconnected += OnPeerDisconnected;
+                    liteNet.PacketReceived += OnPacketReceived;
+                    liteNet.PeerLatencyUpdated += OnPeerLatencyUpdated;
+                }
+            }
+            catch
+            {
+                try { Wal?.Dispose(); } catch { }
+                try { Checkpoints?.Dispose(); } catch { }
+                throw;
+            }
+        }
+
+        public void SetManualHardEdge(HardDependencyEdge edge)
+        {
+            _manualHardEdges.Add(edge);
+        }
+
+        public void ClearManualHardEdges()
+        {
+            _manualHardEdges.Clear();
+        }
+
+        public void OnPeerConnected(uint sessionId, string endpoint)
+        {
+            if (_draining)
+            {
+                _transport.DisconnectPeer(sessionId, RejectReason.SessionLocked, "Server is shutting down.");
+                return;
+            }
+
+            int unauthedCount = 0;
+            foreach (var existing in _sessionsById.Values)
+            {
+                if (existing.Stage == PeerJoinStage.Connected) unauthedCount++;
+            }
+            if (unauthedCount >= Math.Max(8, Config.MaxClients))
+            {
+                _transport.DisconnectPeer(sessionId, RejectReason.ServerFull, "Too many pending handshakes.");
+                return;
+            }
+
+            byte[] challenge = new byte[32];
+            using (var rng = RandomNumberGenerator.Create())
+                rng.GetBytes(challenge);
+
+            var session = new WorldClientSession
+            {
+                SessionId = sessionId,
+                Endpoint = endpoint ?? "",
+                Challenge = challenge,
+                ConnectedAtMs = CurrentLogicMs(),
+            };
+            session.Routing.PeerSessionId = sessionId;
+            _sessionsById[sessionId] = session;
+        }
+
+        public void OnPeerDisconnected(uint sessionId, string reason)
+        {
+            if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
+                return;
+
+            uint oldNetId = session.NetId;
+            string oldName = session.PlayerName;
+            bool hadMembership = session.NetId != 0u &&
+                                 (session.Stage == PeerJoinStage.Playing || session.Stage == PeerJoinStage.WaitingCatchUpAck);
+            long logicNowMs = CurrentLogicMs();
+
+            _sessionsById.Remove(sessionId);
+            if (session.NetId != 0u)
+            {
+                _sessionsByNetId.Remove(session.NetId);
+                _routingByNetId.Remove(session.NetId);
+                _lastSentPrewarmByNetId.Remove(session.NetId);
+            }
+
+            if (session.PlayerId != Guid.Empty &&
+                _onlineSessionByPlayerId.TryGetValue(session.PlayerId, out uint activeSess) &&
+                activeSess == sessionId)
+            {
+                _onlineSessionByPlayerId.Remove(session.PlayerId);
+
+                if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
+                {
+                    pr.IsOnline = false;
+                    pr.CurrentNetId = 0;
+                    pr.CurrentBubbleId = 0;
+                }
+
+                // Release held items back to LastConfirmedSupport (prevent duplication or lost cargo on Alt+F4).
+                Database.ReleaseDisconnectedPlayerHands(session.PlayerId);
+                List<uint> affectedTables = Dice.HandlePlayerDisconnected(session.PlayerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out List<Guid> refundedPlayers);
+                for (int i = 0; i < refundedPlayers.Count; i++)
+                {
+                    if (_onlineSessionByPlayerId.TryGetValue(refundedPlayers[i], out uint rSessId) &&
+                        _sessionsById.TryGetValue(rSessId, out WorldClientSession rSess) &&
+                        rSess.Stage == PeerJoinStage.Playing)
+                        SendPersonalWalletSnapshot(rSess);
+                }
+                for (int i = 0; i < affectedTables.Count; i++)
+                {
+                    if (Dice.TryGetTableInfo(affectedTables[i], out uint dBubbleId, out _))
+                        BroadcastDiceTableState(dBubbleId, affectedTables[i], syncSeatedWallets: false);
+                }
+
+                if (session.NetId != 0u)
+                {
+                    var failovers = Handovers.HandleLeaderDisconnected(
+                        session.NetId,
+                        logicNowMs,
+                        Database,
+                        boatIdx => FindReplacementLeader(boatIdx, session.NetId));
+                    DispatchHandoverSnapshots(failovers);
+                    ModCompat?.OnPeerDisconnected(session.NetId, _transport, BuildActiveModCompatPeers());
+                }
+            }
+
+            if (hadMembership && !_draining)
+                StepClustering(logicNowMs, forceRun: true);
+
+            if (oldNetId != 0u)
+            {
+                EmitLog("Player \"" + SanitizeForLog(oldName) + "\" left the world (NetId=" + oldNetId +
+                    ", reason=" + SanitizeForLog(string.IsNullOrWhiteSpace(reason) ? "disconnect" : reason, 48) +
+                    ", Online=" + PlayingCount + "/" + Config.MaxClients + ")");
+            }
+        }
+
+        public void OnPeerLatencyUpdated(uint sessionId, int pingMs)
+        {
+            if (_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
+                session.PingMs = Math.Max(0, pingMs);
+        }
+
+        public void OnPacketReceived(uint sessionId, byte channel, DeliveryMethod method, MsgType type, ArraySegment<byte> payload)
+        {
+            if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
+                return;
+
+            if (type == MsgType.Hello)
+            {
+                RejectedByDirectionGateCount++;
+                _transport.DisconnectPeer(sessionId, RejectReason.ProtocolMismatch, "Dedicated server requires HelloExt.");
+                OnPeerDisconnected(sessionId, "legacy-hello");
+                return;
+            }
+
+            bool handshaked = session.Stage != PeerJoinStage.Connected;
+            if (!MessageDirection.AcceptOnWorldServer(type, handshaked, session.Routing.IsBubbleLeader))
+            {
+                RejectedByDirectionGateCount++;
+                return;
+            }
+
+            // Voice fast-path without decoding full envelope on control path
+            if (type == MsgType.VoiceData)
+            {
+                if (session.Stage == PeerJoinStage.Playing &&
+                    Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble voiceBubble))
+                {
+                    Router.RelayVoice(session.Routing, voiceBubble, _routingByNetId, payload);
+                }
+                return;
+            }
+
+            if (handshaked)
+            {
+                ModFeatures reqFeature = RequiredModFeatureForPacket(type);
+                if (reqFeature != ModFeatures.None && (session.ModFeatures & reqFeature) == 0)
+                {
+                    RejectedByDirectionGateCount++;
+                    return;
+                }
+            }
+
+            if (type == MsgType.RadioAudio)
+            {
+                if (handshaked &&
+                    session.Stage == PeerJoinStage.Playing &&
+                    session.Routing.IsBubbleLeader &&
+                    payload.Array != null &&
+                    payload.Count >= 9 &&
+                    payload.Count <= RadioAudioMsg.MaxPayloadBytes + 9 &&
+                    Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble radioBubble))
+                {
+                    for (int i = 0; i < radioBubble.MemberNetIds.Count; i++)
+                    {
+                        uint targetNetId = radioBubble.MemberNetIds[i];
+                        if (targetNetId == session.NetId) continue;
+                        if (!_sessionsByNetId.TryGetValue(targetNetId, out WorldClientSession member) ||
+                            member.Stage != PeerJoinStage.Playing ||
+                            member.Routing.BubbleId != radioBubble.BubbleId ||
+                            (member.ModFeatures & ModFeatures.SailwindRadio) == 0)
+                            continue;
+                        _transport.SendRawDirect(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable, MsgType.RadioAudio, payload);
+                    }
+                }
+                return;
+            }
+
+            // Dual-role bubble messages: BubbleLeader broadcasts state, non-leader forwards stamped request to BubbleLeader
+            if (handshaked && (type == MsgType.ControlEvent || type == MsgType.PumpStroke || type == MsgType.ItemRequest))
+            {
+                if (session.Stage == PeerJoinStage.Playing &&
+                    Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble dualBubble))
+                {
+                    if (session.Routing.IsBubbleLeader)
+                        Router.RelayBubbleBroadcast(session.Routing, dualBubble, _routingByNetId, type, payload, method);
+                    else
+                        Router.ForwardToBubbleLeader(session.Routing, dualBubble, _routingByNetId, type, payload, method);
+                }
+                return;
+            }
+
+            // BubbleLeader physical requests stamped via RelayStampedEnvelope
+            if (handshaked && MessageDirection.IsBubbleLeaderRequest(type))
+            {
+                if (session.Stage == PeerJoinStage.Playing &&
+                    Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble reqBubble))
+                {
+                    if (type == MsgType.PostalBoardRequest)
+                    {
+                        var pbReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                        if (!(Protocol.ReadBody(MsgType.PostalBoardRequest, pbReader) is PostalBoardRequestMsg pbReq))
+                        {
+                            RejectedByDirectionGateCount++;
+                            return;
+                        }
+                        ModCompat?.RecordPostalBoardRequester(session.Routing.BubbleId, pbReq.Request, session.SessionId, session.NetId);
+                    }
+                    else if (type == MsgType.PetRequest)
+                    {
+                        var petReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                        if (!(Protocol.ReadBody(MsgType.PetRequest, petReader) is PetRequestMsg petReq) ||
+                            petReq.Data == null || petReq.Data.Length == 0 || petReq.Data.Length > PetMessage.MaxBytes)
+                        {
+                            RejectedByDirectionGateCount++;
+                            return;
+                        }
+                        if (petReq.Data.Length >= 33 && (petReq.Data[0] == 8 || petReq.Data[0] == 9))
+                        {
+                            var purchaseBytes = new byte[16];
+                            Buffer.BlockCopy(petReq.Data, 17, purchaseBytes, 0, 16);
+                            ModCompat?.RecordPetPurchaseRequester(session.Routing.BubbleId, new Guid(purchaseBytes), session.SessionId, session.NetId);
+                        }
+                    }
+                    Router.ForwardToBubbleLeader(session.Routing, reqBubble, _routingByNetId, type, payload, method);
+                }
+                return;
+            }
+
+            if (handshaked && ServerModCompatCoordinator.IsHandledMsgType(type))
+            {
+                if (session.Stage == PeerJoinStage.Playing)
+                {
+                    Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble compatBubble);
+                    ModCompat?.HandleModMessage(type, payload, BuildModCompatSender(session, compatBubble), _transport, BuildActiveModCompatPeers());
+                }
+                return;
+            }
+
+            bool isPersonalBroadcast =
+                type == MsgType.PlayerState ||
+                type == MsgType.BeltState ||
+                type == MsgType.PlayerSound ||
+                type == MsgType.ChartCursor ||
+                type == MsgType.CrewNote;
+
+            // BubbleLeader -> BubbleMembers state frames (isolated per BubbleId)
+            if (handshaked && MessageDirection.IsBubbleBroadcastState(type) && !isPersonalBroadcast)
+            {
+                if (session.Stage == PeerJoinStage.Playing &&
+                    Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble stateBubble))
+                {
+                    if (session.Routing.IsBubbleLeader &&
+                        (type == MsgType.EnvState || type == MsgType.WavePhases))
+                    {
+                        CacheLeaderWaveState(session.Routing.BubbleId, type, payload);
+                    }
+                    Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload, method);
+                }
+                return;
+            }
+
+            if (type == MsgType.FarBoatState)
+            {
+                var fbReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                if (Protocol.ReadBody(MsgType.FarBoatState, fbReader) is FarBoatStateMsg fb &&
+                    session.Stage == PeerJoinStage.Playing &&
+                    session.Routing.IsBubbleLeader &&
+                    IsReasonablePos(fb.RealPos) &&
+                    IsFinite(fb.Rot) &&
+                    IsFinite(fb.RealVel) &&
+                    Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble fbBubble) &&
+                    fbBubble.SimulatedBoatIndices.Contains(fb.BoatIndex))
+                {
+                    if (Database.TryGetVesselByBoatIndex(fb.BoatIndex, out VesselRecord vr))
+                    {
+                        vr.RealPos = fb.RealPos;
+                        vr.Rot = fb.Rot;
+                        vr.LinearVel = fb.RealVel;
+                    }
+                    var list = new List<ActiveBubble>(Clusterer.CurrentBubbles.Values);
+                    Router.RelayFarBoatState(fb.BoatIndex, session.Routing, list, _routingByNetId, payload);
+                }
+                return;
+            }
+
+            var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+            INetMessage msg = Protocol.ReadBody(type, reader);
+            if (msg == null) return;
+
+            HandleDecodedMessage(session, msg, payload, method);
+        }
+
+        private void HandleDecodedMessage(WorldClientSession session, INetMessage msg, ArraySegment<byte> rawPayload, DeliveryMethod method)
+        {
+            long logicNowMs = CurrentLogicMs();
+            long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+            switch (msg)
+            {
+                case HelloExtMsg hello:
+                    HandleHelloExt(session, hello, logicNowMs, wallNowMs);
+                    break;
+
+                case TemplateRequestMsg treq:
+                    if (session.Stage != PeerJoinStage.Handshaked && session.Stage != PeerJoinStage.StreamingTemplate)
+                        break;
+                    if (!string.IsNullOrEmpty(treq.TemplateSha256) &&
+                        string.Equals(treq.TemplateSha256, Checkpoints.TemplateSha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (treq.ResumeChunkIndex < 0)
+                        {
+                            session.TemplateTransferActive = false;
+                            BeginBootstrapForSession(session, logicNowMs);
+                        }
+                        else
+                        {
+                            int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, Config.TemplateChunkBytes));
+                            int totalChunks = Math.Max(1, (Checkpoints.TemplateBytes.Length + chunkSize - 1) / chunkSize);
+                            if (treq.ResumeChunkIndex >= totalChunks)
+                            {
+                                _transport.SendToPeer(session.SessionId, PeerExt.FileTransferChannel, DeliveryMethod.ReliableOrdered, new TemplateEndMsg
+                                {
+                                    Ok = false,
+                                    TemplateSha256 = Checkpoints.TemplateSha256,
+                                    Error = "Invalid template chunk index.",
+                                });
+                                break;
+                            }
+                            session.Stage = PeerJoinStage.StreamingTemplate;
+                            session.TemplateTransferActive = true;
+                            session.TemplateNextChunkIndex = treq.ResumeChunkIndex;
+                            session.TemplateStartedMs = logicNowMs;
+                        }
+                    }
+                    else
+                    {
+                        _transport.SendToPeer(session.SessionId, PeerExt.FileTransferChannel, DeliveryMethod.ReliableOrdered, new TemplateEndMsg
+                        {
+                            Ok = false,
+                            TemplateSha256 = Checkpoints.TemplateSha256,
+                            Error = "Template hash mismatch.",
+                        });
+                    }
+                    break;
+
+                case ClientBootstrapReadyMsg ready:
+                    HandleClientBootstrapReady(session, ready, logicNowMs);
+                    break;
+
+                case CatchUpAckMsg ack:
+                    if (session.Stage == PeerJoinStage.WaitingCatchUpAck &&
+                        ack.SubscriptionId == session.SubscriptionId &&
+                        ack.LastSeq >= session.CatchUpBarrierMaxSeq)
+                    {
+                        session.Stage = PeerJoinStage.Playing;
+                        session.Routing.IsPlaying = true;
+                        StepClustering(logicNowMs, forceRun: true);
+                        EmitLog("Player \"" + SanitizeForLog(session.PlayerName) + "\" joined the world (NetId=" + session.NetId +
+                            ", Bubble=" + session.Routing.BubbleId +
+                            ", Online=" + PlayingCount + "/" + Config.MaxClients + ")");
+                        SendBubbleDiceBaselineToSession(session, session.Routing.BubbleId);
+                        SendEconomyAuthorityToSession(session);
+                        if (_paused)
+                            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, BuildPauseStateMsg());
+                    }
+                    break;
+
+                case GameplayNoticeMsg notice:
+                    if (session.Stage == PeerJoinStage.Playing &&
+                        session.Routing.IsBubbleLeader &&
+                        session.Routing.BubbleId != 0u &&
+                        notice.ActorNetId != 0u &&
+                        notice.ActorNetId != session.NetId &&
+                        _sessionsByNetId.TryGetValue(notice.ActorNetId, out WorldClientSession noticeTarget) &&
+                        noticeTarget.Stage == PeerJoinStage.Playing &&
+                        noticeTarget.Routing.BubbleId == session.Routing.BubbleId)
+                    {
+                        string detail = notice.Detail ?? "";
+                        if (detail.Length > 256) detail = detail.Substring(0, 256);
+                        notice.Detail = detail;
+                        _transport.SendToPeer(noticeTarget.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, notice);
+                    }
+                    break;
+
+                case BubbleCheckpointMsg cp:
+                    HandleBubbleCheckpoint(session, cp);
+                    break;
+
+                case VesselHandoverSnapshotMsg hSnap:
+                    if (Handovers.OnSnapshotReceived(session.NetId, hSnap, logicNowMs, out uint nextLeaderNetId, out VesselHandoverSnapshotMsg fwd))
+                    {
+                        ApplyHandoverSnapshotToDb(hSnap);
+                        if (_sessionsByNetId.TryGetValue(nextLeaderNetId, out WorldClientSession leaderSess))
+                            _transport.SendToPeer(leaderSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, fwd);
+                    }
+                    break;
+
+                case VesselHandoverCommitMsg hCommit:
+                    if (Handovers.OnCommitReceived(session.NetId, hCommit, out PendingHandover committed) &&
+                        Clusterer.CurrentBubbles.TryGetValue(committed.NewBubbleId, out ActiveBubble cBubble))
+                    {
+                        for (int i = 0; i < cBubble.MemberNetIds.Count; i++)
+                        {
+                            if (_sessionsByNetId.TryGetValue(cBubble.MemberNetIds[i], out WorldClientSession mSess))
+                                _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, hCommit);
+                        }
+                    }
+                    break;
+
+                case MarketQueryMsg mq:
+                    MarketSnapshotMsg mSnap = Economy.QueryMarket(mq);
+                    _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, mSnap);
+                    break;
+
+                case PlayerStateMsg pState:
+                    if (!IsFinite(pState.Pos) || !IsFinite(pState.Rot) || !IsFinite(pState.Vel))
+                        break;
+                    pState.NetId = session.NetId;
+                    UpdatePlayerPoseFromState(session, pState);
+                    BroadcastWithinBubble(session, PeerExt.InteractiveChannel, method, pState);
+                    break;
+
+                case BeltStateMsg beltState:
+                    if (session.Stage != PeerJoinStage.Playing) break;
+                    beltState.NetId = session.NetId;
+                    BroadcastWithinBubble(session, PeerExt.InteractiveChannel, method, beltState);
+                    break;
+
+                case PlayerSoundMsg pSound:
+                    if (session.Stage != PeerJoinStage.Playing) break;
+                    pSound.ActorNetId = session.NetId;
+                    BroadcastWithinBubble(session, PeerExt.InteractiveChannel, method, pSound);
+                    break;
+
+                case ChartCursorMsg chartCursor:
+                    if (session.Stage != PeerJoinStage.Playing) break;
+                    if (!IsFinite(chartCursor.X) || !IsFinite(chartCursor.Y) ||
+                        !IsFinite(chartCursor.StartX) || !IsFinite(chartCursor.StartY))
+                        break;
+                    chartCursor.ActorNetId = session.NetId;
+                    BroadcastWithinBubble(session, PeerExt.InteractiveChannel, method, chartCursor);
+                    break;
+
+                case CrewNoteMsg crewNote:
+                    if (session.Stage != PeerJoinStage.Playing) break;
+                    crewNote.Actor = session.NetId;
+                    BroadcastWithinBubble(session, PeerExt.InteractiveChannel, method, crewNote);
+                    break;
+
+                case ShopRequestMsg shopReq:
+                    HandleShopRequest(session, shopReq, wallNowMs);
+                    break;
+
+                case AvatarChangeMsg avatarChange:
+                    if (session.Stage != PeerJoinStage.Playing) break;
+                    string bundle = avatarChange.BundleFile ?? "";
+                    if (bundle.Length > BubbleWire.MaxAvatarChars) bundle = "npc:auto";
+                    avatarChange.BundleFile = bundle;
+                    avatarChange.NetId = session.NetId;
+                    if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord avatarPr))
+                        avatarPr.Avatar = bundle;
+                    BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, avatarChange);
+                    break;
+
+                case HouseDoorMsg houseDoor:
+                    if (session.Stage == PeerJoinStage.Playing)
+                        BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, houseDoor);
+                    break;
+
+                case ShopTakenMsg shopTaken:
+                    if (session.Stage == PeerJoinStage.Playing && IsFinite(shopTaken.Pos))
+                        BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, shopTaken);
+                    break;
+
+                case ForageTakenMsg forageTaken:
+                    if (session.Stage == PeerJoinStage.Playing && IsFinite(forageTaken.Cooldown))
+                        BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, forageTaken);
+                    break;
+
+                case BoatPurchaseMsg boatPurchase:
+                    if (session.Stage == PeerJoinStage.Playing && boatPurchase.Owned && boatPurchase.SceneIndex >= 0)
+                    {
+                        foreach (var other in _sessionsById.Values)
+                        {
+                            if (other.SessionId != session.SessionId && other.Stage == PeerJoinStage.Playing)
+                                _transport.SendToPeer(other.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, boatPurchase);
+                        }
+                    }
+                    break;
+
+                case MoneyOfferMsg offer:
+                    if (session.Stage != PeerJoinStage.Playing) break;
+                    offer.FromNetId = session.NetId;
+                    if (offer.ToNetId != 0 && offer.ToNetId != session.NetId &&
+                        _sessionsByNetId.TryGetValue(offer.ToNetId, out WorldClientSession offerTarget) &&
+                        offerTarget.Stage == PeerJoinStage.Playing &&
+                        offerTarget.Routing.BubbleId == session.Routing.BubbleId)
+                    {
+                        _transport.SendToPeer(offerTarget.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, offer);
+                    }
+                    break;
+
+                case MoneyTransferMsg xfer:
+                    if (session.Stage != PeerJoinStage.Playing) break;
+                    xfer.FromNetId = session.NetId;
+                    xfer.Returned = false;
+                    if (xfer.Amount > 0 && xfer.Currency < 4 && xfer.ToNetId != 0 && xfer.ToNetId != session.NetId &&
+                        _sessionsByNetId.TryGetValue(xfer.ToNetId, out WorldClientSession rxSess) &&
+                        rxSess.Stage == PeerJoinStage.Playing)
+                    {
+                        OperationReceiptMsg rec = Economy.TransferWallet(session.PlayerId, rxSess.PlayerId, Guid.NewGuid(), xfer.Currency, xfer.Amount, wallNowMs);
+                        if (rec.Status == (byte)OperationReceiptStatus.Applied)
+                        {
+                            _transport.SendToPeer(rxSess.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, xfer);
+                            break;
+                        }
+                    }
+                    xfer.Returned = true;
+                    _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, xfer);
+                    break;
+
+                case WalletDeltaMsg wDelta:
+                    if (session.Stage != PeerJoinStage.Playing || wDelta.Delta == null || wDelta.Seq <= session.LastWalletDeltaSeq)
+                        break;
+                    session.LastWalletDeltaSeq = wDelta.Seq;
+                    int deltaCount = Math.Min(4, wDelta.Delta.Length);
+                    for (int c = 0; c < deltaCount; c++)
+                    {
+                        if (wDelta.Delta[c] == 0) continue;
+                        Guid reqGuid = BuildDeterministicWalletGuid(session.PlayerId, session.SubscriptionId, wDelta.Seq, c);
+                        Economy.ApplyBalanceAdjustment(session.PlayerId, reqGuid, c, wDelta.Delta[c], wallNowMs);
+                    }
+                    break;
+
+                case DiceRequestMsg diceReq:
+                    HandleDiceRequest(session, diceReq, wallNowMs);
+                    break;
+
+                case TimeSyncMsg tSync:
+                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable, new TimeSyncMsg
+                    {
+                        IsReply = true,
+                        ClientSendTick = tSync.ClientSendTick,
+                        ServerTick = ClockMs,
+                    });
+                    break;
+
+                case WorldAdminEnvelopeMsg adminReq:
+                    HandleAdminEnvelope(session, adminReq);
+                    break;
+
+                case DisconnectMsg _:
+                    OnPeerDisconnected(session.SessionId, "client-disconnect");
+                    break;
+            }
+        }
+
+        private void BroadcastWithinBubble(WorldClientSession sender, byte channel, DeliveryMethod method, INetMessage msg)
+        {
+            if (sender.Stage != PeerJoinStage.Playing) return;
+            if (!Clusterer.CurrentBubbles.TryGetValue(sender.Routing.BubbleId, out ActiveBubble bubble)) return;
+            for (int i = 0; i < bubble.MemberNetIds.Count; i++)
+            {
+                uint target = bubble.MemberNetIds[i];
+                if (target == sender.NetId) continue;
+                if (_sessionsByNetId.TryGetValue(target, out WorldClientSession mSess) && mSess.Stage == PeerJoinStage.Playing)
+                    _transport.SendToPeer(mSess.SessionId, channel, method, msg);
+            }
+        }
+
+        private void HandleShopRequest(WorldClientSession session, ShopRequestMsg shopReq, long wallNowMs)
+        {
+            OperationReceiptMsg shopReceipt;
+            if (shopReq.Kind == ShopKind.Buy)
+            {
+                shopReceipt = Economy.BuyShopItem(
+                    session.PlayerId,
+                    Guid.NewGuid(),
+                    1,
+                    "chandlery",
+                    shopReq.KeeperIndex,
+                    wallNowMs,
+                    out _);
+            }
+            else if (shopReq.Kind == ShopKind.Sell && shopReq.InstanceId > 0)
+            {
+                shopReceipt = Economy.SellTradeCargo(
+                    session.PlayerId,
+                    Guid.NewGuid(),
+                    1,
+                    0,
+                    new[] { unchecked((uint)shopReq.InstanceId) },
+                    0,
+                    wallNowMs);
+            }
+            else
+            {
+                shopReceipt = new OperationReceiptMsg
+                {
+                    OperationId = 0UL,
+                    ClientRequestGuid = Guid.NewGuid(),
+                    Status = (byte)OperationReceiptStatus.Rejected,
+                    DomainRevision = Database.DomainRevision,
+                    ResultPayload = Encoding.UTF8.GetBytes("Unsupported shop operation."),
+                };
+            }
+            _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, shopReceipt);
+            if (shopReceipt.Status == (byte)OperationReceiptStatus.Applied)
+                EnqueueEconomyReceiptToLoadingPeers(session.SessionId, shopReceipt);
+        }
+
+        private void HandleDiceRequest(WorldClientSession session, DiceRequestMsg diceReq, long wallNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing ||
+                !IsFinite(diceReq.X) || !IsFinite(diceReq.Y) || !IsFinite(diceReq.Z) || !IsFinite(diceReq.Yaw))
+                return;
+
+            if (diceReq.Action == DiceAction.RequestBaseline)
+            {
+                SendBubbleDiceBaselineToSession(session, session.Routing.BubbleId);
+                return;
+            }
+
+            if (Dice.HandleRequest(session.PlayerId, session.NetId, session.PlayerName, session.Routing.BubbleId, diceReq, wallNowMs, out uint tableId, out uint displacedBubbleId) &&
+                tableId != 0)
+            {
+                bool syncWallets =
+                    diceReq.Action == DiceAction.Ready ||
+                    diceReq.Action == DiceAction.Start ||
+                    diceReq.Action == DiceAction.Roll ||
+                    diceReq.Action == DiceAction.Bank ||
+                    diceReq.Action == DiceAction.LiarChallenge ||
+                    diceReq.Action == DiceAction.CancelVote ||
+                    diceReq.Action == DiceAction.Remove ||
+                    diceReq.Action == DiceAction.Leave;
+                BroadcastDiceTableState(session.Routing.BubbleId, tableId, syncWallets, sendBaseline: diceReq.Action == DiceAction.Place);
+                if (displacedBubbleId != 0 && displacedBubbleId != session.Routing.BubbleId &&
+                    Clusterer.CurrentBubbles.TryGetValue(displacedBubbleId, out ActiveBubble displacedBubble))
+                {
+                    uint[] displacedTables = Dice.GetBubbleTableIds(displacedBubbleId);
+                    var displacedBaseline = new DiceBaselineMsg { Revision = Dice.MaxRevision, Tables = displacedTables };
+                    for (int i = 0; i < displacedBubble.MemberNetIds.Count; i++)
+                    {
+                        if (_sessionsByNetId.TryGetValue(displacedBubble.MemberNetIds[i], out WorldClientSession dSess) &&
+                            dSess.Stage == PeerJoinStage.Playing)
+                        {
+                            _transport.SendToPeer(dSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, displacedBaseline);
+                        }
+                    }
+                }
+                Dice.PurgeIfRemoved(tableId);
+            }
+            else
+            {
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new DiceResultMsg
+                {
+                    RequestId = diceReq.RequestId,
+                    Result = DiceResultKind.ResyncNeeded,
+                });
+            }
+        }
+
+        private void SendBubbleDiceBaselineToSession(WorldClientSession sess, uint bubbleId)
+        {
+            if (sess == null || sess.Stage != PeerJoinStage.Playing) return;
+            uint[] tableIds = Dice.GetBubbleTableIds(bubbleId);
+            uint maxRev = Dice.MaxRevision;
+            for (int i = 0; i < tableIds.Length; i++)
+            {
+                DiceStateMsg st = Dice.BuildStateForViewer(tableIds[i], sess.PlayerId);
+                if (st == null) continue;
+                if (st.Revision > maxRev) maxRev = st.Revision;
+                _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, st);
+            }
+            _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new DiceBaselineMsg
+            {
+                Revision = maxRev,
+                Tables = tableIds,
+            });
+        }
+
+        private void BroadcastDiceTableState(uint bubbleId, uint tableId, bool syncSeatedWallets, bool sendBaseline = false)
+        {
+            List<Guid> seatedPlayers = null;
+            if (syncSeatedWallets)
+                Dice.TryGetTableInfo(tableId, out _, out seatedPlayers);
+
+            uint[] baselineIds = sendBaseline ? Dice.GetBubbleTableIds(bubbleId) : null;
+            if (Clusterer.CurrentBubbles.TryGetValue(bubbleId, out ActiveBubble bubble))
+            {
+                for (int i = 0; i < bubble.MemberNetIds.Count; i++)
+                {
+                    if (!_sessionsByNetId.TryGetValue(bubble.MemberNetIds[i], out WorldClientSession mSess) ||
+                        mSess.Stage != PeerJoinStage.Playing)
+                        continue;
+
+                    DiceStateMsg view = Dice.BuildStateForViewer(tableId, mSess.PlayerId);
+                    if (view == null) continue;
+                    _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, view);
+                    if (sendBaseline && baselineIds != null)
+                    {
+                        _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new DiceBaselineMsg
+                        {
+                            Revision = view.Revision,
+                            Tables = baselineIds,
+                        });
+                    }
+                }
+            }
+
+            if (syncSeatedWallets && seatedPlayers != null)
+            {
+                for (int i = 0; i < seatedPlayers.Count; i++)
+                {
+                    if (_onlineSessionByPlayerId.TryGetValue(seatedPlayers[i], out uint sId) &&
+                        _sessionsById.TryGetValue(sId, out WorldClientSession seatSess) &&
+                        seatSess.Stage == PeerJoinStage.Playing)
+                    {
+                        SendPersonalWalletSnapshot(seatSess);
+                    }
+                }
+            }
+        }
+
+        private void SendPersonalWalletSnapshot(WorldClientSession target)
+        {
+            if (target == null || !Database.Players.TryGetValue(target.PlayerId, out PlayerRecord pr))
+                return;
+            _transport.SendToPeer(target.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, new WalletStateMsg
+            {
+                Shared = false,
+                AckSeq = target.LastWalletDeltaSeq,
+                Currency = (int[])(pr.Currencies ?? new int[4]).Clone(),
+            });
+        }
+
+        private static Guid BuildDeterministicWalletGuid(Guid playerId, uint subId, uint seq, int currencyIdx)
+        {
+            byte[] bytes = playerId.ToByteArray();
+            bytes[0] ^= (byte)(subId & 0xFF);
+            bytes[1] ^= (byte)((subId >> 8) & 0xFF);
+            bytes[2] ^= (byte)(seq & 0xFF);
+            bytes[3] ^= (byte)((seq >> 8) & 0xFF);
+            bytes[4] ^= (byte)((seq >> 16) & 0xFF);
+            bytes[5] ^= (byte)((seq >> 24) & 0xFF);
+            bytes[6] ^= (byte)(currencyIdx & 0xFF);
+            return new Guid(bytes);
+        }
+
+        private void EnqueueEconomyReceiptToLoadingPeers(uint excludeSessionId, OperationReceiptMsg receipt)
+        {
+            foreach (var s in _sessionsById.Values)
+            {
+                if (s.SessionId != excludeSessionId && s.Stage == PeerJoinStage.LoadingBootstrap)
+                    EnqueueCatchUp(s, PeerExt.MarketChannel, receipt);
+            }
+        }
+
+        private void HandleHelloExt(WorldClientSession session, HelloExtMsg hello, long logicNowMs, long wallNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Connected)
+                return;
+
+            if (hello == null || hello.ProtocolVersion != Protocol.Version)
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ProtocolMismatch, "Protocol mismatch.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+
+            uint flags = Config.AllowSteamFriendJoin ? (uint)HelloExtServerFlags.AllowSteamFriendJoin : 0u;
+            if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
+
+            if (hello.RequestedMode == 0)
+            {
+                if (!string.IsNullOrEmpty(hello.WorldId) &&
+                    !string.IsNullOrEmpty(Config.WorldId) &&
+                    !string.Equals(hello.WorldId, Config.WorldId, StringComparison.Ordinal))
+                {
+                    _transport.DisconnectPeer(session.SessionId, RejectReason.WorldMismatch, "WorldId mismatch.");
+                    _sessionsById.Remove(session.SessionId);
+                    return;
+                }
+
+                session.ChallengeIssued = true;
+                ModFeatures mode0Features = Config.PinFirstClientMods && ModCompat != null
+                    ? ModCompat.GetEffectiveModFeatures()
+                    : ModFeatures.None;
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
+                {
+                    Mode = 0,
+                    WorldId = Database.WorldId,
+                    SessionId = session.SessionId,
+                    AssignedNetId = 0u,
+                    PlayerId = Guid.Empty,
+                    ServerTick = ClockMs,
+                    ChallengeOrAck = session.Challenge,
+                    TemplateSha256 = Checkpoints.TemplateSha256,
+                    TemplateRawBytes = Checkpoints.TemplateBytes.Length,
+                    ServerFlags = flags,
+                    EffectiveModFeatures = (ulong)mode0Features,
+                    PublicEndpoint = Config.PublicEndpoint ?? "",
+                });
+                return;
+            }
+
+            if (!session.ChallengeIssued)
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Missing handshake challenge; send HelloExt mode 0 first.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+            session.ChallengeIssued = false;
+
+            if (!Identity.AuthorizeJoin(hello, Config.WorldId, Protocol.Version, session.Challenge, out Guid playerId, out RejectReason rejectReason, out string detail))
+            {
+                EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
+                    (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
+                    ": " + SanitizeForLog(detail, 120));
+                _transport.DisconnectPeer(session.SessionId, rejectReason, detail);
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+
+            if (ModCompat != null && !ModCompat.EvaluateCapabilities(hello, Config, out RejectReason modReject, out string modDetail, out _))
+            {
+                EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
+                    (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
+                    ": " + SanitizeForLog(modDetail, 120));
+                _transport.DisconnectPeer(session.SessionId, modReject, modDetail);
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+
+            ModCapabilityEntry[] normalizedCaps = hello.Capabilities ?? Array.Empty<ModCapabilityEntry>();
+            ModFeatures capsMask = ModFeatures.None;
+            for (int i = 0; i < normalizedCaps.Length; i++)
+            {
+                ModCapabilityEntry entry = normalizedCaps[i];
+                if (entry != null && !string.IsNullOrWhiteSpace(entry.Guid))
+                    capsMask |= ModCapabilityMap.ClampClientFlags(entry.Guid, entry.FeatureFlags);
+            }
+            if (Config.PinFirstClientMods && ModCompat != null)
+                capsMask &= ModCompat.GetEffectiveModFeatures();
+            session.Capabilities = normalizedCaps;
+            session.ModFeatures = capsMask;
+
+            // Reconnect handling: cleanly terminate any stale session for the same PlayerId first
+            if (_onlineSessionByPlayerId.TryGetValue(playerId, out uint oldSessionId) && oldSessionId != session.SessionId)
+            {
+                _transport.DisconnectPeer(oldSessionId, RejectReason.AlreadyConnected, "Reconnected from new connection.");
+                OnPeerDisconnected(oldSessionId, "reconnect-evicted");
+            }
+
+            PlayerRecord pr = Economy.EnsurePlayerCreated(playerId, hello.PlayerName, hello.Avatar, wallNowMs, Config.SharedCrewWalletDefault);
+            uint netId = _nextNetId++;
+            if (_nextNetId < 2) _nextNetId = 2;
+
+            pr.IsOnline = true;
+            pr.CurrentNetId = netId;
+            pr.LastSeenUtcMs = wallNowMs;
+
+            session.NetId = netId;
+            session.PlayerId = playerId;
+            session.IdentityPubKeyHex = IdentityCrypto.ToHex(hello.IdentityPubKey);
+            session.PlayerName = pr.Name;
+            session.Stage = PeerJoinStage.Handshaked;
+            session.SubscriptionId = _nextSubscriptionId++;
+            session.AboardBoatIndex = pr.SupportKind == SupportAnchorKind.Vessel ? pr.SupportBoatIndex : (ushort)0;
+            session.Routing.NetId = netId;
+            session.Routing.RealPos = pr.SupportKind == SupportAnchorKind.Vessel && Database.TryGetVesselByBoatIndex(pr.SupportBoatIndex, out VesselRecord sv)
+                ? sv.RealPos
+                : pr.SupportPos;
+
+            _onlineSessionByPlayerId[playerId] = session.SessionId;
+            _sessionsByNetId[netId] = session;
+            _routingByNetId[netId] = session.Routing;
+
+            EmitLog("Player \"" + SanitizeForLog(session.PlayerName) + "\" authenticated from " +
+                SanitizeForLog(session.Endpoint, 64) + " (NetId=" + netId + ", PlayerId=" + playerId.ToString("N") + ")");
+
+            ModFeatures effectiveModFeatures = Config.PinFirstClientMods && ModCompat != null
+                ? ModCompat.GetEffectiveModFeatures()
+                : capsMask;
+
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
+            {
+                Mode = 1,
+                WorldId = Database.WorldId,
+                SessionId = session.SessionId,
+                AssignedNetId = netId,
+                PlayerId = playerId,
+                ServerTick = ClockMs,
+                ChallengeOrAck = session.Challenge,
+                TemplateSha256 = Checkpoints.TemplateSha256,
+                TemplateRawBytes = Checkpoints.TemplateBytes.Length,
+                ServerFlags = flags,
+                EffectiveModFeatures = (ulong)effectiveModFeatures,
+                PublicEndpoint = Config.PublicEndpoint ?? "",
+            });
+        }
+
+        private void BeginBootstrapForSession(WorldClientSession session, long nowMs)
+        {
+            session.Stage = PeerJoinStage.LoadingBootstrap;
+            session.LoadingStartedMs = nowMs;
+            session.CatchUpQueue.Clear();
+
+            long baselineTick = Database.ServerTick;
+            byte[] packed = Database.BuildJoinBootstrapCompressed(session.PlayerId, baselineTick, out int rawBytes, out uint crc32);
+            int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, Config.JoinBootstrapChunkBytes));
+            int chunkCount = Math.Max(1, (packed.Length + chunkSize - 1) / chunkSize);
+
+            _transport.SendToPeer(session.SessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered, new JoinBootstrapBeginMsg
+            {
+                SessionId = session.SessionId,
+                BaselineTick = baselineTick,
+                TotalBytes = packed.Length,
+                ChunkCount = chunkCount,
+                RawBytes = rawBytes,
+                PayloadCrc32 = crc32,
+            });
+
+            for (int c = 0; c < chunkCount; c++)
+            {
+                int offset = c * chunkSize;
+                int count = Math.Min(chunkSize, packed.Length - offset);
+                byte[] slice = new byte[count];
+                if (count > 0) Buffer.BlockCopy(packed, offset, slice, 0, count);
+
+                _transport.SendToPeer(session.SessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered, new JoinBootstrapChunkMsg
+                {
+                    SessionId = session.SessionId,
+                    ChunkIndex = c,
+                    Data = slice,
+                });
+            }
+
+            _transport.SendToPeer(session.SessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered, new JoinBootstrapEndMsg
+            {
+                SessionId = session.SessionId,
+                BaselineTick = baselineTick,
+                Ok = true,
+                Error = "",
+            });
+        }
+
+        private void HandleClientBootstrapReady(WorldClientSession session, ClientBootstrapReadyMsg ready, long nowMs)
+        {
+            if (session.Stage != PeerJoinStage.LoadingBootstrap)
+                return;
+
+            if (!ready.SceneLoadOk)
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.WorldMismatch, ready.Error);
+                OnPeerDisconnected(session.SessionId, "bootstrap-failed");
+                return;
+            }
+
+            // Assign bubble before emitting SpawnGrant so client knows authoritative leader/bubble
+            session.LoadingStartedMs = nowMs;
+            session.Stage = PeerJoinStage.WaitingCatchUpAck;
+            StepClustering(nowMs, forceRun: true);
+
+            while (session.CatchUpQueue.Count > 0)
+            {
+                var queued = session.CatchUpQueue.Dequeue();
+                _transport.SendToPeer(session.SessionId, queued.Key, DeliveryMethod.ReliableOrdered, queued.Value);
+            }
+
+            ModCompat?.SendBaselineSidecars(_transport, session.SessionId, session.ModFeatures, session.Routing.BubbleId);
+
+            uint seq0 = session.NextBarrierSeq++;
+            uint seq1 = session.NextBarrierSeq++;
+            uint seq2 = session.NextBarrierSeq++;
+            session.CatchUpBarrierMaxSeq = seq2;
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new CatchUpBarrierMsg { SubscriptionId = session.SubscriptionId, ChannelIndex = PeerExt.InteractiveChannel, Seq = seq0 });
+            _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, new CatchUpBarrierMsg { SubscriptionId = session.SubscriptionId, ChannelIndex = PeerExt.MarketChannel, Seq = seq1 });
+            _transport.SendToPeer(session.SessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered, new CatchUpBarrierMsg { SubscriptionId = session.SubscriptionId, ChannelIndex = PeerExt.BulkStateChannel, Seq = seq2 });
+
+            PlayerRecord pr = Database.Players[session.PlayerId];
+            uint leaderNetId = session.NetId;
+            if (Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble b))
+                leaderNetId = b.LeaderNetId;
+
+            Vector3 spawnPos = pr.SupportPos;
+            Quaternion spawnRot = pr.SupportRot;
+            ushort boatIdx = 0;
+            uint gen = 1;
+            if (pr.SupportKind == SupportAnchorKind.Vessel && Database.Vessels.TryGetValue(pr.SupportVesselId, out VesselRecord vessel))
+            {
+                boatIdx = vessel.BoatIndex;
+                gen = vessel.Generation;
+                spawnPos = vessel.RealPos;
+                spawnRot = vessel.Rot;
+            }
+
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new SpawnGrantMsg
+            {
+                BubbleId = session.Routing.BubbleId,
+                BubbleEpoch = session.Routing.BubbleEpoch,
+                LeaderNetId = leaderNetId,
+                SupportKind = (byte)pr.SupportKind,
+                VesselId = pr.SupportVesselId,
+                BoatIndex = boatIdx,
+                Generation = gen,
+                PosePos = spawnPos,
+                PoseRot = spawnRot,
+                CatchUpBarrierSeq = new[] { seq0, seq1, seq2 },
+            });
+        }
+
+        private void HandleBubbleCheckpoint(WorldClientSession session, BubbleCheckpointMsg cp)
+        {
+            if (session.Stage != PeerJoinStage.Playing ||
+                session.Routing.BubbleId != cp.BubbleId ||
+                session.Routing.BubbleEpoch != cp.BubbleEpoch)
+                return;
+            if (!Clusterer.CurrentBubbles.TryGetValue(cp.BubbleId, out ActiveBubble bubble) ||
+                bubble.LeaderNetId != session.NetId)
+                return;
+
+            var bubbleVesselIds = new HashSet<Guid>();
+            for (int i = 0; i < cp.Vessels.Length; i++)
+            {
+                VesselCheckpointDto dto = cp.Vessels[i];
+                if (!IsReasonablePos(dto.RealPos) || !IsFinite(dto.Rot) || !IsFinite(dto.LinearVel) || !IsFinite(dto.AngularVel) ||
+                    !IsFinite(dto.RudderInput) || !IsFinite(dto.Anchor.CurrentLength) ||
+                    !IsFinite(dto.Damage.HullDamage) || !IsFinite(dto.Damage.WaterLevel) || !IsFinite(dto.Damage.Oakum) ||
+                    !AreFloatsFinite(dto.RopeLengths) || !AreMooringsFinite(dto.Moorings))
+                    continue;
+                if (!Database.Vessels.TryGetValue(dto.VesselId, out VesselRecord vr) &&
+                    !Database.TryGetVesselByBoatIndex(dto.BoatIndex, out vr))
+                    continue;
+                if (vr.AssignedBubbleId != cp.BubbleId || !bubble.SimulatedBoatIndices.Contains(vr.BoatIndex))
+                    continue;
+                if (cp.Tick < vr.LastCheckpointTick)
+                    continue;
+
+                bubbleVesselIds.Add(vr.VesselId);
+                vr.RealPos = dto.RealPos;
+                vr.Rot = dto.Rot;
+                vr.LinearVel = dto.LinearVel;
+                vr.AngularVel = dto.AngularVel;
+                vr.RopeLengths = (float[])(dto.RopeLengths ?? Array.Empty<float>()).Clone();
+                vr.RudderInput = dto.RudderInput;
+                vr.WheelLocked = dto.WheelLocked;
+                vr.AnchorSet = dto.Anchor.Set;
+                vr.AnchorHeld = dto.Anchor.Held;
+                vr.AnchorLength = dto.Anchor.CurrentLength;
+                vr.HullDamage = dto.Damage.HullDamage;
+                vr.WaterLevel = dto.Damage.WaterLevel;
+                vr.Oakum = dto.Damage.Oakum;
+                vr.LastCheckpointTick = cp.Tick;
+                vr.Moorings.Clear();
+                if (dto.Moorings != null)
+                {
+                    for (int m = 0; m < dto.Moorings.Length; m++)
+                        vr.Moorings.Add(dto.Moorings[m]);
+                }
+            }
+
+            for (int i = 0; i < cp.SettledItems.Length; i++)
+            {
+                SettledItemPoseDto si = cp.SettledItems[i];
+                if (!IsFinite(si.LocalPos) || !IsFinite(si.LocalRot) || !IsFinite(si.Health) || !IsFinite(si.Amount))
+                    continue;
+                if (si.VesselId != Guid.Empty &&
+                    (!Database.Vessels.TryGetValue(si.VesselId, out VesselRecord targetVessel) ||
+                     targetVessel.AssignedBubbleId != cp.BubbleId ||
+                     !bubble.SimulatedBoatIndices.Contains(targetVessel.BoatIndex)))
+                    continue;
+                if (Database.Items.TryGetValue(si.ItemId, out ItemRecord ir) &&
+                    ir.Placement != ItemPlacementKind.Tombstone &&
+                    ir.Placement != ItemPlacementKind.PlayerBelt &&
+                    ir.Placement != ItemPlacementKind.PlayerHand &&
+                    (si.ItemRevision >= ir.ItemRevision || si.ItemRevision == 1u))
+                {
+                    if (ir.Placement == ItemPlacementKind.VesselDeck && ir.VesselId != Guid.Empty &&
+                        (!Database.Vessels.TryGetValue(ir.VesselId, out VesselRecord currentVessel) ||
+                         currentVessel.AssignedBubbleId != cp.BubbleId ||
+                         !bubble.SimulatedBoatIndices.Contains(currentVessel.BoatIndex)))
+                        continue;
+
+                    if (si.VesselId != Guid.Empty)
+                    {
+                        ir.Placement = ItemPlacementKind.VesselDeck;
+                        ir.VesselId = si.VesselId;
+                    }
+                    else if (ir.Placement != ItemPlacementKind.VesselDeck || ir.VesselId == Guid.Empty)
+                    {
+                        // Do not demote an existing simulated deck item to WorldShore if a frame omitted VesselId.
+                        ir.Placement = ItemPlacementKind.WorldShore;
+                        ir.VesselId = Guid.Empty;
+                    }
+                    ir.LocalPos = si.LocalPos;
+                    ir.LocalRot = si.LocalRot;
+                    ir.Nailed = si.Nailed;
+                    ir.ItemRevision = Math.Max(ir.ItemRevision, si.ItemRevision);
+                    ir.Health = si.Health;
+                    ir.Amount = si.Amount;
+                }
+            }
+        }
+
+        private void ApplyHandoverSnapshotToDb(VesselHandoverSnapshotMsg snap)
+        {
+            if (snap == null ||
+                !IsReasonablePos(snap.RealPos) ||
+                !IsFinite(snap.Rot) ||
+                !IsFinite(snap.LinearVel) ||
+                !IsFinite(snap.AngularVel) ||
+                !IsFinite(snap.RudderInput) ||
+                !IsFinite(snap.Anchor.CurrentLength) ||
+                !IsFinite(snap.Damage.HullDamage) ||
+                !IsFinite(snap.Damage.WaterLevel) ||
+                !IsFinite(snap.Damage.Oakum) ||
+                !AreFloatsFinite(snap.RopeLengths) ||
+                !AreMooringsFinite(snap.Moorings) ||
+                !Database.TryGetVesselByBoatIndex(snap.BoatIndex, out VesselRecord vr))
+                return;
+            if (snap.Tick < vr.LastCheckpointTick)
+                return;
+
+            vr.RealPos = snap.RealPos;
+            vr.Rot = snap.Rot;
+            vr.LinearVel = snap.LinearVel;
+            vr.AngularVel = snap.AngularVel;
+            vr.RopeLengths = (float[])(snap.RopeLengths ?? Array.Empty<float>()).Clone();
+            vr.RudderInput = snap.RudderInput;
+            vr.WheelLocked = snap.WheelLocked;
+            vr.AnchorSet = snap.Anchor.Set;
+            vr.AnchorHeld = snap.Anchor.Held;
+            vr.AnchorLength = snap.Anchor.CurrentLength;
+            vr.HullDamage = snap.Damage.HullDamage;
+            vr.WaterLevel = snap.Damage.WaterLevel;
+            vr.Oakum = snap.Damage.Oakum;
+            vr.LastCheckpointTick = snap.Tick;
+            vr.Moorings.Clear();
+            if (snap.Moorings != null)
+                vr.Moorings.AddRange(snap.Moorings);
+
+            if (snap.LiveItems != null)
+            {
+                for (int i = 0; i < snap.LiveItems.Length; i++)
+                {
+                    DeckItemPoseDto live = snap.LiveItems[i];
+                    if (!IsFinite(live.LocalPos) || !IsFinite(live.LocalRot))
+                        continue;
+                    if (Database.Items.TryGetValue(live.ItemId, out ItemRecord ir) &&
+                        ir.Placement != ItemPlacementKind.Tombstone &&
+                        ir.Placement != ItemPlacementKind.PlayerBelt &&
+                        ir.Placement != ItemPlacementKind.PlayerHand &&
+                        live.ItemRevision >= ir.ItemRevision)
+                    {
+                        if (ir.Placement == ItemPlacementKind.VesselDeck && ir.VesselId != Guid.Empty && ir.VesselId != vr.VesselId)
+                            continue;
+                        ir.Placement = ItemPlacementKind.VesselDeck;
+                        ir.VesselId = vr.VesselId;
+                        ir.LocalPos = live.LocalPos;
+                        ir.LocalRot = live.LocalRot;
+                        ir.ItemRevision = live.ItemRevision;
+                    }
+                }
+            }
+        }
+
+        private void UpdatePlayerPoseFromState(WorldClientSession session, PlayerStateMsg state)
+        {
+            Vector3 realPos = state.Pos;
+            bool allowBoatAttach = false;
+            VesselRecord vr = null;
+            if (state.Frame == CoordFrame.Boat && Database.TryGetVesselByBoatIndex(state.BoatIndex, out vr))
+            {
+                bool sameBubble = Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble b) &&
+                                  b.SimulatedBoatIndices.Contains(state.BoatIndex);
+                allowBoatAttach = sameBubble || (vr.RealPos - session.Routing.RealPos).sqrMagnitude <= 250f * 250f;
+            }
+
+            if (allowBoatAttach && vr != null)
+            {
+                realPos = vr.RealPos + (vr.Rot * state.Pos);
+                session.AboardBoatIndex = state.BoatIndex;
+                if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
+                {
+                    pr.SupportKind = SupportAnchorKind.Vessel;
+                    pr.SupportVesselId = vr.VesselId;
+                    pr.SupportBoatIndex = vr.BoatIndex;
+                    pr.SupportPos = state.Pos;
+                }
+            }
+            else if (state.Frame != CoordFrame.Boat)
+            {
+                session.AboardBoatIndex = 0;
+                if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
+                {
+                    pr.SupportKind = SupportAnchorKind.Shore;
+                    pr.SupportVesselId = Guid.Empty;
+                    pr.SupportBoatIndex = 0;
+                    pr.SupportPos = realPos;
+                }
+            }
+            else
+            {
+                return;
+            }
+            if (!IsReasonablePos(realPos))
+                return;
+            session.Routing.RealPos = realPos;
+        }
+
+        private void HandleAdminEnvelope(WorldClientSession session, WorldAdminEnvelopeMsg msg)
+        {
+            string raw = msg.Payload != null && msg.Payload.Length > 0 ? Encoding.UTF8.GetString(msg.Payload) : "";
+            string token = "";
+            string arg = raw;
+            if (raw.StartsWith("token:", StringComparison.Ordinal))
+            {
+                int nl = raw.IndexOf('\n');
+                if (nl >= 0)
+                {
+                    token = raw.Substring(6, nl - 6).Trim();
+                    arg = nl + 1 < raw.Length ? raw.Substring(nl + 1) : "";
+                }
+                else
+                {
+                    token = raw.Substring(6).Trim();
+                    arg = "";
+                }
+            }
+
+            bool isInProc = !string.IsNullOrEmpty(session.Endpoint) &&
+                            session.Endpoint.StartsWith("inproc:", StringComparison.OrdinalIgnoreCase);
+            bool isIdentityAdmin = isInProc || Identity.IsAdmin(session.PlayerId, session.IdentityPubKeyHex, "");
+            bool authorized = isIdentityAdmin || Identity.IsAdmin(session.PlayerId, session.IdentityPubKeyHex, token);
+            if (!authorized)
+            {
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new WorldAdminEnvelopeMsg
+                {
+                    SubType = (ushort)WorldAdminSubType.CommandResult,
+                    Payload = Encoding.UTF8.GetBytes("Unauthorized: admin privileges required."),
+                });
+                return;
+            }
+
+            EmitLog("Remote admin [" + SanitizeForLog(session.PlayerName) + " NetId=" + session.NetId + "]: " +
+                (WorldAdminSubType)msg.SubType +
+                (string.IsNullOrWhiteSpace(arg) ? "" : " " + SanitizeForLog(arg, 64)));
+
+            string replyText;
+            switch ((WorldAdminSubType)msg.SubType)
+            {
+                case WorldAdminSubType.None:
+                {
+                    string normalizedCmd = arg != null ? arg.TrimStart() : "";
+                    if (!isIdentityAdmin &&
+                        (normalizedCmd.StartsWith("op ", StringComparison.OrdinalIgnoreCase) ||
+                         normalizedCmd.StartsWith("deop ", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(normalizedCmd, "op", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(normalizedCmd, "deop", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        replyText = "Denied: only operators in AdminIds or console can run op/deop.";
+                    }
+                    else
+                    {
+                        replyText = ExecuteAdminCommand(arg);
+                    }
+                    break;
+                }
+                case WorldAdminSubType.StatusQuery:
+                    replyText = ExecuteAdminCommand("status");
+                    break;
+                case WorldAdminSubType.SaveNow:
+                    replyText = ExecuteAdminCommand("save");
+                    break;
+                case WorldAdminSubType.Drain:
+                    replyText = ExecuteAdminCommand("drain");
+                    break;
+                case WorldAdminSubType.Kick:
+                    replyText = ExecuteAdminCommand("kick " + arg);
+                    break;
+                case WorldAdminSubType.Ban:
+                    replyText = ExecuteAdminCommand("ban " + arg);
+                    break;
+                case WorldAdminSubType.ImportOwner:
+                {
+                    if (!isIdentityAdmin)
+                    {
+                        replyText = "Denied: only operators in AdminIds or console can register owner identity.";
+                        break;
+                    }
+                    string pid = session.PlayerId != Guid.Empty ? session.PlayerId.ToString("N") : "";
+                    if (!string.IsNullOrEmpty(pid))
+                    {
+                        Identity.GrantAdmin(pid);
+                        if (!IdentityStore.ContainsMatchingIdentifier(Config.AdminIds, pid))
+                        {
+                            Config.AdminIds.Add(pid);
+                            SaveConfigSafe();
+                        }
+                    }
+                    replyText = !string.IsNullOrEmpty(pid)
+                        ? "Owner identity registered: " + pid
+                        : "Owner identity unavailable.";
+                    break;
+                }
+                case WorldAdminSubType.PauseToggle:
+                    replyText = ExecuteAdminCommand("pause " + arg);
+                    break;
+                default:
+                    replyText = "Unsupported admin envelope subtype: " + msg.SubType;
+                    break;
+            }
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new WorldAdminEnvelopeMsg
+            {
+                SubType = (ushort)WorldAdminSubType.CommandResult,
+                Payload = Encoding.UTF8.GetBytes(replyText ?? ""),
+            });
+        }
+
+        public string ExecuteAdminCommand(string commandLine)
+        {
+            if (string.IsNullOrWhiteSpace(commandLine)) return "Empty command.";
+            string[] parts = commandLine.Trim().Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
+            string cmd = parts[0].ToLowerInvariant();
+            string arg = parts.Length > 1 ? parts[1].Trim() : "";
+
+            switch (cmd)
+            {
+                case "help":
+                case "?":
+                    return "Commands: status, players (list), save, pause [on|off], kick <netId|name>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <playerId>, ops, whitelist [list|add|remove] [id], drain, stop";
+
+                case "players":
+                case "list":
+                {
+                    var list = new List<WorldClientSession>(_sessionsByNetId.Values);
+                    list.Sort((a, b) => a.NetId.CompareTo(b.NetId));
+                    var sb = new StringBuilder();
+                    sb.Append("Players online: ").Append(PlayingCount).Append('/').Append(Config.MaxClients);
+                    if (_sessionsByNetId.Count != PlayingCount)
+                        sb.Append(" (").Append(_sessionsByNetId.Count).Append(" connected)");
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        WorldClientSession s = list[i];
+                        sb.Append('\n')
+                          .Append("  NetId=").Append(s.NetId)
+                          .Append(" \"").Append(SanitizeForLog(s.PlayerName)).Append('"')
+                          .Append(" [").Append(s.Stage).Append(']')
+                          .Append(" Bubble=").Append(s.Routing.BubbleId)
+                          .Append(s.Routing.IsBubbleLeader ? "*" : "");
+                        if (s.AboardBoatIndex != 0)
+                            sb.Append(" Boat=").Append(s.AboardBoatIndex);
+                        sb.Append(" Ping=").Append(s.PingMs).Append("ms")
+                          .Append(" PlayerId=").Append(s.PlayerId.ToString("N"));
+                    }
+                    return sb.ToString();
+                }
+
+                case "status":
+                    if (string.Equals(arg, "--json", StringComparison.OrdinalIgnoreCase))
+                        return SimpleJson.SerializeObject(BuildPanelStatusObject(_draining ? "draining" : "running", 0, _clock.ElapsedMilliseconds / 1000L, ""));
+                    return "World=" + Database.WorldId +
+                           " Tick=" + Database.ServerTick +
+                           " Day=" + Database.GameDay +
+                           " Peers=" + _sessionsById.Count +
+                           " Playing=" + PlayingCount +
+                           " Bubbles=" + Clusterer.CurrentBubbles.Count +
+                           " OpId=" + Database.LastOperationId +
+                           " Gen=" + Checkpoints.CurrentGeneration +
+                           " Paused=" + _paused;
+
+                case "panel-snapshot":
+                    return SimpleJson.SerializeObject(BuildPanelStatusObject(_draining ? "draining" : "running", 0, _clock.ElapsedMilliseconds / 1000L, ""));
+
+                case "save":
+                    GenerationManifest m = WriteAndPruneCheckpoint();
+                    return "Saved checkpoint generation " + m.Generation + " at OpId=" + m.LastOperationId;
+
+                case "pause":
+                {
+                    bool nextPaused;
+                    if (string.IsNullOrEmpty(arg))
+                        nextPaused = !_paused;
+                    else if (string.Equals(arg, "on", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(arg, "true", StringComparison.OrdinalIgnoreCase))
+                        nextPaused = true;
+                    else if (string.Equals(arg, "off", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(arg, "false", StringComparison.OrdinalIgnoreCase))
+                        nextPaused = false;
+                    else
+                        return "Usage: pause [on|off]";
+
+                    if (nextPaused != _paused)
+                    {
+                        _paused = nextPaused;
+                        _pauseRevision++;
+                        PauseStateMsg pMsg = BuildPauseStateMsg();
+                        foreach (var sess in _sessionsById.Values)
+                        {
+                            if (sess.Stage == PeerJoinStage.Playing)
+                                _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, pMsg);
+                        }
+                    }
+                    return "Paused=" + _paused;
+                }
+
+                case "kick":
+                {
+                    if (string.IsNullOrWhiteSpace(arg))
+                        return "Usage: kick <netId|playerName>";
+                    if (uint.TryParse(arg, out uint kickNetId) && _sessionsByNetId.TryGetValue(kickNetId, out WorldClientSession kSess))
+                    {
+                        _transport.DisconnectPeer(kSess.SessionId, RejectReason.SessionLocked, "Kicked by operator.");
+                        OnPeerDisconnected(kSess.SessionId, "admin-kick");
+                        return "Kicked NetId " + kickNetId;
+                    }
+                    var nameMatches = new List<WorldClientSession>();
+                    foreach (var sess in _sessionsByNetId.Values)
+                    {
+                        if (string.Equals(sess.PlayerName, arg, StringComparison.OrdinalIgnoreCase))
+                            nameMatches.Add(sess);
+                    }
+                    if (nameMatches.Count == 1)
+                    {
+                        WorldClientSession target = nameMatches[0];
+                        _transport.DisconnectPeer(target.SessionId, RejectReason.SessionLocked, "Kicked by operator.");
+                        OnPeerDisconnected(target.SessionId, "admin-kick");
+                        return "Kicked NetId " + target.NetId + " (\"" + SanitizeForLog(target.PlayerName) + "\")";
+                    }
+                    if (nameMatches.Count > 1)
+                        return "Multiple players match \"" + SanitizeForLog(arg) + "\"; use kick <netId>.";
+                    return "Unknown NetId or player name.";
+                }
+
+                case "ban":
+                {
+                    if (!TryResolveTargetIdentifier(arg, out string banId, out string err))
+                        return string.IsNullOrWhiteSpace(arg) ? "Usage: ban <netId|playerId|pubKeyHex>" : err;
+                    Identity.Ban(banId);
+                    if (!IdentityStore.ContainsMatchingIdentifier(Config.BlacklistIds, banId))
+                    {
+                        Config.BlacklistIds.Add(banId);
+                        SaveConfigSafe();
+                    }
+                    var toKick = new List<uint>();
+                    foreach (var sess in _sessionsById.Values)
+                    {
+                        if (Identity.IsBanned(sess.PlayerId, sess.IdentityPubKeyHex))
+                            toKick.Add(sess.SessionId);
+                    }
+                    for (int i = 0; i < toKick.Count; i++)
+                    {
+                        _transport.DisconnectPeer(toKick[i], RejectReason.SessionLocked, "Banned by operator.");
+                        OnPeerDisconnected(toKick[i], "admin-ban");
+                    }
+                    return "Banned identifier " + banId;
+                }
+
+                case "unban":
+                case "pardon":
+                {
+                    if (string.IsNullOrWhiteSpace(arg))
+                        return "Usage: unban <playerId|pubKeyHex>";
+                    string lookup = arg.Trim();
+                    if (!IdentityStore.TryNormalizePersistentIdentifier(lookup, out string norm) &&
+                        !TryResolveTargetIdentifier(lookup, out norm, out string err))
+                        return err;
+                    bool memRemoved = Identity.Unban(norm);
+                    int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.BlacklistIds, norm);
+                    if (cfgRemoved > 0) SaveConfigSafe();
+                    return (memRemoved || cfgRemoved > 0)
+                        ? ("Unbanned identifier " + norm)
+                        : ("Identifier not found in ban list: " + norm);
+                }
+
+                case "bans":
+                case "banlist":
+                    return (Config.BlacklistIds == null || Config.BlacklistIds.Count == 0)
+                        ? "Ban list is empty."
+                        : ("Banned (" + Config.BlacklistIds.Count + "): " + string.Join(", ", Config.BlacklistIds));
+
+                case "op":
+                {
+                    if (!TryResolveTargetIdentifier(arg, out string opId, out string err))
+                        return string.IsNullOrWhiteSpace(arg) ? "Usage: op <netId|playerId|pubKeyHex>" : err;
+                    Identity.GrantAdmin(opId);
+                    if (!IdentityStore.ContainsMatchingIdentifier(Config.AdminIds, opId))
+                    {
+                        Config.AdminIds.Add(opId);
+                        SaveConfigSafe();
+                    }
+                    return "Granted admin to " + opId;
+                }
+
+                case "deop":
+                {
+                    if (string.IsNullOrWhiteSpace(arg))
+                        return "Usage: deop <netId|playerId|pubKeyHex>";
+                    if (!TryResolveTargetIdentifier(arg, out string deopId, out string err))
+                        return err;
+                    bool memRemoved = Identity.RevokeAdmin(deopId);
+                    int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.AdminIds, deopId);
+                    if (cfgRemoved > 0) SaveConfigSafe();
+                    return (memRemoved || cfgRemoved > 0)
+                        ? ("Revoked admin from " + deopId)
+                        : ("Admin not found: " + deopId);
+                }
+
+                case "ops":
+                case "admins":
+                    return (Config.AdminIds == null || Config.AdminIds.Count == 0)
+                        ? "Admin list is empty."
+                        : ("Admins (" + Config.AdminIds.Count + "): " + string.Join(", ", Config.AdminIds));
+
+                case "whitelist":
+                {
+                    string[] sub = string.IsNullOrWhiteSpace(arg)
+                        ? Array.Empty<string>()
+                        : arg.Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
+                    string action = sub.Length > 0 ? sub[0].ToLowerInvariant() : "list";
+                    string target = sub.Length > 1 ? sub[1].Trim() : "";
+                    if (action == "list")
+                    {
+                        return (Config.WhitelistIds == null || Config.WhitelistIds.Count == 0)
+                            ? "Whitelist is empty (all players allowed)."
+                            : ("Whitelist (" + Config.WhitelistIds.Count + "): " + string.Join(", ", Config.WhitelistIds));
+                    }
+                    if (action == "add")
+                    {
+                        if (!TryResolveTargetIdentifier(target, out string wlId, out string err))
+                            return string.IsNullOrWhiteSpace(target) ? "Usage: whitelist add <netId|playerId|pubKeyHex>" : err;
+                        Identity.AddWhitelist(wlId);
+                        if (!IdentityStore.ContainsMatchingIdentifier(Config.WhitelistIds, wlId))
+                        {
+                            Config.WhitelistIds.Add(wlId);
+                            SaveConfigSafe();
+                        }
+                        DisconnectNonWhitelistedPeers();
+                        return "Added to whitelist: " + wlId;
+                    }
+                    if (action == "remove")
+                    {
+                        if (string.IsNullOrWhiteSpace(target))
+                            return "Usage: whitelist remove <netId|playerId|pubKeyHex>";
+                        if (!TryResolveTargetIdentifier(target, out string wlRemoveId, out string err))
+                            return err;
+                        bool memRemoved = Identity.RemoveWhitelist(wlRemoveId);
+                        int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.WhitelistIds, wlRemoveId);
+                        if (cfgRemoved > 0) SaveConfigSafe();
+                        DisconnectNonWhitelistedPeers();
+                        return (memRemoved || cfgRemoved > 0)
+                            ? ("Removed from whitelist: " + wlRemoveId)
+                            : ("Not in whitelist: " + wlRemoveId);
+                    }
+                    return "Usage: whitelist [list|add <netId|playerId>|remove <netId|playerId>]";
+                }
+
+                case "drain":
+                    _draining = true;
+                    return "Draining server; new joins disabled.";
+
+                case "stop":
+                    _draining = true;
+                    return "Draining server; new joins disabled (use server console 'stop' or SIGTERM to exit process).";
+
+                default:
+                    return "Unknown command: " + cmd + " (type 'help' for commands)";
+            }
+        }
+
+        public void Tick(long nowMs)
+        {
+            if (_disposed) return;
+            _lastTickLogicMs = nowMs;
+
+            if (_transport is LiteNetLibWorldTransport liteNet)
+                liteNet.PollEvents();
+
+            if (!_paused && (!Config.PauseWhenEmpty || PlayingCount > 0))
+            {
+                Database.ServerTick++;
+                // Sailwind SaveContainer.time / Sun.sun.globalTime is measured in hours [0..24), 24 min real-time per day.
+                int tps = Math.Max(1, Math.Min(60, Config.TicksPerSecond));
+                Database.TimeOfDay += 24f / (tps * 1440f);
+                while (Database.TimeOfDay >= 24f)
+                {
+                    Database.TimeOfDay -= 24f;
+                    Database.GameDay++;
+                }
+            }
+
+            PumpTemplateTransfers(nowMs);
+            CheckLoadingDeadlines(nowMs);
+
+            if (nowMs - _lastClusterTickMs >= 250)
+            {
+                _lastClusterTickMs = nowMs;
+                StepClustering(nowMs, forceRun: false);
+            }
+
+            var timeouts = Handovers.PollTimeouts(nowMs, Config.HandoverTimeoutMs, Database);
+            DispatchHandoverSnapshots(timeouts);
+
+            long cpIntervalMs = Math.Max(5, Config.CheckpointIntervalSeconds) * 1000L;
+            if (_lastCheckpointMs == 0) _lastCheckpointMs = nowMs;
+            if (nowMs - _lastCheckpointMs >= cpIntervalMs)
+            {
+                _lastCheckpointMs = nowMs;
+                WriteAndPruneCheckpoint();
+            }
+        }
+
+        public ClusterStepResult StepClustering(long nowMs, bool forceRun = false)
+        {
+            var prevLeaders = new Dictionary<ushort, uint>();
+            var prevBubblesByNetId = new Dictionary<uint, uint>(_sessionsByNetId.Count);
+            foreach (var bubble in Clusterer.CurrentBubbles.Values)
+            {
+                for (int i = 0; i < bubble.SimulatedBoatIndices.Count; i++)
+                    prevLeaders[bubble.SimulatedBoatIndices[i]] = bubble.LeaderNetId;
+            }
+            foreach (var kv in _sessionsByNetId)
+                prevBubblesByNetId[kv.Key] = kv.Value.Routing.BubbleId;
+
+            var playerInputs = new List<ClusterPlayerInput>();
+            foreach (var s in _sessionsByNetId.Values)
+            {
+                if (s.Stage != PeerJoinStage.Playing && s.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
+                Guid crewId = Database.Players.TryGetValue(s.PlayerId, out PlayerRecord pr) ? pr.CrewId : Guid.Empty;
+                playerInputs.Add(new ClusterPlayerInput
+                {
+                    NetId = s.NetId,
+                    PlayerId = s.PlayerId,
+                    CrewId = crewId,
+                    RealPos = s.Routing.RealPos,
+                    RealVel = default(Vector3),
+                    AboardBoatIndex = s.AboardBoatIndex,
+                    RttP95Ms = s.PingMs,
+                    JitterMs = s.JitterMs,
+                    LossRate = s.LossRate,
+                    IsLoadingOrTeleporting = s.Stage != PeerJoinStage.Playing,
+                    DegradedHost = s.DegradedHost,
+                });
+            }
+
+            var vesselInputs = new List<ClusterVesselInput>();
+            foreach (var v in Database.Vessels.Values)
+            {
+                vesselInputs.Add(new ClusterVesselInput
+                {
+                    VesselId = v.VesselId,
+                    BoatIndex = v.BoatIndex,
+                    OwnerCrewId = v.OwnerCrewId,
+                    RealPos = v.RealPos,
+                    RealVel = v.LinearVel,
+                });
+            }
+
+            var hardEdges = new List<HardDependencyEdge>(_manualHardEdges);
+            Handovers.CollectHardDependencyEdges(hardEdges);
+            foreach (var v in Database.Vessels.Values)
+            {
+                for (int m = 0; m < v.Moorings.Count; m++)
+                {
+                    var mooring = v.Moorings[m];
+                    if (mooring.IsActive && mooring.IsVesselTarget && mooring.TargetBoatIndex != 0)
+                    {
+                        hardEdges.Add(new HardDependencyEdge
+                        {
+                            Kind = HardDependencyKind.TowOrMooring,
+                            BoatIndexA = v.BoatIndex,
+                            BoatIndexB = mooring.TargetBoatIndex,
+                        });
+                    }
+                }
+            }
+
+            ClusterStepResult step = Clusterer.Step(nowMs, playerInputs, vesselInputs, hardEdges);
+
+            // Apply updated Parked vs Prewarming vs Simulated vessel states
+            for (int i = 0; i < step.ParkedBoatIndices.Count; i++)
+            {
+                if (Database.TryGetVesselByBoatIndex(step.ParkedBoatIndices[i], out VesselRecord vr))
+                {
+                    vr.AssignedBubbleId = 0;
+                    if (vr.SimState != VesselSimState.Parked)
+                    {
+                        vr.SimState = VesselSimState.Parked;
+                        vr.ParkedAtUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    }
+                }
+            }
+
+            var prewarmingBoats = new HashSet<ushort>();
+            for (int b = 0; b < step.Bubbles.Count; b++)
+            {
+                for (int p = 0; p < step.Bubbles[b].PrewarmBoatIndices.Count; p++)
+                    prewarmingBoats.Add(step.Bubbles[b].PrewarmBoatIndices[p]);
+            }
+            foreach (ushort pBoat in prewarmingBoats)
+            {
+                if (Database.TryGetVesselByBoatIndex(pBoat, out VesselRecord vr) &&
+                    !step.BoatToBubbleId.ContainsKey(pBoat))
+                {
+                    vr.AssignedBubbleId = 0;
+                    vr.SimState = VesselSimState.Prewarming;
+                }
+            }
+
+            for (int b = 0; b < step.Bubbles.Count; b++)
+            {
+                ActiveBubble bubble = step.Bubbles[b];
+                for (int v = 0; v < bubble.SimulatedBoatIndices.Count; v++)
+                {
+                    ushort boatIdx = bubble.SimulatedBoatIndices[v];
+                    if (Database.TryGetVesselByBoatIndex(boatIdx, out VesselRecord vr))
+                    {
+                        vr.SimState = VesselSimState.Simulated;
+                        vr.AssignedBubbleId = bubble.BubbleId;
+                    }
+
+                    if (prevLeaders.TryGetValue(boatIdx, out uint oldLeader) &&
+                        oldLeader != 0u &&
+                        oldLeader != bubble.LeaderNetId &&
+                        _sessionsByNetId.ContainsKey(oldLeader))
+                    {
+                        VesselHandoverFreezeMsg freeze = Handovers.BeginHandover(
+                            boatIdx,
+                            vr != null ? vr.VesselId : Guid.Empty,
+                            bubble.BubbleId,
+                            bubble.BubbleEpoch,
+                            oldLeader,
+                            bubble.LeaderNetId,
+                            nowMs);
+
+                        if (_sessionsByNetId.TryGetValue(oldLeader, out WorldClientSession oldLeaderSess))
+                            _transport.SendToPeer(oldLeaderSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, freeze);
+                    }
+                }
+
+                for (int m = 0; m < bubble.MemberNetIds.Count; m++)
+                {
+                    uint netId = bubble.MemberNetIds[m];
+                    if (_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess))
+                    {
+                        sess.Routing.BubbleId = bubble.BubbleId;
+                        sess.Routing.BubbleEpoch = bubble.BubbleEpoch;
+                        sess.Routing.IsBubbleLeader = bubble.LeaderNetId == netId;
+                        Dice.ReassignOwnerBubble(sess.PlayerId, netId, bubble.BubbleId, step.BoatToBubbleId);
+                    }
+                }
+            }
+
+            // Emit BubbleAssign for every changed bubble
+            for (int t = 0; t < step.Transitions.Count; t++)
+            {
+                BubbleTransition tr = step.Transitions[t];
+                for (int m = 0; m < tr.MemberNetIds.Length; m++)
+                {
+                    uint netId = tr.MemberNetIds[m];
+                    if (!_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess)) continue;
+
+                    bool isLeader = tr.LeaderNetId == netId;
+                    var assign = new BubbleAssignMsg
+                    {
+                        BubbleId = tr.BubbleId,
+                        BubbleEpoch = tr.BubbleEpoch,
+                        LeaderNetId = tr.LeaderNetId,
+                        Reason = tr.Reason,
+                        MemberNetIds = tr.MemberNetIds,
+                        SimulatedBoatIndices = isLeader ? tr.SimulatedBoatIndices : Array.Empty<ushort>(),
+                        SlavedBoatIndices = isLeader ? Array.Empty<ushort>() : tr.SimulatedBoatIndices,
+                    };
+
+                    if (sess.Stage == PeerJoinStage.LoadingBootstrap)
+                        EnqueueCatchUp(sess, PeerExt.InteractiveChannel, assign);
+                    else
+                        _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, assign);
+
+                    // Emit bubble-scoped compat baselines AFTER BubbleAssign so client OnLeaderChanged/Reset() does not wipe them.
+                    if (sess.Stage == PeerJoinStage.Playing &&
+                        (!prevBubblesByNetId.TryGetValue(netId, out uint prevBubbleId) || prevBubbleId != tr.BubbleId))
+                    {
+                        ModCompat?.OnPeerMovedBubble(prevBubbleId, tr.BubbleId);
+                        ModCompat?.SendBubbleScopedSidecars(_transport, sess.SessionId, sess.ModFeatures, tr.BubbleId);
+                    }
+
+                    for (int k = 0; k < tr.MemberNetIds.Length; k++)
+                    {
+                        uint otherNetId = tr.MemberNetIds[k];
+                        if (otherNetId == 0u || otherNetId == netId) continue;
+                        if (_sessionsByNetId.TryGetValue(otherNetId, out WorldClientSession otherSess) &&
+                            Database.Players.TryGetValue(otherSess.PlayerId, out PlayerRecord otherPr) &&
+                            !string.IsNullOrEmpty(otherPr.Avatar))
+                        {
+                            var avMsg = new AvatarChangeMsg { NetId = otherNetId, BundleFile = otherPr.Avatar };
+                            if (sess.Stage == PeerJoinStage.LoadingBootstrap)
+                                EnqueueCatchUp(sess, PeerExt.InteractiveChannel, avMsg);
+                            else
+                                _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, avMsg);
+                        }
+                    }
+                    if (sess.Stage == PeerJoinStage.Playing)
+                        SendBubbleDiceBaselineToSession(sess, tr.BubbleId);
+                }
+            }
+
+            ModCompat?.OnActiveBubblesChanged(new HashSet<uint>(Clusterer.CurrentBubbles.Keys));
+            RefreshPrimaryEconomyAuthority();
+            EmitPrewarmNotifications(step);
+            return step;
+        }
+
+        private void EmitPrewarmNotifications(ClusterStepResult step)
+        {
+            if (_bubbleWaveStateByBubbleId.Count > 0)
+            {
+                var staleIds = new List<uint>();
+                foreach (uint id in _bubbleWaveStateByBubbleId.Keys)
+                {
+                    if (!Clusterer.CurrentBubbles.ContainsKey(id))
+                        staleIds.Add(id);
+                }
+                for (int i = 0; i < staleIds.Count; i++)
+                    _bubbleWaveStateByBubbleId.Remove(staleIds[i]);
+            }
+
+            for (int b = 0; b < step.Bubbles.Count; b++)
+            {
+                ActiveBubble bubble = step.Bubbles[b];
+                var activePrewarmSet = new HashSet<ushort>(bubble.PrewarmBoatIndices);
+                _bubbleWaveStateByBubbleId.TryGetValue(bubble.BubbleId, out BubbleWaveState waveState);
+
+                int originStepsX = 0;
+                int originStepsZ = 0;
+                if (_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out WorldClientSession leaderSess) &&
+                    Database.Players.TryGetValue(leaderSess.PlayerId, out PlayerRecord leaderPr))
+                {
+                    Vector3 leaderPos = (leaderPr.SupportKind == SupportAnchorKind.Vessel &&
+                        Database.Vessels.TryGetValue(leaderPr.SupportVesselId, out VesselRecord lv))
+                        ? lv.RealPos
+                        : leaderPr.SupportPos;
+                    if (IsFinite(leaderPos))
+                    {
+                        originStepsX = (int)Math.Round(leaderPos.x / 1000.0);
+                        originStepsZ = (int)Math.Round(leaderPos.z / 1000.0);
+                    }
+                }
+
+                for (int m = 0; m < bubble.MemberNetIds.Count; m++)
+                {
+                    uint memberNetId = bubble.MemberNetIds[m];
+                    if (!_sessionsByNetId.TryGetValue(memberNetId, out WorldClientSession sess) ||
+                        sess.Stage != PeerJoinStage.Playing)
+                        continue;
+
+                    if (activePrewarmSet.Count == 0)
+                    {
+                        _lastSentPrewarmByNetId.Remove(memberNetId);
+                        continue;
+                    }
+
+                    if (!_lastSentPrewarmByNetId.TryGetValue(memberNetId, out HashSet<ushort> prevSet))
+                    {
+                        prevSet = new HashSet<ushort>();
+                        _lastSentPrewarmByNetId[memberNetId] = prevSet;
+                    }
+
+                    var newEntries = new List<VesselManifestDto>();
+                    for (int i = 0; i < bubble.PrewarmBoatIndices.Count; i++)
+                    {
+                        ushort boatIdx = bubble.PrewarmBoatIndices[i];
+                        if (!prevSet.Contains(boatIdx) && Database.TryGetVesselByBoatIndex(boatIdx, out VesselRecord vr))
+                            newEntries.Add(BuildVesselManifest(vr));
+                    }
+
+                    prevSet.Clear();
+                    for (int i = 0; i < bubble.PrewarmBoatIndices.Count; i++)
+                        prevSet.Add(bubble.PrewarmBoatIndices[i]);
+
+                    if (newEntries.Count > 0)
+                    {
+                        _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new BubblePrewarmMsg
+                        {
+                            TargetLeaderNetId = bubble.LeaderNetId,
+                            LeaderOriginStepsX = originStepsX,
+                            LeaderOriginStepsZ = originStepsZ,
+                            IncomingVessels = newEntries.ToArray(),
+                            Cycle = waveState != null ? new WaveCycleDto
+                            {
+                                ServerTick = waveState.Cycle.ServerTick,
+                                CurrentTime = waveState.Cycle.CurrentTime,
+                                DistanceToLand = waveState.Cycle.DistanceToLand,
+                                WindWeight = waveState.Cycle.WindWeight,
+                                WindDir = waveState.Cycle.WindDir,
+                            } : new WaveCycleDto { ServerTick = Database.ServerTick },
+                            PhasesWindAndInertia = waveState != null && waveState.Phases.Length > 0
+                                ? (float[])waveState.Phases.Clone()
+                                : Array.Empty<float>(),
+                        });
+                    }
+                }
+            }
+        }
+
+        private void CacheLeaderWaveState(uint bubbleId, MsgType type, ArraySegment<byte> payload)
+        {
+            if (payload.Array == null || payload.Count <= 0)
+                return;
+            try
+            {
+                var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                INetMessage decoded = Protocol.ReadBody(type, reader);
+                if (decoded is EnvStateMsg env && env.HasCrest &&
+                    IsFinite(env.CrestOceanTime) && IsFinite(env.CrestDistanceToLand) &&
+                    IsFinite(env.CrestWindWavesWeight) && IsFinite(env.Wind))
+                {
+                    if (!_bubbleWaveStateByBubbleId.TryGetValue(bubbleId, out BubbleWaveState state))
+                    {
+                        state = new BubbleWaveState();
+                        _bubbleWaveStateByBubbleId[bubbleId] = state;
+                    }
+                    state.Cycle = new WaveCycleDto
+                    {
+                        ServerTick = env.Tick,
+                        CurrentTime = env.CrestOceanTime,
+                        DistanceToLand = env.CrestDistanceToLand,
+                        WindWeight = env.CrestWindWavesWeight,
+                        WindDir = env.Wind,
+                    };
+                }
+                else if (decoded is WavePhasesMsg wp && wp.Sets != null && wp.Sets.Length > 0)
+                {
+                    var flat = new List<float>();
+                    for (int s = 0; s < wp.Sets.Length && flat.Count < BubblePrewarmMsg.MaxPhases; s++)
+                    {
+                        float[] set = wp.Sets[s];
+                        if (set == null) continue;
+                        for (int k = 0; k < set.Length && flat.Count < BubblePrewarmMsg.MaxPhases; k++)
+                        {
+                            float v = set[k];
+                            if (!IsFinite(v))
+                                return;
+                            flat.Add(v);
+                        }
+                    }
+                    if (flat.Count == 0)
+                        return;
+
+                    if (!_bubbleWaveStateByBubbleId.TryGetValue(bubbleId, out BubbleWaveState state))
+                    {
+                        state = new BubbleWaveState();
+                        _bubbleWaveStateByBubbleId[bubbleId] = state;
+                    }
+                    state.Phases = flat.ToArray();
+                }
+            }
+            catch
+            {
+                // Ignore malformed optional wave prewarm frames so relay keeps flowing.
+            }
+        }
+
+        private VesselManifestDto BuildVesselManifest(VesselRecord vr)
+        {
+            var deckItems = new List<ItemManifestDto>();
+            foreach (var item in Database.Items.Values)
+            {
+                if (item.Placement == ItemPlacementKind.VesselDeck && item.VesselId == vr.VesselId)
+                {
+                    deckItems.Add(new ItemManifestDto
+                    {
+                        ItemId = item.ItemId,
+                        PrefabIndex = item.PrefabIndex,
+                        LocalPos = item.LocalPos,
+                        LocalRot = item.LocalRot,
+                        Nailed = item.Nailed,
+                        ItemRevision = item.ItemRevision,
+                        Health = item.Health,
+                        Amount = item.Amount,
+                    });
+                }
+            }
+
+            return new VesselManifestDto
+            {
+                VesselId = vr.VesselId,
+                BoatIndex = vr.BoatIndex,
+                Generation = vr.Generation,
+                PrefabIndex = vr.PrefabIndex,
+                RealPos = vr.RealPos,
+                Rot = vr.Rot,
+                PartLayout = (int[])(vr.PartLayout ?? Array.Empty<int>()).Clone(),
+                HullColors = (int[])(vr.HullColors ?? Array.Empty<int>()).Clone(),
+                DeckItems = deckItems.ToArray(),
+            };
+        }
+
+        internal const float MaxWorldCoord = 2000000f;
+        internal static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
+        internal static bool IsFinite(Vector3 v) => IsFinite(v.x) && IsFinite(v.y) && IsFinite(v.z);
+        internal static bool IsFinite(Quaternion q) => IsFinite(q.x) && IsFinite(q.y) && IsFinite(q.z) && IsFinite(q.w);
+        public static bool IsReasonablePos(Vector3 v) => IsFinite(v) && Math.Abs(v.x) <= MaxWorldCoord && Math.Abs(v.y) <= MaxWorldCoord && Math.Abs(v.z) <= MaxWorldCoord;
+
+        private static bool AreFloatsFinite(float[] values)
+        {
+            if (values == null) return true;
+            for (int i = 0; i < values.Length; i++)
+                if (!IsFinite(values[i])) return false;
+            return true;
+        }
+
+        private static bool AreMooringsFinite(MooringLinkDto[] moorings)
+        {
+            if (moorings == null) return true;
+            for (int i = 0; i < moorings.Length; i++)
+                if (!IsFinite(moorings[i].SpringLength)) return false;
+            return true;
+        }
+
+        private void PumpTemplateTransfers(long nowMs)
+        {
+            byte[] template = Checkpoints.TemplateBytes;
+            int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, Config.TemplateChunkBytes));
+            int totalChunks = Math.Max(1, (template.Length + chunkSize - 1) / chunkSize);
+            int maxPerTick = Math.Max(1, Config.TemplateChunksPerTickPerClient);
+
+            foreach (var sess in _sessionsById.Values)
+            {
+                if (!sess.TemplateTransferActive) continue;
+                int sent = 0;
+                while (sess.TemplateNextChunkIndex < totalChunks && sent < maxPerTick)
+                {
+                    int idx = sess.TemplateNextChunkIndex++;
+                    int offset = idx * chunkSize;
+                    int len = Math.Min(chunkSize, template.Length - offset);
+                    byte[] slice = new byte[len];
+                    if (len > 0) Buffer.BlockCopy(template, offset, slice, 0, len);
+
+                    _transport.SendToPeer(sess.SessionId, PeerExt.FileTransferChannel, DeliveryMethod.ReliableOrdered, new TemplateChunkMsg
+                    {
+                        ChunkIndex = idx,
+                        Data = slice,
+                    });
+                    sent++;
+                    sess.TemplateStartedMs = nowMs;
+                    TemplateChunksSentCount++;
+                }
+
+                if (sess.TemplateNextChunkIndex >= totalChunks)
+                {
+                    sess.TemplateTransferActive = false;
+                    sess.TemplateStartedMs = nowMs;
+                    _transport.SendToPeer(sess.SessionId, PeerExt.FileTransferChannel, DeliveryMethod.ReliableOrdered, new TemplateEndMsg
+                    {
+                        Ok = true,
+                        TemplateSha256 = Checkpoints.TemplateSha256,
+                        Error = "",
+                    });
+                }
+            }
+        }
+
+        private void CheckLoadingDeadlines(long nowMs)
+        {
+            long maxLoadMs = Math.Max(5, Config.CatchUpMaxLoadSeconds) * 1000L;
+            const long maxHandshakeMs = 30000L;
+            var timedOut = new List<uint>();
+            foreach (var s in _sessionsById.Values)
+            {
+                if ((s.Stage == PeerJoinStage.Connected || s.Stage == PeerJoinStage.Handshaked) &&
+                    s.ConnectedAtMs > 0 &&
+                    nowMs - s.ConnectedAtMs > maxHandshakeMs)
+                {
+                    timedOut.Add(s.SessionId);
+                }
+                else if (s.Stage == PeerJoinStage.StreamingTemplate)
+                {
+                    long startedMs = s.TemplateStartedMs > 0 ? s.TemplateStartedMs : s.ConnectedAtMs;
+                    if (startedMs > 0 && nowMs - startedMs > maxLoadMs)
+                        timedOut.Add(s.SessionId);
+                }
+                else if ((s.Stage == PeerJoinStage.LoadingBootstrap || s.Stage == PeerJoinStage.WaitingCatchUpAck) &&
+                         s.LoadingStartedMs > 0 &&
+                         nowMs - s.LoadingStartedMs > maxLoadMs)
+                {
+                    timedOut.Add(s.SessionId);
+                }
+            }
+            for (int i = 0; i < timedOut.Count; i++)
+            {
+                _transport.DisconnectPeer(timedOut[i], RejectReason.SessionLocked, "Join load deadline exceeded.");
+                OnPeerDisconnected(timedOut[i], "loading-timeout");
+            }
+        }
+
+        private static ModFeatures RequiredModFeatureForPacket(MsgType type)
+        {
+            switch (type)
+            {
+                case MsgType.VittlesPourRequest:
+                case MsgType.VittlesAction:
+                    return ModFeatures.VittlesSoup;
+                case MsgType.OvenDoorRequest:
+                case MsgType.SoupMugState:
+                    return ModFeatures.BetterStoves | ModFeatures.VittlesSoup;
+                case MsgType.ClotheslineRequest:
+                case MsgType.ClotheslineState:
+                    return ModFeatures.Clothesline;
+                case MsgType.PetRequest:
+                case MsgType.PetState:
+                    return ModFeatures.FurstMate;
+                case MsgType.PostalBoardRequest:
+                case MsgType.PostalBoard:
+                    return ModFeatures.PostalExpansion;
+                case MsgType.ThrowingHookPull:
+                    return ModFeatures.ThrowingHooks;
+                case MsgType.BoatColorState:
+                    return ModFeatures.BoatColors;
+                case MsgType.SailPaint:
+                    return ModFeatures.SailCustomization;
+                case MsgType.KeepsakeState:
+                    return ModFeatures.SailorsKeepsakes;
+                case MsgType.SeaLife:
+                    return ModFeatures.SeaLife;
+                case MsgType.HookAttachment:
+                    return ModFeatures.HooksHangMore;
+                case MsgType.BetterPortsDock:
+                    return ModFeatures.BetterPorts;
+                case MsgType.SailDamage:
+                    return ModFeatures.SailDamage;
+                case MsgType.PlayerHomeState:
+                    return ModFeatures.PlayerHome;
+                case MsgType.TarpState:
+                    return ModFeatures.TentandPlank;
+                case MsgType.AlarmClockState:
+                    return ModFeatures.AlarmClock;
+                case MsgType.LeopardState:
+                    return ModFeatures.Leopard;
+                case MsgType.ClimateState:
+                    return ModFeatures.Climate;
+                case MsgType.EconomicEventsState:
+                    return ModFeatures.EconomicEvents;
+                case MsgType.EncounterState:
+                    return ModFeatures.RandomEncounters;
+                case MsgType.FishingBoatState:
+                    return ModFeatures.BetterNpcBoats;
+                case MsgType.FinancedCargo:
+                case MsgType.OfficeState:
+                    return ModFeatures.EconomyOverhaul;
+                case MsgType.EconomyDelta:
+                    return ModFeatures.SharedMarkets;
+                case MsgType.RadioState:
+                case MsgType.RadioRequest:
+                case MsgType.RadioAudio:
+                    return ModFeatures.SailwindRadio;
+                case MsgType.PaintingState:
+                case MsgType.PaintingImageRequest:
+                case MsgType.PaintingImageChunk:
+                    return ModFeatures.CustomPaintings;
+                default:
+                    return ModFeatures.None;
+            }
+        }
+
+        private void RefreshPrimaryEconomyAuthority()
+        {
+            if (ModCompat == null) return;
+            uint prevId = ModCompat.PrimaryEconomyNetId;
+            if (prevId != 0u &&
+                _sessionsByNetId.TryGetValue(prevId, out WorldClientSession prevSess) &&
+                prevSess.Stage == PeerJoinStage.Playing &&
+                prevSess.Routing.IsBubbleLeader &&
+                (prevSess.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets)) != 0)
+            {
+                return;
+            }
+
+            uint bestEcoNetId = uint.MaxValue;
+            uint bestFallbackNetId = uint.MaxValue;
+            foreach (var sess in _sessionsByNetId.Values)
+            {
+                if (sess.Stage != PeerJoinStage.Playing || !sess.Routing.IsBubbleLeader || sess.NetId == 0u)
+                    continue;
+                if ((sess.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets)) != 0)
+                {
+                    if (sess.NetId < bestEcoNetId) bestEcoNetId = sess.NetId;
+                }
+                if (sess.NetId < bestFallbackNetId) bestFallbackNetId = sess.NetId;
+            }
+            uint nextId = bestEcoNetId != uint.MaxValue
+                ? bestEcoNetId
+                : (bestFallbackNetId != uint.MaxValue ? bestFallbackNetId : 0u);
+            if (nextId == prevId) return;
+
+            ModCompat.SetPrimaryEconomyLeader(nextId);
+            if (prevId != 0u && _sessionsByNetId.TryGetValue(prevId, out WorldClientSession oldEco) &&
+                oldEco.Stage == PeerJoinStage.Playing)
+            {
+                SendEconomyAuthorityToSession(oldEco);
+            }
+            if (nextId != 0u && _sessionsByNetId.TryGetValue(nextId, out WorldClientSession newEco) &&
+                newEco.Stage == PeerJoinStage.Playing)
+            {
+                SendEconomyAuthorityToSession(newEco);
+            }
+        }
+
+        private void SendEconomyAuthorityToSession(WorldClientSession session)
+        {
+            if (session == null || session.Stage != PeerJoinStage.Playing) return;
+            bool isAuthority = ModCompat != null && session.NetId != 0u && ModCompat.PrimaryEconomyNetId == session.NetId;
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new WorldAdminEnvelopeMsg
+            {
+                SubType = (ushort)WorldAdminSubType.EconomyAuthority,
+                Payload = new[] { (byte)(isAuthority ? 1 : 0) },
+            });
+        }
+
+        private static ModCompatSenderContext BuildModCompatSender(WorldClientSession session, ActiveBubble bubble)
+        {
+            return new ModCompatSenderContext
+            {
+                SessionId = session.SessionId,
+                NetId = session.NetId,
+                PlayerId = session.PlayerId,
+                BubbleId = session.Routing.BubbleId,
+                BubbleEpoch = session.Routing.BubbleEpoch,
+                IsBubbleLeader = bubble != null && bubble.LeaderNetId == session.NetId && session.Routing.IsBubbleLeader,
+                IsPlaying = session.Stage == PeerJoinStage.Playing,
+                ModFeatures = session.ModFeatures,
+            };
+        }
+
+        private List<ModCompatSenderContext> BuildActiveModCompatPeers()
+        {
+            var list = new List<ModCompatSenderContext>(_sessionsByNetId.Count);
+            foreach (var s in _sessionsByNetId.Values)
+            {
+                if (s.Stage != PeerJoinStage.Playing || s.NetId == 0u) continue;
+                Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId, out ActiveBubble b);
+                list.Add(BuildModCompatSender(s, b));
+            }
+            return list;
+        }
+
+        private void EnqueueCatchUp(WorldClientSession session, byte channel, INetMessage msg)
+        {
+            if (session.CatchUpQueue.Count >= Math.Max(64, Config.CatchUpMaxPendingDeltas))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Catch-up queue overflow.");
+                OnPeerDisconnected(session.SessionId, "catchup-overflow");
+                return;
+            }
+            session.CatchUpQueue.Enqueue(new KeyValuePair<byte, INetMessage>(channel, msg));
+        }
+
+        private void DispatchHandoverSnapshots(List<KeyValuePair<uint, VesselHandoverSnapshotMsg>> snapshots)
+        {
+            for (int i = 0; i < snapshots.Count; i++)
+            {
+                uint targetNetId = snapshots[i].Key;
+                if (_sessionsByNetId.TryGetValue(targetNetId, out WorldClientSession sess))
+                    _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, snapshots[i].Value);
+            }
+        }
+
+        private uint FindReplacementLeader(ushort boatIndex, uint deadLeaderNetId)
+        {
+            foreach (var bubble in Clusterer.CurrentBubbles.Values)
+            {
+                if (!bubble.SimulatedBoatIndices.Contains(boatIndex)) continue;
+                for (int i = 0; i < bubble.MemberNetIds.Count; i++)
+                {
+                    uint cand = bubble.MemberNetIds[i];
+                    if (cand != deadLeaderNetId && _sessionsByNetId.ContainsKey(cand))
+                        return cand;
+                }
+            }
+            return 0u;
+        }
+
+        private void DisconnectNonWhitelistedPeers()
+        {
+            var toKick = new List<uint>();
+            foreach (var sess in _sessionsById.Values)
+            {
+                if (sess.Stage == PeerJoinStage.Connected || sess.PlayerId == Guid.Empty)
+                    continue;
+                if (!Identity.IsAdmin(sess.PlayerId, sess.IdentityPubKeyHex) &&
+                    !Identity.IsWhitelisted(sess.PlayerId, sess.IdentityPubKeyHex))
+                {
+                    toKick.Add(sess.SessionId);
+                }
+            }
+            for (int i = 0; i < toKick.Count; i++)
+            {
+                _transport.DisconnectPeer(toKick[i], RejectReason.SessionLocked, "Player is not on the server allowlist.");
+                OnPeerDisconnected(toKick[i], "admin-whitelist");
+            }
+        }
+
+        public void DrainAndSave()
+        {
+            _draining = true;
+            long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var ids = new List<uint>(_sessionsById.Keys);
+            for (int i = 0; i < ids.Count; i++)
+                _transport.DisconnectPeer(ids[i], RejectReason.None, "Server draining");
+
+            foreach (var s in _sessionsById.Values)
+            {
+                if (s.PlayerId != Guid.Empty)
+                {
+                    Database.ReleaseDisconnectedPlayerHands(s.PlayerId);
+                    Dice.HandlePlayerDisconnected(s.PlayerId, nowUtcMs, out _);
+                    if (Database.Players.TryGetValue(s.PlayerId, out PlayerRecord pr))
+                    {
+                        pr.IsOnline = false;
+                        pr.CurrentNetId = 0;
+                        pr.CurrentBubbleId = 0;
+                    }
+                }
+            }
+            _sessionsById.Clear();
+            _sessionsByNetId.Clear();
+            _routingByNetId.Clear();
+            _onlineSessionByPlayerId.Clear();
+
+            WriteAndPruneCheckpoint();
+        }
+
+        private GenerationManifest WriteAndPruneCheckpoint()
+        {
+            GenerationManifest manifest = Checkpoints.WriteCheckpoint(Database.CloneSnapshot(), Receipts.Snapshot());
+            if (Config.CheckpointKeepGenerations > 0)
+            {
+                Checkpoints.PruneOldGenerations(Config.CheckpointKeepGenerations, out ulong minRetainedOpId);
+                if (minRetainedOpId > 0UL)
+                    Wal?.PruneCoveredSegments(minRetainedOpId);
+            }
+            return manifest;
+        }
+
+        public static string DescribeBoatSceneIndex(int sceneIndex)
+        {
+            switch (sceneIndex)
+            {
+                case 10: return "Dhow";
+                case 20: return "Sanbuq";
+                case 30: return "Brig";
+                case 40: return "Cog";
+                case 50: return "Junk";
+                case 70: return "Jong";
+                case 80: return "Kakham";
+                default: return "Boat #" + sceneIndex.ToString(CultureInfo.InvariantCulture);
+            }
+        }
+
+        public Dictionary<string, object> BuildPanelStatusObject(string state, int boundPort, long uptimeSeconds, string serverVersion)
+        {
+            int actualPort = boundPort;
+            if (actualPort <= 0 && _transport is LiteNetLibWorldTransport liteNet)
+                actualPort = liteNet.BoundPort;
+            if (actualPort <= 0)
+                actualPort = Config.Port;
+
+            string resolvedState = !string.IsNullOrWhiteSpace(state)
+                ? state
+                : (_draining ? "draining" : "running");
+
+            string joinLink = "";
+            if (!string.IsNullOrWhiteSpace(Config.PublicEndpoint) && actualPort > 0)
+            {
+                try { joinLink = SteamJoinLink.FormatServer(Config.PublicEndpoint, actualPort); }
+                catch { joinLink = ""; }
+            }
+
+            ModCapabilityEntry[] pinnedRaw = ModCompat != null ? ModCompat.GetPinnedCapabilitiesSnapshot() : Array.Empty<ModCapabilityEntry>();
+            var pinnedMods = new List<object>(pinnedRaw.Length);
+            for (int i = 0; i < pinnedRaw.Length; i++)
+            {
+                ModCapabilityEntry entry = pinnedRaw[i];
+                if (entry == null || string.IsNullOrEmpty(entry.Guid)) continue;
+                pinnedMods.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "guid", entry.Guid },
+                    { "version", entry.Version ?? "" },
+                });
+            }
+
+            var onlineSorted = new List<WorldClientSession>(_sessionsById.Values);
+            onlineSorted.Sort((a, b) =>
+            {
+                int cmp = a.NetId.CompareTo(b.NetId);
+                return cmp != 0 ? cmp : a.SessionId.CompareTo(b.SessionId);
+            });
+
+            var pubKeyByPlayerId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var onlinePlayers = new List<object>(onlineSorted.Count);
+            for (int i = 0; i < onlineSorted.Count; i++)
+            {
+                WorldClientSession s = onlineSorted[i];
+                string pidHex = s.PlayerId != Guid.Empty ? s.PlayerId.ToString("N") : "";
+                if (!string.IsNullOrEmpty(pidHex) && !string.IsNullOrEmpty(s.IdentityPubKeyHex))
+                    pubKeyByPlayerId[pidHex] = s.IdentityPubKeyHex;
+
+                onlinePlayers.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "netId", s.NetId },
+                    { "playerId", pidHex },
+                    { "name", SanitizeForLog(s.PlayerName) },
+                    { "stage", s.Stage.ToString() },
+                    { "bubbleId", s.Routing.BubbleId },
+                    { "isBubbleLeader", s.Routing.IsBubbleLeader },
+                    { "aboardBoatIndex", s.AboardBoatIndex },
+                    { "pingMs", s.PingMs },
+                    { "endpoint", s.Endpoint ?? "" },
+                });
+            }
+
+            var adminSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var whitelistSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var blacklistSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            CollectNormalizedIds(Config.AdminIds, adminSet);
+            CollectNormalizedIds(Config.WhitelistIds, whitelistSet);
+            CollectNormalizedIds(Config.BlacklistIds, blacklistSet);
+
+            var knownList = new List<object>(Database.Players.Count + 8);
+            var seenKnownIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var sortedPlayers = new List<PlayerRecord>(Database.Players.Values);
+            sortedPlayers.Sort((a, b) => b.LastSeenUtcMs.CompareTo(a.LastSeenUtcMs));
+            for (int i = 0; i < sortedPlayers.Count; i++)
+            {
+                PlayerRecord pr = sortedPlayers[i];
+                string pidHex = pr.PlayerId != Guid.Empty ? pr.PlayerId.ToString("N") : "";
+                if (!string.IsNullOrEmpty(pidHex)) seenKnownIds.Add(pidHex);
+                pubKeyByPlayerId.TryGetValue(pidHex, out string pubHex);
+                bool isAdmin = Identity.IsAdmin(pr.PlayerId, pubHex) || adminSet.Contains(pidHex);
+                bool isWhitelisted = Identity.IsWhitelisted(pr.PlayerId, pubHex) || whitelistSet.Contains(pidHex);
+                bool isBanned = Identity.IsBanned(pr.PlayerId, pubHex) || blacklistSet.Contains(pidHex);
+                if (!string.IsNullOrEmpty(pubHex))
+                {
+                    if (adminSet.Contains(pubHex)) seenKnownIds.Add(pubHex);
+                    if (whitelistSet.Contains(pubHex)) seenKnownIds.Add(pubHex);
+                    if (blacklistSet.Contains(pubHex)) seenKnownIds.Add(pubHex);
+                }
+
+                knownList.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "playerId", pidHex },
+                    { "name", SanitizeForLog(pr.Name) },
+                    { "isOnline", pr.IsOnline },
+                    { "lastSeenUtcMs", pr.LastSeenUtcMs },
+                    { "currencies", pr.Currencies ?? new int[4] },
+                    { "supportBoatIndex", (int)pr.SupportBoatIndex },
+                    { "supportSceneKey", pr.SupportSceneKey ?? "" },
+                    { "isAdmin", isAdmin },
+                    { "isWhitelisted", isWhitelisted },
+                    { "isBanned", isBanned },
+                });
+            }
+
+            var extraIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string id in adminSet) if (!seenKnownIds.Contains(id)) extraIds.Add(id);
+            foreach (string id in whitelistSet) if (!seenKnownIds.Contains(id)) extraIds.Add(id);
+            foreach (string id in blacklistSet) if (!seenKnownIds.Contains(id)) extraIds.Add(id);
+            foreach (string id in extraIds)
+            {
+                knownList.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "playerId", id },
+                    { "name", "" },
+                    { "isOnline", false },
+                    { "lastSeenUtcMs", 0L },
+                    { "currencies", new int[4] },
+                    { "supportBoatIndex", 0 },
+                    { "supportSceneKey", "" },
+                    { "isAdmin", adminSet.Contains(id) },
+                    { "isWhitelisted", whitelistSet.Contains(id) },
+                    { "isBanned", blacklistSet.Contains(id) },
+                });
+            }
+
+            var sortedVessels = new List<VesselRecord>(Database.Vessels.Values);
+            sortedVessels.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
+            var vesselList = new List<object>(sortedVessels.Count);
+            for (int i = 0; i < sortedVessels.Count; i++)
+            {
+                VesselRecord v = sortedVessels[i];
+                int mooredCount = 0;
+                if (v.Moorings != null)
+                {
+                    for (int mIdx = 0; mIdx < v.Moorings.Count; mIdx++)
+                    {
+                        if (v.Moorings[mIdx].IsActive) mooredCount++;
+                    }
+                }
+                vesselList.Add(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "vesselId", v.VesselId.ToString("N") },
+                    { "boatIndex", (int)v.BoatIndex },
+                    { "hullName", DescribeBoatSceneIndex(v.PrefabIndex) },
+                    { "simState", v.SimState.ToString() },
+                    { "bubbleId", v.AssignedBubbleId },
+                    { "x", v.RealPos.x },
+                    { "y", v.RealPos.y },
+                    { "z", v.RealPos.z },
+                    { "hullDamage", v.HullDamage },
+                    { "waterLevel", v.WaterLevel },
+                    { "oakum", v.Oakum },
+                    { "anchorSet", v.AnchorSet },
+                    { "mooredCount", mooredCount },
+                });
+            }
+
+            var requiredMods = Config.RequiredModGuids != null ? new List<string>(Config.RequiredModGuids) : new List<string>();
+            return new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "state", resolvedState },
+                { "version", serverVersion ?? "" },
+                { "protocolVersion", Protocol.Version },
+                { "boundPort", actualPort },
+                { "bindAddress", Config.BindAddress ?? "0.0.0.0" },
+                { "publicEndpoint", Config.PublicEndpoint ?? "" },
+                { "joinLink", joinLink },
+                { "uptimeSeconds", Math.Max(0L, uptimeSeconds) },
+                { "utcMs", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() },
+                { "worldId", Database.WorldId ?? "" },
+                { "worldName", Config.WorldName ?? "" },
+                { "bootstrapOrigin", WorldBootstrapOrigin ?? "" },
+                { "startRegion", ServerConfig.FormatRegionName(Database.StartRegion) },
+                { "serverTick", Database.ServerTick },
+                { "gameDay", Database.GameDay },
+                { "timeOfDay", Database.TimeOfDay },
+                { "paused", _paused },
+                { "draining", _draining },
+                { "pauseWhenEmpty", Config.PauseWhenEmpty },
+                { "sharedWallet", Config.SharedCrewWalletDefault },
+                { "allowSteamFriendJoin", Config.AllowSteamFriendJoin },
+                { "hasPasscode", !string.IsNullOrEmpty(Config.Passcode) },
+                { "maxClients", Math.Max(1, Config.MaxClients) },
+                { "generation", Checkpoints.CurrentGeneration },
+                { "lastOperationId", Database.LastOperationId },
+                { "replayedWalRecords", ReplayedWalRecords },
+                { "itemCount", Database.Items.Count },
+                { "vesselCount", Database.Vessels.Count },
+                { "activeBubbles", Clusterer.CurrentBubbles.Count },
+                { "onlineCount", PlayingCount },
+                { "connectedPeers", _sessionsById.Count },
+                { "requiredModGuids", requiredMods },
+                { "pinFirstClientMods", Config.PinFirstClientMods },
+                { "pinnedMods", pinnedMods },
+                { "onlinePlayers", onlinePlayers },
+                { "knownPlayers", knownList },
+                { "vessels", vesselList },
+            };
+        }
+
+        private static void CollectNormalizedIds(List<string> rawList, HashSet<string> dest)
+        {
+            if (rawList == null) return;
+            for (int i = 0; i < rawList.Count; i++)
+            {
+                if (IdentityStore.TryNormalizePersistentIdentifier(rawList[i], out string norm))
+                    dest.Add(norm);
+            }
+        }
+
+        /// <summary>Releases locks/streams without writing a clean shutdown checkpoint (for crash recovery tests).</summary>
+        public void SimulateCrashDispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _draining = true;
+            DetachTransportEvents();
+            Wal?.Dispose();
+            Checkpoints?.Dispose();
+            (_transport as IDisposable)?.Dispose();
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (!_draining)
+            {
+                try { DrainAndSave(); } catch { }
+            }
+            DetachTransportEvents();
+            Wal?.Dispose();
+            Checkpoints?.Dispose();
+            (_transport as IDisposable)?.Dispose();
+        }
+
+        private void DetachTransportEvents()
+        {
+            if (_transport is LiteNetLibWorldTransport liteNet)
+            {
+                liteNet.PeerConnected -= OnPeerConnected;
+                liteNet.PeerDisconnected -= OnPeerDisconnected;
+                liteNet.PacketReceived -= OnPacketReceived;
+                liteNet.PeerLatencyUpdated -= OnPeerLatencyUpdated;
+            }
+        }
+    }
+}

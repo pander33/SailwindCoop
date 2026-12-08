@@ -33,12 +33,18 @@ namespace SailwindCoop.Runtime
         private bool _previousInCursorMenu;
         private CursorLockMode _previousLockState;
         private string _joinIp;
+        private string _universalJoinInput = "";
         private string _port;
+        private string _bubblePort;
+        private bool _bubbleSteamRelayWanted;
+        private string _adminToken = "";
+        private string _adminTarget = "";
         private string _playerName;
         private string _status = "";
         private SessionMemberInfo[] _drawRoster = new SessionMemberInfo[0];
         private string _viewUpdate = "";   // a crewmate runs a later mod version
         private uint _kickConfirmNetId;
+        private uint _viewKickConfirmNetId;
         private float _kickConfirmUntil;
         private Vector2 _scroll;
         private bool _sharedWallet;
@@ -133,9 +139,10 @@ namespace SailwindCoop.Runtime
         private string _viewUpdateUrl = "";
 #endif
 
-        /// <summary>The join screen of the LAN tab is on screen: only then is the network asked.</summary>
-        public bool WantsLanSearch => (_visible || PageWantsLanSearch) && _mode == Mode.Offline && !_steamModeWanted &&
-                                      _net.Role == Role.None && !_coop.LeavingWorld && !ConfirmWorldJoin;
+        /// <summary>The join screen is on screen: LAN discovery and live bookmark probing run even while Steam mode is enabled.</summary>
+        public bool WantsLanSearch => (_visible || PageWantsLanSearch) && _mode == Mode.Offline &&
+                                      _net.Role == Role.None && !_coop.IsDedicatedActive && !_coop.IsBubbleHosting &&
+                                      !_coop.LeavingWorld && !ConfirmWorldJoin;
         /// <summary>The co-op page of the game's own menu shows the join list (<see cref="GameMenuUI"/>).</summary>
         internal bool PageWantsLanSearch { get; set; }
         /// <summary>The co-op page of the game's own menu is open: it shows what this window would be
@@ -145,10 +152,60 @@ namespace SailwindCoop.Runtime
         public int SearchPort => int.TryParse(_port, out int port) ? port : 0;
         // Snapshotted: finding it is a system call, far too heavy for every IMGUI event.
         private string _viewHostAddress = "";
+        private int _lastHostAddrPort;
         private float _hostAddressAt;
         private bool _viewSettings;
+        private bool _viewVisible;
         private bool _viewAvatarOpen;
         private bool _viewModsPrompt;
+        private bool _viewDedicatedActive;
+        private bool _viewDedicatedPlaying;
+        private bool _viewIsDedicated;
+        private bool _viewDedicatedFailed;
+        private bool _viewNeedsPasscode;
+        private bool _viewPasscodeWrong;
+        private string _passcodeField = "";
+        private bool _viewIsBubbleHosting;
+        private int _viewBubbleHostPort;
+        private string _viewBubbleHostSummary = "";
+        private string _viewLastAdminReply = "";
+        private bool _viewHasLastAdminReply;
+        private string _viewDedicatedSummary = "";
+        private bool _viewBubbleSteamRelay;
+        private bool _viewBubbleSteamRelayWanted;
+        private ulong _viewBubbleSteamId;
+        private string _viewBubbleSteamName = "";
+        private int _viewCfgPort = 7777;
+        private int _viewCfgMaxClients = 10;
+        private string _viewCfgListenIp = "0.0.0.0";
+        private bool _viewOfflineAvailable;
+        private bool _viewCanJoin;
+        private bool _viewSteamMode;
+        private bool _viewSteamReady;
+        private bool _viewSteamUsable;
+        private string _viewSteamError = "";
+        private bool _viewLeavingWorld;
+        private bool _viewSavingBeforeJoin;
+        private string _viewOfflineNotice = "";
+        private LinkState _viewNetState;
+        private bool _viewNetOverSteam;
+        private bool _viewNetSteamFriendsOnly;
+        private int _viewNetPeerCount;
+        private bool _viewNetAcceptingClients;
+        private string _viewNetHostLabel = "";
+        private string _viewNetTransportStatus = "";
+        private string _viewJoinDestination = "";
+        private string _viewConnectingText = "";
+        private bool _viewCanCancelConnect;
+        private string _viewFailDiagLine = "";
+        private bool _viewOverlayVisible;
+        private bool _viewTeleportAvailable;
+#if !THUNDERSTORE
+        private bool _viewAllowModHosting;
+#endif
+        private bool _viewCanChangeSaveSlot;
+        private string _viewCrewEmptyText = "";
+        private bool _viewCanExportWorld;
         private uint _viewMyNetId;
         private bool _viewIsHost;
         private bool _viewCanUseWorldPause;
@@ -207,9 +264,13 @@ namespace SailwindCoop.Runtime
             _net = net;
             _joinIp = Plugin.Cfg.JoinIp.Value;
             _port = Plugin.Cfg.Port.Value.ToString();
+            _bubblePort = Plugin.Cfg.Port.Value.ToString();
             _playerName = Plugin.Cfg.PlayerName.Value;
             _steamModeWanted = Plugin.Cfg.UseSteam.Value;
             _steamJoinId = Plugin.Cfg.SteamJoinId.Value ?? "";
+            _universalJoinInput = !string.IsNullOrWhiteSpace(_joinIp) && !string.Equals(_joinIp, "127.0.0.1", StringComparison.Ordinal)
+                ? _joinIp
+                : _steamJoinId;
         }
 
         public bool Visible
@@ -231,23 +292,30 @@ namespace SailwindCoop.Runtime
         /// <summary>The host joined last, as "Join again" names it; empty when there is none.</summary>
         private string SavedTargetLabel()
         {
+            string dedTag = Plugin.Cfg.LastJoinWasDedicated.Value ? " (dedicated)" : "";
             if (Plugin.Cfg.LastJoinWasSteam.Value)
             {
                 if (!JoinPreferences.TryParseSteam(Plugin.Cfg.LastJoinSteamId.Value, _playerName, out JoinTarget steam)) return "";
                 string name = Plugin.Cfg.LastJoinPlayerName.Value;
-                return string.IsNullOrWhiteSpace(name) ? steam.Label : name.Trim() + " (Steam)";
+                return string.IsNullOrWhiteSpace(name) ? steam.Label + dedTag : name.Trim() + " (Steam" + (Plugin.Cfg.LastJoinWasDedicated.Value ? ", dedicated)" : ")");
             }
             // An empty address is "never joined", not the local machine.
             if (string.IsNullOrWhiteSpace(Plugin.Cfg.LastJoinAddress.Value)) return "";
-            return JoinPreferences.TryParseLan(Plugin.Cfg.LastJoinAddress.Value, Plugin.Cfg.LastJoinPort.Value.ToString(),
-                                               _playerName, out JoinTarget lan) ? lan.Label : "";
+            if (!JoinPreferences.TryParseLan(Plugin.Cfg.LastJoinAddress.Value, Plugin.Cfg.LastJoinPort.Value.ToString(),
+                                             _playerName, out JoinTarget lan))
+                return "";
+            string lanName = Plugin.Cfg.LastJoinPlayerName.Value;
+            return !string.IsNullOrWhiteSpace(lanName) ? lanName.Trim() + dedTag : lan.Label + dedTag;
         }
 
         private void RefreshHostAddresses()
         {
-            if (_mode != Mode.Hosting || _hostingOverSteam) return;
-            if (_viewHostAddress.Length > 0 && Time.realtimeSinceStartup < _hostAddressAt) return;
+            bool allowLanAddr = (_mode == Mode.Hosting && !_hostingOverSteam) || _viewIsBubbleHosting;
+            if (!allowLanAddr) return;
+            int port = _viewIsBubbleHosting && _viewBubbleHostPort > 0 ? _viewBubbleHostPort : Plugin.Cfg.Port.Value;
+            if (_viewHostAddress.Length > 0 && _lastHostAddrPort == port && Time.realtimeSinceStartup < _hostAddressAt) return;
             _hostAddressAt = Time.realtimeSinceStartup + 3f;
+            _lastHostAddrPort = port;
             // The address the system sends from: a UDP socket "connected" to an outside address is
             // given the local address of the default route, and nothing is sent. Used only when no
             // adapter below looks like a real network.
@@ -298,7 +366,7 @@ namespace SailwindCoop.Runtime
                 // The list is a convenience; the port line above it is always shown.
                 Plugin.Logger.LogWarning("[Coop] Network adapters not listed: " + e.Message);
             }
-            _viewHostAddress = JoinPreferences.HostAddress(Plugin.Cfg.ListenIp.Value, network, routed, adapters, Plugin.Cfg.Port.Value);
+            _viewHostAddress = JoinPreferences.HostAddress(Plugin.Cfg.ListenIp.Value, network, routed, adapters, port);
         }
 
         public void Toggle()
@@ -312,6 +380,7 @@ namespace SailwindCoop.Runtime
 
             if (Event.current.type == EventType.Layout)
             {
+                _viewVisible = _visible;
                 _viewAvatarOpen = _coop.AvatarMenuOpen;
 #if !THUNDERSTORE
                 // Snapshot once per layout pass: the banner adds controls to the window.
@@ -322,7 +391,7 @@ namespace SailwindCoop.Runtime
 #endif
             }
 
-            if (_visible)
+            if (_viewVisible)
             {
                 ApplyCursorState();
                 if (_viewAvatarOpen)
@@ -333,10 +402,14 @@ namespace SailwindCoop.Runtime
                 else
                     DrawWindow();
             }
+            else
+            {
+                _typingText = false;
 #if !THUNDERSTORE
-            else if (_restartPending)
-                DrawRestartReminder();
+                if (_restartPending)
+                    DrawRestartReminder();
 #endif
+            }
         }
 
 #if !THUNDERSTORE
@@ -417,25 +490,139 @@ namespace SailwindCoop.Runtime
             _debugTools = Plugin.Cfg.EnableDebugPanel.Value;
             _logging = Plugin.Logger.Enabled;
 
-            bool busy = _coop.LeavingWorld || _coop.SavingBeforeJoin || _coop.FastReconnectFallbackPending ||
-                        _net.State == LinkState.Connecting || _net.State == LinkState.Handshaking ||
-                        (_net.Role == Role.Client && _net.State == LinkState.Connected && !_coop.ClientJoined);
+            bool dedicatedActive = _coop.IsDedicatedActive || (_coop.Dedicated != null && _coop.Dedicated.IsActive);
+            bool dedicatedPlaying = _coop.IsDedicatedPlaying || (_coop.Dedicated != null && _coop.Dedicated.State == DedicatedClientState.Playing);
+            bool bubbleHosting = _coop.IsBubbleHosting;
+            _viewDedicatedActive = dedicatedActive;
+            _viewDedicatedPlaying = dedicatedPlaying;
+            _viewIsDedicated = dedicatedActive || dedicatedPlaying;
+            _viewDedicatedFailed = _coop.Dedicated != null && _coop.Dedicated.State == DedicatedClientState.Failed;
+            _viewIsBubbleHosting = bubbleHosting;
+            _viewBubbleHostPort = _coop.BubbleHostPort > 0 ? _coop.BubbleHostPort : Plugin.Cfg.Port.Value;
+            _viewBubbleHostSummary = _coop.BubbleHostSummary ?? "";
+            _viewLastAdminReply = _coop.LastDedicatedAdminReply ?? "";
+            _viewHasLastAdminReply = _viewLastAdminReply.Length > 0;
+            _viewBubbleSteamRelayWanted = _bubbleSteamRelayWanted;
+            _viewBubbleSteamRelay = bubbleHosting && _coop.EmbeddedHost?.SteamRelayActive == true;
+            _viewBubbleSteamId = _viewBubbleSteamRelay && SteamLink.Ready ? SteamLink.MyId : 0UL;
+            _viewBubbleSteamName = _viewBubbleSteamId != 0UL ? (SteamLink.MyName ?? "") : "";
+            _viewCfgPort = Plugin.Cfg.Port.Value;
+            _viewCfgMaxClients = Plugin.Cfg.MaxClients.Value;
+            _viewCfgListenIp = Plugin.Cfg.ListenIp.Value ?? "";
+            _viewKickConfirmNetId = Time.realtimeSinceStartup < _kickConfirmUntil ? _kickConfirmNetId : 0u;
+
+            _viewCanExportWorld = GameState.playing && !GameState.currentlyLoading;
+            _viewLeavingWorld = _coop.LeavingWorld;
+            _viewSavingBeforeJoin = _coop.SavingBeforeJoin;
+            _viewOfflineAvailable = PatchHealth.Blocker == null && !_viewLeavingWorld;
+#if !THUNDERSTORE
+            _viewCanJoin = _viewOfflineAvailable && !_restartPending;
+#else
+            _viewCanJoin = _viewOfflineAvailable;
+#endif
+            _viewSteamMode = _steamMode;
+            _viewSteamReady = _steamReady;
+            _viewSteamUsable = !_steamMode || _steamReady;
+            _viewSteamError = _steamError ?? "";
+            if (_viewLeavingWorld)
+                _viewOfflineNotice = "Returning to the title screen to join...";
+            else if (PatchHealth.Blocker != null)
+                _viewOfflineNotice = "Co-op is unavailable: " + PatchHealth.Blocker;
+            else if (PatchHealth.FaultedSets != null)
+                _viewOfflineNotice = "Will not sync (patch failed): " + (PatchHealth.DegradedSets ?? PatchHealth.FaultedSets);
+            else if (PatchHealth.DegradedSets != null)
+                _viewOfflineNotice = "Partial sync (incomplete patches): " + PatchHealth.DegradedSets;
+            else
+                _viewOfflineNotice = "";
+
+            _viewNetState = _net.State;
+            _viewNetOverSteam = _net.OverSteam;
+            _viewNetSteamFriendsOnly = _net.SteamFriendsOnly;
+            _viewNetPeerCount = _net.PeerCount;
+            _viewNetAcceptingClients = _net.AcceptingClients;
+            _viewNetHostLabel = _net.HostLabel ?? "";
+            _viewNetTransportStatus = _net.TransportStatus ?? "";
+            _viewJoinDestination = _coop.JoinDestination ?? "";
+
+            bool busy = _viewLeavingWorld || _viewSavingBeforeJoin || _coop.FastReconnectFallbackPending ||
+                        _viewNetState == LinkState.Connecting || _viewNetState == LinkState.Handshaking ||
+                        (_net.Role == Role.Client && _viewNetState == LinkState.Connected && !_coop.ClientJoined) ||
+                        (dedicatedActive && !dedicatedPlaying && !bubbleHosting);
             _mode = busy ? Mode.Connecting
-                  : _net.Role == Role.Host ? Mode.Hosting
-                  : _net.Role == Role.Client && _net.State == LinkState.Connected ? Mode.Joined
+                  : (_net.Role == Role.Host || bubbleHosting) ? Mode.Hosting
+                  : ((_net.Role == Role.Client && _viewNetState == LinkState.Connected) || dedicatedPlaying) ? Mode.Joined
                   : Mode.Offline;
             _viewSettings = _settingsOpen;
             // A joining player has to answer the mod question and watch the download: that part of
             // the mod section belongs to the join, not to the settings.
-            _viewModsPrompt = _net.Role != Role.Host && (_modView.Deciding || !string.IsNullOrEmpty(_modView.Text));
-            _viewError = _net.LastError ?? "";
+            _viewModsPrompt = _net.Role != Role.Host && !bubbleHosting && !dedicatedActive && (_modView.Deciding || !string.IsNullOrEmpty(_modView.Text));
+            _viewError = !string.IsNullOrEmpty(_net.LastError)
+                ? _net.LastError
+                : (_viewDedicatedFailed ? (_coop.Dedicated.LastError ?? "") : "");
             _viewStatus = _status ?? "";
             // Shown even with logging switched off — this is the only surface for an actionable failure.
             _viewNotice = CoopBehaviour.LastNotice ?? "";
+
+            string joinProgress = _coop.JoinProgress ?? "";
+            if (joinProgress.Length > 0)
+                _viewConnectingText = joinProgress;
+            else if (dedicatedActive)
+                _viewConnectingText = "Connecting to dedicated server " + (_viewJoinDestination.Length > 0 ? _viewJoinDestination : "...") +
+                    (_coop.Dedicated != null ? " (" + _coop.Dedicated.State + ")" : "") + "...";
+            else if (_viewNetOverSteam)
+                _viewConnectingText = "Connecting to " + _viewNetHostLabel + " over Steam (" + _viewNetTransportStatus + ")...";
+            else
+                _viewConnectingText = "Connecting to " + _viewJoinDestination + "...";
+            _viewCanCancelConnect = !_viewLeavingWorld && !_viewSavingBeforeJoin && !GameState.currentlyLoading;
+
+            if (_viewIsDedicated)
+            {
+                CoopSessionContext auth = _coop.Authority;
+                DedicatedClientSession ded = _coop.Dedicated;
+                if (auth != null && auth.HasBubbleAssignment)
+                {
+                    int remoteMembers = ded != null && ded.Bubbles != null ? ded.Bubbles.OtherMemberCount : 0;
+                    _viewDedicatedSummary = "Bubble #" + auth.ActiveBubbleId +
+                        (auth.IsBubbleLeader ? " (Leader)" : " (Member)") +
+                        ", bubble peers: " + remoteMembers;
+                }
+                else if (dedicatedPlaying)
+                {
+                    _viewDedicatedSummary = "Assigned bubble: resolving...";
+                }
+                else
+                {
+                    _viewDedicatedSummary = ded != null ? ("State: " + ded.State) : "Connecting...";
+                }
+            }
+            else
+            {
+                _viewDedicatedSummary = "";
+            }
+
+            string diagState = _viewDedicatedFailed ? ("Dedicated:" + _coop.Dedicated.State) : _viewNetState.ToString();
+            string diagTransport = _viewDedicatedFailed ? "Dedicated UDP/Relay" : (_viewNetOverSteam ? "Steam" : "LAN");
+            string diagHost = _viewDedicatedFailed ? _viewJoinDestination : _viewNetHostLabel;
+            string diagDetail = _viewDedicatedFailed ? (_coop.Dedicated.LastError ?? "") : (_net.LastDisconnectReason ?? "");
+            _viewFailDiagLine = "State: " + diagState + "    Transport: " + diagTransport +
+                                "    Host: " + diagHost + "    Detail: " + diagDetail;
+
+            _viewOverlayVisible = _coop.OverlayVisible;
+            _viewTeleportAvailable = _coop.Teleport.Available;
+#if !THUNDERSTORE
+            _viewAllowModHosting = !dedicatedActive && !bubbleHosting && _net.Role != Role.Client;
+#endif
+            _viewCanChangeSaveSlot = _mode == Mode.Offline && !_viewLeavingWorld && !_viewSavingBeforeJoin;
+            _viewCrewEmptyText = _mode == Mode.Offline ? "No active session."
+                : bubbleHosting ? "Bubble world server running."
+                : dedicatedPlaying ? "Connected to dedicated WorldServer."
+                : "Waiting for crew state...";
             _viewConfirmWorldJoin = ConfirmWorldJoin;
             _viewLeavesHostCopy = _coop.PendingJoinLeavesHostCopy;
             _viewReplacesOwnSave = _coop.PendingJoinReplacesOwnSave;
             _viewJoinFailure = _coop.JoinFailure ?? "";
+            _viewNeedsPasscode = _coop.NeedsPasscodePrompt;
+            _viewPasscodeWrong = _coop.PasscodePromptWrongAttempt;
             _viewSavedTarget = SavedTargetLabel();
             _viewLanHosts = _coop.LanSearch.Running ? _coop.LanSearch.Hosts : new LanHost[0];
             _viewBookmarks = _coop.Bookmarks != null ? _coop.Bookmarks.Snapshot() : new SavedHostEntry[0];
@@ -612,7 +799,7 @@ namespace SailwindCoop.Runtime
             GUILayout.BeginHorizontal();
             GUILayout.Label("Sailwind Co-op", _title);
             GUILayout.FlexibleSpace();
-            GUILayout.Label(StateText(), StatePill(), GUILayout.Width(104f), GUILayout.Height(22f));
+            GUILayout.Label(HeaderStateText(), StatePill(), GUILayout.Width(112f), GUILayout.Height(22f));
             if (GUILayout.Button("X", _ghostButton, GUILayout.Width(26f), GUILayout.Height(22f)))
                 SetVisible(false);
             GUILayout.EndHorizontal();
@@ -625,6 +812,12 @@ namespace SailwindCoop.Runtime
         {
             GUILayout.BeginVertical(_card);
             if (_viewConfirmWorldJoin) { DrawWorldJoinConfirmation(); GUILayout.EndVertical(); return; }
+            if (_mode == Mode.Offline && _viewNeedsPasscode)
+            {
+                DrawPasscodePrompt();
+                GUILayout.EndVertical();
+                return;
+            }
             // A failed attempt, not any lost link: a session that ran and then dropped is no failed
             // join, and its reason is in the message lines below.
             if (_mode == Mode.Offline && _viewJoinFailure.Length > 0)
@@ -655,20 +848,15 @@ namespace SailwindCoop.Runtime
         {
             // One screen, no steps: every way in is one press from here. Host a game starts at once
             // with the remembered settings; what is rarely changed sits under Advanced.
-            bool leaving = _coop.LeavingWorld;
-            bool available = PatchHealth.Blocker == null && !leaving;
-#if !THUNDERSTORE
-            bool canJoin = available && !_restartPending;
-#else
-            bool canJoin = available;
-#endif
-            bool steamUsable = !_steamMode || _steamReady;
+            bool available = _viewOfflineAvailable;
+            bool canJoin = _viewCanJoin;
+            bool steamUsable = _viewSteamUsable;
 
             GUILayout.BeginHorizontal();
             GUILayout.Label("CO-OP", _caption);
             GUILayout.FlexibleSpace();
-            if (GUILayout.Button("LAN", _steamMode ? _tab : _tabOn, GUILayout.Width(70f), GUILayout.Height(22f))) SetSteamMode(false);
-            if (GUILayout.Button("Steam", _steamMode ? _tabOn : _tab, GUILayout.Width(70f), GUILayout.Height(22f))) SetSteamMode(true);
+            if (GUILayout.Button("LAN", _viewSteamMode ? _tab : _tabOn, GUILayout.Width(70f), GUILayout.Height(22f))) SetSteamMode(false);
+            if (GUILayout.Button("Steam", _viewSteamMode ? _tabOn : _tab, GUILayout.Width(70f), GUILayout.Height(22f))) SetSteamMode(true);
             GUILayout.EndHorizontal();
             GUILayout.Space(4f);
 
@@ -684,6 +872,23 @@ namespace SailwindCoop.Runtime
                 StartHost();
             GUI.enabled = true;
 
+            GUILayout.Space(2f);
+            GUI.enabled = available && _viewInWorld;
+            if (GUILayout.Button(_viewInWorld ? "Host Bubble World (Multi-Ship)" : "Host Bubble World (load a save first)", _button,
+                                 GUILayout.Height(ButtonHeight)))
+                StartBubbleHost();
+            GUI.enabled = true;
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Bubble port", _muted, GUILayout.Width(80f));
+            GUI.SetNextControlName("CoopMenuField_BubblePort");
+            _bubblePort = GUILayout.TextField(_bubblePort, 5, _textField, GUILayout.Width(72f), GUILayout.Height(FieldHeight));
+            GUILayout.Space(6f);
+            if (GUILayout.Button(_viewBubbleSteamRelayWanted ? "Steam relay: ON" : "Steam relay: off",
+                                 _viewBubbleSteamRelayWanted ? _tabOn : _tab, GUILayout.Height(FieldHeight)))
+                _bubbleSteamRelayWanted = !_bubbleSteamRelayWanted;
+            GUILayout.EndHorizontal();
+
             if (_viewSavedTarget.Length > 0)
             {
                 GUI.enabled = canJoin;
@@ -693,14 +898,18 @@ namespace SailwindCoop.Runtime
             if (_viewBookmarks.Length > 0)
                 DrawBookmarks(canJoin);
 
-            if (_steamMode && !_steamReady)
+            if (_viewSteamMode && !_viewSteamReady)
             {
-                GUILayout.Label(string.IsNullOrEmpty(_steamError) ? "Starting Steam..." : _steamError, _muted);
+                GUILayout.Label(_viewSteamError.Length == 0 ? "Starting Steam..." : _viewSteamError, _muted);
                 if (GUILayout.Button("Retry Steam", _smallButton, GUILayout.Width(ButtonWidth), GUILayout.Height(22f))) _steamInitTried = false;
             }
-            else if (_steamMode)
+            else if (_viewSteamMode)
             {
                 DrawSteam(canJoin);
+                GUI.enabled = canJoin;
+                if (GUILayout.Button("Join Dedicated / Bubble (Steam ID)", _button, GUILayout.Height(ButtonHeight)))
+                    JoinDedicatedFromSteamField();
+                GUI.enabled = true;
             }
             else
             {
@@ -708,25 +917,37 @@ namespace SailwindCoop.Runtime
                 GUILayout.BeginHorizontal();
                 GUILayout.Label("Join", _muted, GUILayout.Width(CaptionWidth));
                 GUI.SetNextControlName("CoopMenuField_JoinIp");
-                _joinIp = GUILayout.TextField(_joinIp, _textField, GUILayout.Height(FieldHeight));
+                string editedJoinIp = GUILayout.TextField(_joinIp, 128, _textField, GUILayout.Height(FieldHeight));
+                if (!string.Equals(editedJoinIp, _joinIp, StringComparison.Ordinal))
+                {
+                    _joinIp = editedJoinIp;
+                    _universalJoinInput = editedJoinIp;
+                }
                 GUI.enabled = canJoin;
-                if (GUILayout.Button("Join", _primaryButton, GUILayout.Width(70f), GUILayout.Height(FieldHeight))) Join();
+                if (GUILayout.Button("Join", _primaryButton, GUILayout.Width(64f), GUILayout.Height(FieldHeight))) Join();
+                if (GUILayout.Button("Dedicated", _button, GUILayout.Width(82f), GUILayout.Height(FieldHeight))) JoinDedicatedSmart();
                 GUI.enabled = true;
                 GUILayout.EndHorizontal();
-                GUILayout.Label("Or type the host's address, as shown in the host's menu. Blank means this PC.", _muted);
+                GUILayout.Label("Type host IP, blank for this PC, or steam:<SteamID> for Dedicated.", _muted);
             }
-            // Enter is the Join button: it joins only when the button would.
-            if (canJoin && steamUsable && !CoopKeybinds.SuppressGameplayInput && Event.current.type == EventType.KeyDown &&
+            // Enter triggers join only when focused on a join field (or unfocused), never inside other settings inputs.
+            string enterFocus = GUI.GetNameOfFocusedControl();
+            bool enterTargetsJoin = string.IsNullOrEmpty(enterFocus) ||
+                                    enterFocus == "CoopMenuField_JoinIp" ||
+                                    enterFocus == "CoopMenuField_SteamJoinId";
+            if (canJoin && steamUsable && enterTargetsJoin && !CoopKeybinds.SuppressGameplayInput &&
+                Event.current.type == EventType.KeyDown &&
                 (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter))
             {
-                Join();
+                if (!_viewSteamMode && (_joinIp ?? "").TrimStart().StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
+                    JoinDedicatedSmart();
+                else
+                    Join();
                 Event.current.Use();
             }
 
-            if (leaving) GUILayout.Label("Returning to the title screen to join...", _muted);
-            else if (PatchHealth.Blocker != null) GUILayout.Label("Co-op is unavailable: " + PatchHealth.Blocker, _muted);
-            else if (PatchHealth.FaultedSets != null) GUILayout.Label("Will not sync (patch failed): " + (PatchHealth.DegradedSets ?? PatchHealth.FaultedSets), _muted);
-            else if (PatchHealth.DegradedSets != null) GUILayout.Label("Partial sync (incomplete patches): " + PatchHealth.DegradedSets, _muted);
+            if (_viewOfflineNotice.Length > 0)
+                GUILayout.Label(_viewOfflineNotice, _muted);
 
             DrawTechnicalSettings();
         }
@@ -753,7 +974,9 @@ namespace SailwindCoop.Runtime
                 bool sameProtocol = host.ProtocolVersion == Protocol.Version;
                 bool full = host.Players >= host.MaxPlayers;
                 GUILayout.BeginHorizontal(_lanRow);
-                GUILayout.Label(string.IsNullOrEmpty(host.HostName) ? "Host" : host.HostName, _lanName, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true), GUILayout.Height(LanRowHeight));
+                string displayName = string.IsNullOrEmpty(host.HostName) ? "Host" : host.HostName;
+                if (host.IsDedicated) displayName += " [Server]";
+                GUILayout.Label(displayName, _lanName, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true), GUILayout.Height(LanRowHeight));
                 GUILayout.Label(host.Players + "/" + host.MaxPlayers, full ? _lanCellWarn : _lanCell, GUILayout.Width(LanCrewColumn), GUILayout.Height(LanRowHeight));
                 GUILayout.Label(host.Address, _lanCell, GUILayout.Width(LanAddressColumn), GUILayout.Height(LanRowHeight));
                 bool open = sameProtocol && host.Accepting && !full;
@@ -774,13 +997,23 @@ namespace SailwindCoop.Runtime
         {
             // Through the address field, so the join is remembered and retried like a typed one.
             bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == host.Port;
-            _joinIp = ownPort ? host.Address : host.Address + ":" + host.Port;
-            Join();
+            _joinIp = ownPort ? host.Address : JoinPreferences.FormatEndpoint(host.Address, host.Port);
+            _universalJoinInput = _joinIp;
+            if (host.IsDedicated)
+            {
+                JoinDedicated();
+            }
+            else
+            {
+                _steamModeWanted = false;
+                Plugin.Cfg.UseSteam.Value = false;
+                JoinUniversal(_joinIp);
+            }
         }
 
         private void DrawTechnicalSettings()
         {
-            if (GUILayout.Button(_technicalSettingsOpen ? "Advanced settings (hide)" : "Advanced settings (show)", _ghostButton, GUILayout.Height(25f)))
+            if (GUILayout.Button(_viewAdvanced ? "Advanced settings (hide)" : "Advanced settings (show)", _ghostButton, GUILayout.Height(25f)))
                 _technicalSettingsOpen = !_technicalSettingsOpen;
             if (_viewAdvanced)
             {
@@ -789,12 +1022,12 @@ namespace SailwindCoop.Runtime
                 GUI.SetNextControlName("CoopMenuField_Port");
                 _port = GUILayout.TextField(_port, 5, _textField, GUILayout.Width(80f), GUILayout.Height(FieldHeight));
                 GUILayout.EndHorizontal();
-                if (_steamMode && _steamReady)
+                if (_viewSteamMode && _viewSteamReady)
                 {
                     DrawSteamSelf();
                     DrawSteamAdmission();
                 }
-                GUILayout.Label("Listen interface: " + Plugin.Cfg.ListenIp.Value + "    Guests: " + Plugin.Cfg.MaxClients.Value +
+                GUILayout.Label("Listen interface: " + _viewCfgListenIp + "    Guests: " + _viewCfgMaxClients +
                                 "    Save slot: " + CoopSettingsLogic.FormatSaveSlot(_viewSaveSlot), _muted);
             }
         }
@@ -807,13 +1040,103 @@ namespace SailwindCoop.Runtime
             _status = _net.Role == Role.Host ? "Session opened" : "";
         }
 
+        private void StartBubbleHost()
+        {
+            if (!int.TryParse(_bubblePort, out int port) || port < 1 || port > 65535)
+            {
+                _status = "Enter a valid Bubble host port (1..65535)";
+                return;
+            }
+            ApplyPlayerName(_playerName);
+            if (_bubbleSteamRelayWanted && !SteamLink.Ready)
+                SteamLink.EnsureReady();
+            if (_bubbleSteamRelayWanted && !SteamLink.Ready)
+            {
+                _status = "Steam relay is unavailable; check Steam or turn Steam relay off";
+                return;
+            }
+            _coop.StartEmbeddedBubbleHostSession(port, _bubbleSteamRelayWanted);
+            _status = _coop.IsBubbleHosting ? "Bubble world host started on port " + port : "";
+        }
+
+        private void JoinDedicatedSmart()
+        {
+            string clean = JoinPreferences.StripQuotesAndLineBreaks(_joinIp);
+            if (!JoinPreferences.TryParseUniversal(clean, _port, _playerName, out JoinTarget target))
+            {
+                _status = "Enter an IP, domain, IP:port, srv:<host>, or steam:<SteamID> for Dedicated";
+                return;
+            }
+            ApplyPlayerName(target.PlayerName);
+            if (target.Transport == JoinTransport.Steam)
+            {
+                int steamPort = target.Port > 0
+                    ? target.Port
+                    : (int.TryParse(_port, out int fp) && fp > 0 ? fp : Plugin.Cfg.Port.Value);
+                _steamJoinId = target.Address;
+                _universalJoinInput = clean;
+                Plugin.Cfg.SteamJoinId.Value = target.Address;
+                string steamHost = "steam:" + target.Address;
+                _coop.StartDedicatedClientSession(steamHost, steamPort);
+                _status = "Joining dedicated server " + steamHost + ":" + steamPort;
+                return;
+            }
+            bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
+            _joinIp = ownPort ? target.Address : JoinPreferences.FormatEndpoint(target.Address, target.Port);
+            _universalJoinInput = _joinIp;
+            Plugin.Cfg.JoinIp.Value = _joinIp;
+            if (ownPort) Plugin.Cfg.Port.Value = target.Port;
+            _coop.StartDedicatedClientSession(target.Address, target.Port);
+            _status = "Joining dedicated server " + JoinPreferences.FormatEndpoint(target.Address, target.Port);
+        }
+
+        private void JoinDedicatedFromSteamField()
+        {
+            string raw = JoinPreferences.StripQuotesAndLineBreaks(_steamJoinId);
+            if (raw.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
+                raw = raw.Substring(6).Trim();
+            if (!TryParseSteamDedicatedEndpoint(raw, out string steamHost, out int steamPort))
+            {
+                _status = "Enter the 17-digit Steam ID of the dedicated / bubble host";
+                return;
+            }
+            ApplyPlayerName(_playerName);
+            _steamJoinId = steamHost.Substring(6);
+            _universalJoinInput = _steamJoinId;
+            Plugin.Cfg.SteamJoinId.Value = _steamJoinId;
+            _coop.StartDedicatedClientSession(steamHost, steamPort);
+            _status = "Joining dedicated server " + steamHost + ":" + steamPort;
+        }
+
+        private bool TryParseSteamDedicatedEndpoint(string text, out string steamHost, out int port)
+        {
+            steamHost = "";
+            port = int.TryParse(_port, out int fieldPort) && fieldPort >= 1 && fieldPort <= 65535
+                ? fieldPort
+                : Plugin.Cfg.Port.Value;
+            string idPart = (text ?? "").Trim();
+            int colon = idPart.IndexOf(':');
+            if (colon >= 0)
+            {
+                string portPart = idPart.Substring(colon + 1).Trim();
+                idPart = idPart.Substring(0, colon).Trim();
+                if (!int.TryParse(portPart, out int parsedPort) || parsedPort < 1 || parsedPort > 65535)
+                    return false;
+                port = parsedPort;
+            }
+            if (!JoinPreferences.TryParseSteam(idPart, _playerName, out JoinTarget target))
+                return false;
+            steamHost = "steam:" + target.Address;
+            return true;
+        }
+
         private void DrawWorldJoinConfirmation()
         {
             // Three different things are left behind, and the text says which: a host's world (not
             // saved, it is the host's), an own world (saved), or an own world sitting in the very
             // slot the join writes into (saved, then replaced).
             GUILayout.Label(_viewLeavesHostCopy ? "LEAVE AND JOIN?" : "SAVE AND JOIN?", _caption);
-            GUILayout.Label("Join " + _coop.JoinDestination, _text);
+            GUILayout.Label("Join " + _viewJoinDestination, _text);
             GUILayout.Label(_viewLeavesHostCopy
                 ? "You will leave this host's world. Your character's progress is saved to your guest profile; the world itself belongs to its host and is not saved here."
                 : _viewReplacesOwnSave
@@ -838,11 +1161,9 @@ namespace SailwindCoop.Runtime
         private void DrawSessionConnecting()
         {
             GUILayout.Label("SESSION", _caption);
-            GUILayout.Label(_coop.JoinProgress.Length > 0 ? _coop.JoinProgress :
-                _net.OverSteam ? "Connecting to " + _net.HostLabel + " over Steam (" + _net.TransportStatus + ")..."
-                               : "Connecting to " + _coop.JoinDestination + "...", _text);
+            GUILayout.Label(_viewConnectingText, _text);
             GUILayout.Space(4f);
-            GUI.enabled = !_coop.LeavingWorld && !_coop.SavingBeforeJoin && !GameState.currentlyLoading;
+            GUI.enabled = _viewCanCancelConnect;
             if (GUILayout.Button("Cancel", _dangerButton, GUILayout.Width(Split(3)), GUILayout.Height(ButtonHeight)))
             {
                 _coop.DisconnectSession("menu");
@@ -854,12 +1175,17 @@ namespace SailwindCoop.Runtime
 
         private void DrawSessionHosting()
         {
+            if (_viewIsBubbleHosting)
+            {
+                DrawSessionBubbleHosting();
+                return;
+            }
             GUILayout.Label("Your session is open", _caption);
-            GUILayout.Label("Hosting on port " + Plugin.Cfg.Port.Value + (_net.AcceptingClients ? "" : " - locked"), _text);
-            GUILayout.Label((!_net.OverSteam ? "LAN"
-                             : _net.SteamFriendsOnly ? "Steam friends only (" + _net.TransportStatus + ")"
-                             : "LAN and Steam (" + _net.TransportStatus + ")") +
-                            ", guests: " + _net.PeerCount, _muted);
+            GUILayout.Label("Hosting on port " + _viewCfgPort + (_viewNetAcceptingClients ? "" : " - locked"), _text);
+            GUILayout.Label((!_viewNetOverSteam ? "LAN"
+                             : _viewNetSteamFriendsOnly ? "Steam friends only (" + _viewNetTransportStatus + ")"
+                             : "LAN and Steam (" + _viewNetTransportStatus + ")") +
+                            ", guests: " + _viewNetPeerCount, _muted);
             if (_hostingOverSteam)
             {
                 DrawSteamSelf();
@@ -885,11 +1211,11 @@ namespace SailwindCoop.Runtime
                 GUILayout.EndHorizontal();
             }
             DrawWalletMode();
-            GUILayout.Label("Guests: " + _net.PeerCount + " / " + Plugin.Cfg.MaxClients.Value, _muted);
+            GUILayout.Label("Guests: " + _viewNetPeerCount + " / " + _viewCfgMaxClients, _muted);
             GUILayout.Space(4f);
             float half = Split(2);
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button(_net.AcceptingClients ? "Lock session" : "Open session", _button,
+            if (GUILayout.Button(_viewNetAcceptingClients ? "Lock session" : "Open session", _button,
                                  GUILayout.Width(half), GUILayout.Height(ButtonHeight)))
             {
                 _net.SetAcceptingClients(!_net.AcceptingClients);
@@ -901,6 +1227,59 @@ namespace SailwindCoop.Runtime
                 _status = "Session stopped";
             }
             GUILayout.EndHorizontal();
+        }
+
+        private void DrawSessionBubbleHosting()
+        {
+            GUILayout.Label("BUBBLE WORLD SERVER", _caption);
+            GUILayout.Label("Hosting embedded bubble world on port " + _viewBubbleHostPort, _text);
+            if (_viewBubbleHostSummary.Length > 0)
+                GUILayout.Label(_viewBubbleHostSummary, _muted);
+            if (_viewHostAddress.Length > 0)
+            {
+                GUILayout.Label("LAN connect address (Dedicated / Bubble):", _muted);
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(_viewHostAddress, _text);
+                if (GUILayout.Button("Copy address", _smallButton, GUILayout.Width(ButtonWidth), GUILayout.Height(22f)))
+                {
+                    GUIUtility.systemCopyBuffer = JoinPreferences.EndpointOf(_viewHostAddress);
+                    _status = "Bubble host address copied";
+                }
+                GUILayout.EndHorizontal();
+            }
+            if (_viewBubbleSteamId != 0UL)
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Steam: steam:" + _viewBubbleSteamId + (_viewBubbleSteamName.Length > 0 ? " (" + _viewBubbleSteamName + ")" : ""), _muted);
+                GUILayout.FlexibleSpace();
+                if (GUILayout.Button("Copy Steam", _smallButton, GUILayout.Width(110f), GUILayout.Height(22f)))
+                {
+                    GUIUtility.systemCopyBuffer = "steam:" + _viewBubbleSteamId;
+                    _status = "Steam dedicated target copied";
+                }
+                GUILayout.EndHorizontal();
+            }
+            if (_viewDedicatedSummary.Length > 0)
+                GUILayout.Label(_viewDedicatedSummary, _muted);
+            GUILayout.Space(4f);
+            float half = Split(2);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Sync World to Save", _primaryButton, GUILayout.Width(half), GUILayout.Height(ButtonHeight)))
+            {
+                string result = _coop.SyncEmbeddedBubbleWorldToSave();
+                _status = string.IsNullOrEmpty(result) ? "World synced to save" : result;
+            }
+            if (GUILayout.Button("Stop Bubble Host", _dangerButton, GUILayout.Width(half), GUILayout.Height(ButtonHeight)))
+            {
+                _coop.StopEmbeddedBubbleHostSession();
+                _status = "Bubble host stopped";
+            }
+            GUILayout.EndHorizontal();
+            if (_viewIsDedicated)
+            {
+                GUILayout.Space(6f);
+                DrawDedicatedAdminSection();
+            }
         }
 
         /// <summary>Host: whose money the crew spends. Both choices are always visible.</summary>
@@ -927,17 +1306,126 @@ namespace SailwindCoop.Runtime
         private void DrawSessionJoined()
         {
             GUILayout.Label("SESSION", _caption);
-            GUILayout.Label(_net.OverSteam ? "Connected to " + _net.HostLabel + " over Steam"
-                                           : "Connected to " + _coop.JoinDestination, _text);
+            GUILayout.Label(_viewDedicatedPlaying ? "Connected to dedicated server " + _viewJoinDestination
+                                                  : _viewNetOverSteam ? "Connected to " + _viewNetHostLabel + " over Steam"
+                                                  : "Connected to " + _viewJoinDestination, _text);
             GUILayout.Label("Joined", _muted);
-            GUILayout.Label(_net.OverSteam ? _net.TransportStatus : "LAN", _muted);
-            GUILayout.Label(_sharedWallet ? "Money: the crew shares the host's wallet. Your own money is kept for you."
-                                          : "Money: personal wallets; mission rewards are divided equally.", _muted);
+            GUILayout.Label(_viewDedicatedPlaying ? "Dedicated WorldServer (Bubble Authority)"
+                                                  : _viewNetOverSteam ? _viewNetTransportStatus : "LAN", _muted);
+            if (_viewDedicatedPlaying)
+            {
+                if (_viewDedicatedSummary.Length > 0)
+                    GUILayout.Label(_viewDedicatedSummary, _muted);
+            }
+            else
+            {
+                GUILayout.Label(_sharedWallet ? "Money: the crew shares the host's wallet. Your own money is kept for you."
+                                              : "Money: personal wallets; mission rewards are divided equally.", _muted);
+            }
             GUILayout.Space(4f);
             if (GUILayout.Button("Disconnect", _dangerButton, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
             {
                 _coop.DisconnectSession("menu");
                 _status = "Session stopped";
+            }
+            if (_viewIsDedicated)
+            {
+                GUILayout.Space(6f);
+                DrawDedicatedAdminSection();
+            }
+        }
+
+        private void DrawDedicatedAdminSection()
+        {
+            GUILayout.Label("SERVER ADMIN", _caption);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Token", _muted, GUILayout.Width(54f));
+            GUI.SetNextControlName("CoopMenuField_AdminToken");
+            _adminToken = GUILayout.PasswordField(_adminToken, '*', 128, _textField, GUILayout.Height(FieldHeight));
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(2f);
+            float quarter = Split(4);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Status", _smallButton, GUILayout.Width(quarter), GUILayout.Height(ButtonHeight)))
+                SendAdmin(WorldAdminSubType.StatusQuery);
+            if (GUILayout.Button("Save", _smallButton, GUILayout.Width(quarter), GUILayout.Height(ButtonHeight)))
+                SendAdmin(WorldAdminSubType.SaveNow);
+            if (GUILayout.Button("Pause", _smallButton, GUILayout.Width(quarter), GUILayout.Height(ButtonHeight)))
+                SendAdmin(WorldAdminSubType.PauseToggle);
+            if (GUILayout.Button("Drain", _smallButton, GUILayout.Width(quarter), GUILayout.Height(ButtonHeight)))
+                SendAdmin(WorldAdminSubType.Drain);
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(2f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Target", _muted, GUILayout.Width(54f));
+            GUI.SetNextControlName("CoopMenuField_AdminTarget");
+            _adminTarget = GUILayout.TextField(_adminTarget, 96, _textField, GUILayout.Height(FieldHeight));
+            if (GUILayout.Button("Kick", _button, GUILayout.Width(54f), GUILayout.Height(FieldHeight)))
+            {
+                string target = (_adminTarget ?? "").Trim();
+                if (target.Length == 0)
+                    _status = "Enter target NetId for Kick";
+                else
+                    SendAdmin(WorldAdminSubType.Kick, target);
+            }
+            if (GUILayout.Button("Ban", _dangerButton, GUILayout.Width(54f), GUILayout.Height(FieldHeight)))
+            {
+                string target = (_adminTarget ?? "").Trim();
+                if (target.Length == 0)
+                    _status = "Enter PlayerId or PubKeyHex for Ban";
+                else
+                    SendAdmin(WorldAdminSubType.Ban, target);
+            }
+            GUILayout.EndHorizontal();
+            GUILayout.Label("Target: NetId (Kick) or PlayerId/PubKeyHex (Ban). Blank token works on embedded host.", _muted);
+
+            if (_viewHasLastAdminReply)
+            {
+                GUILayout.Space(2f);
+                GUILayout.Label(_viewLastAdminReply, _notice);
+            }
+        }
+
+        private void SendAdmin(WorldAdminSubType subType, string arg = "")
+        {
+            _coop.SendDedicatedAdminCommand(subType, arg ?? "", (_adminToken ?? "").Trim());
+            _status = "Sent admin command: " + subType;
+        }
+
+        private void DrawPasscodePrompt()
+        {
+            GUILayout.Label("SERVER PASSCODE REQUIRED", _caption);
+            GUILayout.Label("Server: " + _viewJoinDestination, _text);
+            if (_viewPasscodeWrong)
+                GUILayout.Label("Incorrect passcode. Try again.", _error);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Passcode", _muted, GUILayout.Width(CaptionWidth));
+            GUI.SetNextControlName("CoopMenuField_Passcode");
+            _passcodeField = GUILayout.PasswordField(_passcodeField, '*', 64, _textField, GUILayout.Height(FieldHeight));
+            GUILayout.EndHorizontal();
+            GUILayout.Space(4f);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Cancel", _button, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
+            {
+                _passcodeField = "";
+                _coop.DismissJoinFailure();
+            }
+            if (GUILayout.Button("Join", _primaryButton, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight)))
+            {
+                string code = _passcodeField;
+                _passcodeField = "";
+                _coop.SubmitPasscodeAndRetry(code);
+            }
+            GUILayout.EndHorizontal();
+            if (!CoopKeybinds.SuppressGameplayInput && Event.current.type == EventType.KeyDown &&
+                (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter))
+            {
+                string code = _passcodeField;
+                _passcodeField = "";
+                _coop.SubmitPasscodeAndRetry(code);
+                Event.current.Use();
             }
         }
 
@@ -945,7 +1433,7 @@ namespace SailwindCoop.Runtime
         {
             GUILayout.Label("COULD NOT JOIN", _caption);
             GUILayout.Label(_viewJoinFailure, _error);
-            GUILayout.Label("Host: " + _coop.JoinDestination, _muted);
+            GUILayout.Label("Host: " + _viewJoinDestination, _muted);
             if (!string.IsNullOrEmpty(_viewFailureHint.Text))
                 GUILayout.Label(_viewFailureHint.Text, _notice);
             GUILayout.BeginHorizontal();
@@ -963,10 +1451,9 @@ namespace SailwindCoop.Runtime
                 SetSteamMode(true);
                 _status = "Switched to Steam mode";
             }
-            if (GUILayout.Button("Technical details (show)", _ghostButton, GUILayout.Height(24f))) _technicalSettingsOpen = !_technicalSettingsOpen;
+            if (GUILayout.Button(_viewAdvanced ? "Technical details (hide)" : "Technical details (show)", _ghostButton, GUILayout.Height(24f))) _technicalSettingsOpen = !_technicalSettingsOpen;
             if (_viewAdvanced)
-                GUILayout.Label("State: " + _net.State + "    Transport: " + (_net.OverSteam ? "Steam" : "LAN") +
-                                "    Host: " + _net.HostLabel + "    Detail: " + _net.LastDisconnectReason, _muted);
+                GUILayout.Label(_viewFailDiagLine, _muted);
         }
 
         private void DrawAutoReconnect()
@@ -999,15 +1486,28 @@ namespace SailwindCoop.Runtime
                 if (GUILayout.Button(entry.Pinned ? "*" : "o", entry.Pinned ? _primaryButton : _smallButton,
                                      GUILayout.Width(24f), GUILayout.Height(22f)))
                 {
-                    _coop.Bookmarks.TogglePin(entry.Transport, entry.Address, entry.Port, _coop.BookmarksPath);
+                    _coop.Bookmarks.TogglePin(entry.Transport, entry.Address, entry.Port, _coop.BookmarksPath, entry.IsDedicated);
                 }
-                GUILayout.Label(entry.DisplayLabel, _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true), GUILayout.Height(22f));
+                string label = entry.DisplayLabel;
+                if (entry.Transport == JoinTransport.Lan && _coop.LanSearch != null && _viewLanHosts != null)
+                {
+                    for (int h = 0; h < _viewLanHosts.Length; h++)
+                    {
+                        LanHost liveBm = _viewLanHosts[h];
+                        if (_coop.LanSearch.MatchesLiveHost(liveBm, entry.Address, entry.Port))
+                        {
+                            label += " [" + liveBm.Players + "/" + liveBm.MaxPlayers + "]";
+                            break;
+                        }
+                    }
+                }
+                GUILayout.Label(label, _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true), GUILayout.Height(22f));
                 GUI.enabled = canJoin;
                 if (GUILayout.Button("Join", _smallButton, GUILayout.Width(54f), GUILayout.Height(22f)))
                     JoinBookmark(entry);
                 GUI.enabled = true;
                 if (GUILayout.Button("x", _ghostButton, GUILayout.Width(24f), GUILayout.Height(22f)))
-                    _coop.Bookmarks.Remove(entry.Transport, entry.Address, entry.Port, _coop.BookmarksPath);
+                    _coop.Bookmarks.Remove(entry.Transport, entry.Address, entry.Port, _coop.BookmarksPath, entry.IsDedicated);
                 GUILayout.EndHorizontal();
             }
             GUILayout.Space(4f);
@@ -1052,9 +1552,29 @@ namespace SailwindCoop.Runtime
             if (_viewStatus.Length > 0) GUILayout.Label(_viewStatus, _muted);
         }
 
+        private string HeaderStateText()
+        {
+            if (_viewIsBubbleHosting) return "BUBBLE HOST";
+            if (_viewDedicatedPlaying) return "DEDICATED";
+            if (_viewDedicatedActive) return "CONNECTING";
+            switch (_viewNetState)
+            {
+                case LinkState.Idle: return "OFFLINE";
+                case LinkState.Connecting: return "CONNECTING";
+                case LinkState.Handshaking: return "JOINING";
+                case LinkState.Connected: return _viewIsHost ? "HOSTING" : "JOINED";
+                case LinkState.Rejected: return "REFUSED";
+                case LinkState.Failed: return "FAILED";
+                default: return "OFFLINE";
+            }
+        }
+
         private GUIStyle StatePill()
         {
-            switch (_net.State)
+            if (_viewIsBubbleHosting || _viewDedicatedPlaying) return _pillGood;
+            if (_viewDedicatedActive) return _pillBusy;
+            if (_viewDedicatedFailed) return _pillBad;
+            switch (_viewNetState)
             {
                 case LinkState.Connected: return _pillGood;
                 case LinkState.Connecting:
@@ -1099,7 +1619,7 @@ namespace SailwindCoop.Runtime
             _previousCursorVisible = true;
             _previousLockState = CursorLockMode.None;
             _previousMouseLookEnabled = false;
-            _previousInCursorMenu = false;
+            _previousInCursorMenu = true;
         }
 
         private void ApplyCursorState()
@@ -1108,7 +1628,7 @@ namespace SailwindCoop.Runtime
             {
                 if (!_cursorCaptured)
                 {
-                    _openedInWorld = GameState.playing && !GameState.currentlyLoading;
+                    _openedInWorld = GameState.playing && !GameState.currentlyLoading && !GameState.justStarted;
                     _openedOverWorldMenu = _coop.GameMenu?.WorldMenuOpen == true;
                     _previousCursorVisible = Cursor.visible;
                     _previousLockState = Cursor.lockState;
@@ -1140,7 +1660,13 @@ namespace SailwindCoop.Runtime
                     (_previousInCursorMenu || (!_previousMouseLookEnabled && (_previousCursorVisible || _previousLockState == CursorLockMode.None)));
                 bool restoreGameplayInput = GameState.playing && !GameState.currentlyLoading &&
                     !(PageOpen != null && PageOpen()) && !hadInWorldCursor;
-                if (restoreGameplayInput)
+                if (!GameState.playing && !GameState.currentlyLoading &&
+                    !GameState.changingStartRegion && GameState.newGameRegion == PortRegion.none)
+                {
+                    MouseLook.ToggleMouseLookAndCursor(newState: false);
+                    MouseLook.ToggleMouseLook(newState: false);
+                }
+                else if (restoreGameplayInput)
                 {
                     MouseLook.ToggleMouseLookAndCursor(newState: true);
                     MouseLook.ToggleMouseLook(newState: true);

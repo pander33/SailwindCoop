@@ -22,7 +22,7 @@ for example `Sailwind Co-op 0.13.0 (Thunderstore)`. Sections below that apply to
 
 - The host loads the real world save. Up to ten guests plus the host (`Server.MaxClients = 10` by default) can play together.
 - The game's own 3D menus integrate the session directly. On the title screen, **Co-op** (under **Settings**) opens a page with the games on this network, recent/pinned hosts (`SailwindCoop.hosts.txt`), **Join again**, **Join by address** (click it, type the address or Steam ID, press Enter; Ctrl+V pastes), **Network: LAN/Steam**, and **Settings**. In a loaded world, **Escape** opens a native 3D pause menu with **Resume**, **Pause world** / **Resume world** (during an active session), **Co-op**, **Settings** (vanilla game settings), and **Quit Game**. Inside **Co-op**, **Settings** opens a three-tab 3D settings screen (**General** for player name, Avatar Character Studio, host money mode, guest save slot, auto-reconnect, link warnings and teleport to boat; **Audio** for separate crew footsteps/work, emote shouts, crew instruments and voice chat levels; **Controls** for remapping all co-op keybinds with conflict checking). Questions of a join (mods, leaving a loaded world, a failed attempt) are answered on the **Co-op** page, and **More (F8)** opens the full co-op overlay window.
-- Open F8 in a loaded world and press **Host a game**: the session opens at once with the remembered settings (port and Steam admission are under **Advanced settings**). At the title screen the button says that a save must be loaded first. The session card has **Copy address** / **Copy Steam ID** and **End session**.
+- Open F8 in a loaded world and press **Host a game** for classic single-bubble P2P hosting, or **Host Bubble World (Multi-Ship)** to run an in-process `WorldServer` session that lets multiple ships sail in separate archipelagos without the 1 km range limit (configure **Bubble port** and **Steam relay: ON / off** right below the button). At the title screen the button says that a save must be loaded first. Both session cards have address/Steam ID copy actions and **End session** / **Stop Bubble Host**.
 - In a co-op world, opening or closing the Escape menu leaves the simulation running at its
   current rate. Use **Pause world** / **Resume world** in the Escape pause menu or in the F8
   window. Any player can resume a pause set by another player. The world can still briefly stop
@@ -410,6 +410,46 @@ guest types the host's IP address. Steam mode needs no IP address, port forwardi
 - The first connection can take up to half a minute while Steam finds a route.
 - If the menu says Steam is unavailable, start Steam and press **Retry Steam**. LAN play does not
   need Steam at all.
+
+## Dedicated WorldServer And Multi-Ship Bubble Host
+
+Sailwind Co-op supports two multi-ship **WorldServer + Bubble Authority** workflows on top of the same wire protocol:
+
+- **Embedded Bubble Host (`Host Bubble World (Multi-Ship)`):** started by a player from a loaded save inside Sailwind so friends can connect over Steam or LAN while sailing separate ships in different archipelagos.
+- **Dedicated WorldServer (`SailwindCoop.Server`):** a standalone headless `.NET 10` server running persistently with zero Unity or GPU requirements, WAL persistence (`operations/*.journal`), and generational checkpoints (with optional companion web UI in `sailwind-server-panel`).
+
+### Embedded Bubble Host (`Host Bubble World (Multi-Ship)`)
+
+1. Load your save and open the co-op menu (**F8**).
+2. Set **Bubble port** (defaults to `Port`) and toggle **Steam relay: ON / off** if needed, then click **Host Bubble World (Multi-Ship)** to launch the in-process `WorldServer` alongside your game client.
+3. Unlike classic single-bubble hosting, **Bubble Authority** groups nearby crews into independent physics bubbles and tracks empty ships as `Parked` on the server: crews can sail to different archipelagos without the 1 km limit while keeping economy, markets, missions, shipyard refits, and world time synchronized.
+4. As two vessels approach each other across open sea, horizon silhouettes appear (~6500 m), wave phases prewarm (~2400 m), and bubbles merge smoothly (~900 m) with physics handover (`VesselHandover`); when vessels separate past ~1350 m, they split back into independent bubbles.
+5. Press **Sync World to Save** to flush the authoritative server state back into your game save slot, or **Stop Bubble Host** to end the server.
+
+### Connecting To A Dedicated WorldServer Or Bubble Host
+
+- **By `IP:port` (Direct UDP):** Open **F8** in LAN mode, enter the server address (`203.0.113.10:7777`, or just the IP/hostname when using the Port configured in **Advanced settings**, default `7777`), and click **Dedicated**.
+- **By Steam ID (Bubble Host / Steam Relay):** On the LAN tab, type `steam:<17-digit SteamID>` (optionally `:<port>`) in the **Join** field and press **Dedicated** or Enter; on the Steam tab, enter the host Steam ID and click **Join Dedicated / Bubble (Steam ID)**.
+- **Via Steam friend / relay link:** When the server configures `AllowSteamFriendJoin = true` and a reachable `PublicEndpoint`, any connected player publishes `+sailwind_coop_join srv:<host>:<port>` in Steam Rich Presence. On the **Steam** tab, those friends appear marked **`dedicated server`** and can be joined in one click (and Steam **Join Game** / **Invite to Game** launches directly to the server's UDP endpoint).
+- **Passwordless identity & no-pause join:** Clients automatically generate a local keypair (`BepInEx/config/SailwindCoop/coop_identity.key`) for handshake authentication (plus a server `Passcode` if enabled). On first join to a world, the client caches the neutral `template.save` locally and loads a compact compressed bootstrap into `Save.CoopSaveSlot` (`slot6.save` by default) without pausing active players on the server.
+- **Exporting an existing world:** In a loaded save, open **F8 -> Settings -> Export World Pack** to write a server-ready directory (`server.config.json`, `template.save`, and initial checkpoint) under `BepInEx/WorldServerPack`.
+- **Server mod policy:** Servers can enforce required client plugins via `RequiredModGuids` and `PinFirstClientMods` in `server.config.json` (checked during the `HelloExt` handshake).
+
+### Server Admin Commands
+
+Server operators can manage a live `SailwindCoop.Server` instance from the server console or remotely via `WorldAdminEnvelope`:
+
+| Command | Effect |
+|---|---|
+| `status` | Shows `WorldId`, tick, game day, connected peers, active playing count, bubble count, WAL `OpId`, checkpoint generation, and pause state. |
+| `save` | Writes an immediate checkpoint generation to disk. |
+| `pause [on\|off]` | Toggles or sets global world pause and broadcasts `PauseState` to connected players. |
+| `kick <netId>` | Disconnects the peer with the given `NetId`. |
+| `ban <playerId\|pubKeyHex>` | Adds the player ID or public key hex to `BlacklistIds`, saves `server.config.json`, and disconnects any matching active session. |
+| `drain` | Rejects new joins in preparation for shutdown. |
+| `stop` / `quit` / `exit` | Console-only: drains sessions, writes a final checkpoint, and exits cleanly. |
+
+Remote admin requests are accepted from operators whose `PlayerId` GUID or public key hex appears in `AdminIds`, or from requests prefixed with `token:<AdminToken>` when `AdminToken` is configured in `server.config.json`.
 
 ## Other Mods
 

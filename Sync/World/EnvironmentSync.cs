@@ -84,11 +84,42 @@ namespace SailwindCoop.Sync
         // Host: capture and broadcast
         // -----------------------------------------------------------------
 
+        private static bool IsDedicatedSlave()
+        {
+            var coop = Runtime.CoopBehaviour.Instance;
+            return coop != null && coop.IsDedicatedPlaying &&
+                   (coop.Authority == null || !coop.Authority.HasBubbleAssignment || !coop.Authority.IsBubbleLeader);
+        }
+
+        private static bool IsDedicatedLeader()
+        {
+            var coop = Runtime.CoopBehaviour.Instance;
+            return coop != null && coop.IsDedicatedPlaying &&
+                   coop.Authority != null && coop.Authority.HasBubbleAssignment && coop.Authority.IsBubbleLeader;
+        }
+
         public void Tick(float dt, uint pauseRevision)
         {
-            if (_net.Role == Role.Client) { SmoothWind(dt); if (Crest != null) Crest.Tick(); return; }
-            if (_net.Role != Role.Host) return;
-            if (_net.State != LinkState.Connected) return;
+            if (_net.Role == Role.Client || IsDedicatedSlave()) { SmoothWind(dt); if (Crest != null) Crest.Tick(); return; }
+            bool dedicatedLeader = IsDedicatedLeader();
+            if (!dedicatedLeader && (_net.Role != Role.Host || _net.State != LinkState.Connected)) return;
+
+            if (dedicatedLeader)
+            {
+                if (_windDisabled)
+                {
+                    var wind = global::Wind.instance;
+                    if (wind != null) wind.enabled = true;
+                    _windDisabled = false;
+                }
+                if (_wavesDisabled)
+                {
+                    if (_waves != null) _waves.enabled = true;
+                    _wavesDisabled = false;
+                }
+                RestoreLocalSun();
+                Crest?.Remove();
+            }
 
             _scaledSinceSend += dt;
             _realSinceSend += Time.unscaledDeltaTime;
@@ -169,12 +200,16 @@ namespace SailwindCoop.Sync
             // advance the host's ocean clock between snapshots.
             msg.HostTimeScale = SleepSync.Instance?.IsWarpingWorld == true
                 ? SharedSleepTiming.EffectiveScale(Time.timeScale, _scaledSinceSend, _realSinceSend)
-                : Time.timeScale;
+                : (dedicatedLeader && Runtime.CoopBehaviour.Instance?.HostPause?.Frozen == true ? 0f : Time.timeScale);
             _scaledSinceSend = _realSinceSend = 0f;
 
             if (Crest != null) Crest.Capture(msg);
 
-            _net.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);
+            var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
+            if (IsDedicatedLeader() && ded != null && ded.IsConnected)
+                ded.Send(msg, LiteNetLib.DeliveryMethod.Unreliable);
+            else
+                _net.Broadcast(msg, LiteNetLib.DeliveryMethod.Unreliable);
         }
 
         private float _lastNormalGlobalTime, _lastNormalLocalTime, _lastNormalStamp, _sunRate;
@@ -193,7 +228,7 @@ namespace SailwindCoop.Sync
 
         public void OnEnvState(EnvStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (_net.Role != Role.Client || msg.PauseRevision < _pauseRevision ||
+            if ((_net.Role != Role.Client && !IsDedicatedSlave()) || msg.PauseRevision < _pauseRevision ||
                 msg.Tick <= _snapshotTick) return;
             _pauseRevision = msg.PauseRevision;
             _snapshotTick = msg.Tick;

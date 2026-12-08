@@ -783,7 +783,10 @@ namespace SailwindCoop.Sync
                 RejectWorld("the dedicated co-op save loader is unavailable. Check the game log");
                 return;
             }
-            string path = SaveSlots.GetSlotSavePath(slot);
+            string rawPath = SaveSlots.GetSlotSavePath(slot);
+            string path = CoopSettingsLogic.IsDedicatedCoopSlot(slot)
+                ? LocalInstanceSlot.FormatSlotFileName(rawPath, LocalInstanceSlot.CurrentSlot)
+                : rawPath;
             string stagedPath = path + "." + Guid.NewGuid().ToString("N") + ".join";
             AtomicSaveFile.Write(stagedPath, fs => new BinaryFormatter().Serialize(fs, host));
             ItemSync.Instance?.SetHostPrefabCatalog(manifest, entries);

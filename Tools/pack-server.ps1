@@ -1,0 +1,206 @@
+<#
+.SYNOPSIS
+  Publishes and packages the standalone headless SailwindCoop dedicated server.
+
+.DESCRIPTION
+  Builds Server\SailwindCoop.Server.csproj for the target runtime, stages the
+  launcher scripts, example configuration, and server README, and
+  writes an archive into dist\server\ (or -OutputDirectory).
+
+.EXAMPLE
+  pwsh Tools/pack-server.ps1
+  pwsh Tools/pack-server.ps1 -Runtime linux-x64 -SelfContained
+  pwsh Tools/pack-server.ps1 -Runtime portable -Format TarGz
+  pwsh Tools/pack-server.ps1 -Runtime osx-arm64 -NoZip -OutputDirectory $env:TEMP\server-stage
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('Debug', 'Release')]
+    [string]$Configuration = 'Release',
+    [ValidateNotNullOrEmpty()]
+    [string]$Runtime = 'win-x64',
+    [switch]$SelfContained,
+    [string]$OutputDirectory,
+    [switch]$NoZip,
+    [ValidateSet('Zip', 'TarGz')]
+    [string]$Format = 'Zip',
+    [string]$Version
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+function Fail([string]$message) { throw "pack-server: $message" }
+
+$repo = Split-Path -Parent $PSScriptRoot
+$serverProj = Join-Path $repo 'Server\SailwindCoop.Server.csproj'
+if (-not (Test-Path -LiteralPath $serverProj)) { Fail "Project not found: $serverProj" }
+
+$bundleSources = @(
+    'Server\README-SERVER.md',
+    'Server\server.config.example.json',
+    'Server\start-server.bat',
+    'Server\start-server.sh'
+)
+foreach ($rel in $bundleSources) {
+    $full = Join-Path $repo $rel
+    if (-not (Test-Path -LiteralPath $full)) { Fail "Required server bundle file missing: $rel" }
+}
+
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $pluginPath = Join-Path $repo 'Plugin.cs'
+    if (-not (Test-Path -LiteralPath $pluginPath)) { Fail "Plugin.cs not found: $pluginPath" }
+    $pluginSource = Get-Content -LiteralPath $pluginPath -Raw
+    if ($pluginSource -notmatch 'public const string Version = "(\d+\.\d+\.\d+)"') {
+        Fail 'Plugin.Version not found in Plugin.cs'
+    }
+    $resolvedVersion = $Matches[1]
+}
+else {
+    $resolvedVersion = $Version.Trim()
+}
+
+if ($resolvedVersion.IndexOfAny([System.IO.Path]::GetInvalidFileNameChars()) -ge 0) {
+    Fail "Invalid -Version value: $resolvedVersion"
+}
+
+$isPortable = [string]::Equals($Runtime.Trim(), 'portable', [System.StringComparison]::OrdinalIgnoreCase)
+$useSelfContained = [bool]$SelfContained
+if ($isPortable -and $useSelfContained) {
+    Fail '-SelfContained cannot be combined with -Runtime portable'
+}
+
+$runtimeLabel = if ($isPortable) { 'portable' } else { $Runtime.Trim() }
+$outDir = if ($OutputDirectory) { [System.IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $repo 'dist\server' }
+$stageDir = Join-Path $outDir ("stage\server-" + $runtimeLabel)
+
+if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+$modeText = if ($isPortable) { 'framework-dependent portable' } elseif ($useSelfContained) { 'self-contained' } else { 'framework-dependent' }
+Write-Host ("== Dedicated Server {0} ({1}, {2}, {3})" -f $resolvedVersion, $Configuration, $runtimeLabel, $modeText)
+
+$publishArgs = New-Object System.Collections.Generic.List[string]
+$publishArgs.Add('publish')
+$publishArgs.Add($serverProj)
+$publishArgs.Add('-c')
+$publishArgs.Add($Configuration)
+$publishArgs.Add('--nologo')
+$publishArgs.Add('-v')
+$publishArgs.Add('quiet')
+$publishArgs.Add('-o')
+$publishArgs.Add($stageDir)
+$publishArgs.Add("-p:Version=$resolvedVersion")
+$publishArgs.Add("-p:SelfContained=$($useSelfContained.ToString().ToLowerInvariant())")
+if (-not $isPortable) {
+    $publishArgs.Add('-r')
+    $publishArgs.Add($runtimeLabel)
+}
+
+$global:LASTEXITCODE = 0
+& dotnet @publishArgs
+if ($LASTEXITCODE -ne 0) {
+    Fail "dotnet publish failed with exit code $LASTEXITCODE"
+}
+
+Get-ChildItem -LiteralPath $stageDir -Filter *.pdb -File -Recurse | Remove-Item -Force
+
+foreach ($rel in $bundleSources) {
+    $src = Join-Path $repo $rel
+    $leaf = Split-Path -Leaf $rel
+    $dst = Join-Path $stageDir $leaf
+    if ($leaf -eq 'start-server.sh') {
+        $shText = ([System.IO.File]::ReadAllText($src) -replace "`r`n", "`n")
+        [System.IO.File]::WriteAllText($dst, $shText, [System.Text.UTF8Encoding]::new($false))
+    }
+    elseif ($leaf -eq 'start-server.bat') {
+        $batText = (([System.IO.File]::ReadAllText($src) -replace "`r`n", "`n") -replace "`n", "`r`n")
+        [System.IO.File]::WriteAllText($dst, $batText, [System.Text.UTF8Encoding]::new($false))
+    }
+    elseif ($leaf -eq 'server.config.example.json') {
+        $cfgText = ([System.IO.File]::ReadAllText($src) -replace "`r`n", "`n")
+        [System.IO.File]::WriteAllText($dst, $cfgText, [System.Text.UTF8Encoding]::new($false))
+    }
+    else {
+        Copy-Item -LiteralPath $src -Destination $dst -Force
+    }
+}
+
+$licensePath = Join-Path $repo 'LICENSE'
+if (Test-Path -LiteralPath $licensePath) {
+    Copy-Item -LiteralPath $licensePath -Destination (Join-Path $stageDir 'LICENSE') -Force
+}
+
+$requiredFiles = @(
+    'SailwindCoop.Server.dll',
+    'SailwindCoop.Server.deps.json',
+    'SailwindCoop.Server.runtimeconfig.json',
+    'LiteNetLib.dll',
+    'README-SERVER.md',
+    'server.config.example.json',
+    'start-server.bat',
+    'start-server.sh'
+)
+foreach ($req in $requiredFiles) {
+    if (-not (Test-Path -LiteralPath (Join-Path $stageDir $req))) {
+        Fail "$req is missing from staged server directory: $stageDir"
+    }
+}
+if (Test-Path -LiteralPath (Join-Path $stageDir 'server.config.json')) {
+    Fail "server.config.json must not be pre-bundled in server archives (created on first launch so updates never overwrite user config)"
+}
+
+if ($NoZip) {
+    Write-Host ("   staged: " + $stageDir)
+}
+else {
+    $suffix = if ($useSelfContained) { "$runtimeLabel-selfcontained" } else { $runtimeLabel }
+    $ext = if ($Format -eq 'TarGz') { '.tar.gz' } else { '.zip' }
+    $archiveName = "SailwindCoop-Server-$resolvedVersion-$suffix$ext"
+    $archivePath = Join-Path $outDir $archiveName
+    if (Test-Path -LiteralPath $archivePath) { Remove-Item -LiteralPath $archivePath -Force }
+
+    if ($Format -eq 'TarGz') {
+        if (-not (Get-Command tar -ErrorAction SilentlyContinue)) {
+            Fail "tar executable not found in PATH; cannot create $archiveName"
+        }
+        $global:LASTEXITCODE = 0
+        & tar -czf $archivePath -C $stageDir .
+        if ($LASTEXITCODE -ne 0) {
+            Fail "tar failed with exit code $LASTEXITCODE"
+        }
+    }
+    else {
+        [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $archivePath)
+    }
+
+    $shaLower = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $checksumLine = "$shaLower  $archiveName`n"
+    [System.IO.File]::WriteAllText("$archivePath.sha256", $checksumLine, [System.Text.UTF8Encoding]::new($false))
+
+    $sumsPath = Join-Path $outDir 'SHA256SUMS'
+    $sumsLines = New-Object 'System.Collections.Generic.SortedDictionary[string,string]' ([System.StringComparer]::Ordinal)
+    if (Test-Path -LiteralPath $sumsPath) {
+        foreach ($line in [System.IO.File]::ReadAllLines($sumsPath)) {
+            if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+                $entryFile = $Matches[2].Trim()
+                if ($entryFile.StartsWith("SailwindCoop-Server-$resolvedVersion-", [System.StringComparison]::OrdinalIgnoreCase) -and
+                    (Test-Path -LiteralPath (Join-Path $outDir $entryFile))) {
+                    $sumsLines[$entryFile] = $Matches[1].ToLowerInvariant()
+                }
+            }
+        }
+    }
+    $sumsLines[$archiveName] = $shaLower
+    $sumsText = ($sumsLines.GetEnumerator() | ForEach-Object { "$($_.Value)  $($_.Key)" }) -join "`n"
+    if ($sumsText.Length -gt 0) { $sumsText += "`n" }
+    [System.IO.File]::WriteAllText($sumsPath, $sumsText, [System.Text.UTF8Encoding]::new($false))
+
+    $sizeMb = [math]::Round((Get-Item -LiteralPath $archivePath).Length / 1MB, 1)
+    Write-Host ("   " + $archivePath + "  " + $sizeMb + " MB  sha256:" + $shaLower.Substring(0, 12))
+}
+
+Get-ChildItem -LiteralPath $stageDir -Recurse -File | ForEach-Object {
+    Write-Host ("     " + $_.FullName.Substring($stageDir.Length + 1))
+}

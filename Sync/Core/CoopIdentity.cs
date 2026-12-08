@@ -8,7 +8,10 @@ namespace SailwindCoop.Sync
 		// Never throws: an unreadable identity costs the dice history its continuity, not the session.
 		public static Guid Load(string directory)
 		{
-			string path = Path.Combine(directory, "player-identity.txt");
+			string fileName = SailwindCoop.Runtime.LocalInstanceSlot.FormatSlotFileName(
+				"player-identity.txt",
+				SailwindCoop.Runtime.LocalInstanceSlot.CurrentSlot);
+			string path = Path.Combine(directory, fileName);
 			try
 			{
 				Directory.CreateDirectory(directory);

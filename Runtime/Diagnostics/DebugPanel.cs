@@ -40,9 +40,38 @@ namespace SailwindCoop.Runtime
         private string _status = "—";
         private string _trafficSummary = "tx 0 pkts (0 B) | rx 0 pkts (0 B)";
         private float _nextTrafficSampleAt;
+        private bool _viewVisible;
+        private string _viewHeaderRole = "offline";
+        private bool _viewNeedsReady;
+        private string _viewGoldText = "gold=0";
+        private string _viewRepAlankh = "Al'Ankh +100 (lvl -1)";
+        private string _viewRepEmerald = "Emerald +100 (lvl -1)";
+        private string _viewRepAestrin = "Aestrin +100 (lvl -1)";
+        private string _viewLinkSimState = "off";
+        private bool _viewShowBoatBodies;
+        private string _viewBoatBodiesHeader = "- Boat bodies (client) -";
+        private string _viewBoatBodiesFooter = "";
+        private bool _viewShowBoatDamageFooter;
+        private readonly List<string> _viewBoatLines = new List<string>();
 
-        // Cached (prefabIndex, name) of every spawnable ShipItem prefab.
-        private List<KeyValuePair<int, string>> _prefabs;
+        private struct PortButtonEntry
+        {
+            public RecoveryPort Recovery;
+            public Port Bare;
+            public string Label;
+        }
+        private readonly List<PortButtonEntry> _viewPorts = new List<PortButtonEntry>();
+
+        private struct PrefabEntry
+        {
+            public int Key;
+            public string Name;
+            public string LowerName;
+        }
+        // Cached (prefabIndex, name, lowerName) of every spawnable ShipItem prefab.
+        private List<PrefabEntry> _prefabs;
+        private readonly List<PrefabEntry> _viewSpawnItems = new List<PrefabEntry>(61);
+        private bool _viewSpawnOverflow;
 
         // Reflection / lookup caches.
         private PlayerEmbarkerNew _emb;
@@ -52,22 +81,28 @@ namespace SailwindCoop.Runtime
 
         public void Draw()
         {
-            if (!Visible)
+            if (Event.current.type == EventType.Layout)
+            {
+                _viewVisible = Visible;
+                if (_viewVisible)
+                {
+                    _drawItemFilter = _itemFilter != null ? _itemFilter.ToLowerInvariant() : "";
+                    if (_refreshPortsPending || _recoveryPorts == null || (_recoveryPorts.Count > 0 && _recoveryPorts[0] == null))
+                    {
+                        _refreshPortsPending = false;
+                        RefreshRecoveryPorts();
+                    }
+                    EnsurePrefabs();
+                    SnapshotPanelState();
+                }
+            }
+
+            if (!_viewVisible)
             {
                 _typingText = false;
                 return;
             }
             EnsureStyles();
-
-            if (Event.current.type == EventType.Layout)
-            {
-                _drawItemFilter = _itemFilter != null ? _itemFilter.ToLowerInvariant() : "";
-                if (_refreshPortsPending || _recoveryPorts == null || (_recoveryPorts.Count > 0 && _recoveryPorts[0] == null))
-                {
-                    _refreshPortsPending = false;
-                    RefreshRecoveryPorts();
-                }
-            }
 
             const float w = 380f;
             float h = Mathf.Min(900f, Screen.height - 24f);
@@ -76,8 +111,7 @@ namespace SailwindCoop.Runtime
 
             GUILayout.BeginArea(new Rect(rect.x + 10, rect.y + 28, w - 20, h - 36));
 
-            string role = _net.State == LinkState.Connected ? _net.Role.ToString() : "offline";
-            GUILayout.Label("Role: " + role + "   ·   " + _status, _label);
+            GUILayout.Label("Role: " + _viewHeaderRole + "   ·   " + _status, _label);
             GUILayout.Space(4);
 
             _panelScroll = GUILayout.BeginScrollView(_panelScroll);
@@ -107,10 +141,184 @@ namespace SailwindCoop.Runtime
             GUILayout.EndArea();
         }
 
+        private void SnapshotPanelState()
+        {
+            var coop = CoopBehaviour.Instance;
+            var auth = coop != null ? coop.Authority : null;
+            var ded = coop != null ? coop.Dedicated : null;
+
+            if (coop != null && coop.IsBubbleHosting)
+            {
+                _viewHeaderRole = auth != null && auth.HasBubbleAssignment
+                    ? "Bubble Host (" + (auth.IsBubbleLeader ? "Leader B#" : "Member B#") + auth.ActiveBubbleId + ")"
+                    : "Bubble Host";
+            }
+            else if (coop != null && (coop.IsDedicatedActive || (ded != null && ded.State == DedicatedClientState.Failed)))
+            {
+                if (coop.IsDedicatedPlaying)
+                {
+                    _viewHeaderRole = auth != null && auth.HasBubbleAssignment
+                        ? "Dedicated (" + (auth.IsBubbleLeader ? "Leader B#" : "Member B#") + auth.ActiveBubbleId + ")"
+                        : "Dedicated (Playing)";
+                }
+                else
+                {
+                    _viewHeaderRole = "Dedicated (" + (ded != null ? ded.State.ToString() : "Idle") + ")";
+                }
+            }
+            else if (_net.State == LinkState.Connected)
+            {
+                _viewHeaderRole = _net.Role.ToString();
+            }
+            else
+            {
+                _viewHeaderRole = "offline";
+            }
+
+            _viewNeedsReady = GameState.playing && !GameState.currentlyLoading && PlayerNeeds.instance != null;
+
+            if (_net.LinkSimulated)
+            {
+                _viewLinkSimState = "active: " + LinkSimulation.Forwarded + " passed, " + LinkSimulation.Dropped +
+                                    " lost, RTT " + _net.RttMs.ToString("F0") + " ms";
+            }
+            else if (coop != null && coop.IsBubbleHosting)
+            {
+                _viewLinkSimState = "not on bubble host: enable it on a joining client";
+            }
+            else if (coop != null && coop.IsDedicatedActive)
+            {
+                _viewLinkSimState = "dedicated UDP does not use LagRelay; RTT " +
+                                    (_net.Clock.HasSample ? _net.Clock.RttMs.ToString("0") + " ms" : "—");
+            }
+            else if (_net.State == LinkState.Connected)
+            {
+                _viewLinkSimState = _net.Role == Role.Host
+                    ? "not on a host: enable it on the joining copy"
+                    : "this session joined without it: rejoin to apply";
+            }
+            else
+            {
+                _viewLinkSimState = LinkSimulation.Enabled ? "starts with the next LAN Join" : "off";
+            }
+
+            var boats = coop != null ? coop.Boats : null;
+            bool connected = Sync.SessionGateway.IsConnected(_net);
+            bool hasBubble = auth != null && auth.HasBubbleAssignment;
+            _viewShowBoatBodies = boats != null && connected &&
+                                  (Sync.SessionGateway.IsP2PClientOrDedicated(_net) ||
+                                   (coop != null && coop.IsBubbleHosting) ||
+                                   _net.Role == Role.Client);
+            _viewBoatLines.Clear();
+            _viewBoatBodiesFooter = "";
+            _viewShowBoatDamageFooter = false;
+            if (_viewShowBoatBodies)
+            {
+                if (hasBubble)
+                {
+                    _viewBoatBodiesHeader = auth.IsBubbleLeader
+                        ? "- Boat bodies (bubble leader) -"
+                        : "- Boat bodies (bubble member) -";
+                    try { boats.DescribeClientBoats(_viewBoatLines); }
+                    catch (Exception e) { _viewBoatLines.Add("unavailable: " + e.Message); }
+
+                    if (auth.IsBubbleLeader && GameState.playing)
+                    {
+                        var all = Sync.BoatLocator.FindAllBoats();
+                        for (int i = 0; i < all.Count; i++)
+                        {
+                            Transform b = all[i];
+                            if (b == null) continue;
+                            ushort idx = Sync.BoatLocator.IndexOf(b);
+                            if (idx != Sync.BoatLocator.NoBoat && auth.SimulatesBoat(idx))
+                                _viewBoatLines.Add("sim #" + idx + " " + b.name + (b.gameObject.activeInHierarchy ? " (active)" : " (hidden)"));
+                        }
+                    }
+
+                    int farCount = ded?.FarBoats != null ? ded.FarBoats.ActiveCount : 0;
+                    _viewBoatBodiesFooter = "far-ghost proxies: " + farCount;
+                    _viewShowBoatDamageFooter = !auth.IsBubbleLeader;
+                }
+                else
+                {
+                    _viewBoatBodiesHeader = "- Boat bodies (client) -";
+                    try { boats.DescribeClientBoats(_viewBoatLines); }
+                    catch (Exception e) { _viewBoatLines.Add("unavailable: " + e.Message); }
+                    _viewShowBoatDamageFooter = true;
+                }
+                if (_viewBoatLines.Count == 0)
+                    _viewBoatLines.Add(hasBubble ? "no active boats in bubble" : "no boat placed yet");
+            }
+
+            _viewGoldText = CurrentGoldText();
+            _viewRepAlankh = RepButtonLabel("Al'Ankh", PortRegion.alankh);
+            _viewRepEmerald = RepButtonLabel("Emerald", PortRegion.emerald);
+            _viewRepAestrin = RepButtonLabel("Aestrin", PortRegion.medi);
+
+            _viewPorts.Clear();
+            if (_recoveryPorts != null)
+            {
+                for (int i = 0; i < _recoveryPorts.Count; i++)
+                {
+                    var rp = _recoveryPorts[i];
+                    if (rp == null) continue;
+                    string off = rp.gameObject.activeInHierarchy ? "" : " (off in game)";
+                    _viewPorts.Add(new PortButtonEntry { Recovery = rp, Label = RecoveryPortName(rp) + off });
+                }
+            }
+            if (_barePorts != null)
+            {
+                for (int i = 0; i < _barePorts.Count; i++)
+                {
+                    var port = _barePorts[i];
+                    if (port == null) continue;
+                    _viewPorts.Add(new PortButtonEntry { Bare = port, Label = SafePortName(port) + " (player only)" });
+                }
+            }
+
+            if (_prefabs != null)
+            {
+                _viewSpawnItems.Clear();
+                _viewSpawnOverflow = false;
+                string flt = _drawItemFilter;
+                for (int i = 0; i < _prefabs.Count; i++)
+                {
+                    var entry = _prefabs[i];
+                    if (flt.Length > 0 && entry.LowerName.IndexOf(flt, StringComparison.Ordinal) < 0) continue;
+                    if (_viewSpawnItems.Count >= 60) { _viewSpawnOverflow = true; break; }
+                    _viewSpawnItems.Add(entry);
+                }
+            }
+
+            float nowTraffic = Time.unscaledTime;
+            if (nowTraffic >= _nextTrafficSampleAt)
+            {
+                _nextTrafficSampleAt = nowTraffic + 1f;
+                string summary = "TX " + NetTrafficStats.TotalSentPackets + " pkts (" + FormatBytes(NetTrafficStats.TotalSentBytes) + "): " +
+                                 TopTraffic(NetTrafficStats.SentPackets, NetTrafficStats.SentBytes) +
+                                 "\nRX " + NetTrafficStats.TotalRecvPackets + " pkts (" + FormatBytes(NetTrafficStats.TotalRecvBytes) + "): " +
+                                 TopTraffic(NetTrafficStats.RecvPackets, NetTrafficStats.RecvBytes);
+
+                if (coop != null && (coop.IsDedicatedActive || coop.IsBubbleHosting))
+                {
+                    if (ded?.Bubbles != null)
+                    {
+                        int farCount = ded.FarBoats != null ? ded.FarBoats.ActiveCount : 0;
+                        summary += "\nBubble: env " + ded.Bubbles.EnvelopesAccepted + " ok/" + ded.Bubbles.EnvelopesRejected +
+                                   " rej, cp " + ded.Bubbles.CheckpointsSent + ", far " + ded.Bubbles.FarBoatsSent +
+                                   " (active " + farCount + ")";
+                    }
+                    if (coop.IsBubbleHosting && !string.IsNullOrEmpty(coop.BubbleHostSummary))
+                        summary += "\nHost: " + coop.BubbleHostSummary;
+                }
+                _trafficSummary = summary;
+            }
+        }
+
         private void DrawNeeds()
         {
             GUILayout.Label("- Player needs (local) -", _label);
-            if (!GameState.playing || GameState.currentlyLoading || PlayerNeeds.instance == null)
+            if (!_viewNeedsReady)
             {
                 GUILayout.Label("Load a game to change player needs.", _label);
                 return;
@@ -140,7 +348,7 @@ namespace SailwindCoop.Runtime
         private void DrawGold()
         {
             GUILayout.Label("- Gold (local) -", _label);
-            GUILayout.Label("Current: " + CurrentGoldText(), _label);
+            GUILayout.Label("Current: " + _viewGoldText, _label);
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("+1000")) GiveGold(1000);
             if (GUILayout.Button("+10000")) GiveGold(10000);
@@ -188,17 +396,22 @@ namespace SailwindCoop.Runtime
         {
             GUILayout.Label("- Reputation (local) -", _label);
             GUILayout.BeginHorizontal();
-            GiveRepButton("Al'Ankh", PortRegion.alankh);
-            GiveRepButton("Emerald", PortRegion.emerald);
-            GiveRepButton("Aestrin", PortRegion.medi);
+            GiveRepButton("Al'Ankh", _viewRepAlankh, PortRegion.alankh);
+            GiveRepButton("Emerald", _viewRepEmerald, PortRegion.emerald);
+            GiveRepButton("Aestrin", _viewRepAestrin, PortRegion.medi);
             GUILayout.EndHorizontal();
         }
 
-        private void GiveRepButton(string title, PortRegion region)
+        private static string RepButtonLabel(string title, PortRegion region)
         {
             int lvl;
             try { lvl = PlayerReputation.GetRepLevel(region); } catch { lvl = -1; }
-            if (GUILayout.Button(title + " +100 (lvl " + lvl + ")"))
+            return title + " +100 (lvl " + lvl + ")";
+        }
+
+        private void GiveRepButton(string title, string label, PortRegion region)
+        {
+            if (GUILayout.Button(label))
             {
                 try
                 {
@@ -227,9 +440,15 @@ namespace SailwindCoop.Runtime
 
         private bool HostGateFail()
         {
-            if (_net.State == LinkState.Connected && _net.Role != Role.Host)
+            var coop = CoopBehaviour.Instance;
+            if (coop != null && coop.IsDedicatedActive && !coop.IsDedicatedPlaying)
             {
-                _status = "host only (this is replicated)";
+                _status = "dedicated session still connecting";
+                return true;
+            }
+            if (Sync.SessionGateway.IsConnected(_net) && !Sync.SessionGateway.IsBubbleLeader(_net))
+            {
+                _status = "host / bubble leader only (this is replicated)";
                 return true;
             }
             return false;
@@ -292,7 +511,18 @@ namespace SailwindCoop.Runtime
                 var emb = Embarker();
                 // debugOutCurrentBoat is the hull; the rigidbody and the saved position belong to its
                 // parent, and moving the hull alone leaves them behind.
-                Transform boat = BoatRoot(emb != null ? emb.debugOutCurrentBoat : null);
+                Transform hull = emb != null ? emb.debugOutCurrentBoat : null;
+                if (hull != null && Sync.SessionGateway.IsConnected(_net) &&
+                    CoopBehaviour.Instance?.Authority?.HasBubbleAssignment == true)
+                {
+                    ushort hullIdx = Sync.BoatLocator.IndexOf(hull);
+                    if (hullIdx != Sync.BoatLocator.NoBoat && !Sync.SessionGateway.SimulatesBoat(_net, hullIdx))
+                    {
+                        _status = "boat is not simulated by this bubble";
+                        return;
+                    }
+                }
+                Transform boat = BoatRoot(hull);
                 Vector3 player = Camera.main != null ? Camera.main.transform.position
                                 : (emb != null && emb.playerObserver != null ? emb.playerObserver.position : Vector3.zero);
 
@@ -369,7 +599,7 @@ namespace SailwindCoop.Runtime
         private void DrawIslandTeleport()
         {
             GUILayout.Label("- Island teleport (host moves the boat) -", _label);
-            int count = (_recoveryPorts != null ? _recoveryPorts.Count : 0) + (_barePorts != null ? _barePorts.Count : 0);
+            int count = _viewPorts.Count;
             if (GUILayout.Button("Refresh port list (" + count + ")"))
                 _refreshPortsPending = true;
 
@@ -380,19 +610,14 @@ namespace SailwindCoop.Runtime
             }
 
             _islandScroll = GUILayout.BeginScrollView(_islandScroll, GUILayout.Height(140));
-            foreach (var rp in _recoveryPorts)
+            for (int i = 0; i < _viewPorts.Count; i++)
             {
-                if (rp == null) continue;
-                // The game has switched this recovery point off; the place itself is still there.
-                string off = rp.gameObject.activeInHierarchy ? "" : " (off in game)";
-                if (GUILayout.Button(RecoveryPortName(rp) + off))
-                    TeleportToIsland(rp);
-            }
-            foreach (var port in _barePorts)
-            {
-                if (port == null) continue;
-                if (GUILayout.Button(SafePortName(port) + " (player only)"))
-                    TeleportPlayerToPort(port);
+                var entry = _viewPorts[i];
+                if (GUILayout.Button(entry.Label))
+                {
+                    if (entry.Recovery != null) TeleportToIsland(entry.Recovery);
+                    else if (entry.Bare != null) TeleportPlayerToPort(entry.Bare);
+                }
             }
             GUILayout.EndScrollView();
         }
@@ -511,12 +736,19 @@ namespace SailwindCoop.Runtime
             try
             {
                 if (rp == null) return;
-                bool hostAuthority = _net.State != LinkState.Connected || _net.Role == Role.Host;
+                var coop = CoopBehaviour.Instance;
+                if (coop != null && coop.IsDedicatedActive && !coop.IsDedicatedPlaying)
+                {
+                    _status = "dedicated session still connecting";
+                    return;
+                }
+                bool connected = Sync.SessionGateway.IsConnected(_net);
+                bool hostAuthority = !connected || Sync.SessionGateway.IsBubbleLeader(_net);
                 bool embarked = IsEmbarked();
 
                 if (!hostAuthority && embarked)
                 {
-                    _status = "client on boat: host teleports";
+                    _status = "client / bubble member on boat: leader teleports";
                     return;
                 }
 
@@ -524,7 +756,19 @@ namespace SailwindCoop.Runtime
                 Transform boat = hostAuthority
                     ? BoatRoot(GameState.lastOwnedBoat != null ? GameState.lastOwnedBoat : GameState.currentBoat)
                     : null;
-                var coop = CoopBehaviour.Instance;
+                if (boat != null && connected && coop?.Authority?.HasBubbleAssignment == true)
+                {
+                    ushort boatIdx = ResolveBoatIndexUnderRoot(boat);
+                    if (boatIdx != Sync.BoatLocator.NoBoat && !Sync.SessionGateway.SimulatesBoat(_net, boatIdx))
+                    {
+                        if (embarked)
+                        {
+                            _status = "boat is simulated by another bubble";
+                            return;
+                        }
+                        boat = null;
+                    }
+                }
                 if (boat != null && coop != null)
                 {
                     if (_boatTeleport || GameState.recovering)
@@ -545,6 +789,21 @@ namespace SailwindCoop.Runtime
                 _status = "teleport: " + e.Message;
                 Plugin.Logger.LogWarning("[DebugPanel] teleport to island: " + e);
             }
+        }
+
+        private static ushort ResolveBoatIndexUnderRoot(Transform boatRoot)
+        {
+            if (boatRoot == null) return Sync.BoatLocator.NoBoat;
+            ushort direct = Sync.BoatLocator.IndexOf(boatRoot);
+            if (direct != Sync.BoatLocator.NoBoat) return direct;
+            var all = Sync.BoatLocator.FindAllBoats();
+            for (int i = 0; i < all.Count; i++)
+            {
+                Transform b = all[i];
+                if (b != null && (b == boatRoot || b.IsChildOf(boatRoot)))
+                    return Sync.BoatLocator.IndexOf(b);
+            }
+            return Sync.BoatLocator.NoBoat;
         }
 
         /// <summary>A player on foot goes to the port's spawn point. charController, like the
@@ -662,51 +921,30 @@ namespace SailwindCoop.Runtime
             LinkSimulation.DelayMs = SimSlider("delay", LinkSimulation.DelayMs, 500, " ms each way");
             LinkSimulation.JitterMs = SimSlider("jitter", LinkSimulation.JitterMs, 200, " ms");
             LinkSimulation.LossPercent = SimSlider("loss", LinkSimulation.LossPercent, 30, " %");
-            string state;
-            if (_net.LinkSimulated)
-                state = "active: " + LinkSimulation.Forwarded + " passed, " + LinkSimulation.Dropped +
-                        " lost, RTT " + _net.RttMs.ToString("F0") + " ms";
-            else if (_net.State == LinkState.Connected)
-                state = _net.Role == Role.Host ? "not on a host: enable it on the joining copy"
-                                               : "this session joined without it: rejoin to apply";
-            else
-                state = on ? "starts with the next LAN Join" : "off";
-            GUILayout.Label(state, _label);
+            GUILayout.Label(_viewLinkSimState, _label);
         }
 
         // -----------------------------------------------------------------
-        // Boat bodies — a client places the body (the hull's parent in game 0.39), kinematic
+        // Boat bodies — slaved (client/member) & simulated (bubble leader)
         // -----------------------------------------------------------------
-
-        private readonly List<string> _boatLines = new List<string>();
 
         private void DrawBoatBodies()
         {
-            var boats = CoopBehaviour.Instance != null ? CoopBehaviour.Instance.Boats : null;
-            if (boats == null || _net.State != LinkState.Connected || _net.Role != Role.Client) return;
-            GUILayout.Label("- Boat bodies (client) -", _label);
-            _boatLines.Clear();
-            try { boats.DescribeClientBoats(_boatLines); }
-            catch (Exception e) { _boatLines.Add("unavailable: " + e.Message); }
-            if (_boatLines.Count == 0) GUILayout.Label("no boat placed yet", _label);
-            foreach (string line in _boatLines) GUILayout.Label(line, _label);
-            GUILayout.Label("own damage ignored: " + Sync.BoatSync.IgnoredImpacts + " hits, " +
-                            Sync.BoatSync.IgnoredOverflows + " water", _label);
+            if (!_viewShowBoatBodies) return;
+            GUILayout.Label(_viewBoatBodiesHeader, _label);
+            for (int i = 0; i < _viewBoatLines.Count; i++)
+                GUILayout.Label(_viewBoatLines[i], _label);
+            if (_viewBoatBodiesFooter.Length > 0)
+                GUILayout.Label(_viewBoatBodiesFooter, _label);
+            if (_viewShowBoatDamageFooter)
+                GUILayout.Label("own damage ignored: " + Sync.BoatSync.IgnoredImpacts + " hits, " +
+                                Sync.BoatSync.IgnoredOverflows + " water", _label);
             GUILayout.Space(6);
         }
 
         private void DrawNetworkTraffic()
         {
             GUILayout.Label("- Network traffic (1 Hz top 5) -", _label);
-            float now = Time.unscaledTime;
-            if (now >= _nextTrafficSampleAt)
-            {
-                _nextTrafficSampleAt = now + 1f;
-                _trafficSummary = "TX " + NetTrafficStats.TotalSentPackets + " pkts (" + FormatBytes(NetTrafficStats.TotalSentBytes) + "): " +
-                                  TopTraffic(NetTrafficStats.SentPackets, NetTrafficStats.SentBytes) +
-                                  "\nRX " + NetTrafficStats.TotalRecvPackets + " pkts (" + FormatBytes(NetTrafficStats.TotalRecvBytes) + "): " +
-                                  TopTraffic(NetTrafficStats.RecvPackets, NetTrafficStats.RecvBytes);
-            }
             GUILayout.Label(_trafficSummary, _label);
         }
 
@@ -768,28 +1006,26 @@ namespace SailwindCoop.Runtime
             if (GUILayout.Button("Reset", GUILayout.Width(60))) _itemFilter = "";
             GUILayout.EndHorizontal();
 
-            EnsurePrefabs();
-            string flt = _drawItemFilter;
-
             _scroll = GUILayout.BeginScrollView(_scroll, GUILayout.Height(200));
-            int shown = 0;
-            foreach (var kv in _prefabs)
+            for (int i = 0; i < _viewSpawnItems.Count; i++)
             {
-                if (flt.Length > 0 && kv.Value.ToLowerInvariant().IndexOf(flt, StringComparison.Ordinal) < 0) continue;
-                if (++shown > 60) { GUILayout.Label("... narrow the filter (>60 matches)", _label); break; }
+                var entry = _viewSpawnItems[i];
                 GUILayout.BeginHorizontal();
-                GUILayout.Label(kv.Value, _label);
-                if (GUILayout.Button("Spawn", GUILayout.Width(70))) SpawnItem(kv.Key);
+                GUILayout.Label(entry.Name, _label);
+                if (GUILayout.Button("Spawn", GUILayout.Width(70))) SpawnItem(entry.Key);
                 GUILayout.EndHorizontal();
             }
-            if (shown == 0) GUILayout.Label("no matches", _label);
+            if (_viewSpawnOverflow)
+                GUILayout.Label("... narrow the filter (>60 matches)", _label);
+            if (_viewSpawnItems.Count == 0 && !_viewSpawnOverflow)
+                GUILayout.Label("no matches", _label);
             GUILayout.EndScrollView();
         }
 
         private void EnsurePrefabs()
         {
             if (_prefabs != null) return;
-            _prefabs = new List<KeyValuePair<int, string>>();
+            _prefabs = new List<PrefabEntry>();
             try
             {
                 var dir = PrefabsDirectory.instance;
@@ -798,7 +1034,16 @@ namespace SailwindCoop.Runtime
                     for (int i = 0; i < dir.shipItems.Length; i++)
                     {
                         var si = dir.shipItems[i];
-                        if (si != null) _prefabs.Add(new KeyValuePair<int, string>(i, si.name));
+                        if (si != null)
+                        {
+                            string itemName = si.name ?? "";
+                            _prefabs.Add(new PrefabEntry
+                            {
+                                Key = i,
+                                Name = itemName,
+                                LowerName = itemName.ToLowerInvariant(),
+                            });
+                        }
                     }
                 }
                 Plugin.Logger.LogInfo("[DebugPanel] item catalog: " + _prefabs.Count);

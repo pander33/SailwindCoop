@@ -34,7 +34,9 @@ namespace SailwindCoop.Sync
         internal static readonly DogPurchaseJournal DogPurchases = new DogPurchaseJournal();
         internal static readonly TradeSaleJournal TradeSales = new TradeSaleJournal();
         internal static readonly CargoTradeJournal CargoTrades = new CargoTradeJournal();
-        public static string ProfilePath => Path.Combine(Application.persistentDataPath, "coop_profile.dat");
+        public static string ProfilePath => Path.Combine(
+            Application.persistentDataPath,
+            SailwindCoop.Runtime.LocalInstanceSlot.FormatSlotFileName("coop_profile.dat", SailwindCoop.Runtime.LocalInstanceSlot.CurrentSlot));
 
         public static bool Exists()
         {
