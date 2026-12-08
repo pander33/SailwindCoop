@@ -13,7 +13,7 @@ using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Mono.Cecil;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _passed, _failed;
     private static void Assert(bool condition, string reason) { if (!condition) throw new Exception(reason); }
@@ -2139,6 +2139,7 @@ internal static class Program
             Test("BoatDamageSync drives kinematic client bilge water visuals while ControlsSync keeps all HingeJoint nodes",
                 VerifyBilgeWaterVisualSyncWiring);
             FastReconnectTests.Run(Test);
+            ModApiSmokeTests.Run(Test, dir, FindRepoRoot, ResolveGameRootDir);
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");

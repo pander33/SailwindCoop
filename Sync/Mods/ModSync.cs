@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using LiteNetLib;
+using SailwindCoop.ModApi;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
 using UnityEngine;
@@ -190,10 +191,10 @@ namespace SailwindCoop.Sync
             try
             {
 #if !THUNDERSTORE
-                session.Peer.Send(new ModManifestMsg { FilesOffered = HostOffersDownloads, Mods = _hostMods, Settings = _hostSettings, Features = LocalFeatures },
+                session.Peer.Send(new ModManifestMsg { FilesOffered = HostOffersDownloads, Mods = _hostMods, Settings = _hostSettings, Features = LocalFeatures, HostModApis = ModApiRuntime.BuildHandshakeRecords() },
                                   DeliveryMethod.ReliableOrdered);
 #else
-                session.Peer.Send(new ModManifestMsg { Mods = _hostMods, Settings = _hostSettings, Features = LocalFeatures }, DeliveryMethod.ReliableOrdered);
+                session.Peer.Send(new ModManifestMsg { Mods = _hostMods, Settings = _hostSettings, Features = LocalFeatures, HostModApis = ModApiRuntime.BuildHandshakeRecords() }, DeliveryMethod.ReliableOrdered);
 #endif
                 _awaiting.Add(session.PlayerNetId);
                 _net.SetMemberState(session.PlayerNetId, MemberJoinState.CheckingMods);
@@ -203,7 +204,8 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogError("[Mods] role=Host manifest not sent to NetId=" + session.PlayerNetId +
                                        ": " + e);
                 _awaiting.Remove(session.PlayerNetId);
-                if ((LocalFeatures & RequiredSimulationFeatures) != 0)
+                if ((LocalFeatures & RequiredSimulationFeatures) != 0 ||
+                    HasRequiredModApi(ModApiRuntime.BuildHandshakeRecords()))
                 {
                     _net.DisconnectPlayer(session.PlayerNetId, "The host could not send its required mod list.", kicked: false);
                     return;
@@ -229,6 +231,14 @@ namespace SailwindCoop.Sync
                 _net.DisconnectPlayer(netId, "Required simulation mods must match on the host and guest.", kicked: false);
                 return;
             }
+            string modApiProblem = ValidateP2PModApis(msg.ClientModApis, ModApiRuntime.BuildHandshakeRecords(), remoteIsHost: false);
+            if (modApiProblem != null)
+            {
+                _net.DisconnectPlayer(netId, modApiProblem, kicked: false);
+                return;
+            }
+            Guid guestPlayerId = Guid.TryParse(_net.GetPlayerGuid(netId), out Guid parsedGuestGuid) ? parsedGuestGuid : Guid.Empty;
+            ModApiRuntime.OnP2PPeerValidated(netId, guestPlayerId, msg.ClientModApis);
             _net.SetPeerFeatures(peer, msg.Features);
             if (msg.Missing > 0 || msg.Different > 0)
             {
@@ -297,6 +307,10 @@ namespace SailwindCoop.Sync
                 _diffs = ModCatalog.Compare(mods, PluginsRoot, local);
                 var localSettings = ReadSettings("Client");
                 _clientSimulationProblem = CheckRequiredSimulation(msg, _diffs, localSettings);
+                if (_clientSimulationProblem == null)
+                    _clientSimulationProblem = ValidateP2PModApis(msg.HostModApis, ModApiRuntime.BuildHandshakeRecords(), remoteIsHost: true);
+                if (_clientSimulationProblem == null)
+                    ModApiRuntime.OnP2PPeerValidated(NetRegistry.HostPlayerNetId, Guid.Empty, msg.HostModApis);
                 _simulationChecked = true;
                 _localOnly = ModCatalog.LocalOnly(mods, local, Excluded());
                 _settingDiffs = ModCatalog.CompareSettings(msg.Settings, localSettings);
@@ -331,9 +345,10 @@ namespace SailwindCoop.Sync
             catch (Exception e)
             {
                 Plugin.Logger.LogError("[Mods] role=Client mod check failed: " + e);
-                if ((msg.Features & RequiredSimulationFeatures) != 0 || HasRequiredSimulation())
+                if ((msg.Features & RequiredSimulationFeatures) != 0 || HasRequiredSimulation() ||
+                    HasRequiredModApi(msg.HostModApis) || HasRequiredModApi(ModApiRuntime.BuildHandshakeRecords()))
                 {
-                    _clientSimulationProblem = "Could not verify the required simulation mods. Restart the game and join again.";
+                    _clientSimulationProblem = "Could not verify the required simulation plugins. Rejoin after checking your installed plugins.";
                     _phase = Phase.Deciding;
                     NeedsAttention?.Invoke();
                     return;
@@ -406,6 +421,7 @@ namespace SailwindCoop.Sync
                     Missing = (byte)Math.Min(missing, 255),
                     Different = (byte)Math.Min(different, 255),
                     Features = LocalFeatures & (_net.HostModFeatures | ~ModFeatures.PostalExpansion),
+                    ClientModApis = ModApiRuntime.BuildHandshakeRecords(),
                 }, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[Mods] role=Client answer not sent: " + e.Message); }
@@ -594,6 +610,119 @@ namespace SailwindCoop.Sync
                     return "The host could not read its " + mod.Name + " plugin to check compatibility.";
                 }
             }
+            return null;
+        }
+
+        private static bool HasRequiredModApi(ModRegistrationRecord[] records)
+        {
+            if (records == null) return false;
+            for (int i = 0; i < records.Length; i++)
+            {
+                ModRegistrationRecord r = records[i];
+                if (r != null && (r.Requirement == ModRequirementPolicy.WorldCritical || r.Requirement == ModRequirementPolicy.SessionSymmetric))
+                    return true;
+            }
+            return false;
+        }
+
+        private static string ModApiLabel(ModRegistrationRecord r)
+        {
+            if (r == null) return "<unknown>";
+            string name = string.IsNullOrWhiteSpace(r.DisplayName) ? r.ModGuid : r.DisplayName.Trim();
+            return string.IsNullOrWhiteSpace(name) ? ("#" + r.ModId) : name;
+        }
+
+        private static string ValidateP2PModApis(
+            ModRegistrationRecord[] remoteRecords,
+            ModRegistrationRecord[] localRecords,
+            bool remoteIsHost)
+        {
+            ModRegistrationRecord[] remote = remoteRecords ?? Array.Empty<ModRegistrationRecord>();
+            ModRegistrationRecord[] local = localRecords ?? Array.Empty<ModRegistrationRecord>();
+
+            var remoteMap = new Dictionary<uint, ModRegistrationRecord>(remote.Length);
+            for (int i = 0; i < remote.Length; i++)
+            {
+                ModRegistrationRecord r = remote[i];
+                if (r == null || r.ModId == 0u ||
+                    r.ModId == ModIdHasher.SystemPeerDirectoryModId ||
+                    r.SchemaVersion == 0 ||
+                    !ModIdHasher.IsValidModGuid(r.ModGuid))
+                    return "Invalid co-op plugin registration received from " + (remoteIsHost ? "host" : "guest") + ".";
+
+                string normGuid = ModIdHasher.NormalizeGuid(r.ModGuid);
+                if (ModIdHasher.ComputeModId(normGuid) != r.ModId)
+                    return "Invalid co-op plugin identifier for " + ModApiLabel(r) + ".";
+
+                if (remoteMap.TryGetValue(r.ModId, out ModRegistrationRecord existing))
+                    return "Co-op plugin ID collision detected: '" + existing.ModGuid + "' and '" + normGuid + "'.";
+
+                remoteMap[r.ModId] = r;
+            }
+
+            var localMap = new Dictionary<uint, ModRegistrationRecord>(local.Length);
+            for (int i = 0; i < local.Length; i++)
+            {
+                ModRegistrationRecord l = local[i];
+                if (l == null || l.ModId == 0u) continue;
+                localMap[l.ModId] = l;
+
+                if (remoteMap.TryGetValue(l.ModId, out ModRegistrationRecord rCollision) &&
+                    !string.Equals(ModIdHasher.NormalizeGuid(l.ModGuid), ModIdHasher.NormalizeGuid(rCollision.ModGuid), StringComparison.OrdinalIgnoreCase))
+                {
+                    return "Co-op plugin ID collision detected: '" + l.ModGuid + "' and '" + rCollision.ModGuid + "'.";
+                }
+            }
+
+            for (int i = 0; i < remote.Length; i++)
+            {
+                ModRegistrationRecord r = remote[i];
+                bool rRequired = r.Requirement == ModRequirementPolicy.WorldCritical ||
+                                 r.Requirement == ModRequirementPolicy.SessionSymmetric;
+
+                if (!localMap.TryGetValue(r.ModId, out ModRegistrationRecord l))
+                {
+                    if (rRequired)
+                    {
+                        return (remoteIsHost
+                            ? "Required co-op plugin is missing locally: "
+                            : "Guest is missing required co-op plugin: ") +
+                            ModApiLabel(r) + " v" + r.ModVersion + " (schema " + r.SchemaVersion + ").";
+                    }
+                    continue;
+                }
+
+                bool lRequired = l.Requirement == ModRequirementPolicy.WorldCritical ||
+                                 l.Requirement == ModRequirementPolicy.SessionSymmetric;
+                if (rRequired || lRequired)
+                {
+                    if (l.Requirement != r.Requirement ||
+                        l.SchemaVersion != r.SchemaVersion ||
+                        l.ConfigFingerprint != r.ConfigFingerprint ||
+                        l.PrefabFingerprint != r.PrefabFingerprint)
+                    {
+                        return "Co-op plugin policy, schema, config, or prefab mismatch for " + ModApiLabel(r) +
+                               " (remote " + r.Requirement + "/s" + r.SchemaVersion + "/c" + r.ConfigFingerprint + "/p" + r.PrefabFingerprint +
+                               ", local " + l.Requirement + "/s" + l.SchemaVersion + "/c" + l.ConfigFingerprint + "/p" + l.PrefabFingerprint + ").";
+                    }
+                }
+            }
+
+            for (int i = 0; i < local.Length; i++)
+            {
+                ModRegistrationRecord l = local[i];
+                if (l == null || l.ModId == 0u) continue;
+                bool lRequired = l.Requirement == ModRequirementPolicy.WorldCritical ||
+                                 l.Requirement == ModRequirementPolicy.SessionSymmetric;
+                if (lRequired && !remoteMap.ContainsKey(l.ModId))
+                {
+                    return (remoteIsHost
+                        ? "Host does not have required co-op plugin: "
+                        : "Guest does not have required co-op plugin: ") +
+                        ModApiLabel(l) + " v" + l.ModVersion + " (schema " + l.SchemaVersion + ").";
+                }
+            }
+
             return null;
         }
 

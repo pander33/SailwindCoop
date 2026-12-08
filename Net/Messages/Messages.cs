@@ -192,7 +192,13 @@ namespace SailwindCoop.Net
         MarketSnapshot = 220,
         OperationReceipt = 221,
         RelayStampedEnvelope = 222,
-        // 223..253 unassigned (250 asserted unknown in ProtocolSmoke).
+        ModPacketReliable = 223,
+        ModPacketUnreliable = 224,
+        ModStateWrite = 225,
+        ModStateDelta = 226,
+        ModStateBaseline = 227,
+        ModStreamChunk = 228,
+        // 229..253 unassigned (250 asserted unknown in ProtocolSmoke).
         BubbleControlEnvelope = 254,
         WorldAdminEnvelope = 255,
     }

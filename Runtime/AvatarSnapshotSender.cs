@@ -33,6 +33,7 @@ namespace SailwindCoop.Runtime
         private CoopLog.Repeat _beltFailures;
         private CoopLog.Repeat _localBeltFailures;
         private CoopLog.Repeat _voiceFailures;
+        private CoopLog.Repeat _modApiLateFailures;
 
         private void LateUpdate()
         {
@@ -57,6 +58,11 @@ namespace SailwindCoop.Runtime
             catch (System.Exception e)
             {
                 Plugin.Logger.ReportError("[Coop] Updating voice speakers failed", e, ref _voiceFailures);
+            }
+            try { SailwindCoop.ModApi.ModApiRuntime.LateTick(Time.deltaTime); }
+            catch (System.Exception e)
+            {
+                Plugin.Logger.ReportError("[Coop] ModApi late tick failed", e, ref _modApiLateFailures);
             }
         }
     }

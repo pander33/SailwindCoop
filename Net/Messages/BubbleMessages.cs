@@ -122,6 +122,7 @@ namespace SailwindCoop.Net
     public sealed class HelloExtMsg : INetMessage
     {
         public const int MaxCapabilities = 128;
+        public const int MaxClientModApis = 64;
 
         public int ProtocolVersion;
         public byte RequestedMode;
@@ -134,6 +135,7 @@ namespace SailwindCoop.Net
         public string CachedTemplateSha256 = "";
         public ModCapabilityEntry[] Capabilities = Array.Empty<ModCapabilityEntry>();
         public string GameBuild = "";
+        public ModRegistrationRecord[] ClientModApis = Array.Empty<ModRegistrationRecord>();
 
         public MsgType Type => MsgType.HelloExt;
 
@@ -155,6 +157,12 @@ namespace SailwindCoop.Net
             for (int i = 0; i < caps.Length; i++)
                 (caps[i] ?? new ModCapabilityEntry()).Write(w);
             BubbleWire.PutBoundedString(w, GameBuild, 64);
+            ModRegistrationRecord[] modApis = ClientModApis ?? Array.Empty<ModRegistrationRecord>();
+            if (modApis.Length > MaxClientModApis)
+                throw new InvalidDataException("Client mod API count exceeds limit");
+            w.Put((ushort)modApis.Length);
+            for (int i = 0; i < modApis.Length; i++)
+                (modApis[i] ?? new ModRegistrationRecord()).Write(w);
         }
 
         public void Deserialize(NetDataReader r)
@@ -173,6 +181,10 @@ namespace SailwindCoop.Net
             for (int i = 0; i < count; i++)
                 Capabilities[i] = ModCapabilityEntry.Read(r);
             GameBuild = BubbleWire.ReadBoundedString(r, 64);
+            int modApiCount = BubbleWire.ReadCheckedCount(r, MaxClientModApis, 25);
+            ClientModApis = modApiCount == 0 ? Array.Empty<ModRegistrationRecord>() : new ModRegistrationRecord[modApiCount];
+            for (int i = 0; i < modApiCount; i++)
+                ClientModApis[i] = ModRegistrationRecord.Read(r);
         }
     }
 
@@ -190,6 +202,7 @@ namespace SailwindCoop.Net
         public uint ServerFlags;
         public ulong EffectiveModFeatures;
         public string PublicEndpoint = "";
+        public NegotiatedModApiEntry[] EffectiveModApis = Array.Empty<NegotiatedModApiEntry>();
 
         public MsgType Type => MsgType.HelloExtAck;
 
@@ -207,6 +220,12 @@ namespace SailwindCoop.Net
             w.Put(ServerFlags);
             w.Put(EffectiveModFeatures);
             BubbleWire.PutBoundedString(w, PublicEndpoint, 256);
+            NegotiatedModApiEntry[] modApis = EffectiveModApis ?? Array.Empty<NegotiatedModApiEntry>();
+            if (modApis.Length > HelloExtMsg.MaxClientModApis)
+                throw new InvalidDataException("Effective mod API count exceeds limit");
+            w.Put((ushort)modApis.Length);
+            for (int i = 0; i < modApis.Length; i++)
+                (modApis[i] ?? new NegotiatedModApiEntry()).Write(w);
         }
 
         public void Deserialize(NetDataReader r)
@@ -223,6 +242,10 @@ namespace SailwindCoop.Net
             ServerFlags = r.GetUInt();
             EffectiveModFeatures = r.GetULong();
             PublicEndpoint = BubbleWire.ReadBoundedString(r, 256);
+            int modApiCount = BubbleWire.ReadCheckedCount(r, HelloExtMsg.MaxClientModApis, 11);
+            EffectiveModApis = modApiCount == 0 ? Array.Empty<NegotiatedModApiEntry>() : new NegotiatedModApiEntry[modApiCount];
+            for (int i = 0; i < modApiCount; i++)
+                EffectiveModApis[i] = NegotiatedModApiEntry.Read(r);
         }
     }
 

@@ -70,6 +70,7 @@ namespace SailwindCoop.WorldServer
 
         private const uint SidecarMagic = 0x534D4331u; // "SMC1"
         private const uint SidecarPinnedCapsMagicV2 = 0x534D4332u; // "SMC2"
+        private const uint SidecarPinnedCapsMagicV3 = 0x534D4333u; // "SMC3"
         private const int MaxEntriesPerMap = 4096;
         private const int MaxActiveEntities = 256;
         private const int MaxStringChars = 512;
@@ -96,6 +97,12 @@ namespace SailwindCoop.WorldServer
         // Capability pinning
         private bool _hasPinnedCaps;
         private ModCapabilityEntry[] _pinnedCaps = Array.Empty<ModCapabilityEntry>();
+        private bool _hasPinnedModApis;
+        private ModRegistrationRecord[] _pinnedModApis = Array.Empty<ModRegistrationRecord>();
+        private readonly object _modApiLock = new object();
+        private readonly Dictionary<uint, ModRegistrationRecord> _activeSessionSymmetricApis = new Dictionary<uint, ModRegistrationRecord>();
+        private readonly Dictionary<uint, string> _activeSessionSymmetricGuidById = new Dictionary<uint, string>();
+        private readonly HashSet<Guid> _activeSessionPeers = new HashSet<Guid>();
 
         // Persisted compat states
         private readonly Dictionary<string, float[]> _boatColors = new Dictionary<string, float[]>(StringComparer.Ordinal);
@@ -348,6 +355,304 @@ namespace SailwindCoop.WorldServer
         /// Evaluates a joining client's <see cref="HelloExtMsg.Capabilities"/> against
         /// <see cref="ServerConfig.RequiredModGuids"/> and <see cref="ServerConfig.PinFirstClientMods"/>.
         /// </summary>
+        public ModRegistrationRecord[] GetPinnedModApisSnapshot()
+        {
+            lock (_modApiLock)
+            {
+                var copy = new ModRegistrationRecord[_pinnedModApis.Length];
+                for (int i = 0; i < _pinnedModApis.Length; i++)
+                    copy[i] = _pinnedModApis[i].Clone();
+                return copy;
+            }
+        }
+
+        public bool EvaluateClientModApis(
+            Guid playerId,
+            ModRegistrationRecord[] clientModApis,
+            ServerConfig config,
+            ServerPluginHost plugins,
+            bool commitSessionPins,
+            out RejectReason reason,
+            out string detail,
+            out NegotiatedModApiEntry[] effectiveModApis)
+        {
+            reason = RejectReason.None;
+            detail = "";
+            effectiveModApis = Array.Empty<NegotiatedModApiEntry>();
+
+            ServerConfig cfg = config ?? _config;
+            ModRegistrationRecord[] incoming = clientModApis ?? Array.Empty<ModRegistrationRecord>();
+            if (incoming.Length > HelloExtMsg.MaxClientModApis)
+            {
+                reason = RejectReason.ModVersionMismatch;
+                detail = "Too many registered mod APIs.";
+                return false;
+            }
+
+            var incomingByGuid = new Dictionary<string, ModRegistrationRecord>(StringComparer.OrdinalIgnoreCase);
+            var incomingById = new Dictionary<uint, ModRegistrationRecord>();
+            var validatedList = new List<ModRegistrationRecord>(incoming.Length);
+
+            for (int i = 0; i < incoming.Length; i++)
+            {
+                ModRegistrationRecord raw = incoming[i];
+                if (raw == null)
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = "Null mod API registration entry.";
+                    return false;
+                }
+                string guid = ModIdHasher.NormalizeGuid(raw.ModGuid);
+                if (!ModIdHasher.IsValidModGuid(guid, allowReservedCoopPrefix: false))
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = "Invalid ModApi GUID: " + guid;
+                    return false;
+                }
+                if (raw.SchemaVersion == 0)
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = "Invalid schema version 0 for mod API: " + guid;
+                    return false;
+                }
+                uint expectedId = ModIdHasher.ComputeModId(guid);
+                if (raw.ModId != expectedId)
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = "Mismatched ModId hash for mod API: " + guid;
+                    return false;
+                }
+                if (expectedId == ModStateStore.SystemPeerDirectoryModId)
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = "Reserved ModId hash collision for mod API: " + guid;
+                    return false;
+                }
+                if (incomingByGuid.ContainsKey(guid))
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = "Duplicate ModApi GUID in handshake: " + guid;
+                    return false;
+                }
+                if (incomingById.TryGetValue(expectedId, out ModRegistrationRecord existingSameId))
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = $"ModId CRC-32 collision between '{guid}' and '{existingSameId.ModGuid}'.";
+                    return false;
+                }
+
+                var clean = new ModRegistrationRecord
+                {
+                    ModGuid = guid,
+                    DisplayName = ModIdHasher.SanitizeToken(raw.DisplayName, ModIdHasher.MaxDisplayNameChars),
+                    ModVersion = ModIdHasher.SanitizeToken(raw.ModVersion, ModIdHasher.MaxModVersionChars),
+                    ModId = expectedId,
+                    SchemaVersion = raw.SchemaVersion,
+                    Requirement = raw.Requirement,
+                    ConfigFingerprint = raw.ConfigFingerprint,
+                    PrefabFingerprint = raw.PrefabFingerprint,
+                    Flags = raw.Flags,
+                };
+                incomingByGuid[guid] = clean;
+                incomingById[expectedId] = clean;
+                validatedList.Add(clean);
+            }
+
+            lock (_modApiLock)
+            {
+                // 1. Check world-pinned ModApi entries first (WorldCritical, or SessionSymmetric when PinFirstClientMods is set)
+                if (_hasPinnedModApis)
+                {
+                    var pinnedByGuid = new Dictionary<string, ModRegistrationRecord>(_pinnedModApis.Length, StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < _pinnedModApis.Length; i++)
+                    {
+                        ModRegistrationRecord p = _pinnedModApis[i];
+                        if (p == null || string.IsNullOrEmpty(p.ModGuid)) continue;
+                        pinnedByGuid[p.ModGuid] = p;
+                        if (incomingById.TryGetValue(p.ModId, out ModRegistrationRecord collide) &&
+                            !string.Equals(collide.ModGuid, p.ModGuid, StringComparison.OrdinalIgnoreCase))
+                        {
+                            reason = RejectReason.ModVersionMismatch;
+                            detail = $"ModId hash collision with world mod '{p.ModGuid}' from '{collide.ModGuid}'.";
+                            return false;
+                        }
+
+                        if (!incomingByGuid.TryGetValue(p.ModGuid, out ModRegistrationRecord c))
+                        {
+                            reason = RejectReason.ModVersionMismatch;
+                            detail = FormatRequiredModProblem("Missing required world mod", p);
+                            return false;
+                        }
+                        if (!ModRecordMatches(p, c, out string diffReason))
+                        {
+                            reason = RejectReason.ModVersionMismatch;
+                            detail = diffReason;
+                            return false;
+                        }
+                    }
+
+                    // Reject extra WorldCritical or SessionSymmetric mods once world pins have been established (including 0-mod vanilla baseline)
+                    for (int i = 0; i < validatedList.Count; i++)
+                    {
+                        ModRegistrationRecord c = validatedList[i];
+                        if (pinnedByGuid.ContainsKey(c.ModGuid)) continue;
+                        if (c.Requirement == ModRequirementPolicy.WorldCritical ||
+                            (cfg != null && cfg.PinFirstClientMods && c.Requirement == ModRequirementPolicy.SessionSymmetric))
+                        {
+                            reason = RejectReason.ModVersionMismatch;
+                            detail = FormatRequiredModProblem("Extra incompatible mod not enabled on server", c);
+                            return false;
+                        }
+                    }
+                }
+
+                // 2. Check live active-session symmetric cohort when at least one other peer is already in session
+                bool hasOtherOnlinePeers = _activeSessionPeers.Count > (_activeSessionPeers.Contains(playerId) ? 1 : 0);
+                if (hasOtherOnlinePeers)
+                {
+                    foreach (var kv in _activeSessionSymmetricApis)
+                    {
+                        ModRegistrationRecord expected = kv.Value;
+                        if (!incomingByGuid.TryGetValue(expected.ModGuid, out ModRegistrationRecord c))
+                        {
+                            reason = RejectReason.ModVersionMismatch;
+                            detail = FormatRequiredModProblem("Missing required session mod", expected);
+                            return false;
+                        }
+                        if (!ModRecordMatches(expected, c, out string diffReason))
+                        {
+                            reason = RejectReason.ModVersionMismatch;
+                            detail = diffReason;
+                            return false;
+                        }
+                    }
+                    for (int i = 0; i < validatedList.Count; i++)
+                    {
+                        ModRegistrationRecord c = validatedList[i];
+                        if (_activeSessionSymmetricGuidById.TryGetValue(c.ModId, out string g) &&
+                            !string.Equals(g, c.ModGuid, StringComparison.OrdinalIgnoreCase))
+                        {
+                            reason = RejectReason.ModVersionMismatch;
+                            detail = $"ModId hash collision with active session mod '{g}'.";
+                            return false;
+                        }
+                        if (c.Requirement == ModRequirementPolicy.SessionSymmetric &&
+                            !_activeSessionSymmetricApis.ContainsKey(c.ModId))
+                        {
+                            reason = RejectReason.ModVersionMismatch;
+                            detail = FormatRequiredModProblem("Extra session-symmetric mod not active in session", c);
+                            return false;
+                        }
+                    }
+                }
+
+                if (commitSessionPins)
+                {
+                    if (playerId != Guid.Empty)
+                        _activeSessionPeers.Add(playerId);
+
+                    if (!_hasPinnedModApis)
+                    {
+                        var toPin = new List<ModRegistrationRecord>();
+                        for (int i = 0; i < validatedList.Count; i++)
+                        {
+                            ModRegistrationRecord c = validatedList[i];
+                            if (c.Requirement == ModRequirementPolicy.WorldCritical ||
+                                (cfg != null && cfg.PinFirstClientMods && c.Requirement == ModRequirementPolicy.SessionSymmetric))
+                                toPin.Add(c.Clone());
+                        }
+                        _pinnedModApis = toPin.ToArray();
+                        _hasPinnedModApis = true;
+                        SavePinnedCapabilities();
+                    }
+
+                    if (!hasOtherOnlinePeers)
+                    {
+                        _activeSessionSymmetricApis.Clear();
+                        _activeSessionSymmetricGuidById.Clear();
+                        for (int i = 0; i < validatedList.Count; i++)
+                        {
+                            ModRegistrationRecord c = validatedList[i];
+                            if (c.Requirement == ModRequirementPolicy.SessionSymmetric ||
+                                c.Requirement == ModRequirementPolicy.WorldCritical)
+                            {
+                                _activeSessionSymmetricApis[c.ModId] = c.Clone();
+                                _activeSessionSymmetricGuidById[c.ModId] = c.ModGuid;
+                            }
+                        }
+                    }
+                }
+            }
+
+            var negotiated = new NegotiatedModApiEntry[validatedList.Count];
+            for (int i = 0; i < validatedList.Count; i++)
+            {
+                ModRegistrationRecord c = validatedList[i];
+                uint nFlags = 0u;
+                if (plugins != null && plugins.HasEndpoint(c.ModId, out ushort epSchema) && epSchema == c.SchemaVersion)
+                    nFlags |= 1u;
+                negotiated[i] = new NegotiatedModApiEntry
+                {
+                    ModId = c.ModId,
+                    SchemaVersion = c.SchemaVersion,
+                    Requirement = c.Requirement,
+                    NegotiatedFlags = nFlags,
+                };
+            }
+            effectiveModApis = negotiated;
+            return true;
+        }
+
+        public void OnSessionPeerDisconnected(Guid playerId)
+        {
+            lock (_modApiLock)
+            {
+                if (playerId != Guid.Empty)
+                    _activeSessionPeers.Remove(playerId);
+                if (_activeSessionPeers.Count == 0)
+                {
+                    _activeSessionSymmetricApis.Clear();
+                    _activeSessionSymmetricGuidById.Clear();
+                }
+            }
+        }
+
+        private static bool ModRecordMatches(ModRegistrationRecord expected, ModRegistrationRecord actual, out string reason)
+        {
+            if (expected.Requirement != actual.Requirement)
+            {
+                reason = $"Requirement policy mismatch for {FormatModName(expected)}: server expects {expected.Requirement}, client uses {actual.Requirement}.";
+                return false;
+            }
+            if (expected.SchemaVersion != actual.SchemaVersion)
+            {
+                reason = $"Schema mismatch for {FormatModName(expected)}: server uses schema v{expected.SchemaVersion}, client uses schema v{actual.SchemaVersion}.";
+                return false;
+            }
+            if (expected.ConfigFingerprint != actual.ConfigFingerprint)
+            {
+                reason = $"Simulation config mismatch for {FormatModName(expected)}. Match the host/server config and rejoin.";
+                return false;
+            }
+            if (expected.PrefabFingerprint != actual.PrefabFingerprint)
+            {
+                reason = $"Prefab catalog mismatch for {FormatModName(expected)}. Verify matching mod versions.";
+                return false;
+            }
+            reason = "";
+            return true;
+        }
+
+        private static string FormatRequiredModProblem(string prefix, ModRegistrationRecord rec)
+            => prefix + ": " + FormatModName(rec) + ".";
+
+        private static string FormatModName(ModRegistrationRecord rec)
+        {
+            string label = !string.IsNullOrEmpty(rec.DisplayName) ? rec.DisplayName : rec.ModGuid;
+            string ver = !string.IsNullOrEmpty(rec.ModVersion) ? (" v" + rec.ModVersion) : "";
+            return $"{label} ({rec.ModGuid}{ver}, schema {rec.SchemaVersion})";
+        }
+
         public bool EvaluateCapabilities(
             HelloExtMsg hello,
             ServerConfig config,
@@ -2734,6 +3039,14 @@ namespace SailwindCoop.WorldServer
         {
             _hasPinnedCaps = false;
             _pinnedCaps = Array.Empty<ModCapabilityEntry>();
+            lock (_modApiLock)
+            {
+                _hasPinnedModApis = false;
+                _pinnedModApis = Array.Empty<ModRegistrationRecord>();
+                _activeSessionSymmetricApis.Clear();
+                _activeSessionSymmetricGuidById.Clear();
+                _activeSessionPeers.Clear();
+            }
             _boatColors.Clear();
             _sailPaint.Clear();
             _keepsakeRacks.Clear();
@@ -2832,13 +3145,32 @@ namespace SailwindCoop.WorldServer
         {
             using var ms = new MemoryStream();
             using var w = new BinaryWriter(ms, Encoding.UTF8);
-            w.Write(SidecarPinnedCapsMagicV2);
+            w.Write(SidecarPinnedCapsMagicV3);
+            w.Write(_hasPinnedCaps);
             w.Write(_pinnedCaps.Length);
             for (int i = 0; i < _pinnedCaps.Length; i++)
             {
                 w.Write(_pinnedCaps[i].Guid ?? "");
                 w.Write(_pinnedCaps[i].Version ?? "");
                 w.Write(_pinnedCaps[i].FeatureFlags);
+            }
+            lock (_modApiLock)
+            {
+                w.Write(_hasPinnedModApis);
+                w.Write(_pinnedModApis.Length);
+                for (int i = 0; i < _pinnedModApis.Length; i++)
+                {
+                    ModRegistrationRecord m = _pinnedModApis[i];
+                    w.Write(m.ModGuid ?? "");
+                    w.Write(m.DisplayName ?? "");
+                    w.Write(m.ModVersion ?? "");
+                    w.Write(m.ModId);
+                    w.Write(m.SchemaVersion);
+                    w.Write((byte)m.Requirement);
+                    w.Write(m.ConfigFingerprint);
+                    w.Write(m.PrefabFingerprint);
+                    w.Write(m.Flags);
+                }
             }
             w.Flush();
             _db.Sidecars[SidecarPinnedCaps] = ms.ToArray();
@@ -2853,15 +3185,17 @@ namespace SailwindCoop.WorldServer
                 using var ms = new MemoryStream(blob, writable: false);
                 using var r = new BinaryReader(ms, Encoding.UTF8);
                 uint magic = r.ReadUInt32();
-                if (magic != SidecarMagic && magic != SidecarPinnedCapsMagicV2) return;
-                bool isV2 = magic == SidecarPinnedCapsMagicV2;
+                if (magic != SidecarMagic && magic != SidecarPinnedCapsMagicV2 && magic != SidecarPinnedCapsMagicV3) return;
+                bool isV2OrV3 = magic == SidecarPinnedCapsMagicV2 || magic == SidecarPinnedCapsMagicV3;
+                bool isV3 = magic == SidecarPinnedCapsMagicV3;
+                bool hasCaps = !isV3 || r.ReadBoolean();
                 int count = ReadBoundedCount(r, HelloExtMsg.MaxCapabilities);
                 var arr = new ModCapabilityEntry[count];
                 for (int i = 0; i < count; i++)
                 {
                     string guid = r.ReadString();
                     string version = r.ReadString();
-                    ulong rawFlags = isV2 ? r.ReadUInt64() : r.ReadUInt32();
+                    ulong rawFlags = isV2OrV3 ? r.ReadUInt64() : r.ReadUInt32();
                     arr[i] = new ModCapabilityEntry
                     {
                         Guid = guid,
@@ -2870,7 +3204,43 @@ namespace SailwindCoop.WorldServer
                     };
                 }
                 _pinnedCaps = arr;
-                _hasPinnedCaps = true;
+                _hasPinnedCaps = hasCaps;
+
+                if (isV3 && ms.Position < ms.Length)
+                {
+                    bool hasModApis = r.ReadBoolean();
+                    int modApiCount = ReadBoundedCount(r, HelloExtMsg.MaxClientModApis);
+                    var modArr = new ModRegistrationRecord[modApiCount];
+                    for (int i = 0; i < modApiCount; i++)
+                    {
+                        string modGuid = r.ReadString();
+                        string displayName = r.ReadString();
+                        string modVersion = r.ReadString();
+                        uint modId = r.ReadUInt32();
+                        ushort schema = r.ReadUInt16();
+                        byte reqRaw = r.ReadByte();
+                        uint cfgFp = r.ReadUInt32();
+                        uint prefabFp = r.ReadUInt32();
+                        uint flags = r.ReadUInt32();
+                        modArr[i] = new ModRegistrationRecord
+                        {
+                            ModGuid = modGuid,
+                            DisplayName = displayName,
+                            ModVersion = modVersion,
+                            ModId = modId != 0u ? modId : (string.IsNullOrEmpty(modGuid) ? 1u : ModIdHasher.ComputeModId(modGuid)),
+                            SchemaVersion = Math.Max((ushort)1, schema),
+                            Requirement = reqRaw <= (byte)ModRequirementPolicy.WorldCritical ? (ModRequirementPolicy)reqRaw : ModRequirementPolicy.WorldCritical,
+                            ConfigFingerprint = cfgFp,
+                            PrefabFingerprint = prefabFp,
+                            Flags = flags,
+                        };
+                    }
+                    lock (_modApiLock)
+                    {
+                        _hasPinnedModApis = hasModApis;
+                        _pinnedModApis = modArr;
+                    }
+                }
             }
             catch
             {

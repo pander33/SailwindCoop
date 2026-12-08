@@ -429,6 +429,10 @@ namespace SailwindCoop.WorldServer
         public List<string> BlacklistIds = new List<string>();
         public List<string> RequiredModGuids = new List<string>();
         public bool PinFirstClientMods;
+        public bool EnableServerPlugins;
+        public string ServerPluginsDirectory = "server_plugins";
+        public int ModApiMaxBytesPerMod = ModStateStore.DefaultMaxBytesPerMod;
+        public int ModApiMaxTotalBytes = ModStateStore.DefaultMaxTotalBytes;
         /// <summary>When true, brand-new worlds seed real Sailwind starter boat sceneIndices and dock poses.</summary>
         public bool UseRealStarterWorld;
         /// <summary>Transient resolved path to import an existing vanilla slot*.save on first boot (not persisted to JSON).</summary>
@@ -539,6 +543,11 @@ namespace SailwindCoop.WorldServer
             if (WalSegmentRotateBytes != defaults.WalSegmentRotateBytes) dict["WalSegmentRotateBytes"] = WalSegmentRotateBytes;
             if (ReceiptRetentionCount != defaults.ReceiptRetentionCount) dict["ReceiptRetentionCount"] = ReceiptRetentionCount;
             if (ReceiptRetentionHours != defaults.ReceiptRetentionHours) dict["ReceiptRetentionHours"] = ReceiptRetentionHours;
+            if (EnableServerPlugins != defaults.EnableServerPlugins) dict["EnableServerPlugins"] = EnableServerPlugins;
+            if (!string.Equals(ServerPluginsDirectory ?? "server_plugins", defaults.ServerPluginsDirectory, StringComparison.Ordinal))
+                dict["ServerPluginsDirectory"] = string.IsNullOrWhiteSpace(ServerPluginsDirectory) ? "server_plugins" : ServerPluginsDirectory.Trim();
+            if (ModApiMaxBytesPerMod != defaults.ModApiMaxBytesPerMod) dict["ModApiMaxBytesPerMod"] = ModApiMaxBytesPerMod;
+            if (ModApiMaxTotalBytes != defaults.ModApiMaxTotalBytes) dict["ModApiMaxTotalBytes"] = ModApiMaxTotalBytes;
 
             return SimpleJson.SerializeObject(dict);
         }
@@ -589,6 +598,11 @@ namespace SailwindCoop.WorldServer
             cfg.BlacklistIds = SimpleJson.GetStringList(map, "BlacklistIds");
             cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
+            cfg.EnableServerPlugins = SimpleJson.GetBool(map, "EnableServerPlugins", cfg.EnableServerPlugins);
+            string plugDir = SimpleJson.GetString(map, "ServerPluginsDirectory", cfg.ServerPluginsDirectory);
+            cfg.ServerPluginsDirectory = string.IsNullOrWhiteSpace(plugDir) ? "server_plugins" : plugDir.Trim();
+            cfg.ModApiMaxBytesPerMod = Math.Max(65536, Math.Min(ModStateStore.DefaultMaxTotalBytes, SimpleJson.GetInt(map, "ModApiMaxBytesPerMod", cfg.ModApiMaxBytesPerMod)));
+            cfg.ModApiMaxTotalBytes = Math.Max(65536, Math.Min(ModStateStore.DefaultMaxTotalBytes, SimpleJson.GetInt(map, "ModApiMaxTotalBytes", cfg.ModApiMaxTotalBytes)));
             cfg.UseRealStarterWorld = true;
             return cfg;
         }

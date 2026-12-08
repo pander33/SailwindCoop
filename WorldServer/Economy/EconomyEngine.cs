@@ -18,6 +18,9 @@ namespace SailwindCoop.WorldServer
         private readonly WorldDatabase _db;
         private readonly WalJournal _wal;
         private readonly ReceiptCache _receipts;
+        internal ServerPluginHost PluginHooks;
+
+        internal object TxSyncRoot => _txLock;
 
         public EconomyEngine(WorldDatabase db, WalJournal wal, ReceiptCache receipts)
         {
@@ -97,6 +100,20 @@ namespace SailwindCoop.WorldServer
                 if ((long)receiver.Currencies[currencyIndex] + amount > int.MaxValue)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Recipient currency overflow.");
 
+                if (PluginHooks != null)
+                {
+                    ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
+                    {
+                        OpKind = WalOpKind.WalletTransfer,
+                        PlayerId = fromPlayerId,
+                        ActorNetId = sender.CurrentNetId,
+                        TotalCostOrDelta = amount,
+                        CurrencyIndex = currencyIndex,
+                    });
+                    if (verdict.IsDenied)
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, verdict.Reason);
+                }
+
                 byte[] facts = EncodeFacts(bw =>
                 {
                     bw.Write((byte)1);
@@ -160,6 +177,21 @@ namespace SailwindCoop.WorldServer
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient funds.");
 
                 uint newItemId = PeekNextItemId();
+                if (PluginHooks != null)
+                {
+                    ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
+                    {
+                        OpKind = WalOpKind.ShopBuy,
+                        PlayerId = buyerPlayerId,
+                        ActorNetId = buyer.CurrentNetId,
+                        PortId = portId,
+                        TotalCostOrDelta = -shelf.Price,
+                        CurrencyIndex = shelf.CurrencyIndex,
+                        TargetItemId = newItemId,
+                    });
+                    if (verdict.IsDenied)
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, verdict.Reason);
+                }
                 allocatedItemId = newItemId;
 
                 byte[] facts = EncodeFacts(bw =>
@@ -240,6 +272,21 @@ namespace SailwindCoop.WorldServer
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient funds.");
 
                 ushort boatIdx = PeekNextBoatIndex();
+                if (PluginHooks != null)
+                {
+                    ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
+                    {
+                        OpKind = WalOpKind.BoatPurchase,
+                        PlayerId = buyerPlayerId,
+                        ActorNetId = buyer.CurrentNetId,
+                        PortId = portId,
+                        TotalCostOrDelta = -listing.Price,
+                        CurrencyIndex = listing.CurrencyIndex,
+                        TargetBoatIndex = boatIdx,
+                    });
+                    if (verdict.IsDenied)
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, verdict.Reason);
+                }
                 allocatedBoatIndex = boatIdx;
                 vesselId = listing.VesselId != Guid.Empty ? listing.VesselId : Guid.NewGuid();
                 Guid targetVesselId = vesselId;
@@ -315,6 +362,24 @@ namespace SailwindCoop.WorldServer
                 newGeneration = vessel.Generation + 1u;
                 uint gen = newGeneration;
 
+                if (PluginHooks != null)
+                {
+                    ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
+                    {
+                        OpKind = WalOpKind.ShipyardRefit,
+                        PlayerId = playerId,
+                        ActorNetId = player.CurrentNetId,
+                        TotalCostOrDelta = -cost,
+                        CurrencyIndex = currencyIndex,
+                        TargetBoatIndex = vessel.BoatIndex,
+                    });
+                    if (verdict.IsDenied)
+                    {
+                        newGeneration = 0u;
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, verdict.Reason);
+                    }
+                }
+
                 byte[] facts = EncodeFacts(bw =>
                 {
                     bw.Write((byte)4);
@@ -379,6 +444,22 @@ namespace SailwindCoop.WorldServer
                 if (totalLong > int.MaxValue || (long)seller.Currencies[currencyIndex] + totalLong > int.MaxValue)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Payout currency overflow.");
                 int totalPayout = (int)totalLong;
+
+                if (PluginHooks != null)
+                {
+                    ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
+                    {
+                        OpKind = WalOpKind.TradeSale,
+                        PlayerId = sellerPlayerId,
+                        ActorNetId = seller.CurrentNetId,
+                        PortId = portId,
+                        TotalCostOrDelta = totalPayout,
+                        CurrencyIndex = currencyIndex,
+                        TargetItemId = itemIds[0],
+                    });
+                    if (verdict.IsDenied)
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, verdict.Reason);
+                }
                 byte[] facts = EncodeFacts(bw =>
                 {
                     bw.Write((byte)5);
@@ -456,6 +537,21 @@ namespace SailwindCoop.WorldServer
                 if (crew.ActiveContracts.Count >= 5)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Crew contract limit (5) reached.");
 
+                if (PluginHooks != null)
+                {
+                    ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
+                    {
+                        OpKind = WalOpKind.MissionAccept,
+                        PlayerId = playerId,
+                        ActorNetId = player.CurrentNetId,
+                        PortId = originPortId,
+                        TotalCostOrDelta = totalPrice,
+                        CurrencyIndex = currencyIndex,
+                    });
+                    if (verdict.IsDenied)
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, verdict.Reason);
+                }
+
                 contractId = Guid.NewGuid();
                 Guid cid = contractId;
                 uint[] ids = PeekNextItemIds(goodCount);
@@ -525,6 +621,21 @@ namespace SailwindCoop.WorldServer
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Cargo item missing or already delivered.");
 
                 bool finishesContract = contract.DeliveredCount + 1 >= contract.GoodCount;
+                if (PluginHooks != null)
+                {
+                    ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
+                    {
+                        OpKind = WalOpKind.MissionDeliver,
+                        PlayerId = playerId,
+                        ActorNetId = GetPlayerNetIdLocked(playerId),
+                        PortId = portId,
+                        TotalCostOrDelta = finishesContract ? contract.TotalPrice : 0,
+                        CurrencyIndex = contract.CurrencyIndex,
+                        TargetItemId = cargoItemId,
+                    });
+                    if (verdict.IsDenied)
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, verdict.Reason);
+                }
                 byte[] facts = EncodeFacts(bw =>
                 {
                     bw.Write((byte)7);
@@ -574,6 +685,22 @@ namespace SailwindCoop.WorldServer
                         !_db.Items.TryGetValue(consumed[i], out ItemRecord item) ||
                         item.Placement == ItemPlacementKind.Tombstone)
                         return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Input item unavailable.");
+                }
+
+                if (PluginHooks != null)
+                {
+                    uint primaryItemId = consumed.Length > 0 ? consumed[0] : 0u;
+                    ModHookVerdict verdict = PluginHooks.EvaluateBeforeItemOp(new ItemOpHookContext
+                    {
+                        OpKind = WalOpKind.CompoundItemOp,
+                        PlayerId = playerId,
+                        ActorNetId = GetPlayerNetIdLocked(playerId),
+                        ItemId = primaryItemId,
+                        PrefabIndex = prefabs.Length > 0 ? prefabs[0] : 0,
+                        VesselId = ResolveItemVesselIdLocked(primaryItemId),
+                    });
+                    if (verdict.IsDenied)
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, verdict.Reason);
                 }
 
                 uint[] newIds = new uint[prefabs.Length];
@@ -632,6 +759,20 @@ namespace SailwindCoop.WorldServer
                 if (nextBalance < 0 || nextBalance > int.MaxValue)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient or overflowing balance for stake.");
 
+                if (PluginHooks != null)
+                {
+                    ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
+                    {
+                        OpKind = WalOpKind.DiceSettle,
+                        PlayerId = playerId,
+                        ActorNetId = p.CurrentNetId,
+                        TotalCostOrDelta = deltaAmount,
+                        CurrencyIndex = currencyIndex,
+                    });
+                    if (verdict.IsDenied)
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, verdict.Reason);
+                }
+
                 byte[] facts = EncodeFacts(bw =>
                 {
                     bw.Write((byte)9);
@@ -651,6 +792,37 @@ namespace SailwindCoop.WorldServer
                     payload,
                     opId => ApplyBalanceDelta(playerId, currencyIndex, deltaAmount, opId));
             }
+        }
+
+        private uint GetPlayerNetIdLocked(Guid playerId)
+        {
+            if (playerId == Guid.Empty) return 0u;
+            return _db.Players.TryGetValue(playerId, out PlayerRecord pr) ? pr.CurrentNetId : 0u;
+        }
+
+        private Guid ResolveItemVesselIdLocked(uint itemId)
+        {
+            if (itemId == 0u) return Guid.Empty;
+            uint curId = itemId;
+            HashSet<uint> visited = null;
+            for (int depth = 0; depth < 16 && curId != 0u; depth++)
+            {
+                if (!_db.Items.TryGetValue(curId, out ItemRecord cur) || cur.Placement == ItemPlacementKind.Tombstone)
+                    return Guid.Empty;
+                if (cur.VesselId != Guid.Empty)
+                    return cur.VesselId;
+                if ((cur.Placement == ItemPlacementKind.PlayerHand || cur.Placement == ItemPlacementKind.PlayerBelt) &&
+                    cur.HolderPlayerId != Guid.Empty &&
+                    _db.Players.TryGetValue(cur.HolderPlayerId, out PlayerRecord pr) &&
+                    pr.SupportKind == SupportAnchorKind.Vessel)
+                    return pr.SupportVesselId;
+                if (cur.ParentItemId == 0u)
+                    return Guid.Empty;
+                if (visited == null) visited = new HashSet<uint> { curId };
+                if (!visited.Add(cur.ParentItemId)) return Guid.Empty;
+                curId = cur.ParentItemId;
+            }
+            return Guid.Empty;
         }
 
         public PlayerRecord EnsurePlayerCreated(Guid playerId, string name, string avatar, long nowUtcMs, bool sharedTreasuryDefault = false)
@@ -848,6 +1020,23 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException(context + " count out of bounds: " + count);
             return count;
         }
+
+        internal bool TryGetExternalCachedReceipt(Guid playerId, Guid requestGuid, long nowUtcMs, out OperationReceiptMsg cached)
+            => TryGetCachedReceipt(playerId, requestGuid, nowUtcMs, out cached);
+
+        internal OperationReceiptMsg CommitExternalWalTransaction(
+            WalOpKind kind,
+            Guid playerId,
+            Guid requestGuid,
+            long nowUtcMs,
+            byte[] facts,
+            byte[] resultPayload,
+            Action<ulong> applyAction)
+        {
+            return CommitAndReceipt(kind, playerId, requestGuid, nowUtcMs, facts, resultPayload, applyAction);
+        }
+
+        internal void AdvanceExternalOp(ulong opId) => AdvanceOp(opId);
 
         private OperationReceiptMsg CommitAndReceipt(
             WalOpKind kind,

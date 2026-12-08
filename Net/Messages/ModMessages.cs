@@ -365,6 +365,7 @@ namespace SailwindCoop.Net
         /// <summary>The host's values of settings that change the shared simulation (protocol 101).</summary>
         public ModSetting[] Settings = new ModSetting[0];
         public ModFeatures Features;
+        public ModRegistrationRecord[] HostModApis = Array.Empty<ModRegistrationRecord>();
 
         public MsgType Type => MsgType.ModManifest;
 
@@ -409,6 +410,12 @@ namespace SailwindCoop.Net
                 w.Put(Clip(setting.Value));
             }
             w.Put((ulong)Features);
+            ModRegistrationRecord[] modApis = HostModApis ?? Array.Empty<ModRegistrationRecord>();
+            if (modApis.Length > HelloExtMsg.MaxClientModApis)
+                throw new InvalidDataException("Host mod API count exceeds limit");
+            w.Put((ushort)modApis.Length);
+            for (int i = 0; i < modApis.Length; i++)
+                (modApis[i] ?? new ModRegistrationRecord()).Write(w);
         }
 
         public void Deserialize(NetDataReader r)
@@ -460,6 +467,10 @@ namespace SailwindCoop.Net
                     Value = r.GetString(ModLimits.MaxTextChars),
                 };
             Features = (ModFeatures)r.GetULong();
+            int modApiCount = BubbleWire.ReadCheckedCount(r, HelloExtMsg.MaxClientModApis, 25);
+            HostModApis = modApiCount == 0 ? Array.Empty<ModRegistrationRecord>() : new ModRegistrationRecord[modApiCount];
+            for (int i = 0; i < modApiCount; i++)
+                HostModApis[i] = ModRegistrationRecord.Read(r);
         }
 
         private static string Clip(string text)
@@ -485,11 +496,35 @@ namespace SailwindCoop.Net
         public byte Missing;
         public byte Different;
         public ModFeatures Features;
+        public ModRegistrationRecord[] ClientModApis = Array.Empty<ModRegistrationRecord>();
 
         public MsgType Type => MsgType.ModSyncResult;
 
-        public void Serialize(NetDataWriter w) { w.Put((byte)Decision); w.Put(Missing); w.Put(Different); w.Put((ulong)Features); }
-        public void Deserialize(NetDataReader r) { Decision = (ModSyncDecision)r.GetByte(); Missing = r.GetByte(); Different = r.GetByte(); Features = (ModFeatures)r.GetULong(); }
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put((byte)Decision);
+            w.Put(Missing);
+            w.Put(Different);
+            w.Put((ulong)Features);
+            ModRegistrationRecord[] modApis = ClientModApis ?? Array.Empty<ModRegistrationRecord>();
+            if (modApis.Length > HelloExtMsg.MaxClientModApis)
+                throw new InvalidDataException("Client mod API count exceeds limit");
+            w.Put((ushort)modApis.Length);
+            for (int i = 0; i < modApis.Length; i++)
+                (modApis[i] ?? new ModRegistrationRecord()).Write(w);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            Decision = (ModSyncDecision)r.GetByte();
+            Missing = r.GetByte();
+            Different = r.GetByte();
+            Features = (ModFeatures)r.GetULong();
+            int modApiCount = BubbleWire.ReadCheckedCount(r, HelloExtMsg.MaxClientModApis, 25);
+            ClientModApis = modApiCount == 0 ? Array.Empty<ModRegistrationRecord>() : new ModRegistrationRecord[modApiCount];
+            for (int i = 0; i < modApiCount; i++)
+                ClientModApis[i] = ModRegistrationRecord.Read(r);
+        }
     }
 
 #if !THUNDERSTORE

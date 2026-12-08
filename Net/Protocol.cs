@@ -54,7 +54,8 @@ namespace SailwindCoop.Net
         // 131: BetterPortsDock bidirectional shipyard occupancy, extended VittlesAction cases, soaking-slot CookSlot encoding, and MaxSettings 192.
         // 132: merged main (VoiceData 160, SessionRoster VoiceKey) and dev/mod-compatibility (161-166, Vittles/BetterStoves/Clothesline/BetterPorts).
         // 133: 64-bit ModFeatures, Sailwind Radio state/requests/stereo Opus audio (167-169), Custom Paintings (170-172), and WorldServer/Bubble Protocol 200..255.
-        public const int Version = 133;
+        // 134: Modder Network API (223..228) and registered ModApi handshake capabilities.
+        public const int Version = 134;
         /// <summary>Connection key prefix sent by standard P2P CoopNet clients (<c>SailwindCoop:&lt;Protocol.Version&gt;</c>).</summary>
         public const string P2PConnectionKeyPrefix = "SailwindCoop:";
         /// <summary>Reject detail returned by a Dedicated / Bubble WorldServer when a client connects with a P2P key, triggering instant client redirect.</summary>
@@ -370,6 +371,12 @@ namespace SailwindCoop.Net
                 case MsgType.MarketSnapshot: return new MarketSnapshotMsg();
                 case MsgType.OperationReceipt: return new OperationReceiptMsg();
                 case MsgType.RelayStampedEnvelope: return new RelayStampedEnvelopeMsg();
+                case MsgType.ModPacketReliable: return new ModPacketReliableMsg();
+                case MsgType.ModPacketUnreliable: return new ModPacketUnreliableMsg();
+                case MsgType.ModStateWrite: return new ModStateWriteMsg();
+                case MsgType.ModStateDelta: return new ModStateDeltaMsg();
+                case MsgType.ModStateBaseline: return new ModStateBaselineMsg();
+                case MsgType.ModStreamChunk: return new ModStreamChunkMsg();
                 case MsgType.BubbleControlEnvelope: return new BubbleControlEnvelopeMsg();
                 case MsgType.WorldAdminEnvelope: return new WorldAdminEnvelopeMsg();
                 default: return null;
@@ -454,6 +461,7 @@ namespace SailwindCoop.Net
                 case MsgType.ModFileChunk:
                 case MsgType.ModFileEnd:
 #endif
+                case MsgType.ModStreamChunk:
                     return FileTransferChannel;
 
                 case MsgType.DirtState:
@@ -463,6 +471,8 @@ namespace SailwindCoop.Net
                 case MsgType.JoinBootstrapEnd:
                 case MsgType.FarBoatState:
                 case MsgType.BubbleCheckpoint:
+                case MsgType.ModStateDelta:
+                case MsgType.ModStateBaseline:
                     return BulkStateChannel;
 
                 case MsgType.EconomyState:
@@ -507,8 +517,8 @@ namespace SailwindCoop.Net
         internal static byte ChannelForSend(MsgType type, int payloadLength, int maxSinglePacketSize, DeliveryMethod method,
             out DeliveryMethod actual, out bool upgraded)
         {
-            // Voice and radio audio frames must stay strictly Unreliable on InteractiveChannel and never upgrade or block.
-            if (type == MsgType.VoiceData || type == MsgType.RadioAudio)
+            // Voice, radio audio, and mod unreliable stream frames must stay strictly Unreliable on InteractiveChannel and never upgrade or block.
+            if (type == MsgType.VoiceData || type == MsgType.RadioAudio || type == MsgType.ModPacketUnreliable)
             {
                 upgraded = false;
                 actual = DeliveryMethod.Unreliable;
@@ -526,7 +536,7 @@ namespace SailwindCoop.Net
         private static bool SendWritten(this NetPeer peer, NetDataWriter writer, DeliveryMethod method, MsgType type)
         {
             int maxSingle = peer.GetMaxSinglePacketSize(DeliveryMethod.Unreliable);
-            if ((type == MsgType.VoiceData || type == MsgType.RadioAudio) && writer.Length > maxSingle)
+            if ((type == MsgType.VoiceData || type == MsgType.RadioAudio || type == MsgType.ModPacketUnreliable) && writer.Length > maxSingle)
                 return false;
             byte channel = ChannelForSend(type, writer.Length, maxSingle, method, out DeliveryMethod actual, out bool upgraded);
             peer.Send(writer, channel, actual);

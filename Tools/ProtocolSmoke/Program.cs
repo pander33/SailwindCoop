@@ -69,6 +69,7 @@ namespace ProtocolSmoke
             TestNetRegistry(failures);
             TestSaveSnapshotFastResumeSentinel(failures);
             TestRadioAndPaintingsProtocol(failures);
+            TestModApiProtocol(failures);
             foreach (PlayerSoundKind kind in Enum.GetValues(typeof(PlayerSoundKind)))
                 CheckPopulatedMessage(new PlayerSoundMsg { ActorNetId = 3, Kind = kind, Flags = 1, Param = 42 },
                     failures, ref populated, ref truncated);
@@ -265,8 +266,12 @@ namespace ProtocolSmoke
                         Files = new[] { new ModListFile { Path = "Lone.dll", Size = 1, Hash = SampleHash(3) } } } },
                     Settings = new[] {
                         new ModSetting { Guid = "com.nandbrew.towableboats", Section = "Settings", Key = "Small boats can tow", Value = "true" },
-                        new ModSetting { Guid = "com.nandbrew.shipyardexpansion", Section = "Settings", Key = "Add lug sails", Value = "false" } } },
-                new ModSyncResultMsg { Decision = ModSyncDecision.Proceed, Missing = 3, Different = 1, Features = ModFeatures.ShipyardExpansion | ModFeatures.CustomPaintings },
+                        new ModSetting { Guid = "com.nandbrew.shipyardexpansion", Section = "Settings", Key = "Add lug sails", Value = "false" } },
+                    HostModApis = new[] {
+                        new ModRegistrationRecord { ModGuid = "com.example.modapi", DisplayName = "Example Mod API", ModVersion = "1.0.0", ModId = ModIdHasher.ComputeModId("com.example.modapi"), SchemaVersion = 2, Requirement = ModRequirementPolicy.SessionSymmetric, ConfigFingerprint = 0xAABBCCDDu, PrefabFingerprint = 0x11223344u, Flags = 3u } } },
+                new ModSyncResultMsg { Decision = ModSyncDecision.Proceed, Missing = 3, Different = 1, Features = ModFeatures.ShipyardExpansion | ModFeatures.CustomPaintings,
+                    ClientModApis = new[] {
+                        new ModRegistrationRecord { ModGuid = "com.example.modapi", DisplayName = "Example Mod API", ModVersion = "1.0.0", ModId = ModIdHasher.ComputeModId("com.example.modapi"), SchemaVersion = 2, Requirement = ModRequirementPolicy.SessionSymmetric, ConfigFingerprint = 0xAABBCCDDu, PrefabFingerprint = 0x11223344u, Flags = 3u } } },
                 new MissionAcceptMsg { Mission = new MissionEntry { OriginPort = 4, DestinationPort = 17, GoodPrefabIndex = 210, GoodCount = 24,
                     TotalPrice = 1830, InsuranceLevel = 0.5f, Distance = 212.5f, DueDay = 41, ModModifiers = 5, ModFlags = 3, ModOffered = 30 } },
                 new MissionJournalMsg { Missions = new[] {
@@ -399,6 +404,10 @@ namespace ProtocolSmoke
                     CachedTemplateSha256 = "0123456789abcdef0123456789abcdef",
                     Capabilities = new[] { new ModCapabilityEntry { Guid = "com.example.mod", Version = "1.0.0", FeatureFlags = 7UL | (ulong)ModFeatures.CustomPaintings } },
                     GameBuild = "1.0-beta",
+                    ClientModApis = new[]
+                    {
+                        new ModRegistrationRecord { ModGuid = "com.example.alpha", DisplayName = "Alpha Mod", ModVersion = "2.1.0", ModId = ModIdHasher.ComputeModId("com.example.alpha"), SchemaVersion = 3, Requirement = ModRequirementPolicy.WorldCritical, ConfigFingerprint = 0x12345678u, PrefabFingerprint = 0x87654321u, Flags = 1u },
+                    },
                 },
                 new HelloExtAckMsg
                 {
@@ -408,6 +417,10 @@ namespace ProtocolSmoke
                     TemplateSha256 = "fedcba9876543210", TemplateRawBytes = 654321,
                     ServerFlags = (uint)HelloExtServerFlags.AllowSteamFriendJoin,
                     EffectiveModFeatures = (ulong)(ModFeatures.SailwindRadio | ModFeatures.CustomPaintings),
+                    EffectiveModApis = new[]
+                    {
+                        new NegotiatedModApiEntry { ModId = ModIdHasher.ComputeModId("com.example.alpha"), SchemaVersion = 3, Requirement = ModRequirementPolicy.WorldCritical, NegotiatedFlags = 1u },
+                    },
                 },
                 new TemplateRequestMsg { TemplateSha256 = "deadbeef", ResumeChunkIndex = 3 },
                 new TemplateChunkMsg { ChunkIndex = 3, Data = new byte[] { 9, 8, 7, 6, 5 } },
@@ -501,6 +514,125 @@ namespace ProtocolSmoke
                 new RelayStampedEnvelopeMsg { BubbleId = 11, BubbleEpoch = 5, TrueSenderNetId = 4, InnerMsgType = MsgType.SteerRequest, InnerPayload = new byte[] { 7, 8, 9, 10 } },
                 new BubbleControlEnvelopeMsg { SubType = 42, Payload = new byte[] { 11, 12, 13 } },
                 new WorldAdminEnvelopeMsg { SubType = (ushort)WorldAdminSubType.StatusQuery, Payload = new byte[] { 1, 0, 2 } },
+                new ModPacketReliableMsg
+                {
+                    RoutingTarget = ModRoutingTarget.ToBoatSimulators,
+                    Flags = ModPacketReliableMsg.FlagIncludeSelf | ModPacketReliableMsg.FlagRequireSchemaMatch,
+                    ModId = ModIdHasher.ComputeModId("com.example.alpha"),
+                    MessageId = 77,
+                    PeerNetId = 4,
+                    ScopeRef = 22,
+                    BubbleEpoch = 9,
+                    Payload = new byte[] { 10, 20, 30, 40, 50 },
+                },
+                new ModPacketUnreliableMsg
+                {
+                    RoutingTarget = ModRoutingTarget.ToNearbyPeers,
+                    Flags = ModPacketUnreliableMsg.FlagHasProximityRange | ModPacketUnreliableMsg.FlagRequireSchemaMatch,
+                    ModId = ModIdHasher.ComputeModId("com.example.alpha"),
+                    MessageId = 12,
+                    PeerNetId = 4,
+                    ServerTick = 123456u,
+                    BoatOrRangeRef = 15,
+                    ProximityMeters = 350,
+                    Payload = new byte[] { 1, 2, 3, 4 },
+                },
+                new ModStateWriteMsg
+                {
+                    ClientRequestGuid = Guid.NewGuid(),
+                    WriteMode = ModStateWriteMode.DurableWalTransaction,
+                    ModId = ModIdHasher.ComputeModId("com.example.alpha"),
+                    BubbleEpoch = 5,
+                    Ops = new[]
+                    {
+                        new ModStateWriteOp
+                        {
+                            Scope = ModStateScope.Vessel,
+                            OpFlags = ModStateOpFlags.Persistent | ModStateOpFlags.CheckExpectedRevision,
+                            Visibility = ModVisibility.Public,
+                            WritePolicy = ModWritePolicy.TransactionalCasOnly,
+                            KeyId = 1,
+                            EntityGuid = Guid.NewGuid(),
+                            EntityUInt = 15,
+                            EntitySceneKey = "",
+                            ExpectedRevision = 7,
+                            Value = new byte[] { 9, 8, 7 },
+                        },
+                        new ModStateWriteOp
+                        {
+                            Scope = ModStateScope.Scene,
+                            OpFlags = ModStateOpFlags.Persistent | ModStateOpFlags.Delete,
+                            Visibility = ModVisibility.BubbleOnly,
+                            WritePolicy = ModWritePolicy.AnyAuthenticatedPeer,
+                            KeyId = 2,
+                            EntityGuid = Guid.Empty,
+                            EntityUInt = 0,
+                            EntitySceneKey = "port:3:dock_a",
+                            ExpectedRevision = 0,
+                            Value = Array.Empty<byte>(),
+                        },
+                    },
+                },
+                new ModStateDeltaMsg
+                {
+                    ModId = ModIdHasher.ComputeModId("com.example.alpha"),
+                    SourceNetId = 3,
+                    Entries = new[]
+                    {
+                        new ModStateDeltaEntry
+                        {
+                            ModId = ModIdHasher.ComputeModId("com.example.alpha"),
+                            Scope = ModStateScope.Item,
+                            DeltaFlags = ModStateDeltaFlags.Persistent | ModStateDeltaFlags.FromServerPlugin,
+                            Visibility = ModVisibility.Public,
+                            WritePolicy = ModWritePolicy.BubbleLeaderOnly,
+                            KeyId = 10,
+                            EntityGuid = Guid.Empty,
+                            EntityUInt = 5001,
+                            EntitySceneKey = "",
+                            Revision = 12,
+                            Value = new byte[] { 4, 5, 6, 7 },
+                        },
+                    },
+                },
+                new ModStateBaselineMsg
+                {
+                    Reason = ModBaselineReason.VesselHandover,
+                    BaselineId = 44,
+                    BatchIndex = 0,
+                    BatchCount = 1,
+                    ElapsedGameHours = 12.5,
+                    ElapsedRealSeconds = 950.25,
+                    Entries = new[]
+                    {
+                        new ModStateDeltaEntry
+                        {
+                            ModId = ModIdHasher.ComputeModId("com.example.alpha"),
+                            Scope = ModStateScope.Player,
+                            DeltaFlags = ModStateDeltaFlags.Persistent,
+                            Visibility = ModVisibility.OwnerOnly,
+                            WritePolicy = ModWritePolicy.EntityOwnerOnly,
+                            KeyId = 3,
+                            EntityGuid = Guid.NewGuid(),
+                            EntityUInt = 0,
+                            EntitySceneKey = "",
+                            Revision = 8,
+                            Value = new byte[] { 11, 22, 33 },
+                        },
+                    },
+                },
+                new ModStreamChunkMsg
+                {
+                    ModId = ModIdHasher.ComputeModId("com.example.artwork"),
+                    StreamId = 9001,
+                    PeerNetId = 3,
+                    Stage = ModStreamStage.Begin,
+                    MediaKind = ModMediaKind.Png,
+                    TotalBytes = 128,
+                    ChunkIndex = 0,
+                    HeaderSha256 = SampleHash(9),
+                    Data = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4 },
+                },
             })
                 CheckPopulatedMessage(msg, failures, ref populated, ref truncated);
 
@@ -1277,8 +1409,8 @@ namespace ProtocolSmoke
         private static void TestSaveSnapshotFastResumeSentinel(List<string> failures)
         {
             ushort protocolVersion = Convert.ToUInt16(typeof(Protocol).GetField("Version").GetRawConstantValue());
-            if (protocolVersion != 133)
-                failures.Add("Protocol.Version changed from 133 to " + protocolVersion);
+            if (protocolVersion != 134)
+                failures.Add("Protocol.Version changed from 134 to " + protocolVersion);
 
             var fastResume = new SaveSnapshotBeginMsg
             {
@@ -1465,6 +1597,84 @@ namespace ProtocolSmoke
                 failures.Add("PaintingImageChunkMsg: accepted chunk len > ChunkSize");
         }
 
+        private static void TestModApiProtocol(List<string> failures)
+        {
+            if (MessageDirection.Of(MsgType.ModStateWrite) != MsgFlow.ToHost ||
+                MessageDirection.Of(MsgType.ModStateDelta) != MsgFlow.ToClient ||
+                MessageDirection.Of(MsgType.ModStateBaseline) != MsgFlow.ToClient ||
+                MessageDirection.Of(MsgType.ModPacketReliable) != MsgFlow.Both ||
+                MessageDirection.Of(MsgType.ModPacketUnreliable) != MsgFlow.Both ||
+                MessageDirection.Of(MsgType.ModStreamChunk) != MsgFlow.Both)
+                failures.Add("ModApi message directions mismatched");
+
+            if (PeerExt.ChannelFor(MsgType.ModStreamChunk) != PeerExt.FileTransferChannel ||
+                PeerExt.ChannelFor(MsgType.ModStateBaseline) != PeerExt.BulkStateChannel)
+                failures.Add("ModApi channel mapping mismatched");
+
+            byte unrelCh = PeerExt.ChannelForSend(
+                MsgType.ModPacketUnreliable, 1500, 1000, LiteNetLib.DeliveryMethod.ReliableOrdered,
+                out LiteNetLib.DeliveryMethod unrelActual, out bool unrelUpgraded);
+            if (unrelCh != PeerExt.InteractiveChannel || unrelActual != LiteNetLib.DeliveryMethod.Unreliable || unrelUpgraded)
+                failures.Add("ModPacketUnreliable must stay strictly Unreliable on InteractiveChannel without upgrade");
+
+            if (ModIdHasher.IsValidModGuid("com.sailwind.coop") ||
+                ModIdHasher.IsValidModGuid("com.sailwind.coop.test") ||
+                ModIdHasher.IsValidModGuid(".bad") ||
+                ModIdHasher.IsValidModGuid("ab") ||
+                !ModIdHasher.IsValidModGuid("com.author.My_Mod-1"))
+                failures.Add("ModIdHasher.IsValidModGuid invariants failed");
+
+            if (ModIdHasher.ComputeModId("COM.Author.Mod") != ModIdHasher.ComputeModId(" com.author.mod ") ||
+                ModIdHasher.ComputeModId("com.author.mod") == 0u)
+                failures.Add("ModIdHasher.ComputeModId invariants failed");
+
+            byte[] validHash = SampleHash(4);
+            byte[] png = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1 };
+            byte[] jpg = { 0xFF, 0xD8, 0xFF, 0xE0 };
+            byte[] webp = { 0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50 };
+            byte[] ogg = { 0x4F, 0x67, 0x67, 0x53, 0 };
+            byte[] json = System.Text.Encoding.UTF8.GetBytes(" {\"ok\":true}");
+            if (!ModStreamInspector.ValidateBeginPayload(ModMediaKind.Png, png, 64, validHash, out _) ||
+                !ModStreamInspector.ValidateBeginPayload(ModMediaKind.Jpeg, jpg, 64, validHash, out _) ||
+                !ModStreamInspector.ValidateBeginPayload(ModMediaKind.Webp, webp, 64, validHash, out _) ||
+                !ModStreamInspector.ValidateBeginPayload(ModMediaKind.OggVorbis, ogg, 64, validHash, out _) ||
+                !ModStreamInspector.ValidateBeginPayload(ModMediaKind.Utf8Json, json, 64, validHash, out _))
+                failures.Add("ModStreamInspector rejected valid media payload");
+
+            foreach (var badPair in new[]
+            {
+                Tuple.Create(ModMediaKind.RawNonExec, new byte[] { 0x4D, 0x5A, 0x90, 0x00 }), // MZ PE
+                Tuple.Create(ModMediaKind.RawNonExec, new byte[] { 0x7F, 0x45, 0x4C, 0x46 }), // ELF
+                Tuple.Create(ModMediaKind.RawNonExec, new byte[] { 0x50, 0x4B, 0x03, 0x04 }), // PK ZIP
+                Tuple.Create(ModMediaKind.Png, new byte[] { 0x89, 0x50, 0x4E, 0x00, 0, 0, 0, 0 }), // bad PNG
+                Tuple.Create(ModMediaKind.Utf8Json, new byte[] { (byte)'{', 0x00, (byte)'}' }), // NUL in JSON
+            })
+            {
+                if (ModStreamInspector.ValidateBeginPayload(badPair.Item1, badPair.Item2, 64, validHash, out _))
+                    failures.Add("ModStreamInspector accepted banned payload for " + badPair.Item1);
+            }
+
+            // Stream Begin with MZ disguised as RawNonExec must fail deserialization in Protocol.ReadBody.
+            var badStreamWriter = new NetDataWriter();
+            badStreamWriter.Put(1u); badStreamWriter.Put(2u); badStreamWriter.Put(3u);
+            badStreamWriter.Put((byte)ModStreamStage.Begin);
+            badStreamWriter.Put((byte)ModMediaKind.RawNonExec);
+            badStreamWriter.Put(100u); badStreamWriter.Put((ushort)0);
+            badStreamWriter.Put(32); badStreamWriter.Put(validHash);
+            badStreamWriter.Put(4); badStreamWriter.Put(new byte[] { 0x4D, 0x5A, 0x90, 0x00 });
+            if (Protocol.ReadBody(MsgType.ModStreamChunk, new NetDataReader(badStreamWriter.Data, 0, badStreamWriter.Length)) != null)
+                failures.Add("ModStreamChunkMsg: accepted MZ binary stream header");
+
+            // Oversized ModPacketUnreliable (>900 bytes) must be refused on read.
+            var badUnrel = new NetDataWriter();
+            badUnrel.Put((byte)ModRoutingTarget.ToBubbleMembers); badUnrel.Put((byte)0);
+            badUnrel.Put(1u); badUnrel.Put((ushort)1); badUnrel.Put(2u); badUnrel.Put(3u); badUnrel.Put((ushort)0);
+            badUnrel.Put((ushort)(ModPacketUnreliableMsg.MaxPayloadBytes + 1));
+            badUnrel.Put(new byte[ModPacketUnreliableMsg.MaxPayloadBytes + 1]);
+            if (Protocol.ReadBody(MsgType.ModPacketUnreliable, new NetDataReader(badUnrel.Data, 0, badUnrel.Length)) != null)
+                failures.Add("ModPacketUnreliableMsg: accepted payload > 900 bytes");
+        }
+
         private static bool IsFastResumeSentinel(SaveSnapshotBeginMsg msg)
             => msg != null && msg.TotalBytes == 0 && msg.ChunkCount == 0 && msg.RawBytes == -1;
 
@@ -1522,7 +1732,8 @@ namespace ProtocolSmoke
                   a is SailDamageEntry || a is SeaLifePose || a is TradePurchaseLine || a is RadioDeviceEntry ||
                   a is ModCapabilityEntry || a is ItemManifestDto || a is VesselManifestDto || a is WaveCycleDto ||
                   a is AnchorSnapshotDto || a is MooringLinkDto || a is BoatDamageDto || a is DeckItemPoseDto ||
-                  a is VesselCheckpointDto || a is SettledItemPoseDto || a is MarketGoodsDto || a is CurrencyRatesDto || a is ActiveEventsDto))
+                  a is VesselCheckpointDto || a is SettledItemPoseDto || a is MarketGoodsDto || a is CurrencyRatesDto || a is ActiveEventsDto ||
+                  a is ModRegistrationRecord || a is NegotiatedModApiEntry || a is ModStateWriteOp || a is ModStateDeltaEntry))
                 return a.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance).All(f => Equal(f.GetValue(a), f.GetValue(b)));
             return object.Equals(a, b);
         }

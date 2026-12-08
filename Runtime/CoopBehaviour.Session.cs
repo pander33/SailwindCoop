@@ -431,6 +431,7 @@ namespace SailwindCoop.Runtime
             Charts?.Clear();
             ClearNotice();
             EconomyOverhaulCompat.OnGuestWorldLoaded(Net);
+            SailwindCoop.ModApi.ModApiRuntime.OnP2PClientJoined();
             Plugin.Logger.LogInfo("[Coop] Fast in-place reconnect ready");
         }
 
@@ -504,6 +505,7 @@ namespace SailwindCoop.Runtime
                 _sessionGen++;
                 GameMenuPause.HandOffToSession();
                 Mods.BeginHost();
+                SailwindCoop.ModApi.ModApiRuntime.OnP2PHostStarted();
             }
             NoticeFaultedPatchSets();
         }
@@ -1815,6 +1817,7 @@ namespace SailwindCoop.Runtime
             if (!GameState.playing && !GameState.currentlyLoading)
                 RestoreDedicatedSlotState();
             Net?.Stop();
+            SailwindCoop.ModApi.ModApiRuntime.OnSessionTeardown(reason);
             Teleport?.Clear();
             Dice?.Clear();
             ItemCatch?.Clear();

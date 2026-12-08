@@ -65,6 +65,7 @@ namespace SailwindCoop.Net
                 case MsgType.TradeSale:
                 case MsgType.TradePurchase:
                 case MsgType.RadioRequest:
+                case MsgType.ModStateWrite:
                     return MsgFlow.ToHost;
 
                 case MsgType.HelloAck:
@@ -141,6 +142,8 @@ namespace SailwindCoop.Net
                 case MsgType.MarketSnapshot:
                 case MsgType.OperationReceipt:
                 case MsgType.RelayStampedEnvelope:
+                case MsgType.ModStateDelta:
+                case MsgType.ModStateBaseline:
                     return MsgFlow.ToClient;
 
                 // Relayed by the host to the other clients, or genuinely sent by either side.
@@ -183,6 +186,9 @@ namespace SailwindCoop.Net
                 case MsgType.VesselHandoverCommit:
                 case MsgType.BubbleControlEnvelope:
                 case MsgType.WorldAdminEnvelope:
+                case MsgType.ModPacketReliable:
+                case MsgType.ModPacketUnreliable:
+                case MsgType.ModStreamChunk:
                     return MsgFlow.Both;
 
                 default:

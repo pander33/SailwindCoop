@@ -314,9 +314,12 @@ namespace SailwindCoop.Server
                     try
                     {
                         var serverUptime = Stopwatch.StartNew();
+                        using (var pluginLoader = new ServerPluginLoader())
                         using (var host = new WorldServerHost(worldDir, transport, cfg))
                         {
                             host.LogSink = logger.Info;
+                            if (cfg.EnableServerPlugins)
+                                pluginLoader.LoadFromConfig(host, configDir, logger.Info);
                             int actualPort = transport.BoundPort;
                             try
                             {
@@ -363,7 +366,7 @@ namespace SailwindCoop.Server
                                 WriteStatusSnapshotSafe(statusFilePath, host, "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L);
 
                                 if (!smokeBoot && !Console.IsInputRedirected)
-                                    logger.Info("Commands: help, players, status, save, pause [on|off], kick, ban, unban, op, whitelist, stop (or Ctrl+C)");
+                                    logger.Info("Commands: help, players, status, save, pause [on|off], kick, ban, unban, op, whitelist, modapi, plugins, stop (or Ctrl+C)");
 
                                 if (smokeBoot)
                                 {
@@ -770,7 +773,7 @@ namespace SailwindCoop.Server
             Console.WriteLine("Quick start: Edit WorldName/WorldDirectory/StartRegion/ImportSave in server.config.json and run start-server.bat or ./start-server.sh.");
             Console.WriteLine("Tip: Drop any Sailwind slot*.save next to server.config.json (or into WorldDirectory) on first boot to import an existing save.");
             Console.WriteLine("Interactive console commands: help, players (list), status, save, pause [on|off], kick <netId|name>,");
-            Console.WriteLine("                              ban <netId|id>, unban <id>, bans, op <netId|id>, deop <id>, ops, whitelist, drain, stop");
+            Console.WriteLine("                              ban <netId|id>, unban <id>, bans, op <netId|id>, deop <id>, ops, whitelist, modapi, plugins, drain, stop");
         }
     }
 }

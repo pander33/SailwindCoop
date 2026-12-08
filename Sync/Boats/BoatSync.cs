@@ -1034,6 +1034,27 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        internal Transform TryGetBoatBodyTransform(ushort boatIndex)
+        {
+            Transform hull = GetBoatByIndex(boatIndex);
+            if (hull == null) return null;
+            Rigidbody rb = FindBody(hull);
+            return rb != null ? rb.transform : hull;
+        }
+
+        internal Vector3 GetAuthoritativeVelocity(ushort boatIndex)
+        {
+            if (_clientBoats.TryGetValue(boatIndex, out ClientBoat cb) && cb.Engaged)
+                return cb.Velocity;
+            Transform hull = GetBoatByIndex(boatIndex);
+            if (hull != null)
+            {
+                Rigidbody rb = FindBody(hull);
+                if (rb != null) return rb.velocity;
+            }
+            return Vector3.zero;
+        }
+
         public void Clear()
         {
             foreach (var cb in _clientBoats.Values)

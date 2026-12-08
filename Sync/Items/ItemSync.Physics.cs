@@ -1220,33 +1220,38 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        private static void ComputeProxyPoseForItem(ShipItem item, out Vector3 pos, out Quaternion rot)
+        {
+            if (item.currentActualBoat != null && item.currentWalkCol != null)
+            {
+                Vector3 boatLocalPos = item.currentActualBoat.InverseTransformPoint(item.transform.position);
+                Quaternion boatLocalRot = Quaternion.Inverse(item.currentActualBoat.rotation) * item.transform.rotation;
+                pos = item.currentWalkCol.TransformPoint(boatLocalPos);
+                rot = item.currentWalkCol.rotation * boatLocalRot;
+            }
+            else
+            {
+                pos = item.transform.position;
+                rot = item.transform.rotation;
+            }
+        }
+
         private static void MoveProxyToItem(ShipItem item, bool kinematic, Vector3 vel, ItemRigidbody preloadedProxy = null)
         {
             try
             {
                 var proxy = preloadedProxy != null ? preloadedProxy : (item != null ? item.GetItemRigidbody() : null);
-                var body = proxy != null ? proxy.GetBody() : null;
-                if (proxy == null || body == null) return;
-                bool solid = kinematic && SolidCargo(item);
-                Vector3 pos;
-                Quaternion rot;
-                if (item.currentActualBoat != null && item.currentWalkCol != null)
-                {
-                    Vector3 boatLocalPos = item.currentActualBoat.InverseTransformPoint(item.transform.position);
-                    Quaternion boatLocalRot = Quaternion.Inverse(item.currentActualBoat.rotation) * item.transform.rotation;
-                    pos = item.currentWalkCol.TransformPoint(boatLocalPos);
-                    rot = item.currentWalkCol.rotation * boatLocalRot;
-                }
-                else
-                {
-                    pos = item.transform.position;
-                    rot = item.transform.rotation;
-                }
-                // A kinematic puppet proxy is moved only when its item moved: items at rest on deck
-                // then cost the physics/transform scene nothing each frame.
+                if (proxy == null) return;
+                ComputeProxyPoseForItem(item, out Vector3 pos, out Quaternion rot);
                 var pt = proxy.transform;
                 if (!kinematic || (pt.position - pos).sqrMagnitude > 1e-8f || Quaternion.Angle(pt.rotation, rot) > 0.01f)
                     pt.SetPositionAndRotation(pos, rot);
+
+                var body = proxy.GetBody();
+                if (body == null) return;
+                bool solid = kinematic && SolidCargo(item);
+                // A kinematic puppet proxy is moved only when its item moved: items at rest on deck
+                // then cost the physics/transform scene nothing each frame.
                 bool sleepingCargo = !kinematic && HoldsSleepingCargo(item);
                 bool wasKinematic = body.isKinematic;
                 if (sleepingCargo) FreezeCargoBody(body, deferRelease: true);
@@ -1424,6 +1429,97 @@ namespace SailwindCoop.Sync
             {
                 Plugin.Logger.LogWarning("[ItemSync] Failed to unparent item from boat: " + e.Message);
             }
+        }
+
+        internal bool TryGetTrackedItemId(Component comp, out uint itemId)
+        {
+            itemId = 0u;
+            if (comp == null) return false;
+            ShipItem shipItem = comp as ShipItem;
+            if (shipItem == null) shipItem = comp.GetComponent<ShipItem>();
+            if (shipItem == null) shipItem = comp.GetComponentInParent<ShipItem>();
+            if (shipItem != null)
+            {
+                int sid = InstanceIdOf(shipItem);
+                if (sid > 0) { itemId = (uint)sid; return true; }
+            }
+            SaveablePrefab sav = comp as SaveablePrefab;
+            if (sav == null) sav = comp.GetComponent<SaveablePrefab>();
+            if (sav == null) sav = comp.GetComponentInParent<SaveablePrefab>();
+            if (sav != null && sav.instanceId > 0)
+            {
+                itemId = (uint)sav.instanceId;
+                return true;
+            }
+            return false;
+        }
+
+        internal ushort GetTrackedItemSupportBoat(uint itemId)
+        {
+            if (itemId == 0u || itemId > int.MaxValue) return BoatLocator.NoBoat;
+            ShipItem item = FindByInstanceId((int)itemId);
+            if (item == null) return BoatLocator.NoBoat;
+            if (item.held != null) return BoatLocator.NoBoat;
+            Transform boat = item.currentActualBoat;
+            if (boat == null) return BoatLocator.NoBoat;
+            ushort idx = BoatLocator.IndexOf(boat);
+            return idx != 0 ? idx : BoatLocator.NoBoat;
+        }
+
+        internal bool CanLocalControlItem(uint itemId)
+        {
+            Runtime.CoopBehaviour coop = Runtime.CoopBehaviour.Instance;
+            IAuthorityContext auth = coop != null ? coop.Authority : null;
+            if (auth == null || !auth.HasBubbleAssignment)
+                return _net == null || _net.Role == Role.None || _net.Role == Role.Host;
+
+            ushort boatIdx = GetTrackedItemSupportBoat(itemId);
+            if (boatIdx != BoatLocator.NoBoat)
+                return auth.SimulatesBoat(boatIdx);
+
+            if (itemId > 0u && itemId <= int.MaxValue && _byInstanceId.TryGetValue((int)itemId, out ItemEntry entry))
+            {
+                uint myNet = SessionGateway.LocalNetId(_net);
+                if (entry.HolderNetId != 0u && entry.HolderNetId == myNet)
+                    return true;
+            }
+            return auth.IsBubbleLeader;
+        }
+
+        internal bool TrySetModItemPoseSafe(uint itemId, Vector3 worldPos, Quaternion worldRot, bool kinematic)
+        {
+            if (itemId == 0u || itemId > int.MaxValue) return false;
+            ShipItem item = FindByInstanceId((int)itemId);
+            if (item == null) return false;
+            item.transform.SetPositionAndRotation(worldPos, worldRot);
+
+            bool isRemotePuppet = !CanLocalControlItem(itemId);
+            if (isRemotePuppet)
+            {
+                MoveProxyToItem(item, true, Vector3.zero);
+            }
+            else
+            {
+                ItemRigidbody proxy = item.GetItemRigidbody();
+                if (proxy != null)
+                {
+                    ComputeProxyPoseForItem(item, out Vector3 proxyPos, out Quaternion proxyRot);
+                    proxy.transform.SetPositionAndRotation(proxyPos, proxyRot);
+                    Rigidbody body = proxy.GetBody();
+                    if (body != null)
+                    {
+                        if (body.isKinematic != kinematic)
+                            SetKinematic(body, kinematic);
+                        if (kinematic)
+                        {
+                            body.velocity = Vector3.zero;
+                            body.angularVelocity = Vector3.zero;
+                        }
+                    }
+                }
+            }
+            Physics.SyncTransforms();
+            return true;
         }
 
         /// <summary>The island house (game 0.39) a free item belongs to through vanilla's own trigger
