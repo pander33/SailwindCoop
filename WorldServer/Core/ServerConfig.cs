@@ -30,6 +30,10 @@ namespace SailwindCoop.WorldServer
 
         public static Dictionary<string, object> ParseObject(string json)
         {
+            if (json == null)
+                throw new InvalidDataException("Empty JSON content.");
+            if (json.Length > 0 && json[0] == '\uFEFF')
+                json = json.Substring(1);
             if (string.IsNullOrWhiteSpace(json))
                 throw new InvalidDataException("Empty JSON content.");
             int pos = 0;
@@ -102,7 +106,33 @@ namespace SailwindCoop.WorldServer
 
         private static void SkipWhitespace(string s, ref int pos)
         {
-            while (pos < s.Length && char.IsWhiteSpace(s[pos])) pos++;
+            while (pos < s.Length)
+            {
+                if (char.IsWhiteSpace(s[pos]))
+                {
+                    pos++;
+                    continue;
+                }
+                if (s[pos] == '/' && pos + 1 < s.Length)
+                {
+                    if (s[pos + 1] == '/')
+                    {
+                        pos += 2;
+                        while (pos < s.Length && s[pos] != '\n' && s[pos] != '\r') pos++;
+                        continue;
+                    }
+                    if (s[pos + 1] == '*')
+                    {
+                        pos += 2;
+                        while (pos + 1 < s.Length && !(s[pos] == '*' && s[pos + 1] == '/')) pos++;
+                        if (pos + 1 >= s.Length)
+                            throw new InvalidDataException("Unterminated block comment in JSON.");
+                        pos += 2;
+                        continue;
+                    }
+                }
+                break;
+            }
         }
 
         private static Dictionary<string, object> ParseObjectInternal(string s, ref int pos)
@@ -123,7 +153,13 @@ namespace SailwindCoop.WorldServer
                 dict[key] = value;
 
                 SkipWhitespace(s, ref pos);
-                if (pos < s.Length && s[pos] == ',') { pos++; continue; }
+                if (pos < s.Length && s[pos] == ',')
+                {
+                    pos++;
+                    SkipWhitespace(s, ref pos);
+                    if (pos < s.Length && s[pos] == '}') { pos++; return dict; }
+                    continue;
+                }
                 ExpectChar(s, ref pos, '}');
                 return dict;
             }
@@ -155,7 +191,13 @@ namespace SailwindCoop.WorldServer
                 SkipWhitespace(s, ref pos);
                 items.Add(ParseString(s, ref pos));
                 SkipWhitespace(s, ref pos);
-                if (pos < s.Length && s[pos] == ',') { pos++; continue; }
+                if (pos < s.Length && s[pos] == ',')
+                {
+                    pos++;
+                    SkipWhitespace(s, ref pos);
+                    if (pos < s.Length && s[pos] == ']') { pos++; return items; }
+                    continue;
+                }
                 ExpectChar(s, ref pos, ']');
                 return items;
             }
@@ -236,6 +278,12 @@ namespace SailwindCoop.WorldServer
     {
         public string WorldId = Guid.NewGuid().ToString("N");
         public string WorldName = "Sailwind Dedicated World";
+        /// <summary>Directory where world checkpoints and WAL live (relative to config directory or absolute).</summary>
+        public string WorldDirectory = "world";
+        /// <summary>Starting region when creating a brand-new world: 0 = Al'Ankh, 1 = Emerald, 2 = Aestrin.</summary>
+        public int StartRegion;
+        /// <summary>Optional path to a vanilla slot*.save file imported on first world creation.</summary>
+        public string ImportSave = "";
         public string BindAddress = "0.0.0.0";
         public int Port = 7777;
         public string PublicEndpoint = "";
@@ -263,12 +311,75 @@ namespace SailwindCoop.WorldServer
         public List<string> BlacklistIds = new List<string>();
         public List<string> RequiredModGuids = new List<string>();
         public bool PinFirstClientMods;
-        /// <summary>Starting region when creating a brand-new world: 0 = Al'Ankh, 1 = Emerald, 2 = Aestrin.</summary>
-        public int StartRegion;
         /// <summary>When true, brand-new worlds seed real Sailwind starter boat sceneIndices and dock poses.</summary>
         public bool UseRealStarterWorld;
-        /// <summary>Transient CLI path to import an existing vanilla slot*.save on first boot (not persisted to JSON).</summary>
+        /// <summary>Transient resolved path to import an existing vanilla slot*.save on first boot (not persisted to JSON).</summary>
         public string ImportSavePath = "";
+        /// <summary>Transient path of the active server.config.json file loaded for this session (not persisted to JSON).</summary>
+        public string ConfigFilePath = "";
+        /// <summary>Transient secondary directory scanned for dropped *.save files on first boot (not persisted to JSON).</summary>
+        public string SecondarySaveSearchDir = "";
+
+        public static bool TryParseRegion(string raw, out int region)
+        {
+            region = 0;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            string s = raw.Trim();
+            if (string.Equals(s, "0", StringComparison.Ordinal) ||
+                s.StartsWith("al", StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("gold", StringComparison.OrdinalIgnoreCase))
+            {
+                region = 0;
+                return true;
+            }
+            if (string.Equals(s, "1", StringComparison.Ordinal) ||
+                s.StartsWith("em", StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("dragon", StringComparison.OrdinalIgnoreCase))
+            {
+                region = 1;
+                return true;
+            }
+            if (string.Equals(s, "2", StringComparison.Ordinal) ||
+                s.StartsWith("ae", StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("me", StringComparison.OrdinalIgnoreCase) ||
+                s.StartsWith("fort", StringComparison.OrdinalIgnoreCase))
+            {
+                region = 2;
+                return true;
+            }
+            return false;
+        }
+
+        public static string FormatRegionName(int region)
+        {
+            switch (region)
+            {
+                case 1: return "emerald";
+                case 2: return "aestrin";
+                default: return "alankh";
+            }
+        }
+
+        public static bool IsPlaceholderOrEmptyWorldId(string worldId)
+        {
+            return string.IsNullOrWhiteSpace(worldId) ||
+                   string.Equals(worldId.Trim(), "replace-with-unique-world-id", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public string ResolveSavePath(string fallbackWorldDir)
+        {
+            return !string.IsNullOrWhiteSpace(ConfigFilePath)
+                ? ConfigFilePath
+                : Path.Combine(fallbackWorldDir, "server.config.json");
+        }
+
+        public string ResolveWorldDirectory(string baseDir)
+        {
+            string raw = string.IsNullOrWhiteSpace(WorldDirectory) ? "world" : WorldDirectory.Trim();
+            return Path.IsPathRooted(raw)
+                ? Path.GetFullPath(raw)
+                : Path.GetFullPath(Path.Combine(baseDir, raw));
+        }
 
         public string ToJson()
         {
@@ -276,19 +387,29 @@ namespace SailwindCoop.WorldServer
             {
                 { "WorldId", WorldId ?? "" },
                 { "WorldName", WorldName ?? "" },
+                { "WorldDirectory", string.IsNullOrWhiteSpace(WorldDirectory) ? "world" : WorldDirectory.Trim() },
+                { "StartRegion", FormatRegionName(StartRegion) },
+                { "ImportSave", ImportSave ?? "" },
                 { "BindAddress", BindAddress ?? "0.0.0.0" },
                 { "Port", Port },
                 { "PublicEndpoint", PublicEndpoint ?? "" },
                 { "MaxClients", MaxClients },
+                { "Passcode", Passcode ?? "" },
+                { "SharedCrewWalletDefault", SharedCrewWalletDefault },
+                { "PauseWhenEmpty", PauseWhenEmpty },
+                { "AllowSteamFriendJoin", AllowSteamFriendJoin },
+                { "AllowAllOnlineSleepFastForward", AllowAllOnlineSleepFastForward },
+                { "AdminToken", AdminToken ?? "" },
+                { "AdminIds", AdminIds ?? new List<string>() },
+                { "WhitelistIds", WhitelistIds ?? new List<string>() },
+                { "BlacklistIds", BlacklistIds ?? new List<string>() },
+                { "RequiredModGuids", RequiredModGuids ?? new List<string>() },
+                { "PinFirstClientMods", PinFirstClientMods },
                 { "CheckpointIntervalSeconds", CheckpointIntervalSeconds },
                 { "BubbleCheckpointIntervalMs", BubbleCheckpointIntervalMs },
                 { "HandoverTimeoutMs", HandoverTimeoutMs },
                 { "CatchUpMaxPendingDeltas", CatchUpMaxPendingDeltas },
                 { "CatchUpMaxLoadSeconds", CatchUpMaxLoadSeconds },
-                { "AllowSteamFriendJoin", AllowSteamFriendJoin },
-                { "AllowAllOnlineSleepFastForward", AllowAllOnlineSleepFastForward },
-                { "SharedCrewWalletDefault", SharedCrewWalletDefault },
-                { "PauseWhenEmpty", PauseWhenEmpty },
                 { "TicksPerSecond", TicksPerSecond },
                 { "TemplateChunkBytes", TemplateChunkBytes },
                 { "TemplateChunksPerTickPerClient", TemplateChunksPerTickPerClient },
@@ -296,14 +417,6 @@ namespace SailwindCoop.WorldServer
                 { "WalSegmentRotateBytes", WalSegmentRotateBytes },
                 { "ReceiptRetentionCount", ReceiptRetentionCount },
                 { "ReceiptRetentionHours", ReceiptRetentionHours },
-                { "Passcode", Passcode ?? "" },
-                { "AdminToken", AdminToken ?? "" },
-                { "AdminIds", AdminIds ?? new List<string>() },
-                { "WhitelistIds", WhitelistIds ?? new List<string>() },
-                { "BlacklistIds", BlacklistIds ?? new List<string>() },
-                { "RequiredModGuids", RequiredModGuids ?? new List<string>() },
-                { "PinFirstClientMods", PinFirstClientMods },
-                { "StartRegion", StartRegion },
             };
             return SimpleJson.SerializeObject(dict);
         }
@@ -314,6 +427,16 @@ namespace SailwindCoop.WorldServer
             var cfg = new ServerConfig();
             cfg.WorldId = SimpleJson.GetString(map, "WorldId", cfg.WorldId);
             cfg.WorldName = SimpleJson.GetString(map, "WorldName", cfg.WorldName);
+            string worldDir = SimpleJson.GetString(map, "WorldDirectory", cfg.WorldDirectory);
+            cfg.WorldDirectory = string.IsNullOrWhiteSpace(worldDir) ? "world" : worldDir.Trim();
+            if (map.TryGetValue("StartRegion", out object rawReg))
+            {
+                if (rawReg is long rl)
+                    cfg.StartRegion = Math.Max(0, Math.Min(2, (int)rl));
+                else if (rawReg is string rs && TryParseRegion(rs, out int parsedReg))
+                    cfg.StartRegion = parsedReg;
+            }
+            cfg.ImportSave = SimpleJson.GetString(map, "ImportSave", cfg.ImportSave) ?? "";
             cfg.BindAddress = SimpleJson.GetString(map, "BindAddress", cfg.BindAddress);
             cfg.Port = SimpleJson.GetInt(map, "Port", cfg.Port);
             cfg.PublicEndpoint = SimpleJson.GetString(map, "PublicEndpoint", cfg.PublicEndpoint);
@@ -341,8 +464,55 @@ namespace SailwindCoop.WorldServer
             cfg.BlacklistIds = SimpleJson.GetStringList(map, "BlacklistIds");
             cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
-            cfg.StartRegion = Math.Max(0, Math.Min(2, SimpleJson.GetInt(map, "StartRegion", cfg.StartRegion)));
             return cfg;
+        }
+
+        public static ServerConfig LoadOrCreateFromFile(string configFilePath, string templateFallbackPath = null)
+        {
+            if (string.IsNullOrWhiteSpace(configFilePath))
+                throw new ArgumentException("Config file path must not be empty.", nameof(configFilePath));
+
+            string fullPath = Path.GetFullPath(configFilePath);
+            string parentDir = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(parentDir))
+                Directory.CreateDirectory(parentDir);
+
+            if (File.Exists(fullPath) || File.Exists(fullPath + ".bak"))
+            {
+                ServerConfig loaded = AtomicSaveFile.Read(fullPath, s =>
+                {
+                    using (var r = new StreamReader(s, Encoding.UTF8))
+                    {
+                        return FromJson(r.ReadToEnd());
+                    }
+                }, out _);
+                loaded.UseRealStarterWorld = true;
+                loaded.ConfigFilePath = fullPath;
+                if (IsPlaceholderOrEmptyWorldId(loaded.WorldId))
+                {
+                    loaded.WorldId = Guid.NewGuid().ToString("N");
+                    loaded.Save(fullPath);
+                }
+                return loaded;
+            }
+
+            ServerConfig created;
+            if (!string.IsNullOrWhiteSpace(templateFallbackPath) && File.Exists(templateFallbackPath))
+            {
+                string templateJson = File.ReadAllText(templateFallbackPath, Encoding.UTF8);
+                created = FromJson(templateJson);
+                if (IsPlaceholderOrEmptyWorldId(created.WorldId))
+                    created.WorldId = Guid.NewGuid().ToString("N");
+            }
+            else
+            {
+                created = new ServerConfig();
+            }
+
+            created.UseRealStarterWorld = true;
+            created.ConfigFilePath = fullPath;
+            created.Save(fullPath);
+            return created;
         }
 
         public static ServerConfig LoadOrCreate(string worldDir)
@@ -351,23 +521,7 @@ namespace SailwindCoop.WorldServer
                 throw new ArgumentException("World directory must not be empty.", nameof(worldDir));
 
             Directory.CreateDirectory(worldDir);
-            string path = Path.Combine(worldDir, "server.config.json");
-            if (File.Exists(path) || File.Exists(path + ".bak"))
-            {
-                return AtomicSaveFile.Read(path, s =>
-                {
-                    using (var r = new StreamReader(s, Encoding.UTF8))
-                    {
-                        ServerConfig loaded = FromJson(r.ReadToEnd());
-                        loaded.UseRealStarterWorld = true;
-                        return loaded;
-                    }
-                }, out _);
-            }
-
-            var created = new ServerConfig { UseRealStarterWorld = true };
-            created.Save(path);
-            return created;
+            return LoadOrCreateFromFile(Path.Combine(worldDir, "server.config.json"));
         }
 
         public void Save(string path)

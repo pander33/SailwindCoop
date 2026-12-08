@@ -133,3 +133,8 @@ DESIGN.md
 /docs/README.md
 /docs/COOP_FEATURES_AND_MULTIBOAT_PLAN.md
 /docs/DEDICATED_MULTIPLAYER_DESIGN.md
+
+# Local dedicated server runtime files when testing inside Server/
+/Server/server.config.json
+/Server/server.config.json.bak
+/Server/world/

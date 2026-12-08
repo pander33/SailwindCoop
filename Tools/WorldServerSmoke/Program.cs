@@ -69,6 +69,7 @@ internal static class Program
             Test("Cycle 1 hardening: ModCapabilityMap clamping, PublicEndpoint, SharedWallet default, ThrowHook/Postal/SailDmg/GameplayNotice unicast, EconomyAuthority failover, and FullWorldExport", () => TestCycle1HardeningAndCompatSecurity(tempRoot));
             Test("Live acceptance regressions: staggered split timers & stale LastCheckpointTick reset on restart", () => TestRestartResetsStaleLastCheckpointTick(tempRoot));
             Test("Valheim-style world lifecycle (starter world regions, broadcast LAN discovery, and P2P->Dedicated redirect)", () => TestStarterWorldAndDedicatedRedirect(tempRoot));
+            Test("Adjacent server.config.json 1-click world creation, JSON tolerances, WorldId generation, and ban persistence", () => TestAdjacentConfigAndOneClickWorldCreation(tempRoot));
         }
         finally
         {
@@ -3164,5 +3165,71 @@ internal static class Program
             Assert(hostReloaded.Database.StartRegion == 1 && Math.Abs(hostReloaded.Database.DefaultSpawnPos.x - 42990f) < 1f,
                 "Expected world_spawn sidecar to restore StartRegion=1 and DefaultSpawnPos after server restart");
         }
+    }
+
+    private static void TestAdjacentConfigAndOneClickWorldCreation(string tempRoot)
+    {
+        string serverRoot = Path.Combine(tempRoot, "one-click-server");
+        Directory.CreateDirectory(serverRoot);
+        string configPath = Path.Combine(serverRoot, "server.config.json");
+
+        string handEditedJson =
+            "\uFEFF{\n" +
+            "  // Hand-edited VPS configuration with comment and trailing comma\n" +
+            "  \"WorldId\": \"replace-with-unique-world-id\",\n" +
+            "  \"WorldName\": \"VPS Aestrin World\",\n" +
+            "  \"WorldDirectory\": \"worlds/aestrin-1\",\n" +
+            "  /* Named region instead of integer */\n" +
+            "  \"StartRegion\": \"aestrin\",\n" +
+            "  \"Port\": 7788,\n" +
+            "}\n";
+        File.WriteAllText(configPath, handEditedJson, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+        ServerConfig cfg = ServerConfig.LoadOrCreateFromFile(configPath);
+        Assert(!ServerConfig.IsPlaceholderOrEmptyWorldId(cfg.WorldId) && Guid.TryParseExact(cfg.WorldId, "N", out _),
+            "Expected placeholder WorldId to auto-generate a 32-hex GUID, got '" + cfg.WorldId + "'");
+        Assert(cfg.StartRegion == 2, "Expected StartRegion='aestrin' to parse as 2, got " + cfg.StartRegion);
+        Assert(cfg.WorldName == "VPS Aestrin World" && cfg.Port == 7788, "Expected config values preserved");
+
+        string expectedWorldDir = Path.GetFullPath(Path.Combine(serverRoot, "worlds", "aestrin-1"));
+        Assert(string.Equals(cfg.ResolveWorldDirectory(serverRoot), expectedWorldDir, StringComparison.OrdinalIgnoreCase),
+            "Expected ResolveWorldDirectory to resolve relative to server root");
+
+        // Confirm generated WorldId was persisted back and integer StartRegion still parses
+        ServerConfig reloaded = ServerConfig.FromJson(File.ReadAllText(configPath, Encoding.UTF8));
+        Assert(reloaded.WorldId == cfg.WorldId && reloaded.StartRegion == 2 && reloaded.WorldDirectory == "worlds/aestrin-1",
+            "Expected adjacent config reload to keep generated WorldId, directory, and region");
+        Assert(cfg.ToJson().Contains("\"StartRegion\": \"aestrin\""), "Expected formatted StartRegion in serialized JSON");
+        Assert(ServerConfig.FromJson("{\"StartRegion\": 1}").StartRegion == 1, "Expected integer StartRegion=1 backward compat");
+
+        cfg.SecondarySaveSearchDir = serverRoot;
+        using (var host = new WorldServerHost(expectedWorldDir, new NullTransport(), cfg))
+        {
+            Assert(host.WorldBootstrapOrigin == "new-world", "Expected new-world origin, got " + host.WorldBootstrapOrigin);
+            Assert(host.Database.VesselByBoatIndex.ContainsKey(40), "Expected Aestrin Cog (sceneIndex 40) in new world");
+
+            const string banPubKey = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            host.ExecuteAdminCommand("ban " + banPubKey);
+            ServerConfig afterBan = ServerConfig.FromJson(File.ReadAllText(configPath, Encoding.UTF8));
+            Assert(afterBan.BlacklistIds.Contains(banPubKey), "Expected ban to persist to adjacent server.config.json");
+            Assert(!File.Exists(Path.Combine(expectedWorldDir, "server.config.json")),
+                "Did not expect duplicate server.config.json inside custom WorldDirectory when launched via adjacent config");
+            host.DrainAndSave();
+        }
+
+        // Secondary dropped-save search picks up slot*.save sitting next to server.config.json
+        string emptyWorldDir = Path.Combine(serverRoot, "empty-world");
+        Directory.CreateDirectory(emptyWorldDir);
+        string adjacentSave = Path.Combine(serverRoot, "slot0.save");
+        byte[] dummyNrbf = new byte[24];
+        dummyNrbf[0] = 0;
+        dummyNrbf[5] = 0xFF; dummyNrbf[6] = 0xFF; dummyNrbf[7] = 0xFF; dummyNrbf[8] = 0xFF;
+        dummyNrbf[9] = 1;
+        File.WriteAllBytes(adjacentSave, dummyNrbf);
+
+        Assert(VanillaSaveImporter.FindDroppedSaveFile(emptyWorldDir, null, null) == null,
+            "Expected null when secondarySearchDir is omitted");
+        Assert(string.Equals(VanillaSaveImporter.FindDroppedSaveFile(emptyWorldDir, null, serverRoot), adjacentSave, StringComparison.OrdinalIgnoreCase),
+            "Expected FindDroppedSaveFile to locate adjacent slot0.save via secondarySearchDir");
     }
 }

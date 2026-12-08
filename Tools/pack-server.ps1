@@ -118,6 +118,12 @@ foreach ($rel in $bundleSources) {
         $batText = (([System.IO.File]::ReadAllText($src) -replace "`r`n", "`n") -replace "`n", "`r`n")
         [System.IO.File]::WriteAllText($dst, $batText, [System.Text.UTF8Encoding]::new($false))
     }
+    elseif ($leaf -eq 'server.config.example.json') {
+        $cfgText = ([System.IO.File]::ReadAllText($src) -replace "`r`n", "`n")
+        [System.Text.UTF8Encoding]$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        [System.IO.File]::WriteAllText($dst, $cfgText, $utf8NoBom)
+        [System.IO.File]::WriteAllText((Join-Path $stageDir 'server.config.json'), $cfgText, $utf8NoBom)
+    }
     else {
         Copy-Item -LiteralPath $src -Destination $dst -Force
     }
@@ -134,6 +140,7 @@ $requiredFiles = @(
     'SailwindCoop.Server.runtimeconfig.json',
     'LiteNetLib.dll',
     'README-SERVER.md',
+    'server.config.json',
     'server.config.example.json',
     'start-server.bat',
     'start-server.sh'

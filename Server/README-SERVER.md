@@ -15,38 +15,39 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 ### Windows
 
 1. Extract the dedicated server archive into its own folder.
-2. (Optional) Copy `server.config.example.json` to `world\server.config.json` and edit it before first launch, or run once to auto-generate `world\server.config.json`.
-3. Verify the installation with a smoke boot:
+2. Open `server.config.json` right next to `start-server.bat` (edit `WorldName`, `WorldDirectory`, `StartRegion`, `Port`, `Passcode`, or `ImportSave` if desired; defaults work out of the box).
+3. **Double-click `start-server.bat`** (or `SailwindCoop.Server.exe`).
+   - On first run, it automatically creates the world configured by `server.config.json` (`WorldDirectory`, default `world`), generates a unique `WorldId`, and starts listening on UDP `Port`.
+   - If launched from Explorer and startup fails (for example, port in use or invalid config), the console pauses so you can read the error message.
+4. Optional CLI smoke boot / custom flags:
    ```cmd
    start-server.bat --smoke-boot
-   ```
-4. Start the server:
-   ```cmd
-   start-server.bat
-   ```
-   Or with explicit flags:
-   ```cmd
+   SailwindCoop.Server.exe --config C:\SailwindServer\server.config.json
    SailwindCoop.Server.exe --world C:\SailwindServer\world --port 7777
    ```
 
-### Linux / macOS
+### Linux / macOS / VPS
 
 1. Extract the archive and mark the launcher executable:
    ```sh
    chmod +x start-server.sh
    ```
-   (`start-server.sh` also ensures `+x` on `SailwindCoop.Server` automatically if present.)
-2. Verify with a smoke boot:
+   (`start-server.sh` also creates `server.config.json` if missing and sets `chmod +x` on `SailwindCoop.Server` automatically.)
+2. Edit `server.config.json` next to `start-server.sh` (if desired) and run:
+   ```sh
+   ./start-server.sh
+   ```
+   Or invoke the self-contained binary directly (from anywhere — it reads `server.config.json` right next to the executable):
+   ```sh
+   ./SailwindCoop.Server
+   ```
+   Optional smoke verification before opening the port / running under `tmux` or `systemd`:
    ```sh
    ./start-server.sh --smoke-boot
    ```
-3. Start the server:
-   ```sh
-   ./start-server.sh --world ./world --port 7777
-   ```
    For a `-Runtime portable` package (framework-dependent without native apphost):
    ```sh
-   dotnet SailwindCoop.Server.dll --world ./world --port 7777
+   dotnet SailwindCoop.Server.dll
    ```
 
 ### Docker (source build)
@@ -76,15 +77,15 @@ docker run --rm sailwindcoop-server --world /world --smoke-boot
 
 ## World Creation & Migrating an Existing Save
 
-`SailwindCoop.Server` follows a zero-friction world lifecycle (similar to Valheim's `-world` folder model):
+`SailwindCoop.Server` creates or loads its world directly from the `server.config.json` sitting next to the executable / `start-server` launcher (similar to Valheim / Minecraft server folders):
 
-1. **Create a brand-new world automatically (empty `--world` folder):**
-   Point `--world ./my-world` at a new/empty folder. On first startup the server creates a ready-to-play Sailwind world in bright morning daylight (`Day 1, 10:00`) with an owned starter ship moored right at the regional starter dock:
-   - `--region alankh` (`StartRegion = 0`, default): Gold Rock City starter dock + **Dhow** (`sceneIndex = 10`)
-   - `--region emerald` (`StartRegion = 1`): Dragon Cliffs starter dock + **Kakham** (`sceneIndex = 80`)
-   - `--region aestrin` (`StartRegion = 2`): Fort Aestrin starter dock + **Cog** (`sceneIndex = 40`)
-2. **Load an existing single-player or co-op save dropped onto the VPS (no export tool required):**
-   Copy any vanilla Sailwind `slot*.save` file (from `%USERPROFILE%\AppData\LocalLow\Raw Lion Workshop\Sailwind\` on Windows) directly into `<worldDir>/` before first boot — or pass `--import-save /path/to/slot0.save`. The built-in pure-.NET MS-NRBF parser (`VanillaSaveImporter`) imports owned vessels, world/deck items, day/time, currency rates, and spawn coordinates with zero Unity dependencies, stores `template.save`, and writes generation `1`. (Pre-exported `WorldServerPack` folders from F8 → Settings → `Export World Pack` also load directly.)
+1. **Create a brand-new world automatically (1 click):**
+   Leave `ImportSave` empty and keep `WorldDirectory` (default `"world"`) pointing to a new/empty folder. On first startup the server creates a ready-to-play Sailwind world in bright morning daylight (`Day 1, 10:00`) with an owned starter ship moored right at the regional starter dock:
+   - `"StartRegion": "alankh"` (`0`, default): Gold Rock City starter dock + **Dhow** (`sceneIndex = 10`)
+   - `"StartRegion": "emerald"` (`1`): Dragon Cliffs starter dock + **Kakham** (`sceneIndex = 80`)
+   - `"StartRegion": "aestrin"` (`2`): Fort Aestrin starter dock + **Cog** (`sceneIndex = 40`)
+2. **Load an existing single-player or co-op save dropped onto the server/VPS (no export tool required):**
+   Copy any vanilla Sailwind `slot*.save` file (from `%USERPROFILE%\AppData\LocalLow\Raw Lion Workshop\Sailwind\` on Windows) **right next to `server.config.json`** or into `WorldDirectory/` before first boot — or set `"ImportSave": "slot0.save"` in `server.config.json` (or pass `--import-save /path/to/slot0.save`). The built-in pure-.NET MS-NRBF parser (`VanillaSaveImporter`) imports owned vessels, world/deck items, day/time, currency rates, and spawn coordinates with zero Unity dependencies, stores `template.save`, and writes generation `1`. (Pre-exported `WorldServerPack` folders from F8 → Settings → `Export World Pack` also load directly when placed in `WorldDirectory`.)
 
 ## How Players Join (No F8 Required)
 
@@ -98,8 +99,9 @@ Flags defined in `Server/Program.cs`:
 
 | Argument | Description |
 |---|---|
-| `--world <dir>` | Path to the world directory (default: `./world` under the current working directory). Loads an existing world, imports a dropped `*.save`, or creates a new starter world. |
-| `--import-save <file>` | Import a specific vanilla Sailwind `slot*.save` file on first boot when `<world>` has no checkpoint manifest yet. |
+| `--config <file>` | Path to `server.config.json` (default: `server.config.json` next to `SailwindCoop.Server`). Resolves `WorldDirectory` relative to the config file unless `--world` is also passed. |
+| `--world <dir>` | Override the world directory directly (when passed without `--config`, loads/creates `<world>/server.config.json`, matching Docker and legacy CLI scripts). |
+| `--import-save <file>` | Import a specific vanilla Sailwind `slot*.save` file on first boot when the target world has no checkpoint manifest yet. |
 | `--region <name>` | Starting region when creating a new world: `alankh` (`0`, default), `emerald` (`1`), or `aestrin` (`2`). |
 | `--name <worldName>` | Override `WorldName` shown in the in-game server list and bookmarks. |
 | `--passcode <code>` | Set or override `Passcode` (`""` disables passcode protection). |
@@ -108,18 +110,22 @@ Flags defined in `Server/Program.cs`:
 | `--max-clients <n>` | Override `MaxClients` (`1..256`). |
 | `--inspect-save <file>` | Parse and print summary metadata (day, time, player pose, boats, item count) of a vanilla `slot*.save` file and exit `0`. |
 | `--smoke-boot` | Bind an ephemeral UDP port (`0`), step 5 server ticks, print `status`, write a checkpoint via `DrainAndSave()`, and exit `0`. |
+| `--no-pause` | Disable the error-pause prompt when launching `SailwindCoop.Server.exe` directly on Windows. |
 | `--help`, `-h` | Print CLI usage and interactive console commands, then exit `0`. |
 
-## Configuration (`<world>/server.config.json`)
+## Configuration (`server.config.json`)
 
-On first startup, the server creates `server.config.json` inside the world directory if it does not already exist. You can also copy `server.config.example.json` to `<world>/server.config.json` and customize it first.
+The server packages ship a ready-to-edit `server.config.json` (plus `server.config.example.json`) right next to `start-server.bat` / `start-server.sh` / `SailwindCoop.Server`. If `server.config.json` is deleted, the next startup recreates it automatically. When an explicit `--world <dir>` argument is passed without `--config`, the server uses `<world>/server.config.json` instead.
 
-> **Important:** The server parser (`SimpleJson`) requires **strict JSON**: no comments (`//` or `/* ... */`) and no trailing commas.
+> **Note:** `SimpleJson` accepts UTF-8 with or without BOM, `//` / `/* ... */` comments, and optional trailing commas.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `WorldId` | string | Auto-generated GUID (`N`) | Unique world identifier verified during handshake (`HelloExt`). Keep stable across restarts; match the exported world's ID if migrating a save. |
+| `WorldId` | string | `""` (auto-generated GUID) | Unique world identifier verified during handshake (`HelloExt`). Left empty (`""`) in new packages so first launch generates and saves a unique GUID automatically (or adopts the ID of an existing checkpoint in `WorldDirectory`). |
 | `WorldName` | string | `"Sailwind Dedicated World"` | Display name for the world. |
+| `WorldDirectory` | string | `"world"` | World data folder, relative to `server.config.json` (or an absolute path such as `C:\Worlds\Crew1` or `/srv/sailwind/world`). |
+| `StartRegion` | string or int | `"alankh"` (`0`) | Starting region when creating a new world: `"alankh"` (`0`), `"emerald"` (`1`), or `"aestrin"` (`2`). |
+| `ImportSave` | string | `""` | Optional vanilla `slot*.save` path (relative to `server.config.json` or absolute) imported automatically on first world creation. |
 | `BindAddress` | string | `"0.0.0.0"` | Local IP interface to bind the UDP socket on. |
 | `Port` | int | `7777` | UDP listen port (`1..65535`). |
 | `PublicEndpoint` | string | `""` | Public hostname or IP (without port) advertised in Steam Rich Presence (`+sailwind_coop_join srv:<PublicEndpoint>:<Port>`) when `AllowSteamFriendJoin` is `true`. |
@@ -147,7 +153,6 @@ On first startup, the server creates `server.config.json` inside the world direc
 | `BlacklistIds` | string[] | `[]` | Banned `PlayerId` GUIDs or 64-char hex public keys. Updated automatically by the `ban` admin command. Dedicated server identity verification uses local keypairs (`coop_identity.key`), not SteamID64. |
 | `RequiredModGuids` | string[] | `[]` | Optional list of BepInEx plugin GUIDs required on joining clients. |
 | `PinFirstClientMods` | bool | `false` | When `true` and `RequiredModGuids` is empty, records the first joining client's mod list as the world's required mod set. |
-| `StartRegion` | int | `0` | Starting region when generating a brand-new world on an empty directory: `0` = Al'Ankh, `1` = Emerald Archipelago, `2` = Aestrin. |
 
 ## Console & Remote Admin Commands
 

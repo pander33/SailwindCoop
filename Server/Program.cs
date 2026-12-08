@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
@@ -30,77 +31,97 @@ namespace SailwindCoop.Server
 
         private static int Main(string[] args)
         {
-            string worldDir = Path.Combine(Environment.CurrentDirectory, "world");
+            string baseDir = ResolveServerBaseDirectory();
+            string configArg = null;
+            string worldArg = null;
             int? portOverride = null;
             string bindOverride = null;
             int? maxClientsOverride = null;
             string nameOverride = null;
             string passcodeOverride = null;
-            string importSavePath = null;
+            string importSaveArg = null;
             string inspectSavePath = null;
             int? regionOverride = null;
             bool smokeBoot = false;
+            bool noPause = false;
 
             for (int i = 0; i < args.Length; i++)
             {
                 string arg = args[i];
-                if (string.Equals(arg, "--world", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                if (string.Equals(arg, "--config", StringComparison.OrdinalIgnoreCase))
                 {
-                    worldDir = Path.GetFullPath(args[++i]);
+                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --config."); return ReturnError(2, smokeBoot, noPause); }
+                    configArg = args[++i];
                 }
-                else if (string.Equals(arg, "--import-save", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                else if (string.Equals(arg, "--world", StringComparison.OrdinalIgnoreCase))
                 {
-                    importSavePath = Path.GetFullPath(args[++i]);
+                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --world."); return ReturnError(2, smokeBoot, noPause); }
+                    worldArg = args[++i];
                 }
-                else if (string.Equals(arg, "--inspect-save", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                else if (string.Equals(arg, "--import-save", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --import-save."); return ReturnError(2, smokeBoot, noPause); }
+                    importSaveArg = args[++i];
+                }
+                else if (string.Equals(arg, "--inspect-save", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --inspect-save."); return ReturnError(2, smokeBoot, noPause); }
                     inspectSavePath = Path.GetFullPath(args[++i]);
                 }
-                else if (string.Equals(arg, "--name", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                else if (string.Equals(arg, "--name", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --name."); return ReturnError(2, smokeBoot, noPause); }
                     nameOverride = args[++i];
                 }
-                else if (string.Equals(arg, "--passcode", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                else if (string.Equals(arg, "--passcode", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --passcode."); return ReturnError(2, smokeBoot, noPause); }
                     passcodeOverride = args[++i];
                 }
-                else if (string.Equals(arg, "--region", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                else if (string.Equals(arg, "--region", StringComparison.OrdinalIgnoreCase))
                 {
-                    string r = args[++i].Trim();
-                    if (string.Equals(r, "0", StringComparison.Ordinal) || r.StartsWith("al", StringComparison.OrdinalIgnoreCase)) regionOverride = 0;
-                    else if (string.Equals(r, "1", StringComparison.Ordinal) || r.StartsWith("em", StringComparison.OrdinalIgnoreCase)) regionOverride = 1;
-                    else if (string.Equals(r, "2", StringComparison.Ordinal) || r.StartsWith("ae", StringComparison.OrdinalIgnoreCase) || r.StartsWith("me", StringComparison.OrdinalIgnoreCase)) regionOverride = 2;
-                    else
+                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --region."); return ReturnError(2, smokeBoot, noPause); }
+                    if (!ServerConfig.TryParseRegion(args[++i], out int r))
                     {
-                        Console.Error.WriteLine("Invalid --region value (use alankh, emerald, or aestrin).");
-                        return 2;
+                        Console.Error.WriteLine("[SailwindCoop.Server] Invalid --region value (use alankh, emerald, or aestrin).");
+                        return ReturnError(2, smokeBoot, noPause);
                     }
+                    regionOverride = r;
                 }
-                else if (string.Equals(arg, "--port", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                else if (string.Equals(arg, "--port", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (!int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int p) || p < 0 || p > 65535)
+                    if (i + 1 >= args.Length ||
+                        !int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int p) ||
+                        p < 0 || p > 65535)
                     {
-                        Console.Error.WriteLine("Invalid --port value.");
-                        return 2;
+                        Console.Error.WriteLine("[SailwindCoop.Server] Invalid --port value.");
+                        return ReturnError(2, smokeBoot, noPause);
                     }
                     portOverride = p;
                 }
-                else if (string.Equals(arg, "--bind", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                else if (string.Equals(arg, "--bind", StringComparison.OrdinalIgnoreCase))
                 {
+                    if (i + 1 >= args.Length) { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --bind."); return ReturnError(2, smokeBoot, noPause); }
                     bindOverride = args[++i];
                 }
-                else if (string.Equals(arg, "--max-clients", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
+                else if (string.Equals(arg, "--max-clients", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (!int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int m) || m < 1 || m > 256)
+                    if (i + 1 >= args.Length ||
+                        !int.TryParse(args[++i], NumberStyles.Integer, CultureInfo.InvariantCulture, out int m) ||
+                        m < 1 || m > 256)
                     {
-                        Console.Error.WriteLine("Invalid --max-clients value.");
-                        return 2;
+                        Console.Error.WriteLine("[SailwindCoop.Server] Invalid --max-clients value.");
+                        return ReturnError(2, smokeBoot, noPause);
                     }
                     maxClientsOverride = m;
                 }
                 else if (string.Equals(arg, "--smoke-boot", StringComparison.OrdinalIgnoreCase))
                 {
                     smokeBoot = true;
+                }
+                else if (string.Equals(arg, "--no-pause", StringComparison.OrdinalIgnoreCase))
+                {
+                    noPause = true;
                 }
                 else if (string.Equals(arg, "--help", StringComparison.OrdinalIgnoreCase) || arg == "-h")
                 {
@@ -110,9 +131,54 @@ namespace SailwindCoop.Server
             }
 
             if (!string.IsNullOrEmpty(inspectSavePath))
-                return InspectSaveFile(inspectSavePath);
+                return ReturnError(InspectSaveFile(inspectSavePath), smokeBoot, noPause);
 
-            ServerConfig cfg = ServerConfig.LoadOrCreate(worldDir);
+            string configPath;
+            string configDir;
+            string worldDir;
+            ServerConfig cfg;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(configArg))
+                {
+                    configPath = Path.GetFullPath(configArg);
+                    configDir = Path.GetDirectoryName(configPath);
+                    if (string.IsNullOrWhiteSpace(configDir)) configDir = baseDir;
+                    string localExample = Path.Combine(configDir, "server.config.example.json");
+                    string templatePath = File.Exists(localExample)
+                        ? localExample
+                        : Path.Combine(baseDir, "server.config.example.json");
+                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, templatePath);
+                    worldDir = !string.IsNullOrWhiteSpace(worldArg)
+                        ? Path.GetFullPath(worldArg)
+                        : cfg.ResolveWorldDirectory(configDir);
+                    cfg.SecondarySaveSearchDir = configDir;
+                }
+                else if (!string.IsNullOrWhiteSpace(worldArg))
+                {
+                    worldDir = Path.GetFullPath(worldArg);
+                    configDir = worldDir;
+                    configPath = Path.Combine(worldDir, "server.config.json");
+                    string templatePath = Path.Combine(baseDir, "server.config.example.json");
+                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, templatePath);
+                    cfg.SecondarySaveSearchDir = "";
+                }
+                else
+                {
+                    configDir = baseDir;
+                    configPath = Path.Combine(baseDir, "server.config.json");
+                    string templatePath = Path.Combine(baseDir, "server.config.example.json");
+                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, templatePath);
+                    worldDir = cfg.ResolveWorldDirectory(baseDir);
+                    cfg.SecondarySaveSearchDir = baseDir;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("[SailwindCoop.Server] Failed to read configuration: " + ex.Message);
+                return ReturnError(2, smokeBoot, noPause);
+            }
+
             bool cfgDirty = false;
             if (portOverride.HasValue) { cfg.Port = portOverride.Value; cfgDirty = true; }
             if (!string.IsNullOrEmpty(bindOverride)) { cfg.BindAddress = bindOverride; cfgDirty = true; }
@@ -120,78 +186,186 @@ namespace SailwindCoop.Server
             if (!string.IsNullOrWhiteSpace(nameOverride)) { cfg.WorldName = nameOverride.Trim(); cfgDirty = true; }
             if (passcodeOverride != null) { cfg.Passcode = passcodeOverride; cfgDirty = true; }
             if (regionOverride.HasValue) { cfg.StartRegion = regionOverride.Value; cfgDirty = true; }
-            if (cfgDirty) cfg.Save(Path.Combine(worldDir, "server.config.json"));
-            if (!string.IsNullOrEmpty(importSavePath)) cfg.ImportSavePath = importSavePath;
+            if (cfgDirty)
+            {
+                try { cfg.Save(cfg.ResolveSavePath(worldDir)); }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine("[SailwindCoop.Server] Failed to save configuration: " + ex.Message);
+                    return ReturnError(2, smokeBoot, noPause);
+                }
+            }
+
+            bool hasExistingWorld = File.Exists(Path.Combine(worldDir, "current.manifest")) ||
+                                    File.Exists(Path.Combine(worldDir, "previous.manifest"));
+            if (!string.IsNullOrWhiteSpace(importSaveArg))
+            {
+                string fullImport = Path.GetFullPath(importSaveArg);
+                if (!hasExistingWorld && !VanillaSaveImporter.LooksLikeNrbfSaveFile(fullImport))
+                {
+                    Console.Error.WriteLine("[SailwindCoop.Server] Save file not found or not a valid Sailwind save: " + fullImport);
+                    return ReturnError(2, smokeBoot, noPause);
+                }
+                cfg.ImportSavePath = fullImport;
+            }
+            else if (!string.IsNullOrWhiteSpace(cfg.ImportSave))
+            {
+                string rawImport = cfg.ImportSave.Trim();
+                string resolvedImport = Path.IsPathRooted(rawImport)
+                    ? Path.GetFullPath(rawImport)
+                    : Path.GetFullPath(Path.Combine(configDir, rawImport));
+                if (!Path.IsPathRooted(rawImport) && !File.Exists(resolvedImport))
+                {
+                    string worldRelative = Path.GetFullPath(Path.Combine(worldDir, rawImport));
+                    if (File.Exists(worldRelative))
+                        resolvedImport = worldRelative;
+                }
+                if (!hasExistingWorld && !VanillaSaveImporter.LooksLikeNrbfSaveFile(resolvedImport))
+                {
+                    Console.Error.WriteLine("[SailwindCoop.Server] ImportSave in server.config.json was not found or is not a valid Sailwind save: " + resolvedImport);
+                    return ReturnError(2, smokeBoot, noPause);
+                }
+                cfg.ImportSavePath = resolvedImport;
+            }
+
+            if (OperatingSystem.IsWindows() && !smokeBoot)
+            {
+                try
+                {
+                    string displayName = string.IsNullOrWhiteSpace(cfg.WorldName) ? "Sailwind Server" : cfg.WorldName.Trim();
+                    Console.Title = "SailwindCoop.Server - " + displayName + " (UDP " + cfg.Port + ")";
+                }
+                catch { }
+            }
 
             using (var transport = new LiteNetLibWorldTransport(15, 45000))
             {
                 if (!transport.Start(cfg.BindAddress, smokeBoot ? 0 : cfg.Port, cfg.MaxClients))
                 {
                     Console.Error.WriteLine("[SailwindCoop.Server] Failed to bind UDP socket on " + cfg.BindAddress + ":" + cfg.Port);
-                    return 3;
+                    Console.Error.WriteLine("Check if another server instance is already running or another program uses port " + cfg.Port + ".");
+                    return ReturnError(3, smokeBoot, noPause);
                 }
 
-                using (var host = new WorldServerHost(worldDir, transport, cfg))
+                try
                 {
-                    try
+                    using (var host = new WorldServerHost(worldDir, transport, cfg))
                     {
-                        int actualPort = transport.BoundPort;
-                        ulong lanSessionId = LanBeacon.StableSessionId(host.Database.WorldId);
-                        transport.LanHostProvider = () =>
+                        try
                         {
-                            int maxPlayers = Math.Max(1, cfg.MaxClients);
-                            int players = host.PlayingCount;
-                            int connected = host.ConnectedPeerCount;
-                            return new LanHost
+                            int actualPort = transport.BoundPort;
+                            ulong lanSessionId = LanBeacon.StableSessionId(host.Database.WorldId);
+                            transport.LanHostProvider = () =>
                             {
-                                SessionId = lanSessionId,
-                                ProtocolVersion = Protocol.Version,
-                                ModVersion = ServerModVersion,
-                                HostName = string.IsNullOrWhiteSpace(cfg.WorldName) ? "Sailwind Server" : cfg.WorldName.Trim(),
-                                Players = players,
-                                MaxPlayers = maxPlayers,
-                                Accepting = !host.IsDraining && connected < maxPlayers,
-                                Address = cfg.BindAddress ?? "",
-                                Port = transport.BoundPort,
-                                IsDedicated = true,
+                                int maxPlayers = Math.Max(1, cfg.MaxClients);
+                                int players = host.PlayingCount;
+                                int connected = host.ConnectedPeerCount;
+                                return new LanHost
+                                {
+                                    SessionId = lanSessionId,
+                                    ProtocolVersion = Protocol.Version,
+                                    ModVersion = ServerModVersion,
+                                    HostName = string.IsNullOrWhiteSpace(cfg.WorldName) ? "Sailwind Server" : cfg.WorldName.Trim(),
+                                    Players = players,
+                                    MaxPlayers = maxPlayers,
+                                    Accepting = !host.IsDraining && connected < maxPlayers,
+                                    Address = cfg.BindAddress ?? "",
+                                    Port = transport.BoundPort,
+                                    IsDedicated = true,
+                                };
                             };
-                        };
-                        Console.WriteLine("[SailwindCoop.Server] Started world=" + host.Database.WorldId +
-                            " name=\"" + cfg.WorldName + "\"" +
-                            " origin=" + host.WorldBootstrapOrigin +
-                            " dir=\"" + worldDir + "\" udp=" + cfg.BindAddress + ":" + actualPort +
-                            " maxClients=" + cfg.MaxClients +
-                            " vessels=" + host.Database.Vessels.Count +
-                            " items=" + host.Database.Items.Count +
-                            " protocol=" + Protocol.Version +
-                            " walReplayed=" + host.ReplayedWalRecords +
-                            " gen=" + host.Checkpoints.CurrentGeneration);
+                            Console.WriteLine("[SailwindCoop.Server] Started world=" + host.Database.WorldId +
+                                " name=\"" + cfg.WorldName + "\"" +
+                                " region=" + ServerConfig.FormatRegionName(cfg.StartRegion) +
+                                " origin=" + host.WorldBootstrapOrigin +
+                                " config=\"" + cfg.ResolveSavePath(worldDir) + "\"" +
+                                " dir=\"" + worldDir + "\" udp=" + cfg.BindAddress + ":" + actualPort +
+                                " maxClients=" + cfg.MaxClients +
+                                " vessels=" + host.Database.Vessels.Count +
+                                " items=" + host.Database.Items.Count +
+                                " protocol=" + Protocol.Version +
+                                " walReplayed=" + host.ReplayedWalRecords +
+                                " gen=" + host.Checkpoints.CurrentGeneration);
 
-                        if (!string.IsNullOrWhiteSpace(cfg.PublicEndpoint) && actualPort > 0)
-                            Console.WriteLine("[SailwindCoop.Server] Join link: " + SteamJoinLink.FormatServer(cfg.PublicEndpoint, actualPort));
+                            if (!string.IsNullOrWhiteSpace(cfg.PublicEndpoint) && actualPort > 0)
+                                Console.WriteLine("[SailwindCoop.Server] Join link: " + SteamJoinLink.FormatServer(cfg.PublicEndpoint, actualPort));
 
-                        if (smokeBoot)
-                        {
-                            long baseMs = host.ClockMs;
-                            for (int t = 0; t < 5; t++)
-                                host.Tick(baseMs + t * 50L);
-                            Console.WriteLine("[SailwindCoop.Server] Smoke status: " + host.ExecuteAdminCommand("status"));
+                            if (!smokeBoot && !Console.IsInputRedirected)
+                                Console.WriteLine("[SailwindCoop.Server] Commands: status, save, pause [on|off], kick <netId>, ban <id>, stop (or Ctrl+C)");
+
+                            if (smokeBoot)
+                            {
+                                long baseMs = host.ClockMs;
+                                for (int t = 0; t < 5; t++)
+                                    host.Tick(baseMs + t * 50L);
+                                Console.WriteLine("[SailwindCoop.Server] Smoke status: " + host.ExecuteAdminCommand("status"));
+                                host.DrainAndSave();
+                                Console.WriteLine("[SailwindCoop.Server] Smoke boot cleanly saved and exited.");
+                                return 0;
+                            }
+
+                            RunInteractiveLoop(host, cfg.TicksPerSecond);
                             host.DrainAndSave();
-                            Console.WriteLine("[SailwindCoop.Server] Smoke boot cleanly saved and exited.");
+                            Console.WriteLine("[SailwindCoop.Server] Shutdown complete.");
                             return 0;
                         }
-
-                        RunInteractiveLoop(host, cfg.TicksPerSecond);
-                        host.DrainAndSave();
-                        Console.WriteLine("[SailwindCoop.Server] Shutdown complete.");
-                        return 0;
-                    }
-                    finally
-                    {
-                        transport.LanHostProvider = null;
+                        finally
+                        {
+                            transport.LanHostProvider = null;
+                        }
                     }
                 }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine("[SailwindCoop.Server] Failed to start world \"" + worldDir + "\": " + ex.Message);
+                    return ReturnError(4, smokeBoot, noPause);
+                }
             }
+        }
+
+        private static string ResolveServerBaseDirectory()
+        {
+            string raw = AppContext.BaseDirectory;
+            if (string.IsNullOrWhiteSpace(raw))
+                return Environment.CurrentDirectory;
+            return Path.GetFullPath(raw);
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetConsoleProcessList(uint[] processList, uint processCount);
+
+        private static bool ShouldPauseOnExit(bool smokeBoot, bool noPause)
+        {
+            if (smokeBoot || noPause || !OperatingSystem.IsWindows())
+                return false;
+            if (Console.IsInputRedirected || Console.IsOutputRedirected)
+                return false;
+            if (string.Equals(Environment.GetEnvironmentVariable("SAILWIND_SERVER_WRAPPER"), "1", StringComparison.Ordinal))
+                return false;
+            try
+            {
+                var pids = new uint[2];
+                return GetConsoleProcessList(pids, 2) == 1u;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static int ReturnError(int code, bool smokeBoot, bool noPause)
+        {
+            if (code != 0 && ShouldPauseOnExit(smokeBoot, noPause))
+            {
+                try
+                {
+                    Console.Error.WriteLine();
+                    Console.Error.Write("Press Enter to close...");
+                    Console.ReadLine();
+                }
+                catch { }
+            }
+            return code;
         }
 
         private static void RunInteractiveLoop(WorldServerHost host, int ticksPerSecond)
@@ -293,10 +467,11 @@ namespace SailwindCoop.Server
 
         private static void PrintUsage()
         {
-            Console.WriteLine("SailwindCoop.Server (--world <dir>) (--import-save <slot.save>) (--region alankh|emerald|aestrin)");
-            Console.WriteLine("                    (--name <worldName>) (--passcode <code>) (--port <udpPort>) (--bind <ip>) (--max-clients <n>)");
-            Console.WriteLine("Tip: Drop any Sailwind slot*.save into the --world folder on first boot to load an existing world,");
-            Console.WriteLine("     or point --world at an empty folder to automatically create a brand-new playable world.");
+            Console.WriteLine("SailwindCoop.Server (defaults to server.config.json right next to the server executable)");
+            Console.WriteLine("Options: (--config <file>) (--world <dir>) (--import-save <slot.save>) (--region alankh|emerald|aestrin)");
+            Console.WriteLine("         (--name <worldName>) (--passcode <code>) (--port <udpPort>) (--bind <ip>) (--max-clients <n>) (--no-pause)");
+            Console.WriteLine("Quick start: Edit WorldName/WorldDirectory/StartRegion/ImportSave in server.config.json and run start-server.bat or ./start-server.sh.");
+            Console.WriteLine("Tip: Drop any Sailwind slot*.save next to server.config.json (or into WorldDirectory) on first boot to import an existing save.");
             Console.WriteLine("Interactive console commands: status, save, pause [on|off], kick <netId>, ban <id>, drain, stop");
         }
     }

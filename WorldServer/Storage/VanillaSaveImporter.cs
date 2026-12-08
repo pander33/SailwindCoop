@@ -121,10 +121,10 @@ namespace SailwindCoop.WorldServer
         }
 
         /// <summary>
-        /// Finds a vanilla <c>*.save</c> file dropped into <paramref name="worldDir"/> (or passed explicitly)
-        /// when the world directory does not yet have an initialized WorldServer checkpoint manifest.
+        /// Finds a vanilla <c>*.save</c> file dropped into <paramref name="worldDir"/> (or <paramref name="secondarySearchDir"/>,
+        /// or passed explicitly) when the world directory does not yet have an initialized WorldServer checkpoint manifest.
         /// </summary>
-        public static string FindDroppedSaveFile(string worldDir, string explicitSavePath = null)
+        public static string FindDroppedSaveFile(string worldDir, string explicitSavePath = null, string secondarySearchDir = null)
         {
             if (!string.IsNullOrWhiteSpace(explicitSavePath))
             {
@@ -132,14 +132,23 @@ namespace SailwindCoop.WorldServer
                 return LooksLikeNrbfSaveFile(full) ? full : null;
             }
 
-            if (string.IsNullOrWhiteSpace(worldDir) || !Directory.Exists(worldDir))
+            string fromWorldDir = FindNewestDroppedSaveInDirectory(worldDir, includeTemplateFallback: true);
+            if (fromWorldDir != null)
+                return fromWorldDir;
+
+            return FindNewestDroppedSaveInDirectory(secondarySearchDir, includeTemplateFallback: false);
+        }
+
+        private static string FindNewestDroppedSaveInDirectory(string dir, bool includeTemplateFallback)
+        {
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
                 return null;
 
             string best = null;
             DateTime bestTimeUtc = DateTime.MinValue;
             try
             {
-                string[] candidates = Directory.GetFiles(worldDir, "*.save", SearchOption.TopDirectoryOnly);
+                string[] candidates = Directory.GetFiles(dir, "*.save", SearchOption.TopDirectoryOnly);
                 for (int i = 0; i < candidates.Length; i++)
                 {
                     string file = candidates[i];
@@ -158,10 +167,10 @@ namespace SailwindCoop.WorldServer
             }
             catch { }
 
-            if (best != null)
+            if (best != null || !includeTemplateFallback)
                 return best;
 
-            string templateCandidate = Path.Combine(worldDir, "template.save");
+            string templateCandidate = Path.Combine(dir, "template.save");
             return LooksLikeNrbfSaveFile(templateCandidate) ? templateCandidate : null;
         }
 

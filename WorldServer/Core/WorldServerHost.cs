@@ -137,6 +137,14 @@ namespace SailwindCoop.WorldServer
             _transport = transport ?? throw new ArgumentNullException(nameof(transport));
 
             Config = overrideConfig ?? ServerConfig.LoadOrCreate(_worldDir);
+            if (ServerConfig.IsPlaceholderOrEmptyWorldId(Config.WorldId))
+            {
+                Config.WorldId = Guid.NewGuid().ToString("N");
+                if (!string.IsNullOrWhiteSpace(Config.ConfigFilePath))
+                {
+                    try { Config.Save(Config.ConfigFilePath); } catch { }
+                }
+            }
             try
             {
                 Checkpoints = new CheckpointWriter(_worldDir);
@@ -168,12 +176,18 @@ namespace SailwindCoop.WorldServer
                     checkpointOpId = loadedManifest.LastOperationId;
                     for (int i = 0; i < checkpointReceipts.Count; i++)
                         Receipts.Add(checkpointReceipts[i]);
-                    if (!string.IsNullOrEmpty(Config.WorldId) && Database.WorldId != Config.WorldId)
+                    if (!string.IsNullOrEmpty(Database.WorldId) && Database.WorldId != Config.WorldId)
+                    {
                         Config.WorldId = Database.WorldId;
+                        if (!string.IsNullOrWhiteSpace(Config.ConfigFilePath))
+                        {
+                            try { Config.Save(Config.ConfigFilePath); } catch { }
+                        }
+                    }
                 }
                 else
                 {
-                    string droppedSave = VanillaSaveImporter.FindDroppedSaveFile(_worldDir, Config.ImportSavePath);
+                    string droppedSave = VanillaSaveImporter.FindDroppedSaveFile(_worldDir, Config.ImportSavePath, Config.SecondarySaveSearchDir);
                     if (droppedSave != null)
                     {
                         byte[] rawSaveBytes = File.ReadAllBytes(droppedSave);
@@ -202,7 +216,13 @@ namespace SailwindCoop.WorldServer
                         WorldBootstrapOrigin = "new-world";
                     }
                     if (Config.WorldId != Database.WorldId)
+                    {
                         Config.WorldId = Database.WorldId;
+                        if (!string.IsNullOrWhiteSpace(Config.ConfigFilePath))
+                        {
+                            try { Config.Save(Config.ConfigFilePath); } catch { }
+                        }
+                    }
                 }
 
                 Economy = new EconomyEngine(Database, Wal, Receipts);
@@ -1586,7 +1606,7 @@ namespace SailwindCoop.WorldServer
                     if (!Config.BlacklistIds.Contains(arg))
                     {
                         Config.BlacklistIds.Add(arg);
-                        try { Config.Save(System.IO.Path.Combine(_worldDir, "server.config.json")); } catch { }
+                        try { Config.Save(Config.ResolveSavePath(_worldDir)); } catch { }
                     }
                     var toKick = new List<uint>();
                     foreach (var sess in _sessionsById.Values)
