@@ -530,7 +530,7 @@ namespace SailwindCoop.Net
     public sealed class BubbleAssignMsg : INetMessage
     {
         public const int MaxMembers = 128;
-        public const int MaxBoats = 128;
+        public const int MaxBoats = 512;
 
         public uint BubbleId;
         public uint BubbleEpoch;
@@ -1825,7 +1825,7 @@ namespace SailwindCoop.Net
     public sealed class CrewRosterStateMsg : INetMessage
     {
         public const int MaxMembers = 64;
-        public const int MaxBoats = 128;
+        public const int MaxBoats = 512;
         public const int MaxOnlinePlayers = 64;
         public const int MaxInvites = 16;
 

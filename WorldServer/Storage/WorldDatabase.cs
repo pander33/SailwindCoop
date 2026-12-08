@@ -31,6 +31,9 @@ namespace SailwindCoop.WorldServer
         public int StartRegion;
         public Vector3 DefaultSpawnPos;
         public Quaternion DefaultSpawnRot = Quaternion.identity;
+        public int[] ImportedPlayerCurrency = new int[4];
+        public int[] ImportedPlayerReputation = new int[4];
+        public bool ImportedCurrencyClaimed;
         private const string SpawnSidecarKey = "world_spawn";
 
         public readonly Dictionary<Guid, VesselRecord> Vessels = new Dictionary<Guid, VesselRecord>();
@@ -175,14 +178,19 @@ namespace SailwindCoop.WorldServer
 
         public void PersistSpawnSidecar()
         {
-            using (var ms = new MemoryStream(36))
+            using (var ms = new MemoryStream(72))
             using (var bw = new BinaryWriter(ms))
             {
-                bw.Write((byte)1);
+                bw.Write((byte)2);
                 bw.Write(IsNewWorld);
                 bw.Write(StartRegion);
                 WriteVec3(bw, DefaultSpawnPos);
                 WriteQuat(bw, DefaultSpawnRot);
+                for (int i = 0; i < 4; i++)
+                    bw.Write(ImportedPlayerCurrency != null && i < ImportedPlayerCurrency.Length ? ImportedPlayerCurrency[i] : 0);
+                for (int i = 0; i < 4; i++)
+                    bw.Write(ImportedPlayerReputation != null && i < ImportedPlayerReputation.Length ? ImportedPlayerReputation[i] : 0);
+                bw.Write(ImportedCurrencyClaimed);
                 Sidecars[SpawnSidecarKey] = ms.ToArray();
             }
         }
@@ -196,11 +204,22 @@ namespace SailwindCoop.WorldServer
                 using (var ms = new MemoryStream(raw, false))
                 using (var br = new BinaryReader(ms))
                 {
-                    if (br.ReadByte() != 1) return;
+                    byte ver = br.ReadByte();
+                    if (ver != 1 && ver != 2) return;
                     IsNewWorld = br.ReadBoolean();
                     StartRegion = Math.Max(0, Math.Min(2, br.ReadInt32()));
                     DefaultSpawnPos = ReadVec3(br);
                     DefaultSpawnRot = ReadQuat(br);
+                    if (ver >= 2 && ms.Position + 33 <= ms.Length)
+                    {
+                        var cur = new int[4];
+                        var rep = new int[4];
+                        for (int i = 0; i < 4; i++) cur[i] = br.ReadInt32();
+                        for (int i = 0; i < 4; i++) rep[i] = br.ReadInt32();
+                        ImportedPlayerCurrency = cur;
+                        ImportedPlayerReputation = rep;
+                        ImportedCurrencyClaimed = br.ReadBoolean();
+                    }
                 }
             }
             catch { }
@@ -318,6 +337,9 @@ namespace SailwindCoop.WorldServer
         }
 
         public CrewRecord GetOrCreateGlobalSingleCrew(string defaultName = "Server Crew")
+            => GetOrCreateGlobalSingleCrewWithId(defaultName, Guid.Empty);
+
+        public CrewRecord GetOrCreateGlobalSingleCrewWithId(string defaultName = "Server Crew", Guid explicitCrewId = default(Guid))
         {
             foreach (var c in Crews.Values)
             {
@@ -326,7 +348,7 @@ namespace SailwindCoop.WorldServer
             }
             var globalCrew = new CrewRecord
             {
-                CrewId = Guid.NewGuid(),
+                CrewId = explicitCrewId != Guid.Empty ? explicitCrewId : Guid.NewGuid(),
                 Name = string.IsNullOrWhiteSpace(defaultName) ? "Server Crew" : defaultName.Trim(),
                 UseSharedTreasury = true,
                 IsExplicitTeam = true,
@@ -336,7 +358,19 @@ namespace SailwindCoop.WorldServer
             return globalCrew;
         }
 
-        public PlayerRecord GetOrCreatePlayer(Guid playerId, string name, string avatar, bool sharedTreasuryDefault = false)
+        public PlayerRecord GetOrCreatePlayer(
+            Guid playerId,
+            string name,
+            string avatar,
+            bool sharedTreasuryDefault = false)
+            => GetOrCreatePlayerWithOptions(playerId, name, avatar, sharedTreasuryDefault, deferStarterGrant: false);
+
+        public PlayerRecord GetOrCreatePlayerWithOptions(
+            Guid playerId,
+            string name,
+            string avatar,
+            bool sharedTreasuryDefault,
+            bool deferStarterGrant)
         {
             if (Players.TryGetValue(playerId, out PlayerRecord existing))
             {
@@ -367,13 +401,16 @@ namespace SailwindCoop.WorldServer
                     crew.LeaderPlayerId = playerId;
                 if (!crew.MemberPlayerIds.Contains(playerId))
                     crew.MemberPlayerIds.Add(playerId);
-                foreach (var v in Vessels.Values)
+                if (!deferStarterGrant)
                 {
-                    if (v.OwnerCrewId == Guid.Empty)
+                    foreach (var v in Vessels.Values)
                     {
-                        v.OwnerCrewId = crew.CrewId;
-                        if (!crew.OwnedVesselIds.Contains(v.VesselId))
-                            crew.OwnedVesselIds.Add(v.VesselId);
+                        if (v.OwnerCrewId == Guid.Empty)
+                        {
+                            v.OwnerCrewId = crew.CrewId;
+                            if (!crew.OwnedVesselIds.Contains(v.VesselId))
+                                crew.OwnedVesselIds.Add(v.VesselId);
+                        }
                     }
                 }
             }
@@ -394,7 +431,7 @@ namespace SailwindCoop.WorldServer
             int[] starterCurrency = StartRegion == 1 ? new[] { 0, 1000, 0, 0 }
                                   : StartRegion == 2 ? new[] { 0, 0, 400, 0 }
                                   : new[] { 500, 0, 0, 0 };
-            if (sharedTreasuryDefault && !crew.StarterGrantClaimed)
+            if (sharedTreasuryDefault && !deferStarterGrant && !crew.StarterGrantClaimed)
             {
                 for (int i = 0; i < 4; i++)
                     crew.Treasury[i] = starterCurrency[i];
@@ -407,7 +444,7 @@ namespace SailwindCoop.WorldServer
                 PlayerId = playerId,
                 Name = string.IsNullOrEmpty(name) ? "Sailor" : name,
                 Avatar = avatar ?? "",
-                Currencies = sharedTreasuryDefault ? new int[4] : starterCurrency,
+                Currencies = (sharedTreasuryDefault || deferStarterGrant) ? new int[4] : starterCurrency,
                 PersonalReserve = new int[4],
                 CurrentCurrency = Math.Max(0, Math.Min(2, StartRegion)),
                 CrewId = crew.CrewId,
@@ -466,6 +503,9 @@ namespace SailwindCoop.WorldServer
                 StartRegion = StartRegion,
                 DefaultSpawnPos = DefaultSpawnPos,
                 DefaultSpawnRot = DefaultSpawnRot,
+                ImportedPlayerCurrency = (int[])(ImportedPlayerCurrency ?? new int[4]).Clone(),
+                ImportedPlayerReputation = (int[])(ImportedPlayerReputation ?? new int[4]).Clone(),
+                ImportedCurrencyClaimed = ImportedCurrencyClaimed,
                 CurrencyRates = new CurrencyRatesDto
                 {
                     Rates = (double[])(CurrencyRates.Rates ?? Array.Empty<double>()).Clone(),

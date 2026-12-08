@@ -100,6 +100,8 @@ namespace SailwindCoop.Sync
                         NeedsInitialDockMooring = vr.NeedsInitialDockMooring,
                         OwnerCrewId = vr.OwnerCrewId,
                     };
+                    if (!_simulatedBoats.Contains(vr.BoatIndex) && !_slavedBoats.Contains(vr.BoatIndex))
+                        _freshColdWakeupBoats.Add(vr.BoatIndex);
                 }
             }
         }
@@ -114,6 +116,8 @@ namespace SailwindCoop.Sync
                 {
                     _vesselIdsByBoat[v.BoatIndex] = v.VesselId;
                     _knownVesselStates[v.BoatIndex] = v;
+                    if (!_simulatedBoats.Contains(v.BoatIndex) && !_slavedBoats.Contains(v.BoatIndex))
+                        _freshColdWakeupBoats.Add(v.BoatIndex);
                     if (v.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex &&
                         v.PrefabIndex > 0 &&
                         GameState.playing &&
@@ -166,8 +170,12 @@ namespace SailwindCoop.Sync
                     {
                         _pendingHandoverReleaseAt.Remove(boatIdx);
                         _boats?.DisengageSlave(boatIdx);
-                        if (_authority.IsBubbleLeader && (!wasPreviouslySimulated || !wasLeader))
+                        if (_authority.IsBubbleLeader &&
+                            _freshColdWakeupBoats.Remove(boatIdx) &&
+                            (!wasPreviouslySimulated || !wasLeader))
+                        {
                             _pendingColdWakeupDeadlines[boatIdx] = SafeUnscaledTime() + 12f;
+                        }
                     }
                 }
             }
@@ -179,6 +187,8 @@ namespace SailwindCoop.Sync
                 {
                     nextSlaved.Add(msg.SlavedBoatIndices[i]);
                     _pendingHandoverReleaseAt.Remove(msg.SlavedBoatIndices[i]);
+                    _pendingColdWakeupDeadlines.Remove(msg.SlavedBoatIndices[i]);
+                    _freshColdWakeupBoats.Remove(msg.SlavedBoatIndices[i]);
                 }
             }
             foreach (ushort prevSlave in _slavedBoats)
@@ -337,10 +347,13 @@ namespace SailwindCoop.Sync
             SendCheckpointNow(serverTick, sendReliable);
         }
 
+        private readonly HashSet<ushort> _freshColdWakeupBoats = new HashSet<ushort>();
+
         internal void NotifyHandoverPromoted(ushort boatIndex)
         {
             _pendingHandoverReleaseAt.Remove(boatIndex);
             _pendingColdWakeupDeadlines.Remove(boatIndex);
+            _freshColdWakeupBoats.Remove(boatIndex);
         }
 
         internal void ProcessPendingColdWakeups()
@@ -583,7 +596,8 @@ namespace SailwindCoop.Sync
                 CurrentLength = anchorRope != null ? anchorRope.currentLength : 0f,
             };
 
-            BoatDamage dmg = boat.GetComponentInParent<BoatDamage>() ?? boat.GetComponentInChildren<BoatDamage>(true);
+            BoatDamage dmg = boat.GetComponentInParent<BoatDamage>();
+            if (dmg == null) dmg = boat.GetComponentInChildren<BoatDamage>(true);
             damage = new BoatDamageDto
             {
                 HullDamage = dmg != null ? dmg.hullDamage : 0f,
@@ -595,8 +609,8 @@ namespace SailwindCoop.Sync
         internal static MooringLinkDto[] CaptureBoatMoorings(ushort boatIndex, Transform boat)
         {
             if (boat == null) return Array.Empty<MooringLinkDto>();
-            BoatMooringRopes mooring = boat.GetComponentInChildren<BoatMooringRopes>(true)
-                ?? boat.GetComponentInParent<BoatMooringRopes>();
+            BoatMooringRopes mooring = boat.GetComponentInChildren<BoatMooringRopes>(true);
+            if (mooring == null) mooring = boat.GetComponentInParent<BoatMooringRopes>();
             PickupableBoatMooringRope[] ropes = mooring != null ? mooring.ropes : null;
             if (ropes == null || ropes.Length == 0) return Array.Empty<MooringLinkDto>();
 
@@ -847,7 +861,8 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            BoatDamage dmg = boat.GetComponentInParent<BoatDamage>() ?? boat.GetComponentInChildren<BoatDamage>(true);
+            BoatDamage dmg = boat.GetComponentInParent<BoatDamage>();
+            if (dmg == null) dmg = boat.GetComponentInChildren<BoatDamage>(true);
             if (dmg != null && damage != null)
             {
                 dmg.hullDamage = damage.HullDamage;
@@ -889,6 +904,7 @@ namespace SailwindCoop.Sync
             _slavedBoats.Clear();
             _pendingHandoverReleaseAt.Clear();
             _pendingColdWakeupDeadlines.Clear();
+            _freshColdWakeupBoats.Clear();
             _vesselIdsByBoat.Clear();
             _knownVesselStates.Clear();
             _currentMembers.Clear();

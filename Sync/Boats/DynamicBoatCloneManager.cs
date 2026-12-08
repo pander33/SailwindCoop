@@ -24,6 +24,7 @@ namespace SailwindCoop.Sync
         {
             public int SceneIndex;
             public int PrefabIndex;
+            public uint AppliedGeneration;
             public GameObject Body;
             public GameObject WalkCol;
             public GameObject AnchorObj;
@@ -38,6 +39,9 @@ namespace SailwindCoop.Sync
         private static FieldInfo _saveableRegistered;
         private static FieldInfo _ropeInitialPos;
         private static FieldInfo _ropeInitialRot;
+        private static FieldInfo _ropeInitialParent;
+        private static FieldInfo _ropeBoatRb;
+        private static FieldInfo _ropeLengthAdjuster;
         private static FieldInfo _ropeSpring;
         private static FieldInfo _anchorSet;
         private static FieldInfo _anchorControllerRopeEffect;
@@ -86,50 +90,52 @@ namespace SailwindCoop.Sync
             if (manifest == null || manifest.BoatIndex < FirstClonedSceneIndex || manifest.PrefabIndex <= 0)
                 return false;
 
-            if (BoatLocator.FindByIndex(manifest.BoatIndex) != null)
-                return true;
-
-            if (!EnsureClone(manifest.BoatIndex, manifest.PrefabIndex, suppressDefaultSails: false))
+            bool existed = _clones.TryGetValue(manifest.BoatIndex, out CloneEntry entry) && entry != null && entry.Body != null;
+            if (!existed && !EnsureClone(manifest.BoatIndex, manifest.PrefabIndex, suppressDefaultSails: false))
                 return false;
+            _clones.TryGetValue(manifest.BoatIndex, out entry);
 
             SaveLoadManager slm = SaveLoadManager.instance;
             SaveableObject clonedSaveable = slm != null ? slm.GetObject(manifest.BoatIndex) : null;
             if (clonedSaveable == null)
                 return false;
 
-            clonedSaveable.extraSetting = true;
-            clonedSaveable.extraValue = manifest.Damage != null ? manifest.Damage.WaterLevel : 0f;
-            clonedSaveable.extraValue1 = manifest.Damage != null ? manifest.Damage.HullDamage : 0f;
-            clonedSaveable.extraValue2 = manifest.Damage != null ? manifest.Damage.Oakum : 0f;
-
-            BoatDamage damage = clonedSaveable.GetComponent<BoatDamage>();
-            if (damage != null && manifest.Damage != null)
+            if (!existed || entry == null || entry.AppliedGeneration != manifest.Generation)
             {
-                damage.waterLevel = manifest.Damage.WaterLevel;
-                damage.hullDamage = manifest.Damage.HullDamage;
-                damage.oakum = manifest.Damage.Oakum;
-            }
+                clonedSaveable.extraSetting = true;
+                clonedSaveable.extraValue = manifest.Damage != null ? manifest.Damage.WaterLevel : 0f;
+                clonedSaveable.extraValue1 = manifest.Damage != null ? manifest.Damage.HullDamage : 0f;
+                clonedSaveable.extraValue2 = manifest.Damage != null ? manifest.Damage.Oakum : 0f;
 
-            SaveableBoatCustomization customization = clonedSaveable.customization;
-            BoatCustomParts parts = clonedSaveable.GetComponent<BoatCustomParts>();
-            if (parts != null && manifest.PartLayout != null && manifest.PartLayout.Length > 0)
-            {
-                int count = Math.Min(manifest.PartLayout.Length, parts.availableParts.Count);
-                for (int i = 0; i < count; i++)
+                BoatDamage damage = clonedSaveable.GetComponent<BoatDamage>();
+                if (damage != null && manifest.Damage != null)
                 {
-                    if (parts.availableParts[i] != null)
-                        parts.availableParts[i].activeOption = manifest.PartLayout[i];
+                    damage.waterLevel = manifest.Damage.WaterLevel;
+                    damage.hullDamage = manifest.Damage.HullDamage;
+                    damage.oakum = manifest.Damage.Oakum;
                 }
-                parts.RefreshParts();
-            }
-            BoatCustomColors colors = clonedSaveable.GetComponent<BoatCustomColors>();
-            if (colors != null && manifest.HullColors != null && manifest.HullColors.Length > 0)
-            {
-                colors.LoadColors(manifest.HullColors);
-            }
-            if (customization == null) { }
 
-            if (CoordSpace.Ready)
+                BoatCustomParts parts = clonedSaveable.GetComponent<BoatCustomParts>();
+                if (parts != null && manifest.PartLayout != null && manifest.PartLayout.Length > 0)
+                {
+                    int count = Math.Min(manifest.PartLayout.Length, parts.availableParts.Count);
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (parts.availableParts[i] != null)
+                            parts.availableParts[i].activeOption = manifest.PartLayout[i];
+                    }
+                    parts.RefreshParts();
+                }
+                BoatCustomColors colors = clonedSaveable.GetComponent<BoatCustomColors>();
+                if (colors != null && manifest.HullColors != null && manifest.HullColors.Length > 0)
+                {
+                    colors.LoadColors((int[])manifest.HullColors.Clone());
+                }
+                if (entry != null)
+                    entry.AppliedGeneration = manifest.Generation;
+            }
+
+            if (!existed && CoordSpace.Ready)
             {
                 Vector3 localPos = CoordSpace.RealToLocal(manifest.RealPos);
                 Rigidbody rb = clonedSaveable.GetComponent<Rigidbody>();
@@ -152,9 +158,13 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            BoatLocator.ForceRescan();
+            if (!existed)
+                BoatLocator.ForceRescan();
             return true;
         }
+
+        private static bool IsUnderTransform(Transform child, Transform ancestor)
+            => child != null && ancestor != null && (child == ancestor || child.IsChildOf(ancestor));
 
         public static void ClearAllClones()
         {
@@ -167,11 +177,41 @@ namespace SailwindCoop.Sync
                 ? _slmCurrentObjects.GetValue(slm) as SaveableObject[]
                 : null;
 
+            CharacterController cc = Refs.charController;
             var removedHorizons = new HashSet<BoatHorizon>();
             foreach (var kv in _clones)
             {
                 CloneEntry entry = kv.Value;
                 if (entry == null) continue;
+
+                if (cc != null &&
+                    ((entry.Body != null && IsUnderTransform(cc.transform, entry.Body.transform)) ||
+                     (entry.WalkCol != null && IsUnderTransform(cc.transform, entry.WalkCol.transform))))
+                {
+                    cc.transform.SetParent(null, true);
+                }
+                if (GameState.currentBoat != null &&
+                    ((entry.Body != null && IsUnderTransform(GameState.currentBoat, entry.Body.transform)) ||
+                     (entry.WalkCol != null && IsUnderTransform(GameState.currentBoat, entry.WalkCol.transform))))
+                {
+                    GameState.currentBoat = null;
+                }
+
+                if (entry.Body != null)
+                {
+                    BoatMooringRopes bm = entry.Body.GetComponent<BoatMooringRopes>();
+                    if (bm != null && bm.ropes != null)
+                    {
+                        for (int r = 0; r < bm.ropes.Length; r++)
+                        {
+                            PickupableBoatMooringRope rope = bm.ropes[r];
+                            if (rope == null) continue;
+                            try { if (rope.IsMoored()) rope.Unmoor(); } catch { }
+                            if (!rope.transform.IsChildOf(entry.Body.transform))
+                                UnityEngine.Object.Destroy(rope.gameObject);
+                        }
+                    }
+                }
 
                 if (entry.Horizon != null)
                     removedHorizons.Add(entry.Horizon);
@@ -350,6 +390,11 @@ namespace SailwindCoop.Sync
                 }
 
                 // 3. Reset MooringSet & PickupableBoatMooringRopes cleanly to coil poses (template might be moored!).
+                var bodyTransformMap = new Dictionary<Transform, Transform>();
+                MapHierarchyRecursive(templateBody.transform, clonedBody.transform, bodyTransformMap);
+                var ropeRemap = new Dictionary<PickupableBoatMooringRope, PickupableBoatMooringRope>();
+                Rigidbody clonedBodyRbForRopes = clonedBody.GetComponent<Rigidbody>();
+
                 BoatMooringRopes clonedMoorings = clonedBody.GetComponent<BoatMooringRopes>();
                 var registeredIndices = new List<int> { cloneSceneIndex };
                 if (clonedMoorings != null)
@@ -366,6 +411,31 @@ namespace SailwindCoop.Sync
                             SaveableObject ropeSo = clonedMoorings.mooringSet.ropes[i];
                             if (ropeSo == null) continue;
 
+                            PickupableBoatMooringRope srcTemplateRope = (templateRopes != null && i < templateRopes.Length) ? templateRopes[i] : null;
+                            if (!ropeSo.transform.IsChildOf(clonedBody.transform))
+                            {
+                                Transform targetParent = clonedMoorings.mooringSet.transform;
+                                if (srcTemplateRope != null && _ropeInitialParent != null)
+                                {
+                                    var origParent = _ropeInitialParent.GetValue(srcTemplateRope) as Transform;
+                                    if (origParent != null && bodyTransformMap.TryGetValue(origParent, out Transform mappedParent))
+                                        targetParent = mappedParent;
+                                }
+                                GameObject dupRopeObj = UnityEngine.Object.Instantiate(ropeSo.gameObject, targetParent);
+                                dupRopeObj.name = ropeSo.name + "_CoopClone_" + cloneSceneIndex;
+                                SpringJoint dupSpring = dupRopeObj.GetComponent<SpringJoint>();
+                                if (dupSpring != null) UnityEngine.Object.DestroyImmediate(dupSpring);
+                                Rigidbody dupRb = dupRopeObj.GetComponent<Rigidbody>();
+                                if (dupRb != null)
+                                {
+                                    dupRb.velocity = Vector3.zero;
+                                    dupRb.angularVelocity = Vector3.zero;
+                                    dupRb.isKinematic = true;
+                                }
+                                ropeSo = dupRopeObj.GetComponent<SaveableObject>();
+                                clonedMoorings.mooringSet.ropes[i] = ropeSo;
+                            }
+
                             int expectedIdx = cloneSceneIndex + i + 1;
                             ropeSo.sceneIndex = expectedIdx;
                             ropeSo.extraSetting = false;
@@ -376,23 +446,43 @@ namespace SailwindCoop.Sync
                             clonedMoorings.ropes[i] = clonedRope;
                             if (clonedRope != null)
                             {
+                                if (srcTemplateRope != null)
+                                    ropeRemap[srcTemplateRope] = clonedRope;
                                 if (_ropeSpring != null) _ropeSpring.SetValue(clonedRope, null);
-                                if (templateRopes != null && i < templateRopes.Length && templateRopes[i] != null)
+                                if (_ropeInitialParent != null) _ropeInitialParent.SetValue(clonedRope, clonedRope.transform.parent);
+                                if (_ropeBoatRb != null && clonedBodyRbForRopes != null) _ropeBoatRb.SetValue(clonedRope, clonedBodyRbForRopes);
+                                if (srcTemplateRope != null)
                                 {
                                     if (_ropeInitialPos != null)
                                     {
-                                        object pos = _ropeInitialPos.GetValue(templateRopes[i]);
+                                        object pos = _ropeInitialPos.GetValue(srcTemplateRope);
                                         if (pos is Vector3 v)
                                             clonedRope.transform.localPosition = v;
                                     }
                                     if (_ropeInitialRot != null)
                                     {
-                                        object rot = _ropeInitialRot.GetValue(templateRopes[i]);
+                                        object rot = _ropeInitialRot.GetValue(srcTemplateRope);
                                         if (rot is Quaternion q)
                                             clonedRope.transform.localRotation = q;
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                MooringRopeLengthAdjuster[] copiedAdjusters = clonedBody.GetComponentsInChildren<MooringRopeLengthAdjuster>(true);
+                if (copiedAdjusters != null)
+                {
+                    for (int a = 0; a < copiedAdjusters.Length; a++)
+                    {
+                        MooringRopeLengthAdjuster adj = copiedAdjusters[a];
+                        if (adj == null || adj.mooringRope == null) continue;
+                        if (ropeRemap.TryGetValue(adj.mooringRope, out PickupableBoatMooringRope remappedRope))
+                        {
+                            adj.mooringRope = remappedRope;
+                            if (_ropeLengthAdjuster != null)
+                                _ropeLengthAdjuster.SetValue(remappedRope, adj);
                         }
                     }
                 }
@@ -520,6 +610,7 @@ namespace SailwindCoop.Sync
                 {
                     SceneIndex = cloneSceneIndex,
                     PrefabIndex = templatePrefabIndex,
+                    AppliedGeneration = 0u,
                     Body = clonedBody,
                     WalkCol = clonedWalkColObj,
                     AnchorObj = clonedAnchorObj,
@@ -655,6 +746,9 @@ namespace SailwindCoop.Sync
             _saveableRegistered = typeof(SaveableObject).GetField("registered", flags);
             _ropeInitialPos = typeof(PickupableBoatMooringRope).GetField("initialPos", flags);
             _ropeInitialRot = typeof(PickupableBoatMooringRope).GetField("initialRot", flags);
+            _ropeInitialParent = typeof(PickupableBoatMooringRope).GetField("initialParent", flags);
+            _ropeBoatRb = typeof(PickupableBoatMooringRope).GetField("boatRigidbody", flags);
+            _ropeLengthAdjuster = typeof(PickupableBoatMooringRope).GetField("lengthAdjuster", flags);
             _ropeSpring = typeof(PickupableBoatMooringRope).GetField("mooredToSpring", flags);
             _anchorSet = typeof(Anchor).GetField("set", flags);
             _anchorControllerRopeEffect = typeof(RopeControllerAnchor).GetField("anchorRope", flags);

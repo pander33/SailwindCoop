@@ -33,7 +33,8 @@ namespace SailwindCoop.Sync
         {
             var order = _order;
             if (order == null || !order.ReachedCommit || !order.Clean || InteractionContext.Suppressed) return false;
-            var owner = order.Editor.GetCurrentBoat()?.GetComponent<SaveableObject>();
+            GameObject currentBoat = order.Editor != null ? order.Editor.GetCurrentBoat() : null;
+            var owner = currentBoat != null ? currentBoat.GetComponent<SaveableObject>() : null;
             if (owner == null || owner.sceneIndex != scene) return false;
             order.CleanedSurfaces.Add(surface);
             return true;

@@ -284,7 +284,12 @@ namespace SailwindCoop.Sync
                         string refused = Give(msg.FromNetId, _offerCurrency, _offerAmount);
                         string text = refused ?? "You gave " + _offerAmount + " " + PlayerGold.GetCurrencyName(_offerCurrency) +
                                                  " to " + _net.GetPlayerName(msg.FromNetId) + ".";
-                        try { NotificationUi.instance?.ShowNotification(text); } catch { }
+                        try
+                        {
+                            NotificationUi nui = NotificationUi.instance;
+                            if (nui != null) nui.ShowNotification(text);
+                        }
+                        catch { }
                         break;
                 }
             }
@@ -317,11 +322,18 @@ namespace SailwindCoop.Sync
         private float _hostScanAt;
 
         // Client
+        private const uint DedicatedSharedSeqFlag = 0x80000000u;
+        private struct DedicatedPendingDelta
+        {
+            internal uint Seq;
+            internal bool WasShared;
+            internal int[] Delta;
+        }
         private int[] _personal;          // own money, set aside while the host's wallet is used
         private int[] _synced;            // the wallet as of the last look at it
         private int[] _dedicatedBaseline;
         private bool _dedicatedShared;
-        private readonly List<KeyValuePair<uint, int[]>> _dedicatedPending = new List<KeyValuePair<uint, int[]>>();
+        private readonly List<DedicatedPendingDelta> _dedicatedPending = new List<DedicatedPendingDelta>();
         private uint _seq;
         private WalletStateMsg _waiting;  // arrived before the wallet existed
         private readonly List<KeyValuePair<uint, int[]>> _pending = new List<KeyValuePair<uint, int[]>>();
@@ -335,7 +347,8 @@ namespace SailwindCoop.Sync
 
         private static bool IsDedicatedTeammate(uint netId)
         {
-            var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
+            var coop = Runtime.CoopBehaviour.Instance;
+            var ded = coop != null ? coop.Dedicated : null;
             var roster = ded != null ? ded.LatestCrewRoster : null;
             if (roster == null) return false;
             if (roster.CrewMode == 1) return true;
@@ -436,9 +449,17 @@ namespace SailwindCoop.Sync
                 if (SessionGateway.IsDedicatedPlaying)
                 {
                     if (msg == null || msg.Currency == null) return;
-                    _dedicatedShared = msg.Shared;
-                    if (Ready) ApplyDedicatedSnapshot(msg);
-                    else _waiting = msg;
+                    if (Ready)
+                    {
+                        FlushDedicatedDelta();
+                        _dedicatedShared = msg.Shared;
+                        ApplyDedicatedSnapshot(msg);
+                    }
+                    else
+                    {
+                        _dedicatedShared = msg.Shared;
+                        _waiting = msg;
+                    }
                     return;
                 }
                 if (_net.Role != Role.Client) return;
@@ -447,7 +468,12 @@ namespace SailwindCoop.Sync
                     _waiting = null;
                     if (RestorePersonal())
                     {
-                        try { NotificationUi.instance?.ShowNotification("Wallets are personal again."); } catch { }
+                        try
+                        {
+                            NotificationUi nui = NotificationUi.instance;
+                            if (nui != null) nui.ShowNotification("Wallets are personal again.");
+                        }
+                        catch { }
                     }
                     return;
                 }
@@ -464,11 +490,19 @@ namespace SailwindCoop.Sync
             {
                 WalletStateMsg waiting = _waiting;
                 _waiting = null;
+                FlushDedicatedDelta();
                 _dedicatedShared = waiting.Shared;
                 if (waiting.Currency != null)
                     ApplyDedicatedSnapshot(waiting);
             }
+            FlushDedicatedDelta();
+        }
+
+        private void FlushDedicatedDelta()
+        {
+            if (!Ready) return;
             int[] wallet = PlayerGold.currency;
+            if (wallet == null) return;
             if (_dedicatedBaseline == null)
             {
                 _dedicatedBaseline = (int[])wallet.Clone();
@@ -479,9 +513,12 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < wallet.Length; i++)
                 delta[i] = wallet[i] - (i < _dedicatedBaseline.Length ? _dedicatedBaseline[i] : 0);
             _dedicatedBaseline = (int[])wallet.Clone();
-            _seq++;
-            _dedicatedPending.Add(new KeyValuePair<uint, int[]>(_seq, delta));
-            SessionGateway.Send(_net, new WalletDeltaMsg { Seq = _seq, Delta = delta }, DeliveryMethod.ReliableOrdered);
+            _seq = (_seq + 1u) & 0x7FFFFFFFu;
+            if (_seq == 0u) _seq = 1u;
+            bool wasShared = _dedicatedShared;
+            _dedicatedPending.Add(new DedicatedPendingDelta { Seq = _seq, WasShared = wasShared, Delta = delta });
+            uint wireSeq = wasShared ? (_seq | DedicatedSharedSeqFlag) : _seq;
+            SessionGateway.Send(_net, new WalletDeltaMsg { Seq = wireSeq, Delta = delta }, DeliveryMethod.ReliableOrdered);
         }
 
         private void ApplyDedicatedSnapshot(WalletStateMsg msg)
@@ -490,7 +527,8 @@ namespace SailwindCoop.Sync
             int[] currency = msg.Currency;
             if (wallet == null || currency == null) return;
 
-            _dedicatedPending.RemoveAll(p => p.Key <= msg.AckSeq);
+            uint rawAck = msg.AckSeq & 0x7FFFFFFFu;
+            _dedicatedPending.RemoveAll(p => p.Seq <= rawAck);
             int[] unsent = new int[wallet.Length];
             if (_dedicatedBaseline != null)
             {
@@ -506,8 +544,9 @@ namespace SailwindCoop.Sync
                 int val = currency[i];
                 for (int p = 0; p < _dedicatedPending.Count; p++)
                 {
-                    if (i < _dedicatedPending[p].Value.Length)
-                        val += _dedicatedPending[p].Value[i];
+                    DedicatedPendingDelta pending = _dedicatedPending[p];
+                    if (pending.WasShared == msg.Shared && pending.Delta != null && i < pending.Delta.Length)
+                        val += pending.Delta[i];
                 }
                 wallet[i] = val + unsent[i];
                 _dedicatedBaseline[i] = val;

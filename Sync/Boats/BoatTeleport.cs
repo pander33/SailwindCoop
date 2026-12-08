@@ -84,8 +84,7 @@ namespace SailwindCoop.Sync
         {
             if (!Available)
             {
-                _pending = false;
-                _targetPending = false;
+                Clear();
                 return;
             }
             if (_targetPending)
@@ -206,13 +205,15 @@ namespace SailwindCoop.Sync
 
         private void TickTargetBoat()
         {
+            if (GameState.inBed)
+            {
+                Clear();
+                Done?.Invoke(false, "Cannot join vessel while asleep");
+                return;
+            }
             if (Time.unscaledTime >= _targetDeadline)
             {
-                CharacterController timeoutCc = Refs.charController;
-                if (timeoutCc != null && !timeoutCc.enabled)
-                    timeoutCc.enabled = true;
-                _targetPending = false;
-                _targetDisembarked = false;
+                Clear();
                 Done?.Invoke(false, "Target vessel did not wake up in time");
                 return;
             }
@@ -254,14 +255,16 @@ namespace SailwindCoop.Sync
             }
 
             Transform walk = hull != null ? WalkCopy(hull) : null;
+            Vector3 localTargetHold = CoordSpace.RealToLocal(_targetRealPos);
+            bool nearTargetPos = hull != null && (hull.position - localTargetHold).sqrMagnitude <= 350f * 350f;
             if (hull == null || !hull.gameObject.activeInHierarchy ||
                 walk == null || !walk.gameObject.activeInHierarchy ||
-                IsFarGhostProxy(coop, hull))
+                IsFarGhostProxy(coop, hull) ||
+                !nearTargetPos)
             {
-                Vector3 holdPos = CoordSpace.RealToLocal(_targetRealPos);
                 cc.enabled = false;
-                cc.transform.position = holdPos;
-                emb.playerObserver.position = holdPos;
+                cc.transform.position = localTargetHold;
+                emb.playerObserver.position = localTargetHold;
                 return;
             }
 
@@ -290,6 +293,7 @@ namespace SailwindCoop.Sync
             Physics.SyncTransforms();
 
             _targetPending = false;
+            _targetDisembarked = false;
             Done?.Invoke(true, "Joined vessel #" + _targetBoatIndex + " (" + spot + ")");
         }
 

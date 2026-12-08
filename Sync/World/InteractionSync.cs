@@ -508,6 +508,7 @@ namespace SailwindCoop.Sync
             ushort index;
             if (button is DockPushCol)
             {
+                if (!DedicatedBoatAccess.CanUseBoat(GameState.currentBoat, notify: false)) return;
                 ushort boat = BoatLocator.IndexOf(GameState.currentBoat);
                 if (boat == BoatLocator.NoBoat) return;
                 context = _fleet.Get(boat);
@@ -515,6 +516,7 @@ namespace SailwindCoop.Sync
             }
             else
             {
+                if (!DedicatedBoatAccess.CanUseBoat(button, notify: false)) return;
                 context = ForButton(button);
                 if (context == null || !context._index.TryGetValue(button, out int found)) return;
                 index = (ushort)found;

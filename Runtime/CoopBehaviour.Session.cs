@@ -1937,10 +1937,11 @@ namespace SailwindCoop.Runtime
             Authority?.Reset();
             CrestWater?.Clear();
             NpcBoats?.Clear();
+            Teleport?.Clear();
+            Players?.Clear();
             Boats?.Clear();
             DynamicBoatCloneManager.ClearAllClones();
             BoatAuthority.Instance?.Clear();
-            Players?.Clear();
             _rosterTimer = 0f;
             if (!destroying && !_leavingWorld) GameMenuPause.ReturnToSolo();
         }

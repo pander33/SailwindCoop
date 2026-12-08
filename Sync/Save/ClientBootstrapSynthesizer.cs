@@ -499,6 +499,108 @@ namespace SailwindCoop.Sync
             return EnsureLoadSafeFields(container);
         }
 
+        private static JoinBootstrapData FilterBootstrapWithoutDynamicClones(JoinBootstrapData source)
+        {
+            var keptVessels = new List<VesselRecord>(source.Vessels.Count);
+            var excludedVesselIds = new HashSet<Guid>();
+            var excludedBoatIndices = new HashSet<ushort>();
+            for (int i = 0; i < source.Vessels.Count; i++)
+            {
+                VesselRecord vr = source.Vessels[i];
+                if (vr == null) continue;
+                if (vr.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
+                {
+                    if (vr.VesselId != Guid.Empty) excludedVesselIds.Add(vr.VesselId);
+                    excludedBoatIndices.Add(vr.BoatIndex);
+                }
+                else
+                {
+                    keptVessels.Add(vr);
+                }
+            }
+
+            bool playerNeedsRemap = source.Player != null &&
+                source.Player.SupportKind == SupportAnchorKind.Vessel &&
+                (excludedVesselIds.Contains(source.Player.SupportVesselId) ||
+                 source.Player.SupportBoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex);
+
+            if (excludedVesselIds.Count == 0 && excludedBoatIndices.Count == 0 && !playerNeedsRemap)
+                return source;
+
+            var itemById = new Dictionary<uint, ItemRecord>(source.Items.Count);
+            for (int i = 0; i < source.Items.Count; i++)
+            {
+                ItemRecord item = source.Items[i];
+                if (item != null && item.ItemId != 0 && !itemById.ContainsKey(item.ItemId))
+                    itemById[item.ItemId] = item;
+            }
+
+            var keptItems = new List<ItemRecord>(source.Items.Count);
+            for (int i = 0; i < source.Items.Count; i++)
+            {
+                ItemRecord item = source.Items[i];
+                if (item == null) continue;
+                if (IsItemAnchoredToExcludedVessel(item, itemById, excludedVesselIds))
+                    continue;
+                keptItems.Add(item);
+            }
+
+            PlayerRecord playerCopy = source.Player != null ? source.Player.Clone() : null;
+            if (playerCopy != null && playerNeedsRemap)
+            {
+                if (keptVessels.Count > 0)
+                {
+                    VesselRecord fallback = keptVessels[0];
+                    playerCopy.SupportVesselId = fallback.VesselId;
+                    playerCopy.SupportBoatIndex = fallback.BoatIndex;
+                    playerCopy.SupportPos = new Vector3(0f, 2f, 0f);
+                    playerCopy.SupportRot = Quaternion.identity;
+                }
+                else
+                {
+                    playerCopy.SupportKind = SupportAnchorKind.Shore;
+                    playerCopy.SupportVesselId = Guid.Empty;
+                    playerCopy.SupportBoatIndex = 0;
+                    playerCopy.SupportPos = Vector3.zero;
+                    playerCopy.SupportRot = Quaternion.identity;
+                }
+            }
+
+            var filtered = new JoinBootstrapData
+            {
+                WorldId = source.WorldId,
+                SchemaVersion = source.SchemaVersion,
+                BaselineTick = source.BaselineTick,
+                GameDay = source.GameDay,
+                TimeOfDay = source.TimeOfDay,
+                DomainRevision = source.DomainRevision,
+                Player = playerCopy,
+            };
+            filtered.Vessels.AddRange(keptVessels);
+            filtered.Items.AddRange(keptItems);
+            return filtered;
+        }
+
+        private static bool IsItemAnchoredToExcludedVessel(
+            ItemRecord item,
+            Dictionary<uint, ItemRecord> itemById,
+            HashSet<Guid> excludedVesselIds)
+        {
+            ItemRecord cur = item;
+            for (int depth = 0; depth < 8 && cur != null; depth++)
+            {
+                if (cur.VesselId != Guid.Empty && excludedVesselIds.Contains(cur.VesselId))
+                    return true;
+                DecodeItemMetadataKey(cur.SceneKey, out int parentObj, out _);
+                if (parentObj >= DynamicBoatCloneManager.FirstClonedSceneIndex)
+                    return true;
+                if (cur.ParentItemId == 0 || !itemById.TryGetValue(cur.ParentItemId, out ItemRecord parent))
+                    break;
+                cur = parent;
+            }
+            return false;
+        }
+
         internal static void ResetPersonalState(SaveContainer sc)
         {
             if (sc == null) return;
@@ -570,6 +672,17 @@ namespace SailwindCoop.Sync
         public static byte[] SynthesizeSaveBytes(byte[] templateBytes, JoinBootstrapData bootstrap)
         {
             SaveContainer container = SynthesizeSaveContainer(templateBytes, bootstrap);
+            return SerializeContainer(container);
+        }
+
+        public static byte[] SynthesizeSaveBytesForExport(byte[] templateBytes, JoinBootstrapData bootstrap)
+        {
+            JoinBootstrapData filtered = bootstrap != null ? FilterBootstrapWithoutDynamicClones(bootstrap) : null;
+            SaveContainer container = SynthesizeSaveContainer(templateBytes, filtered);
+            if (container.savedObjects != null)
+                container.savedObjects.RemoveAll(so => so != null && so.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex);
+            if (container.savedPrefabs != null)
+                container.savedPrefabs.RemoveAll(sp => sp != null && sp.itemParentObject >= DynamicBoatCloneManager.FirstClonedSceneIndex);
             return SerializeContainer(container);
         }
 

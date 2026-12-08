@@ -828,10 +828,17 @@ namespace SailwindCoop.Runtime
 
                 case SpawnGrantMsg spawnGrant:
                     PendingSpawnGrant = spawnGrant;
-                    if (State == DedicatedClientState.Playing && GameState.playing && !GameState.currentlyLoading)
+                    if (State == DedicatedClientState.Playing)
                     {
-                        if (spawnGrant.SupportKind == (byte)SupportAnchorKind.Vessel && spawnGrant.BoatIndex > 0)
-                            CoopBehaviour.Instance?.Teleport?.RequestTargetBoat(spawnGrant.BoatIndex, spawnGrant.PosePos);
+                        if (GameState.playing &&
+                            !GameState.currentlyLoading &&
+                            spawnGrant.SupportKind == (byte)SupportAnchorKind.Vessel &&
+                            spawnGrant.BoatIndex > 0)
+                        {
+                            CoopBehaviour coop = CoopBehaviour.Instance;
+                            if (coop != null && coop.Teleport != null)
+                                coop.Teleport.RequestTargetBoat(spawnGrant.BoatIndex, spawnGrant.PosePos);
+                        }
                         break;
                     }
                     if (GameState.playing && !GameState.currentlyLoading)

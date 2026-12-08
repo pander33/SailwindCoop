@@ -85,6 +85,7 @@ internal static partial class Program
             Test("SingleCrew shared treasury once-only seed and CrewVessel join option", () => TestSingleCrewModeSharedTreasuryAndCrewVesselSpawn(tempRoot));
             Test("Crew-scoped 5-slot missions isolation, cargo reward, and restart persistence", () => TestCrewScopedMissionsPersistenceAndIsolation(tempRoot));
             Test("Cold wake-up mooring TargetRealPos/NeedsInitialDockMooring manifest and 5s SettlingAfterJoin leader penalty", () => TestColdWakeupMooringManifestAndJoinSettlePenalty(tempRoot));
+            Test("Cycle 1 review regressions: mode-switch preservation, pre-Playing gates, teleport manifest & pose guard, WalletDelta Shared flag, DeliverCargo empty clear, and CLI", () => TestCycle1ReviewServerRegressions(tempRoot));
         }
         finally
         {
@@ -5343,6 +5344,195 @@ internal static partial class Program
                 Assert(dto.Moorings.Length == 1 && dto.Moorings[0].IsActive, "Expected 1 active mooring link in wakeup manifest");
                 Assert((dto.Moorings[0].TargetRealPos - expectedDockPos).sqrMagnitude < 0.01f,
                     "Expected Moorings[0].TargetRealPos preserved in wakeup manifest");
+            }
+        }
+    }
+
+    private static void TestCycle1ReviewServerRegressions(string tempRoot)
+    {
+        // 1. Pre-Playing stage rejection & deferred starter wallet + WalletDelta bit-31 Shared tag + DeliverCargo clear
+        string stageDir = Path.Combine(tempRoot, "c1-stage-wallet");
+        var stageCfg = new ServerConfig
+        {
+            WorldId = "c1-stage-id",
+            Port = 0,
+            UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+        using (var t1 = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(t1.Start("127.0.0.1", 0, 16), "c1 stage bind failed");
+            int port = t1.BoundPort;
+            using (var host = new WorldServerHost(stageDir, t1, stageCfg))
+            using (var c1 = new TestUdpClient())
+            {
+                c1.SupportsInteractiveSpawn = true;
+                c1.Connect(port, stageCfg.WorldId, "EarlyBird");
+                PumpUntilAll(() => c1.Peer != null && c1.Peer.ConnectionState == ConnectionState.Connected, 5000, host, c1);
+                c1.SendHello(stageCfg.WorldId, "EarlyBird", host.Checkpoints.TemplateSha256);
+                PumpUntilAll(() => c1.ReceivedSpawnOptions.Count == 1, 5000, host, c1);
+
+                PlayerRecord earlyPr = host.Database.Players[c1.Identity.PlayerId];
+                Assert(earlyPr.Currencies.All(v => v == 0), "Starter currency must not pre-populate while WaitingSpawnChoice");
+
+                c1.Send(new ShopRequestMsg { Kind = ShopKind.Buy, KeeperIndex = 0, PrefabIndex = 88 });
+                c1.Send(new MarketQueryMsg { RequestId = 77, PortId = 1, LastKnownPortRevision = 0 });
+                PumpAllClients(host, new[] { c1 }, 10);
+                Assert(c1.ReceivedReceipts.Count == 0 && c1.ReceivedMarkets.Count == 0,
+                    "Pre-Playing ShopRequestMsg and MarketQueryMsg must be rejected before spawn completion");
+
+                // Complete spawn at Al'Ankh, form explicit crew, then verify bit-31 Shared tag handling on WalletDelta
+                c1.Send(new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 });
+                PumpUntilAll(() => c1.BootstrapEnds == 1, 5000, host, c1);
+                c1.Send(new ClientBootstrapReadyMsg { SessionId = c1.AssignedNetId, AppliedBaselineTick = c1.BaselineTick, SceneLoadOk = true });
+                PumpUntilAll(() => c1.SpawnGrants == 1 && c1.CatchUpBarriers >= 1, 5000, host, c1);
+                c1.Send(new CatchUpAckMsg { SubscriptionId = c1.SubscriptionId, LastSeq = c1.MaxBarrierSeq });
+                PumpUntilAll(() => host.PlayingCount == 1, 5000, host, c1);
+
+                c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "TagCrew", BoolArg = true });
+                PumpUntilAll(() => host.Database.Crews[earlyPr.CrewId].UseSharedTreasury, 5000, host, c1);
+                int reserveBefore = earlyPr.PersonalReserve[0];
+                int treasuryBefore = host.Database.Crews[earlyPr.CrewId].Treasury[0];
+
+                // Unshared in-flight delta (bit 31 = 0) debits PersonalReserve rather than shared Treasury
+                c1.Send(new WalletDeltaMsg { Seq = 1u, Delta = new[] { -25, 0, 0, 0 } });
+                PumpUntilAll(() => earlyPr.PersonalReserve[0] == reserveBefore - 25, 5000, host, c1);
+                Assert(host.Database.Crews[earlyPr.CrewId].Treasury[0] == treasuryBefore, "Unshared bit-31=0 delta must not touch crew treasury");
+
+                // Shared delta (bit 31 = 1) updates crew Treasury rather than PersonalReserve
+                c1.Send(new WalletDeltaMsg { Seq = 0x80000002u, Delta = new[] { 40, 0, 0, 0 } });
+                PumpUntilAll(() => host.Database.Crews[earlyPr.CrewId].Treasury[0] == treasuryBefore + 40, 5000, host, c1);
+                Assert(earlyPr.PersonalReserve[0] == reserveBefore - 25, "Shared bit-31=1 delta must not alter PersonalReserve");
+
+                // DeliverCargo with empty post-completion Missions[] & DeliveredIncrement=0 clears SavedMissions
+                c1.Send(new CrewMissionRequestMsg
+                {
+                    Op = CrewMissionOp.SyncSnapshot,
+                    Missions = new[] { new MissionEntry { MissionIndex = 0, OriginPort = 1, DestinationPort = 2, GoodPrefabIndex = 10, GoodCount = 1, TotalPrice = 50 } },
+                });
+                PumpUntilAll(() => host.Database.Crews[earlyPr.CrewId].SavedMissions.Count == 1, 5000, host, c1);
+                c1.Send(new CrewMissionRequestMsg
+                {
+                    Op = CrewMissionOp.DeliverCargo,
+                    Missions = Array.Empty<MissionEntry>(),
+                    Slot = 0,
+                    DeliveredIncrement = 0,
+                    MissionCompleted = true,
+                    RewardAmount = 50,
+                });
+                PumpUntilAll(() => host.Database.Crews[earlyPr.CrewId].SavedMissions.Count == 0, 5000, host, c1);
+
+                // CLI SplitQuotedTokens "" test
+                string cliRes = host.ExecuteAdminCommand("crew create EarlyBird \"\" off");
+                Assert(!host.Database.Crews[earlyPr.CrewId].UseSharedTreasury && cliRes.Contains("EarlyBird"),
+                    "Expected CLI empty-quoted name with explicit 'off' to disable treasury: " + cliRes);
+            }
+        }
+
+        // 2. Mode switch solo_teams -> single_crew preserves team treasury/missions, then single_crew -> solo_teams clears IsGlobalSingleCrew
+        string switchDir = Path.Combine(tempRoot, "c1-mode-switch");
+        var soloCfg = new ServerConfig { WorldId = "c1-switch-id", Port = 0, UseRealStarterWorld = true, CrewMode = ServerConfig.CrewModeSoloTeams };
+        var singleCfg = new ServerConfig { WorldId = "c1-switch-id", Port = 0, UseRealStarterWorld = true, CrewMode = ServerConfig.CrewModeSingleCrew };
+        Guid pidA, pidB;
+        using (var t = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(t.Start("127.0.0.1", 0, 16), "mode switch step 1 bind failed");
+            using (var host = new WorldServerHost(switchDir, t, soloCfg))
+            using (var cA = new TestUdpClient())
+            using (var cB = new TestUdpClient())
+            {
+                JoinInteractiveClient(host, t.BoundPort, soloCfg, cA, "Alpha", _ => new SpawnSelectMsg { Kind = 0, Region = 0 });
+                JoinInteractiveClient(host, t.BoundPort, soloCfg, cB, "Beta", _ => new SpawnSelectMsg { Kind = 1, Region = 1 }, cA);
+                PumpUntilAll(() => host.PlayingCount == 2, 5000, host, cA, cB);
+                pidA = cA.Identity.PlayerId;
+                pidB = cB.Identity.PlayerId;
+
+                cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "SwitchTeam", BoolArg = true });
+                PumpUntilAll(() => host.Database.Crews[host.Database.Players[pidA].CrewId].UseSharedTreasury, 5000, host, cA, cB);
+                CrewRecord team = host.Database.Crews[host.Database.Players[pidA].CrewId];
+                cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.DepositToTreasury, CurrencyRegion = 0, Amount = 100 });
+                cA.Send(new CrewMissionRequestMsg { Op = CrewMissionOp.SyncSnapshot, Missions = new[] { new MissionEntry { MissionIndex = 0, GoodPrefabIndex = 42, GoodCount = 2 } } });
+                PumpUntilAll(() => team.Treasury[0] >= 100 && team.SavedMissions.Count == 1, 5000, host, cA, cB);
+                host.DrainAndSave();
+            }
+        }
+        using (var t2 = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(t2.Start("127.0.0.1", 0, 16), "mode switch step 2 bind failed");
+            using (var host2 = new WorldServerHost(switchDir, t2, singleCfg))
+            {
+                CrewRecord global = host2.Database.Crews[host2.Database.Players[pidA].CrewId];
+                Assert(global.IsGlobalSingleCrew && global.UseSharedTreasury, "Expected reconciled global shared crew");
+                Assert(global.Treasury[0] >= 500, "Expected solo/team funds folded into global treasury");
+                Assert(global.SavedMissions.Count == 1 && global.SavedMissions[0].GoodPrefabIndex == 42, "Expected team missions preserved on switch to single_crew");
+                Assert(host2.ExecuteAdminCommand("crew leave Alpha").Contains("disabled in single_crew"), "Expected admin crew mutations blocked in single_crew");
+                host2.DrainAndSave();
+            }
+        }
+        using (var t3 = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(t3.Start("127.0.0.1", 0, 16), "mode switch step 3 bind failed");
+            using (var host3 = new WorldServerHost(switchDir, t3, soloCfg))
+            {
+                Assert(!host3.Database.Crews.Values.Any(c => c.IsGlobalSingleCrew), "Expected IsGlobalSingleCrew cleared when switching back to solo_teams");
+            }
+        }
+
+        // 3. Cross-bubble TeleportToCrewVessel delivers cloned boat manifest & resists stale PlayerStateMsg + immediate split
+        string tpDir = Path.Combine(tempRoot, "c1-teleport");
+        var tpCfg = new ServerConfig { WorldId = "c1-tp-id", Port = 0, UseRealStarterWorld = true, CrewMode = ServerConfig.CrewModeSoloTeams, SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice };
+        using (var tTp = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(tTp.Start("127.0.0.1", 0, 16), "teleport test bind failed");
+            int port = tTp.BoundPort;
+            using (var host = new WorldServerHost(tpDir, tTp, tpCfg))
+            using (var c1 = new TestUdpClient())
+            using (var c2 = new TestUdpClient())
+            {
+                JoinInteractiveClient(host, port, tpCfg, c1, "Skip1", _ => new SpawnSelectMsg { Kind = 0, Region = 0 });
+                JoinInteractiveClient(host, port, tpCfg, c2, "Skip2", _ => new SpawnSelectMsg { Kind = 0, Region = 0 }, c1);
+                PumpUntilAll(() => host.PlayingCount == 2, 5000, host, c1, c2);
+
+                VesselRecord clone1000 = host.Database.Vessels.Values.First(v => v.BoatIndex == 1000);
+                // Move Skip2 + boat 1000 >15 km away and advance past SplitHoldMs so 2 separate bubbles form cleanly
+                Vector3 farPos = clone1000.RealPos + new Vector3(15000f, 0f, 0f);
+                clone1000.RealPos = farPos;
+                c2.Send(new PlayerStateMsg { NetId = c2.AssignedNetId, Frame = CoordFrame.World, Pos = farPos, Rot = Quaternion.identity });
+                PumpUntilAll(() => (host.Database.Players[c2.Identity.PlayerId].SupportPos - farPos).sqrMagnitude < 1f, 3000, host, c1, c2);
+                long tpClk = Math.Max(host.ClockMs, 20000L);
+                host.Tick(tpClk);
+                host.Tick(tpClk + 11000L);
+                PumpUntilAll(() => host.ActiveBubbleCount == 2 &&
+                                   host.Database.Vessels[clone1000.VesselId].AssignedBubbleId != 0u &&
+                                   host.Clusterer.CurrentBubbles[host.Database.Vessels[clone1000.VesselId].AssignedBubbleId].LeaderNetId == c2.AssignedNetId,
+                    3000, host, c1, c2);
+
+                // Now form team with Skip2 owning #1000 far away and Skip1 teleports to Skip2's vessel #1000 while sending stale AlAnkh pose
+                c2.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "FarCrew", BoolArg = true });
+                PumpUntilAll(() => host.Database.Crews[host.Database.Players[c2.Identity.PlayerId].CrewId].IsExplicitTeam, 5000, host, c1, c2);
+                c2.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = c1.Identity.PlayerId });
+                PumpUntilAll(() => c1.ReceivedCrewRosters.Any(r => r.PendingInvites.Length > 0), 5000, host, c1, c2);
+                uint invId = c1.ReceivedCrewRosters.Last(r => r.PendingInvites.Length > 0).PendingInvites[0].InviteId;
+                c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = invId });
+                PumpUntilAll(() => host.Database.Players[c1.Identity.PlayerId].CrewId == host.Database.Players[c2.Identity.PlayerId].CrewId, 5000, host, c1, c2);
+
+                int grantsBefore = c1.SpawnGrants;
+                c1.ReceivedPrewarms.Clear();
+                c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.TeleportToCrewVessel, TargetVesselId = clone1000.VesselId });
+                // Fire stale old-island PlayerStateMsg right after teleport request!
+                c1.Send(new PlayerStateMsg { NetId = c1.AssignedNetId, Frame = CoordFrame.World, Pos = Vector3.zero, Rot = Quaternion.identity });
+                PumpUntilAll(() => c1.SpawnGrants > grantsBefore && c1.ReceivedPrewarms.Any(pw => pw.IncomingVessels.Any(v => v.BoatIndex == 1000)), 5000, host, c1, c2);
+                Assert(host.Database.Players[c1.Identity.PlayerId].SupportBoatIndex == 1000, "Teleported player must stay anchored on #1000 despite stale pose");
+                ActiveBubble postTeleportBubble = host.Clusterer.CurrentBubbles.Values.SingleOrDefault();
+                VesselRecord dock10 = host.Database.Vessels.Values.First(v => v.BoatIndex == 10);
+                Assert(postTeleportBubble != null &&
+                       postTeleportBubble.MemberNetIds.Contains(c1.AssignedNetId) &&
+                       postTeleportBubble.MemberNetIds.Contains(c2.AssignedNetId) &&
+                       postTeleportBubble.SimulatedBoatIndices.Contains(1000) &&
+                       !postTeleportBubble.SimulatedBoatIndices.Contains(10) &&
+                       dock10.SimState == VesselSimState.Parked,
+                    "Teleporting player must move immediately into #1000 bubble and leave distant #10 parked without 10s hysteresis");
             }
         }
     }
