@@ -150,7 +150,7 @@ namespace SailwindCoop.WorldServer
                     bw.Write(receiverWallet[currencyIndex] + amount);
                 });
 
-                return CommitAndReceipt(
+                OperationReceiptMsg receipt = CommitAndReceipt(
                     WalOpKind.WalletTransfer,
                     fromPlayerId,
                     requestGuid,
@@ -158,6 +158,8 @@ namespace SailwindCoop.WorldServer
                     facts,
                     resultPayload,
                     opId => ApplyWalletTransfer(fromPlayerId, toPlayerId, currencyIndex, amount, opId));
+                NotifyCommittedEconomyOp(receipt, WalOpKind.WalletTransfer, fromPlayerId, -1, amount, currencyIndex, 0, 0, nowUtcMs);
+                return receipt;
             }
         }
 
@@ -240,14 +242,18 @@ namespace SailwindCoop.WorldServer
                     bw.Write(port.PortRevision + 1u);
                 });
 
-                return CommitAndReceipt(
+                int shelfPrice = shelf.Price;
+                int shelfCurrency = shelf.CurrencyIndex;
+                OperationReceiptMsg receipt = CommitAndReceipt(
                     WalOpKind.ShopBuy,
                     buyerPlayerId,
                     requestGuid,
                     nowUtcMs,
                     facts,
                     payload,
-                    opId => ApplyShopBuy(buyerPlayerId, portId, merchantKey ?? "", slotKey, shelf.Price, shelf.CurrencyIndex, newItemId, shelf.PrefabIndex, shelf.SpawnPos, opId));
+                    opId => ApplyShopBuy(buyerPlayerId, portId, merchantKey ?? "", slotKey, shelfPrice, shelfCurrency, newItemId, shelf.PrefabIndex, shelf.SpawnPos, opId));
+                NotifyCommittedEconomyOp(receipt, WalOpKind.ShopBuy, buyerPlayerId, portId, -shelfPrice, shelfCurrency, 1, 0, nowUtcMs);
+                return receipt;
             }
         }
 
@@ -337,14 +343,18 @@ namespace SailwindCoop.WorldServer
                     bw.Write(buyerWallet[listing.CurrencyIndex] - listing.Price);
                 });
 
-                return CommitAndReceipt(
+                int listPrice = listing.Price;
+                int listCurrency = listing.CurrencyIndex;
+                OperationReceiptMsg receipt = CommitAndReceipt(
                     WalOpKind.BoatPurchase,
                     buyerPlayerId,
                     requestGuid,
                     nowUtcMs,
                     facts,
                     payload,
-                    opId => ApplyBoatPurchase(buyerPlayerId, portId, berthKey, targetVesselId, boatIdx, listing.PrefabIndex, listing.Price, listing.CurrencyIndex, listing.DockPos, opId));
+                    opId => ApplyBoatPurchase(buyerPlayerId, portId, berthKey, targetVesselId, boatIdx, listing.PrefabIndex, listPrice, listCurrency, listing.DockPos, opId));
+                NotifyCommittedEconomyOp(receipt, WalOpKind.BoatPurchase, buyerPlayerId, portId, -listPrice, listCurrency, 1, boatIdx, nowUtcMs);
+                return receipt;
             }
         }
 
@@ -424,7 +434,8 @@ namespace SailwindCoop.WorldServer
                     bw.Write(vessel.BoatIndex);
                 });
 
-                return CommitAndReceipt(
+                ushort boatIdx = vessel.BoatIndex;
+                OperationReceiptMsg receipt = CommitAndReceipt(
                     WalOpKind.ShipyardRefit,
                     playerId,
                     requestGuid,
@@ -432,6 +443,8 @@ namespace SailwindCoop.WorldServer
                     facts,
                     payload,
                     opId => ApplyShipyardRefit(playerId, vesselId, cost, currencyIndex, gen, parts, colors, opId));
+                NotifyCommittedEconomyOp(receipt, WalOpKind.ShipyardRefit, playerId, -1, -cost, currencyIndex, 0, boatIdx, nowUtcMs);
+                return receipt;
             }
         }
 
@@ -502,7 +515,7 @@ namespace SailwindCoop.WorldServer
                     bw.Write(sellerWallet[currencyIndex] + totalPayout);
                 });
 
-                return CommitAndReceipt(
+                OperationReceiptMsg receipt = CommitAndReceipt(
                     WalOpKind.TradeSale,
                     sellerPlayerId,
                     requestGuid,
@@ -510,6 +523,8 @@ namespace SailwindCoop.WorldServer
                     facts,
                     payload,
                     opId => ApplyTradeSale(sellerPlayerId, currencyIndex, totalPayout, itemIds, opId));
+                NotifyCommittedEconomyOp(receipt, WalOpKind.TradeSale, sellerPlayerId, portId, totalPayout, currencyIndex, itemIds.Length, 0, nowUtcMs);
+                return receipt;
             }
         }
 
@@ -608,7 +623,7 @@ namespace SailwindCoop.WorldServer
                     for (int i = 0; i < ids.Length; i++) bw.Write(ids[i]);
                 });
 
-                return CommitAndReceipt(
+                OperationReceiptMsg receipt = CommitAndReceipt(
                     WalOpKind.MissionAccept,
                     playerId,
                     requestGuid,
@@ -616,6 +631,8 @@ namespace SailwindCoop.WorldServer
                     facts,
                     payload,
                     opId => ApplyMissionAccept(playerId, player.CrewId, cid, originPortId, destinationPortId, goodPrefabIndex, goodCount, totalPrice, currencyIndex, dueDay, dockPos, ids, opId));
+                NotifyCommittedEconomyOp(receipt, WalOpKind.MissionAccept, playerId, originPortId, 0L, currencyIndex, goodCount, 0, nowUtcMs);
+                return receipt;
             }
         }
 
@@ -675,7 +692,9 @@ namespace SailwindCoop.WorldServer
                     bw.Write(finishesContract ? contract.TotalPrice : 0);
                 });
 
-                return CommitAndReceipt(
+                int contractCurrency = contract.CurrencyIndex;
+                long contractPayout = finishesContract ? contract.TotalPrice : 0L;
+                OperationReceiptMsg receipt = CommitAndReceipt(
                     WalOpKind.MissionDeliver,
                     playerId,
                     requestGuid,
@@ -683,6 +702,8 @@ namespace SailwindCoop.WorldServer
                     facts,
                     payload,
                     opId => ApplyMissionDeliver(playerId, contractId, cargoItemId, opId));
+                NotifyCommittedEconomyOp(receipt, WalOpKind.MissionDeliver, playerId, portId, contractPayout, contractCurrency, 1, 0, nowUtcMs);
+                return receipt;
             }
         }
 
@@ -771,7 +792,8 @@ namespace SailwindCoop.WorldServer
             Guid requestGuid,
             int currencyIndex,
             int deltaAmount,
-            long nowUtcMs)
+            long nowUtcMs,
+            WalOpKind opKind = WalOpKind.DiceSettle)
         {
             lock (_txLock)
             {
@@ -789,7 +811,7 @@ namespace SailwindCoop.WorldServer
                 {
                     ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
                     {
-                        OpKind = WalOpKind.DiceSettle,
+                        OpKind = opKind,
                         PlayerId = playerId,
                         ActorNetId = p.CurrentNetId,
                         TotalCostOrDelta = deltaAmount,
@@ -809,14 +831,17 @@ namespace SailwindCoop.WorldServer
 
                 byte[] payload = EncodeFacts(bw => bw.Write(wallet[currencyIndex] + deltaAmount));
 
-                return CommitAndReceipt(
-                    WalOpKind.DiceSettle,
+                int deltaAmountValue = deltaAmount;
+                OperationReceiptMsg receipt = CommitAndReceipt(
+                    opKind,
                     playerId,
                     requestGuid,
                     nowUtcMs,
                     facts,
                     payload,
-                    opId => ApplyBalanceDelta(playerId, currencyIndex, deltaAmount, opId));
+                    opId => ApplyBalanceDelta(playerId, currencyIndex, deltaAmountValue, opId));
+                NotifyCommittedEconomyOp(receipt, opKind, playerId, -1, deltaAmountValue, currencyIndex, 0, 0, nowUtcMs);
+                return receipt;
             }
         }
 
@@ -2558,6 +2583,53 @@ namespace SailwindCoop.WorldServer
         {
             _db.LastOperationId = opId;
             _db.DomainRevision++;
+        }
+
+        private void NotifyCommittedEconomyOp(
+            OperationReceiptMsg receipt,
+            WalOpKind opKind,
+            Guid playerId,
+            int portId,
+            long amountOrDelta,
+            int currencyIndex,
+            int itemCount,
+            ushort targetBoatIndex,
+            long nowUtcMs)
+        {
+            if (PluginHooks == null || receipt == null || receipt.Status != (byte)OperationReceiptStatus.Applied)
+                return;
+
+            string playerName = "";
+            if (playerId != Guid.Empty && _db.Players.TryGetValue(playerId, out PlayerRecord pr) && pr != null)
+                playerName = SanitizePlayerName(pr.Name);
+
+            PluginHooks.NotifyAfterEconomyOpCommitted(new EconomyOpCommittedContext
+            {
+                OperationId = receipt.OperationId,
+                UtcMs = nowUtcMs,
+                OpKind = opKind,
+                PlayerId = playerId,
+                PlayerName = playerName,
+                PortId = portId,
+                AmountOrDelta = amountOrDelta,
+                CurrencyIndex = currencyIndex,
+                ItemCount = itemCount,
+                TargetBoatIndex = targetBoatIndex,
+            });
+        }
+
+        private static string SanitizePlayerName(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            var sb = new System.Text.StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char ch = raw[i];
+                if (ch >= 0x20 && ch != 0x7F)
+                    sb.Append(ch);
+            }
+            string cleaned = sb.ToString().Trim();
+            return cleaned.Length <= 64 ? cleaned : cleaned.Substring(0, 64);
         }
 
         private static ShopShelfState FindShelf(PortMarketRecord port, string merchantKey, int slotKey)

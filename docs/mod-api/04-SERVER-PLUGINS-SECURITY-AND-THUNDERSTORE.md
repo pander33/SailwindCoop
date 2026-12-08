@@ -44,7 +44,7 @@ namespace SailwindCoop.WorldServer
 
     public interface ISailwindServerPlugin
     {
-        int TargetServerPluginApiVersion { get; } // 1
+        int TargetServerPluginApiVersion { get; } // 1 or 2
         string PluginGuid { get; }
         string DisplayName { get; }
         string Version { get; }
@@ -71,7 +71,10 @@ namespace SailwindCoop.WorldServer
 Through `ISailwindServerContext`, a `.NET 10` server plugin gains:
 1. **`RegisterModEndpoint(string modGuid, ushort schemaVersion, IServerModEndpoint handler)`:** receives `ModRoutingTarget.ToWorldServer` packets (`ModPacketReliable`/`ModPacketUnreliable`) for server-side logic without Unity dependencies.
 2. **`State` (`IServerModStateAccessor`):** reads (`TryGetGlobal`, `TryGetVessel`, `TryGetItem`, `TryGetPlayer`, `TryGetScene`) and writes (`TryWriteState`) with `ServerPluginOnly` privilege, automatically broadcasting `ModStateDeltaFlags.FromServerPlugin` deltas to eligible peers.
-3. **Moderation & queries:** `KickPeer`, `BanPlayer`, `SendModPacketToPeer`, `BroadcastModPacket`, `GetOnlinePeers`, `TryGetPeerByNetId`, `TryGetVesselOwnerCrew`, `IsPlayerInVesselCrew`, `LogInfo`, `LogWarning`.
+3. **`World` (`ISailwindServerWorldView`, API v2):** read-only snapshots of vessels (with heading/speed), online & offline players, spatial bubbles, live economy (`EconomyOverhaul` / `EconomicEvents` / `Database.Markets` / contracts / crews), `EconomyRevision`, and a world-confined per-plugin storage folder via `GetPluginDataDirectory()` (`<worldDir>/plugin_data/<guid>/` with symlink/traversal checks).
+4. **Post-commit WAL trade observer (`ISailwindServerEconomyObserver`, API v2):** implement `OnAfterEconomyOpCommitted(EconomyOpCommittedContext)` alongside `ISailwindServerPlugin` to observe committed WAL transactions without affecting `TargetServerPluginApiVersion == 1` plugins.
+5. **Moderation & queries:** `KickPeer`, `BanPlayer`, `SendModPacketToPeer`, `BroadcastModPacket`, `GetOnlinePeers` (with `RealX`/`RealY`/`RealZ`), `TryGetPeerByNetId`, `TryGetVesselOwnerCrew`, `IsPlayerInVesselCrew`, `LogInfo`, `LogWarning`.
+6. **Out-of-the-box telemetry plugin:** [ServerPlugins/WorldMap/SailwindWorldMap.ServerPlugin.csproj](../../ServerPlugins/WorldMap/SailwindWorldMap.ServerPlugin.csproj) compiles into `server_plugins/SailwindWorldMap.ServerPlugin.dll`, exports `atlas.json`, `positions.json`, and `economy.json` for `sailwind-server-panel`, and skips serialization/writes unless the `viewer.lease` file is refreshed within 25 s.
 
 > **Anti-cheat note:** Public servers wanting transaction rate caps, cargo crew-protection logs, teleport checks, or boat locks on `OnBeforeItemOp` / `OnBeforeEconomyOp` implement them as optional `.NET 10` server plugins without altering vanilla co-op for private friends.
 

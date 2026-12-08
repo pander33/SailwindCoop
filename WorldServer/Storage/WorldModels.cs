@@ -50,6 +50,7 @@ namespace SailwindCoop.WorldServer
         MissionAbandon = 16,
         PlayerCreate = 17,
         ModStateTransaction = 18,
+        WalletDelta = 19,
         CrewMutation = 20,
         CrewMissionMutation = 21,
     }

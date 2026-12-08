@@ -12,10 +12,13 @@ COPY Net/ Net/
 COPY Sync/ Sync/
 COPY WorldServer/ WorldServer/
 COPY Server/ Server/
+COPY ServerPlugins/ ServerPlugins/
 COPY LICENSE ./
 
 RUN rm -rf Server/bin Server/obj \
-    && dotnet publish Server/SailwindCoop.Server.csproj -c Release -o /app/publish --no-self-contained -p:PublishTrimmed=false
+    && dotnet publish Server/SailwindCoop.Server.csproj -c Release -o /app/publish --no-self-contained -p:PublishTrimmed=false \
+    && mkdir -p /app/publish/server_plugins \
+    && dotnet build ServerPlugins/WorldMap/SailwindWorldMap.ServerPlugin.csproj -c Release -o /app/publish/server_plugins --no-dependencies -p:SkipServerBinCopy=true
 
 FROM mcr.microsoft.com/dotnet/runtime:10.0 AS runtime
 WORKDIR /app

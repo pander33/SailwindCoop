@@ -13,7 +13,7 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <Deterministic>true</Deterministic>
-    <DefaultItemExcludes>$(DefaultItemExcludes);dist\**;build\**;publish\**;Server\**;Tools\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);dist\**;build\**;publish\**;Server\**;ServerPlugins\**;Tools\**</DefaultItemExcludes>
     <Configuration Condition="'$(Configuration)'==''">Release</Configuration>
 
     <!-- Absolute paths to the installed game. Adjust GameDir if the game moves. -->
@@ -65,6 +65,7 @@
   <ItemGroup>
     <Compile Remove="Tools\**\*.cs" />
     <Compile Remove="Server\**\*.cs" />
+    <Compile Remove="ServerPlugins\**\*.cs" />
     <Compile Remove="bin\**\*.cs" />
     <Compile Remove="obj\**\*.cs" />
   </ItemGroup>

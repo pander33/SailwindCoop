@@ -1036,8 +1036,11 @@ namespace SailwindCoop.WorldServer
             PlayerName = s.PlayerName,
             BubbleId = s.Routing.BubbleId,
             IsBubbleLeader = s.Routing.IsBubbleLeader,
-            AboardBoatIndex = s.AboardBoatIndex,
+            AboardBoatIndex = s.AboardBoatIndex == ushort.MaxValue ? (ushort)0 : s.AboardBoatIndex,
             PingMs = s.PingMs,
+            RealX = s.Routing.RealPos.x,
+            RealY = s.Routing.RealPos.y,
+            RealZ = s.Routing.RealPos.z,
         };
 
         private static bool ConstantTimeEqual(byte[] a, byte[] b)

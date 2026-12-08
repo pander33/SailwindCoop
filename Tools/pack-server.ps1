@@ -34,7 +34,9 @@ function Fail([string]$message) { throw "pack-server: $message" }
 
 $repo = Split-Path -Parent $PSScriptRoot
 $serverProj = Join-Path $repo 'Server\SailwindCoop.Server.csproj'
+$worldMapPluginProj = Join-Path $repo 'ServerPlugins\WorldMap\SailwindWorldMap.ServerPlugin.csproj'
 if (-not (Test-Path -LiteralPath $serverProj)) { Fail "Project not found: $serverProj" }
+if (-not (Test-Path -LiteralPath $worldMapPluginProj)) { Fail "Project not found: $worldMapPluginProj" }
 
 $bundleSources = @(
     'Server\README-SERVER.md',
@@ -106,6 +108,27 @@ if ($LASTEXITCODE -ne 0) {
 
 Get-ChildItem -LiteralPath $stageDir -Filter *.pdb -File -Recurse | Remove-Item -Force
 
+$pluginBuildDir = Join-Path $outDir ("stage\worldmap-plugin-" + $runtimeLabel)
+if (Test-Path -LiteralPath $pluginBuildDir) { Remove-Item -LiteralPath $pluginBuildDir -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $pluginBuildDir | Out-Null
+try {
+    $global:LASTEXITCODE = 0
+    & dotnet build $worldMapPluginProj -c $Configuration --no-dependencies "-p:OutDir=$pluginBuildDir/" "-p:SkipServerBinCopy=true" --nologo -v quiet "-p:Version=$resolvedVersion"
+    if ($LASTEXITCODE -ne 0) {
+        Fail "WorldMap ServerPlugin build failed with exit code $LASTEXITCODE"
+    }
+    $builtPluginDll = Join-Path $pluginBuildDir 'SailwindWorldMap.ServerPlugin.dll'
+    if (-not (Test-Path -LiteralPath $builtPluginDll)) {
+        Fail "Built WorldMap server plugin DLL missing: $builtPluginDll"
+    }
+    $stagePluginsDir = Join-Path $stageDir 'server_plugins'
+    New-Item -ItemType Directory -Force -Path $stagePluginsDir | Out-Null
+    Copy-Item -LiteralPath $builtPluginDll -Destination (Join-Path $stagePluginsDir 'SailwindWorldMap.ServerPlugin.dll') -Force
+}
+finally {
+    if (Test-Path -LiteralPath $pluginBuildDir) { Remove-Item -LiteralPath $pluginBuildDir -Recurse -Force }
+}
+
 foreach ($rel in $bundleSources) {
     $src = Join-Path $repo $rel
     $leaf = Split-Path -Leaf $rel
@@ -137,6 +160,7 @@ $requiredFiles = @(
     'SailwindCoop.Server.deps.json',
     'SailwindCoop.Server.runtimeconfig.json',
     'LiteNetLib.dll',
+    'server_plugins\SailwindWorldMap.ServerPlugin.dll',
     'README-SERVER.md',
     'server.config.example.json',
     'start-server.bat',

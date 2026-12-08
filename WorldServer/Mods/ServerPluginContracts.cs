@@ -51,6 +51,170 @@ namespace SailwindCoop.WorldServer
         public bool IsBubbleLeader;
         public ushort AboardBoatIndex;
         public int PingMs;
+        public float RealX;
+        public float RealY;
+        public float RealZ;
+    }
+
+    [Flags]
+    public enum EconomySourceFlags : byte
+    {
+        None = 0,
+        DatabaseMarkets = 1,
+        VanillaTradeBook = 2,
+        EconomyOverhaul = 4,
+        EconomicEvents = 8,
+    }
+
+    public sealed class VesselWorldSnapshot
+    {
+        public Guid VesselId;
+        public ushort BoatIndex;
+        public int PrefabIndex;
+        public string HullName = "";
+        public Guid OwnerCrewId;
+        public VesselSimState SimState;
+        public uint BubbleId;
+        public float X;
+        public float Y;
+        public float Z;
+        public float HeadingDeg;
+        public float SpeedMps;
+        public bool AnchorSet;
+        public int MooredCount;
+        public float HullDamage;
+        public float WaterLevel;
+        public float Oakum;
+    }
+
+    public sealed class PlayerWorldSnapshot
+    {
+        public Guid PlayerId;
+        public string Name = "";
+        public bool IsOnline;
+        public uint NetId;
+        public uint BubbleId;
+        public bool IsBubbleLeader;
+        public Guid CrewId;
+        public ushort AboardBoatIndex;
+        public SupportAnchorKind SupportKind;
+        public string SupportSceneKey = "";
+        public float X;
+        public float Y;
+        public float Z;
+        public int[] Currencies = new int[4];
+        public bool IsSleeping;
+        public long LastSeenUtcMs;
+    }
+
+    public sealed class BubbleWorldSnapshot
+    {
+        public uint BubbleId;
+        public uint BubbleEpoch;
+        public uint LeaderNetId;
+        public float CentroidX;
+        public float CentroidZ;
+        public uint[] MemberNetIds = Array.Empty<uint>();
+        public ushort[] SimulatedBoatIndices = Array.Empty<ushort>();
+    }
+
+    public sealed class PortMarketWorldSnapshot
+    {
+        public int PortIndex;
+        public float Bonus;
+        public float[] Supply = Array.Empty<float>();
+        public uint PortRevision;
+        public MarketGoodsDto[] DatabaseGoods = Array.Empty<MarketGoodsDto>();
+    }
+
+    public sealed class DemandEventWorldSnapshot
+    {
+        public int EventId;
+        public short DemandPort;
+        public short ProducerPort;
+        public short GoodIndex;
+        public int StartDay;
+        public float Amount;
+        public float Added;
+    }
+
+    public sealed class RegionalEventWorldSnapshot
+    {
+        public int PortIndex;
+        public int EventCode;
+        public int StartDay;
+        public int EndDay;
+    }
+
+    public sealed class ContractWorldSnapshot
+    {
+        public Guid ContractId;
+        public int OriginPortId;
+        public int DestinationPortId;
+        public int GoodPrefabIndex;
+        public int GoodCount;
+        public int DeliveredCount;
+        public int TotalPrice;
+        public int CurrencyIndex;
+        public int DueDay;
+        public Guid CrewId;
+        public bool Completed;
+    }
+
+    public sealed class CrewWorldSnapshot
+    {
+        public Guid CrewId;
+        public string Name = "";
+        public bool UseSharedTreasury;
+        public int[] Treasury = new int[4];
+        public int MemberCount;
+        public Guid[] OwnedVesselIds = Array.Empty<Guid>();
+    }
+
+    public sealed class EconomyWorldSnapshot
+    {
+        public ulong EconomyRevision;
+        public EconomySourceFlags Sources;
+        public int FxDay;
+        public double[] CurrencyRates = Array.Empty<double>();
+        public double[] CurrencyCloses = Array.Empty<double>();
+        public PortMarketWorldSnapshot[] Ports = Array.Empty<PortMarketWorldSnapshot>();
+        public DemandEventWorldSnapshot[] DemandEvents = Array.Empty<DemandEventWorldSnapshot>();
+        public RegionalEventWorldSnapshot[] RegionalEvents = Array.Empty<RegionalEventWorldSnapshot>();
+        public ContractWorldSnapshot[] ActiveContracts = Array.Empty<ContractWorldSnapshot>();
+        public CrewWorldSnapshot[] Crews = Array.Empty<CrewWorldSnapshot>();
+    }
+
+    public sealed class EconomyOpCommittedContext
+    {
+        public ulong OperationId;
+        public long UtcMs;
+        public WalOpKind OpKind;
+        public Guid PlayerId;
+        public string PlayerName = "";
+        public int PortId = -1;
+        public long AmountOrDelta;
+        public int CurrencyIndex;
+        public int ItemCount;
+        public ushort TargetBoatIndex;
+    }
+
+    public interface ISailwindServerWorldView
+    {
+        string GetPluginDataDirectory();
+        bool IsPaused { get; }
+        int StartRegion { get; }
+        ulong EconomyRevision { get; }
+
+        IReadOnlyList<VesselWorldSnapshot> GetVessels();
+        IReadOnlyList<PlayerWorldSnapshot> GetPlayers(bool includeOffline = true);
+        IReadOnlyList<BubbleWorldSnapshot> GetActiveBubbles();
+        EconomyWorldSnapshot GetEconomySnapshot();
+    }
+
+    public interface ISailwindServerEconomyObserver
+    {
+        void OnAfterEconomyOpCommitted(EconomyOpCommittedContext op);
     }
 
     public sealed class AdminCommandContext
@@ -148,6 +312,7 @@ namespace SailwindCoop.WorldServer
         float TimeOfDay { get; }
         string WorldId { get; }
         IServerModStateAccessor State { get; }
+        ISailwindServerWorldView World { get; }
 
         void RegisterModEndpoint(string modGuid, ushort schemaVersion, IServerModEndpoint handler);
         void SendModPacketToPeer(uint targetNetId, uint modId, ushort messageId, byte[] payload, bool reliable = true);
@@ -191,6 +356,7 @@ namespace SailwindCoop.WorldServer
         public string PluginGuid = "";
         public string DisplayName = "";
         public string Version = "";
+        public int ApiVersion;
         public bool Suspended;
         public int ErrorCount;
     }
@@ -220,6 +386,8 @@ namespace SailwindCoop.WorldServer
     /// </summary>
     public sealed class ServerPluginHost
     {
+        public const int LatestServerPluginApiVersion = 2;
+
         private const int MaxPluginErrorsPerWindow = 50;
         private const long ErrorWindowMs = 5000L;
 
@@ -237,7 +405,7 @@ namespace SailwindCoop.WorldServer
         public void RegisterPlugin(ISailwindServerPlugin plugin, ISailwindServerContext context, IDisposable loaderHandle = null)
         {
             if (plugin == null) throw new ArgumentNullException(nameof(plugin));
-            if (plugin.TargetServerPluginApiVersion != 1)
+            if (plugin.TargetServerPluginApiVersion < 1 || plugin.TargetServerPluginApiVersion > LatestServerPluginApiVersion)
                 throw new InvalidOperationException("Unsupported server plugin API version: " + plugin.TargetServerPluginApiVersion);
             if (!ModIdHasher.IsValidModGuid(plugin.PluginGuid, allowReservedCoopPrefix: true))
                 throw new InvalidOperationException("Invalid server plugin GUID: " + plugin.PluginGuid);
@@ -460,6 +628,19 @@ namespace SailwindCoop.WorldServer
             return ModHookVerdict.Allow();
         }
 
+        public void NotifyAfterEconomyOpCommitted(EconomyOpCommittedContext op)
+        {
+            if (op == null) return;
+            for (int i = 0; i < _plugins.Count; i++)
+            {
+                RegisteredServerPlugin p = _plugins[i];
+                if (p.Suspended) continue;
+                if (!(p.Instance is ISailwindServerEconomyObserver observer)) continue;
+                try { observer.OnAfterEconomyOpCommitted(op); }
+                catch (Exception e) { RecordPluginFault(p, "OnAfterEconomyOpCommitted", e); }
+            }
+        }
+
         public ServerPluginRegistrationInfo[] GetPluginInfos()
         {
             var arr = new ServerPluginRegistrationInfo[_plugins.Count];
@@ -471,6 +652,7 @@ namespace SailwindCoop.WorldServer
                     PluginGuid = p.Instance.PluginGuid ?? "",
                     DisplayName = p.Instance.DisplayName ?? "",
                     Version = p.Instance.Version ?? "",
+                    ApiVersion = p.Instance.TargetServerPluginApiVersion,
                     Suspended = p.Suspended,
                     ErrorCount = p.ErrorCount,
                 };
