@@ -154,13 +154,15 @@ namespace SailwindCoop.Sync
             RefreshBoat();
             if (_damage == null) return;
 
-            _damage.waterLevel = msg.WaterLevel;
-            _damage.hullDamage = msg.HullDamage;
-            _damage.oakum = msg.Oakum;
-            _damage.waterIntakeChunk = msg.WaterIntakeChunk;
+            _damage.waterLevel = FiniteOrZero(msg.WaterLevel);
+            _damage.hullDamage = FiniteOrZero(msg.HullDamage);
+            _damage.oakum = FiniteOrZero(msg.Oakum);
+            _damage.waterIntakeChunk = FiniteOrZero(msg.WaterIntakeChunk);
             _damage.sunk = msg.Sunk;
             SyncClientWaterVisuals();
         }
+
+        private static float FiniteOrZero(float v) => float.IsNaN(v) || float.IsInfinity(v) ? 0f : v;
 
         public void NotifyLocalDamageAction(DamageAction action, float amount, BoatDamage damage)
         {
@@ -391,13 +393,13 @@ namespace SailwindCoop.Sync
                         out float scaleX, out float scaleY, out float scaleZ);
                     Transform waterTransform = water.transform;
                     Vector3 targetScale = new Vector3(scaleX, scaleY, scaleZ);
-                    if ((waterTransform.localScale - targetScale).sqrMagnitude > 1e-10f)
+                    if (!IsFinite(waterTransform.localScale) || (waterTransform.localScale - targetScale).sqrMagnitude > 1e-10f)
                         waterTransform.localScale = targetScale;
 
                     Vector3 anchor = WaterAnchorRef(water);
                     float connectedY = BilgeWaterVisualMath.ConnectedAnchorY(anchor.y, WaterHeightRangeRef(water), num);
                     Vector3 connectedAnchor = new Vector3(anchor.x, connectedY, anchor.z);
-                    if ((joint.connectedAnchor - connectedAnchor).sqrMagnitude > 1e-10f)
+                    if (!IsFinite(joint.connectedAnchor) || (joint.connectedAnchor - connectedAnchor).sqrMagnitude > 1e-10f)
                         joint.connectedAnchor = connectedAnchor;
 
                     Renderer renderer = WaterRendererRef(water);
@@ -411,17 +413,17 @@ namespace SailwindCoop.Sync
                     Vector3 worldTarget = connectedBody != null
                         ? connectedBody.transform.TransformPoint(connectedAnchor)
                         : connectedAnchor;
-                    Vector3 waterWorldPos = waterTransform.position;
-                    Vector3 transformedJointAnchor = waterTransform.TransformPoint(joint.anchor);
+                    Vector3 anchorOffset = IsFinite(joint.anchor) ? waterTransform.TransformVector(joint.anchor) : Vector3.zero;
                     BilgeWaterVisualMath.AlignedWorldPosition(
                         worldTarget.x, worldTarget.y, worldTarget.z,
-                        waterWorldPos.x, waterWorldPos.y, waterWorldPos.z,
-                        transformedJointAnchor.x, transformedJointAnchor.y, transformedJointAnchor.z,
+                        0f, 0f, 0f,
+                        anchorOffset.x, anchorOffset.y, anchorOffset.z,
                         out float desiredWorldX, out float desiredWorldY, out float desiredWorldZ);
                     Vector3 desiredWorldPos = new Vector3(desiredWorldX, desiredWorldY, desiredWorldZ);
                     Transform parent = waterTransform.parent;
                     Vector3 targetLocal = parent != null ? parent.InverseTransformPoint(desiredWorldPos) : desiredWorldPos;
-                    if ((targetLocal - waterTransform.localPosition).sqrMagnitude > 1e-8f)
+                    if (IsFinite(targetLocal) &&
+                        (!IsFinite(waterTransform.localPosition) || (targetLocal - waterTransform.localPosition).sqrMagnitude > 1e-8f))
                         waterTransform.localPosition = targetLocal;
                 }
             }
@@ -430,6 +432,11 @@ namespace SailwindCoop.Sync
                 Plugin.Logger?.ReportError("[BoatDamageSync] Client water visual sync failed", e, ref _waterVisualFailures);
             }
         }
+
+        private static bool IsFinite(Vector3 v)
+            => !(float.IsNaN(v.x) || float.IsInfinity(v.x) ||
+                 float.IsNaN(v.y) || float.IsInfinity(v.y) ||
+                 float.IsNaN(v.z) || float.IsInfinity(v.z));
 
         private void RememberRepair(string text)
         {
@@ -519,8 +526,10 @@ namespace SailwindCoop.Sync
                 __state.Intake = __instance.waterIntakeChunk;
                 __state.Sunk = __instance.sunk;
                 __instance.waterIntakeChunk = 0f;
-                if (__state.Sunk && __instance.waterLevel < 1f) __instance.waterLevel = 1f;
-                else if (!__state.Sunk && __instance.waterLevel >= 1f) __instance.waterLevel = 0.9999f;
+                float finiteWater = FiniteOrZero(__state.Water);
+                if (__state.Sunk && finiteWater < 1f) __instance.waterLevel = 1f;
+                else if (!__state.Sunk && finiteWater >= 1f) __instance.waterLevel = 0.9999f;
+                else __instance.waterLevel = finiteWater;
             }
             catch (System.Exception e) { WarnPatch("[BoatDamagePatches] PreClientUpdate: " + e.Message); }
         }
@@ -531,12 +540,14 @@ namespace SailwindCoop.Sync
             {
                 if (!__state.Captured || __instance == null) return;
                 // The game's own limits stay: a guest's pump on a dry hull takes the level below zero.
-                __instance.waterLevel = Mathf.Clamp01(__state.Water);
-                __instance.waterIntakeChunk = __state.Intake;
+                __instance.waterLevel = Mathf.Clamp01(FiniteOrZero(__state.Water));
+                __instance.waterIntakeChunk = FiniteOrZero(__state.Intake);
                 __instance.sunk = __state.Sunk;
             }
             catch (System.Exception e) { WarnPatch("[BoatDamagePatches] PostClientUpdate: " + e.Message); }
         }
+
+        private static float FiniteOrZero(float v) => float.IsNaN(v) || float.IsInfinity(v) ? 0f : v;
 
         // The daily wear of oakum and hull belongs to the host's boat.
         private static bool PreClientDailyDamage(BoatDamage __instance)

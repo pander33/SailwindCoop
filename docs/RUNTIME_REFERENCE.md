@@ -1,9 +1,11 @@
 # Runtime reference
 
 Current implementation: plugin 0.13.0 (Protocol 133), Sailwind 0.41.1 / 1.0 / 1.0.1. The Hello handshake compares
-the players' `Major.Minor` game release line before the host sends the world (hotfix patches within one line,
-such as `1.0` and `1.0.1`, are accepted and verified through `SaveLoadManager.gameVersion`, `ModSync`, and
-`JoinWorldManifest`).
+the players' `Major.Minor` game release line before the host sends the world; hotfix patches within one line
+(such as `1.0` and `1.0.1`) pass `Hello` and are verified through `SaveLoadManager.gameVersion`, `ModSync`,
+and `JoinWorldManifest` (which rejects `PrefabsDirectory` drift when both peers run identical mod sets). Note
+that format/slot checks catch save and item differences rather than gameplay code or physics rule changes between
+hotfix patches.
 Architecture and mandatory development rules: [CLAUDE.md](../CLAUDE.md).
 Verification status and the only active task list: [СОСТОЯНИЕ.md](../СОСТОЯНИЕ.md).
 Protocol numbers within subsystem descriptions identify when a feature was introduced.
@@ -235,8 +237,12 @@ Domain notes:
   or a required boat is still registering. Before merging the profile or writing the slot,
   it rejects index collisions and requires each prefab used by the host's shared save, excluding
   the host's personal belt. The comparison
-  uses asset and mesh names and the item, save and cargo types. Non-overlapping additions on
-  either machine are permitted while unused by the shared world. Guest-only items keep their local physics.
+  uses asset and mesh names and the item, save and cargo types. When both peers run identical non-excluded mod
+  sets, `JoinWorldManifest` requires exact bidirectional `PrefabsDirectory` slot parity to catch
+  vanilla hotfix item additions before saving or loading (`Mods/ModSyncExclude` is only for personal
+  non-item mods; excluding an item-adding mod on one side causes exact catalog parity to reject the
+  slot difference); when optional mods differ, non-overlapping additions on either machine are permitted
+  while unused by the shared world. Guest-only items keep their local physics.
   A guest that cannot resolve a newly shared item leaves the session with a prefab diagnostic.
   The game's normal loader reads a staged file during join. The guest slot is committed after
   the load and world checks succeed. A rejected or cancelled load discards the staged file.
@@ -622,7 +628,7 @@ Domain notes:
   lacks one Unity does not create it and reports that only in `Player.log`. `Plugin.Awake` adds
   it through `Runtime/StartupNotice.cs`, which then shows an on-screen notice and logs the reason
   past the logging switch. `StartupNotice` must not name a game class;
-  `StartupText.SupportedGame` is the game version to change on a game update.
+  `StartupText` covers Sailwind `0.41.1` through `1.0.1` (`MinSupportedGame` / `SupportedGame`).
 - **Proximity voice chat:** Protocol 128 adds spatial proximity voice chat over `CoopNet`
   (`LAN`, VPN, and `Steam` P2P) using native win-x64 `/MT` `libs/native/sailwind_opus.dll`
   (`libopus v1.5.2`) and `libs/native/sailwind_rnnoise.dll` (`rnnoise v0.2`, SSE2 dispatch), built

@@ -16,7 +16,7 @@ namespace SailwindCoop.Sync
             if (!SyncEnabled) return true;
             try
             {
-                if (Guest)
+                if (GuestWorld)
                 {
                     DrivePet(__instance, _dogPose, _dogGen, isDog: true);
                     return false;
@@ -51,7 +51,7 @@ namespace SailwindCoop.Sync
             if (!SyncEnabled) return true;
             try
             {
-                if (!Guest) return true;
+                if (!GuestWorld) return true;
                 DrivePet(__instance, _catPose, _catGen, isDog: false);
                 return false;
             }
@@ -214,7 +214,7 @@ namespace SailwindCoop.Sync
 
         // ================================================================== guest suppression
 
-        private static bool GuestSkipPrefix() => !Guest;
+        private static bool GuestSkipPrefix() => !GuestWorld;
 
         // ================================================================== host: events
 

@@ -206,6 +206,11 @@ namespace SailwindCoop.Sync
                 NotificationUi.instance?.ShowNotification("Postal missions require the same Postal Expansion version as the host.");
                 return true;
             }
+            if (ItemSync.Instance != null && !ItemSync.Instance.CanAuthorSharedPrefab(d.goodPrefabIndex))
+            {
+                NotificationUi.instance?.ShowNotification("This mission cargo is not installed on the host.");
+                return true;
+            }
             // Economy Overhaul rolls modifiers per offer object on this machine; the host builds a new one.
             if ((_net.HostModFeatures & ModFeatures.EconomyOverhaul) != 0 &&
                 EconomyOverhaulCompat.ReadOffer(mission, out int modifiers, out bool world, out int offered))

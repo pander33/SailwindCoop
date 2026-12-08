@@ -940,7 +940,7 @@ namespace SailwindCoop.Sync
 
         private bool IsGuestOnlyPrefab(int index) => _hostPrefabCatalog != null && !_hostPrefabCatalog.Prefabs.ContainsKey(index);
 
-        private bool CanAuthorSharedPrefab(int index) => !IsGuestOnlyPrefab(index) && CanReceiveSharedPrefab(index);
+        internal bool CanAuthorSharedPrefab(int index) => !IsGuestOnlyPrefab(index) && CanReceiveSharedPrefab(index);
 
         private bool CanReceiveSharedPrefab(int index)
         {

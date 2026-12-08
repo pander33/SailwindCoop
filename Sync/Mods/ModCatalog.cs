@@ -263,6 +263,23 @@ namespace SailwindCoop.Sync
             return result;
         }
 
+        /// <summary>
+        /// True when a completed mod comparison found zero simulation problems, zero guest-only
+        /// non-excluded plugins, and every host mod entry matched (<see cref="ModDiffKind.Same"/>).
+        /// </summary>
+        public static bool AreModListsIdentical(bool simulationChecked, string simulationProblem,
+                                                IList<ModDiff> diffs, IList<string> localOnly)
+        {
+            if (!simulationChecked || !string.IsNullOrEmpty(simulationProblem)) return false;
+            if (localOnly != null && localOnly.Count > 0) return false;
+            if (diffs != null)
+            {
+                for (int i = 0; i < diffs.Count; i++)
+                    if (diffs[i] == null || diffs[i].Kind != ModDiffKind.Same) return false;
+            }
+            return true;
+        }
+
         private static bool SameDlls(ModEntry entry, string pluginsRoot, LoadedPlugin anchor)
         {
             if (anchor == null || !TryUnit(pluginsRoot, anchor.Location, out string folder, out string relative)) return true;

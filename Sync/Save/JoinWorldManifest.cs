@@ -123,6 +123,36 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal string CatalogProblem(int localLength, Func<int, PrefabIdentity?> identifyLocal, Func<int, string> localSlotName, bool requireExactCatalog)
+        {
+            foreach (var prefab in Prefabs)
+            {
+                if (prefab.Key < 0 || prefab.Key >= localLength)
+                {
+                    if (requireExactCatalog) return ItemProblem(prefab.Key, null);
+                    continue;
+                }
+                var local = identifyLocal(prefab.Key);
+                if (!local.HasValue)
+                {
+                    if (requireExactCatalog) return ItemProblem(prefab.Key, null);
+                    continue;
+                }
+                string problem = ItemProblem(prefab.Key, local.Value);
+                if (problem != null) return problem;
+            }
+            if (requireExactCatalog)
+            {
+                for (int i = 0; i < localLength; i++)
+                {
+                    string name = localSlotName(i);
+                    if (name != null && !Prefabs.ContainsKey(i))
+                        return "item slot " + i + " is '" + name + "' here and is missing on the host";
+                }
+            }
+            return null;
+        }
+
         internal string ItemProblem(int index, PrefabIdentity? local)
         {
             if (!Prefabs.TryGetValue(index, out var host))

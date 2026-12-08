@@ -236,11 +236,13 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogError("[SavePatches] Save recovery failed: " + e); }
         }
 
-        /// <summary>True while we are a connected guest — saving the host's world locally is suppressed.</summary>
+        /// <summary>True while in a client session or an unpromoted host world copy — saving the host's world locally is suppressed.</summary>
         private static bool GuestConnected()
         {
-            var net = CoopBehaviour.Instance != null ? CoopBehaviour.Instance.Net : null;
-            return net != null && net.Role == Role.Client && net.State == LinkState.Connected;
+            var coop = CoopBehaviour.Instance;
+            var net = coop != null ? coop.Net : null;
+            if (net != null && net.Role == Role.Client && net.State != LinkState.Idle) return true;
+            return coop != null && coop.PendingJoinLeavesHostCopy && (net == null || net.Role != Role.Host);
         }
 
         private static bool TryPatch(Harmony harmony, Type type, string method, Type[] args, string prefixName)
@@ -269,8 +271,11 @@ namespace SailwindCoop.Sync
                 if (GuestConnected())
                 {
                     // Don't write the host's world to the guest's disk; persist the guest's CHARACTER instead.
-                    CoopProfile.SaveFromGame();
-                    Plugin.Logger.LogInfo("[SavePatches] Host world not saved; guest character profile was written");
+                    if (GameState.playing && !GameState.currentlyLoading)
+                    {
+                        CoopProfile.SaveFromGame();
+                        Plugin.Logger.LogInfo("[SavePatches] Host world not saved; guest character profile was written");
+                    }
                     return false;
                 }
             }

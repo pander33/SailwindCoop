@@ -352,7 +352,8 @@ namespace SailwindCoop.Sync
                 var item = __state.Item;
                 if (item == null || !item.sold || (__exception != null && !__state.Paid)) return;
                 ShopSync.Instance?.OnBought(item);
-                if (__state.HasPlace) ShopSync.Instance?.OnShelfBought(__state.PrefabIndex, __state.Place);
+                if (__state.HasPlace && (ItemSync.Instance == null || ItemSync.Instance.CanAuthorSharedPrefab(__state.PrefabIndex)))
+                    ShopSync.Instance?.OnShelfBought(__state.PrefabIndex, __state.Place);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[ShopPatches] FinishBuy: " + e.Message); }
         }

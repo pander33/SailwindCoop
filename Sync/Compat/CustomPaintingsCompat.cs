@@ -44,9 +44,7 @@ namespace SailwindCoop.Sync
              CoopBehaviour.Instance?.PendingJoinLeavesHostCopy == true ||
              Net.State == LinkState.Connected) &&
             (Net.HostModFeatures & ModFeatures.CustomPaintings) != 0;
-        private static bool CanReceive => Ready && Net != null && Net.State == LinkState.Connected &&
-            (Host || (CoopBehaviour.Instance != null && !CoopBehaviour.Instance.ClientAwaitingWorldSync &&
-                      (Net.HostModFeatures & ModFeatures.CustomPaintings) != 0));
+        private static bool CanReceive => Active;
 
         private static Type _pictureType;
         private static Type _fitModeType;
@@ -95,6 +93,7 @@ namespace SailwindCoop.Sync
             public PaintingStateMsg State;
             public string HashHex;
             public NetPeer SourcePeer;
+            public uint SourceNetId;
             public bool Applied;
             public bool StoreUpdated;
         }
@@ -368,7 +367,9 @@ namespace SailwindCoop.Sync
                 if (!CanReceive || msg.InstanceId <= 0) return;
                 if (Host)
                 {
-                    if (fromPeer == null || (Net.FeaturesOf(fromPeer) & ModFeatures.CustomPaintings) == 0) return;
+                    if (fromPeer == null || !Net.CanPeerExchangeItems(fromPeer) ||
+                        (Net.FeaturesOf(fromPeer) & ModFeatures.CustomPaintings) == 0)
+                        return;
                     if (!msg.HasPicture)
                     {
                         var trackedClear = new TrackedPainting { State = msg, Applied = false };
@@ -384,6 +385,7 @@ namespace SailwindCoop.Sync
                         State = msg,
                         HashHex = hex,
                         SourcePeer = fromPeer,
+                        SourceNetId = Net.PlayerNetIdForPeer(fromPeer),
                         Applied = false,
                     };
                     HostPaintings[msg.InstanceId] = tracked;
@@ -400,6 +402,7 @@ namespace SailwindCoop.Sync
                     return;
                 }
 
+                if (!Net.IsHostPeer(fromPeer)) return;
                 if (!msg.HasPicture)
                 {
                     var clearEntry = new TrackedPainting { State = msg, Applied = false };
@@ -429,7 +432,16 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!CanReceive || fromPeer == null || (Net.FeaturesOf(fromPeer) & ModFeatures.CustomPaintings) == 0) return;
+                if (!CanReceive || fromPeer == null) return;
+                if (Host)
+                {
+                    if (!Net.CanPeerExchangeItems(fromPeer) || (Net.FeaturesOf(fromPeer) & ModFeatures.CustomPaintings) == 0)
+                        return;
+                }
+                else if (!Net.IsHostPeer(fromPeer))
+                {
+                    return;
+                }
                 string hex = HashToHex(msg.ImageHash);
                 if (!TryResolveCachedImage(msg.ImageHash, hex, PaintingImageFormat.Jpg, out CachedImage image) &&
                     !TryResolveCachedImage(msg.ImageHash, hex, PaintingImageFormat.Png, out image))
@@ -441,10 +453,18 @@ namespace SailwindCoop.Sync
 
         public static void OnImageChunk(PaintingImageChunkMsg msg, NetPeer fromPeer)
         {
-            _ = fromPeer;
             try
             {
-                if (!CanReceive) return;
+                if (!CanReceive || fromPeer == null) return;
+                if (Host)
+                {
+                    if (!Net.CanPeerExchangeItems(fromPeer) || (Net.FeaturesOf(fromPeer) & ModFeatures.CustomPaintings) == 0)
+                        return;
+                }
+                else if (!Net.IsHostPeer(fromPeer))
+                {
+                    return;
+                }
                 string hex = HashToHex(msg.ImageHash);
                 if (TryResolveCachedImage(msg.ImageHash, hex, msg.Format, out _)) return;
 
@@ -563,8 +583,14 @@ namespace SailwindCoop.Sync
                 if (OutboundTransfers[i].TargetNetId == netId)
                     OutboundTransfers.RemoveAt(i);
             foreach (var kv in HostPaintings)
-                if (kv.Value.SourcePeer != null && Net?.PlayerNetIdForPeer(kv.Value.SourcePeer) == netId)
+            {
+                if (kv.Value.SourceNetId == netId ||
+                    (kv.Value.SourcePeer != null && kv.Value.SourcePeer.ConnectionState != ConnectionState.Connected))
+                {
                     kv.Value.SourcePeer = null;
+                    kv.Value.SourceNetId = 0;
+                }
+            }
         }
 
         public static void Reset()
@@ -606,7 +632,7 @@ namespace SailwindCoop.Sync
                 var slice = new byte[len];
                 Buffer.BlockCopy(xfer.Bytes, offset, slice, 0, len);
 
-                xfer.Target.Send(new PaintingImageChunkMsg
+                var chunk = new PaintingImageChunkMsg
                 {
                     ImageHash = CopyHash(xfer.Hash),
                     Format = xfer.Format,
@@ -614,7 +640,11 @@ namespace SailwindCoop.Sync
                     ChunkIndex = (ushort)xfer.NextChunk,
                     ChunkCount = (ushort)xfer.ChunkCount,
                     Data = slice,
-                }, DeliveryMethod.ReliableOrdered);
+                };
+                if (Host)
+                    xfer.Target.Send(chunk, DeliveryMethod.ReliableOrdered);
+                else
+                    Net.SendMod(chunk, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
 
                 xfer.NextChunk++;
                 sent++;
@@ -666,6 +696,7 @@ namespace SailwindCoop.Sync
                 {
                     NetPeer exclude = entry.SourcePeer;
                     entry.SourcePeer = null;
+                    entry.SourceNetId = 0;
                     Net.SendMod(entry.State, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered, except: exclude);
                 }
             }
@@ -757,6 +788,10 @@ namespace SailwindCoop.Sync
 
         private static void RequestImageFromPeer(NetPeer peer, byte[] hash, string hex)
         {
+            if (Host && (peer == null || peer.ConnectionState != ConnectionState.Connected || !Net.CanPeerExchangeItems(peer)))
+                return;
+            if (!Host && !Active)
+                return;
             float now = Time.unscaledTime;
             if (InboundTransfers.ContainsKey(hex)) return;
             PruneExpiredRequests(now);
@@ -764,9 +799,9 @@ namespace SailwindCoop.Sync
                 return;
             PendingRequests[hex] = now;
             var req = new PaintingImageRequestMsg { ImageHash = CopyHash(hash) };
-            if (peer != null)
+            if (Host)
                 peer.Send(req, DeliveryMethod.ReliableOrdered);
-            else if (!Host)
+            else
                 Net.SendMod(req, ModFeatures.CustomPaintings, DeliveryMethod.ReliableOrdered);
         }
 

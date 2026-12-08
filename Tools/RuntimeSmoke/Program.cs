@@ -356,6 +356,7 @@ internal static class Program
                 Assert(ModVersions.SameGameFamily("1.0", "1.0.1") && ModVersions.SameGameFamily("1.0.1", "1.0"), "1.0 <-> 1.0.1");
                 Assert(ModVersions.SameGameFamily("1.0-beta", "1.0.1") && ModVersions.SameGameFamily("1.0.1-beta", "1.0"), "beta suffix <-> patch");
                 Assert(ModVersions.SameGameFamily("v1.0", "1.0.2") && ModVersions.SameGameFamily("1.0b", "1.0.1") &&
+                    ModVersions.SameGameFamily("1.0b2", "1.0.1") && ModVersions.SameGameFamily("1.0-rc.1", "1.0.1") &&
                     ModVersions.SameGameFamily("1.0.beta", "1.0.1.4"), "v-prefix, letter suffix, dotted beta, 4-part");
                 Assert(ModVersions.SameGameFamily("0.41", "0.41.1") && ModVersions.SameGameFamily("0.40.1", "0.40"), "0.x release lines");
                 Assert(!ModVersions.SameGameFamily("1.0.1", "0.41.1") && !ModVersions.SameGameFamily("0.41.1", "1.0"), "0.41 vs 1.0");
@@ -367,7 +368,20 @@ internal static class Program
                     ModVersions.SameGameFamily("  ", "1.0"), "unset host build");
                 Assert(ModVersions.SameGameFamily("custom-dev", "custom-dev") &&
                     !ModVersions.SameGameFamily("custom-dev", "custom-other"), "non-numeric exact match fallback");
-                foreach (string bad in new[] { "", " ", "1", "v1", "1.", "1.0.", "1..0", "1.0..1", "1.0.-beta", ".1.0", "1.99999999999999", "1.0/bad", "dev" })
+                Assert(ModVersions.SameGameFamily("1.0", "1.0.202612081125") &&
+                    ModVersions.SameGameFamily("1.0+build.42", "1.0.1"), "timestamp 3rd segment and +build tag");
+                Assert(ModVersions.Clean("  0.41.1\n") == "" && ModVersions.Clean("1.0\u202E") == "" &&
+                    ModVersions.Clean("0.13\u20280") == "" && ModVersions.Clean("0.13\u20290") == "" &&
+                    ModVersions.SanitizeWireToken("1.0-\nfake\r\t\x1b[31m\u202E", 64) == "1.0- fake [31m" &&
+                    ModVersions.SanitizeWireToken("1.0\u2028fake\u2029x", 64) == "1.0 fake x" &&
+                    ModVersions.SanitizeWireToken("a\uD83D\uDE00", 2) == "a", "wire token sanitization and Clean control rejection");
+                foreach (string bad in new[]
+                {
+                    "", " ", "1", "v1", "1.", "1.0.", "1..0", "1.0..1", "1.0.-beta", ".1.0", "1.99999999999999",
+                    "1.0/bad", "dev", "1.0-", "1.0_", "1.0+", "1.0.1-", "1.0--beta", "1.0-a--beta", "1.0b--2",
+                    "1.0-a.-b", "1.0-a  b", "1.0-beta.", "1.0-beta/../../", "1.0.beta/../../",
+                    "1.0-\nfake", "1.0\0fake", "1.0\u2028fake", "1.0\u2029fake", "1.0.1.2.3"
+                })
                 {
                     Assert(!ModVersions.TryParseGameFamily(bad, out _, out _), "accepted malformed family: " + bad);
                     Assert(!ModVersions.SameGameFamily("1.0", bad), "matched 1.0 against malformed build: " + bad);
@@ -1267,34 +1281,53 @@ internal static class Program
             });
             Test("a mod that did not start names the game version, or the reason on a supported one", () => {
                 string old = SailwindCoop.Runtime.StartupText.Describe("0.39", "TypeLoadException: Could not load type\nstack");
-                Assert(old.Contains("needs Sailwind 0.41.1") && old.Contains("this game is 0.39") &&
+                Assert(old.Contains("needs Sailwind 0.41.1 or 1.0.1") && old.Contains("this game is 0.39") &&
                     old.Contains("Update the game") && !old.Contains("TypeLoad"), old);
                 string olderMinor = SailwindCoop.Runtime.StartupText.Describe("0.41", "fault");
-                Assert(olderMinor.Contains("needs Sailwind 0.41.1") && olderMinor.Contains("Update the game"), olderMinor);
-                string newer = SailwindCoop.Runtime.StartupText.Describe("1.0", "TypeLoadException: Could not load type\nstack");
-                Assert(newer.Contains("built for Sailwind 0.41.1") && newer.Contains("this game is 1.0") &&
+                Assert(olderMinor.Contains("needs Sailwind 0.41.1 or 1.0.1") && olderMinor.Contains("Update the game"), olderMinor);
+                string newer = SailwindCoop.Runtime.StartupText.Describe("1.1", "TypeLoadException: Could not load type\nstack");
+                Assert(newer.Contains("built for Sailwind 1.0.1") && newer.Contains("this game is 1.1") &&
                     newer.Contains("Update Sailwind Co-op") && !newer.Contains("Update the game") && !newer.Contains("TypeLoad"), newer);
-                string newerPatch = SailwindCoop.Runtime.StartupText.Describe("0.41.10", "fault");
-                Assert(newerPatch.Contains("built for Sailwind 0.41.1") && newerPatch.Contains("Update Sailwind Co-op"), newerPatch);
-                string newerSuffix = SailwindCoop.Runtime.StartupText.Describe("1.0b", "fault");
-                Assert(newerSuffix.Contains("built for Sailwind 0.41.1") && newerSuffix.Contains("Update Sailwind Co-op"), newerSuffix);
-                string same = SailwindCoop.Runtime.StartupText.Describe("0.41.1", "TypeLoadException: Could not load type\nstack");
-                Assert(same.Contains("(0.41.1)") && same.Contains("TypeLoadException: Could not load type") && !same.Contains("stack"), same);
-                string sameSuffix = SailwindCoop.Runtime.StartupText.Describe("0.41.1b", "fault\nstack");
-                Assert(sameSuffix.Contains("(0.41.1b)") && sameSuffix.Contains("fault") && !sameSuffix.Contains("stack"), sameSuffix);
+                string newerPatch = SailwindCoop.Runtime.StartupText.Describe("1.0.2", "fault");
+                Assert(newerPatch.Contains("built for Sailwind 1.0.1") && newerPatch.Contains("Update Sailwind Co-op"), newerPatch);
+                string newerMajor = SailwindCoop.Runtime.StartupText.Describe("2.0", "fault");
+                Assert(newerMajor.Contains("built for Sailwind 1.0.1") && newerMajor.Contains("Update Sailwind Co-op"), newerMajor);
+                foreach (string supportedVer in new[] { "0.41.1", "0.41.1b", "0.41.1.0", "0.41.10", "1.0", "1.0b", "v1.0", "1.0.1", "1.0.1-beta" })
+                {
+                    string ok = SailwindCoop.Runtime.StartupText.Describe(supportedVer, "TypeLoadException: Could not load type\nstack");
+                    Assert(ok.Contains("(" + supportedVer + ")") && ok.Contains("TypeLoadException: Could not load type") &&
+                        !ok.Contains("stack") && !ok.Contains("Update"), supportedVer + " -> " + ok);
+                }
                 string unknown = SailwindCoop.Runtime.StartupText.Describe(null, null);
-                Assert(unknown.Contains("this game is unknown") && unknown.Contains("Check that your game and mod versions match"), unknown);
+                Assert(unknown.Contains("needs Sailwind 0.41.1 or 1.0.1") && unknown.Contains("this game is unknown") &&
+                    unknown.Contains("Check that your game and mod versions match"), unknown);
                 string unparseable = SailwindCoop.Runtime.StartupText.Describe("dev", null);
-                Assert(unparseable.Contains("this game is dev") && unparseable.Contains("Check that your game and mod versions match"), unparseable);
-                string newerRev = SailwindCoop.Runtime.StartupText.Describe("0.41.1.1", "fault");
-                Assert(newerRev.Contains("built for Sailwind 0.41.1") && newerRev.Contains("Update Sailwind Co-op"), newerRev);
-                string sameRev = SailwindCoop.Runtime.StartupText.Describe("0.41.1.0", "fault\nstack");
-                Assert(sameRev.Contains("(0.41.1.0)") && sameRev.Contains("fault") && !sameRev.Contains("stack"), sameRev);
-                Assert(SailwindCoop.Runtime.StartupText.Describe("v1.0", "fault").Contains("Update Sailwind Co-op"), "prefixed newer");
+                Assert(unparseable.Contains("needs Sailwind 0.41.1 or 1.0.1") && unparseable.Contains("this game is dev") &&
+                    unparseable.Contains("Check that your game and mod versions match"), unparseable);
+                string bareInt = SailwindCoop.Runtime.StartupText.Describe("1", "fault");
+                Assert(bareInt.Contains("needs Sailwind 0.41.1 or 1.0.1") && bareInt.Contains("this game is 1") &&
+                    bareInt.Contains("Check that your game and mod versions match"), bareInt);
+                foreach (string badVer in new[] { "1.0.1.2.3", "1.0.1..2", "0.41.1..2", "1.0.", "1.0--beta", "1.0-a--beta", "1.0.1/bad", "1.0.1.99999999999" })
+                {
+                    string rejected = SailwindCoop.Runtime.StartupText.Describe(badVer, "fault");
+                    Assert(rejected.Contains("needs Sailwind 0.41.1 or 1.0.1") &&
+                        rejected.Contains("Check that your game and mod versions match") &&
+                        !rejected.Contains("fault"), badVer + " -> " + rejected);
+                }
+                string dirtySupported = SailwindCoop.Runtime.StartupText.Describe("1.0\n\u202E\u2028beta", "fault");
+                Assert(dirtySupported.Contains("(1.0 beta)") && !dirtySupported.Contains("\u202E") &&
+                    !dirtySupported.Contains("\u2028") && dirtySupported.Contains("fault"), dirtySupported);
+                string dirtyInvalid = SailwindCoop.Runtime.StartupText.Describe("1.0/bad\n\u202E\u2028evil", "fault");
+                Assert(dirtyInvalid.Contains("this game is 1.0/bad evil") &&
+                    dirtyInvalid.Contains("Check that your game and mod versions match") &&
+                    !dirtyInvalid.Contains("\u202E") && !dirtyInvalid.Contains("\u2028"), dirtyInvalid);
                 Assert(SailwindCoop.Runtime.StartupText.Describe("v0.39", "fault").Contains("Update the game"), "prefixed older");
                 string patchAfterOneZero = SailwindCoop.Runtime.StartupText.DescribeFor("1.0", "1.0.1", "fault");
                 Assert(patchAfterOneZero.Contains("built for Sailwind 1.0") && patchAfterOneZero.Contains("Update Sailwind Co-op") &&
                     !patchAfterOneZero.Contains("Update the game"), patchAfterOneZero);
+                string zeroFortyOneTen = SailwindCoop.Runtime.StartupText.DescribeFor("0.41.1", "0.41.10", "fault");
+                Assert(zeroFortyOneTen.Contains("built for Sailwind 0.41.1") && zeroFortyOneTen.Contains("Update Sailwind Co-op") &&
+                    !zeroFortyOneTen.Contains("Update the game"), zeroFortyOneTen);
                 string shortOneZero = SailwindCoop.Runtime.StartupText.DescribeFor("1.0.0", "1.0", "fault\nstack");
                 Assert(shortOneZero.Contains("(1.0)") && shortOneZero.Contains("fault") && !shortOneZero.Contains("Update the game"), shortOneZero);
             });
@@ -2010,6 +2043,15 @@ internal static class Program
                 Assert(Math.Abs(wx - 9.75f) < 1e-6f && Math.Abs(wy - 2.9f) < 1e-6f && Math.Abs(wz - (-4.3f)) < 1e-6f,
                     "non-zero anchor alignment mismatch: " + wx + "," + wy + "," + wz);
 
+                Assert(BilgeWaterVisualMath.EffectiveLevel(float.NaN, false, 0f) == 0f, "NaN water EffectiveLevel");
+                Assert(BilgeWaterVisualMath.EffectiveLevel(float.PositiveInfinity, false, 0f) == 0f, "+Inf water EffectiveLevel");
+                Assert(BilgeWaterVisualMath.EffectiveLevel(float.NegativeInfinity, true, 0f) == 0f, "-Inf water EffectiveLevel");
+                Assert(BilgeWaterVisualMath.EffectiveLevel(1f, true, float.NaN) == 1f, "NaN sunkTime EffectiveLevel");
+                Assert(BilgeWaterVisualMath.EffectiveLevel(1f, true, float.PositiveInfinity) == 1f, "+Inf sunkTime EffectiveLevel");
+                Assert(Math.Abs(BilgeWaterVisualMath.ConnectedAnchorY(float.NaN, 1.2f, 0.5f) - (-0.6f)) < 1e-6f, "NaN anchor ConnectedAnchorY");
+                Assert(Math.Abs(BilgeWaterVisualMath.ConnectedAnchorY(2.5f, float.PositiveInfinity, 0.5f) - 2.5f) < 1e-6f, "+Inf range ConnectedAnchorY");
+                Assert(Math.Abs(BilgeWaterVisualMath.ConnectedAnchorY(2.5f, 1.2f, float.NaN) - 1.3f) < 1e-6f, "NaN level ConnectedAnchorY");
+                Assert(Math.Abs(BilgeWaterVisualMath.ConnectedAnchorY(2.5f, 1.2f, float.PositiveInfinity) - 1.3f) < 1e-6f, "+Inf level ConnectedAnchorY");
                 Assert(!BilgeWaterVisualMath.IsRendererEnabled(float.NaN), "NaN water must keep renderer disabled");
                 BilgeWaterVisualMath.ComputeLocalScale(float.NaN, 0.25f, 0.35f, out sx, out sy, out sz);
                 Assert(Math.Abs(sx - 0.25f) < 1e-6f && Math.Abs(sy - 0.35f) < 1e-6f && Math.Abs(sz - 1f) < 1e-6f,
@@ -2709,15 +2751,70 @@ internal static class Program
     {
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
         {
+            var rejectReason = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.RejectReason");
+            int mismatchValue = Convert.ToInt32(rejectReason.Fields.Single(f => f.Name == "GameBuildMismatch").Constant);
             var coopNet = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.CoopNet");
             var validate = coopNet.Methods.Single(m => m.Name == "ValidateHello");
             var instructions = validate.Body.Instructions.ToList();
             int familyCall = instructions.FindIndex(i => i.Operand is MethodReference mr &&
                 mr.DeclaringType.FullName == "SailwindCoop.Net.ModVersions" && mr.Name == "SameGameFamily");
-            int mismatchCode = instructions.FindIndex(i =>
-                (i.OpCode == Mono.Cecil.Cil.OpCodes.Ldc_I4_7 || (i.Operand is sbyte sb && sb == 7) || (i.Operand is int iv && iv == 7)));
-            Assert(familyCall >= 0, "CoopNet.ValidateHello must call ModVersions.SameGameFamily");
-            Assert(mismatchCode > familyCall, "GameBuildMismatch (7) must be gated by ModVersions.SameGameFamily");
+            Assert(familyCall >= 0 && familyCall + 1 < instructions.Count, "CoopNet.ValidateHello must call ModVersions.SameGameFamily");
+            Assert(instructions.Any(i => i.Operand is MethodReference mr &&
+                mr.DeclaringType.FullName == "SailwindCoop.Net.ModVersions" && mr.Name == "SanitizeWireToken"),
+                "CoopNet.ValidateHello must sanitize wire tokens via ModVersions.SanitizeWireToken");
+            int branchIdx = -1;
+            int limit = Math.Min(instructions.Count, familyCall + 8);
+            for (int i = familyCall + 1; i < limit; i++)
+            {
+                var branchOp = instructions[i].OpCode.Code;
+                if (branchOp == Mono.Cecil.Cil.Code.Brtrue || branchOp == Mono.Cecil.Cil.Code.Brtrue_S ||
+                    branchOp == Mono.Cecil.Cil.Code.Brfalse || branchOp == Mono.Cecil.Cil.Code.Brfalse_S)
+                {
+                    branchIdx = i;
+                    break;
+                }
+                if (branchOp == Mono.Cecil.Cil.Code.Nop ||
+                    branchOp == Mono.Cecil.Cil.Code.Ldc_I4_0 ||
+                    branchOp == Mono.Cecil.Cil.Code.Ceq ||
+                    branchOp.ToString().StartsWith("Stloc", StringComparison.Ordinal) ||
+                    branchOp.ToString().StartsWith("Ldloc", StringComparison.Ordinal))
+                    continue;
+                break;
+            }
+            Assert(branchIdx > familyCall, "SameGameFamily result must drive an immediate conditional branch");
+            bool returnsMismatch = false;
+            for (int i = branchIdx + 1; i + 1 < instructions.Count; i++)
+            {
+                if (!TryGetIntConstant(instructions[i], out int val) || val != mismatchValue) continue;
+                var nextOp = instructions[i + 1].OpCode.Code;
+                if (nextOp == Mono.Cecil.Cil.Code.Newarr) continue;
+                if (nextOp == Mono.Cecil.Cil.Code.Ret || nextOp.ToString().StartsWith("Stloc", StringComparison.Ordinal))
+                {
+                    returnsMismatch = true;
+                    break;
+                }
+            }
+            Assert(returnsMismatch, "GameBuildMismatch must be returned from the SameGameFamily mismatch branch");
+        }
+    }
+
+    private static bool TryGetIntConstant(Mono.Cecil.Cil.Instruction ins, out int value)
+    {
+        switch (ins.OpCode.Code)
+        {
+            case Mono.Cecil.Cil.Code.Ldc_I4_M1: value = -1; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_0: value = 0; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_1: value = 1; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_2: value = 2; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_3: value = 3; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_4: value = 4; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_5: value = 5; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_6: value = 6; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_7: value = 7; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_8: value = 8; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4_S: value = (sbyte)ins.Operand; return true;
+            case Mono.Cecil.Cil.Code.Ldc_I4: value = (int)ins.Operand; return true;
+            default: value = 0; return false;
         }
     }
 

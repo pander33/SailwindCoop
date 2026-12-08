@@ -351,6 +351,7 @@ namespace SailwindCoop.Net
             session.PlayerGuid = hello.PlayerGuid;
             session.ClientWorldId = hello.WorldId ?? "";
             session.ModVersion = ModVersions.Clean(hello.ModVersion);
+            session.GameBuild = ModVersions.SanitizeWireToken(hello.GameBuild, 64);
             session.PlayerName = string.IsNullOrEmpty(hello.PlayerName) ? ("Player" + assigned) : hello.PlayerName;
             string helloAvatar = SanitizeAvatar(hello.SelectedAvatar);
             if (SailwindCoop.Avatar.NpcAppearance.IsAutoKey(helloAvatar, out _, out bool helloHasSeed) && !helloHasSeed)
@@ -449,19 +450,23 @@ namespace SailwindCoop.Net
                 detail = ModVersions.ProtocolMismatch(Protocol.Version, h.ProtocolVersion, ModVersion);
                 return RejectReason.ProtocolMismatch;
             }
+            string hostBuild = ModVersions.SanitizeWireToken(GameBuild, 64);
+            string guestBuild = ModVersions.SanitizeWireToken(h.GameBuild, 64);
             if (!ModVersions.SameGameFamily(GameBuild, h.GameBuild))
             {
-                detail = "host Sailwind " + GameBuild + ", guest Sailwind " +
-                    (string.IsNullOrWhiteSpace(h.GameBuild) ? "unknown" : h.GameBuild.Trim());
+                detail = "host Sailwind " + (hostBuild.Length == 0 ? "unknown" : hostBuild) +
+                    ", guest Sailwind " + (guestBuild.Length == 0 ? "unknown" : guestBuild);
                 return RejectReason.GameBuildMismatch;
             }
-            if (!string.IsNullOrWhiteSpace(GameBuild) && !string.IsNullOrWhiteSpace(h.GameBuild) &&
-                !string.Equals(GameBuild.Trim(), h.GameBuild.Trim(), StringComparison.Ordinal))
-                _log("[CoopNet] Client runs Sailwind " + h.GameBuild.Trim() + ", host " + GameBuild.Trim() + ": same release line, accepted");
+            if (hostBuild.Length > 0 && guestBuild.Length > 0 &&
+                !string.Equals(hostBuild, guestBuild, StringComparison.Ordinal))
+                _log("[CoopNet] Client runs Sailwind " + guestBuild + ", host " + hostBuild + ": same release line, accepted");
             // A different mod version is not a reason to refuse: the protocol number alone says whether
             // two builds understand each other (F1). Hosts up to 0.4.2 answered ModVersionMismatch here.
-            if (!string.IsNullOrEmpty(ModVersion) && !string.IsNullOrEmpty(h.ModVersion) && h.ModVersion != ModVersion)
-                _log("[CoopNet] Client runs mod " + h.ModVersion + ", host " + ModVersion + ": same protocol, accepted");
+            string hostMod = ModVersions.SanitizeWireToken(ModVersion, ModVersions.MaxLength);
+            string guestMod = ModVersions.SanitizeWireToken(h.ModVersion, ModVersions.MaxLength);
+            if (hostMod.Length > 0 && guestMod.Length > 0 && hostMod != guestMod)
+                _log("[CoopNet] Client runs mod " + guestMod + ", host " + hostMod + ": same protocol, accepted");
             if (!AcceptingClients)
             {
                 detail = "the host closed this session to new players";
@@ -503,11 +508,12 @@ namespace SailwindCoop.Net
         {
             if (Role != Role.Client) return;
             State = LinkState.Rejected;
+            string detail = ModVersions.SanitizeWireToken(rej.Detail, 240);
             LastError = rej.Reason == RejectReason.GameBuildMismatch
-                ? "Different game versions: " + rej.Detail + "."
-                : rej.Reason == RejectReason.ProtocolMismatch && !string.IsNullOrEmpty(rej.Detail)
-                ? "Different mod versions: " + rej.Detail + "."
-                : "Host rejected: " + rej.Reason + " (" + rej.Detail + ")";
+                ? "Different game versions: " + (detail.Length > 0 ? detail : "unknown") + "."
+                : rej.Reason == RejectReason.ProtocolMismatch && detail.Length > 0
+                ? "Different mod versions: " + detail + "."
+                : "Host rejected: " + rej.Reason + " (" + detail + ")";
             _log("[CoopNet] " + LastError);
         }
     }

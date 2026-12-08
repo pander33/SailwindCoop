@@ -12,11 +12,23 @@ namespace SailwindCoop.Sync
 
         /// <summary>Computes the effective fill level used by <c>BoatDamageWater.UpdateLevel</c>.</summary>
         public static float EffectiveLevel(float waterLevel, bool sunk, float sunkTime)
-            => sunk ? waterLevel - sunkTime : waterLevel;
+        {
+            float w = IsFinite(waterLevel) ? waterLevel : 0f;
+            if (!sunk) return w;
+            float s = IsFinite(sunkTime) ? sunkTime : 0f;
+            float diff = w - s;
+            return IsFinite(diff) ? diff : 0f;
+        }
 
         /// <summary>Computes the local Y coordinate of <c>joint.connectedAnchor</c> from the cached initial anchor.</summary>
         public static float ConnectedAnchorY(float anchorY, float heightRange, float effectiveLevel)
-            => anchorY - heightRange + heightRange * effectiveLevel;
+        {
+            float a = IsFinite(anchorY) ? anchorY : 0f;
+            if (!IsFinite(heightRange)) return a;
+            if (!IsFinite(effectiveLevel)) return a - heightRange;
+            float y = a - heightRange + heightRange * effectiveLevel;
+            return IsFinite(y) ? y : a - heightRange;
+        }
 
         /// <summary>Computes the clamped quadratic interpolation factor <c>t = 1 - (1 - Clamp01(level))^2</c>.</summary>
         public static float ScaleFactor(float effectiveLevel)
@@ -67,6 +79,8 @@ namespace SailwindCoop.Sync
             desiredWorldY = connectedWorldY - (jointAnchorWorldY - waterWorldY);
             desiredWorldZ = connectedWorldZ - (jointAnchorWorldZ - waterWorldZ);
         }
+
+        private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
 
         private static float Clamp01(float v)
             => float.IsNaN(v) || v <= 0f ? 0f : (v >= 1f ? 1f : v);

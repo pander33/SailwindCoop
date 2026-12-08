@@ -36,8 +36,13 @@ namespace SailwindCoop.Sync
         public static bool SyncEnabled { get; private set; }
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
-        private static bool Guest => SyncEnabled && Net?.Role == Role.Client && Net.State == LinkState.Connected &&
-            (Net.HostModFeatures & ModFeatures.FurstMate) != 0;
+        private static bool Guest => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true &&
+            Net?.Role == Role.Client && (Net.HostModFeatures & ModFeatures.FurstMate) != 0;
+        private static bool GuestWorld => SyncEnabled && Net?.Role == Role.Client && Net.State == LinkState.Connected &&
+            (Net.HostModFeatures & ModFeatures.FurstMate) != 0 &&
+            (CoopBehaviour.Instance?.PlayingCoop == true ||
+             CoopBehaviour.Instance?.SaveTransfer?.LoadingHostWorld == true ||
+             CoopBehaviour.Instance?.PendingJoinLeavesHostCopy == true);
         private static bool Host => SyncEnabled && CoopBehaviour.Instance?.PlayingCoop == true && Net.Role == Role.Host;
 
         // ---- message kinds inside PacketType.FurstMate ----

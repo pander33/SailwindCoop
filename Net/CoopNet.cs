@@ -21,6 +21,7 @@ namespace SailwindCoop.Net
         public string PlayerGuid = "";
         public string ClientWorldId = "";
         public string ModVersion = "";
+        public string GameBuild = "";
         public string SelectedAvatar = ""; // NPC appearance wire key chosen by this player
         public string VoiceKey = "";
         public ModFeatures ModFeatures;
@@ -109,6 +110,17 @@ namespace SailwindCoop.Net
             if (netId == MyNetId) return PlayerGuid;
             foreach (var session in _sessions.Values)
                 if (session.PlayerNetId == netId) return session.PlayerGuid;
+            return "";
+        }
+        public string GetPeerGameBuild(uint netId)
+        {
+            if (netId == MyNetId) return ModVersions.SanitizeWireToken(GameBuild, 64);
+            if (Role == Role.Host && netId != 0)
+            {
+                foreach (var session in _sessions.Values)
+                    if (session.HandshakeDone && session.PlayerNetId == netId)
+                        return session.GameBuild ?? "";
+            }
             return "";
         }
         public bool TryGetPeerWorldId(uint netId, out string worldId)

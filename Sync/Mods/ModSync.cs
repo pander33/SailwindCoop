@@ -86,6 +86,10 @@ namespace SailwindCoop.Sync
         private string _clientSimulationProblem;
         private bool _simulationChecked;
 
+        /// <summary>Client: true when the mod check finished with identical non-excluded mod assemblies on host and guest.</summary>
+        internal bool VerifiedIdenticalMods =>
+            ModCatalog.AreModListsIdentical(_simulationChecked, _clientSimulationProblem, _diffs, _localOnly);
+
 #if !THUNDERSTORE
         /// <summary>Client: mods were installed in this run of the game. Joining is pointless until the
         /// game is restarted — the loader has not read them, so the host would offer them again.</summary>
@@ -274,6 +278,8 @@ namespace SailwindCoop.Sync
         public void OnManifest(ModManifestMsg msg)
         {
             if (_net.Role != Role.Client) return;
+            _simulationChecked = false;
+            _clientSimulationProblem = null;
             _remoteSettings = msg.Settings;
             _net.HostModFeatures = msg.Features;
             if (!PostalExpansionCompat.MatchesHost(msg.Mods))
@@ -297,9 +303,9 @@ namespace SailwindCoop.Sync
                 _diffs = ModCatalog.Compare(mods, PluginsRoot, local);
                 var localSettings = ReadSettings("Client");
                 _clientSimulationProblem = CheckRequiredSimulation(msg, _diffs, localSettings);
-                _simulationChecked = true;
                 _localOnly = ModCatalog.LocalOnly(mods, local, Excluded());
                 _settingDiffs = ModCatalog.CompareSettings(msg.Settings, localSettings);
+                _simulationChecked = true;
                 _economyOnlyHere = HasPlugin(local, EconomyOverhaulCompat.Guid) &&
                     (msg.Features & ModFeatures.EconomyOverhaul) == 0;
                 if (_economyOnlyHere)
@@ -330,6 +336,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
+                _simulationChecked = false;
                 Plugin.Logger.LogError("[Mods] role=Client mod check failed: " + e);
                 if ((msg.Features & RequiredSimulationFeatures) != 0 || HasRequiredSimulation())
                 {
@@ -340,6 +347,7 @@ namespace SailwindCoop.Sync
                 }
                 _phase = Phase.Idle;
                 _diffs = new List<ModDiff>();
+                _localOnly = new List<string>();
                 _settingDiffs = new List<ModSettingDiff>(); _economyOnlyHere = false;
                 SendResult(ModSyncDecision.Proceed);
             }

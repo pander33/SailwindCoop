@@ -104,8 +104,10 @@ namespace SailwindCoop.Runtime
 				for (int i = 0; i < roster.Length; i++)
 				{
 					SessionMemberInfo m = roster[i];
+					string peerBuild = net.GetPeerGameBuild(m.NetId);
 					Put(sb, "roster." + i, "id=" + m.NetId + "; name=" + m.Name + "; host=" + m.IsHost +
-						"; state=" + m.State + "; ping=" + m.PingMs + "; boat=" + m.BoatIndex + "; mod=" + m.ModVersion);
+						"; state=" + m.State + "; ping=" + m.PingMs + "; boat=" + m.BoatIndex + "; mod=" + m.ModVersion +
+						(string.IsNullOrEmpty(peerBuild) ? "" : "; game=" + peerBuild));
 				}
 			}
 			if (coop != null)

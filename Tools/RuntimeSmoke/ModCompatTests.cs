@@ -278,6 +278,46 @@ internal static class ModCompatTests
             }
         });
 
+        test("exact prefab catalog mode catches non-overlapping vanilla patch slots while optional mod mode permits them", () =>
+        {
+            var hostHash = new byte[JoinWorldManifest.PrefabHashBytes];
+            var otherHash = (byte[])hostHash.Clone();
+            otherHash[0] = 55;
+            var manifest = new JoinWorldManifest();
+            manifest.Prefabs.Add(10, new JoinWorldManifest.PrefabIdentity("compass", hostHash));
+            manifest.Prefabs.Add(42, new JoinWorldManifest.PrefabIdentity("hatchet", otherHash));
+
+            var localSlots = new JoinWorldManifest.PrefabIdentity?[50];
+            var localNames = new string[50];
+            localSlots[10] = new JoinWorldManifest.PrefabIdentity("compass", hostHash);
+            localNames[10] = "compass";
+
+            // Missing slot 42 on guest: tolerated when requireExactCatalog == false (optional mods), rejected when true (identical mods / vanilla patch drift).
+            assert(manifest.CatalogProblem(localSlots.Length, i => localSlots[i], i => localNames[i], requireExactCatalog: false) == null,
+                "optional-mod mode rejected missing unused slot");
+            string missingProblem = manifest.CatalogProblem(localSlots.Length, i => localSlots[i], i => localNames[i], requireExactCatalog: true);
+            assert(missingProblem != null && missingProblem.Contains("42") && missingProblem.Contains("hatchet"),
+                "exact-catalog mode failed to reject missing slot 42: " + missingProblem);
+
+            // Guest has matching slot 42 plus an extra local slot 45 not on host.
+            localSlots[42] = new JoinWorldManifest.PrefabIdentity("hatchet", otherHash);
+            localNames[42] = "hatchet";
+            localSlots[45] = new JoinWorldManifest.PrefabIdentity("new_spyglass", hostHash);
+            localNames[45] = "new_spyglass";
+            assert(manifest.CatalogProblem(localSlots.Length, i => localSlots[i], i => localNames[i], requireExactCatalog: false) == null,
+                "optional-mod mode rejected guest-only slot");
+            string extraProblem = manifest.CatalogProblem(localSlots.Length, i => localSlots[i], i => localNames[i], requireExactCatalog: true);
+            assert(extraProblem != null && extraProblem.Contains("45") && extraProblem.Contains("new_spyglass"),
+                "exact-catalog mode failed to reject extra guest slot 45: " + extraProblem);
+
+            // Hash mismatch in slot 10 is rejected in BOTH modes.
+            localSlots[10] = new JoinWorldManifest.PrefabIdentity("different_compass", otherHash);
+            assert(manifest.CatalogProblem(localSlots.Length, i => localSlots[i], i => localNames[i], requireExactCatalog: false) != null,
+                "optional-mod mode accepted conflicting hash");
+            assert(manifest.CatalogProblem(localSlots.Length, i => localSlots[i], i => localNames[i], requireExactCatalog: true) != null,
+                "exact-catalog mode accepted conflicting hash");
+        });
+
         test("SimulationSettings covers Vittles and Dizzy.Clothesline shared config rules", () =>
         {
             int vittlesCount = ModCatalog.SimulationSettings.Count(r => r.Guid == ModCatalog.VittlesGuid);
@@ -286,6 +326,75 @@ internal static class ModCompatTests
             assert(clotheslineCount == 4, "expected 4 Clothesline SimulationSettings rules, got " + clotheslineCount);
             assert(ModCatalog.SimulationSettings.Length + 16 <= ModLimits.MaxSettings,
                 "ModLimits.MaxSettings cannot hold all SimulationSettings and build signatures");
+        });
+
+        test("AreModListsIdentical distinguishes matching non-excluded mods from mismatches and exclusions", () =>
+        {
+            assert(!ModCatalog.AreModListsIdentical(false, null, new List<ModDiff>(), new List<string>()),
+                "unchecked manifest must not report identical mods");
+            assert(!ModCatalog.AreModListsIdentical(true, "missing sim", new List<ModDiff>(), new List<string>()),
+                "simulation problem must block VerifiedIdenticalMods");
+            assert(ModCatalog.AreModListsIdentical(true, null, new List<ModDiff>(), new List<string>()),
+                "zero mods must count as identical");
+
+            string root = Path.Combine(Path.GetTempPath(), "SailwindCoopModParity-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string hostRoot = Directory.CreateDirectory(Path.Combine(root, "host")).FullName;
+                string guestRoot = Directory.CreateDirectory(Path.Combine(root, "guest")).FullName;
+                File.WriteAllText(Path.Combine(hostRoot, "ModA.dll"), "mod-a-v1");
+                File.WriteAllText(Path.Combine(hostRoot, "ModB.dll"), "mod-b-v1");
+                File.WriteAllText(Path.Combine(hostRoot, "PersonalUI.dll"), "ui-host");
+
+                File.WriteAllText(Path.Combine(guestRoot, "ModA.dll"), "mod-a-v1");
+                File.WriteAllText(Path.Combine(guestRoot, "ModB.dll"), "mod-b-v1");
+                File.WriteAllText(Path.Combine(guestRoot, "PersonalUI.dll"), "ui-guest");
+
+                string[] excluded = { "com.personal.ui" };
+                var hostPlugins = new[]
+                {
+                    new LoadedPlugin { Guid = "com.example.a", Name = "ModA", Version = "1.0.0", Location = Path.Combine(hostRoot, "ModA.dll") },
+                    new LoadedPlugin { Guid = "com.example.b", Name = "ModB", Version = "1.2.0", Location = Path.Combine(hostRoot, "ModB.dll") },
+                    new LoadedPlugin { Guid = "com.personal.ui", Name = "PersonalUI", Version = "1.0.0", Location = Path.Combine(hostRoot, "PersonalUI.dll") },
+                };
+                var guestPlugins = new[]
+                {
+                    new LoadedPlugin { Guid = "com.example.a", Name = "ModA", Version = "1.0.0", Location = Path.Combine(guestRoot, "ModA.dll") },
+                    new LoadedPlugin { Guid = "com.example.b", Name = "ModB", Version = "1.2.0", Location = Path.Combine(guestRoot, "ModB.dll") },
+                    new LoadedPlugin { Guid = "com.personal.ui", Name = "PersonalUI", Version = "2.0.0", Location = Path.Combine(guestRoot, "PersonalUI.dll") },
+                };
+
+                List<ModEntry> hostMods = ModCatalog.Build(hostRoot, hostPlugins, excluded, null);
+                List<ModDiff> sameDiffs = ModCatalog.Compare(hostMods, guestRoot, guestPlugins);
+                List<string> localOnly = ModCatalog.LocalOnly(hostMods, guestPlugins, excluded);
+                assert(sameDiffs.Count == 2 && sameDiffs.All(d => d.Kind == ModDiffKind.Same) && localOnly.Count == 0,
+                    "expected 2 Same entries and 0 local-only mods");
+                assert(ModCatalog.AreModListsIdentical(true, null, sameDiffs, localOnly),
+                    "matching non-excluded mods (plus excluded personal mod) must count as identical");
+
+                List<ModDiff> missingDiffs = ModCatalog.Compare(hostMods, guestRoot, new[] { guestPlugins[0] });
+                assert(!ModCatalog.AreModListsIdentical(true, null, missingDiffs, localOnly),
+                    "missing host mod must fail identical check");
+
+                File.WriteAllText(Path.Combine(guestRoot, "ModB.dll"), "mod-b-modified");
+                List<ModDiff> changedDiffs = ModCatalog.Compare(hostMods, guestRoot, guestPlugins);
+                assert(!ModCatalog.AreModListsIdentical(true, null, changedDiffs, localOnly),
+                    "different mod build hash must fail identical check");
+
+                File.WriteAllText(Path.Combine(guestRoot, "ModB.dll"), "mod-b-v1");
+                File.WriteAllText(Path.Combine(guestRoot, "GuestOnly.dll"), "guest-only");
+                var withExtra = guestPlugins.Concat(new[]
+                {
+                    new LoadedPlugin { Guid = "com.guest.only", Name = "GuestOnly", Version = "1.0.0", Location = Path.Combine(guestRoot, "GuestOnly.dll") },
+                }).ToArray();
+                List<string> extraLocal = ModCatalog.LocalOnly(hostMods, withExtra, excluded);
+                assert(extraLocal.Count == 1 && !ModCatalog.AreModListsIdentical(true, null, sameDiffs, extraLocal),
+                    "non-excluded guest-only mod must fail identical check");
+            }
+            finally
+            {
+                if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            }
         });
     }
 

@@ -302,8 +302,10 @@ namespace SailwindCoop.Net
         }
 
         internal ModFeatures FeaturesOf(NetPeer peer)
-            => peer != null && _sessions.TryGetValue(peer.Id, out var session) && session.Peer == peer
-                ? session.ModFeatures : ModFeatures.None;
+            => Role == Role.Client
+                ? (IsHostPeer(peer) ? HostModFeatures : ModFeatures.None)
+                : (peer != null && _sessions.TryGetValue(peer.Id, out var session) && session.Peer == peer
+                    ? session.ModFeatures : ModFeatures.None);
 
         internal ModFeatures HostModFeatures { get; set; }
 

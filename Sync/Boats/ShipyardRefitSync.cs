@@ -465,6 +465,7 @@ namespace SailwindCoop.Sync
                     if (so != null && so.GetComponent<PurchasableBoat>() != null)
                         _ownership[i] = so.extraSetting;
                 }
+                _ownershipPrimed = true;
             }
             // Ownership changed since the save this client loaded (a rental or purchase between the save and now).
             foreach (var pair in _ownership)

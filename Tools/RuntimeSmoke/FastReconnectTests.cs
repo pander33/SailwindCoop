@@ -363,6 +363,77 @@ internal static class FastReconnectTests
                 diceInput.Methods.Where(m => m.Name == "Handle" && m.HasBody).Any(m => Calls(m, "get_PlayingCoop") && Calls(m, "Clear")) &&
                 itemCatch.Methods.Where(m => m.Name == "CanCatchNow" && m.HasBody).Any(m => Calls(m, "get_PlayingCoop")),
                 "EmoteWheelAllowed, DiceTableInput.Handle, and ItemCatchSync.CanCatchNow must gate on PlayingCoop");
+
+            var coopStatus = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.CoopStatus");
+            var furst = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.FurstMateCompat");
+            var modSyncType = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ModSync");
+            var savePatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SavePatches");
+            var transferType = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SaveTransferSync");
+            var prefabRegistry = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SharedPrefabRegistry");
+            var shopPatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShopPatches");
+            var shipSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShipyardSync");
+            var paintings = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.CustomPaintingsCompat");
+            var coopStatusInSession = Method(coopStatus, "get_InSession");
+            Assert(Calls(coopStatusInSession, "get_ClientAwaitingWorldSync") &&
+                !Calls(coopStatusInSession, "get_PendingJoinLeavesHostCopy"),
+                "CoopStatus.InSession must gate on !ClientAwaitingWorldSync without PendingJoinLeavesHostCopy bypass");
+            Assert(Calls(Method(furst, "get_Guest"), "get_PlayingCoop") &&
+                Calls(Method(furst, "GuestSkipPrefix"), "get_GuestWorld") &&
+                Calls(Method(furst, "get_GuestWorld"), "get_LoadingHostWorld"),
+                "FurstMateCompat.Guest must gate on PlayingCoop while GuestSkipPrefix suppresses host-world loads via GuestWorld");
+            Assert(Calls(Method(modSyncType, "get_VerifiedIdenticalMods"), "AreModListsIdentical"),
+                "ModSync.VerifiedIdenticalMods must use ModCatalog.AreModListsIdentical");
+            var preSaveInst = Method(savePatches, "PreSaveGame").Body.Instructions.ToList();
+            int guestConnIdx = preSaveInst.FindIndex(i => i.Operand is MethodReference m && m.Name == "GuestConnected");
+            int playingIdx = preSaveInst.FindIndex(i => i.Operand is FieldReference f && f.DeclaringType.Name == "GameState" && f.Name == "playing");
+            int saveProfileIdx = preSaveInst.FindIndex(i => i.Operand is MethodReference m && m.Name == "SaveFromGame");
+            Assert(guestConnIdx >= 0 && playingIdx > guestConnIdx && saveProfileIdx > playingIdx &&
+                Calls(Method(savePatches, "GuestConnected"), "get_PendingJoinLeavesHostCopy"),
+                "SavePatches.PreSaveGame must protect unpromoted host-world copies and guard SaveFromGame on GameState.playing");
+            Assert(Method(shipSync, "SendBaseline").Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld &&
+                    i.Operand is FieldReference f && f.Name == "_ownershipPrimed"),
+                "ShipyardSync.SendBaseline must set _ownershipPrimed after scanning boat ownership");
+            Assert(Calls(Method(transferType, "ValidateLiveWorldCompatibility"), "get_VerifiedIdenticalMods") &&
+                Calls(Method(transferType, "TryApplyVerifiedWorld"), "get_VerifiedIdenticalMods") &&
+                Calls(Method(prefabRegistry, "LiveWorldItemProblem"), "CatalogProblem"),
+                "SaveTransferSync and SharedPrefabRegistry must enforce exact catalog parity when mod sets match");
+            Assert(Calls(Method(shopPatches, "FinishBuy"), "CanAuthorSharedPrefab") &&
+                Calls(Method(missions, "RequestAccept"), "CanAuthorSharedPrefab"),
+                "ShopPatches.FinishBuy and MissionSync.RequestAccept must guard against unauthorable guest-only prefabs");
+
+            var updateInst = Method(coop, "Update").Body.Instructions.ToList();
+            int awaitingIdx = updateInst.FindIndex(i => i.Operand is MethodReference m && m.Name == "get_ClientAwaitingWorldSync");
+            int timeScaleIdx = awaitingIdx >= 0
+                ? updateInst.FindIndex(awaitingIdx + 1, i => i.Operand is MethodReference m && m.Name == "get_timeScale")
+                : -1;
+            int preSyncAllowIdx = awaitingIdx >= 0 && timeScaleIdx > awaitingIdx
+                ? updateInst.FindIndex(awaitingIdx + 1, timeScaleIdx - awaitingIdx - 1,
+                    i => i.Operand is MethodReference m && m.Name == "AllowVoiceKeybinds")
+                : -1;
+            int preSyncPreviewIdx = preSyncAllowIdx >= 0
+                ? updateInst.FindIndex(preSyncAllowIdx + 1, timeScaleIdx - preSyncAllowIdx - 1,
+                    i => i.Operand is MethodReference m && m.Name == "TickIdlePreview")
+                : -1;
+            Assert(updateInst.Count(i => i.Operand is MethodReference m && m.Name == "TickIdlePreview") >= 3 &&
+                preSyncPreviewIdx > preSyncAllowIdx,
+                "CoopBehaviour.Update pre-sync ClientAwaitingWorldSync branch must call Voice.TickIdlePreview(AllowVoiceKeybinds())");
+
+            Assert(Calls(Method(paintings, "get_CanReceive"), "get_Active") &&
+                Calls(Method(paintings, "OnImageRequest"), "IsHostPeer") &&
+                Calls(Method(paintings, "OnImageChunk"), "IsHostPeer") &&
+                Method(paintings, "ClearRemoteActor").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "SourceNetId"),
+                "CustomPaintingsCompat must gate CanReceive on Active, verify host peer, and clear stale SourceNetId references");
+
+            var paintingSendSites = new[] { Method(paintings, "TickTransfers"), Method(paintings, "RequestImageFromPeer") };
+            Assert(paintingSendSites.All(m =>
+                {
+                    var inst = m.Body.Instructions.ToList();
+                    int hostIdx = inst.FindIndex(i => i.Operand is MethodReference r && r.Name == "get_Host");
+                    int peerExtSendIdx = inst.FindIndex(i => i.Operand is MethodReference r &&
+                        r.DeclaringType.Name == "PeerExt" && r.Name == "Send");
+                    return Calls(m, "SendMod") && hostIdx >= 0 && peerExtSendIdx > hostIdx;
+                }),
+                "CustomPaintingsCompat client transfers and requests must guard PeerExt.Send on Host and route clients via Net.SendMod");
         }
     }
 

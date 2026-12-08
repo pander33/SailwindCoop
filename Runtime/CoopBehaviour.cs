@@ -919,6 +919,8 @@ namespace SailwindCoop.Runtime
                 SaveTransfer?.TickSend();
                 Mods?.Tick();
                 Pause?.Tick();
+                try { Voice?.TickIdlePreview(AllowVoiceKeybinds()); }
+                catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Idle voice preview failed", e, ref _idleCleanupFailures); }
                 return;
             }
 

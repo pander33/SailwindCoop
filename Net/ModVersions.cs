@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
 
 namespace SailwindCoop.Net
 {
@@ -13,11 +15,51 @@ namespace SailwindCoop.Net
         /// <summary>Longest version text carried in the roster.</summary>
         public const int MaxLength = 32;
 
-        /// <summary>A version as it goes on the wire: trimmed, and empty when it is too long to be one.</summary>
+        /// <summary>A version as it goes on the wire: trimmed, and empty when it is too long or contains control/format chars.</summary>
         public static string Clean(string version)
         {
+            if (ContainsControlOrFormat(version)) return "";
             version = (version ?? "").Trim();
             return version.Length > MaxLength ? "" : version;
+        }
+
+        /// <summary>Strips control and Unicode format characters from an untrusted wire token and caps its length.</summary>
+        public static string SanitizeWireToken(string value, int maxLength = MaxLength)
+        {
+            if (string.IsNullOrWhiteSpace(value) || maxLength <= 0) return "";
+            var sb = new StringBuilder(Math.Min(value.Length, maxLength));
+            bool prevSpace = false;
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                if (char.IsWhiteSpace(c))
+                {
+                    if (sb.Length > 0 && !prevSpace)
+                    {
+                        if (sb.Length >= maxLength) break;
+                        sb.Append(' ');
+                        prevSpace = true;
+                    }
+                    continue;
+                }
+                if (char.IsControl(c) || CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.Format)
+                    continue;
+                if (char.IsHighSurrogate(c))
+                {
+                    if (i + 1 >= value.Length || !char.IsLowSurrogate(value[i + 1])) continue;
+                    if (sb.Length + 2 > maxLength) break;
+                    sb.Append(c);
+                    sb.Append(value[++i]);
+                    prevSpace = false;
+                    continue;
+                }
+                if (char.IsLowSurrogate(c)) continue;
+                if (sb.Length >= maxLength) break;
+                sb.Append(c);
+                prevSpace = false;
+            }
+            while (sb.Length > 0 && sb[sb.Length - 1] == ' ') sb.Length--;
+            return sb.ToString();
         }
 
         /// <summary>True when <paramref name="theirs"/> is a later version than <paramref name="mine"/>.
@@ -72,6 +114,7 @@ namespace SailwindCoop.Net
         /// </summary>
         public static bool SameGameFamily(string hostBuild, string guestBuild)
         {
+            if (ContainsControlOrFormat(hostBuild) || ContainsControlOrFormat(guestBuild)) return false;
             if (string.IsNullOrWhiteSpace(hostBuild)) return true;
             if (string.IsNullOrWhiteSpace(guestBuild)) return false;
 
@@ -89,7 +132,7 @@ namespace SailwindCoop.Net
         {
             major = 0;
             minor = 0;
-            if (string.IsNullOrWhiteSpace(text)) return false;
+            if (string.IsNullOrWhiteSpace(text) || ContainsControlOrFormat(text)) return false;
 
             string s = text.Trim();
             int i = 0;
@@ -101,22 +144,30 @@ namespace SailwindCoop.Net
             i++;
             if (!TryReadNonNegativeInt(s, ref i, out minor)) return false;
 
+            int extraNumericSegments = 0;
             while (i < s.Length && s[i] == '.')
             {
                 i++;
                 if (i >= s.Length) return false;
                 if (IsAsciiDigit(s[i]))
                 {
-                    if (!TryReadNonNegativeInt(s, ref i, out _)) return false;
+                    if (++extraNumericSegments > 2 || !TrySkipAsciiDigits(s, ref i, 18)) return false;
                     continue;
                 }
-                if (IsAsciiLetter(s[i])) return true;
+                if (IsAsciiLetter(s[i])) return IsValidVersionSuffix(s, i);
                 return false;
             }
 
             if (i == s.Length) return true;
             char next = s[i];
-            return next == '-' || next == '_' || next == '+' || next == ' ' || IsAsciiLetter(next);
+            if (IsAsciiLetter(next)) return IsValidVersionSuffix(s, i);
+            if (next == '-' || next == '_' || next == '+' || next == ' ')
+            {
+                i++;
+                if (i >= s.Length || (!IsAsciiLetter(s[i]) && !IsAsciiDigit(s[i]))) return false;
+                return IsValidVersionSuffix(s, i);
+            }
+            return false;
         }
 
         private static bool TryReadNonNegativeInt(string s, ref int index, out int value)
@@ -133,6 +184,59 @@ namespace SailwindCoop.Net
             if (index == start) return false;
             value = (int)acc;
             return true;
+        }
+
+        private static bool TrySkipAsciiDigits(string s, ref int index, int maxDigits)
+        {
+            int count = 0;
+            while (index < s.Length && IsAsciiDigit(s[index]))
+            {
+                count++;
+                if (count > maxDigits) return false;
+                index++;
+            }
+            return count > 0;
+        }
+
+        private static bool IsValidVersionSuffix(string s, int start)
+        {
+            if (start >= s.Length) return false;
+            bool prevSep = false;
+            for (int i = start; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '.' || IsSuffixSeparator(c))
+                {
+                    if (prevSep) return false;
+                    prevSep = true;
+                    continue;
+                }
+                if (IsAsciiLetter(c) || IsAsciiDigit(c))
+                {
+                    prevSep = false;
+                    continue;
+                }
+                return false;
+            }
+            return !prevSep;
+        }
+
+        private static bool IsSuffixSeparator(char c) => c == '-' || c == '_' || c == '+' || c == ' ';
+
+        private static bool ContainsControlOrFormat(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return false;
+            for (int i = 0; i < value.Length; i++)
+            {
+                char c = value[i];
+                UnicodeCategory cat = CharUnicodeInfo.GetUnicodeCategory(c);
+                if (char.IsControl(c) ||
+                    cat == UnicodeCategory.Format ||
+                    cat == UnicodeCategory.LineSeparator ||
+                    cat == UnicodeCategory.ParagraphSeparator)
+                    return true;
+            }
+            return false;
         }
 
         private static bool IsAsciiDigit(char c) => c >= '0' && c <= '9';

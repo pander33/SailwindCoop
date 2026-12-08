@@ -20,7 +20,7 @@ namespace SailwindCoop
                 if (net.Role == Role.Host)
                     return GameState.playing && !GameState.currentlyLoading;
                 return coop.SaveTransfer?.LoadingHostWorld == true ||
-                    (GameState.playing && (coop.PendingJoinLeavesHostCopy || !coop.ClientAwaitingWorldSync));
+                    (GameState.playing && !coop.ClientAwaitingWorldSync);
             }
         }
 

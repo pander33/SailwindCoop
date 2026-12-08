@@ -596,7 +596,8 @@ namespace SailwindCoop.Sync
             string problem = ShatteredSeasCompat.LiveWorldBoatProblem(manifest, out localDivergence);
             if (problem != null) return problem;
 
-            problem = SharedPrefabRegistry.LiveWorldItemProblem(manifest, entries);
+            bool requireExactCatalog = CoopBehaviour.Instance?.Mods?.VerifiedIdenticalMods == true;
+            problem = SharedPrefabRegistry.LiveWorldItemProblem(manifest, entries, requireExactCatalog);
             if (problem != null) return problem;
 
             problem = TerraIncognitaCompat.ValidateGuestWorld(manifest.TerraWorld);
@@ -706,7 +707,8 @@ namespace SailwindCoop.Sync
                     return true;
                 }
 
-                problem = SharedPrefabRegistry.WorldItemProblem(manifest, entries, host, out bool waitingForItem);
+                bool requireExactCatalog = CoopBehaviour.Instance?.Mods?.VerifiedIdenticalMods == true;
+                problem = SharedPrefabRegistry.WorldItemProblem(manifest, entries, host, out bool waitingForItem, requireExactCatalog);
                 if (waitingForItem && !deadlineReached) return false;
                 if (problem != null)
                 {

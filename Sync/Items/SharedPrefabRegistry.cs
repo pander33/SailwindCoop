@@ -29,7 +29,8 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal static string WorldItemProblem(JoinWorldManifest host, GameObject[] local, SaveContainer world, out bool waiting)
+        internal static string WorldItemProblem(JoinWorldManifest host, GameObject[] local, SaveContainer world, out bool waiting,
+            bool requireExactCatalog = false)
         {
             waiting = false;
             if (world.savedPrefabs == null) return "the host's save is missing its item list";
@@ -48,21 +49,31 @@ namespace SailwindCoop.Sync
                     return "the host's save uses item slot " + prefab.prefabIndex + " without a saveable prefab";
             }
 
-            return LiveWorldItemProblem(host, local);
-        }
-
-        internal static string LiveWorldItemProblem(JoinWorldManifest host, GameObject[] local)
-        {
-            using (var hash = SHA256.Create())
+            if (requireExactCatalog)
             {
                 foreach (var prefab in host.Prefabs)
                 {
-                    if (prefab.Key < 0 || prefab.Key >= local.Length || local[prefab.Key] == null) continue;
-                    string problem = host.ItemProblem(prefab.Key, Identify(local[prefab.Key], hash));
-                    if (problem != null) return problem;
+                    if (prefab.Key < 0 || prefab.Key >= local.Length || local[prefab.Key] == null)
+                    {
+                        waiting = true;
+                        return host.ItemProblem(prefab.Key, null);
+                    }
                 }
             }
-            return null;
+
+            return LiveWorldItemProblem(host, local, requireExactCatalog);
+        }
+
+        internal static string LiveWorldItemProblem(JoinWorldManifest host, GameObject[] local, bool requireExactCatalog = false)
+        {
+            using (var hash = SHA256.Create())
+            {
+                return host.CatalogProblem(
+                    local.Length,
+                    i => local[i] != null ? Identify(local[i], hash) : (JoinWorldManifest.PrefabIdentity?)null,
+                    i => local[i] != null ? local[i].name : null,
+                    requireExactCatalog);
+            }
         }
 
         internal static string LiveItemProblem(JoinWorldManifest host, int index, GameObject local)
