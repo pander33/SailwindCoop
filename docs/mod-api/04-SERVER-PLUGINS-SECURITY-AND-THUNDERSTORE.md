@@ -9,7 +9,7 @@ This document defines the optional `ISailwindServerPlugin` SDK for the `.NET 10`
 ## 1. Server Plugin Architecture (`ISailwindServerPlugin`)
 
 ### 1.1. Strict Isolation from the Client Plugin
-All dynamic assembly loading lives **exclusively** inside [Server/SailwindCoop.Server.csproj](../../Server/SailwindCoop.Server.csproj) (`HEADLESS_SERVER`, `.NET 10`). The `Server/` directory is removed from [SailwindCoop.csproj](../../SailwindCoop.csproj) (`<Compile Remove="Server\**\*.cs" />`).
+All dynamic assembly loading lives **exclusively** inside [Server/SailwindCoop.Server.csproj](../../Server/SailwindCoop.Server.csproj) (`HEADLESS_SERVER`, `.NET 10`) via [Server/Plugins/ServerPluginLoader.cs](../../Server/Plugins/ServerPluginLoader.cs). The `Server/` directory is removed from [SailwindCoop.csproj](../../SailwindCoop.csproj) (`<Compile Remove="Server\**\*.cs" />`).
 
 As a result, the client `SailwindCoop.dll` (both `Full` and `Thunderstore`) contains **zero** `AssemblyLoadContext` or `ServerPluginLoader` references; `WorldServer/Mods/ServerPluginContracts.cs` only declares pure contract interfaces.
 
@@ -90,11 +90,13 @@ Through `ISailwindServerContext`, a `.NET 10` server plugin gains:
 | `ModPacketReliable` (`223`) payload | `16 384 B` | Read failure / router drop |
 | `ModPacketReliable` rate per `(Peer, ModId)` | `30 pkt/s` & `128 KB/s` (`2.0x` burst = `60` pkts) | Token-bucket drop (`DroppedByRateLimitCount++`) |
 | `ModPacketUnreliable` (`224`) payload | `900 B` (never upgraded to `ReliableOrdered`) | Dropped before send and on deserialization |
-| `ModPacketUnreliable` rate per `(Peer, ModId)` | `60 pkt/s` & `36 KB/s` (`180 pkt/s` total per peer) | Silent drop without stalling channel `0` |
+| `ModPacketUnreliable` rate per `(Peer, ModId)` | `60 pkt/s` & `36 KB/s` (`UnreliablePktsPerSec`, `UnreliableBytesPerSec`) | Silent drop without stalling channel `0` |
+| `ModPacketUnreliable` total rate per `Peer` | `180 pkt/s` & `128 KB/s` (`UnreliableTotalPktsPerSecPerPeer`, `1.5x` burst) | Token-bucket drop (`DroppedByRateLimitCount++`) |
 | `ModStateWrite` (`225`) value & batch size | `8 192 B` per op, `16` ops per batch | Rejected (`OperationReceiptStatus.Rejected`) |
-| `ModStateWrite` rate per peer | `20 write/s` (`StateWritesPerSecPerPeer`) | Dropped (`DroppedByRateLimitCount++`) |
-| Keys per `(ModId, Entity)` in `ModStateStore` | `64` keys (`MaxKeysPerEntity`) | Atomic rollback & `Rejected` |
+| `ModStateWrite` rate per `Peer` | `20 write/s` & `256 KB/s` (`StateWritesPerSecPerPeer`, `2.0x` burst) | Dropped (`DroppedByRateLimitCount++`) |
+| Keys per `(ModId, Entity)` / total `ModStateStore` entries | `64` keys (`MaxKeysPerEntity`), `65 536` entries total (`MaxEntriesTotal`) | Atomic rollback & `Rejected` |
 | Total storage per `ModId` | `2 097 152 B` (`2 MB`) | Rejected without impacting other mods |
+| Dynamic `ModBubbleLinkLease` (`VesselLinkLease`) | `16` active leases per peer (`MaxLeasesPerPeer`), TTL clamped `1..30 s` (`1 000..30 000 ms`) | Ignored above `16` leases; auto-removed on TTL expiry or disconnect |
 | Total `Sidecars["modapi:v1"]` container | `16 777 216 B` (`16 MB`, `WorldDatabase` ceiling) | Hard storage cap (`ModApiMaxTotalBytes`, default `15 MB`) |
 | `ModStreamChunk` (`228`) total size & chunk | `1 048 576 B` (`1 MiB`), chunk `<= 8 192 B` | Immediate `Abort` |
 | Concurrent inbound streams & stream rate | `2` streams per peer (`512 B` header buffer, `140 frames/s`, `540 KB/s`, `2.0x` burst covering 1 MiB) | `Abort` on excess streams/rate or `30 s` timeout |

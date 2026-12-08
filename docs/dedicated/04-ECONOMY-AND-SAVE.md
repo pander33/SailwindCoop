@@ -10,9 +10,9 @@
 |---|---|---|
 | Игрок (`PlayerRecord`) | `WorldId, PlayerId` | Личные валюты `Currencies[4]`, текущая валюта, репутация `Reputation[]`, потребности, пояс `Belt[5]`, известные цены, журнал квитанций, последняя опора |
 | Экипаж и флот (`CrewRecord`, `VesselRecord`) | `CrewId, VesselId` | Общая казна экипажа, список прав доступа, активные контракты экипажа (до 5 в UI), принадлежность судов и их `Generation` |
-| Порт и лавка (`PortMarketRecord`, `ShopShelfState`) | `PortId, MerchantKey, SlotKey` | Единый спрос/предложение порта (`MarketSupply[]`), локальные остатки полок продавцов (`ShopTaken`), ревизия порта `PortRevision` |
+| Порт, лавка и причалы (`PortMarketRecord`, `ShopShelfState`, `BoatListingRecord`) | `PortId, MerchantKey, SlotKey / BerthKey` | Единый спрос/предложение порта (`Goods`), локальные остатки полок продавцов (`Shelves`), выставленные на продажу суда (`BoatListings`), ревизия порта `PortRevision` |
 | Договор (`ContractRecord`) | `ContractId, ItemId[]` | Откуда/куда, тип груза, награда, срок, целевой счёт (личный или казна экипажа), точные привязанные `ItemId` ящиков |
-| Визит верфи (`ShipyardOrderRecord`) | `PortId, VesselId, YardVisitId, Generation` | Блокирует одновременный `Refit` одного судна двумя игроками; не мешает одновременной перестройке двух разных судов даже в одном порту |
+| Верфь (`VesselRecord`) | `PortId, VesselId, ActiveYardVisitId, Generation` | Поле `VesselRecord.ActiveYardVisitId` блокирует одновременный `Refit` одного судна двумя игроками и поднимает `Generation`; не мешает одновременной перестройке двух разных судов |
 | Квитанция (`OperationReceiptRecord`) | `WorldId, PlayerId, ClientRequestGuid` | Идемпотентный ответ с `OperationId` и `DomainRevision`; защищает от двойной оплаты и двойной награды |
 
 ## Серверные обработчики экономики
@@ -41,7 +41,7 @@ Requested ──▶ Validated & Reserved ──▶ Flush WAL (0x53574F50 + CRC32
 | `PayloadLen` | `uint32` | 4 Б | Полная длина тела записи (от `OperationId` до конца `Receipt`) |
 | `Crc32` | `uint32` | 4 Б | Контрольная сумма `CRC-32` от `PayloadLen` байт тела записи |
 | `OperationId` | `uint64` | 8 Б | Строго монотонный глобальный номер операции (`1, 2, 3, ...`) |
-| `OpKind` | `ushort` | 2 Б | Код операции (`WalletTransfer`, `ShopBuy`, `TradeSale`, `MissionAccept`, `MissionDeliver`, `CompoundItemOp`, `BoatPurchase`, `ShipyardRefit`, `DiceSettle`, …) |
+| `OpKind` | `ushort` | 2 Б | Код операции (`WalOpKind` `1..18` в [WorldModels.cs](../../WorldServer/Storage/WorldModels.cs): `WalletTransfer=1`, `ShopBuy=2`, `TradeSale=3`, `TradePurchase=4`, `MissionAccept=5`, `MissionDeliver=6`, `CompoundItemOp=7`, `BoatPurchase=8`, `ShipyardRefit=9`, `DiceSettle=10`, `ItemCreate=11`, `ItemPick=12`, `ItemPlace=13`, `ItemDelete=14`, `WorldAdmin=15`, `MissionAbandon=16`, `PlayerCreate=17`, `ModStateTransaction=18`) |
 | `PlayerId` | `byte[16]` | 16 Б | Постоянный `Guid` инициатора операции |
 | `ClientRequestGuid` | `byte[16]` | 16 Б | Идемпотентный ключ клиентского запроса (для дедупликации повторов) |
 | `UtcMs` | `int64` | 8 Б | Временная метка сервера (`UnixTimeMilliseconds`) |
@@ -52,30 +52,39 @@ Requested ──▶ Validated & Reserved ──▶ Flush WAL (0x53574F50 + CRC32
 - **Восстановление после обрыва питания:** на старте после загрузки последнего валидного поколения чекпоинта сервер читает WAL по `Magic` и `Crc32`. Если самая последняя запись в хвосте сегмента оборвана на полуслове или не сошлась по `CRC32`, хвост обрезается до последней валидной границы, а все валидные записи с `OperationId > manifest.LastOperationId` идемпотентно доигрываются в память.
 - **Хранение квитанций (`ReceiptCache`):** сервер держит в памяти и в чекпоинте индекс квитанций по `(PlayerId, ClientRequestGuid)` минимум на последние `16 384` операций / `24` часа, чтобы даже после рестарта сервера задержанный повтор от клиента получал прежнюю квитанцию без повторного списания.
 
-## Файловая структура `world/` и экспорт мира (`WorldPackExporter`)
+## Файловая структура корня сервера и каталога `world/`, ротация и `WorldPackExporter`
 
 ```text
-world/
-  world.lock                        # эксклюзивный файловый замок процесса WorldServer
-  server.config.json                # настройки порта, MaxClients, CheckpointInterval, AllowSteamFriendJoin
-  template.save                     # неизменяемый базовый ванильный слот карты (bytes only + SHA-256)
-  current.manifest                  # атомарный указатель (через AtomicSaveFile) на актуальное поколение
-  previous.manifest                 # резервный указатель предыдущего полностью валидного поколения
-  generations/
-    000042/
-      world-state.bin               # WorldId, SchemaVersion, часы, штормы, VesselRecord[], ItemRecord[], NextIds
-      profiles.bin                  # PlayerRecord[], CrewRecord[], активные ReceiptCache
-      markets.bin                   # PortMarketRecord[], ShopShelfState[], NPC-расписание и события
-      sidecars/                     # бинарные данные серверных модов (PlayerHome, VirtualCrew и др.)
-      manifest.json                 # WorldId, SchemaVersion, ServerTick, LastOperationId, SHA-256 файлов
-  operations/
-    000001.journal                  # сегменты WAL-журнала (ротация при достижении 16 МБ)
+<AppContext.BaseDirectory>/         # корень выделенного сервера (рядом с SailwindCoop.Server)
+  server.config.json                # настройки порта, WorldDirectory, StartRegion, Passcode, Plugin-опции
+  logs/
+    server.log                      # текущий лог запуска
+    server.prev.log                 # предыдущий лог запуска
+    server.status.json              # периодический атомарный JSON-снимок для панели (--status-file)
+  server_plugins/                   # опциональные .NET 10 ISailwindServerPlugin DLL (если EnableServerPlugins=true)
+  world/                            # путь из "WorldDirectory" (или --world /world в Docker, где config внутри)
+    world.lock                      # эксклюзивный на запись замок с FileShare.Read (PID + UTC-метка)
+    template.save                   # неизменяемый базовый слот / импортированный .save (или SW_NEUTRAL_TEMPLATE_V1) + SHA-256
+    current.manifest                # атомарный указатель (через AtomicSaveFile) на актуальное поколение
+    previous.manifest               # резервный указатель предыдущего полностью валидного поколения
+    generations/
+      000042/
+        world-state.bin             # WorldId, SchemaVersion, часы, VesselRecord[], ItemRecord[], Sidecars
+        profiles.bin                # PlayerRecord[], CrewRecord[], активные ReceiptCache
+        markets.bin                 # PortMarketRecord[], BoatListings, ShopShelfState[]
+        sidecars/
+          sidecars.pack             # общий пакет бинарных sidecar-модулей (compat:* и modapi:v1)
+          <sanitized_key>.bin       # отдельные дампы sidecar-ключей (для диагностики и бэкапов)
+        manifest.json               # WorldId, SchemaVersion, ServerTick, LastOperationId, SHA-256 файлов
+    operations/
+      000001.journal                # сегменты WAL-журнала (ротация при достижении 16 МБ)
 ```
 
-- **Чекпоинт без пауз (`CheckpointInterval = 60..120 с`):** на главном потоке `.NET`-сервера снимается неизменяемый снимок структур `WorldState`, `Profiles`, `Markets` на точной границе `LastOperationId` (включая последние принятые от клиентов `BubbleCheckpoint`). Фоновый поток сериализует файлы в новую папку `generations/<id>/`, пишет `manifest.json` с SHA-256, вызывает `Flush(true)` и атомарно переключает `current.manifest` (используя тот же механизм безопасной замены, что [AtomicSaveFile.cs](../../Sync/Save/AtomicSaveFile.cs)).
-- **Мост `WorldPackExporter` (из одиночной игры / `PeerHost` на Dedicated и обратно):**
-  1. Кнопка в меню F8 **«Export World for Dedicated»** берёт активный `SaveContainer` (`slot6.save` или выбранный одиночный слот), очищает его от личных временных предметов и баланса (создавая нейтральный `template.save`), а все суда, предметы, рынки и часы сразу выгружает в `generations/000001/` под новым `WorldId`.
-  2. Аналогичный обратный экспорт в `slot6.save` позволяет перенести выросший на выделенном сервере мир обратно в одиночную игру или `PeerHost` через Steam.
+- **Чекпоинт без пауз и 24/7 ротация ([CheckpointWriter.cs](../../WorldServer/Storage/CheckpointWriter.cs), [WalJournal.cs](../../WorldServer/Storage/WalJournal.cs)):** через `CheckpointIntervalSeconds` (`60 с` по умолчанию) на главном цикле сервера `CheckpointWriter.WriteCheckpoint` синхронно пишет очередное поколение с `FileOptions.WriteThrough` + `Flush(true)` (без пауз у игроков в пузырях) и атомарно переключает `current.manifest` ([AtomicSaveFile.cs](../../Sync/Save/AtomicSaveFile.cs)). После этого `PruneOldGenerations(CheckpointKeepGenerations = 10)` оставляет защищённые манифестами (`current`/`previous` + `.bak`) и минимум `3` (по умолчанию `10`) последних поколений, а `WalJournal.PruneCoveredSegments` удаляет закрытые сегменты `operations/*.journal` ниже минимального удержанного `LastOperationId`.
+- **Импорт и создание стартового мира:** при первом запуске без готовых чекпоинтов чистый `.NET` MS-NRBF парсер [VanillaSaveImporter.cs](../../WorldServer/Storage/VanillaSaveImporter.cs) (без `UnityEngine` и `BinaryFormatter.Deserialize`) импортирует `slot*.save`, подложенный по `--import-save`, `"ImportSave"` или рядом с конфигом/в папку мира; при его отсутствии `WorldDatabase.CreateStarterWorld` разворачивает стартовый мир выбранного архипелага (`alankh`/`emerald`/`aestrin`).
+- **Мост `WorldPackExporter` ([WorldPackExporter.cs](../../Sync/Save/WorldPackExporter.cs)), `Host multi-ship world` и `Sync world to save`:**
+  1. Кнопка **«Export World Pack»** в настройках F8 (`CoopMenuUI.Settings.cs`) берёт текущее сохранение `SaveContainer`, формирует нейтральный `template.save` и выгружает готовый каталог мира для переноса на `Dedicated` VPS.
+  2. Запуск **`Host Bubble World (Multi-Ship)`** (`EmbeddedHostController`) разворачивает активный слот `slot0..5.save` в `embedded-worlds/slot-<N>/` прямо на ходу без перезагрузки сцены у владельца, а кнопка **`Sync world to save`** (в `Esc -> Co-op` и F8 `Sync World to Save`) переносит накопленное состояние судов и грузов из `WorldDatabase` обратно в исходный `slot<N>.save`.
 
 ## Матрица аварийной приёмки
 

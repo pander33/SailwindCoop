@@ -14,8 +14,10 @@ Mods should never branch manually between P2P host checks and dedicated-server r
 |---|---|---|---|---|---|
 | `IsInSession` | `false` | `true` | `true` | `true` | `true` |
 | `Topology` | `Offline` | `LegacyP2P` | `LegacyP2P` | `EmbeddedBubble` / `Dedicated` | `EmbeddedBubble` / `Dedicated` |
-| `IsWorldAuthority` | `true` | `true` | `false` | `Embedded`: `true`, `Dedicated`: `false` | `false` |
+| `IsWorldAuthority` | `true` | `true` | `false` | `Embedded` host owner: `true`, guest / `Dedicated`: `false` | `false` |
 | `IsBubbleLeader` | `true` | `true` | `false` | `true` | `false` |
+
+> **Embedded Host Note:** On the machine hosting an embedded bubble session (`CoopBehaviour.IsBubbleHosting`), `Topology` is `EmbeddedBubble` and `IsWorldAuthority` is `true`; remote peers joining that same world report `Topology == Dedicated` and `IsWorldAuthority == false`.
 | `SimulatesBoat(boatIdx)` | `true` | `true` | `false` | Active bubble's simulated boats | `false` |
 | `CanControlItem(itemId)` | `true` | `true` | Locally held items | Items on simulated boats + held items | Locally held items only |
 | `LocalNetId` | `0` | `1` | `>= 2` | `>= 2` | `>= 2` |
@@ -94,41 +96,44 @@ Those durations arrive in `ModStateBaselineMsg` (`WorldJoin`, `VesselHandover`, 
 | `Vessel = 1` | `(Guid VesselId, uint ModId, ushort KeyId)` | Pruned when `VesselRecord` is deleted | Hull/sail colors, shipyard refits, drying racks |
 | `Item = 2` | `(uint ItemId, uint ModId, ushort KeyId)` | Pruned immediately when `ItemRecord` is removed or `Tombstone` | Barrel contents, stew pot state, canvas paintings |
 | `Player = 3` | `(Guid PlayerId, uint ModId, ushort KeyId)` | Bound to `PlayerRecord.PlayerId` | Personal companion stats, mod quest progress |
-| `Scene = 4` | `(string SceneKey, uint ModId, ushort KeyId)` | Sanitized ASCII `<= 64` chars | Drydock gates, owned houses, port stashes |
+| `Scene = 4` | `(string SceneKey, uint ModId, ushort KeyId)` | Sanitized single-line non-control token `<= 64` chars (`ModIdHasher.SanitizeSceneKey`) | Drydock gates, owned houses, port stashes |
 
 > **Canonical `VesselId` resolution:** Client APIs accept `ushort boatIndex`, which `ModApiRuntime` resolves to `Guid VesselId` (and when a newly purchased boat sends `EntityGuid == Guid.Empty` with `EntityUInt = boatIndex`, `ModStateStore.CanonicalizeKey` resolves `VesselId` on the server so boat history never shifts when indices change).
 
 ### 3.2. Visibility & Write Policies
 
 ```csharp
-public enum ModVisibility : byte
+namespace SailwindCoop.Net
 {
-    Public = 0,      // Visible to all peers on join and BubblePrewarm
-    OwnerOnly = 1,   // Scope == Player only: delivered strictly to owner PlayerId (and ServerPlugin)
-    BubbleOnly = 2,  // Delivered only to peers sharing the entity's bubble / Prewarm
-}
+    public enum ModVisibility : byte
+    {
+        Public = 0,      // Visible to all peers on join and BubblePrewarm
+        OwnerOnly = 1,   // Scope == Player only: delivered strictly to owner PlayerId (and ServerPlugin)
+        BubbleOnly = 2,  // Delivered only to peers sharing the entity's bubble / Prewarm
+    }
 
-public enum ModWritePolicy : byte
-{
-    /// <summary>Default for Vessel/Item: writable only by the active BubbleLeader
-    /// (verifying BubbleEpoch and simulated boat membership).</summary>
-    BubbleLeaderOnly = 0,
+    public enum ModWritePolicy : byte
+    {
+        /// <summary>Default for Vessel/Item: writable only by the active BubbleLeader
+        /// (verifying BubbleEpoch and simulated boat membership).</summary>
+        BubbleLeaderOnly = 0,
 
-    /// <summary>For Player keys: writable strictly by the owning PlayerId (EntityGuid == playerId);
-    /// for Vessel: crew member matching OwnerCrewId (or BubbleLeader if unowned);
-    /// for Item: holding player, else boat crew / BubbleLeader.</summary>
-    EntityOwnerOnly = 1,
+        /// <summary>For Player keys: writable strictly by the owning PlayerId (EntityGuid == playerId);
+        /// for Vessel: crew member matching OwnerCrewId (or BubbleLeader if unowned);
+        /// for Item: holding player, else boat crew / BubbleLeader.</summary>
+        EntityOwnerOnly = 1,
 
-    /// <summary>Global/Scene/shared keys: writable by any authenticated client
-    /// matching (ModId, SchemaVersion).</summary>
-    AnyAuthenticatedPeer = 2,
+        /// <summary>Global/Scene/shared keys: writable by any authenticated client
+        /// matching (ModId, SchemaVersion).</summary>
+        AnyAuthenticatedPeer = 2,
 
-    /// <summary>Requires ModStateWriteMode.DurableWalTransaction with CheckExpectedRevision
-    /// (atomic CAS for craft/loot/spending).</summary>
-    TransactionalCasOnly = 3,
+        /// <summary>Requires ModStateWriteMode.DurableWalTransaction with CheckExpectedRevision
+        /// (atomic CAS for craft/loot/spending).</summary>
+        TransactionalCasOnly = 3,
 
-    /// <summary>Writable only by ISailwindServerPlugin or world admin command.</summary>
-    ServerPluginOnly = 4,
+        /// <summary>Writable only by ISailwindServerPlugin or world admin command.</summary>
+        ServerPluginOnly = 4,
+    }
 }
 ```
 
@@ -175,7 +180,7 @@ When a client submits `ModStateWriteMsg` with `WriteMode = DurableWalTransaction
 2. Active `ISailwindServerPlugin.OnBeforeModStateWrite` hooks validate the batch.
 3. Policy, quota, and (when `CheckExpectedRevision` is set) `ExpectedRevision == currentRevision` checks run across **all** ops atomically (staged intra-batch keys included). On conflict or policy denial, zero keys mutate and `OperationReceiptMsg` returns `Conflict` (with current revisions) or `Rejected`.
 4. On success, `WalRecord` (`OpKind = 18`) appends to `WalJournal` with `FileOptions.WriteThrough + Flush(true)`, updates `ModStateStore`, caches the receipt, and broadcasts filtered `ModStateDeltaMsg` updates.
-5. Crash recovery replays uncheckpointed `OpKind == 18` records above `manifest.LastOperationId` while `RestoreTransactionRecord` restores both state and receipts idempotently.
+5. Crash recovery uses `Wal.OpenAndScan` to scan all valid WAL segments and repopulate `ReceiptCache`, then calls `ModStateStore.ApplyWalReplay` to replay uncheckpointed `OpKind == 18` records above `manifest.LastOperationId` idempotently.
 
 ### 4.3. 24/7 Garbage Collection (`ModStateStore.PruneOrphanedState`)
 Runs on startup (after WAL replay) and on every `WorldServerHost.WriteAndPruneCheckpoint()`:

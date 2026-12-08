@@ -422,8 +422,8 @@ namespace SailwindCoop.Server
                     return;
 
                 StringComparison pathCmp = Path.DirectorySeparatorChar == '\\' ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-                string srcFull = Path.GetFullPath(srcDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                string targetFull = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string srcFull = TrimNonRootSep(Path.GetFullPath(srcDir));
+                string targetFull = TrimNonRootSep(Path.GetFullPath(targetDir));
                 if (string.Equals(srcFull, targetFull, pathCmp))
                     return;
 
@@ -481,6 +481,14 @@ namespace SailwindCoop.Server
             {
                 log?.Invoke("[ServerPluginLoader] Failed to seed bundled server plugins: " + ex.Message);
             }
+        }
+
+        private static string TrimNonRootSep(string fullPath)
+        {
+            string root = Path.GetPathRoot(fullPath) ?? "";
+            return fullPath.Length > root.Length
+                ? fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                : fullPath;
         }
 
         private static void UpdateFileIfHashDiffers(string srcPath, string dstPath, Action<string> log, string label)

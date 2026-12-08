@@ -2,7 +2,7 @@
 
 Paths and commands below are relative to the repository root.
 
-The whole procedure, in order. Steps 5–8 publish outside this machine: do each of them only when
+The whole procedure, in order. Steps 5–9 publish outside this machine: do each of them only when
 the maintainer has asked for it in that session; an earlier go-ahead does not carry over.
 
 **Release texts are English only**: the GitHub release title and notes, the
@@ -11,12 +11,9 @@ Thunderstore description, the commit message and the tag. No Russian section in 
 host and join, the main settings, troubleshooting. Gameplay detail goes to `MULTIPLAYER_GUIDE.md`.
 
 1. **Check that the tree is what ships.**
-   - `dotnet build SailwindCoop.csproj -c Release` and
-     `dotnet build SailwindCoop.csproj -c Release -p:Edition=Thunderstore`: 0 errors, 0 warnings.
-   - `dotnet build Server/SailwindCoop.Server.csproj -c Release`: 0 errors, 0 warnings.
-   - `dotnet run --project Tools/ProtocolSmoke/ProtocolSmoke.csproj -c Release`,
-     `dotnet run --project Tools/RuntimeSmoke/RuntimeSmoke.csproj -c Release`, and
-     `dotnet run --project Tools/WorldServerSmoke/WorldServerSmoke.csproj -c Release`: all pass.
+   - Run `pwsh Tools/verify-all.ps1` (runs `Debug`, `Thunderstore` + `scan-strings.ps1`, `Full Release`,
+     `DevConsole`, `Server/SailwindCoop.Server.csproj`, `ProtocolSmoke`, `RuntimeSmoke`,
+     `WorldServerSmoke`, `CompatSmoke.ps1`, and `git diff --check`): 0 errors, 0 warnings, all pass.
    - `dotnet run --project Server/SailwindCoop.Server.csproj -c Release -- --smoke-boot`: exits 0 cleanly.
    - `СОСТОЯНИЕ.md` is up to date: the status table, what was and was not verified in game, open tasks.
 
@@ -33,30 +30,34 @@ host and join, the main settings, troubleshooting. Gameplay detail goes to `MULT
 3. **Write the number everywhere.** All of these, every time:
    - `Plugin.cs` — `Version`;
    - `manifest.json` — `version_number` (`pack.ps1` refuses a mismatch);
+   - `Server/SailwindCoop.Server.csproj` — `<Version>`, and `Server/Program.cs` fallback version string;
    - `CHANGELOG.md` — rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD`; if the protocol changed, the
      first line says that everyone must update;
    - `README.md` — `Current Version`, `Wire Protocol`, the overlay title example and the
      "early development (vX.Y.Z)" line;
    - `MULTIPLAYER_GUIDE.md` — the "current build (X.Y.Z) uses protocol N" line and the overlay
      title example;
-   - `CLAUDE.md` and `docs/RUNTIME_REFERENCE.md` — their current-version lines;
+   - `CLAUDE.md`, `DESIGN.md`, `docs/README.md`, and `docs/RUNTIME_REFERENCE.md` — their current-version/protocol lines;
    - `СОСТОЯНИЕ.md` — the header line and the release section.
-   Then build both editions again.
+   Then run `pwsh Tools/verify-all.ps1`.
 
 4. **Build the archives.** `pwsh Tools/pack.ps1 -Edition All` writes
     `dist\SailwindCoop-X.Y.Z.zip` and `dist\SailwindCoop-X.Y.Z-thunderstore.zip`; pass `-IncludeServer` (or run `pwsh Tools/pack.ps1 -Edition Server`) to also produce `dist\SailwindCoop-Server-X.Y.Z-<runtime>.zip` via `Tools/pack-server.ps1`. It builds each
    edition into `dist\stage\`, so a running game does not get in the way. It fails when the version
    in `manifest.json` differs from `Plugin.cs`, a description is longer than 250 characters,
-    `icon.png` is not 256x256, a Steam library is missing from either archive, or the Thunderstore
-    DLL contains mod download code or text (`Tools/scan-strings.ps1`). The Full ZIP includes official
+    `icon.png` is not 256x256, a Steam library or voice native asset (`native\sailwind_opus.dll`,
+    `native\sailwind_rnnoise.dll`, `Opus-LICENSE.txt`, `RNNoise-LICENSE.txt`) is missing from either
+    archive, or the Thunderstore DLL contains mod download code or text (`Tools/scan-strings.ps1`). The Full ZIP includes official
     BepInEx 5.4.23.5 for Windows x64 and installs by extracting into the folder containing `Sailwind.exe`.
-    The official loader ZIP is SHA256-pinned; third-party license texts and Doorstop source ship
-    under `BepInEx/licenses/` (the Doorstop source as its archive). They are files of the repository
+    The official loader ZIP is SHA256-pinned; third-party license texts (`BepInEx-*`, `Doorstop-*`,
+    `Harmony-*`, `Cecil-*`, `MonoMod-*`, `Opus-LICENSE.txt`, `RNNoise-LICENSE.txt`) and Doorstop source ship
+    under `BepInEx/licenses/` (the Doorstop source as its archive), while `native/` carries
+    `Opus-LICENSE.txt` and `RNNoise-LICENSE.txt` in both editions. They are files of the repository
     (`Tools/ReleaseNotices/`, origins in its `SOURCES.md`), not downloads: only the loader ZIP is fetched, once, into `dist\cache`. The
     Doorstop source must be of the version the loader carries (`.doorstop_version`); the script
     fails when it is not, so changing `$bepInExVersion` means replacing that source archive too.
     "Full" names the edition of the code, not a kind of archive.
-    **Dedicated server packaging:** `pwsh Tools/pack-server.ps1` publishes `Server\SailwindCoop.Server.csproj` (.NET 10) and stages `README-SERVER.md`, `server.config.example.json`, `start-server.bat`, `start-server.sh`, and `LICENSE` (use `Server/Dockerfile` directly from the repository root via `docker build -f Server/Dockerfile -t sailwindcoop-server .`). Key flags: `-Configuration` (`Release`/`Debug`), `-Runtime` (`win-x64` default, `linux-x64`, `osx-arm64`, `portable`, etc.), `-SelfContained`, `-OutputDirectory` (default `dist\server`, or `dist\` when called from `pack.ps1`), `-Format` (`Zip`/`TarGz`), `-NoZip`, and `-Version` override. `pack.ps1` forwards `-ServerRuntime`, `-ServerSelfContained`, and `-ServerFormat` when `-Edition Server` or `-IncludeServer` is used.
+    **Dedicated server packaging:** `pwsh Tools/pack-server.ps1` publishes `Server\SailwindCoop.Server.csproj` (.NET 10) and stages `README-SERVER.md`, `server.config.example.json`, `start-server.bat`, `start-server.sh`, and `LICENSE` (use `Server/Dockerfile` directly from the repository root via `docker build -f Server/Dockerfile -t sailwindcoop-server .`). `server.config.json` is intentionally not bundled (and `pack-server.ps1` fails if found in staging) so the server generates it on first launch and updates never overwrite user configuration. Key flags: `-Configuration` (`Release`/`Debug`), `-Runtime` (`win-x64` default, `linux-x64`, `osx-arm64`, `portable`, etc.), `-SelfContained` (names the archive `SailwindCoop-Server-X.Y.Z-<runtime>-selfcontained.zip`/`.tar.gz`), `-OutputDirectory` (default `dist\server`, or `dist\` when called from `pack.ps1`), `-Format` (`Zip`/`TarGz`), `-NoZip`, and `-Version` override. Each server archive also writes `<archive>.sha256` and updates `SHA256SUMS`. `pack.ps1` forwards `-ServerRuntime`, `-ServerSelfContained`, and `-ServerFormat` when `-Edition Server` or `-IncludeServer` is used.
     **Where each archive goes:** the full archive (the install bundle) and any `SailwindCoop-Server-*.zip` archives go to GitHub only; the
     Thunderstore archive goes to Thunderstore, Nexus Mods and anywhere else. There is no archive
     of the plugin alone, and the bundle is not uploaded to Nexus Mods (its automated checks

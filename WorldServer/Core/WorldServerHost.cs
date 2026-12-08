@@ -85,6 +85,8 @@ namespace SailwindCoop.WorldServer
             public bool WasLeader;
             public uint WaveSourceBubbleId;
             public uint WaveTargetLeaderNetId;
+            public bool WaveHasCycle;
+            public int WavePhaseCount;
         }
 
         private sealed class BubbleWaveState
@@ -2823,12 +2825,27 @@ namespace SailwindCoop.WorldServer
                         });
                         state.WaveSourceBubbleId = 0u;
                         state.WaveTargetLeaderNetId = 0u;
+                        state.WaveHasCycle = false;
+                        state.WavePhaseCount = 0;
                     }
+
+                    BubbleWaveState currentSrcWave = null;
+                    if (currentWaveSrcBubbleId != 0u)
+                        _bubbleWaveStateByBubbleId.TryGetValue(currentWaveSrcBubbleId, out currentSrcWave);
+                    bool currentWaveHasCycle = currentSrcWave != null &&
+                        currentSrcWave.HasCycle &&
+                        IsFinite(currentSrcWave.Cycle.CurrentTime) &&
+                        currentSrcWave.Cycle.CurrentTime > 0f;
+                    int currentWavePhaseCount = (currentWaveLeaderNetId != 0u && currentSrcWave != null)
+                        ? currentSrcWave.Phases.Length
+                        : 0;
 
                     bool reemitActiveWave = currentWaveSrcBubbleId != 0u &&
                         currentWaveLeaderNetId != 0u &&
                         (currentWaveLeaderNetId != state.WaveTargetLeaderNetId ||
                          currentWaveSrcBubbleId != state.WaveSourceBubbleId ||
+                         (currentWaveHasCycle && !state.WaveHasCycle) ||
+                         (currentWavePhaseCount > 0 && state.WavePhaseCount == 0) ||
                          (isLeader && (becameLeader || bubbleHadTransition)));
 
                     for (int g = 0; g < groupOrder.Count; g++)
@@ -2913,10 +2930,12 @@ namespace SailwindCoop.WorldServer
                                 : Array.Empty<float>(),
                         });
 
-                        if (srcBubbleId != 0u && targetLeaderNetId != 0u)
+                        if (srcBubbleId != 0u && srcBubbleId == currentWaveSrcBubbleId && targetLeaderNetId != 0u)
                         {
                             state.WaveSourceBubbleId = srcBubbleId;
                             state.WaveTargetLeaderNetId = targetLeaderNetId;
+                            state.WaveHasCycle = hasValidWaveCycle;
+                            state.WavePhaseCount = srcWaveState != null ? srcWaveState.Phases.Length : 0;
                         }
                         if (ModApi != null && newBoats != null && newBoats.Count > 0)
                         {

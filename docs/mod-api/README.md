@@ -1,8 +1,8 @@
 # Third-Party Mod Network API (`SailwindCoop.ModApi`) — Engineering Specification
 
-Branch `feat/mod-network-api` (`Protocol 134`, `.NET 10` `SailwindCoop.Server`, `net46` BepInEx plugin). This specification defines the **public, versioned networking and persistence SDK** for third-party Sailwind modders and future compatibility adapters.
+Branch `main` (`Protocol 134`, `.NET 10` `SailwindCoop.Server`, `net46` BepInEx plugin). This specification defines the **public, versioned networking and persistence SDK** for third-party Sailwind modders and future compatibility adapters.
 
-> **Implementation status:** Stages `M1`–`M5` are implemented on `feat/mod-network-api`: `SailwindCoop.ModApi` contracts, `MsgType 223..228`, `WalOpKind.ModStateTransaction = 18`, and the `.NET 10` `ISailwindServerPlugin` host/loader are built and covered by automated smoke suites (see [docs/MOD_API_GUIDE.md](../MOD_API_GUIDE.md) and [Tools/ModApiSdk/README-MOD-API.md](../../Tools/ModApiSdk/README-MOD-API.md)).
+> **Implementation status:** Stages `M1`–`M5` are implemented and merged on `main`: `SailwindCoop.ModApi` contracts, `MsgType 223..228`, `WalOpKind.ModStateTransaction = 18`, and the `.NET 10` `ISailwindServerPlugin` host/loader are built and covered by automated smoke suites (see [docs/MOD_API_GUIDE.md](../MOD_API_GUIDE.md) and [Tools/ModApiSdk/README-MOD-API.md](../../Tools/ModApiSdk/README-MOD-API.md)).
 
 ## Specification Map
 
@@ -87,7 +87,7 @@ The remaining ~5% of scenarios (public economy/RP rules, anti-grief enforcement,
 |---|---|---|---|---|
 | `Net/Messages/ModApiMessages.cs` | `net46` + `net10.0`, `LiteNetLib` only | No | Yes (1:1 with `Full`) | Wire DTOs `MsgType 223..228`, `ModStateKey`, `ModRegistrationRecord`, bounded deserialization |
 | `WorldServer/Mods/ModApiStore.cs`, `ModApiRouter.cs`, `ServerPluginContracts.cs` | `net46` + `net10.0`, pure `.NET` | No (`UnityMathShim`) | Yes | `ModStateStore`, `SMA1` container, `ModApiRouter` quotas/leases, server plugin contracts (no loader) |
-| `Server/Program.cs` (`ServerPluginLoader`) | `.NET 10` only (`SailwindCoop.Server`) | No | No (excluded in `SailwindCoop.csproj`) | Collectible `AssemblyLoadContext` plugin loader from `server_plugins/` (`EnableServerPlugins = true`) |
+| `Server/Plugins/ServerPluginLoader.cs` (invoked by `Server/Program.cs`) | `.NET 10` only (`SailwindCoop.Server`) | No | No (excluded in `SailwindCoop.csproj`) | Collectible `AssemblyLoadContext` plugin loader from `server_plugins/` (`EnableServerPlugins = true`) |
 | `ModApi/` (in `SailwindCoop.csproj`) | `net46` (Unity Mono) | Yes (`CoordSpace`, `NetTransform`, `ItemSync`, `BoatSync`) | Yes (1:1 with `Full`) | Public `CoopModApi`, `ModApiRuntime`, `ModFaultTracker`, `CoopBehaviour` wiring |
 | `Tools/ModApiSdk/CoopModBridge.cs` | Single `.cs` file copied into mod project | `UnityEngine` + BCL only | N/A (for mod authors) | Zero-dependency reflection delegate bridge with no-op solo fallback |
 

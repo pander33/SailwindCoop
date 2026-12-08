@@ -2,7 +2,7 @@
 
 A separate BepInEx plugin that runs C# snippets inside the running game, so a question about live
 state ("is this item a member of the house?", "what is in the host's item cache?") can be answered
-without a rebuild. `devrun.sh` compiles a snippet and posts it to a loopback HTTP port; the plugin
+without a rebuild. `devrun.ps1` / `devrun.sh` compiles a snippet and posts it to a loopback HTTP port; the plugin
 loads it and runs it on Unity's main thread.
 
 **It executes arbitrary code in the game process. Never ship it and never copy it to another
@@ -42,14 +42,14 @@ game on one machine the first started gets 7778 and the second 7779. The chosen 
 - One expression (no `;`) is returned as the value. Anything else is a method body: end it with
   `return x;` to return something.
 - The response is JSON: `ok`, `type`, `value`, `error`, and `out` (lines written with `Dev.Print`).
-  A compile error is printed by `devrun.sh` itself and nothing is sent.
+  A compile error is printed by `devrun.ps1` / `devrun.sh` itself and nothing is sent.
 - Every snippet is its own assembly, so local variables do not survive. Keep values between
   snippets in `Dev.Vars["name"]`; `POST /reset` clears it.
 - Code runs on Unity's main thread, so it may touch any game object. A request waits up to
   `TimeoutSeconds` (15) for the main thread.
 
-Snippets see every assembly in `Sailwind_Data/Managed`, `BepInEx.dll`, `SailwindCoop.dll` and
-`LiteNetLib.dll`, with these namespaces imported: `System`, `System.Linq`,
+Snippets see every assembly in `Sailwind_Data/Managed`, `BepInEx.dll`, `SailwindCoop.dll`,
+`LiteNetLib.dll`, and `SailwindCoopDevConsole.dll`, with these namespaces imported: `System`, `System.Linq`,
 `System.Collections.Generic`, `UnityEngine`, `SailwindCoop`, `SailwindCoop.Net`,
 `SailwindCoop.Sync`, `SailwindCoop.Runtime`, `SailwindCoop.DevConsole`. Private members are reached
 through the `Dev.Get`/`Dev.Call` helpers.
@@ -58,9 +58,10 @@ through the `Dev.Get`/`Dev.Call` helpers.
 
 The game's `mscorlib` is the .NET Standard profile: `AssemblyBuilder`, `TypeBuilder` and
 `ILGenerator` are stubs that throw `PlatformNotSupportedException`. An in-process compiler
-(`Mono.CSharp.Evaluator` was tried) cannot emit code there. `devrun.sh` therefore runs the SDK's
-`csc` against the game's own assemblies (`-nostdlib`) and posts the DLL; `POST /run` takes that
-DLL as its body. This needs the .NET SDK and `curl` on the machine.
+(`Mono.CSharp.Evaluator` was tried) cannot emit code there. `devrun.ps1` / `devrun.sh` therefore runs the SDK's
+`csc` against the game's own assemblies (`-nostdlib+`) and posts the DLL; `POST /run` takes that
+DLL as its body. This needs the .NET SDK on the machine (`curl` is only required by `devrun.sh`;
+`devrun.ps1` posts via .NET `HttpWebRequest`).
 
 ### Helpers (`Dev.*`)
 
@@ -72,9 +73,9 @@ DLL as its body. This needs the .NET SDK and `curl` on the machine.
 | `Dev.Get(obj, "field")`, `Dev.Get<T>(obj, "field")`, `Dev.TryGet(obj, "field", out val)`, `Dev.Set(obj, "field", value)` | reads or writes a field or property, private or not; pass a `Type` for a static one |
 | `Dev.Call(obj, "Method", args)` | calls a method, private or not |
 | `Dev.Dump(obj)` | all instance fields, inherited private ones included |
-| `Dev.Path(component)` | the transform path from the scene root |
+| `Dev.Path(component\|gameObject\|transform)` | the transform path from the scene root |
 | `Dev.Needs(food: 75, sleep: 60, water: 90)` | sets the supplied needs and returns all three values |
-| `Dev.Items()` | one row per saved `ShipItem`: ids, `parentObject`, parent, sold, held, collider |
+| `Dev.Items()` | one row per saved `ShipItem`: `name`, `instanceId`, `prefabIndex`, `parentObject`, `parent`, `sold`, `held`, `collider`, `position` |
 | `Dev.Print(value)` | adds a line to `out` |
 | `Dev.Vars` | a dictionary that survives between snippets |
 
@@ -118,7 +119,7 @@ consumption and debt mechanics continue, so setting water to 0 can trigger recov
 Example offline compile verification:
 
 ```powershell
-pwsh -NoProfile -File Tools/DevConsole/run-coop-smoke.ps1 -CompileCheckOnly -PluginDllPath "bin\Full\SailwindCoop.dll" -DevConsoleDllPath "bin\DevConsole\SailwindCoopDevConsole.dll"
+pwsh -NoProfile -File Tools/DevConsole/run-coop-smoke.ps1 -CompileCheckOnly
 ```
 
 ## Safety

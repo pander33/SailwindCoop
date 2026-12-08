@@ -92,7 +92,7 @@ namespace SailwindCoop.WorldServer
         {
             if (_lockStream != null) return;
             string lockPath = Path.Combine(_worldDir, "world.lock");
-            _lockStream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            _lockStream = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read);
             _lockStream.SetLength(0);
             byte[] marker = Encoding.UTF8.GetBytes("pid=" + System.Diagnostics.Process.GetCurrentProcess().Id +
                 ";utc=" + DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture) + Environment.NewLine);

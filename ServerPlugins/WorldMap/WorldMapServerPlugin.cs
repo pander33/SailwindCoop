@@ -359,17 +359,24 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             // Fall through to ModState / vanilla fallback
         }
 
-        if (_ctx != null &&
-            _ctx.State.TryGetGlobal(_modId, AtlasStateKeyId, out byte[] stored, out _) &&
-            stored is { Length: > 2 and <= MaxCustomAtlasDecompressedBytes })
+        try
         {
-            byte[] candidate = stored;
-            if (stored.Length >= 2 && stored[0] == 0x1F && stored[1] == 0x8B)
+            if (_ctx != null &&
+                _ctx.State.TryGetGlobal(_modId, AtlasStateKeyId, out byte[] stored, out _) &&
+                stored is { Length: > 2 and <= MaxCustomAtlasDecompressedBytes })
             {
-                candidate = TryDecompressGzip(stored, MaxCustomAtlasDecompressedBytes) ?? Array.Empty<byte>();
+                byte[] candidate = stored;
+                if (stored.Length >= 2 && stored[0] == 0x1F && stored[1] == 0x8B)
+                {
+                    candidate = TryDecompressGzip(stored, MaxCustomAtlasDecompressedBytes) ?? Array.Empty<byte>();
+                }
+                if (candidate.Length > 2 && TrySanitizeAtlasDocument(candidate, out byte[] canonicalStored, out _))
+                    return canonicalStored;
             }
-            if (candidate.Length > 2 && TrySanitizeAtlasDocument(candidate, out byte[] canonicalStored, out _))
-                return canonicalStored;
+        }
+        catch
+        {
+            // Corrupt ModState JSON falls through to vanilla default
         }
 
         return VanillaSailwindAtlas.BuildDefaultAtlasJsonBytes();
@@ -387,37 +394,49 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         if (parsed == null || parsed.Ports == null || parsed.Ports.Length == 0 || parsed.Ports.Length > 256)
             return false;
 
-        var cleanPorts = new List<AtlasPortDef>(parsed.Ports.Length);
-        var seenPortIds = new HashSet<int>();
-        for (int i = 0; i < parsed.Ports.Length; i++)
+        AtlasCurrencyDef[] currencies;
+        var validCurrencyIds = new HashSet<int>();
+        if (parsed.Currencies is { Length: > 0 and <= 16 })
         {
-            AtlasPortDef p = parsed.Ports[i];
-            if (p == null || !double.IsFinite(p.X) || !double.IsFinite(p.Z) || string.IsNullOrWhiteSpace(p.Name))
-                return false;
-            if (!seenPortIds.Add(p.PortIndex))
-                continue;
-            cleanPorts.Add(new AtlasPortDef
+            var cleanCurrencies = new List<AtlasCurrencyDef>(parsed.Currencies.Length);
+            for (int i = 0; i < parsed.Currencies.Length; i++)
             {
-                PortIndex = p.PortIndex,
-                Name = TruncateClean(p.Name, 64),
-                Region = p.Region,
-                Hub = p.Hub,
-                X = Math.Round(p.X, 2),
-                Z = Math.Round(p.Z, 2),
-            });
+                AtlasCurrencyDef cur = parsed.Currencies[i];
+                if (cur == null || cur.Id < 0 || cur.Id > 32 || string.IsNullOrWhiteSpace(cur.Name))
+                    return false;
+                if (!validCurrencyIds.Add(cur.Id))
+                    continue;
+                cleanCurrencies.Add(new AtlasCurrencyDef
+                {
+                    Id = cur.Id,
+                    Key = TruncateClean(cur.Key ?? "", 32),
+                    Name = TruncateClean(cur.Name, 48),
+                    Symbol = TruncateClean(cur.Symbol ?? "", 8),
+                    ShortName = TruncateClean(cur.ShortName ?? cur.Name, 24),
+                });
+            }
+            if (cleanCurrencies.Count == 0) return false;
+            currencies = cleanCurrencies.ToArray();
         }
-        if (cleanPorts.Count == 0)
-            return false;
+        else
+        {
+            currencies = VanillaSailwindAtlas.Currencies;
+            for (int i = 0; i < currencies.Length; i++)
+                validCurrencyIds.Add(currencies[i].Id);
+        }
 
         AtlasRegionDef[] regions;
+        var validRegionIds = new HashSet<int>();
         if (parsed.Regions is { Length: > 0 and <= 32 })
         {
             var cleanRegions = new List<AtlasRegionDef>(parsed.Regions.Length);
-            var seenRegionIds = new HashSet<int>();
             for (int i = 0; i < parsed.Regions.Length; i++)
             {
                 AtlasRegionDef reg = parsed.Regions[i];
                 if (reg == null ||
+                    reg.Id < 0 ||
+                    reg.Id > 64 ||
+                    !validCurrencyIds.Contains(reg.CurrencyIndex) ||
                     !double.IsFinite(reg.CenterX) ||
                     !double.IsFinite(reg.CenterZ) ||
                     !double.IsFinite(reg.RadiusMeters) ||
@@ -427,7 +446,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
                 {
                     return false;
                 }
-                if (!seenRegionIds.Add(reg.Id))
+                if (!validRegionIds.Add(reg.Id))
                     continue;
                 cleanRegions.Add(new AtlasRegionDef
                 {
@@ -448,36 +467,37 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         else
         {
             regions = VanillaSailwindAtlas.Regions;
+            for (int i = 0; i < regions.Length; i++)
+                validRegionIds.Add(regions[i].Id);
         }
 
-        AtlasCurrencyDef[] currencies;
-        if (parsed.Currencies is { Length: > 0 and <= 16 })
+        var cleanPorts = new List<AtlasPortDef>(parsed.Ports.Length);
+        var seenPortIds = new HashSet<int>();
+        for (int i = 0; i < parsed.Ports.Length; i++)
         {
-            var cleanCurrencies = new List<AtlasCurrencyDef>(parsed.Currencies.Length);
-            var seenCurIds = new HashSet<int>();
-            for (int i = 0; i < parsed.Currencies.Length; i++)
+            AtlasPortDef p = parsed.Ports[i];
+            if (p == null ||
+                p.PortIndex < 0 ||
+                p.PortIndex > 4096 ||
+                !validRegionIds.Contains(p.Region) ||
+                !double.IsFinite(p.X) ||
+                !double.IsFinite(p.Z) ||
+                string.IsNullOrWhiteSpace(p.Name))
+                return false;
+            if (!seenPortIds.Add(p.PortIndex))
+                continue;
+            cleanPorts.Add(new AtlasPortDef
             {
-                AtlasCurrencyDef cur = parsed.Currencies[i];
-                if (cur == null || string.IsNullOrWhiteSpace(cur.Name))
-                    return false;
-                if (!seenCurIds.Add(cur.Id))
-                    continue;
-                cleanCurrencies.Add(new AtlasCurrencyDef
-                {
-                    Id = cur.Id,
-                    Key = TruncateClean(cur.Key ?? "", 32),
-                    Name = TruncateClean(cur.Name, 48),
-                    Symbol = TruncateClean(cur.Symbol ?? "", 8),
-                    ShortName = TruncateClean(cur.ShortName ?? cur.Name, 24),
-                });
-            }
-            if (cleanCurrencies.Count == 0) return false;
-            currencies = cleanCurrencies.ToArray();
+                PortIndex = p.PortIndex,
+                Name = TruncateClean(p.Name, 64),
+                Region = p.Region,
+                Hub = p.Hub,
+                X = Math.Round(p.X, 2),
+                Z = Math.Round(p.Z, 2),
+            });
         }
-        else
-        {
-            currencies = VanillaSailwindAtlas.Currencies;
-        }
+        if (cleanPorts.Count == 0)
+            return false;
 
         AtlasGoodDef[] goods;
         if (parsed.Goods is { Length: > 0 and <= 512 })
@@ -487,7 +507,12 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             for (int i = 0; i < parsed.Goods.Length; i++)
             {
                 AtlasGoodDef gd = parsed.Goods[i];
-                if (gd == null || string.IsNullOrWhiteSpace(gd.Name))
+                if (gd == null ||
+                    gd.GoodIndex < 0 ||
+                    gd.GoodIndex > 4096 ||
+                    gd.PrefabIndex < 0 ||
+                    (gd.NativeRegion != -1 && !validRegionIds.Contains(gd.NativeRegion)) ||
+                    string.IsNullOrWhiteSpace(gd.Name))
                     return false;
                 if (!seenGoodIds.Add(gd.GoodIndex))
                     continue;
