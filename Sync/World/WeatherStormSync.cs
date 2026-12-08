@@ -63,7 +63,12 @@ namespace SailwindCoop.Sync
         private StormStateMsg _sentState;
         private bool _resyncAsked;
         /// <summary>Client: allow world resync request to fire again after bubble/leader transitions.</summary>
-        public void ResetClientResync() => _resyncAsked = false;
+        public void ResetClientResync()
+        {
+            _resyncAsked = false;
+            _gate.Clear();
+            _lastStormTick = long.MinValue;
+        }
         /// <summary>Host: a client finished loading and has no world-stream state yet.</summary>
         public void Resync()
         {

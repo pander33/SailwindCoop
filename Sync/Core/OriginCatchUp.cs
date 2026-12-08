@@ -146,7 +146,19 @@ namespace SailwindCoop.Sync
         {
             var coop = CoopBehaviour.Instance;
             var net = coop?.Net;
-            return coop != null && coop.PlayingCoop && net != null && net.Role == Role.Client;
+            return coop != null && coop.PlayingCoop && SessionGateway.IsClientOrBubbleMember(net);
+        }
+
+        internal static bool TryGetHostOriginSteps(out int x, out int z)
+        {
+            if (Time.unscaledTime < _hostOffsetUntil && IsClient())
+            {
+                x = _hostX;
+                z = _hostZ;
+                return true;
+            }
+            x = z = 0;
+            return false;
         }
 
         /// <summary>The session is over: its host's offset belongs to no later world.</summary>
@@ -162,7 +174,9 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (msg == null || msg.Kind != GameplayNoticeKind.OriginOffset || net == null || net.Role != Role.Client) return;
+                if (msg == null || msg.Kind != GameplayNoticeKind.OriginOffset ||
+                    !SessionGateway.IsClientOrBubbleMember(net))
+                    return;
                 string[] parts = (msg.Detail ?? "").Split(',');
                 // The sign is written the same way on every machine, whatever its regional settings.
                 var inv = System.Globalization.CultureInfo.InvariantCulture;
@@ -213,8 +227,13 @@ namespace SailwindCoop.Sync
         internal static void SettleHost()
         {
             var coop = CoopBehaviour.Instance;
-            if (coop == null || coop.Net == null || coop.Net.State != LinkState.Connected ||
-                coop.Net.Role != Role.Host || coop.Net.PeerCount == 0) return;
+            if (coop == null) return;
+            bool p2pHost = coop.Net != null && coop.Net.State == LinkState.Connected &&
+                SessionGateway.IsP2PHost(coop.Net) && coop.Net.PeerCount > 0;
+            bool dedicatedLeader = SessionGateway.IsDedicatedPlaying &&
+                SessionGateway.IsBubbleLeader(coop.Net) &&
+                (coop.Dedicated?.Bubbles?.OtherMemberCount ?? 0) > 0;
+            if (!p2pHost && !dedicatedLeader) return;
             coop.CrestWater?.OnHostOriginJump();
             var m = FloatingOriginManager.instance;
             if (m != null && m.shiftDistance > 0f)
@@ -223,7 +242,10 @@ namespace SailwindCoop.Sync
                 var inv = System.Globalization.CultureInfo.InvariantCulture;
                 string steps = Mathf.RoundToInt(offset.x / m.shiftDistance).ToString(inv) + "," +
                                Mathf.RoundToInt(offset.z / m.shiftDistance).ToString(inv);
-                coop.Net.BroadcastNotice(GameplayNoticeKind.OriginOffset, 0, steps);
+                if (p2pHost)
+                    coop.Net.BroadcastNotice(GameplayNoticeKind.OriginOffset, 0, steps);
+                else
+                    coop.Dedicated?.Bubbles?.SendNoticeToOtherMembers(GameplayNoticeKind.OriginOffset, steps);
                 Plugin.Logger.LogInfo("[OriginCatchUp] host offset sent: " + steps + " steps");
             }
             if (coop.SavingForJoin) return;

@@ -118,6 +118,11 @@ namespace SailwindCoop.Sync
         private OceanUpdaterCrest _updater;
         private bool _wavesFailed;
         private bool _directionSeeded;
+        private bool _autonomousTime;
+        private int _lastPrewarmSlewFrame = -1;
+        private int _lastClockAdvanceFrame = -1;
+        private float[] _windInitPhases;
+        private Vector3 _windInitOriginOffset;
 
         /// <summary>Нужен только ради <c>Clock.ServerTick</c> — см. поправку на возраст снапшота.</summary>
         private Net.CoopNet _net;
@@ -150,9 +155,13 @@ namespace SailwindCoop.Sync
 
                 // Сцена могла перезагрузиться — тогда это ДРУГОЙ OceanRenderer, и снимать провайдер
                 // надо со старого (он уже мёртв), а ставить на новый.
-                if (_installed && _patched != ocean) Remove();
+                if (_installed && _patched != ocean) Remove(forceRestore: true);
                 if (!_installed) Install(ocean);
-                if (_installed) AdvanceClock();
+                if (_installed)
+                {
+                    _autonomousTime = false;
+                    AdvanceClock();
+                }
             }
             catch (Exception e)
             {
@@ -201,11 +210,47 @@ namespace SailwindCoop.Sync
         /// </summary>
         private void AdvanceClock()
         {
+            if (_provider == null || _lastClockAdvanceFrame == Time.frameCount) return;
+            _lastClockAdvanceFrame = Time.frameCount;
             float step = Time.deltaTime * _hostTimeScale;
             if (step < 0f) step = 0f;
             float slew = Mathf.Clamp(_slewError, -SlewFraction * step, SlewFraction * step);
             _provider._time += step + slew;
             _slewError -= slew;
+            _provider._deltaTime = step;
+        }
+
+        private void AdvanceAutonomousClock()
+        {
+            if (_provider == null || _lastClockAdvanceFrame == Time.frameCount) return;
+            _lastClockAdvanceFrame = Time.frameCount;
+            float step = Mathf.Max(0f, Time.deltaTime);
+            _provider._time += step;
+            _provider._deltaTime = step;
+        }
+
+        internal void SlewPrewarmTime(float targetTime, float dt)
+        {
+            if (_failed || float.IsNaN(targetTime) || float.IsInfinity(targetTime)) return;
+            var ocean = OceanRenderer.Instance;
+            if (ocean == null) return;
+
+            if (_installed && _patched != ocean)
+                Remove(forceRestore: true);
+            if (!_installed)
+                Install(ocean);
+            if (!_installed || _provider == null) return;
+
+            _autonomousTime = true;
+            _lastPrewarmSlewFrame = Time.frameCount;
+            if (_lastClockAdvanceFrame == Time.frameCount) return;
+            _lastClockAdvanceFrame = Time.frameCount;
+
+            float step = Mathf.Max(0f, dt);
+            float err = targetTime - _provider._time;
+            float slew = Mathf.Clamp(err, -SlewFraction * step, 0.5f * step);
+            _provider._time += step + slew;
+            _slewError = err - slew;
             _provider._deltaTime = step;
         }
 
@@ -221,11 +266,35 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>Вернуть Crest его собственное время. Безопасно вызывать повторно.</summary>
-        public void Remove()
+        public void Remove() => Remove(forceRestore: false);
+
+        public void Remove(bool forceRestore)
         {
             ResetRemoteAtmosphere();
             if (!_installed) return;
+
+            // If OceanRenderer.CurrentTime (driven by _provider) is ahead of Time.time, popping back
+            // to TimeProviderDefault would jump CurrentTime backwards and freeze ShapeGerstnerBatched.
+            bool prewarmSlewingThisFrame = Time.frameCount == _lastPrewarmSlewFrame &&
+                Runtime.CoopBehaviour.Instance?.Dedicated?.WaveSlewer?.IsActive == true;
+            bool keepMonotonicProvider = !forceRestore &&
+                _provider != null &&
+                _patched != null &&
+                _patched == OceanRenderer.Instance &&
+                GameState.playing &&
+                !GameState.currentlyLoading &&
+                Runtime.CoopBehaviour.Instance?.PlayingCoop == true &&
+                (_provider.CurrentTime > Time.time || prewarmSlewingThisFrame);
+            if (keepMonotonicProvider)
+            {
+                _autonomousTime = true;
+                AdvanceAutonomousClock();
+                return;
+            }
+
+            _autonomousTime = false;
             _installed = false;
+            _lastPrewarmSlewFrame = -1;
             try
             {
                 // _patched мог быть уничтожен вместе со сценой — тогда восстанавливать нечего.
@@ -299,6 +368,8 @@ namespace SailwindCoop.Sync
             _hostTimeScale = msg.HostTimeScale;
             if (!msg.HasCrest) return;
             _haveHostTime = true;
+            _autonomousTime = false;
+            _lastPrewarmSlewFrame = -1;
             _hostDistanceToLand = msg.CrestDistanceToLand;
             _hostEyesClosed = msg.CrestEyesClosed;
             _haveHostInputs = true;
@@ -317,12 +388,15 @@ namespace SailwindCoop.Sync
             {
                 float targetTime = msg.CrestOceanTime + age * _hostTimeScale;
                 float err = targetTime - _provider._time;
-                if (Mathf.Abs(err) > SnapSec)
+                if (err > SnapSec)
                 {
                     _provider._time = targetTime;
                     _slewError = 0f;
                 }
-                else _slewError = err;
+                else
+                {
+                    _slewError = err;
+                }
             }
 
             var updater = Updater();
@@ -407,8 +481,8 @@ namespace SailwindCoop.Sync
         /// <summary>Наборы волн в фиксированном порядке — он же порядок в сообщении.</summary>
         private ShapeGerstnerBatched[] PhaseSets(OceanUpdaterCrest updater)
         {
-            var wind = (ShapeGerstnerBatched)WindWavesField.GetValue(updater);
-            var inertia = (ShapeGerstnerBatched[])InertiaWavesField.GetValue(updater);
+            var wind = GetWindWaves(updater);
+            var inertia = GetInertiaWaves(updater);
             if (inertia == null || inertia.Length < 2) return null;
             return new[] { wind, inertia[0], inertia[1] };
         }
@@ -430,6 +504,8 @@ namespace SailwindCoop.Sync
         /// <summary>Хост / BubbleLeader, раз в кадр: переотправить фазы, если пора.</summary>
         public void TickHost(Net.CoopNet net, Action<Net.INetMessage, LiteNetLib.DeliveryMethod> sendOverride = null)
         {
+            if (_autonomousTime && _installed)
+                AdvanceAutonomousClock();
             if (sendOverride == null && (net == null || net.State != Net.LinkState.Connected)) return;
             if (Time.unscaledTime - _phaseSendStamp < PhaseResendSec) return;
             var updater = Updater();
@@ -464,6 +540,42 @@ namespace SailwindCoop.Sync
             {
                 var sets = PhaseSets(updater);
                 if (sets == null) return;
+                if (_windInitPhases == null && sets[0] != null && sets[0]._phases != null && sets[0]._phases.Length > 0)
+                {
+                    _windInitPhases = (float[])sets[0]._phases.Clone();
+                    var initFom = FloatingOriginManager.instance;
+                    _windInitOriginOffset = initFom != null ? initFom.outCurrentOffset : Vector3.zero;
+                }
+
+                float deltaX = 0f;
+                float deltaZ = 0f;
+                var fom = FloatingOriginManager.instance;
+                if (fom != null)
+                {
+                    float step = fom.shiftDistance > 1f ? fom.shiftDistance : 1000f;
+                    if (OriginCatchUp.TryGetHostOriginSteps(out int hostStepsX, out int hostStepsZ))
+                    {
+                        deltaX = hostStepsX * step - fom.outCurrentOffset.x;
+                        deltaZ = hostStepsZ * step - fom.outCurrentOffset.z;
+                    }
+                    else if (_windInitPhases != null && msg.Sets.Length > 0 && msg.Sets[0] != null &&
+                             sets[0] != null && sets[0]._wavelengths != null && sets[0]._angleDegs != null &&
+                             msg.Sets[0].Length == _windInitPhases.Length &&
+                             sets[0]._wavelengths.Length >= msg.Sets[0].Length &&
+                             sets[0]._angleDegs.Length >= msg.Sets[0].Length)
+                    {
+                        FindOriginStepDeltaFromWindPhases(
+                            msg.Sets[0],
+                            sets[0]._wavelengths,
+                            sets[0]._angleDegs,
+                            sets[0]._windDirectionAngle,
+                            fom.outCurrentOffset,
+                            step,
+                            out deltaX,
+                            out deltaZ);
+                    }
+                }
+
                 for (int i = 0; i < sets.Length && i < msg.Sets.Length; i++)
                 {
                     var set = sets[i];
@@ -473,7 +585,20 @@ namespace SailwindCoop.Sync
                     // машин. Не совпала — значит предположение неверно, и писать чужой массив
                     // опаснее, чем оставить свой.
                     if (set._phases == null || set._phases.Length != src.Length) continue;
-                    Array.Copy(src, set._phases, src.Length);
+                    if ((deltaX != 0f || deltaZ != 0f) &&
+                        set._wavelengths != null && set._angleDegs != null &&
+                        set._wavelengths.Length >= src.Length && set._angleDegs.Length >= src.Length)
+                    {
+                        for (int j = 0; j < src.Length; j++)
+                        {
+                            set._phases[j] = CrestPhaseMath.ComputeOriginAdjustedTargetPhase(
+                                src[j], set._wavelengths[j], set._windDirectionAngle, set._angleDegs[j], deltaX, deltaZ);
+                        }
+                    }
+                    else
+                    {
+                        Array.Copy(src, set._phases, src.Length);
+                    }
                 }
                 PhasesApplied = true;
             }
@@ -482,6 +607,71 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.ReportError("[CrestWaterSync] Could not apply wave phases",
                                           e.Message, ref _phaseReport);
             }
+        }
+
+        private void FindOriginStepDeltaFromWindPhases(
+            float[] remoteWindPhases,
+            float[] wavelengths,
+            float[] angleDegs,
+            float windDirAngleDeg,
+            Vector3 localOriginOffset,
+            float step,
+            out float deltaX,
+            out float deltaZ)
+        {
+            deltaX = 0f;
+            deltaZ = 0f;
+            float baseOffX = localOriginOffset.x - _windInitOriginOffset.x;
+            float baseOffZ = localOriginOffset.z - _windInitOriginOffset.z;
+
+            float zeroMaxErr = MeasureWindPhaseError(remoteWindPhases, wavelengths, angleDegs, windDirAngleDeg, baseOffX, baseOffZ);
+            if (zeroMaxErr <= 0.05f) return;
+
+            int bestSx = 0;
+            int bestSz = 0;
+            float bestMaxErr = zeroMaxErr;
+            for (int sx = -3; sx <= 3; sx++)
+            {
+                for (int sz = -3; sz <= 3; sz++)
+                {
+                    if (sx == 0 && sz == 0) continue;
+                    float err = MeasureWindPhaseError(
+                        remoteWindPhases, wavelengths, angleDegs, windDirAngleDeg,
+                        baseOffX + sx * step, baseOffZ + sz * step);
+                    if (err < bestMaxErr)
+                    {
+                        bestMaxErr = err;
+                        bestSx = sx;
+                        bestSz = sz;
+                    }
+                }
+            }
+
+            if (bestMaxErr <= 0.1f && bestMaxErr < zeroMaxErr * 0.25f)
+            {
+                deltaX = bestSx * step;
+                deltaZ = bestSz * step;
+            }
+        }
+
+        private float MeasureWindPhaseError(
+            float[] remoteWindPhases,
+            float[] wavelengths,
+            float[] angleDegs,
+            float windDirAngleDeg,
+            float offX,
+            float offZ)
+        {
+            float maxErr = 0f;
+            for (int i = 0; i < _windInitPhases.Length; i++)
+            {
+                float predicted = CrestPhaseMath.ComputeOriginAdjustedTargetPhase(
+                    _windInitPhases[i], wavelengths[i], windDirAngleDeg, angleDegs[i], offX, offZ);
+                float err = Mathf.Abs(CrestPhaseMath.ShortestPhaseError(remoteWindPhases[i], predicted));
+                if (err > maxErr) maxErr = err;
+                if (maxErr > 0.5f) return maxErr;
+            }
+            return maxErr;
         }
 
         /// <summary>Через сколько после своего большого сдвига хост отправляет фазы.</summary>
@@ -548,7 +738,7 @@ namespace SailwindCoop.Sync
         /// <summary>Полный сброс на отключении: провайдер снят, состояние забыто.</summary>
         public void Clear()
         {
-            Remove();
+            Remove(forceRestore: true);
             if (_provider != null)
             {
                 UnityEngine.Object.Destroy(_provider);
@@ -557,6 +747,11 @@ namespace SailwindCoop.Sync
             _updater = null;
             _wavesFailed = false;
             _failed = false;
+            _autonomousTime = false;
+            _lastPrewarmSlewFrame = -1;
+            _lastClockAdvanceFrame = -1;
+            _windInitPhases = null;
+            _windInitOriginOffset = Vector3.zero;
             ResetRemoteAtmosphere();
             PhasesApplied = false;
             _phaseSendStamp = float.NegativeInfinity;

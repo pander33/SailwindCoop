@@ -74,7 +74,7 @@ namespace SailwindCoop.Sync
                     RudderInput = rudderInput,
                     WheelLocked = wheelLocked,
                     Anchor = anchor,
-                    Moorings = Array.Empty<MooringLinkDto>(),
+                    Moorings = BubbleClientController.CaptureBoatMoorings(boatIndex, boat),
                     Damage = damage,
                     LiveItems = Array.Empty<DeckItemPoseDto>(),
                 };
@@ -149,6 +149,11 @@ namespace SailwindCoop.Sync
             _bubbles?.NotifyHandoverPromoted(snap.BoatIndex);
             _boats?.PromoteToDynamicLeader(snap.BoatIndex, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel);
             BubbleClientController.ApplyBoatSubsystems(boat, snap.RopeLengths, snap.RudderInput, snap.WheelLocked, snap.Anchor, snap.Damage);
+            AnchorSync.Instance?.InvalidateHull(snap.BoatIndex);
+            BoatDamageSync.Instance?.InvalidateHull(snap.BoatIndex);
+            ControlsSync.Instance?.InvalidateHull(snap.BoatIndex);
+            MooringSync.Instance?.InvalidateHull(snap.BoatIndex);
+            MooringSync.Instance?.ApplyHandoverMoorings(snap.BoatIndex, snap.Moorings);
 
             sendReliable(new VesselHandoverCommitMsg
             {
@@ -160,6 +165,18 @@ namespace SailwindCoop.Sync
 
             Plugin.Logger?.LogInfo("[Handover] Promoted local dynamic leader for boat #" + snap.BoatIndex +
                 " HandoverId=" + snap.HandoverId + " Epoch=" + snap.NewEpoch);
+        }
+
+        public bool IsHandoverAwaitingSnapshot(ushort boatIndex)
+        {
+            if (_bubbles != null && _bubbles.IsHandoverAwaitingSnapshot(boatIndex))
+                return true;
+            for (int i = 0; i < _pendingTakeovers.Count; i++)
+            {
+                if (_pendingTakeovers[i].Snapshot != null && _pendingTakeovers[i].Snapshot.BoatIndex == boatIndex)
+                    return true;
+            }
+            return false;
         }
 
         public void Clear()

@@ -44,7 +44,14 @@ namespace SailwindCoop.Sync
             internal Component Controller;
             internal WanderingStorm Storm;
             internal Vector3 LastPosition;
-            internal readonly NetTransform Pose = new NetTransform();
+            internal long LastTick = long.MinValue;
+            internal Vector3 LastVelPos;
+            internal bool HasVelPos;
+            internal readonly NetTransform Pose = new NetTransform
+            {
+                ToWorldPos = CoordSpace.RealToLocal,
+                SmoothUnderruns = true,
+            };
         }
 
         internal BetterStormCompat(CoopNet net) { _net = net; }
@@ -142,11 +149,30 @@ namespace SailwindCoop.Sync
                         float.IsNaN(position.y) || float.IsInfinity(position.y) ||
                         float.IsNaN(position.z) || float.IsInfinity(position.z))
                         continue;
-                    if ((position - track.LastPosition).sqrMagnitude > RelocationDistanceSquared) track.Pose.Clear();
+
+                    Vector3 vel = Vector3.zero;
+                    bool relocated = (position - track.LastPosition).sqrMagnitude > RelocationDistanceSquared;
+                    if (relocated)
+                    {
+                        track.Pose.Clear();
+                        track.HasVelPos = false;
+                    }
+                    else if (track.HasVelPos && msg.Tick > track.LastTick)
+                    {
+                        double dtSec = (msg.Tick - track.LastTick) * 0.001;
+                        if (dtSec > 0.0001 && dtSec <= 5.0)
+                            vel = (position - track.LastVelPos) / (float)dtSec;
+                    }
+
                     track.LastPosition = position;
+                    track.LastVelPos = position;
+                    track.LastTick = msg.Tick;
+                    track.HasVelPos = true;
+                    track.Pose.ToWorldPos = CoordSpace.RealToLocal;
+                    track.Pose.SmoothUnderruns = true;
                     track.Pose.InterpDelayMs = interpolationMs;
-                    track.Pose.Push(msg.Tick, position, track.Storm.transform.rotation);
-                    track.Pose.Apply(track.Storm.transform, _net.Clock.ServerTick);
+                    track.Pose.Push(msg.Tick, position, track.Storm.transform.rotation, vel);
+                    track.Pose.Apply(track.Storm.transform, _net.Clock.ServerTimeMs);
                 }
             }
             catch (Exception e) { Warn(e); }
@@ -157,9 +183,9 @@ namespace SailwindCoop.Sync
         internal void Tick()
         {
             if (!RemoteStateCurrent) return;
-            long tick = _net.Clock.ServerTick;
+            double timeMs = _net.Clock.ServerTimeMs;
             foreach (Track track in _ordered)
-                if (track.Storm != null && track.Pose.HasData) track.Pose.Apply(track.Storm.transform, tick);
+                if (track.Storm != null && track.Pose.HasData) track.Pose.Apply(track.Storm.transform, timeMs);
         }
 
         private bool Bind(WanderingStorm[] storms)

@@ -286,6 +286,25 @@ namespace SailwindCoop.Sync
 
         internal void NotifyHandoverPromoted(ushort boatIndex) => _pendingHandoverReleaseAt.Remove(boatIndex);
 
+        public bool IsHandoverAwaitingSnapshot(ushort boatIndex) => _pendingHandoverReleaseAt.ContainsKey(boatIndex);
+
+        internal void SendNoticeToOtherMembers(GameplayNoticeKind kind, string detail)
+        {
+            var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
+            if (ded == null || !ded.IsConnected || !CoordSpace.Ready) return;
+            uint localNetId = _authority.LocalNetId;
+            foreach (uint memberId in _currentMembers)
+            {
+                if (memberId == 0u || memberId == localNetId) continue;
+                ded.Send(new GameplayNoticeMsg
+                {
+                    Kind = kind,
+                    ActorNetId = memberId,
+                    Detail = detail ?? "",
+                }, DeliveryMethod.ReliableOrdered);
+            }
+        }
+
         /// <summary>Broadcasts 2 Hz far-boat silhouette poses and compact sail lengths across bubbles.</summary>
         public void SendFarBoatStatesNow(long serverTick, Action<INetMessage, DeliveryMethod> send)
         {
@@ -410,7 +429,7 @@ namespace SailwindCoop.Sync
                 RudderInput = rudderInput,
                 WheelLocked = wheelLocked,
                 Anchor = anchor,
-                Moorings = Array.Empty<MooringLinkDto>(),
+                Moorings = CaptureBoatMoorings(boatIndex, boat),
                 Damage = damage,
             };
         }
@@ -431,9 +450,21 @@ namespace SailwindCoop.Sync
                     ropeLengths[i] = ropes[i] != null ? ropes[i].currentLength : 0f;
             }
 
-            GPButtonSteeringWheel wheel = boat.GetComponentInChildren<GPButtonSteeringWheel>(true);
-            rudderInput = wheel != null ? wheel.currentInput : 0f;
-            wheelLocked = wheel != null && ControlsSync.Locked(wheel);
+            GPButtonSteeringWheel[] wheels = boat.GetComponentsInChildren<GPButtonSteeringWheel>(true);
+            rudderInput = 0f;
+            wheelLocked = false;
+            if (wheels != null)
+            {
+                for (int i = 0; i < wheels.Length; i++)
+                {
+                    GPButtonSteeringWheel w = wheels[i];
+                    if (w == null) continue;
+                    if (Mathf.Abs(w.currentInput) > Mathf.Abs(rudderInput))
+                        rudderInput = w.currentInput;
+                    if (ControlsSync.Locked(w))
+                        wheelLocked = true;
+                }
+            }
 
             RopeControllerAnchor anchorRope = boat.GetComponentInChildren<RopeControllerAnchor>(true);
             Anchor anc = anchorRope != null && anchorRope.joint != null
@@ -453,6 +484,189 @@ namespace SailwindCoop.Sync
                 WaterLevel = dmg != null ? dmg.waterLevel : 0f,
                 Oakum = dmg != null ? dmg.oakum : 1f,
             };
+        }
+
+        internal static MooringLinkDto[] CaptureBoatMoorings(ushort boatIndex, Transform boat)
+        {
+            if (boat == null) return Array.Empty<MooringLinkDto>();
+            BoatMooringRopes mooring = boat.GetComponentInChildren<BoatMooringRopes>(true)
+                ?? boat.GetComponentInParent<BoatMooringRopes>();
+            PickupableBoatMooringRope[] ropes = mooring != null ? mooring.ropes : null;
+            if (ropes == null || ropes.Length == 0) return Array.Empty<MooringLinkDto>();
+
+            List<MooringLinkDto> result = null;
+            int count = Math.Min(ropes.Length, byte.MaxValue);
+            for (int i = 0; i < count; i++)
+            {
+                PickupableBoatMooringRope rope = ropes[i];
+                if (rope == null || !rope.IsMoored()) continue;
+
+                SpringJoint spring = MooringSync.GetMooredSpring(rope);
+                GPButtonDockMooring dock = spring != null ? spring.GetComponent<GPButtonDockMooring>() : null;
+                if (dock == null)
+                    dock = rope.GetComponentInParent<GPButtonDockMooring>();
+                if (dock == null && spring != null)
+                {
+                    GPButtonDockMooring[] allDocks = UnityEngine.Object.FindObjectsOfType<GPButtonDockMooring>();
+                    for (int d = 0; d < allDocks.Length; d++)
+                    {
+                        if (allDocks[d] != null && allDocks[d].spring == spring)
+                        {
+                            dock = allDocks[d];
+                            break;
+                        }
+                    }
+                }
+                if (dock == null && spring == null) continue;
+
+                Transform targetTr = dock != null ? dock.transform : spring.transform;
+
+                ushort targetBoatIdx = ResolveTargetBoatIndex(targetTr, boatIndex);
+                if (targetBoatIdx == BoatLocator.NoBoat && dock == null && spring != null && spring.connectedBody != null)
+                    targetBoatIdx = ResolveTargetBoatIndex(spring.connectedBody.transform, boatIndex);
+
+                bool isVesselTarget = targetBoatIdx != BoatLocator.NoBoat && targetBoatIdx != boatIndex;
+                int targetCleatIndex = targetTr != null ? targetTr.GetSiblingIndex() : 0;
+                int targetDockId = 0;
+                ushort wireTargetBoatIndex = isVesselTarget ? targetBoatIdx : (ushort)0;
+                if (isVesselTarget && targetTr != null)
+                {
+                    Transform targetBoat = BoatLocator.FindByIndex(targetBoatIdx);
+                    Transform cleatRoot = targetBoat != null && (targetTr == targetBoat || targetTr.IsChildOf(targetBoat))
+                        ? targetBoat
+                        : BoatSync.ResolveSaveableBody(targetBoat);
+                    targetDockId = ComputeRelativeCleatPathHash(cleatRoot, targetTr, dock);
+                }
+                else if (!isVesselTarget && targetTr != null)
+                {
+                    Vector3 dockReal = CoordSpace.Ready ? CoordSpace.LocalToReal(targetTr.position) : targetTr.position;
+                    string dockName = dock != null ? dock.name : targetTr.name;
+                    targetDockId = ComputeStableDockHash(dockName, dockReal);
+                    wireTargetBoatIndex = ComputeNameHash16(dockName);
+                }
+
+                float springLen = rope.currentRopeLengthSquared >= 0f
+                    ? Mathf.Sqrt(rope.currentRopeLengthSquared)
+                    : (spring != null ? spring.maxDistance : 0f);
+                if (float.IsNaN(springLen) || float.IsInfinity(springLen) || springLen < 0f)
+                    springLen = 0f;
+
+                (result ?? (result = new List<MooringLinkDto>())).Add(new MooringLinkDto
+                {
+                    MooringIndex = (byte)i,
+                    IsVesselTarget = isVesselTarget,
+                    TargetDockId = targetDockId,
+                    TargetBoatIndex = wireTargetBoatIndex,
+                    TargetCleatIndex = targetCleatIndex,
+                    SpringLength = springLen,
+                    IsActive = true,
+                });
+            }
+
+            return result != null && result.Count > 0 ? result.ToArray() : Array.Empty<MooringLinkDto>();
+        }
+
+        private static ushort ResolveTargetBoatIndex(Transform target, ushort selfBoatIndex)
+        {
+            if (target == null) return BoatLocator.NoBoat;
+            List<Transform> boats = BoatLocator.FindAllBoats();
+            for (int i = 0; i < boats.Count; i++)
+            {
+                Transform b = boats[i];
+                if (b == null) continue;
+                ushort idx = BoatLocator.IndexOf(b);
+                if (idx == BoatLocator.NoBoat || idx == selfBoatIndex) continue;
+                if (target.IsChildOf(b)) return idx;
+                Transform body = BoatSync.ResolveSaveableBody(b);
+                if (body != null && target.IsChildOf(body)) return idx;
+            }
+            return BoatLocator.NoBoat;
+        }
+
+        internal static int ComputeStableDockHash(string name, Vector3 realPos)
+            => ComputeStableDockHashQuantized(
+                name,
+                Mathf.RoundToInt(realPos.x * 10f),
+                Mathf.RoundToInt(realPos.y * 10f),
+                Mathf.RoundToInt(realPos.z * 10f));
+
+        internal static int ComputeStableDockHashQuantized(string name, int qx, int qy, int qz)
+        {
+            unchecked
+            {
+                uint hash = 2166136261u;
+                if (!string.IsNullOrEmpty(name))
+                {
+                    for (int i = 0; i < name.Length; i++)
+                    {
+                        hash ^= name[i];
+                        hash *= 16777619u;
+                    }
+                }
+                hash ^= (uint)qx; hash *= 16777619u;
+                hash ^= (uint)qy; hash *= 16777619u;
+                hash ^= (uint)qz; hash *= 16777619u;
+                int signed = (int)hash;
+                return signed == 0 ? 1 : signed;
+            }
+        }
+
+        internal static ushort ComputeNameHash16(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return 0;
+            unchecked
+            {
+                uint hash = 2166136261u;
+                for (int i = 0; i < name.Length; i++)
+                {
+                    hash ^= name[i];
+                    hash *= 16777619u;
+                }
+                ushort folded = (ushort)((hash >> 16) ^ (hash & 0xFFFFu));
+                return folded == 0 ? (ushort)1 : folded;
+            }
+        }
+
+        internal static int ComputeRelativeCleatPathHash(Transform root, Transform target, GPButtonDockMooring dock)
+        {
+            if (root == null || target == null) return 0;
+            unchecked
+            {
+                uint hash = 2166136261u;
+                bool reachedRoot = false;
+                for (Transform t = target; t != null; t = t.parent)
+                {
+                    if (t == root) { reachedRoot = true; break; }
+                    int ordinal = 0;
+                    if (t.parent != null)
+                    {
+                        int sib = t.GetSiblingIndex();
+                        for (int i = 0; i < sib; i++)
+                            if (t.parent.GetChild(i).name == t.name) ordinal++;
+                    }
+                    string name = t.name ?? "";
+                    for (int i = 0; i < name.Length; i++)
+                    {
+                        hash ^= name[i];
+                        hash *= 16777619u;
+                    }
+                    hash ^= (uint)ordinal; hash *= 16777619u;
+                    hash ^= (uint)'/'; hash *= 16777619u;
+                }
+                if (!reachedRoot && target != root) return 0;
+                int compOrd = 0;
+                if (dock != null)
+                {
+                    var sameObj = target.GetComponents<GPButtonDockMooring>();
+                    for (int i = 0; i < sameObj.Length; i++)
+                    {
+                        if (sameObj[i] == dock) { compOrd = i; break; }
+                    }
+                }
+                hash ^= (uint)compOrd; hash *= 16777619u;
+                int signed = (int)hash;
+                return signed == 0 ? 1 : signed;
+            }
         }
 
         internal static void ApplyBoatSubsystems(
@@ -478,9 +692,15 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            GPButtonSteeringWheel wheel = boat.GetComponentInChildren<GPButtonSteeringWheel>(true);
-            if (wheel != null)
-                ControlsSync.ApplyWheelDirect(wheel, rudderInput, wheelLocked);
+            GPButtonSteeringWheel[] wheels = boat.GetComponentsInChildren<GPButtonSteeringWheel>(true);
+            if (wheels != null)
+            {
+                for (int i = 0; i < wheels.Length; i++)
+                {
+                    if (wheels[i] != null)
+                        ControlsSync.ApplyWheelDirect(wheels[i], rudderInput, wheelLocked);
+                }
+            }
 
             if (anchor != null)
             {
@@ -495,8 +715,7 @@ namespace SailwindCoop.Sync
                     : boat.GetComponentInChildren<Anchor>(true);
                 if (anc != null)
                 {
-                    Rigidbody ancRb = anc.GetComponent<Rigidbody>();
-                    if (ancRb != null) ancRb.isKinematic = anchor.Set;
+                    AnchorSync.ApplyHandoverAnchorState(anc, anchor.Set);
                 }
             }
 

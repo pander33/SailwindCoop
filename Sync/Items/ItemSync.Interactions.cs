@@ -578,6 +578,12 @@ namespace SailwindCoop.Sync
         /// this id (so the local belt item survives). Idempotent per id.</summary>
         private void ClaimItemToBelt(ShipItem item, int slot)
         {
+            if (item is ShipItemTotem totem)
+            {
+                totem.amount = 0f;
+                ItemComponents.ApplyRemoteTotemCharge(totem, 0f);
+                ItemComponents.ResetTotemCasting(totem);
+            }
             if (_pendingHeldItem == item) _pendingHeldItem = null;
             _pendingBeltWithdrawals.Remove(item);
             _droppedBeforeBind.Remove(item);
@@ -822,6 +828,54 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        private readonly Dictionary<int, float> _remoteBroomSweepUntil = new Dictionary<int, float>();
+
+        internal void ClearRemoteBroomState(ShipItem item)
+        {
+            if (ReferenceEquals(item, null)) return;
+            _remoteBroomSweepUntil.Remove(item.GetInstanceID());
+        }
+
+        internal void ClearRemoteBroomStates()
+        {
+            _remoteBroomSweepUntil.Clear();
+        }
+
+        internal static bool IsRemoteBroomVisual(Cleaner cleaner)
+            => Instance != null && cleaner != null && Instance.IsRemoteBroomVisual(cleaner, out _);
+
+        internal bool IsRemoteBroomVisual(Cleaner cleaner, out bool sweepPulse)
+        {
+            sweepPulse = false;
+            if (ReferenceEquals(cleaner, null) || !IsConnectedSession) return false;
+            var broom = cleaner.GetComponentInParent<ShipItemBroom>();
+            if (ReferenceEquals(broom, null)) return false;
+            return IsRemoteBroomVisualItem(broom, out sweepPulse);
+        }
+
+        internal bool IsRemoteBroomVisualItem(ShipItem item, out bool sweepPulse)
+        {
+            sweepPulse = false;
+            if (item == null || !IsConnectedSession || LocalHand(item)) return false;
+            if (!IsRemoteInHand(item)) return false;
+            int id = item.GetInstanceID();
+            if (_remoteBroomSweepUntil.TryGetValue(id, out float until))
+            {
+                if (Time.unscaledTime <= until)
+                    sweepPulse = true;
+                else
+                    _remoteBroomSweepUntil.Remove(id);
+            }
+            return true;
+        }
+
+        internal void PulseBroomFromSweep(uint actorNetId)
+        {
+            if (actorNetId == 0u || !IsConnectedSession) return;
+            if (HeldItemOf(actorNetId) is ShipItemBroom broom && IsRemoteInHand(broom) && !LocalHand(broom))
+                PulseBroom(broom);
+        }
+
         private void PulseBroom(ShipItem item)
         {
             try
@@ -829,8 +883,16 @@ namespace SailwindCoop.Sync
                 var cleaner = item != null ? item.GetComponentInChildren<Cleaner>(true) : null;
                 if (cleaner != null)
                 {
-                    if (item.held == null)
-                        item.held = SessionGateway.IsBubbleLeader(_net) ? HostPointer() : VisualPointer();
+                    bool remote = IsRemoteHeld(item) || !SessionGateway.IsBubbleLeader(_net);
+                    if (remote)
+                    {
+                        if (!LocalHand(item)) item.held = null;
+                        _remoteBroomSweepUntil[item.GetInstanceID()] = Time.unscaledTime + 0.70f;
+                    }
+                    else if (item.held == null)
+                    {
+                        item.held = HostPointer();
+                    }
                     cleaner.activated = true;
                 }
             }

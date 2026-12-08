@@ -32,14 +32,65 @@ namespace SailwindCoop.Sync
         private readonly SupportHistory<Sample> _history = new SupportHistory<Sample>(s => s.Tick,
             (a, b) => a.Frame == b.Frame && (a.Frame != CoordFrame.Boat || a.Boat == b.Boat));
         private readonly List<Segment> _segments = new List<Segment>();
+        internal const long RestAnchorGapMs = 250;
+        internal const long RestAnchorStepMs = 67;
         internal bool HasData => _segments.Count > 0;
         internal float InterpDelayMs = 100f;
         internal void Apply(Transform target, double serverNow) => ApplyAt(target, serverNow - InterpDelayMs);
         internal long PlayedTick => _history.PlayedTick;
         internal bool Push(long tick, CoordFrame frame, ushort boat, Vector3 pos, Quaternion rot, Vector3 vel)
         {
+            if (_history.Count > 0 && tick < _history[_history.Count - 1].Tick && tick <= _history.PlayedTick)
+                return false;
+            int bumps = 0;
+            while (bumps < 16)
+            {
+                bool conflict = false;
+                for (int i = _history.Count - 1; i >= 0; i--)
+                {
+                    Sample candidate = _history[i];
+                    if (candidate.Tick < tick) break;
+                    if (candidate.Tick == tick && (candidate.Frame != frame || (frame == CoordFrame.Boat && candidate.Boat != boat)))
+                    {
+                        tick++;
+                        bumps++;
+                        conflict = true;
+                        break;
+                    }
+                }
+                if (!conflict) break;
+            }
             var sample = new Sample { Tick = tick, Frame = frame, Boat = boat, Pos = pos, Rot = rot, Vel = vel };
             bool forward = _history.Count == 0 || tick >= _history[_history.Count - 1].Tick;
+            if (forward && _segments.Count > 0)
+            {
+                Segment prevSeg = _segments[_segments.Count - 1];
+                if (prevSeg.First.Frame == frame && (frame != CoordFrame.Boat || prevSeg.First.Boat == boat))
+                {
+                    long gap = tick - prevSeg.Last.Tick;
+                    if (gap > RestAnchorGapMs && prevSeg.Last.Vel.sqrMagnitude < 1e-4f)
+                    {
+                        long anchorTick = tick - RestAnchorStepMs;
+                        if (anchorTick > prevSeg.Last.Tick)
+                        {
+                            var anchor = prevSeg.Last;
+                            anchor.Tick = anchorTick;
+                            anchor.Vel = Vector3.zero;
+                            if (_history.Push(anchor))
+                            {
+                                if (_history.Restarted)
+                                {
+                                    _segments.Clear();
+                                    prevSeg = new Segment { First = anchor };
+                                    _segments.Add(prevSeg);
+                                }
+                                prevSeg.Last = anchor;
+                                prevSeg.Net.Push(anchorTick, anchor.Pos, anchor.Rot, Vector3.zero);
+                            }
+                        }
+                    }
+                }
+            }
             if (!_history.Push(sample)) return false;
             if (_history.Restarted) _segments.Clear();
             if (forward)

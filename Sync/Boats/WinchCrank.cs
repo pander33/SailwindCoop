@@ -20,6 +20,23 @@ namespace SailwindCoop.Sync
         /// 0.05 per state packet.</summary>
         internal const float JumpLength = 0.25f;
 
+        /// <summary>Maximum crank rotation (°) permitted per state step before treating a length change
+        /// as a load/refit jump rather than hand cranking.</summary>
+        internal const float MaxStepDegrees = 540f;
+
+        /// <summary>Per-gear jump threshold corresponding to <see cref="MaxStepDegrees"/> of crank turn,
+        /// clamped to [<see cref="JumpLength"/>, 0.75f] so quick-release on low-gear winches still
+        /// animates while full load/refit jumps remain suppressed.</summary>
+        internal static float JumpLengthForGear(float gearRatio)
+        {
+            if (float.IsNaN(gearRatio) || float.IsInfinity(gearRatio) || gearRatio <= 0f) return JumpLength;
+            float absGear = Math.Max(0.25f, Math.Abs(gearRatio));
+            float byAngle = MaxStepDegrees / (360f * absGear);
+            if (byAngle < JumpLength) return JumpLength;
+            if (byAngle > 0.75f) return 0.75f;
+            return byAngle;
+        }
+
         /// <summary>The crank turn (°) a rope length step stands for: <c>DeltaToLength</c> inverted.
         /// Pulling the rope in (a negative step) turns the crank positively, as the game does.</summary>
         internal static float Turn(float lengthStep, float gearRatio)
@@ -155,7 +172,7 @@ namespace SailwindCoop.Sync
             // is a hand on the crank. Keep the handle where it stands and stop chasing.
             bool firstLook = !Ready;
             Ready = true;
-            if (firstLook || Math.Abs(step) > WinchCrank.JumpLength)
+            if (firstLook || Math.Abs(step) > WinchCrank.JumpLengthForGear(gearRatio))
             {
                 Target = Angle;
                 return CrankStep.Idle;

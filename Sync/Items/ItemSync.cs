@@ -105,6 +105,18 @@ namespace SailwindCoop.Sync
             public int InventorySlot = -1;
             public bool DropWithoutProxyVelocity;
             public bool ForceWorldPoseUntilDrop;
+            public bool PendingDrop;
+            public CoordFrame PendingDropFrame;
+            public ushort PendingDropBoatIndex;
+            public Vector3 PendingDropPos;
+            public Quaternion PendingDropRot;
+            public Vector3 PendingDropVel;
+            public float PendingDropUntil;
+            public Vector3 DropBlendOffset;
+            public float DropBlendDuration;
+            public float DropBlendRemaining;
+            public bool PendingDropHandover;
+            public Vector3 PendingDropHandoverWorld;
             public uint Revision, LastLocalRequest, AckRequester, AckRequest;
             public InstrumentRequestEpoch InstrumentEpoch;
             public uint AuthorRequester, AuthorRequestId;
@@ -289,6 +301,8 @@ namespace SailwindCoop.Sync
             if (e == null) return;
             if (e.HolderNetId != holderNetId) InvalidateLooseCache();
             e.AssignHolder(holderNetId);
+            if (e.Item is ShipItemOar oar && (holderNetId == 0 || holderNetId == SessionGateway.LocalNetId(_net)))
+                RecordRemoteOarAmount(oar, -1f);
             if (holderNetId != 0)
             {
                 if (!e.InHeldEntries)
@@ -359,6 +373,12 @@ namespace SailwindCoop.Sync
             return entry.HolderNetId != 0 && entry.HolderNetId != SessionGateway.LocalNetId(_net);
         }
 
+        internal bool IsRemoteInHand(ShipItem item)
+        {
+            if (item == null || !_byItem.TryGetValue(item, out var entry)) return false;
+            return entry.HolderNetId != 0 && entry.HolderNetId != SessionGateway.LocalNetId(_net) && entry.InventorySlot < 0;
+        }
+
         internal static bool IsSharedSaveableItem(ShipItem item, SaveablePrefab saveable) =>
             item != null && HasStableIdentity(item, saveable);
 
@@ -370,6 +390,14 @@ namespace SailwindCoop.Sync
         public void OnBubbleAuthorityChanged(bool isLeader)
         {
             InvalidateLooseCache();
+            ItemComponents.ClearSpyglassTargets();
+            ClearRemoteBroomStates();
+            for (int i = 0; i < _items.Count; i++)
+            {
+                var item = _items[i]?.Item;
+                if (item is ShipItemBroom && !LocalHand(item))
+                    item.held = null;
+            }
             if (isLeader)
             {
                 _pendingStates.Clear();
@@ -953,7 +981,10 @@ namespace SailwindCoop.Sync
                         break;
                     case HostItemStreamAction.SendUnreliable:
                     {
+                        bool hadLast = e.HaveLast;
                         var state = BuildStateReusable(e, tick);
+                        if (!hadLast && state.Vel.sqrMagnitude <= 1e-8f && physVel.sqrMagnitude > 0.0001f)
+                            state.Vel = frame == CoordFrame.Boat ? ProxyToBoatAxes(e.Item, physVel) : physVel;
                         RecordHostSentPose(e, state);
                         e.LastUnreliableSendAt = unscaledNow;
                         SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.Unreliable);
@@ -1170,6 +1201,18 @@ namespace SailwindCoop.Sync
                 {
                     e.PuppetSettled = false;
                     e.ClientFloatingOnCrest = false;
+                    if (e.PendingDrop && e.Item != null && e.Item.held == null)
+                    {
+                        if (Time.unscaledTime <= e.PendingDropUntil)
+                        {
+                            StepPendingDropPose(e, worldRoot);
+                            MoveProxyToItem(e.Item, kinematic: true, Vector3.zero, e.Item.GetItemRigidbody());
+                        }
+                        else
+                        {
+                            e.PendingDrop = false;
+                        }
+                    }
                     if (wasSettled || wasFloating) looseStateChanged = true;
                     continue;   // I hold it → the game drives it locally
                 }
@@ -1210,7 +1253,7 @@ namespace SailwindCoop.Sync
                 // simulates item physics, so piles can't diverge and a placed item can't end up inside
                 // another collider and vanish. The last received pose is boat-local, so a settled item
                 // keeps riding the boat after the host stops streaming it.
-                bool held = e.HolderNetId != 0;
+                bool held = e.HolderNetId != 0 && e.InventorySlot < 0;
                 ItemRigidbody irb = e.Item.GetItemRigidbody();
                 UpdateSolidCargo(e, held, irb);
                 PrepareForRemotePose(e.Item, held);   // layer 2 while in a hand, else 0
@@ -1262,6 +1305,11 @@ namespace SailwindCoop.Sync
                 if (e.Item == null || e.HeldSample == null || !e.Net.HasData) continue;
                 if (e.HolderNetId == 0 || e.HolderNetId == SessionGateway.LocalNetId(_net)) continue;
                 if (InStove(e)) continue;
+                bool heldInHand = e.InventorySlot < 0;
+                if (e.Item is ShipItemBroom)
+                    PrepareForRemotePose(e.Item, heldInHand);
+                else if (heldInHand && e.Item is ShipItemSpyglass spy)
+                    ItemComponents.TickRemoteSpyglassSlew(spy, Time.deltaTime);
                 ApplyItemPose(e, null, boats, worldRoot, localNow, serverNow, out _, out _);
                 MoveProxyToItem(e.Item, kinematic: true, Vector3.zero);
             }
@@ -1295,7 +1343,29 @@ namespace SailwindCoop.Sync
                     EnsureBoatParentState(e.Item, boatIdx);
                 if (boat != null && target.parent == boat)
                 {
-                    if (e.Net.ApplyLocalAt(target, tick, out bool settled) && settled)
+                    if (e.PendingDrop)
+                    {
+                        if (Time.unscaledTime <= e.PendingDropUntil && (!e.Net.HasData || tick < e.Net.OldestTick))
+                        {
+                            StepPendingDropPose(e, worldRoot);
+                            return false;
+                        }
+                        Vector3 preHandover = target.position;
+                        bool netSettled = e.Net.ApplyLocalAt(target, tick, out bool localSettled) && localSettled;
+                        FinishPendingDropHandover(e, target, preHandover);
+                        ApplyDropBlendOffset(e, target);
+                        if (netSettled && e.DropBlendRemaining <= 0f)
+                        {
+                            settledBoat = boat;
+                            return true;
+                        }
+                        return false;
+                    }
+                    bool settledByNet = e.Net.ApplyLocalAt(target, tick, out bool settled) && settled;
+                    if (e.PendingDropHandover)
+                        FinishPendingDropHandover(e, target, e.PendingDropHandoverWorld);
+                    ApplyDropBlendOffset(e, target);
+                    if (settledByNet && e.DropBlendRemaining <= 0f)
                     {
                         settledBoat = boat;
                         return true;
@@ -1303,6 +1373,9 @@ namespace SailwindCoop.Sync
                     return false;
                 }
                 e.Net.ApplyAt(target, tick);
+                if (e.PendingDropHandover)
+                    FinishPendingDropHandover(e, target, e.PendingDropHandoverWorld);
+                ApplyDropBlendOffset(e, target);
                 return false;
             }
             if (freeRemote && e.Item.currentActualBoat != null && target.parent == e.Item.currentActualBoat)
@@ -1320,9 +1393,27 @@ namespace SailwindCoop.Sync
             double worldTick = e.FreePlayback != null
                 ? e.FreePlayback.AdvanceExact(serverNow, localNow, InterpDelayMs)
                 : serverNow - e.Net.InterpDelayMs;
-            e.Net.ApplyAt(target, worldTick);
+            if (e.PendingDrop)
+            {
+                if (Time.unscaledTime <= e.PendingDropUntil && (!e.Net.HasData || worldTick < e.Net.OldestTick))
+                {
+                    StepPendingDropPose(e, worldRoot);
+                    return false;
+                }
+                Vector3 preHandover = target.position;
+                e.Net.ApplyAt(target, worldTick);
+                FinishPendingDropHandover(e, target, preHandover);
+                ApplyDropBlendOffset(e, target);
+            }
+            else
+            {
+                e.Net.ApplyAt(target, worldTick);
+                if (e.PendingDropHandover)
+                    FinishPendingDropHandover(e, target, e.PendingDropHandoverWorld);
+                ApplyDropBlendOffset(e, target);
+            }
             Transform worldParent = target.parent;
-            bool worldSettled = (worldParent == null || worldParent == worldRoot) && e.Net.IsSettledAt(worldTick);
+            bool worldSettled = e.DropBlendRemaining <= 0f && (worldParent == null || worldParent == worldRoot) && e.Net.IsSettledAt(worldTick);
             if (SessionGateway.IsBubbleMember(_net) && freeRemote && worldSettled)
             {
                 if (!e.ClientFloatChecked)
@@ -1586,6 +1677,139 @@ namespace SailwindCoop.Sync
             target.rotation = Quaternion.FromToRotation(Vector3.up, e.ClientFloatSmoothedUp) * e.ClientFloatBaseRot;
         }
 
+        private static readonly RaycastHit[] _pendingDropHits = new RaycastHit[16];
+
+        private static void StepPendingDropPose(ItemEntry e, Transform worldRoot)
+        {
+            if (e == null || e.Item == null) return;
+            float dt = Mathf.Clamp(Time.deltaTime, 0f, 0.05f);
+            Transform target = e.Item.transform;
+            if (e.PendingDropFrame == CoordFrame.Boat)
+            {
+                Transform boat = BoatLocator.FindByIndex(e.PendingDropBoatIndex);
+                if (boat == null) return;
+                if (target.parent != boat)
+                    EnsureBoatParentState(e.Item, e.PendingDropBoatIndex);
+                if (dt > 0f)
+                {
+                    e.PendingDropVel += boat.InverseTransformDirection(Physics.gravity) * dt;
+                    Vector3 prevWorld = boat.TransformPoint(e.PendingDropPos);
+                    Vector3 nextPos = e.PendingDropPos + e.PendingDropVel * dt;
+                    Vector3 nextWorld = boat.TransformPoint(nextPos);
+                    if (TryClampPendingDropRay(e, prevWorld, nextWorld, out Vector3 hitWorld, out Vector3 hitNormalWorld))
+                    {
+                        e.PendingDropPos = boat.InverseTransformPoint(hitWorld + hitNormalWorld * 0.02f);
+                        Vector3 nLocal = boat.InverseTransformDirection(hitNormalWorld);
+                        float vn = Vector3.Dot(e.PendingDropVel, nLocal);
+                        if (vn < 0f) e.PendingDropVel -= nLocal * vn;
+                    }
+                    else
+                    {
+                        e.PendingDropPos = nextPos;
+                    }
+                }
+                target.position = boat.TransformPoint(e.PendingDropPos);
+                target.rotation = boat.rotation * e.PendingDropRot;
+                return;
+            }
+
+            if (target.parent != null && target.parent != worldRoot)
+                EnsureWorldParentState(e.Item);
+            if (dt > 0f)
+            {
+                e.PendingDropVel += Physics.gravity * dt;
+                Vector3 prevWorld = CoordSpace.Ready ? CoordSpace.RealToLocal(e.PendingDropPos) : e.PendingDropPos;
+                Vector3 step = e.PendingDropVel * dt;
+                Vector3 nextWorld = prevWorld + step;
+                if (TryClampPendingDropRay(e, prevWorld, nextWorld, out Vector3 hitWorld, out Vector3 hitNormalWorld))
+                {
+                    Vector3 clamped = hitWorld + hitNormalWorld * 0.02f;
+                    e.PendingDropPos = CoordSpace.Ready ? CoordSpace.LocalToReal(clamped) : clamped;
+                    float vn = Vector3.Dot(e.PendingDropVel, hitNormalWorld);
+                    if (vn < 0f) e.PendingDropVel -= hitNormalWorld * vn;
+                }
+                else
+                {
+                    e.PendingDropPos += step;
+                }
+            }
+            target.position = CoordSpace.Ready ? CoordSpace.RealToLocal(e.PendingDropPos) : e.PendingDropPos;
+            target.rotation = e.PendingDropRot;
+        }
+
+        private static bool TryClampPendingDropRay(ItemEntry e, Vector3 fromWorld, Vector3 toWorld, out Vector3 hitPoint, out Vector3 hitNormal)
+        {
+            hitPoint = toWorld;
+            hitNormal = Vector3.up;
+            Vector3 delta = toWorld - fromWorld;
+            float dist = delta.magnitude;
+            if (dist <= 1e-4f) return false;
+            const int mask = ~((1 << 2) | (1 << 4));
+            int hits = Physics.RaycastNonAlloc(fromWorld, delta / dist, _pendingDropHits, dist + 0.03f, mask, QueryTriggerInteraction.Ignore);
+            Transform itemRoot = e.Item.transform;
+            Transform proxyRoot = e.Item.GetItemRigidbody()?.transform;
+            float bestDist = float.MaxValue;
+            bool found = false;
+            for (int i = 0; i < hits; i++)
+            {
+                Collider col = _pendingDropHits[i].collider;
+                if (col == null || col is CharacterController) continue;
+                Transform ct = col.transform;
+                if (ct == itemRoot || ct.IsChildOf(itemRoot)) continue;
+                if (proxyRoot != null && (ct == proxyRoot || ct.IsChildOf(proxyRoot))) continue;
+                if (col.GetComponentInParent<CharacterController>() != null || IsAvatarCollider(ct)) continue;
+                if (_pendingDropHits[i].distance < bestDist)
+                {
+                    bestDist = _pendingDropHits[i].distance;
+                    hitPoint = _pendingDropHits[i].point;
+                    hitNormal = _pendingDropHits[i].normal;
+                    found = true;
+                }
+            }
+            return found;
+        }
+
+        private static bool IsAvatarCollider(Transform ct)
+        {
+            for (Transform t = ct; t != null; t = t.parent)
+            {
+                string n = t.name;
+                if (n != null && (n.StartsWith("CoopPlayer_", StringComparison.Ordinal) || n == "CoopLocalAvatar"))
+                    return true;
+            }
+            return false;
+        }
+
+        private static void FinishPendingDropHandover(ItemEntry e, Transform target, Vector3 preHandoverWorld)
+        {
+            e.PendingDrop = false;
+            e.PendingDropHandover = false;
+            Vector3 worldDiff = preHandoverWorld - target.position;
+            if (worldDiff.sqrMagnitude > 1e-6f && worldDiff.sqrMagnitude <= 2.5f * 2.5f)
+            {
+                Transform parent = target.parent;
+                e.DropBlendOffset = parent != null ? parent.InverseTransformVector(worldDiff) : worldDiff;
+                e.DropBlendDuration = 0.16f;
+                e.DropBlendRemaining = 0.16f;
+            }
+            else
+            {
+                e.DropBlendRemaining = 0f;
+            }
+        }
+
+        private static void ApplyDropBlendOffset(ItemEntry e, Transform target)
+        {
+            if (e.DropBlendRemaining <= 0f || e.DropBlendDuration <= 0f) return;
+            e.DropBlendRemaining = Mathf.Max(0f, e.DropBlendRemaining - Time.deltaTime);
+            float t = e.DropBlendRemaining / e.DropBlendDuration;
+            if (t <= 0f) return;
+            if (target.parent != null)
+                target.localPosition += e.DropBlendOffset * t;
+            else
+                target.position += e.DropBlendOffset * t;
+        }
+
         private static void ResetItemPose(ItemEntry e)
         {
             e.PuppetSettled = false;
@@ -1593,6 +1817,9 @@ namespace SailwindCoop.Sync
             e.ClientFloatChecked = false;
             e.ClientFloatProbeTries = 0;
             e.ClientFloatLastStepTime = 0f;
+            e.PendingDrop = false;
+            e.PendingDropHandover = false;
+            e.DropBlendRemaining = 0f;
             e.Net.Clear();
             e.ClearHeldPose();
             e.FreePlayback = null;
@@ -1828,14 +2055,15 @@ namespace SailwindCoop.Sync
             _pendingHeldItem = null;
             _seenHeld = null;
             _seenHeldFrame = -1;
-            _visualPointer = null;
             _gp = null;
             _rejectedPoseLogged.Clear();
+            ClearRemoteBroomStates();
             _refreshTimer = 0f;
             _sendTimer = 0f;
             _heldPoseTimer = 0f;
             _extraTimer = 0f; _extraCursor = 0;
             ClearOarStroke();
+            _remoteOarOverWater.Clear();
             _baselineReady = false;
             _baselineCount = -1;
             _baselineChangedAt = 0f;

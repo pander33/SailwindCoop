@@ -42,18 +42,22 @@ namespace SailwindCoop.Sync
         /// <summary>Пороги отправки: ниже них движение неразличимо, а канал занимать незачем.</summary>
         private const float PosEpsilon = 0.1f;
         private const float RotEpsilonDeg = 1f;
+        private const float UrgentRadiusSq = 1500f * 1500f;
+        private const int MaxUrgentBatches = 3;
+        private const int MaxKeepalivePerTick = 8;
 
         /// <summary>Даже неподвижный корабль подтверждает себя раз в секунду — чтобы поздно вошедший
         /// клиент получил его позу, не дожидаясь, пока тот тронется.</summary>
         private const float KeepaliveSec = 1f;
 
         private float _sendStamp = float.NegativeInfinity;
-        private int _rotateStart;   // с какого индекса начинать обход, чтобы никто не голодал
+        private int _rotateStart;   // с какого индекса начинать обход спящих лодок, чтобы никто не голодал
 
         private sealed class HostEntry
         {
             public NPCBoatController Controller;
             public Rigidbody Rb;
+            public BoatHorizon Horizon;
             public Vector3 Pos;
             public Quaternion Rot;
             public int Target = int.MinValue;
@@ -64,8 +68,25 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<int, HostEntry> _sent = new Dictionary<int, HostEntry>();
         private readonly List<NpcBoatStateMsg.Entry> _batch =
             new List<NpcBoatStateMsg.Entry>(NpcBoatStateMsg.MaxPerPacket);
+        private readonly List<NpcBoatStateMsg.Entry> _urgentBatch =
+            new List<NpcBoatStateMsg.Entry>(NpcBoatStateMsg.MaxPerPacket * 2);
+        private readonly List<Vector3> _actorPositions = new List<Vector3>(8);
         private readonly NpcBoatStateMsg _outboundNpc = new NpcBoatStateMsg();
         private readonly NpcBoatStateMsg.Entry[][] _batchArrays = new NpcBoatStateMsg.Entry[NpcBoatStateMsg.MaxPerPacket + 1][];
+        private static readonly AccessTools.FieldRef<NPCBoatController, BoatHorizon> NpcHorizonRef = SafeHorizonRef();
+
+        private static AccessTools.FieldRef<NPCBoatController, BoatHorizon> SafeHorizonRef()
+        {
+            try { return AccessTools.FieldRefAccess<NPCBoatController, BoatHorizon>("horizon"); }
+            catch { return null; }
+        }
+
+        private struct SlavedSail
+        {
+            public Rigidbody Rb;
+            public bool PrevKinematic;
+            public RigidbodyInterpolation PrevInterp;
+        }
 
         private sealed class ClientBoat
         {
@@ -74,6 +95,12 @@ namespace SailwindCoop.Sync
             public bool PrevKinematic;
             public RigidbodyInterpolation PrevInterp;
             public bool Engaged;
+            public Vector3 Velocity;
+            public SlavedSail[] Sails;
+            public Vector3 LastPos;
+            public Quaternion LastRot;
+            public bool HasLastSample;
+            public float LastRecvUnscaled = float.NegativeInfinity;
             public readonly NetTransform Net = new NetTransform { SmoothUnderruns = true };
             public PlayerPlaybackClock Playback;
             public long LatestTick = long.MinValue;
@@ -82,6 +109,7 @@ namespace SailwindCoop.Sync
         }
 
         private readonly Dictionary<int, ClientBoat> _client = new Dictionary<int, ClientBoat>();
+        private Coroutine _afterPhysicsRoutine;
         private int _engagedLogged = -1;
         private Runtime.CoopLog.Repeat _hostReport;
         private Runtime.CoopLog.Repeat _clientReport;
@@ -99,7 +127,18 @@ namespace SailwindCoop.Sync
 
         public void TickHost()
         {
-            if (!SessionGateway.IsBubbleLeader(_net) || !SessionGateway.IsConnected(_net)) return;
+            if (!SessionGateway.IsConnected(_net))
+            {
+                _sent.Clear();
+                if (_client.Count > 0) ReleaseSlavedBoats();
+                return;
+            }
+            if (!SessionGateway.IsBubbleLeader(_net))
+            {
+                if (_sent.Count > 0) _sent.Clear();
+                if (!SessionGateway.IsBubbleMember(_net) && _client.Count > 0) ReleaseSlavedBoats();
+                return;
+            }
             if (_client.Count > 0) ReleaseSlavedBoats();
 
             // На паузе хоста мир стоит, ИИ не считается и клиент всё равно заморожен
@@ -115,30 +154,42 @@ namespace SailwindCoop.Sync
                 var boats = NpcBoatLocator.FindBoats();
                 if (boats.Count == 0) return;
 
-                _batch.Clear();
-                int scanned = 0;
-                int i = _rotateStart >= boats.Count ? 0 : _rotateStart;
-                while (scanned < boats.Count && _batch.Count < NpcBoatStateMsg.MaxPerPacket)
+                CollectActorPositions(_actorPositions);
+                _urgentBatch.Clear();
+                int urgentCap = NpcBoatStateMsg.MaxPerPacket * MaxUrgentBatches;
+
+                for (int idx = 0; idx < boats.Count; idx++)
                 {
-                    var c = boats[i];
-                    if (c != null && NeedsSend(i, c)) _batch.Add(Capture(i, c));
-
-                    i++;
-                    if (i >= boats.Count) i = 0;
-                    scanned++;
+                    var c = boats[idx];
+                    if (c == null) continue;
+                    if (!IsUrgentBoat(idx, c, out var prev)) continue;
+                    if (NeedsSend(prev, c) && _urgentBatch.Count < urgentCap)
+                        _urgentBatch.Add(Capture(idx, c));
                 }
-                // Продолжить со следующего за последним осмотренным, а не с начала: иначе при полной
-                // пачке хвост списка не отправлялся бы никогда.
-                _rotateStart = i;
 
-                if (_batch.Count == 0) return;
+                int sentUrgent = 0;
+                int urgentSentBatches = 0;
+                while (sentUrgent < _urgentBatch.Count && urgentSentBatches < MaxUrgentBatches)
+                {
+                    _batch.Clear();
+                    int take = Mathf.Min(NpcBoatStateMsg.MaxPerPacket, _urgentBatch.Count - sentUrgent);
+                    for (int k = 0; k < take; k++) _batch.Add(_urgentBatch[sentUrgent + k]);
+                    sentUrgent += take;
+                    urgentSentBatches++;
 
-                int count = _batch.Count;
-                var arr = _batchArrays[count] ?? (_batchArrays[count] = new NpcBoatStateMsg.Entry[count]);
-                _batch.CopyTo(arr);
-                _outboundNpc.Tick = _net.Clock.ServerTick;
-                _outboundNpc.Boats = arr;
-                SessionGateway.Send(_net, _outboundNpc, LiteNetLib.DeliveryMethod.Unreliable);
+                    // Fill leftover space in the final urgent packet with round-robin dormant keepalives.
+                    if (sentUrgent >= _urgentBatch.Count && _batch.Count < NpcBoatStateMsg.MaxPerPacket)
+                        AppendDormantKeepalives(boats, Mathf.Min(MaxKeepalivePerTick, NpcBoatStateMsg.MaxPerPacket - _batch.Count));
+
+                    SendNpcBatch();
+                }
+
+                if (_urgentBatch.Count == 0)
+                {
+                    _batch.Clear();
+                    AppendDormantKeepalives(boats, MaxKeepalivePerTick);
+                    if (_batch.Count > 0) SendNpcBatch();
+                }
             }
             catch (Exception e)
             {
@@ -146,18 +197,97 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private bool NeedsSend(int index, NPCBoatController c)
+        private void AppendDormantKeepalives(IReadOnlyList<NPCBoatController> boats, int budget)
         {
-            HostEntry prev;
-            if (!_sent.TryGetValue(index, out prev)) return true;
-            if (Time.unscaledTime - prev.Stamp >= KeepaliveSec) return true;
-            if (c.currentTargetIndex != prev.Target || c.currentDockIndex != prev.Dock) return true;
+            if (budget <= 0 || boats.Count == 0) return;
+            int scanned = 0;
+            int added = 0;
+            int i = _rotateStart >= boats.Count ? 0 : _rotateStart;
+            float now = Time.unscaledTime;
+            while (scanned < boats.Count && added < budget && _batch.Count < NpcBoatStateMsg.MaxPerPacket)
+            {
+                var c = boats[i];
+                if (c != null && !IsUrgentBoat(i, c, out var prev) && (prev == null || now - prev.Stamp >= KeepaliveSec))
+                {
+                    _batch.Add(Capture(i, c));
+                    added++;
+                }
+                i++;
+                if (i >= boats.Count) i = 0;
+                scanned++;
+            }
+            _rotateStart = i;
+        }
 
+        private void SendNpcBatch()
+        {
+            int count = _batch.Count;
+            if (count == 0) return;
+            var arr = _batchArrays[count] ?? (_batchArrays[count] = new NpcBoatStateMsg.Entry[count]);
+            _batch.CopyTo(arr);
+            _outboundNpc.Tick = _net.Clock.ServerTick;
+            _outboundNpc.Boats = arr;
+            SessionGateway.Send(_net, _outboundNpc, LiteNetLib.DeliveryMethod.Unreliable);
+        }
+
+        private void CollectActorPositions(List<Vector3> into)
+        {
+            into.Clear();
+            try
+            {
+                if (Refs.charController != null) into.Add(Refs.charController.transform.position);
+            }
+            catch { }
+            try { Runtime.CoopBehaviour.Instance?.Players?.CollectRemotePositions(into); }
+            catch { }
+        }
+
+        private static bool WithinActorRadius(Vector3 pos, List<Vector3> actors)
+        {
+            for (int i = 0; i < actors.Count; i++)
+            {
+                if ((pos - actors[i]).sqrMagnitude <= UrgentRadiusSq) return true;
+            }
+            return false;
+        }
+
+        private bool IsUrgentBoat(int index, NPCBoatController c, out HostEntry prev)
+        {
+            if (!_sent.TryGetValue(index, out prev)) return true;
+            if (HasMotionOrAiChange(prev, c)) return true;
+            if (prev.Rb != null && !prev.Rb.isKinematic && prev.Rb.velocity.sqrMagnitude > 0.04f) return true;
+            var horizon = ResolveHorizon(prev, c);
+            if (horizon != null && horizon.closeToPlayer) return true;
+            return WithinActorRadius(c.transform.position, _actorPositions);
+        }
+
+        private static BoatHorizon ResolveHorizon(HostEntry entry, NPCBoatController c)
+        {
+            if (entry != null && ReferenceEquals(entry.Controller, c) && entry.Horizon != null)
+                return entry.Horizon;
+            BoatHorizon h = null;
+            try
+            {
+                if (NpcHorizonRef != null) h = NpcHorizonRef(c);
+                if (h == null) h = c.GetComponentInChildren<BoatHorizon>(true);
+            }
+            catch { }
+            if (entry != null && ReferenceEquals(entry.Controller, c)) entry.Horizon = h;
+            return h;
+        }
+
+        private static bool HasMotionOrAiChange(HostEntry prev, NPCBoatController c)
+        {
+            if (prev == null) return true;
+            if (c.currentTargetIndex != prev.Target || c.currentDockIndex != prev.Dock) return true;
             Transform t = c.transform;
             if ((t.position - prev.Pos).sqrMagnitude > PosEpsilon * PosEpsilon) return true;
             if (Quaternion.Angle(t.rotation, prev.Rot) > RotEpsilonDeg) return true;
             return false;
         }
+
+        private static bool NeedsSend(HostEntry prev, NPCBoatController c)
+            => prev == null || Time.unscaledTime - prev.Stamp >= KeepaliveSec || HasMotionOrAiChange(prev, c);
 
         private NpcBoatStateMsg.Entry Capture(int index, NPCBoatController c)
         {
@@ -169,6 +299,8 @@ namespace SailwindCoop.Sync
             {
                 prev.Controller = c;
                 prev.Rb = c.GetComponent<Rigidbody>();
+                prev.Horizon = null;
+                ResolveHorizon(prev, c);
             }
             var rb = prev.Rb;
             prev.Pos = t.position;
@@ -184,7 +316,7 @@ namespace SailwindCoop.Sync
                 Rot = t.rotation,
                 // Скорость — величина разностная, сдвиг плавающего начала координат в неё не входит,
                 // поэтому переводить её в реальное пространство не нужно.
-                RealVel = rb != null && !rb.isKinematic ? rb.velocity : Vector3.zero,
+                RealVel = rb != null && !rb.isKinematic ? rb.velocity * Mathf.Max(0f, Time.timeScale) : Vector3.zero,
                 TargetIndex = ToShort(c.currentTargetIndex),
                 DockIndex = ToShort(c.currentDockIndex),
                 ParkedTimer = c.parkedTimer,
@@ -217,8 +349,22 @@ namespace SailwindCoop.Sync
 
                     cb.Net.Push(msg.Tick, e.RealPos, e.Rot, e.RealVel);
                     if (msg.Tick <= cb.LatestTick) continue;
+                    bool keepalive = false;
+                    if (cb.HasLastSample)
+                    {
+                        float gapMs = Mathf.Max((Time.unscaledTime - cb.LastRecvUnscaled) * 1000f, msg.Tick - cb.LatestTick);
+                        bool smallDelta = (e.RealPos - cb.LastPos).sqrMagnitude <= 0.04f &&
+                            Quaternion.Angle(e.Rot, cb.LastRot) <= 1.5f;
+                        bool lowVel = e.RealVel.sqrMagnitude <= 0.04f;
+                        if (gapMs >= 350f && smallDelta && lowVel) keepalive = true;
+                    }
+                    cb.LastPos = e.RealPos;
+                    cb.LastRot = e.Rot;
+                    cb.HasLastSample = true;
+                    cb.LastRecvUnscaled = Time.unscaledTime;
                     cb.LatestTick = msg.Tick;
-                    cb.Playback.Observe(msg.Tick, serverNow, localNow);
+                    if (keepalive) cb.Playback.ObserveIdle(msg.Tick, serverNow, localNow);
+                    else cb.Playback.Observe(msg.Tick, serverNow, localNow);
                     MirrorAi(cb, e);
                 }
 
@@ -247,7 +393,7 @@ namespace SailwindCoop.Sync
             ClientBoat cb;
             if (_client.TryGetValue(index, out cb))
             {
-                if (cb.Controller == null) { _client.Remove(index); }   // сцену выгрузили
+                if (cb.Controller == null) { RestoreSails(cb); _client.Remove(index); }   // сцену выгрузили
                 else return cb;
             }
 
@@ -263,9 +409,73 @@ namespace SailwindCoop.Sync
                 cb.Rb.isKinematic = true;
                 cb.Rb.interpolation = RigidbodyInterpolation.None;
             }
+            var sailComponents = c.GetComponentsInChildren<Sail>(true);
+            if (sailComponents != null && sailComponents.Length > 0)
+            {
+                var list = new List<SlavedSail>(sailComponents.Length);
+                for (int s = 0; s < sailComponents.Length; s++)
+                {
+                    if (sailComponents[s] == null) continue;
+                    var srb = sailComponents[s].GetComponent<Rigidbody>();
+                    if (srb == null) continue;
+                    list.Add(new SlavedSail
+                    {
+                        Rb = srb,
+                        PrevKinematic = srb.isKinematic,
+                        PrevInterp = srb.interpolation
+                    });
+                    srb.isKinematic = true;
+                    srb.interpolation = RigidbodyInterpolation.None;
+                    NpcBoatPatches.AddSlavedSailBody(srb);
+                }
+                if (list.Count > 0) cb.Sails = list.ToArray();
+            }
             cb.Engaged = true;
             _client[index] = cb;
+            EnsureAfterPhysicsCoroutine();
             return cb;
+        }
+
+        private void EnsureAfterPhysicsCoroutine()
+        {
+            if (_afterPhysicsRoutine != null) return;
+            var coop = Runtime.CoopBehaviour.Instance;
+            if (coop != null) _afterPhysicsRoutine = coop.StartCoroutine(AfterPhysicsLoop());
+        }
+
+        private System.Collections.IEnumerator AfterPhysicsLoop()
+        {
+            var wait = new WaitForFixedUpdate();
+            while (SessionGateway.IsBubbleMember(_net) && SessionGateway.IsConnected(_net) && _client.Count > 0)
+            {
+                yield return wait;
+                if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net) || _client.Count == 0) break;
+                bool paused = Runtime.CoopBehaviour.Instance?.HostPause?.Frozen == true || Time.timeScale <= 0.0001f;
+                foreach (var cb in _client.Values)
+                {
+                    if (!cb.Engaged || cb.Rb == null || !cb.Rb.isKinematic) continue;
+                    cb.Rb.velocity = paused ? Vector3.zero : cb.Velocity;
+                }
+            }
+            _afterPhysicsRoutine = null;
+        }
+
+        private static void RestoreSails(ClientBoat cb)
+        {
+            if (cb?.Sails == null) return;
+            for (int i = 0; i < cb.Sails.Length; i++)
+            {
+                var s = cb.Sails[i];
+                if (s.Rb == null) continue;
+                try
+                {
+                    NpcBoatPatches.RemoveSlavedSailBody(s.Rb);
+                    s.Rb.isKinematic = s.PrevKinematic;
+                    s.Rb.interpolation = s.PrevInterp;
+                }
+                catch { }
+            }
+            cb.Sails = null;
         }
 
         /// <summary>
@@ -308,15 +518,26 @@ namespace SailwindCoop.Sync
         /// <summary>Ведём корпуса. Отдельным шагом кадра, потому что снапшоты приходят реже кадров.</summary>
         public void ApplyRemote()
         {
-            if (!SessionGateway.IsBubbleMember(_net) || _client.Count == 0) return;
+            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net))
+            {
+                if (_client.Count > 0) ReleaseSlavedBoats();
+                return;
+            }
+            if (_client.Count == 0) return;
             if (!InWorld() || !CoordSpace.Ready || Time.timeScale <= 0.0001f) return;
 
+            EnsureAfterPhysicsCoroutine();
             double localNow = _net.Clock.LocalTimeMs;
             double serverNow = localNow + _net.Clock.OffsetMs;
+            float invScale = 1f / Mathf.Max(Time.timeScale, 0.0001f);
             foreach (var cb in _client.Values)
             {
                 if (cb.Controller == null || !cb.Net.HasData) continue;
-                cb.Net.ApplyAt(cb.Controller.transform, cb.Playback.AdvanceExact(serverNow, localNow, MinimumPlaybackDelay));
+                double renderTick = cb.Playback.AdvanceExact(serverNow, localNow, MinimumPlaybackDelay);
+                if (!cb.Net.SampleAt(renderTick, out Vector3 pos, out Quaternion rot, out Vector3 vel, usePositionRecovery: true)) continue;
+                cb.Controller.transform.SetPositionAndRotation(pos, rot);
+                cb.Velocity = vel * invScale;
+                if (cb.Rb != null && cb.Rb.isKinematic) cb.Rb.velocity = cb.Velocity;
             }
         }
 
@@ -337,16 +558,26 @@ namespace SailwindCoop.Sync
 
         private void ReleaseSlavedBoats()
         {
+            if (_afterPhysicsRoutine != null)
+            {
+                try { Runtime.CoopBehaviour.Instance?.StopCoroutine(_afterPhysicsRoutine); }
+                catch { }
+                _afterPhysicsRoutine = null;
+            }
             foreach (var cb in _client.Values)
             {
+                RestoreSails(cb);
                 if (!cb.Engaged || cb.Rb == null) continue;
                 try
                 {
                     cb.Rb.isKinematic = cb.PrevKinematic;
                     cb.Rb.interpolation = cb.PrevInterp;
+                    if (!cb.Rb.isKinematic && cb.Velocity.sqrMagnitude > 0f)
+                        cb.Rb.velocity = cb.Velocity;
                 }
                 catch { }
             }
+            NpcBoatPatches.ClearSlavedSailBodies();
             _client.Clear();
             _engagedLogged = -1;
         }
@@ -356,6 +587,8 @@ namespace SailwindCoop.Sync
             ReleaseSlavedBoats();
             _sent.Clear();
             _batch.Clear();
+            _urgentBatch.Clear();
+            _actorPositions.Clear();
             _rotateStart = 0;
             _sendStamp = float.NegativeInfinity;
             NpcBoatLocator.Invalidate();
@@ -388,13 +621,27 @@ namespace SailwindCoop.Sync
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Transform, Rigidbody> BodyCache =
             new System.Runtime.CompilerServices.ConditionalWeakTable<Transform, Rigidbody>();
         private static readonly List<Vector3> _remotePositions = new List<Vector3>(8);
+        private static readonly HashSet<Rigidbody> _slavedSailBodies = new HashSet<Rigidbody>();
+        private static readonly AccessTools.FieldRef<Sail, Rigidbody> SailBodyRef = SafeSailBodyRef();
         private static Runtime.CoopLog.Repeat _patchReport;
+
+        private static AccessTools.FieldRef<Sail, Rigidbody> SafeSailBodyRef()
+        {
+            try { return AccessTools.FieldRefAccess<Sail, Rigidbody>("sailRigidbody"); }
+            catch { return null; }
+        }
+
+        internal static void AddSlavedSailBody(Rigidbody rb) { if (rb != null) _slavedSailBodies.Add(rb); }
+        internal static void RemoveSlavedSailBody(Rigidbody rb) { if (rb != null) _slavedSailBodies.Remove(rb); }
+        internal static void ClearSlavedSailBodies() => _slavedSailBodies.Clear();
 
         public static void Apply(Harmony harmony)
         {
             int ok = 0;
             ok += TryPatch(harmony, "DistanceCheck", nameof(PostDistanceCheck), postfix: true) ? 1 : 0;
             ok += TryPatch(harmony, "UpdateKinematic", nameof(PreUpdateKinematic), postfix: false) ? 1 : 0;
+            ok += TryPatchType(harmony, typeof(NPCBoatController), "FixedUpdate", nameof(PreNpcFixedUpdate), postfix: false) ? 1 : 0;
+            ok += TryPatchType(harmony, typeof(Sail), "FixedUpdate", nameof(PostSailFixedUpdate), postfix: true) ? 1 : 0;
 
             try
             {
@@ -403,8 +650,8 @@ namespace SailwindCoop.Sync
             }
             catch { _cooldownField = null; _cooldownRef = null; }
 
-            Plugin.Logger.LogInfo("[NpcBoatPatches] BoatHorizon patches: " + ok + "/2");
-            Runtime.PatchHealth.Report("NpcBoat", ok, 2);
+            Plugin.Logger.LogInfo("[NpcBoatPatches] NPC & BoatHorizon patches: " + ok + "/4");
+            Runtime.PatchHealth.Report("NpcBoat", ok, 4);
         }
 
         internal static void ApplyTowableBoats(Harmony harmony) =>
@@ -430,10 +677,13 @@ namespace SailwindCoop.Sync
         }
 
         private static bool TryPatch(Harmony harmony, string method, string handler, bool postfix)
+            => TryPatchType(harmony, typeof(BoatHorizon), method, handler, postfix);
+
+        private static bool TryPatchType(Harmony harmony, Type targetType, string method, string handler, bool postfix)
         {
             try
             {
-                var mi = AccessTools.Method(typeof(BoatHorizon), method);
+                var mi = AccessTools.Method(targetType, method);
                 if (mi == null) return false;
                 var hm = new HarmonyMethod(typeof(NpcBoatPatches).GetMethod(
                     handler, BindingFlags.Static | BindingFlags.NonPublic));
@@ -443,7 +693,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
-                Plugin.Logger.LogWarning("[NpcBoatPatches] " + method + ": " + e.Message);
+                Plugin.Logger.LogWarning("[NpcBoatPatches] " + targetType.Name + "." + method + ": " + e.Message);
                 return false;
             }
         }
@@ -522,6 +772,7 @@ namespace SailwindCoop.Sync
                 var boats = coop?.Boats;
                 if ((boats != null && boats.DrivesBody(body)) ||
                     (coop?.Dedicated != null && coop.Dedicated.FarBoats.DrivesBody(parent)) ||
+                    NpcBoatSync.Instance?.IsSlaved(parent) == true ||
                     BetterNpcBoatsCompat.IsSlaved(parent))
                     body.isKinematic = true;
             }
@@ -556,6 +807,37 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.ReportError("[NpcBoatPatches] UpdateKinematic prefix failed", e.Message,
                                           ref _patchReport);
                 return true;
+            }
+        }
+
+        private static bool PreNpcFixedUpdate(NPCBoatController __instance)
+        {
+            try
+            {
+                if (__instance == null) return true;
+                return NpcBoatSync.Instance?.IsSlaved(__instance.transform) != true;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.ReportError("[NpcBoatPatches] NPCBoatController.FixedUpdate prefix failed", e.Message,
+                                          ref _patchReport);
+                return true;
+            }
+        }
+
+        private static void PostSailFixedUpdate(Sail __instance)
+        {
+            try
+            {
+                if (__instance == null || _slavedSailBodies.Count == 0) return;
+                Rigidbody rb = SailBodyRef != null ? SailBodyRef(__instance) : __instance.GetComponent<Rigidbody>();
+                if (rb != null && !rb.isKinematic && _slavedSailBodies.Contains(rb))
+                    rb.isKinematic = true;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.ReportError("[NpcBoatPatches] Sail.FixedUpdate postfix failed", e.Message,
+                                          ref _patchReport);
             }
         }
     }

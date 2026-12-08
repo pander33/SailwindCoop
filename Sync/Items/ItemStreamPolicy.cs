@@ -34,7 +34,7 @@ namespace SailwindCoop.Sync
         // Distance-based AOI tiers for free items (player-held items are never throttled).
         internal const float NearDistSq = 30f * 30f;                // <= 30 m (or on an occupied boat): full 15 Hz
         internal const float FarDistSq = 90f * 90f;                 // > 90 m on unoccupied boat/world: 0 Hz unreliable + defer
-        internal const float MidSendIntervalSec = 0.33f;            // 30..90 m: ~3 Hz unreliable, immediate reliable settle
+        internal const float MidSendIntervalSec = 0.20f;            // 30..90 m: ~5 Hz unreliable, immediate reliable settle
         internal const float FarSettleQuietSec = 1.5f;              // flush 1 reliable settle after 1.5 s continuous rest at >90 m
 
         // Placid ocean-floating item thresholds (Crest wave bobbing runs locally on clients).

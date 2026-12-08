@@ -32,10 +32,14 @@ namespace SailwindCoop.Sync
         public const byte KindOakumCaulk = 25;
         public const byte KindRiggingClimb = 26;
         public const byte KindItemCatch = 28;
+        // Local-only synthesized overlay kinds (driven by CrewMusic / mooring haul probes)
+        public const byte KindPlayInstrument = 250;
+        public const byte KindMooringHaul = 251;
 
         public struct OverlayPose
         {
             public bool Active;
+            public byte Kind;
             public AvatarPoseMath.BoneEuler SpineAdd;
             public AvatarPoseMath.BoneEuler HeadAdd;
 
@@ -72,6 +76,44 @@ namespace SailwindCoop.Sync
         private bool _rodReeling;
         private float _rodReelUntil;
 
+        private bool _playingInstrument;
+        private float _instrumentUntil;
+        private byte _instrumentParam;
+
+        private bool _mooringHauling;
+        private float _mooringHaulUntil;
+
+        public float OneShotStartTime => _oneShotKind != KindNone ? _oneShotStart : -999f;
+
+        public void SetInstrumentPlaying(bool playing, byte param, float nowSec)
+        {
+            float now = Sanitize(nowSec);
+            if (playing && param != 0)
+            {
+                _playingInstrument = true;
+                _instrumentParam = param;
+                _instrumentUntil = now + 1.5f;
+            }
+            else
+            {
+                _playingInstrument = false;
+            }
+        }
+
+        public void SetMooringHaul(bool active, float nowSec)
+        {
+            float now = Sanitize(nowSec);
+            if (active)
+            {
+                _mooringHauling = true;
+                _mooringHaulUntil = now + 0.5f;
+            }
+            else
+            {
+                _mooringHauling = false;
+            }
+        }
+
         public void Clear()
         {
             _oneShotKind = KindNone;
@@ -83,6 +125,11 @@ namespace SailwindCoop.Sync
             _pipeInhaleUntil = 0f;
             _rodReeling = false;
             _rodReelUntil = 0f;
+            _playingInstrument = false;
+            _instrumentUntil = 0f;
+            _instrumentParam = 0;
+            _mooringHauling = false;
+            _mooringHaulUntil = 0f;
         }
 
         public void Notify(byte kind, byte flags, byte param, float nowSec)
@@ -169,7 +216,7 @@ namespace SailwindCoop.Sync
                     return;
 
                 case KindOarRow:
-                    StartOneShot(KindOarRow, now, 0.82f);
+                    StartOneShot(KindOarRow, now, 1.0f);
                     return;
 
                 case KindRodCast:
@@ -189,6 +236,22 @@ namespace SailwindCoop.Sync
                     // param == 0 is awake yawn (param == 1 is sleeping snore)
                     if (param == 0)
                         StartOneShot(KindSleepBreath, now, 1.65f);
+                    return;
+
+                case KindPlayInstrument:
+                    if (param == 0)
+                    {
+                        _playingInstrument = false;
+                        StartOneShot(KindPlayInstrument, now, 0.34f);
+                    }
+                    else
+                    {
+                        SetInstrumentPlaying((flags & 1) != 0, param, now);
+                    }
+                    return;
+
+                case KindMooringHaul:
+                    SetMooringHaul((flags & 1) != 0, now);
                     return;
             }
         }
@@ -216,13 +279,15 @@ namespace SailwindCoop.Sync
             if (_eating && now >= _eatUntil) _eating = false;
             if (_pipeInhaling && now >= _pipeInhaleUntil) _pipeInhaling = false;
             if (_rodReeling && now >= _rodReelUntil) _rodReeling = false;
+            if (_playingInstrument && now >= _instrumentUntil) _playingInstrument = false;
+            if (_mooringHauling && now >= _mooringHaulUntil) _mooringHauling = false;
 
             bool hasOneShot = _oneShotKind != KindNone && _oneShotDuration > 0.01f &&
                               now >= _oneShotStart && (now - _oneShotStart) < _oneShotDuration;
             if (!hasOneShot && _oneShotKind != KindNone && now >= _oneShotStart + _oneShotDuration)
                 _oneShotKind = KindNone;
 
-            if (!hasOneShot && !_eating && !_pipeInhaling && !_rodReeling)
+            if (!hasOneShot && !_eating && !_pipeInhaling && !_rodReeling && !_playingInstrument && !_mooringHauling)
                 return false;
 
             // Priority: active one-shot first, then sustained loops (pipe inhale, eat, rod reel)
@@ -231,7 +296,11 @@ namespace SailwindCoop.Sync
                 float elapsed = now - _oneShotStart;
                 float u = AvatarPoseMath.Clamp01(elapsed / _oneShotDuration);
                 EvaluateOneShot(_oneShotKind, u, elapsed, lookPitchDeg, lookYawDeg, emoteActive, ref pose);
-                if (pose.Active) return true;
+                if (pose.Active)
+                {
+                    pose.Kind = _oneShotKind;
+                    return true;
+                }
             }
 
             if (_pipeInhaling && !emoteActive)
@@ -239,6 +308,7 @@ namespace SailwindCoop.Sync
                 ComputeMouthRelativeTarget(rightHand: true, mouthSideOffset: 0.07f, upOffset: 0.25f, fwdDist: 0.31f,
                     lookPitchDeg, lookYawDeg, out AvatarPoseMath.Vec3 target);
                 pose.Active = true;
+                pose.Kind = KindPipeInhale;
                 pose.RightHand = true;
                 pose.RightRelTarget = target;
                 pose.OverridesHeldItem = true;
@@ -254,6 +324,7 @@ namespace SailwindCoop.Sync
                 ComputeMouthRelativeTarget(rightHand: true, mouthSideOffset: 0.03f, upOffset: 0.23f + 0.025f * chew, fwdDist: 0.31f,
                     lookPitchDeg, lookYawDeg, out AvatarPoseMath.Vec3 target);
                 pose.Active = true;
+                pose.Kind = KindEatLoop;
                 pose.RightHand = true;
                 pose.RightRelTarget = target;
                 pose.OverridesHeldItem = true;
@@ -267,6 +338,7 @@ namespace SailwindCoop.Sync
             {
                 float ang = now * 11.5f;
                 pose.Active = true;
+                pose.Kind = KindRodReel;
                 pose.LeftHand = true;
                 pose.LeftRelTarget = new AvatarPoseMath.Vec3(
                     -0.18f,
@@ -274,6 +346,61 @@ namespace SailwindCoop.Sync
                     0.48f + 0.085f * (float)Math.Cos(ang));
                 pose.HasLeftWrist = true;
                 pose.LeftWrist = new AvatarPoseMath.BoneEuler(0f, 22f, -14f);
+                return true;
+            }
+
+            if (_playingInstrument && !emoteActive)
+            {
+                bool isHorn = _instrumentParam == 2;
+                float sway = (float)Math.Sin(now * (isHorn ? 2.6f : 4.2f));
+                ComputeMouthRelativeTarget(rightHand: true,
+                    mouthSideOffset: isHorn ? 0.02f : 0.03f,
+                    upOffset: isHorn ? 0.27f : 0.23f + 0.015f * sway,
+                    fwdDist: isHorn ? 0.33f : 0.35f,
+                    lookPitchDeg, lookYawDeg, out AvatarPoseMath.Vec3 mouthTarget);
+                pose.Active = true;
+                pose.Kind = KindPlayInstrument;
+                pose.RightHand = true;
+                pose.RightRelTarget = mouthTarget;
+                pose.OverridesHeldItem = true;
+                pose.HasRightWrist = true;
+                pose.RightWrist = isHorn
+                    ? new AvatarPoseMath.BoneEuler(-20f, -26f, -18f)
+                    : new AvatarPoseMath.BoneEuler(-14f, -22f, -12f);
+                if (isHorn)
+                {
+                    pose.HeadAdd = new AvatarPoseMath.BoneEuler(-9f, 0f, 0f);
+                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(-3.5f, sway * 1.8f, 0f);
+                }
+                else
+                {
+                    pose.LeftHand = true;
+                    pose.LeftRelTarget = new AvatarPoseMath.Vec3(-0.07f, 0.17f + 0.015f * sway, 0.33f);
+                    pose.HasLeftWrist = true;
+                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(-12f, 24f, 12f);
+                    pose.HeadAdd = new AvatarPoseMath.BoneEuler(2f * sway, 0f, 0f);
+                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(3f, sway * 2.5f, 0f);
+                }
+                return true;
+            }
+
+            if (_mooringHauling && !emoteActive)
+            {
+                float haul = (float)Math.Sin(now * 5.2f);
+                float tug = 0.5f + 0.5f * haul;
+                pose.Active = true;
+                pose.Kind = KindMooringHaul;
+                pose.OverridesHeldItem = false;
+                pose.RightHand = true;
+                pose.RightRelTarget = new AvatarPoseMath.Vec3(0.06f, -0.10f + 0.04f * tug, 0.42f - 0.10f * tug);
+                pose.HasRightWrist = true;
+                pose.RightWrist = new AvatarPoseMath.BoneEuler(12f, -15f, -10f);
+                pose.LeftHand = true;
+                pose.LeftRelTarget = new AvatarPoseMath.Vec3(-0.08f, -0.08f + 0.04f * (1f - tug), 0.46f - 0.10f * (1f - tug));
+                pose.HasLeftWrist = true;
+                pose.LeftWrist = new AvatarPoseMath.BoneEuler(12f, 15f, 10f);
+                pose.SpineAdd = new AvatarPoseMath.BoneEuler(8f - 6f * tug, 2.5f * haul, 0f);
+                pose.HeadAdd = new AvatarPoseMath.BoneEuler(4f * (1f - tug), 0f, 0f);
                 return true;
             }
 
@@ -444,6 +571,7 @@ namespace SailwindCoop.Sync
                     p.Active = true;
                     p.RightHand = true;
                     p.RightRelTarget = new AvatarPoseMath.Vec3(0.08f, 0.38f - 0.22f * cast, 0.38f + 0.42f * Math.Max(0f, cast));
+                    p.OverridesHeldItem = true;
                     p.SpineAdd = new AvatarPoseMath.BoneEuler(10f * cast * pulse, 0f, 0f);
                     return;
                 }
@@ -499,6 +627,23 @@ namespace SailwindCoop.Sync
                         p.HasRightWrist = true;
                         p.RightWrist = new AvatarPoseMath.BoneEuler(-20f * bell, -45f * bell, -15f * bell);
                     }
+                    return;
+                }
+
+                case KindPlayInstrument:
+                {
+                    if (emoteActive) return;
+                    float beat = (float)Math.Sin(u * Math.PI);
+                    p.Active = true;
+                    p.RightHand = true;
+                    p.RightRelTarget = new AvatarPoseMath.Vec3(0.03f, -0.02f - 0.14f * beat, 0.36f + 0.05f * beat);
+                    p.HasRightWrist = true;
+                    p.RightWrist = new AvatarPoseMath.BoneEuler(14f * beat, -18f, -12f * beat);
+                    p.LeftHand = true;
+                    p.LeftRelTarget = new AvatarPoseMath.Vec3(-0.08f, -0.04f, 0.34f);
+                    p.HasLeftWrist = true;
+                    p.LeftWrist = new AvatarPoseMath.BoneEuler(-6f, 20f, 10f);
+                    p.SpineAdd = new AvatarPoseMath.BoneEuler(4f * beat, 0f, 0f);
                     return;
                 }
             }

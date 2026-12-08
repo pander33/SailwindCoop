@@ -422,6 +422,14 @@ namespace SailwindCoop.Runtime
                 case MsgType.PlayerSound:
                     PlayerSounds.OnMessage((PlayerSoundMsg)msg, fromPeer);
                     break;
+                case MsgType.GameplayNotice:
+                {
+                    var notice = (GameplayNoticeMsg)msg;
+                    _notifications?.Add(notice, Net);
+                    Sleep?.OnNotice(notice);
+                    OriginCatchUp.OnNotice(notice, Net);
+                    break;
+                }
                 case MsgType.SaveSnapshotBegin:
                     SaveTransfer.OnBegin((SaveSnapshotBeginMsg)msg);
                     break;

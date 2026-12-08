@@ -4,6 +4,20 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class PlayerSync
     {
+        internal static Quaternion TryReadAvatarHipsRotation(Transform body, ref object cachedLoco)
+        {
+            if (body == null) return Quaternion.identity;
+            NpcLocomotionDriver loco = cachedLoco as NpcLocomotionDriver;
+            if (loco == null || loco.transform != body)
+            {
+                loco = body.GetComponent<NpcLocomotionDriver>();
+                cachedLoco = loco;
+            }
+            if (loco == null || !loco.Ready) return Quaternion.identity;
+            AvatarPoseMath.BoneEuler h = loco.CurrentPose.Hips;
+            return Quaternion.Euler(h.Pitch, h.Yaw, h.Roll);
+        }
+
         /// <summary>
         /// Calibrated 360-degree procedural locomotion, posture, swimming, airborne/landing, sea-legs,
         /// and action-overlay driver for game-native Synty NPC avatars.
@@ -276,8 +290,10 @@ namespace SailwindCoop.Sync
                 }
 
                 Transform root = transform.parent;
+                if (_headHeight < 0f && IsStandingUpright && !Lying && _lie <= 0.001f)
+                    _headHeight = MeasureHeadHeight();
                 if (_lie <= 0f || root == null) return;
-                if (_headHeight < 0f) _headHeight = MeasureHeadHeight();
+                float headHeight = _headHeight > 0f ? _headHeight : 1.5f * transform.lossyScale.y;
 
                 Vector3 up;
                 Vector3 head;
@@ -338,7 +354,7 @@ namespace SailwindCoop.Sync
                 }
 
                 Quaternion rot = Quaternion.LookRotation(up, -feet);
-                Vector3 pos = head - up * LieDrop + feet * _headHeight;
+                Vector3 pos = head - up * LieDrop + feet * headHeight;
                 float t = Mathf.SmoothStep(0f, 1f, _lie);
                 transform.position = Vector3.Lerp(transform.position, pos, t);
                 transform.rotation = Quaternion.Slerp(transform.rotation, rot, t);
@@ -382,7 +398,11 @@ namespace SailwindCoop.Sync
             public bool Lying;
             public bool EmoteActive;
             public bool ShowOfferCoin;
+            public RemoteRotaryAnchor RotaryAnchor;
             internal RemoteAvatar OwnerAvatar;
+            private byte _lastOverrideOverlayKind;
+            private uint _lastCrewStrikeSeq;
+            private float _lastBroomSweepStart = -999f;
 
             private void LateUpdate()
             {
@@ -391,28 +411,78 @@ namespace SailwindCoop.Sync
 
                 if (Loco != null)
                 {
+                    if (Loco.ActionOverlays != null)
+                    {
+                        float nowSec = Time.unscaledTime;
+                        byte instParam = 0;
+                        uint strikeSeq = 0;
+                        bool instActive = !inLiePose && !EmoteActive &&
+                                          CrewMusic.TryGetActorInstrument(NetId, out instParam, out strikeSeq);
+                        if (instActive)
+                        {
+                            if (instParam == 0)
+                            {
+                                if (strikeSeq != _lastCrewStrikeSeq)
+                                {
+                                    _lastCrewStrikeSeq = strikeSeq;
+                                    Loco.ActionOverlays.Notify(AvatarActionOverlays.KindPlayInstrument, 1, 0, nowSec);
+                                }
+                            }
+                            else
+                            {
+                                Loco.ActionOverlays.SetInstrumentPlaying(true, instParam, nowSec);
+                            }
+                        }
+                        else
+                        {
+                            Loco.ActionOverlays.SetInstrumentPlaying(false, 0, nowSec);
+                        }
+
+                        bool mooringActive = !inLiePose && !EmoteActive && !instActive &&
+                            (NetId == 0u
+                                ? LocalHandProbe.ActiveMooringHaul
+                                : (Ik != null && ObserverMooringHands.IsRemoteHauling(NetId, Ik)));
+                        Loco.ActionOverlays.SetMooringHaul(mooringActive, nowSec);
+                    }
+
                     Loco.LyingBlend = Offset != null ? Offset.LieBlend : (Lying ? 1f : 0f);
                     Loco.EmoteActive = EmoteActive;
                     Loco.EvaluateFrame();
                     Loco.ApplyBones();
+
+                    if (NetId != 0u && Loco.ActionOverlays != null && Loco.ActiveOverlay.Active &&
+                        Loco.ActiveOverlay.Kind == AvatarActionOverlays.KindBroomSweep)
+                    {
+                        float sweepStart = Loco.ActionOverlays.OneShotStartTime;
+                        if (!Mathf.Approximately(sweepStart, _lastBroomSweepStart))
+                        {
+                            _lastBroomSweepStart = sweepStart;
+                            ItemSync.Instance?.PulseBroomFromSweep(NetId);
+                        }
+                    }
+                    else
+                    {
+                        _lastBroomSweepStart = -999f;
+                    }
                 }
                 if (Offset != null) Offset.ApplyTransform();
 
+                Transform root = transform.parent != null ? transform.parent : transform;
                 bool eyeOverride = false;
                 if (BodyEffects != null)
-                {
-                    Transform root = transform.parent != null ? transform.parent : transform;
                     eyeOverride = BodyEffects.LateTickHeldItems(NetId, root, HeadTransform, HeadWorldRot, Ik, inLiePose, EmoteActive);
-                }
 
+                byte overlayKind = 0;
                 if (Ik != null && Loco != null && !inLiePose && !EmoteActive && !eyeOverride)
                 {
                     AvatarActionOverlays.OverlayPose ov = Loco.ActiveOverlay;
                     if (ov.Active)
                     {
+                        overlayKind = ov.Kind;
                         bool bothHandsBusy = Ik.RightActive && Ik.LeftActive;
                         bool allowHeldMove = ov.OverridesHeldItem && !Ik.LeftActive &&
-                                             AvatarBodyEffects.CanShiftRemoteHeldItem(NetId);
+                                             AvatarBodyEffects.CanShiftRemoteHeldItem(NetId, ov.Kind);
+                        if (allowHeldMove) _lastOverrideOverlayKind = ov.Kind;
                         if (ov.RightHand && (!bothHandsBusy || !Ik.RightActive))
                             Ik.SetOverlayTarget(true, new Vector3(ov.RightRelTarget.X, ov.RightRelTarget.Y, ov.RightRelTarget.Z),
                                 ov.HasRightWrist, ov.RightWrist, overridesActive: allowHeldMove);
@@ -424,12 +494,28 @@ namespace SailwindCoop.Sync
 
                 if (Ik != null)
                 {
+                    if (!inLiePose && !EmoteActive && !eyeOverride && RotaryAnchor.IsValid &&
+                        ObserverRotaryHands.TryReanchorLate(in RotaryAnchor, out Vector3 rotRightLocal, out Vector3 rotLeftLocal))
+                    {
+                        if (RotaryAnchor.AnchorRight) Ik.UpdateLockstepTarget(true, rotRightLocal);
+                        if (RotaryAnchor.AnchorLeft) Ik.UpdateLockstepTarget(false, rotLeftLocal);
+                    }
                     Ik.Solve();
                     if (BodyEffects != null && !eyeOverride && Ik.TryGetRightOverlayWorldShift(out Vector3 itemShift))
-                        BodyEffects.ApplyOverlayHeldItemShift(NetId, itemShift);
+                    {
+                        byte shiftKind = overlayKind != 0 ? overlayKind : _lastOverrideOverlayKind;
+                        BodyEffects.ApplyOverlayHeldItemShift(NetId, itemShift, shiftKind);
+                    }
+                    else
+                    {
+                        _lastOverrideOverlayKind = 0;
+                    }
                     if (OwnerAvatar != null)
                         ShowCoin(OwnerAvatar, Ik, ShowOfferCoin);
                 }
+
+                if (BodyEffects != null)
+                    BodyEffects.TickPipeEmber(NetId, root, HeadTransform, Ik != null ? Ik.RightHand : null);
             }
         }
     }

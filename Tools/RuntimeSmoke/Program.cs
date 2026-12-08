@@ -2229,6 +2229,62 @@ internal static partial class Program
             });
             Test("Compiled SailwindCoop.dll wires cursor, body pose, 5-slot mission journal, and LocalInstanceSlot fixes",
                 VerifyDedicatedBugfixWiring);
+            Test("WinchCrank.JumpLengthForGear scales safely with gearRatio without blocking quick release", () => {
+                Assert(Math.Abs(WinchCrank.JumpLengthForGear(1f) - 0.75f) < 1e-4f,
+                    "gear=1f jump threshold mismatch: " + WinchCrank.JumpLengthForGear(1f));
+                Assert(Math.Abs(WinchCrank.JumpLengthForGear(1.5f) - 0.75f) < 1e-4f,
+                    "gear=1.5f jump threshold mismatch: " + WinchCrank.JumpLengthForGear(1.5f));
+                Assert(Math.Abs(WinchCrank.JumpLengthForGear(5f) - 0.30f) < 1e-4f,
+                    "gear=5f jump threshold mismatch: " + WinchCrank.JumpLengthForGear(5f));
+                Assert(Math.Abs(WinchCrank.JumpLengthForGear(float.NaN) - WinchCrank.JumpLength) < 1e-4f,
+                    "NaN gearRatio did not fall back safely");
+
+                var lowGear = new CrankState();
+                lowGear.Bind(0.8f, 0f);
+                Assert(lowGear.Advance(0.8f, false, 0f, 0.016f, 1f, out _) == CrankStep.Idle, "first sample moved lowGear");
+                Assert(lowGear.Advance(0.50f, false, 0f, 0.016f, 1f, out float lowPose) == CrankStep.Moved && lowPose > 0f,
+                    "quick release 0.30 step on gear=1 winch was wrongly dropped");
+                Assert(lowGear.Advance(-0.35f, false, lowPose, 0.016f, 1f, out _) == CrankStep.Idle,
+                    "0.85 teleport step was not blocked");
+
+                var highGear = new CrankState();
+                highGear.Bind(0.8f, 0f);
+                Assert(highGear.Advance(0.8f, false, 0f, 0.016f, 5f, out _) == CrankStep.Idle, "first sample moved highGear");
+                Assert(highGear.Advance(0.60f, false, 0f, 0.016f, 5f, out float highPose) == CrankStep.Moved && highPose > 0f,
+                    "0.20 step on gear=5 winch was dropped");
+                Assert(highGear.Advance(0.20f, false, highPose, 0.016f, 5f, out _) == CrankStep.Idle,
+                    "0.40 teleport step on gear=5 winch was not blocked");
+            });
+            Test("ChangeStream.MarkSentActive preserves resting snapshot delivery after out-of-band reply", () => {
+                var cs = new ChangeStream();
+                Assert(cs.Next(true) == StreamSend.Reliable, "initial send must be reliable");
+                Assert(cs.Next(true) == StreamSend.Unreliable, "active periodic must be unreliable");
+                cs.MarkSentActive();
+                Assert(cs.Next(false) == StreamSend.Reliable, "quiet tick after MarkSentActive must flush final reliable rest");
+                Assert(cs.Next(false) == StreamSend.None, "steady state must emit None");
+            });
+            Test("PlayerPlaybackClock does not inflate delay after stationary tail into idle keepalive", () => {
+                var ppc = new PlayerPlaybackClock(75.0);
+                ppc.Observe(1000L, 1020.0, 100.0, isStationaryTail: true, throttledIntervalMs: 0.0);
+                ppc.Observe(1050L, 1070.0, 150.0, isStationaryTail: true, throttledIntervalMs: 0.0);
+                // Motion resumes 280 ms later during the post-ActiveTail idle keepalive pause.
+                ppc.Observe(1330L, 1350.0, 430.0, isStationaryTail: false, throttledIntervalMs: 0.0);
+                double rt = ppc.AdvanceExact(1350.0, 430.0, 100f);
+                double delayMs = 1350.0 - rt;
+                Assert(delayMs < 130.0, "post-tail resume spiked playback delay to " + delayMs + " ms");
+            });
+            Test("AvatarActionOverlays KindRodCast overrides held item and KindOarRow matches 1.0s cadence", () => {
+                var ov = new AvatarActionOverlays();
+                ov.Notify(AvatarActionOverlays.KindRodCast, 0, 0, 10.0f);
+                Assert(ov.Evaluate(10.35f, 0f, 0f, lying: false, emoteActive: false, out var castPose), "KindRodCast did not evaluate active");
+                Assert(castPose.OverridesHeldItem && castPose.RightHand, "KindRodCast must override held item for right hand cast swing");
+                ov.Clear();
+                ov.Notify(AvatarActionOverlays.KindOarRow, 0, 0, 20.0f);
+                Assert(ov.Evaluate(20.85f, 0f, 0f, lying: false, emoteActive: false, out var oarPose) && oarPose.Active,
+                    "KindOarRow expired before 1.0s stroke duration");
+            });
+            Test("Compiled SailwindCoop.dll wires smoothness, SessionGateway unreliable, rest-anchor, and Dedicated echo fixes",
+                VerifySmoothnessAndVisualSyncWiring);
             FastReconnectTests.Run(Test);
             ModApiSmokeTests.Run(Test, dir, FindRepoRoot, ResolveGameRootDir);
         }
@@ -3863,6 +3919,167 @@ internal static partial class Program
                 Assert(!m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "TryGetSimulatedPose"),
                     "BubbleClientController." + cap + " must not call TryGetSimulatedPose");
             }
+            Assert(bubble.Methods.Any(x => x.Name == "SendNoticeToOtherMembers"),
+                "BubbleClientController must expose SendNoticeToOtherMembers");
+        }
+    }
+
+    private static void VerifySmoothnessAndVisualSyncWiring()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var controls = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ControlsSync");
+            var driveCranks = controls.Methods.Single(m => m.Name == "DriveCranks");
+            Assert(driveCranks.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName == "SailwindCoop.Sync.SessionGateway" && mr.Name == "IsGameplayConnected"),
+                "ControlsSync.DriveCranks must gate on SessionGateway.IsGameplayConnected");
+            Assert(!driveCranks.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName == "SailwindCoop.Net.CoopNet" && mr.Name == "get_State"),
+                "ControlsSync.DriveCranks must not check CoopNet.State directly");
+
+            var controlsTick = controls.Methods.Single(m => m.Name == "Tick");
+            Assert(controlsTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsHandoverAwaitingSnapshot"),
+                "ControlsSync.Tick must guard dynamic un-kinematic during BoatSync.IsHandoverAwaitingSnapshot");
+
+            foreach (var t in plugin.MainModule.Types.Where(x => x.Namespace == "SailwindCoop.Sync" &&
+                         x.FullName != "SailwindCoop.Sync.SessionGateway"))
+            {
+                foreach (var m in AllMethods(t))
+                {
+                    if (!m.HasBody) continue;
+                    Assert(!m.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                            mr.DeclaringType.FullName == "SailwindCoop.Net.CoopNet" && mr.Name == "get_ReceivingUnreliable"),
+                        $"Sync method {t.Name}.{m.Name} must use SessionGateway.CanSendUnreliable/IsReceivingUnreliable instead of CoopNet.ReceivingUnreliable");
+                }
+            }
+
+            foreach (string typeName in new[] { "SailwindCoop.Sync.ItemSync", "SailwindCoop.Sync.ControlsSync", "SailwindCoop.Sync.AnchorSync" })
+            {
+                var td = plugin.MainModule.Types.Single(t => t.FullName == typeName);
+                Assert(AllMethods(td).Any(m => m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                        mr.DeclaringType.FullName == "SailwindCoop.Sync.SessionGateway" && mr.Name == "CanSendUnreliable")),
+                    typeName + " must route unreliable sends via SessionGateway.CanSendUnreliable");
+            }
+
+            var shipyardSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShipyardSync");
+            var shipyardDefer = shipyardSync.Methods.Single(m => m.Name == "Defer");
+            Assert(shipyardDefer.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName == "SailwindCoop.Sync.SessionGateway" && mr.Name == "IsReceivingUnreliable"),
+                "ShipyardSync.Defer must check SessionGateway.IsReceivingUnreliable for inbound unreliable coalescing");
+
+            var spb = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SupportPoseBuffer");
+            var spbPush = spb.Methods.Single(m => m.Name == "Push");
+            int netPushCount = spbPush.Body.Instructions.Count(i => i.Operand is MethodReference mr &&
+                mr.DeclaringType.Name == "NetTransform" && mr.Name == "Push");
+            Assert(netPushCount >= 3,
+                "SupportPoseBuffer.Push must emit rest-anchor NetTransform.Push (count=" + netPushCount + ")");
+
+            var pps = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.PlayerPoseSample");
+            var keepalive = pps.Methods.Single(m => m.Name == "IsStationaryKeepalive");
+            var stationaryPose = pps.Methods.Single(m => m.Name == "IsStationaryPose");
+            Assert(keepalive.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsStationaryPose") &&
+                stationaryPose.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "DeltaSq") &&
+                stationaryPose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "HandR") &&
+                stationaryPose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "HandL") &&
+                stationaryPose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "LieHead") &&
+                stationaryPose.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "LieDir"),
+                "PlayerPoseSample.IsStationaryKeepalive must inspect HandR/HandL/LieHead/LieDir via IsStationaryPose/DeltaSq");
+
+            var bilge = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BilgePumpSync");
+            var bilgeRx = bilge.Methods.Single(m => m.Name == "Receive");
+            Assert(bilgeRx.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "LocalNetId"),
+                "BilgePumpSync.Receive must guard against Dedicated self-echo via SessionGateway.LocalNetId");
+
+            var inter = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.InteractionSync");
+            var interRx = inter.Methods.Single(m => m.Name == "OnControlEvent");
+            Assert(interRx.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "LocalNetId"),
+                "InteractionSync.OnControlEvent must guard against Dedicated self-echo via SessionGateway.LocalNetId");
+
+            var coop = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
+            var dispatch = coop.Methods.Single(m => m.Name == "OnGameMessage");
+            Assert(dispatch.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName == "SailwindCoop.Sync.OriginCatchUp" && mr.Name == "OnNotice"),
+                "CoopBehaviour.OnGameMessage must dispatch GameplayNoticeMsg to OriginCatchUp.OnNotice in Dedicated mode");
+
+            var bodyEffects = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.AvatarBodyEffects");
+            var restoreEye = bodyEffects.Methods.Single(m => m.Name == "RestoreEyePoseInternal");
+            var applyShift = bodyEffects.Methods.Single(m => m.Name == "ApplyOverlayHeldItemShift");
+            Assert(restoreEye.Body.Instructions.Any(i =>
+                    (i.Operand is FieldReference fr && fr.Name.IndexOf("NetId", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (i.Operand is MethodReference mr && mr.Name == "get_LocalHeldItem")),
+                "AvatarBodyEffects.RestoreEyePoseInternal must handle NetId/_eyeNetId for local vs remote held items");
+            Assert(applyShift.Body.Instructions.Any(i =>
+                    (i.Operand is FieldReference fr && fr.Name.IndexOf("NetId", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                    (i.Operand is MethodReference mr && mr.Name == "SaveEyePose" &&
+                     mr.Parameters.Any(p => p.ParameterType.FullName == "System.UInt32"))),
+                "AvatarBodyEffects.ApplyOverlayHeldItemShift must pass or track netId for eye-pose restore");
+
+            var crewMusic = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.CrewMusic");
+            var crewReceive = crewMusic.Methods.Single(m => m.Name == "Receive");
+            var crewInstrs = crewReceive.Body.Instructions.ToList();
+            int isFromServerIdx = crewInstrs.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "IsFromServerOrHost");
+            int localNetIdIdx = crewInstrs.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "LocalNetId");
+            int onRemoteNoteIdx = crewInstrs.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "OnRemoteNote");
+            var actorReadIndices = new List<int>();
+            for (int i = 0; i < crewInstrs.Count; i++)
+            {
+                if (crewInstrs[i].OpCode == Mono.Cecil.Cil.OpCodes.Ldfld &&
+                    crewInstrs[i].Operand is FieldReference fr && fr.DeclaringType.Name == "CrewNoteMsg" && fr.Name == "Actor")
+                    actorReadIndices.Add(i);
+            }
+            bool hasActorZeroGuardAfterRead = actorReadIndices.Count >= 2 && localNetIdIdx > actorReadIndices[actorReadIndices.Count - 1] &&
+                crewInstrs.Skip(actorReadIndices[actorReadIndices.Count - 1] + 1).Take(localNetIdIdx - actorReadIndices[actorReadIndices.Count - 1] - 1).Any(i =>
+                    i.OpCode == Mono.Cecil.Cil.OpCodes.Brfalse || i.OpCode == Mono.Cecil.Cil.OpCodes.Brfalse_S ||
+                    i.OpCode == Mono.Cecil.Cil.OpCodes.Brtrue || i.OpCode == Mono.Cecil.Cil.OpCodes.Brtrue_S);
+            Assert(isFromServerIdx >= 0 && localNetIdIdx > isFromServerIdx && onRemoteNoteIdx > localNetIdIdx &&
+                   (actorReadIndices.Count >= 3 || hasActorZeroGuardAfterRead),
+                "CrewMusic.Receive must guard packet.Actor == 0 before OnRemoteNote on Dedicated/Client paths");
+
+            var vcrew = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.VirtualCrewCompat");
+            var vcrewAuth = vcrew.Methods.Single(m => m.Name == "OnAuthorityChanged");
+            Assert(AllMethods(vcrew).Any(m => m.HasBody && m.Name.IndexOf("OnAuthorityChanged", StringComparison.Ordinal) >= 0 &&
+                       m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SaveFromGame")) &&
+                   vcrewAuth.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "Reset"),
+                "VirtualCrewCompat.OnAuthorityChanged must flush guest profile via SaveFromGame and call Reset");
+            Assert(AllMethods(coop).Any(m => m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName == "SailwindCoop.Sync.VirtualCrewCompat" && mr.Name == "OnAuthorityChanged")),
+                "CoopBehaviour must invoke VirtualCrewCompat.OnAuthorityChanged on authority transitions");
+
+            var paintings = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.CustomPaintingsCompat");
+            var afterPick = paintings.Methods.Single(m => m.Name == "AfterHostRandomPick");
+            var paintingsTick = paintings.Methods.Single(m => m.Name == "Tick");
+            var reqImg = paintings.Methods.Single(m => m.Name == "RequestImageFromPeer");
+            var reqInstrs = reqImg.Body.Instructions.ToList();
+            int gwConnectedIdx = reqInstrs.FindIndex(i => i.Operand is MethodReference mr &&
+                mr.DeclaringType.FullName == "SailwindCoop.Sync.SessionGateway" && mr.Name == "IsGameplayConnected");
+            int sendModIdx = reqInstrs.FindIndex(i => i.Operand is MethodReference mr && mr.Name == "SendMod");
+            Assert(afterPick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsEffectiveHost") &&
+                   paintingsTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SeedEmbeddedHostPaintings") &&
+                   gwConnectedIdx >= 0 && sendModIdx > gwConnectedIdx,
+                "CustomPaintingsCompat must support Embedded Bubble-Host via IsEffectiveHost/SeedEmbeddedHostPaintings and gate RequestImageFromPeer on IsGameplayConnected");
+
+            var nand = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.NandCommandCompat");
+            Assert(nand.Methods.Single(m => m.Name == "BeforeSharedCommand").Body.Instructions.Any(i =>
+                    i.Operand is MethodReference mr && mr.DeclaringType.FullName == "SailwindCoop.Sync.SessionGateway" && mr.Name == "IsHostOrBubbleLeader"),
+                "NandCommandCompat.BeforeSharedCommand must permit Embedded Bubble-Host and Dedicated BubbleLeader");
+
+            var furst = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.FurstMateCompat");
+            Assert(furst.Methods.Single(m => m.Name == "get_GuestWorld").Body.Instructions.Any(i =>
+                    i.Operand is MethodReference mr && mr.Name == "get_Guest"),
+                "FurstMateCompat.GuestWorld must return true when demoted Embedded Bubble-Host evaluates Guest");
+
+            var randEnc = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.RandomEncountersCompat");
+            var randAuth = randEnc.Methods.Single(m => m.Name == "OnAuthorityChanged");
+            var randRestore = randEnc.Methods.SingleOrDefault(m => m.Name == "RestoreClientOverrides");
+            bool restoresWeather = (randRestore != null && randAuth.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RestoreClientOverrides") &&
+                    randRestore.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ApplyClientFog") &&
+                    randRestore.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ApplyClientBonanza") &&
+                    randRestore.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ApplyClientStorm")) ||
+                (randAuth.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ApplyClientFog") &&
+                 randAuth.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ApplyClientBonanza") &&
+                 randAuth.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ApplyClientStorm"));
+            Assert(restoresWeather,
+                "RandomEncountersCompat.OnAuthorityChanged must restore active client fog, bonanza, and storm overrides");
         }
     }
 

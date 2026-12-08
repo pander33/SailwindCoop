@@ -21,6 +21,7 @@ namespace SailwindCoop.Sync
         private static byte[] _lastState;
         private static bool _lastWasEmpty;
         private static float _nextCapture;
+        private static ClotheslineStateMsg _remoteTargetState;
         private static CoopLog.Repeat _faults;
 
         internal static bool Ready { get; private set; }
@@ -82,7 +83,16 @@ namespace SailwindCoop.Sync
             _lastState = null;
             _lastWasEmpty = false;
             _nextCapture = 0f;
+            _remoteTargetState = null;
             _faults = default;
+        }
+
+        internal static void OnAuthorityChanged()
+        {
+            _lastState = null;
+            _lastWasEmpty = false;
+            _nextCapture = 0f;
+            _remoteTargetState = null;
         }
 
         // Guest streaming can unload the hooks temporarily. The host decides whether a record was deleted.
@@ -173,7 +183,10 @@ namespace SailwindCoop.Sync
 
         internal static void Tick()
         {
-            if (!Active || !Host || Time.unscaledTime < _nextCapture) return;
+            if (!Active) return;
+            if (Guest && _remoteTargetState != null)
+                SlewRemoteAlong(Time.unscaledDeltaTime);
+            if (!Host || Time.unscaledTime < _nextCapture) return;
             _nextCapture = Time.unscaledTime + 0.25f;
             try
             {
@@ -244,8 +257,17 @@ namespace SailwindCoop.Sync
         {
             bool serverPush = SessionGateway.IsDedicatedCatchingUp || SessionGateway.IsServerPushInDedicated(Net);
             if (!Ready || (!Guest && !serverPush) || !SessionGateway.HasRemoteModFeature(Net, ModFeatures.Clothesline)) return;
+            if (state == null) return;
             try
             {
+                var current = _all.GetValue(null) as IList;
+                if (TopologyMatches(current, state.Lines))
+                {
+                    _remoteTargetState = state;
+                    return;
+                }
+
+                _remoteTargetState = null;
                 var native = (IList)Activator.CreateInstance(_lineListType);
                 foreach (var data in state.Lines)
                 {
@@ -267,6 +289,72 @@ namespace SailwindCoop.Sync
                     _replaceAll.Invoke(null, new object[] { native });
             }
             catch (Exception error) { Warn(error); }
+        }
+
+        private static bool TopologyMatches(IList current, ClotheslineStateMsg.Line[] lines)
+        {
+            if (current == null || lines == null || current.Count != lines.Length) return false;
+            for (int i = 0; i < lines.Length; i++)
+            {
+                object lineObj = current[i];
+                var dto = lines[i];
+                if (lineObj == null || dto == null) return false;
+                if ((int)_hookA.GetValue(lineObj) != dto.HookA || (int)_hookB.GetValue(lineObj) != dto.HookB)
+                    return false;
+                if (!(_items.GetValue(lineObj) is IList curItems) || dto.Items == null || curItems.Count != dto.Items.Length)
+                    return false;
+                for (int j = 0; j < dto.Items.Length; j++)
+                {
+                    object curItem = curItems[j];
+                    if (curItem == null) return false;
+                    if ((int)_item.GetValue(curItem) != dto.Items[j].Item || (int)_side.GetValue(curItem) != dto.Items[j].Side)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        private static void SlewRemoteAlong(float dt)
+        {
+            if (dt <= 0f || _remoteTargetState == null) return;
+            try
+            {
+                var current = _all.GetValue(null) as IList;
+                if (!TopologyMatches(current, _remoteTargetState.Lines))
+                {
+                    _remoteTargetState = null;
+                    return;
+                }
+                float t = Mathf.Clamp01(dt * 12f);
+                bool anyRemaining = false;
+                for (int i = 0; i < _remoteTargetState.Lines.Length; i++)
+                {
+                    var curItems = (IList)_items.GetValue(current[i]);
+                    var dtoItems = _remoteTargetState.Lines[i].Items;
+                    for (int j = 0; j < dtoItems.Length; j++)
+                    {
+                        object item = curItems[j];
+                        float cur = (float)_along.GetValue(item);
+                        float target = dtoItems[j].Along;
+                        float diff = Mathf.Abs(target - cur);
+                        if (diff <= 0.0005f)
+                        {
+                            if (diff > 0f) _along.SetValue(item, target);
+                            continue;
+                        }
+                        anyRemaining = true;
+                        float next = diff > 0.35f ? target : Mathf.Lerp(cur, target, t);
+                        _along.SetValue(item, next);
+                    }
+                }
+                if (!anyRemaining)
+                    _remoteTargetState = null;
+            }
+            catch (Exception error)
+            {
+                _remoteTargetState = null;
+                Warn(error);
+            }
         }
 
         private static void Warn(Exception error)

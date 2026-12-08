@@ -88,21 +88,45 @@ namespace SailwindCoop.Sync
                 maxHandDeltaSq: handDeltaSq);
         }
 
-        internal static bool IsStationaryKeepalive(in PlayerPoseSample prev, byte prevEmote, in PlayerPoseSample cur, byte curEmote)
+        private static float DeltaSq(in Vector3 a, in Vector3 b)
+        {
+            float dx = a.x - b.x;
+            float dy = a.y - b.y;
+            float dz = a.z - b.z;
+            return dx * dx + dy * dy + dz * dz;
+        }
+
+        internal static bool IsStationaryPose(in PlayerPoseSample prev, byte prevEmote, in PlayerPoseSample cur, byte curEmote)
         {
             if (prevEmote != 0 || curEmote != 0) return false;
             if (prev.Frame != cur.Frame || (cur.Frame == CoordFrame.Boat && prev.BoatIndex != cur.BoatIndex)) return false;
             if (prev.Crouch != cur.Crouch || prev.Hands != cur.Hands || prev.SitFlags != cur.SitFlags) return false;
+            if ((cur.Hands & PlayerStateMsg.HandRight) != 0 &&
+                DeltaSq(in prev.HandR, in cur.HandR) > PlayerStreamPolicy.IdleHandPosSqEpsilon) return false;
+            if ((cur.Hands & PlayerStateMsg.HandLeft) != 0 &&
+                DeltaSq(in prev.HandL, in cur.HandL) > PlayerStreamPolicy.IdleHandPosSqEpsilon) return false;
+            if ((cur.Hands & PlayerStateMsg.Lying) != 0 &&
+                (DeltaSq(in prev.LieHead, in cur.LieHead) > PlayerStreamPolicy.IdleHandPosSqEpsilon ||
+                 DeltaSq(in prev.LieDir, in cur.LieDir) > PlayerStreamPolicy.IdleHandPosSqEpsilon)) return false;
             return PlayerStreamPolicy.IsStationaryKeepaliveScalar(
-                gapMs: cur.Tick - prev.Tick,
-                posDeltaSq: (cur.Pos - prev.Pos).sqrMagnitude,
+                gapMs: 100L,
+                posDeltaSq: DeltaSq(in prev.Pos, in cur.Pos),
                 rotDeltaDeg: Quaternion.Angle(prev.Rot, cur.Rot),
                 headRotDeltaDeg: Quaternion.Angle(prev.HeadRot, cur.HeadRot),
-                curVelSq: cur.Vel.sqrMagnitude,
-                prevVelSq: prev.Vel.sqrMagnitude,
+                curVelSq: cur.Vel.x * cur.Vel.x + cur.Vel.y * cur.Vel.y + cur.Vel.z * cur.Vel.z,
+                prevVelSq: prev.Vel.x * prev.Vel.x + prev.Vel.y * prev.Vel.y + prev.Vel.z * prev.Vel.z,
                 hasLocalAnim: cur.HasLocalAnim,
                 curMoveSpeed: cur.MoveSpeed,
                 curTurnRate: cur.TurnRate);
+        }
+
+        internal static bool IsStationaryKeepalive(in PlayerPoseSample prev, byte prevEmote, in PlayerPoseSample cur, byte curEmote)
+        {
+            long gapMs = cur.Tick - prev.Tick;
+            if (gapMs <= PlayerStreamPolicy.StationaryKeepaliveMinGapMs ||
+                gapMs > PlayerStreamPolicy.StationaryKeepaliveMaxGapMs)
+                return false;
+            return IsStationaryPose(in prev, prevEmote, in cur, curEmote);
         }
     }
 }

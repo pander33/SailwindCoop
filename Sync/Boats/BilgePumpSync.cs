@@ -16,8 +16,8 @@ namespace SailwindCoop.Sync
             public BilgePump Handle;
             public Transform Boat;
             public ushort BoatIndex, Index;
-            public float OutRotation, OutEffort, InRotation, InEffort;
-            public PumpVisualMotion GuestMotion;
+            public float OutRotation, OutEffort, InEffort;
+            public PumpVisualMotion GuestMotion, HostMotion;
             public AudioSource RemoteAudio;
             public AudioLowPassFilter RemoteFilter;
             public WorldAudioOcclusion.Tracker Occlusion;
@@ -66,6 +66,9 @@ namespace SailwindCoop.Sync
         internal void Receive(PumpStrokeMsg msg, NetPeer peer)
         {
             if (!Ready) return;
+            if (SessionGateway.IsDedicatedPlaying &&
+                SessionGateway.SenderNetId(_net, peer) == SessionGateway.LocalNetId(_net) &&
+                SessionGateway.LocalNetId(_net) != 0u) return;
             bool simulates = SessionGateway.SimulatesBoat(_net, msg.BoatIndex);
             if (simulates ? SessionGateway.SenderNetId(_net, peer) == 0 : !SessionGateway.IsFromServerOrHost(_net, peer)) return;
 
@@ -81,7 +84,7 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            pump.InRotation += msg.Rotation;
+            if (!IsLocallyHeld(pump.Handle)) pump.HostMotion.Add(msg.Rotation);
             if (BoatLocator.FindBoats().Contains(boat)) pump.InEffort += msg.Effort;
             msg.Effort = 0f;
             SessionGateway.RelayBubbleOrP2P(_net, msg, peer, DeliveryMethod.ReliableOrdered);
@@ -97,7 +100,6 @@ namespace SailwindCoop.Sync
             _sendTimer += dt;
             bool send = _sendTimer >= SendInterval;
             if (send) _sendTimer %= SendInterval;
-            float blendRate = 1f - Mathf.Exp(-dt / SendInterval);
             foreach (var pump in _bindings.Values)
             {
                 var handle = pump.Handle;
@@ -107,16 +109,25 @@ namespace SailwindCoop.Sync
                     continue;
                 }
                 bool guest = !SessionGateway.SimulatesBoat(_net, pump.BoatIndex);
-                float blend = guest ? 0f : blendRate;
-                float step;
-                if (guest) step = pump.GuestMotion.Advance(dt);
+                if (IsLocallyHeld(handle))
+                {
+                    pump.GuestMotion.Clear();
+                    pump.HostMotion.Clear();
+                    SilencePumpAudio(pump);
+                }
                 else
                 {
-                    step = Mathf.Abs(pump.InRotation) < 0.05f ? pump.InRotation : pump.InRotation * blend;
-                    pump.InRotation -= step;
+                    if (guest) pump.HostMotion.Clear();
+                    else pump.GuestMotion.Clear();
+                    float step = guest ? pump.GuestMotion.Advance(dt) : pump.HostMotion.Advance(dt);
+                    if (step != 0f) handle.transform.Rotate(Vector3.forward, step, Space.Self);
+                    UpdatePumpAudio(pump, handle, step, dt);
                 }
-                if (step != 0f) handle.transform.Rotate(Vector3.forward, step, Space.Self);
-                UpdatePumpAudio(pump, handle, step, dt);
+                if (!guest && pump.OutEffort > 0f)
+                {
+                    pump.InEffort += pump.OutEffort;
+                    pump.OutEffort = 0f;
+                }
                 if (pump.InEffort != 0f)
                 {
                     var damage = handle.damage;
@@ -175,14 +186,17 @@ namespace SailwindCoop.Sync
         private void SilenceAllPumpAudio()
         {
             foreach (var pump in _bindings.Values)
-            {
-                pump.RemoteAudioLevel = 0f;
-                pump.Occlusion.Reset();
-                if (pump.RemoteAudio != null && pump.RemoteAudio.isPlaying)
-                    pump.RemoteAudio.Stop();
-                if (pump.RemoteAudio != null && pump.RemoteFilter != null && pump.RemoteFilter.enabled)
-                    WorldAudioOcclusion.ApplyFilterAndGetGain(pump.RemoteAudio, ref pump.RemoteFilter, 0f);
-            }
+                SilencePumpAudio(pump);
+        }
+
+        private static void SilencePumpAudio(Pump pump)
+        {
+            pump.RemoteAudioLevel = 0f;
+            pump.Occlusion.Reset();
+            if (pump.RemoteAudio != null && pump.RemoteAudio.isPlaying)
+                pump.RemoteAudio.Stop();
+            if (pump.RemoteAudio != null && pump.RemoteFilter != null && pump.RemoteFilter.enabled)
+                WorldAudioOcclusion.ApplyFilterAndGetGain(pump.RemoteAudio, ref pump.RemoteFilter, 0f);
         }
 
         private static bool IsLocallyHeld(BilgePump handle)

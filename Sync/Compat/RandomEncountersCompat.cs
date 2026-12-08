@@ -225,6 +225,18 @@ namespace SailwindCoop.Sync
             _hostBonanzaActive = false;
             _hostStormPhase = 0;
 
+            RestoreClientOverrides();
+            try
+            {
+                for (int i = 0; i < _clientWreckage.Count; i++)
+                    if (_clientWreckage[i] != null) UnityEngine.Object.Destroy(_clientWreckage[i]);
+            }
+            catch { }
+            _clientWreckage.Clear();
+        }
+
+        private static void RestoreClientOverrides()
+        {
             try
             {
                 if (_clientFogMuted || (_fFogCleared != null && !(bool)_fFogCleared.GetValue(null)))
@@ -233,15 +245,26 @@ namespace SailwindCoop.Sync
                     ApplyClientBonanza(active: false, remainingSec: 0f);
                 if (_savedCrest || _savedLightning || _savedRegion || _clientStormPhase != 0)
                     ApplyClientStorm(phase: 0);
-                for (int i = 0; i < _clientWreckage.Count; i++)
-                    if (_clientWreckage[i] != null) UnityEngine.Object.Destroy(_clientWreckage[i]);
             }
             catch { }
-            _clientWreckage.Clear();
             _clientFogMuted = false;
         }
 
-        public static void OnAuthorityChanged() => Reset();
+        public static void OnAuthorityChanged()
+        {
+            if (CoopBehaviour.Instance?.PlayingCoop != true || !SessionGateway.IsConnected(Net) || GameState.currentlyLoading)
+            {
+                Reset();
+                return;
+            }
+            // Restore client fog/bonanza/storm overrides on role change while keeping live wreckage in the world.
+            RestoreClientOverrides();
+            _nextHostPoll = 0f;
+            _hostFogActive = false;
+            _hostFogClearing = false;
+            _hostBonanzaActive = false;
+            _hostStormPhase = 0;
+        }
 
         private static bool PreClientSkip() => !ClientInSession;
         private static bool PreClientLoadEncounter() => !ClientInSession;

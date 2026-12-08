@@ -108,6 +108,8 @@ desktop.ini
 # BepInEx / modding specific
 BepInEx/
 plugins/
+!/Server/Plugins/
+!/Server/Plugins/**
 doorstop_config.ini
 winhttp.dll
 dobby.*
@@ -139,3 +141,4 @@ DESIGN.md
 /Server/server.config.json.bak
 /Server/world/
 /Server/logs/
+/docs/SMOOTHNESS_AND_VISUAL_SYNC_PLAN.md

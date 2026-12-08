@@ -496,7 +496,7 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private static bool TryDerivePlayerIdFromHexKey(string hex64, out Guid playerId)
+        internal static bool TryDerivePlayerIdFromHexKey(string hex64, out Guid playerId)
         {
             playerId = Guid.Empty;
             if (string.IsNullOrWhiteSpace(hex64)) return false;
@@ -611,6 +611,11 @@ namespace SailwindCoop.WorldServer
         public bool IsWhitelisted(Guid playerId, string pubKeyHex = "")
         {
             if (_whitelist.Count == 0) return true;
+            return MatchesSet(_whitelist, playerId, pubKeyHex);
+        }
+
+        public bool IsExplicitlyWhitelisted(Guid playerId, string pubKeyHex = "")
+        {
             return MatchesSet(_whitelist, playerId, pubKeyHex);
         }
 

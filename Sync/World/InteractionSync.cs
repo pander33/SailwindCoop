@@ -263,6 +263,9 @@ namespace SailwindCoop.Sync
 
         public void OnControlEvent(ControlEventMsg msg, LiteNetLib.NetPeer fromPeer)
         {
+            if (SessionGateway.IsDedicatedPlaying &&
+                SessionGateway.SenderNetId(_net, fromPeer) == SessionGateway.LocalNetId(_net) &&
+                SessionGateway.LocalNetId(_net) != 0u) return;
             if (_fleet != null)
             {
                 if (!SessionGateway.SimulatesBoat(_net, msg.BoatIndex) && SessionGateway.IsFromServerOrHost(_net, fromPeer) && msg.Kind == InteractKind.HatchState)

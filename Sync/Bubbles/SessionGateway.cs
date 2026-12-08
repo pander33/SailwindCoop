@@ -1,4 +1,6 @@
+using System;
 using LiteNetLib;
+using LiteNetLib.Utils;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
 
@@ -68,7 +70,7 @@ namespace SailwindCoop.Sync
 
         public static uint SenderNetId(CoopNet net, NetPeer peer)
         {
-            if (IsDedicatedPlaying)
+            if (IsDedicatedActive)
                 return CoopBehaviour.Instance.Dedicated.Bubbles.CurrentEnvelopeSenderNetId;
             return net != null ? net.PlayerNetIdForPeer(peer) : 0u;
         }
@@ -118,12 +120,44 @@ namespace SailwindCoop.Sync
             if (targetPeer != null) targetPeer.Send(msg, method);
         }
 
+        public const ushort BubbleRelayExcludeSenderSubType = 0x5201;
+
+        [ThreadStatic]
+        private static NetDataWriter _relayWriter;
+
+        public static bool CanSendUnreliable(CoopNet net) =>
+            IsDedicatedPlaying
+                ? (CoopBehaviour.Instance?.Dedicated?.IsConnected == true)
+                : (net != null && net.State == LinkState.Connected);
+
+        public static bool IsReceivingUnreliable(CoopNet net) =>
+            IsDedicatedActive
+                ? (CoopBehaviour.Instance?.Dedicated?.ReceivingUnreliable == true)
+                : (net != null && net.ReceivingUnreliable);
+
         public static void RelayBubbleOrP2P(CoopNet net, INetMessage msg, NetPeer exceptPeer, DeliveryMethod method)
         {
             if (IsDedicatedPlaying)
             {
-                if (IsBubbleLeader(net))
-                    CoopBehaviour.Instance.Dedicated.Send(msg, method);
+                if (!IsBubbleLeader(net) || msg == null) return;
+                var ded = CoopBehaviour.Instance?.Dedicated;
+                if (ded == null) return;
+                uint originSender = ded.Bubbles.CurrentEnvelopeSenderNetId;
+                if (originSender != 0u)
+                {
+                    var writer = _relayWriter ?? (_relayWriter = new NetDataWriter());
+                    writer.Reset();
+                    writer.Put(originSender);
+                    writer.Put((byte)msg.Type);
+                    msg.Serialize(writer);
+                    ded.Send(new BubbleControlEnvelopeMsg
+                    {
+                        SubType = BubbleRelayExcludeSenderSubType,
+                        Payload = writer.CopyData(),
+                    }, method);
+                    return;
+                }
+                ded.Send(msg, method);
                 return;
             }
             net?.RelayExcept(msg, exceptPeer, method);

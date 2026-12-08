@@ -41,6 +41,19 @@ namespace SailwindCoop.Sync
         private uint _nextMark, _nextRequest;
         private float _scanTimer;
 
+        private const byte FlagColorMask = 0xE0;
+        private const int FlagColorShift = 5;
+        private const int CursorHistoryCap = 16;
+
+        private struct CursorSample
+        {
+            internal double Tick;
+            internal Vector2 Pos;
+            internal Vector2 Vel;
+            internal Vector2 StartPos;
+            internal bool Drawing;
+        }
+
         private sealed class RemoteCursor
         {
             internal int MapId, Prefab;
@@ -48,7 +61,11 @@ namespace SailwindCoop.Sync
             internal Vector2 TargetPos, SmoothedPos, StartPos;
             internal bool HasSmoothed;
             internal float UpdatedAt;
+            internal readonly CursorSample[] Samples = new CursorSample[CursorHistoryCap];
+            internal int SampleHead, SampleCount;
+            internal double LastSampleTick;
             internal GameObject StylusGo;
+            internal GameObject ProtractorGo;
             internal GameObject PreviewGo;
             internal LineRenderer PreviewLine;
             internal Renderer StylusRenderer;
@@ -78,6 +95,7 @@ namespace SailwindCoop.Sync
         private static Material _sharedCursorMat;
         private static Material _sharedStylusMat;
         private static Material _sharedQuillMat;
+        private static Material _sharedProtractorMat;
 
         private bool _localCursorActive;
         private int _localCursorMapId;
@@ -307,6 +325,7 @@ namespace SailwindCoop.Sync
         public void OnCursor(ChartCursorMsg msg, NetPeer peer)
         {
             if (msg == null || !IsConnectedSession) return;
+            // Dedicated relays ChartCursorMsg within each bubble on WorldServerHost; keep host relay P2P-only.
             if (SessionGateway.IsP2PHost(_net))
             {
                 uint actor = _net.PlayerNetIdForPeer(peer);
@@ -332,25 +351,164 @@ namespace SailwindCoop.Sync
             if (!_cursors.TryGetValue(msg.ActorNetId, out var cursor))
                 _cursors[msg.ActorNetId] = cursor = new RemoteCursor();
 
+            bool mapChanged = cursor.MapId != msg.InstanceId;
             cursor.MapId = msg.InstanceId;
             cursor.Prefab = msg.PrefabIndex;
             cursor.Flags = msg.Flags;
+            if ((msg.Flags & ChartCursorMsg.DrawingPreview) != 0)
+                cursor.StartPos = new Vector2(Mathf.Clamp(msg.StartX, -2f, 2f), Mathf.Clamp(msg.StartY, -2f, 2f));
             if ((msg.Flags & ChartCursorMsg.OnPaper) != 0)
             {
-                cursor.TargetPos = new Vector2(Mathf.Clamp(msg.X, -2f, 2f), Mathf.Clamp(msg.Y, -2f, 2f));
+                if (mapChanged)
+                {
+                    cursor.SampleCount = 0;
+                    cursor.SampleHead = 0;
+                    cursor.HasSmoothed = false;
+                }
+                Vector2 pos = new Vector2(Mathf.Clamp(msg.X, -2f, 2f), Mathf.Clamp(msg.Y, -2f, 2f));
+                cursor.TargetPos = pos;
+                double sampleTick;
+                var players = Runtime.CoopBehaviour.Instance?.Players;
+                if (players != null && players.TryGetAvatarPlaybackTick(msg.ActorNetId, out double avatarTick))
+                {
+                    sampleTick = avatarTick + Mathf.Clamp(players.InterpDelayMs, 75f, 110f);
+                }
+                else
+                {
+                    double halfRtt = _net.Clock.HasSample ? _net.Clock.RttMs * 0.5 : 25.0;
+                    sampleTick = _net.Clock.ServerTimeMs - halfRtt;
+                }
+                PushCursorSample(cursor, sampleTick, pos, cursor.StartPos, (msg.Flags & ChartCursorMsg.DrawingPreview) != 0);
                 if (!cursor.HasSmoothed)
                 {
-                    cursor.SmoothedPos = cursor.TargetPos;
+                    cursor.SmoothedPos = pos;
                     cursor.HasSmoothed = true;
                 }
             }
             else
             {
                 cursor.HasSmoothed = false;
+                cursor.SampleCount = 0;
+                cursor.SampleHead = 0;
             }
-            if ((msg.Flags & ChartCursorMsg.DrawingPreview) != 0)
-                cursor.StartPos = new Vector2(Mathf.Clamp(msg.StartX, -2f, 2f), Mathf.Clamp(msg.StartY, -2f, 2f));
             cursor.UpdatedAt = Time.unscaledTime;
+        }
+
+        private static void PushCursorSample(RemoteCursor c, double tick, Vector2 pos, Vector2 startPos, bool drawing)
+        {
+            if (c.SampleCount > 0 && tick <= c.LastSampleTick)
+                tick = c.LastSampleTick + 1.0;
+
+            Vector2 vel = Vector2.zero;
+            if (c.SampleCount > 0)
+            {
+                int prevIdx = (c.SampleHead - 1 + CursorHistoryCap) % CursorHistoryCap;
+                ref CursorSample prev = ref c.Samples[prevIdx];
+                double dtSec = (tick - prev.Tick) / 1000.0;
+                if (dtSec > 0.001 && dtSec < 0.45)
+                {
+                    vel = (pos - prev.Pos) / (float)dtSec;
+                    if (vel.sqrMagnitude > 36f) vel = vel.normalized * 6f;
+                    // Smooth midpoint velocity on previous sample for C1 cubic Hermite spline.
+                    if (c.SampleCount >= 2)
+                    {
+                        int prevPrevIdx = (c.SampleHead - 2 + CursorHistoryCap) % CursorHistoryCap;
+                        ref CursorSample prevPrev = ref c.Samples[prevPrevIdx];
+                        double spanSec = (tick - prevPrev.Tick) / 1000.0;
+                        if (spanSec > 0.002 && spanSec < 0.7)
+                        {
+                            Vector2 central = (pos - prevPrev.Pos) / (float)spanSec;
+                            if (central.sqrMagnitude > 36f) central = central.normalized * 6f;
+                            prev.Vel = central;
+                        }
+                    }
+                }
+            }
+
+            c.Samples[c.SampleHead] = new CursorSample
+            {
+                Tick = tick,
+                Pos = pos,
+                Vel = vel,
+                StartPos = startPos,
+                Drawing = drawing,
+            };
+            c.SampleHead = (c.SampleHead + 1) % CursorHistoryCap;
+            if (c.SampleCount < CursorHistoryCap) c.SampleCount++;
+            c.LastSampleTick = tick;
+        }
+
+        private bool EvaluateBufferedCursor(uint actorNetId, RemoteCursor c, out Vector2 pos, out Vector2 startPos)
+        {
+            startPos = c.StartPos;
+            if (c.SampleCount == 0)
+            {
+                pos = c.TargetPos;
+                return false;
+            }
+            if (c.SampleCount == 1)
+            {
+                int only = (c.SampleHead - 1 + CursorHistoryCap) % CursorHistoryCap;
+                pos = c.Samples[only].Pos;
+                if (c.Samples[only].Drawing) startPos = c.Samples[only].StartPos;
+                return true;
+            }
+
+            double evalTick;
+            var players = Runtime.CoopBehaviour.Instance?.Players;
+            if (players != null && players.TryGetAvatarPlaybackTick(actorNetId, out double avatarTick))
+                evalTick = avatarTick;
+            else
+                evalTick = _net.Clock.ServerTimeMs - 90.0;
+
+            int oldestIdx = (c.SampleHead - c.SampleCount + CursorHistoryCap) % CursorHistoryCap;
+            int newestIdx = (c.SampleHead - 1 + CursorHistoryCap) % CursorHistoryCap;
+            double oldestTick = c.Samples[oldestIdx].Tick;
+            double newestTick = c.Samples[newestIdx].Tick;
+
+            if (evalTick <= oldestTick)
+            {
+                pos = c.Samples[oldestIdx].Pos;
+                if (c.Samples[oldestIdx].Drawing) startPos = c.Samples[oldestIdx].StartPos;
+                return true;
+            }
+            if (evalTick >= newestTick)
+            {
+                pos = c.Samples[newestIdx].Pos;
+                if (c.Samples[newestIdx].Drawing) startPos = c.Samples[newestIdx].StartPos;
+                return true;
+            }
+
+            for (int k = 0; k < c.SampleCount - 1; k++)
+            {
+                int i0 = (oldestIdx + k) % CursorHistoryCap;
+                int i1 = (oldestIdx + k + 1) % CursorHistoryCap;
+                ref readonly CursorSample s0 = ref c.Samples[i0];
+                ref readonly CursorSample s1 = ref c.Samples[i1];
+                if (evalTick > s1.Tick) continue;
+
+                double spanMs = s1.Tick - s0.Tick;
+                if (spanMs <= 0.01)
+                {
+                    pos = s1.Pos;
+                    return true;
+                }
+                float t = Mathf.Clamp01((float)((evalTick - s0.Tick) / spanMs));
+                float dtSec = (float)(spanMs / 1000.0);
+                float t2 = t * t;
+                float t3 = t2 * t;
+                float h00 = 2f * t3 - 3f * t2 + 1f;
+                float h10 = t3 - 2f * t2 + t;
+                float h01 = -2f * t3 + 3f * t2;
+                float h11 = t3 - t2;
+                pos = h00 * s0.Pos + h10 * dtSec * s0.Vel + h01 * s1.Pos + h11 * dtSec * s1.Vel;
+                if (s1.Drawing) startPos = s1.StartPos;
+                else if (s0.Drawing) startPos = s0.StartPos;
+                return true;
+            }
+
+            pos = c.Samples[newestIdx].Pos;
+            return true;
         }
 
         internal void TickCursors(float unscaledDt)
@@ -394,7 +552,9 @@ namespace SailwindCoop.Sync
 
             float avgScale = AvgChartScale(map.transform);
             hasRight = (c.Flags & ChartCursorMsg.OnPaper) != 0;
-            Vector2 target2D = c.HasSmoothed ? c.SmoothedPos : c.TargetPos;
+            Vector2 target2D = hasRight && EvaluateBufferedCursor(actorNetId, c, out Vector2 evalPos, out _)
+                ? evalPos
+                : (c.HasSmoothed ? c.SmoothedPos : c.TargetPos);
             Vector3 rightLocal = hasRight
                 ? new Vector3(target2D.x, target2D.y, -0.07f / avgScale)
                 : new Vector3(0.10f / avgScale, -0.04f / avgScale, -0.08f / avgScale);
@@ -445,11 +605,14 @@ namespace SailwindCoop.Sync
                 flags |= ChartCursorMsg.DrawingPreview;
                 start = new Vector2(Mathf.Clamp(line.startX, -2f, 2f), Mathf.Clamp(line.startY, -2f, 2f));
             }
+            int activeColor = drawing && line != null && line.color > 0 ? line.color : camUi.currentLineColor;
+            int packedColor = Mathf.Clamp(activeColor, 0, 7);
+            flags |= (byte)((packedColor << FlagColorShift) & FlagColorMask);
 
             float now = Time.unscaledTime;
             bool becameActive = !_localCursorActive || _localCursorMapId != mapId;
-            bool toolChanged = (_lastCursorFlags & (ChartCursorMsg.ToolQuill | ChartCursorMsg.ToolProtractor | ChartCursorMsg.DrawingPreview | ChartCursorMsg.OnPaper)) !=
-                               (flags & (ChartCursorMsg.ToolQuill | ChartCursorMsg.ToolProtractor | ChartCursorMsg.DrawingPreview | ChartCursorMsg.OnPaper));
+            bool toolChanged = (_lastCursorFlags & (ChartCursorMsg.ToolQuill | ChartCursorMsg.ToolProtractor | ChartCursorMsg.DrawingPreview | ChartCursorMsg.OnPaper | FlagColorMask)) !=
+                               (flags & (ChartCursorMsg.ToolQuill | ChartCursorMsg.ToolProtractor | ChartCursorMsg.DrawingPreview | ChartCursorMsg.OnPaper | FlagColorMask));
             bool moved = (flags & ChartCursorMsg.OnPaper) != 0 && (pos - _lastCursorPos).sqrMagnitude > 0.0015f * 0.0015f;
             bool keepalive = now - _lastCursorSendAt >= 1.0f;
 
@@ -463,7 +626,7 @@ namespace SailwindCoop.Sync
             _lastCursorPos = pos;
             _lastCursorStart = start;
             _lastCursorSendAt = now;
-            _cursorRetrySendAt = now + 0.085f;
+            _cursorRetrySendAt = now + 0.033f;
 
             var msg = new ChartCursorMsg
             {
@@ -525,7 +688,6 @@ namespace SailwindCoop.Sync
         {
             if (_cursors.Count == 0) return;
             float now = Time.unscaledTime;
-            float blend = 1f - Mathf.Exp(-18f * Mathf.Max(unscaledDt, 1e-4f));
             var openMap = MapTableCamera.instance != null ? MapTableCamera.instance.currentMap as ShipItemFoldable : null;
 
             List<uint> expired = null;
@@ -548,11 +710,16 @@ namespace SailwindCoop.Sync
                 if (!showPaper)
                 {
                     if (c.StylusGo != null && c.StylusGo.activeSelf) c.StylusGo.SetActive(false);
+                    if (c.ProtractorGo != null && c.ProtractorGo.activeSelf) c.ProtractorGo.SetActive(false);
                     if (c.PreviewGo != null && c.PreviewGo.activeSelf) c.PreviewGo.SetActive(false);
                     continue;
                 }
 
-                c.SmoothedPos = c.HasSmoothed ? Vector2.Lerp(c.SmoothedPos, c.TargetPos, blend) : c.TargetPos;
+                Vector2 cursorPos = EvaluateBufferedCursor(kv.Key, c, out Vector2 evalPos, out Vector2 evalStart)
+                    ? evalPos
+                    : c.TargetPos;
+                c.SmoothedPos = cursorPos;
+                c.StartPos = evalStart;
                 c.HasSmoothed = true;
 
                 EnsureCursorVisuals(c, map);
@@ -560,28 +727,58 @@ namespace SailwindCoop.Sync
                     ? map.gameObject.layer
                     : (map.chartRenderer != null ? map.chartRenderer.gameObject.layer : 0);
                 float avgScale = AvgChartScale(map.transform);
+                bool isQuill = (c.Flags & ChartCursorMsg.ToolQuill) != 0;
+                bool isProtractor = (c.Flags & ChartCursorMsg.ToolProtractor) != 0;
+                int colorIndex = (c.Flags & FlagColorMask) >> FlagColorShift;
+                Color pencilColor = ResolvePreviewColor(colorIndex);
 
                 if (c.StylusGo != null)
                 {
-                    if (c.StylusGo.transform.parent != map.transform)
-                        c.StylusGo.transform.SetParent(map.transform, false);
-                    c.StylusGo.layer = layer;
-                    for (int i = 0; i < c.StylusGo.transform.childCount; i++)
-                        c.StylusGo.transform.GetChild(i).gameObject.layer = layer;
-                    c.StylusGo.transform.localPosition = new Vector3(c.SmoothedPos.x, c.SmoothedPos.y, -0.003f / avgScale);
-                    c.StylusGo.transform.localRotation = Quaternion.Euler(-62f, 0f, 22f);
-                    c.StylusGo.transform.localScale = Vector3.one / avgScale;
-                    if (c.StylusRenderer != null)
+                    if (!isProtractor)
                     {
-                        bool isQuill = (c.Flags & ChartCursorMsg.ToolQuill) != 0;
-                        Material mat = GetStylusMaterial(isQuill);
-                        if (mat != null && !ReferenceEquals(c.StylusRenderer.sharedMaterial, mat))
-                            c.StylusRenderer.sharedMaterial = mat;
+                        if (c.StylusGo.transform.parent != map.transform)
+                            c.StylusGo.transform.SetParent(map.transform, false);
+                        c.StylusGo.layer = layer;
+                        for (int i = 0; i < c.StylusGo.transform.childCount; i++)
+                            c.StylusGo.transform.GetChild(i).gameObject.layer = layer;
+                        c.StylusGo.transform.localPosition = new Vector3(c.SmoothedPos.x, c.SmoothedPos.y, -0.003f / avgScale);
+                        c.StylusGo.transform.localRotation = Quaternion.Euler(-62f, 0f, 22f);
+                        c.StylusGo.transform.localScale = Vector3.one / avgScale;
+                        if (c.StylusRenderer != null)
+                        {
+                            Material mat = GetStylusMaterial(isQuill);
+                            if (mat != null && !ReferenceEquals(c.StylusRenderer.sharedMaterial, mat))
+                                c.StylusRenderer.sharedMaterial = mat;
+                        }
+                        if (!c.StylusGo.activeSelf) c.StylusGo.SetActive(true);
                     }
-                    if (!c.StylusGo.activeSelf) c.StylusGo.SetActive(true);
+                    else if (c.StylusGo.activeSelf)
+                    {
+                        c.StylusGo.SetActive(false);
+                    }
                 }
 
-                bool showPreview = (c.Flags & ChartCursorMsg.DrawingPreview) != 0;
+                if (c.ProtractorGo != null)
+                {
+                    if (isProtractor)
+                    {
+                        if (c.ProtractorGo.transform.parent != map.transform)
+                            c.ProtractorGo.transform.SetParent(map.transform, false);
+                        c.ProtractorGo.layer = layer;
+                        for (int i = 0; i < c.ProtractorGo.transform.childCount; i++)
+                            c.ProtractorGo.transform.GetChild(i).gameObject.layer = layer;
+                        c.ProtractorGo.transform.localPosition = new Vector3(c.SmoothedPos.x, c.SmoothedPos.y, -0.0025f / avgScale);
+                        c.ProtractorGo.transform.localRotation = Quaternion.identity;
+                        c.ProtractorGo.transform.localScale = Vector3.one / avgScale;
+                        if (!c.ProtractorGo.activeSelf) c.ProtractorGo.SetActive(true);
+                    }
+                    else if (c.ProtractorGo.activeSelf)
+                    {
+                        c.ProtractorGo.SetActive(false);
+                    }
+                }
+
+                bool showPreview = (c.Flags & ChartCursorMsg.DrawingPreview) != 0 && colorIndex > 0;
                 if (c.PreviewGo != null && c.PreviewLine != null)
                 {
                     if (showPreview)
@@ -592,7 +789,9 @@ namespace SailwindCoop.Sync
                         c.PreviewGo.transform.localPosition = new Vector3(0f, 0f, -0.002f / avgScale);
                         c.PreviewGo.transform.localRotation = Quaternion.identity;
                         c.PreviewGo.transform.localScale = Vector3.one;
-                        c.PreviewLine.widthMultiplier = 0.005f;
+                        c.PreviewLine.widthMultiplier = colorIndex == 0 ? 0.004f : 0.005f;
+                        c.PreviewLine.startColor = pencilColor;
+                        c.PreviewLine.endColor = pencilColor;
                         c.PreviewLine.SetPosition(0, new Vector3(c.StartPos.x, c.StartPos.y, 0f));
                         c.PreviewLine.SetPosition(1, new Vector3(c.SmoothedPos.x, c.SmoothedPos.y, 0f));
                         if (!c.PreviewGo.activeSelf) c.PreviewGo.SetActive(true);
@@ -696,6 +895,40 @@ namespace SailwindCoop.Sync
             return slot;
         }
 
+        private static Color ResolvePreviewColor(int colorIndex)
+        {
+            if (colorIndex == 0)
+                return new Color(0.92f, 0.78f, 0.36f, 0.80f);
+            var texRenderer = MapChartTextureRenderer.instance;
+            Material[] mats = texRenderer != null ? texRenderer.lineColors : null;
+            if (mats != null && colorIndex > 0 && colorIndex < mats.Length && mats[colorIndex] != null)
+            {
+                Color c = mats[colorIndex].color;
+                c.a = 0.85f;
+                return c;
+            }
+            switch (colorIndex)
+            {
+                case 1: return new Color(0.16f, 0.16f, 0.18f, 0.85f);
+                case 2: return new Color(0.84f, 0.22f, 0.18f, 0.85f);
+                case 3: return new Color(0.18f, 0.45f, 0.82f, 0.85f);
+                case 4: return new Color(0.20f, 0.65f, 0.30f, 0.85f);
+                default: return new Color(0.88f, 0.22f, 0.18f, 0.80f);
+            }
+        }
+
+        private static Material GetProtractorMaterial()
+        {
+            if (_sharedProtractorMat != null) return _sharedProtractorMat;
+            Shader sh = Shader.Find("Sprites/Default");
+            if (sh == null) return null;
+            _sharedProtractorMat = new Material(sh)
+            {
+                color = new Color(0.88f, 0.74f, 0.34f, 0.85f)
+            };
+            return _sharedProtractorMat;
+        }
+
         private static void EnsureCursorVisuals(RemoteCursor c, MapChart chart)
         {
             if (c.StylusGo == null)
@@ -723,6 +956,46 @@ namespace SailwindCoop.Sync
                 }
                 c.StylusGo = root;
                 c.StylusRenderer = rend;
+            }
+
+            if (c.ProtractorGo == null)
+            {
+                var pgo = new GameObject("CoopChartProtractor");
+                pgo.transform.SetParent(chart.transform, false);
+                var ring = pgo.AddComponent<LineRenderer>();
+                ring.useWorldSpace = false;
+                ring.loop = true;
+                const int segments = 32;
+                ring.positionCount = segments;
+                ring.widthMultiplier = 0.004f;
+                const float r = 0.055f;
+                for (int i = 0; i < segments; i++)
+                {
+                    float ang = i * (Mathf.PI * 2f / segments);
+                    ring.SetPosition(i, new Vector3(Mathf.Cos(ang) * r, Mathf.Sin(ang) * r, 0f));
+                }
+                Material pmat = GetProtractorMaterial();
+                if (pmat != null) ring.sharedMaterial = pmat;
+                ring.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                ring.receiveShadows = false;
+
+                var crossGo = new GameObject("Cross");
+                crossGo.transform.SetParent(pgo.transform, false);
+                var cross = crossGo.AddComponent<LineRenderer>();
+                cross.useWorldSpace = false;
+                cross.positionCount = 5;
+                cross.widthMultiplier = 0.0025f;
+                cross.SetPosition(0, new Vector3(-r, 0f, 0f));
+                cross.SetPosition(1, new Vector3(r, 0f, 0f));
+                cross.SetPosition(2, Vector3.zero);
+                cross.SetPosition(3, new Vector3(0f, -r, 0f));
+                cross.SetPosition(4, new Vector3(0f, r, 0f));
+                if (pmat != null) cross.sharedMaterial = pmat;
+                cross.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                cross.receiveShadows = false;
+
+                pgo.SetActive(false);
+                c.ProtractorGo = pgo;
             }
 
             if (c.PreviewGo == null)
@@ -759,6 +1032,11 @@ namespace SailwindCoop.Sync
             {
                 try { UnityEngine.Object.Destroy(c.StylusGo); } catch { }
                 c.StylusGo = null;
+            }
+            if (c.ProtractorGo != null)
+            {
+                try { UnityEngine.Object.Destroy(c.ProtractorGo); } catch { }
+                c.ProtractorGo = null;
             }
             if (c.PreviewGo != null)
             {

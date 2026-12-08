@@ -15,8 +15,10 @@ namespace SailwindCoop.Sync
             internal ushort Index;
             internal byte Part;
             internal uint Holder, Revision, Request, AckActor, AckRequest;
-            internal bool FromDock, Slaved, PreviousKinematic, Sent;
-            internal Vector3 SentPos; internal Quaternion SentRot; internal CoordFrame SentFrame; internal uint SentHolder;
+            internal bool FromDock, Slaved, PreviousKinematic, Sent, HasVelHistory, SentReqNonZeroVel, SentStateNonZeroVel;
+            internal Vector3 SentPos, VelLastPos; internal Quaternion SentRot; internal CoordFrame SentFrame, VelLastFrame; internal uint SentHolder;
+            internal long VelLastTick;
+            internal float HideVisualAt = float.NegativeInfinity;
             internal readonly ChangeStream Stream = new ChangeStream();
             internal int PreviousLayer;
             internal CoordFrame Frame;
@@ -57,8 +59,22 @@ namespace SailwindCoop.Sync
             if (_fleet != null)
             { foreach (var c in _fleet.Values) if (c.LocateCarry(item, out var unused)) { c.NotifyCarry(item, held); return; } return; }
             if (!LocateCarry(item, out var carry)) return;
+            if (held && carry.Part == 0)
+            {
+                _pendingThrows.Remove(carry.Index);
+                CancelHandoverRetry(carry.Index);
+            }
+            if (!held && carry.Part == 0 && _pendingThrows.TryGetValue(carry.Index, out var pendingThrow))
+            {
+                // KeepHolder alive until ThrowRopeSequence completes and sends Moor -> Drop reliably.
+                pendingThrow.DeferredDrop = true;
+                return;
+            }
             RestoreCarry(carry); carry.Holder = held ? SessionGateway.LocalNetId(_net) : 0; carry.Pose.Clear();
             carry.RemoteHeldPose = null;
+            carry.HasVelHistory = false;
+            carry.SentReqNonZeroVel = false;
+            if (!held) carry.SentStateNonZeroVel = false;
             if (item is MooringRopeLengthAdjuster adjuster) carry.FromDock = ItemComponents.Read<bool>(adjuster, "pickedUpFromMooring");
             if (SessionGateway.DrivesRemoteBoat(_net, _boatId)) SendCarryRequest(carry, held ? MooringCarryAction.Pickup : MooringCarryAction.Drop);
             else if (SessionGateway.SimulatesBoat(_net, _boatId)) SendCarryState(carry, true);
@@ -69,21 +85,43 @@ namespace SailwindCoop.Sync
         private void CaptureCarry(Carry carry, MooringCarryBody msg)
         {
             bool local = carry.Item.held != null;
+            bool throwingLocal = !local && carry.Part == 0 && HasPendingThrow(carry.Index);
             if (local && carry.Item is MooringRopeLengthAdjuster adjuster)
                 carry.FromDock = ItemComponents.Read<bool>(adjuster, "pickedUpFromMooring");
-            bool onDeck = local ? GameState.currentBoat == _boundBoat : carry.Frame == CoordFrame.Boat;
+            bool onDeck = local ? GameState.currentBoat == _boundBoat : (throwingLocal ? false : carry.Frame == CoordFrame.Boat);
             // A free endpoint remains in the boat frame until MoorTo reparents it to a dock.
-            if (carry.Holder == 0) onDeck = carry.Part == 1 || !_bm.ropes[carry.Index].IsMoored();
+            if (carry.Holder == 0 && !throwingLocal) onDeck = carry.Part == 1 || !_bm.ropes[carry.Index].IsMoored();
             msg.BoatIndex = _boatId; msg.LayoutHash = _layoutHash; msg.Index = carry.Index; msg.Part = carry.Part;
             msg.Frame = onDeck ? CoordFrame.Boat : CoordFrame.World; msg.Tick = _net.Clock.ServerTick;
             msg.Pos = onDeck ? _boundBoat.InverseTransformPoint(carry.Item.transform.position) : CoordSpace.LocalToReal(carry.Item.transform.position);
             msg.Rot = onDeck ? Quaternion.Inverse(_boundBoat.rotation) * carry.Item.transform.rotation : carry.Item.transform.rotation;
-            msg.HolderNetId = local ? SessionGateway.LocalNetId(_net) : carry.Holder; msg.Held = msg.HolderNetId != 0;
+            msg.HolderNetId = (local || throwingLocal) ? SessionGateway.LocalNetId(_net) : carry.Holder; msg.Held = msg.HolderNetId != 0;
             msg.FromDock = carry.FromDock; msg.LinkPending = _dockRequests.ContainsKey(carry.Index);
-            if (!local && msg.Held && carry.RemoteHeldPose is MooringCarryRequestMsg pose)
+            if (!local && !throwingLocal && msg.Held && carry.RemoteHeldPose is MooringCarryRequestMsg pose)
             {
                 msg.Tick = pose.Tick; msg.Frame = pose.Frame;
                 msg.Pos = pose.Pos; msg.Rot = pose.Rot; msg.Vel = pose.Vel;
+                return;
+            }
+            Vector3 vel = Vector3.zero;
+            if (carry.HasVelHistory && carry.VelLastFrame == msg.Frame && msg.Tick - carry.VelLastTick >= 15)
+                vel = (msg.Pos - carry.VelLastPos) / ((msg.Tick - carry.VelLastTick) / 1000f);
+            else if (msg.HolderNetId == 0 && carry.Item != null)
+            {
+                var rb = carry.Item.GetComponent<Rigidbody>();
+                if (rb != null && !rb.isKinematic)
+                    vel = onDeck && _boundBoat != null ? _boundBoat.InverseTransformDirection(rb.velocity) : rb.velocity;
+            }
+            msg.Vel = vel;
+        }
+        private static void RecordVelSample(Carry carry, MooringCarryBody msg)
+        {
+            if (!carry.HasVelHistory || carry.VelLastFrame != msg.Frame || msg.Tick - carry.VelLastTick >= 15)
+            {
+                carry.VelLastPos = msg.Pos;
+                carry.VelLastFrame = msg.Frame;
+                carry.VelLastTick = msg.Tick;
+                carry.HasVelHistory = true;
             }
         }
         private void SendCarryRequest(Carry carry, MooringCarryAction action)
@@ -92,11 +130,18 @@ namespace SailwindCoop.Sync
             { if (++_nextRequestId == 0) ++_nextRequestId; carry.Request = _nextRequestId; carry.Gate.Begin(carry.Request); }
             var msg = new MooringCarryRequestMsg { Action = action, RequestId = carry.Request };
             CaptureCarry(carry, msg);
+            if (action == MooringCarryAction.Drop) carry.HasVelHistory = false;
+            else RecordVelSample(carry, msg);
             // The held-pose pass repeats nothing: a rope carried without moving sends no packet.
-            if (action == MooringCarryAction.Pose && carry.Sent && msg.Frame == carry.SentFrame &&
-                (msg.Pos - carry.SentPos).sqrMagnitude <= 1e-6f && Quaternion.Angle(msg.Rot, carry.SentRot) <= 0.1f) return;
+            bool poseUnchanged = action == MooringCarryAction.Pose && carry.Sent && msg.Frame == carry.SentFrame &&
+                (msg.Pos - carry.SentPos).sqrMagnitude <= 1e-6f && Quaternion.Angle(msg.Rot, carry.SentRot) <= 0.1f;
+            if (poseUnchanged && !carry.SentReqNonZeroVel) return;
+            if (poseUnchanged) msg.Vel = Vector3.zero;
+            bool nonZeroVel = msg.Vel.sqrMagnitude > 1e-6f;
+            bool reliable = action != MooringCarryAction.Pose || poseUnchanged || !SessionGateway.CanSendUnreliable(_net);
             carry.Sent = true; carry.SentPos = msg.Pos; carry.SentRot = msg.Rot; carry.SentFrame = msg.Frame;
-            SessionGateway.Send(_net, msg, DeliveryMethod.ReliableOrdered);
+            carry.SentReqNonZeroVel = action != MooringCarryAction.Drop && nonZeroVel;
+            SessionGateway.Send(_net, msg, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
         }
         private readonly MooringCarryStateMsg _outboundState = new MooringCarryStateMsg();
 
@@ -109,7 +154,10 @@ namespace SailwindCoop.Sync
             msg.Requester = carry.AckActor;
             msg.RequestId = carry.AckRequest;
             msg.Vel = Vector3.zero;
-            CaptureCarry(carry, msg); SessionGateway.Send(_net, msg, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+            CaptureCarry(carry, msg);
+            RecordVelSample(carry, msg);
+            carry.SentStateNonZeroVel = msg.Vel.sqrMagnitude > 1e-6f;
+            SessionGateway.Send(_net, msg, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
             if (!periodic) carry.Stream.Sent(reliable);
             carry.Sent = true; carry.SentPos = msg.Pos; carry.SentRot = msg.Rot; carry.SentFrame = msg.Frame; carry.SentHolder = msg.HolderNetId;
         }
@@ -128,8 +176,11 @@ namespace SailwindCoop.Sync
             float rotEpsDeg = unheld ? 0.5f : 0.1f;
             bool changed = !mooredEndpoint && (!carry.Sent || probe.Frame != carry.SentFrame || probe.HolderNetId != carry.SentHolder ||
                 (probe.Pos - carry.SentPos).sqrMagnitude > posEpsSq || Quaternion.Angle(probe.Rot, carry.SentRot) > rotEpsDeg);
+            bool zeroVelFlush = carry.SentStateNonZeroVel && probe.Vel.sqrMagnitude <= 1e-6f;
             var mode = carry.Stream.Next(changed);
+            if (mode == StreamSend.None && zeroVelFlush) mode = StreamSend.Reliable;
             if (mode != StreamSend.None) SendCarryState(carry, mode == StreamSend.Reliable, periodic: true);
+            else RecordVelSample(carry, probe);
         }
         private bool _resyncAsked;
         /// <summary>Host: a client just bound this hull and has no state for it yet.</summary>
@@ -144,10 +195,20 @@ namespace SailwindCoop.Sync
         {
             if (_fleet != null)
             {
-                foreach (var c in _fleet.Values) c.ResetClientResync();
+                foreach (var c in _fleet.Existing) c.ResetClientResync();
                 return;
             }
             _resyncAsked = false;
+            _clientStates.Clear();
+            _missingApplyDock.Clear();
+            _remoteTargetLengthSq.Clear();
+            _pendingLength.Clear();
+            foreach (var carry in _carries.Values)
+            {
+                carry.Gate.Clear();
+                carry.SentReqNonZeroVel = false;
+                carry.SentStateNonZeroVel = false;
+            }
         }
         private void AskResync()
         {
@@ -158,7 +219,8 @@ namespace SailwindCoop.Sync
         private void TickCarry(float dt)
         {
             if (!SessionGateway.IsConnected(_net) || !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready || _bm?.ropes == null) return;
-            _carryTimer += dt; bool send = _carryTimer >= 1f / 12f; if (send) _carryTimer = 0;
+            const float carryInterval = 1f / 18f;
+            _carryTimer += dt; bool send = _carryTimer >= carryInterval; if (send) _carryTimer %= carryInterval;
             double localNow = _net.Clock.LocalTimeMs;
             double serverNow = localNow + _net.Clock.OffsetMs;
             bool simulates = SessionGateway.SimulatesBoat(_net, _boatId);
@@ -167,19 +229,32 @@ namespace SailwindCoop.Sync
             {
                 var carry = CarryFor(i, part); if (carry == null || carry.Item == null) continue;
                 carry.Pose.InterpDelayMs = simulates ? 0 : 100;
-                if (carry.Item.held != null || (simulates && carry.Holder == 0)) RestoreCarry(carry);
+                bool throwingLocal = part == 0 && HasPendingThrow(i);
+                bool mooredEnd = part == 0 && _bm.ropes[i].IsMoored();
+                if (carry.Item.held != null || throwingLocal || mooredEnd || (simulates && carry.Holder == 0))
+                {
+                    if (mooredEnd && carry.Holder != 0 && !throwingLocal && carry.Item.held == null)
+                        carry.Holder = 0;
+                    RestoreCarry(carry);
+                }
                 else if (!carry.Gate.Pending && carry.Pose.HasData && (remote || carry.Holder != 0))
                 {
-                    // MoorTo owns the dock endpoint; a held/returning adjuster remains independent.
-                    if (part == 1 || !_bm.ropes[i].IsMoored())
+                    SlaveCarry(carry);
+                    PlayerSync.ApplyCarriedPose(carry.Pose, carry.Item.transform, carry.Holder, localNow, serverNow);
+                }
+                if (carry.HideVisualAt > 0f && carry.Holder == 0 && carry.Item is MooringRopeLengthAdjuster adjuster)
+                {
+                    var mount = adjuster.boatAttachment;
+                    bool close = mount != null && (adjuster.transform.position - mount.position).sqrMagnitude <= 0.0225f;
+                    if (Time.unscaledTime >= carry.HideVisualAt || close)
                     {
-                        SlaveCarry(carry);
-                        PlayerSync.ApplyCarriedPose(carry.Pose, carry.Item.transform, carry.Holder, localNow, serverNow);
+                        carry.HideVisualAt = float.NegativeInfinity;
+                        ResetAdjusterVisual(adjuster);
                     }
                 }
                 if (!send) continue;
                 if (simulates) StreamCarry(carry);
-                else if (remote && carry.Item.held != null) SendCarryRequest(carry, MooringCarryAction.Pose);
+                else if (remote && (carry.Item.held != null || throwingLocal)) SendCarryRequest(carry, MooringCarryAction.Pose);
             }
         }
         public void OnCarryRequest(MooringCarryRequestMsg msg, NetPeer peer)
@@ -195,6 +270,7 @@ namespace SailwindCoop.Sync
             if (carry?.Item == null || actor == 0) return;
             if (msg.Action == MooringCarryAction.Pose ? !carry.Order.AcceptPose(actor, msg.RequestId, msg.Tick) :
                 !carry.Order.Accept(actor, msg.RequestId, false)) return;
+            if (msg.Part == 0) CancelHandoverRetry(msg.Index);
             uint previous = carry.Holder;
             bool previousFromDock = carry.FromDock;
             if (msg.Action == MooringCarryAction.Pickup && msg.Part == 0 && _dockRequests.TryGetValue(msg.Index, out var waiting))
@@ -229,6 +305,14 @@ namespace SailwindCoop.Sync
                     (msg.Part == 0 ? " end" : " coil") + " player=" + actor + " request=" + msg.RequestId);
                 SendCarryState(carry, true);
             }
+            else
+            {
+                bool flushZero = carry.SentStateNonZeroVel && msg.Vel.sqrMagnitude <= 1e-6f;
+                bool unreliable = !flushZero && SessionGateway.CanSendUnreliable(_net);
+                SendCarryState(carry, !unreliable, periodic: true);
+                if (unreliable) carry.Stream.MarkSentActive();
+                else carry.Stream.Sent(true);
+            }
         }
         public void OnCarryState(MooringCarryStateMsg msg, NetPeer peer)
         {
@@ -242,7 +326,7 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
             var carry = CarryFor(msg.Index, msg.Part);
             if (carry?.Item == null || !carry.Gate.Receive(msg.Revision, msg.Tick, msg.Requester, msg.RequestId, SessionGateway.LocalNetId(_net), out var revision, out var pose)) return;
-            if (carry.Item.held != null || (msg.LinkPending && msg.Part == 0 && !msg.Held)) return;
+            if (carry.Item.held != null || (msg.Part == 0 && HasPendingThrow(msg.Index)) || (msg.LinkPending && msg.Part == 0 && !msg.Held)) return;
             uint previous = carry.Holder; bool previousFromDock = carry.FromDock;
             carry.Holder = msg.HolderNetId; carry.FromDock = msg.FromDock;
             if (previous != carry.Holder) carry.Pose.Clear();
@@ -291,19 +375,40 @@ namespace SailwindCoop.Sync
             if (carry.Item.held == null) carry.Item.gameObject.layer = carry.PreviousLayer;
             var body = carry.Item.GetComponent<Rigidbody>(); if (body != null) body.isKinematic = carry.PreviousKinematic;
             carry.Pose.Clear();
+            carry.HasVelHistory = false;
         }
         private static void UpdateCarryVisual(Carry carry, uint previous)
         {
             carry.Item.gameObject.layer = carry.Holder != 0 ? 2 : carry.PreviousLayer;
             if (!(carry.Item is MooringRopeLengthAdjuster adjuster)) return;
-            if (carry.Holder != 0 && previous == 0) adjuster.OnPickup();
-            if (carry.Holder != 0) { if (carry.FromDock) adjuster.PickupFromMooring(); return; }
-            var rope = adjuster.GetComponent<RopeEffect>(); rope.attachment = null; rope.Hide();
-            ItemComponents.Read<Renderer>(adjuster, "renderer").enabled = true;
-            ItemComponents.Read<Transform>(adjuster, "coiledRopeVisual").gameObject.SetActive(false);
+            if (carry.Holder != 0)
+            {
+                carry.HideVisualAt = float.NegativeInfinity;
+                if (previous == 0) adjuster.OnPickup();
+                if (carry.FromDock) adjuster.PickupFromMooring();
+                return;
+            }
+            if (previous != 0 && adjuster.gameObject.activeInHierarchy)
+            {
+                carry.HideVisualAt = Time.unscaledTime + 0.38f;
+                return;
+            }
+            carry.HideVisualAt = float.NegativeInfinity;
+            ResetAdjusterVisual(adjuster);
+        }
+        private static void ResetAdjusterVisual(MooringRopeLengthAdjuster adjuster)
+        {
+            if (adjuster == null) return;
+            var rope = adjuster.GetComponent<RopeEffect>();
+            if (rope != null) { rope.attachment = null; rope.Hide(); }
+            var rend = ItemComponents.Read<Renderer>(adjuster, "renderer");
+            if (rend != null) rend.enabled = true;
+            var coil = ItemComponents.Read<Transform>(adjuster, "coiledRopeVisual");
+            if (coil != null) coil.gameObject.SetActive(false);
             ItemComponents.Set(adjuster, "returnSequencePlaying", false);
             var material = typeof(MooringRopeLengthAdjuster).GetField("defaultMaterial", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null) as Material;
-            if (material != null) adjuster.GetComponent<LineRenderer>().sharedMaterial = material;
+            var lr = adjuster.GetComponent<LineRenderer>();
+            if (material != null && lr != null) lr.sharedMaterial = material;
         }
         internal bool SuppressCarryTrigger(PickupableBoatMooringRope rope)
         {
@@ -340,6 +445,7 @@ namespace SailwindCoop.Sync
                     carry.Holder = 0;
                     carry.Slaved = false;
                     carry.Pose.Clear();
+            carry.HasVelHistory = false;
                     continue;
                 }
                 if (carry.Item.held != null)
@@ -375,7 +481,12 @@ namespace SailwindCoop.Sync
                     uint previous = carry.Holder;
                     carry.Holder = 0;
                     carry.RemoteHeldPose = null;
+                    carry.HideVisualAt = float.NegativeInfinity;
+                    carry.HasVelHistory = false;
+                    carry.SentReqNonZeroVel = false;
+                    carry.SentStateNonZeroVel = false;
                     RestoreCarry(carry);
+                    if (carry.Item is MooringRopeLengthAdjuster a && carry.Holder == 0) ResetAdjusterVisual(a);
                     using (InteractionContext.Begin(InteractionSource.RemoteApply))
                     {
                         try
@@ -393,7 +504,12 @@ namespace SailwindCoop.Sync
                 {
                     carry.Holder = 0;
                     carry.RemoteHeldPose = null;
+                    carry.HideVisualAt = float.NegativeInfinity;
+                    carry.HasVelHistory = false;
+                    carry.SentReqNonZeroVel = false;
+                    carry.SentStateNonZeroVel = false;
                     RestoreCarry(carry);
+                    if (carry.Item is MooringRopeLengthAdjuster a && carry.Holder == 0) ResetAdjusterVisual(a);
                 }
             }
             _carries.Clear();

@@ -15,6 +15,8 @@ namespace SailwindCoop.Sync
         private static Type _type;
         private static FieldInfo _stove, _open, _leaf, _openRot, _shutRot, _moving;
         private static MethodInfo _swing;
+        private static readonly System.Collections.Generic.Dictionary<int, bool> _swingTargets =
+            new System.Collections.Generic.Dictionary<int, bool>();
         private static CoopLog.Repeat _faults;
 
         internal static void Install(Harmony harmony)
@@ -69,34 +71,88 @@ namespace SailwindCoop.Sync
             try
             {
                 var item = ItemSync.Instance?.ResolveHostItem(msg.Stove);
-                var door = Door(item);
-                if (!(door is MonoBehaviour behaviour) || behaviour == null || (bool)_moving.GetValue(door) ||
-                    (bool)_open.GetValue(door) == msg.Open || !(_leaf.GetValue(door) is Transform leaf) || leaf == null) return;
-                var swing = (IEnumerator)_swing.Invoke(door, new object[] { msg.Open });
-                behaviour.StartCoroutine(swing);
+                var doors = Doors(item);
+                if (doors == null) return;
+                for (int i = 0; i < doors.Length; i++)
+                {
+                    var door = doors[i];
+                    if (!(door is MonoBehaviour behaviour) || behaviour == null || (bool)_moving.GetValue(door) ||
+                        (bool)_open.GetValue(door) == msg.Open || !(_leaf.GetValue(door) is Transform leaf) || leaf == null)
+                        continue;
+                    var swing = (IEnumerator)_swing.Invoke(door, new object[] { msg.Open });
+                    behaviour.StartCoroutine(swing);
+                }
             }
             catch (Exception error) { Warn(error); }
         }
 
         internal static byte Capture(ShipItem item)
         {
-            var door = Door(item);
-            return door == null ? (byte)0 : (bool)_open.GetValue(door) ? (byte)2 : (byte)1;
+            var doors = Doors(item);
+            if (doors == null || doors.Length == 0) return 0;
+            for (int i = 0; i < doors.Length; i++)
+            {
+                if (doors[i] != null && (bool)_open.GetValue(doors[i]))
+                    return 2;
+            }
+            return 1;
         }
 
         internal static void Apply(ShipItem item, byte state)
         {
             if (state == 0 || !SessionGateway.IsBubbleMember(CoopBehaviour.Instance?.Net)) return;
-            var door = Door(item);
-            if (door == null) return;
+            var doors = Doors(item);
+            if (doors == null || doors.Length == 0) return;
             bool open = state == 2;
-            _open.SetValue(door, open);
-            if (_leaf.GetValue(door) is Transform leaf && leaf != null)
-                leaf.localRotation = (Quaternion)(open ? _openRot : _shutRot).GetValue(door);
+            for (int i = 0; i < doors.Length; i++)
+            {
+                var door = doors[i];
+                if (door == null) continue;
+                int id = door.GetInstanceID();
+                bool isMoving = (bool)_moving.GetValue(door);
+                bool isOpen = (bool)_open.GetValue(door);
+                if (!isMoving)
+                {
+                    _swingTargets.Remove(id);
+                    if (isOpen == open)
+                    {
+                        if (_leaf.GetValue(door) is Transform idleLeaf && idleLeaf != null)
+                            idleLeaf.localRotation = (Quaternion)(open ? _openRot : _shutRot).GetValue(door);
+                        continue;
+                    }
+                }
+                else if (_swingTargets.TryGetValue(id, out bool targetOpen) && targetOpen == open)
+                {
+                    continue;
+                }
+
+                if (!GameState.currentlyLoading &&
+                    door is MonoBehaviour behaviour &&
+                    behaviour.isActiveAndEnabled &&
+                    behaviour.gameObject.activeInHierarchy &&
+                    _leaf.GetValue(door) is Transform swingLeaf &&
+                    swingLeaf != null)
+                {
+                    if (isMoving)
+                        behaviour.StopAllCoroutines();
+                    if (_swingTargets.Count > 128) _swingTargets.Clear();
+                    _swingTargets[id] = open;
+                    var swing = (IEnumerator)_swing.Invoke(door, new object[] { open });
+                    behaviour.StartCoroutine(swing);
+                }
+                else
+                {
+                    _swingTargets.Remove(id);
+                    _moving.SetValue(door, false);
+                    _open.SetValue(door, open);
+                    if (_leaf.GetValue(door) is Transform leaf && leaf != null)
+                        leaf.localRotation = (Quaternion)(open ? _openRot : _shutRot).GetValue(door);
+                }
+            }
         }
 
-        private static Component Door(ShipItem item) =>
-            _type != null && item is ShipItemStove ? item.GetComponentInChildren(_type, true) : null;
+        private static Component[] Doors(ShipItem item) =>
+            _type != null && item is ShipItemStove ? item.GetComponentsInChildren(_type, true) : null;
 
         private static void Warn(Exception error)
             => Plugin.Logger.ReportError("[Better Stoves] oven door sync failed", error.InnerException ?? error, ref _faults);

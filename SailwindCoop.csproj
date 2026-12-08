@@ -13,6 +13,7 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <Deterministic>true</Deterministic>
+    <DefaultItemExcludes>$(DefaultItemExcludes);dist\**;build\**;publish\**;Server\**;Tools\**</DefaultItemExcludes>
     <Configuration Condition="'$(Configuration)'==''">Release</Configuration>
 
     <!-- Absolute paths to the installed game. Adjust GameDir if the game moves. -->

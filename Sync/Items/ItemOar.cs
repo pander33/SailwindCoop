@@ -40,7 +40,44 @@ namespace SailwindCoop.Sync
             ClearOarStroke();
         }
 
-        private void ClearOarStroke() { _oarForce = default; _rowingOar = null; }
+        private void ClearOarStroke()
+        {
+            _oarForce = default;
+            _rowingOar = null;
+        }
+
+        private readonly System.Collections.Generic.Dictionary<ShipItemOar, bool> _remoteOarOverWater =
+            new System.Collections.Generic.Dictionary<ShipItemOar, bool>();
+
+        internal void RecordRemoteOarAmount(ShipItemOar oar, float amount)
+        {
+            if (ReferenceEquals(oar, null)) return;
+            if (amount < 0f)
+            {
+                _remoteOarOverWater.Remove(oar);
+                return;
+            }
+            if (oar == null) return;
+            _remoteOarOverWater[oar] = amount >= 0.5f;
+        }
+
+        internal bool TryGetRemoteOarInfo(ShipItemOar oar, out Transform boat, out bool syncedOverWater)
+        {
+            boat = null;
+            syncedOverWater = false;
+            if (oar == null || !_byItem.TryGetValue(oar, out var entry)) return false;
+            if (entry.HolderNetId == 0 || entry.HolderNetId == SessionGateway.LocalNetId(_net)) return false;
+            if (entry.HeldSample != null)
+                boat = entry.HeldSample.Frame == CoordFrame.Boat ? BoatLocator.FindByIndex(entry.HeldSample.BoatIndex) : null;
+            else if (entry.RemotePose != null)
+                boat = entry.RemotePose.Frame == CoordFrame.Boat ? BoatLocator.FindByIndex(entry.RemotePose.BoatIndex) : null;
+            else if (entry.LastFrame == CoordFrame.Boat)
+                boat = BoatLocator.FindByIndex(entry.LastBoatIndex);
+            else
+                boat = oar.currentActualBoat;
+            syncedOverWater = (_remoteOarOverWater.TryGetValue(oar, out bool over) && over) || oar.amount >= 0.5f;
+            return true;
+        }
 
         internal ShipItemOar FindOar(int id, int prefabIndex)
         {

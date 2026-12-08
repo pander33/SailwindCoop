@@ -46,6 +46,7 @@ namespace SailwindCoop.Sync
             public GameObject Avatar;
             public Transform Hips;
             public int HipsRetries;
+            public object CachedLoco;
             public GameObject Root;
             public readonly Copy[] Slots = new Copy[BeltStateMsg.Slots];
         }
@@ -239,6 +240,7 @@ namespace SailwindCoop.Sync
                     Destroy(view);
                     view.Avatar = avatar;
                     view.HipsRetries = 0;
+                    view.CachedLoco = null;
                     view.Dirty = true;
                     if (avatar == null) return;
                     view.Hips = FindHips(avatar.transform, out string anchor);
@@ -286,7 +288,7 @@ namespace SailwindCoop.Sync
             Vector3 lossy = avatar.transform.lossyScale;
             root.localScale = new Vector3(1f / Mathf.Max(0.01f, lossy.x), 1f / Mathf.Max(0.01f, lossy.y), 1f / Mathf.Max(0.01f, lossy.z));
             root.position = view.Hips != null ? view.Hips.position : (avatar.transform.position - avatar.transform.up * FallbackWaistDrop);
-            root.rotation = basis.rotation;
+            root.rotation = basis.rotation * PlayerSync.TryReadAvatarHipsRotation(body, ref view.CachedLoco);
         }
 
         private static void Fill(View view, int slot, int layer, bool enableLights)

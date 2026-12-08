@@ -28,6 +28,8 @@ namespace SailwindCoop.Runtime
 		private uint boardRevision = uint.MaxValue;
 		private bool boardRolling, boardHistory;
 		private bool presentingRoll;
+		private bool initialLobbyUnfoldDone;
+		private long lastDicePushTick = long.MinValue;
 		private DiceActionSparkles actionSparkles;
 		/// <summary>The local reader turned the board to the rules and the match history.</summary>
 		public bool ShowHistory;
@@ -232,13 +234,53 @@ namespace SailwindCoop.Runtime
 				default: return Quaternion.identity;
 			}
 		}
+		private static double ResolveSmoothTick(DiceStateMsg state, long tick)
+		{
+			if (state != null && state.Running)
+			{
+				CoopBehaviour coop = CoopBehaviour.Instance;
+				NetClock clock = coop != null && coop.Net != null ? coop.Net.Clock : null;
+				if (clock != null)
+					return clock.ServerTimeMs;
+			}
+			return tick;
+		}
+		private static double ComputeElapsedMs(DiceStateMsg state, double smoothTick)
+			=> state.ElapsedMs + (state.Running ? Math.Max(0.0, smoothTick - state.AnchorTick) : 0.0);
+		private float ComputeTableOpen(DiceStateMsg state, double elapsed)
+		{
+			float fold = Mathf.Clamp01((float) ((elapsed - state.PresentationAtMs) / (double) DiceGame.FoldDurationMs));
+			if (state.Phase == (byte) DicePhase.Unfolding)
+			{
+				initialLobbyUnfoldDone = true;
+				return fold;
+			}
+			if (state.Phase == (byte) DicePhase.Folding)
+			{
+				initialLobbyUnfoldDone = true;
+				return 1f - fold;
+			}
+			if (!initialLobbyUnfoldDone &&
+				state.Running &&
+				state.Phase == (byte) DicePhase.Lobby &&
+				state.TurnId == 0 &&
+				state.RollId == 0 &&
+				state.PresentationAtMs == 0 &&
+				elapsed < DiceGame.FoldDurationMs)
+			{
+				return fold;
+			}
+			initialLobbyUnfoldDone = true;
+			return 1f;
+		}
 		public void Apply(DiceStateMsg state, long tick)
 		{
 			if (state.Mode == 1) { ApplyLiar(state, tick); return; }
 			HideLiar();
 			if (state.BoatIndex == BoatLocator.NoBoat)
 				Root.transform.position = CoordSpace.RealToLocal(new Vector3(state.X, state.Y, state.Z));
-			long elapsed = state.ElapsedMs + (state.Running ? Math.Max(0, tick - state.AnchorTick) : 0);
+			double smoothTick = ResolveSmoothTick(state, tick);
+			double elapsed = ComputeElapsedMs(state, smoothTick);
 			ObservePresentation(state);
 			if (presentation == null || state.MatchId != presentation.MatchId)
 			{
@@ -246,13 +288,13 @@ namespace SailwindCoop.Runtime
 				foreach (var pose in poses) pose.Clear();
 				shownHeld = 0;
 			}
-			while (pendingPresentations.Count > 0 && elapsed >= presentation.PresentationAtMs + DiceGame.RollDurationMs)
+			while (pendingPresentations.Count > 0 && (presentation.RollId == 0 || elapsed >= presentation.PresentationAtMs + DiceGame.RollDurationMs))
 				presentation = pendingPresentations.Dequeue();
-			float phase = Mathf.Clamp01((elapsed - presentation.PresentationAtMs) / (float) DiceGame.RollDurationMs);
-			bool rolling = presentation.RollId > 0 && presentation.Faces.All(f => f > 0) && phase < 1;
+			float phase = Mathf.Clamp01((float) ((elapsed - presentation.PresentationAtMs) / (double) DiceGame.RollDurationMs));
+			bool rolling = state.Phase != (byte) DicePhase.Folding &&
+				presentation.RollId > 0 && presentation.Faces.All(f => f > 0) && phase < 1;
 			presentingRoll = rolling;
-			float fold = Mathf.Clamp01((elapsed - state.PresentationAtMs) / (float) DiceGame.FoldDurationMs);
-			float open = state.Phase == (byte) DicePhase.Unfolding ? fold : state.Phase == (byte) DicePhase.Folding ? 1 - fold : 1;
+			float open = ComputeTableOpen(state, elapsed);
 			top.localRotation = Quaternion.Euler((1 - open) * 85, 0, 0);
 			for (int i = 0; i < 4; i++) legs[i].localRotation = Quaternion.Euler((1 - open) * (i < 2 ? 85 : -85), 0, 0);
 
@@ -280,6 +322,11 @@ namespace SailwindCoop.Runtime
 
 			Vector3 insideCup = new Vector3(CupX, .025f + DiceVisuals.CupHeight * .5f, .1f);
 			Vector3 cupMouth = new Vector3(CupX + .03f, .025f + DiceVisuals.CupHeight + .01f, .1f);
+			if (tick < lastDicePushTick)
+			{
+				for (int p = 0; p < poses.Length; p++) poses[p].Clear();
+			}
+			lastDicePushTick = tick;
 			for (int i = 0; i < 3; i++)
 			{
 				byte face = rolling ? presentation.Faces[i] : state.Faces[i];
@@ -325,10 +372,11 @@ namespace SailwindCoop.Runtime
 			for (int i = 0; i < coins.Length; i++) coins[i].gameObject.SetActive(staked && i < state.Players.Length);
 
 			bool revisionChanged = state.Revision != boardRevision;
+			bool rollFinished = boardRolling && !rolling;
 			if (revisionChanged) ShowHistory = false;
 			if (state.Revision == boardRevision && rolling == boardRolling && ShowHistory == boardHistory) return;
 
-			if (revisionChanged && !initial && !rolling)
+			if ((revisionChanged || rollFinished) && !initial && !rolling)
 			{
 				var phaseEnum = (DicePhase) state.Phase;
 				if (phaseEnum == DicePhase.Selecting || phaseEnum == DicePhase.AwaitRoll)

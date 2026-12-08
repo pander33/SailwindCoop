@@ -28,7 +28,10 @@ namespace SailwindCoop.Sync
             internal int OriginalLayer;
             internal readonly ItemStateGate Gate = new ItemStateGate();
             internal readonly ItemRequestOrder Order = new ItemRequestOrder();
-            internal readonly NetTransform Pose = new NetTransform(), ParentPose = new NetTransform();
+            internal readonly NetTransform Pose = new NetTransform { SmoothUnderruns = true }, ParentPose = new NetTransform { SmoothUnderruns = true };
+            internal long LastPushTick;
+            internal Vector3 LastPushRealPos, LastPushParentReal;
+            internal bool HasLastPush;
         }
         private readonly Dictionary<string, Carry> _orbs = new Dictionary<string, Carry>();
         private readonly Dictionary<string, OrbStateMsg> _waitingOrbs = new Dictionary<string, OrbStateMsg>();
@@ -87,7 +90,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed || !IsConnectedSession || !CoordSpace.Ready) return;
             var carry = BindOrb(orb); if (carry == null) return;
-            RestoreOrb(carry); carry.Holder = held ? SessionGateway.LocalNetId(_net) : 0; carry.Pose.Clear(); carry.ParentPose.Clear(); carry.Quiet = false;
+            RestoreOrb(carry); carry.Holder = held ? SessionGateway.LocalNetId(_net) : 0; carry.Pose.Clear(); carry.ParentPose.Clear(); carry.HasLastPush = false; carry.Quiet = false;
             carry.RemoteHeldPose = null;
             orb.gameObject.layer = held ? 2 : carry.OriginalLayer;
             if (SessionGateway.IsBubbleMember(_net)) SendOrbRequest(carry, held ? OrbAction.Pickup : OrbAction.Drop);
@@ -178,7 +181,7 @@ namespace SailwindCoop.Sync
                     OrbVisual(carry);
                 }
                 if (!send) continue;
-                if (isLeader) StreamOrb(carry);
+                if (isLeader && (carry.RemoteHeldPose == null || Local(carry.Orb))) StreamOrb(carry);
                 else if (isMember && Local(carry.Orb)) SendOrbRequest(carry, OrbAction.Pose);
             }
         }
@@ -194,7 +197,7 @@ namespace SailwindCoop.Sync
                 !carry.Order.Accept(actor, msg.RequestId, false)) return;
             uint previous = carry.Holder; carry.Holder = msg.Held ? actor : 0;
             carry.RemoteHeldPose = msg.Held ? msg : null;
-            if (msg.Action != OrbAction.Pose) { carry.AckActor = actor; carry.AckRequest = msg.RequestId; carry.Pose.Clear(); carry.ParentPose.Clear(); }
+            if (msg.Action != OrbAction.Pose) { carry.AckActor = actor; carry.AckRequest = msg.RequestId; carry.Pose.Clear(); carry.ParentPose.Clear(); carry.HasLastPush = false; }
             BufferOrb(carry, msg, msg.Tick);
             if (!Local(carry.Orb))
             {
@@ -209,6 +212,19 @@ namespace SailwindCoop.Sync
             }
             if (msg.Action != OrbAction.Pose)
             { SendOrbState(carry, true); if (previous != carry.Holder) LastOrbAction = "in orb " + msg.Action + " actor=" + actor + " " + carry.Id; }
+            else if (carry.Holder != 0)
+            {
+                var probe = _orbProbe;
+                CaptureOrb(carry, probe);
+                var mode = carry.Stream.Next(OrbChanged(carry.SentState, probe, carry.Holder));
+                if (mode != StreamSend.None)
+                {
+                    bool sendReliable = mode == StreamSend.Reliable || !SessionGateway.CanSendUnreliable(_net);
+                    SendOrbState(carry, sendReliable, periodic: true);
+                    if (sendReliable && mode == StreamSend.Unreliable)
+                        carry.Stream.Sent(true);
+                }
+            }
         }
         public void OnOrbState(OrbStateMsg msg, NetPeer peer)
         {
@@ -227,11 +243,29 @@ namespace SailwindCoop.Sync
         private void ReceiveOrb(Carry carry, OrbStateMsg msg)
         {
             if (!carry.Gate.Receive(msg.Revision, msg.Tick, msg.Requester, msg.RequestId, SessionGateway.LocalNetId(_net), out var semantic, out var pose) || Local(carry.Orb)) return;
-            if (carry.Holder != msg.Holder) { carry.Pose.Clear(); carry.ParentPose.Clear(); }
+            if (carry.Holder != msg.Holder) { carry.Pose.Clear(); carry.ParentPose.Clear(); carry.HasLastPush = false; }
             carry.Holder = msg.Holder; SlaveOrb(carry); BufferOrb(carry, msg, msg.Tick);
         }
         private static void BufferOrb(Carry carry, OrbBody msg, long tick)
-        { carry.Pose.Push(tick, msg.RealPos, msg.Rot); carry.ParentPose.Push(tick, msg.ParentReal, msg.ParentRot); }
+        {
+            Vector3 vel = Vector3.zero;
+            Vector3 parentVel = Vector3.zero;
+            if (carry.HasLastPush && tick > carry.LastPushTick)
+            {
+                float dt = (tick - carry.LastPushTick) / 1000f;
+                if (dt > 0.001f && dt < 0.5f)
+                {
+                    vel = (msg.RealPos - carry.LastPushRealPos) / dt;
+                    parentVel = (msg.ParentReal - carry.LastPushParentReal) / dt;
+                }
+            }
+            carry.LastPushTick = tick;
+            carry.LastPushRealPos = msg.RealPos;
+            carry.LastPushParentReal = msg.ParentReal;
+            carry.HasLastPush = true;
+            carry.Pose.Push(tick, msg.RealPos, msg.Rot, vel);
+            carry.ParentPose.Push(tick, msg.ParentReal, msg.ParentRot, parentVel);
+        }
         private static void SlaveOrb(Carry carry)
         {
             if (!carry.Slaved) { carry.Slaved = true; carry.OriginalLayer = carry.Orb.gameObject.layer; }
@@ -240,7 +274,7 @@ namespace SailwindCoop.Sync
         private static void RestoreOrb(Carry carry)
         {
             if (!carry.Slaved || carry.Orb == null) return;
-            carry.Orb.gameObject.layer = Local(carry.Orb) ? 2 : carry.OriginalLayer; carry.Slaved = false; carry.Pose.Clear(); carry.ParentPose.Clear();
+            carry.Orb.gameObject.layer = Local(carry.Orb) ? 2 : carry.OriginalLayer; carry.Slaved = false; carry.Pose.Clear(); carry.ParentPose.Clear(); carry.HasLastPush = false;
         }
         private static void OrbVisual(Carry carry)
         {
@@ -290,6 +324,39 @@ namespace SailwindCoop.Sync
                 if (CoordSpace.Ready) SendOrbState(carry, true);
             }
         }
+        public void OnBubbleAuthorityChanged(bool isLeader)
+        {
+            _waitingOrbs.Clear();
+            _orbScanDue = true;
+            _orbTimer = 0f;
+            uint myNetId = SessionGateway.LocalNetId(_net);
+            foreach (var carry in _orbs.Values)
+            {
+                carry.RemoteHeldPose = null;
+                carry.SentState = null;
+                carry.SentRequest = null;
+                carry.Stream.Reset();
+                carry.RequestStream.Reset();
+                carry.AckActor = 0u;
+                carry.AckRequest = 0u;
+                carry.HasLastPush = false;
+                carry.Pose.Clear();
+                carry.ParentPose.Clear();
+                carry.Gate.Clear();
+                if (Local(carry.Orb))
+                {
+                    carry.Holder = myNetId;
+                    RestoreOrb(carry);
+                }
+                else
+                {
+                    if (isLeader && carry.Holder == myNetId)
+                        carry.Holder = 0u;
+                    RestoreOrb(carry);
+                }
+            }
+        }
+
         private void ClearOrbs()
         {
             foreach (var carry in _orbs.Values) if (carry.Orb != null) { RestoreOrb(carry); if (!Local(carry.Orb)) carry.Orb.OnDrop(); }

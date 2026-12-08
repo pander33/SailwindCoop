@@ -9,10 +9,20 @@ namespace SailwindCoop.Sync
     internal static class DirtPatches
     {
         private struct Stroke { internal bool Active; internal bool Color; }
-        private static readonly AccessTools.FieldRef<Cleaner, ShipItem> CleanerItemRef = InitCleanerItemRef();
-        private static AccessTools.FieldRef<Cleaner, ShipItem> InitCleanerItemRef()
+        private static readonly AccessTools.FieldRef<Cleaner, ShipItem> CleanerItemRef = InitFieldRef<ShipItem>("item");
+        private static readonly AccessTools.FieldRef<Cleaner, Renderer> CleanerStaticBroomRef = InitFieldRef<Renderer>("staticBroom");
+        private static readonly AccessTools.FieldRef<Cleaner, Renderer> CleanerSkinnedBroomRef = InitFieldRef<Renderer>("skinnedBroom");
+        private static readonly AccessTools.FieldRef<Cleaner, Transform> CleanerMovingBroomRef = InitFieldRef<Transform>("movingBroom");
+        private static readonly AccessTools.FieldRef<Cleaner, float> CleanerSidesweepRotRef = InitFieldRef<float>("sidesweepRot");
+        private static readonly AccessTools.FieldRef<Cleaner, float> CleanerSidesweepMovRef = InitFieldRef<float>("sidesweepMov");
+        private static readonly AccessTools.FieldRef<Cleaner, AudioSource> CleanerAudioRef = InitFieldRef<AudioSource>("audio");
+        private static readonly AccessTools.FieldRef<Cleaner, ParticleSystem> CleanerParticlesRef = InitFieldRef<ParticleSystem>("particles");
+        private static readonly AccessTools.FieldRef<Cleaner, Rigidbody> CleanerBoneRef = InitFieldRef<Rigidbody>("bone");
+        private static readonly AccessTools.FieldRef<Cleaner, float> CleanerBoneMultRef = InitFieldRef<float>("boneMult");
+
+        private static AccessTools.FieldRef<Cleaner, TField> InitFieldRef<TField>(string name)
         {
-            try { return AccessTools.FieldRefAccess<Cleaner, ShipItem>("item"); }
+            try { return AccessTools.FieldRefAccess<Cleaner, TField>(name); }
             catch { return null; }
         }
         internal static void Apply(Harmony harmony)
@@ -33,18 +43,76 @@ namespace SailwindCoop.Sync
         private static void Report(Exception error) { try { Plugin.Logger?.LogWarning("[DirtPatches] " + error); } catch { } }
         // Cleaner.LateUpdate runs every frame for every broom: plain try/catch, not PatchGuard (no
         // closure per call). Report never throws.
-        private static void PreHold(Cleaner __instance, out InteractionContext.Scope __state)
+        private static bool PreHold(Cleaner __instance, out InteractionContext.Scope __state)
         {
             __state = default(InteractionContext.Scope);
             try
             {
-                var sync = DirtSync.Instance;
-                if (sync == null || !sync.Connected || InteractionContext.Suppressed) return;
+                if (__instance == null) return true;
                 var item = CleanerItemRef != null ? CleanerItemRef(__instance) : ItemComponents.Read<ShipItem>(__instance, "item");
+                var itemSync = ItemSync.Instance;
+                if (item != null && item.held == null && itemSync != null && itemSync.IsRemoteBroomVisualItem(item, out bool sweepPulse))
+                {
+                    AnimateRemoteBroomVisual(__instance, sweepPulse);
+                    return false;
+                }
+                var sync = DirtSync.Instance;
+                if (sync == null || !sync.Connected || InteractionContext.Suppressed) return true;
                 if (item?.held != null)
                     __state = InteractionContext.Begin(item.held.GetHeldItem() == item ? InteractionSource.ActiveHold : InteractionSource.RemoteApply);
             }
             catch (Exception e) { Report(e); }
+            return true;
+        }
+
+        private static void AnimateRemoteBroomVisual(Cleaner cleaner, bool sweepPulse)
+        {
+            var skinned = CleanerSkinnedBroomRef != null ? CleanerSkinnedBroomRef(cleaner) : null;
+            if (skinned != null && !skinned.enabled) skinned.enabled = true;
+            var stat = CleanerStaticBroomRef != null ? CleanerStaticBroomRef(cleaner) : null;
+            if (stat != null && stat.enabled) stat.enabled = false;
+
+            if (cleaner.activated)
+            {
+                cleaner.targetSidesweep = cleaner.targetSidesweep > 0f ? -1f : 1f;
+                cleaner.activated = false;
+            }
+            else if (!sweepPulse)
+            {
+                cleaner.targetSidesweep = 0f;
+            }
+
+            float dt = Time.deltaTime;
+            var movingBroom = CleanerMovingBroomRef != null ? CleanerMovingBroomRef(cleaner) : cleaner.transform.parent;
+            if (movingBroom != null)
+            {
+                float rotAmt = CleanerSidesweepRotRef != null ? CleanerSidesweepRotRef(cleaner) : 0f;
+                float movAmt = CleanerSidesweepMovRef != null ? CleanerSidesweepMovRef(cleaner) : 0f;
+                float t = dt * 5f;
+                movingBroom.localRotation = Quaternion.Slerp(movingBroom.localRotation, Quaternion.Euler(0f, 0f, cleaner.targetSidesweep * rotAmt), t);
+                movingBroom.localPosition = Vector3.Lerp(movingBroom.localPosition, new Vector3(cleaner.targetSidesweep * movAmt, 0f, 0f), t);
+            }
+
+            var bone = CleanerBoneRef != null ? CleanerBoneRef(cleaner) : null;
+            if (bone != null)
+            {
+                float boneMult = CleanerBoneMultRef != null ? CleanerBoneMultRef(cleaner) : 1f;
+                bone.transform.localPosition = Vector3.Lerp(bone.transform.localPosition, new Vector3(0f, -0.5f, 0f), dt * boneMult);
+            }
+
+            var audio = CleanerAudioRef != null ? CleanerAudioRef(cleaner) : null;
+            if (audio != null)
+            {
+                if (audio.volume != 0f) audio.volume = 0f;
+                if (audio.isPlaying) audio.Stop();
+            }
+
+            var particles = CleanerParticlesRef != null ? CleanerParticlesRef(cleaner) : null;
+            if (particles != null)
+            {
+                var emission = particles.emission;
+                if (emission.enabled) emission.enabled = false;
+            }
         }
         private static void PreOrder(out InteractionContext.Scope __state)
         {

@@ -281,7 +281,7 @@ namespace SailwindCoop.Server
                     cfg.ImportSavePath = resolvedImport;
                 }
 
-                using (var transport = new LiteNetLibWorldTransport(15, 45000))
+                using (var transport = new LiteNetLibWorldTransport(2, 45000))
                 {
                     bool transportStarted;
                     try
@@ -592,10 +592,9 @@ namespace SailwindCoop.Server
 
                 var sw = Stopwatch.StartNew();
                 long lastStatusWriteMs = 0;
+                long nextWorldTickMs = sw.ElapsedMilliseconds;
                 while (!stopSignal.IsSet)
                 {
-                    long startMs = sw.ElapsedMilliseconds;
-
                     bool ranCommand = false;
                     while (commands.TryDequeue(out string cmd))
                     {
@@ -604,7 +603,25 @@ namespace SailwindCoop.Server
                         logger.Info("[Admin] " + reply);
                     }
 
-                    host.Tick(host.ClockMs);
+                    host.PollNetwork();
+
+                    long nowMs = sw.ElapsedMilliseconds;
+                    if (nowMs >= nextWorldTickMs)
+                    {
+                        host.Tick(host.ClockMs);
+                        nextWorldTickMs += stepMs;
+                        long afterTickMs = sw.ElapsedMilliseconds;
+                        if (nextWorldTickMs <= afterTickMs)
+                            nextWorldTickMs = afterTickMs + stepMs;
+                    }
+
+                    if (host.IsDraining && host.ConnectedPeerCount == 0)
+                    {
+                        onStatusTick?.Invoke();
+                        logger.Info("Drain complete (0 connected peers); shutting down cleanly.");
+                        stopSignal.Set();
+                        break;
+                    }
 
                     if (ranCommand || sw.ElapsedMilliseconds - lastStatusWriteMs >= 1500)
                     {
@@ -612,10 +629,8 @@ namespace SailwindCoop.Server
                         onStatusTick?.Invoke();
                     }
 
-                    int spentMs = (int)(sw.ElapsedMilliseconds - startMs);
-                    int waitMs = stepMs - spentMs;
-                    if (waitMs > 0)
-                        stopSignal.Wait(waitMs);
+                    int waitMs = (int)Math.Max(1L, Math.Min(2L, nextWorldTickMs - sw.ElapsedMilliseconds));
+                    stopSignal.Wait(waitMs);
                 }
             }
             finally

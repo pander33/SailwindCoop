@@ -46,7 +46,12 @@ namespace SailwindCoop.Sync
         private static bool AllowWorldMutation()
         {
             var net = CoopBehaviour.Instance?.Net;
-            return !_ready || !SessionGateway.IsClientOrDedicatedActive(net);
+            if (!_ready) return true;
+            if (SessionGateway.IsClientOrBubbleMember(net)) return false;
+            if (SessionGateway.IsHostOrBubbleLeader(net)) return true;
+            return !SessionGateway.IsAwaitingWorldSync(net) &&
+                   !SessionGateway.IsDedicatedActive &&
+                   !SessionGateway.IsGuestWorld(net);
         }
 
         private static bool BeforeTieWaiting(ref int __result)

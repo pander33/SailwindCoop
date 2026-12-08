@@ -111,7 +111,29 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<int, bool> _keepsakeIncense = new Dictionary<int, bool>();
         private readonly List<KeepsakeTreasureEntry> _keepsakeTreasures = new List<KeepsakeTreasureEntry>();
         private readonly HashSet<string> _keepsakeTreasureKeys = new HashSet<string>(StringComparer.Ordinal);
+        private readonly struct SeaLifeSourceKey : IEquatable<SeaLifeSourceKey>
+        {
+            public readonly uint OwnerNetId;
+            public readonly uint RawId;
+
+            public SeaLifeSourceKey(uint ownerNetId, uint rawId)
+            {
+                OwnerNetId = ownerNetId;
+                RawId = rawId;
+            }
+
+            public bool Equals(SeaLifeSourceKey other) => OwnerNetId == other.OwnerNetId && RawId == other.RawId;
+            public override bool Equals(object obj) => obj is SeaLifeSourceKey other && Equals(other);
+            public override int GetHashCode()
+            {
+                unchecked { return ((int)OwnerNetId * 397) ^ (int)RawId; }
+            }
+        }
+
         private readonly Dictionary<uint, SeaLifeStoredEntry> _seaLife = new Dictionary<uint, SeaLifeStoredEntry>();
+        private readonly Dictionary<SeaLifeSourceKey, uint> _seaLifeIdBySource =
+            new Dictionary<SeaLifeSourceKey, uint>();
+        private uint _nextSeaLifeServerId = 1u;
         private readonly Dictionary<string, HookAttachmentMsg> _hooks = new Dictionary<string, HookAttachmentMsg>(StringComparer.Ordinal);
         private readonly HashSet<uint> _betterPortsActors = new HashSet<uint>();
         private bool _betterPortsClosed;
@@ -259,6 +281,8 @@ namespace SailwindCoop.WorldServer
 
         private sealed class SeaLifeStoredEntry
         {
+            public uint OwnerNetId;
+            public uint RawId;
             public uint BubbleId;
             public long Tick;
             public string Prefab = "";
@@ -1019,20 +1043,23 @@ namespace SailwindCoop.WorldServer
                 AddBaseline(list, BuildLeopardSnapshot(leopard));
             }
 
-            if ((peerFeatures & ModFeatures.RandomEncounters) != 0 && HasEncountersForBubble(bubbleId))
+            if ((peerFeatures & ModFeatures.RandomEncounters) != 0)
             {
                 AddBaseline(list, new EncounterStateMsg { Kind = EncounterSyncKind.ClearAll });
-                if (TryGetBubbleOrFallback(_encountersByBubble, bubbleId, out EncounterBubbleState enc))
+                if (HasEncountersForBubble(bubbleId))
                 {
-                    if (enc.Fog != null) AddBaseline(list, CloneEncounter(enc.Fog));
-                    if (enc.Bonanza != null) AddBaseline(list, CloneEncounter(enc.Bonanza));
-                    if (enc.Storm != null) AddBaseline(list, CloneEncounter(enc.Storm));
-                }
-                for (int i = 0; i < _encounterSpawns.Count; i++)
-                {
-                    var s = _encounterSpawns[i];
-                    if (bubbleId == 0u || s.BubbleId == 0u || s.BubbleId == bubbleId)
-                        AddBaseline(list, CloneEncounter(s.Msg));
+                    if (TryGetBubbleOrFallback(_encountersByBubble, bubbleId, out EncounterBubbleState enc))
+                    {
+                        if (enc.Fog != null) AddBaseline(list, CloneEncounter(enc.Fog));
+                        if (enc.Bonanza != null) AddBaseline(list, CloneEncounter(enc.Bonanza));
+                        if (enc.Storm != null) AddBaseline(list, CloneEncounter(enc.Storm));
+                    }
+                    for (int i = 0; i < _encounterSpawns.Count; i++)
+                    {
+                        var s = _encounterSpawns[i];
+                        if (bubbleId == 0u || s.BubbleId == 0u || s.BubbleId == bubbleId)
+                            AddBaseline(list, CloneEncounter(s.Msg));
+                    }
                 }
             }
 
@@ -1040,7 +1067,9 @@ namespace SailwindCoop.WorldServer
             {
                 foreach (var entry in _seaLife.Values)
                 {
-                    if (bubbleId != 0u && entry.BubbleId != 0u && entry.BubbleId != bubbleId)
+                    if (entry.OwnerNetId == 0u || entry.BubbleId == 0u)
+                        continue;
+                    if (bubbleId != 0u && entry.BubbleId != bubbleId)
                         continue;
                     AddBaseline(list, new SeaLifeMsg
                     {
@@ -1273,6 +1302,14 @@ namespace SailwindCoop.WorldServer
         }
 
         public void OnActiveBubblesChanged(ICollection<uint> activeBubbleIds)
+            => OnActiveBubblesChanged(activeBubbleIds, null, null, null, null);
+
+        public void OnActiveBubblesChanged(
+            ICollection<uint> activeBubbleIds,
+            IReadOnlyDictionary<uint, uint> leaderByBubbleId,
+            IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> activePeers,
+            IReadOnlyDictionary<uint, uint> prevBubbleByNetId = null)
         {
             PruneBubbleScopedMap(_clotheslineByBubble, _latestClotheslineBubbleId, activeBubbleIds);
             PruneBubbleScopedMap(_leopardByBubble, _latestLeopardBubbleId, activeBubbleIds);
@@ -1282,11 +1319,72 @@ namespace SailwindCoop.WorldServer
             {
                 PruneSimpleBubbleMap(_encountersByBubble, activeBubbleIds);
                 _encounterSpawns.RemoveAll(e => e.BubbleId != 0u && !activeBubbleIds.Contains(e.BubbleId));
-                var deadSeaLife = new List<uint>();
+                Dictionary<uint, uint> activeBubbleByLeader = null;
+                if (leaderByBubbleId != null)
+                {
+                    activeBubbleByLeader = new Dictionary<uint, uint>(leaderByBubbleId.Count);
+                    foreach (var kv in leaderByBubbleId)
+                    {
+                        if (kv.Key != 0u && kv.Value != 0u && activeBubbleIds.Contains(kv.Key))
+                            activeBubbleByLeader[kv.Value] = kv.Key;
+                    }
+                }
+
+                var staleSeaLife = new List<KeyValuePair<uint, SeaLifeStoredEntry>>();
+                var migratedSeaLife = new List<KeyValuePair<uint, SeaLifeStoredEntry>>();
                 foreach (var kv in _seaLife)
-                    if (kv.Value.BubbleId != 0u && !activeBubbleIds.Contains(kv.Value.BubbleId))
-                        deadSeaLife.Add(kv.Key);
-                for (int i = 0; i < deadSeaLife.Count; i++) _seaLife.Remove(deadSeaLife[i]);
+                {
+                    SeaLifeStoredEntry entry = kv.Value;
+                    if (activeBubbleByLeader != null)
+                    {
+                        if (entry.OwnerNetId != 0u && activeBubbleByLeader.TryGetValue(entry.OwnerNetId, out uint newBubbleId))
+                        {
+                            if (entry.BubbleId != newBubbleId)
+                            {
+                                uint oldBubbleId = entry.BubbleId;
+                                entry.BubbleId = newBubbleId;
+                                migratedSeaLife.Add(new KeyValuePair<uint, SeaLifeStoredEntry>(oldBubbleId, entry));
+                            }
+                            continue;
+                        }
+                        staleSeaLife.Add(kv);
+                    }
+                    else
+                    {
+                        bool bubbleGone = entry.BubbleId != 0u && !activeBubbleIds.Contains(entry.BubbleId);
+                        if (bubbleGone)
+                            staleSeaLife.Add(kv);
+                    }
+                }
+                if (staleSeaLife.Count > 0)
+                {
+                    for (int i = 0; i < staleSeaLife.Count; i++)
+                    {
+                        uint serverId = staleSeaLife[i].Key;
+                        SeaLifeStoredEntry entry = staleSeaLife[i].Value;
+                        if (RemoveSeaLifeEntry(serverId))
+                        {
+                            EmitSeaLifeDespawnForBubble(
+                                serverId,
+                                entry.BubbleId,
+                                entry.OwnerNetId,
+                                transport,
+                                activePeers,
+                                prevBubbleByNetId);
+                        }
+                    }
+                    SaveSeaLife();
+                }
+                for (int i = 0; i < migratedSeaLife.Count; i++)
+                {
+                    EmitSeaLifeSpawnForMigratedEntry(
+                        migratedSeaLife[i].Value,
+                        migratedSeaLife[i].Key,
+                        migratedSeaLife[i].Value.BubbleId,
+                        transport,
+                        activePeers,
+                        prevBubbleByNetId);
+                }
                 if (_fishingBoatsBubbleId != 0u && !activeBubbleIds.Contains(_fishingBoatsBubbleId))
                 {
                     _fishingBoats = null;
@@ -1326,6 +1424,24 @@ namespace SailwindCoop.WorldServer
         public void OnPeerDisconnected(uint netId, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> activePeers)
         {
             if (netId == 0u) return;
+            var ownedSeaLife = new List<KeyValuePair<uint, SeaLifeStoredEntry>>();
+            foreach (var kv in _seaLife)
+            {
+                if (kv.Value.OwnerNetId == netId)
+                    ownedSeaLife.Add(kv);
+            }
+            if (ownedSeaLife.Count > 0)
+            {
+                for (int i = 0; i < ownedSeaLife.Count; i++)
+                {
+                    uint serverId = ownedSeaLife[i].Key;
+                    SeaLifeStoredEntry entry = ownedSeaLife[i].Value;
+                    if (RemoveSeaLifeEntry(serverId))
+                        EmitSeaLifeDespawnForBubble(serverId, entry.BubbleId, netId, transport, activePeers, null);
+                }
+                SaveSeaLife();
+            }
+            DropSeaLifeSourceMappingsForOwner(netId);
             if (_throwingHookLeases.TryGetValue(netId, out HookLease hookLease))
             {
                 _throwingHookLeases.Remove(netId);
@@ -1534,6 +1650,105 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private uint AllocateSeaLifeServerId()
+        {
+            while (_nextSeaLifeServerId == 0u || _seaLife.ContainsKey(_nextSeaLifeServerId))
+            {
+                _nextSeaLifeServerId++;
+                if (_nextSeaLifeServerId == 0u) _nextSeaLifeServerId = 1u;
+            }
+            uint id = _nextSeaLifeServerId++;
+            if (_nextSeaLifeServerId == 0u) _nextSeaLifeServerId = 1u;
+            return id;
+        }
+
+        private void DropSeaLifeSourceMappingsForOwner(uint ownerNetId)
+        {
+            if (_seaLifeIdBySource.Count == 0) return;
+            var stale = new List<SeaLifeSourceKey>();
+            foreach (var key in _seaLifeIdBySource.Keys)
+                if (key.OwnerNetId == ownerNetId)
+                    stale.Add(key);
+            for (int i = 0; i < stale.Count; i++)
+                _seaLifeIdBySource.Remove(stale[i]);
+        }
+
+        private static void EmitSeaLifeDespawnForBubble(
+            uint serverId,
+            uint bubbleId,
+            uint excludeOwnerNetId,
+            IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> activePeers,
+            IReadOnlyDictionary<uint, uint> prevBubbleByNetId)
+        {
+            if (serverId == 0u || bubbleId == 0u || transport == null || activePeers == null)
+                return;
+            var despawn = new SeaLifeMsg { Action = SeaLifeAction.Despawn, DespawnId = serverId };
+            byte channel = PeerExt.ChannelFor(despawn.Type);
+            for (int i = 0; i < activePeers.Count; i++)
+            {
+                ModCompatSenderContext p = activePeers[i];
+                if (p == null || !p.IsPlaying || p.SessionId == 0u || p.NetId == excludeOwnerNetId)
+                    continue;
+                if ((p.ModFeatures & ModFeatures.SeaLife) == 0)
+                    continue;
+                bool inBubble = p.BubbleId == bubbleId;
+                bool departedBubble = !inBubble && prevBubbleByNetId != null &&
+                    prevBubbleByNetId.TryGetValue(p.NetId, out uint prevB) && prevB == bubbleId;
+                if (inBubble || departedBubble)
+                    transport.SendToPeer(p.SessionId, channel, DeliveryMethod.ReliableOrdered, despawn);
+            }
+        }
+
+        private static void EmitSeaLifeSpawnForMigratedEntry(
+            SeaLifeStoredEntry entry,
+            uint oldBubbleId,
+            uint newBubbleId,
+            IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> activePeers,
+            IReadOnlyDictionary<uint, uint> prevBubbleByNetId)
+        {
+            if (entry == null || newBubbleId == 0u || transport == null || activePeers == null)
+                return;
+            var spawn = new SeaLifeMsg
+            {
+                Action = SeaLifeAction.Spawn,
+                Tick = entry.Tick,
+                Prefab = entry.Prefab,
+                Scale = entry.Scale,
+                Male = entry.Male,
+                Spawn = entry.Pose,
+            };
+            byte channel = PeerExt.ChannelFor(spawn.Type);
+            for (int i = 0; i < activePeers.Count; i++)
+            {
+                ModCompatSenderContext p = activePeers[i];
+                if (p == null || !p.IsPlaying || p.SessionId == 0u || p.NetId == entry.OwnerNetId)
+                    continue;
+                if (p.BubbleId != newBubbleId || (p.ModFeatures & ModFeatures.SeaLife) == 0)
+                    continue;
+                bool wasInOldBubble = oldBubbleId != 0u && prevBubbleByNetId != null &&
+                    prevBubbleByNetId.TryGetValue(p.NetId, out uint prevB) && prevB == oldBubbleId;
+                if (!wasInOldBubble)
+                    transport.SendToPeer(p.SessionId, channel, DeliveryMethod.ReliableOrdered, spawn);
+            }
+        }
+
+        private bool RemoveSeaLifeEntry(uint serverId)
+        {
+            if (!_seaLife.TryGetValue(serverId, out SeaLifeStoredEntry entry))
+                return false;
+            _seaLife.Remove(serverId);
+            var key = new SeaLifeSourceKey(entry.OwnerNetId, entry.RawId);
+            if (entry != null && entry.OwnerNetId != 0u && entry.RawId != 0u &&
+                _seaLifeIdBySource.TryGetValue(key, out uint mapped) &&
+                mapped == serverId)
+            {
+                _seaLifeIdBySource.Remove(key);
+            }
+            return true;
+        }
+
         private bool HandleSeaLife(SeaLifeMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
             if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.SeaLife) == 0)
@@ -1542,45 +1757,92 @@ namespace SailwindCoop.WorldServer
             switch (msg.Action)
             {
                 case SeaLifeAction.Spawn:
+                {
                     if (msg.Spawn.Id == 0u || string.IsNullOrEmpty(msg.Prefab) || msg.Prefab.Length > 64 ||
                         !IsFinite(msg.Scale) || !IsSeaLifePoseValid(msg.Spawn))
                         return false;
-                    if (!_seaLife.ContainsKey(msg.Spawn.Id) && _seaLife.Count >= MaxActiveEntities)
-                        return false;
-                    _seaLife[msg.Spawn.Id] = new SeaLifeStoredEntry
+                    var sourceKey = new SeaLifeSourceKey(sender.NetId, msg.Spawn.Id);
+                    if (!_seaLifeIdBySource.TryGetValue(sourceKey, out uint serverId) || serverId == 0u)
                     {
+                        if (_seaLife.Count >= MaxActiveEntities)
+                            return false;
+                        serverId = AllocateSeaLifeServerId();
+                        _seaLifeIdBySource[sourceKey] = serverId;
+                    }
+
+                    SeaLifePose remappedPose = msg.Spawn;
+                    remappedPose.Id = serverId;
+                    _seaLife[serverId] = new SeaLifeStoredEntry
+                    {
+                        OwnerNetId = sender.NetId,
+                        RawId = msg.Spawn.Id,
                         BubbleId = sender.BubbleId,
                         Tick = msg.Tick,
                         Prefab = msg.Prefab,
                         Scale = msg.Scale,
                         Male = msg.Male,
-                        Pose = msg.Spawn,
+                        Pose = remappedPose,
                     };
                     SaveSeaLife();
-                    BroadcastInBubble(transport, peers, sender, ModFeatures.SeaLife, msg);
+                    BroadcastInBubble(transport, peers, sender, ModFeatures.SeaLife, new SeaLifeMsg
+                    {
+                        Action = SeaLifeAction.Spawn,
+                        Tick = msg.Tick,
+                        Prefab = msg.Prefab,
+                        Scale = msg.Scale,
+                        Male = msg.Male,
+                        Spawn = remappedPose,
+                    });
                     return true;
+                }
 
                 case SeaLifeAction.Poses:
+                {
                     if (msg.Poses == null || msg.Poses.Length > SeaLifeMsg.PosesPerPacket) return false;
+                    var remappedPoses = new List<SeaLifePose>(msg.Poses.Length);
                     for (int i = 0; i < msg.Poses.Length; i++)
                     {
                         SeaLifePose p = msg.Poses[i];
                         if (!IsSeaLifePoseValid(p)) return false;
-                        if (_seaLife.TryGetValue(p.Id, out SeaLifeStoredEntry existing))
+                        if (_seaLifeIdBySource.TryGetValue(new SeaLifeSourceKey(sender.NetId, p.Id), out uint serverId) &&
+                            _seaLife.TryGetValue(serverId, out SeaLifeStoredEntry existing))
                         {
+                            p.Id = serverId;
                             existing.Tick = msg.Tick;
+                            existing.BubbleId = sender.BubbleId;
                             existing.Pose = p;
+                            remappedPoses.Add(p);
                         }
                     }
-                    BroadcastInBubble(transport, peers, sender, ModFeatures.SeaLife, msg, DeliveryMethod.Unreliable);
+                    if (remappedPoses.Count > 0)
+                    {
+                        BroadcastInBubble(transport, peers, sender, ModFeatures.SeaLife, new SeaLifeMsg
+                        {
+                            Action = SeaLifeAction.Poses,
+                            Tick = msg.Tick,
+                            Poses = remappedPoses.ToArray(),
+                        }, DeliveryMethod.Unreliable);
+                    }
                     return true;
+                }
 
                 case SeaLifeAction.Despawn:
+                {
                     if (msg.DespawnId == 0u) return false;
-                    if (_seaLife.Remove(msg.DespawnId))
-                        SaveSeaLife();
-                    BroadcastInBubble(transport, peers, sender, ModFeatures.SeaLife, msg);
+                    var sourceKey = new SeaLifeSourceKey(sender.NetId, msg.DespawnId);
+                    if (_seaLifeIdBySource.TryGetValue(sourceKey, out uint serverId))
+                    {
+                        _seaLifeIdBySource.Remove(sourceKey);
+                        if (RemoveSeaLifeEntry(serverId))
+                            SaveSeaLife();
+                        BroadcastInBubble(transport, peers, sender, ModFeatures.SeaLife, new SeaLifeMsg
+                        {
+                            Action = SeaLifeAction.Despawn,
+                            DespawnId = serverId,
+                        });
+                    }
                     return true;
+                }
 
                 default:
                     return false;
@@ -2092,9 +2354,9 @@ namespace SailwindCoop.WorldServer
             byte kind = msg.Data[0];
             if (kind == 6)
             {
-                if (msg.Data.Length < 33) return false;
+                if (msg.Data.Length < 41) return false;
                 var purchaseBytes = new byte[16];
-                Buffer.BlockCopy(msg.Data, 17, purchaseBytes, 0, 16);
+                Buffer.BlockCopy(msg.Data, 25, purchaseBytes, 0, 16);
                 var purchaseId = new Guid(purchaseBytes);
                 string tKey = $"{sender.BubbleId}:{purchaseId:N}";
                 if (_petPurchaseTargets.TryGetValue(tKey, out PendingRequester req))
@@ -3054,6 +3316,8 @@ namespace SailwindCoop.WorldServer
             _keepsakeTreasures.Clear();
             _keepsakeTreasureKeys.Clear();
             _seaLife.Clear();
+            _seaLifeIdBySource.Clear();
+            _nextSeaLifeServerId = 1u;
             _hooks.Clear();
             _betterPortsActors.Clear();
             _betterPortsClosed = false;
@@ -3351,53 +3615,21 @@ namespace SailwindCoop.WorldServer
             }
         });
 
-        private void SaveSeaLife() => WriteSidecar(SidecarSeaLife, w =>
+        private void SaveSeaLife()
         {
-            w.Write(_seaLife.Count);
-            foreach (var e in _seaLife.Values)
-            {
-                w.Write(e.Tick);
-                w.Write(e.Prefab ?? "");
-                WriteV3(w, e.Scale);
-                w.Write(e.Male);
-                w.Write(e.Pose.Id);
-                WriteV3(w, e.Pose.Position);
-                WriteV3(w, e.Pose.Velocity);
-                WriteQ(w, e.Pose.Rotation);
-                w.Write(e.Pose.Animation);
-                w.Write(e.Pose.Phase);
-                w.Write(e.Pose.Swim);
-                w.Write(e.Pose.Bend);
-            }
-        });
+            // SeaLife entities are ephemeral per-bubble leader spawns; do not persist runtime phantoms across restarts.
+            _db?.Sidecars.Remove(SidecarSeaLife);
+        }
 
-        private void LoadSeaLife() => ReadSidecar(SidecarSeaLife, r =>
+        private void LoadSeaLife()
         {
-            int count = ReadBoundedCount(r, MaxActiveEntities);
-            for (int i = 0; i < count; i++)
-            {
-                var e = new SeaLifeStoredEntry
-                {
-                    Tick = r.ReadInt64(),
-                    Prefab = r.ReadString(),
-                    Scale = ReadV3(r),
-                    Male = r.ReadBoolean(),
-                    Pose = new SeaLifePose
-                    {
-                        Id = r.ReadUInt32(),
-                        Position = ReadV3(r),
-                        Velocity = ReadV3(r),
-                        Rotation = ReadQ(r),
-                        Animation = r.ReadInt32(),
-                        Phase = r.ReadSingle(),
-                        Swim = r.ReadSingle(),
-                        Bend = r.ReadSingle(),
-                    },
-                };
-                if (e.Pose.Id != 0u && IsFinite(e.Scale) && IsSeaLifePoseValid(e.Pose))
-                    _seaLife[e.Pose.Id] = e;
-            }
-        });
+            // Clear any legacy/ephemeral SeaLife sidecar entries (BubbleId=0, OwnerNetId=0) on load so stale
+            // phantom wildlife is never broadcast globally after server restart.
+            _seaLife.Clear();
+            _seaLifeIdBySource.Clear();
+            _nextSeaLifeServerId = 1u;
+            _db?.Sidecars.Remove(SidecarSeaLife);
+        }
 
         private void SaveHooks() => WriteSidecar(SidecarHooksHangMore, w =>
         {

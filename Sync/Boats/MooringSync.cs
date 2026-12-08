@@ -56,6 +56,16 @@ namespace SailwindCoop.Sync
         private readonly Func<MooringStateMsg, bool> _applyClientMsg;
         private float _nextClientDockRetry;
 
+        private sealed class PendingLengthSend
+        {
+            internal PickupableBoatMooringRope Rope;
+            internal float LengthSq;
+        }
+        private const float LengthSendIntervalSeconds = 0.05f;
+        private readonly Dictionary<ushort, PendingLengthSend> _pendingLength = new Dictionary<ushort, PendingLengthSend>();
+        private readonly Dictionary<ushort, float> _nextLengthSendAt = new Dictionary<ushort, float>();
+        private readonly List<ushort> _lengthFlushScratch = new List<ushort>();
+        private readonly Dictionary<ushort, float> _remoteTargetLengthSq = new Dictionary<ushort, float>();
         private string _lastAction = "—";
         private long _lastActionTick;
 
@@ -102,10 +112,14 @@ namespace SailwindCoop.Sync
             if (_fleet != null) { foreach (var c in _fleet.Values) c.Tick(dt); return; }
             if (SessionGateway.DrivesRemoteBoat(_net, _boatId)) AskResync();
             else _resyncAsked = false;
+            TickPendingThrows();
             TickCarry(dt);
             RetryDockRequests();
+            RetryHandoverMoorings();
+            FlushDueLengths();
             if (SessionGateway.DrivesRemoteBoat(_net, _boatId))
             {
+                AdvanceRemoteLengths(dt);
                 bool retryMissing = _missingApplyDock.Count > 0 && Time.unscaledTime >= _nextClientDockRetry;
                 if (retryMissing) _nextClientDockRetry = Time.unscaledTime + DockRetrySeconds;
                 foreach (var entry in _clientStates)
@@ -171,7 +185,80 @@ namespace SailwindCoop.Sync
         public void NotifyLocalLength(PickupableBoatMooringRope rope)
         {
             if (rope == null) return;
-            NotifyLocal(rope, MooringKind.Length, Vector3.zero, rope.currentRopeLengthSquared);
+            if (_fleet != null)
+            {
+                foreach (var c in _fleet.Values)
+                    if (c._ropeIndex.ContainsKey(rope)) { c.NotifyLocalLength(rope); break; }
+                return;
+            }
+            if (_applying || InteractionContext.Suppressed) return;
+            if (!SessionGateway.IsGameplayConnected(_net)) return;
+            if (SessionGateway.DrivesRemoteBoat(_net, _boatId) &&
+                (GameState.currentlyLoading || GameState.justStarted || Time.time < _suppressLocalUntil))
+                return;
+            int idx = IndexOf(rope);
+            if (idx < 0)
+            {
+                Plugin.Logger.LogWarning("[MooringSync] Local Length: rope index not found (rope count in map=" + _ropeIndex.Count + ")");
+                return;
+            }
+            if (!InteractionContext.HasInput)
+            {
+                if (SessionGateway.SimulatesBoat(_net, _boatId)) SendRopeState((ushort)idx);
+                return;
+            }
+            ushort uIdx = (ushort)idx;
+            _remoteTargetLengthSq.Remove(uIdx);
+            _pendingLength[uIdx] = new PendingLengthSend { Rope = rope, LengthSq = rope.currentRopeLengthSquared };
+            if (!_nextLengthSendAt.TryGetValue(uIdx, out float readyAt) || Time.unscaledTime >= readyAt)
+                FlushPendingLength(uIdx);
+        }
+
+        private void FlushDueLengths()
+        {
+            if (_pendingLength.Count == 0) return;
+            _lengthFlushScratch.Clear();
+            float now = Time.unscaledTime;
+            foreach (var pair in _pendingLength)
+            {
+                if (!_nextLengthSendAt.TryGetValue(pair.Key, out float readyAt) || now >= readyAt)
+                    _lengthFlushScratch.Add(pair.Key);
+            }
+            for (int i = 0; i < _lengthFlushScratch.Count; i++)
+                FlushPendingLength(_lengthFlushScratch[i]);
+            _lengthFlushScratch.Clear();
+        }
+
+        private void FlushPendingLength(ushort index)
+        {
+            if (!_pendingLength.TryGetValue(index, out var pending)) return;
+            _pendingLength.Remove(index);
+            if (pending.Rope == null) return;
+            _nextLengthSendAt[index] = Time.unscaledTime + LengthSendIntervalSeconds;
+            using (InteractionContext.Begin(InteractionSource.LocalInput))
+                NotifyLocal(pending.Rope, MooringKind.Length, Vector3.zero, pending.LengthSq);
+        }
+
+        private void AdvanceRemoteLengths(float dt)
+        {
+            if (_remoteTargetLengthSq.Count == 0 || _bm?.ropes == null || dt <= 0f) return;
+            _lengthFlushScratch.Clear();
+            float alpha = 1f - Mathf.Exp(-20f * dt);
+            foreach (var pair in _remoteTargetLengthSq)
+            {
+                ushort idx = pair.Key;
+                if (idx >= _bm.ropes.Length || _pendingLength.ContainsKey(idx)) continue;
+                var rope = _bm.ropes[idx];
+                if (rope == null || !rope.IsMoored() || IsLocallyHeld(rope)) { _lengthFlushScratch.Add(idx); continue; }
+                float target = pair.Value;
+                float next = Mathf.Abs(target - rope.currentRopeLengthSquared) <= 1e-4f
+                    ? target
+                    : Mathf.Lerp(rope.currentRopeLengthSquared, target, alpha);
+                ApplyLength(rope, next);
+                if (next.Equals(target)) _lengthFlushScratch.Add(idx);
+            }
+            for (int i = 0; i < _lengthFlushScratch.Count; i++) _remoteTargetLengthSq.Remove(_lengthFlushScratch[i]);
+            _lengthFlushScratch.Clear();
         }
 
         private void NotifyLocal(PickupableBoatMooringRope rope, MooringKind kind, Vector3 dockReal, float lengthSq, string dockId = "")
@@ -204,6 +291,12 @@ namespace SailwindCoop.Sync
                     if (SessionGateway.SimulatesBoat(_net, _boatId)) SendRopeState((ushort)idx);
                     return;
                 }
+                if (kind == MooringKind.Moor || kind == MooringKind.Unmoor)
+                {
+                    _pendingLength.Remove((ushort)idx);
+                    _pendingHandoverMoorings.Remove((ushort)idx);
+                }
+                _remoteTargetLengthSq.Remove((ushort)idx);
                 if (SessionGateway.SimulatesBoat(_net, _boatId))
                 {
                     if (_dockRequests.TryGetValue((ushort)idx, out var waiting))
@@ -218,6 +311,7 @@ namespace SailwindCoop.Sync
                     ClientState((ushort)idx).BeginRequest(requestId);
                     SessionGateway.Send(_net, new MooringRequestMsg { BoatIndex = _boatId, LayoutHash = _layoutHash, Index = (ushort)idx, Kind = kind, DockReal = dockReal, DockId = dockId, LengthSq = lengthSq, RequestId = requestId },
                                    LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    if (kind == MooringKind.Moor) ConsumePendingThrow((ushort)idx);
                 }
 
                 Remember("out " + kind + " #" + idx);
@@ -274,6 +368,7 @@ namespace SailwindCoop.Sync
             var ropes = _bm != null ? _bm.ropes : null;
             if (ropes == null || msg.Index >= ropes.Length || ropes[msg.Index] == null)
             { SendMissingObject(msg, actor); return; }
+            CancelHandoverRetry(msg.Index);
             _dockRequests.Remove(msg.Index);
             if (!Apply(msg.Index, msg.Kind, msg.DockReal, msg.LengthSq, "in request", applyMoorLength: false, dockId: msg.DockId))
             {
@@ -328,7 +423,7 @@ namespace SailwindCoop.Sync
             var ropes = _bm != null ? _bm.ropes : null;
             if (ropes == null || index >= ropes.Length || ropes[index] == null) return;
             var rope = ropes[index];
-            bool held = IsLocallyHeld(rope) || CarryPending(index);
+            bool held = IsLocallyHeld(rope) || CarryPending(index) || HasPendingThrow(index) || _pendingLength.ContainsKey(index);
             state.TryApply(held, _applyClientMsg);
         }
 
@@ -347,6 +442,7 @@ namespace SailwindCoop.Sync
                 if (kind == MooringKind.Unmoor)
                 {
                     _missingApplyDock.Remove(index);
+                    _remoteTargetLengthSq.Remove(index);
                     if (rope.IsMoored())
                     {
                         rope.Unmoor();
@@ -370,7 +466,8 @@ namespace SailwindCoop.Sync
                         return false;
                     }
                     _missingApplyDock.Remove(index);
-                    if (rope.IsMoored() && DockFor(rope) != dock) rope.Unmoor();
+                    bool wasMoored = rope.IsMoored();
+                    if (wasMoored && DockFor(rope) != dock) { rope.Unmoor(); wasMoored = false; }
                     if (!rope.IsMoored())
                     {
                         if (ItemComponents.Read<bool>(rope, "throwing")) StopRopeMotion(rope);
@@ -380,8 +477,18 @@ namespace SailwindCoop.Sync
                     // Moor requests run vanilla's distance calculation; host states restore its result.
                     if (applyMoorLength)
                     {
-                        changed |= !rope.currentRopeLengthSquared.Equals(lengthSq);
-                        ApplyLength(rope, lengthSq);
+                        if (wasMoored && SessionGateway.DrivesRemoteBoat(_net, _boatId))
+                        {
+                            changed |= !_remoteTargetLengthSq.TryGetValue(index, out float prevTarget)
+                                ? !rope.currentRopeLengthSquared.Equals(lengthSq) : !prevTarget.Equals(lengthSq);
+                            _remoteTargetLengthSq[index] = lengthSq;
+                        }
+                        else
+                        {
+                            _remoteTargetLengthSq.Remove(index);
+                            changed |= !rope.currentRopeLengthSquared.Equals(lengthSq);
+                            ApplyLength(rope, lengthSq);
+                        }
                     }
                 }
                 else // Length — set the authoritative rope length + spring distance (only while moored)
@@ -389,8 +496,18 @@ namespace SailwindCoop.Sync
                     _missingApplyDock.Remove(index);
                     if (rope.IsMoored())
                     {
-                        changed = !rope.currentRopeLengthSquared.Equals(lengthSq);
-                        ApplyLength(rope, lengthSq);
+                        if (SessionGateway.DrivesRemoteBoat(_net, _boatId))
+                        {
+                            changed = !_remoteTargetLengthSq.TryGetValue(index, out float prevTarget)
+                                ? !rope.currentRopeLengthSquared.Equals(lengthSq) : !prevTarget.Equals(lengthSq);
+                            _remoteTargetLengthSq[index] = lengthSq;
+                        }
+                        else
+                        {
+                            _remoteTargetLengthSq.Remove(index);
+                            changed = !rope.currentRopeLengthSquared.Equals(lengthSq);
+                            ApplyLength(rope, lengthSq);
+                        }
                     }
                 }
             }
@@ -546,28 +663,43 @@ namespace SailwindCoop.Sync
             _lastActionTick = _net.Clock.ServerTick;
         }
 
-        public void InvalidateHull(ushort id) => _fleet?.Invalidate(id);
+        public void InvalidateHull(ushort boat)
+        {
+            if (_fleet != null)
+            {
+                _fleet.Invalidate(boat);
+                return;
+            }
+            if (_boatId == boat) Clear();
+        }
 
         public void Clear()
         {
-            _dockBySpring.Clear();
-            if (_fleet != null) { MooringPatches.ClearIntents(); _fleet.Clear(); return; }
+            if (_fleet != null) { _dockBySpring.Clear(); MooringPatches.ClearIntents(); _fleet.Clear(); return; }
             _cachedBoat = null;
             _bm = null;
             _nextRopeSearch = 0f;
             _ropeIndex.Clear();
+            _ropeSent.Clear();
+            _resyncAsked = false;
             _clientStates.Clear();
             _missingApplyDock.Clear();
             _missingSendDock.Clear();
             _nextClientDockRetry = 0f;
             _nextDockRetry = 0f;
+            _nextHandoverRetry = 0f;
             _dockRetryScratch.Clear();
             _snapshotTimer = 0f;
             _applying = false;
             _lastAction = "—";
             _lastActionTick = 0L;
             _suppressLocalUntil = 0f;
-            ClearCarry(); _dockRequests.Clear();
+            _pendingLength.Clear();
+            _nextLengthSendAt.Clear();
+            _lengthFlushScratch.Clear();
+            _remoteTargetLengthSq.Clear();
+            ClearPendingThrows();
+            ClearCarry(); _dockRequests.Clear(); _pendingHandoverMoorings.Clear(); _handoverRetryScratch.Clear();
         }
     }
 

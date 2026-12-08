@@ -11,31 +11,36 @@ namespace SailwindCoop.Sync
         private const double MaxAutomaticDelayMs = 900;
         private const double StreamBreakMs = 1000;
         private const double ReleaseMsPerMs = 0.025;
+        private const double MaxIdleResumeGapMs = 450.0;
         private long _latestTick;
         private double _lastArrival, _lastFrame;
         private double _observedDelay, _renderTick;
-        private bool _hasSample, _started, _wasIdle;
+        private bool _hasSample, _started, _wasIdle, _wasResting;
         private readonly double _initialReserveMs;
 
         internal PlayerPlaybackClock(double initialReserveMs = 75) => _initialReserveMs = initialReserveMs;
 
         internal void Observe(long tick, long serverNow, long localNow)
-            => Observe(tick, (double)serverNow, (double)localNow);
+            => Observe(tick, (double)serverNow, (double)localNow, isStationaryTail: false, throttledIntervalMs: 0.0);
 
         internal void Observe(long tick, double serverNow, double localNow)
+            => Observe(tick, serverNow, localNow, isStationaryTail: false, throttledIntervalMs: 0.0);
+
+        internal void Observe(long tick, double serverNow, double localNow, bool isStationaryTail, double throttledIntervalMs = 0.0)
         {
             if (_hasSample && tick <= _latestTick) return;
 
             double age = serverNow - tick;
             double silence = Math.Max(0, localNow - _lastArrival);
-            if (!_hasSample || silence >= StreamBreakMs || tick - _latestTick >= StreamBreakMs)
+            double tickGap = tick - _latestTick;
+            if (!_hasSample || silence >= StreamBreakMs || tickGap >= StreamBreakMs)
             {
                 _observedDelay = ClampDelay(age + _initialReserveMs);
             }
-            else if (_wasIdle)
+            else if (_wasIdle || (_wasResting && tickGap <= MaxIdleResumeGapMs))
             {
-                // Resuming from deliberate idle throttling: do not treat the keepalive interval as
-                // network loss, but keep any higher jitter buffer already adapted for a rough link.
+                // Resuming from deliberate idle throttling or ActiveTailSec->IdleKeepaliveSec rest:
+                // do not treat the keepalive interval as network loss, but preserve higher rough-link delay.
                 double resumeDelay = ClampDelay(age + _initialReserveMs);
                 _observedDelay = Math.Max(resumeDelay, _observedDelay - silence * ReleaseMsPerMs);
             }
@@ -43,7 +48,10 @@ namespace SailwindCoop.Sync
             {
                 // Immediately before this arrival, the previous newest sample was all
                 // we could interpolate up to. Its age includes gaps from loss and jitter.
-                double needed = ClampDelay(serverNow - _latestTick + ReserveMs);
+                double rawNeeded = throttledIntervalMs > 0.0
+                    ? Math.Max(age + _initialReserveMs, (serverNow - _latestTick) - throttledIntervalMs + ReserveMs)
+                    : (serverNow - _latestTick + ReserveMs);
+                double needed = ClampDelay(rawNeeded);
                 if (needed < _observedDelay)
                 {
                     _observedDelay = Math.Max(needed, _observedDelay - silence * ReleaseMsPerMs);
@@ -60,6 +68,7 @@ namespace SailwindCoop.Sync
             _lastArrival = localNow;
             _hasSample = true;
             _wasIdle = false;
+            _wasResting = isStationaryTail;
         }
 
         /// <summary>Record a deliberately throttled idle keepalive without treating its interval as network loss.</summary>
@@ -83,6 +92,7 @@ namespace SailwindCoop.Sync
             _lastArrival = localNow;
             _hasSample = true;
             _wasIdle = true;
+            _wasResting = false;
         }
 
         internal long Advance(long serverNow, long localNow, float minimumDelay)
@@ -94,10 +104,23 @@ namespace SailwindCoop.Sync
             return AdvanceTowardsExact(target, localNow);
         }
 
+        internal bool TryPeekTick(double localNow, out double renderTick)
+        {
+            if (!_started)
+            {
+                renderTick = 0.0;
+                return false;
+            }
+            double elapsed = Math.Max(0.0, localNow - _lastFrame);
+            renderTick = _renderTick + elapsed;
+            return true;
+        }
+
         internal void Reset(bool preservePosition = false)
         {
             _hasSample = false;
             _wasIdle = false;
+            _wasResting = false;
             _observedDelay = 0;
             if (!preservePosition) _started = false;
         }
