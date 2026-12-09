@@ -245,7 +245,8 @@ namespace SailwindCoop.Runtime
         private bool TakeMenuKey()
         {
             if (!Input.GetKeyDown("escape") && !Input.GetKeyDown("f10") && !Input.GetKeyDown(KeyCode.JoystickButton6)) return false;
-            if (CoopKeybinds.SuppressGameplayInput || _coop.ModalOverlayOpen || _coop.AvatarConsumedEscapeThisFrame) return true;
+            if (CoopKeybinds.SuppressGameplayInput || _coop.ModalOverlayOpen || _coop.AvatarConsumedEscapeThisFrame ||
+                (_coop.Chat != null && (_coop.Chat.IsComposing || _coop.Chat.ConsumedEscapeThisFrame))) return true;
             if (_pauseOpen && GameState.playing)
             {
                 ClosePausePage();

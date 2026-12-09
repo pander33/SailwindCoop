@@ -57,6 +57,8 @@
     <Compile Include="..\..\Sync\Bubbles\IAuthorityContext.cs" Link="IAuthorityContext.cs" />
     <Compile Include="..\..\Sync\Bubbles\CoopSessionContext.cs" Link="CoopSessionContext.cs" />
     <Compile Include="..\..\Sync\Bubbles\CrestPhaseMath.cs" Link="CrestPhaseMath.cs" />
+    <Compile Include="..\..\Net\Messages\ChatTypes.cs" Link="Net\Messages\ChatTypes.cs" />
+    <Compile Include="..\..\Sync\Social\HeraldChatModel.cs" Link="HeraldChatModel.cs" />
     <Compile Include="..\..\Sync\World\SharedSleepTiming.cs" Link="SharedSleepTiming.cs" />
     <Compile Include="..\..\Sync\Core\WorldPauseClock.cs" Link="WorldPauseClock.cs" />
     <Compile Include="..\..\Net\WorldPauseReason.cs" Link="Net\WorldPauseReason.cs" />

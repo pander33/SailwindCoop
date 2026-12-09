@@ -343,12 +343,17 @@ namespace SailwindCoop.Net
         /// <summary>Name of the member who runs <see cref="NewerModVersion"/>.</summary>
         public string NewerModVersionHolder { get; private set; } = "";
 
+        public Func<uint, string> FallbackNameResolver;
+
         public string GetPlayerName(uint netId)
         {
             if (_playerNames.TryGetValue(netId, out string name) && !string.IsNullOrEmpty(name))
                 return name;
             if (netId == MyNetId && !string.IsNullOrEmpty(PlayerName))
                 return PlayerName;
+            string ext = FallbackNameResolver != null ? FallbackNameResolver(netId) : null;
+            if (!string.IsNullOrEmpty(ext))
+                return ext;
             return "Player " + netId;
         }
 

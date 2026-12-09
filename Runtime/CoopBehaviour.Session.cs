@@ -2121,6 +2121,7 @@ namespace SailwindCoop.Runtime
             SailwindCoop.ModApi.ModApiRuntime.OnSessionTeardown(reason);
             Teleport?.Clear();
             Dice?.Clear();
+            Chat?.Clear();
             ItemCatch?.Clear();
             Knockdown?.Clear();
             Sit?.Clear();

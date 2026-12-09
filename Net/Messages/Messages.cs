@@ -204,7 +204,10 @@ namespace SailwindCoop.Net
         CrewActionRequest = 232,
         CrewMissionRequest = 233,
         CrewMissionState = 234,
-        // 235..253 unassigned (250 asserted unknown in ProtocolSmoke).
+        ChatSend = 235,
+        ChatDeliver = 236,
+        ChatHistory = 237,
+        // 238..253 unassigned (250 asserted unknown in ProtocolSmoke).
         BubbleControlEnvelope = 254,
         WorldAdminEnvelope = 255,
     }

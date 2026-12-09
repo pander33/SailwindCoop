@@ -20,13 +20,14 @@ namespace SailwindCoop.Runtime
 
 
         private bool _offering;
-        internal bool IsOffering => _offering;
         private bool _waitRelease;   // the key must come up before it means anything again
         private uint _to;
         private int _currency;
         private int _amount = 10;
         private string _title = "";
         private string _hint = "";
+
+        public bool IsOffering => _offering;
 
         // The same parchment plate, ink and game font as the gesture wheel.
         private Texture2D _paper;

@@ -758,9 +758,13 @@ namespace SailwindCoop.Runtime
                     break;
 
                 case CrewRosterStateMsg crewRoster:
+                {
+                    CrewRosterStateMsg prevRoster = LatestCrewRoster;
                     LatestCrewRoster = crewRoster;
+                    NotifyCrewRosterTransitions(prevRoster, crewRoster);
                     OnCrewRosterUpdated?.Invoke(crewRoster);
                     break;
+                }
 
                 case JoinBootstrapBeginMsg jbBegin:
                     if (!Bootstrap.TemplateReady)
@@ -1043,6 +1047,92 @@ namespace SailwindCoop.Runtime
                 return true;
             return IPAddress.TryParse(trimmed, out IPAddress ip) &&
                    (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any));
+        }
+
+        public string ResolveOnlinePlayerName(uint netId)
+        {
+            if (netId == 0u) return null;
+            CrewRosterStateMsg roster = LatestCrewRoster;
+            if (roster == null) return null;
+            if (roster.OnlinePlayers != null)
+            {
+                for (int i = 0; i < roster.OnlinePlayers.Length; i++)
+                {
+                    if (roster.OnlinePlayers[i] != null &&
+                        roster.OnlinePlayers[i].NetId == netId &&
+                        !string.IsNullOrEmpty(roster.OnlinePlayers[i].Name))
+                    {
+                        return roster.OnlinePlayers[i].Name;
+                    }
+                }
+            }
+            if (roster.Members != null)
+            {
+                for (int i = 0; i < roster.Members.Length; i++)
+                {
+                    if (roster.Members[i] != null &&
+                        roster.Members[i].OnlineNetId == netId &&
+                        !string.IsNullOrEmpty(roster.Members[i].Name))
+                    {
+                        return roster.Members[i].Name;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static void NotifyCrewRosterTransitions(CrewRosterStateMsg prev, CrewRosterStateMsg next)
+        {
+            if (next == null) return;
+            if (next.PendingInvites != null)
+            {
+                for (int i = 0; i < next.PendingInvites.Length; i++)
+                {
+                    CrewInviteDto inv = next.PendingInvites[i];
+                    if (inv == null) continue;
+                    bool alreadyKnown = false;
+                    if (prev?.PendingInvites != null)
+                    {
+                        for (int j = 0; j < prev.PendingInvites.Length; j++)
+                        {
+                            if (prev.PendingInvites[j] != null && prev.PendingInvites[j].InviteId == inv.InviteId)
+                            {
+                                alreadyKnown = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!alreadyKnown)
+                    {
+                        string fromName = string.IsNullOrEmpty(inv.FromPlayerName) ? "Captain" : inv.FromPlayerName;
+                        string crewTitle = string.IsNullOrEmpty(inv.CrewName) ? "Crew" : inv.CrewName;
+                        CoopBehaviour.Instance?.ShowToast("Crew invite from " + fromName + " for \"" + crewTitle + "\". Check F8 -> Crew or Esc -> Co-op.", 7f);
+                    }
+                }
+            }
+
+            if (prev == null) return;
+
+            if (prev.CrewId != next.CrewId)
+            {
+                if (next.IsSoloCrew)
+                    CoopBehaviour.Instance?.ShowToast("Returned to solo crew.", 5f);
+                else
+                    CoopBehaviour.Instance?.ShowToast("Joined crew \"" + (string.IsNullOrEmpty(next.CrewName) ? "Crew" : next.CrewName) + "\".", 5f);
+            }
+            else if (next.LocalPlayerId != Guid.Empty &&
+                     prev.LeaderPlayerId != next.LeaderPlayerId &&
+                     next.LeaderPlayerId == next.LocalPlayerId &&
+                     !next.IsSoloCrew)
+            {
+                CoopBehaviour.Instance?.ShowToast("You are now the leader of \"" + (string.IsNullOrEmpty(next.CrewName) ? "Crew" : next.CrewName) + "\".", 5f);
+            }
+            else if (prev.UseSharedTreasury != next.UseSharedTreasury && !next.IsSoloCrew)
+            {
+                CoopBehaviour.Instance?.ShowToast(next.UseSharedTreasury
+                    ? "Crew treasury mode set to Shared."
+                    : "Crew treasury mode set to Personal.", 5f);
+            }
         }
 
         internal bool SelectSpawnOption(SpawnOptionDto opt)

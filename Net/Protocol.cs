@@ -55,7 +55,8 @@ namespace SailwindCoop.Net
         // 135: First-join spawn selector (229..230), Solo/Team crew roster & actions (231..232),
         //      crew-scoped mission journal/delivery (233..234), VesselManifestDto cold-wakeup state,
         //      and MooringLinkDto TargetRealPos.
-        public const int Version = 135;
+        // 136: Diegetic Herald chat over ShipItemScroll (235..237).
+        public const int Version = 136;
         /// <summary>Connection key prefix sent by standard P2P CoopNet clients (<c>SailwindCoop:&lt;Protocol.Version&gt;</c>).</summary>
         public const string P2PConnectionKeyPrefix = "SailwindCoop:";
         /// <summary>Reject detail returned by a Dedicated / Bubble WorldServer when a client connects with a P2P key, triggering instant client redirect.</summary>
@@ -383,6 +384,9 @@ namespace SailwindCoop.Net
                 case MsgType.CrewActionRequest: return new CrewActionRequestMsg();
                 case MsgType.CrewMissionRequest: return new CrewMissionRequestMsg();
                 case MsgType.CrewMissionState: return new CrewMissionStateMsg();
+                case MsgType.ChatSend: return new ChatSendMsg();
+                case MsgType.ChatDeliver: return new ChatDeliverMsg();
+                case MsgType.ChatHistory: return new ChatHistoryMsg();
                 case MsgType.BubbleControlEnvelope: return new BubbleControlEnvelopeMsg();
                 case MsgType.WorldAdminEnvelope: return new WorldAdminEnvelopeMsg();
                 default: return null;

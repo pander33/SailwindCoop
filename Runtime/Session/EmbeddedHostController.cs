@@ -383,12 +383,16 @@ namespace SailwindCoop.Runtime
             string opDir = Path.Combine(targetWorldDir, "operations");
             string curMan = Path.Combine(targetWorldDir, "current.manifest");
             string prevMan = Path.Combine(targetWorldDir, "previous.manifest");
+            string chatHist = Path.Combine(targetWorldDir, "chat_history.jsonl");
             if (Directory.Exists(genDir)) Directory.Delete(genDir, recursive: true);
             if (Directory.Exists(opDir)) Directory.Delete(opDir, recursive: true);
             if (File.Exists(curMan)) File.Delete(curMan);
             if (File.Exists(curMan + ".bak")) File.Delete(curMan + ".bak");
             if (File.Exists(prevMan)) File.Delete(prevMan);
             if (File.Exists(prevMan + ".bak")) File.Delete(prevMan + ".bak");
+            if (File.Exists(chatHist)) File.Delete(chatHist);
+            if (File.Exists(chatHist + ".bak")) File.Delete(chatHist + ".bak");
+            if (File.Exists(chatHist + ".tmp")) File.Delete(chatHist + ".tmp");
             if (includeTemplate)
             {
                 string tpl = Path.Combine(targetWorldDir, "template.save");
