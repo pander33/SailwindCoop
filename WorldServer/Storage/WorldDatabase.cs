@@ -46,6 +46,7 @@ namespace SailwindCoop.WorldServer
         public readonly Dictionary<Guid, ContractRecord> Contracts = new Dictionary<Guid, ContractRecord>();
         public readonly Dictionary<string, byte[]> Sidecars = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         public readonly Dictionary<ushort, Guid> OwnedHouses = new Dictionary<ushort, Guid>();
+        public readonly Dictionary<ushort, Guid> OwnedHouseOriginalBuyers = new Dictionary<ushort, Guid>();
         public CurrencyRatesDto CurrencyRates = new CurrencyRatesDto
         {
             Rates = new[] { 1.0, 0.25, 0.5, 2.0 },
@@ -234,7 +235,7 @@ namespace SailwindCoop.WorldServer
             using (var ms = new MemoryStream(64))
             using (var bw = new BinaryWriter(ms))
             {
-                bw.Write((byte)1);
+                bw.Write((byte)2);
                 var keys = new List<ushort>(OwnedHouses.Keys);
                 keys.Sort();
                 bw.Write(keys.Count);
@@ -243,6 +244,8 @@ namespace SailwindCoop.WorldServer
                     ushort k = keys[i];
                     bw.Write(k);
                     WriteGuid(bw, OwnedHouses[k]);
+                    OwnedHouseOriginalBuyers.TryGetValue(k, out Guid origBuyer);
+                    WriteGuid(bw, origBuyer);
                 }
                 Sidecars[HousesSidecarKey] = ms.ToArray();
             }
@@ -251,6 +254,7 @@ namespace SailwindCoop.WorldServer
         public void RestoreHousesSidecar()
         {
             OwnedHouses.Clear();
+            OwnedHouseOriginalBuyers.Clear();
             if (!Sidecars.TryGetValue(HousesSidecarKey, out byte[] raw) || raw == null || raw.Length < 5)
                 return;
             try
@@ -259,14 +263,32 @@ namespace SailwindCoop.WorldServer
                 using (var br = new BinaryReader(ms))
                 {
                     byte ver = br.ReadByte();
-                    if (ver != 1) return;
-                    int count = ReadCheckedCount(br, 1024, 18);
-                    for (int i = 0; i < count; i++)
+                    if (ver == 1)
                     {
-                        ushort sceneIdx = br.ReadUInt16();
-                        Guid crewId = ReadGuid(br);
-                        if (sceneIdx > 0 && crewId != Guid.Empty)
-                            OwnedHouses[sceneIdx] = crewId;
+                        int count = ReadCheckedCount(br, 1024, 18);
+                        for (int i = 0; i < count; i++)
+                        {
+                            ushort sceneIdx = br.ReadUInt16();
+                            Guid crewId = ReadGuid(br);
+                            if (sceneIdx > 0 && crewId != Guid.Empty)
+                                OwnedHouses[sceneIdx] = crewId;
+                        }
+                    }
+                    else if (ver == 2)
+                    {
+                        int count = ReadCheckedCount(br, 1024, 34);
+                        for (int i = 0; i < count; i++)
+                        {
+                            ushort sceneIdx = br.ReadUInt16();
+                            Guid crewId = ReadGuid(br);
+                            Guid origBuyer = ReadGuid(br);
+                            if (sceneIdx > 0 && crewId != Guid.Empty)
+                            {
+                                OwnedHouses[sceneIdx] = crewId;
+                                if (origBuyer != Guid.Empty)
+                                    OwnedHouseOriginalBuyers[sceneIdx] = origBuyer;
+                            }
+                        }
                     }
                 }
             }
@@ -328,26 +350,36 @@ namespace SailwindCoop.WorldServer
 
         public ushort AllocateBoatIndex()
         {
-            while (VesselByBoatIndex.ContainsKey(NextBoatIndex) || NextBoatIndex == 0 || NextBoatIndex == ushort.MaxValue ||
-                   NextBoatIndex >= FirstClonedBoatIndex)
+            for (int tries = 0; tries < FirstClonedBoatIndex - 1; tries++)
             {
-                NextBoatIndex++;
                 if (NextBoatIndex >= FirstClonedBoatIndex || NextBoatIndex == 0)
                     NextBoatIndex = 1;
+                ushort candidate = NextBoatIndex++;
+                if (NextBoatIndex >= FirstClonedBoatIndex || NextBoatIndex == 0)
+                    NextBoatIndex = 1;
+                if (VesselByBoatIndex.ContainsKey(candidate)) continue;
+                if (WorldPortCatalog.IsHouseSceneIndex(candidate) || WorldPortCatalog.IsPurchasableShipSceneIndex(candidate))
+                    continue;
+                return candidate;
             }
-            return NextBoatIndex++;
+            return 0;
         }
 
         public ushort AllocateClonedBoatIndex()
         {
-            ushort candidate = FirstClonedBoatIndex;
-            while (candidate <= 60000)
+            for (int cand = FirstClonedBoatIndex; cand <= 65400; cand += ClonedBoatIndexStride)
             {
-                if (!VesselByBoatIndex.ContainsKey(candidate))
-                    return candidate;
-                candidate = (ushort)(candidate + ClonedBoatIndexStride);
+                ushort b = (ushort)cand;
+                if (!VesselByBoatIndex.ContainsKey(b))
+                    return b;
             }
-            return AllocateBoatIndex();
+            for (int cand = FirstClonedBoatIndex; cand < ushort.MaxValue; cand++)
+            {
+                ushort b = (ushort)cand;
+                if (!VesselByBoatIndex.ContainsKey(b))
+                    return b;
+            }
+            return 0;
         }
 
         public Vector3 FindHarbourAnchoragePose(int region)
@@ -554,10 +586,13 @@ namespace SailwindCoop.WorldServer
                     continue;
 
                 item.HolderPlayerId = Guid.Empty;
-                item.Placement = item.LastConfirmedKind == SupportAnchorKind.Vessel && item.LastConfirmedVesselId != Guid.Empty
+                bool onValidVessel = item.LastConfirmedKind == SupportAnchorKind.Vessel &&
+                                     item.LastConfirmedVesselId != Guid.Empty &&
+                                     Vessels.ContainsKey(item.LastConfirmedVesselId);
+                item.Placement = onValidVessel
                     ? ItemPlacementKind.VesselDeck
                     : ItemPlacementKind.WorldShore;
-                item.VesselId = item.LastConfirmedKind == SupportAnchorKind.Vessel ? item.LastConfirmedVesselId : Guid.Empty;
+                item.VesselId = onValidVessel ? item.LastConfirmedVesselId : Guid.Empty;
                 item.SceneKey = item.LastConfirmedSceneKey ?? "";
                 item.LocalPos = item.LastConfirmedPos;
                 item.LocalRot = item.LastConfirmedRot;
@@ -565,6 +600,37 @@ namespace SailwindCoop.WorldServer
                 released.Add(item);
             }
             return released;
+        }
+
+        public bool IsItemAttachedToVessel(ItemRecord item, Guid vesselId)
+        {
+            if (item == null || vesselId == Guid.Empty) return false;
+            ItemRecord cur = item;
+            var visited = new HashSet<uint>();
+            for (int depth = 0; depth < 8 && cur != null; depth++)
+            {
+                if (cur.Placement == ItemPlacementKind.Tombstone ||
+                    cur.Placement == ItemPlacementKind.PlayerHand ||
+                    cur.Placement == ItemPlacementKind.PlayerBelt)
+                    return false;
+                if (cur.ParentItemId != 0u &&
+                    visited.Add(cur.ItemId) &&
+                    Items.TryGetValue(cur.ParentItemId, out ItemRecord parent) &&
+                    parent != null)
+                {
+                    cur = parent;
+                    continue;
+                }
+                return cur.VesselId == vesselId &&
+                       (cur.Placement == ItemPlacementKind.VesselDeck ||
+                        cur.Placement == ItemPlacementKind.Container ||
+                        cur.Placement == ItemPlacementKind.Fixture);
+            }
+            return cur != null &&
+                   cur.VesselId == vesselId &&
+                   (cur.Placement == ItemPlacementKind.VesselDeck ||
+                    cur.Placement == ItemPlacementKind.Container ||
+                    cur.Placement == ItemPlacementKind.Fixture);
         }
 
         public WorldDatabase CloneSnapshot()
@@ -607,6 +673,7 @@ namespace SailwindCoop.WorldServer
             foreach (var kv in Contracts) copy.Contracts[kv.Key] = kv.Value.Clone();
             foreach (var kv in Sidecars) copy.Sidecars[kv.Key] = (byte[])kv.Value.Clone();
             foreach (var kv in OwnedHouses) copy.OwnedHouses[kv.Key] = kv.Value;
+            foreach (var kv in OwnedHouseOriginalBuyers) copy.OwnedHouseOriginalBuyers[kv.Key] = kv.Value;
             for (int i = 0; i < ActiveEvents.Count; i++)
             {
                 var ev = ActiveEvents[i];
@@ -697,16 +764,16 @@ namespace SailwindCoop.WorldServer
 
             var allHouses = new List<ushort>(OwnedHouses.Keys);
             allHouses.Sort();
+            var allHouseCrews = new Guid[allHouses.Count];
             var crewHouses = new List<ushort>();
             Guid viewerCrewId = pr != null ? pr.CrewId : Guid.Empty;
-            if (viewerCrewId != Guid.Empty)
+            for (int i = 0; i < allHouses.Count; i++)
             {
-                for (int i = 0; i < allHouses.Count; i++)
-                {
-                    ushort hk = allHouses[i];
-                    if (OwnedHouses.TryGetValue(hk, out Guid hCrew) && hCrew == viewerCrewId)
-                        crewHouses.Add(hk);
-                }
+                ushort hk = allHouses[i];
+                Guid hCrew = OwnedHouses.TryGetValue(hk, out Guid foundCrew) ? foundCrew : Guid.Empty;
+                allHouseCrews[i] = hCrew;
+                if (viewerCrewId != Guid.Empty && hCrew == viewerCrewId)
+                    crewHouses.Add(hk);
             }
 
             return JoinBootstrapCodec.Encode(new JoinBootstrapData
@@ -722,6 +789,7 @@ namespace SailwindCoop.WorldServer
                 Items = localItems,
                 AllPurchasedHouses = allHouses.ToArray(),
                 PlayerCrewHouses = crewHouses.ToArray(),
+                AllPurchasedHouseCrewIds = allHouseCrews,
             });
         }
 
@@ -1264,12 +1332,14 @@ namespace SailwindCoop.WorldServer
             bw.Write(v.Oakum);
 
             int[] parts = v.PartLayout ?? Array.Empty<int>();
-            bw.Write(parts.Length);
-            for (int i = 0; i < parts.Length; i++) bw.Write(parts[i]);
+            int partCount = Math.Min(parts.Length, VesselManifestDto.MaxParts);
+            bw.Write(partCount);
+            for (int i = 0; i < partCount; i++) bw.Write(parts[i]);
 
             int[] colors = v.HullColors ?? Array.Empty<int>();
-            bw.Write(colors.Length);
-            for (int i = 0; i < colors.Length; i++) bw.Write(colors[i]);
+            int colorCount = Math.Min(colors.Length, VesselManifestDto.MaxColors);
+            bw.Write(colorCount);
+            for (int i = 0; i < colorCount; i++) bw.Write(colors[i]);
 
             WriteGuid(bw, v.ActiveYardVisitId);
             bw.Write(v.LastCheckpointTick);
@@ -1286,8 +1356,9 @@ namespace SailwindCoop.WorldServer
                 bw.Write(v.StarterSetPending);
                 bw.Write(v.HasCustomRig);
                 NetSailConfiguration[] sails = v.Sails ?? Array.Empty<NetSailConfiguration>();
-                bw.Write(sails.Length);
-                for (int i = 0; i < sails.Length; i++)
+                int sailCount = Math.Min(sails.Length, VesselManifestDto.MaxSails);
+                bw.Write(sailCount);
+                for (int i = 0; i < sailCount; i++)
                 {
                     NetSailConfiguration sc = sails[i] ?? new NetSailConfiguration();
                     bw.Write(sc.Prefab);

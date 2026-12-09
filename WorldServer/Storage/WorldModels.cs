@@ -96,6 +96,7 @@ namespace SailwindCoop.WorldServer
 
         public long LastCheckpointTick;
         public long ParkedAtUtcMs;
+        public long SuppressPoseUpdatesUntilLogicMs;
 
         public VesselRecord Clone()
         {

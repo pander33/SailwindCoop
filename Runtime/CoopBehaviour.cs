@@ -225,9 +225,10 @@ namespace SailwindCoop.Runtime
         internal string LastDedicatedAdminReply => Dedicated != null ? (Dedicated.LastAdminCommandResult ?? "") : "";
         internal bool IsMultiplayerConnected => (Net != null && Net.State == LinkState.Connected) || IsDedicatedPlaying;
         internal bool ClientAwaitingWorldSync =>
-            Net != null && Net.Role == Role.Client &&
-            (_fastReconnectInFlight || _fastReconnectFallbackPending ||
-             (GameState.playing && !_clientCoopWorldLoaded));
+            (IsDedicatedActive && !IsDedicatedPlaying) ||
+            _fastReconnectInFlight ||
+            _fastReconnectFallbackPending ||
+            (Net != null && Net.Role == Role.Client && GameState.playing && !_clientCoopWorldLoaded);
         internal bool PlayingCoop =>
             ((Net?.State == LinkState.Connected && !ClientAwaitingWorldSync) || IsDedicatedPlaying) &&
             GameState.playing &&

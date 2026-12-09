@@ -68,6 +68,8 @@ namespace SailwindCoop.Sync
 		private bool _repairClock, _restoreLookAfterMenu;
 		private bool _presentationPending;
 		private float _secondsSinceLocalInput;
+		private float _nextPointerScanAt;
+		private GoPointer[] _cachedPointers;
 		private bool _wasDedicatedWarpActive;
 		private Coroutine _fade;
 		public bool IsLocalAfk => _secondsSinceLocalInput >= AfkThresholdSeconds;
@@ -1084,6 +1086,8 @@ namespace SailwindCoop.Sync
 			_address = new SleepAddress();
 			_presentationPending = false;
 			_secondsSinceLocalInput = 0f;
+			_nextPointerScanAt = 0f;
+			_cachedPointers = null;
 			_wasDedicatedWarpActive = false;
 		}
 
@@ -1100,10 +1104,17 @@ namespace SailwindCoop.Sync
 				{
 					float mx = Mathf.Abs(Input.GetAxisRaw("Mouse X"));
 					float my = Mathf.Abs(Input.GetAxisRaw("Mouse Y"));
+					float moveX = Mathf.Abs(Input.GetAxisRaw("Horizontal"));
+					float moveY = Mathf.Abs(Input.GetAxisRaw("Vertical"));
 					float scroll = Mathf.Abs(Input.mouseScrollDelta.y);
-					if (mx > 0.01f || my > 0.01f || scroll > 0.01f ||
-					    OVRInput.GetDown(OVRInput.Button.PrimaryIndexTrigger) ||
-					    OVRInput.GetDown(OVRInput.Button.SecondaryIndexTrigger))
+					if (mx > 0.01f || my > 0.01f || moveX > 0.05f || moveY > 0.05f || scroll > 0.01f ||
+					    OVRInput.Get(OVRInput.Button.PrimaryIndexTrigger) ||
+					    OVRInput.Get(OVRInput.Button.SecondaryIndexTrigger) ||
+					    OVRInput.Get(OVRInput.Button.PrimaryHandTrigger) ||
+					    OVRInput.Get(OVRInput.Button.SecondaryHandTrigger) ||
+					    OVRInput.Get(OVRInput.Axis2D.PrimaryThumbstick).sqrMagnitude > 0.01f ||
+					    OVRInput.Get(OVRInput.Axis2D.SecondaryThumbstick).sqrMagnitude > 0.01f ||
+					    HasActivePointerControl())
 					{
 						active = true;
 					}
@@ -1111,6 +1122,28 @@ namespace SailwindCoop.Sync
 			}
 			catch { }
 			_secondsSinceLocalInput = active ? 0f : Mathf.Min(86400f, _secondsSinceLocalInput + Math.Max(0f, dt));
+		}
+
+		private bool HasActivePointerControl()
+		{
+			float now = Time.unscaledTime;
+			if ((_cachedPointers == null || _cachedPointers.Length == 0) && now >= _nextPointerScanAt)
+			{
+				_nextPointerScanAt = now + 2f;
+				_cachedPointers = UnityEngine.Object.FindObjectsOfType<GoPointer>();
+			}
+			if (_cachedPointers == null) return false;
+			for (int i = 0; i < _cachedPointers.Length; i++)
+			{
+				GoPointer p = _cachedPointers[i];
+				if (p == null) continue;
+				if (ItemComponents.Read<GoPointerButton>(p, "clickedButton") != null ||
+				    ItemComponents.Read<GoPointerButton>(p, "stickyClickedButton") != null)
+				{
+					return true;
+				}
+			}
+			return false;
 		}
 
 		private static bool PresentationReady()

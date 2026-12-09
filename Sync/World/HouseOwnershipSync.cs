@@ -27,6 +27,7 @@ namespace SailwindCoop.Sync
             _allOwnedHouses.Clear();
             _crewOwnedHouses.Clear();
             _ownerCrewByHouse.Clear();
+            ApplySceneState(forceReset: true);
         }
 
         public static void ApplyFromBootstrap(JoinBootstrapData bootstrap, Guid localCrewId)
@@ -38,8 +39,20 @@ namespace SailwindCoop.Sync
             {
                 if (bootstrap.AllPurchasedHouses != null)
                 {
+                    bool hasCrews = bootstrap.AllPurchasedHouseCrewIds != null &&
+                                    bootstrap.AllPurchasedHouseCrewIds.Length == bootstrap.AllPurchasedHouses.Length;
                     for (int i = 0; i < bootstrap.AllPurchasedHouses.Length; i++)
-                        _allOwnedHouses.Add(bootstrap.AllPurchasedHouses[i]);
+                    {
+                        ushort h = bootstrap.AllPurchasedHouses[i];
+                        _allOwnedHouses.Add(h);
+                        if (hasCrews && bootstrap.AllPurchasedHouseCrewIds[i] != Guid.Empty)
+                        {
+                            Guid ownerCrew = bootstrap.AllPurchasedHouseCrewIds[i];
+                            _ownerCrewByHouse[h] = ownerCrew;
+                            if (localCrewId != Guid.Empty && ownerCrew == localCrewId)
+                                _crewOwnedHouses.Add(h);
+                        }
+                    }
                 }
                 if (bootstrap.PlayerCrewHouses != null)
                 {
@@ -98,9 +111,9 @@ namespace SailwindCoop.Sync
             ApplySceneState();
         }
 
-        public static void ApplySceneState()
+        public static void ApplySceneState(bool forceReset = false)
         {
-            if (!SessionGateway.IsDedicatedActive) return;
+            if (!forceReset && !SessionGateway.IsDedicatedActive) return;
             SaveLoadManager slm = SaveLoadManager.instance;
             if (slm == null) return;
             SaveableObject[] objs = slm.GetCurrentObjects();
@@ -110,8 +123,8 @@ namespace SailwindCoop.Sync
             {
                 SaveableObject so = objs[sceneIdx];
                 if (so == null) continue;
-                bool ownedByUs = _crewOwnedHouses.Contains(sceneIdx);
-                bool ownedByAny = _allOwnedHouses.Contains(sceneIdx) || ownedByUs;
+                bool ownedByUs = !forceReset && _crewOwnedHouses.Contains(sceneIdx);
+                bool ownedByAny = !forceReset && (_allOwnedHouses.Contains(sceneIdx) || ownedByUs);
                 so.extraSetting = ownedByUs;
 
                 PurchasableBoat pb = so.GetComponent<PurchasableBoat>();

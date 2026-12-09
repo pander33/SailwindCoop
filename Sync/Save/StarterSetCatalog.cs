@@ -22,9 +22,6 @@ namespace SailwindCoop.Sync
         private static readonly Dictionary<int, List<StarterItemTemplate>> _capturedRegions =
             new Dictionary<int, List<StarterItemTemplate>>();
 
-        private static readonly FieldInfo _fDone =
-            typeof(StarterSet).GetField("done", BindingFlags.Instance | BindingFlags.NonPublic);
-
         public static void Apply(Harmony harmony)
         {
             var hooks = new PatchHookCatalog();
@@ -45,8 +42,6 @@ namespace SailwindCoop.Sync
                 CaptureSet(__instance);
                 if (SessionGateway.IsDedicatedActive)
                 {
-                    if (__instance != null && _fDone != null)
-                        _fDone.SetValue(__instance, true);
                     return false;
                 }
             }
@@ -138,6 +133,13 @@ namespace SailwindCoop.Sync
                 _capturedRegions[region] = list;
                 Plugin.Logger?.LogInfo("[StarterSetCatalog] Captured " + list.Count + " starter items for region " + region);
             }
+        }
+
+        public static bool HasTemplatesForRegion(int region)
+        {
+            if (!_capturedRegions.TryGetValue(region, out var existing) || existing == null || existing.Count == 0)
+                CaptureAllSceneSets();
+            return _capturedRegions.TryGetValue(region, out var list) && list != null && list.Count > 0;
         }
 
         public static void SpawnStarterSetOnVessel(ushort boatIndex, byte starterRegion)

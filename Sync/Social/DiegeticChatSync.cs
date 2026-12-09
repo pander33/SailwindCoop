@@ -46,6 +46,7 @@ namespace SailwindCoop.Sync
         private int _composeStartFrame = -1;
         private int _escapeConsumedFrame = -1;
         private bool _wheelHandledThisFrame;
+        private int _deskClosedAtFrame = -1;
         private GoPointer _cachedPointer;
         private ServerChatEngine _p2pHostEngine;
 
@@ -136,7 +137,10 @@ namespace SailwindCoop.Sync
                 if (ActiveComposeScroll() == scroll)
                     CancelComposeInternal();
                 if (_deskScroll == scroll)
+                {
                     _deskScroll = null;
+                    _deskClosedAtFrame = Time.frameCount;
+                }
                 if (_surfaces.TryGetValue(id, out HeraldScrollSurface surface))
                     surface.Hide(restoreManualPageIfHeld: scroll.held != null);
                 PlayParchmentLocalAndRemote();
@@ -156,6 +160,20 @@ namespace SailwindCoop.Sync
             RenderActiveSurface();
             RefreshBadges(Time.unscaledTime);
             PlayParchmentLocalAndRemote();
+            return true;
+        }
+
+        public bool TryHandleInkAltActivate()
+        {
+            if (_deskScroll == null || !IsSessionMultiplayerReady())
+                return false;
+            int id = _deskScroll.GetInstanceID();
+            if (!_heraldScrollIds.Contains(id))
+                return false;
+            CloseDeskScroll();
+            _deskClosedAtFrame = Time.frameCount;
+            PlayParchmentLocalAndRemote();
+            RefreshBadges(Time.unscaledTime);
             return true;
         }
 
@@ -356,13 +374,23 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            if (readingHerald && active == _deskScroll && _heldScroll == null && !_wheelHandledThisFrame &&
+            if (readingHerald && active == _deskScroll && _heldScroll == null &&
                 !GameState.inCursorMenu && !GameState.sleeping && GameState.inBed == null && !BoatCamera.on &&
-                !CoopKeybinds.SuppressGameplayInput && !IsLocalPointerHoldingItem())
+                !CoopKeybinds.SuppressGameplayInput)
             {
                 CoopBehaviour coop = CoopBehaviour.Instance;
-                if (coop != null && !coop.ModalOverlayOpen && !coop.MenuTypingText && !coop.WorldGameplayPaused &&
-                    (coop.GameMenu == null || !coop.GameMenu.WorldMenuOpen) && !coop.IsMoneyHandOffering)
+                bool allowDeskInput = coop != null && !coop.ModalOverlayOpen && !coop.MenuTypingText && !coop.WorldGameplayPaused &&
+                                      (coop.GameMenu == null || !coop.GameMenu.WorldMenuOpen) && !coop.IsMoneyHandOffering;
+                if (allowDeskInput && _deskClosedAtFrame != Time.frameCount && Input.GetMouseButtonDown(1))
+                {
+                    CloseDeskScroll();
+                    _deskClosedAtFrame = Time.frameCount;
+                    PlayParchmentLocalAndRemote();
+                    RefreshBadges(now);
+                    IsComposingFast = _model.IsComposing;
+                    return;
+                }
+                if (allowDeskInput && !_wheelHandledThisFrame && !IsLocalPointerHoldingNonInkItem())
                 {
                     float wheel = Input.GetAxis("Mouse ScrollWheel");
                     if (Mathf.Abs(wheel) > 0.001f)
@@ -755,8 +783,13 @@ namespace SailwindCoop.Sync
         {
             if (scroll == null) return null;
             int id = scroll.GetInstanceID();
-            if (_surfaces.TryGetValue(id, out HeraldScrollSurface existing) && existing.IsValid)
-                return existing;
+            if (_surfaces.TryGetValue(id, out HeraldScrollSurface existing))
+            {
+                if (existing.IsValid)
+                    return existing;
+                existing.Destroy();
+                _surfaces.Remove(id);
+            }
 
             if (!HeraldScrollAssets.TryGetScrollParts(
                     scroll,
@@ -876,11 +909,12 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        private bool IsLocalPointerHoldingItem()
+        private bool IsLocalPointerHoldingNonInkItem()
         {
             if (_cachedPointer == null)
                 _cachedPointer = UnityEngine.Object.FindObjectOfType<GoPointer>();
-            return _cachedPointer != null && _cachedPointer.GetHeldItem() != null;
+            PickupableItem held = _cachedPointer != null ? _cachedPointer.GetHeldItem() : null;
+            return held != null && !(held is ShipItemInkSet);
         }
 
         private void PruneDeadSurfaces()

@@ -25,6 +25,8 @@ namespace SailwindCoop.Sync
         private Sun _drivenSun;
         private float _localInitialTimescale, _appliedInitialTimescale;
         private readonly EnvStateMsg _outboundMsg = new EnvStateMsg();
+        private long _lastWorldClockLogicMs = -1L;
+        private static readonly FieldInfo SunOnNewDayField = AccessTools.Field(typeof(Sun), "OnNewDay");
 
         /// <summary>Часы и форма воды живут в <see cref="CrestWaterSync"/> — это состояние среды,
         /// поэтому едет оно в этом же снапшоте, но вся логика там.</summary>
@@ -113,7 +115,7 @@ namespace SailwindCoop.Sync
                     if (_waves != null) _waves.enabled = true;
                     _wavesDisabled = false;
                 }
-                RestoreLocalSun();
+                if (!_hasDedicatedWorldClock) RestoreLocalSun();
                 Crest?.Remove();
             }
 
@@ -311,6 +313,14 @@ namespace SailwindCoop.Sync
                 return;
 
             bool firstClock = !_hasDedicatedWorldClock;
+            if (!firstClock && _lastWorldClockLogicMs >= 0L && msg.ServerLogicClockMs > 0L &&
+                msg.ServerLogicClockMs < _lastWorldClockLogicMs)
+            {
+                return;
+            }
+            if (msg.ServerLogicClockMs > _lastWorldClockLogicMs)
+                _lastWorldClockLogicMs = msg.ServerLogicClockMs;
+
             _hasDedicatedWorldClock = true;
             DedicatedWarpActive = msg.WarpActive;
             DedicatedClockTimeScale = msg.TimeScale;
@@ -352,16 +362,45 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            if (msg.GameDay != GameState.day)
+            bool skipDayRollback = !firstClock && msg.GameDay == GameState.day - 1 && msg.GlobalTimeOfDay > 23.5f;
+            if (!skipDayRollback && msg.GameDay != GameState.day)
             {
                 int prevDay = GameState.day;
                 GameState.day = msg.GameDay;
-                if (!firstClock && msg.GameDay == prevDay + 1)
+                if (!firstClock && msg.GameDay > prevDay)
                 {
                     try { DayLogs.instance?.NewDaySheets(); } catch { }
+                    InvokeSunNewDayHandlers();
                 }
             }
-            VirtualCrewCompat.ObserveHostDay(msg.GameDay);
+            VirtualCrewCompat.ObserveHostDay(skipDayRollback ? GameState.day : msg.GameDay);
+        }
+
+        private static void InvokeSunNewDayHandlers()
+        {
+            try
+            {
+                var del = SunOnNewDayField?.GetValue(null) as Delegate;
+                if (del == null) return;
+                foreach (var handler in del.GetInvocationList())
+                {
+                    try
+                    {
+                        if (handler is Action action)
+                            action();
+                        else
+                            handler.DynamicInvoke();
+                    }
+                    catch (Exception ex)
+                    {
+                        Plugin.Logger?.LogWarning("[EnvironmentSync] Sun.OnNewDay handler failed: " + ex.Message);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger?.LogWarning("[EnvironmentSync] Sun.OnNewDay invoke failed: " + ex.Message);
+            }
         }
 
         internal void OnPauseState(PauseStateMsg msg)
@@ -419,6 +458,8 @@ namespace SailwindCoop.Sync
             HasHostState = false;
             HostTimeScale = 1f;
             _hasDedicatedWorldClock = false;
+            _lastWorldClockLogicMs = -1L;
+            _appliedInitialTimescale = 0f;
             DedicatedWarpActive = false;
             DedicatedClockTimeScale = 1f;
             DedicatedSleepingCount = 0;

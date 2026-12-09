@@ -1941,6 +1941,9 @@ namespace SailwindCoop.Runtime
         {
             if (_window.ViewIsBubbleHosting)
             {
+                if (_crewSubPageOpen)
+                    return BuildCrewSubPage(rows, out primary);
+                rows.Add(new Entry("Crew & Fleet", OpenCrewSubPage, _window.ViewCrewRoster != null));
                 rows.Add(new Entry("Copy address", _window.CopyHostAddress, _window.ViewHostAddress.Length > 0));
                 rows.Add(_window.ViewBubbleHasSourceSave
                     ? new Entry("Sync world to save", () => _coop.SyncEmbeddedBubbleWorldToSave())

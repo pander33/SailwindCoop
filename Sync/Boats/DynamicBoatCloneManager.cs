@@ -49,6 +49,12 @@ namespace SailwindCoop.Sync
         private static FieldInfo _localItemsLoaded;
         private static FieldInfo _localItemsBoatIndex;
         private static FieldInfo _purchaseBoatUi;
+        private static FieldInfo _embCurrentBoat;
+        private static FieldInfo _embCurrentSmallCol;
+        private static FieldInfo _embEmbarked;
+        private static FieldInfo _embFrameDelay;
+        private static MethodInfo _embPlayerDisembark;
+        private static MethodInfo _shipItemExitBoat;
         private static MethodInfo _mastDetachAllRopes;
         private static bool _reflectionInit;
 
@@ -110,23 +116,55 @@ namespace SailwindCoop.Sync
                 clonedSaveable.extraValue2 = manifest.Damage != null ? manifest.Damage.Oakum : 0f;
 
                 BoatDamage damage = clonedSaveable.GetComponent<BoatDamage>();
-                if (damage != null && manifest.Damage != null)
+                if (damage != null)
                 {
-                    damage.waterLevel = manifest.Damage.WaterLevel;
-                    damage.hullDamage = manifest.Damage.HullDamage;
-                    damage.oakum = manifest.Damage.Oakum;
+                    if (manifest.Damage != null)
+                    {
+                        damage.waterLevel = manifest.Damage.WaterLevel;
+                        damage.hullDamage = manifest.Damage.HullDamage;
+                        damage.oakum = manifest.Damage.Oakum;
+                        if (manifest.Damage.WaterLevel < 0.99f)
+                            damage.sunk = false;
+                    }
+                    else if (!existed)
+                    {
+                        damage.waterLevel = 0f;
+                        damage.hullDamage = 0f;
+                        damage.oakum = 1f;
+                        damage.sunk = false;
+                    }
                 }
 
                 BoatCustomParts parts = clonedSaveable.GetComponent<BoatCustomParts>();
-                if (parts != null && manifest.PartLayout != null && manifest.PartLayout.Length > 0)
+                if (parts != null && parts.availableParts != null)
                 {
-                    int count = Math.Min(manifest.PartLayout.Length, parts.availableParts.Count);
-                    for (int i = 0; i < count; i++)
+                    if (manifest.PartLayout != null && manifest.PartLayout.Length > 0)
                     {
-                        if (parts.availableParts[i] != null)
-                            parts.availableParts[i].activeOption = manifest.PartLayout[i];
+                        int count = Math.Min(manifest.PartLayout.Length, parts.availableParts.Count);
+                        for (int i = 0; i < count; i++)
+                        {
+                            if (parts.availableParts[i] != null)
+                                parts.availableParts[i].activeOption = manifest.PartLayout[i];
+                        }
+                        if (!existed)
+                        {
+                            for (int i = count; i < parts.availableParts.Count; i++)
+                            {
+                                if (parts.availableParts[i] != null)
+                                    parts.availableParts[i].activeOption = 0;
+                            }
+                        }
+                        parts.RefreshParts();
                     }
-                    parts.RefreshParts();
+                    else if (!existed)
+                    {
+                        for (int i = 0; i < parts.availableParts.Count; i++)
+                        {
+                            if (parts.availableParts[i] != null)
+                                parts.availableParts[i].activeOption = 0;
+                        }
+                        parts.RefreshParts();
+                    }
                 }
                 BoatCustomColors colors = clonedSaveable.GetComponent<BoatCustomColors>();
                 if (colors != null && manifest.HullColors != null && manifest.HullColors.Length > 0)
@@ -136,6 +174,13 @@ namespace SailwindCoop.Sync
                 if (manifest.HasCustomRig && (!existed || (entry != null && entry.AppliedGeneration != manifest.Generation)))
                 {
                     ApplyManifestSailsAndModRig(clonedSaveable, manifest);
+                    BoatGenerationBook.Session.Set(manifest.BoatIndex, manifest.Generation);
+                    if (existed)
+                        Runtime.CoopBehaviour.Instance?.Shipyard?.RebuildHull?.Invoke(manifest.BoatIndex);
+                }
+                else
+                {
+                    BoatGenerationBook.Session.Set(manifest.BoatIndex, manifest.Generation);
                 }
                 if (entry != null)
                     entry.AppliedGeneration = manifest.Generation;
@@ -149,8 +194,11 @@ namespace SailwindCoop.Sync
                 {
                     rb.position = localPos;
                     rb.rotation = manifest.Rot;
-                    rb.velocity = Vector3.zero;
-                    rb.angularVelocity = Vector3.zero;
+                    if (!rb.isKinematic)
+                    {
+                        rb.velocity = Vector3.zero;
+                        rb.angularVelocity = Vector3.zero;
+                    }
                 }
                 clonedSaveable.transform.SetPositionAndRotation(localPos, manifest.Rot);
 
@@ -186,6 +234,17 @@ namespace SailwindCoop.Sync
                     Mast mast = refs.masts[m];
                     if (mast != null)
                     {
+                        if (mast.sails != null)
+                        {
+                            GameObject[] existingSails = mast.sails.ToArray();
+                            for (int si = 0; si < existingSails.Length; si++)
+                            {
+                                GameObject oldSail = existingSails[si];
+                                if (oldSail == null) continue;
+                                oldSail.SetActive(false);
+                                mast.DetachSailFromMast(oldSail);
+                            }
+                        }
                         mast.RemoveAllSails();
                         if (_mastDetachAllRopes != null)
                         {
@@ -339,24 +398,259 @@ namespace SailwindCoop.Sync
             }
         }
 
+        public static void ReconcileVanillaVesselsInPlace(IList<VesselRecord> vessels)
+        {
+            if (SaveLoadManager.instance == null || !GameState.playing || GameState.currentlyLoading)
+                return;
+            EnsureReflection();
+            SaveableObject[] objs = SaveLoadManager.instance.GetCurrentObjects();
+            if (objs == null) return;
+
+            var vanillaMap = new Dictionary<int, VesselRecord>();
+            if (vessels != null)
+            {
+                for (int i = 0; i < vessels.Count; i++)
+                {
+                    VesselRecord vr = vessels[i];
+                    if (vr == null || vr.BoatIndex <= 0 || vr.BoatIndex >= FirstClonedSceneIndex)
+                        continue;
+                    vanillaMap[vr.BoatIndex] = vr;
+                }
+            }
+
+            var shipyard = Runtime.CoopBehaviour.Instance?.Shipyard;
+            int limit = Math.Min(FirstClonedSceneIndex, objs.Length);
+            for (int sceneIdx = 1; sceneIdx < limit; sceneIdx++)
+            {
+                SaveableObject so = objs[sceneIdx];
+                if (so == null) continue;
+                PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
+                if (pb == null || pb.isHouse) continue;
+
+                if (vanillaMap.TryGetValue(sceneIdx, out VesselRecord vr) && vr != null)
+                {
+                    so.extraSetting = true;
+                    try
+                    {
+                        GameObject ui = _purchaseBoatUi?.GetValue(pb) as GameObject;
+                        if (ui != null) ui.SetActive(false);
+                    }
+                    catch { }
+
+                    so.extraValue = vr.WaterLevel;
+                    so.extraValue1 = vr.HullDamage;
+                    so.extraValue2 = vr.Oakum;
+                    BoatDamage dmg = so.GetComponent<BoatDamage>();
+                    if (dmg != null)
+                    {
+                        dmg.waterLevel = vr.WaterLevel;
+                        dmg.hullDamage = vr.HullDamage;
+                        dmg.oakum = vr.Oakum;
+                        if (vr.WaterLevel < 0.99f) dmg.sunk = false;
+                    }
+                    BoatGenerationBook.Session.Set(vr.BoatIndex, vr.Generation);
+                    if (CoordSpace.Ready)
+                    {
+                        Vector3 localPos = CoordSpace.RealToLocal(vr.RealPos);
+                        Rigidbody rb = so.GetComponent<Rigidbody>();
+                        if (rb != null)
+                        {
+                            rb.position = localPos;
+                            rb.rotation = vr.Rot;
+                            if (!rb.isKinematic)
+                            {
+                                rb.velocity = Vector3.zero;
+                                rb.angularVelocity = Vector3.zero;
+                            }
+                        }
+                        so.transform.SetPositionAndRotation(localPos, vr.Rot);
+                    }
+                }
+                else if (so.extraSetting)
+                {
+                    EvacuateAndDisembarkVessel((ushort)sceneIdx, so.transform, null);
+                    if (shipyard != null)
+                        shipyard.UnownSceneVessel(so, pb);
+                    else
+                        so.extraSetting = false;
+                }
+            }
+        }
+
+        public static void EvacuateAndDisembarkVessel(
+            ushort boatIndex,
+            Transform body,
+            Transform walkCol,
+            bool forceDisembarkAll = false,
+            Vector3? placeLocalPos = null,
+            Quaternion? placeRot = null)
+        {
+            EnsureReflection();
+            if (walkCol == null && body != null)
+            {
+                var embCol = body.GetComponentInChildren<BoatEmbarkCollider>(true);
+                if (embCol != null) walkCol = embCol.walkCollider;
+            }
+            if (boatIndex != 0)
+                ShipyardSync.ReleaseControls(boatIndex);
+
+            Transform anchorObjTr = null;
+            if (body != null)
+            {
+                var so = body.GetComponent<SaveableObject>() ?? body.GetComponentInParent<SaveableObject>();
+                if (so != null && so.anchor != null) anchorObjTr = so.anchor.transform;
+                else
+                {
+                    var ancCtrl = body.GetComponentInChildren<RopeControllerAnchor>(true);
+                    if (ancCtrl != null && ancCtrl.joint != null) anchorObjTr = ancCtrl.joint.transform;
+                }
+            }
+
+            try
+            {
+                GoPointer[] pointers = UnityEngine.Object.FindObjectsOfType<GoPointer>();
+                for (int i = 0; i < pointers.Length; i++)
+                {
+                    GoPointer pointer = pointers[i];
+                    if (pointer == null) continue;
+                    PickupableItem held = pointer.GetHeldItem();
+                    if (held == null) continue;
+                    bool dropHeld = forceDisembarkAll ||
+                                    IsUnderTransform(held.transform, body) ||
+                                    IsUnderTransform(held.transform, walkCol) ||
+                                    (anchorObjTr != null && IsUnderTransform(held.transform, anchorObjTr));
+                    if (!dropHeld && body != null && held is PickupableBoatMooringRope heldRope)
+                    {
+                        BoatMooringRopes bm = body.GetComponent<BoatMooringRopes>() ?? body.GetComponentInChildren<BoatMooringRopes>(true);
+                        if (bm != null && bm.ropes != null)
+                        {
+                            for (int r = 0; r < bm.ropes.Length; r++)
+                            {
+                                if (bm.ropes[r] == heldRope) { dropHeld = true; break; }
+                            }
+                        }
+                    }
+                    if (dropHeld)
+                    {
+                        try { held.OnDrop(); pointer.DropItem(); } catch { }
+                    }
+                }
+            }
+            catch { }
+
+            Transform worldParent = Refs.shiftingWorld;
+            if (body != null || walkCol != null)
+            {
+                EvacuateItemsUnderTransform(body, worldParent);
+                EvacuateItemsUnderTransform(walkCol, worldParent);
+                if (GameState.inBed != null && (IsUnderTransform(GameState.inBed, body) || IsUnderTransform(GameState.inBed, walkCol)))
+                {
+                    GameState.inBed = null;
+                    GameState.sleeping = false;
+                }
+                if (body != null)
+                {
+                    if (GameState.lastBoat == body || GameState.lastBoat == body.parent) GameState.lastBoat = null;
+                    if (GameState.lastOwnedBoat == body || GameState.lastOwnedBoat == body.parent) GameState.lastOwnedBoat = null;
+                }
+            }
+            else if (forceDisembarkAll && GameState.inBed != null)
+            {
+                GameState.inBed = null;
+                GameState.sleeping = false;
+            }
+
+            CharacterController cc = Refs.charController != null
+                ? Refs.charController
+                : (Refs.ovrController != null ? Refs.ovrController.GetComponent<CharacterController>() : null);
+            Transform ccTr = cc != null ? cc.transform : (Refs.ovrController != null ? Refs.ovrController.transform : null);
+            Transform obsTr = Refs.observerMirror != null ? Refs.observerMirror.transform : null;
+            PlayerEmbarkerNew emb = null;
+            try { emb = UnityEngine.Object.FindObjectOfType<PlayerEmbarkerNew>(); } catch { }
+
+            bool localOnVessel = forceDisembarkAll ||
+                (ccTr != null && (IsUnderTransform(ccTr, body) || IsUnderTransform(ccTr, walkCol))) ||
+                (obsTr != null && (IsUnderTransform(obsTr, body) || IsUnderTransform(obsTr, walkCol))) ||
+                (GameState.currentBoat != null && (IsUnderTransform(GameState.currentBoat, body) || IsUnderTransform(GameState.currentBoat, walkCol))) ||
+                (emb != null && emb.debugOutCurrentBoat != null && (IsUnderTransform(emb.debugOutCurrentBoat, body) || IsUnderTransform(emb.debugOutCurrentBoat, walkCol)));
+
+            if (localOnVessel)
+            {
+                bool wasEnabled = cc != null && cc.enabled;
+                if (cc != null) cc.enabled = false;
+                try
+                {
+                    if (emb != null)
+                    {
+                        try { _embPlayerDisembark?.Invoke(emb, null); } catch { }
+                        try { _embCurrentBoat?.SetValue(emb, null); } catch { }
+                        try { _embCurrentSmallCol?.SetValue(emb, null); } catch { }
+                        try { _embEmbarked?.SetValue(emb, false); } catch { }
+                        try { _embFrameDelay?.SetValue(emb, 6); } catch { }
+                        emb.debugOutCurrentBoat = null;
+                    }
+                    GameState.currentBoat = null;
+                    if (obsTr != null && obsTr.parent != worldParent)
+                        obsTr.SetParent(worldParent, true);
+                    if (ccTr != null && ccTr.parent != worldParent)
+                        ccTr.SetParent(worldParent, true);
+
+                    if (placeLocalPos.HasValue)
+                    {
+                        Vector3 p = placeLocalPos.Value;
+                        Quaternion q = placeRot ?? (ccTr != null ? ccTr.rotation : Quaternion.identity);
+                        if (obsTr != null) { obsTr.position = p; obsTr.rotation = q; }
+                        if (ccTr != null) { ccTr.position = p; ccTr.rotation = q; }
+                        if (emb != null) { emb.transform.position = p; emb.transform.rotation = q; }
+                    }
+                    else if (obsTr != null && ccTr != null)
+                    {
+                        ccTr.position = obsTr.position;
+                        ccTr.rotation = obsTr.rotation;
+                    }
+                }
+                finally
+                {
+                    if (cc != null && wasEnabled) cc.enabled = true;
+                }
+                Physics.SyncTransforms();
+            }
+        }
+
+        private static void EvacuateItemsUnderTransform(Transform root, Transform worldParent)
+        {
+            if (root == null) return;
+            ShipItem[] items = root.GetComponentsInChildren<ShipItem>(true);
+            for (int i = 0; i < items.Length; i++)
+            {
+                ShipItem item = items[i];
+                if (item == null || item.GetCurrentInventorySlot() >= 0) continue;
+                try { _shipItemExitBoat?.Invoke(item, null); } catch { }
+                if (IsUnderTransform(item.transform, root))
+                    item.transform.SetParent(worldParent, true);
+            }
+            ItemRigidbody[] irbs = root.GetComponentsInChildren<ItemRigidbody>(true);
+            for (int i = 0; i < irbs.Length; i++)
+            {
+                ItemRigidbody irb = irbs[i];
+                if (irb == null) continue;
+                try { irb.ExitBoat(); } catch { }
+                if (IsUnderTransform(irb.transform, root))
+                    irb.transform.SetParent(worldParent, true);
+            }
+        }
+
         private static void DestroyCloneEntry(
             CloneEntry entry,
             SaveableObject[] currentObjects,
             CharacterController cc,
             HashSet<BoatHorizon> removedHorizons)
         {
-            if (cc != null &&
-                ((entry.Body != null && IsUnderTransform(cc.transform, entry.Body.transform)) ||
-                 (entry.WalkCol != null && IsUnderTransform(cc.transform, entry.WalkCol.transform))))
-            {
-                cc.transform.SetParent(null, true);
-            }
-            if (GameState.currentBoat != null &&
-                ((entry.Body != null && IsUnderTransform(GameState.currentBoat, entry.Body.transform)) ||
-                 (entry.WalkCol != null && IsUnderTransform(GameState.currentBoat, entry.WalkCol.transform))))
-            {
-                GameState.currentBoat = null;
-            }
+            _ = cc;
+            EvacuateAndDisembarkVessel(
+                (ushort)entry.SceneIndex,
+                entry.Body != null ? entry.Body.transform : null,
+                entry.WalkCol != null ? entry.WalkCol.transform : null);
 
             if (entry.Body != null)
             {
@@ -988,6 +1282,12 @@ namespace SailwindCoop.Sync
             _localItemsLoaded = typeof(BoatLocalItems).GetField("itemsLoaded", flags);
             _localItemsBoatIndex = typeof(BoatLocalItems).GetField("boatIndex", flags);
             _purchaseBoatUi = typeof(PurchasableBoat).GetField("purchaseUI", flags);
+            _embCurrentBoat = typeof(PlayerEmbarkerNew).GetField("currentBoat", flags);
+            _embCurrentSmallCol = typeof(PlayerEmbarkerNew).GetField("currentSmallCol", flags);
+            _embEmbarked = typeof(PlayerEmbarkerNew).GetField("embarked", flags);
+            _embFrameDelay = typeof(PlayerEmbarkerNew).GetField("frameDelay", flags);
+            _embPlayerDisembark = typeof(PlayerEmbarkerNew).GetMethod("PlayerDisembark", flags);
+            _shipItemExitBoat = typeof(ShipItem).GetMethod("ExitBoat", flags);
             _mastDetachAllRopes = typeof(Mast).GetMethod("DetachAllRopes", flags);
         }
     }

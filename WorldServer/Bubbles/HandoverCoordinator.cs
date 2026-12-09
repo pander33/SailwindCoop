@@ -40,6 +40,16 @@ namespace SailwindCoop.WorldServer
 
         public bool HasActiveHandover(ushort boatIndex) => _activeByBoat.ContainsKey(boatIndex);
 
+        public bool CancelBoat(ushort boatIndex)
+        {
+            if (!_activeByBoat.TryGetValue(boatIndex, out PendingHandover h))
+                return false;
+            _activeByBoat.Remove(boatIndex);
+            if (h != null)
+                _activeById.Remove(h.HandoverId);
+            return true;
+        }
+
         public int PurgeMissingVessels(WorldDatabase db)
         {
             if (db == null || _activeByBoat.Count == 0) return 0;

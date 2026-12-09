@@ -463,7 +463,8 @@ namespace SailwindCoop.Sync
         // work and garbage of a full hold are not built in one frame.
         private const int ExtraSlices = 4;
         private int _extraCursor;
-        private bool _baselineReady;     // local world finished loading its save items
+        private bool _baselineReady;
+        internal bool BaselineReady => _baselineReady;     // local world finished loading its save items
         private int _baselineCount = -1;
         private float _baselineChangedAt;
         private string _last = "—";
@@ -621,7 +622,7 @@ namespace SailwindCoop.Sync
 
         public void PrepareInPlaceRejoin()
         {
-            if (_net.Role != Role.Client) return;
+            if (_net.Role != Role.Client && !SessionGateway.IsDedicatedActive) return;
             ReleaseClientHandsAndControlsForRejoin();
 
             PreserveHostIdsForOfflineRejoin();
@@ -664,6 +665,43 @@ namespace SailwindCoop.Sync
             SendReadyPing();
             Plugin.Logger.LogInfo("[ItemSync] Prepared in-place rejoin (" + _items.Count + " live items, " +
                                   _saveIdentity.Count + " baseline identities)");
+        }
+
+        internal void ReconcileDedicatedBootstrapItemsInPlace(IList<SailwindCoop.WorldServer.ItemRecord> bootstrapItems)
+        {
+            if (!SessionGateway.IsDedicatedActive && _net.Role != Role.Client) return;
+            PrepareInPlaceRejoin();
+
+            _hostIds.Clear();
+            _saveIdentity.Clear();
+            _lastLoadedSaveIdentity.Clear();
+            _lastKnownSharedIds.Clear();
+            _hasLoadedWorldBaseline = true;
+
+            if (bootstrapItems != null)
+            {
+                for (int i = 0; i < bootstrapItems.Count; i++)
+                {
+                    var item = bootstrapItems[i];
+                    if (item == null || item.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Tombstone ||
+                        item.ItemId == 0u || item.ItemId > int.MaxValue)
+                        continue;
+                    int id = (int)item.ItemId;
+                    _hostIds.Add(id);
+                    _saveIdentity.Add(id, item.PrefabIndex);
+                    _lastLoadedSaveIdentity.Add(id, item.PrefabIndex);
+                    _lastKnownSharedIds.Add(id);
+                }
+            }
+
+            PruneUnsharedItems();
+            int removedCached = RemoveCachedItemsNotShared();
+            _baselineReady = true;
+            _baselineCount = _items.Count;
+            _baselineChangedAt = Time.unscaledTime - SettleSeconds;
+            Plugin.Logger.LogInfo("[ItemSync] Reconciled dedicated in-place items (" + _hostIds.Count +
+                                  " server items, " + _items.Count + " live items, " +
+                                  removedCached + " stale cached items removed)");
         }
 
         private static readonly FieldInfo PointerThrowPowerField =

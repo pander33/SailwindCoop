@@ -466,6 +466,28 @@ internal static class FastReconnectTests
                 "CoopBehaviour missing Dedicated fast-reconnect arming/completion/slot-restore wiring");
             Assert(Calls(Method(needsFps, "FoodDebtStep"), "NeedsDeltaTime"),
                 "NeedsFrameRatePatches.FoodDebtStep must check SleepSync.NeedsDeltaTime() to prevent AFK starvation");
+
+            // Cycle 1 Unity client hardening invariants.
+            var gameMenuUi = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.GameMenuUI");
+            var envSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.EnvironmentSync");
+            Assert(Calls(Method(coop, "get_ClientAwaitingWorldSync"), "get_IsDedicatedActive") &&
+                Calls(Method(coop, "get_ClientAwaitingWorldSync"), "get_IsDedicatedPlaying"),
+                "ClientAwaitingWorldSync must freeze sync steps while Dedicated session is active and not yet Playing");
+            Assert(Calls(Method(dedicated, "HandleMessage"), "ReconcileVanillaVesselsInPlace") &&
+                Calls(Method(dedicated, "HandleMessage"), "ApplyBootstrapPlayerInPlace") &&
+                Calls(Method(dedicated, "HandleMessage"), "ReconcileDedicatedBootstrapItemsInPlace"),
+                "DedicatedClientSession.HandleMessage must reconcile vanilla vessels, player needs/wallet/reputation, and items on in-place reconnect");
+            Assert(Calls(Method(cloneMgr, "DestroyCloneEntry"), "EvacuateAndDisembarkVessel") &&
+                Calls(Method(recoveryPatches, "ForceDisembarkAndPlacePlayer"), "EvacuateAndDisembarkVessel"),
+                "Clone destroy and recovery disembark must use shared EvacuateAndDisembarkVessel");
+            Assert(Calls(Method(gameMenuUi, "Hosting"), "get_ViewIsBubbleHosting") &&
+                Calls(Method(gameMenuUi, "Hosting"), "BuildCrewSubPage"),
+                "GameMenuUI.Hosting must expose Crew & Fleet sub-page when ViewIsBubbleHosting is active");
+            Assert(Calls(Method(envSync, "OnWorldClockState"), "InvokeSunNewDayHandlers") &&
+                Method(envSync, "OnWorldClockState").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_lastWorldClockLogicMs"),
+                "EnvironmentSync.OnWorldClockState must track _lastWorldClockLogicMs and invoke Sun.OnNewDay handlers");
+            Assert(Calls(Method(sleep, "UpdateLocalInputActivity"), "HasActivePointerControl"),
+                "SleepSync.UpdateLocalInputActivity must detect active held GoPointer controls to avoid false AFK");
         }
     }
 
@@ -527,6 +549,28 @@ internal static class FastReconnectTests
             object offshoreNorth = Activator.CreateInstance(vec3Type, -43634.7f, 0f, -42085.9f);
             Assert((string)locHint.Invoke(null, new object[] { offshoreNorth }) == "2.0 km N of Gold Rock City",
                 "Expected offshore LocationHint '2.0 km N of Gold Rock City', got " + locHint.Invoke(null, new object[] { offshoreNorth }));
+
+            // Cycle 1 JoinBootstrapCodec house crew ownership v3 round-trip via compiled assembly.
+            Type codecType = asm.GetType("SailwindCoop.WorldServer.JoinBootstrapCodec", throwOnError: true);
+            Type dataType = asm.GetType("SailwindCoop.WorldServer.JoinBootstrapData", throwOnError: true);
+            Type playerType = asm.GetType("SailwindCoop.WorldServer.PlayerRecord", throwOnError: true);
+            object bs = Activator.CreateInstance(dataType);
+            dataType.GetField("WorldId").SetValue(bs, "rt-house-crew");
+            object pl = Activator.CreateInstance(playerType);
+            playerType.GetField("PlayerId").SetValue(pl, Guid.NewGuid());
+            dataType.GetField("Player").SetValue(bs, pl);
+            Guid houseCrewA = Guid.NewGuid();
+            Guid houseCrewB = Guid.NewGuid();
+            dataType.GetField("AllPurchasedHouses").SetValue(bs, new ushort[] { 201, 204 });
+            dataType.GetField("AllPurchasedHouseCrewIds").SetValue(bs, new[] { houseCrewA, houseCrewB });
+            byte[] encoded = (byte[])codecType.GetMethod("Encode").Invoke(null, new[] { bs });
+            object decoded = codecType.GetMethod("Decode").Invoke(null, new object[] { encoded });
+            ushort[] decHouses = (ushort[])dataType.GetField("AllPurchasedHouses").GetValue(decoded);
+            Guid[] decCrews = (Guid[])dataType.GetField("AllPurchasedHouseCrewIds").GetValue(decoded);
+            Assert(decHouses != null && decHouses.Length == 2 && decHouses[0] == 201 && decHouses[1] == 204,
+                "AllPurchasedHouses v3 round-trip failed");
+            Assert(decCrews != null && decCrews.Length == 2 && decCrews[0] == houseCrewA && decCrews[1] == houseCrewB,
+                "AllPurchasedHouseCrewIds v3 round-trip failed");
         }
         finally
         {

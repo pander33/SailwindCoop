@@ -148,6 +148,11 @@ namespace SailwindCoop.Sync
             {
                 DynamicBoatCloneManager.EnsureVesselFromManifest(manifest);
             }
+            if (_simulatedBoats.Contains(manifest.BoatIndex) &&
+                SessionGateway.IsBubbleLeader(Runtime.CoopBehaviour.Instance?.Net))
+            {
+                _pendingColdWakeupDeadlines[manifest.BoatIndex] = SafeUnscaledTime() + 12f;
+            }
         }
 
         public void RemoveVessel(ushort boatIndex)
@@ -422,9 +427,15 @@ namespace SailwindCoop.Sync
                 ApplyBoatSubsystems(boat, state.RopeLengths, state.RudderInput, state.WheelLocked, state.Anchor, state.Damage);
 
                 if (state.Moorings != null && state.Moorings.Length > 0)
+                {
                     MooringSync.Instance?.ApplyHandoverMoorings(boatIdx, state.Moorings);
-                else if (state.NeedsInitialDockMooring)
-                    MooringSync.Instance?.ApplyInitialStarterDockMooring(boatIdx, boat);
+                }
+                else
+                {
+                    MooringSync.Instance?.UnmoorAll(boatIdx, boat);
+                    if (state.NeedsInitialDockMooring)
+                        MooringSync.Instance?.ApplyInitialStarterDockMooring(boatIdx, boat);
+                }
 
                 Plugin.Logger?.LogInfo("[Bubble] Cold wake-up applied boat=" + boatIdx +
                     " moorings=" + (state.Moorings != null ? state.Moorings.Length : 0) +
@@ -438,39 +449,44 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < expired.Count; i++) _pendingColdWakeupDeadlines.Remove(expired[i]);
         }
 
+        private readonly Dictionary<ushort, float> _starterClaimCooldownUntil = new Dictionary<ushort, float>();
+
         internal void MarkStarterSetGranted(ushort boatIndex)
         {
             _starterClaimRequested.Add(boatIndex);
+            _starterClaimCooldownUntil.Remove(boatIndex);
             if (_knownVesselStates.TryGetValue(boatIndex, out VesselManifestDto manifest) && manifest != null)
                 manifest.StarterSetPending = false;
         }
 
         private void ProcessPendingStarterSets(Action<INetMessage, DeliveryMethod> sendReliable)
         {
-            if (sendReliable == null || !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
+            if (sendReliable == null || !GameState.playing || GameState.currentlyLoading ||
+                GameState.loadingScenes > 0 || !CoordSpace.Ready)
                 return;
-            var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
-            CrewRosterStateMsg roster = ded != null ? ded.LatestCrewRoster : null;
-            if (roster == null)
+            var items = Runtime.CoopBehaviour.Instance?.Items;
+            if (items == null || !items.BaselineReady)
                 return;
+            float now = SafeUnscaledTime();
 
             for (int i = 0; i < _simulatedBoats.Count; i++)
             {
                 ushort boatIdx = _simulatedBoats[i];
                 if (_starterClaimRequested.Contains(boatIdx) || _pendingColdWakeupDeadlines.ContainsKey(boatIdx))
                     continue;
+                if (_starterClaimCooldownUntil.TryGetValue(boatIdx, out float retryAt) && now < retryAt)
+                    continue;
                 if (!_knownVesselStates.TryGetValue(boatIdx, out VesselManifestDto manifest) ||
                     manifest == null ||
                     !manifest.StarterSetPending)
                     continue;
+                int region = manifest.PrefabIndex == 80 ? 1 : (manifest.PrefabIndex == 40 ? 2 : 0);
+                if (!StarterSetCatalog.HasTemplatesForRegion(region))
+                    continue;
                 if (BoatLocator.FindByIndex(boatIdx) == null)
                     continue;
-                bool isOwn = roster.CrewMode == 1 ||
-                    (manifest.OwnerCrewId != Guid.Empty && manifest.OwnerCrewId == roster.CrewId);
-                if (!isOwn)
-                    continue;
 
-                _starterClaimRequested.Add(boatIdx);
+                _starterClaimCooldownUntil[boatIdx] = now + 5f;
                 sendReliable(new CrewActionRequestMsg
                 {
                     Action = CrewActionKind.ClaimStarterSet,

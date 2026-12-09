@@ -446,6 +446,69 @@ namespace SailwindCoop.Runtime
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, Bootstrap.LastBootstrap);
         }
 
+        private static void ApplyBootstrapPlayerInPlace(PlayerRecord player)
+        {
+            if (player == null) return;
+            try
+            {
+                PlayerNeeds.food = SanitizeNeed(player.Food, PlayerNeeds.food, 0f, 100f);
+                PlayerNeeds.foodDebt = SanitizeNeed(player.FoodDebt, PlayerNeeds.foodDebt, 0.01f, 100f);
+                PlayerNeeds.water = SanitizeNeed(player.Water, PlayerNeeds.water, 0f, 100f);
+                PlayerNeeds.sleep = SanitizeNeed(player.Sleep, PlayerNeeds.sleep, 0f, 100f);
+                PlayerNeeds.sleepDebt = SanitizeNeed(player.SleepDebt, PlayerNeeds.sleepDebt, 0.01f, 100f);
+                PlayerNeeds.vitamins = player.HasCompletedInitialSpawn
+                    ? Mathf.Max(0.01f, SanitizeNeed(player.Vitamins, 100f, 0.01f, 100f))
+                    : SanitizeNeed(player.Vitamins > 0f ? player.Vitamins : 100f, 100f, 0.01f, 100f);
+                PlayerNeeds.protein = player.HasCompletedInitialSpawn
+                    ? Mathf.Max(0.01f, SanitizeNeed(player.Protein, 100f, 0.01f, 100f))
+                    : SanitizeNeed(player.Protein > 0f ? player.Protein : 100f, 100f, 0.01f, 100f);
+                PlayerNeeds.alcohol = SanitizeNeed(player.Alcohol, PlayerNeeds.alcohol, 0f, 100f);
+
+                if (PlayerTobacco.instance != null)
+                {
+                    PlayerTobacco.instance.white = SanitizeNeed(player.Tobacco, PlayerTobacco.instance.white, 0f, 100f);
+                    PlayerTobacco.instance.green = SanitizeNeed(player.TobaccoGreen, PlayerTobacco.instance.green, 0f, 100f);
+                    PlayerTobacco.instance.black = SanitizeNeed(player.TobaccoBlack, PlayerTobacco.instance.black, 0f, 100f);
+                    PlayerTobacco.instance.brown = SanitizeNeed(player.TobaccoBrown, PlayerTobacco.instance.brown, 0f, 100f);
+                }
+
+                if (player.Currencies != null && player.Currencies.Length > 0)
+                {
+                    if (PlayerGold.currency == null || PlayerGold.currency.Length < 4)
+                        PlayerGold.currency = new int[4];
+                    Array.Copy(player.Currencies, PlayerGold.currency, Math.Min(PlayerGold.currency.Length, player.Currencies.Length));
+                }
+
+                if (player.Reputation != null && player.Reputation.Length > 0)
+                {
+                    int[] existingRep = null;
+                    try { existingRep = PlayerReputation.GetSaveData(); } catch { }
+                    int repLen = existingRep != null && existingRep.Length > 0 ? existingRep.Length : 4;
+                    int[] rep = new int[repLen];
+                    Array.Copy(player.Reputation, rep, Math.Min(repLen, player.Reputation.Length));
+                    try { PlayerReputation.LoadReputation(rep); } catch { }
+                }
+
+                if (global::Port.ports != null)
+                {
+                    GameState.lastVisitedPort = (player.LastVisitedPort >= 0 && player.LastVisitedPort < global::Port.ports.Length)
+                        ? global::Port.ports[player.LastVisitedPort]
+                        : null;
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[Dedicated] ApplyBootstrapPlayerInPlace failed: " + e.Message);
+            }
+        }
+
+        private static float SanitizeNeed(float value, float fallback, float min, float max)
+        {
+            if (float.IsNaN(value) || float.IsInfinity(value))
+                return Mathf.Clamp(float.IsNaN(fallback) || float.IsInfinity(fallback) ? min : fallback, min, max);
+            return Mathf.Clamp(value, min, max);
+        }
+
         public void FlushCharacterState(bool force = false)
         {
             if (!IsConnected || State != DedicatedClientState.Playing || !GameState.playing || GameState.currentlyLoading)
@@ -894,7 +957,12 @@ namespace SailwindCoop.Runtime
                     if (Bootstrap.OnJoinBootstrapEnd(jbEnd, _coopSlot, Send, SkipDiskStageForLocalHost))
                     {
                         if (InPlaceReconnectMode && GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
+                        {
                             DynamicBoatCloneManager.ReconcileClonesInPlace(Bootstrap.LastBootstrap.Vessels);
+                            DynamicBoatCloneManager.ReconcileVanillaVesselsInPlace(Bootstrap.LastBootstrap.Vessels);
+                            ApplyBootstrapPlayerInPlace(Bootstrap.LastBootstrap.Player);
+                            Runtime.CoopBehaviour.Instance?.Items?.ReconcileDedicatedBootstrapItemsInPlace(Bootstrap.LastBootstrap.Items);
+                        }
                         Bubbles.RegisterBootstrapVessels(Bootstrap.LastBootstrap);
                         State = DedicatedClientState.WaitingCatchUp;
                     }

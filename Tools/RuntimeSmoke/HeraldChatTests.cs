@@ -290,6 +290,16 @@ internal static class HeraldChatTests
                 var p2pBase = chatSync.Methods.Single(m => m.Name == "SendP2PBaseline");
                 Assert(p2pBase.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "TryResolveP2PSenderRealPos"),
                     "SendP2PBaseline must gate position on placed avatar");
+
+                var preAlt = patches.Methods.Single(m => m.Name == "PreShipItemAltActivate");
+                Assert(preAlt.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "TryHandleInkAltActivate"),
+                    "PreShipItemAltActivate must allow ShipItemInkSet right-click to close open desk scroll");
+                Assert(chatTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsLocalPointerHoldingNonInkItem") &&
+                    chatTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "GetMouseButtonDown"),
+                    "DiegeticChatSync.Tick must handle desk scroll wheel while holding ink and right-click close");
+                var getSurface = chatSync.Methods.Single(m => m.Name == "GetOrCreateSurface");
+                Assert(getSurface.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "Destroy"),
+                    "GetOrCreateSurface must destroy invalid cached surface before replacing it");
             }
         });
     }

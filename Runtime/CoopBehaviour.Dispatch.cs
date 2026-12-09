@@ -835,8 +835,11 @@ namespace SailwindCoop.Runtime
                     Dedicated?.Bubbles?.RemoveVessel(msg.BoatIndex);
                     Boats?.DisengageSlave(msg.BoatIndex);
                     Transform soldHull = BoatLocator.FindByIndex(msg.BoatIndex);
+                    Transform soldBody = soldHull != null ? (BoatSync.ResolveSaveableBody(soldHull) ?? soldHull) : null;
+                    if (msg.BoatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex && soldBody != null)
+                        DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null);
                     if (soldHull != null)
-                        Boats?.ReleaseBoat(BoatSync.ResolveSaveableBody(soldHull) ?? soldHull);
+                        Boats?.ReleaseBoat(soldBody ?? soldHull);
                     if (msg.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
                     {
                         DynamicBoatCloneManager.RemoveClone(msg.BoatIndex);
@@ -861,17 +864,42 @@ namespace SailwindCoop.Runtime
                     bool instantiateNow = Refs.ovrController != null &&
                         (msg.RealPos - CoordSpace.LocalToReal(Refs.ovrController.transform.position)).sqrMagnitude <= 2500f * 2500f;
                     if (msg.Manifest != null)
+                    {
                         Dedicated?.Bubbles?.RegisterPurchasedVessel(msg.Manifest, instantiateNow);
+                        if (instantiateNow && msg.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex && GameState.playing && !GameState.currentlyLoading)
+                            DynamicBoatCloneManager.EnsureVesselFromManifest(msg.Manifest, forcePoseUpdate: true);
+                    }
 
                     Transform hull = BoatLocator.FindByIndex(msg.BoatIndex);
                     Transform body = hull != null ? (BoatSync.ResolveSaveableBody(hull) ?? hull) : null;
                     if (body != null)
                     {
+                        ShipyardSync.ReleaseControls(msg.BoatIndex);
+                        try
+                        {
+                            GoPointer[] pointers = UnityEngine.Object.FindObjectsOfType<GoPointer>();
+                            for (int pi = 0; pi < pointers.Length; pi++)
+                            {
+                                PickupableItem held = pointers[pi]?.GetHeldItem();
+                                if (held != null && (held.transform.IsChildOf(body) || held.transform.IsChildOf(hull)))
+                                {
+                                    held.OnDrop();
+                                    pointers[pi].DropItem();
+                                }
+                            }
+                        }
+                        catch { }
+
+                        Mooring?.UnmoorAll(msg.BoatIndex, hull);
                         BoatMooringRopes ropes = body.GetComponent<BoatMooringRopes>() ?? hull.GetComponentInChildren<BoatMooringRopes>(true);
+                        RopeControllerAnchor anchorCtrl = (ropes != null ? ropes.GetAnchorController() : null) ??
+                            hull.GetComponentInChildren<RopeControllerAnchor>(true);
                         if (ropes != null)
                         {
-                            try { ropes.UnmoorAllRopes(); } catch { }
-                            try { ropes.GetAnchorController()?.ResetAnchor(); } catch { }
+                            using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                            {
+                                try { ropes.UnmoorAllRopes(); } catch { }
+                            }
                         }
                         BoatDamage dmg = body.GetComponent<BoatDamage>() ?? hull.GetComponentInChildren<BoatDamage>(true);
                         if (dmg != null)
@@ -884,22 +912,31 @@ namespace SailwindCoop.Runtime
                         Rigidbody rb = body.GetComponent<Rigidbody>();
                         if (rb != null)
                         {
+                            rb.position = localPos;
+                            rb.rotation = msg.Rot;
                             if (!rb.isKinematic)
                             {
                                 rb.velocity = Vector3.zero;
                                 rb.angularVelocity = Vector3.zero;
                             }
-                            rb.MovePosition(localPos);
-                            rb.MoveRotation(msg.Rot);
                         }
                         body.SetPositionAndRotation(localPos, msg.Rot);
+                        BoatSync.SnapDetachedAnchorIfStretched(hull, body);
                         Physics.SyncTransforms();
 
-                        Anchor anc = ropes != null && ropes.GetAnchorController() != null
-                            ? ropes.GetAnchorController().GetComponent<Anchor>()
-                            : body.GetComponentInChildren<Anchor>(true);
-                        if (anc != null && msg.Manifest?.Anchor != null)
-                            AnchorSync.ApplyHandoverAnchorState(anc, msg.Manifest.Anchor.Set);
+                        SaveableObject so = body.GetComponent<SaveableObject>() ??
+                            (SaveLoadManager.instance != null ? SaveLoadManager.instance.GetObject(msg.BoatIndex) : null);
+                        Anchor anc = (anchorCtrl != null && anchorCtrl.joint != null ? anchorCtrl.joint.GetComponent<Anchor>() : null) ??
+                            (so != null && so.anchor != null ? so.anchor.GetComponent<Anchor>() : null) ??
+                            body.GetComponentInChildren<Anchor>(true);
+                        float targetAnchorLen = msg.Manifest?.Anchor != null ? Mathf.Clamp01(msg.Manifest.Anchor.CurrentLength) : 0f;
+                        if (anchorCtrl != null)
+                        {
+                            if (targetAnchorLen <= 0.001f) anchorCtrl.ResetAnchor();
+                            else anchorCtrl.currentLength = targetAnchorLen;
+                        }
+                        if (anc != null)
+                            AnchorSync.ApplyHandoverAnchorState(anc, msg.Manifest?.Anchor != null && msg.Manifest.Anchor.Set);
                         if (Authority != null && Authority.SimulatesBoat(msg.BoatIndex))
                             RecoveryPatches.SettleMovedBoat();
                     }

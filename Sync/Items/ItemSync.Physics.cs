@@ -1290,6 +1290,10 @@ namespace SailwindCoop.Sync
             if (saveable != null && saveable.instanceId == 0)
                 saveable.RegisterToSave();
             EnsureBoatParentState(item, boatIndex);
+            if (SessionGateway.IsBubbleLeader(_net) && _baselineReady && saveable != null && saveable.instanceId > 0)
+            {
+                RefreshItems(force: true);
+            }
         }
 
         private static readonly List<BoatEmbarkCollider> _embarkColScratch = new List<BoatEmbarkCollider>(4);

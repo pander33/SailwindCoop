@@ -37,6 +37,7 @@ namespace SailwindCoop.Sync
         private static System.Type _physSwitcherType;
         private readonly IAuthorityContext _authority;
         private readonly Dictionary<ushort, FarEntry> _entries = new Dictionary<ushort, FarEntry>();
+        private readonly Dictionary<ushort, float> _nextCloneInstantiateRetry = new Dictionary<ushort, float>();
         private readonly List<ushort> _stale = new List<ushort>();
 
         public FarBoatRenderer(IAuthorityContext authority)
@@ -107,6 +108,24 @@ namespace SailwindCoop.Sync
                 }
 
                 Transform boat = BoatLocator.FindByIndex(entry.BoatIndex);
+                if (boat == null &&
+                    entry.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex &&
+                    GameState.playing &&
+                    !GameState.currentlyLoading)
+                {
+                    if (!_nextCloneInstantiateRetry.TryGetValue(entry.BoatIndex, out float retryAt) || now >= retryAt)
+                    {
+                        _nextCloneInstantiateRetry[entry.BoatIndex] = now + 2f;
+                        var bubbles = Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles;
+                        if (bubbles != null &&
+                            bubbles.TryGetKnownVesselState(entry.BoatIndex, out VesselManifestDto manifest) &&
+                            manifest != null &&
+                            DynamicBoatCloneManager.EnsureVesselFromManifest(manifest))
+                        {
+                            boat = BoatLocator.FindByIndex(entry.BoatIndex);
+                        }
+                    }
+                }
                 if (boat == null) continue;
 
                 Rigidbody rb = FindBody(boat);
@@ -174,6 +193,7 @@ namespace SailwindCoop.Sync
             foreach (var entry in _entries.Values)
                 RestorePhysics(entry);
             _entries.Clear();
+            _nextCloneInstantiateRetry.Clear();
             _stale.Clear();
         }
 

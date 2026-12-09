@@ -18,6 +18,7 @@ namespace SailwindCoop.WorldServer
         private readonly WorldDatabase _db;
         private readonly WalJournal _wal;
         private readonly ReceiptCache _receipts;
+        private bool _replayingWal;
         internal ServerPluginHost PluginHooks;
 
         public bool IsSingleCrewMode { get; set; }
@@ -37,7 +38,7 @@ namespace SailwindCoop.WorldServer
             sharedCrew = null;
             if (player == null) return null;
             if (_db.Crews.TryGetValue(player.CrewId, out CrewRecord crew) && crew != null &&
-                (IsSingleCrewMode || (crew.UseSharedTreasury &&
+                ((!_replayingWal && IsSingleCrewMode) || (crew.UseSharedTreasury &&
                  (crew.IsGlobalSingleCrew || crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1))))
             {
                 sharedCrew = crew;
@@ -923,7 +924,7 @@ namespace SailwindCoop.WorldServer
             if (targetMode == 2)
             {
                 if (_db.Crews.TryGetValue(p.CrewId, out CrewRecord crew) && crew != null &&
-                    (IsSingleCrewMode || (crew.UseSharedTreasury && (crew.IsGlobalSingleCrew || crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1))))
+                    ((!_replayingWal && IsSingleCrewMode) || (crew.UseSharedTreasury && (crew.IsGlobalSingleCrew || crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1))))
                 {
                     return crew.Treasury;
                 }
@@ -1056,6 +1057,9 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
 
+                _replayingWal = true;
+                try
+                {
                 using (var ms = new MemoryStream(record.Facts, false))
                 using (var br = new BinaryReader(ms, Encoding.UTF8, true))
                 {
@@ -1204,17 +1208,26 @@ namespace SailwindCoop.WorldServer
                         }
                     }
                 }
+                }
+                finally
+                {
+                    _replayingWal = false;
+                }
             }
         }
 
         private static int ReadCheckedWalCount(BinaryReader br, Stream stream, int maxCount, int elemBytes, string context)
         {
+            if (stream.Length - stream.Position < sizeof(int))
+                throw new InvalidDataException("Truncated " + context + " count.");
             int count = br.ReadInt32();
             long remaining = stream.Length - stream.Position;
             if (count < 0 || count > maxCount || (long)count * elemBytes > remaining)
                 throw new InvalidDataException(context + " count out of bounds: " + count);
             return count;
         }
+
+        private static bool IsFiniteFloat(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
 
         internal bool TryGetExternalCachedReceipt(Guid playerId, Guid requestGuid, long nowUtcMs, out OperationReceiptMsg cached)
             => TryGetCachedReceipt(playerId, requestGuid, nowUtcMs, out cached);
@@ -1566,6 +1579,7 @@ namespace SailwindCoop.WorldServer
             PurchaseCloneVessel = 21,
             ApplyVesselRefit = 22,
             TransferVesselToCrew = 23,
+            UnlockOnsen = 24,
         }
 
         public bool ReconcileWorldForSoloTeamsMode(long nowUtcMs)
@@ -1814,6 +1828,11 @@ namespace SailwindCoop.WorldServer
                             createVessel = true;
                             createdNewVessel = true;
                             allocatedBoatIndex = _db.AllocateClonedBoatIndex();
+                            if (allocatedBoatIndex < WorldDatabase.FirstClonedBoatIndex)
+                            {
+                                createdNewVessel = false;
+                                return false;
+                            }
                             prefabIdx = primaryBoatIndex;
                             vesselPos = _db.FindHarbourAnchoragePose(clampedRegion);
                             vesselRot = boatRot;
@@ -2394,6 +2413,27 @@ namespace SailwindCoop.WorldServer
             long nowUtcMs,
             out VesselRecord transferredVessel,
             out string error)
+            => TransferCrewVessel(
+                actorPlayerId,
+                targetVesselId,
+                targetBoatIndex,
+                targetCrewId,
+                targetPlayerId,
+                hasOnlineAboard: null,
+                nowUtcMs,
+                out transferredVessel,
+                out error);
+
+        public bool TransferCrewVessel(
+            Guid actorPlayerId,
+            Guid targetVesselId,
+            ushort targetBoatIndex,
+            Guid targetCrewId,
+            Guid targetPlayerId,
+            Func<ushort, bool> hasOnlineAboard,
+            long nowUtcMs,
+            out VesselRecord transferredVessel,
+            out string error)
         {
             transferredVessel = null;
             error = null;
@@ -2436,12 +2476,31 @@ namespace SailwindCoop.WorldServer
                     error = "Complete or cancel active shipyard work before transferring.";
                     return false;
                 }
+                if (hasOnlineAboard != null && hasOnlineAboard(vr.BoatIndex))
+                {
+                    error = "Disembark all online players from the vessel first.";
+                    return false;
+                }
+                foreach (var op in _db.Players.Values)
+                {
+                    if (op != null && op.IsOnline && op.SupportKind == SupportAnchorKind.Vessel && op.SupportVesselId == vr.VesselId)
+                    {
+                        error = "Disembark all online players from the vessel first.";
+                        return false;
+                    }
+                }
 
                 int liveSourceCount = 0;
+                Guid fallbackVesselId = Guid.Empty;
                 for (int i = 0; i < sourceCrew.OwnedVesselIds.Count; i++)
                 {
-                    if (_db.Vessels.ContainsKey(sourceCrew.OwnedVesselIds[i]))
+                    Guid vid = sourceCrew.OwnedVesselIds[i];
+                    if (_db.Vessels.ContainsKey(vid))
+                    {
                         liveSourceCount++;
+                        if (vid != vr.VesselId && fallbackVesselId == Guid.Empty)
+                            fallbackVesselId = vid;
+                    }
                 }
                 if (liveSourceCount < 2)
                 {
@@ -2466,16 +2525,19 @@ namespace SailwindCoop.WorldServer
                     return false;
                 }
 
-                Guid newOrigOwner = (!destCrew.IsExplicitTeam && destCrew.MemberPlayerIds.Count == 1)
+                Guid newOrigOwner = (!destCrew.UseSharedTreasury && destCrew.MemberPlayerIds.Count == 1)
                     ? destCrew.MemberPlayerIds[0]
                     : Guid.Empty;
+                Guid sourceCrewId = sourceCrew.CrewId;
 
                 CommitCrewMutation(actorPlayerId, CrewMutationSubOp.TransferVesselToCrew, nowUtcMs, bw =>
                 {
                     bw.Write(vr.VesselId.ToByteArray());
                     bw.Write(destCrew.CrewId.ToByteArray());
                     bw.Write(newOrigOwner.ToByteArray());
-                }, () => ApplyTransferVesselToCrew(vr.VesselId, destCrew.CrewId, newOrigOwner));
+                    bw.Write(sourceCrewId.ToByteArray());
+                    bw.Write(fallbackVesselId.ToByteArray());
+                }, () => ApplyTransferVesselToCrew(vr.VesselId, destCrew.CrewId, newOrigOwner, sourceCrewId, fallbackVesselId));
                 transferredVessel = vr;
                 return true;
             }
@@ -2814,12 +2876,19 @@ namespace SailwindCoop.WorldServer
                     Guid cid = new Guid(br.ReadBytes(16));
                     ushort houseIdx = br.ReadUInt16();
                     int price = br.ReadInt32();
-                    ApplyPurchaseHouse(pid, cid, houseIdx, price);
+                    bool? useTreasury = null;
+                    Guid walletCrewId = Guid.Empty;
+                    if (stream.Length - stream.Position >= 17)
+                    {
+                        useTreasury = br.ReadBoolean();
+                        walletCrewId = new Guid(br.ReadBytes(16));
+                    }
+                    ApplyPurchaseHouse(pid, cid, houseIdx, price, useTreasury, walletCrewId);
                     break;
                 }
                 case CrewMutationSubOp.PurchaseCloneVessel:
                 {
-                    if (stream.Length - stream.Position < 84)
+                    if (stream.Length - stream.Position < 86)
                         throw new InvalidDataException("Truncated PurchaseCloneVessel WAL record.");
                     Guid pid = new Guid(br.ReadBytes(16));
                     Guid cid = new Guid(br.ReadBytes(16));
@@ -2829,24 +2898,42 @@ namespace SailwindCoop.WorldServer
                     int price = br.ReadInt32();
                     Vector3 pos = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
                     Quaternion rot = new Quaternion(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
-                    ApplyPurchaseCloneVessel(pid, cid, vid, boatIdx, prefabIdx, price, pos, rot);
+                    bool? useTreasury = null;
+                    Guid walletCrewId = Guid.Empty;
+                    Guid? explicitOrigOwner = null;
+                    if (stream.Length - stream.Position >= 33)
+                    {
+                        useTreasury = br.ReadBoolean();
+                        walletCrewId = new Guid(br.ReadBytes(16));
+                        explicitOrigOwner = new Guid(br.ReadBytes(16));
+                    }
+                    ApplyPurchaseCloneVessel(pid, cid, vid, boatIdx, prefabIdx, price, pos, rot, useTreasury, walletCrewId, explicitOrigOwner);
                     break;
                 }
                 case CrewMutationSubOp.SellVessel:
                 {
-                    if (stream.Length - stream.Position < 52)
+                    if (stream.Length - stream.Position < 68)
                         throw new InvalidDataException("Truncated SellVessel WAL record.");
                     Guid pid = new Guid(br.ReadBytes(16));
                     Guid cid = new Guid(br.ReadBytes(16));
                     Guid vid = new Guid(br.ReadBytes(16));
                     int refund = br.ReadInt32();
                     Guid fallbackVid = new Guid(br.ReadBytes(16));
-                    ApplySellVessel(pid, cid, vid, refund, fallbackVid);
+                    bool? useTreasury = null;
+                    Guid walletCrewId = Guid.Empty;
+                    Vector3? soldShorePos = null;
+                    if (stream.Length - stream.Position >= 29)
+                    {
+                        useTreasury = br.ReadBoolean();
+                        walletCrewId = new Guid(br.ReadBytes(16));
+                        soldShorePos = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                    }
+                    ApplySellVessel(pid, cid, vid, refund, fallbackVid, useTreasury, walletCrewId, soldShorePos);
                     break;
                 }
                 case CrewMutationSubOp.ApplyVesselRefit:
                 {
-                    if (stream.Length - stream.Position < 23)
+                    if (stream.Length - stream.Position < 24)
                         throw new InvalidDataException("Truncated ApplyVesselRefit WAL record.");
                     ushort boatIdx = br.ReadUInt16();
                     bool repair = br.ReadBoolean();
@@ -2875,6 +2962,8 @@ namespace SailwindCoop.WorldServer
                             ScaleZ = br.ReadSingle(),
                         };
                     }
+                    if (stream.Position >= stream.Length)
+                        throw new InvalidDataException("Truncated ApplyVesselRefit.modRig.");
                     string modRig = br.ReadString();
                     ApplyVesselRefitInternal(boatIdx, repair, hullDmg, waterLvl, parts, colors, sails, modRig);
                     break;
@@ -2895,7 +2984,14 @@ namespace SailwindCoop.WorldServer
                     Guid vid = new Guid(br.ReadBytes(16));
                     Guid destCrewId = new Guid(br.ReadBytes(16));
                     Guid newOrigOwner = new Guid(br.ReadBytes(16));
-                    ApplyTransferVesselToCrew(vid, destCrewId, newOrigOwner);
+                    Guid oldCrewId = Guid.Empty;
+                    Guid fallbackVid = Guid.Empty;
+                    if (stream.Length - stream.Position >= 32)
+                    {
+                        oldCrewId = new Guid(br.ReadBytes(16));
+                        fallbackVid = new Guid(br.ReadBytes(16));
+                    }
+                    ApplyTransferVesselToCrew(vid, destCrewId, newOrigOwner, oldCrewId, fallbackVid);
                     break;
                 }
                 case CrewMutationSubOp.WithdrawFromTreasury:
@@ -2907,6 +3003,14 @@ namespace SailwindCoop.WorldServer
                     int cur = br.ReadInt32();
                     int amt = br.ReadInt32();
                     ApplyWithdrawFromTreasury(pid, cid, cur, amt);
+                    break;
+                }
+                case CrewMutationSubOp.UnlockOnsen:
+                {
+                    if (stream.Position >= stream.Length)
+                        throw new InvalidDataException("Truncated UnlockOnsen WAL record.");
+                    string onsenPath = br.ReadString();
+                    ApplyUnlockOnsenInternal(onsenPath);
                     break;
                 }
             }
@@ -2925,6 +3029,72 @@ namespace SailwindCoop.WorldServer
                     bw.Write(vesselId.ToByteArray());
                 }, () => vr.StarterSetPending = false);
                 return true;
+            }
+        }
+
+        public bool RecordOnsenUnlock(Guid actorPlayerId, string path, long nowUtcMs)
+        {
+            if (string.IsNullOrWhiteSpace(path) || path.Length > 1024)
+                return false;
+            lock (_txLock)
+            {
+                HashSet<string> current = ReadOnsenSetFromSidecar();
+                if (current.Contains(path) || current.Count >= 64)
+                    return false;
+                CommitCrewMutation(actorPlayerId, CrewMutationSubOp.UnlockOnsen, nowUtcMs, bw =>
+                {
+                    bw.Write(path);
+                }, () => ApplyUnlockOnsenInternal(path));
+                return true;
+            }
+        }
+
+        private HashSet<string> ReadOnsenSetFromSidecar()
+        {
+            var set = new HashSet<string>(StringComparer.Ordinal);
+            if (_db.Sidecars.TryGetValue("world_onsen", out byte[] bytes) && bytes != null && bytes.Length >= 4)
+            {
+                try
+                {
+                    using (var ms = new MemoryStream(bytes, false))
+                    using (var br = new BinaryReader(ms, Encoding.UTF8))
+                    {
+                        int count = br.ReadInt32();
+                        if (count >= 0 && count <= 64)
+                        {
+                            for (int i = 0; i < count; i++)
+                            {
+                                string p = br.ReadString();
+                                if (!string.IsNullOrWhiteSpace(p) && p.Length <= 1024)
+                                    set.Add(p);
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+            return set;
+        }
+
+        private void ApplyUnlockOnsenInternal(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || path.Length > 1024)
+                return;
+            HashSet<string> set = ReadOnsenSetFromSidecar();
+            if (set.Count >= 64 && !set.Contains(path))
+                return;
+            if (!set.Add(path))
+                return;
+            var sorted = new List<string>(set);
+            sorted.Sort(StringComparer.Ordinal);
+            using (var ms = new MemoryStream())
+            using (var bw = new BinaryWriter(ms, Encoding.UTF8))
+            {
+                bw.Write(sorted.Count);
+                for (int i = 0; i < sorted.Count; i++)
+                    bw.Write(sorted[i] ?? "");
+                bw.Flush();
+                _db.Sidecars["world_onsen"] = ms.ToArray();
             }
         }
 
@@ -2948,20 +3118,24 @@ namespace SailwindCoop.WorldServer
                     error = "This house is already owned by another crew.";
                     return false;
                 }
-                int[] wallet = ResolveActiveWallet(buyer, out _);
+                int[] wallet = ResolveActiveWallet(buyer, out CrewRecord sharedCrew);
                 if (wallet == null || wallet[3] < goldPrice)
                 {
                     error = "Not enough Gold Lions (" + goldPrice + " required).";
                     return false;
                 }
                 Guid crewId = buyer.CrewId;
+                bool usedSharedTreasury = sharedCrew != null;
+                Guid walletCrewId = sharedCrew != null ? sharedCrew.CrewId : Guid.Empty;
                 CommitCrewMutation(playerId, CrewMutationSubOp.PurchaseHouse, nowUtcMs, bw =>
                 {
                     bw.Write(playerId.ToByteArray());
                     bw.Write(crewId.ToByteArray());
                     bw.Write(houseSceneIdx);
                     bw.Write(goldPrice);
-                }, () => ApplyPurchaseHouse(playerId, crewId, houseSceneIdx, goldPrice));
+                    bw.Write(usedSharedTreasury);
+                    bw.Write(walletCrewId.ToByteArray());
+                }, () => ApplyPurchaseHouse(playerId, crewId, houseSceneIdx, goldPrice, usedSharedTreasury, walletCrewId));
                 return true;
             }
         }
@@ -2996,7 +3170,7 @@ namespace SailwindCoop.WorldServer
                     error = "Crew not found.";
                     return false;
                 }
-                int[] wallet = ResolveActiveWallet(buyer, out _);
+                int[] wallet = ResolveActiveWallet(buyer, out CrewRecord sharedCrew);
                 if (wallet == null || wallet[3] < goldPrice)
                 {
                     error = "Not enough Gold Lions (" + goldPrice + " required).";
@@ -3008,6 +3182,9 @@ namespace SailwindCoop.WorldServer
                     return false;
                 }
                 Guid vid = Guid.NewGuid();
+                bool usedSharedTreasury = sharedCrew != null;
+                Guid walletCrewId = sharedCrew != null ? sharedCrew.CrewId : Guid.Empty;
+                Guid origOwner = (IsSingleCrewMode || usedSharedTreasury) ? Guid.Empty : playerId;
                 CommitCrewMutation(playerId, CrewMutationSubOp.PurchaseCloneVessel, nowUtcMs, bw =>
                 {
                     bw.Write(playerId.ToByteArray());
@@ -3018,7 +3195,10 @@ namespace SailwindCoop.WorldServer
                     bw.Write(goldPrice);
                     bw.Write(berthPos.x); bw.Write(berthPos.y); bw.Write(berthPos.z);
                     bw.Write(spawnRot.x); bw.Write(spawnRot.y); bw.Write(spawnRot.z); bw.Write(spawnRot.w);
-                }, () => ApplyPurchaseCloneVessel(playerId, crew.CrewId, vid, cloneBoatIdx, prefabSceneIdx, goldPrice, berthPos, spawnRot));
+                    bw.Write(usedSharedTreasury);
+                    bw.Write(walletCrewId.ToByteArray());
+                    bw.Write(origOwner.ToByteArray());
+                }, () => ApplyPurchaseCloneVessel(playerId, crew.CrewId, vid, cloneBoatIdx, prefabSceneIdx, goldPrice, berthPos, spawnRot, usedSharedTreasury, walletCrewId, origOwner));
                 _db.Vessels.TryGetValue(vid, out spawned);
                 return spawned != null;
             }
@@ -3130,6 +3310,12 @@ namespace SailwindCoop.WorldServer
                 int calcRefund = WorldPortCatalog.GetSellRefundGold(vr.PrefabIndex, vr.PurchasePriceGold);
                 refundGold = calcRefund;
                 soldSnapshot = vr.Clone();
+                ResolveActiveWallet(actor, out CrewRecord sharedCrew);
+                bool usedSharedTreasury = sharedCrew != null;
+                Guid walletCrewId = sharedCrew != null ? sharedCrew.CrewId : Guid.Empty;
+                Vector3 soldShorePos = WorldPortCatalog.FindNearestPort(vr.RealPos, out PortCatalogEntry nearestPort, out _)
+                    ? new Vector3(nearestPort.X, 1.5f, nearestPort.Z)
+                    : _db.DefaultSpawnPos;
 
                 CommitCrewMutation(actorPlayerId, CrewMutationSubOp.SellVessel, nowUtcMs, bw =>
                 {
@@ -3138,7 +3324,10 @@ namespace SailwindCoop.WorldServer
                     bw.Write(vr.VesselId.ToByteArray());
                     bw.Write(calcRefund);
                     bw.Write(fallbackVesselId.ToByteArray());
-                }, () => ApplySellVessel(actorPlayerId, crew.CrewId, vr.VesselId, calcRefund, fallbackVesselId));
+                    bw.Write(usedSharedTreasury);
+                    bw.Write(walletCrewId.ToByteArray());
+                    bw.Write(soldShorePos.x); bw.Write(soldShorePos.y); bw.Write(soldShorePos.z);
+                }, () => ApplySellVessel(actorPlayerId, crew.CrewId, vr.VesselId, calcRefund, fallbackVesselId, usedSharedTreasury, walletCrewId, soldShorePos));
                 return true;
             }
         }
@@ -3147,6 +3336,25 @@ namespace SailwindCoop.WorldServer
         {
             if (refit == null || refit.BoatIndex == 0 || refit.Baseline || refit.Outcome != RefitOutcome.Applied)
                 return false;
+            if (!IsFiniteFloat(refit.HullDamage) || !IsFiniteFloat(refit.WaterLevel))
+                return false;
+            if (refit.Parts != null && refit.Parts.Length > VesselManifestDto.MaxParts)
+                return false;
+            if (refit.CustomColors != null && refit.CustomColors.Length > VesselManifestDto.MaxColors)
+                return false;
+            if (refit.Sails != null && refit.Sails.Length > VesselManifestDto.MaxSails)
+                return false;
+            if (refit.Sails != null)
+            {
+                for (int i = 0; i < refit.Sails.Length; i++)
+                {
+                    NetSailConfiguration sc = refit.Sails[i];
+                    if (sc == null) continue;
+                    if (!IsFiniteFloat(sc.Height) || !IsFiniteFloat(sc.MinAngle) || !IsFiniteFloat(sc.MaxAngle) ||
+                        !IsFiniteFloat(sc.Health) || !IsFiniteFloat(sc.ScaleY) || !IsFiniteFloat(sc.ScaleZ))
+                        return false;
+                }
+            }
             lock (_txLock)
             {
                 if (!_db.TryGetVesselByBoatIndex(refit.BoatIndex, out VesselRecord vr) || vr == null)
@@ -3184,15 +3392,47 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void ApplyPurchaseHouse(Guid playerId, Guid crewId, ushort houseIdx, int goldPrice)
+        private int[] ResolveRecordedWallet(Guid playerId, bool? useTreasury, Guid walletCrewId, out bool effectiveUsedTreasury)
         {
-            if (_db.Players.TryGetValue(playerId, out PlayerRecord buyer) && buyer != null)
+            effectiveUsedTreasury = false;
+            if (useTreasury.HasValue)
             {
-                int[] wallet = ResolveActiveWallet(buyer, out _);
-                if (wallet != null && wallet[3] >= goldPrice)
-                    wallet[3] -= goldPrice;
+                effectiveUsedTreasury = useTreasury.Value;
+                if (useTreasury.Value)
+                {
+                    return walletCrewId != Guid.Empty && _db.Crews.TryGetValue(walletCrewId, out CrewRecord wc) && wc != null
+                        ? wc.Treasury
+                        : null;
+                }
+                return playerId != Guid.Empty && _db.Players.TryGetValue(playerId, out PlayerRecord wp) && wp != null
+                    ? wp.Currencies
+                    : null;
             }
+            if (playerId != Guid.Empty && _db.Players.TryGetValue(playerId, out PlayerRecord legacyP) && legacyP != null)
+            {
+                int[] w = ResolveActiveWallet(legacyP, out CrewRecord sharedCrew);
+                effectiveUsedTreasury = sharedCrew != null;
+                return w;
+            }
+            return null;
+        }
+
+        private void ApplyPurchaseHouse(
+            Guid playerId,
+            Guid crewId,
+            ushort houseIdx,
+            int goldPrice,
+            bool? useTreasury = null,
+            Guid walletCrewId = default(Guid))
+        {
+            int[] wallet = ResolveRecordedWallet(playerId, useTreasury, walletCrewId, out bool usedSharedTreasury);
+            if (wallet != null && wallet[3] >= goldPrice)
+                wallet[3] -= goldPrice;
             _db.OwnedHouses[houseIdx] = crewId;
+            if (!usedSharedTreasury && playerId != Guid.Empty && (useTreasury.HasValue || !IsSingleCrewMode))
+                _db.OwnedHouseOriginalBuyers[houseIdx] = playerId;
+            else
+                _db.OwnedHouseOriginalBuyers.Remove(houseIdx);
             _db.PersistHousesSidecar();
         }
 
@@ -3204,14 +3444,18 @@ namespace SailwindCoop.WorldServer
             int prefabIdx,
             int goldPrice,
             Vector3 berthPos,
-            Quaternion spawnRot)
+            Quaternion spawnRot,
+            bool? useTreasury = null,
+            Guid walletCrewId = default(Guid),
+            Guid? explicitOrigOwner = null)
         {
-            if (_db.Players.TryGetValue(playerId, out PlayerRecord buyer) && buyer != null)
-            {
-                int[] wallet = ResolveActiveWallet(buyer, out _);
-                if (wallet != null && wallet[3] >= goldPrice)
-                    wallet[3] -= goldPrice;
-            }
+            int[] wallet = ResolveRecordedWallet(playerId, useTreasury, walletCrewId, out bool usedSharedTreasury);
+            if (wallet != null && wallet[3] >= goldPrice)
+                wallet[3] -= goldPrice;
+
+            Guid origOwner = explicitOrigOwner.HasValue
+                ? explicitOrigOwner.Value
+                : ((_replayingWal ? usedSharedTreasury : IsSingleCrewMode) ? Guid.Empty : playerId);
 
             var vessel = new VesselRecord
             {
@@ -3220,7 +3464,7 @@ namespace SailwindCoop.WorldServer
                 Generation = 1,
                 PrefabIndex = prefabIdx,
                 OwnerCrewId = crewId,
-                OriginalOwnerPlayerId = IsSingleCrewMode ? Guid.Empty : playerId,
+                OriginalOwnerPlayerId = origOwner,
                 PurchasePriceGold = goldPrice,
                 RealPos = berthPos,
                 Rot = spawnRot,
@@ -3235,23 +3479,34 @@ namespace SailwindCoop.WorldServer
                 crew.OwnedVesselIds.Add(vesselId);
         }
 
-        private void ApplySellVessel(Guid actorPlayerId, Guid crewId, Guid vesselId, int refundGold, Guid fallbackVesselId)
+        private void ApplySellVessel(
+            Guid actorPlayerId,
+            Guid crewId,
+            Guid vesselId,
+            int refundGold,
+            Guid fallbackVesselId,
+            bool? useTreasury = null,
+            Guid walletCrewId = default(Guid),
+            Vector3? soldShorePos = null)
         {
-            if (_db.Players.TryGetValue(actorPlayerId, out PlayerRecord actor) && actor != null)
-            {
-                int[] wallet = ResolveActiveWallet(actor, out _);
-                if (wallet != null && refundGold > 0)
-                    wallet[3] = SaturatingAdd(wallet[3], refundGold);
-            }
+            int[] wallet = ResolveRecordedWallet(actorPlayerId, useTreasury, walletCrewId, out _);
+            if (wallet != null && refundGold > 0)
+                wallet[3] = SaturatingAdd(wallet[3], refundGold);
 
+            Vector3 vesselPos = _db.DefaultSpawnPos;
             ushort soldBoatIdx = 0;
             if (_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) && vr != null)
             {
                 soldBoatIdx = vr.BoatIndex;
+                vesselPos = vr.RealPos;
                 if (_db.VesselByBoatIndex.TryGetValue(vr.BoatIndex, out Guid mapped) && mapped == vesselId)
                     _db.VesselByBoatIndex.Remove(vr.BoatIndex);
                 _db.Vessels.Remove(vesselId);
             }
+
+            Vector3 shoreFallback = soldShorePos ?? (WorldPortCatalog.FindNearestPort(vesselPos, out PortCatalogEntry port, out _)
+                ? new Vector3(port.X, 1.5f, port.Z)
+                : _db.DefaultSpawnPos);
 
             foreach (var c in _db.Crews.Values)
                 c?.OwnedVesselIds.Remove(vesselId);
@@ -3278,7 +3533,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (p == null || p.SupportKind != SupportAnchorKind.Vessel || p.SupportVesselId != vesselId)
                     continue;
-                if (fallbackIdx != 0)
+                if (fallbackIdx != 0 && p.CrewId == crewId)
                 {
                     p.SupportVesselId = fallbackVesselId;
                     p.SupportBoatIndex = fallbackIdx;
@@ -3290,19 +3545,18 @@ namespace SailwindCoop.WorldServer
                     p.SupportKind = SupportAnchorKind.Shore;
                     p.SupportVesselId = Guid.Empty;
                     p.SupportBoatIndex = 0;
+                    p.SupportPos = shoreFallback;
                 }
             }
 
             foreach (var item in _db.Items.Values)
             {
                 if (item == null || item.Placement == ItemPlacementKind.Tombstone) continue;
-                if (item.VesselId == vesselId &&
-                    (item.Placement == ItemPlacementKind.VesselDeck ||
-                     item.Placement == ItemPlacementKind.Container ||
-                     item.Placement == ItemPlacementKind.Fixture))
+                if (_db.IsItemAttachedToVessel(item, vesselId))
                 {
                     item.Placement = ItemPlacementKind.Tombstone;
                     item.TombstoneReason = "VesselSold";
+                    item.LifecycleRevision++;
                 }
             }
         }
@@ -3319,6 +3573,7 @@ namespace SailwindCoop.WorldServer
         {
             if (!_db.TryGetVesselByBoatIndex(boatIndex, out VesselRecord vr) || vr == null)
                 return;
+            vr.Generation++;
             vr.HasCustomRig = true;
             vr.PartLayout = (int[])(parts ?? Array.Empty<int>()).Clone();
             vr.HullColors = (int[])(colors ?? Array.Empty<int>()).Clone();
@@ -3344,9 +3599,48 @@ namespace SailwindCoop.WorldServer
             if (toRemove != null)
             {
                 for (int i = 0; i < toRemove.Count; i++)
+                {
                     _db.OwnedHouses.Remove(toRemove[i]);
+                    _db.OwnedHouseOriginalBuyers.Remove(toRemove[i]);
+                }
                 _db.PersistHousesSidecar();
             }
+        }
+
+        private void MigrateOwnedHousesOnMembershipChange(
+            Guid fromCrewId,
+            Guid toCrewId,
+            Guid actingPlayerId,
+            bool transferAllFromCrew,
+            bool assignBuyerWhenAllTransferred)
+        {
+            if (fromCrewId == Guid.Empty || toCrewId == Guid.Empty || fromCrewId == toCrewId || _db.OwnedHouses.Count == 0)
+                return;
+            List<ushort> toMove = null;
+            foreach (var kv in _db.OwnedHouses)
+            {
+                if (kv.Value != fromCrewId) continue;
+                bool move = transferAllFromCrew ||
+                            (_db.OwnedHouseOriginalBuyers.TryGetValue(kv.Key, out Guid origBuyer) &&
+                             origBuyer != Guid.Empty &&
+                             origBuyer == actingPlayerId);
+                if (move)
+                    (toMove ?? (toMove = new List<ushort>())).Add(kv.Key);
+            }
+            if (toMove == null)
+                return;
+            for (int i = 0; i < toMove.Count; i++)
+            {
+                ushort hk = toMove[i];
+                _db.OwnedHouses[hk] = toCrewId;
+                if (assignBuyerWhenAllTransferred &&
+                    actingPlayerId != Guid.Empty &&
+                    !_db.OwnedHouseOriginalBuyers.ContainsKey(hk))
+                {
+                    _db.OwnedHouseOriginalBuyers[hk] = actingPlayerId;
+                }
+            }
+            _db.PersistHousesSidecar();
         }
 
         public bool SyncPlayerReputation(Guid playerId, int[] reputation, long nowUtcMs)
@@ -3368,7 +3662,7 @@ namespace SailwindCoop.WorldServer
                 bool changed = false;
                 for (int i = 0; i < 8; i++)
                 {
-                    normalized[i] = i < reputation.Length ? reputation[i] : 0;
+                    normalized[i] = i < reputation.Length ? reputation[i] : pr.Reputation[i];
                     if (pr.Reputation[i] != normalized[i])
                         changed = true;
                 }
@@ -3403,9 +3697,15 @@ namespace SailwindCoop.WorldServer
         {
             if (!_db.Players.TryGetValue(playerId, out PlayerRecord pr) || pr == null) return;
             if (pr.Reputation == null || pr.Reputation.Length < 8)
-                pr.Reputation = new int[8];
-            for (int i = 0; i < 8; i++)
-                pr.Reputation[i] = i < rep.Length ? rep[i] : 0;
+            {
+                var expanded = new int[8];
+                if (pr.Reputation != null)
+                    Array.Copy(pr.Reputation, expanded, Math.Min(8, pr.Reputation.Length));
+                pr.Reputation = expanded;
+            }
+            if (rep == null) return;
+            for (int i = 0; i < 8 && i < rep.Length; i++)
+                pr.Reputation[i] = rep[i];
         }
 
         private void ApplyCrewReputationInternal(Guid crewId, byte safeRegion, int repAmount)
@@ -3465,7 +3765,8 @@ namespace SailwindCoop.WorldServer
                         _db.Contracts.Remove(remContracts[i]);
                 }
                 _db.Crews.Remove(globalCrewId);
-                ReleaseOwnedHousesForCrew(globalCrewId);
+                if (_db.IsNewWorld || _db.ImportedCurrencyClaimed)
+                    ReleaseOwnedHousesForCrew(globalCrewId);
                 return;
             }
             if (crew.MemberPlayerIds.Count == 1)
@@ -3576,6 +3877,7 @@ namespace SailwindCoop.WorldServer
                     TransferCrewMissionsOnDisband(oldCrew, global);
                     _db.Crews.Remove(oldCrew.CrewId);
                 }
+                MigrateOwnedHousesOnMembershipChange(oldCrew.CrewId, global.CrewId, playerId, transferAllFromCrew: true, assignBuyerWhenAllTransferred: false);
             }
             else
             {
@@ -3785,6 +4087,25 @@ namespace SailwindCoop.WorldServer
                             crew.OwnedVesselIds.Add(v.VesselId);
                     }
                 }
+                if (_db.OwnedHouses.Count > 0)
+                {
+                    bool houseMoved = false;
+                    var keys = new List<ushort>(_db.OwnedHouses.Keys);
+                    for (int i = 0; i < keys.Count; i++)
+                    {
+                        ushort hk = keys[i];
+                        Guid ownerCid = _db.OwnedHouses[hk];
+                        if (ownerCid == Guid.Empty || !_db.Crews.ContainsKey(ownerCid))
+                        {
+                            _db.OwnedHouses[hk] = crew.CrewId;
+                            if (!isSingle && !_db.OwnedHouseOriginalBuyers.ContainsKey(hk))
+                                _db.OwnedHouseOriginalBuyers[hk] = playerId;
+                            houseMoved = true;
+                        }
+                    }
+                    if (houseMoved)
+                        _db.PersistHousesSidecar();
+                }
             }
 
             pr.SupportKind = spawnAboardVessel ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore;
@@ -3838,7 +4159,15 @@ namespace SailwindCoop.WorldServer
                         targetCrew.OwnedVesselIds.Add(vid);
                 }
 
-                if (oldCrew.MemberPlayerIds.Count == 0 && !oldCrew.IsGlobalSingleCrew)
+                bool disbandOldCrew = oldCrew.MemberPlayerIds.Count == 0 && !oldCrew.IsGlobalSingleCrew;
+                MigrateOwnedHousesOnMembershipChange(
+                    oldCrew.CrewId,
+                    targetCrew.CrewId,
+                    playerId,
+                    transferAllFromCrew: disbandOldCrew,
+                    assignBuyerWhenAllTransferred: false);
+
+                if (disbandOldCrew)
                 {
                     for (int c = 0; c < 4; c++)
                     {
@@ -3905,6 +4234,12 @@ namespace SailwindCoop.WorldServer
                             soloCrew.OwnedVesselIds.Add(vid);
                     }
                 }
+                MigrateOwnedHousesOnMembershipChange(
+                    oldCrew.CrewId,
+                    soloCrew.CrewId,
+                    playerId,
+                    transferAllFromCrew: lastMember,
+                    assignBuyerWhenAllTransferred: lastMember);
                 if (lastMember)
                 {
                     for (int c = 0; c < 4; c++)
@@ -4035,9 +4370,15 @@ namespace SailwindCoop.WorldServer
             vr.CustomName = SanitizeVesselName(cleanName);
         }
 
-        private void ApplyTransferVesselToCrew(Guid vesselId, Guid targetCrewId, Guid newOrigOwner)
+        private void ApplyTransferVesselToCrew(
+            Guid vesselId,
+            Guid targetCrewId,
+            Guid newOrigOwner,
+            Guid oldCrewId = default(Guid),
+            Guid fallbackVesselId = default(Guid))
         {
             if (!_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) || vr == null) return;
+            Guid prevOwnerCrewId = vr.OwnerCrewId != Guid.Empty ? vr.OwnerCrewId : oldCrewId;
             if (vr.OwnerCrewId != Guid.Empty && _db.Crews.TryGetValue(vr.OwnerCrewId, out CrewRecord oldCrew))
                 oldCrew.OwnedVesselIds.Remove(vesselId);
             vr.OwnerCrewId = targetCrewId;
@@ -4046,6 +4387,33 @@ namespace SailwindCoop.WorldServer
             {
                 if (!nextCrew.OwnedVesselIds.Contains(vesselId))
                     nextCrew.OwnedVesselIds.Add(vesselId);
+            }
+            if (prevOwnerCrewId != Guid.Empty && prevOwnerCrewId != targetCrewId)
+            {
+                VesselRecord fb = null;
+                if (fallbackVesselId != Guid.Empty)
+                    _db.Vessels.TryGetValue(fallbackVesselId, out fb);
+                foreach (var p in _db.Players.Values)
+                {
+                    if (p == null || p.SupportKind != SupportAnchorKind.Vessel || p.SupportVesselId != vesselId)
+                        continue;
+                    if (p.CrewId != prevOwnerCrewId)
+                        continue;
+                    if (fb != null)
+                    {
+                        p.SupportVesselId = fb.VesselId;
+                        p.SupportBoatIndex = fb.BoatIndex;
+                        p.SupportPos = new Vector3(0f, 1.8f, 0f);
+                        p.SupportRot = Quaternion.identity;
+                    }
+                    else
+                    {
+                        p.SupportKind = SupportAnchorKind.Shore;
+                        p.SupportVesselId = Guid.Empty;
+                        p.SupportBoatIndex = 0;
+                        p.SupportPos = vr.RealPos;
+                    }
+                }
             }
         }
 
@@ -4399,13 +4767,16 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < raw.Length; i++)
             {
                 char ch = raw[i];
-                if (ch >= 0x20 && ch != 0x7F)
+                if (!char.IsControl(ch) && ch != '\u2028' && ch != '\u2029')
                     sb.Append(ch);
             }
             string cleaned = sb.ToString().Trim();
-            return cleaned.Length <= VesselManifestDto.MaxCustomNameChars
-                ? cleaned
-                : cleaned.Substring(0, VesselManifestDto.MaxCustomNameChars);
+            if (cleaned.Length <= VesselManifestDto.MaxCustomNameChars)
+                return cleaned;
+            int cut = VesselManifestDto.MaxCustomNameChars;
+            if (char.IsHighSurrogate(cleaned[cut - 1]))
+                cut--;
+            return cleaned.Substring(0, cut);
         }
 
         private static ShopShelfState FindShelf(PortMarketRecord port, string merchantKey, int slotKey)

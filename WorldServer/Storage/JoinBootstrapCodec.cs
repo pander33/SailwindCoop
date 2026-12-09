@@ -20,6 +20,7 @@ namespace SailwindCoop.WorldServer
         public List<ItemRecord> Items = new List<ItemRecord>();
         public ushort[] AllPurchasedHouses = Array.Empty<ushort>();
         public ushort[] PlayerCrewHouses = Array.Empty<ushort>();
+        public Guid[] AllPurchasedHouseCrewIds = Array.Empty<Guid>();
     }
 
     /// <summary>
@@ -72,6 +73,11 @@ namespace SailwindCoop.WorldServer
                     int crewLen = Math.Min(MaxHouses, crewHouses.Length);
                     bw.Write(crewLen);
                     for (int i = 0; i < crewLen; i++) bw.Write(crewHouses[i]);
+
+                    Guid[] allHouseCrews = data.AllPurchasedHouseCrewIds ?? Array.Empty<Guid>();
+                    int crewIdLen = Math.Min(allLen, allHouseCrews.Length);
+                    bw.Write(crewIdLen);
+                    for (int i = 0; i < crewIdLen; i++) bw.Write(allHouseCrews[i].ToByteArray());
                 }
 
                 return ms.ToArray();
@@ -116,6 +122,7 @@ namespace SailwindCoop.WorldServer
 
                 ushort[] allHouses = Array.Empty<ushort>();
                 ushort[] crewHouses = Array.Empty<ushort>();
+                Guid[] allHouseCrews = Array.Empty<Guid>();
                 if (version >= 3)
                 {
                     int ahCount = br.ReadInt32();
@@ -129,6 +136,21 @@ namespace SailwindCoop.WorldServer
                         throw new InvalidDataException("Invalid PlayerCrewHouses count in JoinBootstrap: " + chCount);
                     crewHouses = chCount == 0 ? Array.Empty<ushort>() : new ushort[chCount];
                     for (int i = 0; i < chCount; i++) crewHouses[i] = br.ReadUInt16();
+
+                    if (ms.Position + sizeof(int) <= ms.Length)
+                    {
+                        int hcCount = br.ReadInt32();
+                        if (hcCount < 0 || hcCount > MaxHouses || (long)hcCount * 16 > ms.Length - ms.Position)
+                            throw new InvalidDataException("Invalid AllPurchasedHouseCrewIds count in JoinBootstrap: " + hcCount);
+                        allHouseCrews = hcCount == 0 ? Array.Empty<Guid>() : new Guid[hcCount];
+                        for (int i = 0; i < hcCount; i++)
+                        {
+                            byte[] gBytes = br.ReadBytes(16);
+                            if (gBytes.Length != 16)
+                                throw new EndOfStreamException("Truncated house owner Guid in JoinBootstrap.");
+                            allHouseCrews[i] = new Guid(gBytes);
+                        }
+                    }
                 }
 
                 return new JoinBootstrapData
@@ -144,6 +166,7 @@ namespace SailwindCoop.WorldServer
                     Items = items,
                     AllPurchasedHouses = allHouses,
                     PlayerCrewHouses = crewHouses,
+                    AllPurchasedHouseCrewIds = allHouseCrews,
                 };
             }
         }

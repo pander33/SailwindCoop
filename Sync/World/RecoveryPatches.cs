@@ -239,34 +239,13 @@ namespace SailwindCoop.Sync
 
         private static void ForceDisembarkAndPlacePlayer(RecoveryPort port)
         {
-            GameState.currentBoat = null;
-            OVRPlayerController ovr = Refs.ovrController;
-            Transform ovrTr = ovr != null ? ovr.transform : null;
-            if (ovrTr != null)
-            {
-                CharacterController cc = Refs.charController != null ? Refs.charController : ovrTr.GetComponent<CharacterController>();
-                if (cc != null) cc.enabled = false;
-                try
-                {
-                    if (ovrTr.parent != null)
-                        ovrTr.SetParent(null, true);
-                    if (port != null)
-                    {
-                        ovrTr.position = port.transform.position;
-                        ovrTr.rotation = port.transform.rotation;
-                    }
-                }
-                finally
-                {
-                    if (cc != null) cc.enabled = true;
-                }
-            }
-            if (port != null && Refs.observerMirror != null)
-            {
-                Refs.observerMirror.transform.position = port.transform.position;
-                Refs.observerMirror.transform.rotation = port.transform.rotation;
-            }
-            Physics.SyncTransforms();
+            DynamicBoatCloneManager.EvacuateAndDisembarkVessel(
+                0,
+                null,
+                null,
+                forceDisembarkAll: true,
+                placeLocalPos: port != null ? (Vector3?)port.transform.position : null,
+                placeRot: port != null ? (Quaternion?)port.transform.rotation : null);
         }
 
         private static void SendDedicatedRecoveryRequest(RecoveryPort port)
