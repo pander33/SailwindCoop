@@ -462,12 +462,25 @@ namespace SailwindCoop.Sync
                 Array.Copy(player.Reputation, rep, Math.Min(repLen, player.Reputation.Length));
             container.playerReputation = rep;
             container.food = player.Food;
+            container.foodDebt = player.FoodDebt > 0f ? player.FoodDebt : 0.01f;
             container.water = player.Water;
             container.sleep = player.Sleep;
-            container.vitamins = player.Vitamins > 0f ? player.Vitamins : 100f;
-            container.protein = player.Protein > 0f ? player.Protein : 100f;
+            container.sleepDebt = player.SleepDebt > 0f ? player.SleepDebt : 0.01f;
+            container.vitamins = player.HasCompletedInitialSpawn
+                ? Mathf.Max(0.01f, player.Vitamins)
+                : (player.Vitamins > 0f ? player.Vitamins : 100f);
+            container.protein = player.HasCompletedInitialSpawn
+                ? Mathf.Max(0.01f, player.Protein)
+                : (player.Protein > 0f ? player.Protein : 100f);
             container.alcohol = player.Alcohol;
             container.tobaccoWhite = player.Tobacco;
+            container.tobaccoGreen = player.TobaccoGreen;
+            container.tobaccoBlack = player.TobaccoBlack;
+            container.tobaccoBrown = player.TobaccoBrown;
+            int portIdx = player.LastVisitedPort;
+            container.lastVisitedPort = Port.ports != null
+                ? (portIdx >= 0 && portIdx < Port.ports.Length && Port.ports[portIdx] != null ? portIdx : -1)
+                : (portIdx >= -1 && portIdx <= 63 ? portIdx : -1);
 
             var vesselSceneMap = new Dictionary<Guid, int>();
             ApplyBootstrapObjectsAndPlayer(container, bootstrap, player, vesselSceneMap);
@@ -612,6 +625,8 @@ namespace SailwindCoop.Sync
                 TimeOfDay = source.TimeOfDay,
                 DomainRevision = source.DomainRevision,
                 Player = playerCopy,
+                AllPurchasedHouses = (ushort[])(source.AllPurchasedHouses ?? Array.Empty<ushort>()).Clone(),
+                PlayerCrewHouses = (ushort[])(source.PlayerCrewHouses ?? Array.Empty<ushort>()).Clone(),
             };
             filtered.Vessels.AddRange(keptVessels);
             filtered.Items.AddRange(keptItems);

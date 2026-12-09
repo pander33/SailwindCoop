@@ -387,6 +387,11 @@ namespace SailwindCoop.Net
                 case MsgType.ChatSend: return new ChatSendMsg();
                 case MsgType.ChatDeliver: return new ChatDeliverMsg();
                 case MsgType.ChatHistory: return new ChatHistoryMsg();
+                case MsgType.WorldClockState: return new WorldClockStateMsg();
+                case MsgType.PlayerCharacterState: return new PlayerCharacterStateMsg();
+                case MsgType.RecoverVesselRequest: return new RecoverVesselRequestMsg();
+                case MsgType.VesselPurchaseOrHouseRequest: return new VesselPurchaseOrHouseRequestMsg();
+                case MsgType.VesselLifecycleState: return new VesselLifecycleStateMsg();
                 case MsgType.BubbleControlEnvelope: return new BubbleControlEnvelopeMsg();
                 case MsgType.WorldAdminEnvelope: return new WorldAdminEnvelopeMsg();
                 default: return null;

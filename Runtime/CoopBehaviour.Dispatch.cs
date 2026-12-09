@@ -423,6 +423,9 @@ namespace SailwindCoop.Runtime
                 case MsgType.BoatPurchase:
                     Shipyard.OnBoatPurchase((BoatPurchaseMsg)msg, fromPeer);
                     break;
+                case MsgType.VesselLifecycleState:
+                    HandleVesselLifecycleState((VesselLifecycleStateMsg)msg);
+                    break;
                 case MsgType.AvatarChange:
                     HandleAvatarChange((AvatarChangeMsg)msg, fromPeer);
                     break;
@@ -777,6 +780,21 @@ namespace SailwindCoop.Runtime
         {
             Plugin.Logger.LogInfo("[Coop] AvatarChange NetId=" + msg.NetId + " -> '" + msg.BundleFile + "'");
             Players.ApplyAvatarChange(msg.NetId, msg.BundleFile);
+        }
+
+        private void HandleVesselLifecycleState(VesselLifecycleStateMsg msg)
+        {
+            if (msg == null) return;
+            switch (msg.Kind)
+            {
+                case VesselLifecycleStateMsg.KindStarterSetGranted:
+                    if (msg.Succeeded)
+                    {
+                        Dedicated?.Bubbles?.MarkStarterSetGranted(msg.BoatIndex);
+                        StarterSetCatalog.SpawnStarterSetOnVessel(msg.BoatIndex, msg.StarterRegion);
+                    }
+                    break;
+            }
         }
     }
 }

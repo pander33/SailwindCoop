@@ -99,6 +99,12 @@ namespace SailwindCoop.Sync
                         Moorings = vr.Moorings != null ? vr.Moorings.ToArray() : Array.Empty<MooringLinkDto>(),
                         NeedsInitialDockMooring = vr.NeedsInitialDockMooring,
                         OwnerCrewId = vr.OwnerCrewId,
+                        CustomName = vr.CustomName ?? "",
+                        PurchasePriceGold = vr.PurchasePriceGold,
+                        StarterSetPending = vr.StarterSetPending,
+                        HasCustomRig = vr.HasCustomRig,
+                        Sails = VesselRecord.CloneSails(vr.Sails),
+                        ModRig = vr.ModRig ?? "",
                     };
                     if (!_simulatedBoats.Contains(vr.BoatIndex) && !_slavedBoats.Contains(vr.BoatIndex))
                         _freshColdWakeupBoats.Add(vr.BoatIndex);
@@ -332,6 +338,7 @@ namespace SailwindCoop.Sync
                 return;
 
             ProcessPendingColdWakeups();
+            ProcessPendingStarterSets(sendReliable);
 
             _farBoatTimer += dt;
             if (_farBoatTimer >= FarBoatIntervalSec)
@@ -348,6 +355,7 @@ namespace SailwindCoop.Sync
         }
 
         private readonly HashSet<ushort> _freshColdWakeupBoats = new HashSet<ushort>();
+        private readonly HashSet<ushort> _starterClaimRequested = new HashSet<ushort>();
 
         internal void NotifyHandoverPromoted(ushort boatIndex)
         {
@@ -401,6 +409,48 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < resolved.Count; i++) _pendingColdWakeupDeadlines.Remove(resolved[i]);
             if (expired != null)
                 for (int i = 0; i < expired.Count; i++) _pendingColdWakeupDeadlines.Remove(expired[i]);
+        }
+
+        internal void MarkStarterSetGranted(ushort boatIndex)
+        {
+            _starterClaimRequested.Add(boatIndex);
+            if (_knownVesselStates.TryGetValue(boatIndex, out VesselManifestDto manifest) && manifest != null)
+                manifest.StarterSetPending = false;
+        }
+
+        private void ProcessPendingStarterSets(Action<INetMessage, DeliveryMethod> sendReliable)
+        {
+            if (sendReliable == null || !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
+                return;
+            var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
+            CrewRosterStateMsg roster = ded != null ? ded.LatestCrewRoster : null;
+            if (roster == null)
+                return;
+
+            for (int i = 0; i < _simulatedBoats.Count; i++)
+            {
+                ushort boatIdx = _simulatedBoats[i];
+                if (_starterClaimRequested.Contains(boatIdx) || _pendingColdWakeupDeadlines.ContainsKey(boatIdx))
+                    continue;
+                if (!_knownVesselStates.TryGetValue(boatIdx, out VesselManifestDto manifest) ||
+                    manifest == null ||
+                    !manifest.StarterSetPending)
+                    continue;
+                if (BoatLocator.FindByIndex(boatIdx) == null)
+                    continue;
+                bool isOwn = roster.CrewMode == 1 ||
+                    (manifest.OwnerCrewId != Guid.Empty && manifest.OwnerCrewId == roster.CrewId);
+                if (!isOwn)
+                    continue;
+
+                _starterClaimRequested.Add(boatIdx);
+                sendReliable(new CrewActionRequestMsg
+                {
+                    Action = CrewActionKind.ClaimStarterSet,
+                    TargetVesselId = manifest.VesselId,
+                    TargetBoatIndex = boatIdx,
+                }, DeliveryMethod.ReliableOrdered);
+            }
         }
 
         public bool IsHandoverAwaitingSnapshot(ushort boatIndex) => _pendingHandoverReleaseAt.ContainsKey(boatIndex);
@@ -905,6 +955,7 @@ namespace SailwindCoop.Sync
             _pendingHandoverReleaseAt.Clear();
             _pendingColdWakeupDeadlines.Clear();
             _freshColdWakeupBoats.Clear();
+            _starterClaimRequested.Clear();
             _vesselIdsByBoat.Clear();
             _knownVesselStates.Clear();
             _currentMembers.Clear();

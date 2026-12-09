@@ -156,6 +156,7 @@ namespace SailwindCoop.Sync
 		private void WakeLocal(string why)
 		{
 			Log("leaving the shared sleep: " + why);
+			Runtime.CoopBehaviour.Instance?.Dedicated?.FlushCharacterState(force: true);
 			_leftShared = true;
 			if (SessionGateway.IsP2PHost(_net)) HostEnd(SleepPhase.Cancel, why);
 			else
@@ -924,7 +925,11 @@ namespace SailwindCoop.Sync
 					GameState.eyesFullyClosed = false;
 				}
 
-				if (hadEffects) GameState.sleepingInTavern = false;
+				if (hadEffects)
+				{
+					GameState.sleepingInTavern = false;
+					Runtime.CoopBehaviour.Instance?.Dedicated?.FlushCharacterState(force: true);
+				}
 				try
 				{
 					if (leaveBed && GameState.inBed != null && global::Sleep.instance != null)

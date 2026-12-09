@@ -54,6 +54,7 @@ namespace SailwindCoop.Runtime
         private bool _worldSceneLoaded;
         private long _helloSendLocalTick;
         private float _timeSyncTimer;
+        private float _characterSyncTimer;
         private DatagramTunnel _tunnel;
         private bool _ownsSteamClientRelay;
         private bool _publishedDedicatedServer;
@@ -274,6 +275,7 @@ namespace SailwindCoop.Runtime
             _subscriptionId = 0u;
             _maxBarrierSeq = 0u;
             _timeSyncTimer = 0f;
+            _characterSyncTimer = 0f;
             LastError = "";
             LastAdminCommandResult = "";
 
@@ -362,6 +364,12 @@ namespace SailwindCoop.Runtime
                             ClientSendTick = _clock != null ? _clock.LocalTick : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                         }, DeliveryMethod.Unreliable);
                     }
+                    _characterSyncTimer += dt;
+                    if (_characterSyncTimer >= 12f)
+                    {
+                        _characterSyncTimer = 0f;
+                        FlushCharacterState(force: false);
+                    }
                 }
             }
         }
@@ -415,6 +423,42 @@ namespace SailwindCoop.Runtime
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, Bootstrap.LastBootstrap);
         }
 
+        public void FlushCharacterState(bool force = false)
+        {
+            if (!IsConnected || State != DedicatedClientState.Playing || !GameState.playing || GameState.currentlyLoading)
+                return;
+            if (!force && GameState.recovering)
+                return;
+            try
+            {
+                var msg = new PlayerCharacterStateMsg
+                {
+                    Food = PlayerNeeds.food,
+                    FoodDebt = PlayerNeeds.foodDebt,
+                    Water = PlayerNeeds.water,
+                    Sleep = PlayerNeeds.sleep,
+                    SleepDebt = PlayerNeeds.sleepDebt,
+                    Vitamins = Mathf.Max(0.01f, PlayerNeeds.vitamins),
+                    Protein = Mathf.Max(0.01f, PlayerNeeds.protein),
+                    Alcohol = PlayerNeeds.alcohol,
+                    TobaccoWhite = PlayerTobacco.instance != null ? PlayerTobacco.instance.white : 0f,
+                    TobaccoGreen = PlayerTobacco.instance != null ? PlayerTobacco.instance.green : 0f,
+                    TobaccoBlack = PlayerTobacco.instance != null ? PlayerTobacco.instance.black : 0f,
+                    TobaccoBrown = PlayerTobacco.instance != null ? PlayerTobacco.instance.brown : 0f,
+                    LastVisitedPort = GameState.lastVisitedPort != null ? (short)GameState.lastVisitedPort.portIndex : (short)-1,
+                };
+                int[] rep = null;
+                try { rep = PlayerReputation.GetSaveData(); } catch { }
+                if (rep != null)
+                {
+                    for (int i = 0; i < rep.Length && i < PlayerCharacterStateMsg.ReputationSlotCount; i++)
+                        msg.Reputation[i] = rep[i];
+                }
+                Send(msg, DeliveryMethod.ReliableOrdered);
+            }
+            catch { }
+        }
+
         public void Send(INetMessage msg, DeliveryMethod method = DeliveryMethod.ReliableOrdered)
         {
             if (msg == null || _serverPeer == null || _serverPeer.ConnectionState != ConnectionState.Connected)
@@ -457,7 +501,10 @@ namespace SailwindCoop.Runtime
                     try
                     {
                         if (_serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected)
+                        {
+                            FlushCharacterState(force: true);
                             Send(new DisconnectMsg { Reason = reason ?? "disconnect" }, DeliveryMethod.ReliableOrdered);
+                        }
                     }
                     catch { }
                     if (_net.IsRunning) _net.Stop();

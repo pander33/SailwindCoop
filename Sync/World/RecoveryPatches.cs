@@ -135,7 +135,12 @@ namespace SailwindCoop.Sync
                 yield return steps.Current;
             }
 
-            if (!boat || mine != _generation) yield break;
+            if (mine != _generation) yield break;
+            if (!boat)
+            {
+                PatchGuard.Run(() => CoopBehaviour.Instance?.Dedicated?.FlushCharacterState(force: true), Report);
+                yield break;
+            }
             PatchGuard.Run(() => {
                 if (failed) _boatRecovered?.SetValue(null, true);
                 // The host's boat stands in the port now, with whoever was aboard.

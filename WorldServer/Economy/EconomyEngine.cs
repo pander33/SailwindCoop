@@ -1556,6 +1556,13 @@ namespace SailwindCoop.WorldServer
             RegisterSceneVessel = 11,
             DemoteGlobalSingleCrew = 12,
             ResetPlayer = 13,
+            SyncPlayerReputation = 14,
+            ClaimStarterSet = 15,
+            PurchaseHouse = 16,
+            SellVessel = 17,
+            RenameVessel = 18,
+            WithdrawFromTreasury = 19,
+            ApplyCrewReputation = 20,
         }
 
         public bool ReconcileWorldForSoloTeamsMode(long nowUtcMs)
@@ -2549,8 +2556,131 @@ namespace SailwindCoop.WorldServer
                     ApplyResetPlayer(pid, remList, unclList);
                     break;
                 }
+                case CrewMutationSubOp.SyncPlayerReputation:
+                {
+                    if (stream.Length - stream.Position < 16 + 32)
+                        throw new InvalidDataException("Truncated SyncPlayerReputation WAL record.");
+                    Guid pid = new Guid(br.ReadBytes(16));
+                    var rep = new int[8];
+                    for (int i = 0; i < 8; i++) rep[i] = br.ReadInt32();
+                    ApplySyncPlayerReputation(pid, rep);
+                    break;
+                }
+                case CrewMutationSubOp.ApplyCrewReputation:
+                {
+                    if (stream.Length - stream.Position < 16 + 1 + 4)
+                        throw new InvalidDataException("Truncated ApplyCrewReputation WAL record.");
+                    Guid cid = new Guid(br.ReadBytes(16));
+                    byte reg = br.ReadByte();
+                    int delta = br.ReadInt32();
+                    ApplyCrewReputationInternal(cid, reg, delta);
+                    break;
+                }
+                case CrewMutationSubOp.ClaimStarterSet:
+                {
+                    if (stream.Length - stream.Position < 16)
+                        throw new InvalidDataException("Truncated ClaimStarterSet WAL record.");
+                    Guid vid = new Guid(br.ReadBytes(16));
+                    if (_db.Vessels.TryGetValue(vid, out VesselRecord cvr) && cvr != null)
+                        cvr.StarterSetPending = false;
+                    break;
+                }
             }
             AdvanceOp(opId);
+        }
+
+        public bool ClaimStarterSet(Guid playerId, Guid vesselId, long nowUtcMs)
+        {
+            if (vesselId == Guid.Empty) return false;
+            lock (_txLock)
+            {
+                if (!_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) || vr == null || !vr.StarterSetPending)
+                    return false;
+                CommitCrewMutation(playerId, CrewMutationSubOp.ClaimStarterSet, nowUtcMs, bw =>
+                {
+                    bw.Write(vesselId.ToByteArray());
+                }, () => vr.StarterSetPending = false);
+                return true;
+            }
+        }
+
+        public bool SyncPlayerReputation(Guid playerId, int[] reputation, long nowUtcMs)
+        {
+            if (playerId == Guid.Empty || reputation == null) return false;
+            lock (_txLock)
+            {
+                if (!_db.Players.TryGetValue(playerId, out PlayerRecord pr) || pr == null)
+                    return false;
+                if (pr.Reputation == null || pr.Reputation.Length < 8)
+                {
+                    var expanded = new int[8];
+                    if (pr.Reputation != null)
+                        Array.Copy(pr.Reputation, expanded, Math.Min(8, pr.Reputation.Length));
+                    pr.Reputation = expanded;
+                }
+
+                var normalized = new int[8];
+                bool changed = false;
+                for (int i = 0; i < 8; i++)
+                {
+                    normalized[i] = i < reputation.Length ? reputation[i] : 0;
+                    if (pr.Reputation[i] != normalized[i])
+                        changed = true;
+                }
+                if (!changed) return false;
+
+                CommitCrewMutation(playerId, CrewMutationSubOp.SyncPlayerReputation, nowUtcMs, bw =>
+                {
+                    bw.Write(playerId.ToByteArray());
+                    for (int i = 0; i < 8; i++) bw.Write(normalized[i]);
+                }, () => ApplySyncPlayerReputation(playerId, normalized));
+                return true;
+            }
+        }
+
+        public void ApplyCrewMissionReputation(Guid actorPlayerId, Guid crewId, byte repRegion, int repAmount, long nowUtcMs)
+        {
+            if (repAmount == 0 || crewId == Guid.Empty) return;
+            byte safeRegion = repRegion < 4 ? repRegion : (byte)0;
+            lock (_txLock)
+            {
+                if (!_db.Crews.ContainsKey(crewId)) return;
+                CommitCrewMutation(actorPlayerId, CrewMutationSubOp.ApplyCrewReputation, nowUtcMs, bw =>
+                {
+                    bw.Write(crewId.ToByteArray());
+                    bw.Write(safeRegion);
+                    bw.Write(repAmount);
+                }, () => ApplyCrewReputationInternal(crewId, safeRegion, repAmount));
+            }
+        }
+
+        private void ApplySyncPlayerReputation(Guid playerId, int[] rep)
+        {
+            if (!_db.Players.TryGetValue(playerId, out PlayerRecord pr) || pr == null) return;
+            if (pr.Reputation == null || pr.Reputation.Length < 8)
+                pr.Reputation = new int[8];
+            for (int i = 0; i < 8; i++)
+                pr.Reputation[i] = i < rep.Length ? rep[i] : 0;
+        }
+
+        private void ApplyCrewReputationInternal(Guid crewId, byte safeRegion, int repAmount)
+        {
+            if (!_db.Crews.TryGetValue(crewId, out CrewRecord crew) || crew == null) return;
+            int idx = safeRegion < 8 ? safeRegion : 0;
+            for (int i = 0; i < crew.MemberPlayerIds.Count; i++)
+            {
+                if (!_db.Players.TryGetValue(crew.MemberPlayerIds[i], out PlayerRecord member) || member == null)
+                    continue;
+                if (member.Reputation == null || member.Reputation.Length < 8)
+                {
+                    var expanded = new int[8];
+                    if (member.Reputation != null)
+                        Array.Copy(member.Reputation, expanded, Math.Min(8, member.Reputation.Length));
+                    member.Reputation = expanded;
+                }
+                int updated = SaturatingAdd(member.Reputation[idx], repAmount);
+                member.Reputation[idx] = Math.Max(0, Math.Min(999999, updated));
+            }
         }
 
         private void ApplyDemoteGlobalSingleCrew(Guid globalCrewId)
@@ -2855,6 +2985,8 @@ namespace SailwindCoop.WorldServer
                 replaced.RealPos = vesselPos;
                 replaced.Rot = vesselRot;
                 replaced.NeedsInitialDockMooring = needsInitialDockMooring;
+                replaced.StarterSetPending = true;
+                if (replaced.PurchasePriceGold <= 0) replaced.PurchasePriceGold = 2500;
                 replaced.OwnerCrewId = crew.CrewId;
                 _db.VesselByBoatIndex[allocatedBoatIndex] = replaced.VesselId;
                 if (!crew.OwnedVesselIds.Contains(replaced.VesselId))
@@ -2884,6 +3016,8 @@ namespace SailwindCoop.WorldServer
                     AnchorSet = anchorSet,
                     AnchorLength = anchorLength,
                     NeedsInitialDockMooring = needsInitialDockMooring,
+                    StarterSetPending = true,
+                    PurchasePriceGold = 2500,
                     SimState = VesselSimState.Parked,
                 };
                 _db.Vessels[vessel.VesselId] = vessel;

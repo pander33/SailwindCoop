@@ -63,6 +63,9 @@ namespace SailwindCoop.Sync
         private const float ShelfTolerance = 0.15f;
 
         private static readonly FieldInfo _fShopPos = typeof(ShipItem).GetField("shopPos", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo _fSpawnerItem = typeof(ShopItemSpawner).GetField("item", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo _fSpawnerAvailable = typeof(ShopItemSpawner).GetField("itemAvailableAtShop", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo _fSpawnerRespawn = typeof(ShopItemSpawner).GetField("respawnTimer", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo _fShopArea = typeof(ShipItem).GetField("shopArea", BindingFlags.Instance | BindingFlags.NonPublic);
 
         /// <summary>
@@ -138,6 +141,20 @@ namespace SailwindCoop.Sync
                 {
                     try { match.held.DropItem(); }
                     catch (Exception e) { Plugin.Logger.LogWarning("[ShopSync] drop before removal: " + e.Message); }
+                }
+                match.sold = true;
+                ShopItemSpawner spawner = match.transform.parent != null
+                    ? match.transform.parent.GetComponent<ShopItemSpawner>()
+                    : null;
+                if (spawner != null)
+                {
+                    try
+                    {
+                        _fSpawnerAvailable?.SetValue(spawner, false);
+                        _fSpawnerItem?.SetValue(spawner, null);
+                        _fSpawnerRespawn?.SetValue(spawner, 120f);
+                    }
+                    catch { }
                 }
                 Remember("shelf item taken off sale '" + match.name + "' prefab=" + msg.PrefabIndex);
                 UnityEngine.Object.Destroy(match.gameObject);

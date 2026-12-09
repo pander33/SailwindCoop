@@ -529,6 +529,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Save", () => SavePatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Guest world load", () => SavePatches.ApplyStagedLoad(_harmony), patchFault);
             PatchHealth.Install("Save recovery", () => SavePatches.ApplyRecovery(_harmony), patchFault);
+            PatchHealth.Install("Starter sets", () => StarterSetCatalog.Apply(_harmony), patchFault);
             PatchHealth.Install("Dice save lifecycle", () => DiceSavePatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Sleep", () => SleepPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Needs FPS", () => NeedsFrameRatePatches.Apply(_harmony), patchFault);
