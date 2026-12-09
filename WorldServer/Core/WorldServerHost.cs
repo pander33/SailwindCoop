@@ -343,11 +343,11 @@ namespace SailwindCoop.WorldServer
         }
 
         public WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig = null)
-            : this(worldDir, transport, overrideConfig, prelockedCheckpoints: null)
+            : this(worldDir, transport, overrideConfig, prelockedCheckpoints: null, offlineMaintenanceMode: false)
         {
         }
 
-        internal WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig, CheckpointWriter prelockedCheckpoints)
+        internal WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig, CheckpointWriter prelockedCheckpoints, bool offlineMaintenanceMode = false)
         {
             Checkpoints = prelockedCheckpoints;
             try
@@ -359,7 +359,7 @@ namespace SailwindCoop.WorldServer
                 if (ServerConfig.IsPlaceholderOrEmptyWorldId(Config.WorldId))
                 {
                     Config.WorldId = Guid.NewGuid().ToString("N");
-                    if (!string.IsNullOrWhiteSpace(Config.ConfigFilePath))
+                    if (!offlineMaintenanceMode && !string.IsNullOrWhiteSpace(Config.ConfigFilePath))
                         SaveConfigSafe();
                 }
 
@@ -398,7 +398,8 @@ namespace SailwindCoop.WorldServer
                     if (!string.IsNullOrEmpty(Database.WorldId) && Database.WorldId != Config.WorldId)
                     {
                         Config.WorldId = Database.WorldId;
-                        SaveConfigSafe();
+                        if (!offlineMaintenanceMode)
+                            SaveConfigSafe();
                     }
                 }
                 else
@@ -503,20 +504,23 @@ namespace SailwindCoop.WorldServer
                     ReplayedWalRecords++;
                 }
 
-                long nowWallMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                if (Config.IsSingleCrewMode)
+                if (!offlineMaintenanceMode)
                 {
-                    foreach (Guid pid in new List<Guid>(Database.Players.Keys))
-                        Economy.ReconcilePlayerForSingleCrewMode(pid, nowWallMs);
-                }
-                else
-                {
-                    Economy.ReconcileWorldForSoloTeamsMode(nowWallMs);
-                }
+                    long nowWallMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    if (Config.IsSingleCrewMode)
+                    {
+                        foreach (Guid pid in new List<Guid>(Database.Players.Keys))
+                            Economy.ReconcilePlayerForSingleCrewMode(pid, nowWallMs);
+                    }
+                    else
+                    {
+                        Economy.ReconcileWorldForSoloTeamsMode(nowWallMs);
+                    }
 
-                ModApi.PruneOrphanedState(Database);
-                if (Checkpoints.CurrentGeneration <= 0)
-                    WriteAndPruneCheckpoint();
+                    ModApi.PruneOrphanedState(Database);
+                    if (Checkpoints.CurrentGeneration <= 0)
+                        WriteAndPruneCheckpoint();
+                }
 
                 ModCompat = new ServerModCompatCoordinator(Database, Config);
 
@@ -5075,22 +5079,33 @@ namespace SailwindCoop.WorldServer
             var identity = new IdentityStore(effectiveCfg);
 
             List<WalRecord> replayRecords;
-            WalJournal.ScanReadOnly(worldDir, loadedManifest.LastOperationId, out replayRecords);
-            for (int i = 0; i < replayRecords.Count; i++)
+            try
             {
-                WalRecord rec = replayRecords[i];
-                if (rec.OpKind == (ushort)WalOpKind.ModStateTransaction)
+                WalJournal.ScanReadOnly(worldDir, loadedManifest.LastOperationId, out replayRecords);
+                for (int i = 0; i < replayRecords.Count; i++)
                 {
-                    modApi.ApplyWalReplay(rec);
+                    WalRecord rec = replayRecords[i];
+                    if (rec.OpKind == (ushort)WalOpKind.ModStateTransaction)
+                    {
+                        modApi.ApplyWalReplay(rec);
+                    }
+                    else
+                    {
+                        economy.ApplyWalReplay(rec);
+                        if (rec.OpKind == (ushort)WalOpKind.CrewMutation)
+                            modApi.PruneOrphanedState(loadedDb);
+                    }
+                    if (rec.OperationId > loadedDb.LastOperationId)
+                        loadedDb.LastOperationId = rec.OperationId;
                 }
-                else
+            }
+            catch (Exception ex)
+            {
+                return new Dictionary<string, object>(StringComparer.Ordinal)
                 {
-                    economy.ApplyWalReplay(rec);
-                    if (rec.OpKind == (ushort)WalOpKind.CrewMutation)
-                        modApi.PruneOrphanedState(loadedDb);
-                }
-                if (rec.OperationId > loadedDb.LastOperationId)
-                    loadedDb.LastOperationId = rec.OperationId;
+                    { "valid", false },
+                    { "error", "Failed to scan or replay WAL journal: " + ex.Message },
+                };
             }
 
             foreach (PlayerRecord pr in loadedDb.Players.Values)
@@ -5179,7 +5194,7 @@ namespace SailwindCoop.WorldServer
             WorldServerHost host = null;
             try
             {
-                host = new WorldServerHost(worldDir, new OfflineNoOpTransport(), cfg, lockedCheckpoints);
+                host = new WorldServerHost(worldDir, new OfflineNoOpTransport(), cfg, lockedCheckpoints, offlineMaintenanceMode: true);
                 if (!host.Database.Players.TryGetValue(targetPid, out PlayerRecord existingPlayer) || existingPlayer == null)
                 {
                     errorMessage = "Player record not found in world database: " + targetPid.ToString("N");
@@ -6648,6 +6663,15 @@ namespace SailwindCoop.WorldServer
                                 effectivelyTombstoned = true;
                                 break;
                             }
+                            if (depth == 15)
+                            {
+                                effectivelyTombstoned = true;
+                                effectiveVesselId = Guid.Empty;
+                                effectiveBoatIdx = 0;
+                                effectiveHolderId = Guid.Empty;
+                                hasRealPos = false;
+                                break;
+                            }
                             continue;
                         }
 
@@ -6717,7 +6741,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private sealed class ScopedServerPluginContext : ISailwindServerContext
+        private sealed class ScopedServerPluginContext : ISailwindServerContext, ISailwindServerCrewRegistrar
         {
             private readonly WorldServerHost _host;
             private readonly ISailwindServerPlugin _plugin;
@@ -6742,6 +6766,12 @@ namespace SailwindCoop.WorldServer
             {
                 RegisteredServerPlugin owner = _host.PluginHost.FindOwnerByPlugin(_plugin);
                 _host.PluginHost.RegisterEndpoint(owner, modGuid, schemaVersion, handler);
+            }
+
+            public void RegisterCrewObserver(ISailwindServerCrewObserver observer)
+            {
+                RegisteredServerPlugin owner = _host.PluginHost.FindOwnerByPlugin(_plugin);
+                _host.PluginHost.RegisterCrewObserver(owner, observer);
             }
 
             public void SendModPacketToPeer(uint targetNetId, uint modId, ushort messageId, byte[] payload, bool reliable = true)

@@ -1039,13 +1039,7 @@ namespace SailwindCoop.WorldServer
                 AdvanceOp(nextOpId);
                 if (created != null && created.CrewId != Guid.Empty)
                 {
-                    crewChange = new PlayerCrewChangedContext
-                    {
-                        PlayerId = playerId,
-                        PreviousCrewId = Guid.Empty,
-                        NewCrewId = created.CrewId,
-                        Reason = "player_created",
-                    };
+                    crewChange = BuildCrewChangedContext(playerId, created.Name ?? name, Guid.Empty, "", created.CrewId, "player_created");
                 }
             }
             if (crewChange != null)
@@ -1604,6 +1598,7 @@ namespace SailwindCoop.WorldServer
                 if (pr.CrewId == global.CrewId && global.UseSharedTreasury)
                     return false;
                 Guid prevCrewId = pr.CrewId;
+                string prevCrewName = _db.Crews.TryGetValue(prevCrewId, out CrewRecord prevCrewObj) ? (prevCrewObj?.Name ?? "") : "";
                 CommitCrewMutation(playerId, CrewMutationSubOp.ReconcileSingleCrewPlayer, nowUtcMs, bw =>
                 {
                     bw.Write(playerId.ToByteArray());
@@ -1611,13 +1606,7 @@ namespace SailwindCoop.WorldServer
                 }, () => ApplyReconcileSingleCrewPlayer(playerId, global.CrewId));
                 if (prevCrewId != pr.CrewId)
                 {
-                    crewChange = new PlayerCrewChangedContext
-                    {
-                        PlayerId = playerId,
-                        PreviousCrewId = prevCrewId,
-                        NewCrewId = pr.CrewId,
-                        Reason = "reconcile_single_crew",
-                    };
+                    crewChange = BuildCrewChangedContext(playerId, pr.Name, prevCrewId, prevCrewName, pr.CrewId, "reconcile_single_crew");
                 }
             }
             if (crewChange != null)
@@ -1830,6 +1819,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 Guid prevCrewId = pr.CrewId;
+                string prevCrewName = _db.Crews.TryGetValue(prevCrewId, out CrewRecord prevCrewObj) ? (prevCrewObj?.Name ?? "") : "";
                 CommitCrewMutation(playerId, CrewMutationSubOp.CompleteInitialSpawn, nowUtcMs, bw =>
                 {
                     bw.Write(playerId.ToByteArray());
@@ -1872,13 +1862,7 @@ namespace SailwindCoop.WorldServer
                     affectedVessel = replacedV;
                 if (prevCrewId != pr.CrewId)
                 {
-                    crewChange = new PlayerCrewChangedContext
-                    {
-                        PlayerId = playerId,
-                        PreviousCrewId = prevCrewId,
-                        NewCrewId = pr.CrewId,
-                        Reason = "initial_spawn",
-                    };
+                    crewChange = BuildCrewChangedContext(playerId, pr.Name, prevCrewId, prevCrewName, pr.CrewId, "initial_spawn");
                 }
             }
             if (crewChange != null)
@@ -1945,6 +1929,7 @@ namespace SailwindCoop.WorldServer
                     return true;
 
                 Guid prevCrewId = player.CrewId;
+                string prevCrewName = _db.Crews.TryGetValue(prevCrewId, out CrewRecord prevCrewObj) ? (prevCrewObj?.Name ?? "") : "";
                 CommitCrewMutation(playerId, CrewMutationSubOp.JoinCrew, nowUtcMs, bw =>
                 {
                     bw.Write(playerId.ToByteArray());
@@ -1952,13 +1937,7 @@ namespace SailwindCoop.WorldServer
                 }, () => ApplyJoinCrew(playerId, targetCrewId));
                 if (prevCrewId != player.CrewId)
                 {
-                    crewChange = new PlayerCrewChangedContext
-                    {
-                        PlayerId = playerId,
-                        PreviousCrewId = prevCrewId,
-                        NewCrewId = player.CrewId,
-                        Reason = "join_crew",
-                    };
+                    crewChange = BuildCrewChangedContext(playerId, player.Name, prevCrewId, prevCrewName, player.CrewId, "join_crew");
                 }
             }
             if (crewChange != null)
@@ -2007,6 +1986,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 Guid prevCrewId = departing.CrewId;
+                string prevCrewName = oldCrew.Name ?? "";
                 Guid newSoloCrewId = Guid.NewGuid();
                 string soloName = (departing.Name ?? "Sailor") + "'s Crew";
                 CommitCrewMutation(actorPlayerId, CrewMutationSubOp.LeaveToSolo, nowUtcMs, bw =>
@@ -2017,13 +1997,8 @@ namespace SailwindCoop.WorldServer
                 }, () => ApplyLeaveCrewToSolo(departingPlayerId, newSoloCrewId, soloName));
                 if (prevCrewId != departing.CrewId)
                 {
-                    crewChange = new PlayerCrewChangedContext
-                    {
-                        PlayerId = departingPlayerId,
-                        PreviousCrewId = prevCrewId,
-                        NewCrewId = departing.CrewId,
-                        Reason = actorPlayerId == Guid.Empty ? "admin_leave" : (isKick ? "kick_crew" : "leave_crew"),
-                    };
+                    string reason = actorPlayerId == Guid.Empty ? "admin_leave" : (isKick ? "kick_crew" : "leave_crew");
+                    crewChange = BuildCrewChangedContext(departingPlayerId, departing.Name, prevCrewId, prevCrewName, departing.CrewId, reason);
                 }
             }
             if (crewChange != null)
@@ -2185,6 +2160,9 @@ namespace SailwindCoop.WorldServer
                 }
 
                 Guid prevCrewId = pr.CrewId;
+                string prevCrewName = (prevCrewId != Guid.Empty && _db.Crews.TryGetValue(prevCrewId, out CrewRecord prevCrewObj))
+                    ? (prevCrewObj?.Name ?? "")
+                    : "";
                 string targetName = string.IsNullOrWhiteSpace(pr.Name) ? playerId.ToString("N") : SanitizePlayerName(pr.Name);
                 CommitCrewMutation(playerId, CrewMutationSubOp.ResetPlayer, nowUtcMs, bw =>
                 {
@@ -2200,8 +2178,11 @@ namespace SailwindCoop.WorldServer
                     crewChange = new PlayerCrewChangedContext
                     {
                         PlayerId = playerId,
+                        PlayerName = targetName,
                         PreviousCrewId = prevCrewId,
+                        PreviousCrewName = prevCrewName,
                         NewCrewId = Guid.Empty,
+                        NewCrewName = "",
                         Reason = "reset_player",
                     };
                 }
@@ -2213,6 +2194,36 @@ namespace SailwindCoop.WorldServer
             if (crewChange != null)
                 PluginHooks?.NotifyPlayerCrewChanged(crewChange);
             return true;
+        }
+
+        private PlayerCrewChangedContext BuildCrewChangedContext(
+            Guid playerId,
+            string fallbackPlayerName,
+            Guid prevCrewId,
+            string prevCrewName,
+            Guid newCrewId,
+            string reason)
+        {
+            string pName = fallbackPlayerName ?? "";
+            if (_db.Players.TryGetValue(playerId, out PlayerRecord pRec) && pRec != null && !string.IsNullOrWhiteSpace(pRec.Name))
+                pName = pRec.Name;
+            string oldName = prevCrewName ?? "";
+            if (string.IsNullOrEmpty(oldName) && prevCrewId != Guid.Empty && _db.Crews.TryGetValue(prevCrewId, out CrewRecord oldC) && oldC != null)
+                oldName = oldC.Name ?? "";
+            string newName = "";
+            if (newCrewId != Guid.Empty && _db.Crews.TryGetValue(newCrewId, out CrewRecord newC) && newC != null)
+                newName = newC.Name ?? "";
+
+            return new PlayerCrewChangedContext
+            {
+                PlayerId = playerId,
+                PlayerName = pName,
+                PreviousCrewId = prevCrewId,
+                PreviousCrewName = oldName,
+                NewCrewId = newCrewId,
+                NewCrewName = newName,
+                Reason = reason ?? "",
+            };
         }
 
         public bool DepositReserveToTreasury(Guid playerId, int currencyRegion, int amount, long nowUtcMs, out int depositedAmount, out string error)

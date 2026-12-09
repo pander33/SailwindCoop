@@ -37,13 +37,20 @@ jobs:
       - name: Resolve version
         id: ver
         shell: pwsh
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          $raw = "${{ inputs.tag }}"
-          if ([string]::IsNullOrWhiteSpace($raw) -and "${{ github.ref_type }}" -eq "tag") {
-            $raw = "${{ github.ref_name }}"
+          $raw = $env:INPUT_TAG
+          if ([string]::IsNullOrWhiteSpace($raw) -and $env:REF_TYPE -eq "tag") {
+            $raw = $env:REF_NAME
           }
           if (-not [string]::IsNullOrWhiteSpace($raw)) {
-            $clean = $raw.Trim().TrimStart('v', 'V')
+            $clean = ($raw.Trim() -replace '^[vV]', '')
+            if ($clean -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+              throw "Invalid SemVer release tag/version: $raw"
+            }
           } else {
             $pluginText = Get-Content -LiteralPath "Plugin.cs" -Raw
             if ($pluginText -notmatch 'public const string Version = "(\d+\.\d+\.\d+)"') {

@@ -249,14 +249,22 @@ namespace SailwindCoop.WorldServer
     public sealed class PlayerCrewChangedContext
     {
         public Guid PlayerId;
+        public string PlayerName = "";
         public Guid PreviousCrewId;
+        public string PreviousCrewName = "";
         public Guid NewCrewId;
+        public string NewCrewName = "";
         public string Reason = "";
     }
 
     public interface ISailwindServerCrewObserver
     {
         void OnPlayerCrewChanged(PlayerCrewChangedContext change);
+    }
+
+    public interface ISailwindServerCrewRegistrar
+    {
+        void RegisterCrewObserver(ISailwindServerCrewObserver observer);
     }
 
     public sealed class AdminCommandContext
@@ -422,6 +430,12 @@ namespace SailwindCoop.WorldServer
         public int WindowErrors;
     }
 
+    internal sealed class RegisteredCrewObserver
+    {
+        public RegisteredServerPlugin Owner;
+        public ISailwindServerCrewObserver Observer;
+    }
+
     /// <summary>
     /// Fault-isolated pure .NET host holding active ISailwindServerPlugin registrations
     /// without referencing System.Runtime.Loader or Reflection.Assembly.Load.
@@ -434,6 +448,7 @@ namespace SailwindCoop.WorldServer
         private const long ErrorWindowMs = 5000L;
 
         private readonly List<RegisteredServerPlugin> _plugins = new List<RegisteredServerPlugin>();
+        private readonly List<RegisteredCrewObserver> _crewObservers = new List<RegisteredCrewObserver>();
         private readonly Dictionary<uint, RegisteredServerEndpoint> _endpointsByModId = new Dictionary<uint, RegisteredServerEndpoint>();
         private readonly Action<string> _log;
 
@@ -683,6 +698,17 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        internal void RegisterCrewObserver(RegisteredServerPlugin owner, ISailwindServerCrewObserver observer)
+        {
+            if (owner == null || observer == null) return;
+            for (int i = 0; i < _crewObservers.Count; i++)
+            {
+                if (ReferenceEquals(_crewObservers[i].Observer, observer))
+                    return;
+            }
+            _crewObservers.Add(new RegisteredCrewObserver { Owner = owner, Observer = observer });
+        }
+
         public void NotifyPlayerCrewChanged(PlayerCrewChangedContext change)
         {
             if (change == null) return;
@@ -693,6 +719,18 @@ namespace SailwindCoop.WorldServer
                 if (!(p.Instance is ISailwindServerCrewObserver observer)) continue;
                 try { observer.OnPlayerCrewChanged(change); }
                 catch (Exception e) { RecordPluginFault(p, "OnPlayerCrewChanged", e); }
+            }
+            for (int i = 0; i < _crewObservers.Count; i++)
+            {
+                RegisteredCrewObserver reg = _crewObservers[i];
+                if (reg.Owner != null && reg.Owner.Suspended) continue;
+                if (reg.Owner != null && ReferenceEquals(reg.Owner.Instance, reg.Observer)) continue;
+                try { reg.Observer.OnPlayerCrewChanged(change); }
+                catch (Exception e)
+                {
+                    if (reg.Owner != null)
+                        RecordPluginFault(reg.Owner, "OnPlayerCrewChanged", e);
+                }
             }
         }
 

@@ -160,6 +160,14 @@ internal static partial class Program
             Assert(concurrentInspect.ExitCode == 0,
                 "Expected read-only --inspect-world-json to succeed while world.lock is held, got exit " + concurrentInspect.ExitCode);
         }
+
+        // 6. Corrupt --config JSON must return exit 2 instead of silently falling back to solo_teams
+        string badCfgPath = Path.Combine(tempRoot, "corrupt.config.json");
+        File.WriteAllText(badCfgPath, "{ invalid json");
+        var badInspect = RunServerCliProcess("--config \"" + badCfgPath + "\" --inspect-world-json \"" + worldDir + "\" --no-pause");
+        Assert(badInspect.ExitCode == 2, "Expected exit 2 for corrupt inspect config, got " + badInspect.ExitCode);
+        var badReset = RunServerCliProcess("--config \"" + badCfgPath + "\" --reset-player \"" + bobIdHex + "\" --no-pause");
+        Assert(badReset.ExitCode == 2, "Expected exit 2 for corrupt reset config, got " + badReset.ExitCode);
     }
 
     private sealed class Wave2PluginAlc : AssemblyLoadContext
@@ -168,9 +176,10 @@ internal static partial class Program
         protected override Assembly Load(AssemblyName assemblyName) => null;
     }
 
-    private sealed class Wave2MockWorld : ISailwindServerContext, ISailwindServerWorldView, IServerModStateAccessor
+    private sealed class Wave2MockWorld : ISailwindServerContext, ISailwindServerCrewRegistrar, ISailwindServerWorldView, IServerModStateAccessor
     {
         private readonly string _dataDir;
+        public ISailwindServerCrewObserver RegisteredCrewObserver { get; private set; }
         public long CurrentServerTick { get; set; } = 100;
         public int GameDay { get; set; } = 5;
         public float TimeOfDay { get; set; } = 12.0f;
@@ -211,6 +220,7 @@ internal static partial class Program
         public bool TryGetItem(uint itemId, out ItemWorldSnapshot item) { item = null; return false; }
         public IReadOnlyList<ItemWorldSnapshot> GetNearbyItems(Guid playerId, float radiusMeters = 15f) => Array.Empty<ItemWorldSnapshot>();
         public void RegisterModEndpoint(string modGuid, ushort schemaVersion, IServerModEndpoint handler) { }
+        public void RegisterCrewObserver(ISailwindServerCrewObserver observer) => RegisteredCrewObserver = observer;
         public void SendModPacketToPeer(uint targetNetId, uint modId, ushort messageId, byte[] payload, bool reliable = true) { }
         public void BroadcastModPacket(uint modId, ushort messageId, byte[] payload, bool reliable = true, uint bubbleId = 0u) { }
         public IReadOnlyList<PeerSessionSnapshot> GetOnlinePeers() => Array.Empty<PeerSessionSnapshot>();
@@ -335,19 +345,41 @@ internal static partial class Program
             world.Items.Add(new ItemWorldSnapshot { ItemId = 300, PrefabIndex = 22, Placement = ItemPlacementKind.PlayerBelt, HolderPlayerId = player1 });
             world.Items.Add(new ItemWorldSnapshot { ItemId = 301, PrefabIndex = 23, Placement = ItemPlacementKind.PlayerHand, HolderPlayerId = player1 });
             world.Items.Add(new ItemWorldSnapshot { ItemId = 302, PrefabIndex = 10, Placement = ItemPlacementKind.Container, ParentItemId = 301 });
+            // Simulate live WorldServerHost.BuildItemSnapshot: container in player's hand standing on vessel1 carries HolderPlayerId=player1 and VesselId=vessel1
+            world.Items.Add(new ItemWorldSnapshot { ItemId = 303, PrefabIndex = 12, Placement = ItemPlacementKind.Container, ParentItemId = 301, VesselId = vessel1, BoatIndex = 1, HolderPlayerId = player1 });
+
+            // Verify exported API metadata contains zero API v3 types on public types/interfaces
+            foreach (Type exportedType in pluginType.Assembly.GetExportedTypes())
+            {
+                foreach (Type iface in exportedType.GetInterfaces())
+                {
+                    Assert(iface != typeof(ISailwindServerCrewObserver) && iface != typeof(ISailwindServerCrewRegistrar),
+                        "Exported plugin type must not directly implement API v3 interface: " + iface.Name);
+                }
+            }
 
             var plugin = (ISailwindServerPlugin)Activator.CreateInstance(pluginType);
             Assert(plugin.TargetServerPluginApiVersion == 2, "Must stay on TargetServerPluginApiVersion=2 for backwards compat");
             plugin.Initialize(world);
 
-            var crewObserver = plugin as ISailwindServerCrewObserver;
-            Assert(crewObserver != null, "Plugin must implement ISailwindServerCrewObserver");
-            crewObserver.OnPlayerCrewChanged(new PlayerCrewChangedContext
+            Assert(world.RegisteredCrewObserver != null, "Plugin must register crew observer via ISailwindServerCrewRegistrar");
+            world.RegisteredCrewObserver.OnPlayerCrewChanged(new PlayerCrewChangedContext
             {
                 PlayerId = player1,
                 PreviousCrewId = Guid.Empty,
                 NewCrewId = crew1,
                 Reason = "join",
+            });
+            // Verify pre-captured names survive reset_player even when live lookup is gone
+            world.RegisteredCrewObserver.OnPlayerCrewChanged(new PlayerCrewChangedContext
+            {
+                PlayerId = Guid.NewGuid(),
+                PlayerName = "DepartedSailor",
+                PreviousCrewId = crew1,
+                PreviousCrewName = "Red Sails",
+                NewCrewId = Guid.Empty,
+                NewCrewName = "",
+                Reason = "reset_player",
             });
 
             // Trigger adaptive tracking via active viewer lease
@@ -391,9 +423,12 @@ internal static partial class Program
                 Assert(groupsRaw.IndexOf("\"prefabIndex\":21", StringComparison.Ordinal) < 0, "Cyclic parent chain leaked");
 
                 JsonElement crewEvents = root.GetProperty("recentCrewEvents");
-                Assert(crewEvents.GetArrayLength() == 1, "Expected 1 crew event");
+                Assert(crewEvents.GetArrayLength() == 2, "Expected 2 crew events, got " + crewEvents.GetArrayLength());
                 Assert(crewEvents[0].GetProperty("playerName").GetString() == "Sinbad", "Expected playerName Sinbad");
                 Assert(crewEvents[0].GetProperty("newCrewName").GetString() == "Red Sails", "Expected newCrewName Red Sails");
+                Assert(crewEvents[1].GetProperty("playerName").GetString() == "DepartedSailor", "Expected pre-captured reset playerName");
+                Assert(crewEvents[1].GetProperty("oldCrewName").GetString() == "Red Sails", "Expected pre-captured reset oldCrewName");
+                Assert(groupsRaw.IndexOf("\"prefabIndex\":12", StringComparison.Ordinal) < 0, "Belt/hand container item with VesselId leaked into vesselCargo");
             }
 
             string tracksJson = File.ReadAllText(Path.Combine(dataDir, "tracks.json"));
@@ -409,6 +444,26 @@ internal static partial class Program
                 Assert(pts[1][4].GetInt32() == 0, "Expected normal segment seg=0");
                 Assert(pts[2][4].GetInt32() == 1, "Expected teleport >8000m segmentBreak seg=1");
             }
+
+            // Test MaxTrackedVessels slot recycling and non-finite TimeOfDay resilience
+            string pruneDataDir = Path.Combine(tempRoot, "wave2-tracks-prune");
+            var pruneWorld = new Wave2MockWorld(pruneDataDir);
+            for (int k = 1; k <= 64; k++)
+            {
+                pruneWorld.Vessels.Add(new VesselWorldSnapshot { VesselId = Guid.NewGuid(), BoatIndex = (ushort)k, HullName = "Boat" + k, X = k * 1000f, Z = 0f });
+            }
+            var prunePlugin = (ISailwindServerPlugin)Activator.CreateInstance(pluginType);
+            prunePlugin.Initialize(pruneWorld);
+            pruneWorld.Vessels.RemoveAt(0);
+            Guid boat65 = Guid.NewGuid();
+            pruneWorld.Vessels.Add(new VesselWorldSnapshot { VesselId = boat65, BoatIndex = 65, HullName = "Boat65", X = 99999f, Z = 0f });
+            pruneWorld.TimeOfDay = float.NaN;
+            File.WriteAllText(Path.Combine(pruneDataDir, "viewer.lease"), "active");
+            prunePlugin.OnServerTick(10, 35.0);
+            prunePlugin.Shutdown();
+            string pruneTracks = File.ReadAllText(Path.Combine(pruneDataDir, "tracks.json"));
+            Assert(pruneTracks.IndexOf(boat65.ToString("N"), StringComparison.OrdinalIgnoreCase) >= 0,
+                "Expected newly spawned vessel #65 to recycle freed track slot when old vessel removed");
 
             // 2. Verify API v2 ABI compatibility fallback when GetItems throws MissingMethodException
             string v2DataDir = Path.Combine(tempRoot, "wave2-v2compat-data");

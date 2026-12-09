@@ -655,32 +655,53 @@ namespace SailwindCoop.WorldServer
 
         public static ServerConfig LoadReadOnlyFromFile(string configFilePath)
         {
+            return TryLoadReadOnlyFromFile(configFilePath, out ServerConfig cfg, out _) ? cfg : null;
+        }
+
+        public static bool TryLoadReadOnlyFromFile(string configFilePath, out ServerConfig config, out string error)
+        {
+            config = null;
+            error = "";
             if (string.IsNullOrWhiteSpace(configFilePath))
-                return null;
+                return false;
 
-            try
+            string fullPath = Path.GetFullPath(configFilePath);
+            string bakPath = fullPath + ".bak";
+            bool hasPrimary = File.Exists(fullPath);
+            bool hasBak = File.Exists(bakPath);
+            if (!hasPrimary && !hasBak)
+                return false;
+
+            string[] candidates = hasPrimary && hasBak
+                ? new[] { fullPath, bakPath }
+                : new[] { hasPrimary ? fullPath : bakPath };
+
+            for (int i = 0; i < candidates.Length; i++)
             {
-                string fullPath = Path.GetFullPath(configFilePath);
-                if (!File.Exists(fullPath) && !File.Exists(fullPath + ".bak"))
-                    return null;
-
-                string pathToRead = File.Exists(fullPath) ? fullPath : (fullPath + ".bak");
-                string text;
-                using (var fs = new FileStream(pathToRead, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (var r = new StreamReader(fs, Encoding.UTF8))
+                string pathToRead = candidates[i];
+                try
                 {
-                    text = r.ReadToEnd();
-                }
+                    string text;
+                    using (var fs = new FileStream(pathToRead, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var r = new StreamReader(fs, Encoding.UTF8))
+                    {
+                        text = r.ReadToEnd();
+                    }
 
-                ServerConfig loaded = FromJson(text);
-                loaded.UseRealStarterWorld = true;
-                loaded.ConfigFilePath = fullPath;
-                return loaded;
+                    ServerConfig loaded = FromJson(text);
+                    loaded.UseRealStarterWorld = true;
+                    loaded.ConfigFilePath = fullPath;
+                    config = loaded;
+                    error = "";
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    error = "Failed to read server configuration '" + pathToRead + "': " + ex.Message;
+                }
             }
-            catch
-            {
-                return null;
-            }
+
+            return false;
         }
 
         public static ServerConfig LoadOrCreateFromFile(string configFilePath, out bool createdNew, string defaultWorldDirectory = "world")
