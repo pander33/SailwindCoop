@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using System.Reflection;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using SailwindCoop.Net;
@@ -8,7 +10,7 @@ using SailwindCoop.Runtime;
 
 internal static class FastReconnectTests
 {
-    internal static void Run(Action<string, Action> test)
+    internal static void Run(Action<string, Action> test, Func<string> findRepoRoot, Func<string, string> resolveGameRootDir)
     {
         test("fast reconnect policy validates resume tokens, versions, hosts, and 300 s window", () => {
             var worldA = new Guid("11223344556677889900aabbccddeeff");
@@ -92,6 +94,8 @@ internal static class FastReconnectTests
         });
 
         test("fast in-place reconnect host, fallback, handshake, and reconciliation paths are wired", VerifyFastReconnectWiring);
+        test("WorldPortCatalog resolves 32 ports, ships/houses, 50% sell refund, and compass LocationHint",
+            () => VerifyWorldPortCatalog(findRepoRoot(), resolveGameRootDir(findRepoRoot())));
     }
 
     private static void VerifyFastReconnectWiring()
@@ -445,6 +449,88 @@ internal static class FastReconnectTests
                     return Calls(m, "SendMod") && hostIdx >= 0 && peerExtSendIdx > hostIdx;
                 }),
                 "CustomPaintingsCompat client transfers and requests must guard PeerExt.Send on Host and route clients via Net.SendMod");
+
+            var dedicated = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.DedicatedClientSession");
+            var cloneMgr = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.DynamicBoatCloneManager");
+            var needsFps = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.NeedsFrameRatePatches");
+            Assert(dedicated.Methods.Any(m => m.Name == "ArmInPlaceReconnect") &&
+                dedicated.Methods.Any(m => m.Name == "get_InPlaceReconnectMode") &&
+                Calls(Method(dedicated, "HandleMessage"), "ReconcileClonesInPlace"),
+                "DedicatedClientSession missing in-place fast reconnect wiring or ReconcileClonesInPlace");
+            Assert(cloneMgr.Methods.Any(m => m.Name == "PruneClonesNotInManifests") &&
+                Calls(Method(cloneMgr, "ReconcileClonesInPlace"), "PruneClonesNotInManifests"),
+                "DynamicBoatCloneManager missing PruneClonesNotInManifests / ReconcileClonesInPlace");
+            Assert(Calls(Method(coop, "StartDedicatedClientSessionCore"), "ArmInPlaceReconnect") &&
+                Calls(Method(coop, "PrepareToLeaveWorld"), "RestoreDedicatedSlotState") &&
+                coop.Methods.Any(m => m.Name == "HandleDedicatedInPlaceReconnectCompleted"),
+                "CoopBehaviour missing Dedicated fast-reconnect arming/completion/slot-restore wiring");
+            Assert(Calls(Method(needsFps, "FoodDebtStep"), "NeedsDeltaTime"),
+                "NeedsFrameRatePatches.FoodDebtStep must check SleepSync.NeedsDeltaTime() to prevent AFK starvation");
+        }
+    }
+
+    private static void VerifyWorldPortCatalog(string repoDir, string isoRoot)
+    {
+        string pluginPath = ItemReliabilityTests.PluginPath();
+        string pluginDir = Path.GetDirectoryName(pluginPath);
+        string managedDir = Path.Combine(isoRoot, "Sailwind_Data", "Managed");
+        string bepDir = Path.Combine(isoRoot, "BepInEx", "core");
+        ResolveEventHandler resolver = (sender, args) =>
+        {
+            string name = new AssemblyName(args.Name).Name + ".dll";
+            foreach (string dir in new[] { pluginDir, managedDir, bepDir, Path.Combine(repoDir, "libs") })
+            {
+                string cand = Path.Combine(dir, name);
+                if (File.Exists(cand)) return Assembly.LoadFrom(cand);
+            }
+            return null;
+        };
+        AppDomain.CurrentDomain.AssemblyResolve += resolver;
+        try
+        {
+            Assembly asm = Assembly.Load(File.ReadAllBytes(pluginPath));
+            Type catalogType = asm.GetType("SailwindCoop.WorldServer.WorldPortCatalog", throwOnError: true);
+            Array ports = (Array)catalogType.GetField("Ports", BindingFlags.Public | BindingFlags.Static).GetValue(null);
+            Assert(ports != null && ports.Length == 32, "Expected 32 canonical ports, found " + (ports?.Length ?? -1));
+
+            MethodInfo tryGetPort = catalogType.GetMethod("TryGetPort", BindingFlags.Public | BindingFlags.Static);
+            object[] portArgs = new object[] { 0, null };
+            Assert((bool)tryGetPort.Invoke(null, portArgs), "TryGetPort(0) failed");
+            Assert((string)portArgs[1].GetType().GetField("Name").GetValue(portArgs[1]) == "Gold Rock City", "Unexpected Port 0 name");
+
+            MethodInfo isHouse = catalogType.GetMethod("IsHouseSceneIndex", BindingFlags.Public | BindingFlags.Static);
+            for (ushort h = 201; h <= 206; h++)
+                Assert((bool)isHouse.Invoke(null, new object[] { h }), "House scene missing: " + h);
+            Assert(!(bool)isHouse.Invoke(null, new object[] { (ushort)200 }) &&
+                !(bool)isHouse.Invoke(null, new object[] { (ushort)207 }) &&
+                !(bool)isHouse.Invoke(null, new object[] { (ushort)10 }), "Non-house accepted as house");
+
+            MethodInfo isShip = catalogType.GetMethod("IsPurchasableShipSceneIndex", BindingFlags.Public | BindingFlags.Static);
+            foreach (ushort shipIdx in new ushort[] { 10, 20, 30, 40, 50, 70, 80, 90, 252 })
+                Assert((bool)isShip.Invoke(null, new object[] { shipIdx }), "Purchasable ship missing: " + shipIdx);
+            Assert(!(bool)isShip.Invoke(null, new object[] { (ushort)201 }) &&
+                !(bool)isShip.Invoke(null, new object[] { (ushort)999 }), "Invalid ship scene accepted");
+
+            MethodInfo sellRefund = catalogType.GetMethod("GetSellRefundGold", BindingFlags.Public | BindingFlags.Static);
+            Assert((int)sellRefund.Invoke(null, new object[] { 20, 16000 }) == 8000, "Expected 50% refund for recorded price");
+            Assert((int)sellRefund.Invoke(null, new object[] { 20, 0 }) == 8000, "Expected 50% fallback catalog refund");
+
+            Assembly unityCore = AppDomain.CurrentDomain.GetAssemblies()
+                .FirstOrDefault(a => string.Equals(a.GetName().Name, "UnityEngine.CoreModule", StringComparison.OrdinalIgnoreCase))
+                ?? Assembly.Load("UnityEngine.CoreModule");
+            Type vec3Type = unityCore.GetType("UnityEngine.Vector3", throwOnError: true);
+            MethodInfo locHint = catalogType.GetMethod("FormatLocationHint", BindingFlags.Public | BindingFlags.Static);
+
+            object atGoldRock = Activator.CreateInstance(vec3Type, -43634.7f, 0f, -44085.9f);
+            Assert((string)locHint.Invoke(null, new object[] { atGoldRock }) == "at Gold Rock City", "Expected harbor LocationHint");
+
+            object offshoreNorth = Activator.CreateInstance(vec3Type, -43634.7f, 0f, -42085.9f);
+            Assert((string)locHint.Invoke(null, new object[] { offshoreNorth }) == "2.0 km N of Gold Rock City",
+                "Expected offshore LocationHint '2.0 km N of Gold Rock City', got " + locHint.Invoke(null, new object[] { offshoreNorth }));
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.AssemblyResolve -= resolver;
         }
     }
 

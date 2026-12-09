@@ -2120,6 +2120,54 @@ namespace ProtocolSmoke
                 Manifest = null,
             }, failures, ref populated, ref truncated);
 
+            byte morningBit = SleepPresenceMsg.MorningWindow;
+            byte afkBit = SleepPresenceMsg.Afk;
+            if (morningBit != 32 || afkBit != 64)
+                failures.Add("SleepPresenceMsg flag bit values changed unexpectedly");
+            CheckPopulatedMessage(new SleepPresenceMsg
+            {
+                Flags = (byte)(SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | morningBit | afkBit),
+            }, failures, ref populated, ref truncated);
+
+            byte[] expectedActions =
+            {
+                (byte)CrewActionKind.RenameVessel,
+                (byte)CrewActionKind.SellVessel,
+                (byte)CrewActionKind.TransferVesselToCrew,
+                (byte)CrewActionKind.WithdrawFromTreasury,
+                (byte)CrewActionKind.ClaimStarterSet,
+            };
+            for (int ai = 0; ai < expectedActions.Length; ai++)
+            {
+                if (expectedActions[ai] != (byte)(10 + ai))
+                    failures.Add("CrewActionKind wire enum values changed unexpectedly");
+            }
+            CheckPopulatedMessage(new CrewActionRequestMsg
+            {
+                Action = CrewActionKind.SellVessel,
+                TargetVesselId = Guid.NewGuid(),
+                TargetBoatIndex = 1002,
+            }, failures, ref populated, ref truncated);
+            CheckPopulatedMessage(new CrewActionRequestMsg
+            {
+                Action = CrewActionKind.TransferVesselToCrew,
+                TargetPlayerId = Guid.NewGuid(),
+                TargetVesselId = Guid.NewGuid(),
+                TargetBoatIndex = 1003,
+            }, failures, ref populated, ref truncated);
+            CheckPopulatedMessage(new CrewActionRequestMsg
+            {
+                Action = CrewActionKind.WithdrawFromTreasury,
+                CurrencyRegion = 1,
+                Amount = 500,
+            }, failures, ref populated, ref truncated);
+            CheckPopulatedMessage(new CrewActionRequestMsg
+            {
+                Action = CrewActionKind.ClaimStarterSet,
+                TargetVesselId = Guid.NewGuid(),
+                TargetBoatIndex = 1001,
+            }, failures, ref populated, ref truncated);
+
             // Negative wire checks
             var badClock = new NetDataWriter();
             badClock.Put(100L); badClock.Put(1); badClock.Put(24.0f); badClock.Put(1f); badClock.Put(false); badClock.Put((byte)0); badClock.Put((byte)0); badClock.Put((byte)0);
