@@ -161,13 +161,14 @@ internal static partial class Program
                 "Expected read-only --inspect-world-json to succeed while world.lock is held, got exit " + concurrentInspect.ExitCode);
         }
 
-        // 6. Corrupt --config JSON must return exit 2 instead of silently falling back to solo_teams
+        // 6. Corrupt --config JSON must return exit 2 instead of falling back to .bak or solo_teams
         string badCfgPath = Path.Combine(tempRoot, "corrupt.config.json");
         File.WriteAllText(badCfgPath, "{ invalid json");
+        File.Copy(cfgPath, badCfgPath + ".bak", overwrite: true);
         var badInspect = RunServerCliProcess("--config \"" + badCfgPath + "\" --inspect-world-json \"" + worldDir + "\" --no-pause");
-        Assert(badInspect.ExitCode == 2, "Expected exit 2 for corrupt inspect config, got " + badInspect.ExitCode);
+        Assert(badInspect.ExitCode == 2, "Expected exit 2 for corrupt inspect config even with .bak, got " + badInspect.ExitCode);
         var badReset = RunServerCliProcess("--config \"" + badCfgPath + "\" --reset-player \"" + bobIdHex + "\" --no-pause");
-        Assert(badReset.ExitCode == 2, "Expected exit 2 for corrupt reset config, got " + badReset.ExitCode);
+        Assert(badReset.ExitCode == 2, "Expected exit 2 for corrupt reset config even with .bak, got " + badReset.ExitCode);
     }
 
     private sealed class Wave2PluginAlc : AssemblyLoadContext

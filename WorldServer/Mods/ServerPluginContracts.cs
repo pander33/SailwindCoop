@@ -487,6 +487,7 @@ namespace SailwindCoop.WorldServer
             {
                 _plugins.Remove(entry);
                 RemoveOwnedEndpoints(entry);
+                RemoveOwnedCrewObservers(entry);
                 throw;
             }
         }
@@ -764,6 +765,17 @@ namespace SailwindCoop.WorldServer
             }
             _plugins.Clear();
             _endpointsByModId.Clear();
+            _crewObservers.Clear();
+        }
+
+        private void RemoveOwnedCrewObservers(RegisteredServerPlugin owner)
+        {
+            if (owner == null) return;
+            for (int i = _crewObservers.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(_crewObservers[i].Owner, owner))
+                    _crewObservers.RemoveAt(i);
+            }
         }
 
         private void RemoveOwnedEndpoints(RegisteredServerPlugin owner)

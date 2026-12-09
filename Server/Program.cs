@@ -904,9 +904,9 @@ namespace SailwindCoop.Server
             try
             {
                 ServerConfig cfg = null;
-                string effectiveConfigPath = !string.IsNullOrWhiteSpace(configArg)
-                    ? configArg
-                    : Path.Combine(baseDir, "server.config.json");
+                string resolvedWorldDir = !string.IsNullOrWhiteSpace(explicitInspectDir)
+                    ? explicitInspectDir
+                    : (!string.IsNullOrWhiteSpace(worldArg) ? worldArg : null);
 
                 if (!string.IsNullOrWhiteSpace(configArg))
                 {
@@ -920,34 +920,20 @@ namespace SailwindCoop.Server
                         }, pretty: false));
                         return 2;
                     }
+                    if (string.IsNullOrWhiteSpace(resolvedWorldDir))
+                        resolvedWorldDir = cfg.ResolveWorldDirectory(Path.GetDirectoryName(configArg) ?? baseDir);
                 }
-                else if (!ServerConfig.TryLoadReadOnlyFromFile(effectiveConfigPath, out cfg, out string baseCfgErr) &&
-                         !string.IsNullOrEmpty(baseCfgErr))
+                else if (!string.IsNullOrWhiteSpace(resolvedWorldDir))
                 {
-                    Console.WriteLine(SimpleJson.SerializeObject(new Dictionary<string, object>(StringComparer.Ordinal)
+                    string[] searchPaths = new[]
                     {
-                        { "valid", false },
-                        { "error", baseCfgErr },
-                    }, pretty: false));
-                    return 2;
-                }
-
-                string resolvedWorldDir = !string.IsNullOrWhiteSpace(explicitInspectDir)
-                    ? explicitInspectDir
-                    : (!string.IsNullOrWhiteSpace(worldArg)
-                        ? worldArg
-                        : (cfg != null ? cfg.ResolveWorldDirectory(Path.GetDirectoryName(effectiveConfigPath) ?? baseDir) : Path.Combine(baseDir, "world")));
-
-                if (cfg == null)
-                {
-                    string[] fallbackCfgCandidates = new[]
-                    {
-                        Path.Combine(Directory.GetParent(Path.GetFullPath(resolvedWorldDir))?.FullName ?? baseDir, "server.config.json"),
                         Path.Combine(resolvedWorldDir, "server.config.json"),
+                        Path.Combine(Directory.GetParent(Path.GetFullPath(resolvedWorldDir))?.FullName ?? baseDir, "server.config.json"),
+                        Path.Combine(baseDir, "server.config.json"),
                     };
-                    for (int i = 0; i < fallbackCfgCandidates.Length && cfg == null; i++)
+                    for (int i = 0; i < searchPaths.Length && cfg == null; i++)
                     {
-                        if (!ServerConfig.TryLoadReadOnlyFromFile(fallbackCfgCandidates[i], out cfg, out string candidateErr) &&
+                        if (!ServerConfig.TryLoadReadOnlyFromFile(searchPaths[i], out cfg, out string candidateErr) &&
                             !string.IsNullOrEmpty(candidateErr))
                         {
                             Console.WriteLine(SimpleJson.SerializeObject(new Dictionary<string, object>(StringComparer.Ordinal)
@@ -958,6 +944,21 @@ namespace SailwindCoop.Server
                             return 2;
                         }
                     }
+                }
+                else
+                {
+                    string effectiveConfigPath = Path.Combine(baseDir, "server.config.json");
+                    if (!ServerConfig.TryLoadReadOnlyFromFile(effectiveConfigPath, out cfg, out string baseCfgErr) &&
+                        !string.IsNullOrEmpty(baseCfgErr))
+                    {
+                        Console.WriteLine(SimpleJson.SerializeObject(new Dictionary<string, object>(StringComparer.Ordinal)
+                        {
+                            { "valid", false },
+                            { "error", baseCfgErr },
+                        }, pretty: false));
+                        return 2;
+                    }
+                    resolvedWorldDir = cfg != null ? cfg.ResolveWorldDirectory(baseDir) : Path.Combine(baseDir, "world");
                 }
 
                 Dictionary<string, object> payload = WorldServerHost.InspectWorldOfflineObject(resolvedWorldDir, cfg ?? new ServerConfig(), ServerModVersion);

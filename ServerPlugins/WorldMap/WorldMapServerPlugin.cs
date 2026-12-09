@@ -1385,6 +1385,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
                 if (cur.HolderPlayerId != Guid.Empty ||
                     cur.Placement == ItemPlacementKind.PlayerBelt ||
                     cur.Placement == ItemPlacementKind.PlayerHand ||
+                    cur.Placement == ItemPlacementKind.WorldShore ||
                     cur.Placement == ItemPlacementKind.Tombstone)
                 {
                     return false;

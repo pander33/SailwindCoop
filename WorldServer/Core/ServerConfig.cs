@@ -672,36 +672,28 @@ namespace SailwindCoop.WorldServer
             if (!hasPrimary && !hasBak)
                 return false;
 
-            string[] candidates = hasPrimary && hasBak
-                ? new[] { fullPath, bakPath }
-                : new[] { hasPrimary ? fullPath : bakPath };
-
-            for (int i = 0; i < candidates.Length; i++)
+            string pathToRead = hasPrimary ? fullPath : bakPath;
+            try
             {
-                string pathToRead = candidates[i];
-                try
+                string text;
+                using (var fs = new FileStream(pathToRead, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var r = new StreamReader(fs, Encoding.UTF8))
                 {
-                    string text;
-                    using (var fs = new FileStream(pathToRead, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                    using (var r = new StreamReader(fs, Encoding.UTF8))
-                    {
-                        text = r.ReadToEnd();
-                    }
+                    text = r.ReadToEnd();
+                }
 
-                    ServerConfig loaded = FromJson(text);
-                    loaded.UseRealStarterWorld = true;
-                    loaded.ConfigFilePath = fullPath;
-                    config = loaded;
-                    error = "";
-                    return true;
-                }
-                catch (Exception ex)
-                {
-                    error = "Failed to read server configuration '" + pathToRead + "': " + ex.Message;
-                }
+                ServerConfig loaded = FromJson(text);
+                loaded.UseRealStarterWorld = true;
+                loaded.ConfigFilePath = fullPath;
+                config = loaded;
+                error = "";
+                return true;
             }
-
-            return false;
+            catch (Exception ex)
+            {
+                error = "Failed to read server configuration '" + pathToRead + "': " + ex.Message;
+                return false;
+            }
         }
 
         public static ServerConfig LoadOrCreateFromFile(string configFilePath, out bool createdNew, string defaultWorldDirectory = "world")
