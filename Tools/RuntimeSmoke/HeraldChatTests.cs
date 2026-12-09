@@ -297,6 +297,9 @@ internal static class HeraldChatTests
                 Assert(chatTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsLocalPointerHoldingNonInkItem") &&
                     chatTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "GetMouseButtonDown"),
                     "DiegeticChatSync.Tick must handle desk scroll wheel while holding ink and right-click close");
+                var isHoldingNonInk = chatSync.Methods.Single(m => m.Name == "IsLocalPointerHoldingNonInkItem");
+                Assert(isHoldingNonInk.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "TryGetHands"),
+                    "IsLocalPointerHoldingNonInkItem must check VR hands via HelmVRCompat.TryGetHands");
                 var getSurface = chatSync.Methods.Single(m => m.Name == "GetOrCreateSurface");
                 Assert(getSurface.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "Destroy"),
                     "GetOrCreateSurface must destroy invalid cached surface before replacing it");

@@ -488,6 +488,51 @@ internal static class FastReconnectTests
                 "EnvironmentSync.OnWorldClockState must track _lastWorldClockLogicMs and invoke Sun.OnNewDay handlers");
             Assert(Calls(Method(sleep, "UpdateLocalInputActivity"), "HasActivePointerControl"),
                 "SleepSync.UpdateLocalInputActivity must detect active held GoPointer controls to avoid false AFK");
+
+            // Cycle 2 Unity client hardening invariants.
+            var itemSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            var envPatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.MooringCarryPatches");
+            var anchorPatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.AnchorPatches");
+            var refitPatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShipyardRefitPatches");
+            var farBoats = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.FarBoatRenderer");
+
+            Assert(Calls(Method(dedicated, "TryCompleteCatchUp"), "FlushDeferredDedicatedBeltConsumes") &&
+                Calls(Method(itemSync, "ReconcileDedicatedBootstrapItemsInPlace"), "SpawnClientItem") &&
+                Calls(Method(itemSync, "ReconcileDedicatedBootstrapItemsInPlace"), "BindClientSpawn") &&
+                Calls(Method(itemSync, "PrepareInPlaceRejoin"), "SendReadyPing"),
+                "Dedicated item in-place reconnect must spawn/update server items and flush deferred belt consumes after Playing");
+            Assert(Calls(Method(itemSync, "PrepareInPlaceRejoin"), "get_IsDedicatedActive") &&
+                Calls(Method(itemSync, "GetTrackedRevision"), "get_Version"),
+                "PrepareInPlaceRejoin must gate SendReadyPing on !IsDedicatedActive and GetTrackedRevision must consider Gate.Version");
+            Assert(Calls(Method(cloneMgr, "EnsureVesselFromManifest"), "ApplyVesselAppearanceAndDamage") &&
+                Calls(Method(cloneMgr, "ReconcileVanillaVesselsInPlace"), "ApplyVesselAppearanceAndDamage") &&
+                Calls(Method(cloneMgr, "ReconcileVanillaVesselsInPlace"), "UnownAndResetVanillaVessel") &&
+                Calls(Method(cloneMgr, "EvacuateAndDisembarkVessel"), "DropHeldItemsForVessel") &&
+                Calls(Method(cloneMgr, "EvacuateAndDisembarkVessel"), "StandUp"),
+                "Vessel reconciliation/evacuation must apply appearance+damage, unown moorings/anchor, drop held items under RemoteApply, and StandUp");
+            var onClock = Method(envSync, "OnWorldClockState");
+            int setGlobalIdx = -1;
+            int newDayIdx = -1;
+            for (int idx = 0; idx < onClock.Body.Instructions.Count; idx++)
+            {
+                var instr = onClock.Body.Instructions[idx];
+                if (setGlobalIdx < 0 && instr.OpCode.Code == Code.Stfld &&
+                    instr.Operand is FieldReference gf && gf.Name == "globalTime")
+                    setGlobalIdx = idx;
+                if (instr.Operand is MethodReference mr && mr.Name == "NewDaySheets")
+                    newDayIdx = idx;
+            }
+            Assert(setGlobalIdx >= 0 && newDayIdx > setGlobalIdx,
+                "EnvironmentSync.OnWorldClockState must update Sun.sun.globalTime before firing DayLogs.NewDaySheets");
+            Assert(Calls(Method(envPatches, "PrePickup"), "Prefix") &&
+                Calls(Method(envPatches, "PreDockItemClick"), "Prefix") &&
+                Calls(Method(envPatches, "PreAdjusterAltActivate"), "Prefix") &&
+                Calls(Method(anchorPatches, "PrePickup"), "Prefix") &&
+                Calls(Method(refitPatches, "PreAdmit"), "Run"),
+                "DedicatedBoatAccess Harmony prefixes must execute inside PatchGuard");
+            Assert(Calls(Method(farBoats, "Remove"), "Remove") &&
+                Method(farBoats, "Remove").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_nextCloneInstantiateRetry"),
+                "FarBoatRenderer.Remove must clear _nextCloneInstantiateRetry");
         }
     }
 

@@ -302,6 +302,8 @@ namespace SailwindCoop.WorldServer
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient funds.");
 
                 ushort boatIdx = PeekNextBoatIndex();
+                if (boatIdx == 0)
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "No free boat index available.");
                 if (PluginHooks != null)
                 {
                     ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
@@ -1755,7 +1757,7 @@ namespace SailwindCoop.WorldServer
                         spawnRot = Quaternion.identity;
                         affectedVessel = joinImpVessel;
                     }
-                    else if (!isSingle && anyOtherSpawned == 0)
+                    else if (!isSingle && (anyOtherSpawned == 0 || HasOrphanedImportedAssetsLocked()))
                     {
                         claimAllUnowned = true;
                     }
@@ -3113,7 +3115,9 @@ namespace SailwindCoop.WorldServer
                     error = "Unknown player.";
                     return false;
                 }
-                if (_db.OwnedHouses.ContainsKey(houseSceneIdx))
+                if (_db.OwnedHouses.TryGetValue(houseSceneIdx, out Guid existingOwnerCrew) &&
+                    existingOwnerCrew != Guid.Empty &&
+                    _db.Crews.ContainsKey(existingOwnerCrew))
                 {
                     error = "This house is already owned by another crew.";
                     return false;
@@ -3299,6 +3303,12 @@ namespace SailwindCoop.WorldServer
                         error = "Disembark all online players from the vessel first.";
                         return false;
                     }
+                }
+
+                if (vr.ActiveYardVisitId != Guid.Empty)
+                {
+                    error = "Finish or cancel the active shipyard visit before selling this vessel.";
+                    return false;
                 }
 
                 if (hasMissionCargoAboard != null && hasMissionCargoAboard(vr.VesselId))
@@ -4078,7 +4088,7 @@ namespace SailwindCoop.WorldServer
             {
                 foreach (var v in _db.Vessels.Values)
                 {
-                    if (v.OwnerCrewId == Guid.Empty)
+                    if (v.OwnerCrewId == Guid.Empty || (claimAllUnowned && !_db.Crews.ContainsKey(v.OwnerCrewId)))
                     {
                         v.OwnerCrewId = crew.CrewId;
                         if (claimAllUnowned && !isSingle && v.OriginalOwnerPlayerId == Guid.Empty)
@@ -4819,21 +4829,43 @@ namespace SailwindCoop.WorldServer
             return result;
         }
 
+        private bool HasOrphanedImportedAssetsLocked()
+        {
+            foreach (var v in _db.Vessels.Values)
+            {
+                if (v != null && (v.OwnerCrewId == Guid.Empty || !_db.Crews.ContainsKey(v.OwnerCrewId)))
+                    return true;
+            }
+            foreach (var kv in _db.OwnedHouses)
+            {
+                if (kv.Value == Guid.Empty || !_db.Crews.ContainsKey(kv.Value))
+                    return true;
+            }
+            return false;
+        }
+
         private ushort PeekNextBoatIndex()
         {
             ushort candidate = _db.NextBoatIndex;
             if (candidate == 0 || candidate >= WorldDatabase.FirstClonedBoatIndex || candidate == ushort.MaxValue)
                 candidate = 1;
             int attempts = 0;
-            while ((_db.VesselByBoatIndex.ContainsKey(candidate) || candidate == 0 || candidate >= WorldDatabase.FirstClonedBoatIndex || candidate == ushort.MaxValue) &&
-                   attempts < WorldDatabase.FirstClonedBoatIndex)
+            while (attempts < WorldDatabase.FirstClonedBoatIndex)
             {
+                bool reserved = candidate == 0 ||
+                                candidate >= WorldDatabase.FirstClonedBoatIndex ||
+                                candidate == ushort.MaxValue ||
+                                _db.VesselByBoatIndex.ContainsKey(candidate) ||
+                                WorldPortCatalog.IsHouseSceneIndex(candidate) ||
+                                WorldPortCatalog.IsPurchasableShipSceneIndex(candidate);
+                if (!reserved)
+                    return candidate;
                 candidate++;
                 if (candidate == 0 || candidate >= WorldDatabase.FirstClonedBoatIndex || candidate == ushort.MaxValue)
                     candidate = 1;
                 attempts++;
             }
-            return candidate;
+            return 0;
         }
 
         private static byte[] EncodeFacts(Action<BinaryWriter> write)

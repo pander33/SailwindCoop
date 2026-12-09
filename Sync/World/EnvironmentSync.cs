@@ -328,6 +328,7 @@ namespace SailwindCoop.Sync
             DedicatedEligibleCount = msg.EligibleCount;
             DedicatedAfkCount = msg.AfkCount;
 
+            bool skipDayRollback = !firstClock && msg.GameDay == GameState.day - 1 && msg.GlobalTimeOfDay > 23.5f;
             var sun = Sun.sun;
             if (sun != null)
             {
@@ -348,12 +349,12 @@ namespace SailwindCoop.Sync
                 _appliedInitialTimescale = sun.initialTimescale = scaledInitial;
                 sun.timescale = scaledInitial;
 
-                if (!FreeCamCompat.IsPhotoModeOpen)
+                if (!FreeCamCompat.IsPhotoModeOpen && !skipDayRollback)
                 {
                     float diff = msg.GlobalTimeOfDay - sun.globalTime;
                     if (diff > 12f) diff -= 24f;
                     if (diff < -12f) diff += 24f;
-                    if (firstClock || msg.WarpActive || Mathf.Abs(diff) > 0.02f)
+                    if (firstClock || msg.WarpActive || msg.GameDay != GameState.day || Mathf.Abs(diff) > 0.02f)
                     {
                         float lonOffset = sun.localTime - sun.globalTime;
                         sun.globalTime = msg.GlobalTimeOfDay;
@@ -362,7 +363,6 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            bool skipDayRollback = !firstClock && msg.GameDay == GameState.day - 1 && msg.GlobalTimeOfDay > 23.5f;
             if (!skipDayRollback && msg.GameDay != GameState.day)
             {
                 int prevDay = GameState.day;

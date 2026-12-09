@@ -181,6 +181,7 @@ namespace SailwindCoop.Sync
 
         public void Remove(ushort boatIndex)
         {
+            _nextCloneInstantiateRetry.Remove(boatIndex);
             if (_entries.TryGetValue(boatIndex, out FarEntry existing))
             {
                 RestorePhysics(existing);

@@ -435,6 +435,7 @@ namespace SailwindCoop.Runtime
             InPlaceExpectedWorldId = "";
             InPlaceExpectedPlayerId = Guid.Empty;
             State = DedicatedClientState.Playing;
+            Runtime.CoopBehaviour.Instance?.Items?.FlushDeferredDedicatedBeltConsumes();
             Guid bootstrapCrewId = LatestCrewRoster != null
                 ? LatestCrewRoster.CrewId
                 : (Bootstrap.LastBootstrap != null && Bootstrap.LastBootstrap.Player != null ? Bootstrap.LastBootstrap.Player.CrewId : Guid.Empty);
@@ -961,7 +962,10 @@ namespace SailwindCoop.Runtime
                             DynamicBoatCloneManager.ReconcileClonesInPlace(Bootstrap.LastBootstrap.Vessels);
                             DynamicBoatCloneManager.ReconcileVanillaVesselsInPlace(Bootstrap.LastBootstrap.Vessels);
                             ApplyBootstrapPlayerInPlace(Bootstrap.LastBootstrap.Player);
-                            Runtime.CoopBehaviour.Instance?.Items?.ReconcileDedicatedBootstrapItemsInPlace(Bootstrap.LastBootstrap.Items);
+                            Runtime.CoopBehaviour.Instance?.Items?.ReconcileDedicatedBootstrapItemsInPlace(
+                                Bootstrap.LastBootstrap.Items,
+                                Bootstrap.LastBootstrap.Vessels,
+                                PlayerId);
                         }
                         Bubbles.RegisterBootstrapVessels(Bootstrap.LastBootstrap);
                         State = DedicatedClientState.WaitingCatchUp;

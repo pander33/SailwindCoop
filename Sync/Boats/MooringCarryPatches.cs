@@ -39,23 +39,26 @@ namespace SailwindCoop.Sync
         private static void Report(Exception error) { try { Plugin.Logger?.LogWarning("[MooringCarryPatches] " + error); } catch { } }
         private static bool IsCarry(PickupableItem item) => item is PickupableBoatMooringRope || item is MooringRopeLengthAdjuster;
         private static bool PrePickup(PickupableItem item)
-        {
-            if ((item is PickupableBoatMooringRope || item is MooringRopeLengthAdjuster) && !InteractionContext.Suppressed)
-                return DedicatedBoatAccess.CanUsePickup(item);
-            return true;
-        }
+            => PatchGuard.Prefix(() =>
+            {
+                if ((item is PickupableBoatMooringRope || item is MooringRopeLengthAdjuster) && !InteractionContext.Suppressed)
+                    return DedicatedBoatAccess.CanUsePickup(item);
+                return true;
+            }, Report);
         private static bool PreDockItemClick(GPButtonDockMooring __instance, PickupableItem item)
-        {
-            if (!InteractionContext.Suppressed)
-                return DedicatedBoatAccess.CanUseDockMooring(__instance, item);
-            return true;
-        }
+            => PatchGuard.Prefix(() =>
+            {
+                if (!InteractionContext.Suppressed)
+                    return DedicatedBoatAccess.CanUseDockMooring(__instance, item);
+                return true;
+            }, Report);
         private static bool PreAdjusterAltActivate(MooringRopeLengthAdjuster __instance)
-        {
-            if (!InteractionContext.Suppressed && __instance != null)
-                return DedicatedBoatAccess.CanUsePickup(__instance);
-            return true;
-        }
+            => PatchGuard.Prefix(() =>
+            {
+                if (!InteractionContext.Suppressed && __instance != null)
+                    return DedicatedBoatAccess.CanUsePickup(__instance);
+                return true;
+            }, Report);
         private static void PostPickup(PickupableItem item)
             => PatchGuard.Run(() => { if (IsCarry(item) && item.held != null) MooringSync.Instance?.NotifyCarry(item, true); }, Report);
         private static void PreDrop(GoPointer __instance, out PickupableItem __state)

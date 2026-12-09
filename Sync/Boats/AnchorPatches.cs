@@ -60,11 +60,12 @@ namespace SailwindCoop.Sync
         }
         private static void Report(Exception error) => Plugin.Logger.LogWarning("[AnchorPatches] " + error.Message);
         private static bool PrePickup(PickupableItem item)
-        {
-            if (item is Anchor anchor && !InteractionContext.Suppressed)
-                return DedicatedBoatAccess.CanUseAnchor(anchor);
-            return true;
-        }
+            => SailwindCoop.Runtime.PatchGuard.Prefix(() =>
+            {
+                if (item is Anchor anchor && !InteractionContext.Suppressed)
+                    return DedicatedBoatAccess.CanUseAnchor(anchor);
+                return true;
+            }, Report);
         private static void PostPickup(PickupableItem item)
             => PatchGuard.Run(() => { if (item is Anchor anchor) AnchorSync.Instance?.NotifyPickup(anchor); }, Report);
         private static void PreDrop(GoPointer __instance, ref Anchor __state)

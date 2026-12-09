@@ -383,8 +383,8 @@ namespace SailwindCoop.Sync
             item != null && HasStableIdentity(item, saveable);
 
         internal uint GetTrackedRevision(int instanceId) =>
-            instanceId > 0 && _byInstanceId.TryGetValue(instanceId, out var entry) && entry.Revision > 0u
-                ? entry.Revision
+            instanceId > 0 && _byInstanceId.TryGetValue(instanceId, out var entry)
+                ? Math.Max(1u, Math.Max(entry.Revision, entry.Gate.Version))
                 : 1u;
 
         public void OnBubbleAuthorityChanged(bool isLeader)
@@ -408,6 +408,7 @@ namespace SailwindCoop.Sync
                 {
                     var e = _items[i];
                     if (e.InstanceId > 0) _hostIds.Add(e.InstanceId);
+                    if (e.Gate.Version > e.Revision) e.Revision = e.Gate.Version;
                     e.PuppetSettled = false;
                     e.PuppetSettledWorld = false;
                     if (e.Item != null && (e.HolderNetId == 0 || e.HolderNetId == myNetId))
@@ -445,6 +446,8 @@ namespace SailwindCoop.Sync
         private readonly HashSet<ShipItem> _pendingBeltWithdrawals = new HashSet<ShipItem>();
         // Client: pending client-authored items dropped before host SpawnObject arrived (send Drop on bind).
         private readonly HashSet<ShipItem> _droppedBeforeBind = new HashSet<ShipItem>();
+        // Dedicated client: belt items whose shared IDs were reassigned during offline rejoin before CatchUpAck.
+        private readonly List<ItemRequestMsg> _deferredDedicatedBeltConsumes = new List<ItemRequestMsg>();
 
         private GoPointer _gp;
         private readonly HashSet<int> _rejectedPoseLogged = new HashSet<int>();
@@ -640,6 +643,7 @@ namespace SailwindCoop.Sync
             _localClaimed.Clear();
             _pendingBeltWithdrawals.Clear();
             _droppedBeforeBind.Clear();
+            _deferredDedicatedBeltConsumes.Clear();
             _baselineItems.Clear();
             _pendingHeldItem = null;
             SharedPrefabSessionProblem = null;
@@ -662,12 +666,16 @@ namespace SailwindCoop.Sync
             _baselineReady = true;
             _baselineCount = _items.Count;
             _baselineChangedAt = Time.unscaledTime - SettleSeconds;
-            SendReadyPing();
+            if (!SessionGateway.IsDedicatedActive)
+                SendReadyPing();
             Plugin.Logger.LogInfo("[ItemSync] Prepared in-place rejoin (" + _items.Count + " live items, " +
                                   _saveIdentity.Count + " baseline identities)");
         }
 
-        internal void ReconcileDedicatedBootstrapItemsInPlace(IList<SailwindCoop.WorldServer.ItemRecord> bootstrapItems)
+        internal void ReconcileDedicatedBootstrapItemsInPlace(
+            IList<SailwindCoop.WorldServer.ItemRecord> bootstrapItems,
+            IList<SailwindCoop.WorldServer.VesselRecord> bootstrapVessels = null,
+            Guid localPlayerId = default)
         {
             if (!SessionGateway.IsDedicatedActive && _net.Role != Role.Client) return;
             PrepareInPlaceRejoin();
@@ -678,6 +686,19 @@ namespace SailwindCoop.Sync
             _lastKnownSharedIds.Clear();
             _hasLoadedWorldBaseline = true;
 
+            var vesselBoatById = new Dictionary<Guid, ushort>();
+            if (bootstrapVessels != null)
+            {
+                for (int i = 0; i < bootstrapVessels.Count; i++)
+                {
+                    var v = bootstrapVessels[i];
+                    if (v != null && v.VesselId != Guid.Empty && v.BoatIndex > 0)
+                        vesselBoatById[v.VesselId] = v.BoatIndex;
+                }
+            }
+
+            var itemById = new Dictionary<uint, SailwindCoop.WorldServer.ItemRecord>();
+            var sharedItems = new List<SailwindCoop.WorldServer.ItemRecord>();
             if (bootstrapItems != null)
             {
                 for (int i = 0; i < bootstrapItems.Count; i++)
@@ -686,6 +707,13 @@ namespace SailwindCoop.Sync
                     if (item == null || item.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Tombstone ||
                         item.ItemId == 0u || item.ItemId > int.MaxValue)
                         continue;
+                    if (item.Placement == SailwindCoop.WorldServer.ItemPlacementKind.PlayerBelt ||
+                        (item.Placement == SailwindCoop.WorldServer.ItemPlacementKind.PlayerHand &&
+                         (localPlayerId == Guid.Empty || item.HolderPlayerId != localPlayerId)))
+                        continue;
+
+                    itemById[item.ItemId] = item;
+                    sharedItems.Add(item);
                     int id = (int)item.ItemId;
                     _hostIds.Add(id);
                     _saveIdentity.Add(id, item.PrefabIndex);
@@ -696,12 +724,140 @@ namespace SailwindCoop.Sync
 
             PruneUnsharedItems();
             int removedCached = RemoveCachedItemsNotShared();
+            RefreshItems(force: true);
+
+            int spawnedCount = 0;
+            int updatedCount = 0;
+            using (InteractionContext.Begin(InteractionSource.Baseline))
+            {
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    for (int i = 0; i < sharedItems.Count; i++)
+                    {
+                        var rec = sharedItems[i];
+                        bool isContainerPass = rec.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Container || rec.ParentItemId != 0u;
+                        if ((pass == 0) == isContainerPass)
+                            continue;
+
+                        ResolveDedicatedBootstrapItemFrame(rec, vesselBoatById, itemById, out CoordFrame frame, out ushort boatIndex);
+                        bool spatialReady = frame == CoordFrame.Boat
+                            ? boatIndex != 0 && BoatLocator.FindByIndex(boatIndex) != null
+                            : CoordSpace.Ready;
+
+                        int id = (int)rec.ItemId;
+                        if (_byInstanceId.TryGetValue(id, out ItemEntry live) && live != null && live.Item != null)
+                        {
+                            live.Revision = Math.Max(live.Revision, Math.Max(1u, rec.ItemRevision));
+                            live.Gate.Clear();
+                            if (!LocalHand(live.Item) && live.Item.held == null && !InPersonalInventory(live.Item))
+                            {
+                                ApplyScalarState(live.Item, rec.Amount, rec.Health, sold: true, rec.Nailed);
+                                if (spatialReady)
+                                {
+                                    ApplyWirePose(
+                                        live.Item,
+                                        frame,
+                                        boatIndex,
+                                        rec.LocalPos,
+                                        rec.LocalRot,
+                                        Vector3.zero,
+                                        rec.Amount,
+                                        rec.Health,
+                                        sold: true,
+                                        rec.Nailed,
+                                        held: rec.ParentItemId != 0u && rec.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Container);
+                                }
+                                int desiredCrate = rec.ParentItemId != 0u && rec.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Container
+                                    ? unchecked((int)rec.ParentItemId)
+                                    : 0;
+                                if (CrateIdOf(live) != desiredCrate)
+                                    TryApplyCrateMembership(live.Item, desiredCrate);
+                                updatedCount++;
+                            }
+                        }
+                        else if (spatialReady && CanReceiveSharedPrefab(rec.PrefabIndex))
+                        {
+                            ShipItem spawned = SpawnClientItem(
+                                id,
+                                rec.PrefabIndex,
+                                frame,
+                                boatIndex,
+                                rec.LocalPos,
+                                rec.LocalRot,
+                                rec.Amount,
+                                rec.Health,
+                                sold: true,
+                                rec.Nailed);
+                            if (spawned != null)
+                            {
+                                ItemEntry bound = BindClientSpawn(spawned, id, rec.PrefabIndex);
+                                if (bound != null)
+                                {
+                                    bound.Revision = Math.Max(bound.Revision, Math.Max(1u, rec.ItemRevision));
+                                    bound.Gate.Clear();
+                                    ApplyScalarState(spawned, rec.Amount, rec.Health, sold: true, rec.Nailed);
+                                    if (rec.ParentItemId != 0u && rec.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Container)
+                                        TryApplyCrateMembership(spawned, unchecked((int)rec.ParentItemId));
+                                    spawnedCount++;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             _baselineReady = true;
             _baselineCount = _items.Count;
             _baselineChangedAt = Time.unscaledTime - SettleSeconds;
             Plugin.Logger.LogInfo("[ItemSync] Reconciled dedicated in-place items (" + _hostIds.Count +
-                                  " server items, " + _items.Count + " live items, " +
-                                  removedCached + " stale cached items removed)");
+                                  " server items, " + _items.Count + " live items, spawned=" + spawnedCount +
+                                  ", updated=" + updatedCount + ", removedCached=" + removedCached + ")");
+        }
+
+        private static void ResolveDedicatedBootstrapItemFrame(
+            SailwindCoop.WorldServer.ItemRecord rec,
+            Dictionary<Guid, ushort> vesselBoatById,
+            Dictionary<uint, SailwindCoop.WorldServer.ItemRecord> itemById,
+            out CoordFrame frame,
+            out ushort boatIndex)
+        {
+            frame = CoordFrame.World;
+            boatIndex = 0;
+            if (rec == null) return;
+
+            var cur = rec;
+            for (int depth = 0; depth < 8 && cur != null; depth++)
+            {
+                if (cur.VesselId != Guid.Empty &&
+                    vesselBoatById.TryGetValue(cur.VesselId, out ushort foundBoat) &&
+                    foundBoat > 0)
+                {
+                    frame = CoordFrame.Boat;
+                    boatIndex = foundBoat;
+                    return;
+                }
+                ClientBootstrapSynthesizer.DecodeItemMetadataKey(cur.SceneKey, out int parentObj, out _);
+                if (parentObj > 0 && parentObj < ushort.MaxValue && BoatLocator.FindByIndex((ushort)parentObj) != null)
+                {
+                    frame = CoordFrame.Boat;
+                    boatIndex = (ushort)parentObj;
+                    return;
+                }
+                if (cur.ParentItemId == 0u || !itemById.TryGetValue(cur.ParentItemId, out cur))
+                    break;
+            }
+        }
+
+        internal void FlushDeferredDedicatedBeltConsumes()
+        {
+            if (!SessionGateway.IsDedicatedPlaying || _deferredDedicatedBeltConsumes.Count == 0)
+                return;
+            var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
+            if (ded == null || !ded.IsConnected)
+                return;
+            for (int i = 0; i < _deferredDedicatedBeltConsumes.Count; i++)
+                ded.Send(_deferredDedicatedBeltConsumes[i], LiteNetLib.DeliveryMethod.ReliableOrdered);
+            _deferredDedicatedBeltConsumes.Clear();
         }
 
         private static readonly FieldInfo PointerThrowPowerField =
@@ -802,8 +958,11 @@ namespace SailwindCoop.Sync
                     {
                         _lastLoadedSaveIdentity.Remove(oldId);
                         _localClaimed.Add(oldId);
-                        SessionGateway.Send(_net, new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = oldId, PrefabIndex = prefab },
-                                       LiteNetLib.DeliveryMethod.ReliableOrdered);
+                        var consumeMsg = new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = oldId, PrefabIndex = prefab };
+                        if (SessionGateway.IsDedicatedActive && !SessionGateway.IsDedicatedPlaying)
+                            _deferredDedicatedBeltConsumes.Add(consumeMsg);
+                        else
+                            SessionGateway.Send(_net, consumeMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     }
 
                     while (nextBeltId <= 0 || nextBeltId >= int.MaxValue || reserved.Contains(nextBeltId) || _localClaimed.Contains(nextBeltId) ||
@@ -2070,6 +2229,7 @@ namespace SailwindCoop.Sync
             _localClaimed.Clear();
             _pendingBeltWithdrawals.Clear();
             _droppedBeforeBind.Clear();
+            _deferredDedicatedBeltConsumes.Clear();
             _pendingClientItems.Clear();
             _hostPrefabCatalog = null;
             _verifiedPrefabs.Clear();

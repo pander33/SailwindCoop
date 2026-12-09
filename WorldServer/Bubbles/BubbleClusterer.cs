@@ -170,17 +170,28 @@ namespace SailwindCoop.WorldServer
             if (playerNetId == 0u) return;
             ulong playerKey = 0x1000000000000000UL | playerNetId;
             _prevNodeBubble.Remove(playerKey);
-            if (_splitTimersMs.Count > 0)
+            RemoveSplitTimersForNode(playerKey);
+        }
+
+        public void ResetVesselBubbleAffinity(ushort boatIndex)
+        {
+            if (boatIndex == 0) return;
+            ulong vesselKey = 0x2000000000000000UL | boatIndex;
+            _prevNodeBubble.Remove(vesselKey);
+            RemoveSplitTimersForNode(vesselKey);
+        }
+
+        private void RemoveSplitTimersForNode(ulong nodeKey)
+        {
+            if (_splitTimersMs.Count == 0) return;
+            var toRemove = new List<PairKey>();
+            foreach (var pk in _splitTimersMs.Keys)
             {
-                var toRemove = new List<PairKey>();
-                foreach (var pk in _splitTimersMs.Keys)
-                {
-                    if (pk.A == playerKey || pk.B == playerKey)
-                        toRemove.Add(pk);
-                }
-                for (int i = 0; i < toRemove.Count; i++)
-                    _splitTimersMs.Remove(toRemove[i]);
+                if (pk.A == nodeKey || pk.B == nodeKey)
+                    toRemove.Add(pk);
             }
+            for (int i = 0; i < toRemove.Count; i++)
+                _splitTimersMs.Remove(toRemove[i]);
         }
 
         public static float ComputeMergeRadius(Vector3 posA, Vector3 velA, Vector3 posB, Vector3 velB)

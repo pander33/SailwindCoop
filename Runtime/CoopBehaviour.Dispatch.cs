@@ -836,8 +836,6 @@ namespace SailwindCoop.Runtime
                     Boats?.DisengageSlave(msg.BoatIndex);
                     Transform soldHull = BoatLocator.FindByIndex(msg.BoatIndex);
                     Transform soldBody = soldHull != null ? (BoatSync.ResolveSaveableBody(soldHull) ?? soldHull) : null;
-                    if (msg.BoatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex && soldBody != null)
-                        DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null);
                     if (soldHull != null)
                         Boats?.ReleaseBoat(soldBody ?? soldHull);
                     if (msg.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
@@ -848,7 +846,13 @@ namespace SailwindCoop.Runtime
                     {
                         SaveableObject so = SaveLoadManager.instance.GetObject(msg.BoatIndex);
                         if (so != null)
-                            Shipyard?.UnownSceneVessel(so, so.GetComponent<PurchasableBoat>());
+                            DynamicBoatCloneManager.UnownAndResetVanillaVessel(msg.BoatIndex, so, so.GetComponent<PurchasableBoat>(), Shipyard);
+                        else if (soldBody != null)
+                            DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null);
+                    }
+                    else if (msg.BoatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex && soldBody != null)
+                    {
+                        DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null);
                     }
                     BoatLocator.ForceRescan();
                     ShowToast("Vessel #" + msg.BoatIndex + " sold", 4f);
@@ -875,20 +879,7 @@ namespace SailwindCoop.Runtime
                     if (body != null)
                     {
                         ShipyardSync.ReleaseControls(msg.BoatIndex);
-                        try
-                        {
-                            GoPointer[] pointers = UnityEngine.Object.FindObjectsOfType<GoPointer>();
-                            for (int pi = 0; pi < pointers.Length; pi++)
-                            {
-                                PickupableItem held = pointers[pi]?.GetHeldItem();
-                                if (held != null && (held.transform.IsChildOf(body) || held.transform.IsChildOf(hull)))
-                                {
-                                    held.OnDrop();
-                                    pointers[pi].DropItem();
-                                }
-                            }
-                        }
-                        catch { }
+                        DynamicBoatCloneManager.DropHeldItemsForVessel(body, hull);
 
                         Mooring?.UnmoorAll(msg.BoatIndex, hull);
                         BoatMooringRopes ropes = body.GetComponent<BoatMooringRopes>() ?? hull.GetComponentInChildren<BoatMooringRopes>(true);

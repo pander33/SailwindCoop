@@ -327,6 +327,10 @@ namespace SailwindCoop.WorldServer
         public VesselRecord AddStarterVessel(int prefabIndex, Vector3 pos)
         {
             ushort idx = AllocateBoatIndex();
+            if (idx == 0)
+                idx = AllocateClonedBoatIndex();
+            if (idx == 0)
+                throw new InvalidOperationException("No free BoatIndex available for starter vessel.");
             var vessel = new VesselRecord
             {
                 VesselId = Guid.NewGuid(),

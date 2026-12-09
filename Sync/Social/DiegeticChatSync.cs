@@ -381,7 +381,7 @@ namespace SailwindCoop.Sync
                 CoopBehaviour coop = CoopBehaviour.Instance;
                 bool allowDeskInput = coop != null && !coop.ModalOverlayOpen && !coop.MenuTypingText && !coop.WorldGameplayPaused &&
                                       (coop.GameMenu == null || !coop.GameMenu.WorldMenuOpen) && !coop.IsMoneyHandOffering;
-                if (allowDeskInput && _deskClosedAtFrame != Time.frameCount && Input.GetMouseButtonDown(1))
+                if (allowDeskInput && _deskClosedAtFrame != Time.frameCount && !IsLocalPointerHoldingNonInkItem() && Input.GetMouseButtonDown(1))
                 {
                     CloseDeskScroll();
                     _deskClosedAtFrame = Time.frameCount;
@@ -909,12 +909,49 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        private GoPointer[] _cachedPointers;
+        private float _nextPointerScanAt;
+
         private bool IsLocalPointerHoldingNonInkItem()
         {
+            if (HelmVRCompat.TryGetHands(out GoPointer vrLeft, out GoPointer vrRight))
+            {
+                PickupableItem leftHeld = vrLeft != null ? vrLeft.GetHeldItem() : null;
+                PickupableItem rightHeld = vrRight != null ? vrRight.GetHeldItem() : null;
+                if ((leftHeld != null && !(leftHeld is ShipItemInkSet)) ||
+                    (rightHeld != null && !(rightHeld is ShipItemInkSet)))
+                    return true;
+            }
+
+            float now = Time.unscaledTime;
+            bool needScan = _cachedPointers == null || _cachedPointers.Length == 0;
+            if (!needScan)
+            {
+                for (int i = 0; i < _cachedPointers.Length; i++)
+                {
+                    if (_cachedPointers[i] == null) { needScan = true; break; }
+                }
+            }
+            if (needScan && now >= _nextPointerScanAt)
+            {
+                _nextPointerScanAt = now + 2f;
+                _cachedPointers = UnityEngine.Object.FindObjectsOfType<GoPointer>();
+            }
+            if (_cachedPointers != null)
+            {
+                for (int i = 0; i < _cachedPointers.Length; i++)
+                {
+                    GoPointer ptr = _cachedPointers[i];
+                    if (ptr == null) continue;
+                    PickupableItem held = ptr.GetHeldItem();
+                    if (held != null && !(held is ShipItemInkSet))
+                        return true;
+                }
+            }
             if (_cachedPointer == null)
                 _cachedPointer = UnityEngine.Object.FindObjectOfType<GoPointer>();
-            PickupableItem held = _cachedPointer != null ? _cachedPointer.GetHeldItem() : null;
-            return held != null && !(held is ShipItemInkSet);
+            PickupableItem singleHeld = _cachedPointer != null ? _cachedPointer.GetHeldItem() : null;
+            return singleHeld != null && !(singleHeld is ShipItemInkSet);
         }
 
         private void PruneDeadSurfaces()

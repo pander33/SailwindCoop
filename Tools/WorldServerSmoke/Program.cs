@@ -98,6 +98,8 @@ internal static partial class Program
                 () => TestSleepAfkClockOnsenRecoveryAndFleetManagement(tempRoot));
             Test("Cycle 1 dedicated hardening: refit lease/bounds, CrewMode WAL replay, shared-harbour starter claim, house crew migration, handover recovery cancel, and item persistence",
                 () => TestCycle1DedicatedGameplayHardening(tempRoot));
+            Test("Cycle 2 dedicated hardening: stranded import houses, cluster affinity reset, WaitingCatchUpAck recovery, refit baseline/invalidation, checkpoint scope, IsSleeping, PeekNextBoatIndex",
+                () => TestCycle2DedicatedGameplayHardening(tempRoot));
         }
         finally
         {
@@ -7675,7 +7677,7 @@ internal static partial class Program
                     PumpUntilAll(() => cA.ReceivedLifecycles.Any(m =>
                         m.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport && m.RequestId == 503u && m.Succeeded),
                         5000, host, cA, cB);
-                    Assert(host.Handovers.ActiveCount == 0, "Vessel recovery must cancel active handover");
+                    Assert(!host.Handovers.HasActiveHandover(aliceBoat), "Vessel recovery must cancel active handover");
                     Assert(!bobVr.Moorings.Any(m => m != null && m.IsVesselTarget && m.TargetBoatIndex == aliceBoat),
                         "Vessel recovery must strip incoming IsVesselTarget moorings on other boats");
                     Assert(aliceVr.Generation > genBeforeRecovery && aliceVr.SuppressPoseUpdatesUntilLogicMs > 0L,
@@ -7683,10 +7685,12 @@ internal static partial class Program
 
                     // Verify stale BoatState during SuppressPoseUpdatesUntilLogicMs window cannot overwrite recovered pose.
                     Vector3 recoveredPos = aliceVr.RealPos;
-                    TestUdpClient poseLeader = (cB.AssignedNetId != 0u && cB.LeaderNetId == cB.AssignedNetId) ? cB : cA;
-                    poseLeader.Send(new BoatStateMsg
+                    TestUdpClient aliceLeader = (cA.BubbleId == aliceVr.AssignedBubbleId && cA.LeaderNetId == cA.AssignedNetId)
+                        ? cA
+                        : ((cB.BubbleId == aliceVr.AssignedBubbleId && cB.LeaderNetId == cB.AssignedNetId) ? cB : cA);
+                    aliceLeader.Send(new BoatStateMsg
                     {
-                        NetId = poseLeader.AssignedNetId,
+                        NetId = aliceLeader.AssignedNetId,
                         BoatIndex = aliceBoat,
                         Tick = 999L,
                         RealPos = new Vector3(12345f, 0f, -12345f),
@@ -7697,7 +7701,9 @@ internal static partial class Program
                         "Stale pre-recovery BoatState must not overwrite recovered vessel pose");
 
                     // 5. Bubble-leader live item Spawn/ItemState/Despawn WAL persistence.
-                    TestUdpClient itemLeader = (cB.AssignedNetId != 0u && cB.LeaderNetId == cB.AssignedNetId) ? cB : cA;
+                    TestUdpClient itemLeader = (cA.BubbleId == aliceVr.AssignedBubbleId && cA.LeaderNetId == cA.AssignedNetId)
+                        ? cA
+                        : ((cB.BubbleId == aliceVr.AssignedBubbleId && cB.LeaderNetId == cB.AssignedNetId) ? cB : cA);
                     itemLeader.Send(new SpawnObjectMsg
                     {
                         Kind = (byte)NetObjKind.Item,
@@ -7826,6 +7832,7 @@ internal static partial class Program
 
                 uint cpItemId = 980011u;
                 uint cpDespawnedId = 980012u;
+                Vector3 phaseBShoreBase = replayedHost.Database.Vessels[persistedAliceVesselId].RealPos;
                 cA2.Send(new SpawnObjectMsg
                 {
                     Kind = (byte)NetObjKind.Item,
@@ -7833,7 +7840,7 @@ internal static partial class Program
                     PrefabIndex = 57,
                     Frame = CoordFrame.World,
                     BoatIndex = 0,
-                    Pos = new Vector3(-43632f, 1.5f, -44082f),
+                    Pos = phaseBShoreBase + new Vector3(4f, 1.5f, 4f),
                     Rot = Quaternion.identity,
                     Vel = Vector3.zero,
                 });
@@ -7844,7 +7851,7 @@ internal static partial class Program
                     PrefabIndex = 58,
                     Frame = CoordFrame.World,
                     BoatIndex = 0,
-                    Pos = new Vector3(-43633f, 1.5f, -44083f),
+                    Pos = phaseBShoreBase + new Vector3(5f, 1.5f, 5f),
                     Rot = Quaternion.identity,
                     Vel = Vector3.zero,
                 });
@@ -7892,6 +7899,383 @@ internal static partial class Program
             Assert(cpHost.Database.Items.TryGetValue(980012u, out ItemRecord cpTombstone) &&
                    cpTombstone.Placement == ItemPlacementKind.Tombstone,
                 "Bubble-leader DespawnObject tombstone must survive checkpoint DrainAndSave()");
+        }
+    }
+
+    private static void TestCycle2DedicatedGameplayHardening(string tempRoot)
+    {
+        // 1. Stranded imported vessel/house ownership reclamation under solo_teams, PeekNextBoatIndex scene skip,
+        //    AddStarterVessel fallback, and SellCrewVessel ActiveYardVisitId guard.
+        {
+            WorldDatabase db = WorldDatabase.CreateDefault("c2-import-test");
+            db.IsNewWorld = false;
+            db.DefaultSpawnPos = new Vector3(-43634.7f, 1.5f, -44085.9f);
+            db.NextBoatIndex = 201; // First house index — PeekNextBoatIndex/AllocateBoatIndex must skip 201..206 and ship indices.
+
+            Guid aliceId = Guid.NewGuid();
+            Guid bobId = Guid.NewGuid();
+            Guid deadCrewId = Guid.NewGuid();
+            Guid importedVesselId = Guid.NewGuid();
+            db.Vessels[importedVesselId] = new VesselRecord
+            {
+                VesselId = importedVesselId,
+                BoatIndex = 20,
+                Generation = 1,
+                PrefabIndex = 20,
+                OwnerCrewId = Guid.Empty,
+                RealPos = db.DefaultSpawnPos,
+                Rot = Quaternion.identity,
+            };
+            db.VesselByBoatIndex[20] = importedVesselId;
+            db.OwnedHouses[202] = deadCrewId; // Orphaned crew ID for import reclaim check.
+
+            using (var importWal = new WalJournal(Path.Combine(tempRoot, "c2-import-wal"), 1024 * 1024))
+            {
+                var econ = new EconomyEngine(db, importWal, new ReceiptCache(128, 24), isSingleCrewMode: false);
+                econ.EnsurePlayerCreated(aliceId, "Alice", "", 100L, false, deferStarterGrant: true);
+                econ.EnsurePlayerCreated(bobId, "Bob", "", 101L, false, deferStarterGrant: true);
+
+                // Simulate Alice already owning another boat without clearing orphaned house 202.
+                db.Players[aliceId].HasCompletedInitialSpawn = true;
+                Assert(econ.CompleteInitialPlayerSpawn(bobId, 0, 0, Guid.Empty, 102L, out _, out _, preserveExistingWorldSpawn: true),
+                    "CompleteInitialPlayerSpawn failed for Bob");
+
+                Guid bobCrewId = db.Players[bobId].CrewId;
+                Assert(db.OwnedHouses[202] == bobCrewId, "Expected Bob to reclaim orphaned house 202 when anyOtherSpawned > 0 under solo_teams");
+                Assert(db.Vessels[importedVesselId].OwnerCrewId == bobCrewId, "Expected Bob to reclaim unowned imported vessel");
+
+                db.OwnedHouses[203] = deadCrewId; // Orphaned crew ID after crew deletion -> must remain purchasable.
+                db.Players[aliceId].Currencies[0] = 50000;
+                db.Players[aliceId].Currencies[3] = 50000;
+                Assert(econ.PurchaseExclusiveHouse(aliceId, 203, 1000, 103L, out string houseErr) && db.OwnedHouses[203] == db.Players[aliceId].CrewId,
+                    "Expected PurchaseExclusiveHouse to reclaim orphaned house 203: " + houseErr);
+
+                OperationReceiptMsg buyRes = econ.PurchaseBoat(aliceId, Guid.NewGuid(), 1, 0, 104L, out ushort purchasedIdx, out _);
+                Assert(buyRes.Status == (byte)OperationReceiptStatus.Applied, "PurchaseBoat failed: status=" + buyRes.Status);
+                Assert(!WorldPortCatalog.IsHouseSceneIndex(purchasedIdx) && !WorldPortCatalog.IsPurchasableShipSceneIndex(purchasedIdx),
+                    "PeekNextBoatIndex must skip house and purchasable ship scene indices, got " + purchasedIdx);
+
+                // ActiveYardVisitId blocks SellCrewVessel.
+                VesselRecord aliceExtraVr = db.AddStarterVessel(20, db.DefaultSpawnPos);
+                VesselRecord aliceFirstVr = null;
+                foreach (var v in db.Vessels.Values)
+                {
+                    if (v.VesselId != aliceExtraVr.VesselId && v.BoatIndex == purchasedIdx) { aliceFirstVr = v; break; }
+                }
+                Guid aliceCrewId = db.Players[aliceId].CrewId;
+                aliceExtraVr.OwnerCrewId = aliceCrewId;
+                db.Crews[aliceCrewId].OwnedVesselIds.Add(aliceExtraVr.VesselId);
+                Assert(aliceFirstVr != null && db.Crews[aliceCrewId].OwnedVesselIds.Contains(aliceFirstVr.VesselId), "Expected purchased boat owned by Alice crew");
+                aliceExtraVr.ActiveYardVisitId = Guid.NewGuid();
+                Assert(!econ.SellCrewVessel(aliceId, aliceExtraVr.VesselId, aliceExtraVr.BoatIndex, null, null, 105L, out _, out _, out string yardErr) &&
+                       yardErr.IndexOf("shipyard", StringComparison.OrdinalIgnoreCase) >= 0,
+                    "Expected SellCrewVessel rejection during active shipyard visit, got: " + yardErr);
+            }
+
+            // AddStarterVessel falls back cleanly instead of assigning BoatIndex=0.
+            var fullDb = new WorldDatabase();
+            for (ushort bi = 1; bi < WorldDatabase.FirstClonedBoatIndex; bi++)
+                fullDb.VesselByBoatIndex[bi] = Guid.NewGuid();
+            VesselRecord fallbackStarter = fullDb.AddStarterVessel(10, Vector3.zero);
+            Assert(fallbackStarter.BoatIndex >= WorldDatabase.FirstClonedBoatIndex,
+                "AddStarterVessel must fall back to cloned BoatIndex instead of 0");
+        }
+
+        // 2. BubbleClusterer ResetVesselBubbleAffinity clears 10s split hold immediately.
+        {
+            var clusterer = new BubbleClusterer();
+            var p = new[]
+            {
+                new ClusterPlayerInput { NetId = 2u, RealPos = new Vector3(0f, 0f, 0f), AboardBoatIndex = 10 },
+            };
+            var vMerged = new[]
+            {
+                new ClusterVesselInput { BoatIndex = 10, RealPos = new Vector3(0f, 0f, 0f) },
+                new ClusterVesselInput { BoatIndex = 20, RealPos = new Vector3(500f, 0f, 0f) },
+            };
+            var s0 = clusterer.Step(1000L, p, vMerged);
+            Assert(s0.BoatToBubbleId[10] == s0.BoatToBubbleId[20], "Expected vessels 10 and 20 merged");
+
+            var vFar = new[]
+            {
+                new ClusterVesselInput { BoatIndex = 10, RealPos = new Vector3(0f, 0f, 0f) },
+                new ClusterVesselInput { BoatIndex = 20, RealPos = new Vector3(1600f, 0f, 0f) },
+            };
+            var sHold = clusterer.Step(2000L, p, vFar);
+            Assert(sHold.BoatToBubbleId[10] == sHold.BoatToBubbleId[20], "Expected 10s split hold before affinity reset");
+
+            clusterer.ResetVesselBubbleAffinity(20);
+            var sSplit = clusterer.Step(2100L, p, vFar);
+            Assert(!sSplit.BoatToBubbleId.ContainsKey(20) || sSplit.BoatToBubbleId[10] != sSplit.BoatToBubbleId[20],
+                "ResetVesselBubbleAffinity must split recovered vessel immediately");
+        }
+
+        // 3. Interactive WorldServerHost hardening checks.
+        string dir = Path.Combine(tempRoot, "cycle2-host-hardening");
+        var cfg = new ServerConfig
+        {
+            WorldId = "cycle2-host-world",
+            Port = 0,
+            UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+
+        using (var t = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(t.Start("127.0.0.1", 0, 16), "cycle2 bind failed");
+            int port = t.BoundPort;
+            var host = new WorldServerHost(dir, t, cfg);
+            try
+            {
+                using (var cA = new TestUdpClient())
+                using (var cB = new TestUdpClient())
+                using (var cFar = new TestUdpClient())
+                {
+                    JoinInteractiveClient(host, port, cfg, cA, "LeaderAlice", opts =>
+                    {
+                        SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
+                        return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
+                    });
+                    JoinInteractiveClient(host, port, cfg, cB, "CrewBob", opts =>
+                    {
+                        SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
+                        return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
+                    }, cA);
+                    JoinInteractiveClient(host, port, cfg, cFar, "FarCharlie", opts =>
+                    {
+                        SpawnOptionDto o = opts.Options.First(x => x.Region == 2);
+                        return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 2, VesselId = o.VesselId };
+                    }, cA, cB);
+                    PumpUntilAll(() => host.PlayingCount == 3 && cA.AssignedNetId != 0u && cB.AssignedNetId != 0u && cFar.AssignedNetId != 0u,
+                        5000, host, cA, cB, cFar);
+
+                    Guid aPid = cA.Identity.PlayerId;
+                    Guid bPid = cB.Identity.PlayerId;
+                    VesselRecord aVr = host.Database.Vessels[host.Database.Crews[host.Database.Players[aPid].CrewId].OwnedVesselIds[0]];
+                    VesselRecord bVr = host.Database.Vessels[host.Database.Crews[host.Database.Players[bPid].CrewId].OwnedVesselIds[0]];
+
+                    // Ensure cA and cB are in the same bubble and know leader/member roles.
+                    TestUdpClient bubble1Leader = cA.LeaderNetId == cA.AssignedNetId ? cA : cB;
+                    TestUdpClient bubble1Member = bubble1Leader == cA ? cB : cA;
+                    VesselRecord memberVr = bubble1Member == cB ? bVr : aVr;
+
+                    // 3a. RefitRequest(Baseline=true) must NOT grant a refit lease; assign-boat must invalidate active lease.
+                    uint memberGenBefore = memberVr.Generation;
+                    bubble1Member.Send(new RefitRequestMsg
+                    {
+                        BoatIndex = memberVr.BoatIndex,
+                        Requester = bubble1Member.AssignedNetId,
+                        RequestId = 9001u,
+                        Baseline = true,
+                        Parts = new[] { 1, 2 },
+                    });
+                    PumpAllClients(host, new[] { cA, cB, cFar }, 8);
+
+                    bubble1Leader.Send(new RefitStateMsg
+                    {
+                        BoatIndex = memberVr.BoatIndex,
+                        Generation = memberGenBefore,
+                        Requester = bubble1Member.AssignedNetId,
+                        RequestId = 9001u,
+                        Baseline = false,
+                        Outcome = RefitOutcome.Applied,
+                        Parts = new[] { 1, 2 },
+                    });
+                    PumpAllClients(host, new[] { cA, cB, cFar }, 8);
+                    Assert(memberVr.Generation == memberGenBefore, "RefitRequest(Baseline=true) must not authorize RefitState");
+
+                    // Now acquire a real non-baseline lease, then change boat crew via admin assign-boat before RefitState.
+                    bubble1Member.Send(new RefitRequestMsg
+                    {
+                        BoatIndex = memberVr.BoatIndex,
+                        Requester = bubble1Member.AssignedNetId,
+                        RequestId = 9002u,
+                        Baseline = false,
+                        Parts = new[] { 3, 4 },
+                    });
+                    PumpAllClients(host, new[] { cA, cB, cFar }, 8);
+
+                    Guid cPid = cFar.Identity.PlayerId;
+                    Guid cCrewId = host.Database.Players[cPid].CrewId;
+                    string assignOut = host.ExecuteAdminCommand("crew assign-boat " + memberVr.BoatIndex + " " + cCrewId.ToString("N"));
+                    Assert(assignOut.IndexOf("Assigned vessel", StringComparison.OrdinalIgnoreCase) >= 0, "assign-boat failed: " + assignOut);
+
+                    bubble1Leader.Send(new RefitStateMsg
+                    {
+                        BoatIndex = memberVr.BoatIndex,
+                        Generation = memberGenBefore,
+                        Requester = bubble1Member.AssignedNetId,
+                        RequestId = 9002u,
+                        Baseline = false,
+                        Outcome = RefitOutcome.Applied,
+                        Parts = new[] { 3, 4 },
+                    });
+                    PumpAllClients(host, new[] { cA, cB, cFar }, 8);
+                    Assert(memberVr.Generation == memberGenBefore, "crew assign-boat must invalidate outstanding refit lease");
+
+                    // Restore ownership for remaining checks.
+                    Guid origMemberCrewId = host.Database.Players[bubble1Member.Identity.PlayerId].CrewId;
+                    host.ExecuteAdminCommand("crew assign-boat " + memberVr.BoatIndex + " " + origMemberCrewId.ToString("N"));
+
+                    // 3b. BubbleCheckpoint & FarBoatState hardening.
+                    uint farLeaderBoat = cFar.LeaderNetId == cFar.AssignedNetId ? host.Database.Vessels[host.Database.Crews[cCrewId].OwnedVesselIds[0]].BoatIndex : (ushort)0;
+                    VesselRecord farVr = host.Database.Vessels[host.Database.Crews[cCrewId].OwnedVesselIds[0]];
+                    Assert(cFar.LeaderNetId == cFar.AssignedNetId && farLeaderBoat == farVr.BoatIndex, "Expected Charlie to lead Region 2 bubble");
+
+                    uint aContainerId = host.Database.AllocateItemId();
+                    host.Database.Items[aContainerId] = new ItemRecord
+                    {
+                        ItemId = aContainerId,
+                        PrefabIndex = 57,
+                        Placement = ItemPlacementKind.Container,
+                        VesselId = aVr.VesselId,
+                        LocalPos = new Vector3(1f, 1f, 1f),
+                        ItemRevision = 1u,
+                        Health = 100f,
+                        Amount = 1f,
+                    };
+                    uint farShoreId = host.Database.AllocateItemId();
+                    Vector3 farShoreOrig = new Vector3(-43634f, 1.5f, -44085f); // Near Al'Ankh (~50km from Aestrin bubble).
+                    host.Database.Items[farShoreId] = new ItemRecord
+                    {
+                        ItemId = farShoreId,
+                        PrefabIndex = 58,
+                        Placement = ItemPlacementKind.WorldShore,
+                        LocalPos = farShoreOrig,
+                        ItemRevision = 1u,
+                        Health = 100f,
+                        Amount = 1f,
+                    };
+
+                    Vector3 oldFarPos = farVr.RealPos;
+                    uint aGenBefore = aVr.Generation;
+                    // Far Charlie sends BubbleCheckpoint targeting own vessel with WRONG generation + Container item in Alice's bubble + far Al'Ankh shore item.
+                    cFar.Send(new BubbleCheckpointMsg
+                    {
+                        BubbleId = cFar.BubbleId,
+                        BubbleEpoch = cFar.BubbleEpoch,
+                        Tick = host.Database.ServerTick + 50,
+                        Vessels = new[]
+                        {
+                            new VesselCheckpointDto
+                            {
+                                VesselId = farVr.VesselId,
+                                BoatIndex = farVr.BoatIndex,
+                                Generation = farVr.Generation + 77u,
+                                RealPos = farVr.RealPos + new Vector3(250f, 0f, 0f),
+                                Rot = Quaternion.identity,
+                            },
+                        },
+                        SettledItems = new[]
+                        {
+                            new SettledItemPoseDto
+                            {
+                                ItemId = aContainerId,
+                                VesselId = Guid.Empty,
+                                LocalPos = new Vector3(99f, 99f, 99f),
+                                LocalRot = Quaternion.identity,
+                                ItemRevision = 10u,
+                                Health = 1f,
+                                Amount = 0f,
+                            },
+                            new SettledItemPoseDto
+                            {
+                                ItemId = farShoreId,
+                                VesselId = Guid.Empty,
+                                LocalPos = new Vector3(88f, 88f, 88f),
+                                LocalRot = Quaternion.identity,
+                                ItemRevision = 10u,
+                                Health = 1f,
+                                Amount = 0f,
+                            },
+                        },
+                    });
+                    PumpAllClients(host, new[] { cA, cB, cFar }, 8);
+
+                    Assert((farVr.RealPos - oldFarPos).sqrMagnitude < 0.01f, "Mismatched Generation VesselCheckpointDto must be rejected");
+                    Assert(Math.Abs(host.Database.Items[aContainerId].LocalPos.x - 1f) < 0.01f,
+                        "Cross-bubble Container item in BubbleCheckpoint must be rejected");
+                    Assert(Math.Abs(host.Database.Items[farShoreId].LocalPos.x - farShoreOrig.x) < 0.01f,
+                        "Out-of-range WorldShore item in BubbleCheckpoint must be rejected");
+
+                    // Same-bubble FarBoatState stale generation/tick guard.
+                    cFar.Send(new FarBoatStateMsg
+                    {
+                        BoatIndex = farVr.BoatIndex,
+                        Generation = farVr.Generation,
+                        Tick = 200L,
+                        RealPos = oldFarPos + new Vector3(5f, 0f, 0f),
+                        Rot = Quaternion.identity,
+                    });
+                    PumpAllClients(host, new[] { cA, cB, cFar }, 5);
+                    Vector3 afterValidFar = farVr.RealPos;
+                    cFar.Send(new FarBoatStateMsg
+                    {
+                        BoatIndex = farVr.BoatIndex,
+                        Generation = farVr.Generation + 5u,
+                        Tick = 250L,
+                        RealPos = oldFarPos + new Vector3(500f, 0f, 0f),
+                        Rot = Quaternion.identity,
+                    });
+                    cFar.Send(new FarBoatStateMsg
+                    {
+                        BoatIndex = farVr.BoatIndex,
+                        Generation = farVr.Generation,
+                        Tick = 100L,
+                        RealPos = oldFarPos + new Vector3(600f, 0f, 0f),
+                        Rot = Quaternion.identity,
+                    });
+                    PumpAllClients(host, new[] { cA, cB, cFar }, 5);
+                    Assert((farVr.RealPos - afterValidFar).sqrMagnitude < 0.01f,
+                        "Stale Generation / backwards Tick FarBoatStateMsg must be ignored");
+
+                    // 3c. PlayerRecord.IsSleeping projection & WaitingCatchUpAck aboard check.
+                    cA.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed });
+                    PumpUntilAll(() => host.Database.Players[aPid].IsSleeping, 5000, host, cA, cB, cFar);
+                    cA.Send(new SleepPresenceMsg { Flags = 0 });
+                    PumpUntilAll(() => !host.Database.Players[aPid].IsSleeping, 5000, host, cA, cB, cFar);
+
+                    // Mark Charlie in WaitingCatchUpAck anchored to Alice's vessel, then have Alice request vessel recovery.
+                    PlayerRecord charliePr = host.Database.Players[cPid];
+                    charliePr.SupportKind = SupportAnchorKind.Vessel;
+                    charliePr.SupportVesselId = aVr.VesselId;
+                    charliePr.SupportBoatIndex = aVr.BoatIndex;
+                    // Verify WaitingCatchUpAck blocks RecoverVesselRequest via _sessionsById session stage.
+                    var sessionsField = typeof(WorldServerHost).GetField("_sessionsById", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    var sessionsDict = (System.Collections.IDictionary)sessionsField.GetValue(host);
+                    foreach (object sessObj in sessionsDict.Values)
+                    {
+                        var sess = (WorldClientSession)sessObj;
+                        if (sess.PlayerId == cPid)
+                        {
+                            sess.Stage = PeerJoinStage.WaitingCatchUpAck;
+                            sess.AboardBoatIndex = aVr.BoatIndex;
+                            break;
+                        }
+                    }
+
+                    Vector3 aVrPosBeforeBlockedRec = aVr.RealPos;
+                    cA.Send(new RecoverVesselRequestMsg
+                    {
+                        Mode = RecoverVesselRequestMsg.ModePlayerAndVessel,
+                        BoatIndex = aVr.BoatIndex,
+                        DestinationPortIndex = 9,
+                        ClientRequestId = 9010u,
+                    });
+                    PumpUntilAll(() => cA.ReceivedLifecycles.Any(m =>
+                        m.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport && m.RequestId == 9010u && !m.Succeeded),
+                        5000, host, cA, cB);
+                    Assert(aVr.Generation == aGenBefore && (aVr.RealPos - aVrPosBeforeBlockedRec).sqrMagnitude < 0.01f,
+                        "RecoverVesselRequest must leave boat behind when another peer in WaitingCatchUpAck is aboard");
+                    Assert(host.Database.Players[aPid].SupportKind == SupportAnchorKind.Shore,
+                        "Requester must still be recovered to shore when WaitingCatchUpAck peer blocks vessel teleport");
+                }
+            }
+            finally
+            {
+                host.Dispose();
+            }
         }
     }
 }

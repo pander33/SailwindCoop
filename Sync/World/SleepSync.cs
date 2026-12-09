@@ -1127,7 +1127,15 @@ namespace SailwindCoop.Sync
 		private bool HasActivePointerControl()
 		{
 			float now = Time.unscaledTime;
-			if ((_cachedPointers == null || _cachedPointers.Length == 0) && now >= _nextPointerScanAt)
+			bool needScan = _cachedPointers == null || _cachedPointers.Length == 0;
+			if (!needScan)
+			{
+				for (int i = 0; i < _cachedPointers.Length; i++)
+				{
+					if (_cachedPointers[i] == null) { needScan = true; break; }
+				}
+			}
+			if (needScan && now >= _nextPointerScanAt)
 			{
 				_nextPointerScanAt = now + 2f;
 				_cachedPointers = UnityEngine.Object.FindObjectsOfType<GoPointer>();

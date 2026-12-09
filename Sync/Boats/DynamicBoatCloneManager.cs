@@ -110,111 +110,168 @@ namespace SailwindCoop.Sync
 
             if (!existed || entry == null || entry.AppliedGeneration != manifest.Generation)
             {
-                clonedSaveable.extraSetting = true;
-                clonedSaveable.extraValue = manifest.Damage != null ? manifest.Damage.WaterLevel : 0f;
-                clonedSaveable.extraValue1 = manifest.Damage != null ? manifest.Damage.HullDamage : 0f;
-                clonedSaveable.extraValue2 = manifest.Damage != null ? manifest.Damage.Oakum : 0f;
-
-                BoatDamage damage = clonedSaveable.GetComponent<BoatDamage>();
-                if (damage != null)
-                {
-                    if (manifest.Damage != null)
-                    {
-                        damage.waterLevel = manifest.Damage.WaterLevel;
-                        damage.hullDamage = manifest.Damage.HullDamage;
-                        damage.oakum = manifest.Damage.Oakum;
-                        if (manifest.Damage.WaterLevel < 0.99f)
-                            damage.sunk = false;
-                    }
-                    else if (!existed)
-                    {
-                        damage.waterLevel = 0f;
-                        damage.hullDamage = 0f;
-                        damage.oakum = 1f;
-                        damage.sunk = false;
-                    }
-                }
-
-                BoatCustomParts parts = clonedSaveable.GetComponent<BoatCustomParts>();
-                if (parts != null && parts.availableParts != null)
-                {
-                    if (manifest.PartLayout != null && manifest.PartLayout.Length > 0)
-                    {
-                        int count = Math.Min(manifest.PartLayout.Length, parts.availableParts.Count);
-                        for (int i = 0; i < count; i++)
-                        {
-                            if (parts.availableParts[i] != null)
-                                parts.availableParts[i].activeOption = manifest.PartLayout[i];
-                        }
-                        if (!existed)
-                        {
-                            for (int i = count; i < parts.availableParts.Count; i++)
-                            {
-                                if (parts.availableParts[i] != null)
-                                    parts.availableParts[i].activeOption = 0;
-                            }
-                        }
-                        parts.RefreshParts();
-                    }
-                    else if (!existed)
-                    {
-                        for (int i = 0; i < parts.availableParts.Count; i++)
-                        {
-                            if (parts.availableParts[i] != null)
-                                parts.availableParts[i].activeOption = 0;
-                        }
-                        parts.RefreshParts();
-                    }
-                }
-                BoatCustomColors colors = clonedSaveable.GetComponent<BoatCustomColors>();
-                if (colors != null && manifest.HullColors != null && manifest.HullColors.Length > 0)
-                {
-                    colors.LoadColors((int[])manifest.HullColors.Clone());
-                }
-                if (manifest.HasCustomRig && (!existed || (entry != null && entry.AppliedGeneration != manifest.Generation)))
-                {
-                    ApplyManifestSailsAndModRig(clonedSaveable, manifest);
-                    BoatGenerationBook.Session.Set(manifest.BoatIndex, manifest.Generation);
-                    if (existed)
-                        Runtime.CoopBehaviour.Instance?.Shipyard?.RebuildHull?.Invoke(manifest.BoatIndex);
-                }
-                else
-                {
-                    BoatGenerationBook.Session.Set(manifest.BoatIndex, manifest.Generation);
-                }
+                bool rebuildExisting = existed && (entry == null || entry.AppliedGeneration != manifest.Generation);
+                ApplyVesselAppearanceAndDamage(
+                    clonedSaveable,
+                    manifest.BoatIndex,
+                    manifest.Generation,
+                    manifest.PartLayout,
+                    manifest.HullColors,
+                    manifest.HasCustomRig,
+                    manifest.Sails,
+                    manifest.ModRig,
+                    manifest.Damage != null ? manifest.Damage.WaterLevel : 0f,
+                    manifest.Damage != null ? manifest.Damage.HullDamage : 0f,
+                    manifest.Damage != null ? manifest.Damage.Oakum : 1f,
+                    hasDamage: manifest.Damage != null,
+                    resetUnspecifiedToDefault: !existed,
+                    hidePurchaseUi: false,
+                    purchasable: null,
+                    forceRebuild: rebuildExisting);
                 if (entry != null)
                     entry.AppliedGeneration = manifest.Generation;
             }
 
             if ((!existed || forcePoseUpdate) && CoordSpace.Ready)
-            {
-                Vector3 localPos = CoordSpace.RealToLocal(manifest.RealPos);
-                Rigidbody rb = clonedSaveable.GetComponent<Rigidbody>();
-                if (rb != null)
-                {
-                    rb.position = localPos;
-                    rb.rotation = manifest.Rot;
-                    if (!rb.isKinematic)
-                    {
-                        rb.velocity = Vector3.zero;
-                        rb.angularVelocity = Vector3.zero;
-                    }
-                }
-                clonedSaveable.transform.SetPositionAndRotation(localPos, manifest.Rot);
-
-                if (clonedSaveable.anchor != null)
-                {
-                    ConfigurableJoint anchorJoint = clonedSaveable.anchor.GetComponent<ConfigurableJoint>();
-                    Vector3 anchorOffset = anchorJoint != null ? anchorJoint.connectedAnchor : new Vector3(0f, 0.5f, 1.5f);
-                    clonedSaveable.anchor.transform.SetPositionAndRotation(
-                        clonedSaveable.transform.TransformPoint(anchorOffset),
-                        manifest.Rot);
-                }
-            }
+                ApplyVesselPoseAndAnchor(clonedSaveable, manifest.RealPos, manifest.Rot, resetAnchorTransform: true);
 
             if (!existed)
                 BoatLocator.ForceRescan();
             return true;
+        }
+
+        private static void ApplyVesselAppearanceAndDamage(
+            SaveableObject saveable,
+            ushort boatIndex,
+            uint generation,
+            int[] partLayout,
+            int[] hullColors,
+            bool hasCustomRig,
+            NetSailConfiguration[] sails,
+            string modRig,
+            float waterLevel,
+            float hullDamage,
+            float oakum,
+            bool hasDamage,
+            bool resetUnspecifiedToDefault,
+            bool hidePurchaseUi,
+            PurchasableBoat purchasable,
+            bool forceRebuild)
+        {
+            if (saveable == null) return;
+            saveable.extraSetting = true;
+            if (hidePurchaseUi && purchasable != null)
+            {
+                try
+                {
+                    GameObject ui = _purchaseBoatUi?.GetValue(purchasable) as GameObject;
+                    if (ui != null) ui.SetActive(false);
+                }
+                catch { }
+            }
+
+            if (hasDamage)
+            {
+                saveable.extraValue = waterLevel;
+                saveable.extraValue1 = hullDamage;
+                saveable.extraValue2 = oakum;
+            }
+            else if (resetUnspecifiedToDefault)
+            {
+                saveable.extraValue = 0f;
+                saveable.extraValue1 = 0f;
+                saveable.extraValue2 = 1f;
+            }
+
+            BoatDamage damage = saveable.GetComponent<BoatDamage>();
+            if (damage != null)
+            {
+                if (hasDamage)
+                {
+                    damage.waterLevel = waterLevel;
+                    damage.hullDamage = hullDamage;
+                    damage.oakum = oakum;
+                    if (waterLevel < 0.99f)
+                        damage.sunk = false;
+                }
+                else if (resetUnspecifiedToDefault)
+                {
+                    damage.waterLevel = 0f;
+                    damage.hullDamage = 0f;
+                    damage.oakum = 1f;
+                    damage.sunk = false;
+                }
+            }
+
+            BoatCustomParts parts = saveable.GetComponent<BoatCustomParts>();
+            if (parts != null && parts.availableParts != null)
+            {
+                if (partLayout != null && partLayout.Length > 0)
+                {
+                    int count = Math.Min(partLayout.Length, parts.availableParts.Count);
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (parts.availableParts[i] != null)
+                            parts.availableParts[i].activeOption = partLayout[i];
+                    }
+                    if (resetUnspecifiedToDefault)
+                    {
+                        for (int i = count; i < parts.availableParts.Count; i++)
+                        {
+                            if (parts.availableParts[i] != null)
+                                parts.availableParts[i].activeOption = 0;
+                        }
+                    }
+                    parts.RefreshParts();
+                }
+                else if (resetUnspecifiedToDefault)
+                {
+                    for (int i = 0; i < parts.availableParts.Count; i++)
+                    {
+                        if (parts.availableParts[i] != null)
+                            parts.availableParts[i].activeOption = 0;
+                    }
+                    parts.RefreshParts();
+                }
+            }
+
+            BoatCustomColors colors = saveable.GetComponent<BoatCustomColors>();
+            if (colors != null && hullColors != null && hullColors.Length > 0)
+                colors.LoadColors((int[])hullColors.Clone());
+
+            if (hasCustomRig)
+                ApplyRigFromConfig(saveable, sails, modRig);
+
+            BoatGenerationBook.Session.Set(boatIndex, generation);
+            if (forceRebuild)
+                Runtime.CoopBehaviour.Instance?.Shipyard?.RebuildHull?.Invoke(boatIndex);
+        }
+
+        private static void ApplyVesselPoseAndAnchor(SaveableObject saveable, Vector3 realPos, Quaternion rot, bool resetAnchorTransform)
+        {
+            if (saveable == null || !CoordSpace.Ready) return;
+            Vector3 localPos = CoordSpace.RealToLocal(realPos);
+            Rigidbody rb = saveable.GetComponent<Rigidbody>();
+            if (rb != null)
+            {
+                rb.position = localPos;
+                rb.rotation = rot;
+                if (!rb.isKinematic)
+                {
+                    rb.velocity = Vector3.zero;
+                    rb.angularVelocity = Vector3.zero;
+                }
+            }
+            saveable.transform.SetPositionAndRotation(localPos, rot);
+
+            if (resetAnchorTransform && saveable.anchor != null)
+            {
+                ConfigurableJoint anchorJoint = saveable.anchor.GetComponent<ConfigurableJoint>();
+                Vector3 anchorOffset = anchorJoint != null ? anchorJoint.connectedAnchor : new Vector3(0f, 0.5f, 1.5f);
+                saveable.anchor.transform.SetPositionAndRotation(
+                    saveable.transform.TransformPoint(anchorOffset),
+                    rot);
+            }
         }
 
         public static void MarkBootstrapApplied(int cloneSceneIndex, uint generation)
@@ -223,9 +280,9 @@ namespace SailwindCoop.Sync
                 entry.AppliedGeneration = generation;
         }
 
-        private static void ApplyManifestSailsAndModRig(SaveableObject clonedSaveable, VesselManifestDto manifest)
+        private static void ApplyRigFromConfig(SaveableObject clonedSaveable, NetSailConfiguration[] sails, string modRig)
         {
-            if (clonedSaveable == null || manifest == null) return;
+            if (clonedSaveable == null) return;
             BoatRefs refs = clonedSaveable.GetComponent<BoatRefs>();
             if (refs != null && refs.masts != null)
             {
@@ -252,11 +309,11 @@ namespace SailwindCoop.Sync
                         }
                     }
                 }
-                if (manifest.Sails != null && PrefabsDirectory.instance != null && PrefabsDirectory.instance.sails != null)
+                if (sails != null && PrefabsDirectory.instance != null && PrefabsDirectory.instance.sails != null)
                 {
-                    for (int s = 0; s < manifest.Sails.Length; s++)
+                    for (int s = 0; s < sails.Length; s++)
                     {
-                        NetSailConfiguration sc = manifest.Sails[s];
+                        NetSailConfiguration sc = sails[s];
                         if (sc == null || sc.Mast < 0 || sc.Mast >= refs.masts.Length || refs.masts[sc.Mast] == null)
                             continue;
                         if (sc.Prefab < 0 || sc.Prefab >= PrefabsDirectory.instance.sails.Length ||
@@ -278,8 +335,8 @@ namespace SailwindCoop.Sync
                 }
             }
             SaveableBoatCustomization custom = clonedSaveable.GetComponent<SaveableBoatCustomization>();
-            if (custom != null && !string.IsNullOrEmpty(manifest.ModRig))
-                ShipyardExpansionRig.Apply(custom, manifest.ModRig);
+            if (custom != null && !string.IsNullOrEmpty(modRig))
+                ShipyardExpansionRig.Apply(custom, modRig);
         }
 
         public static bool RemoveClone(int cloneSceneIndex)
@@ -429,52 +486,112 @@ namespace SailwindCoop.Sync
 
                 if (vanillaMap.TryGetValue(sceneIdx, out VesselRecord vr) && vr != null)
                 {
-                    so.extraSetting = true;
-                    try
-                    {
-                        GameObject ui = _purchaseBoatUi?.GetValue(pb) as GameObject;
-                        if (ui != null) ui.SetActive(false);
-                    }
-                    catch { }
-
-                    so.extraValue = vr.WaterLevel;
-                    so.extraValue1 = vr.HullDamage;
-                    so.extraValue2 = vr.Oakum;
-                    BoatDamage dmg = so.GetComponent<BoatDamage>();
-                    if (dmg != null)
-                    {
-                        dmg.waterLevel = vr.WaterLevel;
-                        dmg.hullDamage = vr.HullDamage;
-                        dmg.oakum = vr.Oakum;
-                        if (vr.WaterLevel < 0.99f) dmg.sunk = false;
-                    }
-                    BoatGenerationBook.Session.Set(vr.BoatIndex, vr.Generation);
-                    if (CoordSpace.Ready)
-                    {
-                        Vector3 localPos = CoordSpace.RealToLocal(vr.RealPos);
-                        Rigidbody rb = so.GetComponent<Rigidbody>();
-                        if (rb != null)
-                        {
-                            rb.position = localPos;
-                            rb.rotation = vr.Rot;
-                            if (!rb.isKinematic)
-                            {
-                                rb.velocity = Vector3.zero;
-                                rb.angularVelocity = Vector3.zero;
-                            }
-                        }
-                        so.transform.SetPositionAndRotation(localPos, vr.Rot);
-                    }
+                    bool genChanged = BoatGenerationBook.Session.Get(vr.BoatIndex) != vr.Generation;
+                    ApplyVesselAppearanceAndDamage(
+                        so,
+                        vr.BoatIndex,
+                        vr.Generation,
+                        vr.PartLayout,
+                        vr.HullColors,
+                        vr.HasCustomRig,
+                        vr.Sails,
+                        vr.ModRig,
+                        vr.WaterLevel,
+                        vr.HullDamage,
+                        vr.Oakum,
+                        hasDamage: true,
+                        resetUnspecifiedToDefault: false,
+                        hidePurchaseUi: true,
+                        purchasable: pb,
+                        forceRebuild: genChanged);
+                    ApplyVesselPoseAndAnchor(so, vr.RealPos, vr.Rot, resetAnchorTransform: false);
                 }
                 else if (so.extraSetting)
                 {
-                    EvacuateAndDisembarkVessel((ushort)sceneIdx, so.transform, null);
-                    if (shipyard != null)
-                        shipyard.UnownSceneVessel(so, pb);
-                    else
-                        so.extraSetting = false;
+                    UnownAndResetVanillaVessel((ushort)sceneIdx, so, pb, shipyard);
                 }
             }
+        }
+
+        internal static void UnownAndResetVanillaVessel(ushort boatIndex, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard)
+        {
+            if (so == null) return;
+            EnsureReflection();
+            EvacuateAndDisembarkVessel(boatIndex, so.transform, null);
+            MooringSync.Instance?.UnmoorAll(boatIndex, so.transform);
+            BoatMooringRopes ropes = so.GetComponent<BoatMooringRopes>() ?? so.GetComponentInChildren<BoatMooringRopes>(true);
+            if (ropes != null)
+            {
+                using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                {
+                    try { ropes.UnmoorAllRopes(); } catch { }
+                }
+            }
+            RopeControllerAnchor anchorCtrl = (ropes != null ? ropes.GetAnchorController() : null) ??
+                so.GetComponentInChildren<RopeControllerAnchor>(true);
+            Anchor anc = (anchorCtrl != null && anchorCtrl.joint != null ? anchorCtrl.joint.GetComponent<Anchor>() : null) ??
+                (so.anchor != null ? so.anchor.GetComponent<Anchor>() : null) ??
+                so.GetComponentInChildren<Anchor>(true);
+            if (anchorCtrl != null)
+            {
+                try { anchorCtrl.ResetAnchor(); } catch { }
+            }
+            if (anc != null)
+                AnchorSync.ApplyHandoverAnchorState(anc, false);
+            if (shipyard != null)
+                shipyard.UnownSceneVessel(so, pb);
+            else
+                so.extraSetting = false;
+        }
+
+        internal static void DropHeldItemsForVessel(Transform body, Transform walkCol = null, bool forceAll = false)
+        {
+            Transform anchorObjTr = null;
+            if (body != null)
+            {
+                var so = body.GetComponent<SaveableObject>() ?? body.GetComponentInParent<SaveableObject>();
+                if (so != null && so.anchor != null) anchorObjTr = so.anchor.transform;
+                else
+                {
+                    var ancCtrl = body.GetComponentInChildren<RopeControllerAnchor>(true);
+                    if (ancCtrl != null && ancCtrl.joint != null) anchorObjTr = ancCtrl.joint.transform;
+                }
+            }
+
+            try
+            {
+                using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                {
+                    GoPointer[] pointers = UnityEngine.Object.FindObjectsOfType<GoPointer>();
+                    for (int i = 0; i < pointers.Length; i++)
+                    {
+                        GoPointer pointer = pointers[i];
+                        if (pointer == null) continue;
+                        PickupableItem held = pointer.GetHeldItem();
+                        if (held == null) continue;
+                        bool dropHeld = forceAll ||
+                                        IsUnderTransform(held.transform, body) ||
+                                        IsUnderTransform(held.transform, walkCol) ||
+                                        (anchorObjTr != null && IsUnderTransform(held.transform, anchorObjTr));
+                        if (!dropHeld && body != null && held is PickupableBoatMooringRope heldRope)
+                        {
+                            BoatMooringRopes bm = body.GetComponent<BoatMooringRopes>() ?? body.GetComponentInChildren<BoatMooringRopes>(true);
+                            if (bm != null && bm.ropes != null)
+                            {
+                                for (int r = 0; r < bm.ropes.Length; r++)
+                                {
+                                    if (bm.ropes[r] == heldRope) { dropHeld = true; break; }
+                                }
+                            }
+                        }
+                        if (dropHeld)
+                        {
+                            try { held.OnDrop(); pointer.DropItem(); } catch { }
+                        }
+                    }
+                }
+            }
+            catch { }
         }
 
         public static void EvacuateAndDisembarkVessel(
@@ -494,49 +611,7 @@ namespace SailwindCoop.Sync
             if (boatIndex != 0)
                 ShipyardSync.ReleaseControls(boatIndex);
 
-            Transform anchorObjTr = null;
-            if (body != null)
-            {
-                var so = body.GetComponent<SaveableObject>() ?? body.GetComponentInParent<SaveableObject>();
-                if (so != null && so.anchor != null) anchorObjTr = so.anchor.transform;
-                else
-                {
-                    var ancCtrl = body.GetComponentInChildren<RopeControllerAnchor>(true);
-                    if (ancCtrl != null && ancCtrl.joint != null) anchorObjTr = ancCtrl.joint.transform;
-                }
-            }
-
-            try
-            {
-                GoPointer[] pointers = UnityEngine.Object.FindObjectsOfType<GoPointer>();
-                for (int i = 0; i < pointers.Length; i++)
-                {
-                    GoPointer pointer = pointers[i];
-                    if (pointer == null) continue;
-                    PickupableItem held = pointer.GetHeldItem();
-                    if (held == null) continue;
-                    bool dropHeld = forceDisembarkAll ||
-                                    IsUnderTransform(held.transform, body) ||
-                                    IsUnderTransform(held.transform, walkCol) ||
-                                    (anchorObjTr != null && IsUnderTransform(held.transform, anchorObjTr));
-                    if (!dropHeld && body != null && held is PickupableBoatMooringRope heldRope)
-                    {
-                        BoatMooringRopes bm = body.GetComponent<BoatMooringRopes>() ?? body.GetComponentInChildren<BoatMooringRopes>(true);
-                        if (bm != null && bm.ropes != null)
-                        {
-                            for (int r = 0; r < bm.ropes.Length; r++)
-                            {
-                                if (bm.ropes[r] == heldRope) { dropHeld = true; break; }
-                            }
-                        }
-                    }
-                    if (dropHeld)
-                    {
-                        try { held.OnDrop(); pointer.DropItem(); } catch { }
-                    }
-                }
-            }
-            catch { }
+            DropHeldItemsForVessel(body, walkCol, forceDisembarkAll);
 
             Transform worldParent = Refs.shiftingWorld;
             if (body != null || walkCol != null)
@@ -576,6 +651,10 @@ namespace SailwindCoop.Sync
 
             if (localOnVessel)
             {
+                if (Runtime.CoopBehaviour.Instance?.Sit?.Sitting == true)
+                {
+                    try { Runtime.CoopBehaviour.Instance.Sit.StandUp(restorePosition: false); } catch { }
+                }
                 bool wasEnabled = cc != null && cc.enabled;
                 if (cc != null) cc.enabled = false;
                 try
