@@ -1,0 +1,115 @@
+name: Build and Release Dedicated Server
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release version or tag (e.g. v0.13.0). Defaults to Plugin.cs Version.'
+        required: false
+        default: ''
+      publish:
+        description: 'Upload release assets to GitHub Releases'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  pack-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Run WorldServerSmoke gate
+        run: dotnet run --project Tools/WorldServerSmoke/WorldServerSmoke.csproj -c Release --nologo
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $raw = "${{ inputs.tag }}"
+          if ([string]::IsNullOrWhiteSpace($raw) -and "${{ github.ref_type }}" -eq "tag") {
+            $raw = "${{ github.ref_name }}"
+          }
+          if (-not [string]::IsNullOrWhiteSpace($raw)) {
+            $clean = $raw.Trim().TrimStart('v', 'V')
+          } else {
+            $pluginText = Get-Content -LiteralPath "Plugin.cs" -Raw
+            if ($pluginText -notmatch 'public const string Version = "(\d+\.\d+\.\d+)"') {
+              throw "Could not resolve version from Plugin.cs"
+            }
+            $clean = $Matches[1]
+          }
+          "version=$clean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=v$clean" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Package self-contained dedicated server bundles
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $out = "dist/server"
+          pwsh Tools/pack-server.ps1 -SelfContained -Runtime win-x64 -Format Zip -Version $v -OutputDirectory $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh Tools/pack-server.ps1 -SelfContained -Runtime linux-x64 -Format TarGz -Version $v -OutputDirectory $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pwsh Tools/pack-server.ps1 -SelfContained -Runtime linux-arm64 -Format TarGz -Version $v -OutputDirectory $out
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify WorldMapServerPlugin and SHA256SUMS across archives
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $v = "${{ steps.ver.outputs.version }}"
+          $out = "dist/server"
+
+          $winZip = Join-Path $out "SailwindCoop-Server-$v-win-x64-selfcontained.zip"
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($winZip)
+          try {
+            $hasWinPlugin = $zip.Entries | Where-Object { $_.FullName -eq 'server_plugins/SailwindWorldMap.ServerPlugin.dll' }
+            if (-not $hasWinPlugin) { throw "Missing server_plugins/SailwindWorldMap.ServerPlugin.dll inside $winZip" }
+          } finally {
+            $zip.Dispose()
+          }
+
+          foreach ($rid in @('linux-x64', 'linux-arm64')) {
+            $tgz = Join-Path $out "SailwindCoop-Server-$v-$rid-selfcontained.tar.gz"
+            $entries = & tar -tzf $tgz
+            if ($LASTEXITCODE -ne 0) { throw "tar -tzf failed on $tgz" }
+            if (-not ($entries | Where-Object { $_ -replace '^\./','' -eq 'server_plugins/SailwindWorldMap.ServerPlugin.dll' })) {
+              throw "Missing server_plugins/SailwindWorldMap.ServerPlugin.dll inside $tgz"
+            }
+          }
+
+          $sumsPath = Join-Path $out "SHA256SUMS"
+          $sums = Get-Content -LiteralPath $sumsPath
+          foreach ($f in @(
+            "SailwindCoop-Server-$v-win-x64-selfcontained.zip",
+            "SailwindCoop-Server-$v-linux-x64-selfcontained.tar.gz",
+            "SailwindCoop-Server-$v-linux-arm64-selfcontained.tar.gz"
+          )) {
+            if (-not ($sums | Where-Object { $_ -match "^[0-9a-f]{64}\s+\*?$([regex]::Escape($f))$" })) {
+              throw "Missing checksum entry for $f in $sumsPath"
+            }
+          }
+          Write-Host "Verified all 3 archives and SHA256SUMS:"
+          $sums | ForEach-Object { Write-Host "  $_" }
+
+      - name: Upload GitHub Release assets
+        if: startsWith(github.ref, 'refs/tags/') || inputs.publish == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          files: |
+            dist/server/SailwindCoop-Server-*
+            dist/server/SHA256SUMS
