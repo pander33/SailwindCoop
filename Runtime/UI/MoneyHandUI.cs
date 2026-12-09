@@ -77,7 +77,7 @@ namespace SailwindCoop.Runtime
                 _currency = StartCurrency();
             }
 
-            if (!held)
+            if (!held || !wallet.CanHandTransferTo(_to))
             {
                 Stop(wallet, players);
                 return;

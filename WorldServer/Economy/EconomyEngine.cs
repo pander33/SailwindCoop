@@ -48,7 +48,7 @@ namespace SailwindCoop.WorldServer
             sharedCrew = null;
             if (player == null) return null;
             if (_db.Crews.TryGetValue(player.CrewId, out CrewRecord crew) && crew != null &&
-                ((!_replayingWal && IsSingleCrewMode) || (crew.UseSharedTreasury &&
+                ((!_replayingWal && IsSingleCrewMode && crew.IsGlobalSingleCrew) || (crew.UseSharedTreasury &&
                  (crew.IsGlobalSingleCrew || crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1))))
             {
                 sharedCrew = crew;
@@ -2690,7 +2690,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void CommitCrewMutation(
+        private ulong CommitCrewMutation(
             Guid playerId,
             CrewMutationSubOp subOp,
             long nowUtcMs,
@@ -2715,6 +2715,7 @@ namespace SailwindCoop.WorldServer
             });
             applyAction();
             AdvanceOp(nextOpId);
+            return nextOpId;
         }
 
         private void ReplayCrewMutation(BinaryReader br, Stream stream, ulong opId)
@@ -3132,6 +3133,7 @@ namespace SailwindCoop.WorldServer
                 error = "Invalid house.";
                 return false;
             }
+            ulong opId;
             lock (_txLock)
             {
                 if (!_db.Players.TryGetValue(playerId, out PlayerRecord buyer) || buyer == null)
@@ -3152,10 +3154,27 @@ namespace SailwindCoop.WorldServer
                     error = "Not enough Gold Lions (" + goldPrice + " required).";
                     return false;
                 }
+                if (PluginHooks != null)
+                {
+                    ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
+                    {
+                        OpKind = WalOpKind.BoatPurchase,
+                        PlayerId = playerId,
+                        ActorNetId = buyer.CurrentNetId,
+                        TotalCostOrDelta = -goldPrice,
+                        CurrencyIndex = 3,
+                        TargetBoatIndex = houseSceneIdx,
+                    });
+                    if (verdict.IsDenied)
+                    {
+                        error = string.IsNullOrWhiteSpace(verdict.Reason) ? "Operation denied by server plugin." : verdict.Reason;
+                        return false;
+                    }
+                }
                 Guid crewId = buyer.CrewId;
                 bool usedSharedTreasury = sharedCrew != null;
                 Guid walletCrewId = sharedCrew != null ? sharedCrew.CrewId : Guid.Empty;
-                CommitCrewMutation(playerId, CrewMutationSubOp.PurchaseHouse, nowUtcMs, bw =>
+                opId = CommitCrewMutation(playerId, CrewMutationSubOp.PurchaseHouse, nowUtcMs, bw =>
                 {
                     bw.Write(playerId.ToByteArray());
                     bw.Write(crewId.ToByteArray());
@@ -3164,8 +3183,9 @@ namespace SailwindCoop.WorldServer
                     bw.Write(usedSharedTreasury);
                     bw.Write(walletCrewId.ToByteArray());
                 }, () => ApplyPurchaseHouse(playerId, crewId, houseSceneIdx, goldPrice, usedSharedTreasury, walletCrewId));
-                return true;
             }
+            NotifyCommittedCrewEconomyOp(opId, WalOpKind.BoatPurchase, playerId, 0, -goldPrice, 3, houseSceneIdx, nowUtcMs);
+            return true;
         }
 
         public bool PurchaseCloneVessel(
@@ -3186,6 +3206,7 @@ namespace SailwindCoop.WorldServer
                 error = "Invalid vessel purchase request.";
                 return false;
             }
+            ulong opId;
             lock (_txLock)
             {
                 if (!_db.Players.TryGetValue(playerId, out PlayerRecord buyer) || buyer == null)
@@ -3209,11 +3230,28 @@ namespace SailwindCoop.WorldServer
                     error = "Boat index already allocated.";
                     return false;
                 }
+                if (PluginHooks != null)
+                {
+                    ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
+                    {
+                        OpKind = WalOpKind.BoatPurchase,
+                        PlayerId = playerId,
+                        ActorNetId = buyer.CurrentNetId,
+                        TotalCostOrDelta = -goldPrice,
+                        CurrencyIndex = 3,
+                        TargetBoatIndex = cloneBoatIdx,
+                    });
+                    if (verdict.IsDenied)
+                    {
+                        error = string.IsNullOrWhiteSpace(verdict.Reason) ? "Operation denied by server plugin." : verdict.Reason;
+                        return false;
+                    }
+                }
                 Guid vid = Guid.NewGuid();
                 bool usedSharedTreasury = sharedCrew != null;
                 Guid walletCrewId = sharedCrew != null ? sharedCrew.CrewId : Guid.Empty;
                 Guid origOwner = (IsSingleCrewMode || usedSharedTreasury) ? Guid.Empty : playerId;
-                CommitCrewMutation(playerId, CrewMutationSubOp.PurchaseCloneVessel, nowUtcMs, bw =>
+                opId = CommitCrewMutation(playerId, CrewMutationSubOp.PurchaseCloneVessel, nowUtcMs, bw =>
                 {
                     bw.Write(playerId.ToByteArray());
                     bw.Write(crew.CrewId.ToByteArray());
@@ -3228,8 +3266,11 @@ namespace SailwindCoop.WorldServer
                     bw.Write(origOwner.ToByteArray());
                 }, () => ApplyPurchaseCloneVessel(playerId, crew.CrewId, vid, cloneBoatIdx, prefabSceneIdx, goldPrice, berthPos, spawnRot, usedSharedTreasury, walletCrewId, origOwner));
                 _db.Vessels.TryGetValue(vid, out spawned);
-                return spawned != null;
+                if (spawned == null)
+                    return false;
             }
+            NotifyCommittedCrewEconomyOp(opId, WalOpKind.BoatPurchase, playerId, 0, -goldPrice, 3, cloneBoatIdx, nowUtcMs);
+            return true;
         }
 
         public bool SellCrewVessel(
@@ -3246,6 +3287,7 @@ namespace SailwindCoop.WorldServer
             soldSnapshot = null;
             refundGold = 0;
             error = "";
+            ulong sellOpId;
             lock (_txLock)
             {
                 if (!_db.Players.TryGetValue(actorPlayerId, out PlayerRecord actor) || actor == null)
@@ -3342,6 +3384,23 @@ namespace SailwindCoop.WorldServer
                 }
 
                 int calcRefund = WorldPortCatalog.GetSellRefundGold(vr.PrefabIndex, vr.PurchasePriceGold);
+                if (PluginHooks != null)
+                {
+                    ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
+                    {
+                        OpKind = WalOpKind.BoatPurchase,
+                        PlayerId = actorPlayerId,
+                        ActorNetId = actor.CurrentNetId,
+                        TotalCostOrDelta = calcRefund,
+                        CurrencyIndex = 3,
+                        TargetBoatIndex = vr.BoatIndex,
+                    });
+                    if (verdict.IsDenied)
+                    {
+                        error = string.IsNullOrWhiteSpace(verdict.Reason) ? "Operation denied by server plugin." : verdict.Reason;
+                        return false;
+                    }
+                }
                 refundGold = calcRefund;
                 soldSnapshot = vr.Clone();
                 ResolveActiveWallet(actor, out CrewRecord sharedCrew);
@@ -3351,7 +3410,7 @@ namespace SailwindCoop.WorldServer
                     ? new Vector3(nearestPort.X, 1.5f, nearestPort.Z)
                     : _db.DefaultSpawnPos;
 
-                CommitCrewMutation(actorPlayerId, CrewMutationSubOp.SellVessel, nowUtcMs, bw =>
+                sellOpId = CommitCrewMutation(actorPlayerId, CrewMutationSubOp.SellVessel, nowUtcMs, bw =>
                 {
                     bw.Write(actorPlayerId.ToByteArray());
                     bw.Write(crew.CrewId.ToByteArray());
@@ -3362,8 +3421,9 @@ namespace SailwindCoop.WorldServer
                     bw.Write(walletCrewId.ToByteArray());
                     bw.Write(soldShorePos.x); bw.Write(soldShorePos.y); bw.Write(soldShorePos.z);
                 }, () => ApplySellVessel(actorPlayerId, crew.CrewId, vr.VesselId, calcRefund, fallbackVesselId, usedSharedTreasury, walletCrewId, soldShorePos));
-                return true;
             }
+            NotifyCommittedCrewEconomyOp(sellOpId, WalOpKind.BoatPurchase, actorPlayerId, 0, refundGold, 3, soldSnapshot.BoatIndex, nowUtcMs);
+            return true;
         }
 
         public bool ApplyVesselRefit(Guid actorPlayerId, RefitStateMsg refit, long nowUtcMs)
@@ -3389,10 +3449,30 @@ namespace SailwindCoop.WorldServer
                         return false;
                 }
             }
+            ulong refitOpId;
             lock (_txLock)
             {
                 if (!_db.TryGetVesselByBoatIndex(refit.BoatIndex, out VesselRecord vr) || vr == null)
                     return false;
+                if (PluginHooks != null)
+                {
+                    uint actorNetId = actorPlayerId != Guid.Empty &&
+                                      _db.Players.TryGetValue(actorPlayerId, out PlayerRecord actorPr) &&
+                                      actorPr != null
+                        ? actorPr.CurrentNetId
+                        : 0u;
+                    ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
+                    {
+                        OpKind = WalOpKind.ShipyardRefit,
+                        PlayerId = actorPlayerId,
+                        ActorNetId = actorNetId,
+                        TotalCostOrDelta = 0,
+                        CurrencyIndex = 0,
+                        TargetBoatIndex = refit.BoatIndex,
+                    });
+                    if (verdict.IsDenied)
+                        return false;
+                }
                 int[] parts = (int[])(refit.Parts ?? Array.Empty<int>()).Clone();
                 int[] colors = (int[])(refit.CustomColors ?? Array.Empty<int>()).Clone();
                 NetSailConfiguration[] sails = VesselRecord.CloneSails(refit.Sails);
@@ -3402,7 +3482,7 @@ namespace SailwindCoop.WorldServer
                 float hullDmg = refit.HullDamage;
                 float waterLvl = refit.WaterLevel;
 
-                CommitCrewMutation(actorPlayerId, CrewMutationSubOp.ApplyVesselRefit, nowUtcMs, bw =>
+                refitOpId = CommitCrewMutation(actorPlayerId, CrewMutationSubOp.ApplyVesselRefit, nowUtcMs, bw =>
                 {
                     bw.Write(refit.BoatIndex);
                     bw.Write(repair);
@@ -3422,8 +3502,9 @@ namespace SailwindCoop.WorldServer
                     }
                     bw.Write(modRig);
                 }, () => ApplyVesselRefitInternal(refit.BoatIndex, repair, hullDmg, waterLvl, parts, colors, sails, modRig));
-                return true;
             }
+            NotifyCommittedCrewEconomyOp(refitOpId, WalOpKind.ShipyardRefit, actorPlayerId, 0, 0L, 0, refit.BoatIndex, nowUtcMs);
+            return true;
         }
 
         private int[] ResolveRecordedWallet(Guid playerId, bool? useTreasury, Guid walletCrewId, out bool effectiveUsedTreasury)
@@ -4761,6 +4842,38 @@ namespace SailwindCoop.WorldServer
         {
             _db.LastOperationId = opId;
             _db.DomainRevision++;
+        }
+
+        private void NotifyCommittedCrewEconomyOp(
+            ulong opId,
+            WalOpKind opKind,
+            Guid playerId,
+            int portId,
+            long amountOrDelta,
+            int currencyIndex,
+            ushort targetBoatIndex,
+            long nowUtcMs)
+        {
+            if (PluginHooks == null || opId == 0UL)
+                return;
+
+            string playerName = "";
+            if (playerId != Guid.Empty && _db.Players.TryGetValue(playerId, out PlayerRecord pr) && pr != null)
+                playerName = SanitizePlayerName(pr.Name);
+
+            PluginHooks.NotifyAfterEconomyOpCommitted(new EconomyOpCommittedContext
+            {
+                OperationId = opId,
+                UtcMs = nowUtcMs,
+                OpKind = opKind,
+                PlayerId = playerId,
+                PlayerName = playerName,
+                PortId = portId,
+                AmountOrDelta = amountOrDelta,
+                CurrencyIndex = currencyIndex,
+                ItemCount = 0,
+                TargetBoatIndex = targetBoatIndex,
+            });
         }
 
         private void NotifyCommittedEconomyOp(

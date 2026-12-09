@@ -627,6 +627,7 @@ namespace SailwindCoop.Sync
                 DomainRevision = source.DomainRevision,
                 Player = playerCopy,
                 AllPurchasedHouses = (ushort[])(source.AllPurchasedHouses ?? Array.Empty<ushort>()).Clone(),
+                AllPurchasedHouseCrewIds = (Guid[])(source.AllPurchasedHouseCrewIds ?? Array.Empty<Guid>()).Clone(),
                 PlayerCrewHouses = (ushort[])(source.PlayerCrewHouses ?? Array.Empty<ushort>()).Clone(),
             };
             filtered.Vessels.AddRange(keptVessels);

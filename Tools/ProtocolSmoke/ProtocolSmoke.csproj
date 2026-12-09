@@ -44,8 +44,6 @@
     <Compile Include="..\..\Net\Messages\SocialMessages.cs" Link="Net\Messages\SocialMessages.cs" />
     <Compile Include="..\..\Net\Messages\RadioMessages.cs" Link="Net\Messages\RadioMessages.cs" />
     <Compile Include="..\..\Net\Messages\CustomPaintingsMessages.cs" Link="Net\Messages\CustomPaintingsMessages.cs" />
-    <Compile Include="..\..\Net\Messages\ChatTypes.cs" Link="Net\Messages\ChatTypes.cs" />
-    <Compile Include="..\..\Net\Messages\ChatMessages.cs" Link="Net\Messages\ChatMessages.cs" />
     <Compile Include="..\..\Net\Messages\WorldGameplayMessages.cs" Link="Net\Messages\WorldGameplayMessages.cs" />
     <Compile Include="..\..\Net\Protocol.cs" Link="Net\Protocol.cs" />
     <Compile Include="..\..\Net\MessageDirection.cs" Link="Net\MessageDirection.cs" />

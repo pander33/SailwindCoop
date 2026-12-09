@@ -84,6 +84,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     private volatile bool _hostSupportsBubbleWind = true;
     private volatile bool _hostSupportsItemsV3 = true;
     private volatile bool _hostSupportsContractCargoIds = true;
+    private volatile bool _hostSupportsExtendedNames = true;
     private bool _forceWriteAll;
 
     public int TargetServerPluginApiVersion => 2;
@@ -813,16 +814,18 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             VesselWorldSnapshot v = vessels[i];
             (double X, double Z) bw = default;
             bool hasWind = v.SimState == VesselSimState.Simulated && v.BubbleId != 0 && windByBubble.TryGetValue(v.BubbleId, out bw);
-            string displayName = !string.IsNullOrWhiteSpace(v.CustomName) ? v.CustomName : v.HullName;
+            string customName = TryReadVesselCustomName(v);
+            string ownerCrewName = TryReadVesselOwnerCrewName(v);
+            string displayName = !string.IsNullOrWhiteSpace(customName) ? customName : v.HullName;
             vesselDtos.Add(new MapVesselDto
             {
                 VesselId = v.VesselId.ToString("N"),
                 BoatIndex = v.BoatIndex,
                 HullName = v.HullName,
-                CustomName = v.CustomName ?? "",
+                CustomName = customName,
                 DisplayName = displayName ?? "",
                 OwnerCrewId = v.OwnerCrewId != Guid.Empty ? v.OwnerCrewId.ToString("N") : "",
-                OwnerCrewName = v.OwnerCrewName ?? "",
+                OwnerCrewName = ownerCrewName,
                 SimState = v.SimState.ToString(),
                 BubbleId = v.BubbleId,
                 X = SanitizeCoord(v.X),
@@ -855,7 +858,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
                 BubbleId = p.BubbleId,
                 IsBubbleLeader = p.IsBubbleLeader,
                 CrewId = p.CrewId != Guid.Empty ? p.CrewId.ToString("N") : "",
-                CrewName = p.CrewName ?? "",
+                CrewName = TryReadPlayerCrewName(p),
                 AboardBoatIndex = p.AboardBoatIndex,
                 SupportKind = p.SupportKind.ToString(),
                 SupportSceneKey = p.SupportSceneKey,
@@ -1754,6 +1757,60 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             return false;
         }
     }
+
+    private string TryReadVesselCustomName(VesselWorldSnapshot v)
+    {
+        if (!_hostSupportsExtendedNames)
+            return "";
+        try
+        {
+            return ReadVesselCustomNameDirect(v);
+        }
+        catch (Exception ex) when (ex is MissingFieldException or MissingMemberException or TypeLoadException)
+        {
+            _hostSupportsExtendedNames = false;
+            return "";
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string ReadVesselCustomNameDirect(VesselWorldSnapshot v) => v.CustomName ?? "";
+
+    private string TryReadVesselOwnerCrewName(VesselWorldSnapshot v)
+    {
+        if (!_hostSupportsExtendedNames)
+            return "";
+        try
+        {
+            return ReadVesselOwnerCrewNameDirect(v);
+        }
+        catch (Exception ex) when (ex is MissingFieldException or MissingMemberException or TypeLoadException)
+        {
+            _hostSupportsExtendedNames = false;
+            return "";
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string ReadVesselOwnerCrewNameDirect(VesselWorldSnapshot v) => v.OwnerCrewName ?? "";
+
+    private string TryReadPlayerCrewName(PlayerWorldSnapshot p)
+    {
+        if (!_hostSupportsExtendedNames)
+            return "";
+        try
+        {
+            return ReadPlayerCrewNameDirect(p);
+        }
+        catch (Exception ex) when (ex is MissingFieldException or MissingMemberException or TypeLoadException)
+        {
+            _hostSupportsExtendedNames = false;
+            return "";
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static string ReadPlayerCrewNameDirect(PlayerWorldSnapshot p) => p.CrewName ?? "";
 
     private static double SanitizeCoord(float v) => float.IsFinite(v) ? Math.Round(v, 2) : 0.0;
     private static double SanitizeFinite(float v) => float.IsFinite(v) ? Math.Round(v, 3) : 0.0;

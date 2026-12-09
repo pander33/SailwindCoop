@@ -87,6 +87,9 @@ namespace SailwindCoop.Runtime
                     case MsgType.ModStateBaseline:
                         SailwindCoop.ModApi.ModApiRuntime.HandleWireMessage(type, msg, fromPeer);
                         return;
+                    case MsgType.OperationReceipt:
+                        SailwindCoop.ModApi.ModApiRuntime.OnOperationReceipt((OperationReceiptMsg)msg);
+                        return;
                     default:
                         return;
                 }
@@ -179,10 +182,6 @@ namespace SailwindCoop.Runtime
                 case MsgType.DiceBaseline:
                 case MsgType.DiceJournal:
                     Dice.Receive(msg, fromPeer); break;
-                case MsgType.ChatSend:
-                case MsgType.ChatDeliver:
-                case MsgType.ChatHistory:
-                    Chat.OnMessage(type, msg, fromPeer); break;
                 case MsgType.ModManifest:
                     Mods.OnManifest((ModManifestMsg)msg); break;
                 case MsgType.ModSyncResult:
@@ -493,7 +492,6 @@ namespace SailwindCoop.Runtime
                             Forage.SendBaseline(fromPeer);
                             Shop.SendBaseline(fromPeer);
                             Dice.SendBaseline(netId);
-                            Chat.SendP2PBaseline(fromPeer);
                             SailwindCoop.ModApi.ModApiRuntime.OnP2PClientReady(netId, fromPeer);
                             ResendBoatState();
                             Net.BroadcastNotice(GameplayNoticeKind.PlayerReady, netId);
@@ -820,11 +818,12 @@ namespace SailwindCoop.Runtime
                             nearPlayer = (msg.Manifest.RealPos - playerReal).sqrMagnitude <= 2500f * 2500f;
                         }
                         Dedicated?.Bubbles?.RegisterPurchasedVessel(msg.Manifest, nearPlayer);
+                        SailwindCoop.ModApi.ModApiRuntime.OnDedicatedVesselRegistered(msg.Manifest.BoatIndex, msg.Manifest.VesselId);
                         BoatLocator.ForceRescan();
                         if (requestedByUs)
                         {
                             ShowToast("Purchased " + SailwindCoop.WorldServer.WorldPortCatalog.DescribeHull(msg.Manifest.PrefabIndex), 5f);
-                            try { UISoundPlayer.instance?.PlayGoldSound(); } catch { }
+                            try { if (UISoundPlayer.instance != null) UISoundPlayer.instance.PlayGoldSound(); } catch { }
                         }
                     }
                     break;
@@ -833,11 +832,14 @@ namespace SailwindCoop.Runtime
                 case VesselLifecycleStateMsg.KindRemovedSoldVessel:
                 {
                     Dedicated?.Bubbles?.RemoveVessel(msg.BoatIndex);
+                    Dedicated?.FarBoats?.Remove(msg.BoatIndex);
+                    SailwindCoop.ModApi.ModApiRuntime.OnDedicatedVesselRemoved(msg.BoatIndex, msg.VesselId);
                     Boats?.DisengageSlave(msg.BoatIndex);
                     Transform soldHull = BoatLocator.FindByIndex(msg.BoatIndex);
-                    Transform soldBody = soldHull != null ? (BoatSync.ResolveSaveableBody(soldHull) ?? soldHull) : null;
+                    Transform resolvedSoldBody = soldHull != null ? BoatSync.ResolveSaveableBody(soldHull) : null;
+                    Transform soldBody = resolvedSoldBody != null ? resolvedSoldBody : soldHull;
                     if (soldHull != null)
-                        Boats?.ReleaseBoat(soldBody ?? soldHull);
+                        Boats?.ReleaseBoat(soldBody != null ? soldBody : soldHull);
                     if (msg.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
                     {
                         DynamicBoatCloneManager.RemoveClone(msg.BoatIndex);
@@ -855,7 +857,8 @@ namespace SailwindCoop.Runtime
                         DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null);
                     }
                     BoatLocator.ForceRescan();
-                    ShowToast("Vessel #" + msg.BoatIndex + " sold", 4f);
+                    if (!string.Equals(msg.ErrorReason, "reset", System.StringComparison.OrdinalIgnoreCase))
+                        ShowToast("Vessel #" + msg.BoatIndex + " sold", 4f);
                     break;
                 }
 
@@ -870,22 +873,25 @@ namespace SailwindCoop.Runtime
                     if (msg.Manifest != null)
                     {
                         Dedicated?.Bubbles?.RegisterPurchasedVessel(msg.Manifest, instantiateNow);
+                        SailwindCoop.ModApi.ModApiRuntime.OnDedicatedVesselRegistered(msg.Manifest.BoatIndex, msg.Manifest.VesselId);
                         BoatGenerationBook.Session.Set(msg.BoatIndex, System.Math.Max(1u, msg.Manifest.Generation));
                         if (instantiateNow && msg.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex && GameState.playing && !GameState.currentlyLoading)
                             DynamicBoatCloneManager.EnsureVesselFromManifest(msg.Manifest, forcePoseUpdate: true);
                     }
 
                     Transform hull = BoatLocator.FindByIndex(msg.BoatIndex);
-                    Transform body = hull != null ? (BoatSync.ResolveSaveableBody(hull) ?? hull) : null;
+                    Transform resolvedBody = hull != null ? BoatSync.ResolveSaveableBody(hull) : null;
+                    Transform body = resolvedBody != null ? resolvedBody : hull;
                     if (body != null)
                     {
                         ShipyardSync.ReleaseControls(msg.BoatIndex);
                         DynamicBoatCloneManager.DropHeldItemsForVessel(body, hull);
 
                         Mooring?.UnmoorAll(msg.BoatIndex, hull);
-                        BoatMooringRopes ropes = body.GetComponent<BoatMooringRopes>() ?? hull.GetComponentInChildren<BoatMooringRopes>(true);
-                        RopeControllerAnchor anchorCtrl = (ropes != null ? ropes.GetAnchorController() : null) ??
-                            hull.GetComponentInChildren<RopeControllerAnchor>(true);
+                        BoatMooringRopes ropes = body.GetComponent<BoatMooringRopes>();
+                        if (ropes == null) ropes = hull.GetComponentInChildren<BoatMooringRopes>(true);
+                        RopeControllerAnchor anchorCtrl = ropes != null ? ropes.GetAnchorController() : null;
+                        if (anchorCtrl == null) anchorCtrl = hull.GetComponentInChildren<RopeControllerAnchor>(true);
                         if (ropes != null)
                         {
                             using (InteractionContext.Begin(InteractionSource.RemoteApply))
@@ -893,7 +899,8 @@ namespace SailwindCoop.Runtime
                                 try { ropes.UnmoorAllRopes(); } catch { }
                             }
                         }
-                        BoatDamage dmg = body.GetComponent<BoatDamage>() ?? hull.GetComponentInChildren<BoatDamage>(true);
+                        BoatDamage dmg = body.GetComponent<BoatDamage>();
+                        if (dmg == null) dmg = hull.GetComponentInChildren<BoatDamage>(true);
                         if (dmg != null)
                         {
                             dmg.waterLevel = 0f;
@@ -916,11 +923,14 @@ namespace SailwindCoop.Runtime
                         BoatSync.SnapDetachedAnchorIfStretched(hull, body);
                         Physics.SyncTransforms();
 
-                        SaveableObject so = body.GetComponent<SaveableObject>() ??
-                            (SaveLoadManager.instance != null ? SaveLoadManager.instance.GetObject(msg.BoatIndex) : null);
-                        Anchor anc = (anchorCtrl != null && anchorCtrl.joint != null ? anchorCtrl.joint.GetComponent<Anchor>() : null) ??
-                            (so != null && so.anchor != null ? so.anchor.GetComponent<Anchor>() : null) ??
-                            body.GetComponentInChildren<Anchor>(true);
+                        SaveableObject so = body.GetComponent<SaveableObject>();
+                        if (so == null && SaveLoadManager.instance != null)
+                            so = SaveLoadManager.instance.GetObject(msg.BoatIndex);
+                        Anchor anc = anchorCtrl != null && anchorCtrl.joint != null ? anchorCtrl.joint.GetComponent<Anchor>() : null;
+                        if (anc == null && so != null && so.anchor != null)
+                            anc = so.anchor.GetComponent<Anchor>();
+                        if (anc == null)
+                            anc = body.GetComponentInChildren<Anchor>(true);
                         float targetAnchorLen = msg.Manifest?.Anchor != null ? Mathf.Clamp01(msg.Manifest.Anchor.CurrentLength) : 0f;
                         if (anchorCtrl != null)
                         {
@@ -944,7 +954,7 @@ namespace SailwindCoop.Runtime
                     if (requestedByUs)
                     {
                         ShowToast("Purchased house", 5f);
-                        try { UISoundPlayer.instance?.PlayGoldSound(); } catch { }
+                        try { if (UISoundPlayer.instance != null) UISoundPlayer.instance.PlayGoldSound(); } catch { }
                     }
                     break;
                 }

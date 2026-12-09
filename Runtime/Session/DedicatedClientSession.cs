@@ -139,7 +139,6 @@ namespace SailwindCoop.Runtime
             InPlaceReconnectMode = true;
             InPlaceExpectedWorldId = expectedWorldId ?? "";
             InPlaceExpectedPlayerId = expectedPlayerId;
-            SkipDiskStageForLocalHost = true;
         }
 
         public DedicatedClientSession(CoopSessionContext authority, BoatSync boats, CrestWaterSync crestWater, NetClock clock = null)
@@ -413,16 +412,6 @@ namespace SailwindCoop.Runtime
                 }
             }
 
-            if (_pendingModBaselines.Count > 0)
-            {
-                for (int i = 0; i < _pendingModBaselines.Count; i++)
-                {
-                    PendingModBaseline b = _pendingModBaselines[i];
-                    OnGameMessage?.Invoke(b.Type, b.Message, b.Peer);
-                }
-                _pendingModBaselines.Clear();
-            }
-
             uint subId = _subscriptionId != 0u ? _subscriptionId : 1u;
             Send(new CatchUpAckMsg
             {
@@ -435,7 +424,9 @@ namespace SailwindCoop.Runtime
             InPlaceExpectedWorldId = "";
             InPlaceExpectedPlayerId = Guid.Empty;
             State = DedicatedClientState.Playing;
-            Runtime.CoopBehaviour.Instance?.Items?.FlushDeferredDedicatedBeltConsumes();
+            var coop = Runtime.CoopBehaviour.Instance;
+            if (coop != null && coop.Items != null)
+                coop.Items.FlushDeferredDedicatedBeltConsumes();
             Guid bootstrapCrewId = LatestCrewRoster != null
                 ? LatestCrewRoster.CrewId
                 : (Bootstrap.LastBootstrap != null && Bootstrap.LastBootstrap.Player != null ? Bootstrap.LastBootstrap.Player.CrewId : Guid.Empty);
@@ -443,6 +434,18 @@ namespace SailwindCoop.Runtime
             Bubbles.ProcessPendingColdWakeups();
             if (wasInPlace)
                 OnInPlaceReconnectCompleted?.Invoke(this);
+
+            if (_pendingModBaselines.Count > 0)
+            {
+                var pending = _pendingModBaselines.ToArray();
+                _pendingModBaselines.Clear();
+                for (int i = 0; i < pending.Length; i++)
+                {
+                    PendingModBaseline b = pending[i];
+                    OnGameMessage?.Invoke(b.Type, b.Message, b.Peer);
+                }
+            }
+
             Plugin.Logger?.LogInfo("[Dedicated] Scene ready; CatchUpAck sent (Sub=" + subId + ", NetId=" + AssignedNetId + ")");
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, Bootstrap.LastBootstrap);
         }
@@ -576,7 +579,7 @@ namespace SailwindCoop.Runtime
         {
             if (_stopping) return;
             _stopping = true;
-            bool resetHouseScene = IsActive && !SkipDiskStageForLocalHost;
+            bool resetHouseScene = IsActive && !SkipDiskStageForLocalHost && !InPlaceReconnectMode;
             try
             {
                 if (_publishedDedicatedServer && SteamLink.Ready)
@@ -840,7 +843,6 @@ namespace SailwindCoop.Runtime
                             OnFastReconnectFallbackRequired?.Invoke("Dedicated server world or identity changed; reloading to rejoin.");
                             break;
                         }
-                        SkipDiskStageForLocalHost = true;
                     }
                     _clock?.OnReply(_helloSendLocalTick, ack.ServerTick);
                     ServerTick = _clock != null ? _clock.ServerTick : ack.ServerTick;
@@ -851,7 +853,8 @@ namespace SailwindCoop.Runtime
 
                     try
                     {
-                        CoopNet hostNet = CoopBehaviour.Instance?.Net;
+                        CoopBehaviour coopInst = CoopBehaviour.Instance;
+                        CoopNet hostNet = coopInst != null ? coopInst.Net : null;
                         if (hostNet != null)
                             hostNet.HostModFeatures = EffectiveModFeatures;
                     }
@@ -956,17 +959,21 @@ namespace SailwindCoop.Runtime
                         OnDisconnected?.Invoke(LastError);
                         break;
                     }
-                    if (Bootstrap.OnJoinBootstrapEnd(jbEnd, _coopSlot, Send, SkipDiskStageForLocalHost))
+                    if (Bootstrap.OnJoinBootstrapEnd(jbEnd, _coopSlot, Send, SkipDiskStageForLocalHost || InPlaceReconnectMode))
                     {
                         if (InPlaceReconnectMode && GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
                         {
                             DynamicBoatCloneManager.ReconcileClonesInPlace(Bootstrap.LastBootstrap.Vessels);
                             DynamicBoatCloneManager.ReconcileVanillaVesselsInPlace(Bootstrap.LastBootstrap.Vessels);
                             ApplyBootstrapPlayerInPlace(Bootstrap.LastBootstrap.Player);
-                            Runtime.CoopBehaviour.Instance?.Items?.ReconcileDedicatedBootstrapItemsInPlace(
-                                Bootstrap.LastBootstrap.Items,
-                                Bootstrap.LastBootstrap.Vessels,
-                                PlayerId);
+                            Runtime.CoopBehaviour coopInst = Runtime.CoopBehaviour.Instance;
+                            if (coopInst != null && coopInst.Items != null)
+                            {
+                                coopInst.Items.ReconcileDedicatedBootstrapItemsInPlace(
+                                    Bootstrap.LastBootstrap.Items,
+                                    Bootstrap.LastBootstrap.Vessels,
+                                    PlayerId);
+                            }
                         }
                         Bubbles.RegisterBootstrapVessels(Bootstrap.LastBootstrap);
                         State = DedicatedClientState.WaitingCatchUp;
@@ -1082,11 +1089,12 @@ namespace SailwindCoop.Runtime
 
                 default:
                     if ((State == DedicatedClientState.LoadingBootstrap ||
-                         (State == DedicatedClientState.WaitingCatchUp && !_worldSceneLoaded)) &&
+                         State == DedicatedClientState.WaitingCatchUp) &&
                         (ServerModCompatCoordinator.IsHandledMsgType(type) ||
                          type == MsgType.ModStateBaseline ||
                          type == MsgType.ModStateDelta ||
-                         type == MsgType.OperationReceipt))
+                         type == MsgType.OperationReceipt ||
+                         type == MsgType.VesselLifecycleState))
                     {
                         if (_pendingModBaselines.Count < 4096)
                         {
@@ -1280,30 +1288,35 @@ namespace SailwindCoop.Runtime
                     {
                         string fromName = string.IsNullOrEmpty(inv.FromPlayerName) ? "Captain" : inv.FromPlayerName;
                         string crewTitle = string.IsNullOrEmpty(inv.CrewName) ? "Crew" : inv.CrewName;
-                        CoopBehaviour.Instance?.ShowToast("Crew invite from " + fromName + " for \"" + crewTitle + "\". Check F8 -> Crew or Esc -> Co-op.", 7f);
+                        CoopBehaviour coop = CoopBehaviour.Instance;
+                        if (coop != null)
+                            coop.ShowToast("Crew invite from " + fromName + " for \"" + crewTitle + "\". Check F8 -> Crew or Esc -> Co-op.", 7f);
                     }
                 }
             }
 
             if (prev == null) return;
 
+            CoopBehaviour toastCoop = CoopBehaviour.Instance;
+            if (toastCoop == null) return;
+
             if (prev.CrewId != next.CrewId)
             {
                 if (next.IsSoloCrew)
-                    CoopBehaviour.Instance?.ShowToast("Returned to solo crew.", 5f);
+                    toastCoop.ShowToast("Returned to solo crew.", 5f);
                 else
-                    CoopBehaviour.Instance?.ShowToast("Joined crew \"" + (string.IsNullOrEmpty(next.CrewName) ? "Crew" : next.CrewName) + "\".", 5f);
+                    toastCoop.ShowToast("Joined crew \"" + (string.IsNullOrEmpty(next.CrewName) ? "Crew" : next.CrewName) + "\".", 5f);
             }
             else if (next.LocalPlayerId != Guid.Empty &&
                      prev.LeaderPlayerId != next.LeaderPlayerId &&
                      next.LeaderPlayerId == next.LocalPlayerId &&
                      !next.IsSoloCrew)
             {
-                CoopBehaviour.Instance?.ShowToast("You are now the leader of \"" + (string.IsNullOrEmpty(next.CrewName) ? "Crew" : next.CrewName) + "\".", 5f);
+                toastCoop.ShowToast("You are now the leader of \"" + (string.IsNullOrEmpty(next.CrewName) ? "Crew" : next.CrewName) + "\".", 5f);
             }
             else if (prev.UseSharedTreasury != next.UseSharedTreasury && !next.IsSoloCrew)
             {
-                CoopBehaviour.Instance?.ShowToast(next.UseSharedTreasury
+                toastCoop.ShowToast(next.UseSharedTreasury
                     ? "Crew treasury mode set to Shared."
                     : "Crew treasury mode set to Personal.", 5f);
             }

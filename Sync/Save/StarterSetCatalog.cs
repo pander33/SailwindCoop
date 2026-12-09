@@ -173,7 +173,8 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            ItemSync items = CoopBehaviour.Instance?.Items;
+            var coop = CoopBehaviour.Instance;
+            ItemSync items = coop != null ? coop.Items : null;
             int spawned = 0;
             for (int i = 0; i < templates.Count; i++)
             {

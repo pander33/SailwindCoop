@@ -131,7 +131,7 @@ namespace SailwindCoop.Sync
             AudioSettings.OnAudioConfigurationChanged += OnAudioConfigurationChanged;
         }
 
-        private void OnRosterChanged() => _peerPrefsCache.Clear();
+        internal void OnRosterChanged() => _peerPrefsCache.Clear();
 
         private void OnAudioConfigurationChanged(bool deviceWasChanged)
         {

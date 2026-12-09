@@ -353,7 +353,7 @@ namespace SailwindCoop.Sync
             var coop = Runtime.CoopBehaviour.Instance;
             var ded = coop != null ? coop.Dedicated : null;
             var roster = ded != null ? ded.LatestCrewRoster : null;
-            if (roster == null) return false;
+            if (roster == null) return true;
             if (roster.CrewMode == 1) return true;
             if (roster.Members == null) return false;
             for (int i = 0; i < roster.Members.Length; i++)

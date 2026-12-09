@@ -204,9 +204,7 @@ namespace SailwindCoop.Net
         CrewActionRequest = 232,
         CrewMissionRequest = 233,
         CrewMissionState = 234,
-        ChatSend = 235,
-        ChatDeliver = 236,
-        ChatHistory = 237,
+        // 235..237 were ChatSend/ChatDeliver/ChatHistory; reserved since protocol 137.
         WorldClockState = 238,
         PlayerCharacterState = 239,
         RecoverVesselRequest = 240,

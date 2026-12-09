@@ -30,6 +30,8 @@ namespace SailwindCoop.Sync
             _ownerCrewByHouse.Clear();
             if (resetScene && _appliedToScene)
                 ApplySceneState(forceReset: true);
+            else if (_appliedToScene)
+                RestorePurchaseUiToLocalOwnership();
             else
                 _appliedToScene = false;
         }
@@ -144,6 +146,32 @@ namespace SailwindCoop.Sync
                 }
             }
             _appliedToScene = !forceReset;
+        }
+
+        private static void RestorePurchaseUiToLocalOwnership()
+        {
+            _appliedToScene = false;
+            SaveLoadManager slm = SaveLoadManager.instance;
+            if (slm == null) return;
+            SaveableObject[] objs = slm.GetCurrentObjects();
+            if (objs == null) return;
+
+            for (ushort sceneIdx = 201; sceneIdx <= 206 && sceneIdx < objs.Length; sceneIdx++)
+            {
+                SaveableObject so = objs[sceneIdx];
+                if (so == null) continue;
+                PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
+                if (pb != null && pb.isHouse)
+                {
+                    try
+                    {
+                        GameObject ui = _fPurchaseUI?.GetValue(pb) as GameObject;
+                        if (ui != null)
+                            ui.SetActive(!so.extraSetting);
+                    }
+                    catch { }
+                }
+            }
         }
     }
 }

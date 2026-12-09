@@ -163,7 +163,9 @@ namespace SailwindCoop.Sync
 		private void WakeLocal(string why)
 		{
 			Log("leaving the shared sleep: " + why);
-			Runtime.CoopBehaviour.Instance?.Dedicated?.FlushCharacterState(force: true);
+			var coop = Runtime.CoopBehaviour.Instance;
+			if (coop != null && coop.Dedicated != null)
+				coop.Dedicated.FlushCharacterState(force: true);
 			_leftShared = true;
 			if (SessionGateway.IsP2PHost(_net)) HostEnd(SleepPhase.Cancel, why);
 			else
@@ -176,8 +178,9 @@ namespace SailwindCoop.Sync
 
 		internal bool WakeFromInput()
 		{
+			var coop = CoopBehaviour.Instance;
 			if (!_blackout || !_timing.WakeDelayElapsed || MenuTakesInput() ||
-			    CoopBehaviour.Instance?.ManualWorldPaused == true) return false;
+			    (coop != null && coop.ManualWorldPaused)) return false;
 			WakeLocal("wake input");
 			return true;
 		}
@@ -733,13 +736,17 @@ namespace SailwindCoop.Sync
 			if (GameState.inBed != null) return;
 			_restoreLookAfterMenu = MenuTakesInput();
 			if (!_restoreLookAfterMenu) MouseLook.ToggleMouseLook(true);
-			CoopBehaviour.Instance?.HostPause?.RestoreControlWhenReady();
+			var coopResume = CoopBehaviour.Instance;
+			if (coopResume != null && coopResume.HostPause != null)
+				coopResume.HostPause.RestoreControlWhenReady();
 		}
 
 		private void TickPersonal(float dt)
 		{
 			bool dedicated = SessionGateway.IsDedicatedActive;
-			bool serverWarping = dedicated && CoopBehaviour.Instance?.Env?.DedicatedWarpActive == true;
+			var coop = CoopBehaviour.Instance;
+			var env = coop != null ? coop.Env : null;
+			bool serverWarping = dedicated && env != null && env.DedicatedWarpActive;
 			if (!dedicated) _wasDedicatedWarpActive = false;
 			if (!_personal)
 			{
@@ -777,7 +784,7 @@ namespace SailwindCoop.Sync
 			// Rested: the screen clears and he may stay in bed (unless server sleep warp is still advancing toward morning).
 			bool rested = PlayerNeeds.sleep >= RestedSleep && (!holdDuringServerWarp || warpJustStopped);
 			bool keyWake = GameState.inBed == null && !Runtime.CoopKeybinds.SuppressGameplayInput &&
-			               CoopBehaviour.Instance?.CoopMenuOpen != true && Input.anyKeyDown;
+			               !(coop != null && coop.CoopMenuOpen) && Input.anyKeyDown;
 			if (!_recovery && !rested && !warpJustStopped && !keyWake) return;
 			Log("personal sleep ends: " + (_recovery ? "recovery done" : warpJustStopped ? "server warp ended" : rested ? "rested" : "key") +
 			    " after " + _personalAge.ToString("F0") + "s");
@@ -895,28 +902,36 @@ namespace SailwindCoop.Sync
 		/// <summary>Shared sleep uses the host's measured simulation rate for everyone's native needs.</summary>
 		internal static float NeedsDeltaTime()
 		{
-			var sleep = Instance;
-			if (SessionGateway.IsDedicatedActive)
+			try
 			{
-				bool warp = CoopBehaviour.Instance?.Env?.DedicatedWarpActive == true;
-				if (warp && sleep != null && !sleep.ClientAsleep && sleep.IsLocalAfk)
-					return 0f;
+				var sleep = Instance;
+				var coop = CoopBehaviour.Instance;
+				var env = coop != null ? coop.Env : null;
+				if (SessionGateway.IsDedicatedActive)
+				{
+					bool warp = env != null && env.DedicatedWarpActive;
+					if (warp && sleep != null && !sleep.ClientAsleep && sleep.IsLocalAfk)
+						return 0f;
+				}
+				if (sleep == null || !sleep._blackout) return Time.deltaTime;
+				if (!SessionGateway.IsDedicatedActive && sleep._net.Role == Role.Client)
+					return env != null && env.HasRecentHostState ? Time.unscaledDeltaTime * env.HostTimeScale : 0f;
+				return Time.timeScale > 0f ? Time.deltaTime : 0f;
 			}
-			if (sleep?._blackout != true) return Time.deltaTime;
-			if (!SessionGateway.IsDedicatedActive && sleep._net.Role == Role.Client)
+			catch (Exception error)
 			{
-				var env = CoopBehaviour.Instance?.Env;
-				return env != null && env.HasRecentHostState ? Time.unscaledDeltaTime * env.HostTimeScale : 0f;
+				Plugin.Logger?.LogWarning("[SleepSync] NeedsDeltaTime failed: " + error.Message);
+				return Time.deltaTime;
 			}
-			return Time.timeScale > 0f ? Time.deltaTime : 0f;
 		}
 
 		/// <summary>Recover sleep locally and preserve nutrition while sleeping alone or lying awake.</summary>
 		internal void AdjustNeeds(NeedsSnapshot before)
 		{
 			if (!AdjustsNeeds || Sun.sun == null) return;
-			bool serverWarping = SessionGateway.IsDedicatedActive &&
-			                     CoopBehaviour.Instance?.Env?.DedicatedWarpActive == true;
+			var coop = CoopBehaviour.Instance;
+			var env = coop != null ? coop.Env : null;
+			bool serverWarping = SessionGateway.IsDedicatedActive && env != null && env.DedicatedWarpActive;
 			float scale = _personal && Time.timeScale > 0f && !HostPauseHolds() && !PauseHolds()
 				? (serverWarping ? 1f : PersonalWarp)
 				: 0f;
@@ -990,7 +1005,9 @@ namespace SailwindCoop.Sync
 				{
 					_restoreLookAfterMenu = MenuTakesInput();
 					MouseLook.ToggleMouseLook(!_restoreLookAfterMenu);
-					CoopBehaviour.Instance?.HostPause?.RestoreControlWhenReady();
+					var coop = CoopBehaviour.Instance;
+					if (coop != null && coop.HostPause != null)
+						coop.HostPause.RestoreControlWhenReady();
 				}
 				if (HostPauseHolds() || PauseHolds()) Refs.SetPlayerControl(false);
 				Log("ended offline solo sleep for fast rejoin");
@@ -1028,7 +1045,9 @@ namespace SailwindCoop.Sync
 				if (hadEffects)
 				{
 					GameState.sleepingInTavern = false;
-					Runtime.CoopBehaviour.Instance?.Dedicated?.FlushCharacterState(force: true);
+					var coop = Runtime.CoopBehaviour.Instance;
+					if (coop != null && coop.Dedicated != null)
+						coop.Dedicated.FlushCharacterState(force: true);
 				}
 				try
 				{
@@ -1047,7 +1066,11 @@ namespace SailwindCoop.Sync
 						}
 					}
 					if (hadEffects && GameState.inBed == null)
-						CoopBehaviour.Instance?.HostPause?.RestoreControlWhenReady();
+					{
+						var coopResume = CoopBehaviour.Instance;
+						if (coopResume != null && coopResume.HostPause != null)
+							coopResume.HostPause.RestoreControlWhenReady();
+					}
 					if (HostPauseHolds() || PauseHolds()) Refs.SetPlayerControl(false);
 					if (hadEffects) SetNativeField("sleepCooldown", 6f);
 				}
@@ -1070,7 +1093,7 @@ namespace SailwindCoop.Sync
 			_order.Clear();
 			_timing.Reset();
 			foreach (var kv in _savedEntranceTexts)
-				if (kv.Key != null && kv.Key.text != null)
+				if (kv.Key != null && kv.Key.text != null && (kv.Key.cols == null || kv.Key.cols.activeSelf))
 					kv.Key.text.text = kv.Value;
 			_savedEntranceTexts.Clear();
 			_entrances.Clear();
@@ -1086,6 +1109,8 @@ namespace SailwindCoop.Sync
 			_address = new SleepAddress();
 			_presentationPending = false;
 			_secondsSinceLocalInput = 0f;
+			_personalAge = 0f;
+			_recoveryAge = 0f;
 			_nextPointerScanAt = 0f;
 			_cachedPointers = null;
 			_wasDedicatedWarpActive = false;
@@ -1194,21 +1219,34 @@ namespace SailwindCoop.Sync
 			_repairClock = false;
 		}
 
-		private static bool PauseHolds() => CoopBehaviour.Instance?.Pause?.Active == true;
-		private static bool HostPauseHolds() => CoopBehaviour.Instance?.HostPause?.Frozen == true;
+		private static bool PauseHolds()
+		{
+			var coop = CoopBehaviour.Instance;
+			return coop != null && coop.Pause != null && coop.Pause.Active;
+		}
+		private static bool HostPauseHolds()
+		{
+			var coop = CoopBehaviour.Instance;
+			return coop != null && coop.HostPause != null && coop.HostPause.Frozen;
+		}
 		private static bool GameMenuHolds()
 			=> MenuTakesInput() && GameMenuPause.OwnsClock;
 
 		private static bool MenuTakesInput()
 		{
 			var coop = CoopBehaviour.Instance;
-			return coop?.GameMenu?.WorldMenuOpen == true ||
-			       (GameState.inCursorMenu && coop?.CoopMenuOpen != true);
+			bool worldOpen = coop != null && coop.GameMenu != null && coop.GameMenu.WorldMenuOpen;
+			bool coopMenuOpen = coop != null && coop.CoopMenuOpen;
+			return worldOpen || (GameState.inCursorMenu && !coopMenuOpen);
 		}
 
-		private static bool CurrentBoatMoored() => GameState.currentBoat != null &&
-		                                           GameState.currentBoat.parent.GetComponent<BoatMooringRopes>()
-			                                           ?.AnyRopeMoored() == true;
+		private static bool CurrentBoatMoored()
+		{
+			Transform hull = GameState.currentBoat;
+			if (hull == null || hull.parent == null) return false;
+			BoatMooringRopes ropes = hull.parent.GetComponent<BoatMooringRopes>();
+			return ropes != null && ropes.AnyRopeMoored();
+		}
 
 		private static void SetNativeField(string name, float value)
 		{
@@ -1267,7 +1305,8 @@ namespace SailwindCoop.Sync
 		private void NotifyRemoteEntranceOpened(uint actorNetId, Vector3 worldPos, bool hasPos)
 		{
 			string actor = actorNetId == 0 ? "Player" : _net.GetPlayerName(actorNetId);
-			CoopBehaviour.Instance?.ShowToast(actor + " opened the hot springs");
+			var coop = CoopBehaviour.Instance;
+			if (coop != null) coop.ShowToast(actor + " opened the hot springs");
 			if (hasPos) PlayerActionAudioCatalog.PlayWorldGoldAt(worldPos, 25f);
 		}
 

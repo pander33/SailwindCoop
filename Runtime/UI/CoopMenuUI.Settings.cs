@@ -208,19 +208,6 @@ namespace SailwindCoop.Runtime
             GUILayout.EndHorizontal();
             GUILayout.Space(3f);
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Herald chat sound", _text, GUILayout.Width(104f));
-            if (GUILayout.Button(_viewHeraldChatSound ? "ON" : "off", _viewHeraldChatSound ? _tabOn : _tab,
-                                 GUILayout.Width(72f), GUILayout.Height(24f)))
-                Plugin.Cfg.HeraldChatSound.Value = !_viewHeraldChatSound;
-            GUILayout.Space(8f);
-            GUILayout.Label("Alerts", _text, GUILayout.Width(42f));
-            if (GUILayout.Button(_viewHeraldChatToast ? "ON" : "off", _viewHeraldChatToast ? _tabOn : _tab,
-                                 GUILayout.Width(58f), GUILayout.Height(24f)))
-                Plugin.Cfg.HeraldChatToast.Value = !_viewHeraldChatToast;
-            GUILayout.FlexibleSpace();
-            GUILayout.EndHorizontal();
-            GUILayout.Space(3f);
-            GUILayout.BeginHorizontal();
             GUILayout.Label("Guest save slot", _text, GUILayout.Width(104f));
             GUI.enabled = _viewCanChangeSaveSlot;
             if (GUILayout.Button("<", _smallButton, GUILayout.Width(28f), GUILayout.Height(24f)))

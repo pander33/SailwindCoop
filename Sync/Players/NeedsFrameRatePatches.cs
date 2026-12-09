@@ -12,7 +12,14 @@ namespace SailwindCoop.Sync
     {
         private const float ReferenceFps = 60f;
         internal const float ConsumptionScale = 0.7f;
-        private static bool InCoop => CoopBehaviour.Instance?.PlayingCoop == true;
+        private static bool InCoop
+        {
+            get
+            {
+                var coop = CoopBehaviour.Instance;
+                return coop != null && coop.PlayingCoop;
+            }
+        }
         private static bool NormalizeFrameRate => Plugin.Cfg.NeedsFrameRateFix.Value && Time.timeScale > 0f;
 
         internal static void Apply(Harmony harmony)
@@ -29,7 +36,11 @@ namespace SailwindCoop.Sync
 
         private static bool NeedsTickAllowed()
         {
-            try { return CoopBehaviour.Instance?.WorldGameplayPaused != true; }
+            try
+            {
+                var coop = CoopBehaviour.Instance;
+                return coop == null || !coop.WorldGameplayPaused;
+            }
             catch (Exception error) { PatchGuard.Fail(Report, error); return true; }
         }
 

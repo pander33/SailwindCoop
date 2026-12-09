@@ -190,7 +190,7 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            Transform targetBoat = boat ?? BoatLocator.FindByIndex(boatIndex);
+            Transform targetBoat = boat != null ? boat : BoatLocator.FindByIndex(boatIndex);
             if (targetBoat == null) return;
             var ropes = MooringNodes(targetBoat);
             if (ropes == null || ropes.Length == 0) return;

@@ -173,8 +173,6 @@ namespace SailwindCoop
         public readonly ConfigEntry<float> EmoteVoiceVolume;
         public readonly ConfigEntry<float> CrewMusicVolume;
         public readonly ConfigEntry<bool> SoundOcclusion;
-        public readonly ConfigEntry<bool> HeraldChatSound;
-        public readonly ConfigEntry<bool> HeraldChatToast;
         public readonly ConfigEntry<bool> VoiceEnabled;
         public readonly ConfigEntry<float> CrewVoiceVolume;
         public readonly ConfigEntry<bool> VoiceOpenMic;
@@ -274,10 +272,6 @@ namespace SailwindCoop
                     new AcceptableValueRange<float>(0.0f, 1.0f)));
             SoundOcclusion = c.Bind("Audio", "SoundOcclusion", true,
                 "Muffle other players' actions, footsteps, ship gear, and voice through ship decks, cabin walls, and island buildings without muting them completely.");
-            HeraldChatSound = c.Bind("Social", "HeraldChatSound", true,
-                "Play a parchment rustle sound on your ship's scrolls when a new Herald chat message arrives.");
-            HeraldChatToast = c.Bind("Social", "HeraldChatToast", true,
-                "Show a brief diegetic hint when a new Herald message arrives while your scroll is closed.");
             VoiceEnabled = c.Bind("Voice", "VoiceEnabled", true, "Enable 3D spatial proximity voice chat.");
             CrewVoiceVolume = c.Bind("Voice", "CrewVoiceVolume", 1.0f,
                 new ConfigDescription("Master volume multiplier for incoming crew voice chat (0.0 to 2.0).",

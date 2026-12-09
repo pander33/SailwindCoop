@@ -87,7 +87,8 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
                     SaveObjectData obj = source.savedObjects[i];
-                    if (obj == null || obj.sceneIndex <= 0 || obj.sceneIndex >= ushort.MaxValue) continue;
+                    if (obj == null || obj.sceneIndex <= 0 || obj.sceneIndex >= ushort.MaxValue ||
+                        WorldPortCatalog.IsHouseSceneIndex((ushort)obj.sceneIndex)) continue;
                     bool isOwnedBoat = anyCustomizationSeen ? (obj.customization != null && obj.extraSetting)
                                      : anyExtraSeen ? obj.extraSetting
                                      : true;
@@ -99,7 +100,8 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
                     SaveObjectData obj = source.savedObjects[i];
-                    if (obj == null || obj.sceneIndex <= 0 || obj.sceneIndex >= ushort.MaxValue) continue;
+                    if (obj == null || obj.sceneIndex <= 0 || obj.sceneIndex >= ushort.MaxValue ||
+                        WorldPortCatalog.IsHouseSceneIndex((ushort)obj.sceneIndex)) continue;
                     bool isOwnedBoat = anyCustomizationSeen ? (obj.customization != null && obj.extraSetting)
                                      : anyExtraSeen ? obj.extraSetting
                                      : true;
@@ -194,6 +196,27 @@ namespace SailwindCoop.Sync
                 }
             }
             db.PersistSpawnSidecar();
+
+            if (source.savedObjects != null)
+            {
+                Guid importedHouseCrewId = ownerRecord != null
+                    ? ownerRecord.CrewId
+                    : db.GetOrCreateGlobalSingleCrew().CrewId;
+                bool importedAnyHouse = false;
+                for (int i = 0; i < source.savedObjects.Count; i++)
+                {
+                    SaveObjectData obj = source.savedObjects[i];
+                    if (obj == null || obj.sceneIndex <= 0 || obj.sceneIndex >= ushort.MaxValue) continue;
+                    ushort houseIdx = (ushort)obj.sceneIndex;
+                    if (!WorldPortCatalog.IsHouseSceneIndex(houseIdx) || !obj.extraSetting) continue;
+                    db.OwnedHouses[houseIdx] = importedHouseCrewId;
+                    if (ownerPlayerId != Guid.Empty)
+                        db.OwnedHouseOriginalBuyers[houseIdx] = ownerPlayerId;
+                    importedAnyHouse = true;
+                }
+                if (importedAnyHouse || db.OwnedHouses.Count > 0)
+                    db.PersistHousesSidecar();
+            }
 
             if (source.savedPrefabs != null)
             {

@@ -164,8 +164,9 @@ namespace SailwindCoop.Sync
             {
                 BoatGenerationBook.Session.Set(manifest.BoatIndex, Math.Max(1u, manifest.Generation));
             }
+            var coopLeader = Runtime.CoopBehaviour.Instance;
             if (_simulatedBoats.Contains(manifest.BoatIndex) &&
-                SessionGateway.IsBubbleLeader(Runtime.CoopBehaviour.Instance?.Net))
+                SessionGateway.IsBubbleLeader(coopLeader != null ? coopLeader.Net : null))
             {
                 _pendingColdWakeupDeadlines[manifest.BoatIndex] = SafeUnscaledTime() + 12f;
             }
@@ -442,7 +443,11 @@ namespace SailwindCoop.Sync
                     _boats.PromoteToDynamicLeader(boatIdx, state.RealPos, state.Rot, Vector3.zero, Vector3.zero);
                 ApplyBoatSubsystems(boat, state.RopeLengths, state.RudderInput, state.WheelLocked, state.Anchor, state.Damage);
                 if (state.DeckItems != null)
-                    Runtime.CoopBehaviour.Instance?.Items?.ReconcileColdWakeupDeckItems(boatIdx, boat, state.DeckItems);
+                {
+                    var coopWakeup = Runtime.CoopBehaviour.Instance;
+                    if (coopWakeup != null && coopWakeup.Items != null)
+                        coopWakeup.Items.ReconcileColdWakeupDeckItems(boatIdx, boat, state.DeckItems);
+                }
 
                 if (state.Moorings != null && state.Moorings.Length > 0)
                 {
@@ -482,7 +487,8 @@ namespace SailwindCoop.Sync
             if (sendReliable == null || !GameState.playing || GameState.currentlyLoading ||
                 GameState.loadingScenes > 0 || !CoordSpace.Ready)
                 return;
-            var items = Runtime.CoopBehaviour.Instance?.Items;
+            var coopItems = Runtime.CoopBehaviour.Instance;
+            var items = coopItems != null ? coopItems.Items : null;
             if (items == null || !items.BaselineReady)
                 return;
             float now = SafeUnscaledTime();
@@ -518,7 +524,8 @@ namespace SailwindCoop.Sync
 
         internal void SendNoticeToOtherMembers(GameplayNoticeKind kind, string detail)
         {
-            var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
+            var coopDed = Runtime.CoopBehaviour.Instance;
+            var ded = coopDed != null ? coopDed.Dedicated : null;
             if (ded == null || !ded.IsConnected || !CoordSpace.Ready) return;
             uint localNetId = _authority.LocalNetId;
             foreach (uint memberId in _currentMembers)

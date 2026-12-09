@@ -1021,7 +1021,8 @@ namespace SailwindCoop.Sync
         {
             if (!SessionGateway.IsDedicatedPlaying || _deferredDedicatedBeltConsumes.Count == 0)
                 return;
-            var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
+            var coop = Runtime.CoopBehaviour.Instance;
+            var ded = coop != null ? coop.Dedicated : null;
             if (ded == null || !ded.IsConnected)
                 return;
             for (int i = 0; i < _deferredDedicatedBeltConsumes.Count; i++)
@@ -1394,7 +1395,8 @@ namespace SailwindCoop.Sync
         {
             _aoiPlayerPos.Clear();
             _aoiOccupiedBoats.Clear();
-            var players = Runtime.CoopBehaviour.Instance?.Players;
+            var coop = Runtime.CoopBehaviour.Instance;
+            var players = coop != null ? coop.Players : null;
             if (players == null) return;
             Transform local = players.LocalPlayer;
             if (local != null) _aoiPlayerPos.Add(local.position);
@@ -1550,8 +1552,9 @@ namespace SailwindCoop.Sync
             }
 
             int frame = Time.frameCount;
-            var players = Runtime.CoopBehaviour.Instance?.Players;
-            var boats = Runtime.CoopBehaviour.Instance?.Boats;
+            var coop = Runtime.CoopBehaviour.Instance;
+            var players = coop != null ? coop.Players : null;
+            var boats = coop != null ? coop.Boats : null;
             Camera cam = players != null ? players.PickRenderCamera() : Camera.main;
             bool hasCamPos = cam != null;
             Vector3 camPos = hasCamPos ? cam.transform.position : Vector3.zero;
@@ -1663,7 +1666,8 @@ namespace SailwindCoop.Sync
             if (!CoordSpace.Ready || Time.timeScale <= 0.0001f) return;
             double localNow = _net.Clock.LocalTimeMs;
             double serverNow = localNow + _net.Clock.OffsetMs;
-            var boats = Runtime.CoopBehaviour.Instance?.Boats;
+            var coop = Runtime.CoopBehaviour.Instance;
+            var boats = coop != null ? coop.Boats : null;
             Transform worldRoot = FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null;
             for (int i = 0; i < _items.Count; i++)
             {

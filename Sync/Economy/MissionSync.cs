@@ -220,7 +220,9 @@ namespace SailwindCoop.Sync
                             ReputationNotifUI.instance.ShowNotif();
                     }
                     catch { }
-                    Runtime.CoopBehaviour.Instance?.Dedicated?.FlushCharacterState(force: true);
+                    var coopDed = Runtime.CoopBehaviour.Instance;
+                    if (coopDed != null && coopDed.Dedicated != null)
+                        coopDed.Dedicated.FlushCharacterState(force: true);
                 }
                 if (msg.RewardAmount > 0 && WalletSync.Instance != null && WalletSync.Instance.Shared)
                 {
@@ -690,7 +692,9 @@ namespace SailwindCoop.Sync
                     currencyRegion: (byte)Math.Max(0, reward.Region),
                     repRegion: (byte)Math.Max(0, reward.DestinationRegion >= 0 ? reward.DestinationRegion : reward.Region),
                     repAmount: reward.RepAmount);
-                Runtime.CoopBehaviour.Instance?.Dedicated?.FlushCharacterState(force: true);
+                var coopDed = Runtime.CoopBehaviour.Instance;
+                if (coopDed != null && coopDed.Dedicated != null)
+                    coopDed.Dedicated.FlushCharacterState(force: true);
 
                 int othersInCrew = CountOnlineCrewMembersInCurrentBubble();
                 if (othersInCrew <= 0) return;

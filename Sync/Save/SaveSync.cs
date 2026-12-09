@@ -288,12 +288,18 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (CoopBehaviour.Instance?.SaveTransfer.ProtectLocalSlot == true) return false;
+                CoopBehaviour coop = CoopBehaviour.Instance;
+                if (coop != null && coop.SaveTransfer.ProtectLocalSlot) return false;
                 if (GuestConnected())
                 {
+                    if (coop != null && coop.IsDedicatedActive && !coop.IsInOwnHostedBubbleWorld &&
+                        GameState.playing && !GameState.currentlyLoading)
+                    {
+                        coop.Dedicated?.FlushCharacterState(force: true);
+                    }
                     // Don't write the host's world to the guest's disk; persist the guest's CHARACTER when active profile matches.
                     if (GameState.playing && !GameState.currentlyLoading &&
-                        (CoopBehaviour.Instance == null || CoopBehaviour.Instance.CanSaveActiveClientProfile))
+                        (coop == null || coop.CanSaveActiveClientProfile))
                     {
                         CoopProfile.SaveFromGame();
                         Plugin.Logger.LogInfo("[SavePatches] Host world not saved; guest character profile was written");

@@ -387,7 +387,7 @@ namespace SailwindCoop.Server
                                 WriteStatusSnapshotSafe(statusFilePath, host, "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L);
 
                                 if (!smokeBoot && !Console.IsInputRedirected)
-                                    logger.Info("Commands: help, players, status, save, pause [on|off], say <text>, chat [status|history|clear], kick, ban, unban, op, whitelist, modapi, plugins, stop (or Ctrl+C)");
+                                    logger.Info("Commands: help, players, status, save, pause [on|off], kick, ban, unban, op, whitelist, modapi, plugins, stop (or Ctrl+C)");
 
                                 if (smokeBoot)
                                 {
@@ -840,7 +840,8 @@ namespace SailwindCoop.Server
                 for (int i = 0; i < parsed.Objects.Count; i++)
                 {
                     ParsedSaveObject o = parsed.Objects[i];
-                    if (o.SceneIndex <= 0 || o.SceneIndex >= ushort.MaxValue) continue;
+                    if (o.SceneIndex <= 0 || o.SceneIndex >= ushort.MaxValue ||
+                        WorldPortCatalog.IsHouseSceneIndex((ushort)o.SceneIndex)) continue;
                     bool isOwnedBoat = anyCustomizationSeen
                         ? (o.HasCustomization && o.ExtraSetting)
                         : o.ExtraSetting;
@@ -1057,7 +1058,7 @@ namespace SailwindCoop.Server
             Console.WriteLine("         (--reset-player <playerId|pubKeyHex>) (--status-file <file>) (--smoke-boot) (--no-pause)");
             Console.WriteLine("Quick start: Edit WorldName/WorldDirectory/StartRegion/ImportSave in server.config.json and run start-server.bat or ./start-server.sh.");
             Console.WriteLine("Tip: Drop any Sailwind slot*.save next to server.config.json (or into WorldDirectory) on first boot to import an existing save.");
-            Console.WriteLine("Interactive console commands: help, players (list), status, save, pause [on|off], say <text>, chat [status|history [n]|clear],");
+            Console.WriteLine("Interactive console commands: help, players (list), status, save, pause [on|off],");
             Console.WriteLine("                              kick <netId|name>, ban <netId|id>, unban <id>, bans, op <netId|id>, deop <id>, ops, whitelist, modapi, plugins, drain, stop");
         }
     }

@@ -97,7 +97,6 @@ internal static partial class Program
                 () => TestPanelV2OfflineResetAndWorldInspect(tempRoot));
             Test("Panel v2 Wave 2: WorldMapPlugin v3 cargo aggregation, cycle/belt guards, adaptive tracks.json, crew observer, and API v2 fallback",
                 () => TestPanelV2WorldMapV3CargoTracksAndAbiFallback(tempRoot));
-            Test("Diegetic Herald chat: config, region/crew privacy, strict_items, restart persistence, and admin say/chat", () => TestDiegeticHeraldChat(tempRoot));
             Test("Dedicated ships, StarterSet, 50% sell, shipyard refit WST3, exclusive houses, and PRO3 needs", () => TestDedicatedShipsHousesStarterSetAndRefit(tempRoot));
             Test("Sleep/AFK non-blocking warp, WorldClockState, world_onsen, cross-bubble recovery, fleet/treasury WAL replay, and single_crew rename-boat",
                 () => TestSleepAfkClockOnsenRecoveryAndFleetManagement(tempRoot));
@@ -107,7 +106,7 @@ internal static partial class Program
                 () => TestCycle2DedicatedGameplayHardening(tempRoot));
             Test("Cycle 3 dedicated hardening: ShouldPreserveImportedSpawn cross-region orphans, ImportedCurrencyClaimed termination, and BubbleCheckpoint stale ItemRevision guard",
                 () => TestCycle3DedicatedGameplayHardening(tempRoot));
-            Test("Post-merge review hardening: OwnedHouseOriginalBuyers scrub, reset-player contract DespawnObjectMsg, crew invite chat history refresh, and offline inspect chat count",
+            Test("Post-merge review hardening: OwnedHouseOriginalBuyers scrub, reset-player contract DespawnObjectMsg, and offline inspect",
                 () => TestPostMergeReviewHardening(tempRoot));
         }
         finally
@@ -615,8 +614,6 @@ internal static partial class Program
         public readonly List<BubblePrewarmMsg> ReceivedPrewarms = new List<BubblePrewarmMsg>();
         public readonly List<INetMessage> ReceivedAll = new List<INetMessage>();
         public readonly List<string> ReceivedAdminReplies = new List<string>();
-        public readonly List<ChatDeliverMsg> ReceivedChatMessages = new List<ChatDeliverMsg>();
-        public readonly List<ChatHistoryMsg> ReceivedChatHistories = new List<ChatHistoryMsg>();
         public readonly List<WorldClockStateMsg> ReceivedWorldClocks = new List<WorldClockStateMsg>();
         public readonly List<VesselLifecycleStateMsg> ReceivedLifecycles = new List<VesselLifecycleStateMsg>();
         public readonly List<SleepStateMsg> ReceivedSleepStates = new List<SleepStateMsg>();
@@ -727,8 +724,6 @@ internal static partial class Program
                 else if (msg is CrewRosterStateMsg cr) ReceivedCrewRosters.Add(cr);
                 else if (msg is CrewMissionStateMsg cm) ReceivedCrewMissions.Add(cm);
                 else if (msg is BubblePrewarmMsg bp) ReceivedPrewarms.Add(bp);
-                else if (msg is ChatDeliverMsg cd) ReceivedChatMessages.Add(cd);
-                else if (msg is ChatHistoryMsg ch) ReceivedChatHistories.Add(ch);
                 else if (msg is WorldClockStateMsg wc) ReceivedWorldClocks.Add(wc);
                 else if (msg is VesselLifecycleStateMsg vl) ReceivedLifecycles.Add(vl);
                 else if (msg is SleepStateMsg ss) ReceivedSleepStates.Add(ss);
@@ -6635,366 +6630,6 @@ internal static partial class Program
         }
     }
 
-    private static void TestDiegeticHeraldChat(string tempRoot)
-    {
-        // Part A: ServerConfig JSON round-trip & clamping
-        var rawCfg = new ServerConfig
-        {
-            ChatEnabled = false,
-            ChatPolicy = "STRICT_ITEMS",
-            ChatShowSenderRegion = false,
-            ChatHistorySize = 999,
-            ChatMaxLength = 12,
-            ChatRateLimitPer10s = 0,
-        };
-        string cfgJson = rawCfg.ToJson();
-        ServerConfig parsedCfg = ServerConfig.FromJson(cfgJson);
-        Assert(!parsedCfg.ChatEnabled, "ChatEnabled round-trip failed");
-        Assert(parsedCfg.NormalizedChatPolicy == ServerConfig.ChatPolicyStrictItems, "ChatPolicy round-trip failed");
-        Assert(!parsedCfg.ChatShowSenderRegion, "ChatShowSenderRegion round-trip failed");
-        Assert(parsedCfg.ChatHistorySize <= 200, "ChatHistorySize clamping failed: " + parsedCfg.ChatHistorySize);
-        Assert(parsedCfg.ChatMaxLength >= 40, "ChatMaxLength min clamping failed: " + parsedCfg.ChatMaxLength);
-        Assert(parsedCfg.ChatRateLimitPer10s >= 1, "ChatRateLimitPer10s min clamping failed: " + parsedCfg.ChatRateLimitPer10s);
-
-        // Part B: ServerChatEngine unit sanitization, rate-limit, region anchors, OpenSea radius, and time normalization
-        Assert(ServerChatEngine.ClassifyRegion(new Vector3(-48892f, 2f, -45941f)) == ChatRegionKind.AlAnkh, "Expected AlAnkh");
-        Assert(ServerChatEngine.ClassifyRegion(new Vector3(-37751.7f, 2f, -17208.1f)) == ChatRegionKind.AlAnkh, "Expected Saffron Island inside AlAnkh");
-        Assert(ServerChatEngine.ClassifyRegion(new Vector3(42990f, 2f, -41921f)) == ChatRegionKind.Emerald, "Expected Emerald");
-        Assert(ServerChatEngine.ClassifyRegion(new Vector3(5211f, 2f, 42776f)) == ChatRegionKind.Aestrin, "Expected Aestrin");
-        Assert(ServerChatEngine.ClassifyRegion(new Vector3(0f, 0f, 0f)) == ChatRegionKind.OpenSea, "Expected OpenSea");
-        Assert(ServerChatEngine.ClassifyRegion(new Vector3(float.NaN, 0f, 0f)) == ChatRegionKind.Unknown, "Expected Unknown for NaN");
-        Assert(ServerChatEngine.SanitizeText("  Привет\r\n\tмир!  ", 80) == "Привет мир!", "SanitizeText control char collapse failed");
-        Assert(ServerChatEngine.NormalizeTimeOfDay(-1e-7f) == 0f && ServerChatEngine.NormalizeTimeOfDay(24f) == 0f &&
-               ServerChatEngine.NormalizeTimeOfDay(float.NaN) == 0f, "NormalizeTimeOfDay edge wrap failed");
-        Assert(ServerChatEngine.IsRegionMessageVisibleTo(new Vector3(0f, 0f, 0f), true, ChatRegionKind.OpenSea, new Vector3(20000f, 0f, 0f)),
-            "Expected OpenSea message visible within 20km <= 25km");
-        Assert(!ServerChatEngine.IsRegionMessageVisibleTo(new Vector3(0f, 0f, 0f), true, ChatRegionKind.OpenSea, new Vector3(30000f, 0f, 0f)),
-            "Expected OpenSea message hidden at 30km > 25km");
-
-        // Zero history size writes nothing to disk.
-        string zeroHistDir = Path.Combine(tempRoot, "zero-hist-dir");
-        var zeroEngine = new ServerChatEngine(new ServerConfig { ChatHistorySize = 0 }, zeroHistDir);
-        Assert(zeroEngine.TrySubmitPlayerMessage(Guid.NewGuid(), 2u, "Z", Guid.Empty, Vector3.zero, 1, 10f,
-            new ChatSendMsg { Text = "ephemeral" }, 1000L, out _, out _, out _), "Zero history submit failed");
-        Assert(zeroEngine.EntryCount == 0 && !File.Exists(Path.Combine(zeroHistDir, "chat_history.jsonl")),
-            "ChatHistorySize=0 must keep EntryCount=0 and skip writing chat_history.jsonl");
-
-        // Dedicated .bak fallback recovery on full primary corruption & partial corrupt line skip.
-        string bakRecDir = Path.Combine(tempRoot, "bak-recovery-dir");
-        var bakRecCfg = new ServerConfig { ChatHistorySize = 20 };
-        var bakRecEngine = new ServerChatEngine(bakRecCfg, bakRecDir);
-        Assert(bakRecEngine.TrySubmitPlayerMessage(Guid.NewGuid(), 2u, "R", Guid.Empty, Vector3.zero, 1, 10f,
-            new ChatSendMsg { Text = "m1" }, 1000L, out _, out _, out _), "m1 submit failed");
-        Assert(bakRecEngine.TrySubmitPlayerMessage(Guid.NewGuid(), 2u, "R", Guid.Empty, Vector3.zero, 1, 10f,
-            new ChatSendMsg { Text = "m2" }, 2000L, out _, out _, out _), "m2 submit failed");
-        string bakRecFile = Path.Combine(bakRecDir, "chat_history.jsonl");
-        string bakRecBak = bakRecFile + ".bak";
-        Assert(File.Exists(bakRecFile) && File.Exists(bakRecBak), "Expected primary and .bak files after 2nd save");
-        string bakSnapshotLine = File.ReadAllText(bakRecBak, Encoding.UTF8);
-        File.WriteAllLines(bakRecFile, new[] { "{not valid json", "still bad{" }, Encoding.UTF8);
-        var bakReloaded = new ServerChatEngine(bakRecCfg, bakRecDir);
-        Assert(bakReloaded.EntryCount == 1 && bakReloaded.LatestMessageId == 1UL,
-            "Expected .bak fallback to recover m1 when primary is totally corrupt, got count=" + bakReloaded.EntryCount);
-
-        File.WriteAllText(bakRecFile, "{broken line\n" + bakSnapshotLine + "{also broken\n", Encoding.UTF8);
-        var partialReloaded = new ServerChatEngine(bakRecCfg, bakRecDir);
-        Assert(partialReloaded.EntryCount == 1 && partialReloaded.LatestMessageId == 1UL,
-            "Expected partial corruption reload to skip bad lines and keep valid line, got count=" + partialReloaded.EntryCount);
-
-        // ChatShowSenderRegion=false hides region stamp, ChatEnabled=false rejects with notice.
-        var hideRegCfg = new ServerConfig { ChatShowSenderRegion = false, ChatEnabled = true, ChatMaxLength = 88 };
-        var hideRegEngine = new ServerChatEngine(hideRegCfg);
-        Assert(hideRegEngine.TrySubmitPlayerMessage(Guid.NewGuid(), 2u, "H", Guid.Empty, new Vector3(5211f, 0f, 42776f), 1, 10f,
-            new ChatSendMsg { Channel = (byte)ChatChannel.Global, Text = "Hidden reg" }, 1000L, out ChatEntryDto hrEntry, out _, out _),
-            "Hidden region submit failed");
-        Assert(hrEntry.SenderRegion == (byte)ChatRegionKind.Unknown, "Expected Unknown SenderRegion when ChatShowSenderRegion=false");
-        Assert(hideRegEngine.BuildHistoryForViewer(Guid.Empty, Vector3.zero, true).MaxMessageChars == 88,
-            "Expected ChatMaxLength=88 propagated into ChatHistoryMsg.MaxMessageChars");
-        hideRegCfg.ChatEnabled = false;
-        Assert(!hideRegEngine.TrySubmitPlayerMessage(Guid.NewGuid(), 2u, "H", Guid.Empty, Vector3.zero, 1, 10f,
-            new ChatSendMsg { Text = "Blocked" }, 2000L, out _, out _, out string disErr) &&
-            disErr.Contains("disabled"), "Expected ChatEnabled=false rejection notice");
-
-        var rateCfg = new ServerConfig { ChatRateLimitPer10s = 2 };
-        var engine = new ServerChatEngine(rateCfg);
-        Guid pid = Guid.NewGuid();
-        Assert(engine.TrySubmitPlayerMessage(pid, 2u, "A", Guid.Empty, Vector3.zero, 1, 10f,
-            new ChatSendMsg { Text = "one" }, 1000L, out _, out _, out _), "1st message failed");
-        Assert(engine.TrySubmitPlayerMessage(pid, 2u, "A", Guid.Empty, Vector3.zero, 1, 10f,
-            new ChatSendMsg { Text = "two" }, 2000L, out _, out _, out _), "2nd message failed");
-        Assert(!engine.TrySubmitPlayerMessage(pid, 2u, "A", Guid.Empty, Vector3.zero, 1, 10f,
-            new ChatSendMsg { Text = "three" }, 3000L, out _, out _, out string rateErr) &&
-            rateErr.Contains("Wait a moment"), "Expected rate limit reject, got: " + rateErr);
-        Assert(engine.TrySubmitPlayerMessage(pid, 2u, "A", Guid.Empty, Vector3.zero, 1, 10f,
-            new ChatSendMsg { Text = "after" }, 12000L, out _, out _, out _), "Expected rate limit recovery after 10s");
-
-        // Part C: Live WorldServerHost cross-bubble, crew privacy, strict_items, restart persistence, and admin CLI
-        string worldDir = Path.Combine(tempRoot, "herald-chat-world");
-        var cfg = new ServerConfig
-        {
-            WorldId = "herald-chat-id",
-            Port = 0,
-            AdminToken = "herald-secret-42",
-            UseRealStarterWorld = true,
-            CrewMode = ServerConfig.CrewModeSoloTeams,
-            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
-            ChatEnabled = true,
-            ChatPolicy = ServerConfig.ChatPolicyRelaxed,
-            ChatShowSenderRegion = true,
-            ChatHistorySize = 40,
-            ChatMaxLength = 200,
-            ChatRateLimitPer10s = 20,
-        };
-
-        ulong persistedMaxId = 0UL;
-        using (var transport = new LiteNetLibWorldTransport(10, 10000))
-        {
-            Assert(transport.Start("127.0.0.1", 0, 16), "chat test bind failed");
-            int port = transport.BoundPort;
-
-            using (var host = new WorldServerHost(worldDir, transport, cfg))
-            using (var cA = new TestUdpClient())
-            using (var cA2 = new TestUdpClient())
-            using (var cB = new TestUdpClient())
-            using (var cPrePlaying = new TestUdpClient())
-            {
-                JoinInteractiveClient(host, port, cfg, cA, "AliceAlAnkh", opts =>
-                {
-                    SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
-                    return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
-                });
-                PumpUntilAll(() => host.PlayingCount == 1 && cA.ReceivedChatHistories.Count >= 1, 5000, host, cA);
-                Assert(cA.ReceivedChatHistories.Last().MaxMessageChars == 200, "Expected MaxMessageChars=200 in initial history");
-
-                JoinInteractiveClient(host, port, cfg, cA2, "MateAlAnkh", opts =>
-                {
-                    SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
-                    return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
-                }, cA);
-                PumpUntilAll(() => host.PlayingCount == 2 && cA2.ReceivedChatHistories.Count >= 1, 5000, host, cA, cA2);
-
-                JoinInteractiveClient(host, port, cfg, cB, "BobAestrin", opts =>
-                {
-                    SpawnOptionDto o = opts.Options.First(x => x.Region == 2);
-                    return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 2, VesselId = o.VesselId };
-                }, cA, cA2);
-                PumpUntilAll(() => host.PlayingCount == 3 && cB.ReceivedChatHistories.Count >= 1, 5000, host, cA, cA2, cB);
-                Assert((cB.ReceivedChatHistories.Last().PolicyFlags & (byte)ChatPolicyFlags.AllowCrewChannel) == 0,
-                    "Solo player in solo_teams must not receive AllowCrewChannel");
-
-                // Solo player attempting to send to ChatChannel.Crew must be rejected cleanly, NOT downgraded to Global.
-                cB.Send(new ChatSendMsg { Channel = (byte)ChatChannel.Crew, MediumKind = (byte)ChatMediumKind.Scroll, Text = "SoloCrewSecret" });
-                PumpUntilAll(() => cB.ReceivedChatMessages.Any(m => m.IsNotice && m.Entry.Text.Contains("Form or join")), 5000, host, cA, cA2, cB);
-                Assert(!cA.ReceivedChatMessages.Any(m => m.Entry.Text == "SoloCrewSecret"),
-                    "Solo Crew dispatch must NOT downgrade or leak to Global");
-
-                // Pre-Playing client sending ChatSendMsg must be silently ignored.
-                cPrePlaying.Connect(port, cfg.WorldId, "PrePlayPeer");
-                PumpUntilAll(() => cPrePlaying.Peer != null && cPrePlaying.Peer.ConnectionState == ConnectionState.Connected,
-                    5000, host, cA, cA2, cB, cPrePlaying);
-                cPrePlaying.SendHello(cfg.WorldId, "PrePlayPeer", host.Checkpoints.TemplateSha256);
-                PumpUntilAll(() => cPrePlaying.AssignedNetId != 0u, 5000, host, cA, cA2, cB, cPrePlaying);
-                ulong preMsgId = host.Chat.LatestMessageId;
-                cPrePlaying.Send(new ChatSendMsg { Channel = (byte)ChatChannel.Global, MediumKind = (byte)ChatMediumKind.Scroll, Text = "EarlyInjected" });
-                PumpAllClients(host, new List<TestUdpClient> { cA, cA2, cB, cPrePlaying }, 8);
-                Assert(host.Chat.LatestMessageId == preMsgId && !cA.ReceivedChatMessages.Any(m => m.Entry.Text == "EarlyInjected"),
-                    "Pre-Playing ChatSendMsg must be rejected");
-                cPrePlaying.Dispose();
-
-                // Form a crew with A and A2 while B remains in a separate solo crew.
-                PlayerRecord prA2 = host.Database.Players[cA2.Identity.PlayerId];
-                Guid crewA = host.Database.Players[cA.Identity.PlayerId].CrewId;
-                cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "AlAnkhCrew", BoolArg = true });
-                cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = prA2.PlayerId });
-                PumpUntilAll(() => cA2.ReceivedCrewRosters.Any(r => r.PendingInvites.Length > 0), 5000, host, cA, cA2, cB);
-                uint invId = cA2.ReceivedCrewRosters.Last(r => r.PendingInvites.Length > 0).PendingInvites[0].InviteId;
-                cA2.Send(new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = invId });
-                PumpUntilAll(() => host.Database.Players[cA2.Identity.PlayerId].CrewId == crewA, 5000, host, cA, cA2, cB);
-
-                // Cross-bubble Global broadcast with Cyrillic text & region stamp.
-                cA.Send(new ChatSendMsg
-                {
-                    Channel = (byte)ChatChannel.Global,
-                    MediumKind = (byte)ChatMediumKind.Scroll,
-                    Text = "Привет из Аль-Анкх!",
-                });
-                PumpUntilAll(() =>
-                    cA.ReceivedChatMessages.Any(m => !m.IsNotice && m.Entry.Text == "Привет из Аль-Анкх!") &&
-                    cB.ReceivedChatMessages.Any(m => !m.IsNotice && m.Entry.Text == "Привет из Аль-Анкх!"),
-                    5000, host, cA, cA2, cB);
-                ChatDeliverMsg bRecv = cB.ReceivedChatMessages.First(m => m.Entry.Text == "Привет из Аль-Анкх!");
-                Assert(bRecv.Entry.SenderName == "AliceAlAnkh" &&
-                       bRecv.Entry.SenderRegion == (byte)ChatRegionKind.AlAnkh &&
-                       bRecv.Entry.GameDay >= 1,
-                    "Unexpected stamped global chat fields");
-
-                // Crew channel privacy: A2 receives, B does NOT.
-                cA.Send(new ChatSendMsg
-                {
-                    Channel = (byte)ChatChannel.Crew,
-                    MediumKind = (byte)ChatMediumKind.Scroll,
-                    Text = "SecretCrewMsg",
-                });
-                PumpUntilAll(() => cA2.ReceivedChatMessages.Any(m => m.Entry.Text == "SecretCrewMsg"), 5000, host, cA, cA2, cB);
-                PumpAllClients(host, new List<TestUdpClient> { cA, cA2, cB }, 5);
-                Assert(!cB.ReceivedChatMessages.Any(m => m.Entry.Text == "SecretCrewMsg"), "Crew chat leaked to non-crew peer");
-
-                // Strict mode policy checks via dynamic config toggle on cfg reference.
-                cfg.ChatPolicy = ServerConfig.ChatPolicyStrictItems;
-                cA.Send(new ChatSendMsg
-                {
-                    Channel = (byte)ChatChannel.Global,
-                    MediumKind = (byte)ChatMediumKind.Scroll,
-                    Text = "NoInkRejected",
-                });
-                PumpUntilAll(() => cA.ReceivedChatMessages.Any(m => m.IsNotice && m.Entry.Text.Contains("Ink Set")), 5000, host, cA, cA2, cB);
-                Assert(!cB.ReceivedChatMessages.Any(m => m.Entry.Text == "NoInkRejected"), "NoInkRejected must not broadcast");
-
-                // ScrollWithTotem without Ink Set must STILL be rejected in strict_items mode.
-                int prevNoticeCount = cA.ReceivedChatMessages.Count(m => m.IsNotice);
-                cA.Send(new ChatSendMsg
-                {
-                    Channel = (byte)ChatChannel.Global,
-                    MediumKind = (byte)ChatMediumKind.ScrollWithTotem,
-                    Text = "TotemWithoutInkRejected",
-                });
-                PumpUntilAll(() => cA.ReceivedChatMessages.Count(m => m.IsNotice) > prevNoticeCount, 5000, host, cA, cA2, cB);
-                Assert(!cB.ReceivedChatMessages.Any(m => m.Entry.Text == "TotemWithoutInkRejected"),
-                    "Totem-only without Ink Set must not bypass strict_items ink check");
-
-                // ScrollWithInk without totem downgrades Global -> Region (A2 in Al'Ankh gets it, B in Aestrin does not).
-                cA.Send(new ChatSendMsg
-                {
-                    Channel = (byte)ChatChannel.Global,
-                    MediumKind = (byte)ChatMediumKind.ScrollWithInk,
-                    Text = "RegionScopedOnly",
-                });
-                PumpUntilAll(() => cA2.ReceivedChatMessages.Any(m => m.Entry.Text == "RegionScopedOnly"), 5000, host, cA, cA2, cB);
-                PumpAllClients(host, new List<TestUdpClient> { cA, cA2, cB }, 5);
-                ChatDeliverMsg regMsg = cA2.ReceivedChatMessages.First(m => m.Entry.Text == "RegionScopedOnly");
-                Assert(regMsg.Entry.Channel == (byte)ChatChannel.Region, "Expected Region channel downgrade without totem");
-                Assert(!cB.ReceivedChatMessages.Any(m => m.Entry.Text == "RegionScopedOnly"), "Region-scoped message must not reach Aestrin");
-
-                // ScrollWithInkAndTotem reaches Aestrin even in strict_items mode.
-                cA.Send(new ChatSendMsg
-                {
-                    Channel = (byte)ChatChannel.Global,
-                    MediumKind = (byte)ChatMediumKind.ScrollWithInkAndTotem,
-                    Text = "TotemGlobalReach",
-                });
-                PumpUntilAll(() => cB.ReceivedChatMessages.Any(m => m.Entry.Text == "TotemGlobalReach"), 5000, host, cA, cA2, cB);
-
-                // Kick A2 from crew -> A2 receives refreshed ChatHistoryMsg excluding old crew messages.
-                int a2HistBeforeKick = cA2.ReceivedChatHistories.Count;
-                cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.KickMember, TargetPlayerId = prA2.PlayerId });
-                PumpUntilAll(() => cA2.ReceivedChatHistories.Count > a2HistBeforeKick, 5000, host, cA, cA2, cB);
-                Assert(!cA2.ReceivedChatHistories.Last().Entries.Any(e => e.Text == "SecretCrewMsg"),
-                    "Refreshed history after crew kick must omit previous crew chat");
-
-                // Re-join crew and leave via LeaveToSolo -> A2 receives refreshed ChatHistoryMsg omitting new crew secret.
-                cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = prA2.PlayerId });
-                PumpUntilAll(() => cA2.ReceivedCrewRosters.Any(r => r.PendingInvites.Any(inv => inv.InviteId != invId)), 5000, host, cA, cA2, cB);
-                uint invId2 = cA2.ReceivedCrewRosters.Last(r => r.PendingInvites.Any(inv => inv.InviteId != invId)).PendingInvites.Last().InviteId;
-                cA2.Send(new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = invId2 });
-                PumpUntilAll(() => host.Database.Players[cA2.Identity.PlayerId].CrewId == crewA, 5000, host, cA, cA2, cB);
-                cA.Send(new ChatSendMsg { Channel = (byte)ChatChannel.Crew, MediumKind = (byte)ChatMediumKind.ScrollWithInk, Text = "SecretCrewMsg2" });
-                PumpUntilAll(() => cA2.ReceivedChatMessages.Any(m => m.Entry.Text == "SecretCrewMsg2"), 5000, host, cA, cA2, cB);
-                int a2HistBeforeLeave = cA2.ReceivedChatHistories.Count;
-                cA2.Send(new CrewActionRequestMsg { Action = CrewActionKind.LeaveToSolo });
-                PumpUntilAll(() => cA2.ReceivedChatHistories.Count > a2HistBeforeLeave, 5000, host, cA, cA2, cB);
-                Assert(!cA2.ReceivedChatHistories.Last().Entries.Any(e => e.Text == "SecretCrewMsg2"),
-                    "Refreshed history after LeaveToSolo must omit previous crew chat");
-
-                // Admin CLI say + chat status/history + panel snapshot.
-                string sayOut = host.ExecuteAdminCommand("say Harbor closed for storm");
-                Assert(sayOut.Contains("Broadcasted Herald"), "Admin say failed: " + sayOut);
-                PumpUntilAll(() => cB.ReceivedChatMessages.Any(m => m.Entry.Channel == (byte)ChatChannel.System && m.Entry.Text == "Harbor closed for storm"),
-                    5000, host, cA, cA2, cB);
-                Assert(host.ExecuteAdminCommand("chat status").Contains("entries="), "Admin chat status failed");
-                Assert(host.ExecuteAdminCommand("chat history 5").Contains("Harbor closed for storm"), "Admin chat history failed");
-                Assert(host.ExecuteAdminCommand("status --json").Contains("\"chat\":"), "Status JSON missing chat object");
-
-                persistedMaxId = host.Chat.LatestMessageId;
-                Assert(File.Exists(Path.Combine(worldDir, "chat_history.jsonl")), "Expected persisted world/chat_history.jsonl");
-                host.DrainAndSave();
-            }
-        }
-
-        string histFile = Path.Combine(worldDir, "chat_history.jsonl");
-        string histBak = histFile + ".bak";
-        Assert(File.Exists(histBak), "Expected AtomicSaveFile preserveBackup=false to create .bak for chat_history.jsonl");
-
-        // Restart WorldServerHost on the same worldDir and verify persisted history, region isolation, monotonic IDs, and remote admin say/clear.
-        var cfgRestart = ServerConfig.LoadOrCreate(worldDir);
-        cfgRestart.AdminToken = cfg.AdminToken;
-        using (var transport2 = new LiteNetLibWorldTransport(10, 10000))
-        {
-            Assert(transport2.Start("127.0.0.1", 0, 16), "chat restart bind failed");
-            int port2 = transport2.BoundPort;
-            using (var host2 = new WorldServerHost(worldDir, transport2, cfgRestart))
-            using (var cC = new TestUdpClient())
-            {
-                Assert(host2.Chat.LatestMessageId == persistedMaxId, "Expected restart to restore LatestMessageId");
-
-                JoinInteractiveClient(host2, port2, cfgRestart, cC, "CharlieLate", opts =>
-                {
-                    SpawnOptionDto o = opts.Options.First(x => x.Region == 1);
-                    return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 1, VesselId = o.VesselId };
-                });
-                PumpUntilAll(() => host2.PlayingCount == 1 && cC.ReceivedChatHistories.Count >= 1, 5000, host2, cC);
-
-                ChatHistoryMsg lateHist = cC.ReceivedChatHistories.Last();
-                Assert(lateHist.Entries.Any(e => e.Text == "Привет из Аль-Анкх!"), "Missing persisted global entry after restart");
-                Assert(lateHist.Entries.Any(e => e.Text == "Harbor closed for storm"), "Missing persisted system entry after restart");
-                Assert(!lateHist.Entries.Any(e => e.Text == "SecretCrewMsg"), "Private crew history leaked to non-crewmate on reconnect");
-                Assert(!lateHist.Entries.Any(e => e.Text == "RegionScopedOnly"), "AlAnkh Region message leaked via history to Emerald late-joiner");
-
-                // Monotonic id on new message after restart.
-                cC.Send(new ChatSendMsg
-                {
-                    Channel = (byte)ChatChannel.Global,
-                    MediumKind = (byte)ChatMediumKind.Scroll,
-                    Text = "AfterRestart",
-                });
-                PumpUntilAll(() => cC.ReceivedChatMessages.Any(m => m.Entry.Text == "AfterRestart"), 5000, host2, cC);
-                Assert(host2.Chat.LatestMessageId == persistedMaxId + 1UL, "Expected strictly monotonic MessageId after restart");
-
-                // Remote WorldAdminEnvelope say + chat clear.
-                cC.ReceivedAdminReplies.Clear();
-                cC.Send(new WorldAdminEnvelopeMsg
-                {
-                    SubType = (ushort)WorldAdminSubType.None,
-                    Payload = Encoding.UTF8.GetBytes("token:herald-secret-42\nsay AdminEnvAnnouncement"),
-                });
-                PumpUntilAll(() =>
-                    cC.ReceivedAdminReplies.Count >= 1 &&
-                    cC.ReceivedChatMessages.Any(m => m.Entry.Text == "AdminEnvAnnouncement"),
-                    5000, host2, cC);
-
-                int prevHistCount = cC.ReceivedChatHistories.Count;
-                cC.Send(new WorldAdminEnvelopeMsg
-                {
-                    SubType = (ushort)WorldAdminSubType.None,
-                    Payload = Encoding.UTF8.GetBytes("token:herald-secret-42\nchat clear"),
-                });
-                PumpUntilAll(() => cC.ReceivedChatHistories.Count > prevHistCount, 5000, host2, cC);
-                Assert(cC.ReceivedChatHistories.Last().Entries.Length == 0, "Expected cleared empty ChatHistoryMsg");
-                Assert(!File.Exists(histBak), "chat clear must remove chat_history.jsonl.bak");
-                host2.DrainAndSave();
-            }
-        }
-
-        // Verify cleared empty history survives a third restart.
-        using (var transport3 = new LiteNetLibWorldTransport(10, 10000))
-        {
-            Assert(transport3.Start("127.0.0.1", 0, 16), "chat post-clear bind failed");
-            using (var host3 = new WorldServerHost(worldDir, transport3, cfgRestart))
-            {
-                Assert(host3.Chat.EntryCount == 0, "Cleared history must stay empty across server restart, found " + host3.Chat.EntryCount);
-            }
-        }
-    }
-
     private static void TestDedicatedShipsHousesStarterSetAndRefit(string tempRoot)
     {
         Assert(WorldPortCatalog.Ports.Length == 32, "Expected 32 ports in WorldPortCatalog");
@@ -8486,9 +8121,6 @@ internal static partial class Program
                 UseRealStarterWorld = true,
                 CrewMode = ServerConfig.CrewModeSoloTeams,
                 SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
-                ChatEnabled = true,
-                ChatPolicy = ServerConfig.ChatPolicyRelaxed,
-                ChatHistorySize = 50,
             };
             cfg.Save(cfgPath);
 
@@ -8516,45 +8148,22 @@ internal static partial class Program
                         SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
                         return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
                     }, cA);
-                    PumpUntilAll(() => host.PlayingCount == 2 && cA.ReceivedChatHistories.Count >= 1 && cB.ReceivedChatHistories.Count >= 1,
-                        5000, host, cA, cB);
-
-                    Assert((cA.ReceivedChatHistories.Last().PolicyFlags & (byte)ChatPolicyFlags.AllowCrewChannel) == 0 &&
-                           (cB.ReceivedChatHistories.Last().PolicyFlags & (byte)ChatPolicyFlags.AllowCrewChannel) == 0,
-                        "Solo players in solo_teams must not initially receive AllowCrewChannel");
+                    PumpUntilAll(() => host.PlayingCount == 2, 5000, host, cA, cB);
 
                     alicePid = cA.Identity.PlayerId;
                     Guid bobPid = cB.Identity.PlayerId;
 
-                    // 1. InvitePlayer + AcceptInvite must refresh ChatHistoryMsg (including AllowCrewChannel) for BOTH online leader and invitee.
-                    int aHistBeforeJoin = cA.ReceivedChatHistories.Count;
-                    int bHistBeforeJoin = cB.ReceivedChatHistories.Count;
+                    // 1. InvitePlayer + AcceptInvite merges Alice and Bob into a shared crew.
                     cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = bobPid });
                     PumpUntilAll(() => cB.ReceivedCrewRosters.Any(r => r.PendingInvites.Length > 0), 5000, host, cA, cB);
                     uint inviteId = cB.ReceivedCrewRosters.Last(r => r.PendingInvites.Length > 0).PendingInvites.Last().InviteId;
                     cB.Send(new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = inviteId });
-                    PumpUntilAll(() =>
-                        host.Database.Players[bobPid].CrewId == host.Database.Players[alicePid].CrewId &&
-                        cA.ReceivedChatHistories.Count > aHistBeforeJoin &&
-                        cB.ReceivedChatHistories.Count > bHistBeforeJoin,
+                    PumpUntilAll(() => host.Database.Players[bobPid].CrewId == host.Database.Players[alicePid].CrewId,
                         5000, host, cA, cB);
 
                     teamCrewId = host.Database.Players[alicePid].CrewId;
-                    Assert((cA.ReceivedChatHistories.Last().PolicyFlags & (byte)ChatPolicyFlags.AllowCrewChannel) != 0,
-                        "Crew leader must receive refreshed ChatHistoryMsg with AllowCrewChannel after AcceptInvite");
-                    Assert((cB.ReceivedChatHistories.Last().PolicyFlags & (byte)ChatPolicyFlags.AllowCrewChannel) != 0,
-                        "Invitee must receive refreshed ChatHistoryMsg with AllowCrewChannel after AcceptInvite");
 
-                    // 2. Record a persisted chat entry so chat_history.jsonl is populated for --inspect-world-json.
-                    cA.Send(new ChatSendMsg
-                    {
-                        Channel = (byte)ChatChannel.Global,
-                        MediumKind = (byte)ChatMediumKind.Scroll,
-                        Text = "PostMergeHarborReport",
-                    });
-                    PumpUntilAll(() => cB.ReceivedChatMessages.Any(m => m.Entry.Text == "PostMergeHarborReport"), 5000, host, cA, cB);
-
-                    // 3. Alice buys exclusive house 201 while in multi-member crew, and holds a personal contract cargo on Bob's boat.
+                    // 2. Alice buys exclusive house 201 while in multi-member crew, and holds a personal contract cargo on Bob's boat.
                     long wallNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     OperationReceiptMsg credA = host.Economy.ApplyWalletDeltaExplicit(alicePid, Guid.NewGuid(), 3, 20000, false, wallNow);
                     Assert(credA.Status == (byte)OperationReceiptStatus.Applied, "Alice gold credit failed");
@@ -8668,11 +8277,10 @@ internal static partial class Program
                 "--inspect-world-json failed exit=" + inspectRes.ExitCode + " stderr=" + inspectRes.StdErr);
             using (JsonDocument doc = JsonDocument.Parse(inspectRes.StdOut))
             {
-                JsonElement chatEl = doc.RootElement.GetProperty("chat");
-                Assert(chatEl.GetProperty("messageCount").GetInt32() >= 1,
-                    "Offline inspect must report non-zero chat.messageCount from chat_history.jsonl");
-                Assert(chatEl.GetProperty("lastMessageId").GetUInt64() >= 1UL,
-                    "Offline inspect must report non-zero chat.lastMessageId from chat_history.jsonl");
+                Assert(doc.RootElement.GetProperty("valid").GetBoolean(),
+                    "Offline inspect must return valid=true");
+                Assert(!doc.RootElement.TryGetProperty("chat", out _),
+                    "Offline inspect must not expose removed built-in chat block");
             }
 
             string[] filesAfter = Directory.GetFiles(root, "*", SearchOption.AllDirectories);
@@ -8690,5 +8298,278 @@ internal static partial class Program
                 Assert(!hostReloaded.Database.OwnedHouseOriginalBuyers.ContainsKey(201),
                     "Reloaded world_houses sidecar must preserve scrubbed OwnedHouseOriginalBuyers[201]");
             }
+
+            TestCrossBranchMergeHardening(tempRoot);
+    }
+
+    private sealed class SmokePostMergeInterceptorPlugin : ISailwindServerPlugin, ISailwindServerEconomyObserver
+    {
+        public ISailwindServerContext Context;
+        public bool DenyNextBoatPurchase;
+        public readonly List<EconomyOpHookContext> BeforeOps = new List<EconomyOpHookContext>();
+        public readonly List<EconomyOpCommittedContext> AfterOps = new List<EconomyOpCommittedContext>();
+
+        public int TargetServerPluginApiVersion => 3;
+        public string PluginGuid => "com.smoke.postmerge.econ";
+        public string DisplayName => "Smoke Post-Merge Economy Interceptor";
+        public string Version => "1.0.0";
+
+        public void Initialize(ISailwindServerContext context) { Context = context; }
+        public void Shutdown() { }
+        public void OnServerTick(long serverTick, double deltaSeconds) { }
+        public ModHookVerdict OnPeerAuthenticating(PeerAuthContext auth) => ModHookVerdict.Allow();
+        public void OnPeerJoined(PeerSessionSnapshot peer) { }
+        public void OnPeerLeft(PeerSessionSnapshot peer, string reason) { }
+        public bool OnConsoleOrAdminCommand(AdminCommandContext cmd) => false;
+
+        public ModHookVerdict OnBeforeEconomyOp(EconomyOpHookContext op)
+        {
+            BeforeOps.Add(op);
+            if (DenyNextBoatPurchase && op.OpKind == WalOpKind.BoatPurchase)
+            {
+                DenyNextBoatPurchase = false;
+                return ModHookVerdict.Deny("Denied by smoke test");
+            }
+            return ModHookVerdict.Allow();
+        }
+
+        public void OnAfterEconomyOpCommitted(EconomyOpCommittedContext op)
+        {
+            AfterOps.Add(op);
+        }
+
+        public ModHookVerdict OnBeforeItemOp(ItemOpHookContext op) => ModHookVerdict.Allow();
+        public ModHookVerdict OnBeforeModStateWrite(ModStateWriteHookContext write) => ModHookVerdict.Allow();
+        public ModHookVerdict OnBeforeModPacketRelay(ModPacketRelayHookContext packet) => ModHookVerdict.Allow();
+    }
+
+    private static void TestCrossBranchMergeHardening(string tempRoot)
+    {
+        string root = Path.Combine(tempRoot, "cross-branch-merge-hardening");
+        string worldDir = Path.Combine(root, "world");
+        Directory.CreateDirectory(root);
+
+        var cfg = new ServerConfig
+        {
+            WorldId = "cross-branch-hardening",
+            WorldName = "Cross Branch Harbor",
+            WorldDirectory = "world",
+            Port = 0,
+            UseRealStarterWorld = false,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+
+        using (var transport = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport.Start("127.0.0.1", 0, 16), "cross-branch hardening bind failed");
+            int port = transport.BoundPort;
+
+            using (var host = new WorldServerHost(worldDir, transport, cfg))
+            using (var cX = new TestUdpClient())
+            using (var cY = new TestUdpClient())
+            {
+                var plugin = new SmokePostMergeInterceptorPlugin();
+                host.RegisterServerPlugin(plugin);
+
+                FieldInfo sessionsField = typeof(WorldServerHost).GetField("_sessionsById", BindingFlags.NonPublic | BindingFlags.Instance);
+                Assert(sessionsField != null, "Missing _sessionsById field on WorldServerHost");
+
+                Vector3 preSpawnRoutingPos = Vector3.zero;
+                JoinInteractiveClient(host, port, cfg, cX, "Xavier", opts =>
+                {
+                    var sessDict = sessionsField.GetValue(host) as System.Collections.IDictionary;
+                    foreach (System.Collections.DictionaryEntry entry in sessDict)
+                    {
+                        object sess = entry.Value;
+                        var pidProp = sess.GetType().GetField("PlayerId") ?? (MemberInfo)sess.GetType().GetProperty("PlayerId");
+                        Guid spid = pidProp is FieldInfo fi ? (Guid)fi.GetValue(sess) : (Guid)((PropertyInfo)pidProp).GetValue(sess);
+                        if (spid == cX.Identity.PlayerId)
+                        {
+                            object routing = sess.GetType().GetField("Routing").GetValue(sess);
+                            preSpawnRoutingPos = (Vector3)routing.GetType().GetField("RealPos").GetValue(routing);
+                            break;
+                        }
+                    }
+                    SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
+                    return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
+                });
+
+                Assert(preSpawnRoutingPos != Vector3.zero,
+                    "Expected initial session Routing.RealPos on HelloExt for unspawned player to be non-zero, got " + preSpawnRoutingPos);
+
+                JoinInteractiveClient(host, port, cfg, cY, "Yvonne", opts =>
+                {
+                    SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
+                    return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
+                }, cX);
+                PumpUntilAll(() => host.PlayingCount == 2, 5000, host, cX, cY);
+
+                // Ensure bubble leadership is established before sending live ItemStateMsg
+                PumpUntilAll(() => host.Clusterer.CurrentBubbles.Count == 1 &&
+                                   host.Clusterer.CurrentBubbles.Values.First().LeaderNetId != 0u,
+                    5000, host, cX, cY);
+                uint leaderNet = host.Clusterer.CurrentBubbles.Values.First().LeaderNetId;
+                TestUdpClient leaderClient = cX.AssignedNetId == leaderNet ? cX : cY;
+
+                Guid xPid = cX.Identity.PlayerId;
+                PortCatalogEntry neverdin = WorldPortCatalog.Ports.First(p => p.PortIndex == 2);
+                Vector3 portPos = new Vector3(neverdin.X, 2f, neverdin.Z);
+
+                uint parentItemId = host.Database.AllocateItemId();
+                host.Database.Items[parentItemId] = new ItemRecord
+                {
+                    ItemId = parentItemId,
+                    PrefabIndex = 53,
+                    Placement = ItemPlacementKind.Container,
+                    ParentItemId = 0u,
+                    VesselId = Guid.Empty,
+                    SceneKey = "parent:201",
+                    LocalPos = new Vector3(1f, 2f, 3f),
+                };
+
+                uint invItemId = host.Database.AllocateItemId();
+                host.Database.Items[invItemId] = new ItemRecord
+                {
+                    ItemId = invItemId,
+                    PrefabIndex = 53,
+                    Placement = ItemPlacementKind.WorldShore,
+                    ParentItemId = 0u,
+                    VesselId = Guid.Empty,
+                    SceneKey = "inv:102",
+                    LocalPos = new Vector3(1.5f, 0.5f, -1.0f),
+                };
+
+                IReadOnlyList<ItemWorldSnapshot> beforeItems = plugin.Context.World.GetItems();
+                ItemWorldSnapshot snapParent = beforeItems.Single(i => i.ItemId == parentItemId);
+                ItemWorldSnapshot snapInv = beforeItems.Single(i => i.ItemId == invItemId);
+                Assert(!snapParent.HasRealPos, "Container item with SceneKey='parent:201' and VesselId=Empty must report HasRealPos == false");
+                Assert(!snapInv.HasRealPos, "Shore item with SceneKey='inv:102' must report HasRealPos == false");
+
+                Vector3 dropPos = portPos + new Vector3(5f, 0f, 5f);
+                Vector3 dropParentPos = portPos + new Vector3(7f, 0f, 5f);
+                leaderClient.Send(new ItemStateMsg
+                {
+                    InstanceId = unchecked((int)invItemId),
+                    PrefabIndex = 53,
+                    Frame = CoordFrame.World,
+                    BoatIndex = 0,
+                    Sold = true,
+                    CargoPort = -1,
+                    CrateId = 0,
+                    HolderNetId = 0u,
+                    InventorySlot = -1,
+                    Pos = dropPos,
+                    Rot = Quaternion.identity,
+                    Vel = Vector3.zero,
+                    Revision = 2u,
+                    Amount = 1f,
+                    Health = 100f,
+                });
+                leaderClient.Send(new ItemStateMsg
+                {
+                    InstanceId = unchecked((int)parentItemId),
+                    PrefabIndex = 53,
+                    Frame = CoordFrame.World,
+                    BoatIndex = 0,
+                    Sold = true,
+                    CargoPort = -1,
+                    CrateId = 0,
+                    HolderNetId = 0u,
+                    InventorySlot = -1,
+                    Pos = dropParentPos,
+                    Rot = Quaternion.identity,
+                    Vel = Vector3.zero,
+                    Revision = 2u,
+                    Amount = 1f,
+                    Health = 100f,
+                });
+                PumpUntilAll(() =>
+                    host.Database.Items.TryGetValue(invItemId, out ItemRecord recInv) && recInv.SceneKey == "" &&
+                    host.Database.Items.TryGetValue(parentItemId, out ItemRecord recPar) && recPar.SceneKey == "",
+                    5000, host, cX, cY);
+
+                IReadOnlyList<ItemWorldSnapshot> afterItems = plugin.Context.World.GetItems();
+                ItemWorldSnapshot snapDroppedInv = afterItems.Single(i => i.ItemId == invItemId);
+                ItemWorldSnapshot snapDroppedParent = afterItems.Single(i => i.ItemId == parentItemId);
+                Assert(snapDroppedInv.HasRealPos && Math.Abs(snapDroppedInv.RealX - dropPos.x) < 0.05f,
+                    "Live ItemStateMsg shore drop must clear inv SceneKey and restore HasRealPos=true");
+                Assert(snapDroppedParent.HasRealPos && Math.Abs(snapDroppedParent.RealX - dropParentPos.x) < 0.05f,
+                    "Live ItemStateMsg shore drop must clear parent SceneKey and restore HasRealPos=true");
+
+                // Economy interceptor/observer across clone purchase/sell/house/refit + denial
+                long wallNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                Assert(host.Economy.ApplyWalletDeltaExplicit(xPid, Guid.NewGuid(), 3, 50000, false, wallNow).Status == (byte)OperationReceiptStatus.Applied,
+                    "Gold credit for Xavier failed");
+
+                plugin.BeforeOps.Clear();
+                plugin.AfterOps.Clear();
+                plugin.DenyNextBoatPurchase = true;
+                bool deniedOk = host.Economy.PurchaseCloneVessel(
+                    xPid, 10, 1000, 2500, portPos, Quaternion.identity, wallNow, out VesselRecord deniedVr, out string denyErr);
+                Assert(!deniedOk && deniedVr == null && denyErr.IndexOf("Denied", StringComparison.Ordinal) >= 0,
+                    "Expected OnBeforeEconomyOp denial to block PurchaseCloneVessel");
+                Assert(plugin.BeforeOps.Any(o => o.OpKind == WalOpKind.BoatPurchase && o.TargetBoatIndex == 1000) &&
+                       plugin.AfterOps.Count == 0,
+                    "Denied PurchaseCloneVessel must invoke OnBeforeEconomyOp without OnAfterEconomyOpCommitted");
+
+                plugin.BeforeOps.Clear();
+                plugin.AfterOps.Clear();
+                Assert(host.Economy.PurchaseCloneVessel(
+                    xPid, 10, 1000, 2500, portPos, Quaternion.identity, wallNow, out VesselRecord buyCloneVr, out string buyErr) && buyCloneVr != null,
+                    "PurchaseCloneVessel(1000) failed: " + buyErr);
+                Assert(host.Economy.ApplyVesselRefit(xPid, new RefitStateMsg
+                {
+                    BoatIndex = 1000,
+                    Generation = 2,
+                    Outcome = RefitOutcome.Applied,
+                    Parts = new[] { 1, 0 },
+                    CustomColors = new[] { 1, 2 },
+                    Sails = Array.Empty<NetSailConfiguration>(),
+                }, wallNow), "ApplyVesselRefit(1000) failed");
+                Assert(host.Economy.PurchaseExclusiveHouse(xPid, 202, 5000, wallNow, out string houseErr),
+                    "PurchaseExclusiveHouse(202) failed: " + houseErr);
+                Assert(host.Economy.SellCrewVessel(xPid, buyCloneVr.VesselId, 1000, _ => false, _ => false, wallNow, out _, out _, out string sellErr),
+                    "SellCrewVessel(1000) failed: " + sellErr);
+
+                Assert(plugin.BeforeOps.Count(o => o.OpKind == WalOpKind.BoatPurchase) == 3 &&
+                       plugin.BeforeOps.Count(o => o.OpKind == WalOpKind.ShipyardRefit) == 1,
+                    "Expected BeforeOps for clone purchase, house purchase, sell, and refit");
+                Assert(plugin.AfterOps.Count(o => o.OpKind == WalOpKind.BoatPurchase) == 3 &&
+                       plugin.AfterOps.Count(o => o.OpKind == WalOpKind.ShipyardRefit) == 1,
+                    "Expected AfterOps for clone purchase, house purchase, sell, and refit");
+
+                // Online reset-player deleted parked clone (>= 1000) in distant port and non-contract deck item despawn
+                PortCatalogEntry distantPort = WorldPortCatalog.Ports.First(p => p.PortIndex == 9);
+                Vector3 farHarborPos = new Vector3(distantPort.X, 2f, distantPort.Z);
+                Assert(host.Economy.PurchaseCloneVessel(
+                    xPid, 10, 1020, 2500, farHarborPos, Quaternion.identity, wallNow, out VesselRecord resetCloneVr, out string rcErr) && resetCloneVr != null,
+                    "PurchaseCloneVessel(1020) failed: " + rcErr);
+                uint nonContractItemId = host.Database.AllocateItemId();
+                host.Database.Items[nonContractItemId] = new ItemRecord
+                {
+                    ItemId = nonContractItemId,
+                    PrefabIndex = 53,
+                    Placement = ItemPlacementKind.VesselDeck,
+                    VesselId = resetCloneVr.VesselId,
+                    LocalPos = new Vector3(0.5f, 1f, 0.5f),
+                };
+
+                cY.ReceivedAll.Clear();
+                cY.ReceivedLifecycles.Clear();
+                host.ExecuteAdminCommand("reset-player \"" + IdentityCrypto.ToHex(cX.Identity.PublicKey) + "\"");
+                PumpUntilAll(() =>
+                    cY.ReceivedLifecycles.Any(m =>
+                        m.Kind == VesselLifecycleStateMsg.KindRemovedSoldVessel &&
+                        m.BoatIndex == 1020 &&
+                        string.Equals(m.ErrorReason, "reset", StringComparison.Ordinal)) &&
+                    cY.ReceivedAll.OfType<DespawnObjectMsg>().Any(d =>
+                        d.Kind == (byte)NetObjKind.Item && d.InstanceId == unchecked((int)nonContractItemId)),
+                    5000, host, cY);
+                Assert(!host.Database.Vessels.ContainsKey(resetCloneVr.VesselId) &&
+                       !host.Database.Items.ContainsKey(nonContractItemId),
+                    "Reset player deleted clone >= 1000 and its non-contract item must be removed from Database");
+            }
+        }
     }
 }

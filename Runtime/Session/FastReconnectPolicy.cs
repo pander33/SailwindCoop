@@ -68,13 +68,14 @@ namespace SailwindCoop.Runtime
             bool hasSharedPrefabProblem,
             bool restartPending,
             double elapsedOfflineSec,
-            bool recovering = false)
+            bool recovering = false,
+            bool inShipyard = false)
         {
             if (target == null || loadedHostTarget == null || !target.SameHost(loadedHostTarget))
                 return false;
             if (!TryParseWorldToken(loadedWorldToken, out _, out _))
                 return false;
-            if (!playing || currentlyLoading || recovering || leavingWorld || waitingForOwnSave ||
+            if (!playing || currentlyLoading || recovering || inShipyard || leavingWorld || waitingForOwnSave ||
                 !inHostWorldCopy || discardLoadedWorld || hasSharedPrefabProblem || restartPending)
                 return false;
             if (double.IsNaN(elapsedOfflineSec) || double.IsInfinity(elapsedOfflineSec) ||

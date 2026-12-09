@@ -115,8 +115,6 @@ namespace SailwindCoop.Runtime
         private float _viewEmoteVolume;
         private float _viewMusicVolume;
         private bool _viewSoundOcclusion;
-        private bool _viewHeraldChatSound;
-        private bool _viewHeraldChatToast;
         private bool _viewVoiceEnabled;
         private bool _viewVoiceOpenMic;
         private bool _viewVoiceRnnoise;
@@ -606,6 +604,13 @@ namespace SailwindCoop.Runtime
             _viewCfgMaxClients = Plugin.Cfg.MaxClients.Value;
             _viewCfgListenIp = Plugin.Cfg.ListenIp.Value ?? "";
             _viewKickConfirmNetId = Time.realtimeSinceStartup < _kickConfirmUntil ? _kickConfirmNetId : 0u;
+            if (!_viewDedicatedPlaying)
+            {
+                _renameBoatIndex = 0;
+                _transferBoatIndex = 0;
+                _sellConfirmBoatIndex = 0;
+                _sellConfirmUntil = 0f;
+            }
             _viewSellConfirmBoatIndex = Time.realtimeSinceStartup < _sellConfirmUntil ? _sellConfirmBoatIndex : (ushort)0;
             _viewRenameBoatIndex = _renameBoatIndex;
             _viewTransferBoatIndex = _transferBoatIndex;
@@ -758,8 +763,6 @@ namespace SailwindCoop.Runtime
             _viewEmoteVolume = Plugin.Cfg.EmoteVoiceVolume.Value;
             _viewMusicVolume = Plugin.Cfg.CrewMusicVolume.Value;
             _viewSoundOcclusion = Plugin.Cfg.SoundOcclusion.Value;
-            _viewHeraldChatSound = Plugin.Cfg.HeraldChatSound.Value;
-            _viewHeraldChatToast = Plugin.Cfg.HeraldChatToast.Value;
             _viewVoiceEnabled = Plugin.Cfg.VoiceEnabled.Value;
             _viewVoiceOpenMic = Plugin.Cfg.VoiceOpenMic.Value;
             _viewVoiceRnnoise = Plugin.Cfg.VoiceNoiseSuppression.Value;

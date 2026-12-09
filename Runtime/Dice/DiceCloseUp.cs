@@ -46,7 +46,8 @@ namespace SailwindCoop.Runtime
 			if (!active) return;
 			active = false; table = null; leftFrame = Time.frameCount;
 			// An open co-op menu holds the cursor now and gives the game its input back when it closes.
-			if (captured && CoopBehaviour.Instance?.CoopMenuOpen != true)
+			var coopClose = CoopBehaviour.Instance;
+			if (captured && (coopClose == null || !coopClose.CoopMenuOpen))
 			{
 				Cursor.visible = previousVisible; Cursor.lockState = previousLock;
 				GameState.inCursorMenu = previousCursorMenu; MouseLook.ToggleMouseLook(previousLook);
@@ -69,7 +70,7 @@ namespace SailwindCoop.Runtime
 				var player = CoopBehaviour.Instance.Players.LocalPlayer;
 				bool gone = table.View == null || anchor == null || !GameState.playing || GameState.currentlyLoading || GameState.inBed || GameState.sleeping || BoatCamera.on;
 				if (gone || CoopBehaviour.Instance.CoopMenuOpen ||
-					(!CoopKeybinds.SuppressGameplayInput &&
+					(!CoopKeybinds.SuppressGameplayInput && !CoopBehaviour.Instance.MenuTypingText &&
 					 (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.F10) ||
 					  (Plugin.Cfg.DiceViewKey.Value != KeyCode.None && Input.GetKeyDown(Plugin.Cfg.DiceViewKey.Value)))) ||
 					Vector3.Distance(Standing(player), enteredAt) > LeaveMetres) Exit();

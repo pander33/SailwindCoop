@@ -199,7 +199,8 @@ namespace SailwindCoop.Sync
                     if (!__instance.cols.activeSelf)
                     {
                         SleepSync.Instance.MarkEntranceSignOpen(__instance);
-                        NotificationUi.instance?.ShowNotification("Hot springs are already open");
+                        if (NotificationUi.instance != null)
+                            NotificationUi.instance.ShowNotification("Hot springs are already open");
                         return false;
                     }
                     __state = true;

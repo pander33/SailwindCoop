@@ -565,6 +565,26 @@ internal static class FastReconnectTests
                 "MoneyHandUI.Update must gate initiation through WalletSync.CanHandTransferTo");
             Assert(Calls(Method(itemSync, "OnDespawnObject"), "get_IsDedicatedPlaying"),
                 "ItemSync.OnDespawnObject must allow direct dedicated despawns on bubble leaders");
+
+            var tryCompleteCatchUp = Method(dedicated, "TryCompleteCatchUp");
+            var catchUpInst = tryCompleteCatchUp.Body.Instructions.ToList();
+            int stateSetIdx = catchUpInst.FindIndex(i =>
+                (i.Operand is MethodReference mr && mr.Name == "set_State") ||
+                (i.Operand is FieldReference fr && fr.Name.IndexOf("<State>", StringComparison.Ordinal) >= 0));
+            int modFlushIdx = catchUpInst.FindIndex(i =>
+                i.Operand is FieldReference fr && fr.Name == "_pendingModBaselines");
+            int modCompleteIdx = catchUpInst.FindIndex(i =>
+                i.Operand is MethodReference mr && mr.Name == "OnDedicatedCatchUpComplete");
+            Assert(stateSetIdx >= 0 && modFlushIdx > stateSetIdx && modCompleteIdx > modFlushIdx,
+                "TryCompleteCatchUp must enter Playing before flushing _pendingModBaselines and invoking OnDedicatedCatchUpComplete");
+
+            Assert(Calls(Method(coop, "get_CanSaveActiveClientProfile"), "get_IsDedicatedWorldContext"),
+                "CoopBehaviour.CanSaveActiveClientProfile must check IsDedicatedWorldContext");
+            Assert(Calls(teardownMethod, "CleanupAbortedRecoveryState"),
+                "CoopBehaviour.TeardownSession must call RecoveryPatches.CleanupAbortedRecoveryState when aborting recovery");
+            Assert(Calls(Method(coop, "HandleVesselLifecycleState"), "OnDedicatedVesselRegistered") &&
+                Calls(Method(coop, "HandleVesselLifecycleState"), "OnDedicatedVesselRemoved"),
+                "CoopBehaviour.HandleVesselLifecycleState must notify ModApiRuntime on vessel add and remove");
         }
     }
 

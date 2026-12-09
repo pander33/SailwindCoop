@@ -397,8 +397,6 @@ namespace SailwindCoop.WorldServer
         public const string CrewModeSingleCrew = "single_crew";
         public const string SpawnPolicyPlayerChoice = "player_choice";
         public const string SpawnPolicyServerRegion = "server_region";
-        public const string ChatPolicyRelaxed = "relaxed";
-        public const string ChatPolicyStrictItems = "strict_items";
 
         public string WorldId = Guid.NewGuid().ToString("N");
         public string WorldName = "Sailwind Dedicated World";
@@ -455,17 +453,6 @@ namespace SailwindCoop.WorldServer
         public string ServerPluginsDirectory = "server_plugins";
         public int ModApiMaxBytesPerMod = ModStateStore.DefaultMaxBytesPerMod;
         public int ModApiMaxTotalBytes = ModStateStore.DefaultMaxTotalBytes;
-        public bool ChatEnabled = true;
-        public string ChatPolicy = ChatPolicyRelaxed;
-        public bool ChatShowSenderRegion = true;
-        public int ChatHistorySize = 60;
-        public int ChatMaxLength = 240;
-        public int ChatRateLimitPer10s = 5;
-
-        public string NormalizedChatPolicy
-            => string.Equals(ChatPolicy, ChatPolicyStrictItems, StringComparison.OrdinalIgnoreCase)
-                ? ChatPolicyStrictItems
-                : ChatPolicyRelaxed;
         /// <summary>When true, brand-new worlds seed real Sailwind starter boat sceneIndices and dock poses.</summary>
         public bool UseRealStarterWorld;
         /// <summary>Transient resolved path to import an existing vanilla slot*.save on first boot (not persisted to JSON).</summary>
@@ -585,13 +572,6 @@ namespace SailwindCoop.WorldServer
                 dict["ServerPluginsDirectory"] = string.IsNullOrWhiteSpace(ServerPluginsDirectory) ? "server_plugins" : ServerPluginsDirectory.Trim();
             if (ModApiMaxBytesPerMod != defaults.ModApiMaxBytesPerMod) dict["ModApiMaxBytesPerMod"] = ModApiMaxBytesPerMod;
             if (ModApiMaxTotalBytes != defaults.ModApiMaxTotalBytes) dict["ModApiMaxTotalBytes"] = ModApiMaxTotalBytes;
-            if (ChatEnabled != defaults.ChatEnabled) dict["ChatEnabled"] = ChatEnabled;
-            if (!string.Equals(NormalizedChatPolicy, defaults.ChatPolicy, StringComparison.Ordinal))
-                dict["ChatPolicy"] = NormalizedChatPolicy;
-            if (ChatShowSenderRegion != defaults.ChatShowSenderRegion) dict["ChatShowSenderRegion"] = ChatShowSenderRegion;
-            if (ChatHistorySize != defaults.ChatHistorySize) dict["ChatHistorySize"] = ChatHistorySize;
-            if (ChatMaxLength != defaults.ChatMaxLength) dict["ChatMaxLength"] = ChatMaxLength;
-            if (ChatRateLimitPer10s != defaults.ChatRateLimitPer10s) dict["ChatRateLimitPer10s"] = ChatRateLimitPer10s;
 
             return SimpleJson.SerializeObject(dict);
         }
@@ -665,15 +645,6 @@ namespace SailwindCoop.WorldServer
             cfg.ServerPluginsDirectory = string.IsNullOrWhiteSpace(plugDir) ? "server_plugins" : plugDir.Trim();
             cfg.ModApiMaxBytesPerMod = Math.Max(65536, Math.Min(ModStateStore.DefaultMaxTotalBytes, SimpleJson.GetInt(map, "ModApiMaxBytesPerMod", cfg.ModApiMaxBytesPerMod)));
             cfg.ModApiMaxTotalBytes = Math.Max(65536, Math.Min(ModStateStore.DefaultMaxTotalBytes, SimpleJson.GetInt(map, "ModApiMaxTotalBytes", cfg.ModApiMaxTotalBytes)));
-            cfg.ChatEnabled = SimpleJson.GetBool(map, "ChatEnabled", cfg.ChatEnabled);
-            string rawChatPolicy = SimpleJson.GetString(map, "ChatPolicy", cfg.ChatPolicy);
-            cfg.ChatPolicy = string.Equals((rawChatPolicy ?? "").Trim(), ChatPolicyStrictItems, StringComparison.OrdinalIgnoreCase)
-                ? ChatPolicyStrictItems
-                : ChatPolicyRelaxed;
-            cfg.ChatShowSenderRegion = SimpleJson.GetBool(map, "ChatShowSenderRegion", cfg.ChatShowSenderRegion);
-            cfg.ChatHistorySize = Math.Max(0, Math.Min(200, SimpleJson.GetInt(map, "ChatHistorySize", cfg.ChatHistorySize)));
-            cfg.ChatMaxLength = Math.Max(40, Math.Min(ChatEntryDto.MaxTextChars, SimpleJson.GetInt(map, "ChatMaxLength", cfg.ChatMaxLength)));
-            cfg.ChatRateLimitPer10s = Math.Max(1, Math.Min(60, SimpleJson.GetInt(map, "ChatRateLimitPer10s", cfg.ChatRateLimitPer10s)));
             cfg.UseRealStarterWorld = true;
             return cfg;
         }

@@ -69,7 +69,6 @@ namespace SailwindCoop.Net
                 case MsgType.SpawnSelect:
                 case MsgType.CrewActionRequest:
                 case MsgType.CrewMissionRequest:
-                case MsgType.ChatSend:
                 case MsgType.PlayerCharacterState:
                 case MsgType.RecoverVesselRequest:
                 case MsgType.VesselPurchaseOrHouseRequest:
@@ -154,8 +153,6 @@ namespace SailwindCoop.Net
                 case MsgType.SpawnOptions:
                 case MsgType.CrewRosterState:
                 case MsgType.CrewMissionState:
-                case MsgType.ChatDeliver:
-                case MsgType.ChatHistory:
                 case MsgType.WorldClockState:
                 case MsgType.VesselLifecycleState:
                     return MsgFlow.ToClient;

@@ -44,7 +44,6 @@ namespace SailwindCoop.Runtime
         public FinancedCargoSync FinancedCargo { get; private set; }
         public OfficeStateSync Offices { get; private set; }
         public DiceSync Dice { get; private set; }
-        public DiegeticChatSync Chat { get; private set; }
         public PlayerKnockdown Knockdown { get; private set; }
         public ItemCatchSync ItemCatch { get; private set; }
         public PlayerActionSoundSync PlayerSounds { get; private set; }
@@ -150,13 +149,15 @@ namespace SailwindCoop.Runtime
         public string JoinFailure { get; private set; } = "";
         /// <summary>The world a pending join leaves is a host's copy: nothing of it is saved.</summary>
         public bool PendingJoinLeavesHostCopy => _inHostWorldCopy;
+        internal bool IsDedicatedWorldContext => IsDedicatedActive || !string.IsNullOrEmpty(_loadedDedicatedWorldId);
+
         /// <summary>True while saving the currently active local client character profile belongs to the loaded world.</summary>
         internal bool CanSaveActiveClientProfile
         {
             get
             {
-                if (IsDedicatedActive && !IsInOwnHostedBubbleWorld)
-                    return true;
+                if (IsDedicatedWorldContext)
+                    return false;
                 if (Net != null && Net.Role == Role.Client && Net.State != LinkState.Idle)
                     return true;
                 return _inHostWorldCopy && _loadedHostWorldProfileSlot == LocalInstanceSlot.CurrentSlot;
@@ -213,7 +214,7 @@ namespace SailwindCoop.Runtime
         internal bool AvatarConsumedEscapeThisFrame => _avatarEscapeFrame == Time.frameCount;
         public bool AvatarTypingText => _avatarUI != null && _avatarUI.IsTypingText;
         public bool DebugTypingText => Plugin.Cfg != null && Plugin.Cfg.EnableDebugPanel.Value && _debugPanel != null && _debugPanel.IsTypingText;
-        internal bool InternalMenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText || (Chat != null && Chat.IsComposing);
+        internal bool InternalMenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText;
         public bool MenuTypingText => InternalMenuTypingText || ModApi.ModApiRuntime.AnyModTypingText;
         internal bool IsMoneyHandOffering => _moneyHand != null && _moneyHand.IsOffering;
         internal bool IsDedicatedActive => Dedicated != null && Dedicated.IsActive;
@@ -321,7 +322,6 @@ namespace SailwindCoop.Runtime
             Net.PlayerGuid = CoopIdentity.Load(System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop")).ToString("N");
             Authority = new CoopSessionContext(() => Net != null && Net.Role == Role.Host);
             Dice = new DiceSync(Net) { AllowStakes = Plugin.Cfg.DiceStakes.Value };
-            Chat = new DiegeticChatSync(Net);
             Knockdown = new PlayerKnockdown(Net) { Enabled = Plugin.Cfg.KnockdownByItems.Value };
             ItemCatch = new ItemCatchSync(Net) { Enabled = Plugin.Cfg.CatchThrownItems.Value };
             PlayerSounds = new PlayerActionSoundSync(Net);
@@ -489,6 +489,7 @@ namespace SailwindCoop.Runtime
                     Damage?.ResetClientResync();
                 }
             };
+            Dedicated.OnCrewRosterUpdated += _ => Voice?.OnRosterChanged();
 
             // F3 — intercept the game's interaction layer so a client's clicks reach the host.
             _harmony = new Harmony(Plugin.Guid);
@@ -586,7 +587,6 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Origin catch-up", () => OriginCatchUp.Apply(_harmony), patchFault);
             PatchHealth.Install("Crest wave inputs", () => CrestWaterSync.Apply(_harmony), patchFault);
             PatchHealth.Install("Game menu", () => GameMenuUI.Apply(_harmony), patchFault);
-            PatchHealth.Install("HeraldChat", () => DiegeticChatPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Escape menu clock", () => GameMenuPause.Apply(_harmony), patchFault, required: true);
             PatchHealth.Install("Pause sun clock", () => EnvironmentSync.PatchSun(_harmony), patchFault);
 
@@ -849,7 +849,6 @@ namespace SailwindCoop.Runtime
             // After the avatars are placed: the belt copies hang at their hips.
             steps.Add(new SyncStep("Belts.Tick", () => Belts.Tick(_dt)));
             steps.Add(new SyncStep("Dice.Tick", () => Dice.Tick()));
-            steps.Add(new SyncStep("Chat.Tick", () => Chat.Tick(_dt)));
             _steps = steps.ToArray();
         }
 
@@ -920,9 +919,9 @@ namespace SailwindCoop.Runtime
             try
             {
                 bool handAllowed = EmoteWheelAllowed() && !_emoteWheel.IsOpen && Players.RemoteCount > 0 &&
-                                   (!Wallet.Shared || (IsDedicatedPlaying && Dedicated?.LatestCrewRoster?.CrewMode != 1));
+                                   (!Wallet.Shared || (IsDedicatedPlaying && Dedicated?.LatestCrewRoster?.CrewMode == 0));
                 _moneyHand.Update(Plugin.Cfg.GiveKey.Value, handAllowed, Net, Wallet, Players);
-                if (handAllowed && WalletSync.Ready && Plugin.Cfg.GiveKey.Value != KeyCode.None && !Plugin.Cfg.GiveHintShown.Value && _notifications != null)
+                if (handAllowed && !Wallet.Shared && WalletSync.Ready && Plugin.Cfg.GiveKey.Value != KeyCode.None && !Plugin.Cfg.GiveHintShown.Value && _notifications != null)
                 {
                     _notifications.Add("Look at a crewmate next to you and hold " + CoopKeybinds.FormatKey(Plugin.Cfg.GiveKey.Value) + " to hand them money", 10f);
                     Plugin.Cfg.GiveHintShown.Value = true;
@@ -1224,7 +1223,6 @@ namespace SailwindCoop.Runtime
             AvatarCatalog.FlushPending();
             _avatarUI?.Dispose();
             TeardownSession("destroy", saveClientProfile: true);
-            Chat?.Dispose();
             RadioCompat.Shutdown();
             EmbeddedHost?.Dispose();
             Voice?.Dispose();
@@ -1256,7 +1254,7 @@ namespace SailwindCoop.Runtime
         {
             try
             {
-                if (!_inHostWorldCopy || _clientCoopWorldLoaded || Net.Role == Role.Host) return;
+                if (!_inHostWorldCopy || _clientCoopWorldLoaded || IsDedicatedWorldContext || Net.Role == Role.Host) return;
                 if (_loadedHostWorldProfileSlot != LocalInstanceSlot.CurrentSlot) return;
                 if (!GameState.playing || GameState.currentlyLoading) return;
                 if (CoopProfile.SaveFromGame())
@@ -1271,7 +1269,7 @@ namespace SailwindCoop.Runtime
             if (_loadedHostWorldProfileSlot != -1 && _loadedHostWorldProfileSlot != LocalInstanceSlot.CurrentSlot) return;
             try
             {
-                if (!_clientCoopWorldLoaded) return;
+                if (!_clientCoopWorldLoaded || IsDedicatedWorldContext) return;
                 if (CoopProfile.SaveFromGame())
                 {
                     _clientProfileSavedOnShutdown = true;

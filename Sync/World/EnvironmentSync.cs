@@ -60,7 +60,11 @@ namespace SailwindCoop.Sync
 
         private static void HoldSun(ref bool __result)
         {
-            try { __result |= Runtime.CoopBehaviour.Instance?.HostPause?.Frozen == true; }
+            try
+            {
+                var coop = Runtime.CoopBehaviour.Instance;
+                __result |= coop != null && coop.HostPause != null && coop.HostPause.Frozen;
+            }
             catch (Exception e) { Plugin.Logger.LogWarning("[EnvironmentSync] Could not hold sun: " + e.Message); }
         }
 
@@ -196,14 +200,18 @@ namespace SailwindCoop.Sync
             // Use the whole sample window so a single short or long frame does not bias the rate.
             // Zero stays reserved for an actual pause. Other consumers also use this rate to
             // advance the host's ocean clock between snapshots.
-            msg.HostTimeScale = SleepSync.Instance?.IsWarpingWorld == true
+            var sleepInst = SleepSync.Instance;
+            var coopInst = Runtime.CoopBehaviour.Instance;
+            bool warpsWorld = sleepInst != null && sleepInst.IsWarpingWorld;
+            bool hostPaused = coopInst != null && coopInst.HostPause != null && coopInst.HostPause.Frozen;
+            msg.HostTimeScale = warpsWorld
                 ? SharedSleepTiming.EffectiveScale(Time.timeScale, _scaledSinceSend, _realSinceSend)
-                : (dedicatedLeader && Runtime.CoopBehaviour.Instance?.HostPause?.Frozen == true ? 0f : Time.timeScale);
+                : (dedicatedLeader && hostPaused ? 0f : Time.timeScale);
             _scaledSinceSend = _realSinceSend = 0f;
 
             if (Crest != null) Crest.Capture(msg);
 
-            var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
+            var ded = coopInst != null ? coopInst.Dedicated : null;
             if (IsDedicatedLeader() && ded != null && ded.IsConnected)
                 ded.Send(msg, LiteNetLib.DeliveryMethod.Unreliable);
             else
@@ -369,7 +377,7 @@ namespace SailwindCoop.Sync
                 GameState.day = msg.GameDay;
                 if (!firstClock && msg.GameDay > prevDay)
                 {
-                    try { DayLogs.instance?.NewDaySheets(); } catch { }
+                    try { if (DayLogs.instance != null) DayLogs.instance.NewDaySheets(); } catch { }
                     InvokeSunNewDayHandlers();
                 }
             }

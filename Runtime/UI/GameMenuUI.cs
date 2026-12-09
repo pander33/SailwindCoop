@@ -16,7 +16,8 @@ namespace SailwindCoop.Runtime
         // MouseButtonPointer calls this for the cursor of the game's menus.
         public override void OnActivate()
         {
-            if (CoopBehaviour.Instance?.ModalOverlayOpen == true) return;
+            var coop = CoopBehaviour.Instance;
+            if (coop != null && coop.ModalOverlayOpen) return;
             Action pressed = Pressed;
             if (pressed != null) PatchGuard.Run(pressed, e => Plugin.Logger.LogWarning("[GameMenu] " + e));
         }
@@ -170,9 +171,12 @@ namespace SailwindCoop.Runtime
             // Called many times a frame: a plain try instead of a guard that allocates.
             try
             {
+                var coop = CoopBehaviour.Instance;
+                bool modalOpen = coop != null && coop.ModalOverlayOpen;
+                bool gameMenuTyping = coop != null && coop.GameMenu != null && coop.GameMenu.Typing;
                 if (!CoopKeybinds.SuppressGameplayInput &&
-                    CoopBehaviour.Instance?.ModalOverlayOpen != true &&
-                    CoopBehaviour.Instance?.GameMenu?.Typing != true &&
+                    !modalOpen &&
+                    !gameMenuTyping &&
                     !(IsMovementKey(__0) && GameMenuPause.HoldsMovement)) return true;
             }
             catch { return true; }
@@ -215,34 +219,60 @@ namespace SailwindCoop.Runtime
         // over the page. Escape closes the page and the menu together, as on the game's other pages.
         private static bool MenuKeyPrefix()
         {
-            try { return CoopBehaviour.Instance?.GameMenu?.TakeMenuKey() != true; }
+            try
+            {
+                var coop = CoopBehaviour.Instance;
+                return coop == null || coop.GameMenu == null || !coop.GameMenu.TakeMenuKey();
+            }
             catch (Exception e) { Report(e); return true; }
         }
 
         private static void KeepWorldMenuInView()
         {
-            try { CoopBehaviour.Instance?.GameMenu?.RefreshWorldMenu(); }
+            try
+            {
+                var coop = CoopBehaviour.Instance;
+                if (coop != null && coop.GameMenu != null) coop.GameMenu.RefreshWorldMenu();
+            }
             catch (Exception error) { Report(error); }
         }
 
         private static void AfterGameToSettings(StartMenu __instance, bool __runOriginal)
         {
             if (!__runOriginal) return;
-            try { CoopBehaviour.Instance?.GameMenu?.OnGameOpenedMenu(__instance); }
+            try
+            {
+                var coop = CoopBehaviour.Instance;
+                if (coop != null && coop.GameMenu != null) coop.GameMenu.OnGameOpenedMenu(__instance);
+            }
             catch (Exception error) { Report(error); }
         }
 
         private static void AfterSettingsToGame(StartMenu __instance, bool __runOriginal)
         {
             if (!__runOriginal) return;
-            try { CoopBehaviour.Instance?.GameMenu?.OnGameClosedMenu(__instance); }
+            try
+            {
+                var coop = CoopBehaviour.Instance;
+                if (coop != null && coop.GameMenu != null) coop.GameMenu.OnGameClosedMenu(__instance);
+            }
             catch (Exception error) { Report(error); }
         }
 
         private static bool BeforeMenuButtonClick(StartMenu __instance, StartMenuButtonType __0)
         {
-            try { return CoopBehaviour.Instance?.GameMenu?.HandleMenuButtonClick(__instance, __0) != false; }
+            try
+            {
+                var coop = CoopBehaviour.Instance;
+                return coop == null || coop.GameMenu == null || coop.GameMenu.HandleMenuButtonClick(__instance, __0);
+            }
             catch (Exception error) { Report(error); return true; }
+        }
+
+        private static void PlayUiSound(UISounds sound)
+        {
+            if (UISoundPlayer.instance != null)
+                UISoundPlayer.instance.PlayUISound(sound, 1f, 1.1f);
         }
 
         private static void Report(Exception error)
@@ -253,8 +283,7 @@ namespace SailwindCoop.Runtime
         private bool TakeMenuKey()
         {
             if (!Input.GetKeyDown("escape") && !Input.GetKeyDown("f10") && !Input.GetKeyDown(KeyCode.JoystickButton6)) return false;
-            if (CoopKeybinds.SuppressGameplayInput || _coop.ModalOverlayOpen || _coop.AvatarConsumedEscapeThisFrame ||
-                (_coop.Chat != null && (_coop.Chat.IsComposing || _coop.Chat.ConsumedEscapeThisFrame))) return true;
+            if (CoopKeybinds.SuppressGameplayInput || _coop.ModalOverlayOpen || _coop.AvatarConsumedEscapeThisFrame) return true;
             if (_pauseOpen && GameState.playing)
             {
                 ClosePausePage();
@@ -314,14 +343,14 @@ namespace SailwindCoop.Runtime
                 if (_confirmQuitUI != null && _confirmQuitUI.activeInHierarchy && _quitOpenedFromPause)
                 {
                     _quitOpenedFromPause = false;
-                    UISoundPlayer.instance?.PlayUISound(UISounds.buttonBack, 1f, 1.1f);
+                    PlayUiSound(UISounds.buttonBack);
                     _confirmQuitUI.SetActive(false);
                     OpenPausePage();
                     return false;
                 }
                 if (_recoveryUI != null && _recoveryUI.activeInHierarchy)
                 {
-                    UISoundPlayer.instance?.PlayUISound(UISounds.buttonBack, 1f, 1.1f);
+                    PlayUiSound(UISounds.buttonBack);
                     Invoke("DisableRecoveryMenu");
                     Invoke("EnableSettingsMenu");
                     if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
@@ -329,7 +358,7 @@ namespace SailwindCoop.Runtime
                 }
                 if (_settingsUI != null && _settingsUI.activeInHierarchy)
                 {
-                    UISoundPlayer.instance?.PlayUISound(UISounds.buttonBack, 1f, 1.1f);
+                    PlayUiSound(UISounds.buttonBack);
                     Invoke("DisableSettingsMenu");
                     OpenPausePage();
                     return false;
@@ -937,21 +966,21 @@ namespace SailwindCoop.Runtime
 
         private void ResumeFromPauseMenu()
         {
-            UISoundPlayer.instance?.PlayUISound(UISounds.buttonBack, 1f, 1.1f);
+            PlayUiSound(UISounds.buttonBack);
             ClosePausePage();
             if (GameState.playing) Invoke("SettingsToGame");
         }
 
         private void ToggleWorldPauseFromMenu()
         {
-            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+            PlayUiSound(UISounds.buttonClick);
             _togglePause();
             RefreshPausePage();
         }
 
         private void OpenWorldFromPauseMenu()
         {
-            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+            PlayUiSound(UISounds.buttonClick);
             ClosePausePage();
             _worldOpenedViaMenuPause = _menu != null && GameMenuPause.HasOpenWorldMenu(_menu);
             ShowPage(Place.World);
@@ -959,7 +988,7 @@ namespace SailwindCoop.Runtime
 
         private void OpenVanillaSettingsFromPauseMenu()
         {
-            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+            PlayUiSound(UISounds.buttonClick);
             ClosePausePage();
             _quitOpenedFromPause = false;
             Invoke("EnableSettingsMenu");
@@ -968,7 +997,7 @@ namespace SailwindCoop.Runtime
 
         private void OpenQuitConfirmFromPauseMenu()
         {
-            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+            PlayUiSound(UISounds.buttonClick);
             ClosePausePage();
             _quitOpenedFromPause = true;
             Invoke("EnableQuitConfirmMenu");
@@ -997,16 +1026,16 @@ namespace SailwindCoop.Runtime
 
         private void Back()
         {
-            if (_crewTypingRename) { _crewTypingRename = false; _typing = false; Refresh(); return; }
+            if (_crewTypingRename) { _crewTypingRename = false; _typing = false; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; Refresh(); return; }
             if (_crewTransferBoatIndex != 0) { _crewTransferBoatIndex = 0; _crewPageIndex = 0; Refresh(); return; }
-            if (_crewSubPageOpen) { _crewSubPageOpen = false; _crewPageIndex = 0; _crewSellConfirmBoatIndex = 0; Refresh(); return; }
+            if (_crewSubPageOpen) { _crewSubPageOpen = false; _crewPageIndex = 0; _crewTransferBoatIndex = 0; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; _crewSellConfirmBoatIndex = 0; Refresh(); return; }
             if (_typing) { _typing = false; Refresh(); return; }
             if (_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) { CancelPasscodeTyped(); Refresh(); return; }
             if (_window.ViewConfirmWorldJoin) { _coop.CancelWorldJoin(); Refresh(); return; }
             if (_confirmEndSession) { CancelEndSessionConfirm(); return; }
             Place was = _place;
             ClosePage();
-            UISoundPlayer.instance?.PlayUISound(UISounds.buttonBack, 1f, 1.1f);
+            PlayUiSound(UISounds.buttonBack);
             if (was == Place.Title) Invoke("EnableStartMenu");
             else if (was == Place.World) OpenPausePage();
         }
@@ -1028,10 +1057,17 @@ namespace SailwindCoop.Runtime
         {
             if (_place == Place.Closed) return;
             _typing = false;
+            _crewTypingRename = false;
+            _crewSubPageOpen = false;
+            _crewPageIndex = 0;
+            _crewTransferBoatIndex = 0;
+            _crewRenameBoatIndex = 0;
+            _crewRenameVesselId = Guid.Empty;
+            _crewSellConfirmBoatIndex = 0;
             _confirmEndSession = false;
             _window.PageWantsLanSearch = false;
             if (_page != null) _page.SetActive(false);
-            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+            PlayUiSound(UISounds.buttonClick);
             UpdateScrollLighting();
             _settings?.OpenPage();
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
@@ -1077,6 +1113,9 @@ namespace SailwindCoop.Runtime
 
         private void StartTyping()
         {
+            _crewTypingRename = false;
+            _crewRenameBoatIndex = 0;
+            _crewRenameVesselId = Guid.Empty;
             _typing = true;
             _typedText = _window.UniversalJoinField ?? "";
             if (string.Equals(_typedText, "127.0.0.1", StringComparison.Ordinal))
@@ -1092,7 +1131,7 @@ namespace SailwindCoop.Runtime
 
         private void RequestEndSessionConfirm()
         {
-            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+            PlayUiSound(UISounds.buttonClick);
             _confirmEndSession = true;
             Refresh();
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
@@ -1100,7 +1139,7 @@ namespace SailwindCoop.Runtime
 
         private void CancelEndSessionConfirm()
         {
-            UISoundPlayer.instance?.PlayUISound(UISounds.buttonBack, 1f, 1.1f);
+            PlayUiSound(UISounds.buttonBack);
             _confirmEndSession = false;
             Refresh();
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
@@ -1108,7 +1147,7 @@ namespace SailwindCoop.Runtime
 
         private void ConfirmEndSession()
         {
-            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+            PlayUiSound(UISounds.buttonClick);
             _confirmEndSession = false;
             _window.EndSession("Session stopped");
         }
@@ -1209,6 +1248,20 @@ namespace SailwindCoop.Runtime
             CoopMenuUI.Mode mode = _window.ViewMode;
             if (_confirmEndSession && mode != CoopMenuUI.Mode.Hosting && mode != CoopMenuUI.Mode.Joined)
                 _confirmEndSession = false;
+            if (mode != CoopMenuUI.Mode.Joined || !_window.ViewDedicatedPlaying)
+            {
+                _crewSubPageOpen = false;
+                _crewPageIndex = 0;
+                _crewTransferBoatIndex = 0;
+                _crewRenameBoatIndex = 0;
+                _crewRenameVesselId = Guid.Empty;
+                _crewSellConfirmBoatIndex = 0;
+                if (_crewTypingRename)
+                {
+                    _crewTypingRename = false;
+                    _typing = false;
+                }
+            }
 
 #if !THUNDERSTORE
             if (_window.ViewRestartPending)
@@ -1358,7 +1411,7 @@ namespace SailwindCoop.Runtime
         // In a world the page also hosts it: the primary button is Host this world.
         private void OpenCrewSubPage()
         {
-            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+            PlayUiSound(UISounds.buttonClick);
             _crewSubPageOpen = true;
             _crewPageIndex = 0;
             _crewTransferBoatIndex = 0;

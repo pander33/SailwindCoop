@@ -235,7 +235,8 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < parsed.Objects.Count; i++)
             {
                 ParsedSaveObject obj = parsed.Objects[i];
-                if (obj.SceneIndex <= 0 || obj.SceneIndex >= ushort.MaxValue) continue;
+                if (obj.SceneIndex <= 0 || obj.SceneIndex >= ushort.MaxValue ||
+                    WorldPortCatalog.IsHouseSceneIndex((ushort)obj.SceneIndex)) continue;
                 bool isOwnedBoat = anyCustomizationSeen
                     ? (obj.HasCustomization && obj.ExtraSetting)
                     : obj.ExtraSetting;
@@ -247,7 +248,8 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < parsed.Objects.Count; i++)
             {
                 ParsedSaveObject obj = parsed.Objects[i];
-                if (obj.SceneIndex <= 0 || obj.SceneIndex >= ushort.MaxValue) continue;
+                if (obj.SceneIndex <= 0 || obj.SceneIndex >= ushort.MaxValue ||
+                    WorldPortCatalog.IsHouseSceneIndex((ushort)obj.SceneIndex)) continue;
                 bool isOwnedBoat = anyCustomizationSeen
                     ? (obj.HasCustomization && obj.ExtraSetting)
                     : obj.ExtraSetting;

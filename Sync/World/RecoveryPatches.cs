@@ -87,6 +87,30 @@ namespace SailwindCoop.Sync
             _sentDedicatedRequest = false;
             _dedicatedWaitDeadline = 0f;
             _dedicatedStepsPastReset = 0;
+            try { _boatRecovered?.SetValue(null, true); } catch { }
+        }
+
+        internal static void CleanupAbortedRecoveryState(bool restoreWorldState)
+        {
+            GameState.recovering = false;
+            var sleepInst = global::Sleep.instance;
+            if (sleepInst != null && sleepInst.recoveryText != null)
+                sleepInst.recoveryText.text = "";
+            if (restoreWorldState && GameState.playing && !GameState.currentlyLoading)
+            {
+                var coop = CoopBehaviour.Instance;
+                if (coop != null)
+                {
+                    if (coop.Sleep != null) coop.Sleep.EndSoloSleepForRejoin();
+                    if (GameState.inBed == null)
+                    {
+                        bool menuHolds = (coop.GameMenu != null && coop.GameMenu.WorldMenuOpen) ||
+                                         (GameState.inCursorMenu && !coop.CoopMenuOpen);
+                        MouseLook.ToggleMouseLook(!menuHolds);
+                        if (coop.HostPause != null) coop.HostPause.RestoreControlWhenReady();
+                    }
+                }
+            }
         }
 
         /// <summary>Moves on with every recovery the game starts and with every <see cref="Cancel"/>:
@@ -128,7 +152,7 @@ namespace SailwindCoop.Sync
         private static void PostRecoverSteps(ref IEnumerator __result)
         {
             IEnumerator steps = __result;
-            PatchGuard.Run(() => { if (steps != null && InSession) steps = Run(steps, _generation, false); }, Report);
+            PatchGuard.Run(() => { if (steps != null) steps = Run(steps, _generation, false); }, Report);
             __result = steps;
         }
 
@@ -216,7 +240,9 @@ namespace SailwindCoop.Sync
                         SendDedicatedRecoveryRequest(port);
                     }
                     _boatRecovered?.SetValue(null, true);
-                    CoopBehaviour.Instance?.Dedicated?.FlushCharacterState(force: true);
+                    var coop = CoopBehaviour.Instance;
+                    if (coop != null && coop.Dedicated != null)
+                        coop.Dedicated.FlushCharacterState(force: true);
                 }, Report);
                 yield break;
             }
@@ -261,7 +287,8 @@ namespace SailwindCoop.Sync
         {
             if (_sentDedicatedRequest) return;
             _sentDedicatedRequest = true;
-            var ded = CoopBehaviour.Instance?.Dedicated;
+            var coop = CoopBehaviour.Instance;
+            var ded = coop != null ? coop.Dedicated : null;
             if (ded == null || !ded.IsActive)
             {
                 _dedicatedBoatResolved = true;

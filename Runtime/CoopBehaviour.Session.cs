@@ -147,7 +147,8 @@ namespace SailwindCoop.Runtime
 
             if (Reconnect.Active && Net.Role == Role.None && !IsDedicatedActive && !_leavingWorld && !_waitingForOwnSave &&
                 !_fastReconnectFallbackPending && _pendingWorldJoin == null && !GameState.currentlyLoading &&
-                !GameState.recovering && !SaveTransfer.ProtectLocalSlot && !SaveTransfer.LoadingHostWorld)
+                !GameState.recovering && GameState.currentShipyard == null &&
+                !SaveTransfer.ProtectLocalSlot && !SaveTransfer.LoadingHostWorld)
             {
                 if (GameState.playing && !_inHostWorldCopy)
                     Reconnect.Cancel();
@@ -591,6 +592,7 @@ namespace SailwindCoop.Runtime
                     currentSlotPid != _loadedDedicatedPlayerId)
                     return false;
                 if (!GameState.playing || GameState.currentlyLoading || GameState.recovering ||
+                    GameState.currentShipyard != null ||
                     _leavingWorld || _waitingForOwnSave || !_inHostWorldCopy || RestartPending())
                     return false;
                 if (Items != null && Items.SharedPrefabSessionProblem != null)
@@ -613,7 +615,8 @@ namespace SailwindCoop.Runtime
                 Items != null && Items.SharedPrefabSessionProblem != null,
                 RestartPending(),
                 elapsedOfflineSec,
-                GameState.recovering);
+                GameState.recovering,
+                GameState.currentShipyard != null);
         }
 
         private void HandleHostProceed(LiteNetLib.NetPeer peer, uint netId)
@@ -1374,7 +1377,7 @@ namespace SailwindCoop.Runtime
             int coopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot;
             string avatar = AvatarCatalog.WireSelection(Net.PlayerGuid, Net.PlayerName);
             if (Dedicated != null)
-                Dedicated.SkipDiskStageForLocalHost = fastInPlace;
+                Dedicated.SkipDiskStageForLocalHost = false;
 
             bool started = Dedicated != null && (isSteamTarget
                 ? Dedicated.ConnectSteam(steamHostId, Net.PlayerName, avatar, coopSlot, _dedicatedPasscode)
@@ -2120,6 +2123,7 @@ namespace SailwindCoop.Runtime
             _fastReconnectFallbackAuto = false;
             InvalidateLoadedHostWorld();
             Items?.ResetLoadedWorldBaseline();
+            DynamicBoatCloneManager.ClearStockRigs();
             _menuUI?.WorldLeft();
             NotifyWorldChanging();
             Dice.WorldChanging();
@@ -2239,10 +2243,12 @@ namespace SailwindCoop.Runtime
                 RestoreDedicatedSlotState();
             Net?.Stop();
             SailwindCoop.ModApi.ModApiRuntime.OnSessionTeardown(reason);
+            bool wasRecovering = GameState.recovering;
             RecoveryPatches.Cancel();
+            if (wasRecovering)
+                RecoveryPatches.CleanupAbortedRecoveryState(!destroying && !_leavingWorld);
             Teleport?.Clear();
             Dice?.Clear();
-            Chat?.Clear();
             ItemCatch?.Clear();
             Knockdown?.Clear();
             Sit?.Clear();

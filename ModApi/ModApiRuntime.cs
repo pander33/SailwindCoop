@@ -884,6 +884,42 @@ namespace SailwindCoop.ModApi
             }
         }
 
+        internal static void OnDedicatedVesselRegistered(ushort boatIndex, Guid vesselId)
+        {
+            if (boatIndex == 0 || boatIndex == BoatLocator.NoBoat || vesselId == Guid.Empty)
+                return;
+            lock (Sync)
+            {
+                if (VesselIdsByBoat.TryGetValue(boatIndex, out Guid prevId) && prevId != Guid.Empty && prevId != vesselId)
+                    BoatByVesselId.Remove(prevId);
+                if (BoatByVesselId.TryGetValue(vesselId, out ushort prevBoat) && prevBoat != 0 && prevBoat != boatIndex)
+                    VesselIdsByBoat.Remove(prevBoat);
+                VesselIdsByBoat[boatIndex] = vesselId;
+                BoatByVesselId[vesselId] = boatIndex;
+            }
+        }
+
+        internal static void OnDedicatedVesselRemoved(ushort boatIndex, Guid vesselId)
+        {
+            if (boatIndex == 0 && vesselId == Guid.Empty)
+                return;
+            lock (Sync)
+            {
+                if (boatIndex != 0 && VesselIdsByBoat.TryGetValue(boatIndex, out Guid mappedId))
+                {
+                    VesselIdsByBoat.Remove(boatIndex);
+                    if (mappedId != Guid.Empty)
+                        BoatByVesselId.Remove(mappedId);
+                }
+                if (vesselId != Guid.Empty && BoatByVesselId.TryGetValue(vesselId, out ushort mappedBoat))
+                {
+                    BoatByVesselId.Remove(vesselId);
+                    if (mappedBoat != 0)
+                        VesselIdsByBoat.Remove(mappedBoat);
+                }
+            }
+        }
+
         internal static void OnDedicatedCatchUpComplete(string worldId, uint localNetId, Guid localPlayerId, JoinBootstrapData bootstrap)
         {
             ModHandle[] snapshot;

@@ -116,7 +116,9 @@ namespace SailwindCoop.Sync
                     if (!_nextCloneInstantiateRetry.TryGetValue(entry.BoatIndex, out float retryAt) || now >= retryAt)
                     {
                         _nextCloneInstantiateRetry[entry.BoatIndex] = now + 2f;
-                        var bubbles = Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles;
+                        var coop = Runtime.CoopBehaviour.Instance;
+                        var ded = coop != null ? coop.Dedicated : null;
+                        var bubbles = ded != null ? ded.Bubbles : null;
                         if (bubbles != null &&
                             bubbles.TryGetKnownVesselState(entry.BoatIndex, out VesselManifestDto manifest) &&
                             manifest != null &&

@@ -381,7 +381,8 @@ namespace SailwindCoop.Sync
         {
             if (_remote.Count != 0 && self != null && self.held == null && _remote.TryGetValue(self, out var voice))
                 return voice.Note >= 0 && code == voice.Key && code != KeyCode.None;
-            if (Runtime.CoopKeybinds.SuppressGameplayInput) return false;
+            var coop = Runtime.CoopBehaviour.Instance;
+            if (Runtime.CoopKeybinds.SuppressGameplayInput || (coop != null && coop.MenuTypingText)) return false;
             return Input.GetKeyDown(code);
         }
 
@@ -389,7 +390,8 @@ namespace SailwindCoop.Sync
         {
             if (_remote.Count != 0 && self != null && self.held == null && _remote.TryGetValue(self, out var voice))
                 return voice.Note >= 0 && code == voice.Key && code != KeyCode.None;
-            if (Runtime.CoopKeybinds.SuppressGameplayInput) return false;
+            var coop = Runtime.CoopBehaviour.Instance;
+            if (Runtime.CoopKeybinds.SuppressGameplayInput || (coop != null && coop.MenuTypingText)) return false;
             return Input.GetKey(code);
         }
 

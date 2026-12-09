@@ -901,7 +901,7 @@ namespace SailwindCoop.WorldServer
                 ServerTick = br.ReadInt64();
                 GameDay = br.ReadInt32();
                 float rawTod = br.ReadSingle();
-                TimeOfDay = ServerChatEngine.NormalizeTimeOfDay(rawTod);
+                TimeOfDay = NormalizeTimeOfDay(rawTod);
                 LastOperationId = br.ReadUInt64();
                 DomainRevision = br.ReadUInt32();
                 NextItemId = br.ReadUInt32();
@@ -1691,5 +1691,12 @@ namespace SailwindCoop.WorldServer
         private static Vector3 ReadVec3(BinaryReader br) => new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
         private static void WriteQuat(BinaryWriter bw, Quaternion q) { bw.Write(q.x); bw.Write(q.y); bw.Write(q.z); bw.Write(q.w); }
         private static Quaternion ReadQuat(BinaryReader br) => new Quaternion(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+        private static float NormalizeTimeOfDay(float tod)
+        {
+            if (float.IsNaN(tod) || float.IsInfinity(tod)) return 0f;
+            float r = tod % 24f;
+            if (r < 0f) r += 24f;
+            return r >= 24f ? 0f : r;
+        }
     }
 }

@@ -22,10 +22,10 @@ namespace SailwindCoop.Runtime
             get
             {
                 var coop = CoopBehaviour.Instance;
-                var net = coop?.Net;
+                var net = coop != null ? coop.Net : null;
                 return (net != null && net.Role != Role.None && net.State == LinkState.Connected &&
                         (net.Role != Role.Client || !coop.ClientAwaitingWorldSync)) ||
-                       coop?.IsDedicatedActive == true;
+                       (coop != null && coop.IsDedicatedActive);
             }
         }
 
@@ -106,9 +106,31 @@ namespace SailwindCoop.Runtime
         {
             try
             {
+                bool wasOwning = _ownsClock;
+                float savedScale = _resumeScale > 0f ? _resumeScale : 1f;
+                bool savedAutoSync = _resumeAutoSync;
                 _openMenu = menu;
                 _ownsClock = false;
-                if (!InSession && !_savingOwnWorld) TakeClock(scale);
+                if (!InSession && !_savingOwnWorld)
+                {
+                    if (wasOwning)
+                    {
+                        _resumeScale = savedScale;
+                        _resumeAutoSync = savedAutoSync;
+                        _ownsClock = true;
+                        Time.timeScale = scale;
+                        Physics.autoSyncTransforms = false;
+                    }
+                    else
+                    {
+                        TakeClock(scale);
+                    }
+                }
+                else if (wasOwning)
+                {
+                    Time.timeScale = savedScale;
+                    Physics.autoSyncTransforms = savedAutoSync;
+                }
             }
             catch (Exception error) { Plugin.Logger.LogWarning("[GameMenuPause] OpenClock failed: " + error.Message); }
         }

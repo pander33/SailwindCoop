@@ -154,7 +154,8 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogInfo("[ShipyardSync] out ownership sceneIndex=" + i + " owned=" + owned);
             }
             _ownershipPrimed = true;
-            if (changed) Runtime.CoopBehaviour.Instance?.Boats?.RefreshOwnedBoats();
+            var coop = Runtime.CoopBehaviour.Instance;
+            if (changed && coop != null && coop.Boats != null) coop.Boats.RefreshOwnedBoats();
         }
 
         private void ClearOwnership() { _ownership.Clear(); _ownershipPrimed = false; _ownershipTimer = 0f; _pendingDedicatedPurchaseRequests.Clear(); }
