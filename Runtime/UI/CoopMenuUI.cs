@@ -115,6 +115,8 @@ namespace SailwindCoop.Runtime
         private float _viewEmoteVolume;
         private float _viewMusicVolume;
         private bool _viewSoundOcclusion;
+        private bool _viewHeraldChatSound;
+        private bool _viewHeraldChatToast;
         private bool _viewVoiceEnabled;
         private bool _viewVoiceOpenMic;
         private bool _viewVoiceRnnoise;
@@ -742,6 +744,8 @@ namespace SailwindCoop.Runtime
             _viewEmoteVolume = Plugin.Cfg.EmoteVoiceVolume.Value;
             _viewMusicVolume = Plugin.Cfg.CrewMusicVolume.Value;
             _viewSoundOcclusion = Plugin.Cfg.SoundOcclusion.Value;
+            _viewHeraldChatSound = Plugin.Cfg.HeraldChatSound.Value;
+            _viewHeraldChatToast = Plugin.Cfg.HeraldChatToast.Value;
             _viewVoiceEnabled = Plugin.Cfg.VoiceEnabled.Value;
             _viewVoiceOpenMic = Plugin.Cfg.VoiceOpenMic.Value;
             _viewVoiceRnnoise = Plugin.Cfg.VoiceNoiseSuppression.Value;

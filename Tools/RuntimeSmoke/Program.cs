@@ -2484,6 +2484,7 @@ internal static partial class Program
                 VerifySmoothnessAndVisualSyncWiring);
             FastReconnectTests.Run(Test);
             ModApiSmokeTests.Run(Test, dir, FindRepoRoot, ResolveGameRootDir);
+            HeraldChatTests.Run(Test);
         }
         finally { Directory.Delete(dir, true); }
         Console.WriteLine("Runtime smoke: " + _passed + " passed, " + _failed + " failed (.NET Framework; Unity Mono still needs in-game verification)");

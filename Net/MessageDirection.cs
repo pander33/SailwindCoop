@@ -69,6 +69,7 @@ namespace SailwindCoop.Net
                 case MsgType.SpawnSelect:
                 case MsgType.CrewActionRequest:
                 case MsgType.CrewMissionRequest:
+                case MsgType.ChatSend:
                     return MsgFlow.ToHost;
 
                 case MsgType.HelloAck:
@@ -150,6 +151,8 @@ namespace SailwindCoop.Net
                 case MsgType.SpawnOptions:
                 case MsgType.CrewRosterState:
                 case MsgType.CrewMissionState:
+                case MsgType.ChatDeliver:
+                case MsgType.ChatHistory:
                     return MsgFlow.ToClient;
 
                 // Relayed by the host to the other clients, or genuinely sent by either side.
