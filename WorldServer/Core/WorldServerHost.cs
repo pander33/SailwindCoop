@@ -6338,6 +6338,9 @@ namespace SailwindCoop.WorldServer
                         DueDay = c.DueDay,
                         CrewId = c.CrewId,
                         Completed = c.Completed,
+                        CargoItemIds = (c.CargoItemIds != null && c.CargoItemIds.Count > 0)
+                            ? c.CargoItemIds.ToArray()
+                            : Array.Empty<uint>(),
                     });
                 }
 

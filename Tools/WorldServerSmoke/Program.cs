@@ -94,6 +94,8 @@ internal static partial class Program
                 () => TestResetPlayerHardeningAndEdgeCases(tempRoot));
             Test("Panel v2 Wave 1: read-only --inspect-world-json and offline --reset-player CLI + world.lock handling",
                 () => TestPanelV2OfflineResetAndWorldInspect(tempRoot));
+            Test("Panel v2 Wave 2: WorldMapPlugin v3 cargo aggregation, cycle/belt guards, adaptive tracks.json, crew observer, and API v2 fallback",
+                () => TestPanelV2WorldMapV3CargoTracksAndAbiFallback(tempRoot));
         }
         finally
         {

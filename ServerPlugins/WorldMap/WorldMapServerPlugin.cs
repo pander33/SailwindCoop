@@ -9,7 +9,7 @@ using SailwindCoop.WorldServer;
 
 namespace SailwindWorldMap.ServerPlugin;
 
-public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServerEconomyObserver, IServerModEndpoint
+public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServerEconomyObserver, ISailwindServerCrewObserver, IServerModEndpoint
 {
     public const string MapModGuid = "com.sailwind.worldmap";
     private const ushort AtlasStateKeyId = 1;
@@ -18,7 +18,17 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     private const double LeaseCheckIntervalSeconds = 1.0;
     private const double PositionsWriteIntervalSeconds = 2.0;
     private const double EconomyWriteIntervalSeconds = 5.0;
+    private const double TracksWriteIntervalSeconds = 30.0;
     private const int MaxTradeFeedEntries = 64;
+    private const int MaxCrewEvents = 64;
+    private const int MaxTrackedVessels = 64;
+    private const int MaxTrackPointsPerVessel = 256;
+    private const int MaxCargoGroupsPerVessel = 32;
+    private const int MaxParentItemWalkDepth = 8;
+    private const double TrackMoveDistMeters = 120.0;
+    private const long TrackSlowMoveSeconds = 600;
+    private const double TrackSlowMoveDistMeters = 25.0;
+    private const double TrackTeleportSplitMeters = 8000.0;
     private const int MaxCustomAtlasWireBytes = 16384;
     private const int MaxCustomAtlasDecompressedBytes = 65536;
     private const double MaxTelemetryWindMps = 250.0;
@@ -29,6 +39,13 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         WriteIndented = false,
     };
 
+    private static readonly Dictionary<int, AtlasGoodDef> GoodsByPrefab = BuildGoodsByPrefab();
+    private static readonly HashSet<int> ProvisionPrefabs =
+    [
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+        201, 202, 206, 213, 214, 216, 224, 228,
+    ];
+
     private ISailwindServerContext? _ctx;
     private uint _modId;
     private string _dataDir = "";
@@ -37,14 +54,24 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     private string _customAtlasPath = "";
     private string _positionsPath = "";
     private string _economyPath = "";
+    private string _tracksPath = "";
 
     private readonly object _tradeLock = new();
+    private readonly object _crewLock = new();
+    private readonly object _tracksLock = new();
     private readonly object _ioLock = new();
     private readonly object _statusLock = new();
     private readonly List<TradeFeedEntryDto> _recentTrades = new(MaxTradeFeedEntries);
+    private readonly List<CrewEventDto> _recentCrewEvents = new(MaxCrewEvents);
+    private readonly Dictionary<string, VesselTrackBuffer> _tracksByVessel = new(StringComparer.OrdinalIgnoreCase);
     private ulong _tradeSeq;
+    private ulong _crewSeq;
     private ulong _lastWrittenTradeSeq = ulong.MaxValue;
+    private ulong _lastWrittenCrewSeq = ulong.MaxValue;
+    private ulong _lastWrittenCargoDigest = ulong.MaxValue;
     private ulong _lastWrittenEconomyRevision = ulong.MaxValue;
+    private bool _tracksDirty;
+    private DateTime _lastTrackWriteUtc = DateTime.MinValue;
 
     private double _leaseCheckAccum;
     private double _posWriteAccum;
@@ -52,12 +79,14 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     private DateTime _lastTickUtc = DateTime.UtcNow;
     private volatile bool _viewerActive;
     private volatile bool _hostSupportsBubbleWind = true;
+    private volatile bool _hostSupportsItemsV3 = true;
+    private volatile bool _hostSupportsContractCargoIds = true;
     private bool _forceWriteAll;
 
     public int TargetServerPluginApiVersion => 2;
     public string PluginGuid => MapModGuid;
     public string DisplayName => "Sailwind World Map & Economy";
-    public string Version => "1.0.0";
+    public string Version => "2.0.0";
 
     public void Initialize(ISailwindServerContext context)
     {
@@ -69,12 +98,15 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         _customAtlasPath = Path.Combine(_dataDir, "custom_atlas.json");
         _positionsPath = Path.Combine(_dataDir, "positions.json");
         _economyPath = Path.Combine(_dataDir, "economy.json");
+        _tracksPath = Path.Combine(_dataDir, "tracks.json");
         _lastTickUtc = DateTime.UtcNow;
 
         context.RegisterModEndpoint(MapModGuid, 1, this);
 
         byte[] atlasBytes = ResolveInitialAtlasBytes();
         TryWriteFileAtomic(_atlasPath, atlasBytes);
+
+        LoadExistingTracksIfSameWorld();
 
         // Seed baseline snapshots once on startup so the panel renders immediately even before a viewer lease tick.
         FlushSnapshots(forceEconomy: true);
@@ -223,6 +255,63 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     public ModHookVerdict OnBeforeItemOp(ItemOpHookContext op) => ModHookVerdict.Allow();
     public ModHookVerdict OnBeforeModStateWrite(ModStateWriteHookContext write) => ModHookVerdict.Allow();
     public ModHookVerdict OnBeforeModPacketRelay(ModPacketRelayHookContext packet) => ModHookVerdict.Allow();
+
+    public void OnPlayerCrewChanged(PlayerCrewChangedContext change)
+    {
+        if (change == null || _ctx == null) return;
+
+        string playerName = "";
+        string oldCrewName = "";
+        string newCrewName = "";
+
+        try
+        {
+            foreach (PlayerWorldSnapshot p in _ctx.World.GetPlayers(includeOffline: true))
+            {
+                if (p.PlayerId == change.PlayerId)
+                {
+                    playerName = p.Name ?? "";
+                    break;
+                }
+            }
+
+            EconomyWorldSnapshot eco = _ctx.World.GetEconomySnapshot();
+            for (int i = 0; i < eco.Crews.Length; i++)
+            {
+                CrewWorldSnapshot cr = eco.Crews[i];
+                if (cr.CrewId == change.PreviousCrewId)
+                    oldCrewName = cr.Name ?? "";
+                if (cr.CrewId == change.NewCrewId)
+                    newCrewName = cr.Name ?? "";
+            }
+        }
+        catch
+        {
+            // Keep raw IDs if live lookup is unavailable during shutdown
+        }
+
+        string oldIdStr = change.PreviousCrewId == Guid.Empty ? "" : change.PreviousCrewId.ToString("N");
+        string newIdStr = change.NewCrewId == Guid.Empty ? "" : change.NewCrewId.ToString("N");
+
+        lock (_crewLock)
+        {
+            _crewSeq++;
+            if (_recentCrewEvents.Count >= MaxCrewEvents)
+                _recentCrewEvents.RemoveAt(0);
+            _recentCrewEvents.Add(new CrewEventDto
+            {
+                Seq = _crewSeq,
+                UtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                PlayerId = change.PlayerId.ToString("N"),
+                PlayerName = TruncateClean(playerName, 48),
+                OldCrewId = oldIdStr,
+                OldCrewName = TruncateClean(oldCrewName, 48),
+                NewCrewId = newIdStr,
+                NewCrewName = TruncateClean(newCrewName, 48),
+                Reason = TruncateClean(change.Reason ?? "", 32),
+            });
+        }
+    }
 
     public void OnAfterEconomyOpCommitted(EconomyOpCommittedContext op)
     {
@@ -652,6 +741,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     private void FlushSnapshots(bool forceEconomy)
     {
         WritePositionsSnapshot();
+        WriteTracksSnapshotIfNeeded(force: true);
         WriteEconomySnapshotIfChanged(forceEconomy);
     }
 
@@ -755,6 +845,9 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             Bubbles = bubbleDtos,
         };
 
+        RecordTrackSamples(vessels);
+        WriteTracksSnapshotIfNeeded(force: false);
+
         return TryWriteFileAtomic(_positionsPath, JsonSerializer.SerializeToUtf8Bytes(doc, JsonOptions));
     }
 
@@ -764,16 +857,32 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         ulong curEcoRev = _ctx.World.EconomyRevision;
         ulong curTradeSeq;
         lock (_tradeLock) curTradeSeq = _tradeSeq;
-
-        if (!force && curEcoRev == _lastWrittenEconomyRevision && curTradeSeq == _lastWrittenTradeSeq)
-            return true;
+        ulong curCrewSeq;
+        lock (_crewLock) curCrewSeq = _crewSeq;
 
         EconomyWorldSnapshot snap = _ctx.World.GetEconomySnapshot();
+        Dictionary<string, VesselCargoSummaryDto> vesselCargo = BuildVesselCargoSummaries(snap, out ulong cargoDigest);
+
+        if (!force &&
+            curEcoRev == _lastWrittenEconomyRevision &&
+            curTradeSeq == _lastWrittenTradeSeq &&
+            curCrewSeq == _lastWrittenCrewSeq &&
+            cargoDigest == _lastWrittenCargoDigest)
+        {
+            return true;
+        }
+
         List<TradeFeedEntryDto> tradesCopy;
         lock (_tradeLock)
         {
             tradesCopy = new List<TradeFeedEntryDto>(_recentTrades);
             curTradeSeq = _tradeSeq;
+        }
+        List<CrewEventDto> crewEventsCopy;
+        lock (_crewLock)
+        {
+            crewEventsCopy = new List<CrewEventDto>(_recentCrewEvents);
+            curCrewSeq = _crewSeq;
         }
 
         var portDtos = new List<MapPortEconomyDto>(snap.Ports.Length);
@@ -883,7 +992,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
 
         var doc = new EconomySnapshotDto
         {
-            SchemaVersion = 1,
+            SchemaVersion = 2,
             UtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             EconomyRevision = snap.EconomyRevision,
             Sources = snap.Sources.ToString(),
@@ -896,6 +1005,8 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             ActiveContracts = contractDtos,
             Crews = crewDtos,
             RecentTrades = tradesCopy,
+            VesselCargo = vesselCargo,
+            RecentCrewEvents = crewEventsCopy,
         };
 
         if (TryWriteFileAtomic(_economyPath, JsonSerializer.SerializeToUtf8Bytes(doc, JsonOptions)))
@@ -905,9 +1016,530 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
                 _lastWrittenEconomyRevision = curEcoRev;
             }
             _lastWrittenTradeSeq = curTradeSeq;
+            _lastWrittenCrewSeq = curCrewSeq;
+            _lastWrittenCargoDigest = cargoDigest;
             return true;
         }
         return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private IReadOnlyList<ItemWorldSnapshot> ReadItemsV3Direct()
+    {
+        return _ctx!.World.GetItems(includeTombstones: false);
+    }
+
+    private IReadOnlyList<ItemWorldSnapshot>? TryReadItemsV3()
+    {
+        if (_ctx == null || !_hostSupportsItemsV3)
+            return null;
+
+        try
+        {
+            return ReadItemsV3Direct();
+        }
+        catch (Exception ex) when (ex is MissingMethodException or MissingFieldException or TypeLoadException)
+        {
+            _hostSupportsItemsV3 = false;
+            _ctx.LogWarning("WorldMap disabled vessel cargo manifest because host ServerPlugin API v3 GetItems is unavailable: " + ex.Message);
+            return null;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static uint[] ReadContractCargoIdsDirect(ContractWorldSnapshot contract)
+    {
+        return contract.CargoItemIds ?? Array.Empty<uint>();
+    }
+
+    private uint[] TryReadContractCargoIds(ContractWorldSnapshot contract)
+    {
+        if (!_hostSupportsContractCargoIds)
+            return Array.Empty<uint>();
+        try
+        {
+            return ReadContractCargoIdsDirect(contract);
+        }
+        catch (Exception ex) when (ex is MissingFieldException or MissingMethodException or TypeLoadException)
+        {
+            _hostSupportsContractCargoIds = false;
+            return Array.Empty<uint>();
+        }
+    }
+
+    private Dictionary<string, VesselCargoSummaryDto> BuildVesselCargoSummaries(EconomyWorldSnapshot eco, out ulong digest)
+    {
+        digest = 14695981039346656037UL;
+        var empty = new Dictionary<string, VesselCargoSummaryDto>(StringComparer.Ordinal);
+        IReadOnlyList<ItemWorldSnapshot>? items = TryReadItemsV3();
+        if (items == null || items.Count == 0 || _ctx == null)
+        {
+            return empty;
+        }
+
+        IReadOnlyList<VesselWorldSnapshot> vessels = _ctx.World.GetVessels();
+        var vesselByBoat = new Dictionary<ushort, Guid>(vessels.Count);
+        for (int i = 0; i < vessels.Count; i++)
+        {
+            VesselWorldSnapshot v = vessels[i];
+            if (v.BoatIndex != 0 && v.VesselId != Guid.Empty)
+                vesselByBoat[v.BoatIndex] = v.VesselId;
+        }
+
+        var itemById = new Dictionary<uint, ItemWorldSnapshot>(items.Count);
+        for (int i = 0; i < items.Count; i++)
+        {
+            ItemWorldSnapshot it = items[i];
+            if (it != null && it.ItemId != 0)
+                itemById[it.ItemId] = it;
+        }
+
+        var contractItemIds = new HashSet<uint>();
+        var contractPrefabFallbackCounts = new Dictionary<int, int>();
+        if (eco.ActiveContracts != null)
+        {
+            for (int i = 0; i < eco.ActiveContracts.Length; i++)
+            {
+                ContractWorldSnapshot c = eco.ActiveContracts[i];
+                if (c == null || c.Completed) continue;
+                uint[] ids = TryReadContractCargoIds(c);
+                if (ids.Length > 0)
+                {
+                    for (int k = 0; k < ids.Length; k++)
+                    {
+                        if (ids[k] != 0)
+                            contractItemIds.Add(ids[k]);
+                    }
+                }
+                else if (c.GoodPrefabIndex > 0)
+                {
+                    int remaining = Math.Max(0, c.GoodCount - c.DeliveredCount);
+                    if (remaining > 0)
+                    {
+                        contractPrefabFallbackCounts.TryGetValue(c.GoodPrefabIndex, out int cur);
+                        contractPrefabFallbackCounts[c.GoodPrefabIndex] = cur + remaining;
+                    }
+                }
+            }
+        }
+
+        var perVesselGroups = new Dictionary<string, Dictionary<(int PrefabIndex, bool IsContract), int>>(StringComparer.Ordinal);
+        var perVesselTotals = new Dictionary<string, (int Total, int Crates, int Contracts, int Provisions)>(StringComparer.Ordinal);
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            ItemWorldSnapshot item = items[i];
+            if (item == null || item.ItemId == 0)
+                continue;
+
+            if (!TryResolveItemVessel(item, itemById, vesselByBoat, out Guid vesselGuid) || vesselGuid == Guid.Empty)
+                continue;
+
+            bool isContract = contractItemIds.Contains(item.ItemId);
+            if (!isContract &&
+                contractPrefabFallbackCounts.TryGetValue(item.PrefabIndex, out int fallbackRem) &&
+                fallbackRem > 0)
+            {
+                contractPrefabFallbackCounts[item.PrefabIndex] = fallbackRem - 1;
+                isContract = true;
+            }
+
+            string category = ClassifyCargoCategory(item.PrefabIndex, isContract);
+            string vesselKey = vesselGuid.ToString("N");
+
+            if (!perVesselGroups.TryGetValue(vesselKey, out var groups))
+            {
+                groups = new Dictionary<(int, bool), int>();
+                perVesselGroups[vesselKey] = groups;
+            }
+            var gKey = (item.PrefabIndex, isContract);
+            groups.TryGetValue(gKey, out int gCount);
+            groups[gKey] = gCount + 1;
+
+            perVesselTotals.TryGetValue(vesselKey, out var tot);
+            tot.Total++;
+            if (category == "contract_cargo")
+            {
+                tot.Crates++;
+                tot.Contracts++;
+            }
+            else if (category == "trade_good")
+            {
+                tot.Crates++;
+            }
+            else if (category == "provision")
+            {
+                tot.Provisions++;
+            }
+            perVesselTotals[vesselKey] = tot;
+        }
+
+        var result = new Dictionary<string, VesselCargoSummaryDto>(perVesselGroups.Count, StringComparer.Ordinal);
+        var sortedVessels = new List<string>(perVesselGroups.Keys);
+        sortedVessels.Sort(StringComparer.Ordinal);
+
+        for (int vi = 0; vi < sortedVessels.Count; vi++)
+        {
+            string vesselKey = sortedVessels[vi];
+            var groupsMap = perVesselGroups[vesselKey];
+            var tot = perVesselTotals[vesselKey];
+
+            var list = new List<VesselCargoGroupDto>(groupsMap.Count);
+            foreach (var kv in groupsMap)
+            {
+                string name = GoodsByPrefab.TryGetValue(kv.Key.PrefabIndex, out AtlasGoodDef? def)
+                    ? def.Name
+                    : ("Item #" + kv.Key.PrefabIndex);
+                string category = ClassifyCargoCategory(kv.Key.PrefabIndex, kv.Key.IsContract);
+                list.Add(new VesselCargoGroupDto
+                {
+                    PrefabIndex = kv.Key.PrefabIndex,
+                    Name = name,
+                    Category = category,
+                    Count = kv.Value,
+                    IsContract = kv.Key.IsContract,
+                });
+            }
+
+            list.Sort((a, b) =>
+            {
+                int cmp = b.Count.CompareTo(a.Count);
+                if (cmp != 0) return cmp;
+                cmp = b.IsContract.CompareTo(a.IsContract);
+                return cmp != 0 ? cmp : a.PrefabIndex.CompareTo(b.PrefabIndex);
+            });
+
+            int overflow = 0;
+            if (list.Count > MaxCargoGroupsPerVessel)
+            {
+                for (int k = MaxCargoGroupsPerVessel; k < list.Count; k++)
+                    overflow += list[k].Count;
+                list.RemoveRange(MaxCargoGroupsPerVessel, list.Count - MaxCargoGroupsPerVessel);
+            }
+
+            result[vesselKey] = new VesselCargoSummaryDto
+            {
+                TotalItems = tot.Total,
+                CrateCount = tot.Crates,
+                ContractCount = tot.Contracts,
+                ProvisionCount = tot.Provisions,
+                OverflowCount = overflow,
+                Groups = list,
+            };
+
+            digest = Fnv1aMix(digest, vesselKey);
+            digest = Fnv1aMix(digest, tot.Total);
+            for (int gi = 0; gi < list.Count; gi++)
+            {
+                VesselCargoGroupDto grp = list[gi];
+                digest = Fnv1aMix(digest, grp.PrefabIndex);
+                digest = Fnv1aMix(digest, grp.Count);
+                digest = Fnv1aMix(digest, grp.IsContract ? 1 : 0);
+            }
+        }
+
+        return result;
+    }
+
+    private static bool TryResolveItemVessel(
+        ItemWorldSnapshot item,
+        Dictionary<uint, ItemWorldSnapshot> itemById,
+        Dictionary<ushort, Guid> vesselByBoat,
+        out Guid vesselGuid)
+    {
+        vesselGuid = Guid.Empty;
+        HashSet<uint>? visited = null;
+        ItemWorldSnapshot? cur = item;
+
+        for (int depth = 0; depth <= MaxParentItemWalkDepth && cur != null; depth++)
+        {
+            if (cur.Placement == ItemPlacementKind.PlayerBelt ||
+                cur.Placement == ItemPlacementKind.PlayerHand ||
+                cur.Placement == ItemPlacementKind.Tombstone)
+                return false;
+
+            if (cur.VesselId != Guid.Empty)
+            {
+                vesselGuid = cur.VesselId;
+                return true;
+            }
+            if (cur.BoatIndex != 0 && vesselByBoat.TryGetValue(cur.BoatIndex, out Guid mappedVessel) && mappedVessel != Guid.Empty)
+            {
+                vesselGuid = mappedVessel;
+                return true;
+            }
+
+            if (cur.ParentItemId == 0 || depth == MaxParentItemWalkDepth)
+                return false;
+
+            visited ??= new HashSet<uint> { item.ItemId };
+            if (!visited.Add(cur.ParentItemId))
+                return false;
+
+            if (!itemById.TryGetValue(cur.ParentItemId, out ItemWorldSnapshot? parent))
+                return false;
+            cur = parent;
+        }
+
+        return false;
+    }
+
+    private static string ClassifyCargoCategory(int prefabIndex, bool isContract)
+    {
+        if (isContract) return "contract_cargo";
+        if (ProvisionPrefabs.Contains(prefabIndex)) return "provision";
+        if (GoodsByPrefab.ContainsKey(prefabIndex)) return "trade_good";
+        return "other";
+    }
+
+    private static Dictionary<int, AtlasGoodDef> BuildGoodsByPrefab()
+    {
+        var map = new Dictionary<int, AtlasGoodDef>(VanillaSailwindAtlas.Goods.Length);
+        for (int i = 0; i < VanillaSailwindAtlas.Goods.Length; i++)
+        {
+            AtlasGoodDef g = VanillaSailwindAtlas.Goods[i];
+            map[g.PrefabIndex] = g;
+        }
+        return map;
+    }
+
+    private static ulong Fnv1aMix(ulong hash, int value)
+    {
+        unchecked
+        {
+            hash ^= (uint)value;
+            return hash * 1099511628211UL;
+        }
+    }
+
+    private static ulong Fnv1aMix(ulong hash, string s)
+    {
+        unchecked
+        {
+            for (int i = 0; i < s.Length; i++)
+            {
+                hash ^= s[i];
+                hash *= 1099511628211UL;
+            }
+            return hash;
+        }
+    }
+
+    private void LoadExistingTracksIfSameWorld()
+    {
+        if (_ctx == null) return;
+        byte[]? raw = null;
+        lock (_ioLock)
+        {
+            try
+            {
+                if (File.Exists(_tracksPath))
+                    raw = File.ReadAllBytes(_tracksPath);
+            }
+            catch
+            {
+                raw = null;
+            }
+        }
+        if (raw == null || raw.Length == 0) return;
+
+        try
+        {
+            TracksSnapshotDto? parsed = JsonSerializer.Deserialize<TracksSnapshotDto>(raw, JsonOptions);
+            if (parsed == null || parsed.Vessels == null ||
+                !string.Equals(parsed.WorldId, _ctx.WorldId, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            lock (_tracksLock)
+            {
+                _tracksByVessel.Clear();
+                foreach (var kv in parsed.Vessels)
+                {
+                    if (_tracksByVessel.Count >= MaxTrackedVessels)
+                        break;
+                    if (string.IsNullOrWhiteSpace(kv.Key) || kv.Value?.Points == null || kv.Value.Points.Count == 0)
+                        continue;
+
+                    var buf = new VesselTrackBuffer
+                    {
+                        BoatIndex = kv.Value.BoatIndex,
+                        OwnerCrewId = TruncateClean(kv.Value.OwnerCrewId ?? "", 64),
+                    };
+                    int startIdx = Math.Max(0, kv.Value.Points.Count - MaxTrackPointsPerVessel);
+                    for (int i = startIdx; i < kv.Value.Points.Count; i++)
+                    {
+                        double[] pt = kv.Value.Points[i];
+                        if (pt != null && pt.Length >= 5 && double.IsFinite(pt[1]) && double.IsFinite(pt[2]))
+                        {
+                            buf.Points.Add([pt[0], Math.Round(pt[1], 1), Math.Round(pt[2], 1), Math.Round(pt[3], 2), pt[4] > 0.5 ? 1 : 0]);
+                        }
+                    }
+                    if (buf.Points.Count > 0)
+                        _tracksByVessel[kv.Key] = buf;
+                }
+            }
+        }
+        catch
+        {
+            // Ignore corrupt historical tracks file on startup
+        }
+    }
+
+    private void RecordTrackSamples(IReadOnlyList<VesselWorldSnapshot> vessels)
+    {
+        if (_ctx == null) return;
+        long utcSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        double dayDecimal = Math.Round(_ctx.GameDay + (_ctx.TimeOfDay / 24.0), 2);
+        var activeKeys = new HashSet<string>(vessels.Count, StringComparer.OrdinalIgnoreCase);
+
+        lock (_tracksLock)
+        {
+            for (int i = 0; i < vessels.Count; i++)
+            {
+                VesselWorldSnapshot v = vessels[i];
+                if (v.VesselId == Guid.Empty) continue;
+                string key = v.VesselId.ToString("N");
+                activeKeys.Add(key);
+
+                if (!float.IsFinite(v.X) || !float.IsFinite(v.Z))
+                    continue;
+
+                double x = Math.Round(v.X, 1);
+                double z = Math.Round(v.Z, 1);
+                string ownerCrew = _ctx.TryGetVesselOwnerCrew(v.VesselId, out Guid crewGuid) && crewGuid != Guid.Empty
+                    ? crewGuid.ToString("N")
+                    : "";
+
+                if (!_tracksByVessel.TryGetValue(key, out VesselTrackBuffer? buf))
+                {
+                    if (_tracksByVessel.Count >= MaxTrackedVessels)
+                        continue;
+                    buf = new VesselTrackBuffer { BoatIndex = v.BoatIndex, OwnerCrewId = ownerCrew };
+                    _tracksByVessel[key] = buf;
+                }
+                else
+                {
+                    if (buf.BoatIndex != v.BoatIndex)
+                    {
+                        buf.BoatIndex = v.BoatIndex;
+                        _tracksDirty = true;
+                    }
+                    if (!string.Equals(buf.OwnerCrewId, ownerCrew, StringComparison.Ordinal))
+                    {
+                        buf.OwnerCrewId = ownerCrew;
+                        _tracksDirty = true;
+                    }
+                }
+
+                bool hasPrev = buf.Points.Count > 0;
+                bool shouldAppend;
+                int segBreak = 0;
+
+                if (!hasPrev)
+                {
+                    shouldAppend = true;
+                }
+                else
+                {
+                    double[] prev = buf.Points[^1];
+                    long elapsed = utcSec - (long)prev[0];
+                    double dx = x - prev[1];
+                    double dz = z - prev[2];
+                    double dist = Math.Sqrt((dx * dx) + (dz * dz));
+
+                    if (dist >= TrackMoveDistMeters || (elapsed >= TrackSlowMoveSeconds && dist >= TrackSlowMoveDistMeters))
+                    {
+                        shouldAppend = true;
+                        if (dist > TrackTeleportSplitMeters)
+                            segBreak = 1;
+                    }
+                    else
+                    {
+                        shouldAppend = false;
+                    }
+                }
+
+                if (shouldAppend)
+                {
+                    buf.Points.Add([utcSec, x, z, dayDecimal, segBreak]);
+                    if (buf.Points.Count > MaxTrackPointsPerVessel)
+                    {
+                        buf.Points.RemoveRange(0, buf.Points.Count - MaxTrackPointsPerVessel);
+                    }
+                    _tracksDirty = true;
+                }
+            }
+
+            // Prune vessels that no longer exist in world state
+            if (_tracksByVessel.Count > activeKeys.Count)
+            {
+                var toRemove = new List<string>();
+                foreach (string existingKey in _tracksByVessel.Keys)
+                {
+                    if (!activeKeys.Contains(existingKey))
+                        toRemove.Add(existingKey);
+                }
+                for (int r = 0; r < toRemove.Count; r++)
+                {
+                    _tracksByVessel.Remove(toRemove[r]);
+                    _tracksDirty = true;
+                }
+            }
+        }
+    }
+
+    private void WriteTracksSnapshotIfNeeded(bool force)
+    {
+        if (_ctx == null) return;
+        DateTime nowUtc = DateTime.UtcNow;
+
+        TracksSnapshotDto? snapshot = null;
+        lock (_tracksLock)
+        {
+            if (!_tracksDirty)
+            {
+                if (!force || File.Exists(_tracksPath))
+                    return;
+            }
+            if (!force && (nowUtc - _lastTrackWriteUtc).TotalSeconds < TracksWriteIntervalSeconds)
+                return;
+
+            var vesselsDto = new Dictionary<string, VesselTrackDto>(_tracksByVessel.Count, StringComparer.Ordinal);
+            foreach (var kv in _tracksByVessel)
+            {
+                var ptsCopy = new List<double[]>(kv.Value.Points.Count);
+                for (int i = 0; i < kv.Value.Points.Count; i++)
+                {
+                    double[] src = kv.Value.Points[i];
+                    ptsCopy.Add([src[0], src[1], src[2], src[3], src[4]]);
+                }
+                vesselsDto[kv.Key] = new VesselTrackDto
+                {
+                    BoatIndex = kv.Value.BoatIndex,
+                    OwnerCrewId = kv.Value.OwnerCrewId,
+                    Points = ptsCopy,
+                };
+            }
+
+            snapshot = new TracksSnapshotDto
+            {
+                SchemaVersion = 1,
+                WorldId = _ctx.WorldId,
+                UtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                Vessels = vesselsDto,
+            };
+        }
+
+        if (snapshot != null && TryWriteFileAtomic(_tracksPath, JsonSerializer.SerializeToUtf8Bytes(snapshot, JsonOptions)))
+        {
+            lock (_tracksLock)
+            {
+                _tracksDirty = false;
+                _lastTrackWriteUtc = nowUtc;
+            }
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1082,6 +1714,62 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         public List<MapContractDto> ActiveContracts { get; init; } = [];
         public List<MapCrewDto> Crews { get; init; } = [];
         public List<TradeFeedEntryDto> RecentTrades { get; init; } = [];
+        public Dictionary<string, VesselCargoSummaryDto> VesselCargo { get; init; } = [];
+        public List<CrewEventDto> RecentCrewEvents { get; init; } = [];
+    }
+
+    private sealed class VesselCargoSummaryDto
+    {
+        public int TotalItems { get; init; }
+        public int CrateCount { get; init; }
+        public int ContractCount { get; init; }
+        public int ProvisionCount { get; init; }
+        public int OverflowCount { get; init; }
+        public List<VesselCargoGroupDto> Groups { get; init; } = [];
+    }
+
+    private sealed class VesselCargoGroupDto
+    {
+        public int PrefabIndex { get; init; }
+        public string Name { get; init; } = "";
+        public string Category { get; init; } = "";
+        public int Count { get; init; }
+        public bool IsContract { get; init; }
+    }
+
+    private sealed class CrewEventDto
+    {
+        public ulong Seq { get; init; }
+        public long UtcMs { get; init; }
+        public string PlayerId { get; init; } = "";
+        public string PlayerName { get; init; } = "";
+        public string OldCrewId { get; init; } = "";
+        public string OldCrewName { get; init; } = "";
+        public string NewCrewId { get; init; } = "";
+        public string NewCrewName { get; init; } = "";
+        public string Reason { get; init; } = "";
+    }
+
+    private sealed class TracksSnapshotDto
+    {
+        public int SchemaVersion { get; init; }
+        public string WorldId { get; init; } = "";
+        public long UtcMs { get; init; }
+        public Dictionary<string, VesselTrackDto> Vessels { get; init; } = [];
+    }
+
+    private sealed class VesselTrackDto
+    {
+        public ushort BoatIndex { get; init; }
+        public string OwnerCrewId { get; init; } = "";
+        public List<double[]> Points { get; init; } = [];
+    }
+
+    private sealed class VesselTrackBuffer
+    {
+        public ushort BoatIndex { get; set; }
+        public string OwnerCrewId { get; set; } = "";
+        public List<double[]> Points { get; } = [];
     }
 
     private sealed class MapPortEconomyDto

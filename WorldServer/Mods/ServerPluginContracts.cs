@@ -162,6 +162,7 @@ namespace SailwindCoop.WorldServer
         public int DueDay;
         public Guid CrewId;
         public bool Completed;
+        public uint[] CargoItemIds = Array.Empty<uint>();
     }
 
     public sealed class CrewWorldSnapshot
