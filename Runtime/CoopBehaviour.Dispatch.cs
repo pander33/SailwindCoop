@@ -321,6 +321,9 @@ namespace SailwindCoop.Runtime
                 case MsgType.ClimateState:
                     Storms.OnClimateState((ClimateStateMsg)msg);
                     break;
+                case MsgType.WorldClockState:
+                    Env?.OnWorldClockState((WorldClockStateMsg)msg);
+                    break;
                 case MsgType.SleepState:
                     Sleep.OnSleepState((SleepStateMsg)msg, fromPeer);
                     break;
@@ -788,7 +791,11 @@ namespace SailwindCoop.Runtime
             if (!msg.Succeeded)
             {
                 if (msg.RequestId != 0u)
+                {
                     Shipyard?.ConsumePendingDedicatedPurchaseRequest(msg.RequestId);
+                    if (msg.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport)
+                        RecoveryPatches.NotifyDedicatedRecoveryResolved(msg.RequestId);
+                }
                 if (!string.IsNullOrEmpty(msg.ErrorReason))
                     ShowToast(msg.ErrorReason, 5f);
                 return;
@@ -842,6 +849,61 @@ namespace SailwindCoop.Runtime
                     }
                     BoatLocator.ForceRescan();
                     ShowToast("Vessel #" + msg.BoatIndex + " sold", 4f);
+                    break;
+                }
+
+                case VesselLifecycleStateMsg.KindRecoveredVesselTeleport:
+                {
+                    RecoveryPatches.NotifyDedicatedRecoveryResolved(msg.RequestId);
+                    if (msg.BoatIndex == 0 || !CoordSpace.Ready)
+                        break;
+                    Dedicated?.FarBoats?.Remove(msg.BoatIndex);
+                    bool instantiateNow = Refs.ovrController != null &&
+                        (msg.RealPos - CoordSpace.LocalToReal(Refs.ovrController.transform.position)).sqrMagnitude <= 2500f * 2500f;
+                    if (msg.Manifest != null)
+                        Dedicated?.Bubbles?.RegisterPurchasedVessel(msg.Manifest, instantiateNow);
+
+                    Transform hull = BoatLocator.FindByIndex(msg.BoatIndex);
+                    Transform body = hull != null ? (BoatSync.ResolveSaveableBody(hull) ?? hull) : null;
+                    if (body != null)
+                    {
+                        BoatMooringRopes ropes = body.GetComponent<BoatMooringRopes>() ?? hull.GetComponentInChildren<BoatMooringRopes>(true);
+                        if (ropes != null)
+                        {
+                            try { ropes.UnmoorAllRopes(); } catch { }
+                            try { ropes.GetAnchorController()?.ResetAnchor(); } catch { }
+                        }
+                        BoatDamage dmg = body.GetComponent<BoatDamage>() ?? hull.GetComponentInChildren<BoatDamage>(true);
+                        if (dmg != null)
+                        {
+                            dmg.waterLevel = 0f;
+                            dmg.sunk = false;
+                            dmg.enabled = true;
+                        }
+                        Vector3 localPos = CoordSpace.RealToLocal(msg.RealPos);
+                        Rigidbody rb = body.GetComponent<Rigidbody>();
+                        if (rb != null)
+                        {
+                            if (!rb.isKinematic)
+                            {
+                                rb.velocity = Vector3.zero;
+                                rb.angularVelocity = Vector3.zero;
+                            }
+                            rb.MovePosition(localPos);
+                            rb.MoveRotation(msg.Rot);
+                        }
+                        body.SetPositionAndRotation(localPos, msg.Rot);
+                        Physics.SyncTransforms();
+
+                        Anchor anc = ropes != null && ropes.GetAnchorController() != null
+                            ? ropes.GetAnchorController().GetComponent<Anchor>()
+                            : body.GetComponentInChildren<Anchor>(true);
+                        if (anc != null && msg.Manifest?.Anchor != null)
+                            AnchorSync.ApplyHandoverAnchorState(anc, msg.Manifest.Anchor.Set);
+                        if (Authority != null && Authority.SimulatesBoat(msg.BoatIndex))
+                            RecoveryPatches.SettleMovedBoat();
+                    }
+                    BoatLocator.ForceRescan();
                     break;
                 }
 

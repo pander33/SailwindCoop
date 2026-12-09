@@ -160,6 +160,15 @@ namespace SailwindCoop.Sync
             _stale.Clear();
         }
 
+        public void Remove(ushort boatIndex)
+        {
+            if (_entries.TryGetValue(boatIndex, out FarEntry existing))
+            {
+                RestorePhysics(existing);
+                _entries.Remove(boatIndex);
+            }
+        }
+
         public void Clear()
         {
             foreach (var entry in _entries.Values)

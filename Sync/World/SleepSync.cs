@@ -31,6 +31,7 @@ namespace SailwindCoop.Sync
 		private const float NeedsSleepBelow = 99f;
 		private const float AlarmPeriod = 10f;
 		private const float DeferredEntranceRetryPeriod = 1f;
+		public const float AfkThresholdSeconds = 120f;
 		/// <summary>The game's recovery takes a few seconds plus the loading of the port.</summary>
 		private const float MaxRecoverySeconds = 120f;
 
@@ -66,7 +67,10 @@ namespace SailwindCoop.Sync
 		private float _preWarpTimeScale, _normalTimeScale, _normalMaximumStep;
 		private bool _repairClock, _restoreLookAfterMenu;
 		private bool _presentationPending;
+		private float _secondsSinceLocalInput;
+		private bool _wasDedicatedWarpActive;
 		private Coroutine _fade;
+		public bool IsLocalAfk => _secondsSinceLocalInput >= AfkThresholdSeconds;
 		public bool ClientAsleep => _blackout || _personal;
 		/// <summary>Personal sleep and lying awake use local needs rules.</summary>
 		internal bool AdjustsNeeds => !_blackout && (_personal || GameState.inBed != null);
@@ -105,7 +109,8 @@ namespace SailwindCoop.Sync
 			bool tavern = input != null && input.Source == SleepSource.Tavern;
 			// A house bed puts even a rested player to sleep. Alone that would only blink the
 			// screen; in bed he still counts as wanting to sleep (see LocalPresence).
-			if (!tavern && !GameState.recovering && PlayerNeeds.sleep >= 99f) return;
+			bool dedicatedMooredOrHouse = SessionGateway.IsDedicatedActive && (CurrentBoatMoored() || GameState.currentHouse != null);
+			if (!tavern && !dedicatedMooredOrHouse && !GameState.recovering && PlayerNeeds.sleep >= 99f) return;
 
 			_personal = true;
 			_recovery = false;
@@ -190,20 +195,51 @@ namespace SailwindCoop.Sync
 		/// <param name="damaged">The transform of the boat's BoatDamage: the parent of its hulls.</param>
 		internal void BoatAlarm(Transform damaged)
 		{
-			if (!Connected || !SessionGateway.IsP2PHost(_net) || _order.Active || damaged == null) return;
+			bool canBroadcast = SessionGateway.IsP2PHost(_net) ||
+			                    (SessionGateway.IsDedicatedActive && SessionGateway.IsBubbleLeader(_net));
+			if (!Connected || !canBroadcast || _order.Active || damaged == null) return;
 			float now = Time.realtimeSinceStartup;
 			int key = damaged.GetInstanceID();
 			if (_alarmAt.TryGetValue(key, out float last) && now - last < AlarmPeriod) return;
 			_alarmAt[key] = now;
 			// Players are addressed by hull (BoatLocator), and a hull is a child of this transform.
 			foreach (var hull in BoatLocator.FindBoats())
+			{
 				if (hull != null && hull.IsChildOf(damaged))
-					_net.BroadcastNotice(GameplayNoticeKind.BoatAlarm, 0, BoatLocator.IndexOf(hull).ToString());
+				{
+					string detail = BoatLocator.IndexOf(hull).ToString();
+					if (SessionGateway.IsDedicatedActive)
+					{
+						var notice = new GameplayNoticeMsg
+						{
+							Kind = GameplayNoticeKind.BoatAlarm,
+							ActorNetId = 0u,
+							Detail = detail,
+						};
+						SessionGateway.Send(_net, notice, DeliveryMethod.ReliableOrdered);
+						OnNotice(notice);
+					}
+					else
+					{
+						_net.BroadcastNotice(GameplayNoticeKind.BoatAlarm, 0, detail);
+					}
+				}
+			}
 		}
 
 		public void OnNotice(GameplayNoticeMsg msg)
 		{
-			if (msg == null || msg.Kind != GameplayNoticeKind.BoatAlarm || !_personal || !Connected) return;
+			if (msg == null || !Connected) return;
+			if (msg.Kind == GameplayNoticeKind.SleepEnded && SessionGateway.IsDedicatedActive)
+			{
+				if (!GameState.recovering && (_personal || GameState.inBed != null || GameState.sleepingInTavern))
+				{
+					Log("dedicated sleep ended by server morning/completion");
+					EndEffects(true);
+				}
+				return;
+			}
+			if (msg.Kind != GameplayNoticeKind.BoatAlarm || !_personal) return;
 			// A passed-out player is brought round by the game's recovery, not by an alarm.
 			if (GameState.recovering) return;
 			if (int.TryParse(msg.Detail, out int index) && index == CoopBehaviour.Instance.Players.LocalBoatIndex)
@@ -224,7 +260,6 @@ namespace SailwindCoop.Sync
 		{
 			if (!Connected || _applying || entrance == null) return;
 			MarkEntranceSignOpen(entrance);
-			if (SessionGateway.IsDedicatedActive) return;
 			var request = new SleepRequestMsg
 			{
 				RequestId = NextRequest(), Phase = SleepPhase.Awake,
@@ -238,7 +273,7 @@ namespace SailwindCoop.Sync
 
 			if (!string.IsNullOrEmpty(request.Address.Path))
 				_entrances[request.Address.Path] = request.Address;
-			_net.Broadcast(request, DeliveryMethod.ReliableOrdered);
+			SessionGateway.Send(_net, request, DeliveryMethod.ReliableOrdered);
 			_pendingEntrance = request;
 			_order.BeginEntrance(request.RequestId);
 			_entrancePendingAge = _entranceRetryAt = 0f;
@@ -341,7 +376,17 @@ namespace SailwindCoop.Sync
 
 		public void OnSleepState(SleepStateMsg state, NetPeer peer)
 		{
-			if (SessionGateway.IsDedicatedActive || _net.Role != Role.Client || !_net.IsHostPeer(peer)) return;
+			bool dedicated = SessionGateway.IsDedicatedActive;
+			if (dedicated)
+			{
+				if (state == null || !SessionGateway.IsServerPushInDedicated(_net, peer)) return;
+			}
+			else if (_net.Role != Role.Client || !_net.IsHostPeer(peer))
+			{
+				return;
+			}
+
+			uint myNetId = SessionGateway.LocalNetId(_net);
 			if (state.EntranceCommitted && state.Entrance != null && state.Entrance.Source == SleepSource.Onsen &&
 				!string.IsNullOrEmpty(state.Entrance.Path))
 			{
@@ -349,11 +394,20 @@ namespace SailwindCoop.Sync
 				_entrances[state.Entrance.Path] = state.Entrance;
 				if (!ApplyEntrance(state.Entrance, out Vector3 worldPos, out bool hasPos))
 					_deferredEntrances[state.Entrance.Path] = state.Entrance;
-				if (isNew && state.Requester != 0 && state.Requester != _net.MyNetId)
+				if (isNew && state.Requester != 0 && state.Requester != myNetId)
 					NotifyRemoteEntranceOpened(state.Requester, worldPos, hasPos);
 			}
-			bool entranceAck = _order.PendingEntrance != 0 && state.Requester == _net.MyNetId &&
+			bool entranceAck = _order.PendingEntrance != 0 && state.Requester == myNetId &&
 			                   state.RequestId == _order.PendingEntrance;
+			if (dedicated)
+			{
+				if (entranceAck)
+				{
+					_order.ReceiveEntrance(state.Requester, state.RequestId, myNetId);
+					_pendingEntrance = null;
+				}
+				return;
+			}
 			bool fresh = _order.Receive(state.Revision, state.Requester, state.RequestId, _net.MyNetId, out _);
 			if (entranceAck)
 			{
@@ -573,10 +627,11 @@ namespace SailwindCoop.Sync
 				else if (_entranceRetryAt >= 1f)
 				{
 					_entranceRetryAt = 0f;
-					_net.Broadcast(_pendingEntrance, DeliveryMethod.ReliableOrdered);
+					SessionGateway.Send(_net, _pendingEntrance, DeliveryMethod.ReliableOrdered);
 				}
 			}
 
+			UpdateLocalInputActivity(Time.unscaledDeltaTime);
 			TickPersonal(dt);
 			TickPresence(dt);
 		}
@@ -681,24 +736,48 @@ namespace SailwindCoop.Sync
 
 		private void TickPersonal(float dt)
 		{
-			if (!_personal) return;
+			bool dedicated = SessionGateway.IsDedicatedActive;
+			bool serverWarping = dedicated && CoopBehaviour.Instance?.Env?.DedicatedWarpActive == true;
+			if (!dedicated) _wasDedicatedWarpActive = false;
+			if (!_personal)
+			{
+				_wasDedicatedWarpActive = serverWarping;
+				return;
+			}
 			_personalAge += dt;
-			if (_personalAge < 3f) return;
+			if (_personalAge < 3f)
+			{
+				_wasDedicatedWarpActive = serverWarping;
+				return;
+			}
 			// The game's recovery (passed out from thirst, hunger, sinking) keeps the screen dark
 			// for its own text and wakes the player itself when it is done.
 			if (GameState.recovering)
 			{
 				_recovery = true;
+				_wasDedicatedWarpActive = serverWarping;
 				return;
 			}
 
-			// Rested: the screen clears and he may stay in bed. A player asleep outside a bed has no
-			// bed key to get up with, so any key wakes him.
-			bool rested = PlayerNeeds.sleep >= RestedSleep;
-			if (!_recovery && !rested &&
-			    !(GameState.inBed == null && !Runtime.CoopKeybinds.SuppressGameplayInput &&
-			      CoopBehaviour.Instance?.CoopMenuOpen != true && Input.anyKeyDown)) return;
-			Log("personal sleep ends: " + (_recovery ? "recovery done" : rested ? "rested" : "key") +
+			bool warpJustStopped = dedicated && _wasDedicatedWarpActive && !serverWarping;
+			_wasDedicatedWarpActive = serverWarping;
+
+			if (serverWarping && TooWeakToSleep())
+			{
+				Log("personal sleep ends: too weak during server warp");
+				EndEffects(false);
+				return;
+			}
+
+			bool holdDuringServerWarp = serverWarping && (GameState.inBed != null || GameState.sleepingInTavern) &&
+			    (Has(LocalPresence(), SleepPresenceMsg.Timeskip) || GameState.sleepingInTavern || GameState.currentHouse != null);
+
+			// Rested: the screen clears and he may stay in bed (unless server sleep warp is still advancing toward morning).
+			bool rested = PlayerNeeds.sleep >= RestedSleep && (!holdDuringServerWarp || warpJustStopped);
+			bool keyWake = GameState.inBed == null && !Runtime.CoopKeybinds.SuppressGameplayInput &&
+			               CoopBehaviour.Instance?.CoopMenuOpen != true && Input.anyKeyDown;
+			if (!_recovery && !rested && !warpJustStopped && !keyWake) return;
+			Log("personal sleep ends: " + (_recovery ? "recovery done" : warpJustStopped ? "server warp ended" : rested ? "rested" : "key") +
 			    " after " + _personalAge.ToString("F0") + "s");
 			EndEffects(false);
 		}
@@ -706,12 +785,17 @@ namespace SailwindCoop.Sync
 		/// <summary>A client reports its presence to the host; the host decides on the shared sleep.</summary>
 		private void TickPresence(float dt)
 		{
-			if (SessionGateway.IsDedicatedActive) return;
 			_presenceAt += dt;
 			_presenceResendAt += dt;
 			if (_presenceAt < PresencePeriod) return;
 			_presenceAt = 0f;
 			byte mine = LocalPresence();
+			if (SessionGateway.IsDedicatedActive)
+			{
+				if (mine == _sentPresence && _presenceResendAt < PresenceResend) return;
+				SendPresence(mine);
+				return;
+			}
 			if (_net.Role == Role.Client)
 			{
 				if (mine == _sentPresence && _presenceResendAt < PresenceResend) return;
@@ -755,7 +839,7 @@ namespace SailwindCoop.Sync
 
 		private void SendPresence(byte flags)
 		{
-			_net.Broadcast(new SleepPresenceMsg { Flags = flags }, DeliveryMethod.ReliableOrdered);
+			SessionGateway.Send(_net, new SleepPresenceMsg { Flags = flags }, DeliveryMethod.ReliableOrdered);
 			_sentPresence = flags;
 			_presenceResendAt = 0f;
 		}
@@ -777,6 +861,10 @@ namespace SailwindCoop.Sync
 			if (GameState.sleepingInTavern || (inBed && GameState.currentHouse != null)) flags |= SleepPresenceMsg.Tavern;
 			if (GameState.sleepingInTavern || GameState.currentBoat == null || CurrentBoatMoored())
 				flags |= SleepPresenceMsg.Timeskip;
+			if (Sun.sun != null && Sun.sun.localTime >= 7f && Sun.sun.localTime < 10f)
+				flags |= SleepPresenceMsg.MorningWindow;
+			if (SessionGateway.IsDedicatedActive && !ClientAsleep && !GameState.recovering && IsLocalAfk)
+				flags |= SleepPresenceMsg.Afk;
 			return flags;
 		}
 
@@ -806,6 +894,12 @@ namespace SailwindCoop.Sync
 		internal static float NeedsDeltaTime()
 		{
 			var sleep = Instance;
+			if (SessionGateway.IsDedicatedActive)
+			{
+				bool warp = CoopBehaviour.Instance?.Env?.DedicatedWarpActive == true;
+				if (warp && sleep != null && !sleep.ClientAsleep && sleep.IsLocalAfk)
+					return 0f;
+			}
 			if (sleep?._blackout != true) return Time.deltaTime;
 			if (!SessionGateway.IsDedicatedActive && sleep._net.Role == Role.Client)
 			{
@@ -819,7 +913,11 @@ namespace SailwindCoop.Sync
 		internal void AdjustNeeds(NeedsSnapshot before)
 		{
 			if (!AdjustsNeeds || Sun.sun == null) return;
-			float scale = _personal && Time.timeScale > 0f && !HostPauseHolds() && !PauseHolds() ? PersonalWarp : 0f;
+			bool serverWarping = SessionGateway.IsDedicatedActive &&
+			                     CoopBehaviour.Instance?.Env?.DedicatedWarpActive == true;
+			float scale = _personal && Time.timeScale > 0f && !HostPauseHolds() && !PauseHolds()
+				? (serverWarping ? 1f : PersonalWarp)
+				: 0f;
 			bool tavern = GameState.sleepingInTavern;
 
 			float amount = Time.unscaledDeltaTime * Sun.sun.timescale * scale * 8f;
@@ -834,8 +932,8 @@ namespace SailwindCoop.Sync
 			PlayerNeeds.sleepDebt = debt;
 			PlayerNeeds.sleep = Mathf.Min(100f, before.Sleep + amount);
 
-			// A tavern night feeds the sleeper: the game has just refilled everything.
-			if (tavern) return;
+			// A tavern night feeds the sleeper; during server night warp, nutrition drains at server clock speed.
+			if (tavern || serverWarping) return;
 			PlayerNeeds.food = before.Food;
 			PlayerNeeds.foodDebt = before.FoodDebt;
 			PlayerNeeds.water = before.Water;
@@ -985,6 +1083,34 @@ namespace SailwindCoop.Sync
 			_sentPresence = -1;
 			_address = new SleepAddress();
 			_presentationPending = false;
+			_secondsSinceLocalInput = 0f;
+			_wasDedicatedWarpActive = false;
+		}
+
+		private void UpdateLocalInputActivity(float dt)
+		{
+			bool active = false;
+			try
+			{
+				if (Input.anyKey || Input.GetMouseButton(0) || Input.GetMouseButton(1) || Input.GetMouseButton(2))
+				{
+					active = true;
+				}
+				else
+				{
+					float mx = Mathf.Abs(Input.GetAxisRaw("Mouse X"));
+					float my = Mathf.Abs(Input.GetAxisRaw("Mouse Y"));
+					float scroll = Mathf.Abs(Input.mouseScrollDelta.y);
+					if (mx > 0.01f || my > 0.01f || scroll > 0.01f ||
+					    OVRInput.GetDown(OVRInput.Button.PrimaryIndexTrigger) ||
+					    OVRInput.GetDown(OVRInput.Button.SecondaryIndexTrigger))
+					{
+						active = true;
+					}
+				}
+			}
+			catch { }
+			_secondsSinceLocalInput = active ? 0f : Mathf.Min(86400f, _secondsSinceLocalInput + Math.Max(0f, dt));
 		}
 
 		private static bool PresentationReady()

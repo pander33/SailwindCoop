@@ -1118,6 +1118,7 @@ namespace SailwindCoop.Runtime
             try
             {
                 if (HostPause?.Frozen == true) DrawWorldPausedBanner();
+                if (IsDedicatedPlaying && Env != null && Env.DedicatedSleepingCount > 0) DrawDedicatedSleepBanner();
                 if (_menuUI != null) _menuUI.Draw();
                 Dice?.Input.DrawHint();
                 _emoteWheel.Draw();
@@ -1136,6 +1137,23 @@ namespace SailwindCoop.Runtime
         }
 
         private static GUIStyle _pausedBanner;
+        private static GUIStyle _sleepBanner;
+
+        private void DrawDedicatedSleepBanner()
+        {
+            if (_sleepBanner == null)
+                _sleepBanner = new GUIStyle(GUI.skin.box)
+                {
+                    fontSize = 14,
+                    alignment = TextAnchor.MiddleCenter,
+                    wordWrap = false,
+                };
+            string msg = "Sleeping: " + Env.DedicatedSleepingCount + "/" + Env.DedicatedEligibleCount +
+                (Env.DedicatedAfkCount > 0 ? " (" + Env.DedicatedAfkCount + " AFK)" : "") +
+                (Env.DedicatedWarpActive ? " — Fast-forward" : "");
+            const float w = 320f, h = 28f;
+            GUI.Label(new Rect((Screen.width - w) * 0.5f, 64f, w, h), msg, _sleepBanner);
+        }
 
         private void DrawWorldPausedBanner()
         {
