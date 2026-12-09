@@ -66,14 +66,12 @@ internal static class ModApiSmokeTests
         AuditSingleAssembly(activePath);
 
         string repoRoot = findRepoRoot();
-        string fullDll = Path.Combine(repoRoot, "bin", "Full", "SailwindCoop.dll");
         string tsDll = Path.Combine(repoRoot, "bin", "Thunderstore", "SailwindCoop.dll");
-        if (File.Exists(fullDll) && File.Exists(tsDll))
+        if (File.Exists(tsDll))
         {
-            AuditSingleAssembly(fullDll);
             AuditSingleAssembly(tsDll);
 
-            using (var fullAsm = AssemblyDefinition.ReadAssembly(fullDll))
+            using (var fullAsm = AssemblyDefinition.ReadAssembly(activePath))
             using (var tsAsm = AssemblyDefinition.ReadAssembly(tsDll))
             {
                 Dictionary<string, List<string>> fullSigs = CollectModApiSignatures(fullAsm);
