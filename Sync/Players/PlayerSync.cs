@@ -679,6 +679,11 @@ namespace SailwindCoop.Sync
             return best;
         }
 
+        internal bool IsRemoteAvatarPlaced(uint netId)
+        {
+            return _remotes.TryGetValue(netId, out RemoteAvatar a) && a.Go != null && !a.WaitingForFirstPose;
+        }
+
         internal bool TryGetModPlayerInfo(uint netId, out Transform avatarRoot, out ushort aboardBoatIndex, out int renderLayer)
         {
             uint localNet = SessionGateway.LocalNetId(_net);

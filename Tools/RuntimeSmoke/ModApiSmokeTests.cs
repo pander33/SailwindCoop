@@ -261,6 +261,14 @@ public static class BridgeSmokeProgram
         bridge.RunGuarded(() => { guardedCalled = true; });
         bridge.RunGuarded(() => { throw new InvalidOperationException(""contained""); });
         if (!guardedCalled) throw new Exception(""RunGuarded failed offline"");
+
+        if (CoopModBridge.HasBridgeV2) throw new Exception(""Expected HasBridgeV2=false offline"");
+        if (!bridge.IsWorldAuthority()) throw new Exception(""Expected IsWorldAuthority=true offline"");
+        if (bridge.GetLocalNetId() != 0u) throw new Exception(""Expected GetLocalNetId=0 offline"");
+        if (bridge.GetExternalUiBlocks() != CoopModBridge.UiBlockNone) throw new Exception(""Expected UiBlockNone offline"");
+        if (bridge.GetSessionPeerNetIds().Length != 0) throw new Exception(""Expected empty peers offline"");
+        bridge.SetInputCapture(CoopModBridge.CaptureTypingText);
+        bridge.SetInputCapture(CoopModBridge.CaptureNone);
     }
 
     private static void VerifyBoundToSailwindCoop(string pluginPath, string managedDir, string bepDir, string libsDir)
@@ -281,13 +289,63 @@ public static class BridgeSmokeProgram
         Assembly pluginAsm = Assembly.LoadFrom(pluginPath);
 
         if (!CoopModBridge.IsCoopLoaded) throw new Exception(""Expected IsCoopLoaded=true with SailwindCoop loaded"");
-        if (CoopModBridge.BridgeApiVersion != 1) throw new Exception(""Expected BridgeApiVersion=1"");
+        if (CoopModBridge.BridgeApiVersion != 2) throw new Exception(""Expected BridgeApiVersion=2, got "" + CoopModBridge.BridgeApiVersion);
+        if (!CoopModBridge.HasBridgeV2) throw new Exception(""Expected HasBridgeV2=true with SailwindCoop v2 loaded"");
         if (CoopModBridge.IsInSession) throw new Exception(""Expected IsInSession=false before session"");
 
         var bridge = new CoopModBridge(""com.smoke.boundbridge"", ""BoundBridge"", ""1.0.0"");
         if (bridge.ModId == 0u) throw new Exception(""Bound bridge RegisterMod returned ModId=0"");
         if (!bridge.SimulatesBoat(1)) throw new Exception(""Idle SimulatesBoat must return true"");
         if (!bridge.CanControlItem(55u)) throw new Exception(""Idle CanControlItem must return true"");
+        if (!bridge.IsWorldAuthority()) throw new Exception(""Idle IsWorldAuthority must return true"");
+
+        // Verify Bridge v2 input capture: self-exclusion, cross-mod visibility, Escape frame expiry, and teardown reset
+        var otherBridge = new CoopModBridge(""com.smoke.otherbridge"", ""OtherBridge"", ""1.0.0"");
+        Type rtCheck = pluginAsm.GetType(""SailwindCoop.ModApi.ModApiRuntime"");
+        PropertyInfo anyTypingProp = rtCheck.GetProperty(""AnyModTypingText"", BindingFlags.NonPublic | BindingFlags.Static);
+        MethodInfo anySuppressMi = rtCheck.GetMethod(""AnyModSuppressingGameplayInput"", BindingFlags.NonPublic | BindingFlags.Static);
+        MethodInfo safeFrameMi = rtCheck.GetMethod(""SafeFrameCount"", BindingFlags.NonPublic | BindingFlags.Static);
+        int curFrame = (int)safeFrameMi.Invoke(null, null);
+
+        bridge.SetInputCapture(CoopModBridge.CaptureTypingText);
+        if (!(bool)anyTypingProp.GetValue(null, null))
+            throw new Exception(""Expected AnyModTypingText=true while bridge captures typing"");
+        if (!(bool)anySuppressMi.Invoke(null, new object[] { curFrame }))
+            throw new Exception(""TypingText alone must imply gameplay input suppression"");
+        if (bridge.GetExternalUiBlocks() != CoopModBridge.UiBlockNone)
+            throw new Exception(""Mod must NOT self-block in GetExternalUiBlocks()"");
+        uint otherBlocks = otherBridge.GetExternalUiBlocks();
+        if ((otherBlocks & CoopModBridge.UiBlockTypingText) == 0u)
+            throw new Exception(""Other mod must observe bridge typing block, got "" + otherBlocks);
+
+        bridge.SetInputCapture(CoopModBridge.CaptureTypingText | CoopModBridge.CaptureSuppressGameplayInput);
+        otherBlocks = otherBridge.GetExternalUiBlocks();
+        if ((otherBlocks & CoopModBridge.UiBlockTypingText) == 0u ||
+            (otherBlocks & CoopModBridge.UiBlockOtherModSuppressingInput) == 0u)
+            throw new Exception(""Other mod must observe bridge typing+suppress blocks, got "" + otherBlocks);
+
+        // ConsumedEscape followed by None on the SAME frame preserves same-frame Escape suppression and expires next frame
+        bridge.SetInputCapture(CoopModBridge.CaptureConsumedEscape);
+        bridge.SetInputCapture(CoopModBridge.CaptureNone);
+        if ((bool)anyTypingProp.GetValue(null, null))
+            throw new Exception(""Clearing TypingText while consuming Escape must drop AnyModTypingText"");
+        if (!(bool)anySuppressMi.Invoke(null, new object[] { curFrame }))
+            throw new Exception(""ConsumedEscape must stay active on the same frame even after SetInputCapture(None)"");
+        if ((bool)anySuppressMi.Invoke(null, new object[] { curFrame + 1 }))
+            throw new Exception(""ConsumedEscape must auto-expire on the next frame"");
+
+        // OnSessionTeardown must clear sticky capture flags and Escape frame
+        MethodInfo teardownCheck = rtCheck.GetMethod(""OnSessionTeardown"", BindingFlags.NonPublic | BindingFlags.Static);
+        bridge.SetInputCapture(CoopModBridge.CaptureTypingText | CoopModBridge.CaptureSuppressGameplayInput | CoopModBridge.CaptureConsumedEscape);
+        teardownCheck.Invoke(null, new object[] { ""smoke-capture-reset"" });
+        if ((bool)anyTypingProp.GetValue(null, null) || (bool)anySuppressMi.Invoke(null, new object[] { curFrame }))
+            throw new Exception(""OnSessionTeardown must clear mod input capture flags and ConsumedEscapeFrame"");
+
+        string unknownName;
+        if (bridge.TryGetPlayerName(9999u, out unknownName))
+            throw new Exception(""TryGetPlayerName must return false for unknown peer, got "" + unknownName);
+        if (bridge.GetSessionPeerNetIds().Length != 0)
+            throw new Exception(""GetSessionPeerNetIds must be empty after teardown"");
 
         if (!bridge.SetState(CoopModBridge.ScopeGlobal, 12, new byte[] { 7, 8, 9 }))
             throw new Exception(""Bound offline SetState failed"");

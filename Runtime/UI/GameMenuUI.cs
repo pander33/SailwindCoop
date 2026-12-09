@@ -386,11 +386,11 @@ namespace SailwindCoop.Runtime
                 if (_place == Place.Closed) return;
                 if (_settings != null && _settings.Open) return;
 
-                if ((_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) && !_coop.ModalOverlayOpen && !CoopKeybinds.SuppressGameplayInput)
+                if ((_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing)
                     ReadPasscodeTyping();
                 else if (_place == Place.Title && !_typing && !_coop.ModalOverlayOpen && !_coop.AvatarConsumedEscapeThisFrame &&
-                    !CoopKeybinds.SuppressGameplayInput && Input.GetKeyDown(KeyCode.Escape)) Back();
-                else if (_typing && !_coop.ModalOverlayOpen && !CoopKeybinds.SuppressGameplayInput) ReadTyping();
+                    !CoopKeybinds.IsCaptureSuppressing && Input.GetKeyDown(KeyCode.Escape)) Back();
+                else if (_typing && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing) ReadTyping();
                 if (_place != Place.Closed && Time.unscaledTime >= _refreshAt) Refresh();
             }
             catch (Exception e) { Fail(e); }

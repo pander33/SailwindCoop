@@ -823,7 +823,7 @@ namespace SailwindCoop.Runtime
 
         private void DrawWindow()
         {
-            if (CoopKeybinds.SuppressGameplayInput &&
+            if (CoopKeybinds.IsCaptureSuppressing &&
                 (Event.current.type == EventType.KeyDown || Event.current.type == EventType.KeyUp))
             {
                 GUIUtility.keyboardControl = 0;
@@ -1141,7 +1141,7 @@ namespace SailwindCoop.Runtime
             bool enterTargetsJoin = string.IsNullOrEmpty(enterFocus) ||
                                     enterFocus == "CoopMenuField_JoinIp" ||
                                     enterFocus == "CoopMenuField_SteamJoinId";
-            if (canJoin && steamUsable && enterTargetsJoin && !CoopKeybinds.SuppressGameplayInput &&
+            if (canJoin && steamUsable && enterTargetsJoin && !CoopKeybinds.IsCaptureSuppressing &&
                 Event.current.type == EventType.KeyDown &&
                 (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter))
             {
@@ -1716,7 +1716,7 @@ namespace SailwindCoop.Runtime
                 _coop.SubmitPasscodeAndRetry(code);
             }
             GUILayout.EndHorizontal();
-            if (!CoopKeybinds.SuppressGameplayInput && Event.current.type == EventType.KeyDown &&
+            if (!CoopKeybinds.IsCaptureSuppressing && Event.current.type == EventType.KeyDown &&
                 (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter))
             {
                 string code = _passcodeField;

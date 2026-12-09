@@ -16,7 +16,7 @@ namespace SailwindCoop.ModApi
         private static readonly Dictionary<uint, ModBubbleLinkLease> BridgeLeases = new Dictionary<uint, ModBubbleLinkLease>();
         private static uint _nextBridgeLeaseId = 1u;
 
-        public const int BridgeApiVersion = 1;
+        public const int BridgeApiVersion = 2;
 
         public static int GetApiVersion() => BridgeApiVersion;
 
@@ -462,6 +462,96 @@ namespace SailwindCoop.ModApi
                 CoopModApi.RunGuarded(handle, body);
             else
                 body();
+        }
+
+        // ---- BridgeApiVersion 2 entry points --------------------------------
+
+        public static bool IsPeerCompatible(string modGuid, uint peerNetId)
+        {
+            if (peerNetId == 0u || !CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return false;
+            return handle.IsPeerCompatible(peerNetId);
+        }
+
+        public static uint GetLocalNetId(string modGuid)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return 0u;
+            return handle.Authority.LocalNetId;
+        }
+
+        public static bool IsWorldAuthority(string modGuid)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return !IsInSession();
+            return handle.Authority.IsWorldAuthority;
+        }
+
+        public static bool TryGetPlayerRealPos(string modGuid, uint netId, out Vector3 realPos, out bool isAvatarPlaced)
+        {
+            realPos = Vector3.zero;
+            isAvatarPlaced = false;
+            if (netId == 0u || !CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return false;
+            if (!handle.Entities.TryGetPlayer(netId, out ModPlayerInfo info) || info == null)
+                return false;
+            isAvatarPlaced = info.IsAvatarPlaced;
+            if (!info.HasRealPosition)
+                return false;
+            realPos = info.RealPosition;
+            return true;
+        }
+
+        public static bool TryGetPlayerName(string modGuid, uint netId, out string playerName)
+        {
+            playerName = "";
+            if (netId == 0u || !CoopModApi.TryGetModHandle(modGuid, out _))
+                return false;
+            return ModApiRuntime.TryResolveExactPlayerName(netId, out playerName);
+        }
+
+        public static uint[] GetSessionPeerNetIds(string modGuid)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return Array.Empty<uint>();
+            return handle.Entities.GetSessionPeerNetIds();
+        }
+
+        public static void SetInputCapture(string modGuid, byte captureFlags)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return;
+            handle.Input.SetInputCapture((ModInputCaptureFlags)captureFlags);
+        }
+
+        public static uint GetExternalUiBlocks(string modGuid)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return (uint)ModApiRuntime.GetExternalUiBlocksForMod(0u);
+            return (uint)handle.Input.GetExternalUiBlocks();
+        }
+
+        public static void ShowToast(string modGuid, string text, float lifetimeSeconds)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            if (CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                handle.Input.ShowToast(text, lifetimeSeconds);
+            else
+                ModApiRuntime.ShowToastInternal(text, lifetimeSeconds);
+        }
+
+        public static Camera PickRenderCamera(string modGuid)
+        {
+            if (CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return handle.Entities.PickRenderCamera();
+            return Camera.main;
+        }
+
+        public static Transform GetLocalBoat(string modGuid)
+        {
+            if (CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return handle.Entities.GetLocalBoat();
+            return null;
         }
     }
 }

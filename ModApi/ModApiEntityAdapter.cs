@@ -253,14 +253,32 @@ namespace SailwindCoop.ModApi
             Transform root = null;
             ushort aboard = BoatLocator.NoBoat;
             int layer = 0;
+            bool hasRealPos = false;
+            Vector3 realPos = Vector3.zero;
+            bool isPlaced = false;
 
-            if (players == null || !players.TryGetModPlayerInfo(netId, out root, out aboard, out layer))
+            bool foundInPlayers = players != null && players.TryGetModPlayerInfo(netId, out root, out aboard, out layer);
+            if (isLocal)
             {
-                if (!isLocal) return false;
+                Transform body = root != null ? root : (players != null ? players.ResolveLocalPlayerBodyNow() : null);
+                if (body != null && CoordSpace.Ready)
+                {
+                    hasRealPos = true;
+                    realPos = CoordSpace.LocalToReal(body.position);
+                    isPlaced = true;
+                }
+            }
+            else if (players != null)
+            {
+                isPlaced = players.IsRemoteAvatarPlaced(netId);
+                hasRealPos = players.TryGetRemoteVoiceRealPos(netId, out realPos);
             }
 
+            if (!foundInPlayers && !isLocal && !hasRealPos && !ModApiRuntime.IsKnownSessionPeer(netId))
+                return false;
+
             string name = "";
-            if (!ModApiRuntime.TryResolvePeerName(netId, out name) || string.IsNullOrEmpty(name))
+            if (!ModApiRuntime.TryResolveExactPlayerName(netId, out name) || string.IsNullOrEmpty(name))
             {
                 if (coop != null && coop.Dedicated != null && coop.Dedicated.IsActive)
                 {
@@ -282,6 +300,9 @@ namespace SailwindCoop.ModApi
                 AvatarRoot = root,
                 AboardBoatIndex = aboard,
                 RenderLayer = layer,
+                HasRealPosition = hasRealPos,
+                RealPosition = realPos,
+                IsAvatarPlaced = isPlaced,
             };
             return true;
         }
@@ -292,6 +313,23 @@ namespace SailwindCoop.ModApi
             PlayerSync players = coop != null ? coop.Players : null;
             return players != null ? players.ResolveLocalPlayerBodyNow() : null;
         }
+
+        public Transform GetLocalBoat()
+        {
+            CoopBehaviour coop = CoopBehaviour.Instance;
+            PlayerSync players = coop != null ? coop.Players : null;
+            return players != null ? players.LocalBoat : null;
+        }
+
+        public Camera PickRenderCamera()
+        {
+            CoopBehaviour coop = CoopBehaviour.Instance;
+            PlayerSync players = coop != null ? coop.Players : null;
+            if (players != null) return players.PickRenderCamera();
+            return Camera.main;
+        }
+
+        public uint[] GetSessionPeerNetIds() => ModApiRuntime.GetSessionPeerNetIds();
 
         public void RegisterCustomPrefabs(ICoopModHandle mod, IEnumerable<GameObject> prefabs)
         {

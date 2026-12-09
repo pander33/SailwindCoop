@@ -169,9 +169,29 @@ namespace SailwindCoop.WorldServer
         public Guid CrewId;
         public string Name = "";
         public bool UseSharedTreasury;
+        public bool IsGlobalSingleCrew;
+        public bool IsExplicitTeam;
         public int[] Treasury = new int[4];
         public int MemberCount;
         public Guid[] OwnedVesselIds = Array.Empty<Guid>();
+    }
+
+    public sealed class ItemWorldSnapshot
+    {
+        public uint ItemId;
+        public int PrefabIndex;
+        public ItemPlacementKind Placement;
+        public Guid VesselId;
+        public ushort BoatIndex;
+        public uint ParentItemId;
+        public Guid HolderPlayerId;
+        public int SlotKey;
+        public float Health;
+        public float Amount;
+        public bool HasRealPos;
+        public float RealX;
+        public float RealY;
+        public float RealZ;
     }
 
     public sealed class EconomyWorldSnapshot
@@ -208,16 +228,34 @@ namespace SailwindCoop.WorldServer
         bool IsPaused { get; }
         int StartRegion { get; }
         ulong EconomyRevision { get; }
+        bool IsSingleCrewMode { get; }
 
         IReadOnlyList<VesselWorldSnapshot> GetVessels();
         IReadOnlyList<PlayerWorldSnapshot> GetPlayers(bool includeOffline = true);
         IReadOnlyList<BubbleWorldSnapshot> GetActiveBubbles();
         EconomyWorldSnapshot GetEconomySnapshot();
+
+        IReadOnlyList<ItemWorldSnapshot> GetItems(bool includeTombstones = false);
+        bool TryGetItem(uint itemId, out ItemWorldSnapshot item);
+        IReadOnlyList<ItemWorldSnapshot> GetNearbyItems(Guid playerId, float radiusMeters = 15f);
     }
 
     public interface ISailwindServerEconomyObserver
     {
         void OnAfterEconomyOpCommitted(EconomyOpCommittedContext op);
+    }
+
+    public sealed class PlayerCrewChangedContext
+    {
+        public Guid PlayerId;
+        public Guid PreviousCrewId;
+        public Guid NewCrewId;
+        public string Reason = "";
+    }
+
+    public interface ISailwindServerCrewObserver
+    {
+        void OnPlayerCrewChanged(PlayerCrewChangedContext change);
     }
 
     public sealed class AdminCommandContext
@@ -389,7 +427,7 @@ namespace SailwindCoop.WorldServer
     /// </summary>
     public sealed class ServerPluginHost
     {
-        public const int LatestServerPluginApiVersion = 2;
+        public const int LatestServerPluginApiVersion = 3;
 
         private const int MaxPluginErrorsPerWindow = 50;
         private const long ErrorWindowMs = 5000L;
@@ -641,6 +679,19 @@ namespace SailwindCoop.WorldServer
                 if (!(p.Instance is ISailwindServerEconomyObserver observer)) continue;
                 try { observer.OnAfterEconomyOpCommitted(op); }
                 catch (Exception e) { RecordPluginFault(p, "OnAfterEconomyOpCommitted", e); }
+            }
+        }
+
+        public void NotifyPlayerCrewChanged(PlayerCrewChangedContext change)
+        {
+            if (change == null) return;
+            for (int i = 0; i < _plugins.Count; i++)
+            {
+                RegisteredServerPlugin p = _plugins[i];
+                if (p.Suspended) continue;
+                if (!(p.Instance is ISailwindServerCrewObserver observer)) continue;
+                try { observer.OnPlayerCrewChanged(change); }
+                catch (Exception e) { RecordPluginFault(p, "OnPlayerCrewChanged", e); }
             }
         }
 
