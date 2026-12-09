@@ -167,7 +167,7 @@ namespace SailwindCoop.WorldServer
 
             // Preserve the last validated pointer before switching current.manifest.
             if (File.Exists(_currentManifestPath) &&
-                TryLoadFromManifestPointer(_currentManifestPath, out _, out _, out GenerationManifest prevManifest) &&
+                TryLoadFromManifestPointerCore(_worldDir, _currentManifestPath, out _, out _, out GenerationManifest prevManifest) &&
                 prevManifest != null)
             {
                 try
@@ -299,13 +299,13 @@ namespace SailwindCoop.WorldServer
             loadedManifest = null;
             LoadedFromPreviousFallback = false;
 
-            if (TryLoadFromManifestPointer(_currentManifestPath, out db, out receipts, out loadedManifest))
+            if (TryLoadFromManifestPointerCore(_worldDir, _currentManifestPath, out db, out receipts, out loadedManifest))
             {
                 _nextGeneration = loadedManifest.Generation + 1;
                 return true;
             }
 
-            if (TryLoadFromManifestPointer(_previousManifestPath, out db, out receipts, out loadedManifest))
+            if (TryLoadFromManifestPointerCore(_worldDir, _previousManifestPath, out db, out receipts, out loadedManifest))
             {
                 LoadedFromPreviousFallback = true;
                 _nextGeneration = loadedManifest.Generation + 1;
@@ -315,7 +315,28 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        private bool TryLoadFromManifestPointer(
+        public static bool TryLoadLatestValidReadOnly(
+            string worldDir,
+            out WorldDatabase db,
+            out List<OperationReceiptRecord> receipts,
+            out GenerationManifest loadedManifest)
+        {
+            db = null;
+            receipts = new List<OperationReceiptRecord>();
+            loadedManifest = null;
+            if (string.IsNullOrWhiteSpace(worldDir) || !Directory.Exists(worldDir))
+                return false;
+
+            string curPath = Path.Combine(worldDir, "current.manifest");
+            if (TryLoadFromManifestPointerCore(worldDir, curPath, out db, out receipts, out loadedManifest))
+                return true;
+
+            string prevPath = Path.Combine(worldDir, "previous.manifest");
+            return TryLoadFromManifestPointerCore(worldDir, prevPath, out db, out receipts, out loadedManifest);
+        }
+
+        private static bool TryLoadFromManifestPointerCore(
+            string worldDir,
             string pointerPath,
             out WorldDatabase db,
             out List<OperationReceiptRecord> receipts,
@@ -329,23 +350,18 @@ namespace SailwindCoop.WorldServer
 
             try
             {
-                manifest = AtomicSaveFile.Read(pointerPath, s =>
-                {
-                    using (var r = new StreamReader(s, Encoding.UTF8))
-                        return GenerationManifest.FromJson(r.ReadToEnd());
-                }, out _);
-
+                manifest = ReadManifestShared(pointerPath);
                 if (manifest == null || manifest.Generation <= 0) return false;
-                string genDir = Path.Combine(_generationsDir, manifest.Generation.ToString("D6", CultureInfo.InvariantCulture));
+                string genDir = Path.Combine(worldDir, "generations", manifest.Generation.ToString("D6", CultureInfo.InvariantCulture));
                 string worldPath = Path.Combine(genDir, "world-state.bin");
                 string profilesPath = Path.Combine(genDir, "profiles.bin");
                 string marketsPath = Path.Combine(genDir, "markets.bin");
                 if (!File.Exists(worldPath) || !File.Exists(profilesPath) || !File.Exists(marketsPath))
                     return false;
 
-                byte[] worldBytes = File.ReadAllBytes(worldPath);
-                byte[] profilesBytes = File.ReadAllBytes(profilesPath);
-                byte[] marketsBytes = File.ReadAllBytes(marketsPath);
+                byte[] worldBytes = ReadAllBytesShared(worldPath);
+                byte[] profilesBytes = ReadAllBytesShared(profilesPath);
+                byte[] marketsBytes = ReadAllBytesShared(marketsPath);
 
                 if (!string.Equals(ComputeSha256Hex(worldBytes), manifest.WorldStateSha256, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(ComputeSha256Hex(profilesBytes), manifest.ProfilesSha256, StringComparison.OrdinalIgnoreCase) ||
@@ -358,7 +374,7 @@ namespace SailwindCoop.WorldServer
                 {
                     if (!File.Exists(sidecarPackPath))
                         return false;
-                    byte[] sidecarsBytes = File.ReadAllBytes(sidecarPackPath);
+                    byte[] sidecarsBytes = ReadAllBytesShared(sidecarPackPath);
                     if (!string.Equals(ComputeSha256Hex(sidecarsBytes), manifest.SidecarsSha256, StringComparison.OrdinalIgnoreCase))
                         return false;
                     loadedSidecars = DeserializeSidecars(sidecarsBytes);
@@ -380,6 +396,40 @@ namespace SailwindCoop.WorldServer
             catch
             {
                 return false;
+            }
+        }
+
+        private static GenerationManifest ReadManifestShared(string pointerPath)
+        {
+            byte[] primary = null;
+            if (File.Exists(pointerPath))
+            {
+                try
+                {
+                    primary = ReadAllBytesShared(pointerPath);
+                    var m = GenerationManifest.FromJson(Encoding.UTF8.GetString(primary));
+                    if (m != null && m.Generation > 0) return m;
+                }
+                catch { }
+            }
+
+            string bakPath = pointerPath + ".bak";
+            if (File.Exists(bakPath))
+            {
+                byte[] bak = ReadAllBytesShared(bakPath);
+                return GenerationManifest.FromJson(Encoding.UTF8.GetString(bak));
+            }
+
+            return primary != null ? GenerationManifest.FromJson(Encoding.UTF8.GetString(primary)) : null;
+        }
+
+        private static byte[] ReadAllBytesShared(string path)
+        {
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var ms = new MemoryStream())
+            {
+                fs.CopyTo(ms);
+                return ms.ToArray();
             }
         }
 

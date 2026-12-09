@@ -5001,12 +5001,12 @@ namespace SailwindCoop.WorldServer
                 ? state
                 : (_draining ? "draining" : "running");
 
-            string joinLink = "";
-            if (!string.IsNullOrWhiteSpace(Config.PublicEndpoint) && actualPort > 0)
+            var onlineSorted = new List<WorldClientSession>(_sessionsById.Values);
+            onlineSorted.Sort((a, b) =>
             {
-                try { joinLink = SteamJoinLink.FormatServer(Config.PublicEndpoint, actualPort); }
-                catch { joinLink = ""; }
-            }
+                int cmp = a.NetId.CompareTo(b.NetId);
+                return cmp != 0 ? cmp : a.SessionId.CompareTo(b.SessionId);
+            });
 
             ModCapabilityEntry[] pinnedRaw = ModCompat != null ? ModCompat.GetPinnedCapabilitiesSnapshot() : Array.Empty<ModCapabilityEntry>();
             var pinnedMods = new List<object>(pinnedRaw.Length);
@@ -5021,12 +5021,247 @@ namespace SailwindCoop.WorldServer
                 });
             }
 
-            var onlineSorted = new List<WorldClientSession>(_sessionsById.Values);
-            onlineSorted.Sort((a, b) =>
+            return BuildPanelStatusObjectCore(
+                Database,
+                Config,
+                Identity,
+                Economy,
+                Checkpoints.CurrentGeneration,
+                ReplayedWalRecords,
+                onlineSorted,
+                Clusterer.CurrentBubbles.Count,
+                PlayingCount,
+                _paused,
+                _draining,
+                WorldBootstrapOrigin,
+                resolvedState,
+                actualPort,
+                uptimeSeconds,
+                serverVersion,
+                pinnedMods,
+                BuildLoadedServerPluginsStatus());
+        }
+
+        public static Dictionary<string, object> InspectWorldOfflineObject(string worldDir, ServerConfig cfg, string serverVersion)
+        {
+            if (string.IsNullOrWhiteSpace(worldDir) || !Directory.Exists(worldDir))
             {
-                int cmp = a.NetId.CompareTo(b.NetId);
-                return cmp != 0 ? cmp : a.SessionId.CompareTo(b.SessionId);
-            });
+                return new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "valid", false },
+                    { "error", "World directory does not exist." },
+                };
+            }
+
+            if (!CheckpointWriter.TryLoadLatestValidReadOnly(worldDir, out WorldDatabase loadedDb, out List<OperationReceiptRecord> checkpointReceipts, out GenerationManifest loadedManifest))
+            {
+                return new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "valid", false },
+                    { "error", "No valid checkpoint generation found in world directory." },
+                };
+            }
+
+            ServerConfig effectiveCfg = cfg ?? new ServerConfig();
+            if (!string.IsNullOrEmpty(loadedDb.WorldId) && ServerConfig.IsPlaceholderOrEmptyWorldId(effectiveCfg.WorldId))
+                effectiveCfg.WorldId = loadedDb.WorldId;
+
+            var receipts = new ReceiptCache(effectiveCfg.ReceiptRetentionCount, effectiveCfg.ReceiptRetentionHours);
+            for (int i = 0; i < checkpointReceipts.Count; i++)
+                receipts.Add(checkpointReceipts[i]);
+
+            var economy = new EconomyEngine(loadedDb, receipts, effectiveCfg.IsSingleCrewMode, readOnlyMode: true);
+            var modApi = new ModStateStore(loadedDb, economy, null, receipts, effectiveCfg, null);
+            var identity = new IdentityStore(effectiveCfg);
+
+            List<WalRecord> replayRecords;
+            WalJournal.ScanReadOnly(worldDir, loadedManifest.LastOperationId, out replayRecords);
+            for (int i = 0; i < replayRecords.Count; i++)
+            {
+                WalRecord rec = replayRecords[i];
+                if (rec.OpKind == (ushort)WalOpKind.ModStateTransaction)
+                {
+                    modApi.ApplyWalReplay(rec);
+                }
+                else
+                {
+                    economy.ApplyWalReplay(rec);
+                    if (rec.OpKind == (ushort)WalOpKind.CrewMutation)
+                        modApi.PruneOrphanedState(loadedDb);
+                }
+                if (rec.OperationId > loadedDb.LastOperationId)
+                    loadedDb.LastOperationId = rec.OperationId;
+            }
+
+            foreach (PlayerRecord pr in loadedDb.Players.Values)
+            {
+                if (pr != null)
+                {
+                    pr.IsOnline = false;
+                    pr.CurrentNetId = 0;
+                    pr.CurrentBubbleId = 0;
+                }
+            }
+
+            foreach (VesselRecord vr in loadedDb.Vessels.Values)
+            {
+                if (vr != null)
+                {
+                    vr.AssignedBubbleId = 0u;
+                    vr.SimState = VesselSimState.Parked;
+                }
+            }
+
+            Dictionary<string, object> payload = BuildPanelStatusObjectCore(
+                loadedDb,
+                effectiveCfg,
+                identity,
+                economy,
+                loadedManifest.Generation,
+                replayRecords.Count,
+                new List<WorldClientSession>(0),
+                0,
+                0,
+                paused: false,
+                draining: false,
+                bootstrapOrigin: "checkpoint-gen-" + loadedManifest.Generation.ToString(CultureInfo.InvariantCulture),
+                resolvedState: "stopped",
+                actualPort: effectiveCfg.Port,
+                uptimeSeconds: 0L,
+                serverVersion: serverVersion,
+                pinnedMods: new List<object>(0),
+                loadedServerPlugins: new List<object>(0));
+            payload["valid"] = true;
+            return payload;
+        }
+
+        internal static int RunOfflineResetPlayer(
+            string worldDir,
+            ServerConfig cfg,
+            string rawTarget,
+            out string jsonResult,
+            out string errorMessage)
+        {
+            jsonResult = "";
+            errorMessage = "";
+            string cleanTarget = (rawTarget ?? "").Trim();
+            if (!IdentityStore.TryNormalizePersistentIdentifier(cleanTarget, out string normalizedTarget) ||
+                (!Guid.TryParse(normalizedTarget, out Guid targetPid) &&
+                 !IdentityStore.TryDerivePlayerIdFromHexKey(normalizedTarget, out targetPid)) ||
+                targetPid == Guid.Empty)
+            {
+                errorMessage = "Invalid target identifier. Specify a PlayerId GUID or 64-character public key hex.";
+                return 2;
+            }
+
+            if (string.IsNullOrWhiteSpace(worldDir) ||
+                (!File.Exists(Path.Combine(worldDir, "current.manifest")) &&
+                 !File.Exists(Path.Combine(worldDir, "previous.manifest")) &&
+                 !HasExistingCheckpointArtifacts(worldDir)))
+            {
+                errorMessage = "World directory does not contain an existing initialized world.";
+                return 2;
+            }
+
+            CheckpointWriter lockedCheckpoints = null;
+            try
+            {
+                lockedCheckpoints = new CheckpointWriter(worldDir);
+                lockedCheckpoints.AcquireWorldLock();
+            }
+            catch (IOException)
+            {
+                try { lockedCheckpoints?.Dispose(); } catch { }
+                errorMessage = "World directory is currently locked by another SailwindCoop.Server process.";
+                return 3;
+            }
+
+            WorldServerHost host = null;
+            try
+            {
+                host = new WorldServerHost(worldDir, new OfflineNoOpTransport(), cfg, lockedCheckpoints);
+                if (!host.Database.Players.TryGetValue(targetPid, out PlayerRecord existingPlayer) || existingPlayer == null)
+                {
+                    errorMessage = "Player record not found in world database: " + targetPid.ToString("N");
+                    host.SimulateCrashDispose();
+                    host = null;
+                    return 2;
+                }
+
+                string targetName = SanitizeForLog(existingPlayer.Name);
+                string summary = host.ExecuteAdminCommand("reset-player " + targetPid.ToString("N"));
+                if (host.Database.Players.ContainsKey(targetPid))
+                {
+                    errorMessage = string.IsNullOrWhiteSpace(summary) ? "Reset-player failed to remove player record." : summary;
+                    host.SimulateCrashDispose();
+                    host = null;
+                    return 2;
+                }
+
+                GenerationManifest manifest = host.WriteAndPruneCheckpoint();
+                host._shutdownSaved = true;
+                host.Dispose();
+                host = null;
+
+                jsonResult = SimpleJson.SerializeObject(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "ok", true },
+                    { "playerId", targetPid.ToString("N") },
+                    { "name", targetName },
+                    { "generation", manifest != null ? manifest.Generation : 0L },
+                    { "summary", summary ?? "" },
+                }, pretty: false);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = "Offline reset-player failed: " + ex.Message;
+                try { host?.SimulateCrashDispose(); } catch { }
+                return 2;
+            }
+            finally
+            {
+                try { if (host != null) host.SimulateCrashDispose(); } catch { }
+            }
+        }
+
+        private sealed class OfflineNoOpTransport : IWorldServerTransport
+        {
+            public void SendToPeer(uint peerSessionId, byte channel, LiteNetLib.DeliveryMethod method, INetMessage msg) { }
+            public void SendRawEnvelope(uint peerSessionId, byte channel, LiteNetLib.DeliveryMethod method, uint bubbleId, uint bubbleEpoch, uint senderNetId, MsgType innerType, ArraySegment<byte> innerPayload) { }
+            public void SendRawDirect(uint peerSessionId, byte channel, LiteNetLib.DeliveryMethod method, MsgType msgType, ArraySegment<byte> payload) { }
+            public void DisconnectPeer(uint peerSessionId, RejectReason reason, string detail) { }
+        }
+
+        internal static Dictionary<string, object> BuildPanelStatusObjectCore(
+            WorldDatabase database,
+            ServerConfig config,
+            IdentityStore identity,
+            EconomyEngine economy,
+            long generation,
+            long replayedWalRecords,
+            List<WorldClientSession> onlineSorted,
+            int activeBubbleCount,
+            int playingCount,
+            bool paused,
+            bool draining,
+            string bootstrapOrigin,
+            string resolvedState,
+            int actualPort,
+            long uptimeSeconds,
+            string serverVersion,
+            List<object> pinnedMods,
+            List<object> loadedServerPlugins)
+        {
+            string joinLink = "";
+            if (!string.IsNullOrWhiteSpace(config.PublicEndpoint) && actualPort > 0)
+            {
+                try { joinLink = SteamJoinLink.FormatServer(config.PublicEndpoint, actualPort); }
+                catch { joinLink = ""; }
+            }
+
+            if (pinnedMods == null)
+                pinnedMods = new List<object>();
 
             var pubKeyByPlayerId = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var onlinePlayers = new List<object>(onlineSorted.Count);
@@ -5041,8 +5276,8 @@ namespace SailwindCoop.WorldServer
                 string onlineCrewName = "";
                 bool onlineCrewLeader = false;
                 if (s.PlayerId != Guid.Empty &&
-                    Database.Players.TryGetValue(s.PlayerId, out PlayerRecord opr) &&
-                    Database.Crews.TryGetValue(opr.CrewId, out CrewRecord oCrew))
+                    database.Players.TryGetValue(s.PlayerId, out PlayerRecord opr) &&
+                    database.Crews.TryGetValue(opr.CrewId, out CrewRecord oCrew))
                 {
                     onlineCrewId = oCrew.CrewId.ToString("N");
                     onlineCrewName = SanitizeForLog(oCrew.Name);
@@ -5069,13 +5304,13 @@ namespace SailwindCoop.WorldServer
             var adminSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var whitelistSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var blacklistSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            CollectNormalizedIds(Config.AdminIds, adminSet);
-            CollectNormalizedIds(Config.WhitelistIds, whitelistSet);
-            CollectNormalizedIds(Config.BlacklistIds, blacklistSet);
+            CollectNormalizedIds(config.AdminIds, adminSet);
+            CollectNormalizedIds(config.WhitelistIds, whitelistSet);
+            CollectNormalizedIds(config.BlacklistIds, blacklistSet);
 
-            var knownList = new List<object>(Database.Players.Count + 8);
+            var knownList = new List<object>(database.Players.Count + 8);
             var seenKnownIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var sortedPlayers = new List<PlayerRecord>(Database.Players.Values);
+            var sortedPlayers = new List<PlayerRecord>(database.Players.Values);
             sortedPlayers.Sort((a, b) => b.LastSeenUtcMs.CompareTo(a.LastSeenUtcMs));
             for (int i = 0; i < sortedPlayers.Count; i++)
             {
@@ -5083,9 +5318,9 @@ namespace SailwindCoop.WorldServer
                 string pidHex = pr.PlayerId != Guid.Empty ? pr.PlayerId.ToString("N") : "";
                 if (!string.IsNullOrEmpty(pidHex)) seenKnownIds.Add(pidHex);
                 pubKeyByPlayerId.TryGetValue(pidHex, out string pubHex);
-                bool isAdmin = Identity.IsAdmin(pr.PlayerId, pubHex) || adminSet.Contains(pidHex);
-                bool isWhitelisted = Identity.IsExplicitlyWhitelisted(pr.PlayerId, pubHex) || whitelistSet.Contains(pidHex);
-                bool isBanned = Identity.IsBanned(pr.PlayerId, pubHex) || blacklistSet.Contains(pidHex);
+                bool isAdmin = identity.IsAdmin(pr.PlayerId, pubHex) || adminSet.Contains(pidHex);
+                bool isWhitelisted = identity.IsExplicitlyWhitelisted(pr.PlayerId, pubHex) || whitelistSet.Contains(pidHex);
+                bool isBanned = identity.IsBanned(pr.PlayerId, pubHex) || blacklistSet.Contains(pidHex);
                 if (!string.IsNullOrEmpty(pubHex))
                 {
                     if (adminSet.Contains(pubHex)) seenKnownIds.Add(pubHex);
@@ -5096,15 +5331,15 @@ namespace SailwindCoop.WorldServer
                 string knownCrewId = "";
                 string knownCrewName = "";
                 bool knownCrewLeader = false;
-                if (pr.CrewId != Guid.Empty && Database.Crews.TryGetValue(pr.CrewId, out CrewRecord kCrew))
+                if (pr.CrewId != Guid.Empty && database.Crews.TryGetValue(pr.CrewId, out CrewRecord kCrew))
                 {
                     knownCrewId = kCrew.CrewId.ToString("N");
                     knownCrewName = SanitizeForLog(kCrew.Name);
                     knownCrewLeader = kCrew.LeaderPlayerId == pr.PlayerId;
                 }
 
-                int[] activeCur = Economy != null
-                    ? (Economy.ResolveActiveWallet(pr, out _) ?? pr.Currencies ?? new int[4])
+                int[] activeCur = economy != null
+                    ? (economy.ResolveActiveWallet(pr, out _) ?? pr.Currencies ?? new int[4])
                     : (pr.Currencies ?? new int[4]);
                 int[] curCopy = new int[4];
                 Array.Copy(activeCur, curCopy, Math.Min(4, activeCur.Length));
@@ -5166,7 +5401,7 @@ namespace SailwindCoop.WorldServer
                 });
             }
 
-            var sortedVessels = new List<VesselRecord>(Database.Vessels.Values);
+            var sortedVessels = new List<VesselRecord>(database.Vessels.Values);
             sortedVessels.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
             var vesselList = new List<object>(sortedVessels.Count);
             for (int i = 0; i < sortedVessels.Count; i++)
@@ -5181,7 +5416,7 @@ namespace SailwindCoop.WorldServer
                     }
                 }
                 string vOwnerCrewId = v.OwnerCrewId != Guid.Empty ? v.OwnerCrewId.ToString("N") : "";
-                string vOwnerCrewName = v.OwnerCrewId != Guid.Empty && Database.Crews.TryGetValue(v.OwnerCrewId, out CrewRecord vCrew)
+                string vOwnerCrewName = v.OwnerCrewId != Guid.Empty && database.Crews.TryGetValue(v.OwnerCrewId, out CrewRecord vCrew)
                     ? SanitizeForLog(vCrew.Name)
                     : "";
 
@@ -5207,7 +5442,7 @@ namespace SailwindCoop.WorldServer
                 });
             }
 
-            var sortedCrews = new List<CrewRecord>(Database.Crews.Values);
+            var sortedCrews = new List<CrewRecord>(database.Crews.Values);
             sortedCrews.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
             var crewList = new List<object>(sortedCrews.Count);
             for (int i = 0; i < sortedCrews.Count; i++)
@@ -5219,7 +5454,7 @@ namespace SailwindCoop.WorldServer
                 var ownedBoatIndices = new List<int>(c.OwnedVesselIds.Count);
                 for (int b = 0; b < c.OwnedVesselIds.Count; b++)
                 {
-                    if (Database.Vessels.TryGetValue(c.OwnedVesselIds[b], out VesselRecord ov))
+                    if (database.Vessels.TryGetValue(c.OwnedVesselIds[b], out VesselRecord ov))
                         ownedBoatIndices.Add((int)ov.BoatIndex);
                 }
                 ownedBoatIndices.Sort();
@@ -5246,49 +5481,49 @@ namespace SailwindCoop.WorldServer
                 });
             }
 
-            var requiredMods = Config.RequiredModGuids != null ? new List<string>(Config.RequiredModGuids) : new List<string>();
+            var requiredMods = config.RequiredModGuids != null ? new List<string>(config.RequiredModGuids) : new List<string>();
             return new Dictionary<string, object>(StringComparer.Ordinal)
             {
                 { "state", resolvedState },
                 { "version", serverVersion ?? "" },
                 { "protocolVersion", Protocol.Version },
                 { "boundPort", actualPort },
-                { "bindAddress", Config.BindAddress ?? "0.0.0.0" },
-                { "publicEndpoint", Config.PublicEndpoint ?? "" },
+                { "bindAddress", config.BindAddress ?? "0.0.0.0" },
+                { "publicEndpoint", config.PublicEndpoint ?? "" },
                 { "joinLink", joinLink },
                 { "uptimeSeconds", Math.Max(0L, uptimeSeconds) },
                 { "utcMs", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() },
-                { "worldId", Database.WorldId ?? "" },
-                { "worldName", Config.WorldName ?? "" },
-                { "bootstrapOrigin", WorldBootstrapOrigin ?? "" },
-                { "startRegion", ServerConfig.FormatRegionName(Database.StartRegion) },
-                { "serverTick", Database.ServerTick },
-                { "gameDay", Database.GameDay },
-                { "timeOfDay", Database.TimeOfDay },
-                { "paused", _paused },
-                { "draining", _draining },
-                { "pauseWhenEmpty", Config.PauseWhenEmpty },
-                { "crewMode", Config.NormalizedCrewMode },
-                { "spawnPolicy", Config.NormalizedSpawnPolicy },
-                { "allowCrewVesselTeleport", Config.AllowCrewVesselTeleport },
-                { "lockVesselsToCrew", Config.LockVesselsToCrew },
-                { "sharedWallet", Config.IsSingleCrewMode },
-                { "allowSteamFriendJoin", Config.AllowSteamFriendJoin },
-                { "hasPasscode", !string.IsNullOrEmpty(Config.Passcode) },
-                { "maxClients", Math.Max(1, Config.MaxClients) },
-                { "generation", Checkpoints.CurrentGeneration },
-                { "lastOperationId", Database.LastOperationId },
-                { "replayedWalRecords", ReplayedWalRecords },
-                { "itemCount", Database.Items.Count },
-                { "vesselCount", Database.Vessels.Count },
-                { "activeBubbles", Clusterer.CurrentBubbles.Count },
-                { "onlineCount", PlayingCount },
-                { "connectedPeers", _sessionsById.Count },
+                { "worldId", database.WorldId ?? "" },
+                { "worldName", config.WorldName ?? "" },
+                { "bootstrapOrigin", bootstrapOrigin ?? "" },
+                { "startRegion", ServerConfig.FormatRegionName(database.StartRegion) },
+                { "serverTick", database.ServerTick },
+                { "gameDay", database.GameDay },
+                { "timeOfDay", database.TimeOfDay },
+                { "paused", paused },
+                { "draining", draining },
+                { "pauseWhenEmpty", config.PauseWhenEmpty },
+                { "crewMode", config.NormalizedCrewMode },
+                { "spawnPolicy", config.NormalizedSpawnPolicy },
+                { "allowCrewVesselTeleport", config.AllowCrewVesselTeleport },
+                { "lockVesselsToCrew", config.LockVesselsToCrew },
+                { "sharedWallet", config.IsSingleCrewMode },
+                { "allowSteamFriendJoin", config.AllowSteamFriendJoin },
+                { "hasPasscode", !string.IsNullOrEmpty(config.Passcode) },
+                { "maxClients", Math.Max(1, config.MaxClients) },
+                { "generation", generation },
+                { "lastOperationId", database.LastOperationId },
+                { "replayedWalRecords", replayedWalRecords },
+                { "itemCount", database.Items.Count },
+                { "vesselCount", database.Vessels.Count },
+                { "activeBubbles", activeBubbleCount },
+                { "onlineCount", playingCount },
+                { "connectedPeers", onlineSorted.Count },
                 { "requiredModGuids", requiredMods },
-                { "pinFirstClientMods", Config.PinFirstClientMods },
+                { "pinFirstClientMods", config.PinFirstClientMods },
                 { "pinnedMods", pinnedMods },
-                { "enableServerPlugins", Config.EnableServerPlugins },
-                { "loadedServerPlugins", BuildLoadedServerPluginsStatus() },
+                { "enableServerPlugins", config.EnableServerPlugins },
+                { "loadedServerPlugins", loadedServerPlugins ?? new List<object>(0) },
                 { "onlinePlayers", onlinePlayers },
                 { "knownPlayers", knownList },
                 { "vessels", vesselList },

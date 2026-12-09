@@ -32,6 +32,16 @@ namespace SailwindCoop.WorldServer
             IsSingleCrewMode = isSingleCrewMode;
         }
 
+        internal EconomyEngine(WorldDatabase db, ReceiptCache receipts, bool isSingleCrewMode, bool readOnlyMode)
+        {
+            if (!readOnlyMode)
+                throw new ArgumentException("Use public constructor when WAL writer is active.", nameof(readOnlyMode));
+            _db = db ?? throw new ArgumentNullException(nameof(db));
+            _wal = null;
+            _receipts = receipts ?? throw new ArgumentNullException(nameof(receipts));
+            IsSingleCrewMode = isSingleCrewMode;
+        }
+
         public int[] ResolveActiveWallet(PlayerRecord player, out CrewRecord sharedCrew)
         {
             sharedCrew = null;

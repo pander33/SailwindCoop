@@ -92,6 +92,8 @@ internal static partial class Program
             Test("Separate local client starts across regions, admin reset-player, WAL replay, and same-key respawn", () => TestSeparateLocalClientsAndResetPlayer(tempRoot));
             Test("ResetPlayer hardening: pubKeyHex, remote self-reset, nested belt items, moorings, OriginalOwner clear, SingleCrew treasury, and ModApi player pruning",
                 () => TestResetPlayerHardeningAndEdgeCases(tempRoot));
+            Test("Panel v2 Wave 1: read-only --inspect-world-json and offline --reset-player CLI + world.lock handling",
+                () => TestPanelV2OfflineResetAndWorldInspect(tempRoot));
         }
         finally
         {

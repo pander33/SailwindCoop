@@ -52,6 +52,8 @@ namespace SailwindCoop.Server
             string importSaveArg = null;
             string inspectSavePath = null;
             string inspectSaveJsonPath = null;
+            string inspectWorldJsonDir = null;
+            string resetPlayerArg = null;
             string statusFileArg = null;
             int? regionOverride = null;
             bool smokeBoot = false;
@@ -99,6 +101,18 @@ namespace SailwindCoop.Server
                         if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
                         { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --inspect-save-json."); return ReturnError(2, smokeBoot, noPause); }
                         inspectSaveJsonPath = Path.GetFullPath(args[++i]);
+                    }
+                    else if (string.Equals(arg, "--inspect-world-json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --inspect-world-json."); return ReturnError(2, smokeBoot, noPause); }
+                        inspectWorldJsonDir = Path.GetFullPath(args[++i]);
+                    }
+                    else if (string.Equals(arg, "--reset-player", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --reset-player."); return ReturnError(2, smokeBoot, noPause); }
+                        resetPlayerArg = args[++i];
                     }
                     else if (string.Equals(arg, "--status-file", StringComparison.OrdinalIgnoreCase))
                     {
@@ -181,6 +195,10 @@ namespace SailwindCoop.Server
                 return ReturnError(InspectSaveFile(inspectSavePath), smokeBoot, noPause);
             if (!string.IsNullOrEmpty(inspectSaveJsonPath))
                 return ReturnError(InspectSaveFileJson(inspectSaveJsonPath), smokeBoot, noPause);
+            if (!string.IsNullOrEmpty(inspectWorldJsonDir))
+                return ReturnError(InspectWorldDirectoryJson(inspectWorldJsonDir, configArg, worldArg, baseDir), smokeBoot, noPause);
+            if (!string.IsNullOrEmpty(resetPlayerArg))
+                return ReturnError(ResetPlayerOfflineCli(resetPlayerArg, configArg, worldArg, baseDir), smokeBoot, noPause);
 
             string configPath;
             string configDir;
@@ -881,12 +899,100 @@ namespace SailwindCoop.Server
             }
         }
 
+        private static int InspectWorldDirectoryJson(string explicitInspectDir, string configArg, string worldArg, string baseDir)
+        {
+            try
+            {
+                string effectiveConfigPath = !string.IsNullOrWhiteSpace(configArg)
+                    ? configArg
+                    : Path.Combine(baseDir, "server.config.json");
+                ServerConfig cfg = ServerConfig.LoadReadOnlyFromFile(effectiveConfigPath);
+                string resolvedWorldDir = !string.IsNullOrWhiteSpace(explicitInspectDir)
+                    ? explicitInspectDir
+                    : (!string.IsNullOrWhiteSpace(worldArg)
+                        ? worldArg
+                        : (cfg != null ? cfg.ResolveWorldDirectory(Path.GetDirectoryName(effectiveConfigPath) ?? baseDir) : Path.Combine(baseDir, "world")));
+
+                if (cfg == null)
+                    cfg = ServerConfig.LoadReadOnlyFromFile(Path.Combine(resolvedWorldDir, "server.config.json")) ?? new ServerConfig();
+
+                Dictionary<string, object> payload = WorldServerHost.InspectWorldOfflineObject(resolvedWorldDir, cfg, ServerModVersion);
+                Console.WriteLine(SimpleJson.SerializeObject(payload, pretty: false));
+                bool valid = payload.TryGetValue("valid", out object vObj) && vObj is bool b && b;
+                return valid ? 0 : 2;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine(SimpleJson.SerializeObject(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "valid", false },
+                    { "error", ex.Message ?? "Failed to inspect world." },
+                }, pretty: false));
+                return 3;
+            }
+        }
+
+        private static int ResetPlayerOfflineCli(string targetIdentifier, string configArg, string worldArg, string baseDir)
+        {
+            try
+            {
+                ServerConfig cfg = null;
+                string configDir;
+                string worldDir;
+                if (!string.IsNullOrWhiteSpace(configArg))
+                {
+                    if (!File.Exists(configArg) && !File.Exists(configArg + ".bak"))
+                    {
+                        Console.Error.WriteLine("[SailwindCoop.Server] Configuration file not found: " + configArg);
+                        return 2;
+                    }
+                    cfg = ServerConfig.LoadReadOnlyFromFile(configArg);
+                    configDir = Path.GetDirectoryName(configArg) ?? baseDir;
+                    worldDir = !string.IsNullOrWhiteSpace(worldArg)
+                        ? worldArg
+                        : (cfg != null ? cfg.ResolveWorldDirectory(configDir) : Path.Combine(configDir, "world"));
+                }
+                else if (!string.IsNullOrWhiteSpace(worldArg))
+                {
+                    worldDir = worldArg;
+                    cfg = ServerConfig.LoadReadOnlyFromFile(Path.Combine(worldDir, "server.config.json")) ?? new ServerConfig();
+                }
+                else
+                {
+                    configDir = baseDir;
+                    string defaultCfg = Path.Combine(baseDir, "server.config.json");
+                    cfg = ServerConfig.LoadReadOnlyFromFile(defaultCfg) ?? new ServerConfig();
+                    worldDir = cfg.ResolveWorldDirectory(configDir);
+                }
+
+                if (cfg == null)
+                    cfg = new ServerConfig();
+
+                int code = WorldServerHost.RunOfflineResetPlayer(worldDir, cfg, targetIdentifier, out string jsonResult, out string errMsg);
+                if (code == 0)
+                {
+                    Console.WriteLine(jsonResult);
+                    return 0;
+                }
+
+                if (!string.IsNullOrWhiteSpace(errMsg))
+                    Console.Error.WriteLine("[SailwindCoop.Server] " + errMsg);
+                return code;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("[SailwindCoop.Server] " + ex.Message);
+                return 2;
+            }
+        }
+
         private static void PrintUsage()
         {
             Console.WriteLine("SailwindCoop.Server (defaults to server.config.json right next to the server executable)");
             Console.WriteLine("Options: (--config <file>) (--world <dir>) (--import-save <slot.save>) (--region alankh|emerald|aestrin)");
             Console.WriteLine("         (--name <worldName>) (--passcode <code>) (--port <udpPort>) (--bind <ip>) (--max-clients <n>)");
-            Console.WriteLine("         (--inspect-save <slot.save>) (--inspect-save-json <slot.save>) (--status-file <file>) (--smoke-boot) (--no-pause)");
+            Console.WriteLine("         (--inspect-save <slot.save>) (--inspect-save-json <slot.save>) (--inspect-world-json <worldDir>)");
+            Console.WriteLine("         (--reset-player <playerId|pubKeyHex>) (--status-file <file>) (--smoke-boot) (--no-pause)");
             Console.WriteLine("Quick start: Edit WorldName/WorldDirectory/StartRegion/ImportSave in server.config.json and run start-server.bat or ./start-server.sh.");
             Console.WriteLine("Tip: Drop any Sailwind slot*.save next to server.config.json (or into WorldDirectory) on first boot to import an existing save.");
             Console.WriteLine("Interactive console commands: help, players (list), status, save, pause [on|off], kick <netId|name>,");

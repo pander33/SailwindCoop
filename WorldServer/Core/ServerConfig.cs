@@ -653,6 +653,36 @@ namespace SailwindCoop.WorldServer
             return LoadOrCreateFromFile(configFilePath, out _, defaultWorldDirectory: "world");
         }
 
+        public static ServerConfig LoadReadOnlyFromFile(string configFilePath)
+        {
+            if (string.IsNullOrWhiteSpace(configFilePath))
+                return null;
+
+            try
+            {
+                string fullPath = Path.GetFullPath(configFilePath);
+                if (!File.Exists(fullPath) && !File.Exists(fullPath + ".bak"))
+                    return null;
+
+                string pathToRead = File.Exists(fullPath) ? fullPath : (fullPath + ".bak");
+                string text;
+                using (var fs = new FileStream(pathToRead, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var r = new StreamReader(fs, Encoding.UTF8))
+                {
+                    text = r.ReadToEnd();
+                }
+
+                ServerConfig loaded = FromJson(text);
+                loaded.UseRealStarterWorld = true;
+                loaded.ConfigFilePath = fullPath;
+                return loaded;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
         public static ServerConfig LoadOrCreateFromFile(string configFilePath, out bool createdNew, string defaultWorldDirectory = "world")
         {
             if (string.IsNullOrWhiteSpace(configFilePath))
