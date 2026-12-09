@@ -119,7 +119,25 @@ namespace SailwindCoop.Server
                 {
                     alc = new PluginLoadContext(dllPath);
                     Assembly asm = alc.LoadFromAssemblyPath(dllPath);
-                    Type[] types = asm.GetExportedTypes();
+                    Type[] types;
+                    try
+                    {
+                        types = asm.GetExportedTypes();
+                    }
+                    catch (System.Reflection.ReflectionTypeLoadException rtle)
+                    {
+                        Type[] raw = rtle.Types;
+                        var valid = new List<Type>(raw != null ? raw.Length : 0);
+                        if (raw != null)
+                        {
+                            for (int ti = 0; ti < raw.Length; ti++)
+                            {
+                                if (raw[ti] != null && raw[ti].IsPublic)
+                                    valid.Add(raw[ti]);
+                            }
+                        }
+                        types = valid.ToArray();
+                    }
                     sharedHandle = new LoadedAlcHandle(alc);
 
                     for (int t = 0; t < types.Length; t++)

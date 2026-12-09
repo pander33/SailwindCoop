@@ -653,6 +653,49 @@ namespace SailwindCoop.WorldServer
             return LoadOrCreateFromFile(configFilePath, out _, defaultWorldDirectory: "world");
         }
 
+        public static ServerConfig LoadReadOnlyFromFile(string configFilePath)
+        {
+            return TryLoadReadOnlyFromFile(configFilePath, out ServerConfig cfg, out _) ? cfg : null;
+        }
+
+        public static bool TryLoadReadOnlyFromFile(string configFilePath, out ServerConfig config, out string error)
+        {
+            config = null;
+            error = "";
+            if (string.IsNullOrWhiteSpace(configFilePath))
+                return false;
+
+            string fullPath = Path.GetFullPath(configFilePath);
+            string bakPath = fullPath + ".bak";
+            bool hasPrimary = File.Exists(fullPath);
+            bool hasBak = File.Exists(bakPath);
+            if (!hasPrimary && !hasBak)
+                return false;
+
+            string pathToRead = hasPrimary ? fullPath : bakPath;
+            try
+            {
+                string text;
+                using (var fs = new FileStream(pathToRead, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var r = new StreamReader(fs, Encoding.UTF8))
+                {
+                    text = r.ReadToEnd();
+                }
+
+                ServerConfig loaded = FromJson(text);
+                loaded.UseRealStarterWorld = true;
+                loaded.ConfigFilePath = fullPath;
+                config = loaded;
+                error = "";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "Failed to read server configuration '" + pathToRead + "': " + ex.Message;
+                return false;
+            }
+        }
+
         public static ServerConfig LoadOrCreateFromFile(string configFilePath, out bool createdNew, string defaultWorldDirectory = "world")
         {
             if (string.IsNullOrWhiteSpace(configFilePath))

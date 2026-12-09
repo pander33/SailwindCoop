@@ -33,16 +33,16 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 function Fail([string]$message) { throw "pack-server: $message" }
 
 $repo = Split-Path -Parent $PSScriptRoot
-$serverProj = Join-Path $repo 'Server\SailwindCoop.Server.csproj'
-$worldMapPluginProj = Join-Path $repo 'ServerPlugins\WorldMap\SailwindWorldMap.ServerPlugin.csproj'
+$serverProj = Join-Path (Join-Path $repo 'Server') 'SailwindCoop.Server.csproj'
+$worldMapPluginProj = Join-Path (Join-Path (Join-Path $repo 'ServerPlugins') 'WorldMap') 'SailwindWorldMap.ServerPlugin.csproj'
 if (-not (Test-Path -LiteralPath $serverProj)) { Fail "Project not found: $serverProj" }
 if (-not (Test-Path -LiteralPath $worldMapPluginProj)) { Fail "Project not found: $worldMapPluginProj" }
 
 $bundleSources = @(
-    'Server\README-SERVER.md',
-    'Server\server.config.example.json',
-    'Server\start-server.bat',
-    'Server\start-server.sh'
+    'Server/README-SERVER.md',
+    'Server/server.config.example.json',
+    'Server/start-server.bat',
+    'Server/start-server.sh'
 )
 foreach ($rel in $bundleSources) {
     $full = Join-Path $repo $rel
@@ -73,8 +73,9 @@ if ($isPortable -and $useSelfContained) {
 }
 
 $runtimeLabel = if ($isPortable) { 'portable' } else { $Runtime.Trim() }
-$outDir = if ($OutputDirectory) { [System.IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $repo 'dist\server' }
-$stageDir = Join-Path $outDir ("stage\server-" + $runtimeLabel)
+$outDir = if ($OutputDirectory) { [System.IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path (Join-Path $repo 'dist') 'server' }
+$stageRoot = Join-Path $outDir 'stage'
+$stageDir = Join-Path $stageRoot ('server-' + $runtimeLabel)
 
 if (Test-Path -LiteralPath $stageDir) { Remove-Item -LiteralPath $stageDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
@@ -108,7 +109,7 @@ if ($LASTEXITCODE -ne 0) {
 
 Get-ChildItem -LiteralPath $stageDir -Filter *.pdb -File -Recurse | Remove-Item -Force
 
-$pluginBuildDir = Join-Path $outDir ("stage\worldmap-plugin-" + $runtimeLabel)
+$pluginBuildDir = Join-Path $stageRoot ('worldmap-plugin-' + $runtimeLabel)
 if (Test-Path -LiteralPath $pluginBuildDir) { Remove-Item -LiteralPath $pluginBuildDir -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $pluginBuildDir | Out-Null
 try {
@@ -136,6 +137,10 @@ foreach ($rel in $bundleSources) {
     if ($leaf -eq 'start-server.sh') {
         $shText = ([System.IO.File]::ReadAllText($src) -replace "`r`n", "`n")
         [System.IO.File]::WriteAllText($dst, $shText, [System.Text.UTF8Encoding]::new($false))
+        if (-not [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)) {
+            & chmod +x $dst
+            if ($LASTEXITCODE -ne 0) { Fail "chmod +x failed on $dst" }
+        }
     }
     elseif ($leaf -eq 'start-server.bat') {
         $batText = (([System.IO.File]::ReadAllText($src) -replace "`r`n", "`n") -replace "`n", "`r`n")
@@ -160,7 +165,7 @@ $requiredFiles = @(
     'SailwindCoop.Server.deps.json',
     'SailwindCoop.Server.runtimeconfig.json',
     'LiteNetLib.dll',
-    'server_plugins\SailwindWorldMap.ServerPlugin.dll',
+    'server_plugins/SailwindWorldMap.ServerPlugin.dll',
     'README-SERVER.md',
     'server.config.example.json',
     'start-server.bat',

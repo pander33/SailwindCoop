@@ -235,9 +235,38 @@ namespace SailwindCoop.WorldServer
             return Path.Combine(worldDir, "operations", segmentIndex.ToString("D6", CultureInfo.InvariantCulture) + ".journal");
         }
 
-        private List<KeyValuePair<int, string>> DiscoverSegments()
+        public static List<WalRecord> ScanReadOnly(string worldDir, ulong checkpointLastOpId, out List<WalRecord> replayRecords)
         {
-            string[] files = Directory.GetFiles(_operationsDir, "*.journal");
+            var allValid = new List<WalRecord>();
+            replayRecords = new List<WalRecord>();
+            if (string.IsNullOrWhiteSpace(worldDir))
+                return allValid;
+
+            string opsDir = Path.Combine(worldDir, "operations");
+            if (!Directory.Exists(opsDir))
+                return allValid;
+
+            List<KeyValuePair<int, string>> segments = DiscoverSegments(opsDir);
+            for (int s = 0; s < segments.Count; s++)
+            {
+                ScanSegmentCore(segments[s].Value, truncateOnBadTail: false, allValid, out _);
+            }
+
+            for (int i = 0; i < allValid.Count; i++)
+            {
+                WalRecord rec = allValid[i];
+                if (rec.OperationId > checkpointLastOpId)
+                    replayRecords.Add(rec);
+            }
+
+            return allValid;
+        }
+
+        private List<KeyValuePair<int, string>> DiscoverSegments() => DiscoverSegments(_operationsDir);
+
+        private static List<KeyValuePair<int, string>> DiscoverSegments(string operationsDir)
+        {
+            string[] files = Directory.GetFiles(operationsDir, "*.journal");
             var list = new List<KeyValuePair<int, string>>(files.Length);
             for (int i = 0; i < files.Length; i++)
             {
@@ -251,7 +280,17 @@ namespace SailwindCoop.WorldServer
 
         private bool ScanSegment(string path, bool truncateOnBadTail, List<WalRecord> output)
         {
-            using (var fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
+            bool clean = ScanSegmentCore(path, truncateOnBadTail, output, out long truncatedBytes);
+            TruncatedTailBytes += truncatedBytes;
+            return clean;
+        }
+
+        private static bool ScanSegmentCore(string path, bool truncateOnBadTail, List<WalRecord> output, out long truncatedBytes)
+        {
+            truncatedBytes = 0L;
+            FileAccess access = truncateOnBadTail ? FileAccess.ReadWrite : FileAccess.Read;
+            FileShare share = truncateOnBadTail ? FileShare.Read : (FileShare.ReadWrite | FileShare.Delete);
+            using (var fs = new FileStream(path, FileMode.Open, access, share))
             {
                 long validEnd = 0;
                 long fileLen = fs.Length;
@@ -283,7 +322,7 @@ namespace SailwindCoop.WorldServer
                 bool clean = validEnd == fileLen;
                 if (truncateOnBadTail && !clean)
                 {
-                    TruncatedTailBytes += fileLen - validEnd;
+                    truncatedBytes = fileLen - validEnd;
                     fs.SetLength(validEnd);
                     fs.Flush(true);
                 }
