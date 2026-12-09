@@ -1563,6 +1563,8 @@ namespace SailwindCoop.WorldServer
             RenameVessel = 18,
             WithdrawFromTreasury = 19,
             ApplyCrewReputation = 20,
+            PurchaseCloneVessel = 21,
+            ApplyVesselRefit = 22,
         }
 
         public bool ReconcileWorldForSoloTeamsMode(long nowUtcMs)
@@ -2585,6 +2587,79 @@ namespace SailwindCoop.WorldServer
                         cvr.StarterSetPending = false;
                     break;
                 }
+                case CrewMutationSubOp.PurchaseHouse:
+                {
+                    if (stream.Length - stream.Position < 38)
+                        throw new InvalidDataException("Truncated PurchaseHouse WAL record.");
+                    Guid pid = new Guid(br.ReadBytes(16));
+                    Guid cid = new Guid(br.ReadBytes(16));
+                    ushort houseIdx = br.ReadUInt16();
+                    int price = br.ReadInt32();
+                    ApplyPurchaseHouse(pid, cid, houseIdx, price);
+                    break;
+                }
+                case CrewMutationSubOp.PurchaseCloneVessel:
+                {
+                    if (stream.Length - stream.Position < 84)
+                        throw new InvalidDataException("Truncated PurchaseCloneVessel WAL record.");
+                    Guid pid = new Guid(br.ReadBytes(16));
+                    Guid cid = new Guid(br.ReadBytes(16));
+                    Guid vid = new Guid(br.ReadBytes(16));
+                    ushort boatIdx = br.ReadUInt16();
+                    int prefabIdx = br.ReadInt32();
+                    int price = br.ReadInt32();
+                    Vector3 pos = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                    Quaternion rot = new Quaternion(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                    ApplyPurchaseCloneVessel(pid, cid, vid, boatIdx, prefabIdx, price, pos, rot);
+                    break;
+                }
+                case CrewMutationSubOp.SellVessel:
+                {
+                    if (stream.Length - stream.Position < 52)
+                        throw new InvalidDataException("Truncated SellVessel WAL record.");
+                    Guid pid = new Guid(br.ReadBytes(16));
+                    Guid cid = new Guid(br.ReadBytes(16));
+                    Guid vid = new Guid(br.ReadBytes(16));
+                    int refund = br.ReadInt32();
+                    Guid fallbackVid = new Guid(br.ReadBytes(16));
+                    ApplySellVessel(pid, cid, vid, refund, fallbackVid);
+                    break;
+                }
+                case CrewMutationSubOp.ApplyVesselRefit:
+                {
+                    if (stream.Length - stream.Position < 23)
+                        throw new InvalidDataException("Truncated ApplyVesselRefit WAL record.");
+                    ushort boatIdx = br.ReadUInt16();
+                    bool repair = br.ReadBoolean();
+                    float hullDmg = br.ReadSingle();
+                    float waterLvl = br.ReadSingle();
+                    int pLen = ReadCheckedWalCount(br, stream, VesselManifestDto.MaxParts, 4, "ApplyVesselRefit.parts");
+                    int[] parts = pLen == 0 ? Array.Empty<int>() : new int[pLen];
+                    for (int i = 0; i < pLen; i++) parts[i] = br.ReadInt32();
+                    int cLen = ReadCheckedWalCount(br, stream, VesselManifestDto.MaxColors, 4, "ApplyVesselRefit.colors");
+                    int[] colors = cLen == 0 ? Array.Empty<int>() : new int[cLen];
+                    for (int i = 0; i < cLen; i++) colors[i] = br.ReadInt32();
+                    int sLen = ReadCheckedWalCount(br, stream, VesselManifestDto.MaxSails, 36, "ApplyVesselRefit.sails");
+                    var sails = sLen == 0 ? Array.Empty<NetSailConfiguration>() : new NetSailConfiguration[sLen];
+                    for (int i = 0; i < sLen; i++)
+                    {
+                        sails[i] = new NetSailConfiguration
+                        {
+                            Prefab = br.ReadInt32(),
+                            Mast = br.ReadInt32(),
+                            Color = br.ReadInt32(),
+                            Height = br.ReadSingle(),
+                            MinAngle = br.ReadSingle(),
+                            MaxAngle = br.ReadSingle(),
+                            Health = br.ReadSingle(),
+                            ScaleY = br.ReadSingle(),
+                            ScaleZ = br.ReadSingle(),
+                        };
+                    }
+                    string modRig = br.ReadString();
+                    ApplyVesselRefitInternal(boatIdx, repair, hullDmg, waterLvl, parts, colors, sails, modRig);
+                    break;
+                }
             }
             AdvanceOp(opId);
         }
@@ -2601,6 +2676,427 @@ namespace SailwindCoop.WorldServer
                     bw.Write(vesselId.ToByteArray());
                 }, () => vr.StarterSetPending = false);
                 return true;
+            }
+        }
+
+        public bool PurchaseExclusiveHouse(Guid playerId, ushort houseSceneIdx, int goldPrice, long nowUtcMs, out string error)
+        {
+            error = "";
+            if (!WorldPortCatalog.IsHouseSceneIndex(houseSceneIdx) || goldPrice < 0)
+            {
+                error = "Invalid house.";
+                return false;
+            }
+            lock (_txLock)
+            {
+                if (!_db.Players.TryGetValue(playerId, out PlayerRecord buyer) || buyer == null)
+                {
+                    error = "Unknown player.";
+                    return false;
+                }
+                if (_db.OwnedHouses.ContainsKey(houseSceneIdx))
+                {
+                    error = "This house is already owned by another crew.";
+                    return false;
+                }
+                int[] wallet = ResolveActiveWallet(buyer, out _);
+                if (wallet == null || wallet[3] < goldPrice)
+                {
+                    error = "Not enough Gold Lions (" + goldPrice + " required).";
+                    return false;
+                }
+                Guid crewId = buyer.CrewId;
+                CommitCrewMutation(playerId, CrewMutationSubOp.PurchaseHouse, nowUtcMs, bw =>
+                {
+                    bw.Write(playerId.ToByteArray());
+                    bw.Write(crewId.ToByteArray());
+                    bw.Write(houseSceneIdx);
+                    bw.Write(goldPrice);
+                }, () => ApplyPurchaseHouse(playerId, crewId, houseSceneIdx, goldPrice));
+                return true;
+            }
+        }
+
+        public bool PurchaseCloneVessel(
+            Guid playerId,
+            int prefabSceneIdx,
+            ushort cloneBoatIdx,
+            int goldPrice,
+            Vector3 berthPos,
+            Quaternion spawnRot,
+            long nowUtcMs,
+            out VesselRecord spawned,
+            out string error)
+        {
+            spawned = null;
+            error = "";
+            if (prefabSceneIdx <= 0 || cloneBoatIdx < WorldDatabase.FirstClonedBoatIndex || goldPrice < 0)
+            {
+                error = "Invalid vessel purchase request.";
+                return false;
+            }
+            lock (_txLock)
+            {
+                if (!_db.Players.TryGetValue(playerId, out PlayerRecord buyer) || buyer == null)
+                {
+                    error = "Unknown player.";
+                    return false;
+                }
+                if (!_db.Crews.TryGetValue(buyer.CrewId, out CrewRecord crew) || crew == null)
+                {
+                    error = "Crew not found.";
+                    return false;
+                }
+                int[] wallet = ResolveActiveWallet(buyer, out _);
+                if (wallet == null || wallet[3] < goldPrice)
+                {
+                    error = "Not enough Gold Lions (" + goldPrice + " required).";
+                    return false;
+                }
+                if (_db.VesselByBoatIndex.ContainsKey(cloneBoatIdx))
+                {
+                    error = "Boat index already allocated.";
+                    return false;
+                }
+                Guid vid = Guid.NewGuid();
+                CommitCrewMutation(playerId, CrewMutationSubOp.PurchaseCloneVessel, nowUtcMs, bw =>
+                {
+                    bw.Write(playerId.ToByteArray());
+                    bw.Write(crew.CrewId.ToByteArray());
+                    bw.Write(vid.ToByteArray());
+                    bw.Write(cloneBoatIdx);
+                    bw.Write(prefabSceneIdx);
+                    bw.Write(goldPrice);
+                    bw.Write(berthPos.x); bw.Write(berthPos.y); bw.Write(berthPos.z);
+                    bw.Write(spawnRot.x); bw.Write(spawnRot.y); bw.Write(spawnRot.z); bw.Write(spawnRot.w);
+                }, () => ApplyPurchaseCloneVessel(playerId, crew.CrewId, vid, cloneBoatIdx, prefabSceneIdx, goldPrice, berthPos, spawnRot));
+                _db.Vessels.TryGetValue(vid, out spawned);
+                return spawned != null;
+            }
+        }
+
+        public bool SellCrewVessel(
+            Guid actorPlayerId,
+            Guid targetVesselId,
+            ushort targetBoatIndex,
+            Func<ushort, bool> hasOnlineAboard,
+            Func<Guid, bool> hasMissionCargoAboard,
+            long nowUtcMs,
+            out VesselRecord soldSnapshot,
+            out int refundGold,
+            out string error)
+        {
+            soldSnapshot = null;
+            refundGold = 0;
+            error = "";
+            lock (_txLock)
+            {
+                if (!_db.Players.TryGetValue(actorPlayerId, out PlayerRecord actor) || actor == null)
+                {
+                    error = "Unknown player.";
+                    return false;
+                }
+                if (!_db.Crews.TryGetValue(actor.CrewId, out CrewRecord crew) || crew == null)
+                {
+                    error = "Crew not found.";
+                    return false;
+                }
+                VesselRecord vr = null;
+                if (targetVesselId != Guid.Empty)
+                    _db.Vessels.TryGetValue(targetVesselId, out vr);
+                else if (targetBoatIndex > 0)
+                    _db.TryGetVesselByBoatIndex(targetBoatIndex, out vr);
+                if (vr == null)
+                {
+                    error = "Vessel not found.";
+                    return false;
+                }
+                if (!IsSingleCrewMode)
+                {
+                    if (vr.OwnerCrewId != crew.CrewId)
+                    {
+                        error = "Your crew does not own this vessel.";
+                        return false;
+                    }
+                    bool isTeam = crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1;
+                    if (isTeam && crew.LeaderPlayerId != actorPlayerId)
+                    {
+                        error = "Only the crew leader can sell a vessel.";
+                        return false;
+                    }
+                }
+
+                int liveCrewVesselCount = 0;
+                Guid fallbackVesselId = Guid.Empty;
+                for (int i = 0; i < crew.OwnedVesselIds.Count; i++)
+                {
+                    Guid vid = crew.OwnedVesselIds[i];
+                    if (_db.Vessels.ContainsKey(vid))
+                    {
+                        liveCrewVesselCount++;
+                        if (vid != vr.VesselId && fallbackVesselId == Guid.Empty)
+                            fallbackVesselId = vid;
+                    }
+                }
+                if (liveCrewVesselCount < 2 || fallbackVesselId == Guid.Empty)
+                {
+                    error = "Cannot sell your last vessel.";
+                    return false;
+                }
+
+                if (!WorldPortCatalog.FindNearestPort(vr.RealPos, out _, out float distMeters) ||
+                    distMeters > WorldPortCatalog.SellProximityMeters)
+                {
+                    error = "Move vessel within " + (int)WorldPortCatalog.SellProximityMeters + "m of a port to sell it.";
+                    return false;
+                }
+
+                if (vr.LinearVel.sqrMagnitude >= 2.5f * 2.5f)
+                {
+                    error = "Stop the vessel (< 2.5 m/s) before selling.";
+                    return false;
+                }
+
+                if (hasOnlineAboard != null && hasOnlineAboard(vr.BoatIndex))
+                {
+                    error = "Disembark all online players from the vessel first.";
+                    return false;
+                }
+
+                foreach (var p in _db.Players.Values)
+                {
+                    if (p != null && p.IsOnline && p.SupportKind == SupportAnchorKind.Vessel && p.SupportVesselId == vr.VesselId)
+                    {
+                        error = "Disembark all online players from the vessel first.";
+                        return false;
+                    }
+                }
+
+                if (hasMissionCargoAboard != null && hasMissionCargoAboard(vr.VesselId))
+                {
+                    error = "Unload mission cargo from the vessel before selling.";
+                    return false;
+                }
+
+                int calcRefund = WorldPortCatalog.GetSellRefundGold(vr.PrefabIndex, vr.PurchasePriceGold);
+                refundGold = calcRefund;
+                soldSnapshot = vr.Clone();
+
+                CommitCrewMutation(actorPlayerId, CrewMutationSubOp.SellVessel, nowUtcMs, bw =>
+                {
+                    bw.Write(actorPlayerId.ToByteArray());
+                    bw.Write(crew.CrewId.ToByteArray());
+                    bw.Write(vr.VesselId.ToByteArray());
+                    bw.Write(calcRefund);
+                    bw.Write(fallbackVesselId.ToByteArray());
+                }, () => ApplySellVessel(actorPlayerId, crew.CrewId, vr.VesselId, calcRefund, fallbackVesselId));
+                return true;
+            }
+        }
+
+        public bool ApplyVesselRefit(Guid actorPlayerId, RefitStateMsg refit, long nowUtcMs)
+        {
+            if (refit == null || refit.BoatIndex == 0 || refit.Baseline || refit.Outcome != RefitOutcome.Applied)
+                return false;
+            lock (_txLock)
+            {
+                if (!_db.TryGetVesselByBoatIndex(refit.BoatIndex, out VesselRecord vr) || vr == null)
+                    return false;
+                int[] parts = (int[])(refit.Parts ?? Array.Empty<int>()).Clone();
+                int[] colors = (int[])(refit.CustomColors ?? Array.Empty<int>()).Clone();
+                NetSailConfiguration[] sails = VesselRecord.CloneSails(refit.Sails);
+                string modRig = refit.ModRig ?? "";
+                if (modRig.Length > RefitBody.MaxModRigChars) modRig = "";
+                bool repair = refit.Repair;
+                float hullDmg = refit.HullDamage;
+                float waterLvl = refit.WaterLevel;
+
+                CommitCrewMutation(actorPlayerId, CrewMutationSubOp.ApplyVesselRefit, nowUtcMs, bw =>
+                {
+                    bw.Write(refit.BoatIndex);
+                    bw.Write(repair);
+                    bw.Write(hullDmg);
+                    bw.Write(waterLvl);
+                    bw.Write(parts.Length);
+                    for (int i = 0; i < parts.Length; i++) bw.Write(parts[i]);
+                    bw.Write(colors.Length);
+                    for (int i = 0; i < colors.Length; i++) bw.Write(colors[i]);
+                    bw.Write(sails.Length);
+                    for (int i = 0; i < sails.Length; i++)
+                    {
+                        NetSailConfiguration sc = sails[i] ?? new NetSailConfiguration();
+                        bw.Write(sc.Prefab); bw.Write(sc.Mast); bw.Write(sc.Color);
+                        bw.Write(sc.Height); bw.Write(sc.MinAngle); bw.Write(sc.MaxAngle);
+                        bw.Write(sc.Health); bw.Write(sc.ScaleY); bw.Write(sc.ScaleZ);
+                    }
+                    bw.Write(modRig);
+                }, () => ApplyVesselRefitInternal(refit.BoatIndex, repair, hullDmg, waterLvl, parts, colors, sails, modRig));
+                return true;
+            }
+        }
+
+        private void ApplyPurchaseHouse(Guid playerId, Guid crewId, ushort houseIdx, int goldPrice)
+        {
+            if (_db.Players.TryGetValue(playerId, out PlayerRecord buyer) && buyer != null)
+            {
+                int[] wallet = ResolveActiveWallet(buyer, out _);
+                if (wallet != null && wallet[3] >= goldPrice)
+                    wallet[3] -= goldPrice;
+            }
+            _db.OwnedHouses[houseIdx] = crewId;
+            _db.PersistHousesSidecar();
+        }
+
+        private void ApplyPurchaseCloneVessel(
+            Guid playerId,
+            Guid crewId,
+            Guid vesselId,
+            ushort boatIdx,
+            int prefabIdx,
+            int goldPrice,
+            Vector3 berthPos,
+            Quaternion spawnRot)
+        {
+            if (_db.Players.TryGetValue(playerId, out PlayerRecord buyer) && buyer != null)
+            {
+                int[] wallet = ResolveActiveWallet(buyer, out _);
+                if (wallet != null && wallet[3] >= goldPrice)
+                    wallet[3] -= goldPrice;
+            }
+
+            var vessel = new VesselRecord
+            {
+                VesselId = vesselId,
+                BoatIndex = boatIdx,
+                Generation = 1,
+                PrefabIndex = prefabIdx,
+                OwnerCrewId = crewId,
+                OriginalOwnerPlayerId = IsSingleCrewMode ? Guid.Empty : playerId,
+                PurchasePriceGold = goldPrice,
+                RealPos = berthPos,
+                Rot = spawnRot,
+                AnchorSet = true,
+                AnchorLength = 0.35f,
+                NeedsInitialDockMooring = false,
+                SimState = VesselSimState.Parked,
+            };
+            _db.Vessels[vesselId] = vessel;
+            _db.VesselByBoatIndex[boatIdx] = vesselId;
+            if (_db.Crews.TryGetValue(crewId, out CrewRecord crew) && crew != null && !crew.OwnedVesselIds.Contains(vesselId))
+                crew.OwnedVesselIds.Add(vesselId);
+        }
+
+        private void ApplySellVessel(Guid actorPlayerId, Guid crewId, Guid vesselId, int refundGold, Guid fallbackVesselId)
+        {
+            if (_db.Players.TryGetValue(actorPlayerId, out PlayerRecord actor) && actor != null)
+            {
+                int[] wallet = ResolveActiveWallet(actor, out _);
+                if (wallet != null && refundGold > 0)
+                    wallet[3] = SaturatingAdd(wallet[3], refundGold);
+            }
+
+            ushort soldBoatIdx = 0;
+            if (_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) && vr != null)
+            {
+                soldBoatIdx = vr.BoatIndex;
+                if (_db.VesselByBoatIndex.TryGetValue(vr.BoatIndex, out Guid mapped) && mapped == vesselId)
+                    _db.VesselByBoatIndex.Remove(vr.BoatIndex);
+                _db.Vessels.Remove(vesselId);
+            }
+
+            foreach (var c in _db.Crews.Values)
+                c?.OwnedVesselIds.Remove(vesselId);
+
+            if (soldBoatIdx > 0)
+            {
+                foreach (VesselRecord surviving in _db.Vessels.Values)
+                {
+                    if (surviving?.Moorings == null || surviving.Moorings.Count == 0) continue;
+                    for (int m = surviving.Moorings.Count - 1; m >= 0; m--)
+                    {
+                        MooringLinkDto link = surviving.Moorings[m];
+                        if (link != null && link.IsVesselTarget && link.TargetBoatIndex == soldBoatIdx)
+                            surviving.Moorings.RemoveAt(m);
+                    }
+                }
+            }
+
+            ushort fallbackIdx = 0;
+            if (fallbackVesselId != Guid.Empty && _db.Vessels.TryGetValue(fallbackVesselId, out VesselRecord fb) && fb != null)
+                fallbackIdx = fb.BoatIndex;
+
+            foreach (var p in _db.Players.Values)
+            {
+                if (p == null || p.SupportKind != SupportAnchorKind.Vessel || p.SupportVesselId != vesselId)
+                    continue;
+                if (fallbackIdx != 0)
+                {
+                    p.SupportVesselId = fallbackVesselId;
+                    p.SupportBoatIndex = fallbackIdx;
+                    p.SupportPos = new Vector3(0f, 1.8f, 0f);
+                    p.SupportRot = Quaternion.identity;
+                }
+                else
+                {
+                    p.SupportKind = SupportAnchorKind.Shore;
+                    p.SupportVesselId = Guid.Empty;
+                    p.SupportBoatIndex = 0;
+                }
+            }
+
+            foreach (var item in _db.Items.Values)
+            {
+                if (item == null || item.Placement == ItemPlacementKind.Tombstone) continue;
+                if (item.VesselId == vesselId &&
+                    (item.Placement == ItemPlacementKind.VesselDeck ||
+                     item.Placement == ItemPlacementKind.Container ||
+                     item.Placement == ItemPlacementKind.Fixture))
+                {
+                    item.Placement = ItemPlacementKind.Tombstone;
+                    item.TombstoneReason = "VesselSold";
+                }
+            }
+        }
+
+        private void ApplyVesselRefitInternal(
+            ushort boatIndex,
+            bool repair,
+            float hullDamage,
+            float waterLevel,
+            int[] parts,
+            int[] colors,
+            NetSailConfiguration[] sails,
+            string modRig)
+        {
+            if (!_db.TryGetVesselByBoatIndex(boatIndex, out VesselRecord vr) || vr == null)
+                return;
+            vr.HasCustomRig = true;
+            vr.PartLayout = (int[])(parts ?? Array.Empty<int>()).Clone();
+            vr.HullColors = (int[])(colors ?? Array.Empty<int>()).Clone();
+            vr.Sails = VesselRecord.CloneSails(sails);
+            vr.ModRig = modRig ?? "";
+            if (repair)
+            {
+                vr.HullDamage = hullDamage;
+                vr.WaterLevel = waterLevel;
+            }
+        }
+
+        private void ReleaseOwnedHousesForCrew(Guid crewId)
+        {
+            if (crewId == Guid.Empty || _db.OwnedHouses.Count == 0)
+                return;
+            List<ushort> toRemove = null;
+            foreach (var kv in _db.OwnedHouses)
+            {
+                if (kv.Value == crewId)
+                    (toRemove ?? (toRemove = new List<ushort>())).Add(kv.Key);
+            }
+            if (toRemove != null)
+            {
+                for (int i = 0; i < toRemove.Count; i++)
+                    _db.OwnedHouses.Remove(toRemove[i]);
+                _db.PersistHousesSidecar();
             }
         }
 
@@ -2720,6 +3216,7 @@ namespace SailwindCoop.WorldServer
                         _db.Contracts.Remove(remContracts[i]);
                 }
                 _db.Crews.Remove(globalCrewId);
+                ReleaseOwnedHousesForCrew(globalCrewId);
                 return;
             }
             if (crew.MemberPlayerIds.Count == 1)
@@ -3426,6 +3923,7 @@ namespace SailwindCoop.WorldServer
                         if (!oldCrew.IsGlobalSingleCrew)
                         {
                             _db.Crews.Remove(oldCrew.CrewId);
+                            ReleaseOwnedHousesForCrew(oldCrew.CrewId);
                             oldCrewRemoved = true;
                         }
                         else

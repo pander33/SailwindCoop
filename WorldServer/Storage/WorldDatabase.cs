@@ -384,6 +384,38 @@ namespace SailwindCoop.WorldServer
             return boatPos + waterward * 36f;
         }
 
+        public Vector3 FindClearBerthNear(Vector3 anchorPos)
+        {
+            float[] radii = { 22f, 34f, 48f, 64f, 84f };
+            for (int r = 0; r < radii.Length; r++)
+            {
+                float radius = radii[r];
+                for (int a = 0; a < 12; a++)
+                {
+                    double rad = a * (Math.PI / 6.0);
+                    Vector3 candidate = new Vector3(
+                        anchorPos.x + (float)(Math.Cos(rad) * radius),
+                        anchorPos.y,
+                        anchorPos.z + (float)(Math.Sin(rad) * radius));
+                    bool clear = true;
+                    foreach (var v in Vessels.Values)
+                    {
+                        if (v == null) continue;
+                        float vx = v.RealPos.x - candidate.x;
+                        float vz = v.RealPos.z - candidate.z;
+                        if (vx * vx + vz * vz < 18f * 18f)
+                        {
+                            clear = false;
+                            break;
+                        }
+                    }
+                    if (clear)
+                        return candidate;
+                }
+            }
+            return new Vector3(anchorPos.x + 26f, anchorPos.y, anchorPos.z + 26f);
+        }
+
         public CrewRecord GetOrCreateGlobalSingleCrew(string defaultName = "Server Crew")
             => GetOrCreateGlobalSingleCrewWithId(defaultName, Guid.Empty);
 

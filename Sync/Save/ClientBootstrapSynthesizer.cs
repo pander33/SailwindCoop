@@ -761,12 +761,15 @@ namespace SailwindCoop.Sync
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void TryEnsureDynamicBoatCloneRuntime(ushort boatIndex, int prefabIndex)
+        private static void TryEnsureDynamicBoatCloneRuntime(ushort boatIndex, int prefabIndex, uint generation, bool suppressDefaultSails)
         {
             try
             {
                 if (SaveLoadManager.instance != null)
-                    DynamicBoatCloneManager.EnsureClone(boatIndex, prefabIndex, suppressDefaultSails: false);
+                {
+                    if (DynamicBoatCloneManager.EnsureClone(boatIndex, prefabIndex, suppressDefaultSails: suppressDefaultSails))
+                        DynamicBoatCloneManager.MarkBootstrapApplied(boatIndex, generation);
+                }
             }
             catch
             {
@@ -824,20 +827,23 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void ApplyVesselCustomizationToSaveObject(SaveObjectData obj, VesselRecord vr, int sceneIdx)
+        private static void ApplyVesselCustomizationToSaveObject(SaveObjectData obj, VesselRecord vr, int sceneIdx, Dictionary<string, string> modData)
         {
             if (obj == null || vr == null) return;
-            if ((vr.PartLayout == null || vr.PartLayout.Length == 0) &&
-                (vr.HullColors == null || vr.HullColors.Length == 0))
+            bool hasParts = vr.PartLayout != null && vr.PartLayout.Length > 0;
+            bool hasColors = vr.HullColors != null && vr.HullColors.Length > 0;
+            if (!hasParts && !hasColors && !vr.HasCustomRig)
                 return;
 
             if (obj.customization == null)
             {
                 int templateSceneIdx = vr.PrefabIndex > 0 ? vr.PrefabIndex : sceneIdx;
                 obj.customization = TryCloneLiveSceneBoatCustomization(templateSceneIdx) ??
-                    new SaveBoatCustomizationData { masts = Array.Empty<bool>() };
+                    new SaveBoatCustomizationData();
             }
-            if (vr.PartLayout != null && vr.PartLayout.Length > 0)
+            if (obj.customization.masts == null || obj.customization.masts.Length < 48)
+                obj.customization.masts = new bool[48];
+            if (hasParts)
             {
                 if (obj.customization.partActiveOptions == null)
                     obj.customization.partActiveOptions = new List<int>();
@@ -845,8 +851,37 @@ namespace SailwindCoop.Sync
                     obj.customization.partActiveOptions.Clear();
                 obj.customization.partActiveOptions.AddRange(vr.PartLayout);
             }
-            if (vr.HullColors != null && vr.HullColors.Length > 0)
+            if (hasColors)
                 obj.customization.customColors = (int[])vr.HullColors.Clone();
+            if (vr.HasCustomRig)
+            {
+                if (obj.customization.sails == null)
+                    obj.customization.sails = new List<SaveSailData>();
+                else
+                    obj.customization.sails.Clear();
+                if (vr.Sails != null)
+                {
+                    for (int i = 0; i < vr.Sails.Length; i++)
+                    {
+                        NetSailConfiguration sc = vr.Sails[i];
+                        if (sc == null) continue;
+                        obj.customization.sails.Add(new SaveSailData
+                        {
+                            prefabIndex = sc.Prefab,
+                            mastIndex = sc.Mast,
+                            installHeight = sc.Height,
+                            minAngle = sc.MinAngle,
+                            maxAngle = sc.MaxAngle,
+                            health = sc.Health,
+                            sailColor = sc.Color,
+                            scaleY = sc.ScaleY,
+                            scaleZ = sc.ScaleZ,
+                        });
+                    }
+                }
+                if (modData != null && !string.IsNullOrEmpty(vr.ModRig))
+                    modData["SEboatSails." + sceneIdx] = vr.ModRig;
+            }
         }
 
         private static void ApplyBootstrapObjectsAndPlayer(
@@ -892,7 +927,7 @@ namespace SailwindCoop.Sync
                 if (isDynamicClone)
                 {
                     if (vr.PrefabIndex > 0)
-                        TryEnsureDynamicBoatCloneRuntime(vr.BoatIndex, vr.PrefabIndex);
+                        TryEnsureDynamicBoatCloneRuntime(vr.BoatIndex, vr.PrefabIndex, vr.Generation, vr.HasCustomRig);
                     obj = TakeUnusedObject(objsBySceneIndex, vr.BoatIndex, usedObjs);
                 }
                 else
@@ -912,7 +947,7 @@ namespace SailwindCoop.Sync
                     obj.extraValue = vr.WaterLevel;
                     obj.extraValue1 = vr.HullDamage;
                     obj.extraValue2 = vr.Oakum;
-                    ApplyVesselCustomizationToSaveObject(obj, vr, obj.sceneIndex);
+                    ApplyVesselCustomizationToSaveObject(obj, vr, obj.sceneIndex, container.modData);
                     vesselSceneMap[vr.VesselId] = obj.sceneIndex;
                 }
                 else
@@ -934,7 +969,7 @@ namespace SailwindCoop.Sync
                             null,
                             null,
                             null);
-                        ApplyVesselCustomizationToSaveObject(created, vr, sceneIdx);
+                        ApplyVesselCustomizationToSaveObject(created, vr, sceneIdx, container.modData);
                         container.savedObjects.Add(created);
                         usedObjs.Add(created);
                         vesselSceneMap[vr.VesselId] = sceneIdx;
@@ -946,11 +981,21 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            // Clear ownership on any unowned boats and strip stale anchors/mooring ropes from template.save.
+            // Apply crew-exclusive house ownership (201..206) and clear ownership on unowned boats/houses.
+            var crewHouseSet = bootstrap.PlayerCrewHouses != null && bootstrap.PlayerCrewHouses.Length > 0
+                ? new HashSet<ushort>(bootstrap.PlayerCrewHouses)
+                : null;
             for (int i = container.savedObjects.Count - 1; i >= 0; i--)
             {
                 SaveObjectData existingObj = container.savedObjects[i];
                 if (existingObj == null) continue;
+                if (existingObj.sceneIndex > 0 && WorldPortCatalog.IsHouseSceneIndex((ushort)existingObj.sceneIndex))
+                {
+                    bool ownedHouse = crewHouseSet != null && crewHouseSet.Contains((ushort)existingObj.sceneIndex);
+                    existingObj.extraSetting = ownedHouse;
+                    usedObjs.Add(existingObj);
+                    continue;
+                }
                 if (existingObj.sceneIndex > 0 && !usedObjs.Contains(existingObj))
                 {
                     if (existingObj.customization == null &&
@@ -962,6 +1007,27 @@ namespace SailwindCoop.Sync
                     }
                     existingObj.extraSetting = false;
                     existingObj.extraValue = 0f;
+                }
+            }
+            if (crewHouseSet != null)
+            {
+                foreach (ushort houseIdx in crewHouseSet)
+                {
+                    if (!objsBySceneIndex.ContainsKey(houseIdx) && IsValidSceneIndexInRuntimeRegistry(houseIdx))
+                    {
+                        container.savedObjects.Add(new SaveObjectData(
+                            Vector3.zero,
+                            Quaternion.identity,
+                            Quaternion.identity,
+                            houseIdx,
+                            true,
+                            0f,
+                            0f,
+                            0f,
+                            null,
+                            null,
+                            null));
+                    }
                 }
             }
 

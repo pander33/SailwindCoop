@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using HarmonyLib;
 using SailwindCoop.Net;
 
@@ -28,6 +29,33 @@ namespace SailwindCoop.Sync
             _guestWorldLoaded = guestWorldLoaded;
             Instance = this;
         }
+
+        private uint _nextPurchaseRequestId = 1u;
+        private readonly HashSet<uint> _pendingDedicatedPurchaseRequests = new HashSet<uint>();
+
+        public void RequestDedicatedPurchase(ushort sceneIndex, byte region, int expectedPrice, UnityEngine.Vector3 spawnPos, UnityEngine.Quaternion spawnRot)
+        {
+            if (sceneIndex == 0 || !SessionGateway.IsDedicatedPlaying) return;
+            var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
+            if (ded == null || !ded.IsConnected) return;
+
+            uint reqId = _nextPurchaseRequestId++;
+            if (reqId == 0u) reqId = _nextPurchaseRequestId++;
+            _pendingDedicatedPurchaseRequests.Add(reqId);
+            ded.Send(new VesselPurchaseOrHouseRequestMsg
+            {
+                SceneIndex = sceneIndex,
+                Region = region,
+                ExpectedPrice = Math.Max(0, expectedPrice),
+                SpawnPos = spawnPos,
+                SpawnRot = spawnRot,
+                ClientRequestId = reqId,
+            }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            Plugin.Logger.LogInfo("[ShipyardSync] out dedicated purchase sceneIndex=" + sceneIndex + " price=" + expectedPrice + " req=" + reqId);
+        }
+
+        internal bool ConsumePendingDedicatedPurchaseRequest(uint requestId)
+            => requestId != 0u && _pendingDedicatedPurchaseRequests.Remove(requestId);
 
         /// <summary>Local player just bought a boat (vanilla already paid + flipped extraSetting). Tell the peer.</summary>
         public void NotifyPurchase(int sceneIndex)
@@ -129,7 +157,9 @@ namespace SailwindCoop.Sync
             if (changed) Runtime.CoopBehaviour.Instance?.Boats?.RefreshOwnedBoats();
         }
 
-        private void ClearOwnership() { _ownership.Clear(); _ownershipPrimed = false; _ownershipTimer = 0f; }
+        private void ClearOwnership() { _ownership.Clear(); _ownershipPrimed = false; _ownershipTimer = 0f; _pendingDedicatedPurchaseRequests.Clear(); }
+
+        internal void UnownSceneVessel(SaveableObject so, PurchasableBoat boat) => Unown(so, boat);
 
         /// <summary>The boat back to the shipyard: not owned, its for-sale sign out again.</summary>
         private static void Unown(SaveableObject so, PurchasableBoat boat)
@@ -156,8 +186,9 @@ namespace SailwindCoop.Sync
         public static void Apply(Harmony harmony)
         {
             bool buy = TryPatch(harmony);
-            Plugin.Logger.LogInfo("[ShipyardPatches] Boat purchase patch: PurchaseBoat=" + buy);
-            SailwindCoop.Runtime.PatchHealth.Report("Shipyard", buy ? 1 : 0, 1);
+            bool reg = TryPatchRegisterUI(harmony);
+            Plugin.Logger.LogInfo("[ShipyardPatches] Boat purchase patch: PurchaseBoat=" + buy + ", RegisterUI=" + reg);
+            SailwindCoop.Runtime.PatchHealth.Report("Shipyard", (buy ? 1 : 0) + (reg ? 1 : 0), 2);
         }
 
         private static bool TryPatch(Harmony harmony)
@@ -168,15 +199,74 @@ namespace SailwindCoop.Sync
                 if (t == null) return false;
                 var mi = AccessTools.Method(t, "PurchaseBoat");
                 if (mi == null) return false;
-                // A finalizer, not a postfix: since game 0.39 PurchaseBoat ends with a loop over
-                // BoatRefs.masts, which has empty slots, and throws on the first one after the boat is
-                // already paid and marked bought. A throw skips postfixes, so the purchase never went out.
+                var prefix = new HarmonyMethod(typeof(ShipyardPatches).GetMethod(nameof(PrePurchase),
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic));
                 var finalizer = new HarmonyMethod(typeof(ShipyardPatches).GetMethod(nameof(FinishPurchase),
                     System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic));
-                harmony.Patch(mi, finalizer: finalizer);
+                harmony.Patch(mi, prefix: prefix, finalizer: finalizer);
                 return true;
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[ShipyardPatches] PurchaseBoat: " + e.Message); return false; }
+        }
+
+        private static bool TryPatchRegisterUI(Harmony harmony)
+        {
+            try
+            {
+                var mi = AccessTools.Method(typeof(PurchasableBoat), "RegisterUI", new[] { typeof(UnityEngine.GameObject) });
+                if (mi == null) return false;
+                harmony.Patch(mi, postfix: new HarmonyMethod(typeof(ShipyardPatches).GetMethod(nameof(PostRegisterUI),
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)));
+                return true;
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ShipyardPatches] RegisterUI: " + e.Message); return false; }
+        }
+
+        private static bool PrePurchase(PurchasableBoat __instance)
+        {
+            try
+            {
+                if (!SessionGateway.IsDedicatedActive || __instance == null)
+                    return true;
+                var so = __instance.GetComponent<SaveableObject>();
+                if (so == null || so.sceneIndex <= 0)
+                    return false;
+                if (so.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
+                    return false;
+
+                UnityEngine.Vector3 realPos = CoordSpace.Ready
+                    ? CoordSpace.LocalToReal(__instance.transform.position)
+                    : __instance.transform.position;
+                ShipyardSync.Instance?.RequestDedicatedPurchase(
+                    (ushort)so.sceneIndex,
+                    __instance.region != null ? (byte)__instance.region.portRegion : (byte)0,
+                    __instance.price,
+                    realPos,
+                    __instance.transform.rotation);
+                return false;
+            }
+            catch (Exception e)
+            {
+                ShipyardSync.Report("PrePurchase", e);
+                return false;
+            }
+        }
+
+        private static void PostRegisterUI(PurchasableBoat __instance, UnityEngine.GameObject ui)
+        {
+            try
+            {
+                if (!SessionGateway.IsDedicatedActive || __instance == null || ui == null)
+                    return;
+                var so = __instance.GetComponent<SaveableObject>();
+                if (so == null) return;
+                if (so.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex ||
+                    (__instance.isHouse && HouseOwnershipSync.IsAnyCrewOwned(so.sceneIndex)))
+                {
+                    ui.SetActive(false);
+                }
+            }
+            catch (Exception e) { ShipyardSync.Report("PostRegisterUI", e); }
         }
 
         /// <summary>Runs whether or not the game's method threw; the game's own exception is left as

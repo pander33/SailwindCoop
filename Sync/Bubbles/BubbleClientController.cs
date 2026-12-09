@@ -135,6 +135,33 @@ namespace SailwindCoop.Sync
             }
         }
 
+        public void RegisterPurchasedVessel(VesselManifestDto manifest, bool instantiateNow)
+        {
+            if (manifest == null || manifest.VesselId == Guid.Empty) return;
+            _vesselIdsByBoat[manifest.BoatIndex] = manifest.VesselId;
+            _knownVesselStates[manifest.BoatIndex] = manifest;
+            if (instantiateNow &&
+                manifest.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex &&
+                manifest.PrefabIndex > 0 &&
+                GameState.playing &&
+                !GameState.currentlyLoading)
+            {
+                DynamicBoatCloneManager.EnsureVesselFromManifest(manifest);
+            }
+        }
+
+        public void RemoveVessel(ushort boatIndex)
+        {
+            _vesselIdsByBoat.Remove(boatIndex);
+            _knownVesselStates.Remove(boatIndex);
+            _simulatedBoats.Remove(boatIndex);
+            _slavedBoats.Remove(boatIndex);
+            _pendingHandoverReleaseAt.Remove(boatIndex);
+            _pendingColdWakeupDeadlines.Remove(boatIndex);
+            _freshColdWakeupBoats.Remove(boatIndex);
+            _starterClaimRequested.Remove(boatIndex);
+        }
+
         internal bool TryGetKnownVesselState(ushort boatIndex, out VesselManifestDto state)
             => _knownVesselStates.TryGetValue(boatIndex, out state);
 

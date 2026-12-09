@@ -785,15 +785,78 @@ namespace SailwindCoop.Runtime
         private void HandleVesselLifecycleState(VesselLifecycleStateMsg msg)
         {
             if (msg == null) return;
+            if (!msg.Succeeded)
+            {
+                if (msg.RequestId != 0u)
+                    Shipyard?.ConsumePendingDedicatedPurchaseRequest(msg.RequestId);
+                if (!string.IsNullOrEmpty(msg.ErrorReason))
+                    ShowToast(msg.ErrorReason, 5f);
+                return;
+            }
+
             switch (msg.Kind)
             {
                 case VesselLifecycleStateMsg.KindStarterSetGranted:
-                    if (msg.Succeeded)
+                    Dedicated?.Bubbles?.MarkStarterSetGranted(msg.BoatIndex);
+                    StarterSetCatalog.SpawnStarterSetOnVessel(msg.BoatIndex, msg.StarterRegion);
+                    break;
+
+                case VesselLifecycleStateMsg.KindSpawnedPurchasedClone:
+                {
+                    bool requestedByUs = msg.RequestId != 0u && Shipyard != null && Shipyard.ConsumePendingDedicatedPurchaseRequest(msg.RequestId);
+                    if (msg.Manifest != null)
                     {
-                        Dedicated?.Bubbles?.MarkStarterSetGranted(msg.BoatIndex);
-                        StarterSetCatalog.SpawnStarterSetOnVessel(msg.BoatIndex, msg.StarterRegion);
+                        bool nearPlayer = requestedByUs;
+                        if (!nearPlayer && CoordSpace.Ready && Refs.ovrController != null)
+                        {
+                            Vector3 playerReal = CoordSpace.LocalToReal(Refs.ovrController.transform.position);
+                            nearPlayer = (msg.Manifest.RealPos - playerReal).sqrMagnitude <= 2500f * 2500f;
+                        }
+                        Dedicated?.Bubbles?.RegisterPurchasedVessel(msg.Manifest, nearPlayer);
+                        BoatLocator.ForceRescan();
+                        if (requestedByUs)
+                        {
+                            ShowToast("Purchased " + SailwindCoop.WorldServer.WorldPortCatalog.DescribeHull(msg.Manifest.PrefabIndex), 5f);
+                            try { UISoundPlayer.instance?.PlayGoldSound(); } catch { }
+                        }
                     }
                     break;
+                }
+
+                case VesselLifecycleStateMsg.KindRemovedSoldVessel:
+                {
+                    Dedicated?.Bubbles?.RemoveVessel(msg.BoatIndex);
+                    Boats?.DisengageSlave(msg.BoatIndex);
+                    Transform soldHull = BoatLocator.FindByIndex(msg.BoatIndex);
+                    if (soldHull != null)
+                        Boats?.ReleaseBoat(BoatSync.ResolveSaveableBody(soldHull) ?? soldHull);
+                    if (msg.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
+                    {
+                        DynamicBoatCloneManager.RemoveClone(msg.BoatIndex);
+                    }
+                    else if (SaveLoadManager.instance != null && msg.BoatIndex > 0)
+                    {
+                        SaveableObject so = SaveLoadManager.instance.GetObject(msg.BoatIndex);
+                        if (so != null)
+                            Shipyard?.UnownSceneVessel(so, so.GetComponent<PurchasableBoat>());
+                    }
+                    BoatLocator.ForceRescan();
+                    ShowToast("Vessel #" + msg.BoatIndex + " sold", 4f);
+                    break;
+                }
+
+                case VesselLifecycleStateMsg.KindHouseOwnershipSync:
+                {
+                    bool requestedByUs = msg.RequestId != 0u && Shipyard != null && Shipyard.ConsumePendingDedicatedPurchaseRequest(msg.RequestId);
+                    System.Guid localCrew = Dedicated?.LatestCrewRoster != null ? Dedicated.LatestCrewRoster.CrewId : System.Guid.Empty;
+                    HouseOwnershipSync.ApplyFromLifecycle(msg, localCrew);
+                    if (requestedByUs)
+                    {
+                        ShowToast("Purchased house", 5f);
+                        try { UISoundPlayer.instance?.PlayGoldSound(); } catch { }
+                    }
+                    break;
+                }
             }
         }
     }

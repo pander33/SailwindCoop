@@ -418,6 +418,10 @@ namespace SailwindCoop.Runtime
             }, DeliveryMethod.ReliableOrdered);
 
             State = DedicatedClientState.Playing;
+            Guid bootstrapCrewId = LatestCrewRoster != null
+                ? LatestCrewRoster.CrewId
+                : (Bootstrap.LastBootstrap != null && Bootstrap.LastBootstrap.Player != null ? Bootstrap.LastBootstrap.Player.CrewId : Guid.Empty);
+            HouseOwnershipSync.ApplyFromBootstrap(Bootstrap.LastBootstrap, bootstrapCrewId);
             Bubbles.ProcessPendingColdWakeups();
             Plugin.Logger?.LogInfo("[Dedicated] Scene ready; CatchUpAck sent (Sub=" + subId + ", NetId=" + AssignedNetId + ")");
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, Bootstrap.LastBootstrap);
@@ -529,6 +533,7 @@ namespace SailwindCoop.Runtime
                 }
 
                 Bootstrap.Reset();
+                HouseOwnershipSync.Clear();
                 Bubbles.Clear();
                 Handovers.Clear();
                 FarBoats.Clear();
@@ -808,6 +813,7 @@ namespace SailwindCoop.Runtime
                 {
                     CrewRosterStateMsg prevRoster = LatestCrewRoster;
                     LatestCrewRoster = crewRoster;
+                    HouseOwnershipSync.ApplyFromCrewRoster(crewRoster.CrewId);
                     NotifyCrewRosterTransitions(prevRoster, crewRoster);
                     OnCrewRosterUpdated?.Invoke(crewRoster);
                     break;
