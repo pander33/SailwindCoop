@@ -11,8 +11,11 @@ namespace SailwindCoop.Runtime
             if (!Plugin.Cfg.TransportChosen.Value)
             {
                 _steamModeWanted = SteamLink.EnsureReady();
-                Plugin.Cfg.UseSteam.Value = _steamModeWanted;
-                Plugin.Cfg.TransportChosen.Value = true;
+                if (LocalInstanceSlot.CurrentSlot <= 0)
+                {
+                    Plugin.Cfg.UseSteam.Value = _steamModeWanted;
+                    Plugin.Cfg.TransportChosen.Value = true;
+                }
             }
             _steamMode = _steamModeWanted;
             // Snapshotted for the layout: the admission row adds controls to the hosting screen.
@@ -64,6 +67,8 @@ namespace SailwindCoop.Runtime
         internal bool ViewPasscodeWrong => _viewPasscodeWrong;
         internal string ViewConnectingText => _viewConnectingText;
         internal bool ViewIsBubbleHosting => _viewIsBubbleHosting;
+        internal bool ViewBubbleHasSourceSave => _viewBubbleHasSourceSave;
+        internal int ViewClientSlot => _viewClientSlot;
         internal int ViewBubbleHostPort => _viewBubbleHostPort;
         internal string ViewBubbleHostSummary => _viewBubbleHostSummary;
         internal bool ViewIsDedicated => _viewIsDedicated;
@@ -133,8 +138,11 @@ namespace SailwindCoop.Runtime
                 _steamJoinId = target.Address;
                 _universalJoinInput = target.Address;
                 _steamModeWanted = true;
-                Plugin.Cfg.UseSteam.Value = true;
-                Plugin.Cfg.SteamJoinId.Value = target.Address;
+                if (LocalInstanceSlot.CurrentSlot <= 0)
+                {
+                    Plugin.Cfg.UseSteam.Value = true;
+                    Plugin.Cfg.SteamJoinId.Value = target.Address;
+                }
             }
             else
             {
@@ -142,8 +150,11 @@ namespace SailwindCoop.Runtime
                 _joinIp = ownPort ? target.Address : JoinPreferences.FormatEndpoint(target.Address, target.Port);
                 _universalJoinInput = _joinIp;
                 _steamModeWanted = false;
-                Plugin.Cfg.UseSteam.Value = false;
-                Plugin.Cfg.JoinIp.Value = _joinIp;
+                if (LocalInstanceSlot.CurrentSlot <= 0)
+                {
+                    Plugin.Cfg.UseSteam.Value = false;
+                    Plugin.Cfg.JoinIp.Value = _joinIp;
+                }
             }
             _coop.JoinTargetDirect(target);
             _status = "Joining " + target.Label;
@@ -195,15 +206,18 @@ namespace SailwindCoop.Runtime
         internal void SetPlayerName(string name)
         {
             if (_net.Role != Role.None || _coop.IsDedicatedActive || _coop.IsBubbleHosting) return;
-            ApplyPlayerName(name);
+            ApplyPlayerName(name, forcePersist: true);
         }
         internal void ClearStatus() => _status = "";
 
         private void SetSteamMode(bool steam)
         {
             _steamModeWanted = steam;
-            Plugin.Cfg.UseSteam.Value = steam;
-            Plugin.Cfg.TransportChosen.Value = true;
+            if (LocalInstanceSlot.CurrentSlot <= 0)
+            {
+                Plugin.Cfg.UseSteam.Value = steam;
+                Plugin.Cfg.TransportChosen.Value = true;
+            }
             if (steam) _steamInitTried = false;
         }
 
@@ -322,7 +336,8 @@ namespace SailwindCoop.Runtime
             {
                 _steamJoinId = target.Address;
                 _universalJoinInput = cleanRaw.Length > 0 ? cleanRaw : target.Address;
-                Plugin.Cfg.SteamJoinId.Value = target.Address;
+                if (LocalInstanceSlot.CurrentSlot <= 0)
+                    Plugin.Cfg.SteamJoinId.Value = target.Address;
                 if (target.IsDedicated)
                 {
                     int dedPort = target.Port > 0 ? target.Port : (int.TryParse(_port, out int fp) && fp > 0 ? fp : Plugin.Cfg.Port.Value);
@@ -342,8 +357,11 @@ namespace SailwindCoop.Runtime
             bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
             _joinIp = ownPort ? target.Address : JoinPreferences.FormatEndpoint(target.Address, target.Port);
             _universalJoinInput = _joinIp;
-            Plugin.Cfg.JoinIp.Value = _joinIp;
-            if (ownPort) Plugin.Cfg.Port.Value = target.Port;
+            if (LocalInstanceSlot.CurrentSlot <= 0)
+            {
+                Plugin.Cfg.JoinIp.Value = _joinIp;
+                if (ownPort) Plugin.Cfg.Port.Value = target.Port;
+            }
 
             if (target.IsDedicated || IsDiscoveredDedicated(target.Address, target.Port))
             {
@@ -370,8 +388,11 @@ namespace SailwindCoop.Runtime
             bool ownPort = int.TryParse(_port, out int fieldPort) && fieldPort == target.Port;
             _joinIp = ownPort ? target.Address : JoinPreferences.FormatEndpoint(target.Address, target.Port);
             _universalJoinInput = _joinIp;
-            Plugin.Cfg.JoinIp.Value = _joinIp;
-            if (ownPort) Plugin.Cfg.Port.Value = target.Port;
+            if (LocalInstanceSlot.CurrentSlot <= 0)
+            {
+                Plugin.Cfg.JoinIp.Value = _joinIp;
+                if (ownPort) Plugin.Cfg.Port.Value = target.Port;
+            }
             _coop.StartDedicatedClientSession(target.Address, target.Port);
             _status = "Joining dedicated server " + JoinPreferences.FormatEndpoint(target.Address, target.Port);
         }
@@ -428,18 +449,85 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        private void ApplyPlayerName(string name)
+        internal void SyncPlayerName(string name)
         {
-            name = CoopSettingsLogic.SanitizePlayerName(name);
-            // An untouched default name is replaced by the Steam persona name when Steam is in use.
-            if (_steamMode && _steamReady && name == "Player" && !string.IsNullOrWhiteSpace(_steamSelf))
-                name = CoopSettingsLogic.SanitizePlayerName(_steamSelf);
+            string clean = CoopSettingsLogic.SanitizePlayerName(name);
+            _playerName = clean;
+            _lastSyncedPlayerName = clean;
+        }
+
+        internal void CommitEditedPlayerNameIfDirty()
+        {
+            string clean = CoopSettingsLogic.SanitizePlayerName(_playerName);
+            if (string.Equals(clean, _lastSyncedPlayerName, System.StringComparison.Ordinal))
+                return;
+
             string prev = _net.PlayerName;
-            Plugin.Cfg.PlayerName.Value = name;
-            _net.PlayerName = name;
-            _playerName = name;
-            if (!string.Equals(prev, name, System.StringComparison.Ordinal))
+            _coop.PersistCurrentSlotPlayerName(clean);
+            _lastSyncedPlayerName = clean;
+            _net.PlayerName = clean;
+            _playerName = clean;
+            if (!string.Equals(prev, clean, System.StringComparison.Ordinal))
                 _coop.Players?.OnLocalSelectionChanged();
+        }
+
+        private void ApplyPlayerName(string name, bool forcePersist = false)
+        {
+            string cleanInput = CoopSettingsLogic.SanitizePlayerName(name);
+            bool dirty = forcePersist || !string.Equals(cleanInput, _lastSyncedPlayerName, System.StringComparison.Ordinal);
+            if (dirty)
+            {
+                _coop.PersistCurrentSlotPlayerName(cleanInput);
+                _lastSyncedPlayerName = cleanInput;
+            }
+
+            string effective = cleanInput;
+            // An untouched default name is replaced by the Steam persona name in memory when Steam is in use on primary slot.
+            if (LocalInstanceSlot.CurrentSlot <= 0 &&
+                string.IsNullOrWhiteSpace(LocalInstanceSlot.StartupNameOverride) &&
+                _steamMode && _steamReady && effective == "Player" && !string.IsNullOrWhiteSpace(_steamSelf))
+            {
+                effective = CoopSettingsLogic.SanitizePlayerName(_steamSelf);
+            }
+
+            if (!dirty)
+                _lastSyncedPlayerName = effective;
+
+            string prev = _net.PlayerName;
+            _net.PlayerName = effective;
+            _playerName = effective;
+            if (!string.Equals(prev, effective, System.StringComparison.Ordinal))
+                _coop.Players?.OnLocalSelectionChanged();
+        }
+
+        private bool IsEmbeddedHostSelfResetTarget(string rawTarget)
+        {
+            if (!_viewIsBubbleHosting || _coop.Dedicated == null || string.IsNullOrWhiteSpace(rawTarget))
+                return false;
+            string clean = rawTarget.Trim();
+            if (clean.Length >= 2 && clean[0] == '"' && clean[clean.Length - 1] == '"')
+                clean = clean.Substring(1, clean.Length - 2).Trim();
+            if (clean.Length == 0)
+                return false;
+            if (_coop.Dedicated.AssignedNetId != 0u &&
+                uint.TryParse(clean, out uint netId) &&
+                netId == _coop.Dedicated.AssignedNetId)
+                return true;
+            System.Guid selfPid = _coop.Dedicated.PlayerId;
+            if (selfPid != System.Guid.Empty)
+            {
+                if (System.Guid.TryParse(clean, out System.Guid pid) && pid == selfPid)
+                    return true;
+                if (WorldServer.IdentityStore.TryDerivePlayerIdFromHexKey(clean, out System.Guid keyPid) && keyPid == selfPid)
+                    return true;
+            }
+            if (!string.IsNullOrEmpty(_coop.Dedicated.LocalPlayerName) &&
+                string.Equals(clean, _coop.Dedicated.LocalPlayerName, System.StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (!string.IsNullOrEmpty(_net.PlayerName) &&
+                string.Equals(clean, _net.PlayerName, System.StringComparison.OrdinalIgnoreCase))
+                return true;
+            return false;
         }
 
         private bool TryApplyConnectionFields(out int port)
@@ -452,20 +540,14 @@ namespace SailwindCoop.Runtime
                 return false;
             }
 
-            string name = string.IsNullOrWhiteSpace(_playerName) ? "Player" : _playerName.Trim();
-            // An untouched default name is replaced by the Steam persona name when Steam is in use.
-            if (_steamMode && _steamReady && name == "Player" && !string.IsNullOrWhiteSpace(_steamSelf))
-                name = _steamSelf.Trim();
-            string prev = _net.PlayerName;
-            Plugin.Cfg.JoinIp.Value = ip;
-            Plugin.Cfg.Port.Value = port;
-            Plugin.Cfg.PlayerName.Value = name;
-            _net.PlayerName = name;
+            ApplyPlayerName(_playerName);
+            if (LocalInstanceSlot.CurrentSlot <= 0)
+            {
+                Plugin.Cfg.JoinIp.Value = ip;
+                Plugin.Cfg.Port.Value = port;
+            }
             _joinIp = ip;
             _port = port.ToString();
-            _playerName = name;
-            if (!string.Equals(prev, name, System.StringComparison.Ordinal))
-                _coop.Players?.OnLocalSelectionChanged();
             return true;
         }
     }

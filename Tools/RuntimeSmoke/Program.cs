@@ -41,13 +41,23 @@ internal static partial class Program
     }
     private static int Main(string[] args)
     {
-        if (args.Length == 2)
+        if (args.Length >= 2)
         {
-            if (args[0] == "before") AtomicSaveFile.Write(args[1], s => {
-                s.WriteByte(99); s.Flush(); Environment.Exit(23);
-            });
-            else { Write(args[1], "after"); Environment.Exit(23); }
-            return 23;
+            if (args[0] == "before")
+            {
+                AtomicSaveFile.Write(args[1], s => { s.WriteByte(99); s.Flush(); Environment.Exit(23); });
+                return 23;
+            }
+            if (args[0] == "after")
+            {
+                Write(args[1], "after");
+                return 23;
+            }
+            if (args[0].StartsWith("coop-init-", StringComparison.Ordinal))
+            {
+                RunLocalInstanceInitChildStage(args[0], args[1]);
+                return 23;
+            }
         }
         string dir = Path.Combine(Path.GetTempPath(), "sailwind-runtime-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -2227,6 +2237,193 @@ internal static partial class Program
                 Assert(LocalInstanceSlot.FormatSlotFileName(rooted, 0) == rooted, "slot 0 rooted path changed");
                 Assert(LocalInstanceSlot.FormatSlotFileName(rooted, 1) == Path.Combine(dir, "saves", "slot6.1.save"), "slot 1 rooted path lost directory prefix");
             });
+            Test("LocalInstanceSlot parses CLI args, switches/cycles slots atomically, and resets isolated slot files", () => {
+                var parsed = LocalInstanceSlot.ParseCommandLineArgs(new[] { "Sailwind.exe", "-coop-slot", "2", "-coop-name", "Skipper Bob", "-coop-fresh" });
+                Assert(parsed.RequestedSlot == 2 && parsed.PlayerNameOverride == "Skipper Bob" && parsed.FreshReset,
+                    "Expected slot=2, name=Skipper Bob, fresh=true");
+
+                var byClient = LocalInstanceSlot.ParseCommandLineArgs(new[] { "-coop-client", "3" });
+                Assert(byClient.RequestedSlot == 2, "Expected -coop-client 3 to map to slot 2");
+
+                var byProfile = LocalInstanceSlot.ParseCommandLineArgs(new[] { "-coop-profile", "1" });
+                Assert(byProfile.RequestedSlot == 0, "Expected -coop-profile 1 to map to slot 0");
+
+                var badArgs = LocalInstanceSlot.ParseCommandLineArgs(new[] { "-coop-slot", "-coop-fresh", "-coop-client", "99", "-coop-name" });
+                Assert(badArgs.RequestedSlot == null && badArgs.PlayerNameOverride == null && badArgs.FreshReset,
+                    "Expected invalid/missing values not to throw or eat -coop-fresh");
+
+                string switchLockDir = Path.Combine(dir, "slot-switch-locks");
+                string switchCfgDir = Path.Combine(dir, "slot-switch-cfg");
+                string switchSaveDir = Path.Combine(dir, "slot-switch-saves");
+                Directory.CreateDirectory(switchCfgDir);
+                Directory.CreateDirectory(switchSaveDir);
+
+                using (var leaseOther = LocalInstanceSlot.AcquireInDirectory(switchLockDir))
+                {
+                    Assert(leaseOther.Slot == 0, "expected first lease slot 0");
+                    LocalInstanceSlot.Lease activeLease = null;
+                    Assert(LocalInstanceSlot.TryAcquireSpecificInDirectory(switchLockDir, 1, out activeLease, out _), "expected slot 1 free");
+                    try
+                    {
+                        // Busy slot 0 must fail cleanly without dropping slot 1.
+                        Assert(!LocalInstanceSlot.TrySwitchSlotInDirectory(switchLockDir, 0, ref activeLease, out string busyErr) &&
+                               activeLease != null && activeLease.Slot == 1 && !string.IsNullOrEmpty(busyErr),
+                            "Switching to busy slot 0 must fail while keeping slot 1 lease");
+
+                        // Hold slot 2 as well so cycling from 1 skips busy 2 and lands on 3.
+                        Assert(LocalInstanceSlot.TryAcquireSpecificInDirectory(switchLockDir, 2, out var lease2, out _), "expected slot 2 free");
+                        using (lease2)
+                        {
+                            Assert(LocalInstanceSlot.TryCycleSlotInDirectory(switchLockDir, +1, 4, ref activeLease, out int nextSlot, out _) &&
+                                   nextSlot == 3 && activeLease.Slot == 3,
+                                "Cycle +1 should skip locked slot 2 and acquire slot 3");
+
+                            // Slot 1 should now be free again for another window, while cycling -1 returns to 3 -> skip 2 -> 1.
+                            Assert(LocalInstanceSlot.TryCycleSlotInDirectory(switchLockDir, -1, 4, ref activeLease, out int prevSlot, out _) &&
+                                   prevSlot == 1 && activeLease.Slot == 1,
+                                "Cycle -1 should skip locked slot 2 and return to slot 1");
+                        }
+
+                        // When all slots < maxSlots are held, cycling fails while keeping activeLease.
+                        Assert(LocalInstanceSlot.TryAcquireSpecificInDirectory(switchLockDir, 2, out var lock2, out _), "lock slot 2");
+                        using (lock2)
+                        {
+                            Assert(!LocalInstanceSlot.TryCycleSlotInDirectory(switchLockDir, +1, 3, ref activeLease, out int keptSlot, out _) &&
+                                   keptSlot == 1 && activeLease.Slot == 1,
+                                "Cycle should fail cleanly and preserve slot 1 when all 3 slots are busy");
+                        }
+                    }
+                    finally
+                    {
+                        activeLease?.Dispose();
+                    }
+                }
+
+                // Fresh slot selection: skips slot 0, skips slots with saved chars, and skips locked slots.
+                File.WriteAllText(Path.Combine(switchCfgDir, "coop_identity.key"), "s0");
+                File.WriteAllText(Path.Combine(switchCfgDir, "coop_identity.1.key"), "s1");
+                using (var lock0 = LocalInstanceSlot.AcquireInDirectory(switchLockDir))
+                {
+                    LocalInstanceSlot.Lease cur = null;
+                    Assert(LocalInstanceSlot.TryAcquireSpecificInDirectory(switchLockDir, 1, out cur, out _), "acquire slot 1");
+                    try
+                    {
+                        Assert(LocalInstanceSlot.TryAcquireSpecificInDirectory(switchLockDir, 2, out var lock2, out _), "lock slot 2");
+                        using (lock2)
+                        {
+                            Assert(LocalInstanceSlot.TrySwitchToFreshSlotInDirectory(
+                                switchLockDir, switchCfgDir, switchSaveDir, 5, ref cur,
+                                out int freshSlot, out bool resetReused, out _) &&
+                                freshSlot == 3 && !resetReused,
+                                "Expected fresh slot 3 (skipping saved slot 1 and busy slot 2)");
+
+                            // Populate slots 3 and 4 too -> must reuse and reset an unlocked non-zero slot (never slot 0).
+                            File.WriteAllText(Path.Combine(switchCfgDir, "coop_identity.3.key"), "s3");
+                            File.WriteAllText(Path.Combine(switchSaveDir, "coop_profile.4.dat"), "s4");
+                            Assert(LocalInstanceSlot.TrySwitchToFreshSlotInDirectory(
+                                switchLockDir, switchCfgDir, switchSaveDir, 5, ref cur,
+                                out int reusedSlot, out bool wasReset, out _) &&
+                                reusedSlot >= 1 && reusedSlot != 2 && wasReset && File.Exists(Path.Combine(switchCfgDir, "coop_identity.key")),
+                                "Expected reuse+reset of unlocked non-zero slot while leaving slot 0 intact");
+                        }
+                    }
+                    finally
+                    {
+                        cur?.Dispose();
+                    }
+                }
+
+                // Per-slot names and isolated character file reset.
+                LocalInstanceSlot.WriteSlotPlayerName(switchCfgDir, 0, "IgnoredSlot0");
+                Assert(!File.Exists(Path.Combine(switchCfgDir, "player-name.txt")), "Slot 0 must not write player-name.txt");
+                LocalInstanceSlot.WriteSlotPlayerName(switchCfgDir, 1, "  Cap\nTwo  ");
+                Assert(LocalInstanceSlot.ReadSlotPlayerName(switchCfgDir, 1) == "CapTwo", "Expected sanitized per-slot player name");
+                Assert(LocalInstanceSlot.ReadSlotPlayerName(switchCfgDir, 5) == "Sailor 6", "Expected default Sailor N name for empty slot");
+
+                File.WriteAllText(Path.Combine(switchCfgDir, "coop_identity.key"), "keep0");
+                File.WriteAllText(Path.Combine(switchCfgDir, "coop_identity.1.key"), "del");
+                File.WriteAllText(Path.Combine(switchCfgDir, "coop_identity.1.key.bak"), "del");
+                File.WriteAllText(Path.Combine(switchCfgDir, "coop_identity.1.key.deadbeef01.tmp"), "del");
+                File.WriteAllText(Path.Combine(switchCfgDir, "player-identity.1.txt"), "del");
+                File.WriteAllText(Path.Combine(switchCfgDir, "selected_avatar.1.txt"), "keep-avatar");
+                File.WriteAllText(Path.Combine(switchSaveDir, "slot0.save"), "keep-sp");
+                File.WriteAllText(Path.Combine(switchSaveDir, "coop_profile.1.dat"), "del");
+                File.WriteAllText(Path.Combine(switchSaveDir, "coop_profile.1.dat.bak"), "del");
+                File.WriteAllText(Path.Combine(switchSaveDir, "coop_profile.1.dat.deadbeef02.tmp"), "del");
+                File.WriteAllText(Path.Combine(switchSaveDir, "slot6.1.save"), "del");
+                File.WriteAllText(Path.Combine(switchSaveDir, "slot6_backup1.1.save"), "del");
+                File.WriteAllText(Path.Combine(switchSaveDir, "slot6_backup1.1.save.bak"), "del");
+                File.WriteAllText(Path.Combine(switchSaveDir, "slot6.1.save.coopsave-ABC"), "del");
+                File.WriteAllText(Path.Combine(switchSaveDir, "slot6.1.save.ded-xyz.join"), "del");
+                File.WriteAllText(Path.Combine(switchSaveDir, "slot6.10.save"), "keep10");
+                File.WriteAllText(Path.Combine(switchSaveDir, "slot6_backup1.save"), "keep-b0");
+
+                int cleared = LocalInstanceSlot.ResetSlotCharacterFiles(switchCfgDir, switchSaveDir, 1);
+                Assert(cleared >= 12, "Expected at least 12 slot-1 character files deleted, got " + cleared);
+                Assert(!File.Exists(Path.Combine(switchCfgDir, "coop_identity.1.key")) &&
+                       !File.Exists(Path.Combine(switchCfgDir, "coop_identity.1.key.bak")) &&
+                       !File.Exists(Path.Combine(switchCfgDir, "coop_identity.1.key.deadbeef01.tmp")) &&
+                       !File.Exists(Path.Combine(switchCfgDir, "player-identity.1.txt")) &&
+                       !File.Exists(Path.Combine(switchSaveDir, "coop_profile.1.dat")) &&
+                       !File.Exists(Path.Combine(switchSaveDir, "coop_profile.1.dat.bak")) &&
+                       !File.Exists(Path.Combine(switchSaveDir, "coop_profile.1.dat.deadbeef02.tmp")) &&
+                       !File.Exists(Path.Combine(switchSaveDir, "slot6.1.save")) &&
+                       !File.Exists(Path.Combine(switchSaveDir, "slot6_backup1.1.save")) &&
+                       !File.Exists(Path.Combine(switchSaveDir, "slot6_backup1.1.save.bak")) &&
+                       !File.Exists(Path.Combine(switchSaveDir, "slot6.1.save.coopsave-ABC")) &&
+                       !File.Exists(Path.Combine(switchSaveDir, "slot6.1.save.ded-xyz.join")),
+                    "Slot 1 character/staging/backup/tmp files were not all removed");
+                Assert(File.Exists(Path.Combine(switchCfgDir, "coop_identity.key")) &&
+                       File.Exists(Path.Combine(switchCfgDir, "player-name.1.txt")) &&
+                       File.Exists(Path.Combine(switchCfgDir, "selected_avatar.1.txt")) &&
+                       File.Exists(Path.Combine(switchSaveDir, "slot0.save")) &&
+                       File.Exists(Path.Combine(switchSaveDir, "slot6_backup1.save")) &&
+                       File.Exists(Path.Combine(switchSaveDir, "slot6.10.save")),
+                    "ResetSlotCharacterFiles deleted unrelated slot/name/avatar/backup/vanilla files");
+            });
+            Test("LocalInstanceSlot.InitializeFromCommandLine protects fallback slots and unbacked locks on -coop-fresh", () => {
+                string cliRoot = Path.Combine(dir, "cli-init");
+                string lck = Path.Combine(cliRoot, "locks");
+                string cfgd = Path.Combine(cliRoot, "cfg");
+                string savd = Path.Combine(cliRoot, "sav");
+                Directory.CreateDirectory(lck);
+                Directory.CreateDirectory(cfgd);
+                Directory.CreateDirectory(savd);
+
+                // Case 1: slot 1 busy -> requesting -coop-slot 1 -coop-fresh -coop-name Override falls back to slot 0 WITHOUT wiping slot 0/1 or overwriting names.
+                File.WriteAllText(Path.Combine(cfgd, "coop_identity.key"), "keep-slot0");
+                File.WriteAllText(Path.Combine(cfgd, "coop_identity.1.key"), "keep-slot1");
+                LocalInstanceSlot.WriteSlotPlayerName(cfgd, 1, "OriginalOne");
+                Assert(LocalInstanceSlot.TryAcquireSpecificInDirectory(lck, 1, out var hold1, out _), "hold slot 1");
+                using (hold1)
+                {
+                    Child("coop-init-fallback-busy", cliRoot);
+                }
+                Assert(File.Exists(Path.Combine(cfgd, "coop_identity.key")) &&
+                       File.Exists(Path.Combine(cfgd, "coop_identity.1.key")) &&
+                       LocalInstanceSlot.ReadSlotPlayerName(cfgd, 1) == "OriginalOne",
+                    "Fallback after locked -coop-slot 1 must NOT wipe slot 0 or slot 1 or change names");
+
+                // Case 2: slot 0 explicitly matched and free -> -coop-slot 0 -coop-fresh resets slot 0 while preserving slot 1.
+                Child("coop-init-slot0-fresh", cliRoot);
+                Assert(!File.Exists(Path.Combine(cfgd, "coop_identity.key")) &&
+                       File.Exists(Path.Combine(cfgd, "coop_identity.1.key")),
+                    "Matched -coop-slot 0 -coop-fresh must reset slot 0 while preserving slot 1");
+
+                // Case 3: slot 0 busy -> -coop-slot 0 -coop-fresh falls back to slot 1 WITHOUT wiping slot 1 or slot 0.
+                File.WriteAllText(Path.Combine(cfgd, "coop_identity.key"), "keep-slot0-again");
+                Assert(LocalInstanceSlot.TryAcquireSpecificInDirectory(lck, 0, out var hold0, out _), "hold slot 0");
+                using (hold0)
+                {
+                    Child("coop-init-slot0-busy", cliRoot);
+                }
+                Assert(File.Exists(Path.Combine(cfgd, "coop_identity.key")) &&
+                       File.Exists(Path.Combine(cfgd, "coop_identity.1.key")) &&
+                       LocalInstanceSlot.ReadSlotPlayerName(cfgd, 1) == "OriginalOne",
+                    "Busy -coop-slot 0 fallback to slot 1 must NOT wipe slot 1 or overwrite slot 1 name");
+            });
+            Test("ClientBootstrapSynthesizer.CleanupOrphanStagedJoinFiles isolates per-slot .join staging",
+                VerifyMultiSlotBootstrapJoinIsolation);
             Test("Compiled SailwindCoop.dll wires cursor, body pose, 5-slot mission journal, and LocalInstanceSlot fixes",
                 VerifyDedicatedBugfixWiring);
             Test("WinchCrank.JumpLengthForGear scales safely with gearRatio without blocking quick release", () => {
@@ -3874,6 +4071,32 @@ internal static partial class Program
             var worldReadPath = savePatches.Methods.Single(m => m.Name == "WorldReadPath");
             Assert(worldReadPath.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "GetDedicatedStagedLoadPath"),
                 "SavePatches.WorldReadPath must check GetDedicatedStagedLoadPath for per-instance dedicated staging");
+            var preSaveGame = savePatches.Methods.Single(m => m.Name == "PreSaveGame");
+            Assert(preSaveGame.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_CanSaveActiveClientProfile"),
+                "SavePatches.PreSaveGame must check CoopBehaviour.CanSaveActiveClientProfile before writing CoopProfile");
+            var currentWorldPath = savePatches.Methods.Single(m => m.Name == "CurrentWorldPath");
+            Assert(currentWorldPath.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ResolveSlotSavePath"),
+                "SavePatches.CurrentWorldPath must isolate slot6 via ResolveSlotSavePath");
+            var writeWorld = savePatches.Methods.Single(m => m.Name == "WriteWorld");
+            Assert(writeWorld.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ResolveSlotSavePath") &&
+                   AllMethods(savePatches).Any(m => m.HasBody &&
+                       m.Name.IndexOf("WriteWorld", StringComparison.Ordinal) >= 0 &&
+                       m.Body.Instructions.Any(i => i.Operand is MethodReference mr2 && mr2.Name == "ResolveSlotBackupPath")),
+                "SavePatches.WriteWorld must isolate slot6 primary and backups via ResolveSlotSavePath/ResolveSlotBackupPath");
+
+            var bootstrapSynth = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ClientBootstrapSynthesizer");
+            var clearStaged = bootstrapSynth.Methods.Single(m => m.Name == "ClearStagedLoadFile");
+            Assert(clearStaged.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "CleanupOrphanStagedJoinFiles"),
+                "ClientBootstrapSynthesizer.ClearStagedLoadFile must scope cleanup via CleanupOrphanStagedJoinFiles");
+
+            var gameMenuHosting = gameMenuUi.Methods.Single(m => m.Name == "Hosting");
+            Assert(AllMethods(gameMenuUi).Any(m => m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SaveEmbeddedBubbleWorldCheckpoint")) ||
+                   gameMenuHosting.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SaveEmbeddedBubbleWorldCheckpoint"),
+                "GameMenuUI must route standalone bubble hosts to SaveEmbeddedBubbleWorldCheckpoint");
+
+            var coopProfile = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.CoopProfile");
+            Assert(coopProfile.Methods.Any(m => m.Name == "ResetInMemoryState"),
+                "CoopProfile must expose ResetInMemoryState");
 
             var embCtrl = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.EmbeddedHostController");
             var ownerId = embCtrl.Methods.Single(m => m.Name == "LoadOrCreateOwnerIdentity");
@@ -4080,6 +4303,90 @@ internal static partial class Program
                  randAuth.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ApplyClientStorm"));
             Assert(restoresWeather,
                 "RandomEncountersCompat.OnAuthorityChanged must restore active client fog, bonanza, and storm overrides");
+        }
+    }
+
+    private static void VerifyMultiSlotBootstrapJoinIsolation()
+    {
+        string pluginPath = ItemReliabilityTests.PluginPath();
+        string pluginDir = Path.GetDirectoryName(pluginPath);
+        string repoDir = FindRepoRoot();
+        string isoRoot = ResolveGameRootDir(repoDir);
+        string managedDir = Path.Combine(isoRoot, "Sailwind_Data", "Managed");
+        string bepDir = Path.Combine(isoRoot, "BepInEx", "core");
+        ResolveEventHandler resolver = (sender, args) =>
+        {
+            string name = new AssemblyName(args.Name).Name + ".dll";
+            foreach (string candDir in new[] { pluginDir, managedDir, bepDir, Path.Combine(repoDir, "libs") })
+            {
+                string cand = Path.Combine(candDir, name);
+                if (File.Exists(cand)) return Assembly.LoadFrom(cand);
+            }
+            return null;
+        };
+        AppDomain.CurrentDomain.AssemblyResolve += resolver;
+        try
+        {
+            Assembly asm = Assembly.Load(File.ReadAllBytes(pluginPath));
+            Type t = asm.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer", throwOnError: true);
+            MethodInfo clean = t.GetMethod("CleanupOrphanStagedJoinFiles", BindingFlags.NonPublic | BindingFlags.Static);
+            Assert(clean != null, "CleanupOrphanStagedJoinFiles method missing");
+
+            string stageDir = Path.Combine(Path.GetTempPath(), "sailwind-join-iso-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stageDir);
+            try
+            {
+                string old0 = Path.Combine(stageDir, "slot6.save.ded-old.join");
+                string keep0 = Path.Combine(stageDir, "slot6.save.ded-keep.join");
+                string slot1 = Path.Combine(stageDir, "slot6.1.save.ded-active1.join");
+                string slot2 = Path.Combine(stageDir, "slot6.2.save.ded-active2.join");
+                File.WriteAllText(old0, "old0");
+                File.WriteAllText(keep0, "keep0");
+                File.WriteAllText(slot1, "slot1");
+                File.WriteAllText(slot2, "slot2");
+
+                clean.Invoke(null, new object[] { stageDir, "slot6.save", keep0 });
+                Assert(!File.Exists(old0), "Expected slot 0 orphan .join file to be cleaned up");
+                Assert(File.Exists(keep0), "Expected active staged .join file to be kept");
+                Assert(File.Exists(slot1) && File.Exists(slot2),
+                    "Cleaning slot 0 orphans must NOT delete other clients' slot6.<slot>.save.ded-*.join files");
+            }
+            finally
+            {
+                try { Directory.Delete(stageDir, true); } catch { }
+            }
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.AssemblyResolve -= resolver;
+        }
+    }
+
+    private static void RunLocalInstanceInitChildStage(string stage, string cliRoot)
+    {
+        string lck = Path.Combine(cliRoot, "locks");
+        string cfgd = Path.Combine(cliRoot, "cfg");
+        string savd = Path.Combine(cliRoot, "sav");
+        if (stage == "coop-init-fallback-busy")
+        {
+            int assigned = LocalInstanceSlot.InitializeFromCommandLine(
+                new[] { "Sailwind.exe", "-coop-slot", "1", "-coop-fresh", "-coop-name", "Override" },
+                lck, cfgd, savd);
+            Assert(assigned == 0, "Expected fallback to free slot 0 when slot 1 is locked, got " + assigned);
+        }
+        else if (stage == "coop-init-slot0-fresh")
+        {
+            int assigned = LocalInstanceSlot.InitializeFromCommandLine(
+                new[] { "Sailwind.exe", "-coop-slot", "0", "-coop-fresh" },
+                lck, cfgd, savd);
+            Assert(assigned == 0, "Expected requested slot 0, got " + assigned);
+        }
+        else if (stage == "coop-init-slot0-busy")
+        {
+            int assigned = LocalInstanceSlot.InitializeFromCommandLine(
+                new[] { "Sailwind.exe", "-coop-slot", "0", "-coop-fresh", "-coop-name", "Override0" },
+                lck, cfgd, savd);
+            Assert(assigned == 1, "Expected fallback to slot 1 when slot 0 is locked, got " + assigned);
         }
     }
 

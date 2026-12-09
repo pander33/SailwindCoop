@@ -187,6 +187,7 @@ When running interactively in a terminal (`!Console.IsInputRedirected`), type an
 - `save` — immediately writes a checkpoint generation.
 - `pause [on|off]` — toggles or sets global world pause and broadcasts `PauseState` to connected players.
 - `kick <netId|playerName>` — disconnects the matching online player.
+- `reset-player <netId|playerName|playerId|pubKeyHex>` (alias `resetplayer`) — evicts any matching online session, deletes the player's server profile, personal belt/child items, solo crew/contracts, and parked solo cloned vessels (`>= 1000`), unclaims active/starter boats, prunes orphaned `ModApi` player/vessel/item state, and allows the same keypair to respawn with a fresh region/starter choice.
 - `ban <netId|playerId|pubKeyHex>` — adds an online player's `PlayerId` (when given a `NetId`) or explicit identifier to `BlacklistIds`, saves `server.config.json`, and disconnects matching online sessions.
 - `unban <playerId|pubKeyHex>` (alias `pardon`) — removes an identifier from `BlacklistIds` and saves `server.config.json`.
 - `bans` (alias `banlist`) — prints banned identifiers.
@@ -197,7 +198,7 @@ When running interactively in a terminal (`!Console.IsInputRedirected`), type an
 - `drain [on|off]` — blocks new client connections (`on`, default) or cancels drain (`off`); while draining, standalone `SailwindCoop.Server` automatically writes a final checkpoint and exits cleanly once 0 peers remain connected.
 - `stop` / `quit` / `exit` — drains connections, writes a final checkpoint, and exits cleanly (`Ctrl+C` / `SIGINT`, `SIGTERM`, and `SIGHUP` trigger the same graceful shutdown).
 
-Authorized operators can invoke `status`, `players`/`list`, `save`, `pause`, `kick`, `ban`, `unban`, `whitelist`, `modapi`, `plugins`, `drain`, and `stop` (which enables drain mode remotely) via `WorldAdminEnvelope` (`MsgType 255`) — including through the in-game **F8 -> SERVER ADMIN** card — using either an operator keypair in `AdminIds` or `AdminToken`; privilege-escalating `op`, `deop`, and owner promotion (`ImportOwner`) require an operator identity in `AdminIds` (or the local server console), never `AdminToken` alone.
+Authorized operators can invoke `status`, `players`/`list`, `save`, `pause`, `kick`, `reset-player`, `ban`, `unban`, `whitelist`, `modapi`, `plugins`, `drain`, and `stop` (which enables drain mode remotely) via `WorldAdminEnvelope` (`MsgType 255`) — including through the in-game **F8 -> SERVER ADMIN** card — using either an operator keypair in `AdminIds` or `AdminToken`; privilege-escalating `op`, `deop`, and owner promotion (`ImportOwner`) require an operator identity in `AdminIds` (or the local server console), never `AdminToken` alone.
 
 ## Server Plugins (.NET 10)
 

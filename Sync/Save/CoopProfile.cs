@@ -44,6 +44,18 @@ namespace SailwindCoop.Sync
             catch { return false; }
         }
 
+        public static void ResetInMemoryState()
+        {
+            lock (SaveGate)
+            {
+                _preserveBackup = false;
+                DogPurchases.LoadProfile(null);
+                TradeSales.LoadProfile(null);
+                CargoTrades.LoadProfile(null);
+                VirtualCrewCompat.LoadProfile(null);
+            }
+        }
+
         // Save (guest -> disk): gather character fields from the live game.
 
         /// <summary>Reads the local player's character state into a profile <see cref="SaveContainer"/>

@@ -25,6 +25,8 @@ namespace SailwindCoop.Runtime
         private int _lastModeKey = -1;
         private string _viewMode = "Offline";
         private string _viewState = "idle";
+        private bool _viewShowClientSlot;
+        private string _viewClientSlot = "";
         private bool _viewShowLatency;
         private string _viewRtt = "—";
         private string _viewClockOffset = "—";
@@ -65,6 +67,8 @@ namespace SailwindCoop.Runtime
 
             Line("Mode:", _viewMode);
             Line("State:", _viewState);
+            if (_viewShowClientSlot)
+                Line("Client:", _viewClientSlot);
 
             if (_viewShowBubble)
             {
@@ -114,6 +118,7 @@ namespace SailwindCoop.Runtime
             bool isDed = coop != null && coop.IsDedicatedActive;
             bool connected = SessionGateway.IsConnected(_net);
             bool hasBubble = auth != null && auth.HasBubbleAssignment;
+            int clientSlot = LocalInstanceSlot.CurrentSlot;
 
             int modeKey = (isBubbleHost ? 1 : 0)
                         | (isDed ? 2 : 0)
@@ -121,13 +126,18 @@ namespace SailwindCoop.Runtime
                         | ((int)_net.State << 5)
                         | (ded != null ? ((int)ded.State << 8) : 0)
                         | (hasBubble ? (1 << 12) : 0)
-                        | (connected ? (1 << 13) : 0);
+                        | (connected ? (1 << 13) : 0)
+                        | ((clientSlot & 0x3F) << 14);
 
             float now = Time.unscaledTime;
             if (modeKey == _lastModeKey && now < _nextSampleAt)
                 return;
             _lastModeKey = modeKey;
             _nextSampleAt = now + SampleIntervalSec;
+
+            _viewShowClientSlot = clientSlot > 0;
+            if (_viewShowClientSlot)
+                _viewClientSlot = "#" + (clientSlot + 1) + " (slot " + clientSlot + ")";
 
             if (isBubbleHost)
                 _viewMode = "Embedded Bubble Host";

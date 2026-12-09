@@ -109,6 +109,13 @@ namespace SailwindCoop.Runtime
         // The loaded world is the copy of a host's world, connected or not. A guest who lost the session
         // goes on playing in it, and its character still belongs to the profile.
         private bool _inHostWorldCopy;
+        private int _loadedHostWorldProfileSlot = -1;
+        private int _clientProfileRevision;
+        private int _cachedProfileRev = -1;
+        private int _cachedProfileSlot = -1;
+        private bool _cachedProfileHasStart;
+        private string _cachedProfileShortId = "";
+        private bool _slot0NameEdited;
         private System.Action _pendingWorldJoin;
         private JoinTarget _pendingJoinTarget;
         private bool _waitingForOwnSave;
@@ -139,6 +146,19 @@ namespace SailwindCoop.Runtime
         public string JoinFailure { get; private set; } = "";
         /// <summary>The world a pending join leaves is a host's copy: nothing of it is saved.</summary>
         public bool PendingJoinLeavesHostCopy => _inHostWorldCopy;
+        /// <summary>True while saving the currently active local client character profile belongs to the loaded world.</summary>
+        internal bool CanSaveActiveClientProfile
+        {
+            get
+            {
+                if (IsDedicatedActive && !IsInOwnHostedBubbleWorld)
+                    return true;
+                if (Net != null && Net.Role == Role.Client && Net.State != LinkState.Idle)
+                    return true;
+                return _inHostWorldCopy && _loadedHostWorldProfileSlot == LocalInstanceSlot.CurrentSlot;
+            }
+        }
+
         /// <summary>The world a pending join leaves is the player's own and sits in the slot the join
         /// writes the host's world into.</summary>
         public bool PendingJoinReplacesOwnSave =>
@@ -269,7 +289,7 @@ namespace SailwindCoop.Runtime
             {
                 ModVersion = Plugin.Version,
                 GameBuild = Application.version,
-                PlayerName = Plugin.Cfg.PlayerName.Value,
+                PlayerName = ResolveCurrentSlotPlayerName(),
                 // Host always exposes an empty world id in ValidateHello; the guest uses Hello.WorldId
                 // exclusively when requesting a fast in-place reconnect against the live world token.
                 WorldIdProvider = () => _fastReconnectInFlight && Net != null && Net.Role == Role.Client
@@ -381,6 +401,7 @@ namespace SailwindCoop.Runtime
                 _loadedHostWorldToken = SaveTransfer.LastLoadedWorldToken ?? "";
                 _loadedHostTarget = _activeJoinTarget ?? _sessionJoinTarget ?? _loadedHostTarget;
                 _inHostWorldCopy = true;
+                _loadedHostWorldProfileSlot = LocalInstanceSlot.CurrentSlot;
                 _clientCoopWorldLoaded = current;
                 if (current)
                 {
@@ -1204,6 +1225,7 @@ namespace SailwindCoop.Runtime
             try
             {
                 if (!_inHostWorldCopy || _clientCoopWorldLoaded || Net.Role == Role.Host) return;
+                if (_loadedHostWorldProfileSlot != LocalInstanceSlot.CurrentSlot) return;
                 if (!GameState.playing || GameState.currentlyLoading) return;
                 if (CoopProfile.SaveFromGame())
                     Plugin.Logger.LogInfo("[Coop] Client profile saved after the session: " + reason);
@@ -1214,6 +1236,7 @@ namespace SailwindCoop.Runtime
         private void SaveClientProfileBeforeStop(string reason)
         {
             if (_clientProfileSavedOnShutdown) return;
+            if (_loadedHostWorldProfileSlot != -1 && _loadedHostWorldProfileSlot != LocalInstanceSlot.CurrentSlot) return;
             try
             {
                 if (!_clientCoopWorldLoaded) return;

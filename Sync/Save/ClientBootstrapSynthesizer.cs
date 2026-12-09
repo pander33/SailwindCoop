@@ -56,22 +56,59 @@ namespace SailwindCoop.Sync
                 try { if (File.Exists(staged)) File.Delete(staged); } catch { }
             }
 
-            string dir = !string.IsNullOrEmpty(staged) ? Path.GetDirectoryName(staged)
-                : (!string.IsNullOrEmpty(target) ? Path.GetDirectoryName(target) : null);
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            string baseTarget = target;
+            if (string.IsNullOrEmpty(baseTarget))
             {
                 try
                 {
-                    foreach (string orphan in Directory.GetFiles(dir, "*.ded-*.join"))
+                    if (!string.IsNullOrEmpty(UnityEngine.Application.persistentDataPath))
+                        baseTarget = TryGetDefaultSlotTargetPath();
+                }
+                catch
+                {
+                    baseTarget = null;
+                }
+            }
+
+            string dir = !string.IsNullOrEmpty(staged) ? Path.GetDirectoryName(staged)
+                : (!string.IsNullOrEmpty(baseTarget) ? Path.GetDirectoryName(baseTarget) : null);
+
+            string slotSaveFileName = !string.IsNullOrEmpty(baseTarget) ? Path.GetFileName(baseTarget) : null;
+            if (string.IsNullOrEmpty(slotSaveFileName) && !string.IsNullOrEmpty(staged))
+            {
+                string stagedName = Path.GetFileName(staged);
+                int dedIdx = !string.IsNullOrEmpty(stagedName)
+                    ? stagedName.IndexOf(".ded-", StringComparison.OrdinalIgnoreCase)
+                    : -1;
+                if (dedIdx > 0)
+                    slotSaveFileName = stagedName.Substring(0, dedIdx);
+            }
+
+            CleanupOrphanStagedJoinFiles(dir, slotSaveFileName, staged);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static string TryGetDefaultSlotTargetPath()
+            => LocalInstanceSlot.FormatSlotFileName(
+                SaveSlots.GetSlotSavePath(CoopSettingsLogic.DedicatedCoopSaveSlot),
+                LocalInstanceSlot.CurrentSlot);
+
+        internal static void CleanupOrphanStagedJoinFiles(string directory, string slotSaveFileName, string keepStagedPath = null)
+        {
+            if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(slotSaveFileName) || !Directory.Exists(directory))
+                return;
+
+            try
+            {
+                foreach (string orphan in Directory.GetFiles(directory, slotSaveFileName + ".ded-*.join"))
+                {
+                    if (!string.Equals(orphan, keepStagedPath, StringComparison.OrdinalIgnoreCase))
                     {
-                        if (!string.Equals(orphan, staged, StringComparison.OrdinalIgnoreCase))
-                        {
-                            try { File.Delete(orphan); } catch { }
-                        }
+                        try { File.Delete(orphan); } catch { }
                     }
                 }
-                catch { }
             }
+            catch { }
         }
 
         internal void CommitStagedLoadFile()

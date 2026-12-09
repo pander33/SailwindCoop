@@ -69,7 +69,7 @@ namespace SailwindCoop.Avatar
                 }
             }
 
-            string temp = path + ".tmp";
+            string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 string dir = Path.GetDirectoryName(path);

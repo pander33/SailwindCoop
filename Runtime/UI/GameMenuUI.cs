@@ -1396,6 +1396,8 @@ namespace SailwindCoop.Runtime
 
             if (!_typing && world)
                 body = "Host this world, or join a server. " + body;
+            if (!_typing && _window.ViewClientSlot > 0)
+                body = "[Client #" + (_window.ViewClientSlot + 1) + ": " + _coop.Net.PlayerName + "] " + body;
 
             rows.AddRange(fixedRows);
             return body;
@@ -1491,7 +1493,9 @@ namespace SailwindCoop.Runtime
             if (_window.ViewIsBubbleHosting)
             {
                 rows.Add(new Entry("Copy address", _window.CopyHostAddress, _window.ViewHostAddress.Length > 0));
-                rows.Add(new Entry("Sync world to save", () => _coop.SyncEmbeddedBubbleWorldToSave()));
+                rows.Add(_window.ViewBubbleHasSourceSave
+                    ? new Entry("Sync world to save", () => _coop.SyncEmbeddedBubbleWorldToSave())
+                    : new Entry("Save checkpoint", () => _coop.SaveEmbeddedBubbleWorldCheckpoint()));
                 rows.Add(SettingsEntry());
                 primary = new Entry("Stop server", RequestEndSessionConfirm);
                 return "Bubble World Server active on port " + _window.ViewBubbleHostPort + ".\n" +
@@ -1516,8 +1520,11 @@ namespace SailwindCoop.Runtime
         {
             if (_window.ViewDedicatedPlaying)
             {
-                string savedName = Plugin.Cfg.LastJoinPlayerName.Value;
-                if (!string.IsNullOrWhiteSpace(savedName)) return savedName.Trim();
+                if (LocalInstanceSlot.CurrentSlot <= 0)
+                {
+                    string savedName = Plugin.Cfg.LastJoinPlayerName.Value;
+                    if (!string.IsNullOrWhiteSpace(savedName)) return savedName.Trim();
+                }
                 return _coop.JoinDestination;
             }
             foreach (SessionMemberInfo member in net.RosterSnapshot)

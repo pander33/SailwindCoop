@@ -783,7 +783,9 @@ namespace SailwindCoop.WorldServer
             return PackBaselines(reason, Math.Max(0.0, elapsedGameHours), Math.Max(0.0, elapsedRealSeconds), list);
         }
 
-        public int PruneOrphanedState(WorldDatabase db)
+        public int PruneOrphanedState(WorldDatabase db) => PruneOrphanedState(db, null);
+
+        public int PruneOrphanedState(WorldDatabase db, List<ModStateDeltaEntry> deletedDeltasOut)
         {
             if (db == null) return 0;
             int removed = 0;
@@ -805,12 +807,44 @@ namespace SailwindCoop.WorldServer
                             pruneKeys.Add(kv.Key);
                         }
                     }
+                    else if (kv.Value.Key.Scope == ModStateScope.Player)
+                    {
+                        if (!db.Players.ContainsKey(kv.Value.Key.EntityGuid))
+                            pruneKeys.Add(kv.Key);
+                    }
                 }
 
+                var nextHwByMod = new Dictionary<uint, uint>();
                 for (int i = 0; i < pruneKeys.Count; i++)
                 {
-                    if (RemoveEntryCompletelyLocked(pruneKeys[i]))
+                    ModStateKey pk = pruneKeys[i];
+                    if (_entries.TryGetValue(pk, out StoredModEntry entry) && entry != null && !entry.Deleted)
+                    {
+                        uint hw = _highWaterRevisionByMod.TryGetValue(pk.ModId, out uint prevHw) ? prevHw : 0u;
+                        uint delRev = Math.Max(hw, entry.Revision) + 1u;
+                        if (delRev == 0u) delRev = 1u;
+                        if (!nextHwByMod.TryGetValue(pk.ModId, out uint trackedHw) || delRev > trackedHw)
+                            nextHwByMod[pk.ModId] = delRev;
+
+                        if (deletedDeltasOut != null)
+                        {
+                            ushort resolvedBoatIdx = ResolveBoatIndexLocked(pk);
+                            ModStateDeltaEntry del = entry.ToDelta(resolvedBoatIdx);
+                            del.DeltaFlags |= ModStateDeltaFlags.Deleted;
+                            del.Revision = delRev;
+                            del.Value = Array.Empty<byte>();
+                            deletedDeltasOut.Add(del);
+                        }
+                    }
+
+                    if (RemoveEntryCompletelyLocked(pk))
                         removed++;
+                }
+
+                foreach (var hwKv in nextHwByMod)
+                {
+                    if (!_highWaterRevisionByMod.TryGetValue(hwKv.Key, out uint curHw) || hwKv.Value > curHw)
+                        _highWaterRevisionByMod[hwKv.Key] = hwKv.Value;
                 }
 
                 var parkedRemove = new List<Guid>();

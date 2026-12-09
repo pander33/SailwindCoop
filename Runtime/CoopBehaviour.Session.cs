@@ -29,6 +29,7 @@ namespace SailwindCoop.Runtime
             if (waitingSpawn && !_autoOpenedSpawnMenu)
             {
                 _autoOpenedSpawnMenu = true;
+                _clientProfileRevision++;
                 if (_menuUI != null) _menuUI.Visible = true;
             }
             else if (!waitingSpawn)
@@ -45,6 +46,7 @@ namespace SailwindCoop.Runtime
                 _sessionJoinTarget = joinedDed;
                 JoinFailure = "";
                 Reconnect.Cancel();
+                _clientProfileRevision++;
                 if (_menuUI != null) _menuUI.Visible = false;
                 if (!IsBubbleHosting)
                 {
@@ -378,7 +380,184 @@ namespace SailwindCoop.Runtime
             _loadedHostWorldToken = "";
             _loadedHostTarget = null;
             _hasSessionLostRealtime = false;
+            _loadedHostWorldProfileSlot = -1;
             SaveTransfer?.ClearLoadedWorldToken();
+        }
+
+        internal string CoopConfigSubDir => System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop");
+
+        public bool CanManageClientProfile =>
+            Net != null && Net.Role == Role.None &&
+            !IsDedicatedActive && !IsBubbleHosting &&
+            !_leavingWorld && !_waitingForOwnSave &&
+            !GameState.currentlyLoading && !HasPendingWorldJoin &&
+            !_fastReconnectFallbackPending;
+
+        internal string ResolveCurrentSlotPlayerName()
+        {
+            int slot = LocalInstanceSlot.CurrentSlot;
+            string slot0Base = Plugin.Cfg?.PlayerName?.Value ?? "Player";
+            if (slot <= 0)
+            {
+                if (!_slot0NameEdited && !string.IsNullOrWhiteSpace(LocalInstanceSlot.StartupNameOverride))
+                    return CoopSettingsLogic.SanitizePlayerName(LocalInstanceSlot.StartupNameOverride);
+                return CoopSettingsLogic.SanitizePlayerName(slot0Base);
+            }
+            return CoopSettingsLogic.SanitizePlayerName(
+                LocalInstanceSlot.ReadSlotPlayerName(CoopConfigSubDir, slot, slot0Base));
+        }
+
+        internal void PersistCurrentSlotPlayerName(string sanitizedName)
+        {
+            string clean = CoopSettingsLogic.SanitizePlayerName(sanitizedName);
+            int slot = LocalInstanceSlot.CurrentSlot;
+            if (slot <= 0)
+            {
+                _slot0NameEdited = true;
+                if (Plugin.Cfg?.PlayerName != null)
+                    Plugin.Cfg.PlayerName.Value = clean;
+            }
+            else
+            {
+                LocalInstanceSlot.WriteSlotPlayerName(CoopConfigSubDir, slot, clean);
+            }
+        }
+
+        internal void GetClientProfileSnapshot(out int slot, out bool hasSavedStart, out string shortId)
+        {
+            int curSlot = LocalInstanceSlot.CurrentSlot;
+            if (_cachedProfileRev != _clientProfileRevision || _cachedProfileSlot != curSlot)
+            {
+                _cachedProfileRev = _clientProfileRevision;
+                _cachedProfileSlot = curSlot;
+                _cachedProfileHasStart = LocalInstanceSlot.SlotHasSavedCharacter(
+                    CoopConfigSubDir, Application.persistentDataPath, curSlot);
+                _cachedProfileShortId = "";
+                if (Dedicated != null && Dedicated.TryGetCurrentSlotPlayerId(out System.Guid pid) && pid != System.Guid.Empty)
+                {
+                    string hex = pid.ToString("N");
+                    _cachedProfileShortId = hex.Length >= 8 ? hex.Substring(0, 8) : hex;
+                }
+            }
+            slot = _cachedProfileSlot;
+            hasSavedStart = _cachedProfileHasStart;
+            shortId = _cachedProfileShortId;
+        }
+
+        public bool TryCycleClientProfile(int delta, out string message)
+        {
+            if (!CanManageClientProfile)
+            {
+                message = "Disconnect or finish loading before switching client profiles.";
+                Notice(message);
+                return false;
+            }
+
+            AvatarCatalog.FlushPending();
+            if (_inHostWorldCopy && _loadedHostWorldProfileSlot == LocalInstanceSlot.CurrentSlot)
+                SaveProfileAfterSession("switch-client-profile");
+
+            if (!LocalInstanceSlot.TryCycleSlot(delta, out int newSlot, out string err))
+            {
+                message = err;
+                Notice(message);
+                return false;
+            }
+
+            ApplyActiveClientSlotChanged();
+            ClearNotice();
+            message = "Switched to Client #" + (newSlot + 1) + " (" + Net.PlayerName + ")";
+            Plugin.Logger?.LogInfo("[Coop] " + message);
+            return true;
+        }
+
+        public bool TrySwitchToNewClientProfile(out string message)
+        {
+            if (!CanManageClientProfile)
+            {
+                message = "Disconnect or finish loading before switching client profiles.";
+                Notice(message);
+                return false;
+            }
+
+            AvatarCatalog.FlushPending();
+            if (_inHostWorldCopy && _loadedHostWorldProfileSlot == LocalInstanceSlot.CurrentSlot)
+                SaveProfileAfterSession("switch-client-profile");
+
+            if (!LocalInstanceSlot.TrySwitchToFreshSlot(
+                CoopConfigSubDir,
+                Application.persistentDataPath,
+                out int freshSlot,
+                out bool resetReusedSlot,
+                out string err))
+            {
+                message = err;
+                Notice(message);
+                return false;
+            }
+
+            ApplyActiveClientSlotChanged();
+            ClearNotice();
+            message = resetReusedSlot
+                ? ("Reset & switched to Client #" + (freshSlot + 1) + " (" + Net.PlayerName + ") - ready for a new start")
+                : ("Switched to fresh Client #" + (freshSlot + 1) + " (" + Net.PlayerName + ")");
+            Plugin.Logger?.LogInfo("[Coop] " + message);
+            return true;
+        }
+
+        public bool TryResetCurrentClientProfile(out string message)
+        {
+            if (!CanManageClientProfile)
+            {
+                message = "Disconnect or finish loading before resetting client profile.";
+                Notice(message);
+                return false;
+            }
+
+            int slot = LocalInstanceSlot.CurrentSlot;
+            AvatarCatalog.FlushPending();
+            _loadedHostWorldProfileSlot = -1;
+            InvalidateLoadedHostWorld();
+            int removed = LocalInstanceSlot.ResetSlotCharacterFiles(
+                CoopConfigSubDir,
+                Application.persistentDataPath,
+                slot);
+            ApplyActiveClientSlotChanged();
+            ClearNotice();
+            message = "Reset Client #" + (slot + 1) + " start data (" + removed + " file(s) cleared)";
+            Plugin.Logger?.LogInfo("[Coop] " + message);
+            return true;
+        }
+
+        public void ReturnToTitleFromHostCopy()
+        {
+            if (!CanManageClientProfile || !GameState.playing || !_inHostWorldCopy)
+                return;
+            Reconnect.Cancel();
+            _leavingWorld = true;
+            StartCoroutine(LeaveWorld(null));
+        }
+
+        private void ApplyActiveClientSlotChanged()
+        {
+            Reconnect.Cancel();
+            InvalidateLoadedHostWorld();
+            JoinFailure = "";
+            NeedsPasscodePrompt = false;
+            PasscodePromptWrongAttempt = false;
+            _retryJoinTarget = null;
+            _retryJoinIsDedicated = false;
+            _dedicatedPasscode = "";
+            if (_avatarUI != null && _avatarUI.Visible)
+                _avatarUI.Close();
+            Dedicated?.InvalidateIdentity();
+            CoopProfile.ResetInMemoryState();
+            Net.PlayerGuid = CoopIdentity.Load(CoopConfigSubDir).ToString("N");
+            Net.PlayerName = ResolveCurrentSlotPlayerName();
+            AvatarCatalog.ReloadForCurrentSlot();
+            _menuUI?.SyncPlayerName(Net.PlayerName);
+            _clientProfileRevision++;
+            Players?.OnLocalSelectionChanged();
         }
 
         private bool CanFastReconnectTo(JoinTarget target)
@@ -442,6 +621,7 @@ namespace SailwindCoop.Runtime
         private void HandleFastResumeCompleted()
         {
             _inHostWorldCopy = true;
+            _loadedHostWorldProfileSlot = LocalInstanceSlot.CurrentSlot;
             _clientCoopWorldLoaded = true;
             _fastReconnectInFlight = false;
             GameMenuPause.HandOffToSession();
@@ -930,7 +1110,8 @@ namespace SailwindCoop.Runtime
             JoinTarget lostTarget = _sessionJoinTarget;
             if (_clientCoopWorldLoaded)
             {
-                SaveClientProfileBeforeStop("dedicated-disconnected");
+                if (!IsInOwnHostedBubbleWorld)
+                    SaveClientProfileBeforeStop("dedicated-disconnected");
                 _clientCoopWorldLoaded = false;
             }
             bool hadActiveAttempt = _activeJoinTarget != null;
@@ -1157,7 +1338,38 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
-            StartEmbeddedBubbleHostCore(port, enableSteam);
+            StartEmbeddedBubbleHostCore(port, enableSteam, standaloneNewWorld: false, resetExistingWorld: false);
+        }
+
+        public void StartStandaloneBubbleWorldSession(int port, bool enableSteam = false, bool resetExistingWorld = false)
+        {
+            if (port < 1 || port > 65535)
+            {
+                Notice("Enter a valid port (1..65535).");
+                return;
+            }
+            if (SessionBlocked() || RestartPending()) return;
+            if (GameState.currentlyLoading || _leavingWorld || _waitingForOwnSave)
+            {
+                Notice("Wait for the world to finish loading or saving first.");
+                return;
+            }
+
+            Reconnect.Cancel();
+            if (GameState.playing)
+            {
+                var leaveTarget = new JoinTarget(
+                    JoinTransport.Lan,
+                    "127.0.0.1",
+                    port,
+                    Net.PlayerName,
+                    resetExistingWorld ? "New Bubble World (" + port + ")" : "Bubble World (" + port + ")",
+                    isDedicated: true);
+                if (RequestWorldJoin(() => StartStandaloneBubbleWorldSession(port, enableSteam, resetExistingWorld), leaveTarget))
+                    return;
+            }
+
+            StartEmbeddedBubbleHostCore(port, enableSteam, standaloneNewWorld: true, resetExistingWorld: resetExistingWorld);
         }
 
         private IEnumerator SaveAndStartEmbeddedBubbleHost(int port, bool enableSteam)
@@ -1220,10 +1432,10 @@ namespace SailwindCoop.Runtime
                 yield break;
             }
 
-            StartEmbeddedBubbleHostCore(port, enableSteam);
+            StartEmbeddedBubbleHostCore(port, enableSteam, standaloneNewWorld: false, resetExistingWorld: false);
         }
 
-        private void StartEmbeddedBubbleHostCore(int port, bool enableSteam)
+        private void StartEmbeddedBubbleHostCore(int port, bool enableSteam, bool standaloneNewWorld = false, bool resetExistingWorld = false)
         {
             if (EmbeddedHost == null || Dedicated == null)
             {
@@ -1231,8 +1443,8 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
-            bool stayInOwnWorld = GameState.playing && !GameState.currentlyLoading && !_inHostWorldCopy;
-            string worldName = ResolveEmbeddedWorldName();
+            bool stayInOwnWorld = !standaloneNewWorld && GameState.playing && !GameState.currentlyLoading && !_inHostWorldCopy;
+            string worldName = standaloneNewWorld ? EmbeddedHostController.StandaloneNewWorldName : ResolveEmbeddedWorldName();
 
             TeardownSession("start-embedded-host", saveClientProfile: true);
             _dedicatedLoadGen++;
@@ -1250,7 +1462,9 @@ namespace SailwindCoop.Runtime
                 enableSteam,
                 worldName: worldName,
                 steamFriendsOnly: friendsOnly,
-                forceExportFromSave: stayInOwnWorld))
+                forceExportFromSave: stayInOwnWorld,
+                allowVanillaSaveImport: stayInOwnWorld,
+                resetExistingWorld: resetExistingWorld))
             {
                 _bubbleStayInOwnWorld = false;
                 JoinFailure = EmbeddedHost.LastError ?? "Could not start embedded bubble host.";
@@ -1272,7 +1486,7 @@ namespace SailwindCoop.Runtime
             _clientProfileSavedOnShutdown = false;
             _clientCoopWorldLoaded = false;
 
-            int coopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
+            int coopSlot = stayInOwnWorld ? CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value) : CoopSettingsLogic.DedicatedCoopSaveSlot;
             Dedicated.SkipDiskStageForLocalHost = stayInOwnWorld;
             if (!Dedicated.Connect("127.0.0.1", boundPort, Net.PlayerName, AvatarCatalog.WireSelection(Net.PlayerGuid, Net.PlayerName), coopSlot, ""))
             {
@@ -1335,6 +1549,30 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        public string SaveEmbeddedBubbleWorldCheckpoint()
+        {
+            if (EmbeddedHost == null || !EmbeddedHost.IsRunning || EmbeddedHost.Host == null)
+            {
+                string err = "Embedded bubble host is not running.";
+                Notice(err);
+                return err;
+            }
+
+            try
+            {
+                string msg = EmbeddedHost.Host.ExecuteAdminCommand("save");
+                Notice(msg);
+                return msg;
+            }
+            catch (System.Exception e)
+            {
+                string msg = "Save failed: " + e.Message;
+                Plugin.Logger.LogError("[EmbeddedHost] " + msg);
+                Notice(msg);
+                return msg;
+            }
+        }
+
         public void SendDedicatedAdminCommand(WorldAdminSubType subType, string arg = "", string adminToken = "")
         {
             if (Dedicated == null || !Dedicated.IsActive)
@@ -1368,6 +1606,7 @@ namespace SailwindCoop.Runtime
                 {
                     Dedicated?.Bootstrap?.CommitStagedLoadFile();
                     _inHostWorldCopy = true;
+                    _loadedHostWorldProfileSlot = LocalInstanceSlot.CurrentSlot;
                 }
                 else
                 {
@@ -1461,6 +1700,7 @@ namespace SailwindCoop.Runtime
                     {
                         Dedicated.Bootstrap?.CommitStagedLoadFile();
                         _inHostWorldCopy = true;
+                        _loadedHostWorldProfileSlot = LocalInstanceSlot.CurrentSlot;
                     }
                     _clientCoopWorldLoaded = true;
                     _discardDedicatedWorldOnLoadEnd = false;
@@ -1751,6 +1991,7 @@ namespace SailwindCoop.Runtime
             catch (System.Exception e) { Plugin.Logger.LogWarning("[Coop] Recovery ports not cleared: " + e.Message); }
             ForgetCargoCarriers();
             _inHostWorldCopy = false;
+            _loadedHostWorldProfileSlot = -1;
             RestoreDedicatedSlotState();
             _dedicatedSlotSaved = false;
             _fastReconnectInFlight = false;
@@ -1943,6 +2184,7 @@ namespace SailwindCoop.Runtime
             DynamicBoatCloneManager.ClearAllClones();
             BoatAuthority.Instance?.Clear();
             _rosterTimer = 0f;
+            _clientProfileRevision++;
             if (!destroying && !_leavingWorld) GameMenuPause.ReturnToSolo();
         }
     }

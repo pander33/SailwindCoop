@@ -26,11 +26,14 @@ namespace SailwindCoop.Runtime
         private bool _lastSteamAdvertised;
         private bool _disposed;
 
+        public const string StandaloneNewWorldName = "new-world";
+
         public bool IsRunning => _running && _host != null && _transport != null;
         public int BoundPort => _transport != null ? _transport.BoundPort : 0;
         public bool SteamRelayActive => _tunnel != null && _steamRelayActive;
         public string WorldDirectory { get; private set; } = "";
         public string SourceSavePath { get; private set; } = "";
+        public bool HasSourceSave => !string.IsNullOrWhiteSpace(SourceSavePath);
         public string AdminToken { get; private set; } = "";
         public string LastError { get; private set; } = "";
         public string SteamRelayNote { get; private set; } = "";
@@ -59,6 +62,9 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        public static bool HasStandaloneNewWorldCheckpoint()
+            => HasValidWorldCheckpoint(ResolveWorldDirectory(null, StandaloneNewWorldName));
+
         public bool StartNewOrFromCurrentSave(
             int port,
             bool enableSteam,
@@ -66,7 +72,9 @@ namespace SailwindCoop.Runtime
             ServerConfig overrideConfig = null,
             string worldDirectory = null,
             bool steamFriendsOnly = true,
-            bool forceExportFromSave = false)
+            bool forceExportFromSave = false,
+            bool allowVanillaSaveImport = true,
+            bool resetExistingWorld = false)
         {
             if (_disposed)
                 throw new ObjectDisposedException(nameof(EmbeddedHostController));
@@ -85,46 +93,25 @@ namespace SailwindCoop.Runtime
             string targetWorldDir = ResolveWorldDirectory(worldDirectory, worldName);
             WorldDirectory = targetWorldDir;
 
+            CheckpointWriter prelocked = null;
             try
             {
                 Directory.CreateDirectory(targetWorldDir);
 
-                bool hasSave = TryFindCurrentVanillaSave(out string savePath);
+                prelocked = new CheckpointWriter(targetWorldDir);
+                prelocked.AcquireWorldLock();
+
+                string savePath = null;
+                bool hasSave = allowVanillaSaveImport && TryFindCurrentVanillaSave(out savePath);
                 if (hasSave)
                     SourceSavePath = savePath;
 
                 ClientIdentity ownerIdentity = LoadOrCreateOwnerIdentity();
                 _ownerPlayerId = ownerIdentity.PlayerId;
 
-                bool hasCheckpoint = HasValidWorldCheckpoint(targetWorldDir);
-                bool shouldReexport = hasSave && (!hasCheckpoint || forceExportFromSave);
-
-                if (shouldReexport)
-                {
-                    if (hasCheckpoint)
-                    {
-                        using (var lockCheck = new CheckpointWriter(targetWorldDir))
-                        {
-                            lockCheck.AcquireWorldLock();
-                            string genDir = Path.Combine(targetWorldDir, "generations");
-                            string opDir = Path.Combine(targetWorldDir, "operations");
-                            string curMan = Path.Combine(targetWorldDir, "current.manifest");
-                            string curManBak = curMan + ".bak";
-                            string prevMan = Path.Combine(targetWorldDir, "previous.manifest");
-                            string prevManBak = prevMan + ".bak";
-                            if (Directory.Exists(genDir)) Directory.Delete(genDir, recursive: true);
-                            if (Directory.Exists(opDir)) Directory.Delete(opDir, recursive: true);
-                            if (File.Exists(curMan)) File.Delete(curMan);
-                            if (File.Exists(curManBak)) File.Delete(curManBak);
-                            if (File.Exists(prevMan)) File.Delete(prevMan);
-                            if (File.Exists(prevManBak)) File.Delete(prevManBak);
-                        }
-                    }
-                    byte[] saveBytes = File.ReadAllBytes(savePath);
-                    WorldPackExporter.ExportSaveToWorldDirectory(saveBytes, targetWorldDir, worldName, ownerIdentity.PlayerId);
-                }
-
-                ServerConfig cfg = PrepareServerConfig(targetWorldDir, port, enableSteam, worldName, overrideConfig, ownerIdentity);
+                bool hasCheckpoint = !resetExistingWorld && HasValidWorldCheckpoint(targetWorldDir);
+                bool standaloneFreshSeed = resetExistingWorld || (!hasSave && !hasCheckpoint);
+                ServerConfig cfg = PrepareServerConfig(targetWorldDir, port, enableSteam, worldName, overrideConfig, ownerIdentity, standaloneFreshSeed, resetExistingWorld);
                 AdminToken = cfg.AdminToken ?? "";
 
                 _transport = new LiteNetLibWorldTransport(updateTimeMs: 15, disconnectTimeoutMs: 45000, mtuOverride: enableSteam ? 1150 : 0)
@@ -138,7 +125,25 @@ namespace SailwindCoop.Runtime
                     return false;
                 }
 
-                _host = new WorldServerHost(targetWorldDir, _transport, cfg);
+                cfg.Port = BoundPort > 0 ? BoundPort : port;
+
+                if (resetExistingWorld)
+                    WipeWorldArtifactsLocked(targetWorldDir, includeTemplate: true);
+
+                bool shouldReexport = hasSave && (!hasCheckpoint || forceExportFromSave);
+                if (shouldReexport)
+                {
+                    if (hasCheckpoint)
+                        WipeWorldArtifactsLocked(targetWorldDir, includeTemplate: false);
+                    byte[] saveBytes = File.ReadAllBytes(savePath);
+                    WorldPackExporter.ExportSaveToWorldDirectory(saveBytes, targetWorldDir, worldName, ownerIdentity.PlayerId);
+                }
+
+                cfg.Save(Path.Combine(targetWorldDir, "server.config.json"));
+
+                CheckpointWriter lockTransfer = prelocked;
+                prelocked = null;
+                _host = new WorldServerHost(targetWorldDir, _transport, cfg, lockTransfer);
                 if (_ownerPlayerId != Guid.Empty)
                     _host.Identity?.GrantAdmin(_ownerPlayerId.ToString("N"));
 
@@ -156,6 +161,13 @@ namespace SailwindCoop.Runtime
                 Plugin.Logger?.LogError("[EmbeddedHost] Failed to start: " + e);
                 CleanupPartiallyStarted();
                 return false;
+            }
+            finally
+            {
+                if (prelocked != null)
+                {
+                    try { prelocked.Dispose(); } catch { }
+                }
             }
         }
 
@@ -365,15 +377,80 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        private static void WipeWorldArtifactsLocked(string targetWorldDir, bool includeTemplate)
+        {
+            string genDir = Path.Combine(targetWorldDir, "generations");
+            string opDir = Path.Combine(targetWorldDir, "operations");
+            string curMan = Path.Combine(targetWorldDir, "current.manifest");
+            string prevMan = Path.Combine(targetWorldDir, "previous.manifest");
+            if (Directory.Exists(genDir)) Directory.Delete(genDir, recursive: true);
+            if (Directory.Exists(opDir)) Directory.Delete(opDir, recursive: true);
+            if (File.Exists(curMan)) File.Delete(curMan);
+            if (File.Exists(curMan + ".bak")) File.Delete(curMan + ".bak");
+            if (File.Exists(prevMan)) File.Delete(prevMan);
+            if (File.Exists(prevMan + ".bak")) File.Delete(prevMan + ".bak");
+            if (includeTemplate)
+            {
+                string tpl = Path.Combine(targetWorldDir, "template.save");
+                if (File.Exists(tpl)) File.Delete(tpl);
+                if (File.Exists(tpl + ".bak")) File.Delete(tpl + ".bak");
+            }
+        }
+
         private static ServerConfig PrepareServerConfig(
             string worldDir,
             int port,
             bool enableSteam,
             string worldName,
             ServerConfig overrideConfig,
-            ClientIdentity ownerIdentity)
+            ClientIdentity ownerIdentity,
+            bool standaloneFreshSeed,
+            bool resetExistingWorld)
         {
-            ServerConfig cfg = overrideConfig ?? ServerConfig.LoadOrCreate(worldDir);
+            string cfgPath = Path.Combine(worldDir, "server.config.json");
+            ServerConfig cfg;
+            if (overrideConfig != null)
+            {
+                cfg = overrideConfig;
+            }
+            else if (resetExistingWorld)
+            {
+                cfg = new ServerConfig
+                {
+                    WorldDirectory = ".",
+                    WorldId = Guid.NewGuid().ToString("N"),
+                    CrewMode = ServerConfig.CrewModeSoloTeams,
+                    SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+                    SharedCrewWalletDefault = false,
+                    UseRealStarterWorld = true,
+                    ConfigFilePath = cfgPath,
+                };
+            }
+            else if (File.Exists(cfgPath) || File.Exists(cfgPath + ".bak"))
+            {
+                cfg = ServerConfig.LoadOrCreate(worldDir);
+            }
+            else
+            {
+                cfg = new ServerConfig
+                {
+                    WorldDirectory = ".",
+                    UseRealStarterWorld = true,
+                    ConfigFilePath = cfgPath,
+                };
+            }
+
+            if (resetExistingWorld)
+            {
+                cfg.ImportSave = "";
+                cfg.ImportSavePath = "";
+                cfg.UseRealStarterWorld = true;
+                cfg.WorldId = Guid.NewGuid().ToString("N");
+            }
+            else if (standaloneFreshSeed)
+            {
+                cfg.UseRealStarterWorld = true;
+            }
             if (!string.IsNullOrWhiteSpace(worldName))
                 cfg.WorldName = worldName.Trim();
             if (string.IsNullOrWhiteSpace(cfg.WorldId))
@@ -406,7 +483,6 @@ namespace SailwindCoop.Runtime
                     cfg.AdminIds.Add(adminId);
             }
 
-            cfg.Save(Path.Combine(worldDir, "server.config.json"));
             return cfg;
         }
 

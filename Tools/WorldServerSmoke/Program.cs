@@ -89,6 +89,9 @@ internal static partial class Program
             Test("Cycle 2 review regressions: WAL PlayerCreate CrewId determinism, Leave/Join mission preservation, imported SpawnSelect preservation, and short-range teleport guard", () => TestCycle2ReviewServerRegressions(tempRoot));
             Test("Cycle 3 review regressions: imported server_region 2nd player boat grant & shared-to-personal WalletDelta rejection", () => TestCycle3ReviewServerRegressions(tempRoot));
             Test("ModApi ServerPlugin v3: ItemWorldSnapshot (belt/deck/container/tombstone), IsSingleCrewMode, CrewWorldSnapshot flags, and ISailwindServerCrewObserver live-only notifications", () => TestServerPluginApiV3ItemsAndCrewObserver(tempRoot));
+            Test("Separate local client starts across regions, admin reset-player, WAL replay, and same-key respawn", () => TestSeparateLocalClientsAndResetPlayer(tempRoot));
+            Test("ResetPlayer hardening: pubKeyHex, remote self-reset, nested belt items, moorings, OriginalOwner clear, SingleCrew treasury, and ModApi player pruning",
+                () => TestResetPlayerHardeningAndEdgeCases(tempRoot));
         }
         finally
         {
@@ -148,6 +151,14 @@ internal static partial class Program
         string keyPath = Path.Combine(tempRoot, "auth", "coop_identity.key");
         ClientIdentity id1 = IdentityCrypto.LoadOrCreateKeyFile(keyPath);
         Assert(id1.PrivateKey.Length == 32 && id1.PublicKey.Length == 32 && id1.PlayerId != Guid.Empty, "generated identity lengths invalid");
+
+        string missingKeyPath = Path.Combine(tempRoot, "auth", "missing_identity.key");
+        Assert(!IdentityCrypto.TryReadKeyFilePlayerId(missingKeyPath, out Guid missingPid) &&
+               missingPid == Guid.Empty &&
+               !File.Exists(missingKeyPath),
+            "TryReadKeyFilePlayerId must return false without creating a file");
+        Assert(IdentityCrypto.TryReadKeyFilePlayerId(keyPath, out Guid readPid) && readPid == id1.PlayerId,
+            "TryReadKeyFilePlayerId must read existing PlayerId");
 
         ClientIdentity id2 = IdentityCrypto.LoadOrCreateKeyFile(keyPath);
         Assert(id1.PlayerId == id2.PlayerId && id1.PublicKey.SequenceEqual(id2.PublicKey), "reloaded identity mismatch");
@@ -588,6 +599,7 @@ internal static partial class Program
         public readonly List<INetMessage> ReceivedAll = new List<INetMessage>();
         public readonly List<string> ReceivedAdminReplies = new List<string>();
         public ModCapabilityEntry[] PendingCapabilities = Array.Empty<ModCapabilityEntry>();
+        public ModRegistrationRecord[] PendingClientModApis = Array.Empty<ModRegistrationRecord>();
 
         public TestUdpClient()
         {
@@ -612,7 +624,8 @@ internal static partial class Program
             PendingName = name ?? "";
             PendingCachedSha = cachedSha ?? "";
             AutoSendCacheBypass = autoCacheBypass && !string.IsNullOrEmpty(cachedSha);
-            PendingCapabilities = capabilities ?? Array.Empty<ModCapabilityEntry>();
+            if (capabilities != null)
+                PendingCapabilities = capabilities;
             Send(new HelloExtMsg
             {
                 ProtocolVersion = Protocol.Version,
@@ -620,7 +633,8 @@ internal static partial class Program
                 WorldId = PendingWorldId,
                 PlayerName = PendingName,
                 IdentityPubKey = Identity.PublicKey,
-                Capabilities = PendingCapabilities,
+                Capabilities = PendingCapabilities ?? Array.Empty<ModCapabilityEntry>(),
+                ClientModApis = PendingClientModApis ?? Array.Empty<ModRegistrationRecord>(),
                 GameBuild = "1.0-beta",
                 SupportsInteractiveSpawn = SupportsInteractiveSpawn,
             });
@@ -662,6 +676,7 @@ internal static partial class Program
                             AuthSignature = sig,
                             CachedTemplateSha256 = PendingCachedSha,
                             Capabilities = PendingCapabilities ?? Array.Empty<ModCapabilityEntry>(),
+                            ClientModApis = PendingClientModApis ?? Array.Empty<ModRegistrationRecord>(),
                             GameBuild = "1.0-beta",
                             SupportsInteractiveSpawn = SupportsInteractiveSpawn,
                         });
@@ -4929,6 +4944,36 @@ internal static partial class Program
         client.Send(new CatchUpAckMsg { SubscriptionId = client.SubscriptionId, LastSeq = client.MaxBarrierSeq });
     }
 
+    private static void JoinReturningClient(
+        WorldServerHost host,
+        int port,
+        ServerConfig cfg,
+        TestUdpClient client,
+        string name,
+        params TestUdpClient[] existingClients)
+    {
+        var all = new List<TestUdpClient>(existingClients) { client }.ToArray();
+        client.SupportsInteractiveSpawn = true;
+        client.Connect(port, cfg.WorldId, name);
+        PumpUntilAll(() => client.Peer != null && client.Peer.ConnectionState == ConnectionState.Connected, 5000, host, all);
+
+        int prevEnds = client.BootstrapEnds;
+        client.SendHello(cfg.WorldId, name, host.Checkpoints.TemplateSha256);
+        PumpUntilAll(() => client.BootstrapEnds > prevEnds, 5000, host, all);
+        Assert(client.ReceivedSpawnOptions.Count == 0, "Expected returning player to skip SpawnOptionsMsg");
+
+        int prevGrants = client.SpawnGrants;
+        int prevBarriers = client.CatchUpBarriers;
+        client.Send(new ClientBootstrapReadyMsg
+        {
+            SessionId = client.AssignedNetId,
+            AppliedBaselineTick = client.BaselineTick,
+            SceneLoadOk = true,
+        });
+        PumpUntilAll(() => client.SpawnGrants > prevGrants && client.CatchUpBarriers > prevBarriers, 5000, host, all);
+        client.Send(new CatchUpAckMsg { SubscriptionId = client.SubscriptionId, LastSeq = client.MaxBarrierSeq });
+    }
+
     private static void TestInteractiveSpawnAndReconnectSkip(string tempRoot)
     {
         string worldDir = Path.Combine(tempRoot, "spawn-choice-world");
@@ -6012,6 +6057,496 @@ internal static partial class Program
 
             EconomyWorldSnapshot sEcon = singlePlugin.Context.World.GetEconomySnapshot();
             Assert(sEcon.Crews.Any(c => c.IsGlobalSingleCrew), "Expected IsGlobalSingleCrew=true in single_crew mode");
+        }
+    }
+
+    private static void TestSeparateLocalClientsAndResetPlayer(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "separate-starts-reset-world");
+        var cfg = new ServerConfig
+        {
+            WorldId = "separate-starts-reset-id",
+            Port = 0,
+            UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+
+        ClientIdentity idAlice;
+        ClientIdentity idBob;
+        ClientIdentity idCharlie;
+        ClientIdentity idDave;
+        ushort daveBoatIndex = 0;
+
+        using (var transport = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport.Start("127.0.0.1", 0, 16), "separate starts test bind failed");
+            int port = transport.BoundPort;
+
+            using (var host = new WorldServerHost(worldDir, transport, cfg))
+            using (var cA = new TestUdpClient())
+            using (var cB = new TestUdpClient())
+            using (var cC = new TestUdpClient())
+            using (var cD = new TestUdpClient())
+            {
+                idAlice = cA.Identity;
+                idBob = cB.Identity;
+                idCharlie = cC.Identity;
+                idDave = cD.Identity;
+
+                JoinInteractiveClient(host, port, cfg, cA, "Alice",
+                    _ => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 });
+                JoinInteractiveClient(host, port, cfg, cB, "Bob",
+                    _ => new SpawnSelectMsg { OptionId = 1, Kind = 0, Region = 1 }, cA);
+                JoinInteractiveClient(host, port, cfg, cC, "Charlie",
+                    _ => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 }, cA, cB);
+                PumpUntilAll(() => host.PlayingCount == 3 && cA.BubbleId != 0 && cB.BubbleId != 0 && cC.BubbleId != 0,
+                    5000, host, cA, cB, cC);
+
+                PlayerRecord prA = host.Database.Players[idAlice.PlayerId];
+                PlayerRecord prB = host.Database.Players[idBob.PlayerId];
+                PlayerRecord prC = host.Database.Players[idCharlie.PlayerId];
+
+                Assert(host.Database.Vessels[host.Database.VesselByBoatIndex[10]].OwnerCrewId == prA.CrewId && prA.SupportSceneKey == "AlAnkh",
+                    "Expected Alice in Al'Ankh owning #10");
+                Assert(host.Database.Vessels[host.Database.VesselByBoatIndex[80]].OwnerCrewId == prB.CrewId && prB.SupportSceneKey == "Emerald",
+                    "Expected Bob in Emerald owning #80");
+                Assert(prC.SupportKind == SupportAnchorKind.Vessel && prC.SupportBoatIndex == 1000,
+                    "Expected Charlie spawned aboard cloned Al'Ankh boat #1000");
+                Assert(cA.BubbleId != cB.BubbleId && cA.BubbleId == cC.BubbleId,
+                    "Expected Alice & Charlie together in Al'Ankh bubble (" + cA.BubbleId + ") and Bob in separate Emerald bubble (" + cB.BubbleId + ")");
+
+                // While Alice is still online in Al'Ankh, #1000 is simulated in Alice's active bubble:
+                // reset-player Charlie must unclaim #1000 instead of tearing a live simulated boat out of Alice's bubble.
+                uint beltIdC = host.Database.AllocateItemId();
+                host.Database.Items[beltIdC] = new ItemRecord
+                {
+                    ItemId = beltIdC,
+                    PrefabIndex = 55,
+                    Placement = ItemPlacementKind.PlayerBelt,
+                    HolderPlayerId = idCharlie.PlayerId,
+                    SlotKey = 0,
+                };
+                string resetCharlieReply = host.ExecuteAdminCommand("reset-player \"Charlie\"");
+                Assert(resetCharlieReply.IndexOf("unclaimedBoats=1", StringComparison.Ordinal) >= 0,
+                    "Expected simulated cloned boat #1000 in Alice's bubble to be unclaimed rather than despawned, got: " + resetCharlieReply);
+                PumpUntilAll(() => host.PlayingCount == 2 && cC.WasDisconnected, 5000, host, cA, cB, cC);
+                Assert(!host.Database.Players.ContainsKey(idCharlie.PlayerId), "Charlie record must be deleted");
+                Assert(!host.Database.Items.ContainsKey(beltIdC), "Charlie's belt item must be deleted");
+                Assert(host.Database.Vessels[host.Database.VesselByBoatIndex[1000]].OwnerCrewId == Guid.Empty,
+                    "Cloned boat #1000 must be unclaimed while simulated in Alice's bubble");
+
+                // Now let Dave join in Al'Ankh (gets cloned boat #1010), then Alice leaves Al'Ankh so #1010 parks on reset.
+                JoinInteractiveClient(host, port, cfg, cD, "Dave",
+                    _ => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 }, cA, cB);
+                PumpUntilAll(() => host.PlayingCount == 3, 5000, host, cA, cB, cD);
+                PlayerRecord prD = host.Database.Players[idDave.PlayerId];
+                daveBoatIndex = prD.SupportBoatIndex;
+                Assert(daveBoatIndex >= WorldDatabase.FirstClonedBoatIndex,
+                    "Expected Dave aboard cloned boat >= 1000, got " + daveBoatIndex);
+
+                uint beltIdD = host.Database.AllocateItemId();
+                host.Database.Items[beltIdD] = new ItemRecord
+                {
+                    ItemId = beltIdD,
+                    PrefabIndex = 56,
+                    Placement = ItemPlacementKind.PlayerBelt,
+                    HolderPlayerId = idDave.PlayerId,
+                    SlotKey = 1,
+                };
+
+                cA.Net.Stop();
+                PumpUntilAll(() => host.PlayingCount == 2, 5000, host, cB, cD);
+
+                string resetDaveReply = host.ExecuteAdminCommand("reset-player \"Dave\"");
+                Assert(resetDaveReply.IndexOf("removedClonedBoats=1", StringComparison.Ordinal) >= 0,
+                    "Expected parked cloned boat #" + daveBoatIndex + " to be removed, got: " + resetDaveReply);
+
+                PumpUntilAll(() => host.PlayingCount == 1 && cD.WasDisconnected, 5000, host, cB, cD);
+                Assert(!host.Database.Players.ContainsKey(idDave.PlayerId), "Dave record must be deleted");
+                Assert(!host.Database.VesselByBoatIndex.ContainsKey(daveBoatIndex), "Dave's cloned boat #" + daveBoatIndex + " must be deleted");
+                Assert(!host.Database.Items.ContainsKey(beltIdD), "Dave's belt item must be deleted");
+                Assert(host.Database.Players.ContainsKey(idAlice.PlayerId) && host.Database.Players.ContainsKey(idBob.PlayerId),
+                    "Alice and Bob must stay intact");
+
+                // Simulate unclean restart WITHOUT writing checkpoint so WAL replay of CrewMutationSubOp.ResetPlayer is exercised.
+                host.SimulateCrashDispose();
+            }
+        }
+
+        using (var transport2 = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport2.Start("127.0.0.1", 0, 16), "separate starts restart bind failed");
+            int port2 = transport2.BoundPort;
+
+            using (var host2 = new WorldServerHost(worldDir, transport2, cfg))
+            using (var cA2 = new TestUdpClient())
+            using (var cB2 = new TestUdpClient())
+            using (var cC2 = new TestUdpClient())
+            {
+                typeof(TestUdpClient).GetField("Identity").SetValue(cA2, idAlice);
+                typeof(TestUdpClient).GetField("Identity").SetValue(cB2, idBob);
+                typeof(TestUdpClient).GetField("Identity").SetValue(cC2, idCharlie);
+
+                Assert(!host2.Database.Players.ContainsKey(idCharlie.PlayerId) && !host2.Database.Players.ContainsKey(idDave.PlayerId),
+                    "Reset players must remain deleted after ResetPlayer WAL replay");
+                Assert(!host2.Database.VesselByBoatIndex.ContainsKey(daveBoatIndex),
+                    "Parked cloned boat #" + daveBoatIndex + " must remain deleted after ResetPlayer WAL replay");
+
+                // Reconnect Charlie with the EXACT SAME identity -> must receive SpawnOptionsMsg again and start fresh in Aestrin!
+                bool charlieSawSpawnOptions = false;
+                JoinInteractiveClient(host2, port2, cfg, cC2, "CharlieReborn", opts =>
+                {
+                    charlieSawSpawnOptions = true;
+                    return new SpawnSelectMsg { OptionId = 2, Kind = 0, Region = 2 };
+                });
+                PumpUntilAll(() => host2.PlayingCount == 1, 5000, host2, cC2);
+                Assert(charlieSawSpawnOptions, "Reset player reconnecting with same identity must enter WaitingSpawnChoice");
+                PlayerRecord rebornC = host2.Database.Players[idCharlie.PlayerId];
+                Assert(rebornC.HasCompletedInitialSpawn && rebornC.Currencies[2] == 400 &&
+                       host2.Database.Vessels[host2.Database.VesselByBoatIndex[40]].OwnerCrewId == rebornC.CrewId,
+                    "Expected Charlie to start fresh in Aestrin with Cog #40 and 400 Francs");
+
+                // Connect Alice & Bob, put them in one explicit team, then reset Alice -> Bob promoted, #10 stays with team.
+                JoinReturningClient(host2, port2, cfg, cA2, "Alice", cC2);
+                JoinReturningClient(host2, port2, cfg, cB2, "Bob", cC2, cA2);
+                PumpUntilAll(() => host2.PlayingCount == 3, 5000, host2, cA2, cB2, cC2);
+
+                cA2.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "PairCrew", BoolArg = true });
+                cA2.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = idBob.PlayerId });
+                PumpUntilAll(() => cB2.ReceivedCrewRosters.Any(r => r.PendingInvites.Length > 0), 5000, host2, cA2, cB2, cC2);
+                uint inv = cB2.ReceivedCrewRosters.Last(r => r.PendingInvites.Length > 0).PendingInvites[0].InviteId;
+                cB2.Send(new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = inv });
+                PumpUntilAll(() => host2.Database.Players[idBob.PlayerId].CrewId == host2.Database.Players[idAlice.PlayerId].CrewId, 5000, host2, cA2, cB2, cC2);
+
+                Guid teamCrewId = host2.Database.Players[idAlice.PlayerId].CrewId;
+                host2.ExecuteAdminCommand("reset-player \"Alice\"");
+                PumpUntilAll(() => host2.PlayingCount == 2 && cA2.WasDisconnected, 5000, host2, cA2, cB2, cC2);
+                Assert(!host2.Database.Players.ContainsKey(idAlice.PlayerId), "Alice must be removed");
+                Assert(host2.Database.Crews[teamCrewId].LeaderPlayerId == idBob.PlayerId,
+                    "Expected Bob promoted to crew leader when Alice was reset");
+                Assert(host2.Database.Vessels[host2.Database.VesselByBoatIndex[10]].OwnerCrewId == teamCrewId,
+                    "Expected #10 to stay owned by team crew while Bob remains");
+
+                // Reset Bob (now sole member owning scene vessels #10 and #80) -> boats unclaimed, NOT deleted.
+                string bobReply = host2.ExecuteAdminCommand("reset-player \"Bob\"");
+                Assert(bobReply.IndexOf("unclaimedBoats=2", StringComparison.Ordinal) >= 0,
+                    "Expected primary scene boats unclaimed on sole member reset, got: " + bobReply);
+                PumpUntilAll(() => host2.PlayingCount == 1 && cB2.WasDisconnected, 5000, host2, cB2, cC2);
+                Assert(!host2.Database.Crews.ContainsKey(teamCrewId), "Empty team crew must be deleted");
+                Assert(host2.Database.Vessels[host2.Database.VesselByBoatIndex[10]].OwnerCrewId == Guid.Empty &&
+                       host2.Database.Vessels[host2.Database.VesselByBoatIndex[80]].OwnerCrewId == Guid.Empty,
+                    "Expected primary scene boats #10 and #80 retained as unowned");
+            }
+        }
+    }
+
+    private static void TestResetPlayerHardeningAndEdgeCases(string tempRoot)
+    {
+        // 1. PubKeyHex target resolution, remote admin self-reset CommandResult before disconnect,
+        //    nested belt child items (even with removeVessels=0), PlayerHand release, contract cargo cleanup,
+        //    mooring TargetBoatIndex cleanup on parked cloned boat removal, MultiCrew OriginalOwnerPlayerId clear,
+        //    and live + WAL-replayed ModApiScope.Player pruning.
+        string worldDir = Path.Combine(tempRoot, "reset-hardening-solo");
+        var cfg = new ServerConfig
+        {
+            WorldId = "reset-hardening-id",
+            Port = 0,
+            UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+
+        ClientIdentity idAdmin, idPartner, idModVictim;
+        var optResetMod = MakeModRec("com.smoke.resetmod", ModRequirementPolicy.ClientOptional, schema: 1);
+        uint modId = optResetMod.ModId;
+
+        using (var t = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(t.Start("127.0.0.1", 0, 16), "reset hardening bind failed");
+            int port = t.BoundPort;
+
+            using (var host = new WorldServerHost(worldDir, t, cfg))
+            using (var cAdmin = new TestUdpClient())
+            using (var cPartner = new TestUdpClient())
+            using (var cVictim = new TestUdpClient())
+            {
+                idAdmin = cAdmin.Identity;
+                idPartner = cPartner.Identity;
+                idModVictim = cVictim.Identity;
+
+                cPartner.PendingClientModApis = new[] { optResetMod };
+                cVictim.PendingClientModApis = new[] { optResetMod };
+
+                JoinInteractiveClient(host, port, cfg, cPartner, "Partner",
+                    _ => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 });
+                JoinInteractiveClient(host, port, cfg, cVictim, "Victim",
+                    _ => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 }, cPartner);
+                JoinInteractiveClient(host, port, cfg, cAdmin, "AdminSelf",
+                    _ => new SpawnSelectMsg { OptionId = 1, Kind = 0, Region = 1 }, cPartner, cVictim);
+                PumpUntilAll(() => host.PlayingCount == 3, 5000, host, cPartner, cVictim, cAdmin);
+
+                // Verify 64-char pubKeyHex resolves cleanly on reset-player AND remote self-reset delivers CommandResult before disconnect.
+                host.Identity.GrantAdmin(IdentityCrypto.ToHex(idAdmin.PublicKey));
+                cAdmin.ReceivedAdminReplies.Clear();
+                cAdmin.Send(new WorldAdminEnvelopeMsg
+                {
+                    SubType = (ushort)WorldAdminSubType.None,
+                    Payload = Encoding.UTF8.GetBytes("\nreset-player " + IdentityCrypto.ToHex(idAdmin.PublicKey)),
+                });
+                PumpUntilAll(() => cAdmin.ReceivedAdminReplies.Count >= 1 && cAdmin.WasDisconnected, 5000, host, cPartner, cVictim, cAdmin);
+                Assert(cAdmin.ReceivedAdminReplies[0].IndexOf("Reset character", StringComparison.Ordinal) >= 0,
+                    "Expected remote self-reset to deliver CommandResult before disconnect, got: " + cAdmin.ReceivedAdminReplies[0]);
+                Assert(!host.Database.Players.ContainsKey(idAdmin.PlayerId), "AdminSelf must be removed via pubKeyHex reset");
+
+                // Add vessel-to-vessel mooring from Partner's boat #10 targeting Victim's cloned boat, then disconnect Partner so Victim's clone parks.
+                VesselRecord boat10 = host.Database.Vessels[host.Database.VesselByBoatIndex[10]];
+                ushort victimBoatIdx = host.Database.Players[idModVictim.PlayerId].SupportBoatIndex;
+                Assert(victimBoatIdx >= WorldDatabase.FirstClonedBoatIndex, "Expected Victim aboard cloned boat");
+                boat10.Moorings.Add(new MooringLinkDto
+                {
+                    MooringIndex = 0,
+                    IsVesselTarget = true,
+                    TargetBoatIndex = victimBoatIdx,
+                    TargetCleatIndex = 0,
+                    SpringLength = 3.5f,
+                    IsActive = true,
+                });
+
+                // Add ModApi Player state (Public & OwnerOnly) for Victim via durable WAL ModStateWriteMsg.
+                var bVictim = host.Clusterer.CurrentBubbles[host.Database.Vessels[host.Database.VesselByBoatIndex[victimBoatIdx]].AssignedBubbleId];
+                cVictim.Send(new ModStateWriteMsg
+                {
+                    ClientRequestGuid = Guid.NewGuid(),
+                    WriteMode = ModStateWriteMode.DurableWalTransaction,
+                    ModId = modId,
+                    BubbleEpoch = bVictim.BubbleEpoch,
+                    Ops = new[]
+                    {
+                        new ModStateWriteOp { Scope = ModStateScope.Player, KeyId = 1, EntityGuid = idModVictim.PlayerId, Visibility = ModVisibility.Public, WritePolicy = ModWritePolicy.AnyAuthenticatedPeer, Value = new byte[] { 7, 8 } },
+                        new ModStateWriteOp { Scope = ModStateScope.Player, KeyId = 2, EntityGuid = idModVictim.PlayerId, Visibility = ModVisibility.OwnerOnly, WritePolicy = ModWritePolicy.EntityOwnerOnly, Value = new byte[] { 9 } },
+                    },
+                });
+                PumpUntilAll(() => host.ModApi.TryGetPlayer(idModVictim.PlayerId, modId, 1, out _, out _), 5000, host, cPartner, cVictim);
+
+                // Disconnect Victim -> Victim's cloned boat stays simulated ONLY while Partner is there; leave Partner temporarily?
+                // Wait: test BOTH removeVessels>0 (Victim parked) and removeVessels==0 (nested belt items + Partner hand/cargo).
+                cPartner.Net.Stop();
+                cVictim.Net.Stop();
+                PumpUntilAll(() => host.PlayingCount == 0, 5000, host, cPartner, cVictim);
+                // Reconnect Partner FAR away (Emerald) so Al'Ankh cloned boat #1000 is Parked AND Partner receives live ModApi delete deltas!
+                using (var cPartnerFar = new TestUdpClient())
+                {
+                    cPartnerFar.PendingClientModApis = new[] { optResetMod };
+                    JoinInteractiveClient(host, port, cfg, cPartnerFar, "FarObserver",
+                        _ => new SpawnSelectMsg { OptionId = 1, Kind = 0, Region = 1 });
+                    PumpUntilAll(() => host.PlayingCount == 1, 5000, host, cPartnerFar);
+
+                    // Park Victim's clone via clustering step
+                    long parkClk = Math.Max(host.ClockMs, 20000L);
+                    host.Tick(parkClk);
+                    host.Tick(parkClk + 12000L);
+                    VesselRecord victimClone = host.Database.Vessels[host.Database.VesselByBoatIndex[victimBoatIdx]];
+                    Assert(victimClone.SimState == VesselSimState.Parked && victimClone.AssignedBubbleId == 0u,
+                        "Expected Victim clone parked before reset");
+
+                    // Reset Victim: must delete parked cloned boat, strip dangling mooring from #10, and prune+broadcast ModApi Player delete delta.
+                    cPartnerFar.ReceivedAll.Clear();
+                    string victimReply = host.ExecuteAdminCommand("reset-player " + IdentityCrypto.ToHex(idModVictim.PublicKey));
+                    Assert(victimReply.IndexOf("removedClonedBoats=1", StringComparison.Ordinal) >= 0,
+                        "Expected Victim cloned boat removed: " + victimReply);
+                    Assert(!boat10.Moorings.Any(m => m.IsVesselTarget && m.TargetBoatIndex == victimBoatIdx),
+                        "Dangling IsVesselTarget mooring pointing to deleted clone must be stripped from #10");
+                    Assert(!host.ModApi.TryGetPlayer(idModVictim.PlayerId, modId, 1, out _, out _) &&
+                           !host.ModApi.TryGetPlayer(idModVictim.PlayerId, modId, 2, out _, out _),
+                        "Reset player's ModApi Player state must be pruned on reset-player");
+                    PumpAllClients(host, new[] { cPartnerFar }, 8);
+                    Assert(cPartnerFar.ReceivedAll.OfType<ModStateDeltaMsg>().Any(m => m.ModId == modId &&
+                           m.Entries.Any(e => e.Scope == ModStateScope.Player && e.EntityGuid == idModVictim.PlayerId &&
+                                              (e.DeltaFlags & ModStateDeltaFlags.Deleted) != 0)),
+                        "Expected ModStateDeltaFlags.Deleted broadcast for Public Player mod entry");
+
+                    // Now give FarObserver nested container child inside PlayerBelt, a PlayerHand item, and personal contract cargo,
+                    // while owning ONLY primary scene boat #80 -> reset-player has removeVessels.Count == 0!
+                    uint beltBag = host.Database.AllocateItemId();
+                    uint beltCoin = host.Database.AllocateItemId();
+                    uint handItem = host.Database.AllocateItemId();
+                    uint contractCargo = host.Database.AllocateItemId();
+                    uint observerIdItem = cPartnerFar.Identity.PlayerId == Guid.Empty ? Guid.NewGuid().GetHashCode() > 0 ? 0u : 0u : 0u;
+                    _ = observerIdItem;
+                    Guid obsPid = cPartnerFar.Identity.PlayerId;
+                    Guid b80Id = host.Database.VesselByBoatIndex[80];
+
+                    host.Database.Items[beltBag] = new ItemRecord
+                    {
+                        ItemId = beltBag, PrefabIndex = 50, Placement = ItemPlacementKind.PlayerBelt, HolderPlayerId = obsPid, SlotKey = 0,
+                    };
+                    host.Database.Items[beltCoin] = new ItemRecord
+                    {
+                        ItemId = beltCoin, PrefabIndex = 51, Placement = ItemPlacementKind.Container, ParentItemId = beltBag, VesselId = Guid.Empty,
+                    };
+                    host.Database.Items[handItem] = new ItemRecord
+                    {
+                        ItemId = handItem, PrefabIndex = 52, Placement = ItemPlacementKind.PlayerHand, HolderPlayerId = obsPid,
+                        LastConfirmedKind = SupportAnchorKind.Vessel, LastConfirmedVesselId = b80Id,
+                    };
+                    host.Database.Items[contractCargo] = new ItemRecord
+                    {
+                        ItemId = contractCargo, PrefabIndex = 53, Placement = ItemPlacementKind.VesselDeck, VesselId = b80Id,
+                    };
+                    Guid contractId = Guid.NewGuid();
+                    host.Database.Contracts[contractId] = new ContractRecord
+                    {
+                        ContractId = contractId, OwnerPlayerId = obsPid, CrewId = host.Database.Players[obsPid].CrewId,
+                        IsCrewContract = false, CargoItemIds = new List<uint> { contractCargo },
+                    };
+
+                    // Also give Partner +Victim multi-member crew setup: put Partner & FarObserver in one explicit crew where Partner owns #10 (OriginalOwnerPlayerId == idPartner.PlayerId).
+                    host.ExecuteAdminCommand("crew create \"" + host.Database.Players[idPartner.PlayerId].Name + "\" TempPair on");
+                    host.ExecuteAdminCommand("crew join \"FarObserver\" TempPair");
+                    Guid pairCrewId = host.Database.Players[idPartner.PlayerId].CrewId;
+                    Assert(boat10.OriginalOwnerPlayerId == idPartner.PlayerId, "Expected #10 OriginalOwnerPlayerId == Partner");
+
+                    // Reset Partner (multi-member crew) -> clears OriginalOwnerPlayerId on #10 without unclaiming #10!
+                    host.ExecuteAdminCommand("reset-player \"" + host.Database.Players[idPartner.PlayerId].Name + "\"");
+                    Assert(boat10.OwnerCrewId == pairCrewId && boat10.OriginalOwnerPlayerId == Guid.Empty,
+                        "Resetting multi-member crew owner must keep #10 in team AND clear OriginalOwnerPlayerId");
+
+                    // Reset FarObserver (now sole member of TempPair owning #10 and #80 -> removeVessels==0, unclaimedBoats==2):
+                    // must still delete beltBag + nested beltCoin + personal ContractRecord + contractCargo, and release handItem!
+                    string obsReply = host.ExecuteAdminCommand("reset-player \"FarObserver\"");
+                    Assert(obsReply.IndexOf("removedClonedBoats=0", StringComparison.Ordinal) >= 0,
+                        "Expected removeVessels=0 on primary boats reset: " + obsReply);
+                    Assert(!host.Database.Items.ContainsKey(beltBag) && !host.Database.Items.ContainsKey(beltCoin),
+                        "Nested container child inside PlayerBelt must be removed even when removeVessels.Count == 0");
+                    Assert(!host.Database.Contracts.ContainsKey(contractId) && !host.Database.Items.ContainsKey(contractCargo),
+                        "Reset player's personal ContractRecord and CargoItemIds must be cleaned up");
+                    Assert(host.Database.Items.TryGetValue(handItem, out ItemRecord releasedHand) &&
+                           releasedHand.Placement != ItemPlacementKind.PlayerHand && releasedHand.HolderPlayerId == Guid.Empty,
+                        "PlayerHand item must be released back to vessel/shore on reset-player");
+                }
+
+                // Reconnect idModVictim BEFORE crash WITHOUT writing new mod state so WAL replay covers ModStateTransaction -> ResetPlayer -> PlayerCreate.
+                using (var cVictimReborn = new TestUdpClient())
+                {
+                    typeof(TestUdpClient).GetField("Identity").SetValue(cVictimReborn, idModVictim);
+                    cVictimReborn.PendingClientModApis = new[] { optResetMod };
+                    JoinInteractiveClient(host, port, cfg, cVictimReborn, "VictimReborn",
+                        _ => new SpawnSelectMsg { OptionId = 2, Kind = 0, Region = 2 });
+                    PumpUntilAll(() => host.PlayingCount == 1, 5000, host, cVictimReborn);
+                    cVictimReborn.Net.Stop();
+                    PumpUntilAll(() => host.PlayingCount == 0, 5000, host, cVictimReborn);
+                }
+                host.SimulateCrashDispose();
+            }
+        }
+
+        // Replay WAL without checkpoint: ModStateScope.Player written before ResetPlayer must remain pruned, AND Partner same-key rejoin+LeaveToSolo cannot hijack #10!
+        using (var t2 = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(t2.Start("127.0.0.1", 0, 16), "reset hardening WAL replay bind failed");
+            using (var host2 = new WorldServerHost(worldDir, t2, cfg))
+            {
+                Assert(!host2.ModApi.TryGetPlayer(idModVictim.PlayerId, modId, 1, out _, out _),
+                    "WAL replay after CrewMutation ResetPlayer must prune ModApi Player entries");
+
+                using (var cPartnerReborn = new TestUdpClient())
+                using (var cThird = new TestUdpClient())
+                {
+                    typeof(TestUdpClient).GetField("Identity").SetValue(cPartnerReborn, idPartner);
+                    JoinInteractiveClient(host2, t2.BoundPort, cfg, cThird, "ThirdMate",
+                        _ => new SpawnSelectMsg { OptionId = 2, Kind = 0, Region = 2 });
+                    JoinInteractiveClient(host2, t2.BoundPort, cfg, cPartnerReborn, "PartnerReborn",
+                        _ => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 }, cThird);
+                    PumpUntilAll(() => host2.PlayingCount == 2, 5000, host2, cThird, cPartnerReborn);
+
+                    // Give ThirdMate ownership of #10 via crew assign-boat, invite PartnerReborn, then PartnerReborn leaves to solo -> must NOT steal #10!
+                    VesselRecord b10Re = host2.Database.Vessels[host2.Database.VesselByBoatIndex[10]];
+                    Guid thirdCrew = host2.Database.Players[cThird.Identity.PlayerId].CrewId;
+                    host2.ExecuteAdminCommand("crew create ThirdMate ThirdCrew on");
+                    host2.ExecuteAdminCommand("crew assign-boat 10 ThirdCrew");
+                    host2.ExecuteAdminCommand("crew join PartnerReborn ThirdCrew");
+                    Assert(host2.Database.Players[idPartner.PlayerId].CrewId == thirdCrew, "PartnerReborn joined ThirdCrew");
+                    cPartnerReborn.Send(new CrewActionRequestMsg { Action = CrewActionKind.LeaveToSolo });
+                    PumpUntilAll(() => host2.Database.Players[idPartner.PlayerId].CrewId != thirdCrew, 5000, host2, cThird, cPartnerReborn);
+                    Assert(b10Re.OwnerCrewId == thirdCrew,
+                        "Rejoined same-key player leaving team must NOT hijack team boat after OriginalOwnerPlayerId was cleared");
+                }
+            }
+        }
+
+        // 2. SingleCrew treasury preservation across reset-player when earned treasury/fleet exists.
+        string singleDir = Path.Combine(tempRoot, "reset-hardening-single");
+        var singleCfg = new ServerConfig
+        {
+            WorldId = "reset-single-id",
+            Port = 0,
+            UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSingleCrew,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+        using (var ts = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(ts.Start("127.0.0.1", 0, 16), "single crew reset bind failed");
+            using (var hostS = new WorldServerHost(singleDir, ts, singleCfg))
+            using (var cSingle = new TestUdpClient())
+            {
+                ClientIdentity singleId = cSingle.Identity;
+                JoinInteractiveClient(hostS, ts.BoundPort, singleCfg, cSingle, "SoleSailor",
+                    _ => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 });
+                PumpUntilAll(() => hostS.PlayingCount == 1, 5000, hostS, cSingle);
+
+                CrewRecord global = hostS.Database.GetOrCreateGlobalSingleCrew();
+                global.Treasury[0] += 1234;
+                int expectedGold = global.Treasury[0];
+
+                hostS.ExecuteAdminCommand("reset-player \"SoleSailor\"");
+                PumpUntilAll(() => hostS.PlayingCount == 0 && cSingle.WasDisconnected, 5000, hostS, cSingle);
+                Assert(global.Treasury[0] == expectedGold && global.StarterGrantClaimed,
+                    "Resetting last player in single_crew must preserve GlobalSingleCrew treasury & StarterGrantClaimed when fleet/treasury exist");
+
+                using (var cSingleReborn = new TestUdpClient())
+                {
+                    typeof(TestUdpClient).GetField("Identity").SetValue(cSingleReborn, singleId);
+                    JoinInteractiveClient(hostS, ts.BoundPort, singleCfg, cSingleReborn, "SoleReborn",
+                        _ => new SpawnSelectMsg { OptionId = 1, Kind = 0, Region = 1 });
+                    PumpUntilAll(() => hostS.PlayingCount == 1, 5000, hostS, cSingleReborn);
+                    Assert(global.Treasury[0] == expectedGold,
+                        "Respawning into single_crew after last-player reset must preserve earned treasury (" + expectedGold + "), got " + global.Treasury[0]);
+                }
+
+                // Reset SoleReborn so GlobalSingleCrew is empty while owning #10, then switch to solo_teams and verify DemoteGlobalSingleCrew unclaims #10 cleanly.
+                hostS.ExecuteAdminCommand("reset-player \"SoleReborn\"");
+                Assert(hostS.Database.Crews[global.CrewId].MemberPlayerIds.Count == 0 &&
+                       hostS.Database.Vessels[hostS.Database.VesselByBoatIndex[10]].OwnerCrewId == global.CrewId,
+                    "Expected empty GlobalSingleCrew holding #10 prior to mode switch");
+                hostS.DrainAndSave();
+            }
+        }
+
+        var soloSwitchCfg = new ServerConfig
+        {
+            WorldId = "reset-single-id",
+            Port = 0,
+            UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+        using (var tsSolo = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(tsSolo.Start("127.0.0.1", 0, 16), "single->solo mode switch bind failed");
+            using (var hostSolo = new WorldServerHost(singleDir, tsSolo, soloSwitchCfg))
+            using (var cSoloAfter = new TestUdpClient())
+            {
+                VesselRecord boat10After = hostSolo.Database.Vessels[hostSolo.Database.VesselByBoatIndex[10]];
+                Assert(boat10After.OwnerCrewId == Guid.Empty && !hostSolo.Database.Crews.Values.Any(c => c.IsGlobalSingleCrew),
+                    "Switching empty-member single_crew world to solo_teams must unclaim boats and remove empty global crew");
+                JoinInteractiveClient(hostSolo, tsSolo.BoundPort, soloSwitchCfg, cSoloAfter, "SoloClaimer",
+                    _ => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 });
+                PumpUntilAll(() => hostSolo.PlayingCount == 1, 5000, hostSolo, cSoloAfter);
+                Assert(boat10After.OwnerCrewId == hostSolo.Database.Players[cSoloAfter.Identity.PlayerId].CrewId,
+                    "Expected newly joined solo player to claim unclaimed #10 after mode switch");
+            }
         }
     }
 }

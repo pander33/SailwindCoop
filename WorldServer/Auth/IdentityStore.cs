@@ -44,6 +44,29 @@ namespace SailwindCoop.WorldServer
             };
         }
 
+        public static bool TryReadKeyFilePlayerId(string path, out Guid playerId)
+        {
+            playerId = Guid.Empty;
+            if (string.IsNullOrWhiteSpace(path))
+                return false;
+            if (!File.Exists(path) && !File.Exists(path + ".bak"))
+                return false;
+
+            try
+            {
+                ClientIdentity loaded = AtomicSaveFile.Read(path, ReadKeyFileStream, out _);
+                if (loaded != null && loaded.PlayerId != Guid.Empty)
+                {
+                    playerId = loaded.PlayerId;
+                    return true;
+                }
+            }
+            catch
+            {
+            }
+            return false;
+        }
+
         public static ClientIdentity LoadOrCreateKeyFile(string path)
         {
             if (string.IsNullOrWhiteSpace(path))
@@ -53,36 +76,7 @@ namespace SailwindCoop.WorldServer
             {
                 try
                 {
-                    ClientIdentity loaded = AtomicSaveFile.Read(path, s =>
-                    {
-                        using (var br = new BinaryReader(s, Encoding.UTF8, true))
-                        {
-                            uint magic = br.ReadUInt32();
-                            uint version = br.ReadUInt32();
-                            if (magic != 0x44495753u || version != 1u)
-                                throw new InvalidDataException("Invalid coop_identity.key header.");
-                            byte[] priv = br.ReadBytes(32);
-                            byte[] pub = br.ReadBytes(32);
-                            uint crc = br.ReadUInt32();
-                            if (priv.Length != 32 || pub.Length != 32)
-                                throw new InvalidDataException("Truncated coop_identity.key.");
-                            byte[] check = new byte[64];
-                            Buffer.BlockCopy(priv, 0, check, 0, 32);
-                            Buffer.BlockCopy(pub, 0, check, 32, 32);
-                            if (Crc32.Compute(check) != crc)
-                                throw new InvalidDataException("Corrupt coop_identity.key checksum.");
-                            byte[] expectedPub = DerivePublicKey(priv);
-                            if (!ConstantTimeEquals(pub, expectedPub))
-                                throw new InvalidDataException("Mismatched public key in coop_identity.key.");
-                            return new ClientIdentity
-                            {
-                                PrivateKey = priv,
-                                PublicKey = pub,
-                                PlayerId = DerivePlayerId(pub),
-                            };
-                        }
-                    }, out _);
-                    return loaded;
+                    return AtomicSaveFile.Read(path, ReadKeyFileStream, out _);
                 }
                 catch
                 {
@@ -108,6 +102,36 @@ namespace SailwindCoop.WorldServer
                 }
             }, preserveBackup: false);
             return created;
+        }
+
+        private static ClientIdentity ReadKeyFileStream(Stream s)
+        {
+            using (var br = new BinaryReader(s, Encoding.UTF8, true))
+            {
+                uint magic = br.ReadUInt32();
+                uint version = br.ReadUInt32();
+                if (magic != 0x44495753u || version != 1u)
+                    throw new InvalidDataException("Invalid coop_identity.key header.");
+                byte[] priv = br.ReadBytes(32);
+                byte[] pub = br.ReadBytes(32);
+                uint crc = br.ReadUInt32();
+                if (priv.Length != 32 || pub.Length != 32)
+                    throw new InvalidDataException("Truncated coop_identity.key.");
+                byte[] check = new byte[64];
+                Buffer.BlockCopy(priv, 0, check, 0, 32);
+                Buffer.BlockCopy(pub, 0, check, 32, 32);
+                if (Crc32.Compute(check) != crc)
+                    throw new InvalidDataException("Corrupt coop_identity.key checksum.");
+                byte[] expectedPub = DerivePublicKey(priv);
+                if (!ConstantTimeEquals(pub, expectedPub))
+                    throw new InvalidDataException("Mismatched public key in coop_identity.key.");
+                return new ClientIdentity
+                {
+                    PrivateKey = priv,
+                    PublicKey = pub,
+                    PlayerId = DerivePlayerId(pub),
+                };
+            }
         }
 
         public static ClientIdentity GenerateIdentity()
