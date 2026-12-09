@@ -27,17 +27,20 @@ namespace SailwindCoop.Voice
         private const int OpusApplicationVoip = 2048;
         private const int OpusApplicationAudio = 2049;
         private const int OpusSetBitrateRequest = 4002;
+        private const int OpusSetMaxBandwidthRequest = 4004;
+        private const int OpusSetVbrRequest = 4006;
         private const int OpusSetComplexityRequest = 4010;
         private const int OpusSetInbandFecRequest = 4012;
         private const int OpusSetPacketLossPercRequest = 4014;
         private const int OpusSetSignalRequest = 4024;
         private const int OpusResetState = 4028;
+        private const int OpusBandwidthFullband = 1105;
         private const int OpusSignalVoice = 3001;
         private const int OpusSignalMusic = 3002;
-        private const int OpusBitrateBps = 32000;
+        private const int OpusBitrateBps = 48000;
         private const int OpusMusicBitrateBps = 64000;
-        private const int OpusComplexity = 8;
-        private const int OpusExpectedLossPerc = 10;
+        private const int OpusComplexity = 10;
+        private const int OpusExpectedLossPerc = 8;
         private const int OpusMusicExpectedLossPerc = 5;
 
         private static readonly object LoadLock = new object();
@@ -203,6 +206,8 @@ namespace SailwindCoop.Voice
                 }
 
                 NativeOpus.opus_encoder_ctl_int(ptr, OpusSetSignalRequest, OpusSignalVoice);
+                NativeOpus.opus_encoder_ctl_int(ptr, OpusSetMaxBandwidthRequest, OpusBandwidthFullband);
+                NativeOpus.opus_encoder_ctl_int(ptr, OpusSetVbrRequest, 1);
                 NativeOpus.opus_encoder_ctl_int(ptr, OpusSetBitrateRequest, OpusBitrateBps);
                 NativeOpus.opus_encoder_ctl_int(ptr, OpusSetComplexityRequest, OpusComplexity);
                 NativeOpus.opus_encoder_ctl_int(ptr, OpusSetInbandFecRequest, 1);
@@ -229,6 +234,10 @@ namespace SailwindCoop.Voice
                 float s = pcm960[i];
                 if (float.IsNaN(s) || float.IsInfinity(s))
                     pcm960[i] = 0f;
+                else if (s > 4f)
+                    pcm960[i] = 4f;
+                else if (s < -4f)
+                    pcm960[i] = -4f;
             }
             return NativeOpus.opus_encode_float(encoder, pcm960, FrameSamples, dst, maxBytes);
         }
@@ -359,6 +368,10 @@ namespace SailwindCoop.Voice
                 float s = pcm1920[i];
                 if (float.IsNaN(s) || float.IsInfinity(s))
                     pcm1920[i] = 0f;
+                else if (s > 4f)
+                    pcm1920[i] = 4f;
+                else if (s < -4f)
+                    pcm1920[i] = -4f;
             }
             return NativeOpus.opus_encode_float(encoder, pcm1920, FrameSamples, dst, maxBytes);
         }
@@ -451,7 +464,12 @@ namespace SailwindCoop.Voice
         /// </summary>
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static float ProcessDenoiseFrame480(IntPtr state, float[] inout480, float[] scratch480)
+            => ProcessDenoiseFrame480(state, inout480, scratch480, out _);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static float ProcessDenoiseFrame480(IntPtr state, float[] inout480, float[] scratch480, out bool stateReset)
         {
+            stateReset = false;
             if (!RnnoiseReady || state == IntPtr.Zero) return 0f;
             if (inout480 == null || inout480.Length < RnnoiseFrameSamples ||
                 scratch480 == null || scratch480.Length < RnnoiseFrameSamples)
@@ -485,6 +503,7 @@ namespace SailwindCoop.Voice
             {
                 ResetDenoise(state);
                 Array.Clear(inout480, 0, RnnoiseFrameSamples);
+                stateReset = true;
                 return 0f;
             }
 

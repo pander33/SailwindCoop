@@ -113,7 +113,7 @@ namespace SailwindCoop.Voice
                 _source.SetCustomCurve(AudioSourceCurveType.CustomRolloff, shout ? _shoutCurve : _normalCurve);
             }
 
-            float clampedVol = (float.IsNaN(volume) || float.IsInfinity(volume)) ? 1f : (volume < 0f ? 0f : (volume > 2f ? 2f : volume));
+            float clampedVol = (float.IsNaN(volume) || float.IsInfinity(volume)) ? 1f : (volume < 0f ? 0f : (volume > 4f ? 4f : volume));
             float voiceOcc = IsLoopback ? 0f : Sync.AudioOcclusionMath.AdjustForVoice(occlusion, shout);
             bool wantActive = audible && clampedVol > 0.001f && (IsLoopback || hasPosition);
 
@@ -214,10 +214,10 @@ namespace SailwindCoop.Voice
                 _normalCurve = BuildPiecewiseLinearCurve(new[]
                 {
                     new Vector2(0.00f, 1.00f),
-                    new Vector2(2.2f / NormalMaxDistance, 1.00f),
-                    new Vector2(10.0f / NormalMaxDistance, 0.58f),
-                    new Vector2(25.0f / NormalMaxDistance, 0.22f),
-                    new Vector2(40.0f / NormalMaxDistance, 0.06f),
+                    new Vector2(5.5f / NormalMaxDistance, 1.00f),
+                    new Vector2(14.0f / NormalMaxDistance, 0.78f),
+                    new Vector2(26.0f / NormalMaxDistance, 0.44f),
+                    new Vector2(40.0f / NormalMaxDistance, 0.15f),
                     new Vector2(1.00f, 0.00f),
                 });
             }
@@ -227,10 +227,10 @@ namespace SailwindCoop.Voice
                 _shoutCurve = BuildPiecewiseLinearCurve(new[]
                 {
                     new Vector2(0.00f, 1.00f),
-                    new Vector2(5.0f / ShoutMaxDistance, 1.00f),
-                    new Vector2(25.0f / ShoutMaxDistance, 0.62f),
-                    new Vector2(60.0f / ShoutMaxDistance, 0.28f),
-                    new Vector2(95.0f / ShoutMaxDistance, 0.09f),
+                    new Vector2(10.0f / ShoutMaxDistance, 1.00f),
+                    new Vector2(30.0f / ShoutMaxDistance, 0.78f),
+                    new Vector2(65.0f / ShoutMaxDistance, 0.42f),
+                    new Vector2(95.0f / ShoutMaxDistance, 0.16f),
                     new Vector2(1.00f, 0.00f),
                 });
             }
@@ -270,6 +270,9 @@ namespace SailwindCoop.Voice
             private float _fracPos;
             private float _envGain;
             private float _lastSample;
+            private float _smoothedVol;
+            private float _lpfMix;
+            private float _hpfMix;
             private bool _playoutPrimed;
             private int _configuredRate = VoiceNative.SampleRate;
             private bool _wasLoudActive;
@@ -326,12 +329,16 @@ namespace SailwindCoop.Voice
                     _fracPos = 0f;
                     _envGain = 0f;
                     _lastSample = 0f;
+                    _smoothedVol = 0f;
+                    _lpfMix = 0f;
+                    _hpfMix = 0f;
                     _playoutPrimed = false;
                     _shoutHpf.Configure(220f, rate);
                     _shoutHpf.Reset();
                     _underwaterLpf.Configure(550f, rate);
                     _underwaterLpf.Reset();
                     _wasLpfActive = false;
+                    _wasLoudActive = false;
                     _lastLpfCutoffHz = 550f;
                 }
                 if (_peer != null && _peer.PlaybackRing.ConsumeClearIfRequested())
@@ -346,10 +353,14 @@ namespace SailwindCoop.Voice
                     Array.Clear(data, 0, data.Length);
                     _envGain = 0f;
                     _lastSample = 0f;
+                    _smoothedVol = 0f;
+                    _lpfMix = 0f;
+                    _hpfMix = 0f;
                     _playoutPrimed = false;
                     _shoutHpf.Reset();
                     _underwaterLpf.Reset();
                     _wasLpfActive = false;
+                    _wasLoudActive = false;
                     return;
                 }
 
@@ -357,7 +368,8 @@ namespace SailwindCoop.Voice
                 if (shout != _wasLoudActive)
                 {
                     _wasLoudActive = shout;
-                    _shoutHpf.Reset();
+                    if (shout && _hpfMix <= 0.001f)
+                        _shoutHpf.Reset();
                 }
 
                 bool speakerUnderwater = (_peer.LatestFlags & (byte)VoiceFlags.SpeakerUnderwater) != 0;
@@ -372,7 +384,8 @@ namespace SailwindCoop.Voice
                     if (!_wasLpfActive)
                     {
                         _underwaterLpf.Configure(cutoffHz, rate);
-                        _underwaterLpf.Prime(_envGain > 0.0001f ? _lastSample : 0f);
+                        if (_lpfMix <= 0.001f)
+                            _underwaterLpf.Prime(_envGain > 0.0001f ? _lastSample : 0f);
                         _lastLpfCutoffHz = cutoffHz;
                         _wasLpfActive = true;
                     }
@@ -382,18 +395,16 @@ namespace SailwindCoop.Voice
                         _lastLpfCutoffHz = cutoffHz;
                     }
                 }
-                else
-                {
-                    _wasLpfActive = false;
-                }
 
-                int maxLagSamples = Math.Max(1024, (int)(rate * 0.16f));
+                int frameQuantum = Math.Max(160, (rate + 49) / 50);
+                int maxLagSamples = Math.Max(totalFrames * 3 + frameQuantum, (int)(rate * 0.18f));
                 if (_peer.PlaybackRing.TrimTo(maxLagSamples) > 0)
                     _fracPos = 0f;
 
                 bool burstActive = _peer.BurstActive;
                 int totalAvail = _peer.PlaybackRing.AvailableToRead;
-                int primeSamples = (int)(rate * 0.025f);
+                int primeSamples = Math.Max((int)(rate * 0.032f), totalFrames + (frameQuantum / 2));
+                bool wasPrimed = _playoutPrimed;
                 if (!_playoutPrimed)
                     _playoutPrimed = totalAvail >= primeSamples || (!burstActive && totalAvail > 0);
 
@@ -401,16 +412,30 @@ namespace SailwindCoop.Voice
                 {
                     _envGain = 0f;
                     _lastSample = 0f;
+                    _smoothedVol = 0f;
+                    _lpfMix = 0f;
+                    _hpfMix = 0f;
                     _shoutHpf.Reset();
                     _underwaterLpf.Reset();
+                    _wasLpfActive = false;
+                    _wasLoudActive = false;
                     Array.Clear(data, 0, data.Length);
                     return;
                 }
 
-                float vol = _volume * (underwater ? 0.70f : 1.0f) * Sync.AudioOcclusionMath.ComputeVolumeGain(occ);
-                if (shout && !underwater) vol *= 1.15f;
+                float targetVol = _volume * (underwater ? 0.70f : 1.0f) * Sync.AudioOcclusionMath.ComputeVolumeGain(occ);
+                if (shout && !underwater) targetVol *= 1.15f;
+                if (!wasPrimed && _playoutPrimed && _envGain <= 0.0001f)
+                {
+                    _smoothedVol = targetVol;
+                    _lpfMix = needLpf ? 1f : 0f;
+                    _hpfMix = shout ? 1f : 0f;
+                }
+
                 float envStep = 1.0f / (rate * 0.003f);
                 if (envStep > 1f) envStep = 1f;
+                float volStep = 1.0f / (rate * 0.004f);
+                if (volStep > 1f) volStep = 1f;
 
                 int frameOffset = 0;
                 while (frameOffset < totalFrames)
@@ -419,7 +444,7 @@ namespace SailwindCoop.Voice
                     if (chunk > ScratchSize) chunk = ScratchSize;
 
                     int avail = _peer.PlaybackRing.AvailableToRead;
-                    float targetSamples = rate * 0.040f;
+                    float targetSamples = primeSamples + frameQuantum * 0.75f;
                     float deadband = rate * 0.015f;
                     float error = avail - targetSamples;
                     float driftStep = 1.0f;
@@ -452,6 +477,12 @@ namespace SailwindCoop.Voice
                             {
                                 _envGain = 0f;
                                 _lastSample = 0f;
+                                _lpfMix = 0f;
+                                _hpfMix = 0f;
+                                _wasLpfActive = false;
+                                _wasLoudActive = false;
+                                _underwaterLpf.Reset();
+                                _shoutHpf.Reset();
                                 s = 0f;
                             }
                             else
@@ -468,20 +499,47 @@ namespace SailwindCoop.Voice
                             continue;
                         }
 
-                        if (shout) s = _shoutHpf.ProcessSample(s);
-                        if (needLpf) s = _underwaterLpf.ProcessSample(s);
+                        float targetHpfMix = shout ? 1f : 0f;
+                        _hpfMix += (targetHpfMix - _hpfMix) * envStep;
+                        if (_hpfMix > 1f) _hpfMix = 1f;
+                        else if (_hpfMix < 0f) _hpfMix = 0f;
+                        if (shout || _hpfMix > 0.0005f)
+                        {
+                            float hpfSample = _shoutHpf.ProcessSample(s);
+                            s += (hpfSample - s) * _hpfMix;
+                        }
+                        else
+                        {
+                            _hpfMix = 0f;
+                        }
 
-                        float mult = s * _envGain * vol;
+                        float targetLpfMix = needLpf ? 1f : 0f;
+                        _lpfMix += (targetLpfMix - _lpfMix) * envStep;
+                        if (_lpfMix > 1f) _lpfMix = 1f;
+                        else if (_lpfMix < 0f) _lpfMix = 0f;
+                        if (needLpf || _lpfMix > 0.0005f)
+                        {
+                            float lpfSample = _underwaterLpf.ProcessSample(s);
+                            s += (lpfSample - s) * _lpfMix;
+                        }
+                        else
+                        {
+                            _lpfMix = 0f;
+                            _wasLpfActive = false;
+                        }
+
+                        _smoothedVol += (targetVol - _smoothedVol) * volStep;
+                        float mult = s * _envGain * _smoothedVol;
                         if (!(mult >= -16f && mult <= 16f))
                             mult = float.IsNaN(mult) ? 0f : (mult > 16f ? 16f : -16f);
 
                         float abs = mult < 0f ? -mult : mult;
-                        if (abs > 0.95f)
+                        if (abs > 0.85f)
                         {
                             float sign = mult < 0f ? -1f : 1f;
-                            float excess = abs - 0.95f;
-                            float clipped = 0.95f + excess / (1f + excess * 4f);
-                            mult = sign * (clipped > 1.20f ? 1.20f : clipped);
+                            float excess = abs - 0.85f;
+                            float clipped = 0.85f + excess / (1f + excess * 7.7f);
+                            mult = sign * (clipped > 0.98f ? 0.98f : clipped);
                         }
 
                         for (int c = 0; c < channels; c++)

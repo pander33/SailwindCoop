@@ -192,6 +192,34 @@ namespace SailwindCoop.Sync
                         return roster[i].VoiceKey;
                 }
             }
+
+            CrewRosterStateMsg crewRoster = CoopBehaviour.Instance != null && CoopBehaviour.Instance.Dedicated != null
+                ? CoopBehaviour.Instance.Dedicated.LatestCrewRoster
+                : null;
+            if (crewRoster != null)
+            {
+                CrewMemberDto[] members = crewRoster.Members;
+                if (members != null)
+                {
+                    for (int i = 0; i < members.Length; i++)
+                    {
+                        CrewMemberDto m = members[i];
+                        if (m != null && m.OnlineNetId == netId && m.PlayerId != Guid.Empty)
+                            return VoiceKeyUtil.Derive(m.PlayerId.ToString("D"), netId);
+                    }
+                }
+                OnlinePlayerEntryDto[] online = crewRoster.OnlinePlayers;
+                if (online != null)
+                {
+                    for (int i = 0; i < online.Length; i++)
+                    {
+                        OnlinePlayerEntryDto o = online[i];
+                        if (o != null && o.NetId == netId && o.PlayerId != Guid.Empty)
+                            return VoiceKeyUtil.Derive(o.PlayerId.ToString("D"), netId);
+                    }
+                }
+            }
+
             return VoiceKeyUtil.Derive("", netId);
         }
 
@@ -200,8 +228,10 @@ namespace SailwindCoop.Sync
             if (netId == 0) return new VoicePrefsStore.Entry { Muted = false, Volume = 1f };
             if (_peerPrefsCache.TryGetValue(netId, out VoicePrefsStore.Entry cached))
                 return cached;
-            VoicePrefsStore.Entry resolved = _prefs.Get(ResolveVoiceKey(netId));
-            _peerPrefsCache[netId] = resolved;
+            string key = ResolveVoiceKey(netId);
+            VoicePrefsStore.Entry resolved = _prefs.Get(key);
+            if (!VoicePrefsStore.IsTransientKey(key))
+                _peerPrefsCache[netId] = resolved;
             return resolved;
         }
 
@@ -320,6 +350,7 @@ namespace SailwindCoop.Sync
             _peerShoutUntil.Remove(netId);
             _peerLatestAudioSeq.Remove(netId);
             _peerPrefsCache.Remove(netId);
+            _prefs.RemoveTransient(netId);
             _worker.RemovePeer(netId);
         }
 
@@ -337,6 +368,7 @@ namespace SailwindCoop.Sync
             _peerShoutUntil.Clear();
             _peerLatestAudioSeq.Clear();
             _peerPrefsCache.Clear();
+            _prefs.ClearTransient();
             _speakerUnderwater = false;
             _listenerUnderwater = false;
             _cachedDryBoat = null;
@@ -479,12 +511,27 @@ namespace SailwindCoop.Sync
             float now = Time.unscaledTime;
             if (isEndMarker)
             {
+                if (!_speakers.TryGetValue(msg.SpeakerNetId, out VoiceSpeaker endSpk) || endSpk.Peer.PlaybackEnabled == 0)
+                {
+                    if (endSpk != null && endSpk.IsVirtualized)
+                        return;
+                    if (shout && IsWithinRange(msg.SpeakerNetId, myNetId, VoiceSpeaker.ShoutMaxDistance))
+                    {
+                        _peerShoutUntil[msg.SpeakerNetId] = now + 0.20f;
+                        VoicePeerAudio preAudio = _worker.GetOrCreatePeerAudio(msg.SpeakerNetId);
+                        if (SessionGateway.IsDedicatedPlaying && !_speakers.ContainsKey(msg.SpeakerNetId))
+                            _speakers[msg.SpeakerNetId] = new VoiceSpeaker(msg.SpeakerNetId, preAudio, isLoopback: false);
+                        if (preAudio.PlaybackEnabled == 0)
+                            preAudio.PlaybackEnabled = 1;
+                        _worker.EnqueueInbound(msg.SpeakerNetId, msg.Sequence, msg.Flags, msg.Buffer, msg.Length);
+                    }
+                    return;
+                }
+
                 bool hasEndSeq = _peerLatestAudioSeq.TryGetValue(msg.SpeakerNetId, out PeerAudioSeqState prevEndSeq);
                 if (VoiceAvatarVisuals.IsAudioSeqNewest(hasEndSeq, prevEndSeq.Seq, prevEndSeq.LastAt, msg.Sequence, now))
                     _peerLatestAudioSeq[msg.SpeakerNetId] = new PeerAudioSeqState { Seq = msg.Sequence, LastAt = now };
 
-                if (!_speakers.TryGetValue(msg.SpeakerNetId, out VoiceSpeaker endSpk) || endSpk.Peer.PlaybackEnabled == 0)
-                    return;
                 if (_peerShoutUntil.TryGetValue(msg.SpeakerNetId, out float eobSu) && eobSu > now + 0.14f)
                     _peerShoutUntil[msg.SpeakerNetId] = now + 0.14f;
                 if (_speakingHoldUntil.TryGetValue(msg.SpeakerNetId, out float spkHu) && spkHu > now + 0.06f)
@@ -510,11 +557,13 @@ namespace SailwindCoop.Sync
                     }
                 }
 
-                float maxRange = shout ? VoiceSpeaker.ShoutMaxDistance : VoiceSpeaker.NormalMaxDistance;
-                if (!IsWithinRange(msg.SpeakerNetId, myNetId, maxRange))
+                bool hasExistingSpk = _speakers.TryGetValue(msg.SpeakerNetId, out VoiceSpeaker existingSpk);
+                if (hasExistingSpk && existingSpk.IsVirtualized)
                     return;
 
-                if (_speakers.TryGetValue(msg.SpeakerNetId, out VoiceSpeaker existingSpk) && existingSpk.IsVirtualized)
+                float maxRange = shout ? VoiceSpeaker.ShoutMaxDistance : VoiceSpeaker.NormalMaxDistance;
+                float admitRange = (hasExistingSpk && existingSpk.IsPlaying) ? (maxRange + 3f) : maxRange;
+                if (!IsWithinRange(msg.SpeakerNetId, myNetId, admitRange))
                     return;
 
                 VoicePeerAudio peerAudio = _worker.GetOrCreatePeerAudio(msg.SpeakerNetId);
@@ -808,6 +857,7 @@ namespace SailwindCoop.Sync
                 _micReadPos = writePos - keep;
                 if (_micReadPos < 0) _micReadPos += _clipSamples;
                 avail = keep;
+                _worker.NotifyCaptureDiscontinuity();
             }
 
             bool pushedAny = false;
@@ -1016,7 +1066,8 @@ namespace SailwindCoop.Sync
                 bool shoutHold = !activelyNormal && _peerShoutUntil.TryGetValue(netId, out float shoutUntil) && now < shoutUntil;
                 bool shout = workerShout || shoutHold;
                 float maxRange = shout ? VoiceSpeaker.ShoutMaxDistance : VoiceSpeaker.NormalMaxDistance;
-                bool inRange = hasPos && hasLocal && hasRemoteReal && (remoteRealPos - localRealPos).sqrMagnitude < maxRange * maxRange;
+                float effectiveRange = spk.IsPlaying ? (maxRange + 3f) : maxRange;
+                bool inRange = hasPos && hasLocal && hasRemoteReal && (remoteRealPos - localRealPos).sqrMagnitude < effectiveRange * effectiveRange;
 
                 VoicePrefsStore.Entry prefs = GetPeerPrefsCached(netId);
                 float finalVol = enabled ? masterVolume * prefs.Volume : 0f;

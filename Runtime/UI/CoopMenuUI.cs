@@ -130,6 +130,7 @@ namespace SailwindCoop.Runtime
         private bool _viewVoiceTransmitting;
         private bool _viewVoiceCodecReady;
         private bool _viewVoiceNativeRnnoise;
+        private bool _viewVoiceMicCapturing;
         private string _viewVoiceError = "";
         private string _viewPttKeyLabel = "";
         private string _viewShoutKeyLabel = "";
@@ -759,6 +760,7 @@ namespace SailwindCoop.Runtime
             _viewVoiceTransmitting = vs != null && vs.LocalTransmitting;
             _viewVoiceCodecReady = vs != null && vs.CodecReady;
             _viewVoiceNativeRnnoise = vs != null && vs.NativeRnnoiseReady;
+            _viewVoiceMicCapturing = vs != null && vs.MicCapturing;
             _viewVoiceError = vs != null ? (vs.StatusError ?? "") : "";
             _viewSaveSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
             _viewAutoReconnect = Plugin.Cfg.AutoReconnect.Value;

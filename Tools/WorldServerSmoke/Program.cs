@@ -840,10 +840,29 @@ internal static partial class Program
                 // Distance is 100m (> 70m normal, <= 135m shout)
                 leader.Send(new VoiceDataMsg { Sequence = 2, Flags = (byte)VoiceFlags.None, Length = 4, Buffer = new byte[VoiceDataMsg.MaxPayloadBytes] }, DeliveryMethod.Unreliable);
                 leader.Send(new VoiceDataMsg { Sequence = 3, Flags = (byte)VoiceFlags.Shout, Length = 4, Buffer = new byte[VoiceDataMsg.MaxPayloadBytes] }, DeliveryMethod.Unreliable);
+                leader.Send(new VoiceDataMsg { Sequence = 4, Flags = (byte)(VoiceFlags.Shout | VoiceFlags.EndOfBurst), Length = 0, Buffer = new byte[VoiceDataMsg.MaxPayloadBytes] }, DeliveryMethod.Unreliable);
+
+                PumpUntil(() => member.ReceivedVoices.Count >= 2, 5000, host, c1, c2, c3);
+                Assert(member.ReceivedVoices.Count == 2 &&
+                       member.ReceivedVoices[0].Sequence == 3 &&
+                       member.ReceivedVoices[1].Sequence == 4 &&
+                       member.ReceivedVoices[1].Length == 0 &&
+                       (member.ReceivedVoices[1].Flags & (byte)VoiceFlags.EndOfBurst) != 0,
+                    "Expected Shout voice (seq 3) and 0-byte EndOfBurst (seq 4) across 100m, got count=" + member.ReceivedVoices.Count);
+
+                // Distance 142m (> 135m Shout audio cutoff, <= 150m Shout EOB margin): audio filtered out, 0-byte EndOfBurst still delivered.
+                member.ReceivedVoices.Clear();
+                member.Send(new PlayerStateMsg { NetId = member.AssignedNetId, Frame = CoordFrame.World, Pos = new Vector3(152f, 0f, 10f) });
+                PumpTicks(host, c1, c2, c3, 5);
+                leader.Send(new VoiceDataMsg { Sequence = 5, Flags = (byte)VoiceFlags.Shout, Length = 4, Buffer = new byte[VoiceDataMsg.MaxPayloadBytes] }, DeliveryMethod.Unreliable);
+                leader.Send(new VoiceDataMsg { Sequence = 6, Flags = (byte)(VoiceFlags.Shout | VoiceFlags.EndOfBurst), Length = 0, Buffer = new byte[VoiceDataMsg.MaxPayloadBytes] }, DeliveryMethod.Unreliable);
 
                 PumpUntil(() => member.ReceivedVoices.Count >= 1, 5000, host, c1, c2, c3);
-                Assert(member.ReceivedVoices.Count == 1 && member.ReceivedVoices[0].Sequence == 3,
-                    "Expected only Shout voice (seq 3) to cross 100m, got count=" + member.ReceivedVoices.Count);
+                Assert(member.ReceivedVoices.Count == 1 &&
+                       member.ReceivedVoices[0].Sequence == 6 &&
+                       member.ReceivedVoices[0].Length == 0 &&
+                       (member.ReceivedVoices[0].Flags & (byte)VoiceFlags.EndOfBurst) != 0,
+                    "Expected only Shout EndOfBurst (seq 6) inside +15m EOB margin at 142m, got count=" + member.ReceivedVoices.Count);
 
                 host.DrainAndSave();
             }

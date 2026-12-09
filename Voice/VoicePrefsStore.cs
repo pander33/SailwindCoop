@@ -155,8 +155,33 @@ namespace SailwindCoop.Voice
             }
         }
 
-        private static bool IsTransientKey(string key)
+        internal static bool IsTransientKey(string key)
             => !string.IsNullOrEmpty(key) && key.StartsWith("netid-", StringComparison.OrdinalIgnoreCase);
+
+        public void RemoveTransient(uint netId)
+        {
+            if (netId == 0) return;
+            _entries.Remove(Net.VoiceKeyUtil.Derive("", netId));
+        }
+
+        public void ClearTransient()
+        {
+            if (_entries.Count == 0) return;
+            List<string> toRemove = null;
+            foreach (var kv in _entries)
+            {
+                if (IsTransientKey(kv.Key))
+                {
+                    if (toRemove == null) toRemove = new List<string>();
+                    toRemove.Add(kv.Key);
+                }
+            }
+            if (toRemove != null)
+            {
+                for (int i = 0; i < toRemove.Count; i++)
+                    _entries.Remove(toRemove[i]);
+            }
+        }
 
         internal static string SanitizeKey(string raw)
         {

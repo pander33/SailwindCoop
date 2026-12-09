@@ -282,9 +282,9 @@ namespace SailwindCoop
             VoiceMicGain = c.Bind("Voice", "VoiceMicGain", 1.0f,
                 new ConfigDescription("Microphone input gain before noise suppression and encoding (0.2 to 3.0).",
                     new AcceptableValueRange<float>(0.2f, 3.0f)));
-            VoiceVadThreshold = c.Bind("Voice", "VoiceVadThreshold", 0.45f,
-                new ConfigDescription("Speech detection sensitivity in open-mic mode (0.1 to 0.9).",
-                    new AcceptableValueRange<float>(0.1f, 0.9f)));
+            VoiceVadThreshold = c.Bind("Voice", "VoiceVadThreshold", 0.35f,
+                new ConfigDescription("Speech detection sensitivity in open-mic mode (0.05 to 0.90; lower = picks up quieter speech).",
+                    new AcceptableValueRange<float>(0.05f, 0.90f)));
             VoiceVisualMode = c.Bind("Voice", "VoiceVisualMode", 2,
                 new ConfigDescription("Mouth sound-wave effect on speaking crewmates: 0 = Off (natural head/hand/breath motion only), 1 = Shout only, 2 = Always.",
                     new AcceptableValueRange<int>(0, 2)));

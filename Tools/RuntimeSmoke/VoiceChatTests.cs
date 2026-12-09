@@ -180,6 +180,15 @@ namespace SailwindCoop.RuntimeSmoke
                 assert(jb.PopNext(out JitterStep ff0) && ff0.Kind == JitterStepKind.DecodeNormal && ff0.Data[0] == 157,
                     "SpanAhead fast-forward did not jump cleanly to seq 57");
 
+                // Pre-playout rewind ignores delayed packet >= SlotCount (32) behind newest buffered packet (modulo slot collision guard).
+                jb.Reset();
+                payload[0] = 182; jb.Push(82, 0, payload, 8);
+                payload[0] = 183; jb.Push(83, 0, payload, 8);
+                payload[0] = 151; jb.Push(51, 0, payload, 8);
+                payload[0] = 184; jb.Push(84, 0, payload, 8);
+                assert(jb.PopNext(out JitterStep g82) && g82.Data[0] == 182, "expected seq 82 after 32-span rewind guard");
+                assert(jb.PopNext(out JitterStep g83) && g83.Data[0] == 183, "32-span pre-playout rewind overwrote newest seq 83 modulo SlotCount");
+
                 // FlushStrandedBurst releases 2-frame (< TargetFrames) tail and resets cleanly.
                 jb.Reset();
                 payload[0] = 170; jb.Push(70, 0, payload, 8);
@@ -417,6 +426,178 @@ namespace SailwindCoop.RuntimeSmoke
                 agc.Process(nanMix, nanMix.Length, true);
                 for (int i = 0; i < nanMix.Length; i++)
                     assert(!float.IsNaN(nanMix[i]) && !float.IsInfinity(nanMix[i]), "AGC leaked NaN/Inf");
+
+                // Smart multi-channel downmix (single-active-channel XLR unity, phase-inverted stereo, 4ch single-mic).
+                var dmixOut = new float[16];
+                var dmixIn2 = new float[32];
+                for (int i = 0; i < 16; i++) { dmixIn2[i * 2] = 0.30f; dmixIn2[i * 2 + 1] = 0f; }
+                ring.ClearDirect();
+                ring.WriteInterleavedToMono(dmixIn2, 16, 2);
+                ring.Read(dmixOut, 0, 16);
+                assert(Math.Abs(dmixOut[0] - 0.30f) < 1e-4f, "XLR left-only channel halved: " + dmixOut[0]);
+
+                for (int i = 0; i < 16; i++) { dmixIn2[i * 2] = 0f; dmixIn2[i * 2 + 1] = -0.24f; }
+                ring.ClearDirect();
+                ring.WriteInterleavedToMono(dmixIn2, 16, 2);
+                ring.Read(dmixOut, 0, 16);
+                assert(Math.Abs(dmixOut[0] - (-0.24f)) < 1e-4f, "right-only channel halved: " + dmixOut[0]);
+
+                for (int i = 0; i < 16; i++) { dmixIn2[i * 2] = 0.28f; dmixIn2[i * 2 + 1] = -0.28f; }
+                ring.ClearDirect();
+                ring.WriteInterleavedToMono(dmixIn2, 16, 2);
+                ring.Read(dmixOut, 0, 16);
+                assert(Math.Abs(dmixOut[0] - 0.28f) < 1e-4f, "anti-phase stereo cancelled instead of aligned: " + dmixOut[0]);
+
+                for (int i = 0; i < 16; i++) { dmixIn2[i * 2] = 0.25f; dmixIn2[i * 2 + 1] = 0.25f; }
+                ring.ClearDirect();
+                ring.WriteInterleavedToMono(dmixIn2, 16, 2);
+                ring.Read(dmixOut, 0, 16);
+                assert(Math.Abs(dmixOut[0] - 0.25f) < 1e-4f, "correlated stereo mismatch: " + dmixOut[0]);
+
+                var dmixIn4 = new float[16 * 4];
+                for (int i = 0; i < 16; i++) dmixIn4[i * 4 + 2] = 0.22f;
+                ring.ClearDirect();
+                ring.WriteInterleavedToMono(dmixIn4, 16, 4);
+                ring.Read(dmixOut, 0, 16);
+                assert(Math.Abs(dmixOut[0] - 0.22f) < 1e-4f, "4-channel single active mic attenuated: " + dmixOut[0]);
+
+                // OnePoleHighShelf vocal presence boost + NaN resilience.
+                var shelf = new OnePoleHighShelf(2200f, 0.45f, 48000);
+                var shelfBuf = new float[VoiceNative.FrameSamples];
+                for (int f = 0; f < 2; f++)
+                {
+                    for (int i = 0; i < shelfBuf.Length; i++)
+                        shelfBuf[i] = 0.1f * (float)Math.Sin(2.0 * Math.PI * 200.0 * (f * shelfBuf.Length + i) / 48000.0);
+                    shelf.ProcessInPlace(shelfBuf, shelfBuf.Length);
+                }
+                double e200 = 0.0;
+                for (int i = 0; i < shelfBuf.Length; i++) e200 += shelfBuf[i] * shelfBuf[i];
+                shelf.Reset();
+                for (int f = 0; f < 2; f++)
+                {
+                    for (int i = 0; i < shelfBuf.Length; i++)
+                        shelfBuf[i] = 0.1f * (float)Math.Sin(2.0 * Math.PI * 4000.0 * (f * shelfBuf.Length + i) / 48000.0);
+                    shelf.ProcessInPlace(shelfBuf, shelfBuf.Length);
+                }
+                double e4000 = 0.0;
+                for (int i = 0; i < shelfBuf.Length; i++) e4000 += shelfBuf[i] * shelfBuf[i];
+                double rms200 = Math.Sqrt(e200 / shelfBuf.Length);
+                double rms4000 = Math.Sqrt(e4000 / shelfBuf.Length);
+                assert(rms4000 > rms200 * 1.25, "OnePoleHighShelf did not boost 4 kHz presence (200=" + rms200 + ", 4k=" + rms4000 + ")");
+                var shelfNan = new float[] { float.NaN, 0.2f, float.PositiveInfinity, -0.3f, float.NegativeInfinity, 0.1f };
+                shelf.ProcessInPlace(shelfNan, shelfNan.Length);
+                for (int i = 0; i < shelfNan.Length; i++)
+                    assert(!float.IsNaN(shelfNan[i]) && !float.IsInfinity(shelfNan[i]), "OnePoleHighShelf leaked NaN/Inf");
+
+                // RnnoiseDryDelay exact 960-sample delay alignment + NaN resilience.
+                var dryDelay = new RnnoiseDryDelay();
+                var dryIn = new float[VoiceNative.FrameSamples];
+                var wetOut = new float[VoiceNative.FrameSamples];
+                for (int i = 0; i < dryIn.Length; i++) dryIn[i] = 0.25f;
+                dryDelay.BlendAndAdvance(dryIn, wetOut, speechActive: true);
+                assert(Math.Abs(wetOut[0]) < 1e-5f, "RnnoiseDryDelay emitted signal without 960-sample delay");
+                Array.Clear(dryIn, 0, dryIn.Length);
+                Array.Clear(wetOut, 0, wetOut.Length);
+                dryDelay.BlendAndAdvance(dryIn, wetOut, speechActive: true);
+                assert(wetOut[0] > 0.01f, "RnnoiseDryDelay failed to deliver 960-sample delayed frame 0 (got " + wetOut[0] + ")");
+                dryIn[0] = float.NaN;
+                wetOut[0] = float.PositiveInfinity;
+                dryDelay.BlendAndAdvance(dryIn, wetOut, speechActive: true);
+                for (int i = 0; i < wetOut.Length; i++)
+                    assert(!float.IsNaN(wetOut[i]) && !float.IsInfinity(wetOut[i]), "RnnoiseDryDelay leaked NaN/Inf");
+
+                // FallbackRmsVad settles cleanly to quiet mic floors (~0.0005) and detects quiet speech (~0.0055).
+                var quietVad = new FallbackRmsVad();
+                var quietNoise = new float[VoiceNative.FrameSamples];
+                for (int i = 0; i < quietNoise.Length; i++)
+                    quietNoise[i] = 0.0005f * (float)Math.Sqrt(2.0) * (float)Math.Sin(2.0 * Math.PI * 240.0 * i / 48000.0);
+                for (int f = 0; f < 120; f++)
+                    quietVad.Evaluate(quietNoise, quietNoise.Length, out _);
+                var quietSpeech = new float[VoiceNative.FrameSamples];
+                for (int i = 0; i < quietSpeech.Length; i++)
+                    quietSpeech[i] = 0.0055f * (float)Math.Sqrt(2.0) * (float)Math.Sin(2.0 * Math.PI * 240.0 * i / 48000.0);
+                float qProb = quietVad.Evaluate(quietSpeech, quietSpeech.Length, out _);
+                assert(qProb >= 0.45f, "FallbackRmsVad failed to open for quiet speech on clean mic (prob=" + qProb + ", floor=" + quietVad.NoiseFloor + ")");
+
+                // ConsumeClearIfRequested on already-empty ring still returns true so downstream accumulators reset.
+                ring.ClearDirect();
+                ring.RequestClear();
+                assert(ring.ConsumeClearIfRequested(), "ConsumeClearIfRequested returned false on empty ring");
+
+                // Stateful EMA downmix preserves unity gain and zero clicks across 128/32/8/1 chunk boundaries.
+                var xlrRing = new SpscFloatRing(65536);
+                int[] chunkSizes = new[] { 128, 32, 8, 1 };
+                var xlrChunk = new float[128 * 2];
+                int samplePos = 0, chunkIdx = 0;
+                while (samplePos < 48000)
+                {
+                    int nFrames = Math.Min(chunkSizes[chunkIdx++ % chunkSizes.Length], 48000 - samplePos);
+                    for (int i = 0; i < nFrames; i++)
+                    {
+                        int sIdx = samplePos + i;
+                        xlrChunk[i * 2] = 0.08f * (float)Math.Sin(2.0 * Math.PI * 220.0 * sIdx / 48000.0);
+                        xlrChunk[i * 2 + 1] = 0.0012f * (((sIdx % 7) - 3) / 3.0f);
+                    }
+                    xlrRing.WriteInterleavedToMono(xlrChunk, nFrames, 2);
+                    samplePos += nFrames;
+                }
+                var xlrOut = new float[48000];
+                int xlrRead = xlrRing.Read(xlrOut, 0, xlrOut.Length);
+                assert(xlrRead == 48000, "expected 48000 downmixed XLR samples, got " + xlrRead);
+                double xlrSq = 0.0;
+                float maxXlrStep = 0f;
+                for (int i = 24000; i < xlrRead; i++)
+                {
+                    xlrSq += xlrOut[i] * xlrOut[i];
+                    float d = Math.Abs(xlrOut[i] - xlrOut[i - 1]);
+                    if (d > maxXlrStep) maxXlrStep = d;
+                }
+                double xlrRms = Math.Sqrt(xlrSq / 24000);
+                assert(xlrRms > 0.054 && xlrRms < 0.059 && maxXlrStep < 0.01f,
+                    "128/32/8/1 XLR downmix clicked or lost gain (rms=" + xlrRms + ", maxStep=" + maxXlrStep + ")");
+
+                // Off-axis dual-capsule stereo (7-sample ITD on 220 Hz + 3.5 kHz) keeps consistent mode across 128/32/8/1 chunks.
+                xlrRing.ClearDirect();
+                samplePos = 0; chunkIdx = 0;
+                Func<int, float> sigFn = idx =>
+                {
+                    double t = idx / 48000.0;
+                    return 0.06f * (float)Math.Sin(2.0 * Math.PI * 220.0 * t) + 0.04f * (float)Math.Sin(2.0 * Math.PI * 3500.0 * t);
+                };
+                while (samplePos < 48000)
+                {
+                    int nFrames = Math.Min(chunkSizes[chunkIdx++ % chunkSizes.Length], 48000 - samplePos);
+                    for (int i = 0; i < nFrames; i++)
+                    {
+                        int sIdx = samplePos + i;
+                        xlrChunk[i * 2] = sigFn(sIdx);
+                        xlrChunk[i * 2 + 1] = sigFn(sIdx - 7);
+                    }
+                    xlrRing.WriteInterleavedToMono(xlrChunk, nFrames, 2);
+                    samplePos += nFrames;
+                }
+                xlrRing.Read(xlrOut, 0, xlrOut.Length);
+                double itdMaxStep = 0.0;
+                for (int i = 24000; i < 48000; i++)
+                {
+                    double d = Math.Abs(xlrOut[i] - xlrOut[i - 1]);
+                    if (d > itdMaxStep) itdMaxStep = d;
+                }
+                assert(itdMaxStep < 0.025, "7-sample ITD dual-mic had polarity-flip spike (maxStep=" + itdMaxStep + ")");
+
+                // Hardware mute (0.0f) does not decay FallbackRmsVad floor down to 0.0004f and lock on upon unmute.
+                var hwMuteVad = new FallbackRmsVad();
+                var digitalSilence = new float[VoiceNative.FrameSamples];
+                for (int f = 0; f < 150; f++)
+                    hwMuteVad.Evaluate(digitalSilence, digitalSilence.Length, out _);
+                var roomHiss = new float[VoiceNative.FrameSamples];
+                for (int i = 0; i < roomHiss.Length; i++)
+                    roomHiss[i] = 0.004f * (float)Math.Sqrt(2.0) * (float)Math.Sin(2.0 * Math.PI * 240.0 * i / 48000.0);
+                float unmuteProb = 0f;
+                for (int f = 0; f < 20; f++)
+                    unmuteProb = hwMuteVad.Evaluate(roomHiss, roomHiss.Length, out _);
+                assert(unmuteProb < 0.35f && hwMuteVad.NoiseFloor >= 0.002f,
+                    "FallbackRmsVad locked Open Mic ON after hardware mute (prob=" + unmuteProb + ", floor=" + hwMuteVad.NoiseFloor + ")");
             });
 
             test("VoiceWorker: synchronous TX->RX pipeline with native RNNoise and ForceFallbackGate", () =>
@@ -425,6 +606,9 @@ namespace SailwindCoop.RuntimeSmoke
                 RunWorkerRoundTrip(assert, useFallbackGate: true);
                 RunWorkerPttAndLoopbackTest(assert);
                 RunWorkerHardeningTests(assert);
+                RunQuietVoiceAndPreRollTests(assert);
+                RunCycle1HardeningTests(assert);
+                RunCycle2HardeningTests(assert);
             });
 
             test("VoicePrefsStore & Helpers: persistence, injection guard, transient keys, VoiceKeyUtil, 200%", () =>
@@ -476,6 +660,13 @@ namespace SailwindCoop.RuntimeSmoke
                 transientStore.Set("netid-77", true, 0.50f);
                 assert(transientStore.IsMuted("netid-77") && !File.Exists(transientOnlyPath),
                     "Set on transient netid-* key flushed file to disk");
+
+                store.Set("netid-5", true, 0.25f);
+                store.Set("netid-6", true, 0.30f);
+                store.RemoveTransient(5);
+                assert(!store.IsMuted("netid-5") && store.IsMuted("netid-6"), "RemoveTransient did not remove only netid-5");
+                store.ClearTransient();
+                assert(!store.IsMuted("netid-6") && store.IsMuted("peerA"), "ClearTransient did not purge transient keys while keeping durable keys");
             });
 
             test("VoiceAvatarVisuals: normalizes speaking level, rejects NaN/Inf, and smooths envelope attack/release", () =>
@@ -1489,6 +1680,556 @@ namespace SailwindCoop.RuntimeSmoke
                 worker.StepOnceForTest();
                 worker.ClearRemotePeers(keepLoopback: false);
                 worker.StepOnceForTest();
+            }
+        }
+
+        private static void RunQuietVoiceAndPreRollTests(Action<bool, string> assert)
+        {
+            // 1. Quiet-mic Open-Mic + RNNoise capture at VadThreshold = 0.45f, MicGain = 1.0f (-44 dBFS raw input).
+            VoiceNative.ForceFallbackGate = false;
+            using (var worker = new VoiceWorker())
+            {
+                assert(worker.Ready, "VoiceWorker encoder not ready");
+                worker.TransmitNetwork = true;
+                worker.PushToTalkMode = false;
+                worker.NoiseSuppressionEnabled = true;
+                worker.VadThreshold = 0.45f;
+                worker.MicGain = 1.0f;
+
+                VoicePeerAudio peer = worker.GetOrCreatePeerAudio(2);
+                peer.PlaybackEnabled = 1;
+
+                var rng = new Random(42);
+                var hiss = new float[VoiceNative.FrameSamples];
+                byte[] pktBuf = new byte[VoiceNative.MaxPacketBytes];
+                uint seq = 0;
+
+                for (int step = 0; step < 10; step++)
+                {
+                    for (int i = 0; i < hiss.Length; i++)
+                        hiss[i] = (float)((rng.NextDouble() * 2.0 - 1.0) * 0.0010);
+                    worker.PushMicrophoneSamples(hiss, hiss.Length, 1);
+                    worker.StepOnceForTest(20);
+                    while (worker.TryDequeueOutbound(ref seq, out byte f, pktBuf, out int l))
+                        worker.EnqueueInbound(2, (ushort)seq, f, pktBuf, l);
+                }
+
+                var quietFrame = new float[VoiceNative.FrameSamples];
+                int sampleIdx = 0;
+                float maxNormLevel = 0f;
+                for (int step = 0; step < 20; step++)
+                {
+                    for (int i = 0; i < quietFrame.Length; i++)
+                    {
+                        double t = sampleIdx++ / 48000.0;
+                        double s = 0.0;
+                        for (int k = 1; k <= 8; k++)
+                            s += (1.0 / k) * Math.Sin(2.0 * Math.PI * 155.0 * k * t);
+                        // Scale harmonic wave (~0.89 unit RMS) down to ~0.006 RMS (-44 dBFS).
+                        quietFrame[i] = (float)(0.0068 * s);
+                    }
+                    worker.PushMicrophoneSamples(quietFrame, quietFrame.Length, 1);
+                    worker.StepOnceForTest(20);
+                    while (worker.TryDequeueOutbound(ref seq, out byte f, pktBuf, out int l))
+                        worker.EnqueueInbound(2, (ushort)seq, f, pktBuf, l);
+
+                    float norm = VoiceAvatarVisuals.NormalizeSpeakingLevel(peer.SpeakingLevel);
+                    if (norm > maxNormLevel) maxNormLevel = norm;
+                }
+
+                for (int i = 0; i < 6; i++)
+                {
+                    worker.StepOnceForTest(20);
+                    float norm = VoiceAvatarVisuals.NormalizeSpeakingLevel(peer.SpeakingLevel);
+                    if (norm > maxNormLevel) maxNormLevel = norm;
+                }
+
+                assert(worker.TxFrames > 0 && worker.RxFrames > 0,
+                    "Quiet -44 dBFS Open-Mic voice at VadThreshold=0.45 failed to transmit (tx=" + worker.TxFrames + ", rx=" + worker.RxFrames + ")");
+                int avail = peer.PlaybackRing.AvailableToRead;
+                assert(avail >= VoiceNative.FrameSamples * 6,
+                    "Expected >= 6 decoded frames for quiet speech, got " + avail);
+
+                var decoded = new float[avail];
+                int read = peer.PlaybackRing.Read(decoded, 0, decoded.Length);
+                int window = Math.Min(VoiceNative.FrameSamples * 4, read);
+                double sumSq = 0.0;
+                for (int i = read - window; i < read; i++)
+                    sumSq += decoded[i] * decoded[i];
+                double steadyRms = Math.Sqrt(sumSq / window);
+                assert(steadyRms > 0.06,
+                    "AGC failed to boost -44 dBFS quiet speech above 0.06 RMS (got " + steadyRms + ")");
+                assert(maxNormLevel > 0.05f,
+                    "Quiet boosted voice stayed below visual threshold (maxNormLevel=" + maxNormLevel + ")");
+            }
+
+            // 2. Open-Mic Pre-Roll onset preservation (emits buffered sub-threshold onset frames once trigger opens).
+            using (var worker = new VoiceWorker())
+            {
+                assert(worker.Ready, "VoiceWorker encoder not ready");
+                worker.TransmitNetwork = true;
+                worker.PushToTalkMode = false;
+                worker.NoiseSuppressionEnabled = false;
+                worker.VadThreshold = 0.45f;
+                worker.MicGain = 1.0f;
+
+                VoicePeerAudio peer = worker.GetOrCreatePeerAudio(2);
+                peer.PlaybackEnabled = 1;
+
+                var silence = new float[VoiceNative.FrameSamples];
+                var onset = new float[VoiceNative.FrameSamples];
+                var trigger = new float[VoiceNative.FrameSamples];
+                for (int i = 0; i < VoiceNative.FrameSamples; i++)
+                {
+                    double t = i / 48000.0;
+                    onset[i] = 0.005f * (float)Math.Sqrt(2.0) * (float)Math.Sin(2.0 * Math.PI * 1000.0 * t);
+                    trigger[i] = 0.05f * (float)Math.Sqrt(2.0) * (float)Math.Sin(2.0 * Math.PI * 300.0 * t);
+                }
+
+                byte[] pktBuf = new byte[VoiceNative.MaxPacketBytes];
+                uint seq = 0;
+
+                for (int i = 0; i < 5; i++)
+                {
+                    worker.PushMicrophoneSamples(silence, silence.Length, 1);
+                    worker.StepOnceForTest(20);
+                    assert(!worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _), "silence emitted packet");
+                }
+
+                for (int i = 0; i < 2; i++)
+                {
+                    worker.PushMicrophoneSamples(onset, onset.Length, 1);
+                    worker.StepOnceForTest(20);
+                    assert(!worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _), "sub-threshold onset emitted prematurely");
+                }
+
+                worker.PushMicrophoneSamples(trigger, trigger.Length, 1);
+                worker.StepOnceForTest(20);
+
+                var emittedSeqs = new System.Collections.Generic.List<ushort>();
+                while (worker.TryDequeueOutbound(ref seq, out byte f, pktBuf, out int l))
+                {
+                    emittedSeqs.Add((ushort)seq);
+                    worker.EnqueueInbound(2, (ushort)seq, f, pktBuf, l);
+                }
+
+                assert(emittedSeqs.Count >= 3,
+                    "Open-Mic pre-roll did not flush buffered onset frames on trigger (count=" + emittedSeqs.Count + ")");
+                for (int i = 1; i < emittedSeqs.Count; i++)
+                    assert(emittedSeqs[i] == unchecked((ushort)(emittedSeqs[0] + i)), "pre-roll sequence gap");
+
+                for (int i = 0; i < emittedSeqs.Count + 4; i++)
+                    worker.StepOnceForTest(20);
+
+                assert(worker.RxFrames >= 3 && peer.PlaybackRing.AvailableToRead >= VoiceNative.FrameSamples * 3,
+                    "Decoded pre-roll frames missing from PlaybackRing (rx=" + worker.RxFrames + ")");
+            }
+        }
+
+        private static void RunCycle1HardeningTests(Action<bool, string> assert)
+        {
+            VoiceNative.ForceFallbackGate = false;
+
+            // 1. RNNoise 1-frame VAD alignment: steady room hiss before normal -14 dBFS speech does not calibrate AGC to 6x+ noise.
+            using (var worker = new VoiceWorker())
+            {
+                assert(worker.Ready, "VoiceWorker encoder not ready");
+                worker.TransmitNetwork = true;
+                worker.PushToTalkMode = false;
+                worker.NoiseSuppressionEnabled = true;
+                worker.VadThreshold = 0.35f;
+                worker.MicGain = 1.0f;
+                VoicePeerAudio peer = worker.GetOrCreatePeerAudio(2);
+                peer.PlaybackEnabled = 1;
+
+                var rng = new Random(314);
+                var noise = new float[VoiceNative.FrameSamples];
+                for (int step = 0; step < 25; step++)
+                {
+                    for (int i = 0; i < noise.Length; i++)
+                        noise[i] = (float)((rng.NextDouble() * 2.0 - 1.0) * 0.015);
+                    worker.PushMicrophoneSamples(noise, noise.Length, 1);
+                    worker.StepOnceForTest(20);
+                    uint sq = 0;
+                    byte[] pb = new byte[VoiceNative.MaxPacketBytes];
+                    while (worker.TryDequeueOutbound(ref sq, out _, pb, out _)) { }
+                }
+
+                var normalSpeech = new float[VoiceNative.FrameSamples];
+                byte[] pktBuf = new byte[VoiceNative.MaxPacketBytes];
+                uint seq = 0;
+                int sIdx = 0;
+                for (int step = 0; step < 8; step++)
+                {
+                    for (int i = 0; i < normalSpeech.Length; i++)
+                    {
+                        double t = sIdx++ / 48000.0;
+                        double s = 0.0;
+                        for (int k = 1; k <= 6; k++)
+                            s += (1.0 / k) * Math.Sin(2.0 * Math.PI * 165.0 * k * t);
+                        normalSpeech[i] = (float)(0.20 * s);
+                    }
+                    worker.PushMicrophoneSamples(normalSpeech, normalSpeech.Length, 1);
+                    worker.StepOnceForTest(20);
+                    while (worker.TryDequeueOutbound(ref seq, out byte f, pktBuf, out int l))
+                        worker.EnqueueInbound(2, (ushort)seq, f, pktBuf, l);
+                }
+                for (int i = 0; i < 6; i++) worker.StepOnceForTest(20);
+                int avail = peer.PlaybackRing.AvailableToRead;
+                assert(avail >= VoiceNative.FrameSamples * 4, "Normal -14 dBFS RNNoise aligned speech dropped frames: " + avail);
+                var decoded = new float[avail];
+                int read = peer.PlaybackRing.Read(decoded, 0, decoded.Length);
+                double firstSq = 0.0;
+                for (int i = 0; i < VoiceNative.FrameSamples; i++) firstSq += decoded[i] * decoded[i];
+                double firstRms = Math.Sqrt(firstSq / VoiceNative.FrameSamples);
+                assert(firstRms < 0.25, "Pre-speech noise frame amplified excessively on burst onset (firstRms=" + firstRms + ")");
+            }
+
+            // 2. Second Open-Mic utterance +40 ms after Burst 1 hangover ends still emits buffered pre-roll frames.
+            using (var worker = new VoiceWorker())
+            {
+                assert(worker.Ready, "VoiceWorker encoder not ready");
+                worker.TransmitNetwork = true;
+                worker.PushToTalkMode = false;
+                worker.NoiseSuppressionEnabled = false;
+                worker.VadThreshold = 0.45f;
+                worker.MicGain = 1.0f;
+
+                var silence = new float[VoiceNative.FrameSamples];
+                var onset = new float[VoiceNative.FrameSamples];
+                var speech = new float[VoiceNative.FrameSamples];
+                for (int i = 0; i < VoiceNative.FrameSamples; i++)
+                {
+                    double t = i / 48000.0;
+                    onset[i] = 0.005f * (float)Math.Sqrt(2.0) * (float)Math.Sin(2.0 * Math.PI * 1000.0 * t);
+                    speech[i] = 0.08f * (float)Math.Sqrt(2.0) * (float)Math.Sin(2.0 * Math.PI * 240.0 * t);
+                }
+
+                byte[] pktBuf = new byte[VoiceNative.MaxPacketBytes];
+                uint seq = 0;
+                for (int i = 0; i < 2; i++)
+                {
+                    worker.PushMicrophoneSamples(speech, speech.Length, 1);
+                    worker.StepOnceForTest(20);
+                    while (worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _)) { }
+                }
+                for (int i = 0; i < 14; i++)
+                {
+                    worker.PushMicrophoneSamples(silence, silence.Length, 1);
+                    worker.StepOnceForTest(20);
+                    while (worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _)) { }
+                }
+                // Wait +40 ms with 2 sub-threshold onset frames, then trigger burst 2.
+                for (int i = 0; i < 2; i++)
+                {
+                    worker.PushMicrophoneSamples(onset, onset.Length, 1);
+                    worker.StepOnceForTest(20);
+                    assert(!worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _), "onset emitted prematurely before burst 2");
+                }
+                worker.PushMicrophoneSamples(speech, speech.Length, 1);
+                worker.StepOnceForTest(20);
+                int burst2Pkts = 0;
+                while (worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _)) burst2Pkts++;
+                assert(burst2Pkts >= 3, "Second Open-Mic burst +40 ms after prior hangover clipped pre-roll (pkts=" + burst2Pkts + ")");
+            }
+
+            // 3. Live PTT -> Open-Mic switch emits 0 silent hangover packets, and NoiseSuppression OFF->ON clears stale state.
+            using (var worker = new VoiceWorker())
+            {
+                assert(worker.Ready, "VoiceWorker encoder not ready");
+                worker.TransmitNetwork = true;
+                worker.PushToTalkMode = true;
+                worker.PushToTalkHeld = true;
+                worker.NoiseSuppressionEnabled = true;
+
+                var speech = new float[VoiceNative.FrameSamples];
+                var silence = new float[VoiceNative.FrameSamples];
+                for (int i = 0; i < VoiceNative.FrameSamples; i++)
+                    speech[i] = 0.20f * (float)Math.Sin(2.0 * Math.PI * 240.0 * i / 48000.0);
+
+                byte[] pktBuf = new byte[VoiceNative.MaxPacketBytes];
+                uint seq = 0;
+                for (int i = 0; i < 3; i++)
+                {
+                    worker.PushMicrophoneSamples(speech, speech.Length, 1);
+                    worker.StepOnceForTest(20);
+                    while (worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _)) { }
+                }
+                for (int i = 0; i < 3; i++)
+                {
+                    worker.PushMicrophoneSamples(silence, silence.Length, 1);
+                    worker.StepOnceForTest(20);
+                    while (worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _)) { }
+                }
+                worker.PushToTalkHeld = false;
+                worker.PushToTalkMode = false;
+                worker.VadThreshold = 0.35f;
+                worker.PushMicrophoneSamples(silence, silence.Length, 1);
+                worker.StepOnceForTest(20);
+                int eobOnly = 0;
+                while (worker.TryDequeueOutbound(ref seq, out byte f, pktBuf, out int l))
+                {
+                    assert(l == 0 && (f & (byte)VoiceFlags.EndOfBurst) != 0,
+                        "PTT -> Open-Mic switch leaked audio hangover frame (len=" + l + ")");
+                    eobOnly++;
+                }
+                assert(eobOnly == 1, "expected exactly 1 clean EndOfBurst on PTT -> Open-Mic switch, got " + eobOnly);
+                worker.StepOnceForTest(25);
+                while (worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _)) { }
+
+                // Toggle NoiseSuppression OFF during silence, then back ON: must not trigger phantom RNNoise spike.
+                worker.NoiseSuppressionEnabled = false;
+                for (int i = 0; i < 4; i++)
+                {
+                    worker.PushMicrophoneSamples(silence, silence.Length, 1);
+                    worker.StepOnceForTest(20);
+                }
+                worker.NoiseSuppressionEnabled = true;
+                worker.PushMicrophoneSamples(silence, silence.Length, 1);
+                worker.StepOnceForTest(20);
+                assert(!worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _),
+                    "Toggling NoiseSuppression OFF -> ON leaked stale frame");
+            }
+
+            // 4. Multi-threaded VoiceWorker.Start() + ClearRemotePeers / Dispose stress check.
+            using (var worker = new VoiceWorker())
+            {
+                assert(worker.Ready, "VoiceWorker encoder not ready");
+                worker.Start();
+                worker.TransmitNetwork = true;
+                worker.PushToTalkMode = true;
+                worker.PushToTalkHeld = true;
+
+                var frame = new float[VoiceNative.FrameSamples];
+                for (int i = 0; i < frame.Length; i++)
+                    frame[i] = 0.12f * (float)Math.Sin(2.0 * Math.PI * 260.0 * i / 48000.0);
+                byte[] pktBuf = new byte[VoiceNative.MaxPacketBytes];
+                uint seq = 0;
+
+                for (int iter = 0; iter < 40; iter++)
+                {
+                    VoicePeerAudio p = worker.GetOrCreatePeerAudio((uint)(10 + (iter % 3)));
+                    p.PlaybackEnabled = 1;
+                    worker.PushMicrophoneSamples(frame, frame.Length, 1);
+                    while (worker.TryDequeueOutbound(ref seq, out byte f, pktBuf, out int l))
+                        worker.EnqueueInbound((uint)(10 + (iter % 3)), (ushort)seq, f, pktBuf, l);
+                    if ((iter % 5) == 0)
+                        worker.ClearRemotePeers(keepLoopback: false);
+                    Thread.Sleep(2);
+                }
+            }
+        }
+
+        private static void RunCycle2HardeningTests(Action<bool, string> assert)
+        {
+            VoiceNative.ForceFallbackGate = false;
+
+            // 1. FallbackRmsVad stays open for 20 s (1000 frames) at continuous 0.025 and 0.040 RMS speech without upward self-silencing.
+            var quietVad = new FallbackRmsVad();
+            var medVad = new FallbackRmsVad();
+            var quietTone = new float[VoiceNative.FrameSamples];
+            var medTone = new float[VoiceNative.FrameSamples];
+            for (int i = 0; i < VoiceNative.FrameSamples; i++)
+            {
+                double ph = 2.0 * Math.PI * 240.0 * i / 48000.0;
+                quietTone[i] = 0.025f * (float)Math.Sqrt(2.0) * (float)Math.Sin(ph);
+                medTone[i] = 0.040f * (float)Math.Sqrt(2.0) * (float)Math.Sin(ph);
+            }
+            float lastQProb = 0f;
+            float lastMProb = 0f;
+            for (int f = 0; f < 1000; f++)
+            {
+                lastQProb = quietVad.Evaluate(quietTone, quietTone.Length, out _);
+                lastMProb = medVad.Evaluate(medTone, medTone.Length, out _);
+            }
+            assert(lastQProb >= 0.35f && quietVad.NoiseFloor <= 0.0041f,
+                "FallbackRmsVad self-gated 20s 0.025 RMS speech (prob=" + lastQProb + ", floor=" + quietVad.NoiseFloor + ")");
+            assert(lastMProb >= 0.35f && medVad.NoiseFloor <= 0.0041f,
+                "FallbackRmsVad self-gated 20s 0.040 RMS speech (prob=" + lastMProb + ", floor=" + medVad.NoiseFloor + ")");
+
+            // 2. VoiceAgcLimiter.Process ramps _appliedGain upward immediately when peak*_speechGain > 0.92f while peak*_appliedGain <= 0.92f.
+            var stallAgc = new VoiceAgcLimiter();
+            var trainQuiet = new float[VoiceNative.FrameSamples];
+            for (int i = 0; i < trainQuiet.Length; i++)
+                trainQuiet[i] = 0.025f * (float)Math.Sqrt(2.0) * (float)Math.Sin(2.0 * Math.PI * 250.0 * i / 48000.0);
+            for (int f = 0; f < 12; f++)
+            {
+                var tmp = (float[])trainQuiet.Clone();
+                stallAgc.Process(tmp, tmp.Length, isSpeech: true);
+            }
+            assert(stallAgc.SpeechGain > 7.8f, "expected trained quiet _speechGain > 7.8, got " + stallAgc.SpeechGain);
+            for (int f = 0; f < 60; f++)
+                stallAgc.RelaxIdle();
+            assert(stallAgc.CurrentGain < 1.15f && stallAgc.SpeechGain > 7.8f,
+                "expected relaxed _appliedGain (<1.15) with high _speechGain (>7.8)");
+            // Exact rms = 0.03f, peak = 0.12f (60/960 duty * 0.12 -> rms = 0.25 * 0.12 = 0.03f).
+            var resumeFrame = new float[VoiceNative.FrameSamples];
+            for (int i = 0; i < 60; i++) resumeFrame[i] = 0.12f;
+            stallAgc.Process(resumeFrame, resumeFrame.Length, isSpeech: true);
+            assert(stallAgc.CurrentGain > 3.0f,
+                "VoiceAgcLimiter stalled _appliedGain ramp-up when peak*_speechGain > 0.92 (CurrentGain=" + stallAgc.CurrentGain + ")");
+
+            // 3. PrimeFromSpeechFrame preserves _appliedGain so ApplyCurrentSpeechGain(rampFromCurrent: true) ramps smoothly.
+            var primeAgc = new VoiceAgcLimiter();
+            var primeSpeech = new float[VoiceNative.FrameSamples];
+            for (int i = 0; i < primeSpeech.Length; i++)
+                primeSpeech[i] = 0.03f * (float)Math.Sqrt(2.0) * (float)Math.Sin(2.0 * Math.PI * 260.0 * i / 48000.0);
+            float preGain = primeAgc.CurrentGain;
+            primeAgc.PrimeFromSpeechFrame(primeSpeech, primeSpeech.Length, denoiseActive: true, ambientNoiseFloor: 0.004f);
+            assert(Math.Abs(primeAgc.CurrentGain - preGain) < 1e-5f,
+                "PrimeFromSpeechFrame overwrote CurrentGain: " + preGain + " -> " + primeAgc.CurrentGain);
+            assert(primeAgc.SpeechGain > 3.9f, "PrimeFromSpeechFrame did not raise SpeechGain: " + primeAgc.SpeechGain);
+            var rampProbe = new float[VoiceNative.FrameSamples];
+            for (int i = 0; i < rampProbe.Length; i++) rampProbe[i] = 0.05f;
+            primeAgc.ApplyCurrentSpeechGain(rampProbe, rampProbe.Length, rampFromCurrent: true);
+            assert(rampProbe[0] < 0.06f && rampProbe[rampProbe.Length - 1] > 0.19f,
+                "ApplyCurrentSpeechGain(rampFromCurrent:true) jumped at sample 0: s0=" + rampProbe[0] + ", sEnd=" + rampProbe[rampProbe.Length - 1]);
+
+            // 4. ProcessCapture must consume _captureDiscontinuity alongside TrimTo on tick 1 without wiping tick 2,
+            //    and toggling NoiseSuppressionEnabled true -> false must flush RNNoise pre-roll cleanly.
+            using (var worker = new VoiceWorker())
+            {
+                assert(worker.Ready, "VoiceWorker encoder not ready");
+                worker.TransmitNetwork = true;
+                worker.PushToTalkMode = false;
+                worker.NoiseSuppressionEnabled = false;
+                worker.VadThreshold = 0.35f;
+                worker.MicGain = 1.0f;
+
+                var onsetBacklog = new float[12960]; // 13.5 frames (> maxKeep 12000) -> 12 frames + 480 in _txAccum
+                for (int i = 0; i < onsetBacklog.Length; i++)
+                    onsetBacklog[i] = 0.004f * (float)Math.Sqrt(2.0) * (float)Math.Sin(2.0 * Math.PI * 1000.0 * i / 48000.0);
+                worker.PushMicrophoneSamples(onsetBacklog, onsetBacklog.Length, 1);
+                worker.NotifyCaptureDiscontinuity();
+                worker.StepOnceForTest(20);
+
+                uint seq = 0;
+                byte[] pktBuf = new byte[VoiceNative.MaxPacketBytes];
+                while (worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _)) { }
+
+                var halfSpeech = new float[480];
+                for (int i = 0; i < halfSpeech.Length; i++)
+                    halfSpeech[i] = 0.08f * (float)Math.Sqrt(2.0) * (float)Math.Sin(2.0 * Math.PI * 240.0 * i / 48000.0);
+                worker.PushMicrophoneSamples(halfSpeech, halfSpeech.Length, 1);
+                worker.StepOnceForTest(20);
+
+                int tick2Pkts = 0;
+                while (worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _))
+                    tick2Pkts++;
+                assert(tick2Pkts >= 4,
+                    "Sticky _captureDiscontinuity wiped tick-2 speech after tick-1 TrimTo (packets=" + tick2Pkts + ")");
+            }
+
+            using (var worker = new VoiceWorker())
+            {
+                assert(worker.Ready, "VoiceWorker encoder not ready");
+                worker.TransmitNetwork = true;
+                worker.PushToTalkMode = false;
+                worker.NoiseSuppressionEnabled = true;
+                worker.VadThreshold = 0.35f;
+                worker.MicGain = 1.0f;
+
+                var subOnset = new float[VoiceNative.FrameSamples];
+                var trig = new float[VoiceNative.FrameSamples];
+                for (int i = 0; i < VoiceNative.FrameSamples; i++)
+                {
+                    double t = i / 48000.0;
+                    subOnset[i] = 0.004f * (float)Math.Sqrt(2.0) * (float)Math.Sin(2.0 * Math.PI * 1000.0 * t);
+                    trig[i] = 0.08f * (float)Math.Sqrt(2.0) * (float)Math.Sin(2.0 * Math.PI * 240.0 * t);
+                }
+                uint seq = 0;
+                byte[] pktBuf = new byte[VoiceNative.MaxPacketBytes];
+                for (int i = 0; i < 3; i++)
+                {
+                    worker.PushMicrophoneSamples(subOnset, subOnset.Length, 1);
+                    worker.StepOnceForTest(20);
+                    while (worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _)) { }
+                }
+                worker.NoiseSuppressionEnabled = false;
+                worker.PushMicrophoneSamples(trig, trig.Length, 1);
+                worker.StepOnceForTest(20);
+                int postTogglePkts = 0;
+                while (worker.TryDequeueOutbound(ref seq, out _, pktBuf, out _))
+                    postTogglePkts++;
+                assert(postTogglePkts == 1,
+                    "Toggling NoiseSuppression ON -> OFF kept stale RNNoise pre-roll frames (pkts=" + postTogglePkts + ")");
+            }
+
+            // 5. 4-channel downmixer slews smoothly when a second channel becomes active (no step jump).
+            var multiRing = new SpscFloatRing(4096);
+            var ch4One = new float[960 * 4];
+            for (int f = 0; f < 960; f++) ch4One[f * 4 + 0] = 0.40f;
+            multiRing.WriteInterleavedToMono(ch4One, 960, 4);
+            var multiOut = new float[960];
+            multiRing.Read(multiOut, 0, 960);
+            float prevSample = multiOut[959];
+            assert(Math.Abs(prevSample - 0.40f) < 1e-4f, "4ch single-active initial unity mismatch: " + prevSample);
+
+            var ch4Two = new float[480 * 4];
+            for (int f = 0; f < 480; f++)
+            {
+                ch4Two[f * 4 + 0] = 0.40f;
+                ch4Two[f * 4 + 1] = 0.20f;
+            }
+            float maxDelta = 0f;
+            float lastSample = prevSample;
+            var chunkOut = new float[480];
+            for (int iter = 0; iter < 16; iter++)
+            {
+                multiRing.WriteInterleavedToMono(ch4Two, 480, 4);
+                int n = multiRing.Read(chunkOut, 0, 480);
+                for (int i = 0; i < n; i++)
+                {
+                    float d = Math.Abs(chunkOut[i] - prevSample);
+                    if (d > maxDelta) maxDelta = d;
+                    prevSample = chunkOut[i];
+                    lastSample = chunkOut[i];
+                }
+            }
+            assert(maxDelta > 0.0001f && maxDelta < 0.01f && Math.Abs(lastSample - 0.30f) < 0.01f,
+                "4ch downmix slew failed (maxDelta=" + maxDelta + ", last=" + lastSample + ")");
+
+            // 6. Verify sailwind_rnnoise.dll exact 960-sample (2x480) synthesis latency behind its block-1 VAD fire.
+            IntPtr rnLat = VoiceNative.CreateDenoise();
+            assert(rnLat != IntPtr.Zero, "CreateDenoise failed for latency check");
+            try
+            {
+                var latIn = new float[VoiceNative.RnnoiseFrameSamples];
+                var latScr = new float[VoiceNative.RnnoiseFrameSamples];
+                for (int k = 0; k < 10; k++)
+                {
+                    Array.Clear(latIn, 0, latIn.Length);
+                    VoiceNative.ProcessDenoiseFrame480(rnLat, latIn, latScr);
+                }
+
+                double[] blkRms = new double[4];
+                float[] blkVad = new float[4];
+                for (int b = 0; b < 4; b++)
+                {
+                    if (b == 0)
+                    {
+                        Array.Clear(latIn, 0, latIn.Length);
+                    }
+                    else
+                    {
+                        for (int i = 0; i < latIn.Length; i++)
+                        {
+                            double t = ((b - 1) * latIn.Length + i) / 48000.0;
+                            latIn[i] = (float)(0.20 * Math.Sin(2.0 * Math.PI * 220.0 * t)
+                                             + 0.12 * Math.Sin(2.0 * Math.PI * 660.0 * t));
+                        }
+                    }
+                    blkVad[b] = VoiceNative.ProcessDenoiseFrame480(rnLat, latIn, latScr);
+                    double sq = 0.0;
+                    for (int i = 0; i < latIn.Length; i++) sq += latIn[i] * latIn[i];
+                    blkRms[b] = Math.Sqrt(sq / latIn.Length);
+                }
+                assert(blkVad[1] > 0.8f && blkRms[1] < 0.01 && blkRms[2] < 0.01 && blkRms[3] > 0.05,
+                    "RNNoise synthesis latency mismatch (vad1=" + blkVad[1] + ", rms1=" + blkRms[1] + ", rms2=" + blkRms[2] + ", rms3=" + blkRms[3] + ")");
+            }
+            finally
+            {
+                VoiceNative.DestroyDenoise(rnLat);
             }
         }
 

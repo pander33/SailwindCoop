@@ -724,7 +724,7 @@ namespace SailwindCoop.Runtime
                 Plugin.Cfg.VoiceNoiseSuppression.Value = true;
                 Plugin.Cfg.VoiceInputDevice.Value = "";
                 Plugin.Cfg.VoiceMicGain.Value = 1.0f;
-                Plugin.Cfg.VoiceVadThreshold.Value = 0.45f;
+                Plugin.Cfg.VoiceVadThreshold.Value = 0.35f;
                 Plugin.Cfg.VoiceVisualMode.Value = CoopSettingsLogic.VoiceWavesAlways;
                 _coop.Voice?.SetMicTest(false);
                 UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.4f);
@@ -871,7 +871,9 @@ namespace SailwindCoop.Runtime
             }
 
             SetButton(_soundOcclusionBtn, _soundOcclusionText, Plugin.Cfg.SoundOcclusion.Value ? "ON" : "OFF", _baseButtonColor, true);
-            string voiceModeLabel = !Plugin.Cfg.VoiceEnabled.Value ? "Mic off"
+            bool codecErr = _coop.Voice != null && !_coop.Voice.CodecReady;
+            string voiceModeLabel = codecErr ? "Codec error"
+                : !Plugin.Cfg.VoiceEnabled.Value ? "Mic off"
                 : Plugin.Cfg.VoiceOpenMic.Value ? "Open mic"
                 : "Push-to-Talk";
             SetButton(_voiceModeBtn, _voiceModeText, voiceModeLabel, _baseButtonColor, true);

@@ -28,7 +28,7 @@ namespace SailwindCoop.Voice
     {
         public const int SlotCount = 32;
         public const int TargetFrames = 3;      // 60 ms @ 20 ms/frame
-        public const int MaxBufferedFrames = 8; // 160 ms upper cap
+        public const int MaxBufferedFrames = 9; // 180 ms upper cap
         public const int MaxPlcFrames = 4;      // 80 ms concealment ceiling
         private const int AncientStreakResetThreshold = 3;
 
@@ -100,7 +100,7 @@ namespace SailwindCoop.Voice
                 int diff = SeqDiff(seq, _nextSeq);
                 if (diff < 0)
                 {
-                    if (!_poppedInBurst && diff > -SlotCount && (!_hasMinSeq || SeqDiff(seq, _minSeq) >= 0))
+                    if (!_poppedInBurst && diff > -SlotCount && (!_hasMinSeq || SeqDiff(seq, _minSeq) >= 0) && WithinSlotWindowOfOccupied(seq))
                     {
                         _nextSeq = seq;
                         _ancientStreak = 0;
@@ -362,6 +362,16 @@ namespace SailwindCoop.Voice
                 if (_slots[i].Occupied && SeqDiff(_slots[i].Seq, _nextSeq) >= 0)
                     return true;
             return false;
+        }
+
+        private bool WithinSlotWindowOfOccupied(ushort candidateOldest)
+        {
+            for (int i = 0; i < SlotCount; i++)
+            {
+                if (_slots[i].Occupied && SeqDiff(_slots[i].Seq, candidateOldest) >= SlotCount)
+                    return false;
+            }
+            return true;
         }
 
         private void AdvanceNextSeqTo(ushort targetSeq)

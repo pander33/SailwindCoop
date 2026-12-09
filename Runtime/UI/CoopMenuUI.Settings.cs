@@ -329,13 +329,17 @@ namespace SailwindCoop.Runtime
         {
             GUILayout.BeginHorizontal();
             GUILayout.Label(label, _text, GUILayout.Width(104f));
-            float nextVol = GUILayout.HorizontalSlider(current, min, max, GUILayout.ExpandWidth(true));
-            float stepped = Mathf.Round(nextVol * 20f) / 20f;
-            if (stepped < min) stepped = min;
-            else if (stepped > max) stepped = max;
-            if (Mathf.Abs(stepped - current) >= 0.025f)
-                entry.Value = stepped;
             float clamped = Mathf.Clamp(current, min, max);
+            float nextVol = GUILayout.HorizontalSlider(clamped, min, max, GUILayout.ExpandWidth(true));
+            if (Mathf.Abs(nextVol - clamped) > 1e-4f)
+            {
+                float stepped;
+                if (nextVol <= min + 0.0125f) stepped = min;
+                else if (nextVol >= max - 0.0125f) stepped = max;
+                else stepped = Mathf.Clamp(Mathf.Round(nextVol * 20f) / 20f, min, max);
+                if (Mathf.Abs(stepped - current) > 1e-4f)
+                    entry.Value = stepped;
+            }
             string text = min <= 0.001f && clamped <= 0.005f ? "Muted" : Mathf.RoundToInt(clamped * 100f) + "%";
             GUILayout.Label(text, _muted, GUILayout.Width(46f));
             GUILayout.EndHorizontal();
@@ -350,6 +354,7 @@ namespace SailwindCoop.Runtime
             string stateNote = !_viewVoiceCodecReady ? "codec error"
                 : (!_viewVoiceEnabled && !_viewMicTestActive) ? "mic off"
                 : _viewVoiceTransmitting ? "transmitting"
+                : !_viewVoiceMicCapturing ? "idle"
                 : (_viewVoiceRnnoise && _viewVoiceNativeRnnoise) ? "Opus + RNNoise"
                 : "Opus + gate";
             GUILayout.Label(stateNote, _muted);
@@ -434,7 +439,7 @@ namespace SailwindCoop.Runtime
             GUILayout.Space(2f);
             DrawVolumeSlider("Mic gain", _viewVoiceMicGain, Plugin.Cfg.VoiceMicGain, 0.2f, 3.0f);
             GUILayout.Space(2f);
-            DrawVolumeSlider("Open-mic gate", _viewVoiceVad, Plugin.Cfg.VoiceVadThreshold, 0.1f, 0.9f);
+            DrawVolumeSlider("Open-mic gate", _viewVoiceVad, Plugin.Cfg.VoiceVadThreshold, 0.05f, 0.9f);
 
             GUILayout.Space(3f);
             GUILayout.BeginHorizontal();

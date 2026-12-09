@@ -157,7 +157,7 @@ namespace SailwindCoop.WorldServer
         {
             if (sender == null || bubble == null || peersByNetId == null ||
                 sender.BubbleId == 0 || sender.BubbleId != bubble.BubbleId ||
-                rawPayload.Array == null || rawPayload.Count < 9)
+                rawPayload.Array == null || rawPayload.Count < 8)
             {
                 VoicePacketsFilteredOut++;
                 return 0;
@@ -174,7 +174,8 @@ namespace SailwindCoop.WorldServer
             // Stamp authentic sender NetId to prevent speaker spoofing.
             voice.SpeakerNetId = sender.NetId;
             bool isShout = (voice.Flags & (byte)VoiceFlags.Shout) != 0;
-            float maxDist = isShout ? ShoutVoiceRangeMeters : NormalVoiceRangeMeters;
+            bool isEndMarker = (voice.Flags & (byte)VoiceFlags.EndOfBurst) != 0 && voice.Length == 0;
+            float maxDist = (isShout ? ShoutVoiceRangeMeters : NormalVoiceRangeMeters) + (isEndMarker ? 15f : 0f);
             float maxDistSq = maxDist * maxDist;
 
             int sent = 0;

@@ -1206,6 +1206,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
             if (!preserveReconnect) Reconnect.Cancel();
+            Voice?.SetMicTest(false);
             NeedsPasscodePrompt = false;
             PasscodePromptWrongAttempt = false;
 
@@ -1315,6 +1316,7 @@ namespace SailwindCoop.Runtime
             }
 
             Reconnect.Cancel();
+            Voice?.SetMicTest(false);
             if (GameState.playing && _inHostWorldCopy)
             {
                 var leaveTarget = new JoinTarget(JoinTransport.Lan, "127.0.0.1", port, Net.PlayerName, "Bubble Host (" + port + ")", isDedicated: true);
@@ -1356,6 +1358,7 @@ namespace SailwindCoop.Runtime
             }
 
             Reconnect.Cancel();
+            Voice?.SetMicTest(false);
             if (GameState.playing)
             {
                 var leaveTarget = new JoinTarget(
@@ -1446,6 +1449,7 @@ namespace SailwindCoop.Runtime
             bool stayInOwnWorld = !standaloneNewWorld && GameState.playing && !GameState.currentlyLoading && !_inHostWorldCopy;
             string worldName = standaloneNewWorld ? EmbeddedHostController.StandaloneNewWorldName : ResolveEmbeddedWorldName();
 
+            Voice?.SetMicTest(false);
             TeardownSession("start-embedded-host", saveClientProfile: true);
             _dedicatedLoadGen++;
             _discardDedicatedWorldOnLoadEnd = false;

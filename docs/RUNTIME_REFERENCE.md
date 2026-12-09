@@ -696,26 +696,38 @@ Domain notes:
   from upstream sources via `Tools/build-voice-natives.ps1` and staged under `native\` beside
   the plugin with BSD-3-Clause notices (`Opus-LICENSE.txt`, `RNNoise-LICENSE.txt`).
   `Sync/Players/VoiceSync.cs` captures `UnityEngine.Microphone` non-blockingly (`GetPosition` +
-  preallocated chunk `GetData`, `>250 ms` hitch skip) and pushes audio into a dedicated background
-  thread (`Voice/VoiceWorker.cs`, `CoopVoiceWorker`, `0 UnityEngine` calls, `0` steady-state heap
-  allocations). The worker resamples to `48 000 Hz` mono, runs `80 Hz` HPF, `RNNoise` denoising/VAD
-  (`±32768f` scale, automatic fallback to pure-C# RMS gate if RNNoise is disabled or unavailable),
-  speech-aware AGC/limiter, and `libopus` `32 kbps` VOIP encoding (`20 ms` / `960` samples, Inband
-  FEC). `MsgType.VoiceData` (`160`) stays strictly `DeliveryMethod.Unreliable` on
-  `InteractiveChannel` (`PeerExt.ChannelForSend` never upgrades it and drops frames larger than
-  peer MTU), uses a pooled `VoiceDataMsg` scratch (`240 B` max), and is dispatched before
-  `Shipyard.Defer`. On the host (and `WorldServer` `RelayRouter.RelayVoice`), the server stamps
-  authoritative `SpeakerNetId` via `PlayerNetIdForPeer` / session net id and relays without decoding,
-  filtering out Ready peers beyond `70 m` normal / `135 m` shout cutoff (`EndOfBurst` markers
-  relay within `cutoff + 15 m` in P2P). Per-peer jitter buffers (`Voice/VoiceJitterBuffer.cs`) reorder
-  `ushort` sequences, apply `N+1` Inband FEC on single-packet loss and up to `4` PLC frames, and
-  feed `Voice/VoiceSpeaker.cs` (`1.0f` carrier `AudioClip` multiplied inside `OnAudioFilterRead`
-  after Unity's 3D curve attenuation/panning, `dopplerLevel = 0`, `Normal 2.2..55 m` /
-  `Shout 5..120 m` + `220 Hz` HPF, `550 Hz` underwater LPF via `Crest.SampleHeightHelper` gated off
-  when embarked inside an upright hull, plus structural `WorldAudioOcclusion` LPF/gain inside
-  `OnAudioFilterRead`). Privacy-safe per-member keys (`SessionRosterMsg.Member.VoiceKey` from `VoiceKeyUtil.Derive`) persist per-crewmate mutes
-  and `0–200%` volumes atomically in `BepInEx/config/SailwindCoop/voice_peers.txt`
-  (`Voice/VoicePrefsStore.cs`). Config keys live under `[Voice]` (`VoiceEnabled`,
+  preallocated chunk `GetData`, notifying worker capture discontinuity on `>250 ms` hitches) and
+  pushes audio into a dedicated background thread (`Voice/VoiceWorker.cs`, `CoopVoiceWorker`,
+  `0 UnityEngine` calls, `0` steady-state heap allocations). The worker applies stateful EMA +
+  hysteresis + slewed `2–64`-channel downmix (`WriteInterleavedToMono`), resamples to `48 000 Hz`
+  mono, runs `70 Hz` HPF, `RNNoise` v0.2 denoising/VAD (`±32768f` scale with smoothed `1.6x` pre-boost
+  and 64-sample downward peak ramp, `960`-sample synthesis-delay-aligned `_prevRnVad`,
+  `60 Hz`-HPF-matched `960`-sample `RnnoiseDryDelay` dry consonant floor, perceptual `sqrt(p)` VAD +
+  `0.65x` sustain hysteresis, and automatic fallback to continuous-speech-safe pure-C# `FallbackRmsVad`
+  if RNNoise is disabled or unavailable), `2.2 kHz` vocal presence high-shelf (`+3.2 dB`),
+  `60 ms` (3-frame) Open-Mic onset pre-roll with conditional fade-in, speech-memory `+20 dB`
+  (`10x`, `TargetRms = 0.22`) dual-gain `VoiceAgcLimiter` (preserving gain across short pauses and
+  soft-limiting spikes without stalling ramp-up), and `libopus` `48 kbps` Fullband VBR Complexity `10`
+  VOIP encoding (`20 ms` / `960` samples, Inband FEC, `ExpectedLossPerc = 8`). `MsgType.VoiceData` (`160`)
+  stays strictly `DeliveryMethod.Unreliable` on `InteractiveChannel` (`PeerExt.ChannelForSend` never
+  upgrades it and drops frames larger than peer MTU), uses a pooled `VoiceDataMsg` scratch (`240 B` max,
+  `8 B` header for 0-byte `EndOfBurst`), and is dispatched before `Shipyard.Defer`. On both P2P host
+  and `WorldServer` (`RelayRouter.RelayVoice`), the server stamps authoritative `SpeakerNetId` via
+  `PlayerNetIdForPeer` / session net id and relays without decoding, filtering out Ready peers
+  beyond `70 m` normal / `135 m` shout audio cutoff (`EndOfBurst` markers relay within `cutoff + 15 m`).
+  Per-peer jitter buffers (`Voice/VoiceJitterBuffer.cs`, `MaxBufferedFrames = 9`, wraparound-safe
+  `WithinSlotWindowOfOccupied` rewind guard) reorder `ushort` sequences, apply `N+1` Inband FEC on
+  single-packet loss and up to `4` PLC frames, and feed `Voice/VoiceSpeaker.cs` (`1.0f` carrier
+  `AudioClip` driven in `OnAudioFilterRead` with `totalFrames`-aware priming/lag bounds for `256..2048`
+  FMOD buffers, per-sample crossfaded `4.0` max volume / `220 Hz` shout HPF / `550 Hz` underwater LPF
+  via `Crest.SampleHeightHelper` gated off inside an upright hull, structural `WorldAudioOcclusion` LPF,
+  `0.85..0.98` soft limiter, `dopplerLevel = 0`, `Normal 5.5..55 m` / `Shout 10..120 m` with `+3 m`
+  playing hysteresis in `VoiceSync`). Privacy-safe per-member keys (`SessionRosterMsg.Member.VoiceKey`
+  or `Dedicated.LatestCrewRoster` `PlayerId` GUID via `VoiceKeyUtil.Derive`; transient `netid-*` keys
+  kept memory-only and purged on session/peer teardown) persist per-crewmate mutes and `0–200%` volumes
+  atomically in `BepInEx/config/SailwindCoop/voice_peers.txt` (`Voice/VoicePrefsStore.cs`).
+  All P2P/Dedicated/Bubble session entry points (`CoopBehaviour.Session.cs`) and menu closes
+  clear `Test Mic` loopback before joining (`Voice?.SetMicTest(false)`). Config keys live under `[Voice]` (`VoiceEnabled`,
   `CrewVoiceVolume`, `VoiceOpenMic`, `VoiceNoiseSuppression`, `VoiceInputDevice`, `VoiceMicGain`,
   `VoiceVadThreshold`, `PushToTalkKey`, `VoiceShoutKey`, `VoiceVisualMode`) plus `[Audio] SoundOcclusion`, surfaced in 3D `GameCoopSettingsUI`
   (`Audio` + `Controls`) and `F8` (`VOICE CHAT` with `Avatar waves` `Always`/`Shout only`/`Off` and `Test Mic` loopback, plus per-peer `CREW`

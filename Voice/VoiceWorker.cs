@@ -41,6 +41,7 @@ namespace SailwindCoop.Voice
         private const int InboundRingCapacity = 512; // power of two (>1s burst headroom for 10 simultaneous speakers)
         private const int OutboundRingCapacity = 64; // power of two
         private const int HangoverFrames = 13;       // ~260 ms @ 20 ms/frame
+        private const int PreRollFrames = 3;         // 60 ms @ 20 ms/frame Open-Mic onset pre-roll
 
         private sealed class InboundSlot
         {
@@ -84,17 +85,19 @@ namespace SailwindCoop.Voice
         private ushort _pendingNetEobSeq;
         private byte _pendingNetEobFlags;
         private long _pendingNetEobDueMs;
-        private long _testClockOffsetMs;
 
         private readonly object _peerLock = new object();
         private readonly Dictionary<uint, VoicePeerAudio> _sharedPeers = new Dictionary<uint, VoicePeerAudio>();
         private readonly Dictionary<uint, WorkerPeerDecoder> _workerPeers = new Dictionary<uint, WorkerPeerDecoder>();
-        private readonly List<uint> _pruneScratch = new List<uint>();
+        private readonly List<uint> _mainPruneScratch = new List<uint>();
+        private readonly List<uint> _workerPruneScratch = new List<uint>();
         private readonly List<KeyValuePair<uint, VoicePeerAudio>> _addScratch = new List<KeyValuePair<uint, VoicePeerAudio>>();
 
         // Worker-exclusive TX state & scratch buffers.
         private readonly StreamResampler _txResampler = new StreamResampler(VoiceNative.SampleRate, VoiceNative.SampleRate);
-        private readonly OnePoleHighPass _txHighPass = new OnePoleHighPass(80f, VoiceNative.SampleRate);
+        private readonly OnePoleHighPass _txHighPass = new OnePoleHighPass(70f, VoiceNative.SampleRate);
+        private readonly RnnoiseDryDelay _rnDryDelay = new RnnoiseDryDelay();
+        private readonly OnePoleHighShelf _txPresenceShelf = new OnePoleHighShelf(2200f, 0.45f, VoiceNative.SampleRate);
         private readonly VoiceAgcLimiter _txAgc = new VoiceAgcLimiter();
         private readonly FallbackRmsVad _fallbackVad = new FallbackRmsVad();
         private readonly float[] _capScratch = new float[8192];
@@ -103,6 +106,20 @@ namespace SailwindCoop.Voice
         private int _txAccumLen;
         private bool _wasPipelineActive;
         private readonly float[] _txFrame960 = new float[VoiceNative.FrameSamples];
+        private readonly float[] _dryScratch960 = new float[VoiceNative.FrameSamples];
+        private readonly float[] _preRollRing = new float[PreRollFrames * VoiceNative.FrameSamples];
+        private readonly float[] _preRollScratch960 = new float[VoiceNative.FrameSamples];
+        private int _preRollWriteSlot;
+        private int _preRollCount;
+        private float _rnPreGain = 1.6f;
+        private float _prevRnVad;
+        private float _fallbackGateGain = 0.12f;
+        private bool _wasUsingRnnoise;
+        private bool _wasNoiseSuppEnabled = true;
+        private int _idleFramesSinceBurst = 100;
+        private bool _useTestClock;
+        private long _testClockMs;
+        private int _captureDiscontinuity;
         private readonly float[] _rnFrame480 = new float[VoiceNative.RnnoiseFrameSamples];
         private readonly float[] _rnScratch480 = new float[VoiceNative.RnnoiseFrameSamples];
         private readonly byte[] _encodeScratch = new byte[VoiceNative.MaxPacketBytes];
@@ -140,7 +157,7 @@ namespace SailwindCoop.Voice
         public volatile bool SpeakerUnderwater;
         public volatile bool NoiseSuppressionEnabled = true;
         public volatile float MicGain = 1.0f;
-        public volatile float VadThreshold = 0.45f;
+        public volatile float VadThreshold = 0.35f;
 
         // Live read-only telemetry.
         public volatile float LastInputLevel;
@@ -199,23 +216,39 @@ namespace SailwindCoop.Voice
             if (_disposed) return;
             int valid = sampleRate > 0 ? sampleRate : VoiceNative.SampleRate;
             _captureRate = valid;
+            _captureRing.ResetDownmix();
             _captureRing.RequestClear();
-            if (_running) _wake.Set();
+            SafeWake();
         }
 
         public void ResetTxCapture()
         {
+            _captureRing.ResetDownmix();
             _captureRing.RequestClear();
             Volatile.Write(ref _txResetRequested, 1);
             LastInputLevel = 0f;
             LastVadProb = 0f;
             IsTransmitting = false;
-            if (_running) _wake.Set();
+            SafeWake();
+        }
+
+        public void NotifyCaptureDiscontinuity()
+        {
+            Volatile.Write(ref _captureDiscontinuity, 1);
         }
 
         public void Wake()
         {
-            if (!_disposed && _running) _wake.Set();
+            SafeWake();
+        }
+
+        private void SafeWake()
+        {
+            if (!_disposed && _running)
+            {
+                try { _wake.Set(); }
+                catch (ObjectDisposedException) { }
+            }
         }
 
         /// <summary>Main-thread producer entry: writes raw microphone floats (mono or interleaved).</summary>
@@ -223,7 +256,7 @@ namespace SailwindCoop.Voice
         {
             if (_disposed || samples == null || frameCount <= 0 || channels <= 0) return;
             _captureRing.WriteInterleavedToMono(samples, frameCount, channels);
-            if (wakeWorker && _running) _wake.Set();
+            if (wakeWorker) SafeWake();
         }
 
         /// <summary>Main-thread consumer entry: takes one encoded packet from TX without allocating.</summary>
@@ -268,7 +301,7 @@ namespace SailwindCoop.Voice
                 Array.Copy(data, 0, slot.Buffer, 0, clamped);
 
             Volatile.Write(ref _inWriteIdx, next);
-            if (_running) _wake.Set();
+            SafeWake();
         }
 
         public VoicePeerAudio GetOrCreatePeerAudio(uint netId)
@@ -301,7 +334,7 @@ namespace SailwindCoop.Voice
                     _sharedPeers.Remove(netId);
                 }
             }
-            if (_running) _wake.Set();
+            SafeWake();
         }
 
         public void ClearRemotePeers(bool keepLoopback)
@@ -309,19 +342,19 @@ namespace SailwindCoop.Voice
             if (_disposed) return;
             lock (_peerLock)
             {
-                _pruneScratch.Clear();
+                _mainPruneScratch.Clear();
                 foreach (var kv in _sharedPeers)
                 {
                     if (keepLoopback && kv.Key == LoopbackNetId) continue;
                     kv.Value.RemoveRequested = true;
                     kv.Value.PlaybackEnabled = 0;
                     kv.Value.PlaybackRing.RequestClear();
-                    _pruneScratch.Add(kv.Key);
+                    _mainPruneScratch.Add(kv.Key);
                 }
-                for (int i = 0; i < _pruneScratch.Count; i++)
-                    _sharedPeers.Remove(_pruneScratch[i]);
+                for (int i = 0; i < _mainPruneScratch.Count; i++)
+                    _sharedPeers.Remove(_mainPruneScratch[i]);
             }
-            if (_running) _wake.Set();
+            SafeWake();
         }
 
         /// <summary>
@@ -330,8 +363,13 @@ namespace SailwindCoop.Voice
         /// </summary>
         internal void StepOnceForTest(long advanceMs = 0)
         {
-            if (advanceMs > 0) _testClockOffsetMs += advanceMs;
-            long now = _clock.ElapsedMilliseconds + _testClockOffsetMs;
+            if (!_useTestClock)
+            {
+                _useTestClock = true;
+                _testClockMs = 1000;
+            }
+            if (advanceMs > 0) _testClockMs += advanceMs;
+            long now = _testClockMs;
             SyncPeerDecoders(now);
             ProcessCapture(now);
             ProcessInbound(now);
@@ -348,20 +386,30 @@ namespace SailwindCoop.Voice
                     _wake.WaitOne(10);
                     if (!_running) break;
 
-                    long now = _clock.ElapsedMilliseconds;
-                    SyncPeerDecoders(now);
-                    ProcessCapture(now);
-                    ProcessInbound(now);
-
-                    while (now - lastRxStepMs >= 20)
+                    try
                     {
-                        ProcessDecoders(now);
-                        lastRxStepMs += 20;
-                        if (now - lastRxStepMs > 120)
+                        long now = _clock.ElapsedMilliseconds;
+                        SyncPeerDecoders(now);
+                        ProcessCapture(now);
+                        ProcessInbound(now);
+
+                        while (now - lastRxStepMs >= 20)
                         {
-                            lastRxStepMs = now;
-                            break;
+                            ProcessDecoders(now);
+                            lastRxStepMs += 20;
+                            if (now - lastRxStepMs > 120)
+                            {
+                                lastRxStepMs = now;
+                                break;
+                            }
                         }
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        break;
+                    }
+                    catch (Exception)
+                    {
                     }
                 }
             }
@@ -373,13 +421,14 @@ namespace SailwindCoop.Voice
             }
             finally
             {
+                _running = false;
                 CleanupNativeAndWake();
             }
         }
 
         private void SyncPeerDecoders(long now)
         {
-            _pruneScratch.Clear();
+            _workerPruneScratch.Clear();
             _addScratch.Clear();
 
             lock (_peerLock)
@@ -390,13 +439,13 @@ namespace SailwindCoop.Voice
                         !_sharedPeers.TryGetValue(kv.Key, out VoicePeerAudio cur) ||
                         !ReferenceEquals(cur, kv.Value.Shared))
                     {
-                        _pruneScratch.Add(kv.Key);
+                        _workerPruneScratch.Add(kv.Key);
                     }
                 }
 
-                for (int i = 0; i < _pruneScratch.Count; i++)
+                for (int i = 0; i < _workerPruneScratch.Count; i++)
                 {
-                    uint id = _pruneScratch[i];
+                    uint id = _workerPruneScratch[i];
                     if (_workerPeers.TryGetValue(id, out WorkerPeerDecoder old))
                     {
                         if (old.Decoder != IntPtr.Zero)
@@ -455,15 +504,20 @@ namespace SailwindCoop.Voice
                 _wasBurstActive = false;
                 _wasNetworkBurst = false;
                 _activeBurstFlags = 0;
-                _txResampler.Reset(_configuredRate, VoiceNative.SampleRate);
-                _txHighPass.Reset();
-                _txAgc.Reset();
-                _fallbackVad.Reset();
-                VoiceNative.ResetDenoise(_rnnoise);
+                LastInputLevel = 0f;
+                LastVadProb = 0f;
+                IsTransmitting = false;
+                ResetTxDspState();
+                Interlocked.Exchange(ref _captureDiscontinuity, 0);
             }
 
             if (_captureRing.ConsumeClearIfRequested())
+            {
                 _txAccumLen = 0;
+                ClearPreRoll();
+                _idleFramesSinceBurst = 100;
+                _txResampler.Reset(_configuredRate, VoiceNative.SampleRate);
+            }
 
             int capRate = _captureRate;
             if (capRate != _configuredRate)
@@ -471,6 +525,8 @@ namespace SailwindCoop.Voice
                 _configuredRate = capRate;
                 _txResampler.Reset(capRate, VoiceNative.SampleRate);
                 _txAccumLen = 0;
+                ClearPreRoll();
+                _idleFramesSinceBurst = 100;
             }
 
             bool activePipeline = TransmitNetwork || LoopbackEnabled;
@@ -498,11 +554,7 @@ namespace SailwindCoop.Voice
                     LastInputLevel = 0f;
                     LastVadProb = 0f;
                     IsTransmitting = false;
-                    _txResampler.Reset(_configuredRate, VoiceNative.SampleRate);
-                    _txHighPass.Reset();
-                    _txAgc.Reset();
-                    _fallbackVad.Reset();
-                    VoiceNative.ResetDenoise(_rnnoise);
+                    ResetTxDspState();
                 }
             }
             else
@@ -510,9 +562,18 @@ namespace SailwindCoop.Voice
                 _wasPipelineActive = true;
             }
 
-            // Drop excess lag (>250 ms) in capture rate samples.
+            // Drop excess lag (>250 ms) in capture rate samples and clear partial TX accumulation on discontinuities.
             int maxKeep = Math.Max(256, _configuredRate / 4);
-            _captureRing.TrimTo(maxKeep);
+            bool cleared = _captureRing.ConsumeClearIfRequested();
+            bool trimmed = _captureRing.TrimTo(maxKeep) > 0;
+            bool discont = Interlocked.Exchange(ref _captureDiscontinuity, 0) != 0;
+            if (cleared || trimmed || discont)
+            {
+                _txAccumLen = 0;
+                ClearPreRoll();
+                _idleFramesSinceBurst = 100;
+                _txResampler.Reset(_configuredRate, VoiceNative.SampleRate);
+            }
 
             int readChunkCap = Math.Min(1024, _capScratch.Length);
             while (_captureRing.AvailableToRead > 0)
@@ -573,7 +634,7 @@ namespace SailwindCoop.Voice
                 _pendingNetEobFlags = 0;
             }
 
-            if (!activePipeline)
+            if (!postActive)
             {
                 if (_wasPipelineActive || _txAccumLen > 0 || LastInputLevel != 0f || LastVadProb != 0f)
                 {
@@ -583,11 +644,7 @@ namespace SailwindCoop.Voice
                     LastInputLevel = 0f;
                     LastVadProb = 0f;
                     IsTransmitting = false;
-                    _txResampler.Reset(_configuredRate, VoiceNative.SampleRate);
-                    _txHighPass.Reset();
-                    _txAgc.Reset();
-                    _fallbackVad.Reset();
-                    VoiceNative.ResetDenoise(_rnnoise);
+                    ResetTxDspState();
                 }
             }
             else
@@ -613,66 +670,189 @@ namespace SailwindCoop.Voice
             }
         }
 
+        private void ResetTxDspState()
+        {
+            _txResampler.Reset(_configuredRate, VoiceNative.SampleRate);
+            _txHighPass.Reset();
+            _rnDryDelay.Reset();
+            _txPresenceShelf.Reset();
+            _txAgc.Reset();
+            _fallbackVad.Reset();
+            VoiceNative.ResetDenoise(_rnnoise);
+            _rnPreGain = 1.6f;
+            _prevRnVad = 0f;
+            _fallbackGateGain = 0.12f;
+            _wasUsingRnnoise = false;
+            _wasNoiseSuppEnabled = NoiseSuppressionEnabled;
+            _idleFramesSinceBurst = 100;
+            ClearPreRoll();
+        }
+
+        private void ClearPreRoll()
+        {
+            _preRollWriteSlot = 0;
+            _preRollCount = 0;
+        }
+
+        private void PushPreRollFrame(float[] frame960)
+        {
+            Array.Copy(frame960, 0, _preRollRing, _preRollWriteSlot * VoiceNative.FrameSamples, VoiceNative.FrameSamples);
+            _preRollWriteSlot = (_preRollWriteSlot + 1) % PreRollFrames;
+            if (_preRollCount < PreRollFrames)
+                _preRollCount++;
+            if (_idleFramesSinceBurst < 10000)
+                _idleFramesSinceBurst++;
+        }
+
+        private static float ComputeMeterLevel(float[] buf960, float gainScale)
+        {
+            double sumSq = 0.0;
+            for (int i = 0; i < VoiceNative.FrameSamples; i++)
+            {
+                float s = buf960[i];
+                if (float.IsNaN(s) || float.IsInfinity(s)) continue;
+                sumSq += s * s;
+            }
+            float rms = (float)Math.Sqrt(sumSq / VoiceNative.FrameSamples);
+            float level = rms * gainScale * 2.5f;
+            if (float.IsNaN(level) || float.IsInfinity(level) || level <= 0f) return 0f;
+            return level > 1f ? 1f : level;
+        }
+
         private void ProcessTxFrame960(long now)
         {
-            bool useRnnoise = NoiseSuppressionEnabled &&
+            bool nsEnabled = NoiseSuppressionEnabled;
+            bool useRnnoise = nsEnabled &&
                               !VoiceNative.ForceFallbackGate &&
                               VoiceNative.RnnoiseReady &&
                               _rnnoise != IntPtr.Zero;
             UsingNativeRnnoise = useRnnoise;
 
+            if (useRnnoise != _wasUsingRnnoise)
+            {
+                VoiceNative.ResetDenoise(_rnnoise);
+                _rnDryDelay.Reset();
+                ClearPreRoll();
+                _idleFramesSinceBurst = 100;
+                _rnPreGain = 1.6f;
+                _prevRnVad = 0f;
+                _wasUsingRnnoise = useRnnoise;
+            }
+            if (nsEnabled != _wasNoiseSuppEnabled)
+            {
+                ClearPreRoll();
+                _idleFramesSinceBurst = 100;
+                _fallbackGateGain = 0.12f;
+                _wasNoiseSuppEnabled = nsEnabled;
+            }
+
             _txHighPass.ProcessInPlace(_txFrame960, VoiceNative.FrameSamples);
             float micGain = MicGain;
             if (float.IsNaN(micGain) || float.IsInfinity(micGain)) micGain = 1.0f;
             else if (micGain < 0.1f) micGain = 0.1f;
-            else if (micGain > 3.5f) micGain = 3.5f;
+            else if (micGain > 4.0f) micGain = 4.0f;
             for (int i = 0; i < VoiceNative.FrameSamples; i++)
                 _txFrame960[i] *= micGain;
 
             float vadProb;
             if (useRnnoise)
             {
+                // Keep ambient floor estimator updated without mutating the TX signal.
+                _fallbackVad.Evaluate(_txFrame960, VoiceNative.FrameSamples, out _);
+
+                float rawPeak = 0f;
+                for (int i = 0; i < VoiceNative.FrameSamples; i++)
+                {
+                    float s = _txFrame960[i];
+                    if (!(s >= -8f && s <= 8f))
+                    {
+                        s = float.IsNaN(s) ? 0f : (s > 8f ? 8f : -8f);
+                        _txFrame960[i] = s;
+                    }
+                    float a = s < 0f ? -s : s;
+                    if (a > rawPeak) rawPeak = a;
+                }
+                if (!(_rnPreGain >= 0.20f && _rnPreGain <= 1.6f)) _rnPreGain = 1.6f;
+                float startPre = _rnPreGain;
+                if (rawPeak > 0f && rawPeak * _rnPreGain > 0.85f)
+                {
+                    float safePre = 0.85f / rawPeak;
+                    _rnPreGain = safePre < 0.20f ? 0.20f : safePre;
+                }
+                else
+                {
+                    _rnPreGain += (1.6f - _rnPreGain) * 0.02f;
+                    if (_rnPreGain > 1.6f) _rnPreGain = 1.6f;
+                }
+
+                float endPre = _rnPreGain;
+                int preRampLen = endPre < startPre ? 64 : VoiceNative.FrameSamples;
+                float preStep = (endPre - startPre) / preRampLen;
+                float preGain = startPre;
+                for (int i = 0; i < VoiceNative.FrameSamples; i++)
+                {
+                    if (i < preRampLen) preGain += preStep;
+                    else preGain = endPre;
+                    float scaled = _txFrame960[i] * preGain;
+                    _txFrame960[i] = scaled;
+                    _dryScratch960[i] = scaled;
+                }
+
                 Array.Copy(_txFrame960, 0, _rnFrame480, 0, VoiceNative.RnnoiseFrameSamples);
-                float p0 = VoiceNative.ProcessDenoiseFrame480(_rnnoise, _rnFrame480, _rnScratch480);
+                float p0 = VoiceNative.ProcessDenoiseFrame480(_rnnoise, _rnFrame480, _rnScratch480, out bool reset0);
                 Array.Copy(_rnFrame480, 0, _txFrame960, 0, VoiceNative.RnnoiseFrameSamples);
 
                 Array.Copy(_txFrame960, VoiceNative.RnnoiseFrameSamples, _rnFrame480, 0, VoiceNative.RnnoiseFrameSamples);
-                float p1 = VoiceNative.ProcessDenoiseFrame480(_rnnoise, _rnFrame480, _rnScratch480);
+                float p1 = VoiceNative.ProcessDenoiseFrame480(_rnnoise, _rnFrame480, _rnScratch480, out bool reset1);
                 Array.Copy(_rnFrame480, 0, _txFrame960, VoiceNative.RnnoiseFrameSamples, VoiceNative.RnnoiseFrameSamples);
 
-                vadProb = p0 > p1 ? p0 : p1;
+                float currentRawRnVad = p0 > p1 ? p0 : p1;
+                if (reset0 || reset1)
+                {
+                    _rnDryDelay.Reset();
+                    _prevRnVad = 0f;
+                    currentRawRnVad = 0f;
+                }
+
+                // RNNoise delays synthesized audio by 960 samples (1 frame), so align VAD to the output frame.
+                float alignedRnVad = _prevRnVad;
+                _prevRnVad = currentRawRnVad;
+
+                bool drySpeechActive = alignedRnVad >= 0.08f;
+                _rnDryDelay.BlendAndAdvance(_dryScratch960, _txFrame960, drySpeechActive);
+                vadProb = alignedRnVad <= 0f ? 0f : (float)Math.Sqrt(alignedRnVad);
             }
             else
             {
                 vadProb = _fallbackVad.Evaluate(_txFrame960, VoiceNative.FrameSamples, out _);
-                if (NoiseSuppressionEnabled)
+                if (nsEnabled)
                 {
-                    float gateGain = 0.08f + 0.92f * vadProb;
-                    if (gateGain < 0.999f)
+                    if (!(_fallbackGateGain >= 0.05f && _fallbackGateGain <= 1.0f)) _fallbackGateGain = 0.12f;
+                    float targetGate = 0.12f + 0.88f * vadProb;
+                    float startGate = _fallbackGateGain;
+                    float endGate = startGate + (targetGate - startGate) * (targetGate > startGate ? 0.65f : 0.28f);
+                    _fallbackGateGain = endGate;
+                    float gateStep = (endGate - startGate) / VoiceNative.FrameSamples;
+                    float g = startGate;
+                    for (int i = 0; i < VoiceNative.FrameSamples; i++)
                     {
-                        for (int i = 0; i < VoiceNative.FrameSamples; i++)
-                            _txFrame960[i] *= gateGain;
+                        _txFrame960[i] *= g;
+                        g += gateStep;
                     }
                 }
             }
 
-            double sumSq = 0.0;
-            for (int i = 0; i < VoiceNative.FrameSamples; i++)
-            {
-                float s = _txFrame960[i];
-                sumSq += s * s;
-            }
-            float rms = (float)Math.Sqrt(sumSq / VoiceNative.FrameSamples);
-            LastInputLevel = rms * 2.5f > 1f ? 1f : rms * 2.5f;
+            _txPresenceShelf.ProcessInPlace(_txFrame960, VoiceNative.FrameSamples);
+
             LastVadProb = vadProb;
 
             float vadThresh = VadThreshold;
-            if (float.IsNaN(vadThresh) || float.IsInfinity(vadThresh)) vadThresh = 0.45f;
+            if (float.IsNaN(vadThresh) || float.IsInfinity(vadThresh)) vadThresh = 0.35f;
             else if (vadThresh < 0.05f) vadThresh = 0.05f;
             else if (vadThresh > 0.95f) vadThresh = 0.95f;
 
-            bool vadSpeech = vadProb >= vadThresh;
-            _txAgc.Process(_txFrame960, VoiceNative.FrameSamples, vadSpeech);
+            float sustainScale = (useRnnoise && _wasBurstActive) ? 0.65f : 1.0f;
+            bool vadSpeech = vadProb >= (vadThresh * sustainScale);
 
             bool wantTx = false;
             if (TransmitNetwork || LoopbackEnabled)
@@ -694,18 +874,58 @@ namespace SailwindCoop.Voice
 
             if (wantTx)
             {
-                _hangoverRemaining = HangoverFrames;
+                bool openingBurst = !_wasBurstActive;
+                _hangoverRemaining = PushToTalkMode ? 0 : HangoverFrames;
                 _pendingNetEobRepeat = false;
                 _pendingNetEobFlags = 0;
-                if (!_wasBurstActive && now - _lastBurstEndMs > 120)
+                if (openingBurst)
                     VoiceNative.ResetEncoder(_encoder);
                 _wasBurstActive = true;
                 _activeBurstFlags = CurrentTxBaseFlags();
                 IsTransmitting = true;
+
+                if (openingBurst && !PushToTalkMode && _preRollCount > 0)
+                {
+                    bool fadeFirst = _idleFramesSinceBurst > _preRollCount;
+                    _txAgc.PrimeFromSpeechFrame(_txFrame960, VoiceNative.FrameSamples,
+                        denoiseActive: useRnnoise, ambientNoiseFloor: _fallbackVad.NoiseFloor);
+                    int startSlot = (_preRollWriteSlot - _preRollCount + PreRollFrames) % PreRollFrames;
+                    for (int k = 0; k < _preRollCount; k++)
+                    {
+                        int slot = (startSlot + k) % PreRollFrames;
+                        Array.Copy(_preRollRing, slot * VoiceNative.FrameSamples, _preRollScratch960, 0, VoiceNative.FrameSamples);
+                        if (k == 0 && fadeFirst)
+                        {
+                            for (int i = 0; i < 240; i++)
+                                _preRollScratch960[i] *= i / 240f;
+                        }
+                        _txAgc.ApplyCurrentSpeechGain(_preRollScratch960, VoiceNative.FrameSamples,
+                            rampFromCurrent: !(k == 0 && fadeFirst));
+                        EmitEncodedFrame(_preRollScratch960, endOfBurst: false, _activeBurstFlags, now);
+                    }
+                    ClearPreRoll();
+                    _txAgc.ApplyCurrentSpeechGain(_txFrame960, VoiceNative.FrameSamples, rampFromCurrent: true);
+                }
+                else
+                {
+                    ClearPreRoll();
+                    bool agcSpeech = PushToTalkMode ? (vadProb >= (useRnnoise ? 0.22f : 0.42f)) : true;
+                    _txAgc.Process(_txFrame960, VoiceNative.FrameSamples, agcSpeech, holdGain: false,
+                        denoiseActive: useRnnoise, ambientNoiseFloor: _fallbackVad.NoiseFloor);
+                }
+
+                _idleFramesSinceBurst = 0;
+                LastInputLevel = ComputeMeterLevel(_txFrame960, 1.0f);
                 EmitEncodedFrame(_txFrame960, endOfBurst: false, _activeBurstFlags, now);
             }
             else if (!PushToTalkMode && _hangoverRemaining > 0 && (TransmitNetwork || LoopbackEnabled))
             {
+                ClearPreRoll();
+                _txAgc.Process(_txFrame960, VoiceNative.FrameSamples, isSpeech: false, holdGain: true,
+                    denoiseActive: useRnnoise, ambientNoiseFloor: _fallbackVad.NoiseFloor);
+                _idleFramesSinceBurst = 0;
+                LastInputLevel = ComputeMeterLevel(_txFrame960, 1.0f);
+
                 _activeBurstFlags |= CurrentTxBaseFlags();
                 _hangoverRemaining--;
                 bool last = _hangoverRemaining == 0;
@@ -721,11 +941,20 @@ namespace SailwindCoop.Voice
             }
             else if (_wasBurstActive)
             {
+                ClearPreRoll();
                 FlushEndOfBurst(now);
+                _txAgc.RelaxIdle();
+                LastInputLevel = ComputeMeterLevel(_txFrame960, _txAgc.SpeechGain);
             }
             else
             {
                 IsTransmitting = false;
+                if (!PushToTalkMode && (TransmitNetwork || LoopbackEnabled))
+                    PushPreRollFrame(_txFrame960);
+                else
+                    ClearPreRoll();
+                _txAgc.RelaxIdle();
+                LastInputLevel = ComputeMeterLevel(_txFrame960, _txAgc.SpeechGain);
             }
         }
 
@@ -739,6 +968,8 @@ namespace SailwindCoop.Voice
 
         private void FlushEndOfBurst(long now)
         {
+            ClearPreRoll();
+            _idleFramesSinceBurst = 0;
             bool sendNetEnd = _wasNetworkBurst;
             byte flags = (byte)(_activeBurstFlags | (byte)VoiceFlags.EndOfBurst);
             _hangoverRemaining = 0;
