@@ -1565,6 +1565,7 @@ namespace SailwindCoop.WorldServer
             ApplyCrewReputation = 20,
             PurchaseCloneVessel = 21,
             ApplyVesselRefit = 22,
+            TransferVesselToCrew = 23,
         }
 
         public bool ReconcileWorldForSoloTeamsMode(long nowUtcMs)
@@ -2262,6 +2263,224 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        public bool WithdrawFromTreasury(Guid actorPlayerId, int currencyRegion, int amount, long nowUtcMs, out int withdrawnAmount, out string error)
+        {
+            withdrawnAmount = 0;
+            error = null;
+            lock (_txLock)
+            {
+                if (IsSingleCrewMode)
+                {
+                    error = "Cannot withdraw to personal reserve in single_crew mode.";
+                    return false;
+                }
+                if (currencyRegion < 0 || currencyRegion >= 4 || amount <= 0)
+                {
+                    error = "Invalid withdraw amount.";
+                    return false;
+                }
+                if (!_db.Players.TryGetValue(actorPlayerId, out PlayerRecord actor) ||
+                    !_db.Crews.TryGetValue(actor.CrewId, out CrewRecord crew))
+                {
+                    error = "Player or crew not found.";
+                    return false;
+                }
+                bool sharedActive = crew.UseSharedTreasury && (crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1);
+                if (!sharedActive)
+                {
+                    error = "Crew is not using a shared treasury.";
+                    return false;
+                }
+                if (crew.LeaderPlayerId != Guid.Empty && crew.LeaderPlayerId != actorPlayerId)
+                {
+                    error = "Only the crew leader can withdraw from shared treasury.";
+                    return false;
+                }
+                int treasuryAvail = crew.Treasury != null && currencyRegion < crew.Treasury.Length ? crew.Treasury[currencyRegion] : 0;
+                if (treasuryAvail <= 0)
+                {
+                    error = "No funds available in crew treasury for this currency.";
+                    return false;
+                }
+                if (actor.PersonalReserve == null || actor.PersonalReserve.Length < 4)
+                    actor.PersonalReserve = new int[4];
+                int amt = Math.Min(amount, treasuryAvail);
+                if ((long)actor.PersonalReserve[currencyRegion] + amt > int.MaxValue)
+                    amt = Math.Max(0, int.MaxValue - actor.PersonalReserve[currencyRegion]);
+                if (amt <= 0)
+                {
+                    error = "Personal reserve cannot hold more currency.";
+                    return false;
+                }
+                withdrawnAmount = amt;
+
+                CommitCrewMutation(actorPlayerId, CrewMutationSubOp.WithdrawFromTreasury, nowUtcMs, bw =>
+                {
+                    bw.Write(actorPlayerId.ToByteArray());
+                    bw.Write(crew.CrewId.ToByteArray());
+                    bw.Write(currencyRegion);
+                    bw.Write(amt);
+                }, () => ApplyWithdrawFromTreasury(actorPlayerId, crew.CrewId, currencyRegion, amt));
+                return true;
+            }
+        }
+
+        public bool RenameCrewVessel(
+            Guid actorPlayerId,
+            Guid targetVesselId,
+            ushort targetBoatIndex,
+            string rawName,
+            bool bypassAuth,
+            long nowUtcMs,
+            out VesselRecord renamedVessel,
+            out string error)
+        {
+            renamedVessel = null;
+            error = null;
+            lock (_txLock)
+            {
+                VesselRecord vr = null;
+                if (targetVesselId != Guid.Empty)
+                    _db.Vessels.TryGetValue(targetVesselId, out vr);
+                else if (targetBoatIndex > 0)
+                    _db.TryGetVesselByBoatIndex(targetBoatIndex, out vr);
+                if (vr == null)
+                {
+                    error = "Vessel not found.";
+                    return false;
+                }
+
+                if (!bypassAuth)
+                {
+                    if (!_db.Players.TryGetValue(actorPlayerId, out PlayerRecord actor) ||
+                        !_db.Crews.TryGetValue(actor.CrewId, out CrewRecord crew))
+                    {
+                        error = "Player or crew not found.";
+                        return false;
+                    }
+                    if (!IsSingleCrewMode)
+                    {
+                        if (vr.OwnerCrewId != crew.CrewId)
+                        {
+                            error = "Your crew does not own this vessel.";
+                            return false;
+                        }
+                        bool isTeam = crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1;
+                        if (isTeam && crew.LeaderPlayerId != Guid.Empty && crew.LeaderPlayerId != actorPlayerId)
+                        {
+                            error = "Only the crew leader can rename a team vessel.";
+                            return false;
+                        }
+                    }
+                }
+
+                string clean = SanitizeVesselName(rawName);
+                CommitCrewMutation(actorPlayerId, CrewMutationSubOp.RenameVessel, nowUtcMs, bw =>
+                {
+                    bw.Write(vr.VesselId.ToByteArray());
+                    bw.Write(clean);
+                }, () => ApplyRenameVessel(vr.VesselId, clean));
+                renamedVessel = vr;
+                return true;
+            }
+        }
+
+        public bool TransferCrewVessel(
+            Guid actorPlayerId,
+            Guid targetVesselId,
+            ushort targetBoatIndex,
+            Guid targetCrewId,
+            Guid targetPlayerId,
+            long nowUtcMs,
+            out VesselRecord transferredVessel,
+            out string error)
+        {
+            transferredVessel = null;
+            error = null;
+            lock (_txLock)
+            {
+                if (IsSingleCrewMode)
+                {
+                    error = "Cannot transfer vessels between crews in single_crew mode.";
+                    return false;
+                }
+                if (!_db.Players.TryGetValue(actorPlayerId, out PlayerRecord actor) ||
+                    !_db.Crews.TryGetValue(actor.CrewId, out CrewRecord sourceCrew))
+                {
+                    error = "Player or crew not found.";
+                    return false;
+                }
+                VesselRecord vr = null;
+                if (targetVesselId != Guid.Empty)
+                    _db.Vessels.TryGetValue(targetVesselId, out vr);
+                else if (targetBoatIndex > 0)
+                    _db.TryGetVesselByBoatIndex(targetBoatIndex, out vr);
+                if (vr == null)
+                {
+                    error = "Vessel not found.";
+                    return false;
+                }
+                if (vr.OwnerCrewId != sourceCrew.CrewId)
+                {
+                    error = "Your crew does not own this vessel.";
+                    return false;
+                }
+                bool isTeam = sourceCrew.IsExplicitTeam || sourceCrew.MemberPlayerIds.Count > 1;
+                if (isTeam && sourceCrew.LeaderPlayerId != Guid.Empty && sourceCrew.LeaderPlayerId != actorPlayerId)
+                {
+                    error = "Only the crew leader can transfer a team vessel.";
+                    return false;
+                }
+                if (vr.ActiveYardVisitId != Guid.Empty)
+                {
+                    error = "Complete or cancel active shipyard work before transferring.";
+                    return false;
+                }
+
+                int liveSourceCount = 0;
+                for (int i = 0; i < sourceCrew.OwnedVesselIds.Count; i++)
+                {
+                    if (_db.Vessels.ContainsKey(sourceCrew.OwnedVesselIds[i]))
+                        liveSourceCount++;
+                }
+                if (liveSourceCount < 2)
+                {
+                    error = "Cannot transfer your last vessel.";
+                    return false;
+                }
+
+                CrewRecord destCrew = null;
+                if (targetCrewId != Guid.Empty)
+                    _db.Crews.TryGetValue(targetCrewId, out destCrew);
+                else if (targetPlayerId != Guid.Empty && _db.Players.TryGetValue(targetPlayerId, out PlayerRecord targetPlayer))
+                    _db.Crews.TryGetValue(targetPlayer.CrewId, out destCrew);
+
+                if (destCrew == null)
+                {
+                    error = "Target crew not found.";
+                    return false;
+                }
+                if (destCrew.CrewId == sourceCrew.CrewId)
+                {
+                    error = "Target crew already owns this vessel.";
+                    return false;
+                }
+
+                Guid newOrigOwner = (!destCrew.IsExplicitTeam && destCrew.MemberPlayerIds.Count == 1)
+                    ? destCrew.MemberPlayerIds[0]
+                    : Guid.Empty;
+
+                CommitCrewMutation(actorPlayerId, CrewMutationSubOp.TransferVesselToCrew, nowUtcMs, bw =>
+                {
+                    bw.Write(vr.VesselId.ToByteArray());
+                    bw.Write(destCrew.CrewId.ToByteArray());
+                    bw.Write(newOrigOwner.ToByteArray());
+                }, () => ApplyTransferVesselToCrew(vr.VesselId, destCrew.CrewId, newOrigOwner));
+                transferredVessel = vr;
+                return true;
+            }
+        }
+
         public bool AssignVesselToCrew(ushort boatIndex, Guid targetCrewId, long nowUtcMs, out string error)
         {
             error = null;
@@ -2658,6 +2877,36 @@ namespace SailwindCoop.WorldServer
                     }
                     string modRig = br.ReadString();
                     ApplyVesselRefitInternal(boatIdx, repair, hullDmg, waterLvl, parts, colors, sails, modRig);
+                    break;
+                }
+                case CrewMutationSubOp.RenameVessel:
+                {
+                    if (stream.Length - stream.Position < 17)
+                        throw new InvalidDataException("Truncated RenameVessel WAL record.");
+                    Guid vid = new Guid(br.ReadBytes(16));
+                    string customName = br.ReadString();
+                    ApplyRenameVessel(vid, customName);
+                    break;
+                }
+                case CrewMutationSubOp.TransferVesselToCrew:
+                {
+                    if (stream.Length - stream.Position < 48)
+                        throw new InvalidDataException("Truncated TransferVesselToCrew WAL record.");
+                    Guid vid = new Guid(br.ReadBytes(16));
+                    Guid destCrewId = new Guid(br.ReadBytes(16));
+                    Guid newOrigOwner = new Guid(br.ReadBytes(16));
+                    ApplyTransferVesselToCrew(vid, destCrewId, newOrigOwner);
+                    break;
+                }
+                case CrewMutationSubOp.WithdrawFromTreasury:
+                {
+                    if (stream.Length - stream.Position < 40)
+                        throw new InvalidDataException("Truncated WithdrawFromTreasury WAL record.");
+                    Guid pid = new Guid(br.ReadBytes(16));
+                    Guid cid = new Guid(br.ReadBytes(16));
+                    int cur = br.ReadInt32();
+                    int amt = br.ReadInt32();
+                    ApplyWithdrawFromTreasury(pid, cid, cur, amt);
                     break;
                 }
             }
@@ -3764,6 +4013,42 @@ namespace SailwindCoop.WorldServer
             crew.Treasury[currencyRegion] = SaturatingAdd(crew.Treasury[currencyRegion], dep);
         }
 
+        private void ApplyWithdrawFromTreasury(Guid playerId, Guid crewId, int currencyRegion, int amount)
+        {
+            if (currencyRegion < 0 || currencyRegion >= 4 || amount <= 0) return;
+            if (!_db.Players.TryGetValue(playerId, out PlayerRecord pr) ||
+                !_db.Crews.TryGetValue(crewId, out CrewRecord crew))
+                return;
+            int w = crew.Treasury != null && currencyRegion < crew.Treasury.Length
+                ? Math.Min(amount, crew.Treasury[currencyRegion])
+                : 0;
+            if (w <= 0) return;
+            if (pr.PersonalReserve == null || pr.PersonalReserve.Length < 4)
+                pr.PersonalReserve = new int[4];
+            crew.Treasury[currencyRegion] -= w;
+            pr.PersonalReserve[currencyRegion] = SaturatingAdd(pr.PersonalReserve[currencyRegion], w);
+        }
+
+        private void ApplyRenameVessel(Guid vesselId, string cleanName)
+        {
+            if (!_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) || vr == null) return;
+            vr.CustomName = SanitizeVesselName(cleanName);
+        }
+
+        private void ApplyTransferVesselToCrew(Guid vesselId, Guid targetCrewId, Guid newOrigOwner)
+        {
+            if (!_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) || vr == null) return;
+            if (vr.OwnerCrewId != Guid.Empty && _db.Crews.TryGetValue(vr.OwnerCrewId, out CrewRecord oldCrew))
+                oldCrew.OwnedVesselIds.Remove(vesselId);
+            vr.OwnerCrewId = targetCrewId;
+            vr.OriginalOwnerPlayerId = newOrigOwner;
+            if (targetCrewId != Guid.Empty && _db.Crews.TryGetValue(targetCrewId, out CrewRecord nextCrew))
+            {
+                if (!nextCrew.OwnedVesselIds.Contains(vesselId))
+                    nextCrew.OwnedVesselIds.Add(vesselId);
+            }
+        }
+
         private void ApplyAssignVesselToCrew(Guid vesselId, Guid targetCrewId)
         {
             if (!_db.Vessels.TryGetValue(vesselId, out VesselRecord vr)) return;
@@ -4105,6 +4390,22 @@ namespace SailwindCoop.WorldServer
             }
             string cleaned = sb.ToString().Trim();
             return cleaned.Length <= 64 ? cleaned : cleaned.Substring(0, 64);
+        }
+
+        private static string SanitizeVesselName(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            var sb = new System.Text.StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char ch = raw[i];
+                if (ch >= 0x20 && ch != 0x7F)
+                    sb.Append(ch);
+            }
+            string cleaned = sb.ToString().Trim();
+            return cleaned.Length <= VesselManifestDto.MaxCustomNameChars
+                ? cleaned
+                : cleaned.Substring(0, VesselManifestDto.MaxCustomNameChars);
         }
 
         private static ShopShelfState FindShelf(PortMarketRecord port, string merchantKey, int slotKey)

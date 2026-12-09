@@ -123,11 +123,24 @@ namespace SailwindCoop.Runtime
         public RejectReason LastRejectReason { get; private set; } = RejectReason.None;
         public string LastAdminCommandResult { get; private set; } = "";
         public int LastAdminResultVersion { get; private set; }
+        public bool InPlaceReconnectMode { get; private set; }
+        public string InPlaceExpectedWorldId { get; private set; } = "";
+        public Guid InPlaceExpectedPlayerId { get; private set; }
 
         public Action<MsgType, INetMessage, NetPeer> OnGameMessage;
         public Action<int, SpawnGrantMsg> OnWorldLoadRequested;
+        public Action<DedicatedClientSession> OnInPlaceReconnectCompleted;
+        public Action<string> OnFastReconnectFallbackRequired;
         public Action<string> OnDisconnected;
         public Action<string> OnAdminCommandResult;
+
+        public void ArmInPlaceReconnect(string expectedWorldId, Guid expectedPlayerId)
+        {
+            InPlaceReconnectMode = true;
+            InPlaceExpectedWorldId = expectedWorldId ?? "";
+            InPlaceExpectedPlayerId = expectedPlayerId;
+            SkipDiskStageForLocalHost = true;
+        }
 
         public DedicatedClientSession(CoopSessionContext authority, BoatSync boats, CrestWaterSync crestWater, NetClock clock = null)
         {
@@ -417,12 +430,18 @@ namespace SailwindCoop.Runtime
                 LastSeq = _maxBarrierSeq,
             }, DeliveryMethod.ReliableOrdered);
 
+            bool wasInPlace = InPlaceReconnectMode;
+            InPlaceReconnectMode = false;
+            InPlaceExpectedWorldId = "";
+            InPlaceExpectedPlayerId = Guid.Empty;
             State = DedicatedClientState.Playing;
             Guid bootstrapCrewId = LatestCrewRoster != null
                 ? LatestCrewRoster.CrewId
                 : (Bootstrap.LastBootstrap != null && Bootstrap.LastBootstrap.Player != null ? Bootstrap.LastBootstrap.Player.CrewId : Guid.Empty);
             HouseOwnershipSync.ApplyFromBootstrap(Bootstrap.LastBootstrap, bootstrapCrewId);
             Bubbles.ProcessPendingColdWakeups();
+            if (wasInPlace)
+                OnInPlaceReconnectCompleted?.Invoke(this);
             Plugin.Logger?.LogInfo("[Dedicated] Scene ready; CatchUpAck sent (Sub=" + subId + ", NetId=" + AssignedNetId + ")");
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, Bootstrap.LastBootstrap);
         }
@@ -533,6 +552,9 @@ namespace SailwindCoop.Runtime
                 }
 
                 Bootstrap.Reset();
+                InPlaceReconnectMode = false;
+                InPlaceExpectedWorldId = "";
+                InPlaceExpectedPlayerId = Guid.Empty;
                 HouseOwnershipSync.Clear();
                 Bubbles.Clear();
                 Handovers.Clear();
@@ -701,6 +723,13 @@ namespace SailwindCoop.Runtime
                             OnDisconnected?.Invoke(LastError);
                             break;
                         }
+                        if (InPlaceReconnectMode &&
+                            !string.Equals(ack.WorldId ?? "", InPlaceExpectedWorldId, StringComparison.Ordinal))
+                        {
+                            Stop("fast-reconnect-world-mismatch", failed: false);
+                            OnFastReconnectFallbackRequired?.Invoke("Dedicated server world changed; reloading to rejoin.");
+                            break;
+                        }
 
                         WorldId = ack.WorldId;
                         _lastKnownTemplateSha = ack.TemplateSha256 ?? "";
@@ -737,6 +766,17 @@ namespace SailwindCoop.Runtime
                     SessionId = ack.SessionId;
                     AssignedNetId = ack.AssignedNetId;
                     PlayerId = ack.PlayerId;
+                    if (InPlaceReconnectMode)
+                    {
+                        if (!string.Equals(WorldId, InPlaceExpectedWorldId, StringComparison.Ordinal) ||
+                            PlayerId != InPlaceExpectedPlayerId)
+                        {
+                            Stop("fast-reconnect-identity-mismatch", failed: false);
+                            OnFastReconnectFallbackRequired?.Invoke("Dedicated server world or identity changed; reloading to rejoin.");
+                            break;
+                        }
+                        SkipDiskStageForLocalHost = true;
+                    }
                     _clock?.OnReply(_helloSendLocalTick, ack.ServerTick);
                     ServerTick = _clock != null ? _clock.ServerTick : ack.ServerTick;
                     AllowSteamFriendJoin = (ack.ServerFlags & (uint)HelloExtServerFlags.AllowSteamFriendJoin) != 0u;
@@ -805,6 +845,12 @@ namespace SailwindCoop.Runtime
                     break;
 
                 case SpawnOptionsMsg spawnOpts:
+                    if (InPlaceReconnectMode)
+                    {
+                        Stop("fast-reconnect-spawn-choice", failed: false);
+                        OnFastReconnectFallbackRequired?.Invoke("Character requires spawn selection; reloading to rejoin.");
+                        break;
+                    }
                     PendingSpawnOptions = spawnOpts;
                     State = DedicatedClientState.WaitingSpawnSelection;
                     break;
@@ -847,6 +893,8 @@ namespace SailwindCoop.Runtime
                     }
                     if (Bootstrap.OnJoinBootstrapEnd(jbEnd, _coopSlot, Send, SkipDiskStageForLocalHost))
                     {
+                        if (InPlaceReconnectMode && GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
+                            DynamicBoatCloneManager.ReconcileClonesInPlace(Bootstrap.LastBootstrap.Vessels);
                         Bubbles.RegisterBootstrapVessels(Bootstrap.LastBootstrap);
                         State = DedicatedClientState.WaitingCatchUp;
                     }

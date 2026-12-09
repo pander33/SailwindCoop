@@ -2597,6 +2597,53 @@ namespace SailwindCoop.WorldServer
                         " for " + refundGold + " Gold.");
                     return;
                 }
+
+                case CrewActionKind.RenameVessel:
+                {
+                    if (!Economy.RenameCrewVessel(session.PlayerId, req.TargetVesselId, req.TargetBoatIndex, req.TextArg, bypassAuth: false, wallNowMs, out VesselRecord renamedVr, out string err))
+                    {
+                        EmitLog("[Crew] RenameVessel denied for " + SanitizeForLog(session.PlayerName) + ": " + err);
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+                    EmitLog("[Fleet] \"" + SanitizeForLog(session.PlayerName) + "\" renamed vessel #" + renamedVr.BoatIndex +
+                        " to \"" + SanitizeForLog(renamedVr.CustomName, VesselManifestDto.MaxCustomNameChars) + "\"");
+                    BroadcastCrewRosterToAllPlaying();
+                    return;
+                }
+
+                case CrewActionKind.TransferVesselToCrew:
+                {
+                    Guid targetCrewId = Guid.Empty;
+                    if (!string.IsNullOrWhiteSpace(req.TextArg))
+                        Guid.TryParse(req.TextArg.Trim(), out targetCrewId);
+                    if (!Economy.TransferCrewVessel(session.PlayerId, req.TargetVesselId, req.TargetBoatIndex, targetCrewId, req.TargetPlayerId, wallNowMs, out VesselRecord transferredVr, out string err))
+                    {
+                        EmitLog("[Crew] TransferVesselToCrew denied for " + SanitizeForLog(session.PlayerName) + ": " + err);
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+                    StepClustering(logicNowMs, forceRun: true);
+                    EmitLog("[Fleet] \"" + SanitizeForLog(session.PlayerName) + "\" transferred vessel #" + transferredVr.BoatIndex +
+                        " to crew " + transferredVr.OwnerCrewId.ToString("N"));
+                    BroadcastCrewRosterToAllPlaying();
+                    return;
+                }
+
+                case CrewActionKind.WithdrawFromTreasury:
+                {
+                    if (!Economy.WithdrawFromTreasury(session.PlayerId, req.CurrencyRegion, req.Amount, wallNowMs, out int withdrawnAmt, out string err))
+                    {
+                        EmitLog("[Crew] WithdrawFromTreasury denied for " + SanitizeForLog(session.PlayerName) + ": " + err);
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+                    BroadcastWalletStateForCrewId(actor.CrewId);
+                    SendPersonalWalletSnapshot(session);
+                    BroadcastCrewRosterToAllPlaying();
+                    EmitLog("[Crew] \"" + SanitizeForLog(session.PlayerName) + "\" withdrew " + withdrawnAmt + " (currency=" + req.CurrencyRegion + ") to personal reserve.");
+                    return;
+                }
             }
         }
 
@@ -3462,6 +3509,14 @@ namespace SailwindCoop.WorldServer
                 !Database.Crews.TryGetValue(viewer.CrewId, out CrewRecord crew))
                 return null;
 
+            string viewerPubKeyHex = "";
+            if (_onlineSessionByPlayerId.TryGetValue(viewerPlayerId, out uint viewerSessId) &&
+                _sessionsById.TryGetValue(viewerSessId, out WorldClientSession viewerSess))
+            {
+                viewerPubKeyHex = viewerSess.IdentityPubKeyHex ?? "";
+            }
+            bool viewerIsAdmin = Identity.IsAdmin(viewerPlayerId, viewerPubKeyHex);
+
             var members = new List<CrewMemberDto>();
             for (int i = 0; i < crew.MemberPlayerIds.Count && members.Count < CrewRosterStateMsg.MaxMembers; i++)
             {
@@ -3470,11 +3525,25 @@ namespace SailwindCoop.WorldServer
                     continue;
                 uint netId = 0u;
                 ushort aboard = 0;
+                Vector3 memberRealPos = mpr.SupportPos;
                 if (mpr.IsOnline && _onlineSessionByPlayerId.TryGetValue(mid, out uint sId) &&
                     _sessionsById.TryGetValue(sId, out WorldClientSession ms))
                 {
                     netId = ms.NetId;
                     aboard = ms.AboardBoatIndex;
+                    memberRealPos = ms.Routing.RealPos;
+                    if (memberRealPos == Vector3.zero && aboard != 0 &&
+                        Database.TryGetVesselByBoatIndex(aboard, out VesselRecord mav) && mav != null)
+                        memberRealPos = mav.RealPos;
+                }
+                else if (mpr.SupportKind == SupportAnchorKind.Vessel)
+                {
+                    VesselRecord ov = null;
+                    if (mpr.SupportVesselId != Guid.Empty)
+                        Database.Vessels.TryGetValue(mpr.SupportVesselId, out ov);
+                    if (ov == null && mpr.SupportBoatIndex != 0 && mpr.SupportBoatIndex != ushort.MaxValue)
+                        Database.TryGetVesselByBoatIndex(mpr.SupportBoatIndex, out ov);
+                    memberRealPos = ov != null ? ov.RealPos : Database.DefaultSpawnPos;
                 }
                 members.Add(new CrewMemberDto
                 {
@@ -3484,6 +3553,7 @@ namespace SailwindCoop.WorldServer
                     Online = mpr.IsOnline,
                     IsLeader = crew.LeaderPlayerId == mid,
                     AboardBoatIndex = aboard,
+                    LocationHint = WorldPortCatalog.FormatLocationHint(memberRealPos),
                 });
             }
 
@@ -3505,6 +3575,7 @@ namespace SailwindCoop.WorldServer
                     ? SanitizeForLog(vr.CustomName, VesselManifestDto.MaxCustomNameChars)
                     : WorldPortCatalog.DescribeHull(vr.PrefabIndex);
 
+                bool ownCrewBoat = Config.IsSingleCrewMode || vr.OwnerCrewId == crew.CrewId;
                 boatOwners.Add(new BoatCrewOwnerDto
                 {
                     BoatIndex = vr.BoatIndex,
@@ -3514,6 +3585,7 @@ namespace SailwindCoop.WorldServer
                     OwnerName = ownerName,
                     VesselName = vesselName,
                     SellRefundGold = WorldPortCatalog.GetSellRefundGold(vr.PrefabIndex, vr.PurchasePriceGold),
+                    LocationHint = ownCrewBoat ? WorldPortCatalog.FormatLocationHint(vr.RealPos) : "",
                 });
             }
 
@@ -3571,6 +3643,7 @@ namespace SailwindCoop.WorldServer
                 CrewMode = (byte)(Config.IsSingleCrewMode ? 1 : 0),
                 AllowCrewVesselTeleport = Config.AllowCrewVesselTeleport,
                 LockVesselsToCrew = Config.LockVesselsToCrew,
+                ViewerIsAdmin = viewerIsAdmin,
                 LocalPlayerId = viewerPlayerId,
                 CrewId = crew.CrewId,
                 CrewName = SanitizeForLog(crew.Name),
@@ -4080,7 +4153,7 @@ namespace SailwindCoop.WorldServer
             {
                 case "help":
                 case "?":
-                    return "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat], say|announce <text>, chat [status|history [n]|clear], save, pause [on|off], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|prune <guid>], plugins, drain, stop";
+                    return "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat], say|announce <text>, chat [status|history [n]|clear], save, pause [on|off], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|prune <guid>], plugins, drain, stop";
 
                 case "say":
                 case "announce":
@@ -4604,6 +4677,28 @@ namespace SailwindCoop.WorldServer
                 return sb.ToString();
             }
 
+            if (sub == "rename-boat" || sub == "rename_boat")
+            {
+                if (args.Length < 3)
+                    return "Usage: crew rename-boat <boatIndex|vesselId> <newName|clear>";
+                string targetTok = UnwrapQuotes(args[1]);
+                Guid vGuid = Guid.Empty;
+                if (!ushort.TryParse(targetTok, NumberStyles.Integer, CultureInfo.InvariantCulture, out ushort bIdx) || bIdx == 0)
+                {
+                    if (!Guid.TryParse(targetTok, out vGuid) || vGuid == Guid.Empty)
+                        return "Usage: crew rename-boat <boatIndex|vesselId> <newName|clear>";
+                }
+                string rawBoatName = string.Join(" ", args, 2, args.Length - 2);
+                if (string.Equals(rawBoatName.Trim(), "clear", StringComparison.OrdinalIgnoreCase))
+                    rawBoatName = "";
+                if (!Economy.RenameCrewVessel(Guid.Empty, vGuid, bIdx, rawBoatName, bypassAuth: true, wallNowMs, out VesselRecord renamedVr, out string err))
+                    return err;
+                BroadcastCrewRosterToAllPlaying();
+                return string.IsNullOrEmpty(renamedVr.CustomName)
+                    ? ("Cleared custom name on vessel #" + renamedVr.BoatIndex + " (" + WorldPortCatalog.DescribeHull(renamedVr.PrefabIndex) + ").")
+                    : ("Renamed vessel #" + renamedVr.BoatIndex + " to \"" + SanitizeForLog(renamedVr.CustomName, VesselManifestDto.MaxCustomNameChars) + "\".");
+            }
+
             if (Config.IsSingleCrewMode)
                 return "Crew mutations are disabled in single_crew mode.";
 
@@ -4732,7 +4827,7 @@ namespace SailwindCoop.WorldServer
                 return "Assigned vessel #" + boatIdx + " to " + targetName + ".";
             }
 
-            return "Usage: crew [list|create|join|leave|leader|treasury|assign-boat]";
+            return "Usage: crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat]";
         }
 
         private bool TryResolvePlayerRecord(string raw, out PlayerRecord player, out string error)
@@ -6337,13 +6432,18 @@ namespace SailwindCoop.WorldServer
                 string vOwnerCrewName = v.OwnerCrewId != Guid.Empty && Database.Crews.TryGetValue(v.OwnerCrewId, out CrewRecord vCrew)
                     ? SanitizeForLog(vCrew.Name)
                     : "";
+                string vHullName = DescribeBoatSceneIndex(v.PrefabIndex);
+                string vCustomName = SanitizeForLog(v.CustomName ?? "", VesselManifestDto.MaxCustomNameChars);
+                string vDisplayName = vCustomName.Length > 0 ? vCustomName : vHullName;
 
                 vesselList.Add(new Dictionary<string, object>(StringComparer.Ordinal)
                 {
                     { "vesselId", v.VesselId.ToString("N") },
                     { "boatIndex", (int)v.BoatIndex },
                     { "prefabIndex", v.PrefabIndex },
-                    { "hullName", DescribeBoatSceneIndex(v.PrefabIndex) },
+                    { "hullName", vHullName },
+                    { "customName", vCustomName },
+                    { "displayName", vDisplayName },
                     { "ownerCrewId", vOwnerCrewId },
                     { "ownerCrewName", vOwnerCrewName },
                     { "needsInitialDockMooring", v.NeedsInitialDockMooring },
@@ -6989,13 +7089,19 @@ namespace SailwindCoop.WorldServer
                         if (float.IsNaN(speedMps) || float.IsInfinity(speedMps)) speedMps = 0f;
                     }
 
+                    string vOwnerCrewName = "";
+                    if (v.OwnerCrewId != Guid.Empty && _host.Database.Crews.TryGetValue(v.OwnerCrewId, out CrewRecord vCrew) && vCrew != null)
+                        vOwnerCrewName = SanitizeForLog(vCrew.Name);
+
                     result.Add(new VesselWorldSnapshot
                     {
                         VesselId = v.VesselId,
                         BoatIndex = v.BoatIndex,
                         PrefabIndex = v.PrefabIndex,
                         HullName = DescribeBoatSceneIndex(v.PrefabIndex),
+                        CustomName = SanitizeForLog(v.CustomName ?? "", VesselManifestDto.MaxCustomNameChars),
                         OwnerCrewId = v.OwnerCrewId,
+                        OwnerCrewName = vOwnerCrewName,
                         SimState = v.SimState,
                         BubbleId = v.AssignedBubbleId,
                         X = v.RealPos.x,
@@ -7072,6 +7178,10 @@ namespace SailwindCoop.WorldServer
                     int[] curCopy = new int[4];
                     Array.Copy(activeWallet, curCopy, Math.Min(4, activeWallet.Length));
 
+                    string pCrewName = "";
+                    if (pr.CrewId != Guid.Empty && _host.Database.Crews.TryGetValue(pr.CrewId, out CrewRecord pCrew) && pCrew != null)
+                        pCrewName = SanitizeForLog(pCrew.Name);
+
                     result.Add(new PlayerWorldSnapshot
                     {
                         PlayerId = pr.PlayerId,
@@ -7081,6 +7191,7 @@ namespace SailwindCoop.WorldServer
                         BubbleId = isOnline ? sess.Routing.BubbleId : 0u,
                         IsBubbleLeader = isOnline && sess.Routing.IsBubbleLeader,
                         CrewId = pr.CrewId,
+                        CrewName = pCrewName,
                         AboardBoatIndex = aboardBoat,
                         SupportKind = aboardBoat != 0 ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore,
                         SupportSceneKey = supportSceneKey,

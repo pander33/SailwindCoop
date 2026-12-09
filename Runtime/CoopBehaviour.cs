@@ -130,6 +130,9 @@ namespace SailwindCoop.Runtime
         private string _loadedHostWorldToken = "";
         private System.Guid _hostLiveSessionGuid;
         private JoinTarget _loadedHostTarget;
+        private JoinTarget _loadedDedicatedTarget;
+        private string _loadedDedicatedWorldId = "";
+        private System.Guid _loadedDedicatedPlayerId;
         private double _sessionLostRealtime;
         private bool _hasSessionLostRealtime;
         private bool _fastReconnectInFlight;
@@ -436,6 +439,8 @@ namespace SailwindCoop.Runtime
             {
                 OnGameMessage = DispatchDedicatedMessage,
                 OnWorldLoadRequested = StartDedicatedWorldLoad,
+                OnInPlaceReconnectCompleted = HandleDedicatedInPlaceReconnectCompleted,
+                OnFastReconnectFallbackRequired = _ => HandleFastReconnectFallbackRequired(),
                 OnDisconnected = HandleDedicatedDisconnected,
             };
             Dedicated.Bubbles.OnMemberDeparted = netId =>

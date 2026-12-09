@@ -87,7 +87,7 @@ namespace SailwindCoop.Sync
             return CloneTemplateCore(cloneSceneIndex, templatePrefabIndex, templateSaveable, suppressDefaultSails);
         }
 
-        public static bool EnsureVesselFromManifest(VesselManifestDto manifest)
+        public static bool EnsureVesselFromManifest(VesselManifestDto manifest, bool forcePoseUpdate = false)
         {
             if (manifest == null || manifest.BoatIndex < FirstClonedSceneIndex || manifest.PrefabIndex <= 0)
                 return false;
@@ -133,7 +133,7 @@ namespace SailwindCoop.Sync
                 {
                     colors.LoadColors((int[])manifest.HullColors.Clone());
                 }
-                if (manifest.HasCustomRig && (!existed || (entry != null && entry.AppliedGeneration != 0u && entry.AppliedGeneration != manifest.Generation)))
+                if (manifest.HasCustomRig && (!existed || (entry != null && entry.AppliedGeneration != manifest.Generation)))
                 {
                     ApplyManifestSailsAndModRig(clonedSaveable, manifest);
                 }
@@ -141,7 +141,7 @@ namespace SailwindCoop.Sync
                     entry.AppliedGeneration = manifest.Generation;
             }
 
-            if (!existed && CoordSpace.Ready)
+            if ((!existed || forcePoseUpdate) && CoordSpace.Ready)
             {
                 Vector3 localPos = CoordSpace.RealToLocal(manifest.RealPos);
                 Rigidbody rb = clonedSaveable.GetComponent<Rigidbody>();
@@ -240,6 +240,103 @@ namespace SailwindCoop.Sync
             BoatLocator.ForceRescan();
             Plugin.Logger?.LogInfo("[BoatClone] Removed dynamic boat sceneIndex=" + cloneSceneIndex);
             return true;
+        }
+
+        public static void PruneClonesNotInManifests(ICollection<int> keepClonedSceneIndices)
+        {
+            if (_clones.Count == 0)
+                return;
+
+            EnsureReflection();
+            SaveLoadManager slm = SaveLoadManager.instance;
+            SaveableObject[] currentObjects = slm != null && _slmCurrentObjects != null
+                ? _slmCurrentObjects.GetValue(slm) as SaveableObject[]
+                : null;
+            CharacterController cc = Refs.charController;
+            var toRemove = new List<int>();
+            foreach (int idx in _clones.Keys)
+            {
+                if (keepClonedSceneIndices == null || !keepClonedSceneIndices.Contains(idx))
+                    toRemove.Add(idx);
+            }
+            if (toRemove.Count == 0)
+                return;
+
+            var removedHorizons = new HashSet<BoatHorizon>();
+            for (int i = 0; i < toRemove.Count; i++)
+            {
+                int idx = toRemove[i];
+                if (_clones.TryGetValue(idx, out CloneEntry entry) && entry != null)
+                    DestroyCloneEntry(entry, currentObjects, cc, removedHorizons);
+                _clones.Remove(idx);
+            }
+            PruneHorizonSwitcher(removedHorizons);
+            BoatLocator.ForceRescan();
+        }
+
+        public static void ReconcileClonesInPlace(IList<VesselRecord> vessels)
+        {
+            if (SaveLoadManager.instance == null || !GameState.playing || GameState.currentlyLoading)
+                return;
+
+            var keepIndices = new HashSet<int>();
+            if (vessels != null)
+            {
+                for (int i = 0; i < vessels.Count; i++)
+                {
+                    VesselRecord vr = vessels[i];
+                    if (vr != null && vr.BoatIndex >= FirstClonedSceneIndex && vr.PrefabIndex > 0)
+                        keepIndices.Add(vr.BoatIndex);
+                }
+            }
+
+            PruneClonesNotInManifests(keepIndices);
+            if (vessels == null)
+                return;
+
+            for (int i = 0; i < vessels.Count; i++)
+            {
+                VesselRecord vr = vessels[i];
+                if (vr == null || vr.BoatIndex < FirstClonedSceneIndex || vr.PrefabIndex <= 0)
+                    continue;
+
+                var manifest = new VesselManifestDto
+                {
+                    VesselId = vr.VesselId,
+                    BoatIndex = vr.BoatIndex,
+                    Generation = vr.Generation,
+                    PrefabIndex = vr.PrefabIndex,
+                    RealPos = vr.RealPos,
+                    Rot = vr.Rot,
+                    PartLayout = (int[])(vr.PartLayout ?? Array.Empty<int>()).Clone(),
+                    HullColors = (int[])(vr.HullColors ?? Array.Empty<int>()).Clone(),
+                    RopeLengths = (float[])(vr.RopeLengths ?? Array.Empty<float>()).Clone(),
+                    RudderInput = vr.RudderInput,
+                    WheelLocked = vr.WheelLocked,
+                    Anchor = new AnchorSnapshotDto
+                    {
+                        Set = vr.AnchorSet,
+                        Held = vr.AnchorHeld,
+                        CurrentLength = vr.AnchorLength,
+                    },
+                    Damage = new BoatDamageDto
+                    {
+                        HullDamage = vr.HullDamage,
+                        WaterLevel = vr.WaterLevel,
+                        Oakum = vr.Oakum,
+                    },
+                    Moorings = vr.Moorings != null ? vr.Moorings.ToArray() : Array.Empty<MooringLinkDto>(),
+                    NeedsInitialDockMooring = vr.NeedsInitialDockMooring,
+                    OwnerCrewId = vr.OwnerCrewId,
+                    CustomName = vr.CustomName ?? "",
+                    PurchasePriceGold = vr.PurchasePriceGold,
+                    StarterSetPending = vr.StarterSetPending,
+                    HasCustomRig = vr.HasCustomRig,
+                    Sails = VesselRecord.CloneSails(vr.Sails),
+                    ModRig = vr.ModRig ?? "",
+                };
+                EnsureVesselFromManifest(manifest, forcePoseUpdate: true);
+            }
         }
 
         private static void DestroyCloneEntry(
