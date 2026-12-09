@@ -345,6 +345,9 @@ namespace SailwindCoop.Sync
             ? _hostShared
             : (SessionGateway.IsDedicatedPlaying ? _dedicatedShared : _personal != null);
 
+        internal bool CanHandTransferTo(uint toNetId)
+            => !Shared || (SessionGateway.IsDedicatedPlaying && !IsDedicatedTeammate(toNetId));
+
         private static bool IsDedicatedTeammate(uint netId)
         {
             var coop = Runtime.CoopBehaviour.Instance;

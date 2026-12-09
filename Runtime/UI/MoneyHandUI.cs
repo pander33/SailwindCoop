@@ -71,7 +71,7 @@ namespace SailwindCoop.Runtime
                     }
                     return;
                 }
-                if (!Input.GetKeyDown(key)) return;
+                if (!wallet.CanHandTransferTo(aimed) || !Input.GetKeyDown(key)) return;
                 _offering = true;
                 _to = aimed;
                 _currency = StartCurrency();

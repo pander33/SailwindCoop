@@ -905,8 +905,8 @@ namespace SailwindCoop.Sync
 			if (sleep?._blackout != true) return Time.deltaTime;
 			if (!SessionGateway.IsDedicatedActive && sleep._net.Role == Role.Client)
 			{
-				var env = CoopBehaviour.Instance.Env;
-				return env.HasRecentHostState ? Time.unscaledDeltaTime * env.HostTimeScale : 0f;
+				var env = CoopBehaviour.Instance?.Env;
+				return env != null && env.HasRecentHostState ? Time.unscaledDeltaTime * env.HostTimeScale : 0f;
 			}
 			return Time.timeScale > 0f ? Time.deltaTime : 0f;
 		}

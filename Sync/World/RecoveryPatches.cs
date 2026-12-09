@@ -78,7 +78,16 @@ namespace SailwindCoop.Sync
         /// giving control back, clearing the flag) will not run later, over whatever the player is
         /// doing then.
         /// </summary>
-        internal static void Cancel() => _generation++;
+        internal static void Cancel()
+        {
+            _generation++;
+            _share = -1f;
+            _pendingDedicatedRequestId = 0u;
+            _dedicatedBoatResolved = false;
+            _sentDedicatedRequest = false;
+            _dedicatedWaitDeadline = 0f;
+            _dedicatedStepsPastReset = 0;
+        }
 
         /// <summary>Moves on with every recovery the game starts and with every <see cref="Cancel"/>:
         /// who took <c>GameState.recovering</c> for itself can tell that the flag is no longer its own.</summary>

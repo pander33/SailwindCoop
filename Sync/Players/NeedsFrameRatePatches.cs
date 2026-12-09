@@ -27,17 +27,29 @@ namespace SailwindCoop.Sync
             PatchHealth.Report("Needs FPS", hooks);
         }
 
-        private static bool NeedsTickAllowed() => CoopBehaviour.Instance?.WorldGameplayPaused != true;
+        private static bool NeedsTickAllowed()
+        {
+            try { return CoopBehaviour.Instance?.WorldGameplayPaused != true; }
+            catch (Exception error) { PatchGuard.Fail(Report, error); return true; }
+        }
 
         private static float FoodDebtStep()
         {
-            if (!InCoop) return 0.5f;
-            if (SleepSync.NeedsDeltaTime() <= 0f) return 0f;
-            float step = 0.5f * ConsumptionScale;
-            return NormalizeFrameRate ? step * Mathf.Clamp(Time.unscaledDeltaTime * ReferenceFps, 0f, 10f) : step;
+            try
+            {
+                if (!InCoop) return 0.5f;
+                if (SleepSync.NeedsDeltaTime() <= 0f) return 0f;
+                float step = 0.5f * ConsumptionScale;
+                return NormalizeFrameRate ? step * Mathf.Clamp(Time.unscaledDeltaTime * ReferenceFps, 0f, 10f) : step;
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); return 0.5f; }
         }
 
-        private static float ScaleDrain(float amount) => InCoop ? amount * ConsumptionScale : amount;
+        private static float ScaleDrain(float amount)
+        {
+            try { return InCoop ? amount * ConsumptionScale : amount; }
+            catch (Exception error) { PatchGuard.Fail(Report, error); return amount; }
+        }
 
         private static IEnumerable<CodeInstruction> PatchNeedsDrain(IEnumerable<CodeInstruction> instructions)
         {
@@ -95,9 +107,18 @@ namespace SailwindCoop.Sync
 
         private static bool BeforeMovement(out Vector3? __state)
         {
-            bool allowed = NeedsTickAllowed();
-            __state = allowed ? new Vector3(PlayerNeeds.food, PlayerNeeds.foodDebt, PlayerNeeds.water) : (Vector3?)null;
-            return allowed;
+            try
+            {
+                bool allowed = NeedsTickAllowed();
+                __state = allowed ? new Vector3(PlayerNeeds.food, PlayerNeeds.foodDebt, PlayerNeeds.water) : (Vector3?)null;
+                return allowed;
+            }
+            catch (Exception error)
+            {
+                PatchGuard.Fail(Report, error);
+                __state = null;
+                return true;
+            }
         }
 
         private static void AfterMovement(Vector3? __state)

@@ -576,6 +576,7 @@ namespace SailwindCoop.Runtime
         {
             if (_stopping) return;
             _stopping = true;
+            bool resetHouseScene = IsActive && !SkipDiskStageForLocalHost;
             try
             {
                 if (_publishedDedicatedServer && SteamLink.Ready)
@@ -619,7 +620,7 @@ namespace SailwindCoop.Runtime
                 InPlaceReconnectMode = false;
                 InPlaceExpectedWorldId = "";
                 InPlaceExpectedPlayerId = Guid.Empty;
-                HouseOwnershipSync.Clear();
+                HouseOwnershipSync.Clear(resetScene: resetHouseScene);
                 Bubbles.Clear();
                 Handovers.Clear();
                 FarBoats.Clear();

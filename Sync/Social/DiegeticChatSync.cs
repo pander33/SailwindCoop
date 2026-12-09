@@ -214,6 +214,8 @@ namespace SailwindCoop.Sync
         {
             if (scroll == null || !scroll.sold || !IsSessionMultiplayerReady())
                 return false;
+            if (CoopBehaviour.Instance?.IsMoneyHandOffering == true)
+                return false;
             if (!IsHeraldScroll(scroll))
                 return false;
             if (scroll != _heldScroll && scroll != _deskScroll)
@@ -744,7 +746,7 @@ namespace SailwindCoop.Sync
             CoopBehaviour coop = CoopBehaviour.Instance;
             if (coop == null || !coop.PlayingCoop) return false;
             if (GameState.inBed != null || GameState.inCursorMenu) return false;
-            if (coop.ModalOverlayOpen || coop.MenuTypingText) return false;
+            if (coop.ModalOverlayOpen || coop.MenuTypingText || coop.IsMoneyHandOffering) return false;
             if (coop.GameMenu != null && coop.GameMenu.WorldMenuOpen) return false;
             if (CoopKeybinds.SuppressGameplayInput) return false;
             return true;
@@ -755,7 +757,8 @@ namespace SailwindCoop.Sync
             CoopBehaviour coop = CoopBehaviour.Instance;
             if (coop == null || !coop.PlayingCoop) return false;
             if (GameState.inBed != null || GameState.inCursorMenu) return false;
-            if (coop.ModalOverlayOpen || coop.AvatarTypingText || coop.DebugTypingText || CoopKeybinds.SuppressGameplayInput) return false;
+            if (coop.ModalOverlayOpen || coop.InternalMenuTypingText || ModApi.ModApiRuntime.AnyModTypingText ||
+                coop.IsMoneyHandOffering || CoopKeybinds.SuppressGameplayInput) return false;
             if (coop.GameMenu != null && (coop.GameMenu.WorldMenuOpen || coop.GameMenu.Typing)) return false;
             return true;
         }

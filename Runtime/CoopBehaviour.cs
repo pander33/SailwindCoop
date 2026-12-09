@@ -919,7 +919,8 @@ namespace SailwindCoop.Runtime
 
             try
             {
-                bool handAllowed = EmoteWheelAllowed() && !_emoteWheel.IsOpen && Players.RemoteCount > 0 && !Wallet.Shared;
+                bool handAllowed = EmoteWheelAllowed() && !_emoteWheel.IsOpen && Players.RemoteCount > 0 &&
+                                   (!Wallet.Shared || (IsDedicatedPlaying && Dedicated?.LatestCrewRoster?.CrewMode != 1));
                 _moneyHand.Update(Plugin.Cfg.GiveKey.Value, handAllowed, Net, Wallet, Players);
                 if (handAllowed && WalletSync.Ready && Plugin.Cfg.GiveKey.Value != KeyCode.None && !Plugin.Cfg.GiveHintShown.Value && _notifications != null)
                 {

@@ -52,11 +52,19 @@ namespace SailwindCoop.Runtime
 
         private static bool BeforeMovement(OVRPlayerController __instance, ref Vector3 ___MoveThrottle)
         {
-            if (!HoldsMovement || __instance != Refs.ovrController) return true;
-            // Keep the controller's gravity and collision step while suppressing player input.
-            ___MoveThrottle.x = 0f;
-            ___MoveThrottle.z = 0f;
-            return false;
+            try
+            {
+                if (!HoldsMovement || __instance != Refs.ovrController) return true;
+                // Keep the controller's gravity and collision step while suppressing player input.
+                ___MoveThrottle.x = 0f;
+                ___MoveThrottle.z = 0f;
+                return false;
+            }
+            catch (Exception error)
+            {
+                Plugin.Logger.LogWarning("[GameMenuPause] BeforeMovement failed: " + error.Message);
+                return true;
+            }
         }
 
         private static IEnumerable<CodeInstruction> ReplaceClockWrites(IEnumerable<CodeInstruction> source,
@@ -96,28 +104,36 @@ namespace SailwindCoop.Runtime
 
         private static void OpenClock(float scale, StartMenu menu)
         {
-            _openMenu = menu;
-            _ownsClock = false;
-            if (!InSession && !_savingOwnWorld) TakeClock(scale);
+            try
+            {
+                _openMenu = menu;
+                _ownsClock = false;
+                if (!InSession && !_savingOwnWorld) TakeClock(scale);
+            }
+            catch (Exception error) { Plugin.Logger.LogWarning("[GameMenuPause] OpenClock failed: " + error.Message); }
         }
 
         private static void CloseClock(float vanillaResumeScale, StartMenu menu)
         {
-            if (_openMenu == menu)
+            try
             {
-                if (_ownsClock)
+                if (_openMenu == menu)
                 {
-                    Time.timeScale = _resumeScale;
+                    if (_ownsClock)
+                    {
+                        Time.timeScale = _resumeScale;
+                        Physics.autoSyncTransforms = true;
+                    }
+                    _openMenu = null;
+                    _ownsClock = false;
+                }
+                else if (!InSession)
+                {
+                    Time.timeScale = vanillaResumeScale;
                     Physics.autoSyncTransforms = true;
                 }
-                _openMenu = null;
-                _ownsClock = false;
             }
-            else if (!InSession)
-            {
-                Time.timeScale = vanillaResumeScale;
-                Physics.autoSyncTransforms = true;
-            }
+            catch (Exception error) { Plugin.Logger.LogWarning("[GameMenuPause] CloseClock failed: " + error.Message); }
         }
 
         internal static void HandOffToSession()

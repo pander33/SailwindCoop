@@ -275,16 +275,27 @@ namespace SailwindCoop.Sync
         private static bool PreSetEnabled(Component __instance)
         {
             var self = _instance;
-            return self?.RemoteStateCurrent != true || self._changingEnabled || !self._tracks.ContainsKey(__instance);
+            try
+            {
+                return self?.RemoteStateCurrent != true || self._changingEnabled || !self._tracks.ContainsKey(__instance);
+            }
+            catch (Exception e) { self?.Warn(e); return true; }
         }
 
         private static bool PreMistVisible(ref bool __result)
         {
             var self = _instance;
             if (self?.RemoteStateCurrent != true) return true;
-            var storm = self._ordered[self._magneticMistId]?.Storm;
-            __result = storm != null && storm.active;
-            return false;
+            try
+            {
+                var track = self._magneticMistId >= 0 && self._magneticMistId < self._ordered.Length
+                    ? self._ordered[self._magneticMistId]
+                    : null;
+                var storm = track?.Storm;
+                __result = storm != null && storm.active;
+                return false;
+            }
+            catch (Exception e) { self.Warn(e); return true; }
         }
 
         private static bool PreCustomUpdate(Component __instance, ref Transform ___player, ref float ___oneSecondTimer,

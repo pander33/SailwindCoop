@@ -303,6 +303,18 @@ internal static class HeraldChatTests
                 var getSurface = chatSync.Methods.Single(m => m.Name == "GetOrCreateSurface");
                 Assert(getSurface.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "Destroy"),
                     "GetOrCreateSurface must destroy invalid cached surface before replacing it");
+
+                var scrollWheel = chatSync.Methods.Single(m => m.Name == "TryHandleScrollWheel");
+                Assert(scrollWheel.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsMoneyHandOffering"),
+                    "DiegeticChatSync.TryHandleScrollWheel must yield while MoneyHand is offering");
+                var canStart = chatSync.Methods.Single(m => m.Name == "CanStartComposing");
+                Assert(canStart.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsMoneyHandOffering"),
+                    "DiegeticChatSync.CanStartComposing must block while MoneyHand is offering");
+                var canContinue = chatSync.Methods.Single(m => m.Name == "CanContinueComposing");
+                Assert(canContinue.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_AnyModTypingText") &&
+                       canContinue.Body.Instructions.Any(i => i.Operand is MethodReference mr2 && mr2.Name == "get_IsMoneyHandOffering") &&
+                       canContinue.Body.Instructions.Any(i => i.Operand is MethodReference mr3 && mr3.Name == "get_InternalMenuTypingText"),
+                    "DiegeticChatSync.CanContinueComposing must cancel when ModApi/Internal menus or MoneyHand become active");
             }
         });
     }

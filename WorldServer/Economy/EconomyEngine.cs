@@ -4598,6 +4598,22 @@ namespace SailwindCoop.WorldServer
                     surviving.OriginalOwnerPlayerId = Guid.Empty;
             }
 
+            if (_db.OwnedHouseOriginalBuyers.Count > 0)
+            {
+                List<ushort> buyerHouseKeys = null;
+                foreach (var kv in _db.OwnedHouseOriginalBuyers)
+                {
+                    if (kv.Value == playerId)
+                        (buyerHouseKeys ?? (buyerHouseKeys = new List<ushort>())).Add(kv.Key);
+                }
+                if (buyerHouseKeys != null)
+                {
+                    for (int i = 0; i < buyerHouseKeys.Count; i++)
+                        _db.OwnedHouseOriginalBuyers.Remove(buyerHouseKeys[i]);
+                    _db.PersistHousesSidecar();
+                }
+            }
+
             CrewRecord oldCrew = null;
             bool oldCrewRemoved = false;
             if (_db.Players.TryGetValue(playerId, out PlayerRecord target))

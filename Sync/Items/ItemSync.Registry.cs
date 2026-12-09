@@ -244,7 +244,8 @@ namespace SailwindCoop.Sync
 
         public void OnDespawnObject(DespawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (!SessionGateway.IsBubbleMember(_net)) return;
+            bool isDirectDedicatedDespawn = SessionGateway.IsDedicatedPlaying && fromPeer != null && msg.InstanceId > 0;
+            if (!SessionGateway.IsBubbleMember(_net) && !isDirectDedicatedDespawn) return;
             if (msg.Kind != (byte)NetObjKind.Item) return;
             // InstanceId == 0 is the end of the host's item manifest (see SendManifest), not an item.
             if (msg.InstanceId == 0)

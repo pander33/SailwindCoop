@@ -2239,6 +2239,7 @@ namespace SailwindCoop.Runtime
                 RestoreDedicatedSlotState();
             Net?.Stop();
             SailwindCoop.ModApi.ModApiRuntime.OnSessionTeardown(reason);
+            RecoveryPatches.Cancel();
             Teleport?.Clear();
             Dice?.Clear();
             Chat?.Clear();

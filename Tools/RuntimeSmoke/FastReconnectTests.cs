@@ -550,6 +550,21 @@ internal static class FastReconnectTests
                 Calls(Method(bubbleCtrl, "ProcessPendingColdWakeups"), "ReconcileColdWakeupDeckItems") &&
                 Calls(Method(itemSync, "OnBubbleAuthorityChanged"), "GetTrackedRevision"),
                 "Cold join and cold wake-up must seed bootstrap item revisions and reconcile cached/live DeckItems");
+
+            // Post-merge review hardening invariants.
+            var moneyHandUi = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.MoneyHandUI");
+            var stopMethod = Method(dedicated, "Stop");
+            Assert(stopMethod.Body.Instructions.Any(i =>
+                    i.Operand is MethodReference mr && mr.DeclaringType.Name == "HouseOwnershipSync" && mr.Name == "Clear"),
+                "DedicatedClientSession.Stop must call HouseOwnershipSync.Clear(resetScene)");
+            var teardownMethod = Method(coop, "TeardownSession");
+            Assert(teardownMethod.Body.Instructions.Any(i =>
+                    i.Operand is MethodReference mr && mr.DeclaringType.Name == "RecoveryPatches" && mr.Name == "Cancel"),
+                "CoopBehaviour.TeardownSession must call RecoveryPatches.Cancel()");
+            Assert(Calls(Method(moneyHandUi, "Update"), "CanHandTransferTo"),
+                "MoneyHandUI.Update must gate initiation through WalletSync.CanHandTransferTo");
+            Assert(Calls(Method(itemSync, "OnDespawnObject"), "get_IsDedicatedPlaying"),
+                "ItemSync.OnDespawnObject must allow direct dedicated despawns on bubble leaders");
         }
     }
 

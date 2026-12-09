@@ -13,6 +13,7 @@ namespace SailwindCoop.Sync
         private static readonly HashSet<ushort> _allOwnedHouses = new HashSet<ushort>();
         private static readonly HashSet<ushort> _crewOwnedHouses = new HashSet<ushort>();
         private static readonly Dictionary<ushort, Guid> _ownerCrewByHouse = new Dictionary<ushort, Guid>();
+        private static bool _appliedToScene;
         private static readonly FieldInfo _fPurchaseUI =
             typeof(PurchasableBoat).GetField("purchaseUI", BindingFlags.Instance | BindingFlags.NonPublic);
 
@@ -22,12 +23,15 @@ namespace SailwindCoop.Sync
         public static bool IsLocalCrewOwned(int sceneIndex) =>
             sceneIndex > 0 && _crewOwnedHouses.Contains((ushort)sceneIndex);
 
-        public static void Clear()
+        public static void Clear(bool resetScene = false)
         {
             _allOwnedHouses.Clear();
             _crewOwnedHouses.Clear();
             _ownerCrewByHouse.Clear();
-            ApplySceneState(forceReset: true);
+            if (resetScene && _appliedToScene)
+                ApplySceneState(forceReset: true);
+            else
+                _appliedToScene = false;
         }
 
         public static void ApplyFromBootstrap(JoinBootstrapData bootstrap, Guid localCrewId)
@@ -139,6 +143,7 @@ namespace SailwindCoop.Sync
                     catch { }
                 }
             }
+            _appliedToScene = !forceReset;
         }
     }
 }

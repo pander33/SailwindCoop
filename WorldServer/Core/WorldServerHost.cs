@@ -1621,6 +1621,18 @@ namespace SailwindCoop.WorldServer
                    (c.IsExplicitTeam || c.MemberPlayerIds.Count > 1);
         }
 
+        private void SendChatHistoryToOnlineCrew(Guid crewId)
+        {
+            if (crewId == Guid.Empty || Chat == null) return;
+            foreach (var s in _sessionsById.Values)
+            {
+                if (s == null || s.Stage != PeerJoinStage.Playing || s.PlayerId == Guid.Empty)
+                    continue;
+                if (Database.Players.TryGetValue(s.PlayerId, out PlayerRecord memberPr) && memberPr.CrewId == crewId)
+                    SendChatHistoryToSession(s);
+            }
+        }
+
         private void SendChatHistoryToSession(WorldClientSession session)
         {
             if (session == null || Chat == null) return;
@@ -2413,7 +2425,7 @@ namespace SailwindCoop.WorldServer
                         return;
                     }
                     BroadcastWalletStateToCrew(session.PlayerId);
-                    SendChatHistoryToSession(session);
+                    SendChatHistoryToOnlineCrew(actor.CrewId);
                     BroadcastCrewRosterToAllPlaying();
                     return;
                 }
@@ -2442,7 +2454,10 @@ namespace SailwindCoop.WorldServer
                         return;
                     }
                     if (!crew.IsExplicitTeam)
+                    {
                         Economy.CreateOrRenameCrew(session.PlayerId, crew.Name, crew.UseSharedTreasury, wallNowMs, out _);
+                        SendChatHistoryToSession(session);
+                    }
 
                     foreach (var inv in _pendingCrewInvites.Values)
                     {
@@ -2491,7 +2506,7 @@ namespace SailwindCoop.WorldServer
                     BroadcastCrewMissions(inv.CrewId, excludeSessionId: 0u, false, 0, 0, 0, 0, false);
                     if (prevCrewId != Guid.Empty && prevCrewId != inv.CrewId)
                         BroadcastCrewMissions(prevCrewId, excludeSessionId: 0u, false, 0, 0, 0, 0, false);
-                    SendChatHistoryToSession(session);
+                    SendChatHistoryToOnlineCrew(inv.CrewId);
                     BroadcastCrewRosterToAllPlaying();
                     if (Database.OwnedHouses.Count > 0)
                         BroadcastHouseOwnershipSyncToAll(requestId: 0u, requesterSessionId: 0u);
@@ -2522,7 +2537,10 @@ namespace SailwindCoop.WorldServer
                     SendCrewMissionsToSession(session);
                     SendChatHistoryToSession(session);
                     if (prevCrewId != Guid.Empty && Database.Crews.ContainsKey(prevCrewId))
+                    {
                         BroadcastWalletStateForCrewId(prevCrewId);
+                        SendChatHistoryToOnlineCrew(prevCrewId);
+                    }
                     BroadcastCrewRosterToAllPlaying();
                     if (Database.OwnedHouses.Count > 0)
                         BroadcastHouseOwnershipSyncToAll(requestId: 0u, requesterSessionId: 0u);
@@ -4901,6 +4919,7 @@ namespace SailwindCoop.WorldServer
                     PrunePlayerCrewInvites(targetPid);
 
                     int housesBeforeReset = Database.OwnedHouses.Count;
+                    List<uint> resetDespawnWatchIds = CollectPersonalContractItemWatchIds(targetPid);
                     bool resetOk = Economy.ResetPlayer(
                         targetPid,
                         boatIdx => Handovers.HasActiveHandover(boatIdx),
@@ -4917,6 +4936,25 @@ namespace SailwindCoop.WorldServer
                         ModApi.PruneOrphanedState(Database, modDeleteDeltas);
 
                     StepClustering(CurrentLogicMs(), forceRun: true);
+                    if (resetDespawnWatchIds != null && resetDespawnWatchIds.Count > 0)
+                    {
+                        for (int idx = 0; idx < resetDespawnWatchIds.Count; idx++)
+                        {
+                            uint iid = resetDespawnWatchIds[idx];
+                            if (Database.Items.ContainsKey(iid))
+                                continue;
+                            var dso = new DespawnObjectMsg
+                            {
+                                Kind = (byte)NetObjKind.Item,
+                                InstanceId = unchecked((int)iid),
+                            };
+                            foreach (var playingSess in _sessionsById.Values)
+                            {
+                                if (playingSess.Stage == PeerJoinStage.Playing)
+                                    _transport.SendToPeer(playingSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, dso);
+                            }
+                        }
+                    }
                     if (modDeleteDeltas != null && modDeleteDeltas.Count > 0)
                         BroadcastModDeltas(1u, modDeleteDeltas);
                     foreach (var playingSess in _sessionsById.Values)
@@ -5218,12 +5256,7 @@ namespace SailwindCoop.WorldServer
                 if (!Economy.CreateOrRenameCrew(leader.PlayerId, crewName, shared, wallNowMs, out string err))
                     return err;
                 BroadcastWalletStateToCrew(leader.PlayerId);
-                if (_onlineSessionByPlayerId.TryGetValue(leader.PlayerId, out uint crSessId) &&
-                    _sessionsById.TryGetValue(crSessId, out WorldClientSession crSess) &&
-                    crSess.Stage == PeerJoinStage.Playing)
-                {
-                    SendChatHistoryToSession(crSess);
-                }
+                SendChatHistoryToOnlineCrew(leader.CrewId);
                 BroadcastCrewRosterToAllPlaying();
                 return "Crew \"" + SanitizeForLog(crewName) + "\" updated for " + SanitizeForLog(leader.Name) + ".";
             }
@@ -5242,12 +5275,7 @@ namespace SailwindCoop.WorldServer
                 BroadcastCrewMissions(targetCrew.CrewId, 0u, false, 0, 0, 0, 0, false);
                 if (prevCrew != Guid.Empty && prevCrew != targetCrew.CrewId)
                     BroadcastCrewMissions(prevCrew, 0u, false, 0, 0, 0, 0, false);
-                if (_onlineSessionByPlayerId.TryGetValue(pr.PlayerId, out uint cJoinSessId) &&
-                    _sessionsById.TryGetValue(cJoinSessId, out WorldClientSession cJoinSess) &&
-                    cJoinSess.Stage == PeerJoinStage.Playing)
-                {
-                    SendChatHistoryToSession(cJoinSess);
-                }
+                SendChatHistoryToOnlineCrew(targetCrew.CrewId);
                 BroadcastCrewRosterToAllPlaying();
                 if (Database.OwnedHouses.Count > 0)
                     BroadcastHouseOwnershipSyncToAll(requestId: 0u, requesterSessionId: 0u);
@@ -6872,6 +6900,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            var offlineChat = new ServerChatEngine(effectiveCfg, worldDir);
             Dictionary<string, object> payload = BuildPanelStatusObjectCore(
                 loadedDb,
                 effectiveCfg,
@@ -6890,9 +6919,70 @@ namespace SailwindCoop.WorldServer
                 uptimeSeconds: 0L,
                 serverVersion: serverVersion,
                 pinnedMods: new List<object>(0),
-                loadedServerPlugins: new List<object>(0));
+                loadedServerPlugins: new List<object>(0),
+                chat: offlineChat);
             payload["valid"] = true;
             return payload;
+        }
+
+        private List<uint> CollectPersonalContractItemWatchIds(Guid playerId)
+        {
+            if (playerId == Guid.Empty || Database?.Contracts == null || Database.Contracts.Count == 0)
+                return null;
+            Guid soleRemovedCrewId = Guid.Empty;
+            if (Database.Players != null &&
+                Database.Crews != null &&
+                Database.Players.TryGetValue(playerId, out PlayerRecord targetPr) &&
+                targetPr != null &&
+                targetPr.CrewId != Guid.Empty &&
+                Database.Crews.TryGetValue(targetPr.CrewId, out CrewRecord targetCrew) &&
+                targetCrew != null &&
+                !targetCrew.IsGlobalSingleCrew &&
+                targetCrew.MemberPlayerIds != null &&
+                (targetCrew.MemberPlayerIds.Count == 0 ||
+                 (targetCrew.MemberPlayerIds.Count == 1 && targetCrew.MemberPlayerIds[0] == playerId)))
+            {
+                soleRemovedCrewId = targetCrew.CrewId;
+            }
+            HashSet<uint> watch = null;
+            foreach (var cr in Database.Contracts.Values)
+            {
+                if (cr == null || cr.CargoItemIds == null)
+                    continue;
+                bool isRemovedPersonal = !cr.IsCrewContract && cr.OwnerPlayerId == playerId;
+                bool isRemovedSoleCrew = soleRemovedCrewId != Guid.Empty && cr.CrewId == soleRemovedCrewId;
+                if (!isRemovedPersonal && !isRemovedSoleCrew)
+                    continue;
+                for (int i = 0; i < cr.CargoItemIds.Count; i++)
+                {
+                    uint iid = cr.CargoItemIds[i];
+                    if (iid != 0u && Database.Items.TryGetValue(iid, out ItemRecord rec) && rec != null &&
+                        (rec.Placement == ItemPlacementKind.VesselDeck || rec.Placement == ItemPlacementKind.WorldShore))
+                    {
+                        if (watch == null) watch = new HashSet<uint>();
+                        watch.Add(iid);
+                    }
+                }
+            }
+            if (watch == null) return null;
+            bool added;
+            do
+            {
+                added = false;
+                foreach (var kv in Database.Items)
+                {
+                    ItemRecord child = kv.Value;
+                    if (child != null && child.ParentItemId != 0 &&
+                        !watch.Contains(kv.Key) &&
+                        watch.Contains(child.ParentItemId))
+                    {
+                        watch.Add(kv.Key);
+                        added = true;
+                    }
+                }
+            }
+            while (added);
+            return new List<uint>(watch);
         }
 
         internal static int RunOfflineResetPlayer(

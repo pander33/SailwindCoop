@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using LiteNetLib;
@@ -106,6 +107,8 @@ internal static partial class Program
                 () => TestCycle2DedicatedGameplayHardening(tempRoot));
             Test("Cycle 3 dedicated hardening: ShouldPreserveImportedSpawn cross-region orphans, ImportedCurrencyClaimed termination, and BubbleCheckpoint stale ItemRevision guard",
                 () => TestCycle3DedicatedGameplayHardening(tempRoot));
+            Test("Post-merge review hardening: OwnedHouseOriginalBuyers scrub, reset-player contract DespawnObjectMsg, crew invite chat history refresh, and offline inspect chat count",
+                () => TestPostMergeReviewHardening(tempRoot));
         }
         finally
         {
@@ -8465,5 +8468,227 @@ internal static partial class Program
                 host.Dispose();
             }
         }
+    }
+
+    private static void TestPostMergeReviewHardening(string tempRoot)
+        {
+            string root = Path.Combine(tempRoot, "post-merge-review-hardening");
+            string worldDir = Path.Combine(root, "world");
+            string cfgPath = Path.Combine(root, "server.config.json");
+            Directory.CreateDirectory(root);
+
+            var cfg = new ServerConfig
+            {
+                WorldId = "post-merge-hardening",
+                WorldName = "Post Merge Review Harbor",
+                WorldDirectory = "world",
+                Port = 0,
+                UseRealStarterWorld = true,
+                CrewMode = ServerConfig.CrewModeSoloTeams,
+                SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+                ChatEnabled = true,
+                ChatPolicy = ServerConfig.ChatPolicyRelaxed,
+                ChatHistorySize = 50,
+            };
+            cfg.Save(cfgPath);
+
+            Guid alicePid;
+            Guid teamCrewId;
+            uint contractCargo;
+            Guid personalContractId;
+
+            using (var transport = new LiteNetLibWorldTransport(10, 10000))
+            {
+                Assert(transport.Start("127.0.0.1", 0, 16), "post-merge review bind failed");
+                int port = transport.BoundPort;
+
+                using (var host = new WorldServerHost(worldDir, transport, cfg))
+                using (var cA = new TestUdpClient())
+                using (var cB = new TestUdpClient())
+                {
+                    JoinInteractiveClient(host, port, cfg, cA, "Alice", opts =>
+                    {
+                        SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
+                        return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
+                    });
+                    JoinInteractiveClient(host, port, cfg, cB, "Bob", opts =>
+                    {
+                        SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
+                        return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
+                    }, cA);
+                    PumpUntilAll(() => host.PlayingCount == 2 && cA.ReceivedChatHistories.Count >= 1 && cB.ReceivedChatHistories.Count >= 1,
+                        5000, host, cA, cB);
+
+                    Assert((cA.ReceivedChatHistories.Last().PolicyFlags & (byte)ChatPolicyFlags.AllowCrewChannel) == 0 &&
+                           (cB.ReceivedChatHistories.Last().PolicyFlags & (byte)ChatPolicyFlags.AllowCrewChannel) == 0,
+                        "Solo players in solo_teams must not initially receive AllowCrewChannel");
+
+                    alicePid = cA.Identity.PlayerId;
+                    Guid bobPid = cB.Identity.PlayerId;
+
+                    // 1. InvitePlayer + AcceptInvite must refresh ChatHistoryMsg (including AllowCrewChannel) for BOTH online leader and invitee.
+                    int aHistBeforeJoin = cA.ReceivedChatHistories.Count;
+                    int bHistBeforeJoin = cB.ReceivedChatHistories.Count;
+                    cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = bobPid });
+                    PumpUntilAll(() => cB.ReceivedCrewRosters.Any(r => r.PendingInvites.Length > 0), 5000, host, cA, cB);
+                    uint inviteId = cB.ReceivedCrewRosters.Last(r => r.PendingInvites.Length > 0).PendingInvites.Last().InviteId;
+                    cB.Send(new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = inviteId });
+                    PumpUntilAll(() =>
+                        host.Database.Players[bobPid].CrewId == host.Database.Players[alicePid].CrewId &&
+                        cA.ReceivedChatHistories.Count > aHistBeforeJoin &&
+                        cB.ReceivedChatHistories.Count > bHistBeforeJoin,
+                        5000, host, cA, cB);
+
+                    teamCrewId = host.Database.Players[alicePid].CrewId;
+                    Assert((cA.ReceivedChatHistories.Last().PolicyFlags & (byte)ChatPolicyFlags.AllowCrewChannel) != 0,
+                        "Crew leader must receive refreshed ChatHistoryMsg with AllowCrewChannel after AcceptInvite");
+                    Assert((cB.ReceivedChatHistories.Last().PolicyFlags & (byte)ChatPolicyFlags.AllowCrewChannel) != 0,
+                        "Invitee must receive refreshed ChatHistoryMsg with AllowCrewChannel after AcceptInvite");
+
+                    // 2. Record a persisted chat entry so chat_history.jsonl is populated for --inspect-world-json.
+                    cA.Send(new ChatSendMsg
+                    {
+                        Channel = (byte)ChatChannel.Global,
+                        MediumKind = (byte)ChatMediumKind.Scroll,
+                        Text = "PostMergeHarborReport",
+                    });
+                    PumpUntilAll(() => cB.ReceivedChatMessages.Any(m => m.Entry.Text == "PostMergeHarborReport"), 5000, host, cA, cB);
+
+                    // 3. Alice buys exclusive house 201 while in multi-member crew, and holds a personal contract cargo on Bob's boat.
+                    long wallNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    OperationReceiptMsg credA = host.Economy.ApplyWalletDeltaExplicit(alicePid, Guid.NewGuid(), 3, 20000, false, wallNow);
+                    Assert(credA.Status == (byte)OperationReceiptStatus.Applied, "Alice gold credit failed");
+
+                    cA.Send(new VesselPurchaseOrHouseRequestMsg
+                    {
+                        SceneIndex = 201,
+                        Region = 0,
+                        ExpectedPrice = 8000,
+                        SpawnPos = Vector3.zero,
+                        SpawnRot = Quaternion.identity,
+                        ClientRequestId = 301u,
+                    });
+                    PumpUntilAll(() => cA.ReceivedLifecycles.Any(m =>
+                        m.Kind == VesselLifecycleStateMsg.KindHouseOwnershipSync && m.RequestId == 301u && m.Succeeded),
+                        5000, host, cA, cB);
+                    Assert(host.Database.OwnedHouses.TryGetValue(201, out Guid houseCrew) && houseCrew == teamCrewId,
+                        "Expected house 201 to belong to teamCrewId");
+                    Assert(host.Database.OwnedHouseOriginalBuyers.TryGetValue(201, out Guid origBuyer) && origBuyer == alicePid,
+                        "Expected OwnedHouseOriginalBuyers[201] == alicePid before reset");
+
+                    Guid bobVesselId = host.Database.Crews[teamCrewId].OwnedVesselIds
+                        .First(vid => host.Database.Vessels[vid].OriginalOwnerPlayerId == bobPid);
+                    contractCargo = host.Database.AllocateItemId();
+                    host.Database.Items[contractCargo] = new ItemRecord
+                    {
+                        ItemId = contractCargo,
+                        PrefabIndex = 53,
+                        Placement = ItemPlacementKind.VesselDeck,
+                        VesselId = bobVesselId,
+                    };
+                    personalContractId = Guid.NewGuid();
+                    host.Database.Contracts[personalContractId] = new ContractRecord
+                    {
+                        ContractId = personalContractId,
+                        OwnerPlayerId = alicePid,
+                        CrewId = teamCrewId,
+                        IsCrewContract = false,
+                        CargoItemIds = new List<uint> { contractCargo },
+                    };
+
+                    // 4. Resetting Alice in a multi-member crew must scrub OwnedHouseOriginalBuyers[201] and broadcast DespawnObjectMsg to online Bob.
+                    cB.ReceivedAll.Clear();
+                    string resetReply = host.ExecuteAdminCommand("reset-player \"" + IdentityCrypto.ToHex(cA.Identity.PublicKey) + "\"");
+                    Assert(resetReply.IndexOf("Reset", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                           !host.Database.Players.ContainsKey(alicePid),
+                        "Expected reset-player to remove Alice: " + resetReply);
+                    PumpUntilAll(() => cB.ReceivedAll.OfType<DespawnObjectMsg>().Any(m =>
+                        m.Kind == (byte)NetObjKind.Item && m.InstanceId == unchecked((int)contractCargo)),
+                        5000, host, cB);
+                    Assert(!host.Database.Contracts.ContainsKey(personalContractId) && !host.Database.Items.ContainsKey(contractCargo),
+                        "Reset player's personal ContractRecord and contractCargo must be deleted");
+                    Assert(host.Database.OwnedHouses.TryGetValue(201, out Guid retainedOwner) && retainedOwner == teamCrewId,
+                        "Multi-member crew must retain house 201 when original buyer resets");
+                    Assert(!host.Database.OwnedHouseOriginalBuyers.ContainsKey(201),
+                        "OwnedHouseOriginalBuyers[201] must be scrubbed when original buyer resets");
+
+                    // 4b. Join Charlie as a solo non-global crew, give that crew a crew-contract shore item, and reset Charlie;
+                    //     online observer Bob (and Charlie's teamCrewId retaining house 201) must receive DespawnObjectMsg.
+                    using (var cC = new TestUdpClient())
+                    {
+                        JoinInteractiveClient(host, port, cfg, cC, "Charlie", opts =>
+                        {
+                            SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
+                            return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
+                        }, cB);
+                        PumpUntilAll(() => host.PlayingCount == 2, 5000, host, cB, cC);
+
+                        Guid charliePid = cC.Identity.PlayerId;
+                        Guid charlieCrewId = host.Database.Players[charliePid].CrewId;
+                        uint shoreCrewCargo = host.Database.AllocateItemId();
+                        host.Database.Items[shoreCrewCargo] = new ItemRecord
+                        {
+                            ItemId = shoreCrewCargo,
+                            PrefabIndex = 53,
+                            Placement = ItemPlacementKind.WorldShore,
+                            VesselId = Guid.Empty,
+                        };
+                        Guid crewContractId = Guid.NewGuid();
+                        host.Database.Contracts[crewContractId] = new ContractRecord
+                        {
+                            ContractId = crewContractId,
+                            OwnerPlayerId = charliePid,
+                            CrewId = charlieCrewId,
+                            IsCrewContract = true,
+                            CargoItemIds = new List<uint> { shoreCrewCargo },
+                        };
+
+                        cB.ReceivedAll.Clear();
+                        host.ExecuteAdminCommand("reset-player \"" + IdentityCrypto.ToHex(cC.Identity.PublicKey) + "\"");
+                        PumpUntilAll(() => cB.ReceivedAll.OfType<DespawnObjectMsg>().Any(m =>
+                            m.Kind == (byte)NetObjKind.Item && m.InstanceId == unchecked((int)shoreCrewCargo)),
+                            5000, host, cB);
+                        Assert(!host.Database.Contracts.ContainsKey(crewContractId) && !host.Database.Items.ContainsKey(shoreCrewCargo),
+                            "Sole-member crew contract and its cargo must be deleted when sole member resets");
+                    }
+
+                    host.DrainAndSave();
+                }
+            }
+
+            // 5. Verify world_houses.json reload & read-only --inspect-world-json reporting non-zero chat metadata.
+            string[] filesBefore = Directory.GetFiles(root, "*", SearchOption.AllDirectories);
+            var mtimesBefore = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+            for (int i = 0; i < filesBefore.Length; i++)
+                mtimesBefore[filesBefore[i]] = File.GetLastWriteTimeUtc(filesBefore[i]);
+
+            var inspectRes = RunServerCliProcess(
+                "--config \"" + cfgPath + "\" --inspect-world-json \"" + worldDir + "\" --no-pause");
+            Assert(inspectRes.ExitCode == 0,
+                "--inspect-world-json failed exit=" + inspectRes.ExitCode + " stderr=" + inspectRes.StdErr);
+            using (JsonDocument doc = JsonDocument.Parse(inspectRes.StdOut))
+            {
+                JsonElement chatEl = doc.RootElement.GetProperty("chat");
+                Assert(chatEl.GetProperty("messageCount").GetInt32() >= 1,
+                    "Offline inspect must report non-zero chat.messageCount from chat_history.jsonl");
+                Assert(chatEl.GetProperty("lastMessageId").GetUInt64() >= 1UL,
+                    "Offline inspect must report non-zero chat.lastMessageId from chat_history.jsonl");
+            }
+
+            string[] filesAfter = Directory.GetFiles(root, "*", SearchOption.AllDirectories);
+            Assert(filesAfter.Length == filesBefore.Length,
+                "--inspect-world-json created/removed files on disk");
+            for (int i = 0; i < filesAfter.Length; i++)
+                Assert(mtimesBefore.TryGetValue(filesAfter[i], out DateTime prevUtc) &&
+                       File.GetLastWriteTimeUtc(filesAfter[i]) == prevUtc,
+                    "--inspect-world-json modified file timestamp: " + filesAfter[i]);
+
+            using (var hostReloaded = new WorldServerHost(worldDir, new NullTransport(), cfg))
+            {
+                Assert(hostReloaded.Database.OwnedHouses.TryGetValue(201, out Guid reloadedOwner) && reloadedOwner == teamCrewId,
+                    "Reloaded world must preserve crew house 201");
+                Assert(!hostReloaded.Database.OwnedHouseOriginalBuyers.ContainsKey(201),
+                    "Reloaded world_houses sidecar must preserve scrubbed OwnedHouseOriginalBuyers[201]");
+            }
     }
 }
