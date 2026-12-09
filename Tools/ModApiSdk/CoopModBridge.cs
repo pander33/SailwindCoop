@@ -57,6 +57,20 @@ namespace SailwindCoop.ModBridge
         public const byte ReceiptRejected = 2;
         public const byte ReceiptConflict = 3;
 
+        public const byte CaptureNone = 0;
+        public const byte CaptureTypingText = 1;
+        public const byte CaptureSuppressGameplayInput = 2;
+        public const byte CaptureConsumedEscape = 4;
+
+        public const uint UiBlockNone = 0u;
+        public const uint UiBlockModalOverlay = 1u;
+        public const uint UiBlockTypingText = 2u;
+        public const uint UiBlockKeybindCapture = 4u;
+        public const uint UiBlockWorldGameplayPaused = 8u;
+        public const uint UiBlockMoneyHandOffering = 16u;
+        public const uint UiBlockOtherModSuppressingInput = 32u;
+        public const uint UiBlockWorldMenuOpen = 64u;
+
         private delegate uint RegisterModDel(string modGuid, string displayName, string modVersion, ushort schemaVersion, byte requirementPolicy, uint configFingerprint);
         private delegate bool SetLifecycleCallbacksDel(
             string modGuid,
@@ -85,11 +99,23 @@ namespace SailwindCoop.ModBridge
         private delegate uint AcquireVesselLinkDel(string modGuid, ushort boatIndexA, ushort boatIndexB, string reason, float ttlSeconds);
         private delegate uint SendMediaStreamDel(string modGuid, uint targetNetId, byte mediaKind, byte[] data);
         private delegate bool RegisterStreamHandlerDel(string modGuid, byte mediaKind, Action<uint, uint, byte, byte[]> handler);
+        private delegate bool IsPeerCompatibleDel(string modGuid, uint peerNetId);
+        private delegate uint GetLocalNetIdDel(string modGuid);
+        private delegate bool IsWorldAuthorityDel(string modGuid);
+        private delegate bool TryGetPlayerRealPosDel(string modGuid, uint netId, out Vector3 realPos, out bool isAvatarPlaced);
+        private delegate bool TryGetPlayerNameDel(string modGuid, uint netId, out string playerName);
+        private delegate uint[] GetSessionPeerNetIdsDel(string modGuid);
+        private delegate void SetInputCaptureDel(string modGuid, byte captureFlags);
+        private delegate uint GetExternalUiBlocksDel(string modGuid);
+        private delegate void ShowToastDel(string modGuid, string text, float lifetimeSeconds);
+        private delegate Camera PickRenderCameraDel(string modGuid);
+        private delegate Transform GetLocalBoatDel(string modGuid);
 
         private static readonly object BindLock = new object();
         private static bool _bindAttempted;
         private static bool _bound;
         private static int _bridgeVersion;
+        private static bool _hasBridgeV2;
 
         private static Func<bool> _isInSession;
         private static Func<byte> _getTopology;
@@ -118,6 +144,17 @@ namespace SailwindCoop.ModBridge
         private static SendMediaStreamDel _sendMediaStream;
         private static RegisterStreamHandlerDel _registerStreamHandler;
         private static Action<string, Action> _runGuarded;
+        private static IsPeerCompatibleDel _isPeerCompatible;
+        private static GetLocalNetIdDel _getLocalNetId;
+        private static IsWorldAuthorityDel _isWorldAuthority;
+        private static TryGetPlayerRealPosDel _tryGetPlayerRealPos;
+        private static TryGetPlayerNameDel _tryGetPlayerName;
+        private static GetSessionPeerNetIdsDel _getSessionPeerNetIds;
+        private static SetInputCaptureDel _setInputCapture;
+        private static GetExternalUiBlocksDel _getExternalUiBlocks;
+        private static ShowToastDel _showToast;
+        private static PickRenderCameraDel _pickRenderCamera;
+        private static GetLocalBoatDel _getLocalBoat;
 
         private struct SoloStateKey : IEquatable<SoloStateKey>
         {
@@ -217,6 +254,15 @@ namespace SailwindCoop.ModBridge
             {
                 EnsureBound();
                 return _bridgeVersion;
+            }
+        }
+
+        public static bool HasBridgeV2
+        {
+            get
+            {
+                EnsureBound();
+                return _hasBridgeV2;
             }
         }
 
@@ -448,6 +494,80 @@ namespace SailwindCoop.ModBridge
             catch (Exception) { }
         }
 
+        public bool IsPeerCompatible(uint peerNetId)
+        {
+            return peerNetId != 0u && EnsureBound() && _isPeerCompatible != null && _isPeerCompatible(ModGuid, peerNetId);
+        }
+
+        public uint GetLocalNetId()
+        {
+            return EnsureBound() && _getLocalNetId != null ? _getLocalNetId(ModGuid) : 0u;
+        }
+
+        public bool IsWorldAuthority()
+        {
+            if (!EnsureBound()) return true;
+            if (_isWorldAuthority != null) return _isWorldAuthority(ModGuid);
+            if (!_isInSession()) return true;
+            byte topo = _getTopology();
+            if (topo == TopologyEmbeddedBubble) return true;
+            if (topo == TopologyLegacyP2P) return _simulatesBoat(ModGuid, 0);
+            return false;
+        }
+
+        public bool TryGetPlayerRealPos(uint netId, out Vector3 realPos, out bool isAvatarPlaced)
+        {
+            if (netId != 0u && EnsureBound() && _tryGetPlayerRealPos != null)
+                return _tryGetPlayerRealPos(ModGuid, netId, out realPos, out isAvatarPlaced);
+            realPos = Vector3.zero;
+            isAvatarPlaced = false;
+            return false;
+        }
+
+        public bool TryGetPlayerName(uint netId, out string playerName)
+        {
+            if (netId != 0u && EnsureBound() && _tryGetPlayerName != null)
+                return _tryGetPlayerName(ModGuid, netId, out playerName);
+            playerName = "";
+            return false;
+        }
+
+        public uint[] GetSessionPeerNetIds()
+        {
+            if (EnsureBound() && _getSessionPeerNetIds != null)
+                return _getSessionPeerNetIds(ModGuid) ?? new uint[0];
+            return new uint[0];
+        }
+
+        public void SetInputCapture(byte captureFlags)
+        {
+            if (EnsureBound() && _setInputCapture != null)
+                _setInputCapture(ModGuid, captureFlags);
+        }
+
+        public uint GetExternalUiBlocks()
+        {
+            return EnsureBound() && _getExternalUiBlocks != null ? _getExternalUiBlocks(ModGuid) : UiBlockNone;
+        }
+
+        public void ShowToast(string text, float lifetimeSeconds = 5f)
+        {
+            if (!string.IsNullOrEmpty(text) && EnsureBound() && _showToast != null)
+                _showToast(ModGuid, text, lifetimeSeconds);
+        }
+
+        public Camera PickRenderCamera()
+        {
+            if (EnsureBound() && _pickRenderCamera != null)
+                return _pickRenderCamera(ModGuid);
+            return Camera.main;
+        }
+
+        public Transform GetLocalBoat()
+        {
+            return EnsureBound() && _getLocalBoat != null ? _getLocalBoat(ModGuid) : null;
+        }
+
         private void RaiseSessionStarted(byte topology, uint localNetId, Guid localPlayerId, bool isBubbleLeader, bool isWorldAuthority)
         {
             Action<byte, uint, Guid, bool, bool> cb = SessionStarted;
@@ -576,6 +696,31 @@ namespace SailwindCoop.ModBridge
                     _sendMediaStream = Bind<SendMediaStreamDel>(entryType, "SendMediaStream");
                     _registerStreamHandler = Bind<RegisterStreamHandlerDel>(entryType, "RegisterStreamHandler");
                     _runGuarded = Bind<Action<string, Action>>(entryType, "RunGuarded");
+                    if (ver >= 2)
+                    {
+                        _isPeerCompatible = TryBindOptional<IsPeerCompatibleDel>(entryType, "IsPeerCompatible");
+                        _getLocalNetId = TryBindOptional<GetLocalNetIdDel>(entryType, "GetLocalNetId");
+                        _isWorldAuthority = TryBindOptional<IsWorldAuthorityDel>(entryType, "IsWorldAuthority");
+                        _tryGetPlayerRealPos = TryBindOptional<TryGetPlayerRealPosDel>(entryType, "TryGetPlayerRealPos");
+                        _tryGetPlayerName = TryBindOptional<TryGetPlayerNameDel>(entryType, "TryGetPlayerName");
+                        _getSessionPeerNetIds = TryBindOptional<GetSessionPeerNetIdsDel>(entryType, "GetSessionPeerNetIds");
+                        _setInputCapture = TryBindOptional<SetInputCaptureDel>(entryType, "SetInputCapture");
+                        _getExternalUiBlocks = TryBindOptional<GetExternalUiBlocksDel>(entryType, "GetExternalUiBlocks");
+                        _showToast = TryBindOptional<ShowToastDel>(entryType, "ShowToast");
+                        _pickRenderCamera = TryBindOptional<PickRenderCameraDel>(entryType, "PickRenderCamera");
+                        _getLocalBoat = TryBindOptional<GetLocalBoatDel>(entryType, "GetLocalBoat");
+                        _hasBridgeV2 = _isPeerCompatible != null &&
+                                       _getLocalNetId != null &&
+                                       _isWorldAuthority != null &&
+                                       _tryGetPlayerRealPos != null &&
+                                       _tryGetPlayerName != null &&
+                                       _getSessionPeerNetIds != null &&
+                                       _setInputCapture != null &&
+                                       _getExternalUiBlocks != null &&
+                                       _showToast != null &&
+                                       _pickRenderCamera != null &&
+                                       _getLocalBoat != null;
+                    }
                     _bound = true;
                 }
                 catch
@@ -612,6 +757,20 @@ namespace SailwindCoop.ModBridge
             if (mi == null)
                 throw new MissingMethodException(entryType.FullName, methodName);
             return Delegate.CreateDelegate(typeof(TDelegate), mi, true) as TDelegate;
+        }
+
+        private static TDelegate TryBindOptional<TDelegate>(Type entryType, string methodName) where TDelegate : class
+        {
+            try
+            {
+                MethodInfo mi = entryType.GetMethod(methodName, BindingFlags.Public | BindingFlags.Static);
+                if (mi == null) return null;
+                return Delegate.CreateDelegate(typeof(TDelegate), mi, false) as TDelegate;
+            }
+            catch
+            {
+                return null;
+            }
         }
     }
 }

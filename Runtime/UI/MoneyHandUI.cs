@@ -20,6 +20,7 @@ namespace SailwindCoop.Runtime
 
 
         private bool _offering;
+        internal bool IsOffering => _offering;
         private bool _waitRelease;   // the key must come up before it means anything again
         private uint _to;
         private int _currency;

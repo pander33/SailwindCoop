@@ -132,11 +132,14 @@ namespace SailwindCoop.ModApi
             public readonly Dictionary<ModMediaKind, Action<ModStreamReceivedContext>> StreamHandlers = new Dictionary<ModMediaKind, Action<ModStreamReceivedContext>>();
             public readonly Dictionary<ModStateCacheKey, CachedStateValue> StateCache = new Dictionary<ModStateCacheKey, CachedStateValue>();
             public uint SoloRevisionSeq;
+            public ModInputCaptureFlags InputCaptureFlags;
+            public int ConsumedEscapeFrame = -1;
 
             private readonly ModAuthorityView _authorityView;
             private readonly ModNetChannelImpl _netChannel;
             private readonly ModStateClientImpl _stateClient;
             private readonly ModStreamServiceImpl _streamService;
+            private readonly ModInputServiceImpl _inputService;
 
             public ModHandle(ModRegistrationSpec spec, uint modId)
             {
@@ -156,6 +159,7 @@ namespace SailwindCoop.ModApi
                 _netChannel = new ModNetChannelImpl(this);
                 _stateClient = new ModStateClientImpl(this);
                 _streamService = new ModStreamServiceImpl(this);
+                _inputService = new ModInputServiceImpl(this);
             }
 
             public string ModGuid { get; }
@@ -169,6 +173,7 @@ namespace SailwindCoop.ModApi
             public IModCoordService Coords => SharedCoordService;
             public IModBubbleService Bubbles => BubbleService;
             public IModStreamService Streams => _streamService;
+            public IModInputService Input => _inputService;
 
             public event Action<ModSessionStartedContext> SessionStarted;
             public event Action<ModSessionEndedContext> SessionEnded;
@@ -479,6 +484,21 @@ namespace SailwindCoop.ModApi
 
             public void AbortStream(uint streamId)
                 => AbortOutboundStreamInternal(_owner, streamId);
+        }
+
+        private sealed class ModInputServiceImpl : IModInputService
+        {
+            private readonly ModHandle _owner;
+            public ModInputServiceImpl(ModHandle owner) { _owner = owner; }
+
+            public void SetInputCapture(ModInputCaptureFlags flags)
+                => SetModInputCapture(_owner, flags);
+
+            public CoopUiBlockFlags GetExternalUiBlocks()
+                => GetExternalUiBlocksForMod(_owner.ModId);
+
+            public void ShowToast(string text, float lifetimeSeconds = 5f)
+                => ShowToastInternal(text, lifetimeSeconds);
         }
 
         private static readonly object Sync = new object();
@@ -1155,6 +1175,8 @@ namespace SailwindCoop.ModApi
                     h.BubbleService.ClearSession();
                     h.Faults.ResetForNewSession();
                     h.SoloRevisionSeq = 0u;
+                    h.InputCaptureFlags = ModInputCaptureFlags.None;
+                    h.ConsumedEscapeFrame = -1;
                 }
             }
 
@@ -2839,9 +2861,13 @@ namespace SailwindCoop.ModApi
 
         private static readonly System.Diagnostics.Stopwatch FallbackClock = System.Diagnostics.Stopwatch.StartNew();
         private static bool _unityRealtimeUnavailable;
+        private static bool _unityFrameCountUnavailable;
 
         [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
         private static float ReadUnityRealtimeUnsafe() => Time.realtimeSinceStartup;
+
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static int ReadUnityFrameCountUnsafe() => Time.frameCount;
 
         internal static float SafeRealtime()
         {
@@ -2851,6 +2877,262 @@ namespace SailwindCoop.ModApi
                 catch { _unityRealtimeUnavailable = true; }
             }
             return (float)FallbackClock.Elapsed.TotalSeconds;
+        }
+
+        internal static int SafeFrameCount()
+        {
+            if (!_unityFrameCountUnavailable)
+            {
+                try { return ReadUnityFrameCountUnsafe(); }
+                catch { _unityFrameCountUnavailable = true; }
+            }
+            return 1;
+        }
+
+        internal static void SetModInputCapture(ModHandle owner, ModInputCaptureFlags flags)
+        {
+            if (owner == null) return;
+            int frame = (flags & ModInputCaptureFlags.ConsumedEscape) != 0 ? SafeFrameCount() : -1;
+            lock (Sync)
+            {
+                owner.InputCaptureFlags = flags & ~ModInputCaptureFlags.ConsumedEscape;
+                if (frame >= 0)
+                    owner.ConsumedEscapeFrame = frame;
+            }
+        }
+
+        internal static bool AnyModTypingText
+        {
+            get
+            {
+                lock (Sync)
+                {
+                    for (int i = 0; i < OrderedHandles.Count; i++)
+                    {
+                        ModHandle h = OrderedHandles[i];
+                        if (h.Faults.IsTripped) continue;
+                        if ((h.InputCaptureFlags & ModInputCaptureFlags.TypingText) != 0)
+                            return true;
+                    }
+                }
+                return false;
+            }
+        }
+
+        internal static bool AnyModSuppressingGameplayInput(int frameCount)
+        {
+            lock (Sync)
+            {
+                for (int i = 0; i < OrderedHandles.Count; i++)
+                {
+                    ModHandle h = OrderedHandles[i];
+                    if (h.Faults.IsTripped) continue;
+                    if ((h.InputCaptureFlags & (ModInputCaptureFlags.SuppressGameplayInput | ModInputCaptureFlags.TypingText)) != 0)
+                        return true;
+                    if (h.ConsumedEscapeFrame >= 0 && h.ConsumedEscapeFrame == frameCount)
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        internal static CoopUiBlockFlags GetExternalUiBlocksForMod(uint excludeModId)
+        {
+            CoopUiBlockFlags blocks = CoopUiBlockFlags.None;
+            CoopBehaviour coop = CoopBehaviour.Instance;
+            if (coop != null)
+            {
+                if (coop.ModalOverlayOpen) blocks |= CoopUiBlockFlags.ModalOverlay;
+                if (coop.InternalMenuTypingText) blocks |= CoopUiBlockFlags.TypingText;
+                if (coop.WorldGameplayPaused) blocks |= CoopUiBlockFlags.WorldGameplayPaused;
+                if (coop.IsMoneyHandOffering) blocks |= CoopUiBlockFlags.MoneyHandOffering;
+                if (coop.GameMenu != null && coop.GameMenu.WorldMenuOpen) blocks |= CoopUiBlockFlags.WorldMenuOpen;
+            }
+
+            int frame = SafeFrameCount();
+            try
+            {
+                if (CoopKeybinds.IsCaptureSuppressingAt(frame))
+                    blocks |= CoopUiBlockFlags.KeybindCapture;
+            }
+            catch
+            {
+            }
+
+            lock (Sync)
+            {
+                for (int i = 0; i < OrderedHandles.Count; i++)
+                {
+                    ModHandle h = OrderedHandles[i];
+                    if (h.ModId == excludeModId || h.Faults.IsTripped) continue;
+                    if ((h.InputCaptureFlags & ModInputCaptureFlags.TypingText) != 0)
+                        blocks |= CoopUiBlockFlags.TypingText;
+                    if ((h.InputCaptureFlags & ModInputCaptureFlags.SuppressGameplayInput) != 0 ||
+                        (h.ConsumedEscapeFrame >= 0 && h.ConsumedEscapeFrame == frame))
+                        blocks |= CoopUiBlockFlags.OtherModSuppressingInput;
+                }
+            }
+            return blocks;
+        }
+
+        internal static void ShowToastInternal(string text, float lifetimeSeconds)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            CoopBehaviour coop = CoopBehaviour.Instance;
+            if (coop == null) return;
+            float clamped = lifetimeSeconds;
+            if (float.IsNaN(clamped) || float.IsInfinity(clamped) || clamped <= 0f)
+                clamped = 5f;
+            else if (clamped > 30f)
+                clamped = 30f;
+            coop.ShowToast(text, clamped);
+        }
+
+        internal static bool TryResolveExactPlayerName(uint netId, out string name)
+        {
+            name = "";
+            if (netId == 0u) return false;
+            if (TryResolvePeerName(netId, out string dirName) && !string.IsNullOrWhiteSpace(dirName))
+            {
+                name = dirName;
+                return true;
+            }
+
+            CoopBehaviour coop = CoopBehaviour.Instance;
+            if (coop == null) return false;
+
+            uint localNet = SessionGateway.LocalNetId(coop.Net);
+            if (coop.Dedicated != null && coop.Dedicated.IsActive)
+            {
+                if (netId == localNet && !string.IsNullOrWhiteSpace(coop.Dedicated.LocalPlayerName))
+                {
+                    name = coop.Dedicated.LocalPlayerName;
+                    return true;
+                }
+                var roster = coop.Dedicated.LatestCrewRoster;
+                if (roster != null && roster.OnlinePlayers != null)
+                {
+                    for (int i = 0; i < roster.OnlinePlayers.Length; i++)
+                    {
+                        var entry = roster.OnlinePlayers[i];
+                        if (entry != null && entry.NetId == netId && !string.IsNullOrWhiteSpace(entry.Name))
+                        {
+                            name = entry.Name;
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+
+            if (coop.Net != null && coop.Net.State == LinkState.Connected)
+            {
+                var p2pRoster = coop.Net.RosterRaw;
+                if (p2pRoster != null)
+                {
+                    for (int i = 0; i < p2pRoster.Length; i++)
+                    {
+                        if (p2pRoster[i].NetId == netId && !string.IsNullOrWhiteSpace(p2pRoster[i].Name))
+                        {
+                            name = p2pRoster[i].Name;
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        internal static bool IsKnownSessionPeer(uint netId)
+        {
+            if (netId == 0u) return false;
+            lock (Sync)
+            {
+                if (PeerModSchemasByNetId.ContainsKey(netId) ||
+                    PeerNameByNetId.ContainsKey(netId) ||
+                    PeerPlayerIdByNetId.ContainsKey(netId))
+                    return true;
+            }
+            CoopBehaviour coop = CoopBehaviour.Instance;
+            if (coop == null) return false;
+            if (coop.Dedicated != null && coop.Dedicated.IsActive)
+            {
+                var dRoster = coop.Dedicated.LatestCrewRoster;
+                if (dRoster != null && dRoster.OnlinePlayers != null)
+                {
+                    for (int i = 0; i < dRoster.OnlinePlayers.Length; i++)
+                    {
+                        var entry = dRoster.OnlinePlayers[i];
+                        if (entry != null && entry.NetId == netId)
+                            return true;
+                    }
+                }
+            }
+            if (coop.Net != null && coop.Net.State == LinkState.Connected)
+            {
+                var roster = coop.Net.RosterRaw;
+                if (roster != null)
+                {
+                    for (int i = 0; i < roster.Length; i++)
+                    {
+                        if (roster[i].NetId == netId && roster[i].State == MemberJoinState.Ready)
+                            return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        internal static uint[] GetSessionPeerNetIds()
+        {
+            uint selfNet = CurrentLocalNetId();
+            var set = new HashSet<uint>();
+            lock (Sync)
+            {
+                foreach (uint id in PeerModSchemasByNetId.Keys)
+                    if (id != 0u && id != selfNet) set.Add(id);
+                foreach (uint id in PeerNameByNetId.Keys)
+                    if (id != 0u && id != selfNet) set.Add(id);
+                foreach (uint id in PeerPlayerIdByNetId.Keys)
+                    if (id != 0u && id != selfNet) set.Add(id);
+            }
+
+            CoopBehaviour coop = CoopBehaviour.Instance;
+            if (coop != null)
+            {
+                if (coop.Dedicated != null && coop.Dedicated.IsActive)
+                {
+                    var dRoster = coop.Dedicated.LatestCrewRoster;
+                    if (dRoster != null && dRoster.OnlinePlayers != null)
+                    {
+                        for (int i = 0; i < dRoster.OnlinePlayers.Length; i++)
+                        {
+                            var entry = dRoster.OnlinePlayers[i];
+                            if (entry != null && entry.NetId != 0u && entry.NetId != selfNet)
+                                set.Add(entry.NetId);
+                        }
+                    }
+                }
+                if (coop.Net != null && coop.Net.State == LinkState.Connected)
+                {
+                    var roster = coop.Net.RosterRaw;
+                    if (roster != null)
+                    {
+                        for (int i = 0; i < roster.Length; i++)
+                        {
+                            uint id = roster[i].NetId;
+                            if (id != 0u && id != selfNet && roster[i].State == MemberJoinState.Ready)
+                                set.Add(id);
+                        }
+                    }
+                }
+            }
+
+            if (set.Count == 0) return Array.Empty<uint>();
+            var arr = new uint[set.Count];
+            set.CopyTo(arr);
+            Array.Sort(arr);
+            return arr;
         }
 
         private static bool ConstantTimeEqual(byte[] a, byte[] b)

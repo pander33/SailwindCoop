@@ -21,6 +21,28 @@ namespace SailwindCoop.ModApi
         BoatLocal = 1,
     }
 
+    [Flags]
+    public enum ModInputCaptureFlags : byte
+    {
+        None = 0,
+        TypingText = 1,
+        SuppressGameplayInput = 2,
+        ConsumedEscape = 4,
+    }
+
+    [Flags]
+    public enum CoopUiBlockFlags : uint
+    {
+        None = 0u,
+        ModalOverlay = 1u,
+        TypingText = 2u,
+        KeybindCapture = 4u,
+        WorldGameplayPaused = 8u,
+        MoneyHandOffering = 16u,
+        OtherModSuppressingInput = 32u,
+        WorldMenuOpen = 64u,
+    }
+
     public sealed class ModRegistrationSpec
     {
         public string ModGuid { get; set; } = "";
@@ -221,6 +243,9 @@ namespace SailwindCoop.ModApi
         public Transform AvatarRoot;
         public ushort AboardBoatIndex;
         public int RenderLayer;
+        public bool HasRealPosition;
+        public Vector3 RealPosition;
+        public bool IsAvatarPlaced;
     }
 
     public readonly struct BoatLocalPose
@@ -690,8 +715,18 @@ namespace SailwindCoop.ModApi
 
         bool TryGetPlayer(uint netId, out ModPlayerInfo info);
         Transform GetLocalPlayerRenderBody();
+        Transform GetLocalBoat();
+        Camera PickRenderCamera();
+        uint[] GetSessionPeerNetIds();
 
         void RegisterCustomPrefabs(ICoopModHandle mod, IEnumerable<GameObject> prefabs);
+    }
+
+    public interface IModInputService
+    {
+        void SetInputCapture(ModInputCaptureFlags flags);
+        CoopUiBlockFlags GetExternalUiBlocks();
+        void ShowToast(string text, float lifetimeSeconds = 5f);
     }
 
     public interface IModNetInterpolator
@@ -737,6 +772,7 @@ namespace SailwindCoop.ModApi
         IModCoordService Coords { get; }
         IModBubbleService Bubbles { get; }
         IModStreamService Streams { get; }
+        IModInputService Input { get; }
 
         event Action<ModSessionStartedContext> SessionStarted;
         event Action<ModSessionEndedContext> SessionEnded;
@@ -752,7 +788,7 @@ namespace SailwindCoop.ModApi
 
     public static class CoopModApi
     {
-        public const int ApiVersion = 1;
+        public const int ApiVersion = 2;
 
         public static bool IsAvailable => true;
         public static bool IsInSession => ModApiRuntime.IsInSession;

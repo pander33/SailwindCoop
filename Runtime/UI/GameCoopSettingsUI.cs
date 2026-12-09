@@ -548,13 +548,13 @@ namespace SailwindCoop.Runtime
             {
                 bool inWorld = GameState.playing && !GameState.currentlyLoading;
                 if (!inWorld && !_coop.ModalOverlayOpen && !_coop.AvatarConsumedEscapeThisFrame &&
-                    !CoopKeybinds.SuppressGameplayInput && Input.GetKeyDown(KeyCode.Escape))
+                    !CoopKeybinds.IsCaptureSuppressing && Input.GetKeyDown(KeyCode.Escape))
                 {
                     Back();
                     return;
                 }
 
-                if (_typingName && !_coop.ModalOverlayOpen && !CoopKeybinds.SuppressGameplayInput)
+                if (_typingName && !_coop.ModalOverlayOpen && !CoopKeybinds.IsCaptureSuppressing)
                     ReadNameTyping();
 
                 if (Open && Time.unscaledTime >= _refreshAt)

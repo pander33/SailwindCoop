@@ -52,7 +52,9 @@ namespace SailwindCoop.Runtime
         public static bool IsListening => _capture.IsListening;
         public static int ActiveIndex => _capture.ActiveIndex;
         public static KeyCaptureSource ActiveSource => _capture.Source;
-        public static bool SuppressGameplayInput => _capture.ShouldSuppress(Time.frameCount);
+        internal static bool IsCaptureSuppressingAt(int frameCount) => _capture.ShouldSuppress(frameCount);
+        internal static bool IsCaptureSuppressing => _capture.ShouldSuppress(Time.frameCount);
+        public static bool SuppressGameplayInput => IsCaptureSuppressing || ModApi.ModApiRuntime.AnyModSuppressingGameplayInput(Time.frameCount);
         public static int LastChangedIndex { get; private set; } = -1;
         public static int Revision { get; private set; }
 

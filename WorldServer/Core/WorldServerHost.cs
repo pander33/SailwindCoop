@@ -5605,6 +5605,9 @@ namespace SailwindCoop.WorldServer
         {
             private readonly WorldServerHost _host;
             private readonly string _immutablePluginGuid;
+            private readonly object _fallbackSync = new object();
+
+            private object DataLock => _host.Economy != null ? _host.Economy.TxSyncRoot : _fallbackSync;
 
             public ScopedServerWorldView(WorldServerHost host, string immutablePluginGuid)
             {
@@ -5614,6 +5617,7 @@ namespace SailwindCoop.WorldServer
 
             public bool IsPaused => _host._paused;
             public int StartRegion => _host.Database.StartRegion;
+            public bool IsSingleCrewMode => _host.Economy != null && _host.Economy.IsSingleCrewMode;
 
             public ulong EconomyRevision => unchecked(
                 (ulong)_host.Database.DomainRevision +
@@ -5639,6 +5643,8 @@ namespace SailwindCoop.WorldServer
 
             public IReadOnlyList<VesselWorldSnapshot> GetVessels()
             {
+                lock (DataLock)
+                {
                 var vessels = new List<VesselRecord>(_host.Database.Vessels.Values);
                 vessels.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
                 var result = new List<VesselWorldSnapshot>(vessels.Count);
@@ -5699,10 +5705,13 @@ namespace SailwindCoop.WorldServer
                     });
                 }
                 return result;
+                }
             }
 
             public IReadOnlyList<PlayerWorldSnapshot> GetPlayers(bool includeOffline = true)
             {
+                lock (DataLock)
+                {
                 var result = new List<PlayerWorldSnapshot>(_host.Database.Players.Count + 4);
                 var seen = new HashSet<Guid>();
                 foreach (PlayerRecord pr in _host.Database.Players.Values)
@@ -5806,6 +5815,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 return result;
+                }
             }
 
             public IReadOnlyList<BubbleWorldSnapshot> GetActiveBubbles()
@@ -5854,6 +5864,8 @@ namespace SailwindCoop.WorldServer
 
             public EconomyWorldSnapshot GetEconomySnapshot()
             {
+                lock (DataLock)
+                {
                 EconomySourceFlags flags = EconomySourceFlags.None;
                 int fxDay = 0;
                 double[] rates = Array.Empty<double>();
@@ -5985,6 +5997,8 @@ namespace SailwindCoop.WorldServer
                         CrewId = cr.CrewId,
                         Name = SanitizeForLog(cr.Name),
                         UseSharedTreasury = cr.UseSharedTreasury,
+                        IsGlobalSingleCrew = cr.IsGlobalSingleCrew,
+                        IsExplicitTeam = cr.IsExplicitTeam,
                         Treasury = treasury,
                         MemberCount = cr.MemberPlayerIds != null ? cr.MemberPlayerIds.Count : 0,
                         OwnedVesselIds = cr.OwnedVesselIds != null ? cr.OwnedVesselIds.ToArray() : Array.Empty<Guid>(),
@@ -6004,6 +6018,319 @@ namespace SailwindCoop.WorldServer
                     ActiveContracts = contracts.ToArray(),
                     Crews = crews.ToArray(),
                 };
+                }
+            }
+
+            public IReadOnlyList<ItemWorldSnapshot> GetItems(bool includeTombstones = false)
+            {
+                lock (DataLock)
+                {
+                    var result = new List<ItemWorldSnapshot>(_host.Database.Items.Count);
+                    foreach (ItemRecord ir in _host.Database.Items.Values)
+                    {
+                        if (ir == null || ir.ItemId == 0u) continue;
+                        ItemWorldSnapshot snap = BuildItemSnapshot(ir, out bool effectivelyTombstoned, out _);
+                        if (!includeTombstones && effectivelyTombstoned) continue;
+                        result.Add(snap);
+                    }
+                    return result;
+                }
+            }
+
+            public bool TryGetItem(uint itemId, out ItemWorldSnapshot item)
+            {
+                item = null;
+                if (itemId == 0u) return false;
+                lock (DataLock)
+                {
+                    if (!_host.Database.Items.TryGetValue(itemId, out ItemRecord ir) || ir == null)
+                        return false;
+                    item = BuildItemSnapshot(ir, out _, out _);
+                    return true;
+                }
+            }
+
+            public IReadOnlyList<ItemWorldSnapshot> GetNearbyItems(Guid playerId, float radiusMeters = 15f)
+            {
+                if (playerId == Guid.Empty) return Array.Empty<ItemWorldSnapshot>();
+                lock (DataLock)
+                {
+                    if (!TryResolvePlayerPosition(playerId, out Vector3 playerPos, out Guid aboardVesselId))
+                        return Array.Empty<ItemWorldSnapshot>();
+
+                    float clampedRadius = (float.IsNaN(radiusMeters) || float.IsInfinity(radiusMeters))
+                        ? 15f
+                        : Math.Max(0f, Math.Min(radiusMeters, 500f));
+                    double radiusSq = (double)clampedRadius * clampedRadius;
+
+                    var result = new List<ItemWorldSnapshot>();
+                    foreach (ItemRecord ir in _host.Database.Items.Values)
+                    {
+                        if (ir == null || ir.ItemId == 0u || ir.Placement == ItemPlacementKind.Tombstone) continue;
+                        ItemWorldSnapshot snap = BuildItemSnapshot(ir, out bool effectivelyTombstoned, out bool hadInvalidCoords);
+                        if (effectivelyTombstoned) continue;
+                        if (snap.HolderPlayerId == playerId)
+                        {
+                            result.Add(snap);
+                            continue;
+                        }
+                        if (snap.HasRealPos)
+                        {
+                            double dx = (double)snap.RealX - playerPos.x;
+                            double dy = (double)snap.RealY - playerPos.y;
+                            double dz = (double)snap.RealZ - playerPos.z;
+                            if (dx * dx + dy * dy + dz * dz <= radiusSq)
+                                result.Add(snap);
+                        }
+                        else if (!hadInvalidCoords && aboardVesselId != Guid.Empty && snap.VesselId == aboardVesselId)
+                        {
+                            result.Add(snap);
+                        }
+                    }
+                    return result;
+                }
+            }
+
+            private bool TryResolvePlayerPosition(Guid playerId, out Vector3 realPos, out Guid aboardVesselId)
+            {
+                realPos = Vector3.zero;
+                aboardVesselId = Guid.Empty;
+
+                WorldClientSession sess = null;
+                if (_host._onlineSessionByPlayerId.TryGetValue(playerId, out uint sid))
+                    _host._sessionsById.TryGetValue(sid, out sess);
+
+                if (sess != null && sess.Stage == PeerJoinStage.Playing)
+                {
+                    ushort aboardBoat = (sess.AboardBoatIndex != 0 && sess.AboardBoatIndex != ushort.MaxValue) ? sess.AboardBoatIndex : (ushort)0;
+                    realPos = sess.Routing.RealPos;
+                    if (aboardBoat != 0 && _host.Database.TryGetVesselByBoatIndex(aboardBoat, out VesselRecord av) && av != null)
+                    {
+                        aboardVesselId = av.VesselId;
+                        if (realPos == Vector3.zero)
+                            realPos = av.RealPos;
+                    }
+                    return IsFiniteVector(realPos);
+                }
+
+                if (!_host.Database.Players.TryGetValue(playerId, out PlayerRecord pr) || pr == null)
+                    return false;
+
+                if (pr.SupportKind == SupportAnchorKind.Vessel)
+                {
+                    VesselRecord ov = null;
+                    if (pr.SupportVesselId != Guid.Empty)
+                        _host.Database.Vessels.TryGetValue(pr.SupportVesselId, out ov);
+                    if (ov == null && pr.SupportBoatIndex != 0 && pr.SupportBoatIndex != ushort.MaxValue)
+                        _host.Database.TryGetVesselByBoatIndex(pr.SupportBoatIndex, out ov);
+                    if (ov != null)
+                    {
+                        aboardVesselId = ov.VesselId;
+                        if (!TryTransformVesselLocal(ov, pr.SupportPos, out realPos))
+                            return false;
+                        return true;
+                    }
+                }
+
+                realPos = pr.SupportPos;
+                return IsFiniteVector(realPos);
+            }
+
+            private ItemWorldSnapshot BuildItemSnapshot(ItemRecord ir, out bool effectivelyTombstoned, out bool hadInvalidCoords)
+            {
+                Guid effectiveVesselId = Guid.Empty;
+                ushort effectiveBoatIdx = 0;
+                Guid effectiveHolderId = Guid.Empty;
+                bool hasRealPos = false;
+                Vector3 realPos = Vector3.zero;
+                effectivelyTombstoned = ir.Placement == ItemPlacementKind.Tombstone;
+                hadInvalidCoords = false;
+
+                if (!effectivelyTombstoned)
+                {
+                    ItemRecord cur = ir;
+                    HashSet<uint> visited = null;
+                    for (int depth = 0; depth < 16 && cur != null; depth++)
+                    {
+                        if (cur.Placement == ItemPlacementKind.Tombstone)
+                        {
+                            effectivelyTombstoned = true;
+                            effectiveVesselId = Guid.Empty;
+                            effectiveBoatIdx = 0;
+                            effectiveHolderId = Guid.Empty;
+                            hasRealPos = false;
+                            break;
+                        }
+
+                        if (cur.Placement == ItemPlacementKind.WorldShore)
+                        {
+                            effectiveVesselId = Guid.Empty;
+                            effectiveBoatIdx = 0;
+                            effectiveHolderId = Guid.Empty;
+                            if (IsFiniteVector(cur.LocalPos))
+                            {
+                                realPos = cur.LocalPos;
+                                hasRealPos = true;
+                            }
+                            else
+                            {
+                                hadInvalidCoords = true;
+                            }
+                            break;
+                        }
+
+                        if (cur.Placement == ItemPlacementKind.VesselDeck)
+                        {
+                            effectiveHolderId = Guid.Empty;
+                            if (cur.VesselId != Guid.Empty &&
+                                _host.Database.Vessels.TryGetValue(cur.VesselId, out VesselRecord vr) && vr != null)
+                            {
+                                effectiveVesselId = vr.VesselId;
+                                effectiveBoatIdx = vr.BoatIndex;
+                                if (TryTransformVesselLocal(vr, cur.LocalPos, out Vector3 candidate))
+                                {
+                                    realPos = candidate;
+                                    hasRealPos = true;
+                                }
+                                else
+                                {
+                                    hadInvalidCoords = true;
+                                }
+                            }
+                            break;
+                        }
+
+                        if (cur.Placement == ItemPlacementKind.PlayerHand || cur.Placement == ItemPlacementKind.PlayerBelt)
+                        {
+                            effectiveHolderId = cur.HolderPlayerId;
+                            effectiveVesselId = Guid.Empty;
+                            effectiveBoatIdx = 0;
+                            if (cur.HolderPlayerId != Guid.Empty &&
+                                TryResolvePlayerPosition(cur.HolderPlayerId, out Vector3 hPos, out Guid hVesselId))
+                            {
+                                realPos = hPos;
+                                hasRealPos = true;
+                                if (hVesselId != Guid.Empty)
+                                {
+                                    effectiveVesselId = hVesselId;
+                                    if (_host.Database.Vessels.TryGetValue(hVesselId, out VesselRecord hvr) && hvr != null)
+                                        effectiveBoatIdx = hvr.BoatIndex;
+                                }
+                            }
+                            break;
+                        }
+
+                        if (cur.Placement == ItemPlacementKind.Container || cur.Placement == ItemPlacementKind.Fixture)
+                        {
+                            if (cur.ParentItemId == 0u)
+                            {
+                                effectiveHolderId = Guid.Empty;
+                                if (cur.VesselId != Guid.Empty &&
+                                    _host.Database.Vessels.TryGetValue(cur.VesselId, out VesselRecord fvr) && fvr != null)
+                                {
+                                    effectiveVesselId = fvr.VesselId;
+                                    effectiveBoatIdx = fvr.BoatIndex;
+                                    if (TryTransformVesselLocal(fvr, cur.LocalPos, out Vector3 candidate))
+                                    {
+                                        realPos = candidate;
+                                        hasRealPos = true;
+                                    }
+                                    else
+                                    {
+                                        hadInvalidCoords = true;
+                                    }
+                                }
+                                else if (cur.VesselId == Guid.Empty)
+                                {
+                                    if (IsFiniteVector(cur.LocalPos))
+                                    {
+                                        realPos = cur.LocalPos;
+                                        hasRealPos = true;
+                                    }
+                                    else
+                                    {
+                                        hadInvalidCoords = true;
+                                    }
+                                }
+                                break;
+                            }
+                            if (visited == null) visited = new HashSet<uint> { cur.ItemId };
+                            if (!visited.Add(cur.ParentItemId))
+                            {
+                                effectivelyTombstoned = true;
+                                break;
+                            }
+                            if (!_host.Database.Items.TryGetValue(cur.ParentItemId, out cur) || cur == null)
+                            {
+                                effectivelyTombstoned = true;
+                                break;
+                            }
+                            continue;
+                        }
+
+                        break;
+                    }
+                }
+
+                if (effectiveBoatIdx == 0 && effectiveVesselId != Guid.Empty &&
+                    _host.Database.Vessels.TryGetValue(effectiveVesselId, out VesselRecord resolvedVessel) && resolvedVessel != null)
+                {
+                    effectiveBoatIdx = resolvedVessel.BoatIndex;
+                }
+
+                return new ItemWorldSnapshot
+                {
+                    ItemId = ir.ItemId,
+                    PrefabIndex = ir.PrefabIndex,
+                    Placement = effectivelyTombstoned ? ItemPlacementKind.Tombstone : ir.Placement,
+                    VesselId = effectiveVesselId,
+                    BoatIndex = effectiveBoatIdx,
+                    ParentItemId = ir.ParentItemId,
+                    HolderPlayerId = effectiveHolderId,
+                    SlotKey = ir.SlotKey,
+                    Health = ir.Health,
+                    Amount = ir.Amount,
+                    HasRealPos = hasRealPos,
+                    RealX = hasRealPos ? realPos.x : 0f,
+                    RealY = hasRealPos ? realPos.y : 0f,
+                    RealZ = hasRealPos ? realPos.z : 0f,
+                };
+            }
+
+            private static bool TryTransformVesselLocal(VesselRecord vessel, Vector3 localPos, out Vector3 worldPos)
+            {
+                worldPos = Vector3.zero;
+                if (vessel == null || !IsFiniteVector(vessel.RealPos) || !IsFiniteVector(localPos))
+                    return false;
+                Quaternion normRot = NormalizeSafe(vessel.Rot);
+                Vector3 candidate = vessel.RealPos + (normRot * localPos);
+                if (!IsFiniteVector(candidate))
+                    return false;
+                worldPos = candidate;
+                return true;
+            }
+
+            private static Quaternion NormalizeSafe(Quaternion q)
+            {
+                if (float.IsNaN(q.x) || float.IsInfinity(q.x) ||
+                    float.IsNaN(q.y) || float.IsInfinity(q.y) ||
+                    float.IsNaN(q.z) || float.IsInfinity(q.z) ||
+                    float.IsNaN(q.w) || float.IsInfinity(q.w))
+                {
+                    return Quaternion.identity;
+                }
+                double lenSq = (double)q.x * q.x + (double)q.y * q.y + (double)q.z * q.z + (double)q.w * q.w;
+                if (lenSq <= 1e-10 || double.IsNaN(lenSq) || double.IsInfinity(lenSq))
+                    return Quaternion.identity;
+                float inv = (float)(1.0 / Math.Sqrt(lenSq));
+                return new Quaternion(q.x * inv, q.y * inv, q.z * inv, q.w * inv);
+            }
+
+            private static bool IsFiniteVector(Vector3 v)
+            {
+                return !float.IsNaN(v.x) && !float.IsInfinity(v.x) &&
+                       !float.IsNaN(v.y) && !float.IsInfinity(v.y) &&
+                       !float.IsNaN(v.z) && !float.IsInfinity(v.z);
             }
         }
 

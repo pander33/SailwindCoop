@@ -9,7 +9,7 @@ This folder contains the zero-dependency drop-in bridge ([`CoopModBridge.cs`](Co
 ### Tier 1 — Drop-in `CoopModBridge.cs` (No Reference Required)
 Copy [`CoopModBridge.cs`](CoopModBridge.cs) directly into your C# mod project (compatible with `net46` / C# 5.0+ and `UnityEngine`). Add `[BepInDependency("com.sailwind.coop", BepInDependency.DependencyFlags.SoftDependency)]` to your plugin class so BepInEx initializes SailwindCoop before your mod when installed (with zero DLL reference required).
 - **Single-player safe:** When `SailwindCoop.dll` is absent, your mod compiles and runs unchanged (`IsCoopLoaded == false`, `SimulatesBoat == true`, `CanControlItem == true`, packet sends are no-ops, state writes use an in-memory local cache).
-- **Zero per-frame reflection cost:** Reflection (`Delegate.CreateDelegate`) runs once on construction against `SailwindCoop.ModApi.CoopModApiBridgeEntry` (`BridgeApiVersion = 1`).
+- **Zero per-frame reflection cost:** Reflection (`Delegate.CreateDelegate`) runs once on construction against `SailwindCoop.ModApi.CoopModApiBridgeEntry` (`BridgeApiVersion = 2`, backward-compatible with v1 hosts via `RequiredBridgeApiVersion = 1` and `CoopModBridge.HasBridgeV2`). Bridge v2 adds official zero-reflection input capture (`SetInputCapture`, `GetExternalUiBlocks`), `ShowToast`, `PickRenderCamera`, `GetLocalBoat`, `IsPeerCompatible`, `GetLocalNetId`, `IsWorldAuthority`, `TryGetPlayerRealPos`, `TryGetPlayerName`, and `GetSessionPeerNetIds`.
 - **Both editions supported:** Works identically against `Full` and `Thunderstore` builds of `SailwindCoop.dll`.
 
 ```csharp
@@ -54,13 +54,14 @@ Reference `SailwindCoop.dll` as `<Private>false</Private>` and mark `[BepInDepen
 - `CoopModApi.RegisterMod(new ModRegistrationSpec { ... })` -> `ICoopModHandle`
 - Strongly-typed `ModPayloadWriter` / `ModPayloadReader` (clamped finite floats, bounded strings)
 - `IModCoordService.CreateInterpolator(ModTransformSpace, float)` wrapping `NetTransform` (`handle.Coords.ToReal` / `handle.Coords.ToLocal` / `handle.Coords.ToBoatLocal`)
-- `IModEntityService.RegisterCustomPrefabs(...)`, `TrySetItemPoseSafe(...)`, `GetLocalPlayerRenderBody()`
+- `IModEntityService.RegisterCustomPrefabs(...)`, `TrySetItemPoseSafe(...)`, `GetLocalPlayerRenderBody()`, `GetLocalBoat()`, `PickRenderCamera()`, `GetSessionPeerNetIds()`, plus `ModPlayerInfo` real position (`HasRealPosition`, `RealPosition`, `IsAvatarPlaced`)
+- `IModInputService` (`handle.Input.SetInputCapture`, `GetExternalUiBlocks`, `ShowToast`) for conflict-free mod UI typing/input suppression without Harmony hooks on SailwindCoop
 - Multi-operation `ModStateTransactionBuilder` with `OperationReceiptStatus` and `ExpectedRevision` CAS
 
 ### Tier 3 — Authoritative `.NET 10` Dedicated Server Plugins (`SailwindCoop.WorldServer` / `ISailwindServerPlugin`)
-Build a `.NET 10` class library referencing `SailwindCoop.Server.dll` (`<Private>false</Private>`) using `SailwindCoop.WorldServer` (`ISailwindServerPlugin` with `TargetServerPluginApiVersion => 1`, plus `SailwindCoop.Net` wire enums), place the compiled `.dll` into the dedicated server's configured `ServerPluginsDirectory` (`server_plugins`), and set `"EnableServerPlugins": true` in `server.config.json`.
+Build a `.NET 10` class library referencing `SailwindCoop.Server.dll` (`<Private>false</Private>`) using `SailwindCoop.WorldServer` (`ISailwindServerPlugin` with `TargetServerPluginApiVersion => 3`, accepting `1..3`, plus `SailwindCoop.Net` wire enums), place the compiled `.dll` into the dedicated server's configured `ServerPluginsDirectory` (`server_plugins`), and set `"EnableServerPlugins": true` in `server.config.json`.
 - Isolated inside a collectible `AssemblyLoadContext` (`ServerPluginLoader`).
-- Receives `IServerModEndpoint` packets (`ToWorldServer`), `IServerModStateAccessor` reads/writes, `OnPeerAuthenticating`, `OnBeforeEconomyOp`, `OnBeforeItemOp`, `OnBeforeModStateWrite`, `OnBeforeModPacketRelay`, and `OnConsoleOrAdminCommand`.
+- Receives `IServerModEndpoint` packets (`ToWorldServer`), `IServerModStateAccessor` reads/writes, `ISailwindServerWorldView` (`IsSingleCrewMode`, `GetItems`, `TryGetItem`, `GetNearbyItems`, `CrewWorldSnapshot.IsGlobalSingleCrew`/`IsExplicitTeam`), optional `ISailwindServerCrewObserver` (`OnPlayerCrewChanged`) and `ISailwindServerEconomyObserver`, plus `OnPeerAuthenticating`, `OnBeforeEconomyOp`, `OnBeforeItemOp`, `OnBeforeModStateWrite`, `OnBeforeModPacketRelay`, and `OnConsoleOrAdminCommand`.
 
 ## Quick Rules Checklist
 1. Never reference `SailwindCoop.WorldServer` server internals or `ServerPluginLoader` from client BepInEx mods.

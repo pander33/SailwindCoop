@@ -88,6 +88,7 @@ internal static partial class Program
             Test("Cycle 1 review regressions: mode-switch preservation, pre-Playing gates, teleport manifest & pose guard, WalletDelta Shared flag, DeliverCargo empty clear, and CLI", () => TestCycle1ReviewServerRegressions(tempRoot));
             Test("Cycle 2 review regressions: WAL PlayerCreate CrewId determinism, Leave/Join mission preservation, imported SpawnSelect preservation, and short-range teleport guard", () => TestCycle2ReviewServerRegressions(tempRoot));
             Test("Cycle 3 review regressions: imported server_region 2nd player boat grant & shared-to-personal WalletDelta rejection", () => TestCycle3ReviewServerRegressions(tempRoot));
+            Test("ModApi ServerPlugin v3: ItemWorldSnapshot (belt/deck/container/tombstone), IsSingleCrewMode, CrewWorldSnapshot flags, and ISailwindServerCrewObserver live-only notifications", () => TestServerPluginApiV3ItemsAndCrewObserver(tempRoot));
         }
         finally
         {
@@ -5794,6 +5795,223 @@ internal static partial class Program
                 Assert(resync.Currency[0] == reserveBefore,
                     "Expected rejected shared delta to resync sender's authoritative personal balance");
             }
+        }
+    }
+
+    private sealed class SmokeV3CrewObserverPlugin : ISailwindServerPlugin, ISailwindServerCrewObserver
+    {
+        public ISailwindServerContext Context;
+        public readonly List<PlayerCrewChangedContext> CrewChanges = new List<PlayerCrewChangedContext>();
+
+        public int TargetServerPluginApiVersion => 3;
+        public string PluginGuid => "com.smoke.v3observer";
+        public string DisplayName => "Smoke V3 Observer";
+        public string Version => "1.0.0";
+
+        public void Initialize(ISailwindServerContext context) { Context = context; }
+        public void Shutdown() { }
+        public void OnServerTick(long serverTick, double deltaSeconds) { }
+        public ModHookVerdict OnPeerAuthenticating(PeerAuthContext auth) => ModHookVerdict.Allow();
+        public void OnPeerJoined(PeerSessionSnapshot peer) { }
+        public void OnPeerLeft(PeerSessionSnapshot peer, string reason) { }
+        public bool OnConsoleOrAdminCommand(AdminCommandContext cmd) => false;
+        public ModHookVerdict OnBeforeEconomyOp(EconomyOpHookContext op) => ModHookVerdict.Allow();
+        public ModHookVerdict OnBeforeItemOp(ItemOpHookContext op) => ModHookVerdict.Allow();
+        public ModHookVerdict OnBeforeModStateWrite(ModStateWriteHookContext write) => ModHookVerdict.Allow();
+        public ModHookVerdict OnBeforeModPacketRelay(ModPacketRelayHookContext packet) => ModHookVerdict.Allow();
+
+        public void OnPlayerCrewChanged(PlayerCrewChangedContext change)
+        {
+            // Verify calling World view inside observer does not deadlock EconomyEngine._txLock
+            _ = Context.World.GetPlayers(includeOffline: true);
+            _ = Context.World.GetEconomySnapshot();
+            CrewChanges.Add(change);
+        }
+    }
+
+    private static void TestServerPluginApiV3ItemsAndCrewObserver(string tempRoot)
+    {
+        Assert(ServerPluginHost.LatestServerPluginApiVersion == 3,
+            "Expected LatestServerPluginApiVersion=3, got " + ServerPluginHost.LatestServerPluginApiVersion);
+
+        string worldDir = Path.Combine(tempRoot, "v3-plugin-solo-teams");
+        var cfg = new ServerConfig
+        {
+            WorldId = "v3-solo-teams",
+            Port = 0,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+        };
+
+        Guid p1 = Guid.NewGuid();
+        Guid p2 = Guid.NewGuid();
+        Guid v1Id = Guid.NewGuid();
+
+        using (var host = new WorldServerHost(worldDir, new NullTransport(), cfg))
+        {
+            var plugin = new SmokeV3CrewObserverPlugin();
+            host.RegisterServerPlugin(plugin);
+
+            Assert(!plugin.Context.World.IsSingleCrewMode, "solo_teams must report IsSingleCrewMode=false");
+
+            PlayerRecord pr1 = host.Database.GetOrCreatePlayer(p1, "Alice", "");
+            PlayerRecord pr2 = host.Database.GetOrCreatePlayer(p2, "Bob", "");
+            pr1.SupportKind = SupportAnchorKind.Vessel;
+            pr1.SupportVesselId = v1Id;
+            pr1.SupportBoatIndex = 1;
+            pr1.SupportPos = new Vector3(0f, 1.5f, 0f);
+
+            var vessel = new VesselRecord
+            {
+                VesselId = v1Id,
+                BoatIndex = 1,
+                PrefabIndex = 50,
+                OwnerCrewId = pr1.CrewId,
+                RealPos = new Vector3(1000f, 0f, 2000f),
+                Rot = Quaternion.identity,
+            };
+            host.Database.Vessels[v1Id] = vessel;
+            host.Database.VesselByBoatIndex[1] = v1Id;
+
+            // Populate items across belt, vessel deck, nested container on deck, shore (far), and tombstone
+            host.Database.Items[101u] = new ItemRecord
+            {
+                ItemId = 101u, PrefabIndex = 200, Placement = ItemPlacementKind.PlayerBelt,
+                HolderPlayerId = p1, SlotKey = 2, Health = 1f, Amount = 1f,
+            };
+            host.Database.Items[102u] = new ItemRecord
+            {
+                ItemId = 102u, PrefabIndex = 201, Placement = ItemPlacementKind.VesselDeck,
+                VesselId = v1Id, LocalPos = new Vector3(2f, 1f, 3f), Health = 0.75f, Amount = 1f,
+            };
+            host.Database.Items[103u] = new ItemRecord
+            {
+                ItemId = 103u, PrefabIndex = 202, Placement = ItemPlacementKind.Container,
+                ParentItemId = 102u, Health = 0.5f, Amount = 1f,
+            };
+            host.Database.Items[104u] = new ItemRecord
+            {
+                ItemId = 104u, PrefabIndex = 203, Placement = ItemPlacementKind.WorldShore,
+                LocalPos = new Vector3(5000f, 0f, 5000f), Health = 1f, Amount = 1f,
+            };
+            host.Database.Items[105u] = new ItemRecord
+            {
+                ItemId = 105u, PrefabIndex = 204, Placement = ItemPlacementKind.Tombstone,
+                HolderPlayerId = p1, Health = -1f, Amount = 0f,
+            };
+            // Item inside a tombstoned container with stale VesselId must be excluded from live/nearby snapshots
+            host.Database.Items[106u] = new ItemRecord
+            {
+                ItemId = 106u, PrefabIndex = 205, Placement = ItemPlacementKind.Container,
+                ParentItemId = 105u, VesselId = v1Id, Health = 1f, Amount = 1f,
+            };
+            // Child inside a WorldShore parent with stale VesselId must NOT retain stale VesselId
+            host.Database.Items[107u] = new ItemRecord
+            {
+                ItemId = 107u, PrefabIndex = 206, Placement = ItemPlacementKind.Container,
+                ParentItemId = 104u, VesselId = v1Id, Health = 1f, Amount = 1f,
+            };
+            // Deck item with NaN LocalPos must NOT leak into GetNearbyItems via vessel fallback
+            host.Database.Items[108u] = new ItemRecord
+            {
+                ItemId = 108u, PrefabIndex = 207, Placement = ItemPlacementKind.VesselDeck,
+                VesselId = v1Id, LocalPos = new Vector3(float.NaN, 0f, 0f), Health = 1f, Amount = 1f,
+            };
+
+            IReadOnlyList<ItemWorldSnapshot> liveItems = plugin.Context.World.GetItems(includeTombstones: false);
+            Assert(liveItems.Count == 6, "Expected 6 non-tombstone items (excluding tombstone #105 and child #106), got " + liveItems.Count);
+            IReadOnlyList<ItemWorldSnapshot> allItems = plugin.Context.World.GetItems(includeTombstones: true);
+            Assert(allItems.Count == 8, "Expected 8 total items with tombstones, got " + allItems.Count);
+
+            Assert(plugin.Context.World.TryGetItem(103u, out ItemWorldSnapshot nested) && nested != null, "TryGetItem(103) failed");
+            Assert(nested.HasRealPos && nested.VesselId == v1Id && nested.BoatIndex == 1 && Math.Abs(nested.RealX - 1002f) < 0.01f,
+                "Nested container item must inherit parent deck VesselId/BoatIndex and real position");
+
+            Assert(plugin.Context.World.TryGetItem(107u, out ItemWorldSnapshot shoreChild) && shoreChild != null &&
+                   shoreChild.VesselId == Guid.Empty && shoreChild.BoatIndex == 0 && shoreChild.HasRealPos &&
+                   Math.Abs(shoreChild.RealX - 5000f) < 0.01f,
+                "Container child whose parent is on WorldShore must clear stale VesselId/BoatIndex");
+
+            IReadOnlyList<ItemWorldSnapshot> nearby = plugin.Context.World.GetNearbyItems(p1, 12f);
+            Assert(nearby.Count == 3 &&
+                   nearby.Any(i => i.ItemId == 101u) &&
+                   nearby.Any(i => i.ItemId == 102u) &&
+                   nearby.Any(i => i.ItemId == 103u) &&
+                   !nearby.Any(i => i.ItemId == 104u || i.ItemId == 105u || i.ItemId == 106u || i.ItemId == 107u || i.ItemId == 108u),
+                "GetNearbyItems(12m) must include belt, deck, and nested deck container, excluding shore, tombstones/children, and NaN deck items");
+
+            // EnsurePlayerCreated emits player_created, and admin leave (actor=Guid.Empty) emits admin_leave
+            Guid p3 = Guid.NewGuid();
+            host.Economy.EnsurePlayerCreated(p3, "Cara", "", 999L);
+            Assert(plugin.CrewChanges.Count == 1 && plugin.CrewChanges[0].PlayerId == p3 && plugin.CrewChanges[0].Reason == "player_created",
+                "Expected player_created observer event on EnsurePlayerCreated");
+            plugin.CrewChanges.Clear();
+
+            // Crew observer live notifications: JoinCrew -> LeaveCrewToSolo (leave) -> JoinCrew -> LeaveCrewToSolo (kick) -> admin_leave
+            Guid crew1 = pr1.CrewId;
+            Guid bobInitialCrew = pr2.CrewId;
+            Assert(host.Economy.JoinCrew(p2, crew1, 1000L, out string joinErr), "JoinCrew failed: " + joinErr);
+            Assert(plugin.CrewChanges.Count == 1 &&
+                   plugin.CrewChanges[0].PlayerId == p2 &&
+                   plugin.CrewChanges[0].PreviousCrewId == bobInitialCrew &&
+                   plugin.CrewChanges[0].NewCrewId == crew1 &&
+                   plugin.CrewChanges[0].Reason == "join_crew",
+                "Expected immediate join_crew observer event");
+
+            EconomyWorldSnapshot econ = plugin.Context.World.GetEconomySnapshot();
+            CrewWorldSnapshot crew1Snap = econ.Crews.FirstOrDefault(c => c.CrewId == crew1);
+            Assert(crew1Snap != null && crew1Snap.IsExplicitTeam && !crew1Snap.IsGlobalSingleCrew,
+                "Expected CrewWorldSnapshot.IsExplicitTeam=true and IsGlobalSingleCrew=false");
+
+            Assert(host.Economy.LeaveCrewToSolo(p2, p2, false, 1001L, out string leaveErr), "Leave failed: " + leaveErr);
+            Assert(plugin.CrewChanges.Count == 2 &&
+                   plugin.CrewChanges[1].PlayerId == p2 &&
+                   plugin.CrewChanges[1].PreviousCrewId == crew1 &&
+                   plugin.CrewChanges[1].Reason == "leave_crew",
+                "Expected immediate leave_crew observer event");
+
+            Assert(host.Economy.JoinCrew(p2, crew1, 1002L, out _), "Re-join failed");
+            Assert(host.Economy.LeaveCrewToSolo(p1, p2, false, 1003L, out string kickErr), "Kick failed: " + kickErr);
+            Assert(plugin.CrewChanges.Count == 4 &&
+                   plugin.CrewChanges[3].Reason == "kick_crew",
+                "Expected immediate kick_crew observer event");
+
+            Assert(host.Economy.JoinCrew(p2, crew1, 1004L, out _), "Re-join for admin leave failed");
+            Assert(host.Economy.LeaveCrewToSolo(Guid.Empty, p2, true, 1005L, out string adminErr), "Admin leave failed: " + adminErr);
+            Assert(plugin.CrewChanges.Count == 6 &&
+                   plugin.CrewChanges[5].Reason == "admin_leave",
+                "Expected admin_leave observer event when actorPlayerId is Guid.Empty");
+        }
+
+        // Verify WAL replay on restart does NOT spuriously fire OnPlayerCrewChanged, and single_crew reports IsSingleCrewMode=true + IsGlobalSingleCrew=true
+        using (var restarted = new WorldServerHost(worldDir, new NullTransport(), cfg))
+        {
+            var replayPlugin = new SmokeV3CrewObserverPlugin();
+            restarted.RegisterServerPlugin(replayPlugin);
+            Assert(replayPlugin.CrewChanges.Count == 0,
+                "WAL replay must not spuriously trigger OnPlayerCrewChanged");
+        }
+
+        string singleDir = Path.Combine(tempRoot, "v3-plugin-single-crew");
+        var singleCfg = new ServerConfig
+        {
+            WorldId = "v3-single-crew",
+            Port = 0,
+            CrewMode = ServerConfig.CrewModeSingleCrew,
+        };
+        using (var singleHost = new WorldServerHost(singleDir, new NullTransport(), singleCfg))
+        {
+            var singlePlugin = new SmokeV3CrewObserverPlugin();
+            singleHost.RegisterServerPlugin(singlePlugin);
+            Assert(singlePlugin.Context.World.IsSingleCrewMode, "single_crew must report IsSingleCrewMode=true");
+
+            Guid sp1 = Guid.NewGuid();
+            singleHost.Database.GetOrCreatePlayer(sp1, "SoloToGlobal", "");
+            Assert(singleHost.Economy.ReconcilePlayerForSingleCrewMode(sp1, 2000L), "ReconcilePlayerForSingleCrewMode failed");
+            Assert(singlePlugin.CrewChanges.Count == 1 && singlePlugin.CrewChanges[0].Reason == "reconcile_single_crew",
+                "Expected reconcile_single_crew observer event");
+
+            EconomyWorldSnapshot sEcon = singlePlugin.Context.World.GetEconomySnapshot();
+            Assert(sEcon.Crews.Any(c => c.IsGlobalSingleCrew), "Expected IsGlobalSingleCrew=true in single_crew mode");
         }
     }
 }

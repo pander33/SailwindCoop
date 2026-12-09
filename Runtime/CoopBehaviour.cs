@@ -189,7 +189,9 @@ namespace SailwindCoop.Runtime
         internal bool AvatarConsumedEscapeThisFrame => _avatarEscapeFrame == Time.frameCount;
         public bool AvatarTypingText => _avatarUI != null && _avatarUI.IsTypingText;
         public bool DebugTypingText => Plugin.Cfg != null && Plugin.Cfg.EnableDebugPanel.Value && _debugPanel != null && _debugPanel.IsTypingText;
-        public bool MenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText;
+        internal bool InternalMenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText;
+        public bool MenuTypingText => InternalMenuTypingText || ModApi.ModApiRuntime.AnyModTypingText;
+        internal bool IsMoneyHandOffering => _moneyHand != null && _moneyHand.IsOffering;
         internal bool IsDedicatedActive => Dedicated != null && Dedicated.IsActive;
         internal bool IsDedicatedPlaying => Dedicated != null && Dedicated.State == DedicatedClientState.Playing;
         internal bool IsBubbleHosting => EmbeddedHost != null && EmbeddedHost.IsRunning;
@@ -826,8 +828,10 @@ namespace SailwindCoop.Runtime
             try
             {
                 CoopKeybinds.Tick();
-                bool allowMenuKey = !CoopKeybinds.SuppressGameplayInput &&
-                    (!MenuTypingText || IsFunctionKey(Plugin.Cfg.MenuKey.Value));
+                bool allowMenuKey = !CoopKeybinds.IsCaptureSuppressing &&
+                    ((!CoopKeybinds.SuppressGameplayInput && !MenuTypingText) ||
+                     IsFunctionKey(Plugin.Cfg.MenuKey.Value) ||
+                     CoopMenuOpen);
                 if (AvatarMenuOpen && Input.GetKeyDown(KeyCode.Escape))
                 {
                     _avatarEscapeFrame = Time.frameCount;

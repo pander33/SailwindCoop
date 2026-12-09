@@ -159,19 +159,20 @@ For custom paintings, chart overlays, or audio clips (`<= 1 MB`, `8 KB` chunks):
 
 ## 8. Dedicated `.NET 10` Server Plugins (`ISailwindServerPlugin`)
 
-Create a `.NET 10` library (`<TargetFramework>net10.0</TargetFramework>`) in `namespace SailwindCoop.WorldServer` implementing `ISailwindServerPlugin` (`int TargetServerPluginApiVersion => 1;`) and referencing `SailwindCoop.Server.dll` (and `LiteNetLib.dll` if needed) with `<Private>false</Private>`:
+Create a `.NET 10` library (`<TargetFramework>net10.0</TargetFramework>`) in `namespace SailwindCoop.WorldServer` implementing `ISailwindServerPlugin` (`int TargetServerPluginApiVersion => 3;`, host accepts `1..3`) and referencing `SailwindCoop.Server.dll` (and `LiteNetLib.dll` if needed) with `<Private>false</Private>`:
 - Compiled plugins live inside `server_plugins/` (configured by `ServerPluginsDirectory`, default `"server_plugins"`, confined strictly inside server root without symlinks/UNC paths, and enabled via `"EnableServerPlugins": true`).
 - `ServerPluginLoader` isolates each `.dll` inside a collectible `AssemblyLoadContext` (`PluginLoadContext`), sharing host contract assemblies (`SailwindCoop.Server`, `LiteNetLib`).
 - `ISailwindServerContext` exposes:
   - Server & world metadata: `CurrentServerTick`, `GameDay`, `TimeOfDay`, `WorldId`
   - `RegisterModEndpoint(modGuid, schemaVersion, handler)` (`ModRoutingTarget.ToWorldServer`)
   - `State` (`IServerModStateAccessor` with `ServerPluginOnly` write privilege, triggering `FromServerPlugin` deltas to eligible clients)
-  - `World` (`ISailwindServerWorldView` API v2: `GetPluginDataDirectory()` confined to `<worldDir>/plugin_data/<guid>/`, `GetVessels()`, `GetPlayers(includeOffline)`, `GetActiveBubbles()`, `GetEconomySnapshot()`, `EconomyRevision`, `IsPaused`, `StartRegion`)
+  - `World` (`ISailwindServerWorldView` API v3: `GetPluginDataDirectory()` confined to `<worldDir>/plugin_data/<guid>/`, `GetVessels()`, `GetPlayers(includeOffline)`, `GetActiveBubbles()`, `GetEconomySnapshot()` with `CrewWorldSnapshot.IsGlobalSingleCrew`/`IsExplicitTeam`, `GetItems(includeTombstones)`, `TryGetItem(itemId, out item)`, `GetNearbyItems(playerId, radiusMeters)`, `IsSingleCrewMode`, `EconomyRevision`, `IsPaused`, `StartRegion`)
   - `SendModPacketToPeer`, `BroadcastModPacket`, `GetOnlinePeers` (with `RealX`/`RealY`/`RealZ`), `TryGetPeerByNetId`, `TryGetVesselOwnerCrew`, `IsPlayerInVesselCrew`, `KickPeer`, `BanPlayer`, `LogInfo`, `LogWarning`
 - Lifecycle & server-authoritative guard hooks:
   - `OnPeerAuthenticating`, `OnPeerJoined`, `OnPeerLeft`, `OnServerTick`, `OnConsoleOrAdminCommand`
   - `OnBeforeEconomyOp`, `OnBeforeItemOp`, `OnBeforeModStateWrite`, `OnBeforeModPacketRelay` -> return `ModHookVerdict.Deny("...", notifyPlayer: true)` to block griefing or enforce custom server rules.
   - Optional `ISailwindServerEconomyObserver.OnAfterEconomyOpCommitted(EconomyOpCommittedContext)` receives post-commit WAL economy operations (`TradeSale`, `ShopBuy`, `BoatPurchase`, `ShipyardRefit`, `MissionAccept`, `MissionDeliver`, `WalletTransfer`, `DiceSettle`).
+  - Optional `ISailwindServerCrewObserver.OnPlayerCrewChanged(PlayerCrewChangedContext)` receives live (non-replay) crew membership transitions (`player_created`, `initial_spawn`, `reconcile_single_crew`, `join_crew`, `leave_crew`, `kick_crew`, `admin_leave`) immediately after commit outside `EconomyEngine._txLock`.
 - **Bundled Server Plugin (`server_plugins/SailwindWorldMap.ServerPlugin.dll`):** ships out of the box (`TargetServerPluginApiVersion = 2`) and exports on-demand `atlas.json`, `positions.json`, and `economy.json` snapshots for the companion web management panel while sleeping at zero idle I/O when `viewer.lease` is inactive.
 - Repeated exceptions (`> 50` within `5 s` in `ServerPluginHost`) automatically suspend the offending plugin and unregister its endpoints without taking down the server.
 - Built-in server console / admin commands:
