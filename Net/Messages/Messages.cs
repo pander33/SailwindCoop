@@ -207,7 +207,12 @@ namespace SailwindCoop.Net
         ChatSend = 235,
         ChatDeliver = 236,
         ChatHistory = 237,
-        // 238..253 unassigned (250 asserted unknown in ProtocolSmoke).
+        WorldClockState = 238,
+        PlayerCharacterState = 239,
+        RecoverVesselRequest = 240,
+        VesselPurchaseOrHouseRequest = 241,
+        VesselLifecycleState = 242,
+        // 243..253 unassigned (250 asserted unknown in ProtocolSmoke).
         BubbleControlEnvelope = 254,
         WorldAdminEnvelope = 255,
     }

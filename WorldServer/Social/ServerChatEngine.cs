@@ -65,14 +65,16 @@ namespace SailwindCoop.WorldServer
             get { lock (_lock) return _entries.Count; }
         }
 
-        public ChatPolicyFlags GetPolicyFlags()
+        public ChatPolicyFlags GetPolicyFlags() => GetPolicyFlags(allowCrewChannel: true);
+
+        public ChatPolicyFlags GetPolicyFlags(bool allowCrewChannel)
         {
             ChatPolicyFlags flags = ChatPolicyFlags.None;
             if (string.Equals(_config.NormalizedChatPolicy, ServerConfig.ChatPolicyStrictItems, StringComparison.Ordinal))
                 flags |= ChatPolicyFlags.RequireInkSet | ChatPolicyFlags.RegionRangeWithoutTotem;
             if (_config.ChatShowSenderRegion)
                 flags |= ChatPolicyFlags.ShowSenderRegion;
-            if (!_config.IsSingleCrewMode)
+            if (!_config.IsSingleCrewMode && allowCrewChannel)
                 flags |= ChatPolicyFlags.AllowCrewChannel;
             return flags;
         }
@@ -214,6 +216,35 @@ namespace SailwindCoop.WorldServer
             out ChatEntryDto entry,
             out Guid scopedCrewId,
             out string rejectNotice)
+            => TrySubmitPlayerMessage(
+                senderPlayerId,
+                senderNetId,
+                senderName,
+                senderCrewId,
+                senderInExplicitTeam: senderCrewId != Guid.Empty,
+                senderRealPos,
+                gameDay,
+                gameTimeOfDay,
+                req,
+                nowUtcMs,
+                out entry,
+                out scopedCrewId,
+                out rejectNotice);
+
+        public bool TrySubmitPlayerMessage(
+            Guid senderPlayerId,
+            uint senderNetId,
+            string senderName,
+            Guid senderCrewId,
+            bool senderInExplicitTeam,
+            Vector3 senderRealPos,
+            int gameDay,
+            float gameTimeOfDay,
+            ChatSendMsg req,
+            long nowUtcMs,
+            out ChatEntryDto entry,
+            out Guid scopedCrewId,
+            out string rejectNotice)
         {
             entry = default(ChatEntryDto);
             scopedCrewId = Guid.Empty;
@@ -261,8 +292,18 @@ namespace SailwindCoop.WorldServer
             if (channel != ChatChannel.Global && channel != ChatChannel.Region && channel != ChatChannel.Crew)
                 channel = ChatChannel.Global;
 
-            if (channel == ChatChannel.Crew && (_config.IsSingleCrewMode || senderCrewId == Guid.Empty))
-                channel = ChatChannel.Global;
+            if (channel == ChatChannel.Crew)
+            {
+                if (_config.IsSingleCrewMode)
+                {
+                    channel = ChatChannel.Global;
+                }
+                else if (senderCrewId == Guid.Empty || !senderInExplicitTeam)
+                {
+                    rejectNotice = "Form or join a crew to send crew dispatches.";
+                    return false;
+                }
+            }
 
             if (strict && channel == ChatChannel.Global && !hasTotem)
                 channel = ChatChannel.Region;
@@ -335,7 +376,8 @@ namespace SailwindCoop.WorldServer
             Guid viewerCrewId,
             Vector3 viewerRealPos,
             bool hasViewerPos = true,
-            int limit = ChatHistoryMsg.MaxEntries)
+            int limit = ChatHistoryMsg.MaxEntries,
+            bool allowCrewChannel = true)
         {
             int cap = Math.Max(0, Math.Min(ChatHistoryMsg.MaxEntries, limit));
             bool finiteViewerPos = hasViewerPos && IsFiniteXZ(viewerRealPos.x, viewerRealPos.z);
@@ -347,7 +389,7 @@ namespace SailwindCoop.WorldServer
                     StoredEntry se = _entries[i];
                     if (se.Dto.Channel == (byte)ChatChannel.Crew)
                     {
-                        if (viewerCrewId == Guid.Empty || se.CrewId != viewerCrewId)
+                        if (!allowCrewChannel || viewerCrewId == Guid.Empty || se.CrewId != viewerCrewId)
                             continue;
                     }
                     else if (se.Dto.Channel == (byte)ChatChannel.Region)
@@ -376,7 +418,7 @@ namespace SailwindCoop.WorldServer
                 return new ChatHistoryMsg
                 {
                     ChatEnabled = _config.ChatEnabled,
-                    PolicyFlags = (byte)GetPolicyFlags(),
+                    PolicyFlags = (byte)GetPolicyFlags(allowCrewChannel),
                     LatestMessageId = _nextMessageId > 1UL ? _nextMessageId - 1UL : 0UL,
                     MaxMessageChars = (ushort)maxLen,
                     Entries = arr,

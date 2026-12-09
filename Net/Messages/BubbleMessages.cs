@@ -667,6 +667,8 @@ namespace SailwindCoop.Net
         public const int MaxItems = 2048;
         public const int MaxRopes = 256;
         public const int MaxMoorings = 32;
+        public const int MaxCustomNameChars = 48;
+        public const int MaxSails = 64;
 
         public Guid VesselId;
         public ushort BoatIndex;
@@ -685,6 +687,12 @@ namespace SailwindCoop.Net
         public MooringLinkDto[] Moorings = Array.Empty<MooringLinkDto>();
         public bool NeedsInitialDockMooring;
         public Guid OwnerCrewId;
+        public string CustomName = "";
+        public int PurchasePriceGold;
+        public bool StarterSetPending;
+        public bool HasCustomRig;
+        public NetSailConfiguration[] Sails = Array.Empty<NetSailConfiguration>();
+        public string ModRig = "";
 
         internal void Write(NetDataWriter w)
         {
@@ -720,6 +728,16 @@ namespace SailwindCoop.Net
             for (int i = 0; i < moorings.Length; i++) (moorings[i] ?? new MooringLinkDto()).Write(w);
             w.Put(NeedsInitialDockMooring);
             BubbleWire.PutGuid(w, OwnerCrewId);
+            BubbleWire.PutBoundedString(w, CustomName, MaxCustomNameChars);
+            w.Put(PurchasePriceGold);
+            w.Put(StarterSetPending);
+            w.Put(HasCustomRig);
+            NetSailConfiguration[] sails = Sails ?? Array.Empty<NetSailConfiguration>();
+            if (sails.Length > MaxSails)
+                throw new InvalidDataException("VesselManifest sails exceeds limit");
+            w.Put((ushort)sails.Length);
+            for (int i = 0; i < sails.Length; i++) (sails[i] ?? new NetSailConfiguration()).Write(w);
+            BubbleWire.PutBoundedString(w, ModRig, RefitBody.MaxModRigChars);
         }
 
         internal static VesselManifestDto Read(NetDataReader r)
@@ -758,6 +776,21 @@ namespace SailwindCoop.Net
 
             bool needsInitialDock = r.GetBool();
             Guid ownerCrewId = BubbleWire.ReadGuid(r);
+            string customName = BubbleWire.ReadBoundedString(r, MaxCustomNameChars);
+            if (r.AvailableBytes < sizeof(int) + 2)
+                throw new InvalidDataException("Truncated VesselManifestDto trailing fields");
+            int purchasePriceGold = r.GetInt();
+            bool starterSetPending = r.GetBool();
+            bool hasCustomRig = r.GetBool();
+            int sailCount = BubbleWire.ReadCheckedCount(r, MaxSails, 36);
+            NetSailConfiguration[] sails = sailCount == 0 ? Array.Empty<NetSailConfiguration>() : new NetSailConfiguration[sailCount];
+            for (int i = 0; i < sailCount; i++)
+            {
+                var sc = new NetSailConfiguration();
+                sc.Read(r);
+                sails[i] = sc;
+            }
+            string modRig = BubbleWire.ReadBoundedString(r, RefitBody.MaxModRigChars);
 
             return new VesselManifestDto
             {
@@ -778,6 +811,12 @@ namespace SailwindCoop.Net
                 Moorings = moorings,
                 NeedsInitialDockMooring = needsInitialDock,
                 OwnerCrewId = ownerCrewId,
+                CustomName = customName,
+                PurchasePriceGold = purchasePriceGold,
+                StarterSetPending = starterSetPending,
+                HasCustomRig = hasCustomRig,
+                Sails = sails,
+                ModRig = modRig,
             };
         }
     }
@@ -1701,6 +1740,7 @@ namespace SailwindCoop.Net
         public bool Online;
         public bool IsLeader;
         public ushort AboardBoatIndex;
+        public string LocationHint = "";
 
         internal void Write(NetDataWriter w)
         {
@@ -1710,6 +1750,7 @@ namespace SailwindCoop.Net
             w.Put(Online);
             w.Put(IsLeader);
             w.Put(AboardBoatIndex);
+            BubbleWire.PutBoundedString(w, LocationHint, 64);
         }
 
         internal static CrewMemberDto Read(NetDataReader r)
@@ -1722,6 +1763,7 @@ namespace SailwindCoop.Net
                 Online = r.GetBool(),
                 IsLeader = r.GetBool(),
                 AboardBoatIndex = r.GetUShort(),
+                LocationHint = BubbleWire.ReadBoundedString(r, 64),
             };
         }
     }
@@ -1733,6 +1775,9 @@ namespace SailwindCoop.Net
         public int PrefabIndex;
         public Guid OwnerCrewId;
         public string OwnerName = "";
+        public string VesselName = "";
+        public int SellRefundGold;
+        public string LocationHint = "";
 
         internal void Write(NetDataWriter w)
         {
@@ -1741,17 +1786,34 @@ namespace SailwindCoop.Net
             w.Put(PrefabIndex);
             BubbleWire.PutGuid(w, OwnerCrewId);
             BubbleWire.PutBoundedString(w, OwnerName, 48);
+            BubbleWire.PutBoundedString(w, VesselName, 48);
+            w.Put(SellRefundGold);
+            BubbleWire.PutBoundedString(w, LocationHint, 64);
         }
 
         internal static BoatCrewOwnerDto Read(NetDataReader r)
         {
+            ushort boatIndex = r.GetUShort();
+            Guid vesselId = BubbleWire.ReadGuid(r);
+            int prefabIndex = r.GetInt();
+            Guid ownerCrewId = BubbleWire.ReadGuid(r);
+            string ownerName = BubbleWire.ReadBoundedString(r, 48);
+            string vesselName = BubbleWire.ReadBoundedString(r, 48);
+            if (r.AvailableBytes < sizeof(int))
+                throw new InvalidDataException("Truncated BoatCrewOwnerDto SellRefundGold");
+            int sellRefundGold = r.GetInt();
+            string locationHint = BubbleWire.ReadBoundedString(r, 64);
+
             return new BoatCrewOwnerDto
             {
-                BoatIndex = r.GetUShort(),
-                VesselId = BubbleWire.ReadGuid(r),
-                PrefabIndex = r.GetInt(),
-                OwnerCrewId = BubbleWire.ReadGuid(r),
-                OwnerName = BubbleWire.ReadBoundedString(r, 48),
+                BoatIndex = boatIndex,
+                VesselId = vesselId,
+                PrefabIndex = prefabIndex,
+                OwnerCrewId = ownerCrewId,
+                OwnerName = ownerName,
+                VesselName = vesselName,
+                SellRefundGold = sellRefundGold,
+                LocationHint = locationHint,
             };
         }
     }
@@ -1832,6 +1894,7 @@ namespace SailwindCoop.Net
         public byte CrewMode;
         public bool AllowCrewVesselTeleport;
         public bool LockVesselsToCrew;
+        public bool ViewerIsAdmin;
         public Guid LocalPlayerId;
         public Guid CrewId;
         public string CrewName = "";
@@ -1854,6 +1917,7 @@ namespace SailwindCoop.Net
             w.Put(CrewMode);
             w.Put(AllowCrewVesselTeleport);
             w.Put(LockVesselsToCrew);
+            w.Put(ViewerIsAdmin);
             BubbleWire.PutGuid(w, LocalPlayerId);
             BubbleWire.PutGuid(w, CrewId);
             BubbleWire.PutBoundedString(w, CrewName, 48);
@@ -1895,6 +1959,7 @@ namespace SailwindCoop.Net
             CrewMode = r.GetByte();
             AllowCrewVesselTeleport = r.GetBool();
             LockVesselsToCrew = r.GetBool();
+            ViewerIsAdmin = r.GetBool();
             LocalPlayerId = BubbleWire.ReadGuid(r);
             CrewId = BubbleWire.ReadGuid(r);
             CrewName = BubbleWire.ReadBoundedString(r, 48);
@@ -1905,7 +1970,7 @@ namespace SailwindCoop.Net
             PersonalCurrencies = ReadCurrencyArray(r);
             PersonalReserve = ReadCurrencyArray(r);
 
-            int memberCount = BubbleWire.ReadCheckedCount(r, MaxMembers, 26);
+            int memberCount = BubbleWire.ReadCheckedCount(r, MaxMembers, 28);
             Members = memberCount == 0 ? Array.Empty<CrewMemberDto>() : new CrewMemberDto[memberCount];
             for (int i = 0; i < memberCount; i++) Members[i] = CrewMemberDto.Read(r);
 
@@ -1913,7 +1978,7 @@ namespace SailwindCoop.Net
             CrewBoatIndices = crewBoatCount == 0 ? Array.Empty<ushort>() : new ushort[crewBoatCount];
             for (int i = 0; i < crewBoatCount; i++) CrewBoatIndices[i] = r.GetUShort();
 
-            int ownerCount = BubbleWire.ReadCheckedCount(r, MaxBoats, 40);
+            int ownerCount = BubbleWire.ReadCheckedCount(r, MaxBoats, 48);
             BoatOwners = ownerCount == 0 ? Array.Empty<BoatCrewOwnerDto>() : new BoatCrewOwnerDto[ownerCount];
             for (int i = 0; i < ownerCount; i++) BoatOwners[i] = BoatCrewOwnerDto.Read(r);
 
@@ -1950,6 +2015,11 @@ namespace SailwindCoop.Net
         SetSharedTreasury = 7,
         DepositToTreasury = 8,
         TeleportToCrewVessel = 9,
+        RenameVessel = 10,
+        SellVessel = 11,
+        TransferVesselToCrew = 12,
+        WithdrawFromTreasury = 13,
+        ClaimStarterSet = 14,
     }
 
     public sealed class CrewActionRequestMsg : INetMessage
@@ -1962,6 +2032,7 @@ namespace SailwindCoop.Net
         public bool BoolArg;
         public byte CurrencyRegion;
         public int Amount;
+        public ushort TargetBoatIndex;
 
         public MsgType Type => MsgType.CrewActionRequest;
 
@@ -1975,6 +2046,7 @@ namespace SailwindCoop.Net
             w.Put(BoolArg);
             w.Put(CurrencyRegion);
             w.Put(Amount);
+            w.Put(TargetBoatIndex);
         }
 
         public void Deserialize(NetDataReader r)
@@ -1987,6 +2059,9 @@ namespace SailwindCoop.Net
             BoolArg = r.GetBool();
             CurrencyRegion = r.GetByte();
             Amount = r.GetInt();
+            if (r.AvailableBytes < sizeof(ushort))
+                throw new InvalidDataException("Truncated CrewActionRequestMsg TargetBoatIndex");
+            TargetBoatIndex = r.GetUShort();
         }
     }
 

@@ -151,6 +151,15 @@ namespace SailwindCoop.Runtime
         private float[] _viewDedOnlineVol = Array.Empty<float>();
         private string _crewNameInput = "";
         private bool _crewSharedWanted = true;
+        private ushort _renameBoatIndex;
+        private ushort _viewRenameBoatIndex;
+        private string _renameBoatInput = "";
+        private ushort _transferBoatIndex;
+        private ushort _viewTransferBoatIndex;
+        private ushort _sellConfirmBoatIndex;
+        private ushort _viewSellConfirmBoatIndex;
+        private float _sellConfirmUntil;
+        private string _adminAnnounce = "";
         private int _viewSaveSlot;
         private bool _viewAutoReconnect;
         private bool _viewConnIndicator;
@@ -318,6 +327,8 @@ namespace SailwindCoop.Runtime
         public string Status { set => _status = value; }
         public bool ConfirmWorldJoin { get; set; }
         public bool JoinConfirmationAccepted { get; set; }
+        internal CrewRosterStateMsg ViewCrewRoster => _viewCrewRoster;
+        internal BoatCrewOwnerDto[] ViewOwnedBoats => _viewOwnedBoats;
 
         /// <summary>The host joined last, as "Join again" names it; empty when there is none.</summary>
         private string SavedTargetLabel()
@@ -595,6 +606,9 @@ namespace SailwindCoop.Runtime
             _viewCfgMaxClients = Plugin.Cfg.MaxClients.Value;
             _viewCfgListenIp = Plugin.Cfg.ListenIp.Value ?? "";
             _viewKickConfirmNetId = Time.realtimeSinceStartup < _kickConfirmUntil ? _kickConfirmNetId : 0u;
+            _viewSellConfirmBoatIndex = Time.realtimeSinceStartup < _sellConfirmUntil ? _sellConfirmBoatIndex : (ushort)0;
+            _viewRenameBoatIndex = _renameBoatIndex;
+            _viewTransferBoatIndex = _transferBoatIndex;
 
             _viewCanExportWorld = GameState.playing && !GameState.currentlyLoading;
             _viewLeavingWorld = _coop.LeavingWorld;
@@ -1566,7 +1580,7 @@ namespace SailwindCoop.Runtime
                 _status = "Bubble host stopped";
             }
             GUILayout.EndHorizontal();
-            if (_viewIsDedicated)
+            if (_viewIsDedicated && (_viewIsBubbleHosting || (_viewCrewRoster != null && _viewCrewRoster.ViewerIsAdmin)))
             {
                 GUILayout.Space(6f);
                 DrawDedicatedAdminSection();
@@ -1619,7 +1633,7 @@ namespace SailwindCoop.Runtime
                 _coop.DisconnectSession("menu");
                 _status = "Session stopped";
             }
-            if (_viewIsDedicated)
+            if (_viewIsDedicated && (_viewIsBubbleHosting || (_viewCrewRoster != null && _viewCrewRoster.ViewerIsAdmin)))
             {
                 GUILayout.Space(6f);
                 DrawDedicatedAdminSection();
@@ -1681,6 +1695,25 @@ namespace SailwindCoop.Runtime
             }
             GUILayout.EndHorizontal();
             GUILayout.Label("Target: NetId, Name, or PlayerId (Kick / Reset / Ban). Blank token works on embedded host.", _muted);
+
+            GUILayout.Space(2f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Herald", _muted, GUILayout.Width(48f));
+            GUI.SetNextControlName("CoopMenuField_AdminAnnounce");
+            _adminAnnounce = GUILayout.TextField(_adminAnnounce ?? "", 240, _textField, GUILayout.Height(FieldHeight));
+            if (GUILayout.Button("Announce", _primaryButton, GUILayout.Width(82f), GUILayout.Height(FieldHeight)))
+            {
+                string announceText = (_adminAnnounce ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+                if (announceText.Length == 0)
+                    _status = "Enter message text for Harbormaster Herald announcement";
+                else
+                {
+                    SendAdmin(WorldAdminSubType.None, "say " + announceText);
+                    _adminAnnounce = "";
+                    _status = "Broadcasted Harbormaster announcement";
+                }
+            }
+            GUILayout.EndHorizontal();
 
             if (_viewHasLastAdminReply)
             {

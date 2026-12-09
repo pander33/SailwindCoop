@@ -46,6 +46,7 @@ namespace SailwindCoop.Sync
         private int _composeStartFrame = -1;
         private int _escapeConsumedFrame = -1;
         private bool _wheelHandledThisFrame;
+        private int _deskClosedAtFrame = -1;
         private GoPointer _cachedPointer;
         private ServerChatEngine _p2pHostEngine;
 
@@ -136,7 +137,10 @@ namespace SailwindCoop.Sync
                 if (ActiveComposeScroll() == scroll)
                     CancelComposeInternal();
                 if (_deskScroll == scroll)
+                {
                     _deskScroll = null;
+                    _deskClosedAtFrame = Time.frameCount;
+                }
                 if (_surfaces.TryGetValue(id, out HeraldScrollSurface surface))
                     surface.Hide(restoreManualPageIfHeld: scroll.held != null);
                 PlayParchmentLocalAndRemote();
@@ -156,6 +160,20 @@ namespace SailwindCoop.Sync
             RenderActiveSurface();
             RefreshBadges(Time.unscaledTime);
             PlayParchmentLocalAndRemote();
+            return true;
+        }
+
+        public bool TryHandleInkAltActivate()
+        {
+            if (_deskScroll == null || !IsSessionMultiplayerReady())
+                return false;
+            int id = _deskScroll.GetInstanceID();
+            if (!_heraldScrollIds.Contains(id))
+                return false;
+            CloseDeskScroll();
+            _deskClosedAtFrame = Time.frameCount;
+            PlayParchmentLocalAndRemote();
+            RefreshBadges(Time.unscaledTime);
             return true;
         }
 
@@ -332,9 +350,11 @@ namespace SailwindCoop.Sync
             }
             else if (readingHerald && CanStartComposing())
             {
+                bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
                 if (Input.GetKeyDown(KeyCode.Tab))
                 {
-                    _model.CycleChannel(_hasTotemNearby);
+                    if (shift) _model.ToggleViewFilter();
+                    else _model.CycleChannel(_hasTotemNearby);
                 }
                 else if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
                 {
@@ -354,13 +374,23 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            if (readingHerald && active == _deskScroll && _heldScroll == null && !_wheelHandledThisFrame &&
+            if (readingHerald && active == _deskScroll && _heldScroll == null &&
                 !GameState.inCursorMenu && !GameState.sleeping && GameState.inBed == null && !BoatCamera.on &&
-                !CoopKeybinds.SuppressGameplayInput && !IsLocalPointerHoldingItem())
+                !CoopKeybinds.SuppressGameplayInput)
             {
                 CoopBehaviour coop = CoopBehaviour.Instance;
-                if (coop != null && !coop.ModalOverlayOpen && !coop.MenuTypingText && !coop.WorldGameplayPaused &&
-                    (coop.GameMenu == null || !coop.GameMenu.WorldMenuOpen) && !coop.IsMoneyHandOffering)
+                bool allowDeskInput = coop != null && !coop.ModalOverlayOpen && !coop.MenuTypingText && !coop.WorldGameplayPaused &&
+                                      (coop.GameMenu == null || !coop.GameMenu.WorldMenuOpen) && !coop.IsMoneyHandOffering;
+                if (allowDeskInput && _deskClosedAtFrame != Time.frameCount && !IsLocalPointerHoldingNonInkItem() && Input.GetMouseButtonDown(1))
+                {
+                    CloseDeskScroll();
+                    _deskClosedAtFrame = Time.frameCount;
+                    PlayParchmentLocalAndRemote();
+                    RefreshBadges(now);
+                    IsComposingFast = _model.IsComposing;
+                    return;
+                }
+                if (allowDeskInput && !_wheelHandledThisFrame && !IsLocalPointerHoldingNonInkItem())
                 {
                     float wheel = Input.GetAxis("Mouse ScrollWheel");
                     if (Mathf.Abs(wheel) > 0.001f)
@@ -439,6 +469,13 @@ namespace SailwindCoop.Sync
             }
 
             bool toastAllowed = Plugin.Cfg == null || Plugin.Cfg.HeraldChatToast.Value;
+            bool isServerAnnouncement = entry.Channel == (byte)ChatChannel.System && entry.SenderNetId == 0u;
+            if (isServerAnnouncement && !currentlyReading)
+            {
+                CoopBehaviour.Instance?.ShowToast("Harbormaster: " + (entry.Text ?? ""), 8f);
+                return;
+            }
+
             if (toastAllowed && !currentlyReading)
             {
                 string sender = string.IsNullOrEmpty(entry.SenderName) ? "Sailor" : entry.SenderName;
@@ -576,7 +613,9 @@ namespace SailwindCoop.Sync
 
             if (Input.GetKeyDown(KeyCode.Tab))
             {
-                _model.CycleChannel(_hasTotemNearby);
+                bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
+                if (shift) _model.ToggleViewFilter();
+                else _model.CycleChannel(_hasTotemNearby);
                 RenderActiveSurface();
                 return;
             }
@@ -744,8 +783,13 @@ namespace SailwindCoop.Sync
         {
             if (scroll == null) return null;
             int id = scroll.GetInstanceID();
-            if (_surfaces.TryGetValue(id, out HeraldScrollSurface existing) && existing.IsValid)
-                return existing;
+            if (_surfaces.TryGetValue(id, out HeraldScrollSurface existing))
+            {
+                if (existing.IsValid)
+                    return existing;
+                existing.Destroy();
+                _surfaces.Remove(id);
+            }
 
             if (!HeraldScrollAssets.TryGetScrollParts(
                     scroll,
@@ -865,11 +909,49 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        private bool IsLocalPointerHoldingItem()
+        private GoPointer[] _cachedPointers;
+        private float _nextPointerScanAt;
+
+        private bool IsLocalPointerHoldingNonInkItem()
         {
+            if (HelmVRCompat.TryGetHands(out GoPointer vrLeft, out GoPointer vrRight))
+            {
+                PickupableItem leftHeld = vrLeft != null ? vrLeft.GetHeldItem() : null;
+                PickupableItem rightHeld = vrRight != null ? vrRight.GetHeldItem() : null;
+                if ((leftHeld != null && !(leftHeld is ShipItemInkSet)) ||
+                    (rightHeld != null && !(rightHeld is ShipItemInkSet)))
+                    return true;
+            }
+
+            float now = Time.unscaledTime;
+            bool needScan = _cachedPointers == null || _cachedPointers.Length == 0;
+            if (!needScan)
+            {
+                for (int i = 0; i < _cachedPointers.Length; i++)
+                {
+                    if (_cachedPointers[i] == null) { needScan = true; break; }
+                }
+            }
+            if (needScan && now >= _nextPointerScanAt)
+            {
+                _nextPointerScanAt = now + 2f;
+                _cachedPointers = UnityEngine.Object.FindObjectsOfType<GoPointer>();
+            }
+            if (_cachedPointers != null)
+            {
+                for (int i = 0; i < _cachedPointers.Length; i++)
+                {
+                    GoPointer ptr = _cachedPointers[i];
+                    if (ptr == null) continue;
+                    PickupableItem held = ptr.GetHeldItem();
+                    if (held != null && !(held is ShipItemInkSet))
+                        return true;
+                }
+            }
             if (_cachedPointer == null)
                 _cachedPointer = UnityEngine.Object.FindObjectOfType<GoPointer>();
-            return _cachedPointer != null && _cachedPointer.GetHeldItem() != null;
+            PickupableItem singleHeld = _cachedPointer != null ? _cachedPointer.GetHeldItem() : null;
+            return singleHeld != null && !(singleHeld is ShipItemInkSet);
         }
 
         private void PruneDeadSurfaces()

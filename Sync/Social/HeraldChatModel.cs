@@ -58,6 +58,7 @@ namespace SailwindCoop.Sync
         public bool AllowCrewChannel => (PolicyFlags & ChatPolicyFlags.AllowCrewChannel) != 0;
 
         public ChatChannel ActiveChannel { get; private set; } = ChatChannel.Global;
+        public bool FilterCrewOnly { get; private set; }
         public int PageOffset { get; private set; }
         public bool IsComposing { get; private set; }
         public string DraftText { get; private set; } = "";
@@ -83,6 +84,7 @@ namespace SailwindCoop.Sync
             LastReadMessageId = 0UL;
             UnreadCount = 0;
             ActiveChannel = ChatChannel.Global;
+            FilterCrewOnly = false;
             PageOffset = 0;
             IsComposing = false;
             DraftText = "";
@@ -97,6 +99,8 @@ namespace SailwindCoop.Sync
             PolicyFlags = flags;
             if (ActiveChannel == ChatChannel.Crew && !AllowCrewChannel)
                 ActiveChannel = ChatChannel.Global;
+            if (!AllowCrewChannel)
+                FilterCrewOnly = false;
         }
 
         public void SetNotice(string text, float nowSec, float durationSec = 4.5f)
@@ -119,6 +123,8 @@ namespace SailwindCoop.Sync
             HasHistory = true;
             if (ActiveChannel == ChatChannel.Crew && !AllowCrewChannel)
                 ActiveChannel = ChatChannel.Global;
+            if (!AllowCrewChannel)
+                FilterCrewOnly = false;
 
             _entries.Clear();
             _seenIds.Clear();
@@ -278,6 +284,19 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        public bool ToggleViewFilter()
+        {
+            if (!AllowCrewChannel)
+            {
+                bool changed = FilterCrewOnly;
+                FilterCrewOnly = false;
+                return changed;
+            }
+            FilterCrewOnly = !FilterCrewOnly;
+            PageOffset = 0;
+            return true;
+        }
+
         public bool ScrollPages(int delta, int maxCols, int maxLines)
         {
             List<string> lines = BuildWrappedLines(maxCols);
@@ -395,7 +414,9 @@ namespace SailwindCoop.Sync
             }
             else if (wrapped.Count == 0)
             {
-                body = "No dispatches yet.\n\nHold scroll + Enter\nor click with Ink Set\nto send a message.";
+                body = (FilterCrewOnly && AllowCrewChannel)
+                    ? "No crew dispatches yet.\n\nPress Shift+Tab for all\nor Enter to write."
+                    : "No dispatches yet.\n\nHold scroll + Enter\nor click with Ink Set\nto send a message.";
             }
             else
             {
@@ -416,7 +437,7 @@ namespace SailwindCoop.Sync
                 : sendCh == ChatChannel.Region ? "Region"
                 : "All";
 
-            string headerRight = "Pg " + (totalPages - PageOffset) + "/" + totalPages;
+            string headerRight = (FilterCrewOnly && AllowCrewChannel ? "[Crew] " : "") + "Pg " + (totalPages - PageOffset) + "/" + totalPages;
             string headerLeft = "HERALD [" + chLabel + "]";
 
             bool showNotice = !string.IsNullOrEmpty(NoticeText) && nowSec <= NoticeUntilSec;
@@ -481,9 +502,12 @@ namespace SailwindCoop.Sync
 
         private List<string> BuildWrappedLines(int maxCols)
         {
+            bool crewOnly = FilterCrewOnly && AllowCrewChannel;
             var result = new List<string>(_entries.Count * 2);
             for (int i = 0; i < _entries.Count; i++)
             {
+                if (crewOnly && _entries[i].Channel != (byte)ChatChannel.Crew)
+                    continue;
                 string formatted = FormatEntry(_entries[i]);
                 WrapInto(formatted, maxCols, result);
             }

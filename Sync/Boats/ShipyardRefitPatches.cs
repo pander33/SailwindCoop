@@ -59,10 +59,17 @@ namespace SailwindCoop.Sync
         private static void Report(Exception error) => ShipyardSync.Report("patch", error);
         private static bool PreAdmit(Shipyard __instance, GameObject ship)
         {
-            if (!InteractionContext.Suppressed && ship != null && !DedicatedBoatAccess.CanUseBoat(ship.transform))
-                return false;
-            PatchGuard.Run(() => ShipyardSync.Instance?.BeginPreview(__instance, ship), Report);
-            return true;
+            bool allowed = true;
+            PatchGuard.Run(() =>
+            {
+                if (!InteractionContext.Suppressed && ship != null && !DedicatedBoatAccess.CanUseBoat(ship.transform))
+                {
+                    allowed = false;
+                    return;
+                }
+                ShipyardSync.Instance?.BeginPreview(__instance, ship);
+            }, Report);
+            return allowed;
         }
         private static void PreCancel(Shipyard __instance) => PatchGuard.Run(() => ShipyardSync.Instance?.BeforeCancel(__instance), Report);
         private static void PostCancel(Shipyard __instance) => PatchGuard.Run(() => ShipyardSync.Instance?.AfterCancel(__instance), Report);

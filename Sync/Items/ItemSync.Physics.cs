@@ -1282,6 +1282,20 @@ namespace SailwindCoop.Sync
             catch { }
         }
 
+        internal void RegisterLocalBoatItem(ShipItem item, ushort boatIndex)
+        {
+            if (item == null) return;
+            item.sold = true;
+            var saveable = item.GetComponent<SaveablePrefab>();
+            if (saveable != null && saveable.instanceId == 0)
+                saveable.RegisterToSave();
+            EnsureBoatParentState(item, boatIndex);
+            if (SessionGateway.IsBubbleLeader(_net) && _baselineReady && saveable != null && saveable.instanceId > 0)
+            {
+                RefreshItems(force: true);
+            }
+        }
+
         private static readonly List<BoatEmbarkCollider> _embarkColScratch = new List<BoatEmbarkCollider>(4);
 
         private static void EnsureBoatParentState(ShipItem item, ushort boatIndex)

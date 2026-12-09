@@ -71,11 +71,13 @@ namespace SailwindCoop.Sync
 
         private static bool PreShipItemAltActivate(ShipItem __instance)
         {
-            if (!(__instance is ShipItemScroll scroll)) return true;
             try
             {
                 DiegeticChatSync chat = CoopBehaviour.Instance != null ? CoopBehaviour.Instance.Chat : null;
-                if (chat != null && chat.TryHandleScrollAltActivate(scroll))
+                if (chat == null) return true;
+                if (__instance is ShipItemScroll scroll && chat.TryHandleScrollAltActivate(scroll))
+                    return false;
+                if (__instance is ShipItemInkSet && chat.TryHandleInkAltActivate())
                     return false;
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[HeraldChat] PreShipItemAltActivate: " + e.Message); }

@@ -390,6 +390,7 @@ namespace SailwindCoop.WorldServer
                         loaded.Sidecars[kv.Key] = kv.Value;
                 }
                 loaded.RestoreSpawnSidecar();
+                loaded.RestoreHousesSidecar();
                 db = loaded;
                 return true;
             }

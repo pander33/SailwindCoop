@@ -263,8 +263,10 @@ namespace SailwindCoop.WorldServer
                     do
                     {
                         boatIdx = db.AllocateBoatIndex();
+                        if (boatIdx == 0) break;
                     }
                     while (reservedBoatIndices.Contains(boatIdx) || db.VesselByBoatIndex.ContainsKey(boatIdx));
+                    if (boatIdx == 0) continue;
                     reservedBoatIndices.Add(boatIdx);
                 }
 
@@ -290,6 +292,22 @@ namespace SailwindCoop.WorldServer
                 db.VesselByBoatIndex[boatIdx] = vessel.VesselId;
                 if (!boatByScene.ContainsKey(obj.SceneIndex))
                     boatByScene[obj.SceneIndex] = vessel.VesselId;
+            }
+
+            // Import owned vanilla houses (sceneIndex 201..206 with extraSetting == true).
+            CrewRecord importedHouseCrew = null;
+            for (int i = 0; i < parsed.Objects.Count; i++)
+            {
+                ParsedSaveObject obj = parsed.Objects[i];
+                if (obj.SceneIndex > 0 &&
+                    obj.SceneIndex < ushort.MaxValue &&
+                    WorldPortCatalog.IsHouseSceneIndex((ushort)obj.SceneIndex) &&
+                    obj.ExtraSetting)
+                {
+                    if (importedHouseCrew == null)
+                        importedHouseCrew = db.GetOrCreateGlobalSingleCrew();
+                    db.OwnedHouses[(ushort)obj.SceneIndex] = importedHouseCrew.CrewId;
+                }
             }
 
             // Pass 2: extract moored dock ropes and lowered anchors belonging to imported vessels.
@@ -415,6 +433,7 @@ namespace SailwindCoop.WorldServer
             db.ImportedCurrencyClaimed = false;
 
             db.PersistSpawnSidecar();
+            db.PersistHousesSidecar();
             return true;
         }
 

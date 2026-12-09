@@ -2482,7 +2482,7 @@ internal static partial class Program
             });
             Test("Compiled SailwindCoop.dll wires smoothness, SessionGateway unreliable, rest-anchor, and Dedicated echo fixes",
                 VerifySmoothnessAndVisualSyncWiring);
-            FastReconnectTests.Run(Test);
+            FastReconnectTests.Run(Test, FindRepoRoot, ResolveGameRootDir);
             ModApiSmokeTests.Run(Test, dir, FindRepoRoot, ResolveGameRootDir);
             HeraldChatTests.Run(Test);
         }

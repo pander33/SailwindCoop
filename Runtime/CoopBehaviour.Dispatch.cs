@@ -321,6 +321,9 @@ namespace SailwindCoop.Runtime
                 case MsgType.ClimateState:
                     Storms.OnClimateState((ClimateStateMsg)msg);
                     break;
+                case MsgType.WorldClockState:
+                    Env?.OnWorldClockState((WorldClockStateMsg)msg);
+                    break;
                 case MsgType.SleepState:
                     Sleep.OnSleepState((SleepStateMsg)msg, fromPeer);
                     break;
@@ -422,6 +425,9 @@ namespace SailwindCoop.Runtime
                     Shipyard.OnRefitState((RefitStateMsg)msg, fromPeer); break;
                 case MsgType.BoatPurchase:
                     Shipyard.OnBoatPurchase((BoatPurchaseMsg)msg, fromPeer);
+                    break;
+                case MsgType.VesselLifecycleState:
+                    HandleVesselLifecycleState((VesselLifecycleStateMsg)msg);
                     break;
                 case MsgType.AvatarChange:
                     HandleAvatarChange((AvatarChangeMsg)msg, fromPeer);
@@ -777,6 +783,172 @@ namespace SailwindCoop.Runtime
         {
             Plugin.Logger.LogInfo("[Coop] AvatarChange NetId=" + msg.NetId + " -> '" + msg.BundleFile + "'");
             Players.ApplyAvatarChange(msg.NetId, msg.BundleFile);
+        }
+
+        private void HandleVesselLifecycleState(VesselLifecycleStateMsg msg)
+        {
+            if (msg == null) return;
+            if (!msg.Succeeded)
+            {
+                if (msg.RequestId != 0u)
+                {
+                    Shipyard?.ConsumePendingDedicatedPurchaseRequest(msg.RequestId);
+                    if (msg.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport)
+                        RecoveryPatches.NotifyDedicatedRecoveryResolved(msg.RequestId);
+                }
+                if (!string.IsNullOrEmpty(msg.ErrorReason))
+                    ShowToast(msg.ErrorReason, 5f);
+                return;
+            }
+
+            switch (msg.Kind)
+            {
+                case VesselLifecycleStateMsg.KindStarterSetGranted:
+                    Dedicated?.Bubbles?.MarkStarterSetGranted(msg.BoatIndex);
+                    StarterSetCatalog.SpawnStarterSetOnVessel(msg.BoatIndex, msg.StarterRegion);
+                    break;
+
+                case VesselLifecycleStateMsg.KindSpawnedPurchasedClone:
+                {
+                    bool requestedByUs = msg.RequestId != 0u && Shipyard != null && Shipyard.ConsumePendingDedicatedPurchaseRequest(msg.RequestId);
+                    if (msg.Manifest != null)
+                    {
+                        bool nearPlayer = requestedByUs;
+                        if (!nearPlayer && CoordSpace.Ready && Refs.ovrController != null)
+                        {
+                            Vector3 playerReal = CoordSpace.LocalToReal(Refs.ovrController.transform.position);
+                            nearPlayer = (msg.Manifest.RealPos - playerReal).sqrMagnitude <= 2500f * 2500f;
+                        }
+                        Dedicated?.Bubbles?.RegisterPurchasedVessel(msg.Manifest, nearPlayer);
+                        BoatLocator.ForceRescan();
+                        if (requestedByUs)
+                        {
+                            ShowToast("Purchased " + SailwindCoop.WorldServer.WorldPortCatalog.DescribeHull(msg.Manifest.PrefabIndex), 5f);
+                            try { UISoundPlayer.instance?.PlayGoldSound(); } catch { }
+                        }
+                    }
+                    break;
+                }
+
+                case VesselLifecycleStateMsg.KindRemovedSoldVessel:
+                {
+                    Dedicated?.Bubbles?.RemoveVessel(msg.BoatIndex);
+                    Boats?.DisengageSlave(msg.BoatIndex);
+                    Transform soldHull = BoatLocator.FindByIndex(msg.BoatIndex);
+                    Transform soldBody = soldHull != null ? (BoatSync.ResolveSaveableBody(soldHull) ?? soldHull) : null;
+                    if (soldHull != null)
+                        Boats?.ReleaseBoat(soldBody ?? soldHull);
+                    if (msg.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
+                    {
+                        DynamicBoatCloneManager.RemoveClone(msg.BoatIndex);
+                    }
+                    else if (SaveLoadManager.instance != null && msg.BoatIndex > 0)
+                    {
+                        SaveableObject so = SaveLoadManager.instance.GetObject(msg.BoatIndex);
+                        if (so != null)
+                            DynamicBoatCloneManager.UnownAndResetVanillaVessel(msg.BoatIndex, so, so.GetComponent<PurchasableBoat>(), Shipyard);
+                        else if (soldBody != null)
+                            DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null);
+                    }
+                    else if (msg.BoatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex && soldBody != null)
+                    {
+                        DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null);
+                    }
+                    BoatLocator.ForceRescan();
+                    ShowToast("Vessel #" + msg.BoatIndex + " sold", 4f);
+                    break;
+                }
+
+                case VesselLifecycleStateMsg.KindRecoveredVesselTeleport:
+                {
+                    RecoveryPatches.NotifyDedicatedRecoveryResolved(msg.RequestId);
+                    if (msg.BoatIndex == 0 || !CoordSpace.Ready)
+                        break;
+                    Dedicated?.FarBoats?.Remove(msg.BoatIndex);
+                    bool instantiateNow = Refs.ovrController != null &&
+                        (msg.RealPos - CoordSpace.LocalToReal(Refs.ovrController.transform.position)).sqrMagnitude <= 2500f * 2500f;
+                    if (msg.Manifest != null)
+                    {
+                        Dedicated?.Bubbles?.RegisterPurchasedVessel(msg.Manifest, instantiateNow);
+                        BoatGenerationBook.Session.Set(msg.BoatIndex, System.Math.Max(1u, msg.Manifest.Generation));
+                        if (instantiateNow && msg.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex && GameState.playing && !GameState.currentlyLoading)
+                            DynamicBoatCloneManager.EnsureVesselFromManifest(msg.Manifest, forcePoseUpdate: true);
+                    }
+
+                    Transform hull = BoatLocator.FindByIndex(msg.BoatIndex);
+                    Transform body = hull != null ? (BoatSync.ResolveSaveableBody(hull) ?? hull) : null;
+                    if (body != null)
+                    {
+                        ShipyardSync.ReleaseControls(msg.BoatIndex);
+                        DynamicBoatCloneManager.DropHeldItemsForVessel(body, hull);
+
+                        Mooring?.UnmoorAll(msg.BoatIndex, hull);
+                        BoatMooringRopes ropes = body.GetComponent<BoatMooringRopes>() ?? hull.GetComponentInChildren<BoatMooringRopes>(true);
+                        RopeControllerAnchor anchorCtrl = (ropes != null ? ropes.GetAnchorController() : null) ??
+                            hull.GetComponentInChildren<RopeControllerAnchor>(true);
+                        if (ropes != null)
+                        {
+                            using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                            {
+                                try { ropes.UnmoorAllRopes(); } catch { }
+                            }
+                        }
+                        BoatDamage dmg = body.GetComponent<BoatDamage>() ?? hull.GetComponentInChildren<BoatDamage>(true);
+                        if (dmg != null)
+                        {
+                            dmg.waterLevel = 0f;
+                            dmg.sunk = false;
+                            dmg.enabled = true;
+                        }
+                        Vector3 localPos = CoordSpace.RealToLocal(msg.RealPos);
+                        Rigidbody rb = body.GetComponent<Rigidbody>();
+                        if (rb != null)
+                        {
+                            rb.position = localPos;
+                            rb.rotation = msg.Rot;
+                            if (!rb.isKinematic)
+                            {
+                                rb.velocity = Vector3.zero;
+                                rb.angularVelocity = Vector3.zero;
+                            }
+                        }
+                        body.SetPositionAndRotation(localPos, msg.Rot);
+                        BoatSync.SnapDetachedAnchorIfStretched(hull, body);
+                        Physics.SyncTransforms();
+
+                        SaveableObject so = body.GetComponent<SaveableObject>() ??
+                            (SaveLoadManager.instance != null ? SaveLoadManager.instance.GetObject(msg.BoatIndex) : null);
+                        Anchor anc = (anchorCtrl != null && anchorCtrl.joint != null ? anchorCtrl.joint.GetComponent<Anchor>() : null) ??
+                            (so != null && so.anchor != null ? so.anchor.GetComponent<Anchor>() : null) ??
+                            body.GetComponentInChildren<Anchor>(true);
+                        float targetAnchorLen = msg.Manifest?.Anchor != null ? Mathf.Clamp01(msg.Manifest.Anchor.CurrentLength) : 0f;
+                        if (anchorCtrl != null)
+                        {
+                            if (targetAnchorLen <= 0.001f) anchorCtrl.ResetAnchor();
+                            else anchorCtrl.currentLength = targetAnchorLen;
+                        }
+                        if (anc != null)
+                            AnchorSync.ApplyHandoverAnchorState(anc, msg.Manifest?.Anchor != null && msg.Manifest.Anchor.Set);
+                        if (Authority != null && Authority.SimulatesBoat(msg.BoatIndex))
+                            RecoveryPatches.SettleMovedBoat();
+                    }
+                    BoatLocator.ForceRescan();
+                    break;
+                }
+
+                case VesselLifecycleStateMsg.KindHouseOwnershipSync:
+                {
+                    bool requestedByUs = msg.RequestId != 0u && Shipyard != null && Shipyard.ConsumePendingDedicatedPurchaseRequest(msg.RequestId);
+                    System.Guid localCrew = Dedicated?.LatestCrewRoster != null ? Dedicated.LatestCrewRoster.CrewId : System.Guid.Empty;
+                    HouseOwnershipSync.ApplyFromLifecycle(msg, localCrew);
+                    if (requestedByUs)
+                    {
+                        ShowToast("Purchased house", 5f);
+                        try { UISoundPlayer.instance?.PlayGoldSound(); } catch { }
+                    }
+                    break;
+                }
+            }
         }
     }
 }

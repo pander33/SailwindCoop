@@ -130,6 +130,9 @@ namespace SailwindCoop.Runtime
         private string _loadedHostWorldToken = "";
         private System.Guid _hostLiveSessionGuid;
         private JoinTarget _loadedHostTarget;
+        private JoinTarget _loadedDedicatedTarget;
+        private string _loadedDedicatedWorldId = "";
+        private System.Guid _loadedDedicatedPlayerId;
         private double _sessionLostRealtime;
         private bool _hasSessionLostRealtime;
         private bool _fastReconnectInFlight;
@@ -222,9 +225,10 @@ namespace SailwindCoop.Runtime
         internal string LastDedicatedAdminReply => Dedicated != null ? (Dedicated.LastAdminCommandResult ?? "") : "";
         internal bool IsMultiplayerConnected => (Net != null && Net.State == LinkState.Connected) || IsDedicatedPlaying;
         internal bool ClientAwaitingWorldSync =>
-            Net != null && Net.Role == Role.Client &&
-            (_fastReconnectInFlight || _fastReconnectFallbackPending ||
-             (GameState.playing && !_clientCoopWorldLoaded));
+            (IsDedicatedActive && !IsDedicatedPlaying) ||
+            _fastReconnectInFlight ||
+            _fastReconnectFallbackPending ||
+            (Net != null && Net.Role == Role.Client && GameState.playing && !_clientCoopWorldLoaded);
         internal bool PlayingCoop =>
             ((Net?.State == LinkState.Connected && !ClientAwaitingWorldSync) || IsDedicatedPlaying) &&
             GameState.playing &&
@@ -297,6 +301,7 @@ namespace SailwindCoop.Runtime
                     ? (_loadedHostWorldToken ?? "")
                     : "",
                 SuppressClientGameplaySend = () => ClientAwaitingWorldSync,
+                FallbackNameResolver = netId => Dedicated != null ? Dedicated.ResolveOnlinePlayerName(netId) : null,
                 MaxClients = Plugin.Cfg.MaxClients.Value,
                 AnnounceOnLan = Plugin.Cfg.AnnounceOnLan.Value,
                 DisconnectTimeoutMs = Plugin.Cfg.DisconnectTimeoutMs.Value,
@@ -435,6 +440,8 @@ namespace SailwindCoop.Runtime
             {
                 OnGameMessage = DispatchDedicatedMessage,
                 OnWorldLoadRequested = StartDedicatedWorldLoad,
+                OnInPlaceReconnectCompleted = HandleDedicatedInPlaceReconnectCompleted,
+                OnFastReconnectFallbackRequired = _ => HandleFastReconnectFallbackRequired(),
                 OnDisconnected = HandleDedicatedDisconnected,
             };
             Dedicated.Bubbles.OnMemberDeparted = netId =>
@@ -528,6 +535,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Save", () => SavePatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Guest world load", () => SavePatches.ApplyStagedLoad(_harmony), patchFault);
             PatchHealth.Install("Save recovery", () => SavePatches.ApplyRecovery(_harmony), patchFault);
+            PatchHealth.Install("Starter sets", () => StarterSetCatalog.Apply(_harmony), patchFault);
             PatchHealth.Install("Dice save lifecycle", () => DiceSavePatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Sleep", () => SleepPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Needs FPS", () => NeedsFrameRatePatches.Apply(_harmony), patchFault);
@@ -1116,6 +1124,7 @@ namespace SailwindCoop.Runtime
             try
             {
                 if (HostPause?.Frozen == true) DrawWorldPausedBanner();
+                if (IsDedicatedPlaying && Env != null && Env.DedicatedSleepingCount > 0) DrawDedicatedSleepBanner();
                 if (_menuUI != null) _menuUI.Draw();
                 Dice?.Input.DrawHint();
                 _emoteWheel.Draw();
@@ -1134,6 +1143,23 @@ namespace SailwindCoop.Runtime
         }
 
         private static GUIStyle _pausedBanner;
+        private static GUIStyle _sleepBanner;
+
+        private void DrawDedicatedSleepBanner()
+        {
+            if (_sleepBanner == null)
+                _sleepBanner = new GUIStyle(GUI.skin.box)
+                {
+                    fontSize = 14,
+                    alignment = TextAnchor.MiddleCenter,
+                    wordWrap = false,
+                };
+            string msg = "Sleeping: " + Env.DedicatedSleepingCount + "/" + Env.DedicatedEligibleCount +
+                (Env.DedicatedAfkCount > 0 ? " (" + Env.DedicatedAfkCount + " AFK)" : "") +
+                (Env.DedicatedWarpActive ? " — Fast-forward" : "");
+            const float w = 320f, h = 28f;
+            GUI.Label(new Rect((Screen.width - w) * 0.5f, 64f, w, h), msg, _sleepBanner);
+        }
 
         private void DrawWorldPausedBanner()
         {

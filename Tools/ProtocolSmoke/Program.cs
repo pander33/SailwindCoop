@@ -71,6 +71,7 @@ namespace ProtocolSmoke
             TestRadioAndPaintingsProtocol(failures);
             TestModApiProtocol(failures);
             TestDiegeticChatProtocol(failures, ref populated, ref truncated);
+            TestWorldGameplayProtocol(failures, ref populated, ref truncated);
             foreach (PlayerSoundKind kind in Enum.GetValues(typeof(PlayerSoundKind)))
                 CheckPopulatedMessage(new PlayerSoundMsg { ActorNetId = 3, Kind = kind, Flags = 1, Param = 42 },
                     failures, ref populated, ref truncated);
@@ -418,6 +419,12 @@ namespace ProtocolSmoke
                             },
                             NeedsInitialDockMooring = true,
                             OwnerCrewId = Guid.NewGuid(),
+                            CustomName = "Sea Swallow",
+                            PurchasePriceGold = 2500,
+                            StarterSetPending = true,
+                            HasCustomRig = true,
+                            Sails = new[] { new NetSailConfiguration { Prefab = 3, Mast = 1, Color = 2, Height = 0.5f, MinAngle = -45f, MaxAngle = 45f, Health = 1f, ScaleY = 1.1f, ScaleZ = 0.9f } },
+                            ModRig = "rig-json",
                         }
                     },
                     Cycle = new WaveCycleDto { ServerTick = 500, CurrentTime = 12.5f, DistanceToLand = 40f, WindWeight = 0.6f, WindDir = new UnityEngine.Vector3(1f, 0f, 0f) },
@@ -463,6 +470,7 @@ namespace ProtocolSmoke
                     CrewMode = 0,
                     AllowCrewVesselTeleport = true,
                     LockVesselsToCrew = true,
+                    ViewerIsAdmin = true,
                     LocalPlayerId = Guid.NewGuid(),
                     CrewId = Guid.NewGuid(),
                     CrewName = "Windrunners",
@@ -474,12 +482,12 @@ namespace ProtocolSmoke
                     PersonalReserve = new[] { 50, 60, 70, 80 },
                     Members = new[]
                     {
-                        new CrewMemberDto { PlayerId = Guid.NewGuid(), Name = "Captain", OnlineNetId = 2u, Online = true, IsLeader = true, AboardBoatIndex = 10 },
+                        new CrewMemberDto { PlayerId = Guid.NewGuid(), Name = "Captain", OnlineNetId = 2u, Online = true, IsLeader = true, AboardBoatIndex = 10, LocationHint = "near Gold Rock (2 km NE)" },
                     },
                     CrewBoatIndices = new ushort[] { 10, 1000 },
                     BoatOwners = new[]
                     {
-                        new BoatCrewOwnerDto { BoatIndex = 1000, VesselId = Guid.NewGuid(), PrefabIndex = 10, OwnerCrewId = Guid.NewGuid(), OwnerName = "Windrunners" },
+                        new BoatCrewOwnerDto { BoatIndex = 1000, VesselId = Guid.NewGuid(), PrefabIndex = 10, OwnerCrewId = Guid.NewGuid(), OwnerName = "Windrunners", VesselName = "Sea Swallow", SellRefundGold = 1250, LocationHint = "moored at Gold Rock" },
                     },
                     OnlinePlayers = new[]
                     {
@@ -492,7 +500,7 @@ namespace ProtocolSmoke
                 },
                 new CrewActionRequestMsg
                 {
-                    Action = CrewActionKind.DepositToTreasury,
+                    Action = CrewActionKind.RenameVessel,
                     TargetPlayerId = Guid.NewGuid(),
                     TargetVesselId = Guid.NewGuid(),
                     InviteId = 9u,
@@ -500,6 +508,7 @@ namespace ProtocolSmoke
                     BoolArg = true,
                     CurrencyRegion = 2,
                     Amount = 250,
+                    TargetBoatIndex = 1000,
                 },
                 new CrewMissionRequestMsg
                 {
@@ -1993,6 +2002,205 @@ namespace ProtocolSmoke
             badHistCount.Put((ushort)(ChatHistoryMsg.MaxEntries + 1));
             if (Protocol.ReadBody(MsgType.ChatHistory, new NetDataReader(badHistCount.Data, 0, badHistCount.Length)) != null)
                 failures.Add("ChatHistoryMsg accepted entry count > MaxEntries");
+        }
+
+        private static void TestWorldGameplayProtocol(List<string> failures, ref int populated, ref int truncated)
+        {
+            if (MessageDirection.Of(MsgType.WorldClockState) != MsgFlow.ToClient ||
+                MessageDirection.Of(MsgType.PlayerCharacterState) != MsgFlow.ToHost ||
+                MessageDirection.Of(MsgType.RecoverVesselRequest) != MsgFlow.ToHost ||
+                MessageDirection.Of(MsgType.VesselPurchaseOrHouseRequest) != MsgFlow.ToHost ||
+                MessageDirection.Of(MsgType.VesselLifecycleState) != MsgFlow.ToClient)
+            {
+                failures.Add("MessageDirection mismatch for WorldGameplay messages");
+            }
+            if (MessageDirection.AcceptOnWorldServer(MsgType.WorldClockState, senderHandshaked: true, senderIsBubbleLeader: true) ||
+                !MessageDirection.AcceptOnWorldServer(MsgType.PlayerCharacterState, senderHandshaked: true, senderIsBubbleLeader: false) ||
+                !MessageDirection.AcceptOnWorldServer(MsgType.RecoverVesselRequest, senderHandshaked: true, senderIsBubbleLeader: false) ||
+                !MessageDirection.AcceptOnWorldServer(MsgType.VesselPurchaseOrHouseRequest, senderHandshaked: true, senderIsBubbleLeader: false) ||
+                MessageDirection.AcceptOnWorldServer(MsgType.VesselLifecycleState, senderHandshaked: true, senderIsBubbleLeader: true))
+            {
+                failures.Add("AcceptOnWorldServer direction gate mismatch for WorldGameplay messages");
+            }
+
+            CheckPopulatedMessage(new WorldClockStateMsg
+            {
+                ServerLogicClockMs = 456789L,
+                GameDay = 12,
+                GlobalTimeOfDay = 23.25f,
+                TimeScale = 128f,
+                WarpActive = true,
+                SleepingCount = 2,
+                EligibleCount = 3,
+                AfkCount = 1,
+            }, failures, ref populated, ref truncated);
+
+            CheckPopulatedMessage(new PlayerCharacterStateMsg
+            {
+                Food = 88.5f,
+                FoodDebt = 92f,
+                Water = 76.25f,
+                Sleep = 64f,
+                SleepDebt = 80f,
+                Vitamins = 55f,
+                Protein = 60f,
+                Alcohol = 1.5f,
+                TobaccoWhite = 2f,
+                TobaccoGreen = 3f,
+                TobaccoBlack = 4f,
+                TobaccoBrown = 5f,
+                LastVisitedPort = 7,
+                Reputation = new[] { 10, 20, -5, 100, 0, 12, 33, 44 },
+            }, failures, ref populated, ref truncated);
+
+            CheckPopulatedMessage(new RecoverVesselRequestMsg
+            {
+                Mode = RecoverVesselRequestMsg.ModePlayerAndVessel,
+                BoatIndex = 1000,
+                DestinationPortIndex = 4,
+                ClientRequestId = 77u,
+            }, failures, ref populated, ref truncated);
+
+            CheckPopulatedMessage(new VesselPurchaseOrHouseRequestMsg
+            {
+                SceneIndex = 20,
+                Region = 0,
+                ExpectedPrice = 16000,
+                SpawnPos = new UnityEngine.Vector3(-420f, 0f, 1180f),
+                SpawnRot = new UnityEngine.Quaternion(0f, 0.70710677f, 0f, 0.70710677f),
+                ClientRequestId = 88u,
+            }, failures, ref populated, ref truncated);
+
+            CheckPopulatedMessage(new VesselLifecycleStateMsg
+            {
+                Kind = VesselLifecycleStateMsg.KindSpawnedPurchasedClone,
+                RequestId = 88u,
+                Succeeded = true,
+                ErrorReason = "",
+                BoatIndex = 1000,
+                VesselId = Guid.NewGuid(),
+                RealPos = new UnityEngine.Vector3(-420f, 0f, 1180f),
+                Rot = UnityEngine.Quaternion.identity,
+                OwnerCrewId = Guid.NewGuid(),
+                StarterRegion = 1,
+                HouseSceneIndices = new ushort[] { 201, 203 },
+                HouseOwnerCrewIds = new[] { Guid.NewGuid(), Guid.NewGuid() },
+                Manifest = new VesselManifestDto
+                {
+                    VesselId = Guid.NewGuid(),
+                    BoatIndex = 1000,
+                    Generation = 2u,
+                    PrefabIndex = 20,
+                    RealPos = new UnityEngine.Vector3(-420f, 0f, 1180f),
+                    Rot = UnityEngine.Quaternion.identity,
+                    OwnerCrewId = Guid.NewGuid(),
+                    CustomName = "Dawn Breaker",
+                    PurchasePriceGold = 16000,
+                    StarterSetPending = false,
+                    HasCustomRig = true,
+                    Sails = new[] { new NetSailConfiguration { Prefab = 4, Mast = 0, Color = 1, Height = 0.2f, MinAngle = -30f, MaxAngle = 30f, Health = 1f, ScaleY = 1f, ScaleZ = 1f } },
+                    ModRig = "test-mod-rig",
+                },
+            }, failures, ref populated, ref truncated);
+
+            CheckPopulatedMessage(new VesselLifecycleStateMsg
+            {
+                Kind = VesselLifecycleStateMsg.KindHouseOwnershipSync,
+                RequestId = 0u,
+                Succeeded = false,
+                ErrorReason = "already owned",
+                BoatIndex = 201,
+                VesselId = Guid.Empty,
+                RealPos = UnityEngine.Vector3.zero,
+                Rot = UnityEngine.Quaternion.identity,
+                OwnerCrewId = Guid.NewGuid(),
+                StarterRegion = 0,
+                HouseSceneIndices = new ushort[] { 201 },
+                HouseOwnerCrewIds = new[] { Guid.NewGuid() },
+                Manifest = null,
+            }, failures, ref populated, ref truncated);
+
+            byte morningBit = SleepPresenceMsg.MorningWindow;
+            byte afkBit = SleepPresenceMsg.Afk;
+            if (morningBit != 32 || afkBit != 64)
+                failures.Add("SleepPresenceMsg flag bit values changed unexpectedly");
+            CheckPopulatedMessage(new SleepPresenceMsg
+            {
+                Flags = (byte)(SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | morningBit | afkBit),
+            }, failures, ref populated, ref truncated);
+
+            byte[] expectedActions =
+            {
+                (byte)CrewActionKind.RenameVessel,
+                (byte)CrewActionKind.SellVessel,
+                (byte)CrewActionKind.TransferVesselToCrew,
+                (byte)CrewActionKind.WithdrawFromTreasury,
+                (byte)CrewActionKind.ClaimStarterSet,
+            };
+            for (int ai = 0; ai < expectedActions.Length; ai++)
+            {
+                if (expectedActions[ai] != (byte)(10 + ai))
+                    failures.Add("CrewActionKind wire enum values changed unexpectedly");
+            }
+            CheckPopulatedMessage(new CrewActionRequestMsg
+            {
+                Action = CrewActionKind.SellVessel,
+                TargetVesselId = Guid.NewGuid(),
+                TargetBoatIndex = 1002,
+            }, failures, ref populated, ref truncated);
+            CheckPopulatedMessage(new CrewActionRequestMsg
+            {
+                Action = CrewActionKind.TransferVesselToCrew,
+                TargetPlayerId = Guid.NewGuid(),
+                TargetVesselId = Guid.NewGuid(),
+                TargetBoatIndex = 1003,
+            }, failures, ref populated, ref truncated);
+            CheckPopulatedMessage(new CrewActionRequestMsg
+            {
+                Action = CrewActionKind.WithdrawFromTreasury,
+                CurrencyRegion = 1,
+                Amount = 500,
+            }, failures, ref populated, ref truncated);
+            CheckPopulatedMessage(new CrewActionRequestMsg
+            {
+                Action = CrewActionKind.ClaimStarterSet,
+                TargetVesselId = Guid.NewGuid(),
+                TargetBoatIndex = 1001,
+            }, failures, ref populated, ref truncated);
+
+            // Negative wire checks
+            var badClock = new NetDataWriter();
+            badClock.Put(100L); badClock.Put(1); badClock.Put(24.0f); badClock.Put(1f); badClock.Put(false); badClock.Put((byte)0); badClock.Put((byte)0); badClock.Put((byte)0);
+            if (Protocol.ReadBody(MsgType.WorldClockState, new NetDataReader(badClock.Data, 0, badClock.Length)) != null)
+                failures.Add("WorldClockStateMsg accepted GlobalTimeOfDay == 24.0");
+
+            var badClockNaN = new NetDataWriter();
+            badClockNaN.Put(100L); badClockNaN.Put(1); badClockNaN.Put(float.NaN); badClockNaN.Put(1f); badClockNaN.Put(false); badClockNaN.Put((byte)0); badClockNaN.Put((byte)0); badClockNaN.Put((byte)0);
+            if (Protocol.ReadBody(MsgType.WorldClockState, new NetDataReader(badClockNaN.Data, 0, badClockNaN.Length)) != null)
+                failures.Add("WorldClockStateMsg accepted NaN GlobalTimeOfDay");
+
+            var badNeed = new NetDataWriter();
+            badNeed.Put(float.PositiveInfinity);
+            for (int i = 1; i < 12; i++) badNeed.Put(100f);
+            badNeed.Put((short)0);
+            for (int i = 0; i < 8; i++) badNeed.Put(0);
+            if (Protocol.ReadBody(MsgType.PlayerCharacterState, new NetDataReader(badNeed.Data, 0, badNeed.Length)) != null)
+                failures.Add("PlayerCharacterStateMsg accepted Infinity");
+
+            var badRecover = new NetDataWriter();
+            badRecover.Put((byte)5); badRecover.Put((ushort)10); badRecover.Put((ushort)1); badRecover.Put(1u);
+            if (Protocol.ReadBody(MsgType.RecoverVesselRequest, new NetDataReader(badRecover.Data, 0, badRecover.Length)) != null)
+                failures.Add("RecoverVesselRequestMsg accepted invalid Mode");
+
+            var badPurchase = new NetDataWriter();
+            badPurchase.Put((ushort)20); badPurchase.Put((byte)0); badPurchase.Put(-1); badPurchase.PutVector3(UnityEngine.Vector3.zero); badPurchase.PutQuaternion(UnityEngine.Quaternion.identity); badPurchase.Put(1u);
+            if (Protocol.ReadBody(MsgType.VesselPurchaseOrHouseRequest, new NetDataReader(badPurchase.Data, 0, badPurchase.Length)) != null)
+                failures.Add("VesselPurchaseOrHouseRequestMsg accepted ExpectedPrice < 0");
+
+            var badLifecycle = new NetDataWriter();
+            badLifecycle.Put((byte)99); badLifecycle.Put(1u); badLifecycle.Put(true); badLifecycle.Put("");
+            if (Protocol.ReadBody(MsgType.VesselLifecycleState, new NetDataReader(badLifecycle.Data, 0, badLifecycle.Length)) != null)
+                failures.Add("VesselLifecycleStateMsg accepted invalid Kind");
         }
 
         private static bool IsFastResumeSentinel(SaveSnapshotBeginMsg msg)

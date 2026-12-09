@@ -327,10 +327,17 @@ namespace SailwindCoop.WorldServer
         public void SendToPeer(uint peerSessionId, byte channel, DeliveryMethod method, INetMessage msg)
         {
             if (msg == null || !_peersById.TryGetValue(peerSessionId, out NetPeer peer)) return;
-            var w = new NetDataWriter();
-            w.Put((byte)msg.Type);
-            msg.Serialize(w);
-            SendChecked(peer, w, msg.Type, channel, method);
+            try
+            {
+                var w = new NetDataWriter();
+                w.Put((byte)msg.Type);
+                msg.Serialize(w);
+                SendChecked(peer, w, msg.Type, channel, method);
+            }
+            catch
+            {
+                // Serialization/transport faults on a single peer must not crash the server loop.
+            }
         }
 
         public void SendRawEnvelope(
@@ -517,6 +524,10 @@ namespace SailwindCoop.WorldServer
                 byte[] copy = count > 0 ? new byte[count] : Array.Empty<byte>();
                 if (count > 0) Buffer.BlockCopy(reader.RawData, offset, copy, 0, count);
                 PacketReceived?.Invoke(sessionId, channelNumber, deliveryMethod, type, new ArraySegment<byte>(copy, 0, count));
+            }
+            catch
+            {
+                // Malformed packet or dispatch fault must not terminate LiteNetLib PollEvents().
             }
             finally
             {

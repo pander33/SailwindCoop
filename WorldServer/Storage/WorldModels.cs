@@ -87,9 +87,16 @@ namespace SailwindCoop.WorldServer
         public Guid ActiveYardVisitId;
         public bool NeedsInitialDockMooring;
         public Guid OriginalOwnerPlayerId;
+        public string CustomName = "";
+        public int PurchasePriceGold;
+        public bool StarterSetPending;
+        public bool HasCustomRig;
+        public NetSailConfiguration[] Sails = Array.Empty<NetSailConfiguration>();
+        public string ModRig = "";
 
         public long LastCheckpointTick;
         public long ParkedAtUtcMs;
+        public long SuppressPoseUpdatesUntilLogicMs;
 
         public VesselRecord Clone()
         {
@@ -98,6 +105,7 @@ namespace SailwindCoop.WorldServer
             copy.PartLayout = (int[])(PartLayout ?? Array.Empty<int>()).Clone();
             copy.HullColors = (int[])(HullColors ?? Array.Empty<int>()).Clone();
             copy.SailUnrollCompact = (byte[])(SailUnrollCompact ?? Array.Empty<byte>()).Clone();
+            copy.Sails = CloneSails(Sails);
             copy.Moorings = new List<MooringLinkDto>(Moorings.Count);
             for (int i = 0; i < Moorings.Count; i++)
             {
@@ -113,6 +121,30 @@ namespace SailwindCoop.WorldServer
                     IsActive = m.IsActive,
                     TargetRealPos = m.TargetRealPos,
                 });
+            }
+            return copy;
+        }
+
+        public static NetSailConfiguration[] CloneSails(NetSailConfiguration[] src)
+        {
+            if (src == null || src.Length == 0)
+                return Array.Empty<NetSailConfiguration>();
+            var copy = new NetSailConfiguration[src.Length];
+            for (int i = 0; i < src.Length; i++)
+            {
+                NetSailConfiguration sc = src[i];
+                copy[i] = sc == null ? null : new NetSailConfiguration
+                {
+                    Prefab = sc.Prefab,
+                    Mast = sc.Mast,
+                    Color = sc.Color,
+                    Height = sc.Height,
+                    MinAngle = sc.MinAngle,
+                    MaxAngle = sc.MaxAngle,
+                    Health = sc.Health,
+                    ScaleY = sc.ScaleY,
+                    ScaleZ = sc.ScaleZ,
+                };
             }
             return copy;
         }
@@ -153,6 +185,30 @@ namespace SailwindCoop.WorldServer
             copy.ExtraValues = (float[])(ExtraValues ?? new float[5]).Clone();
             return copy;
         }
+
+        public static NetSailConfiguration[] CloneSails(NetSailConfiguration[] src)
+        {
+            if (src == null || src.Length == 0)
+                return Array.Empty<NetSailConfiguration>();
+            var copy = new NetSailConfiguration[src.Length];
+            for (int i = 0; i < src.Length; i++)
+            {
+                NetSailConfiguration sc = src[i];
+                copy[i] = sc == null ? null : new NetSailConfiguration
+                {
+                    Prefab = sc.Prefab,
+                    Mast = sc.Mast,
+                    Color = sc.Color,
+                    Height = sc.Height,
+                    MinAngle = sc.MinAngle,
+                    MaxAngle = sc.MaxAngle,
+                    Health = sc.Health,
+                    ScaleY = sc.ScaleY,
+                    ScaleZ = sc.ScaleZ,
+                };
+            }
+            return copy;
+        }
     }
 
     public sealed class PlayerRecord
@@ -165,12 +221,18 @@ namespace SailwindCoop.WorldServer
         public int[] Reputation = new int[8];
 
         public float Food = 100f;
+        public float FoodDebt = 100f;
         public float Water = 100f;
         public float Sleep = 100f;
+        public float SleepDebt = 100f;
         public float Vitamins = 100f;
         public float Protein = 100f;
         public float Alcohol;
         public float Tobacco;
+        public float TobaccoGreen;
+        public float TobaccoBlack;
+        public float TobaccoBrown;
+        public short LastVisitedPort = -1;
 
         public uint[] BeltItemIds = new uint[5];
         public Guid CrewId;
@@ -199,6 +261,30 @@ namespace SailwindCoop.WorldServer
             copy.PersonalReserve = (int[])(PersonalReserve ?? new int[4]).Clone();
             copy.Reputation = (int[])(Reputation ?? new int[8]).Clone();
             copy.BeltItemIds = (uint[])(BeltItemIds ?? new uint[5]).Clone();
+            return copy;
+        }
+
+        public static NetSailConfiguration[] CloneSails(NetSailConfiguration[] src)
+        {
+            if (src == null || src.Length == 0)
+                return Array.Empty<NetSailConfiguration>();
+            var copy = new NetSailConfiguration[src.Length];
+            for (int i = 0; i < src.Length; i++)
+            {
+                NetSailConfiguration sc = src[i];
+                copy[i] = sc == null ? null : new NetSailConfiguration
+                {
+                    Prefab = sc.Prefab,
+                    Mast = sc.Mast,
+                    Color = sc.Color,
+                    Height = sc.Height,
+                    MinAngle = sc.MinAngle,
+                    MaxAngle = sc.MaxAngle,
+                    Health = sc.Health,
+                    ScaleY = sc.ScaleY,
+                    ScaleZ = sc.ScaleZ,
+                };
+            }
             return copy;
         }
     }
@@ -303,6 +389,30 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < BoatListings.Count; i++) copy.BoatListings.Add(BoatListings[i].Clone());
             return copy;
         }
+
+        public static NetSailConfiguration[] CloneSails(NetSailConfiguration[] src)
+        {
+            if (src == null || src.Length == 0)
+                return Array.Empty<NetSailConfiguration>();
+            var copy = new NetSailConfiguration[src.Length];
+            for (int i = 0; i < src.Length; i++)
+            {
+                NetSailConfiguration sc = src[i];
+                copy[i] = sc == null ? null : new NetSailConfiguration
+                {
+                    Prefab = sc.Prefab,
+                    Mast = sc.Mast,
+                    Color = sc.Color,
+                    Height = sc.Height,
+                    MinAngle = sc.MinAngle,
+                    MaxAngle = sc.MaxAngle,
+                    Health = sc.Health,
+                    ScaleY = sc.ScaleY,
+                    ScaleZ = sc.ScaleZ,
+                };
+            }
+            return copy;
+        }
     }
 
     public sealed class ContractRecord
@@ -327,6 +437,30 @@ namespace SailwindCoop.WorldServer
         {
             var copy = (ContractRecord)MemberwiseClone();
             copy.CargoItemIds = new List<uint>(CargoItemIds);
+            return copy;
+        }
+
+        public static NetSailConfiguration[] CloneSails(NetSailConfiguration[] src)
+        {
+            if (src == null || src.Length == 0)
+                return Array.Empty<NetSailConfiguration>();
+            var copy = new NetSailConfiguration[src.Length];
+            for (int i = 0; i < src.Length; i++)
+            {
+                NetSailConfiguration sc = src[i];
+                copy[i] = sc == null ? null : new NetSailConfiguration
+                {
+                    Prefab = sc.Prefab,
+                    Mast = sc.Mast,
+                    Color = sc.Color,
+                    Height = sc.Height,
+                    MinAngle = sc.MinAngle,
+                    MaxAngle = sc.MaxAngle,
+                    Health = sc.Health,
+                    ScaleY = sc.ScaleY,
+                    ScaleZ = sc.ScaleZ,
+                };
+            }
             return copy;
         }
     }

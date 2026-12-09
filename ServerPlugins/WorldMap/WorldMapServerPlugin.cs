@@ -813,11 +813,16 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             VesselWorldSnapshot v = vessels[i];
             (double X, double Z) bw = default;
             bool hasWind = v.SimState == VesselSimState.Simulated && v.BubbleId != 0 && windByBubble.TryGetValue(v.BubbleId, out bw);
+            string displayName = !string.IsNullOrWhiteSpace(v.CustomName) ? v.CustomName : v.HullName;
             vesselDtos.Add(new MapVesselDto
             {
                 VesselId = v.VesselId.ToString("N"),
                 BoatIndex = v.BoatIndex,
                 HullName = v.HullName,
+                CustomName = v.CustomName ?? "",
+                DisplayName = displayName ?? "",
+                OwnerCrewId = v.OwnerCrewId != Guid.Empty ? v.OwnerCrewId.ToString("N") : "",
+                OwnerCrewName = v.OwnerCrewName ?? "",
                 SimState = v.SimState.ToString(),
                 BubbleId = v.BubbleId,
                 X = SanitizeCoord(v.X),
@@ -849,6 +854,8 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
                 NetId = p.NetId,
                 BubbleId = p.BubbleId,
                 IsBubbleLeader = p.IsBubbleLeader,
+                CrewId = p.CrewId != Guid.Empty ? p.CrewId.ToString("N") : "",
+                CrewName = p.CrewName ?? "",
                 AboardBoatIndex = p.AboardBoatIndex,
                 SupportKind = p.SupportKind.ToString(),
                 SupportSceneKey = p.SupportSceneKey,
@@ -1809,6 +1816,10 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         public string VesselId { get; init; } = "";
         public ushort BoatIndex { get; init; }
         public string HullName { get; init; } = "";
+        public string CustomName { get; init; } = "";
+        public string DisplayName { get; init; } = "";
+        public string OwnerCrewId { get; init; } = "";
+        public string OwnerCrewName { get; init; } = "";
         public string SimState { get; init; } = "";
         public uint BubbleId { get; init; }
         public double X { get; init; }
@@ -1835,6 +1846,8 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         public uint NetId { get; init; }
         public uint BubbleId { get; init; }
         public bool IsBubbleLeader { get; init; }
+        public string CrewId { get; init; } = "";
+        public string CrewName { get; init; } = "";
         public ushort AboardBoatIndex { get; init; }
         public string SupportKind { get; init; } = "";
         public string SupportSceneKey { get; init; } = "";

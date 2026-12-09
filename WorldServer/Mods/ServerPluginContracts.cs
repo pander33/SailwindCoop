@@ -72,7 +72,9 @@ namespace SailwindCoop.WorldServer
         public ushort BoatIndex;
         public int PrefabIndex;
         public string HullName = "";
+        public string CustomName = "";
         public Guid OwnerCrewId;
+        public string OwnerCrewName = "";
         public VesselSimState SimState;
         public uint BubbleId;
         public float X;
@@ -96,6 +98,7 @@ namespace SailwindCoop.WorldServer
         public uint BubbleId;
         public bool IsBubbleLeader;
         public Guid CrewId;
+        public string CrewName = "";
         public ushort AboardBoatIndex;
         public SupportAnchorKind SupportKind;
         public string SupportSceneKey = "";

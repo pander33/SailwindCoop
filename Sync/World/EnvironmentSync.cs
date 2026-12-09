@@ -25,6 +25,8 @@ namespace SailwindCoop.Sync
         private Sun _drivenSun;
         private float _localInitialTimescale, _appliedInitialTimescale;
         private readonly EnvStateMsg _outboundMsg = new EnvStateMsg();
+        private long _lastWorldClockLogicMs = -1L;
+        private static readonly FieldInfo SunOnNewDayField = AccessTools.Field(typeof(Sun), "OnNewDay");
 
         /// <summary>Часы и форма воды живут в <see cref="CrestWaterSync"/> — это состояние среды,
         /// поэтому едет оно в этом же снапшоте, но вся логика там.</summary>
@@ -34,6 +36,12 @@ namespace SailwindCoop.Sync
         public float HostTimeScale { get; private set; } = 1f;
         /// <summary>Пришёл ли хоть один снапшот среды — до него <see cref="HostTimeScale"/> вымышлен.</summary>
         public bool HasHostState { get; private set; }
+        public bool DedicatedWarpActive { get; private set; }
+        public float DedicatedClockTimeScale { get; private set; } = 1f;
+        public byte DedicatedSleepingCount { get; private set; }
+        public byte DedicatedEligibleCount { get; private set; }
+        public byte DedicatedAfkCount { get; private set; }
+        private bool _hasDedicatedWorldClock;
         internal float SecondsSinceHostState => Time.unscaledTime - _receivedStamp;
         // The slowest supported snapshot interval is two seconds. Allow one missed sample.
         internal bool HasRecentHostState => SecondsSinceHostState < 5f;
@@ -107,7 +115,7 @@ namespace SailwindCoop.Sync
                     if (_waves != null) _waves.enabled = true;
                     _wavesDisabled = false;
                 }
-                RestoreLocalSun();
+                if (!_hasDedicatedWorldClock) RestoreLocalSun();
                 Crest?.Remove();
             }
 
@@ -240,33 +248,36 @@ namespace SailwindCoop.Sync
             _haveWindTarget = true;
             if (snap) SmoothWind(0f);
 
-            // Time / sun: re-anchor; the client sun keeps advancing between snapshots.
-            var sun = Sun.sun;
-            if (msg.HasSun && sun != null)
+            // Time / sun: re-anchor; on Dedicated the global server WorldClockState owns sun time and day.
+            if (!(SessionGateway.IsDedicatedActive && _hasDedicatedWorldClock))
             {
-                if (_drivenSun != sun)
+                var sun = Sun.sun;
+                if (msg.HasSun && sun != null)
                 {
-                    RestoreLocalSun();
-                    _drivenSun = sun;
-                    _localInitialTimescale = sun.initialTimescale;
+                    if (_drivenSun != sun)
+                    {
+                        RestoreLocalSun();
+                        _drivenSun = sun;
+                        _localInitialTimescale = sun.initialTimescale;
+                    }
+                    else if (!sun.initialTimescale.Equals(_appliedInitialTimescale))
+                    {
+                        // A local mod setting may change while this session is active.
+                        _localInitialTimescale = sun.initialTimescale;
+                    }
+                    // Sun.Update derives timescale from initialTimescale on every frame, including sleep.
+                    if (!float.IsNaN(msg.InitialTimescale) && !float.IsInfinity(msg.InitialTimescale) && msg.InitialTimescale >= 0f)
+                        _appliedInitialTimescale = sun.initialTimescale = msg.InitialTimescale;
+                    if (!FreeCamCompat.IsPhotoModeOpen)
+                    {
+                        sun.globalTime = msg.GlobalTime;
+                        sun.localTime = msg.LocalTime;
+                    }
+                    sun.timescale = msg.Timescale;
                 }
-                else if (!sun.initialTimescale.Equals(_appliedInitialTimescale))
-                {
-                    // A local mod setting may change while this session is active.
-                    _localInitialTimescale = sun.initialTimescale;
-                }
-                // Sun.Update derives timescale from initialTimescale on every frame, including sleep.
-                if (!float.IsNaN(msg.InitialTimescale) && !float.IsInfinity(msg.InitialTimescale) && msg.InitialTimescale >= 0f)
-                    _appliedInitialTimescale = sun.initialTimescale = msg.InitialTimescale;
-                if (!FreeCamCompat.IsPhotoModeOpen)
-                {
-                    sun.globalTime = msg.GlobalTime;
-                    sun.localTime = msg.LocalTime;
-                }
-                sun.timescale = msg.Timescale;
+                GameState.day = msg.Day;
+                VirtualCrewCompat.ObserveHostDay(msg.Day);
             }
-            GameState.day = msg.Day;
-            VirtualCrewCompat.ObserveHostDay(msg.Day);
 
             // Moon phase (harmless even if Moon.Update recomputes it from the synced time).
             var moon = Moon.instance;
@@ -294,6 +305,102 @@ namespace SailwindCoop.Sync
             _receivedStamp = Time.unscaledTime;
             if (Crest != null) Crest.ApplyRemote(_net, msg);
 
+        }
+
+        internal void OnWorldClockState(WorldClockStateMsg msg)
+        {
+            if (msg == null || !SessionGateway.IsDedicatedActive)
+                return;
+
+            bool firstClock = !_hasDedicatedWorldClock;
+            if (!firstClock && _lastWorldClockLogicMs >= 0L && msg.ServerLogicClockMs > 0L &&
+                msg.ServerLogicClockMs < _lastWorldClockLogicMs)
+            {
+                return;
+            }
+            if (msg.ServerLogicClockMs > _lastWorldClockLogicMs)
+                _lastWorldClockLogicMs = msg.ServerLogicClockMs;
+
+            _hasDedicatedWorldClock = true;
+            DedicatedWarpActive = msg.WarpActive;
+            DedicatedClockTimeScale = msg.TimeScale;
+            DedicatedSleepingCount = msg.SleepingCount;
+            DedicatedEligibleCount = msg.EligibleCount;
+            DedicatedAfkCount = msg.AfkCount;
+
+            bool skipDayRollback = !firstClock && msg.GameDay == GameState.day - 1 && msg.GlobalTimeOfDay > 23.5f;
+            var sun = Sun.sun;
+            if (sun != null)
+            {
+                if (_drivenSun != sun)
+                {
+                    RestoreLocalSun();
+                    _drivenSun = sun;
+                    _localInitialTimescale = sun.initialTimescale;
+                }
+                else if (!sun.initialTimescale.Equals(_appliedInitialTimescale))
+                {
+                    _localInitialTimescale = sun.initialTimescale;
+                }
+
+                // Server drives warp multiplier via initialTimescale; keep vanilla timeskip flag off to prevent double 9x.
+                global::Sleep.timeskipSleep = false;
+                float scaledInitial = _localInitialTimescale * Mathf.Max(0.01f, msg.TimeScale);
+                _appliedInitialTimescale = sun.initialTimescale = scaledInitial;
+                sun.timescale = scaledInitial;
+
+                if (!FreeCamCompat.IsPhotoModeOpen && !skipDayRollback)
+                {
+                    float diff = msg.GlobalTimeOfDay - sun.globalTime;
+                    if (diff > 12f) diff -= 24f;
+                    if (diff < -12f) diff += 24f;
+                    if (firstClock || msg.WarpActive || msg.GameDay != GameState.day || Mathf.Abs(diff) > 0.02f)
+                    {
+                        float lonOffset = sun.localTime - sun.globalTime;
+                        sun.globalTime = msg.GlobalTimeOfDay;
+                        sun.localTime = Mathf.Repeat(msg.GlobalTimeOfDay + lonOffset, 24f);
+                    }
+                }
+            }
+
+            if (!skipDayRollback && msg.GameDay != GameState.day)
+            {
+                int prevDay = GameState.day;
+                GameState.day = msg.GameDay;
+                if (!firstClock && msg.GameDay > prevDay)
+                {
+                    try { DayLogs.instance?.NewDaySheets(); } catch { }
+                    InvokeSunNewDayHandlers();
+                }
+            }
+            VirtualCrewCompat.ObserveHostDay(skipDayRollback ? GameState.day : msg.GameDay);
+        }
+
+        private static void InvokeSunNewDayHandlers()
+        {
+            try
+            {
+                var del = SunOnNewDayField?.GetValue(null) as Delegate;
+                if (del == null) return;
+                foreach (var handler in del.GetInvocationList())
+                {
+                    try
+                    {
+                        if (handler is Action action)
+                            action();
+                        else
+                            handler.DynamicInvoke();
+                    }
+                    catch (Exception ex)
+                    {
+                        Plugin.Logger?.LogWarning("[EnvironmentSync] Sun.OnNewDay handler failed: " + ex.Message);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger?.LogWarning("[EnvironmentSync] Sun.OnNewDay invoke failed: " + ex.Message);
+            }
         }
 
         internal void OnPauseState(PauseStateMsg msg)
@@ -350,6 +457,14 @@ namespace SailwindCoop.Sync
             // масштабу чужой, давно закрытой игры.
             HasHostState = false;
             HostTimeScale = 1f;
+            _hasDedicatedWorldClock = false;
+            _lastWorldClockLogicMs = -1L;
+            _appliedInitialTimescale = 0f;
+            DedicatedWarpActive = false;
+            DedicatedClockTimeScale = 1f;
+            DedicatedSleepingCount = 0;
+            DedicatedEligibleCount = 0;
+            DedicatedAfkCount = 0;
 
         }
     }

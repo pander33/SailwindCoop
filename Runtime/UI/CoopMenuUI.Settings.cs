@@ -634,6 +634,32 @@ namespace SailwindCoop.Runtime
                 }
             }
 
+            if (!isSingleMode && sharedTreasuryActive && isLeader && HasAnyPositiveCurrency(roster.Treasury))
+            {
+                GUILayout.Space(2f);
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Withdraw to Reserve:", _muted, GUILayout.Width(132f));
+                for (int c = 0; c < 4; c++)
+                {
+                    int treasAmt = roster.Treasury != null && c < roster.Treasury.Length ? roster.Treasury[c] : 0;
+                    if (treasAmt <= 0) continue;
+                    string sym = SafeCurrencyLabel(c);
+                    int regIdx = c;
+                    if (GUILayout.Button("-" + treasAmt + " " + sym, _smallButton, GUILayout.Height(20f)))
+                    {
+                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                        {
+                            Action = CrewActionKind.WithdrawFromTreasury,
+                            CurrencyRegion = (byte)regIdx,
+                            Amount = treasAmt,
+                        });
+                        _status = "Withdrew treasury currency to reserve";
+                    }
+                }
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+            }
+
             // Members table with per-peer Voice controls
             GUILayout.Space(4f);
             for (int i = 0; i < members.Length; i++)
@@ -670,6 +696,9 @@ namespace SailwindCoop.Runtime
                     }
                 }
                 GUILayout.EndHorizontal();
+
+                if (!string.IsNullOrEmpty(m.LocationHint))
+                    GUILayout.Label("  " + m.LocationHint, _muted);
 
                 if (m.Online && m.OnlineNetId != 0u && !isSelf &&
                     i < _viewDedMemberMuted.Length && i < _viewDedMemberVol.Length)
@@ -783,20 +812,25 @@ namespace SailwindCoop.Runtime
                 }
             }
 
-            // Crew Fleet + Cross-Bubble Join Vessel teleport
+            // Crew Fleet + Cross-Bubble Join Vessel + Rename / Transfer / Sell
             if (_viewOwnedBoats.Length > 0)
             {
+                bool canManageFleet = isSingleMode || isLeader;
+                bool canMutateMultiBoat = canManageFleet && _viewOwnedBoats.Length >= 2;
                 GUILayout.Space(6f);
                 GUILayout.Label("CREW FLEET", _caption);
                 for (int i = 0; i < _viewOwnedBoats.Length; i++)
                 {
                     BoatCrewOwnerDto boat = _viewOwnedBoats[i];
                     if (boat == null) continue;
-                    GUILayout.BeginHorizontal(i % 2 == 0 ? _rowAlt : _row);
-                    string hullName = WorldServer.WorldServerHost.DescribeBoatSceneIndex(boat.PrefabIndex);
-                    GUILayout.Label(hullName + " (#" + boat.BoatIndex + ")", _text, GUILayout.ExpandWidth(true));
+                    GUILayout.BeginVertical(i % 2 == 0 ? _rowAlt : _row);
+                    GUILayout.BeginHorizontal();
+                    string boatTitle = !string.IsNullOrEmpty(boat.VesselName)
+                        ? boat.VesselName
+                        : WorldServer.WorldServerHost.DescribeBoatSceneIndex(boat.PrefabIndex);
+                    GUILayout.Label(boatTitle + " (#" + boat.BoatIndex + ")", _text, GUILayout.ExpandWidth(true));
                     if (roster.AllowCrewVesselTeleport &&
-                        GUILayout.Button("Join Vessel", _smallButton, GUILayout.Width(96f), GUILayout.Height(22f)))
+                        GUILayout.Button("Join", _smallButton, GUILayout.Width(44f), GUILayout.Height(22f)))
                     {
                         _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
                         {
@@ -805,7 +839,115 @@ namespace SailwindCoop.Runtime
                         });
                         _status = "Jumping to vessel #" + boat.BoatIndex;
                     }
+                    if (canManageFleet &&
+                        GUILayout.Button("Rename", _smallButton, GUILayout.Width(58f), GUILayout.Height(22f)))
+                    {
+                        if (_renameBoatIndex == boat.BoatIndex)
+                        {
+                            _renameBoatIndex = 0;
+                        }
+                        else
+                        {
+                            _renameBoatIndex = boat.BoatIndex;
+                            _renameBoatInput = boat.VesselName ?? "";
+                            _transferBoatIndex = 0;
+                        }
+                    }
+                    if (canMutateMultiBoat && !isSingleMode &&
+                        GUILayout.Button("Transfer", _smallButton, GUILayout.Width(64f), GUILayout.Height(22f)))
+                    {
+                        _transferBoatIndex = _transferBoatIndex == boat.BoatIndex ? (ushort)0 : boat.BoatIndex;
+                        if (_transferBoatIndex != 0) _renameBoatIndex = 0;
+                    }
+                    if (canMutateMultiBoat && boat.SellRefundGold > 0)
+                    {
+                        bool confirmingSell = _viewSellConfirmBoatIndex == boat.BoatIndex;
+                        if (confirmingSell)
+                        {
+                            if (GUILayout.Button("Confirm +" + boat.SellRefundGold + "G", _dangerButton, GUILayout.Width(104f), GUILayout.Height(22f)))
+                            {
+                                _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                                {
+                                    Action = CrewActionKind.SellVessel,
+                                    TargetVesselId = boat.VesselId,
+                                    TargetBoatIndex = boat.BoatIndex,
+                                });
+                                _sellConfirmBoatIndex = 0;
+                                _status = "Selling vessel #" + boat.BoatIndex;
+                            }
+                        }
+                        else if (GUILayout.Button("Sell", _smallButton, GUILayout.Width(44f), GUILayout.Height(22f)))
+                        {
+                            _sellConfirmBoatIndex = boat.BoatIndex;
+                            _sellConfirmUntil = Time.realtimeSinceStartup + 5f;
+                            _status = "Click Confirm +" + boat.SellRefundGold + "G within 5s (vessel must be near port, stopped, empty, no mission cargo)";
+                        }
+                    }
                     GUILayout.EndHorizontal();
+
+                    if (!string.IsNullOrEmpty(boat.LocationHint))
+                        GUILayout.Label("  " + boat.LocationHint, _muted);
+
+                    if (_viewRenameBoatIndex == boat.BoatIndex)
+                    {
+                        GUILayout.BeginHorizontal();
+                        GUILayout.Space(8f);
+                        GUI.SetNextControlName("CoopMenuField_BoatRename");
+                        _renameBoatInput = GUILayout.TextField(_renameBoatInput ?? "", VesselManifestDto.MaxCustomNameChars, _textField, GUILayout.Height(FieldHeight));
+                        if (GUILayout.Button("Save", _primaryButton, GUILayout.Width(52f), GUILayout.Height(FieldHeight)))
+                        {
+                            _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                            {
+                                Action = CrewActionKind.RenameVessel,
+                                TargetVesselId = boat.VesselId,
+                                TargetBoatIndex = boat.BoatIndex,
+                                TextArg = _renameBoatInput ?? "",
+                            });
+                            _renameBoatIndex = 0;
+                            _status = "Renamed vessel #" + boat.BoatIndex;
+                        }
+                        if (GUILayout.Button("Cancel", _smallButton, GUILayout.Width(56f), GUILayout.Height(FieldHeight)))
+                            _renameBoatIndex = 0;
+                        GUILayout.EndHorizontal();
+                    }
+
+                    if (_viewTransferBoatIndex == boat.BoatIndex && !isSingleMode)
+                    {
+                        GUILayout.BeginVertical();
+                        bool anyTransferTarget = false;
+                        for (int j = 0; j < onlinePlayers.Length; j++)
+                        {
+                            OnlinePlayerEntryDto tp = onlinePlayers[j];
+                            if (tp == null || tp.CrewId == roster.CrewId || tp.CrewId == Guid.Empty) continue;
+                            anyTransferTarget = true;
+                            GUILayout.BeginHorizontal();
+                            GUILayout.Space(8f);
+                            string label = "To " + tp.Name + " [" + (tp.IsSolo ? "Solo" : tp.CrewName) + "]";
+                            if (GUILayout.Button(label, _smallButton, GUILayout.Height(20f)))
+                            {
+                                _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                                {
+                                    Action = CrewActionKind.TransferVesselToCrew,
+                                    TargetVesselId = boat.VesselId,
+                                    TargetBoatIndex = boat.BoatIndex,
+                                    TargetPlayerId = tp.PlayerId,
+                                    TextArg = tp.CrewId.ToString("N"),
+                                });
+                                _transferBoatIndex = 0;
+                                _status = "Transferred vessel #" + boat.BoatIndex + " to " + tp.Name;
+                            }
+                            GUILayout.EndHorizontal();
+                        }
+                        if (!anyTransferTarget)
+                            GUILayout.Label("  No other online crews to transfer to.", _muted);
+                        GUILayout.BeginHorizontal();
+                        GUILayout.Space(8f);
+                        if (GUILayout.Button("Cancel transfer", _smallButton, GUILayout.Width(110f), GUILayout.Height(20f)))
+                            _transferBoatIndex = 0;
+                        GUILayout.EndHorizontal();
+                        GUILayout.EndVertical();
+                    }
+                    GUILayout.EndVertical();
                 }
             }
 

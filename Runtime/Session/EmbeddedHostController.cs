@@ -25,6 +25,8 @@ namespace SailwindCoop.Runtime
         private bool _steamHooksOwned;
         private bool _lastSteamAdvertised;
         private bool _disposed;
+        private long _lastRealtimeClockMs;
+        private long _realtimeAccumMs;
 
         public const string StandaloneNewWorldName = "new-world";
 
@@ -150,6 +152,8 @@ namespace SailwindCoop.Runtime
                 if (enableSteam)
                     TryStartSteamHostRelay(cfg, steamFriendsOnly);
 
+                _lastRealtimeClockMs = _host.ClockMs;
+                _realtimeAccumMs = 0L;
                 _running = true;
                 Plugin.Logger?.LogInfo("[EmbeddedHost] Started in '" + targetWorldDir + "' on port " + BoundPort +
                                        (SteamRelayActive ? " with Steam relay active" : ""));
@@ -187,7 +191,34 @@ namespace SailwindCoop.Runtime
             if (!IsRunning)
                 return;
 
-            Tick(_host.ClockMs);
+            long nowClockMs = _host.ClockMs;
+            long stepMs = Math.Max(16L, 1000L / Math.Max(1, _host.Config?.TicksPerSecond ?? 20));
+            if (_lastRealtimeClockMs < 0L || nowClockMs < _lastRealtimeClockMs)
+            {
+                _lastRealtimeClockMs = nowClockMs;
+                _realtimeAccumMs = stepMs;
+            }
+            else
+            {
+                _realtimeAccumMs += nowClockMs - _lastRealtimeClockMs;
+                _lastRealtimeClockMs = nowClockMs;
+            }
+
+            if (_realtimeAccumMs < stepMs)
+            {
+                _host.PollNetwork();
+                return;
+            }
+
+            int steps = 0;
+            while (_realtimeAccumMs >= stepMs && steps < 5)
+            {
+                _realtimeAccumMs -= stepMs;
+                Tick(nowClockMs);
+                steps++;
+            }
+            if (_realtimeAccumMs >= stepMs)
+                _realtimeAccumMs %= stepMs;
         }
 
         public string SyncWorldToSave(string targetSavePath = null)
@@ -240,6 +271,8 @@ namespace SailwindCoop.Runtime
         {
             bool wasActive = _running || _host != null || _transport != null || _tunnel != null || _steamHooksOwned;
             _running = false;
+            _lastRealtimeClockMs = 0L;
+            _realtimeAccumMs = 0L;
 
             if (_host != null)
             {
@@ -277,6 +310,8 @@ namespace SailwindCoop.Runtime
         private void CleanupPartiallyStarted()
         {
             _running = false;
+            _lastRealtimeClockMs = 0L;
+            _realtimeAccumMs = 0L;
 
             if (_host != null)
             {

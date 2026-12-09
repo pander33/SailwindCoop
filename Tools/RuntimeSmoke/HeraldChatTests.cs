@@ -104,6 +104,18 @@ internal static class HeraldChatTests
 
             Assert(m.CycleChannel(hasTotem: true) && m.EffectiveSendChannel(true) == ChatChannel.Crew, "Expected Crew channel on cycle");
             Assert(m.CycleChannel(hasTotem: true) && m.EffectiveSendChannel(true) == ChatChannel.Global, "Expected Global channel on second cycle");
+
+            m.ApplyIncoming(false, new ChatEntryDto
+            {
+                MessageId = 99UL, GameDay = 3, GameTimeOfDay = 13f, SenderNetId = 5u, SenderName = "Mate",
+                Channel = (byte)ChatChannel.Crew, Text = "Only crew sees this"
+            }, localNetId: 2u, currentlyReadingHerald: true, nowSec: 101f);
+            Assert(m.ToggleViewFilter() && m.FilterCrewOnly, "Expected Crew view filter enabled");
+            var pCrew = m.FormatPage(maxCols: 34, maxLines: 8, nowSec: 102f, hasInk: true, hasTotem: true);
+            string pCrewFlat = pCrew.BodyText.Replace('\n', ' ');
+            Assert(pCrew.HeaderRight.StartsWith("[Crew] ", StringComparison.Ordinal) && pCrewFlat.Contains("Only crew sees this") && !pCrewFlat.Contains("Сообщение номер"),
+                "Crew view filter must show only Crew dispatches");
+            Assert(m.ToggleViewFilter() && !m.FilterCrewOnly, "Expected Crew view filter toggled back off");
         });
 
         test("HeraldChatModel: draft editing, surrogate-safe backspace, and UTF-8 bounds", () =>
@@ -278,6 +290,19 @@ internal static class HeraldChatTests
                 var p2pBase = chatSync.Methods.Single(m => m.Name == "SendP2PBaseline");
                 Assert(p2pBase.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "TryResolveP2PSenderRealPos"),
                     "SendP2PBaseline must gate position on placed avatar");
+
+                var preAlt = patches.Methods.Single(m => m.Name == "PreShipItemAltActivate");
+                Assert(preAlt.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "TryHandleInkAltActivate"),
+                    "PreShipItemAltActivate must allow ShipItemInkSet right-click to close open desk scroll");
+                Assert(chatTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsLocalPointerHoldingNonInkItem") &&
+                    chatTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "GetMouseButtonDown"),
+                    "DiegeticChatSync.Tick must handle desk scroll wheel while holding ink and right-click close");
+                var isHoldingNonInk = chatSync.Methods.Single(m => m.Name == "IsLocalPointerHoldingNonInkItem");
+                Assert(isHoldingNonInk.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "TryGetHands"),
+                    "IsLocalPointerHoldingNonInkItem must check VR hands via HelmVRCompat.TryGetHands");
+                var getSurface = chatSync.Methods.Single(m => m.Name == "GetOrCreateSurface");
+                Assert(getSurface.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "Destroy"),
+                    "GetOrCreateSurface must destroy invalid cached surface before replacing it");
             }
         });
     }

@@ -174,6 +174,56 @@ namespace SailwindCoop.Sync
             return mooring != null && mooring.ropes != null ? mooring.ropes : Array.Empty<PickupableBoatMooringRope>();
         }
 
+        internal void UnmoorAll(ushort boatIndex, Transform boat = null)
+        {
+            if (_fleet != null)
+            {
+                MooringSync match = null;
+                foreach (var c in _fleet.Values)
+                {
+                    if (c._boatId == boatIndex) { match = c; break; }
+                }
+                if (match != null)
+                {
+                    match.UnmoorAll(boatIndex, boat);
+                    return;
+                }
+            }
+
+            Transform targetBoat = boat ?? BoatLocator.FindByIndex(boatIndex);
+            if (targetBoat == null) return;
+            var ropes = MooringNodes(targetBoat);
+            if (ropes == null || ropes.Length == 0) return;
+
+            bool prevApplying = _applying;
+            _applying = true;
+            try
+            {
+                using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                {
+                    for (int i = 0; i < ropes.Length; i++)
+                    {
+                        PickupableBoatMooringRope rope = ropes[i];
+                        if (rope == null) continue;
+                        if (_fleet == null)
+                        {
+                            _missingApplyDock.Remove((ushort)i);
+                            _remoteTargetLengthSq.Remove((ushort)i);
+                        }
+                        if (rope.IsMoored())
+                        {
+                            rope.Unmoor();
+                            rope.ResetRopePos();
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                _applying = prevApplying;
+            }
+        }
+
         // Called from the Harmony postfixes when a LOCAL mooring action happens
 
         public void NotifyLocalUnmoor(PickupableBoatMooringRope rope) => NotifyLocal(rope, MooringKind.Unmoor, Vector3.zero, 0f);
