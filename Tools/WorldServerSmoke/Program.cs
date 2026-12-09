@@ -845,8 +845,9 @@ internal static partial class Program
                 // Voice 70m vs 135m Shout distance test inside same bubble
                 leader.ReceivedVoices.Clear();
                 member.ReceivedVoices.Clear();
-                member.Send(new PlayerStateMsg { NetId = member.AssignedNetId, Frame = CoordFrame.World, Pos = new Vector3(110f, 0f, 10f) });
-                PumpTicks(host, c1, c2, c3, 5);
+                float leaderX = ReferenceEquals(leader, c1) ? 10f : 30f;
+                member.Send(new PlayerStateMsg { NetId = member.AssignedNetId, Frame = CoordFrame.World, Pos = new Vector3(leaderX + 100f, 0f, 10f) });
+                PumpUntil(() => Math.Abs(host.Database.Players[member.Identity.PlayerId].SupportPos.x - (leaderX + 100f)) < 0.1f, 5000, host, c1, c2, c3);
                 // Distance is 100m (> 70m normal, <= 135m shout)
                 leader.Send(new VoiceDataMsg { Sequence = 2, Flags = (byte)VoiceFlags.None, Length = 4, Buffer = new byte[VoiceDataMsg.MaxPayloadBytes] }, DeliveryMethod.Unreliable);
                 leader.Send(new VoiceDataMsg { Sequence = 3, Flags = (byte)VoiceFlags.Shout, Length = 4, Buffer = new byte[VoiceDataMsg.MaxPayloadBytes] }, DeliveryMethod.Unreliable);
@@ -862,8 +863,8 @@ internal static partial class Program
 
                 // Distance 142m (> 135m Shout audio cutoff, <= 150m Shout EOB margin): audio filtered out, 0-byte EndOfBurst still delivered.
                 member.ReceivedVoices.Clear();
-                member.Send(new PlayerStateMsg { NetId = member.AssignedNetId, Frame = CoordFrame.World, Pos = new Vector3(152f, 0f, 10f) });
-                PumpTicks(host, c1, c2, c3, 5);
+                member.Send(new PlayerStateMsg { NetId = member.AssignedNetId, Frame = CoordFrame.World, Pos = new Vector3(leaderX + 142f, 0f, 10f) });
+                PumpUntil(() => Math.Abs(host.Database.Players[member.Identity.PlayerId].SupportPos.x - (leaderX + 142f)) < 0.1f, 5000, host, c1, c2, c3);
                 leader.Send(new VoiceDataMsg { Sequence = 5, Flags = (byte)VoiceFlags.Shout, Length = 4, Buffer = new byte[VoiceDataMsg.MaxPayloadBytes] }, DeliveryMethod.Unreliable);
                 leader.Send(new VoiceDataMsg { Sequence = 6, Flags = (byte)(VoiceFlags.Shout | VoiceFlags.EndOfBurst), Length = 0, Buffer = new byte[VoiceDataMsg.MaxPayloadBytes] }, DeliveryMethod.Unreliable);
 
