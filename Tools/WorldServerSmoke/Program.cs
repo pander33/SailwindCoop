@@ -100,6 +100,8 @@ internal static partial class Program
                 () => TestCycle1DedicatedGameplayHardening(tempRoot));
             Test("Cycle 2 dedicated hardening: stranded import houses, cluster affinity reset, WaitingCatchUpAck recovery, refit baseline/invalidation, checkpoint scope, IsSleeping, PeekNextBoatIndex",
                 () => TestCycle2DedicatedGameplayHardening(tempRoot));
+            Test("Cycle 3 dedicated hardening: ShouldPreserveImportedSpawn cross-region orphans, ImportedCurrencyClaimed termination, and BubbleCheckpoint stale ItemRevision guard",
+                () => TestCycle3DedicatedGameplayHardening(tempRoot));
         }
         finally
         {
@@ -2311,7 +2313,7 @@ internal static partial class Program
             Assert(host.Database.Players[loserPlayerId].Currencies[0] == 160,
                 "Expected eliminated Liar loser balance 160, got " + host.Database.Players[loserPlayerId].Currencies[0]);
 
-            // 5. BubbleCheckpointMsg revision continuity (si.ItemRevision == 1u when ir.ItemRevision == 3u)
+            // 5. BubbleCheckpointMsg rejects stale si.ItemRevision=1u when ir.ItemRevision=3u, and updates on current revision 3u.
             SendMsg(leaderSid, new BubbleCheckpointMsg
             {
                 BubbleId = activeBubble.BubbleId,
@@ -2344,11 +2346,49 @@ internal static partial class Program
                 },
             });
 
+            ItemRecord rejectedDeck = host.Database.Items[deckItemId];
+            Assert(Math.Abs(rejectedDeck.LocalPos.x) < 0.01f &&
+                   Math.Abs(rejectedDeck.Health - 1f) < 0.01f &&
+                   rejectedDeck.ItemRevision == 3u,
+                "Expected BubbleCheckpointMsg with stale si.ItemRevision=1 to be rejected when ir.ItemRevision=3");
+
+            SendMsg(leaderSid, new BubbleCheckpointMsg
+            {
+                BubbleId = activeBubble.BubbleId,
+                BubbleEpoch = activeBubble.BubbleEpoch,
+                Tick = host.Database.ServerTick + 11,
+                Vessels = new[]
+                {
+                    new VesselCheckpointDto
+                    {
+                        VesselId = vessel.VesselId,
+                        BoatIndex = vessel.BoatIndex,
+                        Generation = vessel.Generation,
+                        RealPos = vessel.RealPos,
+                        Rot = Quaternion.identity,
+                    },
+                },
+                SettledItems = new[]
+                {
+                    new SettledItemPoseDto
+                    {
+                        ItemId = deckItemId,
+                        VesselId = vessel.VesselId,
+                        LocalPos = new Vector3(4f, 1f, 2f),
+                        LocalRot = Quaternion.identity,
+                        Nailed = true,
+                        ItemRevision = 3u,
+                        Health = 0.75f,
+                        Amount = 1f,
+                    },
+                },
+            });
+
             ItemRecord updatedDeck = host.Database.Items[deckItemId];
             Assert(Math.Abs(updatedDeck.LocalPos.x - 4f) < 0.01f &&
                    Math.Abs(updatedDeck.Health - 0.75f) < 0.01f &&
                    updatedDeck.ItemRevision == 3u,
-                "Expected BubbleCheckpointMsg with si.ItemRevision=1 to update pose/health while preserving ItemRevision=3");
+                "Expected BubbleCheckpointMsg with current si.ItemRevision=3 to update pose/health while preserving ItemRevision=3");
         }
     }
 
@@ -8270,6 +8310,153 @@ internal static partial class Program
                         "RecoverVesselRequest must leave boat behind when another peer in WaitingCatchUpAck is aboard");
                     Assert(host.Database.Players[aPid].SupportKind == SupportAnchorKind.Shore,
                         "Requester must still be recovered to shore when WaitingCatchUpAck peer blocks vessel teleport");
+                }
+            }
+            finally
+            {
+                host.Dispose();
+            }
+        }
+    }
+
+    private static void TestCycle3DedicatedGameplayHardening(string tempRoot)
+    {
+        // End-to-end WorldServerHost test for ShouldPreserveImportedSpawn when Player 1 joins != StartRegion
+        // leaving imported house/vessel orphaned, Player 2 joins == StartRegion reclaiming them and marking
+        // ImportedCurrencyClaimed=true, and Player 3 receiving a fresh personal starter boat, plus stale ItemRevision rejection.
+        string dir = Path.Combine(tempRoot, "cycle3-host-hardening");
+        var importDb = WorldDatabase.CreateStarterWorld("cycle3-imported-world", startRegion: 0);
+        Guid oldGlobalCrewId = importDb.GetOrCreateGlobalSingleCrew().CrewId;
+        importDb.IsNewWorld = false;
+        importDb.ImportedCurrencyClaimed = false;
+        importDb.DefaultSpawnPos = new Vector3(-48892.3f, 1.9f, -45941.2f);
+        importDb.DefaultSpawnRot = Quaternion.identity;
+        importDb.OwnedHouses[202] = oldGlobalCrewId; // Simulates imported house under global crew before solo_teams demotion.
+        VesselRecord importedVessel = null;
+        foreach (var v in importDb.Vessels.Values)
+        {
+            v.OwnerCrewId = oldGlobalCrewId;
+            importedVessel = v;
+            break;
+        }
+        Assert(importedVessel != null, "Starter imported world missing vessel");
+        importDb.Crews[oldGlobalCrewId].OwnedVesselIds.Add(importedVessel.VesselId);
+        importDb.PersistSpawnSidecar();
+        importDb.PersistHousesSidecar();
+        using (var initWriter = new CheckpointWriter(dir))
+        {
+            initWriter.EnsureTemplate(Encoding.UTF8.GetBytes("SW_NEUTRAL_TEMPLATE_V1\n"), overwrite: true);
+            initWriter.WriteCheckpoint(importDb, Array.Empty<OperationReceiptRecord>());
+        }
+
+        var cfg = new ServerConfig
+        {
+            WorldId = "cycle3-imported-world",
+            Port = 0,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+
+        using (var t = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(t.Start("127.0.0.1", 0, 16), "cycle3 bind failed");
+            int port = t.BoundPort;
+            var host = new WorldServerHost(dir, t, cfg);
+            try
+            {
+                using (var cP1 = new TestUdpClient())
+                using (var cP2 = new TestUdpClient())
+                using (var cP3 = new TestUdpClient())
+                {
+                    // Player 1 spawns in Region 2 (!= StartRegion 0) -> leaves imported house 202 and starter vessel orphaned.
+                    JoinInteractiveClient(host, port, cfg, cP1, "RegionTwoPioneer", opts =>
+                    {
+                        SpawnOptionDto o = opts.Options.First(x => x.Region == 2);
+                        return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 2, VesselId = o.VesselId };
+                    });
+                    PumpUntilAll(() => host.PlayingCount == 1 && cP1.AssignedNetId != 0u, 5000, host, cP1);
+                    Assert(host.Economy.HasOrphanedImportedAssets() && !host.Database.ImportedCurrencyClaimed,
+                        "Imported house/vessel should remain unclaimed/orphaned when Player 1 spawns outside StartRegion");
+
+                    // Player 2 spawns in StartRegion 0 -> ShouldPreserveImportedSpawn must recover orphaned house 202 and imported boat!
+                    JoinInteractiveClient(host, port, cfg, cP2, "RegionZeroInheritor", opts =>
+                    {
+                        SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
+                        return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
+                    }, cP1);
+                    PumpUntilAll(() => host.PlayingCount == 2 && cP2.AssignedNetId != 0u, 5000, host, cP1, cP2);
+
+                    Guid p2CrewId = host.Database.Players[cP2.Identity.PlayerId].CrewId;
+                    Assert(host.Database.OwnedHouses[202] == p2CrewId,
+                        "Expected Player 2 joining StartRegion to reclaim orphaned imported house 202");
+                    Assert(importedVessel.VesselId == host.Database.Vessels[importedVessel.VesselId].VesselId &&
+                           host.Database.Vessels[importedVessel.VesselId].OwnerCrewId == p2CrewId,
+                        "Expected Player 2 to reclaim imported starter vessel");
+                    Assert(host.Database.ImportedCurrencyClaimed && !host.Economy.HasOrphanedImportedAssets(),
+                        "Expected ImportedCurrencyClaimed=true and no remaining orphaned imported assets after Player 2 claim");
+
+                    // Player 3 joins StartRegion 0 -> gets own cloned starter vessel (must NOT steal Player 2's imported vessel).
+                    JoinInteractiveClient(host, port, cfg, cP3, "RegionZeroNewcomer", opts =>
+                    {
+                        SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
+                        return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
+                    }, cP1, cP2);
+                    PumpUntilAll(() => host.PlayingCount == 3 && cP3.AssignedNetId != 0u, 5000, host, cP1, cP2, cP3);
+
+                    Guid p3CrewId = host.Database.Players[cP3.Identity.PlayerId].CrewId;
+                    Assert(host.Database.Vessels[importedVessel.VesselId].OwnerCrewId == p2CrewId &&
+                           host.Database.Crews[p3CrewId].OwnedVesselIds.Count == 1 &&
+                           host.Database.Crews[p3CrewId].OwnedVesselIds[0] != importedVessel.VesselId,
+                        "Player 3 joining StartRegion after claim completion must get a distinct starter vessel");
+
+                    // Verify BubbleCheckpoint rejects stale si.ItemRevision=1u when server ItemRevision=4u, and accepts si.ItemRevision=4u.
+                    uint revItemId = host.Database.AllocateItemId();
+                    VesselRecord p2Vr = host.Database.Vessels[importedVessel.VesselId];
+                    host.Database.Items[revItemId] = new ItemRecord
+                    {
+                        ItemId = revItemId,
+                        PrefabIndex = 57,
+                        Placement = ItemPlacementKind.VesselDeck,
+                        VesselId = p2Vr.VesselId,
+                        LocalPos = new Vector3(1f, 0.5f, 1f),
+                        ItemRevision = 4u,
+                        Health = 88f,
+                        Amount = 1f,
+                    };
+                    TestUdpClient p2Leader = cP2.LeaderNetId == cP2.AssignedNetId ? cP2 : cP3;
+                    p2Leader.Send(new BubbleCheckpointMsg
+                    {
+                        BubbleId = p2Leader.BubbleId,
+                        BubbleEpoch = p2Leader.BubbleEpoch,
+                        Tick = host.Database.ServerTick + 20,
+                        Vessels = new[]
+                        {
+                            new VesselCheckpointDto
+                            {
+                                VesselId = p2Vr.VesselId,
+                                BoatIndex = p2Vr.BoatIndex,
+                                Generation = p2Vr.Generation,
+                                RealPos = p2Vr.RealPos,
+                                Rot = Quaternion.identity,
+                            },
+                        },
+                        SettledItems = new[]
+                        {
+                            new SettledItemPoseDto
+                            {
+                                ItemId = revItemId,
+                                VesselId = p2Vr.VesselId,
+                                LocalPos = new Vector3(7f, 7f, 7f),
+                                LocalRot = Quaternion.identity,
+                                ItemRevision = 1u,
+                                Health = 10f,
+                                Amount = 0f,
+                            },
+                        },
+                    });
+                    PumpAllClients(host, new[] { cP1, cP2, cP3 }, 8);
+                    Assert(Math.Abs(host.Database.Items[revItemId].Health - 88f) < 0.01f,
+                        "Stale BubbleCheckpoint SettledItem with ItemRevision=1 must not overwrite ItemRevision=4");
                 }
             }
             finally

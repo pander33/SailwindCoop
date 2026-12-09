@@ -71,6 +71,7 @@ namespace SailwindCoop.Sync
                 if (vr != null && vr.VesselId != Guid.Empty)
                 {
                     _vesselIdsByBoat[vr.BoatIndex] = vr.VesselId;
+                    BoatGenerationBook.Session.Set(vr.BoatIndex, Math.Max(1u, vr.Generation));
                     _knownVesselStates[vr.BoatIndex] = new VesselManifestDto
                     {
                         VesselId = vr.VesselId,
@@ -124,12 +125,17 @@ namespace SailwindCoop.Sync
                     _knownVesselStates[v.BoatIndex] = v;
                     if (!_simulatedBoats.Contains(v.BoatIndex) && !_slavedBoats.Contains(v.BoatIndex))
                         _freshColdWakeupBoats.Add(v.BoatIndex);
-                    if (v.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex &&
-                        v.PrefabIndex > 0 &&
-                        GameState.playing &&
-                        !GameState.currentlyLoading)
+                    if (v.BoatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex)
+                    {
+                        DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(v);
+                    }
+                    else if (v.PrefabIndex > 0 && GameState.playing && !GameState.currentlyLoading)
                     {
                         DynamicBoatCloneManager.EnsureVesselFromManifest(v);
+                    }
+                    else
+                    {
+                        BoatGenerationBook.Session.Set(v.BoatIndex, Math.Max(1u, v.Generation));
                     }
                 }
             }
@@ -140,13 +146,23 @@ namespace SailwindCoop.Sync
             if (manifest == null || manifest.VesselId == Guid.Empty) return;
             _vesselIdsByBoat[manifest.BoatIndex] = manifest.VesselId;
             _knownVesselStates[manifest.BoatIndex] = manifest;
-            if (instantiateNow &&
-                manifest.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex &&
+            if (manifest.BoatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex)
+            {
+                if (instantiateNow)
+                    DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(manifest);
+                else
+                    BoatGenerationBook.Session.Set(manifest.BoatIndex, Math.Max(1u, manifest.Generation));
+            }
+            else if (instantiateNow &&
                 manifest.PrefabIndex > 0 &&
                 GameState.playing &&
                 !GameState.currentlyLoading)
             {
                 DynamicBoatCloneManager.EnsureVesselFromManifest(manifest);
+            }
+            else
+            {
+                BoatGenerationBook.Session.Set(manifest.BoatIndex, Math.Max(1u, manifest.Generation));
             }
             if (_simulatedBoats.Contains(manifest.BoatIndex) &&
                 SessionGateway.IsBubbleLeader(Runtime.CoopBehaviour.Instance?.Net))
@@ -425,6 +441,8 @@ namespace SailwindCoop.Sync
                 if (_boats != null)
                     _boats.PromoteToDynamicLeader(boatIdx, state.RealPos, state.Rot, Vector3.zero, Vector3.zero);
                 ApplyBoatSubsystems(boat, state.RopeLengths, state.RudderInput, state.WheelLocked, state.Anchor, state.Damage);
+                if (state.DeckItems != null)
+                    Runtime.CoopBehaviour.Instance?.Items?.ReconcileColdWakeupDeckItems(boatIdx, boat, state.DeckItems);
 
                 if (state.Moorings != null && state.Moorings.Length > 0)
                 {

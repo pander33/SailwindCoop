@@ -1730,7 +1730,8 @@ namespace SailwindCoop.WorldServer
 
                 if (!_db.IsNewWorld && preserveExistingWorldSpawn && _db.Vessels.Count > 0)
                 {
-                    if (anyOtherSpawned == 0 && !_db.ImportedCurrencyClaimed)
+                    bool reclaimingOrphanedImport = !isSingle && HasOrphanedImportedAssetsLocked();
+                    if (!_db.ImportedCurrencyClaimed && (anyOtherSpawned == 0 || reclaimingOrphanedImport))
                     {
                         if (hasImportedValues)
                         {
@@ -1757,9 +1758,11 @@ namespace SailwindCoop.WorldServer
                         spawnRot = Quaternion.identity;
                         affectedVessel = joinImpVessel;
                     }
-                    else if (!isSingle && (anyOtherSpawned == 0 || HasOrphanedImportedAssetsLocked()))
+                    else if (!isSingle && (anyOtherSpawned == 0 || reclaimingOrphanedImport))
                     {
                         claimAllUnowned = true;
+                        if (!_db.ImportedCurrencyClaimed)
+                            markImportedClaimed = true;
                     }
                 }
                 else
@@ -4827,6 +4830,14 @@ namespace SailwindCoop.WorldServer
                 result[i] = candidate++;
             }
             return result;
+        }
+
+        public bool HasOrphanedImportedAssets()
+        {
+            lock (_txLock)
+            {
+                return HasOrphanedImportedAssetsLocked();
+            }
         }
 
         private bool HasOrphanedImportedAssetsLocked()

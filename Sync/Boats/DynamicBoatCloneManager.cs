@@ -108,6 +108,9 @@ namespace SailwindCoop.Sync
             if (clonedSaveable == null)
                 return false;
 
+            uint targetGen = Math.Max(1u, manifest.Generation);
+            BoatGenerationBook.Session.Set(manifest.BoatIndex, targetGen);
+
             if (!existed || entry == null || entry.AppliedGeneration != manifest.Generation)
             {
                 bool rebuildExisting = existed && (entry == null || entry.AppliedGeneration != manifest.Generation);
@@ -242,7 +245,7 @@ namespace SailwindCoop.Sync
             if (hasCustomRig)
                 ApplyRigFromConfig(saveable, sails, modRig);
 
-            BoatGenerationBook.Session.Set(boatIndex, generation);
+            BoatGenerationBook.Session.Set(boatIndex, Math.Max(1u, generation));
             if (forceRebuild)
                 Runtime.CoopBehaviour.Instance?.Shipyard?.RebuildHull?.Invoke(boatIndex);
         }
@@ -278,6 +281,43 @@ namespace SailwindCoop.Sync
         {
             if (_clones.TryGetValue(cloneSceneIndex, out CloneEntry entry) && entry != null)
                 entry.AppliedGeneration = generation;
+            if (cloneSceneIndex > 0 && cloneSceneIndex <= ushort.MaxValue)
+                BoatGenerationBook.Session.Set((ushort)cloneSceneIndex, Math.Max(1u, generation));
+        }
+
+        public static void ApplyManifestToVanillaVesselIfLoaded(VesselManifestDto manifest)
+        {
+            if (manifest == null || manifest.BoatIndex == 0 || manifest.BoatIndex >= FirstClonedSceneIndex)
+                return;
+            uint targetGen = Math.Max(1u, manifest.Generation);
+            if (SaveLoadManager.instance != null && GameState.playing && !GameState.currentlyLoading &&
+                BoatGenerationBook.Session.Get(manifest.BoatIndex) != targetGen)
+            {
+                SaveableObject so = SaveLoadManager.instance.GetObject(manifest.BoatIndex);
+                PurchasableBoat pb = so != null ? so.GetComponent<PurchasableBoat>() : null;
+                if (so != null && (pb == null || !pb.isHouse))
+                {
+                    ApplyVesselAppearanceAndDamage(
+                        so,
+                        manifest.BoatIndex,
+                        targetGen,
+                        manifest.PartLayout,
+                        manifest.HullColors,
+                        manifest.HasCustomRig,
+                        manifest.Sails,
+                        manifest.ModRig,
+                        manifest.Damage != null ? manifest.Damage.WaterLevel : 0f,
+                        manifest.Damage != null ? manifest.Damage.HullDamage : 0f,
+                        manifest.Damage != null ? manifest.Damage.Oakum : 1f,
+                        hasDamage: manifest.Damage != null,
+                        resetUnspecifiedToDefault: false,
+                        hidePurchaseUi: true,
+                        purchasable: pb,
+                        forceRebuild: true);
+                    return;
+                }
+            }
+            BoatGenerationBook.Session.Set(manifest.BoatIndex, targetGen);
         }
 
         private static void ApplyRigFromConfig(SaveableObject clonedSaveable, NetSailConfiguration[] sails, string modRig)

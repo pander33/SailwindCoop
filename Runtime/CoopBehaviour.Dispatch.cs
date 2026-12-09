@@ -870,6 +870,7 @@ namespace SailwindCoop.Runtime
                     if (msg.Manifest != null)
                     {
                         Dedicated?.Bubbles?.RegisterPurchasedVessel(msg.Manifest, instantiateNow);
+                        BoatGenerationBook.Session.Set(msg.BoatIndex, System.Math.Max(1u, msg.Manifest.Generation));
                         if (instantiateNow && msg.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex && GameState.playing && !GameState.currentlyLoading)
                             DynamicBoatCloneManager.EnsureVesselFromManifest(msg.Manifest, forcePoseUpdate: true);
                     }

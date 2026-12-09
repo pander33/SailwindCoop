@@ -394,6 +394,7 @@ namespace SailwindCoop.Sync
                         if (!SafeIsStagedLoadReady())
                             AtomicSaveFile.Write(instanceSlotPath, s => s.Write(synthesized, 0, synthesized.Length), preserveBackup: File.Exists(instanceSlotPath));
                         ItemSync.Instance?.SetSaveBaseline(synthesizedContainer.savedPrefabs);
+                        ItemSync.Instance?.SeedBootstrapItemRevisions(decoded.Items);
                     }
                     catch (Exception e)
                     {

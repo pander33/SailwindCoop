@@ -2315,12 +2315,18 @@ namespace SailwindCoop.WorldServer
         {
             if (Database.IsNewWorld || Database.ImportedCurrencyClaimed || Database.Vessels.Count == 0)
                 return false;
+            if (kind != 1 && region != Database.StartRegion)
+                return false;
+            bool anyOtherSpawned = false;
             foreach (var op in Database.Players.Values)
             {
                 if (op.PlayerId != joiningPlayerId && op.HasCompletedInitialSpawn)
-                    return false;
+                {
+                    anyOtherSpawned = true;
+                    break;
+                }
             }
-            return kind == 1 || region == Database.StartRegion;
+            return !anyOtherSpawned || Economy.HasOrphanedImportedAssets();
         }
 
         private void CompletePlayerSpawnAndNotify(
@@ -4328,7 +4334,7 @@ namespace SailwindCoop.WorldServer
                     ir.Placement != ItemPlacementKind.Tombstone &&
                     ir.Placement != ItemPlacementKind.PlayerBelt &&
                     ir.Placement != ItemPlacementKind.PlayerHand &&
-                    (si.ItemRevision >= ir.ItemRevision || si.ItemRevision == 1u))
+                    si.ItemRevision >= ir.ItemRevision)
                 {
                     if (!IsItemInBubbleScope(ir, bubble))
                         continue;

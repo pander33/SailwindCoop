@@ -533,6 +533,23 @@ internal static class FastReconnectTests
             Assert(Calls(Method(farBoats, "Remove"), "Remove") &&
                 Method(farBoats, "Remove").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_nextCloneInstantiateRetry"),
                 "FarBoatRenderer.Remove must clear _nextCloneInstantiateRetry");
+
+            // Cycle 3 clean-room hardening invariants.
+            var bubbleCtrl = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BubbleClientController");
+            var synth = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ClientBootstrapSynthesizer");
+            var dispatch = coop;
+            Assert(Calls(Method(cloneMgr, "EnsureVesselFromManifest"), "Set") &&
+                Calls(Method(cloneMgr, "MarkBootstrapApplied"), "Set") &&
+                Calls(Method(cloneMgr, "ApplyManifestToVanillaVesselIfLoaded"), "ApplyVesselAppearanceAndDamage") &&
+                Calls(Method(bubbleCtrl, "RegisterBootstrapVessels"), "Set") &&
+                Calls(Method(bubbleCtrl, "RegisterPrewarmVessels"), "ApplyManifestToVanillaVesselIfLoaded") &&
+                Calls(Method(bubbleCtrl, "RegisterPurchasedVessel"), "ApplyManifestToVanillaVesselIfLoaded") &&
+                Calls(Method(dispatch, "HandleVesselLifecycleState"), "Set"),
+                "Vessel Generation tracking must synchronize BoatGenerationBook.Session on bootstrap, prewarm, cold join, clone reconnect, and vanilla recovery");
+            Assert(synth.Methods.Any(m => m.Name == "OnJoinBootstrapEnd" && Calls(m, "SeedBootstrapItemRevisions")) &&
+                Calls(Method(bubbleCtrl, "ProcessPendingColdWakeups"), "ReconcileColdWakeupDeckItems") &&
+                Calls(Method(itemSync, "OnBubbleAuthorityChanged"), "GetTrackedRevision"),
+                "Cold join and cold wake-up must seed bootstrap item revisions and reconcile cached/live DeckItems");
         }
     }
 
