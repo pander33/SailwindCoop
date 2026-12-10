@@ -727,6 +727,9 @@ namespace SailwindCoop.ModApi
         void SetInputCapture(ModInputCaptureFlags flags);
         CoopUiBlockFlags GetExternalUiBlocks();
         void ShowToast(string text, float lifetimeSeconds = 5f);
+        bool RegisterKeybind(string keybindId, string label, KeyCode defaultKey, bool allowNone, Func<KeyCode> getKey, Action<KeyCode> setKey);
+        bool UnregisterKeybind(string keybindId);
+        void NotifyKeybindChanged();
     }
 
     public interface IModNetInterpolator
@@ -788,7 +791,7 @@ namespace SailwindCoop.ModApi
 
     public static class CoopModApi
     {
-        public const int ApiVersion = 2;
+        public const int ApiVersion = 3;
 
         public static bool IsAvailable => true;
         public static bool IsInSession => ModApiRuntime.IsInSession;

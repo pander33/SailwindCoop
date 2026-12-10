@@ -261,6 +261,12 @@ public static class BridgeSmokeProgram
         if (!guardedCalled) throw new Exception(""RunGuarded failed offline"");
 
         if (CoopModBridge.HasBridgeV2) throw new Exception(""Expected HasBridgeV2=false offline"");
+        if (CoopModBridge.HasBridgeV3) throw new Exception(""Expected HasBridgeV3=false offline"");
+        if (bridge.RegisterKeybind(""test_key"", ""Test Key"", UnityEngine.KeyCode.U, true, () => UnityEngine.KeyCode.U, k => { }))
+            throw new Exception(""Expected RegisterKeybind=false offline"");
+        if (bridge.UnregisterKeybind(""test_key""))
+            throw new Exception(""Expected UnregisterKeybind=false offline"");
+        bridge.NotifyKeybindChanged();
         if (!bridge.IsWorldAuthority()) throw new Exception(""Expected IsWorldAuthority=true offline"");
         if (bridge.GetLocalNetId() != 0u) throw new Exception(""Expected GetLocalNetId=0 offline"");
         if (bridge.GetExternalUiBlocks() != CoopModBridge.UiBlockNone) throw new Exception(""Expected UiBlockNone offline"");
@@ -287,8 +293,9 @@ public static class BridgeSmokeProgram
         Assembly pluginAsm = Assembly.LoadFrom(pluginPath);
 
         if (!CoopModBridge.IsCoopLoaded) throw new Exception(""Expected IsCoopLoaded=true with SailwindCoop loaded"");
-        if (CoopModBridge.BridgeApiVersion != 2) throw new Exception(""Expected BridgeApiVersion=2, got "" + CoopModBridge.BridgeApiVersion);
-        if (!CoopModBridge.HasBridgeV2) throw new Exception(""Expected HasBridgeV2=true with SailwindCoop v2 loaded"");
+        if (CoopModBridge.BridgeApiVersion != 3) throw new Exception(""Expected BridgeApiVersion=3, got "" + CoopModBridge.BridgeApiVersion);
+        if (!CoopModBridge.HasBridgeV2) throw new Exception(""Expected HasBridgeV2=true with SailwindCoop v3 loaded"");
+        if (!CoopModBridge.HasBridgeV3) throw new Exception(""Expected HasBridgeV3=true with SailwindCoop v3 loaded"");
         if (CoopModBridge.IsInSession) throw new Exception(""Expected IsInSession=false before session"");
 
         var bridge = new CoopModBridge(""com.smoke.boundbridge"", ""BoundBridge"", ""1.0.0"");
@@ -338,6 +345,49 @@ public static class BridgeSmokeProgram
         teardownCheck.Invoke(null, new object[] { ""smoke-capture-reset"" });
         if ((bool)anyTypingProp.GetValue(null, null) || (bool)anySuppressMi.Invoke(null, new object[] { curFrame }))
             throw new Exception(""OnSessionTeardown must clear mod input capture flags and ConsumedEscapeFrame"");
+
+        // Verify Bridge v3 mod keybind registration, conflict detection, reset, per-mod cap & cleanup
+        UnityEngine.KeyCode boundKeyA = UnityEngine.KeyCode.U;
+        UnityEngine.KeyCode boundKeyB = UnityEngine.KeyCode.U;
+        if (!bridge.RegisterKeybind(""launch"", ""Smoke Launch"", UnityEngine.KeyCode.U, true, () => boundKeyA, k => boundKeyA = k))
+            throw new Exception(""Bridge v3 RegisterKeybind launch failed"");
+        if (!otherBridge.RegisterKeybind(""clash"", ""Smoke Clash"", UnityEngine.KeyCode.J, true, () => boundKeyB, k => boundKeyB = k))
+            throw new Exception(""Bridge v3 RegisterKeybind clash failed"");
+
+        // Updating an existing keybind id in-place must not duplicate
+        if (!bridge.RegisterKeybind(""launch"", ""Smoke Launch Updated"", UnityEngine.KeyCode.U, true, () => boundKeyA, k => boundKeyA = k))
+            throw new Exception(""Bridge v3 RegisterKeybind in-place update failed"");
+
+        Type kbType = pluginAsm.GetType(""SailwindCoop.Runtime.CoopKeybinds"");
+        int modCount = (int)kbType.GetProperty(""ModCount"", BindingFlags.Public | BindingFlags.Static).GetValue(null, null);
+        if (modCount != 2) throw new Exception(""Expected ModCount=2 after 2 unique mod keybinds, got "" + modCount);
+
+        string[] kbLabels = new string[2];
+        string[] kbConflicts = new string[2];
+        kbType.GetMethod(""FillConflicts"", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { kbLabels, kbConflicts });
+        if (kbLabels[0] != ""U"" || string.IsNullOrEmpty(kbConflicts[0]) || !kbConflicts[0].Contains(""Smoke Clash""))
+            throw new Exception(""Expected cross-mod keybind conflict on U, got label="" + kbLabels[0] + "" conflict="" + kbConflicts[0]);
+
+        // ResetModToDefaults must restore otherBridge's boundKeyB to its default J and clear the conflict
+        kbType.GetMethod(""ResetModToDefaults"", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { false });
+        if (boundKeyB != UnityEngine.KeyCode.J)
+            throw new Exception(""ResetModToDefaults failed to restore boundKeyB to J, got "" + boundKeyB);
+
+        kbType.GetMethod(""FillConflicts"", BindingFlags.Public | BindingFlags.Static).Invoke(null, new object[] { kbLabels, kbConflicts });
+        if (!string.IsNullOrEmpty(kbConflicts[0]))
+            throw new Exception(""Expected zero conflict after ResetModToDefaults, got "" + kbConflicts[0]);
+
+        int revBefore = (int)kbType.GetProperty(""Revision"", BindingFlags.Public | BindingFlags.Static).GetValue(null, null);
+        bridge.NotifyKeybindChanged();
+        int revAfter = (int)kbType.GetProperty(""Revision"", BindingFlags.Public | BindingFlags.Static).GetValue(null, null);
+        if (revAfter <= revBefore) throw new Exception(""NotifyKeybindChanged must bump CoopKeybinds.Revision"");
+
+        if (!bridge.UnregisterKeybind(""launch"") || !otherBridge.UnregisterKeybind(""clash""))
+            throw new Exception(""Bridge v3 UnregisterKeybind cleanup failed"");
+        if (bridge.UnregisterKeybind(""launch""))
+            throw new Exception(""Double UnregisterKeybind must return false"");
+        int modCountAfter = (int)kbType.GetProperty(""ModCount"", BindingFlags.Public | BindingFlags.Static).GetValue(null, null);
+        if (modCountAfter != 0) throw new Exception(""Expected ModCount=0 after unregister, got "" + modCountAfter);
 
         string unknownName;
         if (bridge.TryGetPlayerName(9999u, out unknownName))

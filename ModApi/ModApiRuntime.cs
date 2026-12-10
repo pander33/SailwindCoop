@@ -499,6 +499,37 @@ namespace SailwindCoop.ModApi
 
             public void ShowToast(string text, float lifetimeSeconds = 5f)
                 => ShowToastInternal(text, lifetimeSeconds);
+
+            public bool RegisterKeybind(string keybindId, string label, KeyCode defaultKey, bool allowNone, Func<KeyCode> getKey, Action<KeyCode> setKey)
+            {
+                if (getKey == null || setKey == null)
+                    return false;
+                Func<KeyCode> guardedGet = () =>
+                {
+                    KeyCode result = KeyCode.None;
+                    _owner.Faults.ExecuteGuarded("Keybind.Get", NowMs(), () => { result = getKey(); });
+                    return result;
+                };
+                Action<KeyCode> guardedSet = key =>
+                {
+                    _owner.Faults.ExecuteGuarded("Keybind.Set", NowMs(), () => setKey(key));
+                };
+                return CoopKeybinds.RegisterModKeybind(
+                    _owner.Spec.ModGuid,
+                    _owner.Spec.DisplayName,
+                    keybindId,
+                    label,
+                    defaultKey,
+                    allowNone,
+                    guardedGet,
+                    guardedSet);
+            }
+
+            public bool UnregisterKeybind(string keybindId)
+                => CoopKeybinds.UnregisterModKeybind(_owner.Spec.ModGuid, keybindId);
+
+            public void NotifyKeybindChanged()
+                => CoopKeybinds.NotifyExternalChanged();
         }
 
         private static readonly object Sync = new object();

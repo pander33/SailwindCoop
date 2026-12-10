@@ -110,12 +110,16 @@ namespace SailwindCoop.ModBridge
         private delegate void ShowToastDel(string modGuid, string text, float lifetimeSeconds);
         private delegate Camera PickRenderCameraDel(string modGuid);
         private delegate Transform GetLocalBoatDel(string modGuid);
+        private delegate bool RegisterKeybindDel(string modGuid, string keybindId, string label, KeyCode defaultKey, bool allowNone, Func<KeyCode> getKey, Action<KeyCode> setKey);
+        private delegate bool UnregisterKeybindDel(string modGuid, string keybindId);
+        private delegate void NotifyKeybindChangedDel(string modGuid);
 
         private static readonly object BindLock = new object();
         private static bool _bindAttempted;
         private static bool _bound;
         private static int _bridgeVersion;
         private static bool _hasBridgeV2;
+        private static bool _hasBridgeV3;
 
         private static Func<bool> _isInSession;
         private static Func<byte> _getTopology;
@@ -155,6 +159,9 @@ namespace SailwindCoop.ModBridge
         private static ShowToastDel _showToast;
         private static PickRenderCameraDel _pickRenderCamera;
         private static GetLocalBoatDel _getLocalBoat;
+        private static RegisterKeybindDel _registerKeybind;
+        private static UnregisterKeybindDel _unregisterKeybind;
+        private static NotifyKeybindChangedDel _notifyKeybindChanged;
 
         private struct SoloStateKey : IEquatable<SoloStateKey>
         {
@@ -263,6 +270,15 @@ namespace SailwindCoop.ModBridge
             {
                 EnsureBound();
                 return _hasBridgeV2;
+            }
+        }
+
+        public static bool HasBridgeV3
+        {
+            get
+            {
+                EnsureBound();
+                return _hasBridgeV3;
             }
         }
 
@@ -568,6 +584,24 @@ namespace SailwindCoop.ModBridge
             return EnsureBound() && _getLocalBoat != null ? _getLocalBoat(ModGuid) : null;
         }
 
+        public bool RegisterKeybind(string keybindId, string label, KeyCode defaultKey, bool allowNone, Func<KeyCode> getKey, Action<KeyCode> setKey)
+        {
+            return EnsureBound() && _registerKeybind != null &&
+                   _registerKeybind(ModGuid, keybindId, label, defaultKey, allowNone, getKey, setKey);
+        }
+
+        public bool UnregisterKeybind(string keybindId)
+        {
+            return EnsureBound() && _unregisterKeybind != null &&
+                   _unregisterKeybind(ModGuid, keybindId);
+        }
+
+        public void NotifyKeybindChanged()
+        {
+            if (EnsureBound() && _notifyKeybindChanged != null)
+                _notifyKeybindChanged(ModGuid);
+        }
+
         private void RaiseSessionStarted(byte topology, uint localNetId, Guid localPlayerId, bool isBubbleLeader, bool isWorldAuthority)
         {
             Action<byte, uint, Guid, bool, bool> cb = SessionStarted;
@@ -720,6 +754,16 @@ namespace SailwindCoop.ModBridge
                                        _showToast != null &&
                                        _pickRenderCamera != null &&
                                        _getLocalBoat != null;
+                    }
+                    if (ver >= 3)
+                    {
+                        _registerKeybind = TryBindOptional<RegisterKeybindDel>(entryType, "RegisterKeybind");
+                        _unregisterKeybind = TryBindOptional<UnregisterKeybindDel>(entryType, "UnregisterKeybind");
+                        _notifyKeybindChanged = TryBindOptional<NotifyKeybindChangedDel>(entryType, "NotifyKeybindChanged");
+                        _hasBridgeV3 = _hasBridgeV2 &&
+                                       _registerKeybind != null &&
+                                       _unregisterKeybind != null &&
+                                       _notifyKeybindChanged != null;
                     }
                     _bound = true;
                 }

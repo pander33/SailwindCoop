@@ -511,6 +511,29 @@ internal static class SocialAndConnectTests
             assert(CoopKeybindLogic.FindConflict(0, CoopKeybindLogic.KeyF10, entryLabels, entryKeys, vanillaLabels, vanillaPrimary, vanillaSecondary) == "Also: Pause menu",
                 "F10 should report pause menu conflict");
 
+            // Mod keybind label sanitization & 3D Controls pagination
+            assert(CoopKeybindLogic.SanitizeModKeybindLabel("  Firework:\t\n  Launch  ") == "Firework: Launch",
+                "SanitizeModKeybindLabel should strip control chars and collapse spaces");
+            assert(CoopKeybindLogic.SanitizeModKeybindLabel("   ") == "",
+                "Whitespace-only mod keybind label must sanitize to empty");
+            assert(CoopKeybindLogic.SanitizeModKeybindLabel(new string('A', 50)).Length == 32,
+                "SanitizeModKeybindLabel must cap length at 32");
+
+            assert(CoopKeybindLogic.ComputeControlsPageCount(8, 0) == 1, "8 built-in + 0 mod = 1 page");
+            assert(CoopKeybindLogic.ComputeControlsPageCount(8, 1) == 2, "8 built-in + 1 mod = 2 pages");
+            assert(CoopKeybindLogic.ComputeControlsPageCount(8, 8) == 2, "8 built-in + 8 mod = 2 pages");
+            assert(CoopKeybindLogic.ComputeControlsPageCount(8, 9) == 3, "8 built-in + 9 mod = 3 pages");
+            int pStart, pCount;
+            bool pIsMod;
+            int clamped0 = CoopKeybindLogic.GetControlsPageRange(8, 3, 0, out pStart, out pCount, out pIsMod);
+            assert(clamped0 == 0 && pStart == 0 && pCount == 8 && !pIsMod, "page 0 should show 8 built-in keys");
+            int clamped1 = CoopKeybindLogic.GetControlsPageRange(8, 3, 1, out pStart, out pCount, out pIsMod);
+            assert(clamped1 == 1 && pStart == 8 && pCount == 3 && pIsMod, "page 1 should show 3 mod keys");
+            int clampedOverflow = CoopKeybindLogic.GetControlsPageRange(8, 3, 99, out pStart, out pCount, out pIsMod);
+            assert(clampedOverflow == 1 && pStart == 8 && pCount == 3 && pIsMod, "overflow page must clamp to last page");
+            int clampedHeadless = CoopKeybindLogic.GetControlsPageRange(0, 3, 0, out pStart, out pCount, out pIsMod);
+            assert(clampedHeadless == 0 && pStart == 0 && pCount == 3 && pIsMod, "0 built-in + 3 mod should show mod page at 0");
+
             // KeyCaptureState
             var cap = new KeyCaptureState();
             assert(!cap.IsListening && !cap.ShouldSuppress(10), "initial state wrong");

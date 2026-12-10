@@ -16,7 +16,7 @@ namespace SailwindCoop.ModApi
         private static readonly Dictionary<uint, ModBubbleLinkLease> BridgeLeases = new Dictionary<uint, ModBubbleLinkLease>();
         private static uint _nextBridgeLeaseId = 1u;
 
-        public const int BridgeApiVersion = 2;
+        public const int BridgeApiVersion = 3;
 
         public static int GetApiVersion() => BridgeApiVersion;
 
@@ -552,6 +552,35 @@ namespace SailwindCoop.ModApi
             if (CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
                 return handle.Entities.GetLocalBoat();
             return null;
+        }
+
+        // ---- BridgeApiVersion 3 entry points --------------------------------
+
+        public static bool RegisterKeybind(
+            string modGuid,
+            string keybindId,
+            string label,
+            KeyCode defaultKey,
+            bool allowNone,
+            Func<KeyCode> getKey,
+            Action<KeyCode> setKey)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return false;
+            return handle.Input.RegisterKeybind(keybindId, label, defaultKey, allowNone, getKey, setKey);
+        }
+
+        public static bool UnregisterKeybind(string modGuid, string keybindId)
+        {
+            if (!CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                return false;
+            return handle.Input.UnregisterKeybind(keybindId);
+        }
+
+        public static void NotifyKeybindChanged(string modGuid)
+        {
+            if (CoopModApi.TryGetModHandle(modGuid, out ICoopModHandle handle))
+                handle.Input.NotifyKeybindChanged();
         }
     }
 }

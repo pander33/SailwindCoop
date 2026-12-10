@@ -70,6 +70,16 @@ namespace SailwindCoop.Runtime
             internal TextMesh PlusText;
         }
 
+        private sealed class ControlsRowView
+        {
+            internal GameObject LabelObj;
+            internal TextMesh LabelText;
+            internal GameObject ButtonObj;
+            internal CoopKeybindButton Button;
+            internal TextMesh ButtonText;
+            internal int EntryIndex = -1;
+        }
+
         private readonly CoopBehaviour _coop;
         private readonly CoopMenuUI _window;
         private readonly Action _onBackToCoop;
@@ -85,8 +95,10 @@ namespace SailwindCoop.Runtime
         private Material _tabOnMat;
         private Material _tabOffMat;
 
+        private Transform _primaryRoot;
         private CoopMenuButton _primaryBtn;
         private TextMesh _primaryText;
+        private bool _primaryNarrow;
         private TextMesh _hintText;
         private Color _baseButtonColor = Color.black;
         private Color _basePrimaryColor = Color.black;
@@ -115,8 +127,15 @@ namespace SailwindCoop.Runtime
         private CoopMenuButton _voiceWavesBtn;
         private TextMesh _voiceWavesText;
 
-        // Controls tab rows
-        private TextMesh[] _keyButtonTexts;
+        // Controls tab rows (paginated: page 0 = built-in Co-op keys, page 1+ = mod-registered keys)
+        private ControlsRowView[] _controlsRows;
+        private GameObject _controlsPrevObj;
+        private CoopMenuButton _controlsPrevBtn;
+        private TextMesh _controlsPrevText;
+        private GameObject _controlsNextObj;
+        private CoopMenuButton _controlsNextBtn;
+        private TextMesh _controlsNextText;
+        private int _controlsPage;
         private string[] _labelsBuf;
         private string[] _conflictsBuf;
 
@@ -205,10 +224,12 @@ namespace SailwindCoop.Runtime
 
             GameObject primaryObj = pageT.Find("button recover").gameObject;
             SwapToButton<CoopMenuButton>(primaryObj, b => b.Pressed = OnPrimaryPressed);
+            _primaryRoot = primaryObj.transform;
             _primaryBtn = primaryObj.GetComponentInChildren<CoopMenuButton>(true);
             _primaryText = primaryObj.GetComponentInChildren<TextMesh>(true);
             _basePrimaryColor = _primaryText != null ? _primaryText.color : Color.black;
-            ArrangeButton<CoopMenuButton>(primaryObj.transform, 0f, PrimaryY, 1.18f, 0.22f, 0.0135f);
+            _primaryNarrow = false;
+            ArrangeButton<CoopMenuButton>(_primaryRoot, 0f, PrimaryY, 1.18f, 0.22f, 0.0135f);
 
             _hintText = pageT.Find("text").GetComponent<TextMesh>();
             GameMenuUI.StyleParchmentText(_hintText, title);
@@ -347,29 +368,31 @@ namespace SailwindCoop.Runtime
 
         private void BuildControlsTab(Transform kit, Transform parent, GameObject rowSource)
         {
-            CoopKeybindEntry[] entries = CoopKeybinds.Entries;
-            _keyButtonTexts = new TextMesh[entries.Length];
-            bool dense = entries.Length > 6;
-            float topY = dense ? 0.96f : GeneralTopY;
-            float stepY = dense ? 0.98f / Mathf.Max(1, entries.Length - 1) : GeneralStepY;
+            const int pageSize = CoopKeybindLogic.ControlsPageSize;
+            _controlsRows = new ControlsRowView[pageSize];
+            float topY = 0.96f;
+            float stepY = 0.98f / Mathf.Max(1, pageSize - 1);
             float btnH = Mathf.Min(0.175f, stepY - 0.018f);
-            float labelScale = dense ? 0.0128f : 0.0138f;
-            float btnTextScale = dense ? 0.0122f : 0.0132f;
+            float labelScale = 0.0128f;
+            float btnTextScale = 0.0122f;
 
-            for (int i = 0; i < entries.Length; i++)
+            for (int slot = 0; slot < pageSize; slot++)
             {
-                int index = i;
-                float y = topY - stepY * i;
+                int slotIndex = slot;
+                float y = topY - stepY * slot;
 
-                CreateLabel(parent, "label " + entries[i].Id, LabelX, y, labelScale,
-                    TextAnchor.MiddleLeft, TextAlignment.Left, entries[i].Label);
+                TextMesh labelTm = CreateLabel(parent, "label key_" + slot, LabelX, y, labelScale,
+                    TextAnchor.MiddleLeft, TextAlignment.Left, "");
 
-                CreateButton<CoopKeybindButton>(kit, parent, rowSource, "key " + entries[i].Id,
+                GameObject btnObj = CreateButton<CoopKeybindButton>(kit, parent, rowSource, "key slot_" + slot,
                     0.40f, y, 0.88f, btnH, btnTextScale,
                     btn =>
                     {
                         btn.Pressed = () =>
                         {
+                            if (_controlsRows == null || slotIndex >= _controlsRows.Length) return;
+                            int index = _controlsRows[slotIndex].EntryIndex;
+                            if (index < 0) return;
                             if (CoopKeybinds.IsListening && CoopKeybinds.ActiveSource == KeyCaptureSource.GameMenu &&
                                 CoopKeybinds.ActiveIndex == index)
                             {
@@ -381,10 +404,53 @@ namespace SailwindCoop.Runtime
                         };
                         btn.Disabled = OnKeyButtonDisabled;
                     },
-                    out _, out TextMesh btnTm);
+                    out CoopKeybindButton keyBtn, out TextMesh btnTm);
 
-                _keyButtonTexts[i] = btnTm;
+                _controlsRows[slot] = new ControlsRowView
+                {
+                    LabelObj = labelTm != null ? labelTm.gameObject : null,
+                    LabelText = labelTm,
+                    ButtonObj = btnObj,
+                    Button = keyBtn,
+                    ButtonText = btnTm,
+                    EntryIndex = -1,
+                };
             }
+
+            _controlsPrevObj = CreateButton<CoopMenuButton>(kit, parent, rowSource, "controls prev page",
+                -0.65f, PrimaryY, 0.40f, 0.22f, 0.0115f,
+                btn => btn.Pressed = () => StepControlsPage(-1),
+                out _controlsPrevBtn, out _controlsPrevText);
+            _controlsPrevObj.SetActive(false);
+
+            _controlsNextObj = CreateButton<CoopMenuButton>(kit, parent, rowSource, "controls next page",
+                0.65f, PrimaryY, 0.40f, 0.22f, 0.0115f,
+                btn => btn.Pressed = () => StepControlsPage(+1),
+                out _controlsNextBtn, out _controlsNextText);
+            _controlsNextObj.SetActive(false);
+        }
+
+        private void StepControlsPage(int delta)
+        {
+            int pageCount = CoopKeybindLogic.ComputeControlsPageCount(CoopKeybinds.BuiltInCount, CoopKeybinds.ModCount);
+            int target = Mathf.Clamp(_controlsPage + delta, 0, Math.Max(0, pageCount - 1));
+            if (target == _controlsPage) return;
+            CoopKeybinds.CancelCapture(KeyCaptureSource.GameMenu, playSound: false);
+            _controlsPage = target;
+            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+            Refresh();
+            if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
+        }
+
+        private void SetPrimaryLayout(bool narrow)
+        {
+            if (_primaryRoot == null || _primaryNarrow == narrow) return;
+            _primaryNarrow = narrow;
+            if (narrow)
+                ArrangeButton<CoopMenuButton>(_primaryRoot, 0f, PrimaryY, 0.78f, 0.22f, 0.0124f);
+            else
+                ArrangeButton<CoopMenuButton>(_primaryRoot, 0f, PrimaryY, 1.18f, 0.22f, 0.0135f);
+            if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
         }
 
         private void CreateSettingRow(Transform kit, Transform parent, GameObject rowSource, string id, string label,
@@ -732,7 +798,13 @@ namespace SailwindCoop.Runtime
             }
             else if (_activeTab == TabControls)
             {
-                CoopKeybinds.ResetAllToDefaults(playSound: true);
+                CoopKeybindLogic.GetControlsPageRange(
+                    CoopKeybinds.BuiltInCount, CoopKeybinds.ModCount, _controlsPage,
+                    out _, out _, out bool isModPage);
+                if (isModPage)
+                    CoopKeybinds.ResetModToDefaults(playSound: true);
+                else
+                    CoopKeybinds.ResetBuiltInToDefaults(playSound: true);
                 Refresh();
             }
         }
@@ -806,6 +878,7 @@ namespace SailwindCoop.Runtime
 
         private void RefreshGeneral()
         {
+            SetPrimaryLayout(narrow: false);
             bool canEditName = _coop.Net.Role == Role.None && !_coop.IsDedicatedActive && !_coop.IsBubbleHosting;
             if (!canEditName && _typingName)
                 _typingName = false;
@@ -857,6 +930,7 @@ namespace SailwindCoop.Runtime
 
         private void RefreshAudio()
         {
+            SetPrimaryLayout(narrow: false);
             if (_audioRows != null)
             {
                 for (int i = 0; i < _audioRows.Length; i++)
@@ -889,7 +963,7 @@ namespace SailwindCoop.Runtime
 
         private void RefreshControls()
         {
-            if (_keyButtonTexts == null) return;
+            if (_controlsRows == null) return;
             CoopKeybindEntry[] entries = CoopKeybinds.Entries;
             if (_labelsBuf == null || _labelsBuf.Length != entries.Length)
             {
@@ -898,41 +972,101 @@ namespace SailwindCoop.Runtime
             }
             CoopKeybinds.FillConflicts(_labelsBuf, _conflictsBuf);
 
+            int builtInCount = CoopKeybinds.BuiltInCount;
+            int modCount = CoopKeybinds.ModCount;
+            int pageCount = CoopKeybindLogic.ComputeControlsPageCount(builtInCount, modCount);
+            _controlsPage = CoopKeybindLogic.GetControlsPageRange(
+                builtInCount, modCount, _controlsPage,
+                out int pageStart, out int pageRowCount, out bool isModPage);
+
             bool listening = CoopKeybinds.IsListening && CoopKeybinds.ActiveSource == KeyCaptureSource.GameMenu;
             int active = listening ? CoopKeybinds.ActiveIndex : -1;
 
             int conflictIdx = -1;
             string conflictMsg = "";
+            bool visibilityChanged = false;
 
-            for (int i = 0; i < entries.Length && i < _keyButtonTexts.Length; i++)
+            for (int slot = 0; slot < _controlsRows.Length; slot++)
             {
-                TextMesh tm = _keyButtonTexts[i];
+                ControlsRowView row = _controlsRows[slot];
+                bool show = slot < pageRowCount && (pageStart + slot) < entries.Length;
+                if (row.LabelObj != null && row.LabelObj.activeSelf != show)
+                {
+                    row.LabelObj.SetActive(show);
+                    visibilityChanged = true;
+                }
+                if (row.ButtonObj != null && row.ButtonObj.activeSelf != show)
+                {
+                    row.ButtonObj.SetActive(show);
+                    visibilityChanged = true;
+                }
+                if (!show)
+                {
+                    row.EntryIndex = -1;
+                    continue;
+                }
+
+                int entryIdx = pageStart + slot;
+                row.EntryIndex = entryIdx;
+
+                if (row.LabelText != null)
+                    row.LabelText.text = Clip(entries[entryIdx].Label, 24);
+
+                TextMesh tm = row.ButtonText;
                 if (tm == null) continue;
-                if (active == i)
+                if (active == entryIdx)
                 {
                     tm.text = "(press key)";
                     tm.color = ListenColor;
                     continue;
                 }
 
-                string conflict = _conflictsBuf[i] ?? "";
-                tm.text = _labelsBuf[i];
+                string conflict = _conflictsBuf[entryIdx] ?? "";
+                tm.text = _labelsBuf[entryIdx];
                 tm.color = conflict.Length > 0 ? WarnColor : _baseButtonColor;
-                if (conflict.Length > 0 && (conflictIdx < 0 || i == CoopKeybinds.LastChangedIndex))
+                if (conflict.Length > 0 && (conflictIdx < 0 || entryIdx == CoopKeybinds.LastChangedIndex))
                 {
-                    conflictIdx = i;
+                    conflictIdx = entryIdx;
                     conflictMsg = conflict;
                 }
             }
 
-            SetButton(_primaryBtn, _primaryText, "Reset Co-op Keys", _basePrimaryColor, true);
+            bool showPager = pageCount > 1;
+            SetPrimaryLayout(narrow: showPager);
+            if (_controlsPrevObj != null && _controlsPrevObj.activeSelf != showPager)
+            {
+                _controlsPrevObj.SetActive(showPager);
+                visibilityChanged = true;
+            }
+            if (_controlsNextObj != null && _controlsNextObj.activeSelf != showPager)
+            {
+                _controlsNextObj.SetActive(showPager);
+                visibilityChanged = true;
+            }
+
+            if (showPager)
+            {
+                string prevLabel = _controlsPage == 1 ? "< Co-op" : "< Prev";
+                string nextLabel = _controlsPage == 0 ? "Mods >" : "Next >";
+                SetButton(_controlsPrevBtn, _controlsPrevText, prevLabel, _baseButtonColor, _controlsPage > 0);
+                SetButton(_controlsNextBtn, _controlsNextText, nextLabel, _baseButtonColor, _controlsPage < pageCount - 1);
+                SetButton(_primaryBtn, _primaryText, isModPage ? "Reset Mods" : "Reset Co-op", _basePrimaryColor, true);
+            }
+            else
+            {
+                SetButton(_primaryBtn, _primaryText, "Reset Co-op Keys", _basePrimaryColor, true);
+            }
+
+            if (visibilityChanged && !Physics.autoSyncTransforms)
+                Physics.SyncTransforms();
 
             if (_hintText != null)
             {
                 if (active >= 0 && active < entries.Length)
                 {
                     _hintText.color = ListenColor;
-                    _hintText.text = "Press a key for " + entries[active].Label +
+                    string prefix = entries[active].IsModEntry ? "[" + Clip(entries[active].ModDisplayName, 18) + "] " : "";
+                    _hintText.text = "Press a key for " + prefix + entries[active].Label +
                         (entries[active].AllowNone ? "\nBackspace/Del: clear   |   Esc: cancel" : "\nEsc: cancel");
                 }
                 else if (conflictIdx >= 0)
@@ -941,6 +1075,14 @@ namespace SailwindCoop.Runtime
                     _hintText.text = entries[conflictIdx].Label + " (" +
                         _labelsBuf[conflictIdx] + "): " + conflictMsg +
                         (entries[conflictIdx].AllowNone ? "\nClick a key to rebind   |   Backspace/Del: clear" : "\nClick a key to rebind");
+                }
+                else if (showPager)
+                {
+                    _hintText.color = _baseHintColor;
+                    string header = isModPage
+                        ? "Mod keys (" + (_controlsPage + 1) + "/" + pageCount + ")   |   Click a key to rebind"
+                        : "Co-op keys (1/" + pageCount + ")   |   Click Mods > for mod keys";
+                    _hintText.text = header + "\nBackspace/Del: clear   |   Esc: cancel";
                 }
                 else
                 {
@@ -1039,8 +1181,10 @@ namespace SailwindCoop.Runtime
             }
             _tabOnMat = null;
             _tabOffMat = null;
+            _primaryRoot = null;
             _primaryBtn = null;
             _primaryText = null;
+            _primaryNarrow = false;
             _hintText = null;
             _nameBtn = _avatarBtn = _walletBtn = _slotBtn = _reconnectBtn = _warningsBtn = null;
             _nameText = _avatarText = _walletText = _slotText = _reconnectText = _warningsText = null;
@@ -1051,7 +1195,14 @@ namespace SailwindCoop.Runtime
             _voiceModeText = null;
             _voiceWavesBtn = null;
             _voiceWavesText = null;
-            _keyButtonTexts = null;
+            _controlsRows = null;
+            _controlsPrevObj = null;
+            _controlsPrevBtn = null;
+            _controlsPrevText = null;
+            _controlsNextObj = null;
+            _controlsNextBtn = null;
+            _controlsNextText = null;
+            _controlsPage = 0;
             _labelsBuf = null;
             _conflictsBuf = null;
             _menu = null;

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using BepInEx.Configuration;
 using UnityEngine;
 
@@ -9,22 +10,92 @@ namespace SailwindCoop.Runtime
     {
         public readonly string Id;
         public readonly string Label;
+        public readonly string ModGuid;
+        public readonly string ModDisplayName;
         public readonly ConfigEntry<KeyCode> Config;
         public readonly KeyCode DefaultKey;
         public readonly bool AllowNone;
+
+        private readonly Func<KeyCode> _getter;
+        private readonly Action<KeyCode> _setter;
+
+        public bool IsModEntry => !string.IsNullOrEmpty(ModGuid);
 
         public CoopKeybindEntry(string id, string label, ConfigEntry<KeyCode> config, KeyCode defaultKey, bool allowNone)
         {
             Id = id;
             Label = label;
+            ModGuid = null;
+            ModDisplayName = "";
             Config = config;
             DefaultKey = defaultKey;
             AllowNone = allowNone;
+        }
+
+        public CoopKeybindEntry(
+            string modGuid,
+            string modDisplayName,
+            string id,
+            string label,
+            KeyCode defaultKey,
+            bool allowNone,
+            Func<KeyCode> getter,
+            Action<KeyCode> setter)
+        {
+            Id = id;
+            Label = label;
+            ModGuid = modGuid;
+            ModDisplayName = modDisplayName ?? "";
+            Config = null;
+            DefaultKey = defaultKey;
+            AllowNone = allowNone;
+            _getter = getter;
+            _setter = setter;
+        }
+
+        public KeyCode GetValue()
+        {
+            if (Config != null)
+                return Config.Value;
+            if (_getter == null)
+                return KeyCode.None;
+            try
+            {
+                return _getter();
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[Keybinds] Mod getter failed for " + ModGuid + "/" + Id + ": " + e.Message);
+                return KeyCode.None;
+            }
+        }
+
+        public void SetValue(KeyCode value)
+        {
+            if (Config != null)
+            {
+                Config.Value = value;
+                return;
+            }
+            if (_setter == null)
+                return;
+            try
+            {
+                _setter(value);
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[Keybinds] Mod setter failed for " + ModGuid + "/" + Id + ": " + e.Message);
+            }
         }
     }
 
     internal static class CoopKeybinds
     {
+        private static readonly object ModSync = new object();
+        private static readonly List<CoopKeybindEntry> ModEntries = new List<CoopKeybindEntry>();
+
+        private static CoopKeybindEntry[] _builtInEntries;
         private static CoopKeybindEntry[] _entries;
         private static string[] _entryLabels;
         private static int[] _entryKeys;
@@ -49,6 +120,26 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        public static int BuiltInCount
+        {
+            get
+            {
+                EnsureInitialized();
+                return _builtInEntries != null ? _builtInEntries.Length : 0;
+            }
+        }
+
+        public static int ModCount
+        {
+            get
+            {
+                EnsureInitialized();
+                int total = _entries != null ? _entries.Length : 0;
+                int builtIn = _builtInEntries != null ? _builtInEntries.Length : 0;
+                return Math.Max(0, total - builtIn);
+            }
+        }
+
         public static bool IsListening => _capture.IsListening;
         public static int ActiveIndex => _capture.ActiveIndex;
         public static KeyCaptureSource ActiveSource => _capture.Source;
@@ -63,46 +154,215 @@ namespace SailwindCoop.Runtime
 
         private static void EnsureInitialized()
         {
-            if (_entries != null) return;
+            if (_bindableKeyCodes == null)
+            {
+                KeyCode[] allCodes = (KeyCode[])Enum.GetValues(typeof(KeyCode));
+                var bindable = new List<KeyCode>(allCodes.Length);
+                var seenCodes = new HashSet<int>();
+                for (int i = 0; i < allCodes.Length; i++)
+                {
+                    int raw = (int)allCodes[i];
+                    if (!seenCodes.Add(raw) || raw == CoopKeybindLogic.KeyEscape) continue;
+                    if (CoopKeybindLogic.ClassifyInput(raw, allowNone: true).Kind != KeyCaptureKind.Ignore)
+                        bindable.Add(allCodes[i]);
+                }
+                _bindableKeyCodes = bindable.ToArray();
 
-            var cfg = Plugin.Cfg;
-            _entries = new[]
-            {
-                new CoopKeybindEntry("menu", "Co-op menu", cfg.MenuKey, KeyCode.F8, allowNone: false),
-                new CoopKeybindEntry("emote", "Gesture wheel", cfg.EmoteKey, KeyCode.G, allowNone: true),
-                new CoopKeybindEntry("give", "Offer / take money", cfg.GiveKey, KeyCode.H, allowNone: true),
-                new CoopKeybindEntry("dice_view", "Dice close-up", cfg.DiceViewKey, KeyCode.T, allowNone: true),
-                new CoopKeybindEntry("sit", "Sit / stand", cfg.SitKey, KeyCode.None, allowNone: true),
-                new CoopKeybindEntry("lean", "Lean / stand", cfg.LeanKey, KeyCode.None, allowNone: true),
-                new CoopKeybindEntry("voice_ptt", "Push-to-talk", cfg.PushToTalkKey, KeyCode.V, allowNone: true),
-                new CoopKeybindEntry("voice_shout", "Shout voice", cfg.VoiceShoutKey, KeyCode.None, allowNone: true),
-            };
-            _entryLabels = new string[_entries.Length];
-            _entryKeys = new int[_entries.Length];
-            for (int i = 0; i < _entries.Length; i++)
-            {
-                _entryLabels[i] = _entries[i].Label;
-                _entries[i].Config.SettingChanged += OnExternalSettingChanged;
+                _vanillaInputs = (InputName[])Enum.GetValues(typeof(InputName));
+                _vanillaLabels = new string[_vanillaInputs.Length];
+                _vanillaPrimary = new int[_vanillaInputs.Length];
+                _vanillaSecondary = new int[_vanillaInputs.Length];
+                for (int i = 0; i < _vanillaInputs.Length; i++)
+                    _vanillaLabels[i] = VanillaLabel(_vanillaInputs[i]);
             }
 
-            KeyCode[] allCodes = (KeyCode[])Enum.GetValues(typeof(KeyCode));
-            var bindable = new List<KeyCode>(allCodes.Length);
-            var seenCodes = new HashSet<int>();
-            for (int i = 0; i < allCodes.Length; i++)
+            bool builtInAdded = false;
+            if (_builtInEntries == null && Plugin.Cfg != null)
             {
-                int raw = (int)allCodes[i];
-                if (!seenCodes.Add(raw) || raw == CoopKeybindLogic.KeyEscape) continue;
-                if (CoopKeybindLogic.ClassifyInput(raw, allowNone: true).Kind != KeyCaptureKind.Ignore)
-                    bindable.Add(allCodes[i]);
+                var cfg = Plugin.Cfg;
+                _builtInEntries = new[]
+                {
+                    new CoopKeybindEntry("menu", "Co-op menu", cfg.MenuKey, KeyCode.F8, allowNone: false),
+                    new CoopKeybindEntry("emote", "Gesture wheel", cfg.EmoteKey, KeyCode.G, allowNone: true),
+                    new CoopKeybindEntry("give", "Offer / take money", cfg.GiveKey, KeyCode.H, allowNone: true),
+                    new CoopKeybindEntry("dice_view", "Dice close-up", cfg.DiceViewKey, KeyCode.T, allowNone: true),
+                    new CoopKeybindEntry("sit", "Sit / stand", cfg.SitKey, KeyCode.None, allowNone: true),
+                    new CoopKeybindEntry("lean", "Lean / stand", cfg.LeanKey, KeyCode.None, allowNone: true),
+                    new CoopKeybindEntry("voice_ptt", "Push-to-talk", cfg.PushToTalkKey, KeyCode.V, allowNone: true),
+                    new CoopKeybindEntry("voice_shout", "Shout voice", cfg.VoiceShoutKey, KeyCode.None, allowNone: true),
+                };
+                for (int i = 0; i < _builtInEntries.Length; i++)
+                    _builtInEntries[i].Config.SettingChanged += OnExternalSettingChanged;
+                builtInAdded = true;
             }
-            _bindableKeyCodes = bindable.ToArray();
 
-            _vanillaInputs = (InputName[])Enum.GetValues(typeof(InputName));
-            _vanillaLabels = new string[_vanillaInputs.Length];
-            _vanillaPrimary = new int[_vanillaInputs.Length];
-            _vanillaSecondary = new int[_vanillaInputs.Length];
-            for (int i = 0; i < _vanillaInputs.Length; i++)
-                _vanillaLabels[i] = VanillaLabel(_vanillaInputs[i]);
+            if (_entries == null || builtInAdded)
+                RebuildEntriesSnapshot();
+        }
+
+        private static void RebuildEntriesSnapshot()
+        {
+            lock (ModSync)
+            {
+                int builtInLen = _builtInEntries != null ? _builtInEntries.Length : 0;
+                int modLen = ModEntries.Count;
+                int total = builtInLen + modLen;
+
+                var merged = new CoopKeybindEntry[total];
+                var labels = new string[total];
+                var keys = new int[total];
+
+                for (int i = 0; i < builtInLen; i++)
+                {
+                    merged[i] = _builtInEntries[i];
+                    labels[i] = _builtInEntries[i].Label;
+                }
+                for (int i = 0; i < modLen; i++)
+                {
+                    int idx = builtInLen + i;
+                    merged[idx] = ModEntries[i];
+                    labels[idx] = ModEntries[i].Label;
+                }
+
+                _entries = merged;
+                _entryLabels = labels;
+                _entryKeys = keys;
+            }
+        }
+
+        internal static bool RegisterModKeybind(
+            string modGuid,
+            string modDisplayName,
+            string keybindId,
+            string label,
+            KeyCode defaultKey,
+            bool allowNone,
+            Func<KeyCode> getter,
+            Action<KeyCode> setter)
+        {
+            if (string.IsNullOrWhiteSpace(modGuid) || getter == null || setter == null)
+                return false;
+
+            string normGuid = modGuid.Trim();
+            string normId = (keybindId ?? "").Trim();
+            if (normId.Length == 0 || normId.Length > 48)
+                return false;
+
+            string cleanLabel = CoopKeybindLogic.SanitizeModKeybindLabel(label);
+            if (cleanLabel.Length == 0)
+                return false;
+
+            string cleanModName = CoopKeybindLogic.SanitizeModKeybindLabel(string.IsNullOrWhiteSpace(modDisplayName) ? normGuid : modDisplayName);
+            if (cleanModName.Length == 0)
+                cleanModName = normGuid;
+
+            var entry = new CoopKeybindEntry(normGuid, cleanModName, normId, cleanLabel, defaultKey, allowNone, getter, setter);
+
+            EnsureInitialized();
+            lock (ModSync)
+            {
+                int existingIdx = -1;
+                int countForMod = 0;
+                for (int i = 0; i < ModEntries.Count; i++)
+                {
+                    if (string.Equals(ModEntries[i].ModGuid, normGuid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        countForMod++;
+                        if (string.Equals(ModEntries[i].Id, normId, StringComparison.OrdinalIgnoreCase))
+                            existingIdx = i;
+                    }
+                }
+
+                if (existingIdx >= 0)
+                {
+                    ModEntries[existingIdx] = entry;
+                }
+                else
+                {
+                    if (countForMod >= CoopKeybindLogic.MaxModKeybindsPerMod ||
+                        ModEntries.Count >= CoopKeybindLogic.MaxModKeybindsTotal)
+                        return false;
+                    ModEntries.Add(entry);
+                }
+            }
+
+            RebuildEntriesSnapshot();
+            Revision++;
+            NotifyChanged();
+            return true;
+        }
+
+        internal static bool UnregisterModKeybind(string modGuid, string keybindId)
+        {
+            if (string.IsNullOrWhiteSpace(modGuid) || string.IsNullOrWhiteSpace(keybindId))
+                return false;
+
+            string normGuid = modGuid.Trim();
+            string normId = keybindId.Trim();
+            bool removed = false;
+
+            lock (ModSync)
+            {
+                for (int i = ModEntries.Count - 1; i >= 0; i--)
+                {
+                    if (string.Equals(ModEntries[i].ModGuid, normGuid, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(ModEntries[i].Id, normId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        ModEntries.RemoveAt(i);
+                        removed = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!removed)
+                return false;
+
+            if (_capture.IsListening)
+                _capture.Reset();
+            LastChangedIndex = -1;
+            RebuildEntriesSnapshot();
+            Revision++;
+            NotifyChanged();
+            return true;
+        }
+
+        internal static int UnregisterAllModKeybinds(string modGuid)
+        {
+            if (string.IsNullOrWhiteSpace(modGuid))
+                return 0;
+
+            string normGuid = modGuid.Trim();
+            int removed = 0;
+            lock (ModSync)
+            {
+                for (int i = ModEntries.Count - 1; i >= 0; i--)
+                {
+                    if (string.Equals(ModEntries[i].ModGuid, normGuid, StringComparison.OrdinalIgnoreCase))
+                    {
+                        ModEntries.RemoveAt(i);
+                        removed++;
+                    }
+                }
+            }
+
+            if (removed == 0)
+                return 0;
+
+            if (_capture.IsListening)
+                _capture.Reset();
+            LastChangedIndex = -1;
+            RebuildEntriesSnapshot();
+            Revision++;
+            NotifyChanged();
+            return removed;
+        }
+
+        internal static void NotifyExternalChanged()
+        {
+            if (_internalWrite) return;
+            Revision++;
+            NotifyChanged();
         }
 
         private static string VanillaLabel(InputName input)
@@ -147,7 +407,7 @@ namespace SailwindCoop.Runtime
 
         public static bool CancelCapture(KeyCaptureSource onlySource = KeyCaptureSource.None, bool playSound = true)
         {
-            if (!_capture.Cancel(Time.frameCount, onlySource)) return false;
+            if (!_capture.Cancel(SafeFrameCount(), onlySource)) return false;
             Revision++;
             if (playSound) PlayBack();
             NotifyChanged();
@@ -160,7 +420,7 @@ namespace SailwindCoop.Runtime
             if (index < 0 || index >= _entries.Length) return;
             var entry = _entries[index];
             if (!entry.AllowNone) return;
-            _capture.Cancel(Time.frameCount);
+            _capture.Cancel(SafeFrameCount());
             WriteEntry(entry, KeyCode.None);
             LastChangedIndex = index;
             Revision++;
@@ -168,15 +428,34 @@ namespace SailwindCoop.Runtime
             NotifyChanged();
         }
 
+        public static void ResetBuiltInToDefaults(bool playSound = true)
+        {
+            ResetRangeToDefaults(0, BuiltInCount, playSound);
+        }
+
+        public static void ResetModToDefaults(bool playSound = true)
+        {
+            int start = BuiltInCount;
+            int total = Entries.Length;
+            ResetRangeToDefaults(start, Math.Max(0, total - start), playSound);
+        }
+
         public static void ResetAllToDefaults(bool playSound = true)
         {
+            ResetRangeToDefaults(0, Entries.Length, playSound);
+        }
+
+        private static void ResetRangeToDefaults(int start, int count, bool playSound)
+        {
             EnsureInitialized();
-            _capture.Cancel(Time.frameCount);
+            if (count <= 0 || start < 0 || start >= _entries.Length) return;
+            int end = Math.Min(_entries.Length, start + count);
+            _capture.Cancel(SafeFrameCount());
             try
             {
                 _internalWrite = true;
-                for (int i = 0; i < _entries.Length; i++)
-                    _entries[i].Config.Value = _entries[i].DefaultKey;
+                for (int i = start; i < end; i++)
+                    _entries[i].SetValue(_entries[i].DefaultKey);
             }
             finally
             {
@@ -194,23 +473,27 @@ namespace SailwindCoop.Runtime
         public static void FillConflicts(string[] labels, string[] conflicts)
         {
             EnsureInitialized();
-            for (int i = 0; i < _entries.Length; i++)
-                _entryKeys[i] = (int)_entries[i].Config.Value;
+            CoopKeybindEntry[] snapshot = _entries;
+            string[] entryLabels = _entryLabels;
+            int[] entryKeys = _entryKeys;
+
+            for (int i = 0; i < snapshot.Length; i++)
+                entryKeys[i] = (int)snapshot[i].GetValue();
             RefreshVanillaCache();
 
-            int count = _entries.Length;
+            int count = snapshot.Length;
             if (labels != null) count = Math.Min(count, labels.Length);
             if (conflicts != null) count = Math.Min(count, conflicts.Length);
             for (int i = 0; i < count; i++)
             {
-                if (labels != null) labels[i] = FormatKey(_entries[i].Config.Value);
+                if (labels != null) labels[i] = FormatKey((KeyCode)entryKeys[i]);
                 if (conflicts != null)
                 {
                     conflicts[i] = CoopKeybindLogic.FindConflict(
                         i,
-                        _entryKeys[i],
-                        _entryLabels,
-                        _entryKeys,
+                        entryKeys[i],
+                        entryLabels,
+                        entryKeys,
                         _vanillaLabels,
                         _vanillaPrimary,
                         _vanillaSecondary);
@@ -221,10 +504,11 @@ namespace SailwindCoop.Runtime
         public static string FindConflict(int entryIndex)
         {
             EnsureInitialized();
-            if (entryIndex < 0 || entryIndex >= _entries.Length) return "";
+            CoopKeybindEntry[] snapshot = _entries;
+            if (entryIndex < 0 || entryIndex >= snapshot.Length) return "";
 
-            for (int i = 0; i < _entries.Length; i++)
-                _entryKeys[i] = (int)_entries[i].Config.Value;
+            for (int i = 0; i < snapshot.Length; i++)
+                _entryKeys[i] = (int)snapshot[i].GetValue();
             RefreshVanillaCache();
 
             return CoopKeybindLogic.FindConflict(
@@ -304,7 +588,7 @@ namespace SailwindCoop.Runtime
             try
             {
                 _internalWrite = true;
-                entry.Config.Value = value;
+                entry.SetValue(value);
             }
             finally
             {
@@ -329,6 +613,15 @@ namespace SailwindCoop.Runtime
                 catch (Exception e) { Plugin.Logger?.LogWarning("[Keybinds] Listener error: " + e.Message); }
             }
         }
+
+        private static int SafeFrameCount()
+        {
+            try { return ReadUnityFrameCount(); }
+            catch { return 0; }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static int ReadUnityFrameCount() => Time.frameCount;
 
         private static void PlayClick(float pitch)
         {

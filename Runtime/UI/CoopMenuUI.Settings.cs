@@ -521,8 +521,15 @@ namespace SailwindCoop.Runtime
 
             CoopKeybindEntry[] entries = CoopKeybinds.Entries;
             GUILayout.Space(4f);
+            string lastModGuid = null;
             for (int i = 0; i < entries.Length && i < _viewKeyLabels.Length; i++)
             {
+                if (entries[i].IsModEntry && !string.Equals(entries[i].ModGuid, lastModGuid, StringComparison.OrdinalIgnoreCase))
+                {
+                    lastModGuid = entries[i].ModGuid;
+                    GUILayout.Space(4f);
+                    GUILayout.Label(entries[i].ModDisplayName.ToUpperInvariant(), _caption);
+                }
                 int index = i;
                 bool active = _viewKeyCaptureIndex == i;
                 string conflict = _viewKeyConflicts[i];

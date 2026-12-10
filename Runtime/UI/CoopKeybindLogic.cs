@@ -207,6 +207,75 @@ namespace SailwindCoop.Runtime
 
         public static bool IsSynthesizedLeftControl(int keyCode, bool rightAltOrAltGrDown)
             => keyCode == KeyLeftControl && rightAltOrAltGrDown;
+
+        public const int ControlsPageSize = 8;
+        public const int MaxModKeybindsPerMod = 16;
+        public const int MaxModKeybindsTotal = 64;
+
+        public static string SanitizeModKeybindLabel(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            var sb = new System.Text.StringBuilder(Math.Min(raw.Length, 32));
+            bool prevSpace = false;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char c = raw[i];
+                if (char.IsControl(c)) continue;
+                if (char.IsWhiteSpace(c))
+                {
+                    if (sb.Length == 0 || prevSpace) continue;
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+                else
+                {
+                    sb.Append(c);
+                    prevSpace = false;
+                }
+                if (sb.Length >= 32) break;
+            }
+            return sb.ToString().Trim();
+        }
+
+        public static int ComputeControlsPageCount(int builtInCount, int modCount)
+        {
+            int safeBuiltIn = Math.Max(0, builtInCount);
+            int safeMod = Math.Max(0, modCount);
+            int builtInPages = safeBuiltIn == 0 ? (safeMod > 0 ? 0 : 1) : (safeBuiltIn + ControlsPageSize - 1) / ControlsPageSize;
+            int modPages = safeMod == 0 ? 0 : (safeMod + ControlsPageSize - 1) / ControlsPageSize;
+            return Math.Max(1, builtInPages + modPages);
+        }
+
+        public static int GetControlsPageRange(
+            int builtInCount,
+            int modCount,
+            int page,
+            out int startIndex,
+            out int count,
+            out bool isModPage)
+        {
+            int safeBuiltIn = Math.Max(0, builtInCount);
+            int safeMod = Math.Max(0, modCount);
+            int builtInPages = safeBuiltIn == 0 ? (safeMod > 0 ? 0 : 1) : (safeBuiltIn + ControlsPageSize - 1) / ControlsPageSize;
+            int totalPages = ComputeControlsPageCount(safeBuiltIn, safeMod);
+            int clampedPage = page < 0 ? 0 : (page >= totalPages ? totalPages - 1 : page);
+
+            if (clampedPage < builtInPages)
+            {
+                isModPage = false;
+                startIndex = clampedPage * ControlsPageSize;
+                count = Math.Min(ControlsPageSize, Math.Max(0, safeBuiltIn - startIndex));
+            }
+            else
+            {
+                isModPage = true;
+                int modOffset = (clampedPage - builtInPages) * ControlsPageSize;
+                startIndex = safeBuiltIn + modOffset;
+                count = Math.Min(ControlsPageSize, Math.Max(0, safeMod - modOffset));
+            }
+
+            return clampedPage;
+        }
     }
 
     public sealed class KeyCaptureState
