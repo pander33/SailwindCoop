@@ -538,7 +538,7 @@ namespace SailwindCoop.WorldServer
         void INetEventListener.OnNetworkLatencyUpdate(NetPeer peer, int latency)
         {
             if (_peerIdsByLiteId.TryGetValue(peer.Id, out uint id))
-                PeerLatencyUpdated?.Invoke(id, latency);
+                PeerLatencyUpdated?.Invoke(id, peer.RoundTripTime); // LiteNetLib supplies half the RTT as latency.
         }
 
         void INetEventListener.OnNetworkError(IPEndPoint endPoint, SocketError socketError) { }
