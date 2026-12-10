@@ -8,6 +8,7 @@ using System.Text;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using SailwindCoop.Net;
+using SailwindCoop.Sync;
 using UnityEngine;
 
 namespace SailwindCoop.WorldServer
@@ -21,6 +22,7 @@ namespace SailwindCoop.WorldServer
         WaitingCatchUpAck = 4,
         Playing = 5,
         WaitingSpawnChoice = 6,
+        CheckingMods = 7,
     }
 
     public sealed class WorldClientSession
@@ -72,6 +74,56 @@ namespace SailwindCoop.WorldServer
         public long CharStatesApplied;
 
         public readonly PeerEndpointInfo Routing = new PeerEndpointInfo();
+#if !THUNDERSTORE
+        internal HelloExtMsg PendingAuthHello;
+        internal Guid PendingAuthPlayerId;
+        internal string PendingAuthPubKeyHex = "";
+        internal string PendingAuthPlayerName = "";
+        internal long ModCheckEnteredMs;
+        internal long ModCheckLastProgressMs;
+        internal long ModSyncBytesSent;
+        internal int ModSyncFileRequests;
+        internal ServerModCatalogSnapshot OfferedModCatalog;
+#endif
+
+        internal Guid EffectivePlayerId
+        {
+            get
+            {
+                if (PlayerId != Guid.Empty) return PlayerId;
+#if !THUNDERSTORE
+                return PendingAuthPlayerId;
+#else
+                return Guid.Empty;
+#endif
+            }
+        }
+
+        internal string EffectivePubKeyHex
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(IdentityPubKeyHex)) return IdentityPubKeyHex;
+#if !THUNDERSTORE
+                return PendingAuthPubKeyHex ?? "";
+#else
+                return "";
+#endif
+            }
+        }
+
+        internal string EffectivePlayerName
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(PlayerName)) return PlayerName;
+#if !THUNDERSTORE
+                return PendingAuthPlayerName ?? "";
+#else
+                return "";
+#endif
+            }
+        }
     }
 
     /// <summary>
@@ -261,6 +313,9 @@ namespace SailwindCoop.WorldServer
         public ServerPluginHost PluginHost { get; private set; }
         public ModStateStore ModApi { get; private set; }
         public ModApiRouter ModRouter { get; private set; }
+#if !THUNDERSTORE
+        internal ServerModSharing ModSharing { get; private set; }
+#endif
         private readonly Dictionary<uint, double[]> _pendingJoinWakeElapsedByNetId = new Dictionary<uint, double[]>();
 
         public int ConnectedPeerCount => _sessionsById.Count;
@@ -305,17 +360,31 @@ namespace SailwindCoop.WorldServer
             try
             {
                 string savePath = Config.ResolveSavePath(_worldDir);
-                if (string.IsNullOrWhiteSpace(Config.ConfigFilePath) && !File.Exists(savePath))
+                bool hasExisting = File.Exists(savePath) || File.Exists(savePath + ".bak");
+                if (string.IsNullOrWhiteSpace(Config.ConfigFilePath) && !hasExisting)
                     return;
 
-                if (File.Exists(savePath))
+                if (hasExisting)
                 {
-                    ServerConfig onDisk = ServerConfig.FromJson(File.ReadAllText(savePath, Encoding.UTF8));
-                    onDisk.WorldId = Config.WorldId;
-                    onDisk.AdminIds = new List<string>(Config.AdminIds ?? new List<string>());
-                    onDisk.WhitelistIds = new List<string>(Config.WhitelistIds ?? new List<string>());
-                    onDisk.BlacklistIds = new List<string>(Config.BlacklistIds ?? new List<string>());
-                    onDisk.Save(savePath);
+                    string rawJson = AtomicSaveFile.Read(savePath, s =>
+                    {
+                        using (var r = new StreamReader(s, Encoding.UTF8))
+                        {
+                            return r.ReadToEnd();
+                        }
+                    }, out _);
+                    Dictionary<string, object> map = SimpleJson.ParseObject(rawJson);
+                    if (!string.IsNullOrEmpty(Config.WorldId))
+                        map["WorldId"] = Config.WorldId;
+                    if ((Config.AdminIds != null && Config.AdminIds.Count > 0) || map.ContainsKey("AdminIds"))
+                        map["AdminIds"] = new List<string>(Config.AdminIds ?? new List<string>());
+                    if ((Config.WhitelistIds != null && Config.WhitelistIds.Count > 0) || map.ContainsKey("WhitelistIds"))
+                        map["WhitelistIds"] = new List<string>(Config.WhitelistIds ?? new List<string>());
+                    if ((Config.BlacklistIds != null && Config.BlacklistIds.Count > 0) || map.ContainsKey("BlacklistIds"))
+                        map["BlacklistIds"] = new List<string>(Config.BlacklistIds ?? new List<string>());
+
+                    byte[] patchedBytes = Encoding.UTF8.GetBytes(SimpleJson.SerializeObject(map));
+                    AtomicSaveFile.Write(savePath, s => s.Write(patchedBytes, 0, patchedBytes.Length), preserveBackup: false);
                 }
                 else
                 {
@@ -366,15 +435,23 @@ namespace SailwindCoop.WorldServer
                 return true;
             }
 
-            var nameMatches = new List<WorldClientSession>();
-            foreach (var sess in _sessionsByNetId.Values)
+            var nameMatches = new List<Guid>();
+            var seenOnlinePids = new HashSet<Guid>();
+            foreach (var sess in _sessionsById.Values)
             {
-                if (sess.PlayerId != Guid.Empty && string.Equals(sess.PlayerName, trimmed, StringComparison.OrdinalIgnoreCase))
-                    nameMatches.Add(sess);
+                Guid effPid = sess.EffectivePlayerId;
+                string effName = sess.EffectivePlayerName;
+                if (effPid != Guid.Empty &&
+                    !string.IsNullOrEmpty(effName) &&
+                    string.Equals(effName, trimmed, StringComparison.OrdinalIgnoreCase) &&
+                    seenOnlinePids.Add(effPid))
+                {
+                    nameMatches.Add(effPid);
+                }
             }
             if (nameMatches.Count == 1)
             {
-                resolvedId = nameMatches[0].PlayerId.ToString("N");
+                resolvedId = nameMatches[0].ToString("N");
                 return true;
             }
             if (nameMatches.Count > 1)
@@ -616,6 +693,11 @@ namespace SailwindCoop.WorldServer
                 }
 
                 ModCompat = new ServerModCompatCoordinator(Database, Config);
+#if !THUNDERSTORE
+                ModSharing = new ServerModSharing(Config, _worldDir, EmitLog);
+                if (!offlineMaintenanceMode)
+                    ModSharing.GetSnapshot(0L);
+#endif
 
                 if (_transport is LiteNetLibWorldTransport liteNet)
                 {
@@ -698,6 +780,14 @@ namespace SailwindCoop.WorldServer
             long logicNowMs = CurrentLogicMs();
 
             _sessionsById.Remove(sessionId);
+#if !THUNDERSTORE
+            ModSharing?.DropSession(sessionId);
+            session.OfferedModCatalog = null;
+            session.PendingAuthHello = null;
+            session.PendingAuthPlayerId = Guid.Empty;
+            session.PendingAuthPubKeyHex = "";
+            session.PendingAuthPlayerName = "";
+#endif
             if (session.NetId != 0u)
             {
                 _sessionsByNetId.Remove(session.NetId);
@@ -796,6 +886,26 @@ namespace SailwindCoop.WorldServer
                 _transport.DisconnectPeer(sessionId, RejectReason.ProtocolMismatch, "Dedicated server requires HelloExt.");
                 OnPeerDisconnected(sessionId, "legacy-hello");
                 return;
+            }
+
+            if (session.Stage == PeerJoinStage.CheckingMods)
+            {
+#if !THUNDERSTORE
+                if (type != MsgType.ModSyncResult &&
+                    type != MsgType.ModFileRequest &&
+                    type != MsgType.TimeSync &&
+                    type != MsgType.Disconnect)
+                {
+                    RejectedByDirectionGateCount++;
+                    return;
+                }
+#else
+                if (type != MsgType.Disconnect)
+                {
+                    RejectedByDirectionGateCount++;
+                    return;
+                }
+#endif
             }
 
             bool handshaked = session.Stage != PeerJoinStage.Connected;
@@ -1558,6 +1668,17 @@ namespace SailwindCoop.WorldServer
                     HandleRecoverVesselRequest(session, recReq, logicNowMs);
                     break;
 
+#if !THUNDERSTORE
+                case ModFileRequestMsg modFileReq:
+                    if (session.Stage == PeerJoinStage.CheckingMods)
+                        ModSharing?.OnFileRequest(session, modFileReq, _transport, logicNowMs, _draining);
+                    break;
+
+                case ModSyncResultMsg modSyncRes:
+                    HandleModSyncResult(session, modSyncRes, logicNowMs, wallNowMs);
+                    break;
+#endif
+
                 case DisconnectMsg _:
                     OnPeerDisconnected(session.SessionId, "client-disconnect");
                     break;
@@ -1915,6 +2036,232 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+#if !THUNDERSTORE
+            if ((hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) != 0 && ModSharing != null)
+            {
+                ServerModCatalogSnapshot catalog = ModSharing.GetSnapshot(logicNowMs);
+                if (catalog != null && catalog.Entries != null && catalog.Entries.Length > 0)
+                {
+                    var staleModCheckIds = new List<uint>();
+                    int activeModChecks = 0;
+                    foreach (WorldClientSession existing in _sessionsById.Values)
+                    {
+                        if (existing.SessionId == session.SessionId || existing.Stage != PeerJoinStage.CheckingMods)
+                            continue;
+                        if (existing.PendingAuthPlayerId == playerId)
+                            staleModCheckIds.Add(existing.SessionId);
+                        else
+                            activeModChecks++;
+                    }
+                    for (int i = 0; i < staleModCheckIds.Count; i++)
+                    {
+                        _transport.DisconnectPeer(staleModCheckIds[i], RejectReason.AlreadyConnected, "Reconnected from new connection.");
+                        OnPeerDisconnected(staleModCheckIds[i], "reconnect-evicted");
+                    }
+                    if (activeModChecks >= Math.Max(8, Config.MaxClients))
+                    {
+                        _transport.DisconnectPeer(session.SessionId, RejectReason.ServerFull, "Too many pending mod checks.");
+                        _sessionsById.Remove(session.SessionId);
+                        return;
+                    }
+
+                    string compatProblem = "";
+                    if (ModCompat != null)
+                    {
+                        if (!ModCompat.EvaluateClientModApis(
+                                playerId, hello.ClientModApis, Config, PluginHost, commitSessionPins: false,
+                                out _, out string modApiDetail, out _))
+                        {
+                            compatProblem = modApiDetail;
+                        }
+                        else if (!ModCompat.EvaluateCapabilities(
+                                hello, Config, out _, out string capDetail, out _, commitPins: false))
+                        {
+                            compatProblem = capDetail;
+                        }
+                        else if (!EvaluateFirstClientOfferedSimulationMods(hello, catalog, out string simDetail))
+                        {
+                            compatProblem = simDetail;
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(compatProblem))
+                        compatProblem = catalog.EnrichProblemText(compatProblem);
+
+                    long enteredMs = Math.Max(1L, logicNowMs);
+                    session.PendingAuthHello = hello;
+                    session.PendingAuthPlayerId = playerId;
+                    session.PendingAuthPubKeyHex = IdentityCrypto.ToHex(hello.IdentityPubKey);
+                    session.PendingAuthPlayerName = SanitizeForLog(hello.PlayerName ?? "");
+                    session.ModCheckEnteredMs = enteredMs;
+                    session.ModCheckLastProgressMs = enteredMs;
+                    session.ModSyncBytesSent = 0L;
+                    session.ModSyncFileRequests = 0;
+                    session.OfferedModCatalog = catalog;
+                    session.Stage = PeerJoinStage.CheckingMods;
+
+                    ModFeatures manifestFeatures = Config.PinFirstClientMods && ModCompat != null
+                        ? ModCompat.GetEffectiveModFeatures()
+                        : ModFeatures.None;
+                    ModRegistrationRecord[] manifestApis = ModCompat != null
+                        ? ModCompat.GetPinnedModApisSnapshot()
+                        : Array.Empty<ModRegistrationRecord>();
+
+                    _transport.SendToPeer(
+                        session.SessionId,
+                        PeerExt.InteractiveChannel,
+                        DeliveryMethod.ReliableOrdered,
+                        new ModManifestMsg
+                        {
+                            FilesOffered = ModSharing.IsShareEnabled,
+                            Mods = catalog.Entries,
+                            Settings = ServerModSharing.BuildManifestSettings(Config.WorldName, compatProblem),
+                            Features = manifestFeatures,
+                            HostModApis = manifestApis,
+                        });
+                    return;
+                }
+            }
+#endif
+
+            CompleteAuthenticatedJoin(session, hello, playerId, logicNowMs, wallNowMs);
+        }
+
+#if !THUNDERSTORE
+        private void HandleModSyncResult(WorldClientSession session, ModSyncResultMsg msg, long logicNowMs, long wallNowMs)
+        {
+            if (session == null || session.Stage != PeerJoinStage.CheckingMods || msg == null)
+                return;
+
+            HelloExtMsg hello = session.PendingAuthHello;
+            Guid playerId = session.PendingAuthPlayerId;
+            session.PendingAuthHello = null;
+            session.PendingAuthPlayerId = Guid.Empty;
+            session.PendingAuthPubKeyHex = "";
+            session.PendingAuthPlayerName = "";
+            session.OfferedModCatalog = null;
+            ModSharing?.DropSession(session.SessionId);
+
+            if (_draining)
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Server is shutting down.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+
+            if (msg.Decision != ModSyncDecision.Proceed || hello == null || playerId == Guid.Empty)
+            {
+                EmitLog("Player \"" + SanitizeForLog(hello != null ? hello.PlayerName : session.Endpoint) +
+                    "\" left at mod check from " + SanitizeForLog(session.Endpoint, 64) + ".");
+                _transport.DisconnectPeer(session.SessionId, RejectReason.None, "");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+
+            string pubHex = IdentityCrypto.ToHex(hello.IdentityPubKey);
+            if (Identity.IsBanned(playerId, pubHex))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Player is banned from this server.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+            if (!Identity.IsAdmin(playerId, pubHex) && !Identity.IsWhitelisted(playerId, pubHex))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Player is not on the server allowlist.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+
+            CompleteAuthenticatedJoin(session, hello, playerId, logicNowMs, wallNowMs);
+        }
+#endif
+
+#if !THUNDERSTORE
+        private bool EvaluateFirstClientOfferedSimulationMods(HelloExtMsg hello, ServerModCatalogSnapshot catalog, out string detail)
+        {
+            detail = "";
+            if (!Config.PinFirstClientMods || ModCompat == null || ModCompat.HasPinnedCapabilities)
+                return true;
+            if (catalog == null || catalog.Entries == null || catalog.Entries.Length == 0)
+                return true;
+
+            var clientCaps = new Dictionary<string, ModCapabilityEntry>(StringComparer.OrdinalIgnoreCase);
+            if (hello != null && hello.Capabilities != null)
+            {
+                for (int i = 0; i < hello.Capabilities.Length; i++)
+                {
+                    ModCapabilityEntry cap = hello.Capabilities[i];
+                    if (cap != null && !string.IsNullOrWhiteSpace(cap.Guid))
+                        clientCaps[cap.Guid.Trim()] = cap;
+                }
+            }
+
+            List<string> missing = null;
+            List<string> mismatched = null;
+            for (int i = 0; i < catalog.Entries.Length; i++)
+            {
+                ModPlugin[] plugins = catalog.Entries[i]?.Plugins;
+                if (plugins == null) continue;
+                for (int p = 0; p < plugins.Length; p++)
+                {
+                    ModPlugin plug = plugins[p];
+                    if (plug == null || string.IsNullOrWhiteSpace(plug.Guid)) continue;
+                    string guid = plug.Guid.Trim();
+                    if (ServerModCompatCoordinator.IsNonRequirableClientExcludedGuid(guid) ||
+                        !ServerModCompatCoordinator.IsWorldCriticalOrFeatureMod(guid))
+                    {
+                        continue;
+                    }
+
+                    string ver = (plug.Version ?? "").Trim();
+                    if (!clientCaps.TryGetValue(guid, out ModCapabilityEntry clientEntry))
+                    {
+                        (missing ?? (missing = new List<string>())).Add(
+                            ver.Length > 0 ? (guid + " (" + ver + ")") : guid);
+                    }
+                    else if (ver.Length > 0 &&
+                             !string.Equals((clientEntry.Version ?? "").Trim(), ver, StringComparison.OrdinalIgnoreCase))
+                    {
+                        (mismatched ?? (mismatched = new List<string>())).Add(
+                            guid + " (expected " + ver + ", client has " + (clientEntry.Version ?? "") + ")");
+                    }
+                }
+            }
+
+            if ((missing == null || missing.Count == 0) && (mismatched == null || mismatched.Count == 0))
+                return true;
+
+            var sb = new StringBuilder();
+            if (missing != null && missing.Count > 0)
+            {
+                sb.Append(missing.Count == 1 ? "Missing server simulation mod: " : "Missing server simulation mods: ")
+                  .Append(string.Join(", ", missing))
+                  .Append('.');
+            }
+            if (mismatched != null && mismatched.Count > 0)
+            {
+                if (sb.Length > 0) sb.Append(' ');
+                sb.Append(mismatched.Count == 1 ? "Server simulation mod version mismatch for " : "Server simulation mod version mismatches: ")
+                  .Append(string.Join(", ", mismatched))
+                  .Append('.');
+            }
+            detail = sb.ToString();
+            return false;
+        }
+#endif
+
+        private void CompleteAuthenticatedJoin(WorldClientSession session, HelloExtMsg hello, Guid playerId, long logicNowMs, long wallNowMs)
+        {
+            if (_draining)
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Server is shutting down.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+
+            uint flags = Config.AllowSteamFriendJoin ? (uint)HelloExtServerFlags.AllowSteamFriendJoin : 0u;
+            if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
+
             if (ModCompat != null && !ModCompat.EvaluateClientModApis(
                     playerId, hello.ClientModApis, Config, PluginHost, commitSessionPins: false,
                     out RejectReason modApiReject, out string modApiDetail, out _))
@@ -1927,8 +2274,26 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (ModCompat != null && !ModCompat.EvaluateCapabilities(hello, Config, out RejectReason modReject, out string modDetail, out _))
+#if !THUNDERSTORE
+            ServerModCatalogSnapshot currentCatalog = ModSharing != null ? ModSharing.GetSnapshot(logicNowMs) : null;
+            if (currentCatalog != null && !EvaluateFirstClientOfferedSimulationMods(hello, currentCatalog, out string firstClientSimProblem))
             {
+                string enrichedSimProblem = currentCatalog.EnrichProblemText(firstClientSimProblem);
+                EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
+                    (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
+                    ": " + SanitizeForLog(enrichedSimProblem, 120));
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch, enrichedSimProblem);
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+#endif
+
+            if (ModCompat != null && !ModCompat.EvaluateCapabilities(hello, Config, out RejectReason modReject, out string modDetail, out _, commitPins: true))
+            {
+#if !THUNDERSTORE
+                if (currentCatalog != null)
+                    modDetail = currentCatalog.EnrichProblemText(modDetail);
+#endif
                 EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
                     (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
                     ": " + SanitizeForLog(modDetail, 120));
@@ -4861,7 +5226,11 @@ namespace SailwindCoop.WorldServer
             {
                 case "help":
                 case "?":
-                    return "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat], save, pause [on|off], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|prune <guid>], plugins, drain, stop";
+                    return "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat], save, pause [on|off], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|prune <guid>], plugins" +
+#if !THUNDERSTORE
+                           ", reload-mods" +
+#endif
+                           ", drain, stop";
 
                 case "crew":
                     return ExecuteCrewAdminCommand(arg);
@@ -4915,10 +5284,19 @@ namespace SailwindCoop.WorldServer
                 {
                     var list = new List<WorldClientSession>(_sessionsByNetId.Values);
                     list.Sort((a, b) => a.NetId.CompareTo(b.NetId));
+                    var pendingModList = new List<WorldClientSession>();
+                    foreach (var s in _sessionsById.Values)
+                    {
+                        if (s.NetId == 0u && s.Stage == PeerJoinStage.CheckingMods)
+                            pendingModList.Add(s);
+                    }
+                    pendingModList.Sort((a, b) => a.SessionId.CompareTo(b.SessionId));
+
+                    int totalVisible = _sessionsByNetId.Count + pendingModList.Count;
                     var sb = new StringBuilder();
                     sb.Append("Players online: ").Append(PlayingCount).Append('/').Append(Config.MaxClients);
-                    if (_sessionsByNetId.Count != PlayingCount)
-                        sb.Append(" (").Append(_sessionsByNetId.Count).Append(" connected)");
+                    if (totalVisible != PlayingCount)
+                        sb.Append(" (").Append(totalVisible).Append(" connected)");
                     for (int i = 0; i < list.Count; i++)
                     {
                         WorldClientSession s = list[i];
@@ -4932,6 +5310,16 @@ namespace SailwindCoop.WorldServer
                             sb.Append(" Boat=").Append(s.AboardBoatIndex);
                         sb.Append(" Ping=").Append(s.PingMs).Append("ms")
                           .Append(" PlayerId=").Append(s.PlayerId.ToString("N"));
+                    }
+                    for (int i = 0; i < pendingModList.Count; i++)
+                    {
+                        WorldClientSession s = pendingModList[i];
+                        sb.Append('\n')
+                          .Append("  Session=").Append(s.SessionId)
+                          .Append(" \"").Append(SanitizeForLog(s.EffectivePlayerName)).Append('"')
+                          .Append(" [").Append(s.Stage).Append(']')
+                          .Append(" Ping=").Append(s.PingMs).Append("ms")
+                          .Append(" PlayerId=").Append(s.EffectivePlayerId.ToString("N"));
                     }
                     return sb.ToString();
                 }
@@ -4951,6 +5339,39 @@ namespace SailwindCoop.WorldServer
 
                 case "panel-snapshot":
                     return SimpleJson.SerializeObject(BuildPanelStatusObject(_draining ? "draining" : "running", 0, _clock.ElapsedMilliseconds / 1000L, ""));
+
+#if !THUNDERSTORE
+                case "reload-mods":
+                case "reloadmods":
+                {
+                    string cfgPath = Config.ResolveSavePath(_worldDir);
+                    if (!string.IsNullOrWhiteSpace(cfgPath) && (File.Exists(cfgPath) || File.Exists(cfgPath + ".bak")))
+                    {
+                        if (ServerConfig.TryLoadReadOnlyFromFile(cfgPath, out ServerConfig diskCfg, out string loadErr) && diskCfg != null)
+                        {
+                            Config.RequiredModGuids = diskCfg.RequiredModGuids ?? new List<string>();
+                            Config.PinFirstClientMods = diskCfg.PinFirstClientMods;
+                            Config.ShareMods = diskCfg.ShareMods;
+                            Config.ClientModsDirectory = diskCfg.ClientModsDirectory ?? "";
+                        }
+                        else if (!string.IsNullOrEmpty(loadErr))
+                        {
+                            return loadErr;
+                        }
+                    }
+                    ModSharing?.AbortAllUploads(_transport);
+                    ModSharing?.Invalidate();
+                    ServerModCatalogSnapshot snap = ModSharing != null ? ModSharing.GetSnapshot(CurrentLogicMs()) : ServerModCatalogSnapshot.Empty;
+                    foreach (WorldClientSession sess in _sessionsById.Values)
+                    {
+                        if (sess.Stage == PeerJoinStage.CheckingMods)
+                            sess.OfferedModCatalog = snap;
+                    }
+                    int sharedCount = snap != null && snap.Entries != null ? snap.Entries.Length : 0;
+                    int reqCount = Config.RequiredModGuids != null ? Config.RequiredModGuids.Count : 0;
+                    return "Reloaded client mods: catalog=" + sharedCount + ", shareMods=" + Config.ShareMods + ", required=" + reqCount;
+                }
+#endif
 
                 case "save":
                     GenerationManifest m = WriteAndPruneCheckpoint();
@@ -4988,28 +5409,56 @@ namespace SailwindCoop.WorldServer
                 {
                     string targetArg = UnwrapQuotes(arg);
                     if (string.IsNullOrWhiteSpace(targetArg))
-                        return "Usage: kick <netId|playerName>";
+                        return "Usage: kick <netId|playerName|playerId>";
                     if (uint.TryParse(targetArg, out uint kickNetId) && _sessionsByNetId.TryGetValue(kickNetId, out WorldClientSession kSess))
                     {
                         _transport.DisconnectPeer(kSess.SessionId, RejectReason.SessionLocked, "Kicked by operator.");
                         OnPeerDisconnected(kSess.SessionId, "admin-kick");
                         return "Kicked NetId " + kickNetId;
                     }
-                    var nameMatches = new List<WorldClientSession>();
-                    foreach (var sess in _sessionsByNetId.Values)
+                    if (IdentityStore.TryNormalizePersistentIdentifier(targetArg, out string normKickId) &&
+                        (Guid.TryParse(normKickId, out Guid kickPid) || IdentityStore.TryDerivePlayerIdFromHexKey(normKickId, out kickPid)) &&
+                        kickPid != Guid.Empty)
                     {
-                        if (string.Equals(sess.PlayerName, targetArg, StringComparison.OrdinalIgnoreCase))
+                        var pidSessions = new List<WorldClientSession>();
+                        foreach (var sess in _sessionsById.Values)
+                        {
+                            if (sess.Stage != PeerJoinStage.Connected && sess.EffectivePlayerId == kickPid)
+                                pidSessions.Add(sess);
+                        }
+                        if (pidSessions.Count > 0)
+                        {
+                            for (int i = 0; i < pidSessions.Count; i++)
+                            {
+                                _transport.DisconnectPeer(pidSessions[i].SessionId, RejectReason.SessionLocked, "Kicked by operator.");
+                                OnPeerDisconnected(pidSessions[i].SessionId, "admin-kick");
+                            }
+                            return "Kicked PlayerId " + kickPid.ToString("N");
+                        }
+                    }
+                    var nameMatches = new List<WorldClientSession>();
+                    foreach (var sess in _sessionsById.Values)
+                    {
+                        if (sess.Stage != PeerJoinStage.Connected &&
+                            !string.IsNullOrEmpty(sess.EffectivePlayerName) &&
+                            string.Equals(sess.EffectivePlayerName, targetArg, StringComparison.OrdinalIgnoreCase))
+                        {
                             nameMatches.Add(sess);
+                        }
                     }
                     if (nameMatches.Count == 1)
                     {
                         WorldClientSession target = nameMatches[0];
+                        string targetName = SanitizeForLog(target.EffectivePlayerName);
+                        uint targetNetId = target.NetId;
                         _transport.DisconnectPeer(target.SessionId, RejectReason.SessionLocked, "Kicked by operator.");
                         OnPeerDisconnected(target.SessionId, "admin-kick");
-                        return "Kicked NetId " + target.NetId + " (\"" + SanitizeForLog(target.PlayerName) + "\")";
+                        return targetNetId != 0u
+                            ? ("Kicked NetId " + targetNetId + " (\"" + targetName + "\")")
+                            : ("Kicked \"" + targetName + "\"");
                     }
                     if (nameMatches.Count > 1)
-                        return "Multiple players match \"" + SanitizeForLog(targetArg) + "\"; use kick <netId>.";
+                        return "Multiple players match \"" + SanitizeForLog(targetArg) + "\"; use kick <netId|playerId>.";
                     return "Unknown NetId or player name.";
                 }
 
@@ -5028,7 +5477,7 @@ namespace SailwindCoop.WorldServer
                     var toKick = new List<uint>();
                     foreach (var sess in _sessionsById.Values)
                     {
-                        if (sess.PlayerId == targetPid)
+                        if (sess.EffectivePlayerId == targetPid)
                             toKick.Add(sess.SessionId);
                     }
                     var deferredDisconnects = new List<uint>();
@@ -5178,7 +5627,7 @@ namespace SailwindCoop.WorldServer
                     var toKick = new List<uint>();
                     foreach (var sess in _sessionsById.Values)
                     {
-                        if (Identity.IsBanned(sess.PlayerId, sess.IdentityPubKeyHex))
+                        if (Identity.IsBanned(sess.EffectivePlayerId, sess.EffectivePubKeyHex))
                             toKick.Add(sess.SessionId);
                     }
                     for (int i = 0; i < toKick.Count; i++)
@@ -5306,6 +5755,7 @@ namespace SailwindCoop.WorldServer
                         string.Equals(arg, "true", StringComparison.OrdinalIgnoreCase))
                     {
                         _draining = true;
+                        DisconnectPendingHandshakeSessionsForDrain();
                         return "Draining server; new joins disabled.";
                     }
                     if (string.Equals(arg, "off", StringComparison.OrdinalIgnoreCase) ||
@@ -5318,6 +5768,7 @@ namespace SailwindCoop.WorldServer
 
                 case "stop":
                     _draining = true;
+                    DisconnectPendingHandshakeSessionsForDrain();
                     return "Draining server; new joins disabled (use server console 'stop' or SIGTERM to exit process).";
 
                 default:
@@ -5710,6 +6161,9 @@ namespace SailwindCoop.WorldServer
             }
 
             PumpTemplateTransfers(logicNowMs);
+#if !THUNDERSTORE
+            ModSharing?.PumpUploads(_sessionsById, _transport, logicNowMs, _draining);
+#endif
             CheckLoadingDeadlines(logicNowMs);
             AdvanceDiceTables(logicNowMs);
             ModRouter?.PumpMaintenance(logicNowMs);
@@ -6648,6 +7102,21 @@ namespace SailwindCoop.WorldServer
                     if (startedMs > 0 && nowMs - startedMs > 300000L)
                         timedOut.Add(s.SessionId);
                 }
+                else if (s.Stage == PeerJoinStage.CheckingMods)
+                {
+#if !THUNDERSTORE
+                    long enteredMs = s.ModCheckEnteredMs > 0 ? s.ModCheckEnteredMs : s.ConnectedAtMs;
+                    long lastProgressMs = s.ModCheckLastProgressMs > 0 ? s.ModCheckLastProgressMs : enteredMs;
+                    if ((enteredMs > 0 && nowMs - enteredMs > 900000L) ||
+                        (lastProgressMs > 0 && nowMs - lastProgressMs > 180000L))
+                    {
+                        timedOut.Add(s.SessionId);
+                    }
+#else
+                    if (s.ConnectedAtMs > 0 && nowMs - s.ConnectedAtMs > 180000L)
+                        timedOut.Add(s.SessionId);
+#endif
+                }
                 else if (s.Stage == PeerJoinStage.StreamingTemplate)
                 {
                     long startedMs = s.TemplateStartedMs > 0 ? s.TemplateStartedMs : s.ConnectedAtMs;
@@ -6866,15 +7335,35 @@ namespace SailwindCoop.WorldServer
             return 0u;
         }
 
+        private void DisconnectPendingHandshakeSessionsForDrain()
+        {
+#if !THUNDERSTORE
+            ModSharing?.AbortAllUploads(_transport);
+#endif
+            var pending = new List<uint>();
+            foreach (var sess in _sessionsById.Values)
+            {
+                if (sess.Stage == PeerJoinStage.Connected || sess.Stage == PeerJoinStage.CheckingMods)
+                    pending.Add(sess.SessionId);
+            }
+            for (int i = 0; i < pending.Count; i++)
+            {
+                _transport.DisconnectPeer(pending[i], RejectReason.SessionLocked, "Server is shutting down.");
+                OnPeerDisconnected(pending[i], "server-drain");
+            }
+        }
+
         private void DisconnectNonWhitelistedPeers()
         {
             var toKick = new List<uint>();
             foreach (var sess in _sessionsById.Values)
             {
-                if (sess.Stage == PeerJoinStage.Connected || sess.PlayerId == Guid.Empty)
+                Guid effPid = sess.EffectivePlayerId;
+                string effPubKey = sess.EffectivePubKeyHex;
+                if (sess.Stage == PeerJoinStage.Connected || effPid == Guid.Empty)
                     continue;
-                if (!Identity.IsAdmin(sess.PlayerId, sess.IdentityPubKeyHex) &&
-                    !Identity.IsWhitelisted(sess.PlayerId, sess.IdentityPubKeyHex))
+                if (!Identity.IsAdmin(effPid, effPubKey) &&
+                    !Identity.IsWhitelisted(effPid, effPubKey))
                 {
                     toKick.Add(sess.SessionId);
                 }
@@ -6891,6 +7380,9 @@ namespace SailwindCoop.WorldServer
             if (_shutdownSaved) return;
             _shutdownSaved = true;
             _draining = true;
+#if !THUNDERSTORE
+            try { ModSharing?.Dispose(); } catch { }
+#endif
             long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var ids = new List<uint>(_sessionsById.Keys);
             for (int i = 0; i < ids.Count; i++)
@@ -7249,27 +7741,29 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < onlineSorted.Count; i++)
             {
                 WorldClientSession s = onlineSorted[i];
-                string pidHex = s.PlayerId != Guid.Empty ? s.PlayerId.ToString("N") : "";
-                if (!string.IsNullOrEmpty(pidHex) && !string.IsNullOrEmpty(s.IdentityPubKeyHex))
-                    pubKeyByPlayerId[pidHex] = s.IdentityPubKeyHex;
+                Guid effPid = s.EffectivePlayerId;
+                string effPubKey = s.EffectivePubKeyHex;
+                string pidHex = effPid != Guid.Empty ? effPid.ToString("N") : "";
+                if (!string.IsNullOrEmpty(pidHex) && !string.IsNullOrEmpty(effPubKey))
+                    pubKeyByPlayerId[pidHex] = effPubKey;
 
                 string onlineCrewId = "";
                 string onlineCrewName = "";
                 bool onlineCrewLeader = false;
-                if (s.PlayerId != Guid.Empty &&
-                    database.Players.TryGetValue(s.PlayerId, out PlayerRecord opr) &&
+                if (effPid != Guid.Empty &&
+                    database.Players.TryGetValue(effPid, out PlayerRecord opr) &&
                     database.Crews.TryGetValue(opr.CrewId, out CrewRecord oCrew))
                 {
                     onlineCrewId = oCrew.CrewId.ToString("N");
                     onlineCrewName = SanitizeForLog(oCrew.Name);
-                    onlineCrewLeader = oCrew.LeaderPlayerId == s.PlayerId;
+                    onlineCrewLeader = oCrew.LeaderPlayerId == effPid;
                 }
 
                 onlinePlayers.Add(new Dictionary<string, object>(StringComparer.Ordinal)
                 {
                     { "netId", s.NetId },
                     { "playerId", pidHex },
-                    { "name", SanitizeForLog(s.PlayerName) },
+                    { "name", SanitizeForLog(s.EffectivePlayerName) },
                     { "stage", s.Stage.ToString() },
                     { "bubbleId", s.Routing.BubbleId },
                     { "isBubbleLeader", s.Routing.IsBubbleLeader },
@@ -7527,6 +8021,9 @@ namespace SailwindCoop.WorldServer
                 { "connectedPeers", onlineSorted.Count },
                 { "requiredModGuids", requiredMods },
                 { "pinFirstClientMods", config.PinFirstClientMods },
+#if !THUNDERSTORE
+                { "shareMods", config.ShareMods },
+#endif
                 { "pinnedMods", pinnedMods },
                 { "enableServerPlugins", config.EnableServerPlugins },
                 { "loadedServerPlugins", loadedServerPlugins ?? new List<object>(0) },
@@ -7578,6 +8075,9 @@ namespace SailwindCoop.WorldServer
             _draining = true;
             _shutdownSaved = true;
             DetachTransportEvents();
+#if !THUNDERSTORE
+            try { ModSharing?.Dispose(); } catch { }
+#endif
             Wal?.Dispose();
             Checkpoints?.Dispose();
             (_transport as IDisposable)?.Dispose();
@@ -7592,6 +8092,9 @@ namespace SailwindCoop.WorldServer
                 try { DrainAndSave(); } catch { }
             }
             try { PluginHost?.ShutdownAll(); } catch { }
+#if !THUNDERSTORE
+            try { ModSharing?.Dispose(); } catch { }
+#endif
             if (ModApi != null)
                 ModApi.ServerPluginDeltaEmitted -= BroadcastServerPluginDelta;
             DetachTransportEvents();
@@ -8927,7 +9430,8 @@ namespace SailwindCoop.WorldServer
                 var toKick = new List<uint>();
                 foreach (WorldClientSession sess in _host._sessionsById.Values)
                 {
-                    if (sess.PlayerId == playerId || _host.Identity.IsBanned(sess.PlayerId, sess.IdentityPubKeyHex))
+                    Guid effPid = sess.EffectivePlayerId;
+                    if (effPid == playerId || _host.Identity.IsBanned(effPid, sess.EffectivePubKeyHex))
                         toKick.Add(sess.SessionId);
                 }
                 string safeReason = string.IsNullOrWhiteSpace(reason) ? "Banned by server plugin." : SanitizeForLog(reason, 128);

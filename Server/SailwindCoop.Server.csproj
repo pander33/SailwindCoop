@@ -27,6 +27,8 @@
     <Compile Include="..\Net\BoatGenerationBook.cs" Link="Net\BoatGenerationBook.cs" />
     <Compile Include="..\Net\ModManifest.cs" Link="Net\ModManifest.cs" />
     <Compile Include="..\Net\ModVersions.cs" Link="Net\ModVersions.cs" />
+    <Compile Include="..\Sync\Mods\ModCatalog.cs" Link="Sync\Mods\ModCatalog.cs" />
+    <Compile Include="..\Sync\Mods\ModTransfer.cs" Link="Sync\Mods\ModTransfer.cs" />
     <Compile Include="..\Net\WorldPauseReason.cs" Link="Net\WorldPauseReason.cs" />
     <Compile Include="..\Net\VoiceFlags.cs" Link="Net\VoiceFlags.cs" />
     <Compile Include="..\Net\NetRegistry.cs" Link="Net\NetRegistry.cs" />

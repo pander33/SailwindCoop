@@ -324,6 +324,14 @@ namespace SailwindCoop.WorldServer
                 _net.PollEvents();
         }
 
+        internal int GetReliableQueueCount(uint peerSessionId, byte channel)
+        {
+            if (_disposed || !_peersById.TryGetValue(peerSessionId, out NetPeer peer) || peer == null || peer.ConnectionState != ConnectionState.Connected)
+                return 0;
+            try { return peer.GetPacketsCountInReliableQueue(channel, true); }
+            catch { return 0; }
+        }
+
         public void SendToPeer(uint peerSessionId, byte channel, DeliveryMethod method, INetMessage msg)
         {
             if (msg == null || !_peersById.TryGetValue(peerSessionId, out NetPeer peer)) return;
@@ -332,6 +340,12 @@ namespace SailwindCoop.WorldServer
                 var w = new NetDataWriter();
                 w.Put((byte)msg.Type);
                 msg.Serialize(w);
+                if (msg.Type == MsgType.ModManifest && w.Length > MaxModManifestWireBytes)
+                {
+                    DisconnectPeer(peerSessionId, RejectReason.ModVersionMismatch,
+                        "The server mod catalog exceeds the transfer limit. Ask the administrator to reduce the catalog.");
+                    return;
+                }
                 SendChecked(peer, w, msg.Type, channel, method);
             }
             catch
@@ -380,10 +394,15 @@ namespace SailwindCoop.WorldServer
             SendChecked(peer, w, msgType, channel, method);
         }
 
+        private const int MaxModManifestWireBytes = 4 * 1024 * 1024;
+
         private static void SendChecked(NetPeer peer, NetDataWriter writer, MsgType msgType, byte preferredChannel, DeliveryMethod method)
         {
             if (peer == null || peer.ConnectionState != ConnectionState.Connected || writer == null) return;
-            if (writer.Length > BubbleWire.MaxEnvelopeBytes) return;
+            int maxBytes = (msgType == MsgType.ModManifest && method == DeliveryMethod.ReliableOrdered)
+                ? MaxModManifestWireBytes
+                : BubbleWire.MaxEnvelopeBytes;
+            if (writer.Length > maxBytes) return;
             try
             {
                 int maxSingle = peer.GetMaxSinglePacketSize(DeliveryMethod.Unreliable);

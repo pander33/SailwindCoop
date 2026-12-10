@@ -73,6 +73,7 @@
   <ItemGroup Condition="'$(Edition)'=='Thunderstore'">
     <Compile Remove="Sync\Mods\ModSync.Download.cs" />
     <Compile Remove="Sync\Mods\ModTransfer.cs" />
+    <Compile Remove="WorldServer\Mods\ServerModSharing.cs" />
     <Compile Remove="Runtime\Session\UpdateChecker.cs" />
     <Compile Remove="Runtime\Session\UpdateVersionCheck.cs" />
   </ItemGroup>

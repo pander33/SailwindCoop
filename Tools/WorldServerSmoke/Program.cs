@@ -112,6 +112,8 @@ internal static partial class Program
                 () => TestReviewHardeningFixes(tempRoot));
             Test("Iteration 2 hardening: reset-player moved-crate child preservation, sleep tavern upgrade, and InteractiveChannel ModBaselines",
                 () => TestIteration2Regressions(tempRoot));
+            Test("Dedicated Full-edition mod sharing: panel/flat discovery, PE metadata, live UDP chunk download, PinFirst guard, reload-mods, and legacy compat",
+                () => TestDedicatedModSharingAndLiveUdpDownload(tempRoot));
         }
         finally
         {
@@ -601,6 +603,7 @@ internal static partial class Program
         public string PendingCachedSha = "";
         public bool AutoSendCacheBypass;
         public bool AutoCompleteChallenge = true;
+        public byte AuthRequestedMode = 1;
         public bool SupportsInteractiveSpawn;
         public bool WasDisconnected;
         public RejectReason LastRejectReason;
@@ -670,7 +673,24 @@ internal static partial class Program
         }
 
         void INetEventListener.OnPeerConnected(NetPeer peer) => Peer = peer;
-        void INetEventListener.OnPeerDisconnected(NetPeer peer, DisconnectInfo info) => WasDisconnected = true;
+        void INetEventListener.OnPeerDisconnected(NetPeer peer, DisconnectInfo info)
+        {
+            WasDisconnected = true;
+            try
+            {
+                if (info.AdditionalData != null && !info.AdditionalData.EndOfData)
+                {
+                    MsgType dt = Protocol.PeekType(info.AdditionalData);
+                    if (dt == MsgType.Reject && Protocol.ReadBody(dt, info.AdditionalData) is RejectMsg rj)
+                    {
+                        ReceivedTypes.Add(dt);
+                        ReceivedAll.Add(rj);
+                        LastRejectReason = rj.Reason;
+                    }
+                }
+            }
+            catch { }
+        }
         void INetEventListener.OnNetworkError(IPEndPoint endPoint, SocketError socketError) { }
         void INetEventListener.OnNetworkLatencyUpdate(NetPeer peer, int latency) { }
         void INetEventListener.OnConnectionRequest(ConnectionRequest request) => request.Reject();
@@ -697,7 +717,7 @@ internal static partial class Program
                         Send(new HelloExtMsg
                         {
                             ProtocolVersion = Protocol.Version,
-                            RequestedMode = 1,
+                            RequestedMode = AuthRequestedMode,
                             WorldId = ack.WorldId,
                             PlayerName = PendingName,
                             IdentityPubKey = Identity.PublicKey,

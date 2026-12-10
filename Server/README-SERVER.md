@@ -156,6 +156,8 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | `AdminToken` | string | `""` | Optional shared secret token for remote `WorldAdminEnvelope` commands (`token:<AdminToken>\n<command>`). |
 | `RequiredModGuids` | string[] | `[]` | Optional list of BepInEx plugin GUIDs required on joining clients. |
 | `PinFirstClientMods` | bool | `false` | When `true` and `RequiredModGuids` is empty, records the first joining client's mod list as the world's required mod set. |
+| `ShareMods` | bool | `true` | Offers automatic in-game mod downloading (`ModManifest` / `ModFileChunk` on `FileTransferChannel`) to joining **Full** edition clients for mods discovered in `ClientModsDirectory` (Thunderstore clients continue to use mod managers or the web panel's client modpack `.zip`). |
+| `ClientModsDirectory` | string | `""` | Optional directory holding client BepInEx mods to offer to **Full** edition clients. When empty (`""`), automatically resolves `<configDir>/client_mods` if populated, otherwise `../mods/installed` when managed by `sailwind-server-panel` (honoring each package's `Enabled` flag), or `<configDir>/client_mods`. |
 | `AllowAllOnlineSleepFastForward` | bool | `true` | Advertises sleep fast-forward support flag in `HelloExtAck`. |
 | `CheckpointIntervalSeconds` | int | `60` | Interval in seconds between periodic world checkpoints (`>= 5` clamped at runtime). |
 | `BubbleCheckpointIntervalMs` | int | `1500` | Interval in milliseconds at which bubble leaders send `BubbleCheckpoint` state to the server. |
@@ -194,11 +196,12 @@ When running interactively in a terminal (`!Console.IsInputRedirected`), type an
 - `op <netId|playerId|pubKeyHex>` / `deop <netId|playerId|pubKeyHex>` / `ops` (alias `admins`) — manages operator `AdminIds` in memory and in `server.config.json`.
 - `whitelist [list|add <netId|playerId|pubKeyHex>|remove <netId|playerId|pubKeyHex>]` — manages allowlist `WhitelistIds` in memory and in `server.config.json`, disconnecting non-whitelisted peers.
 - `modapi [status|prune <modGuid|0xModId>]` — prints `ModApiStore` / `ModApiRouter` counters (`entries`, `bytes`, dropped packets, rejected streams) or prunes persisted mod state entries for a mod.
+- `reload-mods` (alias `mods reload`) — hot-reloads `RequiredModGuids`, `ShareMods`, and `ClientModsDirectory` from `server.config.json` and rescans the shared client mod catalog without restarting the server.
 - `plugins` — lists loaded `.NET 10` server plugins, active/suspended state, and fault counts.
 - `drain [on|off]` — blocks new client connections (`on`, default) or cancels drain (`off`); while draining, standalone `SailwindCoop.Server` automatically writes a final checkpoint and exits cleanly once 0 peers remain connected.
 - `stop` / `quit` / `exit` — drains connections, writes a final checkpoint, and exits cleanly (`Ctrl+C` / `SIGINT`, `SIGTERM`, and `SIGHUP` trigger the same graceful shutdown).
 
-Authorized operators can invoke `status`, `players`/`list`, `save`, `pause`, `kick`, `reset-player`, `ban`, `unban`, `whitelist`, `modapi`, `plugins`, `drain`, and `stop` (which enables drain mode remotely) via `WorldAdminEnvelope` (`MsgType 255`) — including through the in-game **F8 -> SERVER ADMIN** card — using either an operator keypair in `AdminIds` or `AdminToken`; privilege-escalating `op`, `deop`, and owner promotion (`ImportOwner`) require an operator identity in `AdminIds` (or the local server console), never `AdminToken` alone.
+Authorized operators can invoke `status`, `players`/`list`, `save`, `pause`, `kick`, `reset-player`, `ban`, `unban`, `whitelist`, `modapi`, `reload-mods`, `plugins`, `drain`, and `stop` (which enables drain mode remotely) via `WorldAdminEnvelope` (`MsgType 255`) — including through the in-game **F8 -> SERVER ADMIN** card — using either an operator keypair in `AdminIds` or `AdminToken`; privilege-escalating `op`, `deop`, and owner promotion (`ImportOwner`) require an operator identity in `AdminIds` (or the local server console), never `AdminToken` alone.
 
 ## Server Plugins (.NET 10)
 

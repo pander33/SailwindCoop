@@ -25,6 +25,7 @@ namespace SailwindCoop.Runtime
         Playing = 6,
         Failed = 7,
         WaitingSpawnSelection = 8,
+        CheckingMods = 9,
     }
 
     /// <summary>
@@ -115,6 +116,7 @@ namespace SailwindCoop.Runtime
             get => Bootstrap.SkipDiskStage;
             set => Bootstrap.SkipDiskStage = value;
         }
+        internal bool IsLocalEmbeddedOwner { get; set; }
         public SpawnGrantMsg PendingSpawnGrant { get; private set; }
         public SpawnOptionsMsg PendingSpawnOptions { get; private set; }
         public CrewRosterStateMsg LatestCrewRoster { get; private set; }
@@ -133,6 +135,11 @@ namespace SailwindCoop.Runtime
         public Action<string> OnFastReconnectFallbackRequired;
         public Action<string> OnDisconnected;
         public Action<string> OnAdminCommandResult;
+#if !THUNDERSTORE
+        public Action<ModManifestMsg> OnModManifestReceived;
+        public Action<ModFileChunkMsg> OnModFileChunkReceived;
+        public Action<ModFileEndMsg> OnModFileEndReceived;
+#endif
 
         public void ArmInPlaceReconnect(string expectedWorldId, Guid expectedPlayerId)
         {
@@ -874,10 +881,15 @@ namespace SailwindCoop.Runtime
                             ack.ChallengeOrAck);
                         byte[] sig = IdentityCrypto.Sign(_identity.PrivateKey, hash);
 
+                        byte requestedMode = 1;
+#if !THUNDERSTORE
+                        if (!InPlaceReconnectMode && !SkipDiskStageForLocalHost && !IsLocalEmbeddedOwner)
+                            requestedMode = (byte)(1 | HelloExtMsg.ModeFlagModCheck);
+#endif
                         Send(new HelloExtMsg
                         {
                             ProtocolVersion = Protocol.Version,
-                            RequestedMode = 1,
+                            RequestedMode = requestedMode,
                             WorldId = ack.WorldId,
                             PlayerName = _playerName,
                             Avatar = _avatar,
@@ -949,6 +961,28 @@ namespace SailwindCoop.Runtime
                         }
                     }
                     break;
+
+#if !THUNDERSTORE
+                case ModManifestMsg modManifest:
+                    if (State != DedicatedClientState.Handshaking)
+                        break;
+                    State = DedicatedClientState.CheckingMods;
+                    if (OnModManifestReceived != null)
+                        OnModManifestReceived(modManifest);
+                    else
+                        Send(new ModSyncResultMsg { Decision = ModSyncDecision.Proceed }, DeliveryMethod.ReliableOrdered);
+                    break;
+
+                case ModFileChunkMsg modChunk:
+                    if (State == DedicatedClientState.CheckingMods)
+                        OnModFileChunkReceived?.Invoke(modChunk);
+                    break;
+
+                case ModFileEndMsg modEnd:
+                    if (State == DedicatedClientState.CheckingMods)
+                        OnModFileEndReceived?.Invoke(modEnd);
+                    break;
+#endif
 
                 case TemplateChunkMsg tChunk:
                     Bootstrap.OnTemplateChunk(tChunk);
@@ -1208,24 +1242,7 @@ namespace SailwindCoop.Runtime
 
         private static ModCapabilityEntry[] CollectCapabilitiesWithRuntimeFlags()
         {
-            return DedicatedModCapabilities.CollectLocalCapabilities(ParseModSyncExcludes(), ResolveLiveRuntimeFeatureFlags);
-        }
-
-        private static List<string> ParseModSyncExcludes()
-        {
-            var list = new List<string>();
-            try
-            {
-                string configured = Plugin.Cfg?.ModSyncExclude?.Value ?? "";
-                string[] parts = configured.Split(',', ';', ' ', '\t');
-                for (int i = 0; i < parts.Length; i++)
-                {
-                    if (!string.IsNullOrWhiteSpace(parts[i]))
-                        list.Add(parts[i].Trim());
-                }
-            }
-            catch { }
-            return list;
+            return DedicatedModCapabilities.CollectLocalCapabilities(null, ResolveLiveRuntimeFeatureFlags);
         }
 
         private static ulong ResolveLiveRuntimeFeatureFlags(string guid, ulong baseFlags)

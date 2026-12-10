@@ -22,7 +22,7 @@ namespace SailwindCoop.Sync
         public ModUpload(string path, ModListFile file, ushort mod, ushort fileIndex)
         {
             Mod = mod; File = fileIndex; _size = file.Size;
-            _stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            _stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (_stream.Length != _size)
             {
                 _stream.Dispose();

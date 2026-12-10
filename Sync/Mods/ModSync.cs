@@ -14,6 +14,7 @@ namespace SailwindCoop.Sync
     public struct ModSyncView
     {
         public string Text;
+        public string ScrollText;
         /// <summary>The join is waiting for the player's answer: show the decision buttons.</summary>
         public bool Deciding;
         public bool CanJoinAnyway;
@@ -79,6 +80,11 @@ namespace SailwindCoop.Sync
 #if !THUNDERSTORE
         private bool _downloadAllowed;
         private string _installedNames = "";
+        private bool _dedicatedClientActive;
+        private string _dedicatedHostLabel = "";
+        private Func<bool> _dedicatedIsConnected;
+        private Action<ModSyncResultMsg> _dedicatedSendResult;
+        private Action<ModFileRequestMsg> _dedicatedSendFileRequest;
 #endif
         private List<ModDiff> _diffs = new List<ModDiff>();
         private List<ModSettingDiff> _settingDiffs = new List<ModSettingDiff>();
@@ -95,16 +101,21 @@ namespace SailwindCoop.Sync
         /// <summary>Client: mods were installed in this run of the game. Joining is pointless until the
         /// game is restarted — the loader has not read them, so the host would offer them again.</summary>
         public bool RestartRequired => _phase == Phase.RestartRequired;
+        public bool IsDownloading => _phase == Phase.Downloading;
         /// <summary>The mods installed in this run, for the restart notice.</summary>
         public string InstalledNames => _installedNames;
         /// <summary>A finished install keeps its "restart the game" text across sessions.</summary>
         private bool KeepsPhase => _phase == Phase.RestartRequired;
         private bool AwaitingAnswer => _phase == Phase.Deciding || _phase == Phase.Downloading || _phase == Phase.Failed;
         private bool CanAnswer => _phase == Phase.Deciding || _phase == Phase.Failed;
+        private string ActiveHostLabel => _dedicatedClientActive && !string.IsNullOrEmpty(_dedicatedHostLabel)
+            ? _dedicatedHostLabel
+            : (_net.HostLabel ?? "");
 #else
         private bool KeepsPhase => false;
         private bool AwaitingAnswer => _phase == Phase.Deciding;
         private bool CanAnswer => _phase == Phase.Deciding;
+        private string ActiveHostLabel => _net.HostLabel ?? "";
 #endif
 
         public ModSync(CoopNet net) { _net = net; }
@@ -155,6 +166,11 @@ namespace SailwindCoop.Sync
 #if !THUNDERSTORE
             DropUploads();
             DropDownload();
+            _dedicatedClientActive = false;
+            _dedicatedHostLabel = "";
+            _dedicatedIsConnected = null;
+            _dedicatedSendResult = null;
+            _dedicatedSendFileRequest = null;
 #endif
             _awaiting.Clear();
             _hostMods = new ModEntry[0];
@@ -260,10 +276,19 @@ namespace SailwindCoop.Sync
 
             if (AwaitingAnswer)
             {
-                if (_net.Role != Role.Client || _net.State != LinkState.Connected)
+                bool linkAlive =
+#if !THUNDERSTORE
+                    _dedicatedClientActive
+                        ? (_dedicatedIsConnected != null && _dedicatedIsConnected())
+                        : (_net.Role == Role.Client && _net.State == LinkState.Connected);
+#else
+                    _net.Role == Role.Client && _net.State == LinkState.Connected;
+#endif
+                if (!linkAlive)
                 {
 #if !THUNDERSTORE
                     DropDownload();
+                    _dedicatedClientActive = false;
 #endif
                     _phase = Phase.Idle;
                     _message = "The connection ended before the mod check finished.";
@@ -280,6 +305,13 @@ namespace SailwindCoop.Sync
         public void OnManifest(ModManifestMsg msg)
         {
             if (_net.Role != Role.Client) return;
+#if !THUNDERSTORE
+            _dedicatedClientActive = false;
+            _dedicatedHostLabel = "";
+            _dedicatedIsConnected = null;
+            _dedicatedSendResult = null;
+            _dedicatedSendFileRequest = null;
+#endif
             _simulationChecked = false;
             _clientSimulationProblem = null;
             _remoteSettings = msg.Settings;
@@ -360,6 +392,122 @@ namespace SailwindCoop.Sync
             }
         }
 
+#if !THUNDERSTORE
+        /// <summary>
+        /// Dedicated / Embedded WorldServer client mod check &amp; auto-download (Full edition).
+        /// Server authority has already validated required capabilities and ModApi schemas.
+        /// </summary>
+        public void OnDedicatedManifest(
+            ModManifestMsg msg,
+            string fallbackHostLabel,
+            Func<bool> isConnected,
+            Action<ModSyncResultMsg> sendResult,
+            Action<ModFileRequestMsg> sendFileRequest)
+        {
+            if (msg == null) return;
+            _dedicatedClientActive = true;
+            _dedicatedIsConnected = isConnected;
+            _dedicatedSendResult = sendResult;
+            _dedicatedSendFileRequest = sendFileRequest;
+
+            string serverName = ModCatalog.SettingValue(
+                msg.Settings,
+                DedicatedManifestMeta.MetaGuid,
+                DedicatedManifestMeta.Section,
+                DedicatedManifestMeta.ServerNameKey);
+            _dedicatedHostLabel = !string.IsNullOrWhiteSpace(serverName)
+                ? serverName.Trim()
+                : (!string.IsNullOrWhiteSpace(fallbackHostLabel) ? fallbackHostLabel.Trim() : "dedicated server");
+
+            var problemBuilder = new StringBuilder();
+            for (int i = 0; i < DedicatedManifestMeta.MaxProblemParts; i++)
+            {
+                string part = ModCatalog.SettingValue(
+                    msg.Settings,
+                    DedicatedManifestMeta.MetaGuid,
+                    DedicatedManifestMeta.Section,
+                    DedicatedManifestMeta.BlockingProblemKeyPrefix + i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                if (!string.IsNullOrEmpty(part))
+                    problemBuilder.Append(part);
+            }
+            string serverProblem = problemBuilder.ToString().Trim();
+
+            _simulationChecked = false;
+            _clientSimulationProblem = serverProblem.Length > 0 ? serverProblem : null;
+            _remoteSettings = msg.Settings ?? new ModSetting[0];
+            _economyOnlyHere = false;
+
+            try
+            {
+                var rawMods = msg.Mods ?? new ModEntry[0];
+                var excludedSet = new HashSet<string>(Excluded(), StringComparer.OrdinalIgnoreCase);
+                var mods = new List<ModEntry>(rawMods.Length);
+                for (int i = 0; i < rawMods.Length; i++)
+                {
+                    ModEntry entry = rawMods[i];
+                    if (entry == null) continue;
+                    if (IsOptionalExcludedEntry(entry, excludedSet, serverProblem))
+                        continue;
+                    mods.Add(entry);
+                }
+                DropDownload();
+                _downloadAllowed = msg.FilesOffered;
+                foreach (ModEntry entry in mods)
+                {
+                    string problem = ModPathRules.Validate(entry);
+                    if (problem == null) continue;
+                    Plugin.Logger.LogWarning("[Mods] role=DedicatedClient server mod '" + entry.DisplayName +
+                                             "' has an invalid " + problem + "; it cannot be downloaded");
+                    entry.Complete = false;
+                }
+
+                List<LoadedPlugin> local = LoadedPlugins();
+                _diffs = ModCatalog.Compare(mods, PluginsRoot, local);
+                _localOnly = ModCatalog.LocalOnly(mods, local, excludedSet);
+                _settingDiffs = ModCatalog.CompareSettings(_remoteSettings, ReadSettings("Client"));
+                _simulationChecked = true;
+
+                Count(out int missing, out int different);
+                Plugin.Logger.LogInfo("[Mods] role=DedicatedClient server lists " + mods.Count + " mods: " +
+                                      missing + " missing, " + different + " different, " + _localOnly.Count + " only here");
+
+                if (missing == 0 && different == 0 && _clientSimulationProblem == null)
+                {
+                    _phase = Phase.Idle;
+                    var text = new StringBuilder();
+                    if (_localOnly.Count > 0)
+                        text.Append("You have mods the server does not list: ").Append(string.Join(", ", _localOnly.ToArray())).Append('.');
+                    AppendSettings(text);
+                    _message = text.ToString();
+                    SendResult(ModSyncDecision.Proceed);
+                    _dedicatedClientActive = false;
+                    return;
+                }
+
+                _phase = Phase.Deciding;
+                _message = "";
+                NeedsAttention?.Invoke();
+            }
+            catch (Exception e)
+            {
+                _simulationChecked = false;
+                Plugin.Logger.LogError("[Mods] role=DedicatedClient mod check failed: " + e);
+                if (_clientSimulationProblem != null)
+                {
+                    _phase = Phase.Deciding;
+                    NeedsAttention?.Invoke();
+                    return;
+                }
+                _phase = Phase.Idle;
+                _diffs = new List<ModDiff>();
+                _localOnly = new List<string>();
+                _settingDiffs = new List<ModSettingDiff>();
+                SendResult(ModSyncDecision.Proceed);
+                _dedicatedClientActive = false;
+            }
+        }
+#endif
+
         internal string WorldSettingsProblem(bool scrambled, bool shuffled)
         {
             if (_clientSimulationProblem != null) return _clientSimulationProblem;
@@ -395,6 +543,9 @@ namespace SailwindCoop.Sync
             AppendSettings(text);
             _message = text.ToString();
             SendResult(ModSyncDecision.Proceed);
+#if !THUNDERSTORE
+            _dedicatedClientActive = false;
+#endif
         }
 
         /// <summary>Menu: do not join.</summary>
@@ -407,6 +558,9 @@ namespace SailwindCoop.Sync
             _phase = Phase.Idle;
             _message = "";
             SendResult(ModSyncDecision.Abort);
+#if !THUNDERSTORE
+            _dedicatedClientActive = false;
+#endif
             ClientLeave?.Invoke("mods-cancelled");
         }
 
@@ -415,14 +569,22 @@ namespace SailwindCoop.Sync
             Count(out int missing, out int different);
             try
             {
-                _net.Broadcast(new ModSyncResultMsg
+                var resultMsg = new ModSyncResultMsg
                 {
                     Decision = decision,
                     Missing = (byte)Math.Min(missing, 255),
                     Different = (byte)Math.Min(different, 255),
                     Features = LocalFeatures & (_net.HostModFeatures | ~ModFeatures.PostalExpansion),
                     ClientModApis = ModApiRuntime.BuildHandshakeRecords(),
-                }, DeliveryMethod.ReliableOrdered);
+                };
+#if !THUNDERSTORE
+                if (_dedicatedClientActive)
+                {
+                    _dedicatedSendResult?.Invoke(resultMsg);
+                    return;
+                }
+#endif
+                _net.Broadcast(resultMsg, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[Mods] role=Client answer not sent: " + e.Message); }
         }
@@ -477,7 +639,7 @@ namespace SailwindCoop.Sync
 #if !THUNDERSTORE
             if (_phase == Phase.Failed) text.Append(_message).Append('\n');
 #endif
-            text.Append("Mod compatibility with ").Append(_net.HostLabel).Append(':');
+            text.Append("Mod compatibility with ").Append(ActiveHostLabel).Append(':');
             if (_clientSimulationProblem != null) text.Append('\n').Append(_clientSimulationProblem);
             foreach (ModDiff diff in _diffs)
             {
@@ -490,8 +652,13 @@ namespace SailwindCoop.Sync
                         .Append(entry.Plugins.Length > 0 ? entry.Plugins[0].Version : "");
 #if !THUNDERSTORE
                     string fixedFolderProblem = ModCatalog.FixedFolderProblem(entry, PluginsRoot);
+                    string diskCollision = fixedFolderProblem == null
+                        ? ModCatalog.UnloadedDiskCollisionProblem(entry, PluginsRoot)
+                        : null;
                     if (fixedFolderProblem != null)
                         text.Append(" (install it yourself: ").Append(fixedFolderProblem).Append(')');
+                    else if (diskCollision != null)
+                        text.Append(" (install it yourself: ").Append(diskCollision).Append(')');
                     else if (entry.Complete)
                         text.Append(" (").Append(Megabytes(entry.TotalBytes)).Append(" MB, ").Append(entry.Files.Length)
                             .Append(" files, sha256 ").Append(MainHash(entry)).Append(')');
@@ -522,7 +689,167 @@ namespace SailwindCoop.Sync
             }
 #endif
             view.Text = text.ToString();
+            view.ScrollText = BuildScrollPromptText(
+                view.CanJoinAnyway
+#if !THUNDERSTORE
+                , view.CanDownload, mods
+#endif
+            );
             return view;
+        }
+
+        private string BuildScrollPromptText(
+            bool canJoinAnyway
+#if !THUNDERSTORE
+            , bool canDownload, int installableMods
+#endif
+            )
+        {
+            const int maxWidth = 47;
+            var lines = new List<string>(4);
+#if !THUNDERSTORE
+            if (_phase == Phase.Failed && !string.IsNullOrEmpty(_message))
+            {
+                lines.Add(ClipScrollLine(_message, maxWidth));
+            }
+            else
+#endif
+            {
+                var diffNames = new List<string>();
+                int missingCount = 0;
+                int diffCount = 0;
+                for (int i = 0; i < _diffs.Count; i++)
+                {
+                    ModDiff d = _diffs[i];
+                    if (d.Kind == ModDiffKind.Same) continue;
+                    if (d.Kind == ModDiffKind.Missing) missingCount++;
+                    else diffCount++;
+                    string nm = (d.Entry?.DisplayName ?? "").Trim();
+                    if (nm.Length > 0) diffNames.Add(nm);
+                }
+
+                string line1;
+                if (diffNames.Count > 0)
+                {
+                    string prefix = missingCount > 0 && diffCount == 0
+                        ? "Missing: "
+                        : (missingCount == 0 ? "Differs: " : "Mods: ");
+                    line1 = FormatCompactList(prefix, diffNames, maxWidth);
+                }
+                else
+                {
+                    line1 = ClipScrollLine("Mod check on " + ActiveHostLabel, maxWidth);
+                }
+                lines.Add(line1);
+            }
+
+            if (_clientSimulationProblem != null)
+                lines.Add(ClipScrollLine("Required: " + _clientSimulationProblem, maxWidth));
+            else
+                lines.Add(ClipScrollLine("Optional on " + ActiveHostLabel + " (F8: list)", maxWidth));
+
+#if THUNDERSTORE
+            lines.Add("Install missing mods, restart, and rejoin.");
+            lines.Add(canJoinAnyway
+                ? "\"Join anyway\" uses your current mods."
+                : "Press F8 for full mod details.");
+#else
+            if (canDownload)
+            {
+                lines.Add("Mods run code on your PC; trust host only.");
+                lines.Add("Restart Sailwind after install (F8: details).");
+            }
+            else if (installableMods > 0 && !_downloadAllowed)
+            {
+                lines.Add("Host does not offer mod downloads.");
+                lines.Add("Install manually or press F8 for full list.");
+            }
+            else if (installableMods > 0)
+            {
+                lines.Add("Downloads off in config (AllowModDownload).");
+                lines.Add("Enable in config or press F8 for full list.");
+            }
+            else
+            {
+                lines.Add("Install or update differing mods manually.");
+                lines.Add("Press F8 for full versions and SHA-256 list.");
+            }
+#endif
+            return string.Join("\n", lines.ToArray());
+        }
+
+        private static string FormatCompactList(string prefix, List<string> items, int maxWidth)
+        {
+            if (items == null || items.Count == 0)
+                return ClipScrollLine(prefix, maxWidth);
+
+            var sb = new StringBuilder(prefix);
+            int included = 0;
+            for (int i = 0; i < items.Count; i++)
+            {
+                string item = items[i];
+                int remaining = items.Count - (i + 1);
+                string suffix = remaining > 0 ? (" (+" + remaining + " more)") : "";
+                string sep = included > 0 ? ", " : "";
+                if (included > 0 && sb.Length + sep.Length + item.Length + suffix.Length > maxWidth)
+                {
+                    int left = items.Count - included;
+                    sb.Append(" (+").Append(left).Append(" more)");
+                    return ClipScrollLine(sb.ToString(), maxWidth);
+                }
+                sb.Append(sep).Append(item);
+                included++;
+            }
+            return ClipScrollLine(sb.ToString(), maxWidth);
+        }
+
+        private static string ClipScrollLine(string s, int maxWidth)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            string flat = s.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            return flat.Length <= maxWidth ? flat : (flat.Substring(0, maxWidth - 3) + "...");
+        }
+
+#if !THUNDERSTORE
+        private static bool IsOptionalExcludedEntry(ModEntry entry, HashSet<string> excludedSet, string serverProblem)
+        {
+            if (entry.Plugins == null || entry.Plugins.Length == 0)
+                return false;
+            for (int i = 0; i < entry.Plugins.Length; i++)
+            {
+                string guid = entry.Plugins[i]?.Guid;
+                if (string.IsNullOrWhiteSpace(guid))
+                    continue;
+                if (!excludedSet.Contains(guid.Trim()))
+                    return false;
+                if (!string.IsNullOrEmpty(serverProblem) &&
+                    serverProblem.IndexOf(guid.Trim(), StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+#endif
+
+        internal static bool IsEmbeddedHostRequiredSimulationGuid(string guid)
+        {
+            if (string.IsNullOrWhiteSpace(guid))
+                return false;
+            string g = guid.Trim();
+            if (string.Equals(g, ModCatalog.ScrambledSeasGuid, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(g, ModCatalog.ShipShuffleGuid, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(g, ModCatalog.ShatteredSeasGuid, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(g, ModCatalog.ShatteredSeasSmallGuid, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(g, ModCatalog.BetterPortsGuid, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(g, ModCatalog.GaffPackGuid, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(g, ModCatalog.ClimateGuid, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(g, ModCatalog.VittlesGuid, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(g, ModCatalog.ClotheslineGuid, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return (ModCapabilityMap.FeatureFlagsForGuid(g) & RequiredSimulationFeatures) != ModFeatures.None;
         }
 
 #if !THUNDERSTORE
@@ -881,7 +1208,7 @@ namespace SailwindCoop.Sync
 
         // Loader
 
-        private static List<LoadedPlugin> LoadedPlugins()
+        internal static List<LoadedPlugin> LoadedPlugins()
         {
             var list = new List<LoadedPlugin>();
             foreach (var pair in BepInEx.Bootstrap.Chainloader.PluginInfos)
@@ -901,7 +1228,7 @@ namespace SailwindCoop.Sync
 
         /// <summary>GUIDs that are never listed, compared or offered: this mod itself and the
         /// personal ones named in the config (a UI translator is nobody else's business).</summary>
-        private static List<string> Excluded()
+        internal static List<string> Excluded()
         {
             var list = new List<string>(BuiltInExcludes);
             string configured = Plugin.Cfg.ModSyncExclude.Value ?? "";

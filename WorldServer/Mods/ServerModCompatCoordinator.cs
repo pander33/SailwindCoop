@@ -91,6 +91,35 @@ namespace SailwindCoop.WorldServer
             "com.dizzy.sailwind.clothesline",
         };
 
+        private static readonly HashSet<string> NonRequirableClientExcludedGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "com.sailwind.coop",
+            "com.sailwind.coop.devconsole",
+            "com.sailwind.helmvr",
+            "com.skeptic043.sailwind.dropsafety",
+            "com.skeptic043.sailwind.easysweeper",
+            "skeptic043.sailwind.receiptalert",
+            "com.skeptic043.sailwind.voyagerecorder",
+            "com.skeptic043.sailwind.newbeginnings",
+        };
+
+        public static bool IsNonRequirableClientExcludedGuid(string guid)
+        {
+            if (string.IsNullOrWhiteSpace(guid)) return false;
+            string trimmed = guid.Trim();
+            return trimmed.StartsWith("BepInEx", StringComparison.OrdinalIgnoreCase) ||
+                NonRequirableClientExcludedGuids.Contains(trimmed);
+        }
+
+        public static bool IsWorldCriticalOrFeatureMod(string guid)
+        {
+            if (string.IsNullOrWhiteSpace(guid)) return false;
+            string trimmed = guid.Trim();
+            return WorldCriticalGuids.Contains(trimmed) || ModCapabilityMap.FeatureFlagsForGuid(trimmed) != ModFeatures.None;
+        }
+
+        public bool HasPinnedCapabilities => _hasPinnedCaps;
+
         private WorldDatabase _db;
         private ServerConfig _config;
 
@@ -683,7 +712,8 @@ namespace SailwindCoop.WorldServer
             ServerConfig config,
             out RejectReason reason,
             out string detail,
-            out ModCapabilityEntry[] pinnedMods)
+            out ModCapabilityEntry[] pinnedMods,
+            bool commitPins = true)
         {
             ServerConfig cfg = config ?? _config;
             if (hello == null)
@@ -704,31 +734,50 @@ namespace SailwindCoop.WorldServer
 
             if (cfg.RequiredModGuids != null && cfg.RequiredModGuids.Count > 0)
             {
+                List<string> missingSpecs = null;
+                List<string> mismatchSpecs = null;
                 for (int i = 0; i < cfg.RequiredModGuids.Count; i++)
                 {
                     string rawReq = cfg.RequiredModGuids[i];
                     if (string.IsNullOrWhiteSpace(rawReq)) continue;
                     ParseRequiredSpec(rawReq, out string reqGuid, out string reqVersion);
-                    if (string.IsNullOrEmpty(reqGuid)) continue;
+                    if (string.IsNullOrEmpty(reqGuid) || IsNonRequirableClientExcludedGuid(reqGuid)) continue;
 
                     if (!clientMap.TryGetValue(reqGuid, out ModCapabilityEntry clientEntry))
                     {
-                        reason = RejectReason.ModVersionMismatch;
-                        detail = reqVersion != null
-                            ? $"Missing required mod: {reqGuid} ({reqVersion})."
-                            : $"Missing required mod: {reqGuid}.";
-                        pinnedMods = GetPinnedCapabilities();
-                        return false;
+                        (missingSpecs ?? (missingSpecs = new List<string>())).Add(
+                            reqVersion != null ? $"{reqGuid} ({reqVersion})" : reqGuid);
+                        continue;
                     }
 
                     if (reqVersion != null &&
                         !string.Equals(clientEntry.Version ?? "", reqVersion, StringComparison.OrdinalIgnoreCase))
                     {
-                        reason = RejectReason.ModVersionMismatch;
-                        detail = $"Mod version mismatch for {reqGuid}: expected {reqVersion}, client has {clientEntry.Version}.";
-                        pinnedMods = GetPinnedCapabilities();
-                        return false;
+                        (mismatchSpecs ?? (mismatchSpecs = new List<string>())).Add(
+                            $"{reqGuid} (expected {reqVersion}, client has {clientEntry.Version})");
                     }
+                }
+
+                if ((missingSpecs != null && missingSpecs.Count > 0) || (mismatchSpecs != null && mismatchSpecs.Count > 0))
+                {
+                    var sb = new StringBuilder();
+                    if (missingSpecs != null && missingSpecs.Count > 0)
+                    {
+                        sb.Append(missingSpecs.Count == 1 ? "Missing required mod: " : "Missing required mods: ")
+                          .Append(string.Join(", ", missingSpecs))
+                          .Append('.');
+                    }
+                    if (mismatchSpecs != null && mismatchSpecs.Count > 0)
+                    {
+                        if (sb.Length > 0) sb.Append(' ');
+                        sb.Append(mismatchSpecs.Count == 1 ? "Mod version mismatch for " : "Mod version mismatches: ")
+                          .Append(string.Join(", ", mismatchSpecs))
+                          .Append('.');
+                    }
+                    reason = RejectReason.ModVersionMismatch;
+                    detail = sb.ToString();
+                    pinnedMods = GetPinnedCapabilities();
+                    return false;
                 }
             }
 
@@ -736,9 +785,12 @@ namespace SailwindCoop.WorldServer
             {
                 if (!_hasPinnedCaps)
                 {
-                    _pinnedCaps = CloneCapabilities(normalizedList);
-                    _hasPinnedCaps = true;
-                    SavePinnedCapabilities();
+                    if (commitPins)
+                    {
+                        _pinnedCaps = CloneCapabilities(normalizedList);
+                        _hasPinnedCaps = true;
+                        SavePinnedCapabilities();
+                    }
                 }
                 else
                 {

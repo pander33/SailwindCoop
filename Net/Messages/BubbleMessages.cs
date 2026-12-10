@@ -123,6 +123,7 @@ namespace SailwindCoop.Net
     {
         public const int MaxCapabilities = 128;
         public const int MaxClientModApis = 64;
+        public const byte ModeFlagModCheck = 0x02;
 
         public int ProtocolVersion;
         public byte RequestedMode;

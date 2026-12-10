@@ -1285,7 +1285,9 @@ namespace SailwindCoop.Runtime
 #if !THUNDERSTORE
             if (_window.ViewRestartPending)
             {
-                body = "The host's mods are installed but load only when the game starts. Quit, start the game again and join.";
+                string installed = (_window.ViewRestartMods ?? "").Trim();
+                body = (installed.Length > 0 ? "Installed: " + Clip(installed, 36) + "\n" : "The host's mods are installed.\n") +
+                       "New mods load only at game startup.\nQuit, start Sailwind again, and join.";
                 primary = new Entry("Quit game", Application.Quit);
             }
             else
@@ -1302,7 +1304,9 @@ namespace SailwindCoop.Runtime
             }
             else if (_window.ViewModsPrompt && _window.ViewMods.Deciding)
             {
-                body = _window.ViewMods.Text ?? "";
+                body = !string.IsNullOrEmpty(_window.ViewMods.ScrollText)
+                    ? _window.ViewMods.ScrollText
+                    : (_window.ViewMods.Text ?? "");
 #if !THUNDERSTORE
                 rows.Add(new Entry(_window.ViewMods.DownloadLabel, _coop.Mods.Download, _window.ViewMods.CanDownload));
 #endif

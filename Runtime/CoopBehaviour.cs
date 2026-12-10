@@ -430,7 +430,11 @@ namespace SailwindCoop.Runtime
                 // client answered the mod check.
                 HostProceed = (peer, netId) => HandleHostProceed(peer, netId),
                 ClientLeave = reason => DisconnectSession(reason),
-                NeedsAttention = () => { if (_menuUI != null) _menuUI.Visible = true; },
+                NeedsAttention = () =>
+                {
+                    Reconnect?.Cancel();
+                    if (_menuUI != null) _menuUI.Visible = true;
+                },
             };
             Pause = new JoinPause();
             HostPause = new HostPauseSync(Net);
@@ -443,6 +447,22 @@ namespace SailwindCoop.Runtime
                 OnInPlaceReconnectCompleted = HandleDedicatedInPlaceReconnectCompleted,
                 OnFastReconnectFallbackRequired = _ => HandleFastReconnectFallbackRequired(),
                 OnDisconnected = HandleDedicatedDisconnected,
+#if !THUNDERSTORE
+                OnModManifestReceived = manifest =>
+                {
+                    string hostLabel = !string.IsNullOrWhiteSpace(JoinDestination)
+                        ? JoinDestination
+                        : (Dedicated != null ? (Dedicated.Host + ":" + Dedicated.Port) : "dedicated server");
+                    Mods.OnDedicatedManifest(
+                        manifest,
+                        hostLabel,
+                        () => Dedicated != null && Dedicated.IsConnected && Dedicated.State == DedicatedClientState.CheckingMods,
+                        res => Dedicated?.Send(res, LiteNetLib.DeliveryMethod.ReliableOrdered),
+                        req => Dedicated?.Send(req, LiteNetLib.DeliveryMethod.ReliableOrdered));
+                },
+                OnModFileChunkReceived = chunk => Mods.OnFileChunk(chunk),
+                OnModFileEndReceived = end => Mods.OnFileEnd(end),
+#endif
             };
             Dedicated.Bubbles.OnMemberDeparted = netId =>
             {

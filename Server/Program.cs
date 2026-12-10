@@ -387,7 +387,7 @@ namespace SailwindCoop.Server
                                 WriteStatusSnapshotSafe(statusFilePath, host, "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L);
 
                                 if (!smokeBoot && !Console.IsInputRedirected)
-                                    logger.Info("Commands: help, players, status, save, pause [on|off], kick, ban, unban, op, whitelist, modapi, plugins, stop (or Ctrl+C)");
+                                    logger.Info("Commands: help, players, status, save, pause [on|off], kick, ban, unban, op, whitelist, modapi, plugins, reload-mods, stop (or Ctrl+C)");
 
                                 if (smokeBoot)
                                 {

@@ -210,7 +210,7 @@ namespace SailwindCoop.WorldServer
         private static Dictionary<string, object> ParseObjectInternal(string s, ref int pos)
         {
             ExpectChar(s, ref pos, '{');
-            var dict = new Dictionary<string, object>(StringComparer.Ordinal);
+            var dict = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
             SkipWhitespace(s, ref pos);
             if (pos < s.Length && s[pos] == '}') { pos++; return dict; }
 
@@ -243,7 +243,7 @@ namespace SailwindCoop.WorldServer
             if (pos >= s.Length) throw new InvalidDataException("Unexpected end of JSON.");
             char c = s[pos];
             if (c == '"') return ParseString(s, ref pos);
-            if (c == '[') return ParseStringArray(s, ref pos);
+            if (c == '[') return ParseArray(s, ref pos);
             if (c == '{') return ParseObjectInternal(s, ref pos);
             if (c == 't' && MatchKeyword(s, ref pos, "true")) return true;
             if (c == 'f' && MatchKeyword(s, ref pos, "false")) return false;
@@ -252,10 +252,10 @@ namespace SailwindCoop.WorldServer
             throw new InvalidDataException("Unsupported JSON token at " + pos);
         }
 
-        private static List<string> ParseStringArray(string s, ref int pos)
+        private static List<object> ParseArray(string s, ref int pos)
         {
             ExpectChar(s, ref pos, '[');
-            var items = new List<string>();
+            var items = new List<object>();
             SkipWhitespace(s, ref pos);
             if (pos < s.Length && s[pos] == ']') { pos++; return items; }
 
@@ -263,7 +263,7 @@ namespace SailwindCoop.WorldServer
             {
                 SkipWhitespace(s, ref pos);
                 object elem = ParseValue(s, ref pos);
-                if (elem is string str) items.Add(str);
+                items.Add(elem);
                 SkipWhitespace(s, ref pos);
                 if (pos < s.Length && s[pos] == ',')
                 {
@@ -388,7 +388,30 @@ namespace SailwindCoop.WorldServer
             => map.TryGetValue(key, out object v) && v is bool b ? b : fallback;
 
         public static List<string> GetStringList(Dictionary<string, object> map, string key)
-            => map.TryGetValue(key, out object v) && v is List<string> list ? new List<string>(list) : new List<string>();
+        {
+            var result = new List<string>();
+            if (map == null || !map.TryGetValue(key, out object v) || !(v is IEnumerable seq) || v is string)
+                return result;
+            foreach (object elem in seq)
+            {
+                if (elem is string str)
+                    result.Add(str);
+            }
+            return result;
+        }
+
+        public static List<Dictionary<string, object>> GetObjectList(Dictionary<string, object> map, string key)
+        {
+            var result = new List<Dictionary<string, object>>();
+            if (map == null || !map.TryGetValue(key, out object v) || !(v is IEnumerable seq) || v is string)
+                return result;
+            foreach (object elem in seq)
+            {
+                if (elem is Dictionary<string, object> dict)
+                    result.Add(dict);
+            }
+            return result;
+        }
     }
 
     public sealed class ServerConfig
@@ -449,6 +472,10 @@ namespace SailwindCoop.WorldServer
         public List<string> BlacklistIds = new List<string>();
         public List<string> RequiredModGuids = new List<string>();
         public bool PinFirstClientMods;
+#if !THUNDERSTORE
+        public bool ShareMods = true;
+        public string ClientModsDirectory = "";
+#endif
         public bool EnableServerPlugins;
         public string ServerPluginsDirectory = "server_plugins";
         public int ModApiMaxBytesPerMod = ModStateStore.DefaultMaxBytesPerMod;
@@ -553,6 +580,10 @@ namespace SailwindCoop.WorldServer
             if (!string.IsNullOrEmpty(AdminToken)) dict["AdminToken"] = AdminToken;
             if (RequiredModGuids != null && RequiredModGuids.Count > 0) dict["RequiredModGuids"] = RequiredModGuids;
             if (PinFirstClientMods != defaults.PinFirstClientMods) dict["PinFirstClientMods"] = PinFirstClientMods;
+#if !THUNDERSTORE
+            if (ShareMods != defaults.ShareMods) dict["ShareMods"] = ShareMods;
+            if (!string.IsNullOrWhiteSpace(ClientModsDirectory)) dict["ClientModsDirectory"] = ClientModsDirectory.Trim();
+#endif
             if (AllowAllOnlineSleepFastForward != defaults.AllowAllOnlineSleepFastForward) dict["AllowAllOnlineSleepFastForward"] = AllowAllOnlineSleepFastForward;
             if (CheckpointIntervalSeconds != defaults.CheckpointIntervalSeconds) dict["CheckpointIntervalSeconds"] = CheckpointIntervalSeconds;
             if (CheckpointKeepGenerations != defaults.CheckpointKeepGenerations) dict["CheckpointKeepGenerations"] = CheckpointKeepGenerations;
@@ -640,6 +671,10 @@ namespace SailwindCoop.WorldServer
             cfg.BlacklistIds = SimpleJson.GetStringList(map, "BlacklistIds");
             cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
+#if !THUNDERSTORE
+            cfg.ShareMods = SimpleJson.GetBool(map, "ShareMods", cfg.ShareMods);
+            cfg.ClientModsDirectory = (SimpleJson.GetString(map, "ClientModsDirectory", cfg.ClientModsDirectory) ?? "").Trim();
+#endif
             cfg.EnableServerPlugins = SimpleJson.GetBool(map, "EnableServerPlugins", cfg.EnableServerPlugins);
             string plugDir = SimpleJson.GetString(map, "ServerPluginsDirectory", cfg.ServerPluginsDirectory);
             cfg.ServerPluginsDirectory = string.IsNullOrWhiteSpace(plugDir) ? "server_plugins" : plugDir.Trim();

@@ -571,6 +571,42 @@ namespace SailwindCoop.Sync
             return null;
         }
 
+#if !THUNDERSTORE
+        internal static string UnloadedDiskCollisionProblem(ModEntry entry, string pluginsRoot)
+        {
+            if (entry == null || string.IsNullOrEmpty(pluginsRoot) || !Directory.Exists(pluginsRoot))
+                return null;
+
+            try
+            {
+                if (string.IsNullOrEmpty(entry.Folder))
+                {
+                    if (entry.Files == null || entry.Files.Length == 0)
+                        return null;
+                    string name = entry.Files[0].Path;
+                    string target = ModPathRules.Resolve(pluginsRoot, name);
+                    if (File.Exists(target) || Directory.Exists(target))
+                        return "'" + name + "' already exists in the plugins folder";
+                    return null;
+                }
+
+                string primary = ModPathRules.Resolve(pluginsRoot, entry.Folder);
+                string fallback = ModPathRules.Resolve(pluginsRoot, entry.Folder + " (coop)");
+                if ((File.Exists(primary) || Directory.Exists(primary)) &&
+                    (File.Exists(fallback) || Directory.Exists(fallback)))
+                {
+                    return "folder '" + entry.Folder + "' already exists in the plugins folder";
+                }
+            }
+            catch
+            {
+                return "target path could not be verified";
+            }
+
+            return null;
+        }
+#endif
+
         private static bool Same(string a, string b) => string.Equals(a ?? "", b ?? "", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>Files that are never listed: debug symbols and this mod's own marker files.</summary>

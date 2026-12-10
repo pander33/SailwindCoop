@@ -656,9 +656,13 @@ namespace SailwindCoop.Runtime
                   : ((_net.Role == Role.Client && _viewNetState == LinkState.Connected) || dedicatedPlaying) ? Mode.Joined
                   : Mode.Offline;
             _viewSettings = _settingsOpen;
+            bool dedicatedCheckingMods = dedicatedActive && !dedicatedPlaying &&
+                _coop.Dedicated != null && _coop.Dedicated.State == DedicatedClientState.CheckingMods;
             // A joining player has to answer the mod question and watch the download: that part of
             // the mod section belongs to the join, not to the settings.
-            _viewModsPrompt = _net.Role != Role.Host && !bubbleHosting && !dedicatedActive && (_modView.Deciding || !string.IsNullOrEmpty(_modView.Text));
+            _viewModsPrompt = _net.Role != Role.Host && !bubbleHosting &&
+                ((!dedicatedActive && (_modView.Deciding || !string.IsNullOrEmpty(_modView.Text))) ||
+                 (dedicatedCheckingMods && (_modView.Deciding || !string.IsNullOrEmpty(_modView.Text))));
             _viewError = !string.IsNullOrEmpty(_net.LastError)
                 ? _net.LastError
                 : (_viewDedicatedFailed ? (_coop.Dedicated.LastError ?? "") : "");
@@ -667,8 +671,15 @@ namespace SailwindCoop.Runtime
             _viewNotice = CoopBehaviour.LastNotice ?? "";
 
             string joinProgress = _coop.JoinProgress ?? "";
+#if !THUNDERSTORE
+            if (dedicatedCheckingMods && _coop.Mods != null && _coop.Mods.IsDownloading && !string.IsNullOrEmpty(_modView.Text))
+                _viewConnectingText = _modView.Text;
+            else
+#endif
             if (joinProgress.Length > 0)
                 _viewConnectingText = joinProgress;
+            else if (dedicatedCheckingMods)
+                _viewConnectingText = "Checking mod compatibility with " + (_viewJoinDestination.Length > 0 ? _viewJoinDestination : "dedicated server") + "...";
             else if (dedicatedActive)
                 _viewConnectingText = "Connecting to dedicated server " + (_viewJoinDestination.Length > 0 ? _viewJoinDestination : "...") +
                     (_coop.Dedicated != null ? " (" + _coop.Dedicated.State + ")" : "") + "...";
@@ -713,7 +724,7 @@ namespace SailwindCoop.Runtime
             _viewOverlayVisible = _coop.OverlayVisible;
             _viewTeleportAvailable = _coop.Teleport.Available;
 #if !THUNDERSTORE
-            _viewAllowModHosting = !dedicatedActive && !bubbleHosting && _net.Role != Role.Client;
+            _viewAllowModHosting = (!dedicatedActive || bubbleHosting) && _net.Role != Role.Client;
 #endif
             _viewCanChangeSaveSlot = _mode == Mode.Offline && !_viewLeavingWorld && !_viewSavingBeforeJoin;
             _viewCrewEmptyText = _mode == Mode.Offline ? "No active session."

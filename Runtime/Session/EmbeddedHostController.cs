@@ -146,6 +146,25 @@ namespace SailwindCoop.Runtime
                 CheckpointWriter lockTransfer = prelocked;
                 prelocked = null;
                 _host = new WorldServerHost(targetWorldDir, _transport, cfg, lockTransfer);
+#if !THUNDERSTORE
+                string bepinPluginsPath = TryGetBepInPluginPathSafe();
+                if (!string.IsNullOrEmpty(bepinPluginsPath))
+                {
+                    _host.ModSharing?.ConfigureExplicitHostPlugins(
+                        bepinPluginsPath,
+                        () =>
+                        {
+                            try { return ModSync.LoadedPlugins(); }
+                            catch { return new System.Collections.Generic.List<LoadedPlugin>(); }
+                        },
+                        () =>
+                        {
+                            try { return ModSync.Excluded(); }
+                            catch { return null; }
+                        },
+                        () => Plugin.Cfg != null && Plugin.Cfg.ShareMods != null && Plugin.Cfg.ShareMods.Value);
+                }
+#endif
                 if (_ownerPlayerId != Guid.Empty)
                     _host.Identity?.GrantAdmin(_ownerPlayerId.ToString("N"));
 
@@ -559,7 +578,36 @@ namespace SailwindCoop.Runtime
                     cfg.AdminIds.Add(adminId);
             }
 
+            if (overrideConfig == null)
+            {
+                var requiredGuids = new System.Collections.Generic.List<string>();
+                ModCapabilityEntry[] localCaps = DedicatedModCapabilities.CollectLocalCapabilities(null);
+                for (int i = 0; i < localCaps.Length; i++)
+                {
+                    ModCapabilityEntry cap = localCaps[i];
+                    if (cap == null || string.IsNullOrWhiteSpace(cap.Guid))
+                        continue;
+                    if (ServerModCompatCoordinator.IsNonRequirableClientExcludedGuid(cap.Guid) ||
+                        !ModSync.IsEmbeddedHostRequiredSimulationGuid(cap.Guid))
+                    {
+                        continue;
+                    }
+                    string spec = !string.IsNullOrWhiteSpace(cap.Version)
+                        ? (cap.Guid.Trim() + "@" + cap.Version.Trim())
+                        : cap.Guid.Trim();
+                    requiredGuids.Add(spec);
+                }
+                cfg.RequiredModGuids = requiredGuids;
+            }
+
             return cfg;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static string TryGetBepInPluginPathSafe()
+        {
+            try { return Paths.PluginPath ?? ""; }
+            catch { return ""; }
         }
 
         private static ClientIdentity LoadOrCreateOwnerIdentity()

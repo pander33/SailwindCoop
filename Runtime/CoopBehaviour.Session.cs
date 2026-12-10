@@ -1363,6 +1363,7 @@ namespace SailwindCoop.Runtime
             }
 
             TeardownSession(fastInPlace ? "start-dedicated-fast-reconnect" : "start-dedicated", saveClientProfile: true);
+            Mods?.BeginClient();
             _dedicatedLoadGen++;
             _discardDedicatedWorldOnLoadEnd = false;
             _fastReconnectInFlight = fastInPlace;
@@ -1387,7 +1388,10 @@ namespace SailwindCoop.Runtime
             int coopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot;
             string avatar = AvatarCatalog.WireSelection(Net.PlayerGuid, Net.PlayerName);
             if (Dedicated != null)
+            {
                 Dedicated.SkipDiskStageForLocalHost = false;
+                Dedicated.IsLocalEmbeddedOwner = false;
+            }
 
             bool started = Dedicated != null && (isSteamTarget
                 ? Dedicated.ConnectSteam(steamHostId, Net.PlayerName, avatar, coopSlot, _dedicatedPasscode)
@@ -1611,11 +1615,13 @@ namespace SailwindCoop.Runtime
 
             int coopSlot = stayInOwnWorld ? CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value) : CoopSettingsLogic.DedicatedCoopSaveSlot;
             Dedicated.SkipDiskStageForLocalHost = stayInOwnWorld;
+            Dedicated.IsLocalEmbeddedOwner = true;
             if (!Dedicated.Connect("127.0.0.1", boundPort, Net.PlayerName, AvatarCatalog.WireSelection(Net.PlayerGuid, Net.PlayerName), coopSlot, ""))
             {
                 string err = Dedicated.LastError ?? "Could not connect local owner to embedded bubble host.";
                 EmbeddedHost.Stop();
                 Dedicated.SkipDiskStageForLocalHost = false;
+                Dedicated.IsLocalEmbeddedOwner = false;
                 _activeJoinTarget = null;
                 _sessionIsDedicated = false;
                 _sessionJoinTarget = null;
@@ -2257,7 +2263,11 @@ namespace SailwindCoop.Runtime
             ResetJoinStreaming();
             bool keepFailedState = preserveDedicatedFailure && Dedicated != null && Dedicated.State == DedicatedClientState.Failed;
             Dedicated?.Stop(reason, failed: keepFailedState);
-            if (Dedicated != null) Dedicated.SkipDiskStageForLocalHost = false;
+            if (Dedicated != null)
+            {
+                Dedicated.SkipDiskStageForLocalHost = false;
+                Dedicated.IsLocalEmbeddedOwner = false;
+            }
             if (!GameState.currentlyLoading)
             {
                 _loadingDedicatedStagedWorld = false;

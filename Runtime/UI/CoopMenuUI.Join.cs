@@ -61,6 +61,7 @@ namespace SailwindCoop.Runtime
         internal Sync.ModSyncView ViewMods => _modView;
 #if !THUNDERSTORE
         internal bool ViewRestartPending => _restartPending;
+        internal string ViewRestartMods => _restartMods;
 #endif
         internal string ViewJoinFailure => _viewJoinFailure;
         internal bool ViewNeedsPasscode => _viewNeedsPasscode;

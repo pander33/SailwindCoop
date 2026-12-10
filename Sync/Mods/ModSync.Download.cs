@@ -158,11 +158,11 @@ namespace SailwindCoop.Sync
             _lastDataTime = Time.realtimeSinceStartup;
             if (_download.TryNext(out ushort mod, out ushort file))
             {
-                _net.Broadcast(new ModFileRequestMsg { Mod = mod, File = file }, DeliveryMethod.ReliableOrdered);
+                SendFileRequest(new ModFileRequestMsg { Mod = mod, File = file });
                 return;
             }
 
-            List<string> installed = _download.Commit(_net.HostLabel);
+            List<string> installed = _download.Commit(ActiveHostLabel);
             DropDownload();
             _phase = Phase.RestartRequired;
             _installedNames = string.Join(", ", installed.ToArray());
@@ -170,8 +170,19 @@ namespace SailwindCoop.Sync
                        ". You are not connected yet: quit the game, start it again, then join the host again.";
             Plugin.Logger.LogInfo("[Mods] role=Client " + _message);
             SendResult(ModSyncDecision.Abort);
+            _dedicatedClientActive = false;
             // This runs inside the receive callback; the session is torn down from Tick instead.
             _leaveAfterInstall = true;
+        }
+
+        private void SendFileRequest(ModFileRequestMsg msg)
+        {
+            if (_dedicatedClientActive)
+            {
+                _dedicatedSendFileRequest?.Invoke(msg);
+                return;
+            }
+            _net.Broadcast(msg, DeliveryMethod.ReliableOrdered);
         }
 
         private void Fail(string reason)
@@ -185,7 +196,7 @@ namespace SailwindCoop.Sync
             if (wasDownloading)
             {
                 _drainingStale = true;
-                try { _net.Broadcast(new ModFileRequestMsg { Mod = CancelIndex, File = CancelIndex }, DeliveryMethod.ReliableOrdered); }
+                try { SendFileRequest(new ModFileRequestMsg { Mod = CancelIndex, File = CancelIndex }); }
                 catch { }
             }
         }
@@ -210,7 +221,8 @@ namespace SailwindCoop.Sync
         }
 
         private static bool CanInstallMod(ModDiff diff) => diff.Kind == ModDiffKind.Missing && diff.Entry.Complete &&
-            ModCatalog.FixedFolderProblem(diff.Entry, PluginsRoot) == null;
+            ModCatalog.FixedFolderProblem(diff.Entry, PluginsRoot) == null &&
+            ModCatalog.UnloadedDiskCollisionProblem(diff.Entry, PluginsRoot) == null;
 
         private void DropUploads()
         {
