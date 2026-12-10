@@ -283,7 +283,7 @@ namespace SailwindCoop.WorldServer
         public WalOpKind OpKind;
         public Guid PlayerId;
         public uint ActorNetId;
-        public int PortId;
+        public int PortId = -1;
         public long TotalCostOrDelta;
         public int CurrencyIndex;
         public uint TargetItemId;

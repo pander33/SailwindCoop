@@ -119,10 +119,12 @@ namespace SailwindCoop.Sync
                     continue;
                 }
 
-                BoatLocalItems localItems = boat.GetComponent<BoatLocalItems>() ?? boat.GetComponentInParent<BoatLocalItems>();
+                BoatLocalItems localItems = boat.GetComponent<BoatLocalItems>();
+                if (localItems == null) localItems = boat.GetComponentInParent<BoatLocalItems>();
                 if (localItems != null && !localItems.SafeToEnableBoatPhysics())
                 {
-                    BoatHorizon horizon = boat.GetComponentInChildren<BoatHorizon>(true) ?? boat.GetComponentInParent<BoatHorizon>();
+                    BoatHorizon horizon = boat.GetComponentInChildren<BoatHorizon>(true);
+                    if (horizon == null) horizon = boat.GetComponentInParent<BoatHorizon>();
                     if (horizon != null) NpcBoatPatches.ClearCooldown(horizon);
                 }
                 bool ready = localItems == null || localItems.SafeToEnableBoatPhysics() || item.WaitElapsed >= MaxItemsWaitSec;

@@ -27,6 +27,7 @@ namespace SailwindCoop.Sync
         private static readonly HashSet<int> FailedSlots = new HashSet<int>();
         internal static bool StagedLoadReady { get; private set; }
         internal static bool CargoSaveReady { get; private set; }
+        internal static int EmbeddedFallbackSaveSeq { get; private set; }
         internal static bool WorldSaveBusy => SaveLoadManager.instance != null &&
             _saveBusy != null && (bool)_saveBusy.GetValue(SaveLoadManager.instance);
 
@@ -36,6 +37,7 @@ namespace SailwindCoop.Sync
         public static void Apply(Harmony harmony)
         {
             bool save = TryPatch(harmony, typeof(SaveLoadManager), "SaveGame", new[] { typeof(bool) }, nameof(PreSaveGame));
+            TryPatch(harmony, typeof(SaveLoadManager), nameof(SaveLoadManager.LoadGame), new[] { typeof(int) }, nameof(PreLoadGame));
             Plugin.Logger.LogInfo("[SavePatches] Save patch (guest does not write host world): SaveGame=" + save);
             SailwindCoop.Runtime.PatchHealth.Report("Save", save ? 1 : 0, 1);
         }
@@ -59,10 +61,18 @@ namespace SailwindCoop.Sync
             return code;
         }
 
-        private static string WorldReadPath() =>
-            CoopBehaviour.Instance?.GetDedicatedStagedLoadPath()
-            ?? CoopBehaviour.Instance?.SaveTransfer?.GetStagedLoadPath()
-            ?? CurrentWorldPath();
+        private static string WorldReadPath()
+        {
+            CoopBehaviour coop = CoopBehaviour.Instance;
+            if (coop != null)
+            {
+                string ded = coop.GetDedicatedStagedLoadPath();
+                if (ded != null) return ded;
+                string p2p = coop.SaveTransfer != null ? coop.SaveTransfer.GetStagedLoadPath() : null;
+                if (p2p != null) return p2p;
+            }
+            return CurrentWorldPath();
+        }
 
         internal static string ResolveSlotSavePath(int slot)
         {
@@ -199,6 +209,16 @@ namespace SailwindCoop.Sync
 
         private static void WriteWorld(object data)
         {
+            var coopSave = CoopBehaviour.Instance;
+            if (data is SaveContainer liveContainer && coopSave != null && coopSave.IsInOwnHostedBubbleWorld)
+            {
+                var excludedIds = coopSave.Items != null ? coopSave.Items.CollectRemotePersonalSaveExclusionIds() : null;
+                var curBoat = GameState.currentBoat;
+                SaveableObject boatSo = curBoat != null ? curBoat.GetComponentInParent<SaveableObject>() : null;
+                bool aboardClone = boatSo != null && boatSo.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex;
+                ClientBootstrapSynthesizer.StripDynamicClonesFromSaveContainer(liveContainer, excludedIds, forceRemapPlayer: aboardClone);
+            }
+
             int slot = SaveSlots.currentSlot;
             var formatter = new BinaryFormatter();
             string primary = ResolveSlotSavePath(slot);
@@ -263,7 +283,7 @@ namespace SailwindCoop.Sync
             if (coop != null && coop.IsDedicatedActive && !coop.IsInOwnHostedBubbleWorld) return true;
             var net = coop != null ? coop.Net : null;
             if (net != null && net.Role == Role.Client && net.State != LinkState.Idle) return true;
-            return coop != null && coop.PendingJoinLeavesHostCopy && (net == null || net.Role != Role.Host);
+            return coop != null && !coop.IsInOwnHostedBubbleWorld && coop.PendingJoinLeavesHostCopy && (net == null || net.Role != Role.Host);
         }
 
         private static bool TryPatch(Harmony harmony, Type type, string method, Type[] args, string prefixName)
@@ -283,13 +303,27 @@ namespace SailwindCoop.Sync
             }
         }
 
-        // Return false to skip vanilla SaveGame on a connected guest.
+        private static void PreLoadGame()
+        {
+            try
+            {
+                DynamicBoatCloneManager.CaptureAllVanillaStockRigsIfNeeded();
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[SavePatches] PreLoadGame: " + e.Message); }
+        }
+
+        // Return false to skip vanilla SaveGame on a connected guest or hosted bubble world.
         private static bool PreSaveGame()
         {
             try
             {
                 CoopBehaviour coop = CoopBehaviour.Instance;
-                if (coop != null && coop.SaveTransfer.ProtectLocalSlot) return false;
+                if (coop != null && coop.SaveTransfer != null && coop.SaveTransfer.ProtectLocalSlot) return false;
+                if (coop != null && coop.IsInOwnHostedBubbleWorld)
+                {
+                    if (!PrepareEmbeddedBubbleWorldForVanillaSave(coop))
+                        return false;
+                }
                 if (GuestConnected())
                 {
                     if (coop != null && coop.IsDedicatedActive && !coop.IsInOwnHostedBubbleWorld &&
@@ -309,6 +343,27 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[SavePatches] PreSaveGame: " + e.Message); }
             return true;
+        }
+
+        private static bool PrepareEmbeddedBubbleWorldForVanillaSave(CoopBehaviour coop)
+        {
+            if (GameState.playing && !GameState.currentlyLoading && !GameState.recovering && GameState.currentShipyard == null)
+            {
+                if (CargoSaveReady)
+                {
+                    coop.EmbeddedHost?.FlushNetworkAndWriteCheckpoint(coop.Dedicated);
+                    Plugin.Logger.LogInfo("[SavePatches] Embedded bubble world checkpoint flushed; saving live owner slot (dynamic clones stripped for vanilla compatibility).");
+                    return true;
+                }
+                if (coop.EmbeddedHost != null && coop.EmbeddedHost.IsRunning)
+                {
+                    coop.EmbeddedHost.SyncWorldToSave(localClient: coop.Dedicated);
+                    FailedSlots.Remove(SaveSlots.currentSlot);
+                    EmbeddedFallbackSaveSeq++;
+                    Plugin.Logger.LogInfo("[SavePatches] Embedded bubble world synced safely via exporter fallback (dynamic clones stripped for vanilla compatibility).");
+                }
+            }
+            return false;
         }
     }
 }

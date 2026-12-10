@@ -170,6 +170,10 @@ namespace SailwindCoop.Sync
             {
                 _pendingColdWakeupDeadlines[manifest.BoatIndex] = SafeUnscaledTime() + 12f;
             }
+            else if (!_simulatedBoats.Contains(manifest.BoatIndex) && !_slavedBoats.Contains(manifest.BoatIndex))
+            {
+                _freshColdWakeupBoats.Add(manifest.BoatIndex);
+            }
         }
 
         public void RemoveVessel(ushort boatIndex)
@@ -601,7 +605,11 @@ namespace SailwindCoop.Sync
         }
 
         public void SendCheckpointNow(long serverTick, Action<INetMessage, DeliveryMethod> sendReliable)
+            => SendCheckpointNow(serverTick, sendReliable, out _);
+
+        public void SendCheckpointNow(long serverTick, Action<INetMessage, DeliveryMethod> sendReliable, out BubbleCheckpointMsg sentCheckpoint)
         {
+            sentCheckpoint = null;
             if (sendReliable == null || !_authority.HasBubbleAssignment || !_authority.IsBubbleLeader || !CoordSpace.Ready)
                 return;
 
@@ -618,7 +626,8 @@ namespace SailwindCoop.Sync
                 _vesselIdsByBoat.TryGetValue(idx, out Guid vesselId);
                 VesselCheckpointDto dto = CaptureVesselCheckpoint(idx, boat, _boats, vesselId);
                 vessels.Add(dto);
-                CaptureSettledItems(boat, vesselId, settledItems);
+                if (vesselId != Guid.Empty)
+                    CaptureSettledItems(boat, vesselId, settledItems);
             }
 
             if (vessels.Count == 0 && settledItems.Count == 0) return;
@@ -631,6 +640,7 @@ namespace SailwindCoop.Sync
                 Vessels = vessels.ToArray(),
                 SettledItems = settledItems.Count > 0 ? settledItems.ToArray() : Array.Empty<SettledItemPoseDto>(),
             };
+            sentCheckpoint = cp;
             sendReliable(cp, DeliveryMethod.ReliableOrdered);
             CheckpointsSent++;
         }
@@ -991,16 +1001,19 @@ namespace SailwindCoop.Sync
 
         private static void CaptureSettledItems(Transform boat, Guid vesselId, List<SettledItemPoseDto> dest)
         {
+            if (boat == null || vesselId == Guid.Empty) return;
             SaveablePrefab[] prefabs = boat.GetComponentsInChildren<SaveablePrefab>(true);
             if (prefabs == null) return;
             for (int i = 0; i < prefabs.Length; i++)
             {
                 SaveablePrefab sp = prefabs[i];
-                if (sp == null) continue;
+                if (sp == null || !sp.gameObject.activeInHierarchy) continue;
                 ShipItem item = sp.GetComponent<ShipItem>();
+                if (item != null && item.held != null) continue;
                 if (!ItemSync.IsSharedSaveableItem(item, sp)) continue;
                 SavePrefabData data = sp.PrepareSaveData();
-                if (data == null || data.instanceId <= 0) continue;
+                if (data == null || data.instanceId <= 0 || data.inventorySlot >= 0 || data.crateId > 0 || data.itemParentObject <= 0)
+                    continue;
 
                 dest.Add(new SettledItemPoseDto
                 {

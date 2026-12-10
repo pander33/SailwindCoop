@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.Serialization.Formatters.Binary;
+using SailwindCoop.Net;
 using SailwindCoop.Runtime;
 using SailwindCoop.WorldServer;
 
@@ -127,6 +128,11 @@ namespace SailwindCoop.Sync
 
                     if (boatIdx >= db.NextBoatIndex)
                         db.NextBoatIndex = (ushort)Math.Min(ushort.MaxValue - 1, boatIdx + 1);
+                    NetSailConfiguration[] sails = ExtractSailsArray(obj.customization);
+                    string modRig = "";
+                    if (source.modData != null && source.modData.TryGetValue("SEboatSails." + obj.sceneIndex, out string mr) && !string.IsNullOrEmpty(mr))
+                        modRig = mr;
+                    bool hasCustomRig = obj.customization != null && (sails.Length > 0 || !string.IsNullOrEmpty(modRig));
                     var vessel = new VesselRecord
                     {
                         VesselId = Guid.NewGuid(),
@@ -144,6 +150,9 @@ namespace SailwindCoop.Sync
                         HullColors = obj.customization != null && obj.customization.customColors != null
                             ? (int[])obj.customization.customColors.Clone()
                             : Array.Empty<int>(),
+                        HasCustomRig = hasCustomRig,
+                        Sails = hasCustomRig ? sails : Array.Empty<NetSailConfiguration>(),
+                        ModRig = hasCustomRig ? modRig : "",
                         SimState = VesselSimState.Parked,
                     };
                     db.Vessels[vessel.VesselId] = vessel;
@@ -169,12 +178,20 @@ namespace SailwindCoop.Sync
                 if (source.playerReputation != null)
                     Array.Copy(source.playerReputation, ownerRecord.Reputation, Math.Min(ownerRecord.Reputation.Length, source.playerReputation.Length));
                 ownerRecord.Food = source.food;
+                ownerRecord.FoodDebt = source.foodDebt > 0f ? source.foodDebt : 100f;
                 ownerRecord.Water = source.water;
                 ownerRecord.Sleep = source.sleep;
+                ownerRecord.SleepDebt = source.sleepDebt > 0f ? source.sleepDebt : 100f;
                 ownerRecord.Vitamins = source.vitamins > 0f ? source.vitamins : 100f;
                 ownerRecord.Protein = source.protein > 0f ? source.protein : 100f;
                 ownerRecord.Alcohol = source.alcohol;
                 ownerRecord.Tobacco = source.tobaccoWhite;
+                ownerRecord.TobaccoGreen = source.tobaccoGreen;
+                ownerRecord.TobaccoBlack = source.tobaccoBlack;
+                ownerRecord.TobaccoBrown = source.tobaccoBrown;
+                ownerRecord.LastVisitedPort = (source.lastVisitedPort >= -1 && source.lastVisitedPort <= short.MaxValue)
+                    ? (short)source.lastVisitedPort
+                    : (short)-1;
                 if (hasPlayerObject)
                 {
                     ownerRecord.SupportPos = db.DefaultSpawnPos;
@@ -199,9 +216,7 @@ namespace SailwindCoop.Sync
 
             if (source.savedObjects != null)
             {
-                Guid importedHouseCrewId = ownerRecord != null
-                    ? ownerRecord.CrewId
-                    : db.GetOrCreateGlobalSingleCrew().CrewId;
+                Guid importedHouseCrewId = ownerRecord != null ? ownerRecord.CrewId : Guid.Empty;
                 bool importedAnyHouse = false;
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
@@ -209,6 +224,8 @@ namespace SailwindCoop.Sync
                     if (obj == null || obj.sceneIndex <= 0 || obj.sceneIndex >= ushort.MaxValue) continue;
                     ushort houseIdx = (ushort)obj.sceneIndex;
                     if (!WorldPortCatalog.IsHouseSceneIndex(houseIdx) || !obj.extraSetting) continue;
+                    if (importedHouseCrewId == Guid.Empty)
+                        importedHouseCrewId = db.GetOrCreateGlobalSingleCrew().CrewId;
                     db.OwnedHouses[houseIdx] = importedHouseCrewId;
                     if (ownerPlayerId != Guid.Empty)
                         db.OwnedHouseOriginalBuyers[houseIdx] = ownerPlayerId;
@@ -216,6 +233,63 @@ namespace SailwindCoop.Sync
                 }
                 if (importedAnyHouse || db.OwnedHouses.Count > 0)
                     db.PersistHousesSidecar();
+
+                // Pass 2: extract moored dock ropes and lowered anchors belonging to exported vessels.
+                for (int i = 0; i < source.savedObjects.Count; i++)
+                {
+                    SaveObjectData obj = source.savedObjects[i];
+                    if (obj == null ||
+                        obj.sceneIndex <= 0 ||
+                        obj.sceneIndex >= ushort.MaxValue ||
+                        obj.customization != null ||
+                        obj.texture != null ||
+                        obj.textures != null ||
+                        !obj.extraSetting ||
+                        WorldPortCatalog.IsHouseSceneIndex((ushort)obj.sceneIndex))
+                        continue;
+
+                    VesselRecord ownerVessel = null;
+                    int offset = -1;
+                    foreach (var kv in boatByScene)
+                    {
+                        int candidateOffset = obj.sceneIndex - kv.Key - 1;
+                        if (candidateOffset >= 0 && candidateOffset < 10 &&
+                            db.Vessels.TryGetValue(kv.Value, out VesselRecord candidate))
+                        {
+                            float distSq = (obj.position - candidate.RealPos).sqrMagnitude;
+                            if (distSq <= 120f * 120f)
+                            {
+                                ownerVessel = candidate;
+                                offset = candidateOffset;
+                                break;
+                            }
+                        }
+                    }
+                    if (ownerVessel == null) continue;
+
+                    if (obj.extraValue > 0.001f && obj.extraValue <= 1.05f && !ownerVessel.AnchorSet)
+                    {
+                        ownerVessel.AnchorSet = true;
+                        ownerVessel.AnchorLength = obj.extraValue;
+                        continue;
+                    }
+
+                    if (offset < 8 && Math.Abs(obj.extraValue) <= 0.001f)
+                    {
+                        float dist = UnityEngine.Vector3.Distance(ownerVessel.RealPos, obj.position);
+                        ownerVessel.Moorings.Add(new MooringLinkDto
+                        {
+                            MooringIndex = (byte)offset,
+                            IsVesselTarget = false,
+                            TargetDockId = 0,
+                            TargetBoatIndex = 0,
+                            TargetCleatIndex = 0,
+                            SpringLength = Math.Max(1.5f, dist * 1.05f),
+                            IsActive = true,
+                            TargetRealPos = obj.position,
+                        });
+                    }
+                }
             }
 
             if (source.savedPrefabs != null)
@@ -280,6 +354,33 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static NetSailConfiguration[] ExtractSailsArray(SaveBoatCustomizationData customization)
+        {
+            if (customization == null || customization.sails == null || customization.sails.Count == 0)
+                return Array.Empty<NetSailConfiguration>();
+
+            int count = Math.Min(customization.sails.Count, VesselManifestDto.MaxSails);
+            var list = new List<NetSailConfiguration>(count);
+            for (int i = 0; i < count; i++)
+            {
+                SaveSailData s = customization.sails[i];
+                if (s == null) continue;
+                list.Add(new NetSailConfiguration
+                {
+                    Prefab = s.prefabIndex,
+                    Mast = s.mastIndex,
+                    Height = s.installHeight,
+                    MinAngle = s.minAngle,
+                    MaxAngle = s.maxAngle,
+                    Health = s.health,
+                    Color = s.sailColor,
+                    ScaleY = s.scaleY,
+                    ScaleZ = s.scaleZ,
+                });
+            }
+            return list.Count > 0 ? list.ToArray() : Array.Empty<NetSailConfiguration>();
+        }
+
         public static void ExportWorldDirectoryToSave(string sourceWorldDir, string outputSavePath)
         {
             if (string.IsNullOrWhiteSpace(sourceWorldDir))
@@ -317,12 +418,17 @@ namespace SailwindCoop.Sync
                 throw new ArgumentNullException(nameof(db));
 
             string resolvedPath = ResolveTargetSavePath(targetSavePath);
-            byte[] saveBytes = SynthesizeSaveBytesFromDatabase(db, templateBytes, playerId);
+            byte[] preservePersonalBytes = null;
+            if (playerId != Guid.Empty && File.Exists(resolvedPath))
+            {
+                try { preservePersonalBytes = File.ReadAllBytes(resolvedPath); } catch { preservePersonalBytes = null; }
+            }
+            byte[] saveBytes = SynthesizeSaveBytesFromDatabase(db, templateBytes, playerId, preservePersonalBytes);
             WriteSaveBytes(resolvedPath, saveBytes, preserveBackup);
             return resolvedPath;
         }
 
-        private static byte[] SynthesizeSaveBytesFromDatabase(WorldDatabase db, byte[] templateBytes, Guid targetPlayerId)
+        private static byte[] SynthesizeSaveBytesFromDatabase(WorldDatabase db, byte[] templateBytes, Guid targetPlayerId, byte[] preservePersonalBytes = null)
         {
             Guid player = targetPlayerId;
             if (player == Guid.Empty || !db.Players.ContainsKey(player))
@@ -337,7 +443,7 @@ namespace SailwindCoop.Sync
 
             byte[] bootstrapRaw = db.BuildJoinBootstrapRaw(player, db.ServerTick, fullWorldExport: true);
             JoinBootstrapData bootstrap = JoinBootstrapCodec.Decode(bootstrapRaw);
-            return ClientBootstrapSynthesizer.SynthesizeSaveBytesForExport(templateBytes, bootstrap);
+            return ClientBootstrapSynthesizer.SynthesizeSaveBytesForExport(templateBytes, bootstrap, preservePersonalBytes);
         }
 
         private static string ResolveTargetSavePath(string targetSavePath)

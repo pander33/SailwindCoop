@@ -52,6 +52,7 @@ namespace SailwindCoop.Sync
         private static FieldInfo _ropeSpring;
         private static FieldInfo _anchorSet;
         private static FieldInfo _anchorControllerRopeEffect;
+        private static FieldInfo _anchorControllerRope;
         private static FieldInfo _localItemsCachedItems;
         private static FieldInfo _localItemsLoaded;
         private static FieldInfo _localItemsBoatIndex;
@@ -64,12 +65,56 @@ namespace SailwindCoop.Sync
         private static MethodInfo _shipItemExitBoat;
         private static MethodInfo _mastDetachAllRopes;
         private static bool _reflectionInit;
+        private static SaveableObject[] _lastStockRigScannedObjects;
+        private static int _lastStockRigScannedObjectCount;
 
         public static bool IsClonedSceneIndex(int sceneIndex) => sceneIndex >= FirstClonedSceneIndex;
 
         public static int GetRegisteredCount() => _clones.Count;
 
-        public static void ClearStockRigs() => _stockRigs.Clear();
+        public static void ClearStockRigs()
+        {
+            _stockRigs.Clear();
+            _lastStockRigScannedObjects = null;
+            _lastStockRigScannedObjectCount = 0;
+        }
+
+        public static void CaptureAllVanillaStockRigsIfNeeded()
+        {
+            SaveLoadManager slm = SaveLoadManager.instance;
+            if (slm == null) return;
+            SaveableObject[] objs = slm.GetCurrentObjects();
+            if (objs == null) return;
+            int limit = Math.Min(FirstClonedSceneIndex, objs.Length);
+            int nonNullCount = 0;
+            for (int i = 1; i < limit; i++)
+            {
+                if (objs[i] != null) nonNullCount++;
+            }
+            if (ReferenceEquals(objs, _lastStockRigScannedObjects) && nonNullCount == _lastStockRigScannedObjectCount)
+                return;
+
+            int scannedBoats = 0;
+            for (int sceneIdx = 1; sceneIdx < limit; sceneIdx++)
+            {
+                if (_stockRigs.ContainsKey(sceneIdx))
+                {
+                    scannedBoats++;
+                    continue;
+                }
+                SaveableObject so = objs[sceneIdx];
+                if (so == null) continue;
+                PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
+                if (pb == null || pb.isHouse) continue;
+                scannedBoats++;
+                EnsureStockRigCaptured(sceneIdx, so);
+            }
+            if (scannedBoats > 0)
+            {
+                _lastStockRigScannedObjects = objs;
+                _lastStockRigScannedObjectCount = nonNullCount;
+            }
+        }
 
         public static bool EnsureClone(int cloneSceneIndex, int templatePrefabIndex, bool suppressDefaultSails = false)
         {
@@ -149,7 +194,7 @@ namespace SailwindCoop.Sync
             }
 
             if ((!existed || forcePoseUpdate) && CoordSpace.Ready)
-                ApplyVesselPoseAndAnchor(clonedSaveable, manifest.RealPos, manifest.Rot, resetAnchorTransform: true);
+                ApplyVesselPoseAndAnchor(clonedSaveable, manifest.RealPos, manifest.Rot, resetAnchorTransform: !(manifest.Anchor != null && manifest.Anchor.Set));
 
             if (!existed)
                 BoatLocator.ForceRescan();
@@ -328,10 +373,21 @@ namespace SailwindCoop.Sync
             BoatCustomColors colors = saveable.GetComponent<BoatCustomColors>();
             if (colors != null)
             {
-                if (hullColors != null && hullColors.Length > 0)
-                    colors.LoadColors((int[])hullColors.Clone());
-                else if (resetUnspecifiedToDefault)
-                    colors.LoadColors(new[] { -1, -1, -1, -1, -1 });
+                int srcLen = hullColors != null ? hullColors.Length : 0;
+                if (srcLen > 0 || resetUnspecifiedToDefault)
+                {
+                    int[] curColors = null;
+                    try { curColors = colors.GetCurrentColors(); } catch { }
+                    if (curColors != null)
+                    {
+                        int targetLen = Math.Max(5, Math.Max(curColors.Length, srcLen));
+                        var arr = new int[targetLen];
+                        for (int i = 0; i < targetLen; i++) arr[i] = -1;
+                        if (srcLen > 0)
+                            Array.Copy(hullColors, arr, srcLen);
+                        colors.LoadColors(arr);
+                    }
+                }
             }
 
             if (hasCustomRig)
@@ -384,6 +440,18 @@ namespace SailwindCoop.Sync
                 saveable.anchor.transform.SetPositionAndRotation(
                     saveable.transform.TransformPoint(anchorOffset),
                     rot);
+            }
+            else if (!resetAnchorTransform && saveable.anchor != null)
+            {
+                Vector3 anchorDelta = saveable.anchor.transform.position - localPos;
+                if (anchorDelta.sqrMagnitude > 180f * 180f)
+                {
+                    ConfigurableJoint anchorJoint = saveable.anchor.GetComponent<ConfigurableJoint>();
+                    Vector3 anchorOffset = anchorJoint != null ? anchorJoint.connectedAnchor : new Vector3(0f, 0.5f, 1.5f);
+                    saveable.anchor.transform.SetPositionAndRotation(
+                        saveable.transform.TransformPoint(anchorOffset) - Vector3.up * 4f,
+                        rot);
+                }
             }
         }
 
@@ -654,13 +722,98 @@ namespace SailwindCoop.Sync
                         hidePurchaseUi: true,
                         purchasable: pb,
                         forceRebuild: true);
-                    ApplyVesselPoseAndAnchor(so, vr.RealPos, vr.Rot, resetAnchorTransform: false);
+                    ApplyVesselPoseAndAnchor(so, vr.RealPos, vr.Rot, resetAnchorTransform: !vr.AnchorSet);
                 }
                 else if (so.extraSetting)
                 {
                     UnownAndResetVanillaVessel((ushort)sceneIdx, so, pb, shipyard);
                 }
             }
+        }
+
+        public static void ReconcileAllMooringsAndAnchorsInPlace(IList<VesselRecord> vessels)
+        {
+            if (SaveLoadManager.instance == null || !GameState.playing || GameState.currentlyLoading || vessels == null)
+                return;
+            EnsureReflection();
+            if (MooringSync.Instance != null)
+            {
+                BoatLocator.ForceRescan();
+                MooringSync.Instance.RefreshFleetNow();
+                MooringSync.Instance.Tick(0f);
+            }
+            for (int i = 0; i < vessels.Count; i++)
+            {
+                VesselRecord vr = vessels[i];
+                if (vr == null || vr.BoatIndex == 0)
+                    continue;
+                SaveableObject so = SaveLoadManager.instance.GetObject(vr.BoatIndex);
+                if (so != null)
+                    ReconcileVesselMooringsAndAnchorInPlace(vr.BoatIndex, so, vr, rescanMoorings: false);
+            }
+        }
+
+        private static bool IsAnchorStartComplete(RopeControllerAnchor anchorCtrl)
+        {
+            if (anchorCtrl == null) return false;
+            EnsureReflection();
+            if (_anchorControllerRope == null) return false;
+            return (_anchorControllerRope.GetValue(anchorCtrl) as UnityEngine.Object) != null;
+        }
+
+        private static void ReconcileVesselMooringsAndAnchorInPlace(ushort boatIndex, SaveableObject so, VesselRecord vr, bool rescanMoorings = true)
+        {
+            if (so == null || vr == null) return;
+            EnsureReflection();
+            BoatMooringRopes ropes = so.GetComponent<BoatMooringRopes>();
+            if (ropes == null) ropes = so.GetComponentInChildren<BoatMooringRopes>(true);
+
+            if (vr.Moorings == null || vr.Moorings.Count == 0)
+            {
+                MooringSync.Instance?.UnmoorAll(boatIndex, so.transform);
+                if (ropes != null)
+                {
+                    using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                    {
+                        try { ropes.UnmoorAllRopes(); } catch { }
+                    }
+                }
+            }
+            else if (MooringSync.Instance != null)
+            {
+                if (rescanMoorings)
+                {
+                    BoatLocator.ForceRescan();
+                    MooringSync.Instance.RefreshFleetNow();
+                    MooringSync.Instance.Tick(0f);
+                }
+                MooringSync.Instance.ApplyHandoverMoorings(boatIndex, vr.Moorings.ToArray());
+            }
+
+            RopeControllerAnchor anchorCtrl = ropes != null ? ropes.GetAnchorController() : null;
+            if (anchorCtrl == null) anchorCtrl = so.GetComponentInChildren<RopeControllerAnchor>(true);
+            Anchor anc = anchorCtrl != null && anchorCtrl.joint != null ? anchorCtrl.joint.GetComponent<Anchor>() : null;
+            if (anc == null && so.anchor != null) anc = so.anchor.GetComponent<Anchor>();
+            if (anc == null) anc = so.GetComponentInChildren<Anchor>(true);
+            if (!vr.AnchorSet)
+            {
+                if (anchorCtrl != null)
+                {
+                    anchorCtrl.currentLength = 0f;
+                    anchorCtrl.changed = true;
+                    if (IsAnchorStartComplete(anchorCtrl))
+                    {
+                        try { anchorCtrl.ResetAnchor(); } catch { }
+                    }
+                }
+            }
+            else if (anchorCtrl != null)
+            {
+                anchorCtrl.currentLength = vr.AnchorLength;
+                anchorCtrl.changed = true;
+            }
+            if (anc != null)
+                AnchorSync.ApplyHandoverAnchorState(anc, vr.AnchorSet);
         }
 
         internal static void UnownAndResetVanillaVessel(ushort boatIndex, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard)
@@ -685,7 +838,12 @@ namespace SailwindCoop.Sync
             if (anc == null) anc = so.GetComponentInChildren<Anchor>(true);
             if (anchorCtrl != null)
             {
-                try { anchorCtrl.ResetAnchor(); } catch { }
+                anchorCtrl.currentLength = 0f;
+                anchorCtrl.changed = true;
+                if (IsAnchorStartComplete(anchorCtrl))
+                {
+                    try { anchorCtrl.ResetAnchor(); } catch { }
+                }
             }
             if (anc != null)
                 AnchorSync.ApplyHandoverAnchorState(anc, false);
@@ -955,7 +1113,6 @@ namespace SailwindCoop.Sync
             }
 
             _clones.Clear();
-            ClearStockRigs();
             PruneHorizonSwitcher(removedHorizons);
             BoatLocator.ForceRescan();
             Plugin.Logger?.LogInfo("[BoatClone] Cleared all dynamic boat clones.");
@@ -1512,6 +1669,7 @@ namespace SailwindCoop.Sync
             _ropeSpring = typeof(PickupableBoatMooringRope).GetField("mooredToSpring", flags);
             _anchorSet = typeof(Anchor).GetField("set", flags);
             _anchorControllerRopeEffect = typeof(RopeControllerAnchor).GetField("anchorRope", flags);
+            _anchorControllerRope = typeof(RopeControllerAnchor).GetField("rope", flags);
             _localItemsCachedItems = typeof(BoatLocalItems).GetField("cachedItems", flags);
             _localItemsLoaded = typeof(BoatLocalItems).GetField("itemsLoaded", flags);
             _localItemsBoatIndex = typeof(BoatLocalItems).GetField("boatIndex", flags);

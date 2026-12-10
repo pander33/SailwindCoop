@@ -108,6 +108,10 @@ internal static partial class Program
                 () => TestCycle3DedicatedGameplayHardening(tempRoot));
             Test("Post-merge review hardening: OwnedHouseOriginalBuyers scrub, reset-player contract DespawnObjectMsg, and offline inspect",
                 () => TestPostMergeReviewHardening(tempRoot));
+            Test("Multi-repo review hardening: NoBoat shore Spawn/ItemState, SettledItems metadata, SellVessel item despawn, and PortId=-1",
+                () => TestReviewHardeningFixes(tempRoot));
+            Test("Iteration 2 hardening: reset-player moved-crate child preservation, sleep tavern upgrade, and InteractiveChannel ModBaselines",
+                () => TestIteration2Regressions(tempRoot));
         }
         finally
         {
@@ -617,6 +621,7 @@ internal static partial class Program
         public readonly List<WorldClockStateMsg> ReceivedWorldClocks = new List<WorldClockStateMsg>();
         public readonly List<VesselLifecycleStateMsg> ReceivedLifecycles = new List<VesselLifecycleStateMsg>();
         public readonly List<SleepStateMsg> ReceivedSleepStates = new List<SleepStateMsg>();
+        public readonly List<(MsgType Type, byte Channel, INetMessage Msg)> ReceivedChannelMessages = new List<(MsgType, byte, INetMessage)>();
         public ModCapabilityEntry[] PendingCapabilities = Array.Empty<ModCapabilityEntry>();
         public ModRegistrationRecord[] PendingClientModApis = Array.Empty<ModRegistrationRecord>();
 
@@ -678,7 +683,11 @@ internal static partial class Program
                 MsgType type = Protocol.PeekType(reader);
                 ReceivedTypes.Add(type);
                 INetMessage msg = Protocol.ReadBody(type, reader);
-                if (msg != null) ReceivedAll.Add(msg);
+                if (msg != null)
+                {
+                    ReceivedAll.Add(msg);
+                    ReceivedChannelMessages.Add((type, channelNumber, msg));
+                }
                 if (msg is HelloExtAckMsg ack)
                 {
                     if (ack.Mode == 0 && AutoCompleteChallenge)
@@ -8569,6 +8578,714 @@ internal static partial class Program
                 Assert(!host.Database.Vessels.ContainsKey(resetCloneVr.VesselId) &&
                        !host.Database.Items.ContainsKey(nonContractItemId),
                     "Reset player deleted clone >= 1000 and its non-contract item must be removed from Database");
+            }
+        }
+    }
+
+    private static void TestReviewHardeningFixes(string tempRoot)
+    {
+        string root = Path.Combine(tempRoot, "review-hardening-fixes");
+        string worldDir = Path.Combine(root, "world");
+        Directory.CreateDirectory(root);
+
+        var cfg = new ServerConfig
+        {
+            WorldId = "review-hardening-fixes",
+            WorldName = "Review Hardening Bay",
+            WorldDirectory = "world",
+            Port = 0,
+            UseRealStarterWorld = false,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+
+        using (var transport = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport.Start("127.0.0.1", 0, 16), "review hardening bind failed");
+            int port = transport.BoundPort;
+
+            using (var host = new WorldServerHost(worldDir, transport, cfg))
+            using (var cA = new TestUdpClient())
+            using (var cB = new TestUdpClient())
+            {
+                var plugin = new SmokePostMergeInterceptorPlugin();
+                host.RegisterServerPlugin(plugin);
+
+                JoinInteractiveClient(host, port, cfg, cA, "Alice", opts =>
+                {
+                    SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
+                    return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
+                });
+                JoinInteractiveClient(host, port, cfg, cB, "Bob", opts =>
+                {
+                    SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
+                    return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
+                }, cA);
+                PumpUntilAll(() => host.PlayingCount == 2 &&
+                                   host.Clusterer.CurrentBubbles.Count == 1 &&
+                                   host.Clusterer.CurrentBubbles.Values.First().LeaderNetId != 0u,
+                    5000, host, cA, cB);
+
+                ActiveBubble bubble = host.Clusterer.CurrentBubbles.Values.First();
+                TestUdpClient leader = cA.AssignedNetId == bubble.LeaderNetId ? cA : cB;
+                TestUdpClient follower = leader == cA ? cB : cA;
+
+                PortCatalogEntry neverdin = WorldPortCatalog.Ports.First(p => p.PortIndex == 2);
+                Vector3 shorePos = new Vector3(neverdin.X + 4f, 2f, neverdin.Z - 3f);
+
+                // 1. CoordFrame.World + BoatIndex = ushort.MaxValue (BoatLocator.NoBoat) must be accepted for both SpawnObjectMsg and ItemStateMsg
+                int noBoatSpawnId = unchecked((int)host.Database.AllocateItemId());
+                follower.ReceivedAll.Clear();
+                leader.Send(new SpawnObjectMsg
+                {
+                    Kind = (byte)NetObjKind.Item,
+                    InstanceId = noBoatSpawnId,
+                    PrefabIndex = 53,
+                    Frame = CoordFrame.World,
+                    BoatIndex = ushort.MaxValue,
+                    Pos = shorePos,
+                    Rot = Quaternion.identity,
+                    Vel = Vector3.zero,
+                    Amount = 1f,
+                    Health = 100f,
+                    Sold = true,
+                    CargoPort = -1,
+                    MissionIndex = -1,
+                    InventorySlot = -1,
+                });
+                PumpUntilAll(() =>
+                    host.Database.Items.ContainsKey((uint)noBoatSpawnId) &&
+                    follower.ReceivedAll.OfType<SpawnObjectMsg>().Any(m => m.InstanceId == noBoatSpawnId),
+                    5000, host, cA, cB);
+                ItemRecord noBoatRec = host.Database.Items[(uint)noBoatSpawnId];
+                Assert(noBoatRec.Placement == ItemPlacementKind.WorldShore && noBoatRec.VesselId == Guid.Empty,
+                    "Expected CoordFrame.World + NoBoat SpawnObjectMsg to persist as WorldShore");
+
+                Vector3 movedShorePos = shorePos + new Vector3(2f, 0f, 1f);
+                follower.ReceivedAll.Clear();
+                leader.Send(new ItemStateMsg
+                {
+                    InstanceId = noBoatSpawnId,
+                    PrefabIndex = 53,
+                    Frame = CoordFrame.World,
+                    BoatIndex = ushort.MaxValue,
+                    Sold = true,
+                    CargoPort = -1,
+                    CrateId = 0,
+                    HolderNetId = 0u,
+                    InventorySlot = -1,
+                    Pos = movedShorePos,
+                    Rot = Quaternion.identity,
+                    Vel = Vector3.zero,
+                    Revision = 5u,
+                    Amount = 1f,
+                    Health = 95f,
+                });
+                PumpUntilAll(() =>
+                    follower.ReceivedAll.OfType<ItemStateMsg>().Any(m => m.InstanceId == noBoatSpawnId && Math.Abs(m.Pos.x - movedShorePos.x) < 0.05f),
+                    5000, host, cA, cB);
+                Assert(Math.Abs(host.Database.Items[(uint)noBoatSpawnId].LocalPos.x - movedShorePos.x) < 0.05f &&
+                       host.Database.Items[(uint)noBoatSpawnId].Placement == ItemPlacementKind.WorldShore,
+                    "Expected CoordFrame.World + NoBoat ItemStateMsg to update DB LocalPos as WorldShore");
+
+                // 2. BubbleCheckpointMsg.SettledItems must ignore VesselId=Empty on WorldShore/unsimulated-vessel items and preserve inv:102 CargoCarrier + Container parented items
+                Guid aPid = cA.Identity.PlayerId;
+                Guid aCrewId = host.Database.Players[aPid].CrewId;
+                VesselRecord aVessel = host.Database.Vessels[host.Database.Crews[aCrewId].OwnedVesselIds[0]];
+                VesselRecord unsimVessel = host.Database.Vessels.Values.First(v =>
+                    v.VesselId != aVessel.VesselId && !bubble.SimulatedBoatIndices.Contains(v.BoatIndex));
+
+                uint unsimDeckTargetId = host.Database.AllocateItemId();
+                host.Database.Items[unsimDeckTargetId] = new ItemRecord
+                {
+                    ItemId = unsimDeckTargetId,
+                    PrefabIndex = 53,
+                    Placement = ItemPlacementKind.VesselDeck,
+                    VesselId = unsimVessel.VesselId,
+                    LocalPos = new Vector3(0.4f, 1.1f, -0.5f),
+                    ItemRevision = 1u,
+                };
+                uint cargoItemId = host.Database.AllocateItemId();
+                host.Database.Items[cargoItemId] = new ItemRecord
+                {
+                    ItemId = cargoItemId,
+                    PrefabIndex = 53,
+                    Placement = ItemPlacementKind.VesselDeck,
+                    VesselId = aVessel.VesselId,
+                    SceneKey = "inv:102",
+                    LastConfirmedSceneKey = "inv:102",
+                    LocalPos = new Vector3(0.2f, 1.0f, 0.2f),
+                    ItemRevision = 1u,
+                };
+                uint nestedCrateItemId = host.Database.AllocateItemId();
+                host.Database.Items[nestedCrateItemId] = new ItemRecord
+                {
+                    ItemId = nestedCrateItemId,
+                    PrefabIndex = 54,
+                    Placement = ItemPlacementKind.Container,
+                    VesselId = aVessel.VesselId,
+                    ParentItemId = cargoItemId,
+                    LocalPos = new Vector3(0.1f, 0.2f, 0.3f),
+                    ItemRevision = 1u,
+                };
+
+                leader.Send(new BubbleCheckpointMsg
+                {
+                    BubbleId = bubble.BubbleId,
+                    BubbleEpoch = bubble.BubbleEpoch,
+                    Tick = host.Database.ServerTick,
+                    Vessels = Array.Empty<VesselCheckpointDto>(),
+                    SettledItems = new[]
+                    {
+                        new SettledItemPoseDto { ItemId = (uint)noBoatSpawnId, VesselId = Guid.Empty, LocalPos = new Vector3(9f, 9f, 9f), LocalRot = Quaternion.identity, ItemRevision = 10u, Health = 100f, Amount = 1f },
+                        new SettledItemPoseDto { ItemId = unsimDeckTargetId, VesselId = Guid.Empty, LocalPos = new Vector3(9f, 9f, 9f), LocalRot = Quaternion.identity, ItemRevision = 10u, Health = 100f, Amount = 1f },
+                        new SettledItemPoseDto { ItemId = cargoItemId, VesselId = aVessel.VesselId, LocalPos = new Vector3(9f, 9f, 9f), LocalRot = Quaternion.identity, ItemRevision = 10u, Health = 100f, Amount = 1f },
+                        new SettledItemPoseDto { ItemId = nestedCrateItemId, VesselId = aVessel.VesselId, LocalPos = new Vector3(9f, 9f, 9f), LocalRot = Quaternion.identity, ItemRevision = 10u, Health = 100f, Amount = 1f },
+                    },
+                });
+                PumpAllClients(host, new[] { cA, cB }, 6);
+
+                Assert(host.Database.Items[(uint)noBoatSpawnId].Placement == ItemPlacementKind.WorldShore &&
+                       host.Database.Items[(uint)noBoatSpawnId].VesselId == Guid.Empty &&
+                       Math.Abs(host.Database.Items[(uint)noBoatSpawnId].LocalPos.x - movedShorePos.x) < 0.05f,
+                    "SettledItems with VesselId=Guid.Empty must not overwrite or promote WorldShore item");
+                Assert(host.Database.Items[unsimDeckTargetId].VesselId == unsimVessel.VesselId &&
+                       host.Database.Items[unsimDeckTargetId].Placement == ItemPlacementKind.VesselDeck &&
+                       Math.Abs(host.Database.Items[unsimDeckTargetId].LocalPos.x - 0.4f) < 0.05f,
+                    "SettledItems with VesselId=Guid.Empty must not overwrite deck item on unsimulated vessel");
+                Assert(host.Database.Items[cargoItemId].SceneKey == "inv:102" &&
+                       Math.Abs(host.Database.Items[cargoItemId].LocalPos.x - 0.2f) < 0.05f,
+                    "SettledItems must not wipe inv:102 CargoCarrier SceneKey");
+                Assert(host.Database.Items[nestedCrateItemId].Placement == ItemPlacementKind.Container &&
+                       host.Database.Items[nestedCrateItemId].ParentItemId == cargoItemId &&
+                       Math.Abs(host.Database.Items[nestedCrateItemId].LocalPos.x - 0.1f) < 0.05f,
+                    "SettledItems must not flatten Container item placement");
+
+                // 3. SellVessel broadcasts DespawnObjectMsg for deck items on sold boat + PortId == -1 off-port vs actual PortId in-port
+                long wallNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                Assert(host.Economy.ApplyWalletDeltaExplicit(aPid, Guid.NewGuid(), 3, 25000, false, wallNow).Status == (byte)OperationReceiptStatus.Applied,
+                    "Gold credit failed");
+                Vector3 farSeaPos = new Vector3(0f, 0f, 0f);
+                Assert(host.Economy.PurchaseCloneVessel(aPid, 10, 1015, 2000, shorePos, Quaternion.identity, wallNow, out VesselRecord sellCloneVr, out string pcErr) && sellCloneVr != null,
+                    "PurchaseCloneVessel(1015) failed: " + pcErr);
+                sellCloneVr.RealPos = farSeaPos;
+                plugin.BeforeOps.Clear();
+                plugin.AfterOps.Clear();
+                Assert(host.Economy.ApplyVesselRefit(aPid, new RefitStateMsg
+                {
+                    BoatIndex = 1015,
+                    Generation = 2,
+                    Outcome = RefitOutcome.Applied,
+                    Parts = new[] { 1 },
+                    CustomColors = new[] { -1, -1, -1, -1, -1 },
+                    Sails = Array.Empty<NetSailConfiguration>(),
+                }, wallNow), "ApplyVesselRefit at sea failed");
+                Assert(plugin.BeforeOps.Last().PortId == -1 && plugin.AfterOps.Last().PortId == -1,
+                    "Expected PortId == -1 when vessel refits far from any port, got Before=" + plugin.BeforeOps.Last().PortId + " After=" + plugin.AfterOps.Last().PortId);
+
+                sellCloneVr.RealPos = shorePos;
+                uint soldDeckItemId = host.Database.AllocateItemId();
+                host.Database.Items[soldDeckItemId] = new ItemRecord
+                {
+                    ItemId = soldDeckItemId,
+                    PrefabIndex = 53,
+                    Placement = ItemPlacementKind.VesselDeck,
+                    VesselId = sellCloneVr.VesselId,
+                    LocalPos = new Vector3(0.3f, 1.0f, 0.3f),
+                };
+                uint soldNestedItemId = host.Database.AllocateItemId();
+                host.Database.Items[soldNestedItemId] = new ItemRecord
+                {
+                    ItemId = soldNestedItemId,
+                    PrefabIndex = 54,
+                    Placement = ItemPlacementKind.Container,
+                    VesselId = sellCloneVr.VesselId,
+                    ParentItemId = soldDeckItemId,
+                    LocalPos = new Vector3(0.05f, 0.1f, 0.05f),
+                };
+
+                using (var cBoot = new TestUdpClient())
+                {
+                    cBoot.SupportsInteractiveSpawn = true;
+                    cBoot.Connect(port, cfg.WorldId, "LoadingPeer");
+                    PumpUntilAll(() => cBoot.Peer != null && cBoot.Peer.ConnectionState == ConnectionState.Connected, 5000, host, cA, cB, cBoot);
+                    cBoot.SendHello(cfg.WorldId, "LoadingPeer", host.Checkpoints.TemplateSha256);
+                    PumpUntilAll(() => cBoot.ReceivedSpawnOptions.Count > 0, 5000, host, cA, cB, cBoot);
+                    SpawnOptionDto bootOpt = cBoot.ReceivedSpawnOptions[cBoot.ReceivedSpawnOptions.Count - 1].Options.First(o => o.Region == 1);
+                    cBoot.Send(new SpawnSelectMsg { OptionId = bootOpt.OptionId, Kind = bootOpt.Kind, Region = 1, VesselId = bootOpt.VesselId });
+                    PumpUntilAll(() => cBoot.BootstrapEnds > 0, 5000, host, cA, cB, cBoot);
+                    // cBoot is now in PeerJoinStage.LoadingBootstrap when SellVessel executes.
+
+                    plugin.BeforeOps.Clear();
+                    plugin.AfterOps.Clear();
+                    cB.ReceivedAll.Clear();
+                    cB.ReceivedLifecycles.Clear();
+                    cBoot.ReceivedAll.Clear();
+                    cBoot.ReceivedLifecycles.Clear();
+
+                    cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.SellVessel, TargetVesselId = sellCloneVr.VesselId, TargetBoatIndex = 1015 });
+                    PumpUntilAll(() =>
+                        cB.ReceivedLifecycles.Any(m => m.Kind == VesselLifecycleStateMsg.KindRemovedSoldVessel && m.BoatIndex == 1015 && m.Succeeded) &&
+                        cB.ReceivedAll.OfType<DespawnObjectMsg>().Any(d => d.Kind == (byte)NetObjKind.Item && d.InstanceId == unchecked((int)soldDeckItemId)) &&
+                        cB.ReceivedAll.OfType<DespawnObjectMsg>().Any(d => d.Kind == (byte)NetObjKind.Item && d.InstanceId == unchecked((int)soldNestedItemId)),
+                        5000, host, cA, cB, cBoot);
+                    Assert(plugin.BeforeOps.Last().PortId == neverdin.PortIndex && plugin.AfterOps.Last().PortId == neverdin.PortIndex,
+                        "Expected SellVessel near Neverdin to report PortId=" + neverdin.PortIndex + ", got " + plugin.AfterOps.Last().PortId);
+                    Assert(host.Database.Items[soldDeckItemId].Placement == ItemPlacementKind.Tombstone &&
+                           host.Database.Items[soldNestedItemId].Placement == ItemPlacementKind.Tombstone,
+                        "Expected deck crate AND nested Container item on sold vessel to be tombstoned together");
+
+                    cBoot.Send(new ClientBootstrapReadyMsg
+                    {
+                        SessionId = cBoot.AssignedNetId,
+                        AppliedBaselineTick = cBoot.BaselineTick,
+                        SceneLoadOk = true,
+                    });
+                    PumpUntilAll(() => cBoot.SpawnGrants > 0 && cBoot.CatchUpBarriers > 0, 5000, host, cA, cB, cBoot);
+                    cBoot.Send(new CatchUpAckMsg { SubscriptionId = cBoot.SubscriptionId, LastSeq = cBoot.MaxBarrierSeq });
+                    PumpUntilAll(() => host.PlayingCount == 3, 5000, host, cA, cB, cBoot);
+
+                    Assert(cBoot.ReceivedLifecycles.Any(m => m.Kind == VesselLifecycleStateMsg.KindRemovedSoldVessel && m.BoatIndex == 1015 && m.Succeeded) &&
+                           cBoot.ReceivedAll.OfType<DespawnObjectMsg>().Any(d => d.Kind == (byte)NetObjKind.Item && d.InstanceId == unchecked((int)soldDeckItemId)) &&
+                           cBoot.ReceivedAll.OfType<DespawnObjectMsg>().Any(d => d.Kind == (byte)NetObjKind.Item && d.InstanceId == unchecked((int)soldNestedItemId)),
+                        "LoadingBootstrap peer must receive queued sold vessel removal and deck/nested item despawns on catch-up");
+                }
+            }
+        }
+    }
+
+    private static void TestIteration2Regressions(string tempRoot)
+    {
+        string root = Path.Combine(tempRoot, "iteration2-regressions");
+        string worldDir = Path.Combine(root, "world");
+        Directory.CreateDirectory(root);
+
+        var cfg = new ServerConfig
+        {
+            WorldId = "iteration2-regressions",
+            WorldName = "Iteration 2 Test Harbor",
+            WorldDirectory = "world",
+            Port = 0,
+            UseRealStarterWorld = false,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+            AllowAllOnlineSleepFastForward = true,
+        };
+
+        using (var transport = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport.Start("127.0.0.1", 0, 16), "iteration2 bind failed");
+            int port = transport.BoundPort;
+
+            using (var host = new WorldServerHost(worldDir, transport, cfg))
+            using (var cA = new TestUdpClient())
+            using (var cB = new TestUdpClient())
+            {
+                var iter2Mod = MakeModRec("com.smoke.iter2", ModRequirementPolicy.SessionSymmetric, schema: 1);
+                cA.PendingClientModApis = new[] { iter2Mod };
+                cB.PendingClientModApis = new[] { iter2Mod };
+                JoinInteractiveClient(host, port, cfg, cA, "Alice", opts =>
+                {
+                    SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
+                    return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
+                });
+                JoinInteractiveClient(host, port, cfg, cB, "Bob", opts =>
+                {
+                    SpawnOptionDto o = opts.Options.First(x => x.Region == 0);
+                    return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
+                }, cA);
+                PumpUntilAll(() => host.PlayingCount == 2 && host.Clusterer.CurrentBubbles.Count == 1, 5000, host, cA, cB);
+
+                Guid aPid = cA.Identity.PlayerId;
+                Guid bPid = cB.Identity.PlayerId;
+                VesselRecord aVessel = host.Database.Vessels.Values.First(v => v.OwnerCrewId == host.Database.Players[aPid].CrewId);
+                VesselRecord bVessel = host.Database.Vessels.Values.First(v => v.OwnerCrewId == host.Database.Players[bPid].CrewId);
+
+                // 1. Sleep tavern upgrade: boat sleeper starts warp (_warpTavern=false), 2nd peer enters tavern sleep without breaking warp -> waits past 4.5h until morning (reason="morning")
+                PortCatalogEntry goldRock = WorldPortCatalog.Ports.First(p => p.PortIndex == 0);
+                host.Database.TimeOfDay = 21.0f;
+                cA.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | SleepPresenceMsg.Timeskip });
+                cB.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.Afk | SleepPresenceMsg.Timeskip });
+                PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 1 && w.TimeScale >= 15f),
+                    5000, host, cA, cB);
+
+                cA.ReceivedAll.Clear();
+                cB.ReceivedAll.Clear();
+                cB.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | SleepPresenceMsg.Timeskip | SleepPresenceMsg.Tavern });
+                PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 2), 5000, host, cA, cB);
+
+                // Advance simulated time monotonically: at TicksPerSecond=20 and 18x warp each Tick adds 0.015h.
+                // 350 ticks = 5.25h (> 4.5h boat cutoff), verifying upgraded tavern mode stays active; total ~700 ticks reaches ~07:15 solar morning.
+                long simMs = host.ClockMs + 100L;
+                for (int step = 0; step < 350; step++)
+                {
+                    simMs += 5L;
+                    host.Tick(simMs);
+                }
+                // 350 ticks * 0.015h = 5.25h (> 4.5h boat cutoff), total logicNowMs delta = 1.85s (< 12s SleepPresence TTL).
+                // Without _warpTavern upgrade, warp would have ended at tick 300 with "slept long enough".
+                PumpAllClients(host, new[] { cA, cB }, 2);
+                Assert(!cA.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded),
+                    "Tavern-upgraded warp must not terminate early at 4.5 game hours");
+
+                for (int step = 0; step < 600; step++)
+                {
+                    simMs += 5L;
+                    host.Tick(simMs);
+                }
+                PumpUntilAll(() => cA.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded),
+                    5000, host, cA, cB);
+                var notice = cA.ReceivedAll.OfType<GameplayNoticeMsg>().Last(n => n.Kind == GameplayNoticeKind.SleepEnded);
+                Assert(string.Equals(notice.Detail ?? "", "morning", StringComparison.Ordinal),
+                    "Expected active sleep warp to upgrade to tavern morning mode, got reason=" + (notice.Detail ?? ""));
+
+                cA.Send(new SleepPresenceMsg { Flags = 0 });
+                cB.Send(new SleepPresenceMsg { Flags = 0 });
+                PumpUntilAll(() => !cA.ReceivedWorldClocks.Last().WarpActive, 5000, host, cA, cB);
+
+                // 1b. Mid-warp morning-band tavern upgrade (_warpTavernStartGameHours):
+                // If boat sleepers upgrade to tavern sleep when already past 3.3h and inside 06:50-07:48 solar morning,
+                // tavern morning minimum (3.3h) must start from tavern transition instead of exiting immediately.
+                simMs += 4000L;
+                host.Tick(simMs);
+                cA.ReceivedAll.Clear();
+                cB.ReceivedAll.Clear();
+                cA.ReceivedWorldClocks.Clear();
+                cB.ReceivedWorldClocks.Clear();
+                cA.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | SleepPresenceMsg.Timeskip });
+                cB.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.Afk | SleepPresenceMsg.Timeskip });
+                PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 1 && w.TimeScale >= 15f),
+                    5000, host, cA, cB);
+                host.Database.TimeOfDay = 3.75f;
+
+                for (int step = 0; step < 240; step++)
+                {
+                    simMs += 4L;
+                    host.Tick(simMs);
+                }
+
+                cA.ReceivedAll.Clear();
+                cB.ReceivedAll.Clear();
+                cA.ReceivedWorldClocks.Clear();
+                cB.ReceivedWorldClocks.Clear();
+                cA.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | SleepPresenceMsg.Timeskip });
+                cB.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | SleepPresenceMsg.Timeskip | SleepPresenceMsg.Tavern });
+                PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 2), 5000, host, cA, cB);
+
+                for (int step = 0; step < 20; step++)
+                {
+                    simMs += 4L;
+                    host.Tick(simMs);
+                }
+                PumpAllClients(host, new[] { cA, cB }, 2);
+                Assert(!cA.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded),
+                    "Morning-band upgrade to tavern sleep must not exit before 3.3 tavern game hours");
+
+                for (int step = 0; step < 1700; step++)
+                {
+                    simMs += 4L;
+                    host.Tick(simMs);
+                    if (step % 50 == 0)
+                    {
+                        cA.Net.PollEvents();
+                        cB.Net.PollEvents();
+                        if (cA.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded))
+                            break;
+                    }
+                }
+                PumpUntilAll(() => cA.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded),
+                    5000, host, cA, cB);
+                var tavernUpgradeNotice = cA.ReceivedAll.OfType<GameplayNoticeMsg>().Last(n => n.Kind == GameplayNoticeKind.SleepEnded);
+                Assert(string.Equals(tavernUpgradeNotice.Detail ?? "", "morning", StringComparison.Ordinal),
+                    "Upgraded morning-band tavern sleep must eventually finish at next morning, got reason=" + (tavernUpgradeNotice.Detail ?? ""));
+
+                cA.ReceivedWorldClocks.Clear();
+                cB.ReceivedWorldClocks.Clear();
+                cA.Send(new SleepPresenceMsg { Flags = 0 });
+                cB.Send(new SleepPresenceMsg { Flags = 0 });
+                PumpUntilAll(() => cA.ReceivedWorldClocks.Count > 0 && !cA.ReceivedWorldClocks.Last().WarpActive, 5000, host, cA, cB);
+
+                // 1c. Night-to-tavern mid-warp upgrade exits on solar dawn (< 15h slept, well below 21.5h ceiling)
+                simMs += 4000L;
+                host.Tick(simMs);
+                cA.ReceivedAll.Clear();
+                cB.ReceivedAll.Clear();
+                cA.ReceivedWorldClocks.Clear();
+                cB.ReceivedWorldClocks.Clear();
+                cA.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | SleepPresenceMsg.Timeskip });
+                cB.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.Afk | SleepPresenceMsg.Timeskip });
+                PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 1 && w.TimeScale >= 15f),
+                    5000, host, cA, cB);
+                host.Database.TimeOfDay = 21.0f;
+
+                for (int step = 0; step < 240; step++)
+                {
+                    simMs += 4L;
+                    host.Tick(simMs);
+                }
+
+                cA.ReceivedAll.Clear();
+                cB.ReceivedAll.Clear();
+                cA.ReceivedWorldClocks.Clear();
+                cB.ReceivedWorldClocks.Clear();
+                cA.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | SleepPresenceMsg.Timeskip });
+                cB.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | SleepPresenceMsg.Timeskip | SleepPresenceMsg.Tavern });
+                PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 2), 5000, host, cA, cB);
+
+                int nightSteps = 0;
+                for (; nightSteps < 800; nightSteps++)
+                {
+                    simMs += 4L;
+                    host.Tick(simMs);
+                    if (nightSteps % 25 == 0)
+                    {
+                        Thread.Sleep(1);
+                        cA.Net.PollEvents();
+                        cB.Net.PollEvents();
+                        if (cA.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded))
+                            break;
+                    }
+                }
+                PumpUntilAll(() => cA.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded),
+                    5000, host, cA, cB);
+                var dawnNotice = cA.ReceivedAll.OfType<GameplayNoticeMsg>().Last(n => n.Kind == GameplayNoticeKind.SleepEnded);
+                Assert(nightSteps < 800 &&
+                       host.Database.TimeOfDay >= 6.5f &&
+                       host.Database.TimeOfDay <= 10.0f &&
+                       string.Equals(dawnNotice.Detail ?? "", "morning", StringComparison.Ordinal),
+                    "Night-to-tavern mid-warp upgrade must wake on actual solar morning (<800 ticks), steps=" + nightSteps + ", timeOfDay=" + host.Database.TimeOfDay.ToString("F2") + ", reason=" + (dawnNotice.Detail ?? ""));
+
+                cA.ReceivedWorldClocks.Clear();
+                cB.ReceivedWorldClocks.Clear();
+                cA.Send(new SleepPresenceMsg { Flags = 0 });
+                cB.Send(new SleepPresenceMsg { Flags = 0 });
+                PumpUntilAll(() => cA.ReceivedWorldClocks.Count > 0 && !cA.ReceivedWorldClocks.Last().WarpActive, 5000, host, cA, cB);
+
+                // Purchase an explicit cloned boat (>= 1000) for Bob so reset-player deletes bCloneVr & removes it from Database.Vessels
+                long wallNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                Assert(host.Economy.ApplyWalletDeltaExplicit(bPid, Guid.NewGuid(), 3, 25000, false, wallNow).Status == (byte)OperationReceiptStatus.Applied,
+                    "Gold credit failed");
+                Assert(host.Economy.PurchaseCloneVessel(bPid, 10, 1025, 2000, new Vector3(goldRock.X + 8f, 1f, goldRock.Z), Quaternion.identity, wallNow, out VesselRecord bCloneVr, out string pcErr) && bCloneVr != null,
+                    "PurchaseCloneVessel(1025) failed: " + pcErr);
+
+                // 2. Moved-crate child preservation during reset-player + StepClustering ModStateBaseline on InteractiveChannel
+                uint movedCrateId = host.Database.AllocateItemId();
+                host.Database.Items[movedCrateId] = new ItemRecord
+                {
+                    ItemId = movedCrateId,
+                    PrefabIndex = 53,
+                    Placement = ItemPlacementKind.VesselDeck,
+                    VesselId = aVessel.VesselId,
+                    LocalPos = new Vector3(0.2f, 1.0f, 0.2f),
+                };
+                uint movedChildId = host.Database.AllocateItemId();
+                host.Database.Items[movedChildId] = new ItemRecord
+                {
+                    ItemId = movedChildId,
+                    PrefabIndex = 54,
+                    Placement = ItemPlacementKind.Container,
+                    VesselId = bCloneVr.VesselId, // Stale child VesselId from reset player's cloned boat!
+                    ParentItemId = movedCrateId,
+                    LocalPos = new Vector3(0.1f, 0.1f, 0.1f),
+                };
+                uint shoreCrateId = host.Database.AllocateItemId();
+                host.Database.Items[shoreCrateId] = new ItemRecord
+                {
+                    ItemId = shoreCrateId,
+                    PrefabIndex = 53,
+                    Placement = ItemPlacementKind.WorldShore,
+                    VesselId = Guid.Empty,
+                    LocalPos = new Vector3(goldRock.X + 2f, 1.5f, goldRock.Z),
+                };
+                uint shoreChildId = host.Database.AllocateItemId();
+                host.Database.Items[shoreChildId] = new ItemRecord
+                {
+                    ItemId = shoreChildId,
+                    PrefabIndex = 54,
+                    Placement = ItemPlacementKind.Container,
+                    VesselId = bCloneVr.VesselId, // Stale child VesselId from reset player's cloned boat!
+                    ParentItemId = shoreCrateId,
+                    LocalPos = new Vector3(goldRock.X + 2f, 1.6f, goldRock.Z),
+                };
+                uint stayedCrateId = host.Database.AllocateItemId();
+                host.Database.Items[stayedCrateId] = new ItemRecord
+                {
+                    ItemId = stayedCrateId,
+                    PrefabIndex = 53,
+                    Placement = ItemPlacementKind.VesselDeck,
+                    VesselId = bCloneVr.VesselId,
+                    LocalPos = new Vector3(0.4f, 1.0f, 0.4f),
+                };
+                uint stayedChildId = host.Database.AllocateItemId();
+                host.Database.Items[stayedChildId] = new ItemRecord
+                {
+                    ItemId = stayedChildId,
+                    PrefabIndex = 54,
+                    Placement = ItemPlacementKind.Container,
+                    VesselId = bCloneVr.VesselId,
+                    ParentItemId = stayedCrateId,
+                    LocalPos = new Vector3(0.4f, 1.1f, 0.4f),
+                };
+
+                cA.ReceivedAll.Clear();
+                cA.ReceivedChannelMessages.Clear();
+                cA.ReceivedLifecycles.Clear();
+                host.ExecuteAdminCommand("reset-player \"" + IdentityCrypto.ToHex(cB.Identity.PublicKey) + "\"");
+                PumpUntilAll(() =>
+                    !host.Database.Vessels.ContainsKey(bCloneVr.VesselId) &&
+                    cA.ReceivedAll.OfType<DespawnObjectMsg>().Any(d => d.InstanceId == unchecked((int)stayedCrateId)),
+                    5000, host, cA);
+
+                Assert(host.Database.Items.ContainsKey(movedCrateId) &&
+                       host.Database.Items.ContainsKey(movedChildId) &&
+                       host.Database.Items.ContainsKey(shoreCrateId) &&
+                       host.Database.Items.ContainsKey(shoreChildId),
+                    "ApplyResetPlayer must preserve crate+child moved onto surviving vessel or shore despite stale child VesselId");
+                Assert(!host.Database.Items.ContainsKey(stayedCrateId) &&
+                       !host.Database.Items.ContainsKey(stayedChildId),
+                    "ApplyResetPlayer must delete crate+child still attached to reset player's vessel");
+
+                // 3. StepClustering sends Vessel ModStateBaselineMsg strictly on PeerExt.InteractiveChannel after bubble merge
+                uint aliceBubbleEpoch = host.Clusterer.CurrentBubbles[cA.BubbleId].BubbleEpoch;
+                cA.Send(new ModStateWriteMsg
+                {
+                    ClientRequestGuid = Guid.NewGuid(),
+                    WriteMode = ModStateWriteMode.DurableWalTransaction,
+                    ModId = iter2Mod.ModId,
+                    BubbleEpoch = aliceBubbleEpoch,
+                    Ops = new[]
+                    {
+                        new ModStateWriteOp
+                        {
+                            Scope = ModStateScope.Vessel,
+                            KeyId = 1,
+                            EntityGuid = aVessel.VesselId,
+                            Visibility = ModVisibility.Public,
+                            WritePolicy = ModWritePolicy.AnyAuthenticatedPeer,
+                            Value = new byte[] { 1, 2, 3, 4 },
+                        },
+                    },
+                });
+                PumpUntilAll(() => host.ModApi.BuildVesselScopeBaselines(ModBaselineReason.VesselHandover, cA.PendingClientModApis, new[] { aVessel.BoatIndex }, 0.0, 0.0)
+                    .Any(m => m.Entries != null && m.Entries.Length > 0), 5000, host, cA);
+
+                using (var cC = new TestUdpClient())
+                {
+                    cC.PendingClientModApis = new[] { iter2Mod };
+                    JoinInteractiveClient(host, port, cfg, cC, "Charlie", opts =>
+                    {
+                        SpawnOptionDto o = opts.Options.First(x => x.Region == 1);
+                        return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 1, VesselId = o.VesselId };
+                    }, cA);
+                    PumpUntilAll(() => host.PlayingCount == 2 && host.Clusterer.CurrentBubbles.Count == 2, 5000, host, cA, cC);
+
+                    // 3a. WorldJoin ModStateBaseline messages from HandleClientBootstrapReady arrive on PeerExt.InteractiveChannel
+                    var joinBaselines = cC.ReceivedChannelMessages.Where(m => m.Type == MsgType.ModStateBaseline).ToList();
+                    Assert(joinBaselines.Count > 0 && joinBaselines.All(m => m.Channel == PeerExt.InteractiveChannel),
+                        "HandleClientBootstrapReady must send WorldJoin ModStateBaseline messages on PeerExt.InteractiveChannel");
+
+                    // 3b. Per-session GetEmbeddedClientFlushCounters must isolate remote peer updates from Alice's counters
+                    host.GetEmbeddedClientFlushCounters(aPid, out long aCpBefore, out long aCsBefore);
+                    host.GetEmbeddedClientFlushCounters(cC.Identity.PlayerId, out long cCpBefore, out long cCsBefore);
+                    uint cBubbleEpoch = host.Clusterer.CurrentBubbles[cC.BubbleId].BubbleEpoch;
+                    cC.Send(new PlayerCharacterStateMsg { Food = 90f, Water = 90f, Sleep = 90f, Vitamins = 50f, Protein = 50f, LastVisitedPort = 0 });
+                    cC.Send(new BubbleCheckpointMsg
+                    {
+                        BubbleId = cC.BubbleId,
+                        BubbleEpoch = cBubbleEpoch,
+                        Tick = host.ClockMs + 2000L,
+                        Vessels = Array.Empty<VesselCheckpointDto>(),
+                        SettledItems = Array.Empty<SettledItemPoseDto>(),
+                    });
+                    PumpUntilAll(() =>
+                    {
+                        host.GetEmbeddedClientFlushCounters(cC.Identity.PlayerId, out long cCpNow, out long cCsNow);
+                        return cCpNow > cCpBefore && cCsNow > cCsBefore;
+                    }, 5000, host, cA, cC);
+                    host.GetEmbeddedClientFlushCounters(aPid, out long aCpAfter, out long aCsAfter);
+                    Assert(aCpAfter == aCpBefore && aCsAfter == aCsBefore,
+                        "Remote peer checkpoints and char-states must not increment Alice's per-session flush counters");
+
+                    VesselRecord cVessel = host.Database.Vessels.Values.First(v => v.OwnerCrewId == host.Database.Players[cC.Identity.PlayerId].CrewId);
+                    Vector3 mergePos = aVessel.RealPos + new Vector3(20f, 0f, 0f);
+                    cVessel.RealPos = mergePos;
+                    cA.ReceivedChannelMessages.Clear();
+                    cC.ReceivedChannelMessages.Clear();
+                    cC.Send(new PlayerStateMsg
+                    {
+                        NetId = cC.AssignedNetId,
+                        Tick = host.ClockMs + 5000L,
+                        Frame = CoordFrame.World,
+                        BoatIndex = ushort.MaxValue,
+                        Pos = mergePos,
+                        Rot = Quaternion.identity,
+                    });
+                    PumpAllClients(host, new[] { cA, cC }, 3);
+                    host.StepClustering(host.ClockMs + 60000L, forceRun: true);
+                    PumpUntilAll(() =>
+                        cA.ReceivedChannelMessages.Concat(cC.ReceivedChannelMessages).Any(m =>
+                            m.Type == MsgType.ModStateBaseline &&
+                            m.Channel == PeerExt.InteractiveChannel &&
+                            m.Msg is ModStateBaselineMsg bm &&
+                            bm.Entries != null &&
+                            bm.Entries.Any(e => e.Scope == ModStateScope.Vessel && e.ModId == iter2Mod.ModId)),
+                        5000, host, cA, cC);
+
+                    // 3c. WaitingCatchUpAck ModStateDelta & PeerDirectoryDelta arrive on InteractiveChannel (no Ch 0 vs Ch 2 overtake)
+                    using (var cD = new TestUdpClient())
+                    {
+                        cD.PendingClientModApis = new[] { iter2Mod };
+                        cD.SupportsInteractiveSpawn = true;
+                        cD.Connect(port, cfg.WorldId, "Diana");
+                        PumpUntilAll(() => cD.Peer != null && cD.Peer.ConnectionState == ConnectionState.Connected, 5000, host, cA, cC, cD);
+                        cD.SendHello(cfg.WorldId, "Diana", host.Checkpoints.TemplateSha256);
+                        PumpUntilAll(() => cD.ReceivedSpawnOptions.Count > 0, 5000, host, cA, cC, cD);
+                        SpawnOptionDto dOpt = cD.ReceivedSpawnOptions.Last().Options.First(x => x.Region == 2);
+                        cD.Send(new SpawnSelectMsg { OptionId = dOpt.OptionId, Kind = dOpt.Kind, Region = 2, VesselId = dOpt.VesselId });
+                        PumpUntilAll(() => cD.BootstrapEnds > 0, 5000, host, cA, cC, cD);
+                        cD.Send(new ClientBootstrapReadyMsg { SessionId = cD.AssignedNetId, AppliedBaselineTick = cD.BaselineTick, SceneLoadOk = true });
+                        PumpUntilAll(() => cD.SpawnGrants > 0 && cD.CatchUpBarriers > 0, 5000, host, cA, cC, cD);
+
+                        cD.ReceivedChannelMessages.Clear();
+                        cA.Send(new ModStateWriteMsg
+                        {
+                            ClientRequestGuid = Guid.NewGuid(),
+                            WriteMode = ModStateWriteMode.DurableWalTransaction,
+                            ModId = iter2Mod.ModId,
+                            BubbleEpoch = host.Clusterer.CurrentBubbles[cA.BubbleId].BubbleEpoch,
+                            Ops = new[]
+                            {
+                                new ModStateWriteOp
+                                {
+                                    Scope = ModStateScope.Global,
+                                    KeyId = 2,
+                                    Visibility = ModVisibility.Public,
+                                    WritePolicy = ModWritePolicy.AnyAuthenticatedPeer,
+                                    Value = new byte[] { 9, 8, 7 },
+                                },
+                            },
+                        });
+                        cC.Net.DisconnectPeer(cC.Peer);
+                        PumpUntilAll(() =>
+                            cD.ReceivedChannelMessages.Any(m =>
+                                m.Type == MsgType.ModStateDelta &&
+                                m.Msg is ModStateDeltaMsg dm &&
+                                dm.ModId == iter2Mod.ModId) &&
+                            cD.ReceivedChannelMessages.Any(m =>
+                                m.Type == MsgType.ModStateDelta &&
+                                m.Msg is ModStateDeltaMsg pdm &&
+                                pdm.ModId == ModStateStore.SystemPeerDirectoryModId &&
+                                pdm.Entries != null &&
+                                pdm.Entries.Any(e => (e.DeltaFlags & ModStateDeltaFlags.Deleted) != 0)),
+                            5000, host, cA, cD);
+
+                        var waitingDeltas = cD.ReceivedChannelMessages.Where(m => m.Type == MsgType.ModStateDelta).ToList();
+                        Assert(waitingDeltas.Count >= 2 && waitingDeltas.All(m => m.Channel == PeerExt.InteractiveChannel),
+                            "WaitingCatchUpAck ModStateDelta & PeerDirectoryDelta must arrive on PeerExt.InteractiveChannel");
+                        cD.Send(new CatchUpAckMsg { SubscriptionId = cD.SubscriptionId, LastSeq = cD.MaxBarrierSeq });
+                        PumpUntilAll(() => host.PlayingCount == 2, 5000, host, cA, cD);
+                    }
+                }
             }
         }
     }

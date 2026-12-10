@@ -57,18 +57,27 @@ namespace SailwindCoop.Sync
         {
             get
             {
-                var net = CoopBehaviour.Instance?.Net;
+                CoopBehaviour coop = CoopBehaviour.Instance;
+                var net = coop != null ? coop.Net : null;
                 return SessionGateway.IsGameplayConnected(net);
             }
         }
 
-        private static bool Client => InSession && SessionGateway.IsP2PClientOrDedicated(CoopBehaviour.Instance?.Net);
+        private static bool Client
+        {
+            get
+            {
+                CoopBehaviour coop = CoopBehaviour.Instance;
+                return InSession && SessionGateway.IsP2PClientOrDedicated(coop != null ? coop.Net : null);
+            }
+        }
 
         private static bool HostWithCrew
         {
             get
             {
-                var net = CoopBehaviour.Instance?.Net;
+                CoopBehaviour coop = CoopBehaviour.Instance;
+                var net = coop != null ? coop.Net : null;
                 return InSession && SessionGateway.IsP2PHost(net) && net.PeerCount > 0;
             }
         }
@@ -330,7 +339,7 @@ namespace SailwindCoop.Sync
             if (GameState.lastOwnedBoat != null)
             {
                 int idx = BoatLocator.IndexOf(GameState.lastOwnedBoat);
-                if (idx > 0 && ded.CanInteractWithBoat((ushort)idx))
+                if (idx > 0 && idx != BoatLocator.NoBoat && ded.CanInteractWithBoat((ushort)idx))
                 {
                     if (!ded.TryGetBoatOwner((ushort)idx, out BoatCrewOwnerDto owner) ||
                         ded.LatestCrewRoster == null ||

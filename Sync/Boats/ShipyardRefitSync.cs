@@ -45,7 +45,13 @@ namespace SailwindCoop.Sync
         private Hull Bind(ushort id)
         {
             var boat = BoatLocator.FindByIndex(id);
-            var custom = boat != null ? (boat.GetComponent<SaveableBoatCustomization>() ?? boat.GetComponentInParent<SaveableBoatCustomization>() ?? boat.GetComponentInChildren<SaveableBoatCustomization>(true)) : null;
+            SaveableBoatCustomization custom = null;
+            if (boat != null)
+            {
+                custom = boat.GetComponent<SaveableBoatCustomization>();
+                if (custom == null) custom = boat.GetComponentInParent<SaveableBoatCustomization>();
+                if (custom == null) custom = boat.GetComponentInChildren<SaveableBoatCustomization>(true);
+            }
             if (custom == null) return null;
             if (_hulls.TryGetValue(id, out var hull) && hull.Boat == boat) return hull;
             hull = new Hull { Id = id, Boat = boat, Custom = custom }; _hulls[id] = hull;
@@ -122,7 +128,7 @@ namespace SailwindCoop.Sync
         }
         internal void BeforeCancel(Shipyard editor)
         {
-            var boat = editor?.GetCurrentBoat(); if (boat == null) return;
+            var boat = editor != null ? editor.GetCurrentBoat() : null; if (boat == null) return;
             if (!_hulls.TryGetValue(ResolveHull(boat.transform), out var hull)) return;
             if (hull.Deferred != null && !hull.Gate.Pending)
             {
@@ -133,7 +139,7 @@ namespace SailwindCoop.Sync
         }
         internal void AfterCancel(Shipyard editor)
         {
-            var boat = editor?.GetCurrentBoat(); if (boat == null) return;
+            var boat = editor != null ? editor.GetCurrentBoat() : null; if (boat == null) return;
             if (_hulls.TryGetValue(ResolveHull(boat.transform), out var hull)) ScheduleRebuild(hull);
         }
         internal void EndPreview(Shipyard editor)
@@ -143,7 +149,7 @@ namespace SailwindCoop.Sync
         }
         internal void CommitLocal(Shipyard editor, bool repair, bool clean, bool fault, List<int> cleanedSurfaces)
         {
-            if (!RefitWorldReady || InteractionContext.Suppressed || editor?.GetCurrentBoat() == null) return;
+            if (!RefitWorldReady || InteractionContext.Suppressed || editor == null || editor.GetCurrentBoat() == null) return;
             var hull = Bind(ResolveHull(editor.GetCurrentBoat().transform)); if (hull == null) return;
             var result = Capture(hull); result.Repair = repair; result.Clean = clean;
             if (fault) result.Outcome = RefitOutcome.PartialFault;
@@ -222,7 +228,7 @@ namespace SailwindCoop.Sync
                     if (option < 0 || option >= part.partOptions.Count || part.partOptions[option] == null) throw new IndexOutOfRangeException("missing boat part=" + i + " option=" + option);
                     part.activeOption = option;
                 }
-                parts?.RefreshParts();
+                if (parts != null) parts.RefreshParts();
                 foreach (var sail in message.Sails)
                 {
                     if (sail.Mast < 0 || sail.Mast >= refs.masts.Length || refs.masts[sail.Mast] == null ||

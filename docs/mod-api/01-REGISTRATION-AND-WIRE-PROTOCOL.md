@@ -85,7 +85,7 @@ To avoid consuming bits in the 64-bit `ModFeatures` enum (which remains reserved
 - `uint Flags`
 
 ### Handshake Rules & Compatibility Invariants
-1. **Dedicated / Embedded (`HelloExtMsg` `200` / `HelloExtAckMsg` `201`, `Protocol.Version = 134`):**
+1. **Dedicated / Embedded (`HelloExtMsg` `200` / `HelloExtAckMsg` `201`, `Protocol.Version = 137`):**
    - Mode 1 `HelloExtMsg` includes `ModRegistrationRecord[] ClientModApis` (up to `64` entries).
    - `ServerModCompatCoordinator.EvaluateClientModApis` verifies:
      - valid GUIDs, derived `ModId`, and zero `ModId` hash collisions;
@@ -109,13 +109,13 @@ In [Net/Messages/Messages.cs](../../Net/Messages/Messages.cs), slots `173..199` 
 | `ModPacketReliable` | `223` | `MsgFlow.Both` | Always when handshaked; `ToBubbleMembers` / `ToBoatSimulators` enforce bubble leader/membership in `ModApiRouter` | `InteractiveChannel (0)`, `ReliableOrdered` | Discrete commands, RPCs, reliable state signals |
 | `ModPacketUnreliable` | `224` | `MsgFlow.Both` | Same; never upgraded to `ReliableOrdered`; `ToNearbyPeers` allowed here only | `InteractiveChannel (0)`, `Unreliable` | Continuous poses, animations, FX & proximity triggers (`<= 900 B`) |
 | `ModStateWrite` | `225` | `MsgFlow.ToHost` | Authenticated playing session + `ModWritePolicy` checks | `InteractiveChannel (0)`, `ReliableOrdered` | State upsert/delete/CAS WAL transaction (+ `WalOpKind 18`) |
-| `ModStateDelta` | `226` | `MsgFlow.ToClient` | Server / host -> client only | `BulkStateChannel (2)`, `ReliableOrdered` | Live replicated key deltas with monotonic `Revision` |
-| `ModStateBaseline` | `227` | `MsgFlow.ToClient` | Server / host -> client only | `BulkStateChannel (2)` (`WorldJoin`) / `InteractiveChannel (0)` (live transitions), `ReliableOrdered` | Batched snapshot for join, `BubblePrewarm`, `VesselHandover`, `Failover`, resync |
+| `ModStateDelta` | `226` | `MsgFlow.ToClient` | Server / host -> client only | `InteractiveChannel (0)` (`WaitingCatchUpAck`) / `BulkStateChannel (2)` (`Playing` & P2P), `ReliableOrdered` | Live replicated key deltas with monotonic `Revision` |
+| `ModStateBaseline` | `227` | `MsgFlow.ToClient` | Server / host -> client only | `InteractiveChannel (0)` (Dedicated/Embedded `WorldJoin` & live transitions) / `BulkStateChannel (2)` (P2P `WorldJoin`), `ReliableOrdered` | Batched snapshot for join, `BubblePrewarm`, `VesselHandover`, `Failover`, resync |
 | `ModStreamChunk` | `228` | `MsgFlow.Both` | Handshaked; pre-inspect + rate-limited on `Channel 3` | `FileTransferChannel (3)`, `ReliableOrdered` | Signature-verified non-executable media blobs up to `1 MiB` |
 
 > **`InteractiveChannel (0)` Protection:** Just like `VoiceData` (`160`) and `RadioAudio` (`169`), `ChannelForSend` never upgrades `ModPacketUnreliable` (`224`) to `ReliableOrdered`. Payloads `> 900 B` are dropped at send/deserialize time to avoid head-of-line blocking on channel `0`.
 
-> **`ModStateDelta` (`226`) vs `ModStateBaseline` (`227`) Ordering:** Client cache ignores entries with `incoming.Revision <= existing.Revision`, while live transition baselines (`BubblePrewarm`, `VesselHandover`, `Failover`, `ManualResync`) travel on `InteractiveChannel (0)` right alongside `BubbleAssign`/`BubblePrewarm`.
+> **`ModStateDelta` (`226`) vs `ModStateBaseline` (`227`) Ordering:** Client cache ignores entries with `incoming.Revision <= existing.Revision`. In `WorldServer`, Dedicated/Embedded `WorldJoin` baselines, `WaitingCatchUpAck` deltas (including `PeerDirectoryDelta`), and live transition baselines (`BubblePrewarm`, `VesselHandover`, `Failover`, `ManualResync`) all travel on `InteractiveChannel (0)` alongside `BubbleAssign`/`BubblePrewarm`, while `DedicatedClientSession.TryCompleteCatchUp()` replays `WorldJoin` baselines strictly before any queued deltas.
 
 ---
 

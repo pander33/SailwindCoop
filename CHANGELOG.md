@@ -4,7 +4,7 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-Everyone must update to wire protocol **134**. Supports Sailwind 0.41.1 and 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
+Everyone must update to wire protocol **137**. Supports Sailwind 0.41.1 and 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
 
 ### Added
 

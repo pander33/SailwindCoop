@@ -1,6 +1,6 @@
 # Third-Party Mod Network API (`SailwindCoop.ModApi`) — Engineering Specification
 
-Branch `main` (`Protocol 134`, `.NET 10` `SailwindCoop.Server`, `net46` BepInEx plugin). This specification defines the **public, versioned networking and persistence SDK** for third-party Sailwind modders and future compatibility adapters.
+Branch `main` (`Protocol 137`, `.NET 10` `SailwindCoop.Server`, `net46` BepInEx plugin). This specification defines the **public, versioned networking and persistence SDK** for third-party Sailwind modders and future compatibility adapters.
 
 > **Implementation status:** Stages `M1`–`M5` are implemented and merged on `main`: `SailwindCoop.ModApi` contracts, `MsgType 223..228`, `WalOpKind.ModStateTransaction = 18`, and the `.NET 10` `ISailwindServerPlugin` host/loader are built and covered by automated smoke suites (see [docs/MOD_API_GUIDE.md](../MOD_API_GUIDE.md) and [Tools/ModApiSdk/README-MOD-API.md](../../Tools/ModApiSdk/README-MOD-API.md)).
 

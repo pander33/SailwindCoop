@@ -10,7 +10,7 @@ A co-op multiplayer mod for Sailwind: sail one world together with up to ten fri
 local network, a VPN, or Steam.
 
 **Current Version:** 0.13.0
-**Wire Protocol:** 134. Every machine needs a build with protocol 134.
+**Wire Protocol:** 137. Every machine needs a build with protocol 137.
 **Requirements:** BepInEx 5.x, Sailwind 0.41.1 or 1.0.x (hotfix patches within the same Major.Minor release line, such as 1.0 and 1.0.1, can play together)
 
 The mod is in early development (v0.13.0). Expect bugs, and please report them.

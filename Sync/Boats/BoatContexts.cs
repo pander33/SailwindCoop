@@ -70,11 +70,11 @@ namespace SailwindCoop.Sync
             return null;
         }
 
-        public void Refresh()
+        public void Refresh(bool force = false)
         {
             if (!GameState.playing || GameState.currentlyLoading) return;
             float now = Time.unscaledTime;
-            if (now < _nextScan) return;
+            if (!force && now < _nextScan && BoatLocator.SetEpoch == _lastSetEpoch) return;
             _nextScan = now + BoatLocator.CacheSeconds;
             _alive.Clear();
             _gone.Clear();

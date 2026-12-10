@@ -920,24 +920,31 @@ namespace SailwindCoop.ModApi
             }
         }
 
+        internal static void SeedDedicatedBootstrapVessels(JoinBootstrapData bootstrap)
+        {
+            if (bootstrap == null || bootstrap.Vessels == null)
+                return;
+            lock (Sync)
+            {
+                for (int i = 0; i < bootstrap.Vessels.Count; i++)
+                {
+                    VesselRecord vr = bootstrap.Vessels[i];
+                    if (vr != null && vr.BoatIndex != 0 && vr.VesselId != Guid.Empty)
+                    {
+                        VesselIdsByBoat[vr.BoatIndex] = vr.VesselId;
+                        BoatByVesselId[vr.VesselId] = vr.BoatIndex;
+                    }
+                }
+            }
+        }
+
         internal static void OnDedicatedCatchUpComplete(string worldId, uint localNetId, Guid localPlayerId, JoinBootstrapData bootstrap)
         {
+            SeedDedicatedBootstrapVessels(bootstrap);
             ModHandle[] snapshot;
             lock (Sync)
             {
                 _sessionActiveFlag = true;
-                if (bootstrap != null && bootstrap.Vessels != null)
-                {
-                    for (int i = 0; i < bootstrap.Vessels.Count; i++)
-                    {
-                        VesselRecord vr = bootstrap.Vessels[i];
-                        if (vr != null && vr.BoatIndex != 0 && vr.VesselId != Guid.Empty)
-                        {
-                            VesselIdsByBoat[vr.BoatIndex] = vr.VesselId;
-                            BoatByVesselId[vr.VesselId] = vr.BoatIndex;
-                        }
-                    }
-                }
                 if (localNetId != 0u && localPlayerId != Guid.Empty)
                     PeerPlayerIdByNetId[localNetId] = localPlayerId;
 
@@ -956,12 +963,22 @@ namespace SailwindCoop.ModApi
 
                     foreach (ushort b in ActiveSimulatedBoats)
                     {
+                        bool hasNewerOverride = PendingVesselAcquired.TryGetValue(b, out VesselSimAcquiredContext existingCtx);
+                        if (!hasNewerOverride)
+                            hasNewerOverride = BufferedHandoverElapsed.TryGetValue(b, out existingCtx);
                         PendingVesselAcquired.Remove(b);
                         PendingHandoverDeadline.Remove(b);
                         BufferedHandoverElapsed.Remove(b);
                         AcquiredNotifiedBoats.Add(b);
                         TryResolveVesselId(b, out Guid vid);
-                        var acqCtx = new VesselSimAcquiredContext(b, vid, ModBaselineReason.WorldJoin, _pendingJoinElapsedHours, _pendingJoinElapsedRealSec);
+                        VesselSimAcquiredContext acqCtx = hasNewerOverride
+                            ? new VesselSimAcquiredContext(
+                                b,
+                                existingCtx.VesselId != Guid.Empty ? existingCtx.VesselId : vid,
+                                existingCtx.Reason,
+                                Math.Max(_pendingJoinElapsedHours, existingCtx.ElapsedGameHours),
+                                Math.Max(_pendingJoinElapsedRealSec, existingCtx.ElapsedRealSeconds))
+                            : new VesselSimAcquiredContext(b, vid, ModBaselineReason.WorldJoin, _pendingJoinElapsedHours, _pendingJoinElapsedRealSec);
                         EnqueueCallbackForAll(snapshot, "VesselSimulationAcquired", h => h.EmitVesselAcquired(acqCtx));
                     }
                     _pendingJoinElapsedHours = 0.0;

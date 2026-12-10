@@ -151,9 +151,9 @@ namespace SailwindCoop.Sync
             string text = returned
                 ? _net.GetPlayerName(msg.ToNetId) + " could not take your " + msg.Amount + " " + unit + ". The money is back in your wallet."
                 : _net.GetPlayerName(msg.FromNetId) + " gave you " + msg.Amount + " " + unit + ".";
-            try { NotificationUi.instance?.ShowNotification(text); } catch { }
-            try { MoneyNotification.instance?.PlayNotif(msg.Amount, currency); } catch { }
-            if (!returned) { try { UISoundPlayer.instance?.PlayGoldSound(); } catch { } }
+            if (NotificationUi.instance != null) { try { NotificationUi.instance.ShowNotification(text); } catch { } }
+            if (MoneyNotification.instance != null) { try { MoneyNotification.instance.PlayNotif(msg.Amount, currency); } catch { } }
+            if (!returned && UISoundPlayer.instance != null) { try { UISoundPlayer.instance.PlayGoldSound(); } catch { } }
             Remember((returned ? "got back " : "received ") + msg.Amount + " " + unit +
                      (returned ? " (to " + msg.ToNetId + ")" : " from " + _net.GetPlayerName(msg.FromNetId) + " (" + msg.FromNetId + ")"));
             if (!SessionGateway.IsDedicatedPlaying && _net.Role == Role.Client) MissionSync.Instance?.SaveGuestProfileNow("money received");
@@ -576,7 +576,7 @@ namespace SailwindCoop.Sync
                 _personal = (int[])wallet.Clone();
                 _synced = (int[])wallet.Clone();
                 _pending.Clear();
-                try { NotificationUi.instance?.ShowNotification("The crew shares the host's wallet. Your own money is kept for you."); } catch { }
+                try { if (NotificationUi.instance != null) NotificationUi.instance.ShowNotification("The crew shares the host's wallet. Your own money is kept for you."); } catch { }
                 Remember("shared wallet on; own money set aside");
             }
             else FlushLocal();   // a change made since the last look must not be overwritten

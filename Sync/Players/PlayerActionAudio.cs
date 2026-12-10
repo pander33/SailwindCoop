@@ -139,12 +139,12 @@ namespace SailwindCoop.Sync
             {
                 if (!_splashChecked && _splashClip == null) Ready();
                 if (_splashClip != null) return _splashClip;
-                return _proceduralSplash ?? (_proceduralSplash = BuildSplashClip());
+                return _proceduralSplash != null ? _proceduralSplash : (_proceduralSplash = BuildSplashClip());
             }
         }
 
-        public static AudioClip ClinkClip => _clinkClip ?? (_clinkClip = BuildClinkClip());
-        public static AudioClip ClapClip => _clapClip ?? (_clapClip = BuildClapClip());
+        public static AudioClip ClinkClip => _clinkClip != null ? _clinkClip : (_clinkClip = BuildClinkClip());
+        public static AudioClip ClapClip => _clapClip != null ? _clapClip : (_clapClip = BuildClapClip());
 
         public static AudioClip PipeInhaleClip
         {
@@ -235,10 +235,10 @@ namespace SailwindCoop.Sync
                 return _oarClip;
             }
         }
-        public static AudioClip YawnClip => _yawnClip ?? (_yawnClip = BuildYawnClip());
-        public static AudioClip SnoreClip => _snoreClip ?? (_snoreClip = BuildSnoreClip());
-        public static AudioClip StomachGrowlClip => _stomachGrowlClip ?? (_stomachGrowlClip = BuildStomachGrowlClip());
-        public static AudioClip CatchClip => _catchClip ?? (_catchClip = BuildCatchClip());
+        public static AudioClip YawnClip => _yawnClip != null ? _yawnClip : (_yawnClip = BuildYawnClip());
+        public static AudioClip SnoreClip => _snoreClip != null ? _snoreClip : (_snoreClip = BuildSnoreClip());
+        public static AudioClip StomachGrowlClip => _stomachGrowlClip != null ? _stomachGrowlClip : (_stomachGrowlClip = BuildStomachGrowlClip());
+        public static AudioClip CatchClip => _catchClip != null ? _catchClip : (_catchClip = BuildCatchClip());
         internal static AudioClip GoldClip
         {
             get
@@ -281,7 +281,8 @@ namespace SailwindCoop.Sync
 
         private static void ScanOptionalFromPrefabs()
         {
-            var dir = PrefabsDirectory.instance?.directory;
+            PrefabsDirectory pd = PrefabsDirectory.instance;
+            var dir = pd != null ? pd.directory : null;
             if (dir == null || dir.Length == 0) return;
             _prefabOptionalScanned = true;
             for (int i = 0; i < dir.Length; i++)
@@ -389,8 +390,8 @@ namespace SailwindCoop.Sync
                     BoatSplash splash = UnityEngine.Object.FindObjectOfType<BoatSplash>();
                     if (splash != null)
                     {
-                        var src = (BoatSplashAudioRef != null ? BoatSplashAudioRef(splash) : BoatSplashAudioField?.GetValue(splash) as AudioSource)
-                                  ?? splash.GetComponent<AudioSource>();
+                        var src = BoatSplashAudioRef != null ? BoatSplashAudioRef(splash) : BoatSplashAudioField?.GetValue(splash) as AudioSource;
+                        if (src == null) src = splash.GetComponent<AudioSource>();
                         if (src != null && src.clip != null)
                         {
                             _splashChecked = true;
@@ -499,8 +500,8 @@ namespace SailwindCoop.Sync
             if (rod == null || _rodReelClip != null) return;
             try
             {
-                var src = (RodReelAudioRef != null ? RodReelAudioRef(rod) : RodReelAudioField?.GetValue(rod) as AudioSource)
-                          ?? rod.GetComponentInChildren<AudioSource>(true);
+                var src = RodReelAudioRef != null ? RodReelAudioRef(rod) : RodReelAudioField?.GetValue(rod) as AudioSource;
+                if (src == null) src = rod.GetComponentInChildren<AudioSource>(true);
                 if (src != null && src.clip != null) _rodReelClip = src.clip;
             }
             catch (Exception error)
@@ -514,8 +515,8 @@ namespace SailwindCoop.Sync
             if (cleaner == null || _broomClip != null) return;
             try
             {
-                var src = (CleanerAudioRef != null ? CleanerAudioRef(cleaner) : CleanerAudioField?.GetValue(cleaner) as AudioSource)
-                          ?? cleaner.GetComponentInChildren<AudioSource>(true);
+                var src = CleanerAudioRef != null ? CleanerAudioRef(cleaner) : CleanerAudioField?.GetValue(cleaner) as AudioSource;
+                if (src == null) src = cleaner.GetComponentInChildren<AudioSource>(true);
                 if (src != null && src.clip != null) _broomClip = src.clip;
             }
             catch (Exception error)
@@ -529,7 +530,8 @@ namespace SailwindCoop.Sync
             if (oar == null || _oarClip != null) return;
             try
             {
-                var src = oar.audio ?? oar.GetComponentInChildren<AudioSource>(true);
+                AudioSource src = oar.audio;
+                if (src == null) src = oar.GetComponentInChildren<AudioSource>(true);
                 if (src != null && src.clip != null) _oarClip = src.clip;
             }
             catch (Exception error)
@@ -622,10 +624,14 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (Time.timeScale <= 0f || CoopBehaviour.Instance?.WorldGameplayPaused == true) return;
+                CoopBehaviour coopInst = CoopBehaviour.Instance;
+                if (Time.timeScale <= 0f || (coopInst != null && coopInst.WorldGameplayPaused)) return;
                 float master = CrewVolume;
                 if (master <= 0.001f) return;
-                var cam = CoopBehaviour.Instance?.Players?.PickRenderCamera() ?? Camera.main;
+                var coopPlayerCam = CoopBehaviour.Instance;
+                var players = coopPlayerCam != null ? coopPlayerCam.Players : null;
+                var cam = players != null ? players.PickRenderCamera() : null;
+                if (cam == null) cam = Camera.main;
                 if (cam == null || (cam.transform.position - position).sqrMagnitude > maxDistance * maxDistance) return;
                 AudioClip clip = GoldClip;
                 if (clip == null) return;
@@ -686,17 +692,33 @@ namespace SailwindCoop.Sync
                 case PlayerSoundKind.AxeSwing: return UiClip(UISounds.winchClick);
                 case PlayerSoundKind.AxeBreak: return UiClip(UISounds.winchUnclick);
                 case PlayerSoundKind.KnifeCut: return UiClip(UISounds.itemInventoryOut);
-                case PlayerSoundKind.LightSpark: return PipeSparkClip ?? UiClip(UISounds.smallPop);
+                case PlayerSoundKind.LightSpark:
+                {
+                    AudioClip c = PipeSparkClip;
+                    return c != null ? c : UiClip(UISounds.smallPop);
+                }
                 case PlayerSoundKind.ParchmentOpen: return ParchmentOpenClip;
                 case PlayerSoundKind.ParchmentClose: return ParchmentCloseClip;
                 case PlayerSoundKind.ParchmentRustle: return ParchmentRustleClip;
-                case PlayerSoundKind.ChartWrite: return UiClip(UISounds.write) ?? WritingClip;
+                case PlayerSoundKind.ChartWrite:
+                {
+                    AudioClip c = UiClip(UISounds.write);
+                    return c != null ? c : WritingClip;
+                }
                 case PlayerSoundKind.RodCast: return UiClip(UISounds.itemInventoryOut);
                 case PlayerSoundKind.RodReel: return RodReelClip;
                 case PlayerSoundKind.GearGrab: return UiClip(UISounds.winchClick);
-                case PlayerSoundKind.BroomSweep: return BroomClip ?? UiClip(UISounds.oakum);
+                case PlayerSoundKind.BroomSweep:
+                {
+                    AudioClip c = BroomClip;
+                    return c != null ? c : UiClip(UISounds.oakum);
+                }
                 case PlayerSoundKind.SleepBreath: return SnoreClip;
-                case PlayerSoundKind.OarRow: return OarClip ?? SplashClip;
+                case PlayerSoundKind.OarRow:
+                {
+                    AudioClip c = OarClip;
+                    return c != null ? c : SplashClip;
+                }
                 case PlayerSoundKind.HammerTap: return UiClip(UISounds.winchClick);
                 case PlayerSoundKind.OakumCaulk: return UiClip(UISounds.oakum);
                 case PlayerSoundKind.RiggingClimb: return UiClip(UISounds.oakum);

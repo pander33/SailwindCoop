@@ -1,12 +1,12 @@
-# 06. Покрытие протокола 134 и факты декомпиляции
+# 06. Покрытие протокола 137 и факты декомпиляции
 
 [Карта проекта](README.md) · [Сессия и протокол](01-SESSION.md) · [Мир и пузыри](02-WORLD-AND-VESSELS.md) · [Дорожная карта](08-IMPLEMENTATION-ROADMAP.md) · [Mod API `223..228`](../mod-api/01-REGISTRATION-AND-WIRE-PROTOCOL.md)
 
-## Трассировка всех 166 объявленных типов сообщений (`Protocol 134`)
+## Трассировка всех 177 объявленных типов сообщений (`Protocol 137`)
 
-В [Messages.cs](../../Net/Messages/Messages.cs) объявлено **`166` значений `MsgType`**: **`135`** сообщений классического P2P и встроенных модов в диапазоне `1..172` (включая `167..169` Sailwind Radio и `170..172` Custom Paintings) и **`31`** сообщение единой архитектуры / `ModApi` в диапазоне `200..255`. В `Protocol.Create` ([Protocol.cs](../../Net/Protocol.cs)) реализовано **`165` кодеков** (`InteractRequest = 50` объявлен без кодека, а `109..111` исключены при `THUNDERSTORE`, поэтому в `Thunderstore`-сборке активны 162 ветки). В таблице ниже приведены правила для всех диапазонов:
+В [Messages.cs](../../Net/Messages/Messages.cs) объявлено **`177` значений `MsgType`**: **`135`** сообщений классического P2P и встроенных модов в диапазоне `1..172` (включая `167..169` Sailwind Radio и `170..172` Custom Paintings) и **`42`** сообщения единой архитектуры / `ModApi` в диапазоне `200..255` (`229..234` и `238..242` добавлены для верфи, флота, домов и синхронизации сна). В `Protocol.Create` ([Protocol.cs](../../Net/Protocol.cs)) реализовано **`176` кодеков** (`InteractRequest = 50` объявлен без кодека, а `109..111` исключены при `THUNDERSTORE`, поэтому в `Thunderstore`-сборке активны 173 ветки). В таблице ниже приведены правила для всех диапазонов:
 
-| Домен и поток `MessageDirection` | `MsgType` (все 166 значений) | Поведение в едином `WorldServer` + `Bubble` |
+| Домен и поток `MessageDirection` | `MsgType` (все 177 значений) | Поведение в едином `WorldServer` + `Bubble` |
 |---|---|---|
 | **[Сессия и шаблон мира](01-SESSION.md)** (`ToWorldServer` / `ToClient`, каналы `0`, `3`) | `Hello`, `HelloAck`, `Reject`, `Disconnect`, `TimeSync`, `SessionRoster`, `GameplayNotice`, `PauseRequest`, `PauseState`, `ResyncRequest`, `ModManifest`, `ModSyncResult`, `ModFileRequest`, `ModFileChunk`, `ModFileEnd`, `SaveSnapshotBegin`, `SaveSnapshotChunk`, `SaveSnapshotEnd`, `ClientWorldLoaded` | Обрабатываются непосредственно на `.NET`-сервере (`Embedded` или `Dedicated`). При выделенном входе `HelloExt`/`HelloExtAck` и `Template*`/`JoinBootstrap*` заменяют потоковую отправку живого слота и снимают `JoinPause`; `SaveSnapshot*` сохраняют поддержку `PeerHost` либо совместимость при миграции; `PauseRequest` в `Dedicated` доступен только через операторскую политику; `ResyncRequest` перезапрашивает срез конкретного `BubbleId` |
 | **[Суда, палуба и погода пузыря](02-WORLD-AND-VESSELS.md)** (`ToBubbleLeader` через `RelayStampedEnvelope` / `ToBubbleMembers` / `WorldServer`, каналы `0`, `2`) | `BoatState`, `EnvState`, `ControlState`, `AnchorState`, `MooringState`, `BoatDamageState`, `ControlEvent`, `ControlRequest`, `SteerRequest`, `MooringRequest`, `DamageRequest`, `PushRequest`, `StormState`, `WavePhases`, `NpcBoatState`, `HatchSnapshot`, `WheelLockRequest`, `MooringCarryRequest`, `MooringCarryState`, `DirtRequest`, `DirtState`, `AnchorRequest`, `PumpStroke`, `OarStroke` | Запросы ведомых (`ControlRequest`, `SteerRequest`, `MooringRequest`, `DamageRequest`, `PushRequest`, `WheelLockRequest`, `MooringCarryRequest`, `DirtRequest`, `AnchorRequest`, `PumpStroke`, `OarStroke`) оборачиваются сервером в `RelayStampedEnvelope` (`BubbleEpoch` + подлинный `TrueSenderNetId`) и доставляются активному `BubbleLeader`. Потоки состояний (`BoatState`, `ControlState`, `AnchorState`, `MooringState`, `BoatDamageState`, `NpcBoatState`, `HatchSnapshot`, `MooringCarryState`, `DirtState`, `EnvState`) ретранслируются исключительно участникам этого `BubbleId`. `StormState` ведётся глобально `.NET`-сервером, а `WavePhases` в кольце `2400..900 м` запускает плавное сведение фаз `CrestWaterSync` с компенсацией `outCurrentOffset` |
@@ -16,10 +16,10 @@
 | **Объявлены в кодеке без входного обработчика** | `ShopResult`, `CargoResult` | Сохраняют свои байтовые ID (`65`, `67`) в [Protocol.cs](../../Net/Protocol.cs) (`WorldServerHost` отвечает на `ShopRequest`/`Trade*` через `OperationReceipt` `221`) |
 | **Зарезервирован без кодека и обработчика** | `InteractRequest` | Сохраняет числовой ID `50` |
 
-## Реализованные пакеты `200..255` и резерв `173..199` (`Protocol 134`)
+## Реализованные пакеты `200..255` и резерв `173..199` (`Protocol 137`)
 
-- **`173..199` (27 ID):** зарезервированы под параллельное развитие классического P2P и совместимости (`229..253` не распределены, слот `250` держится неизвестным в `ProtocolSmoke`).
-- **`200..222, 254, 255`:** единый протокол `WorldServer` + `Bubble Authority` (подробные поля и каналы см. в [01-SESSION.md](01-SESSION.md)):
+- **`173..199` (27 ID):** зарезервированы под параллельное развитие классического P2P и совместимости (`235..237` зарезервированы под `SailwindHeraldChat`, `243..253` не распределены, слот `250` держится неизвестным в `ProtocolSmoke`).
+- **`200..222, 229..234, 238..242, 254, 255`:** единый протокол `WorldServer` + `Bubble Authority` (подробные поля и каналы см. в [01-SESSION.md](01-SESSION.md); включая `SpawnOptions`/`SpawnSelect`, `CrewActionRequest`/`CrewRosterState`, `HouseOwnershipSync`, `WorldClockState`, `SleepWarp`).
   - Вход и шаблон: `HelloExt` (`200`), `HelloExtAck` (`201`), `TemplateRequest` (`202`), `TemplateChunk` (`203`), `TemplateEnd` (`204`), `JoinBootstrapBegin` (`205`), `JoinBootstrapChunk` (`206`), `JoinBootstrapEnd` (`207`), `ClientBootstrapReady` (`208`), `SpawnGrant` (`209`), `CatchUpBarrier` (`210`), `CatchUpAck` (`211`).
   - Пузыри и handover: `BubbleAssign` (`212`), `FarBoatState` (`213`), `BubblePrewarm` (`214`), `VesselHandoverFreeze` (`215`), `VesselHandoverSnapshot` (`216`), `VesselHandoverCommit` (`217`), `BubbleCheckpoint` (`218`).
   - Серверная экономика, реле и администрирование: `MarketQuery` (`219`), `MarketSnapshot` (`220`), `OperationReceipt` (`221`), `RelayStampedEnvelope` (`222`), `BubbleControlEnvelope` (`254`: подтип `0x5201` `BubbleRelayExcludeSenderSubType` и `100/101` `ModBubbleControlSubType`), `WorldAdminEnvelope` (`255`).
@@ -41,10 +41,10 @@
 | `BoatPhysicsSwitcher.LateUpdate / FixedUpdate`, `BoatMass.Update / UpdateMass`, `BoatDamage.DailyDamage` | `BoatPhysicsSwitcher` восстанавливает `Interpolate` каждый `LateUpdate` и скорость на выходе из `timeScale == 0`; `BoatMass.Update` и `BoatDamage.DailyDamage` срабатывают **только при `GameState.lastBoat == transform`**, прибавляя `160f` только в `Refs.observerMirror` | Определяет порядок снятия/включения `BoatPhysicsSwitcher` при `VesselHandover` и необходимость патчей `BoatMass`/`BoatDamage` для 2+ активных судов у `BubbleLeader` |
 | `SaveContainer`, `SaveObjectData`, `SavePrefabData` | Содержат исключительно чистые примитивные/сериализуемые списки без ссылок на `UnityEngine.Object` | Позволяет синтезировать рабочий `SaveContainer` на клиенте из кэшированного `template.save` и компактного `JoinBootstrapDto` |
 
-## Актуальные проверки на ветке `main` (`Protocol 134`)
+## Актуальные проверки на ветке `main` (`Protocol 137`)
 
-- Изолированные сборки `Debug`, `Full` (`Release`), `Thunderstore` (`Release`, с проверкой `Tools/scan-strings.ps1`: `0` совпадений), `Tools/DevConsole/DevConsole.csproj` и `Server/SailwindCoop.Server.csproj` (`.NET 10`): **зелёные без ошибок**.
-- `ProtocolSmoke`: **165 типов сообщений, 264 заполненных round-trip, 42 226 обрезанных пакетов отклонено** (`Protocol 134`).
-- `RuntimeSmoke`: **298 прошло, 0 упало** (включая изоляцию `Net/`, `Full == Thunderstore` паритет, `CrestPhaseMath`, `ModFaultTracker` и `CSharpCodeProvider`-мост `CoopModBridge.cs`).
-- `WorldServerSmoke` (`.NET 10`): **31 прошло, 0 упало** (включая `TestDedicatedWorldLockShareRead`, WAL crash recovery, `SMA1`, `ModApiRouter`, `ServerPluginLoader` ALC).
+- Изолированные сборки `Debug`, `Full` (`Release`), `Thunderstore` (`Release`, с проверкой `Tools/scan-strings.ps1`: `0` совпадений), `Tools/DevConsole/DevConsole.csproj`, `Server/SailwindCoop.Server.csproj` (`.NET 10`) и `ServerPlugins/WorldMap/SailwindWorldMap.ServerPlugin.csproj` (`.NET 10`): **зелёные без ошибок**.
+- `ProtocolSmoke`: **176 типов сообщений, 283 заполненных round-trip, 46 392 обрезанных пакетов отклонено** (`Protocol 137`).
+- `RuntimeSmoke`: **302 прошло, 0 упало** (включая изоляцию `Net/`, `Full == Thunderstore` паритет, `CrestPhaseMath`, `ModFaultTracker` и `CSharpCodeProvider`-мост `CoopModBridge.cs`).
+- `WorldServerSmoke` (`.NET 10`): **54 прошло, 0 упало** (включая `TestDedicatedWorldLockShareRead`, WAL crash recovery, `SMA1`, `ModApiRouter`, `ServerPluginLoader` ALC и `ISailwindServerPlugin` v1..v3).
 - `CompatSmoke`: **53 прошло** (`pwsh Tools/CompatSmoke.ps1`; живая проверка в Unity Mono остаётся открытой).

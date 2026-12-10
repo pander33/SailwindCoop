@@ -20,6 +20,9 @@ namespace SailwindCoop.WorldServer
         public bool HasCustomization;
         public int[] PartLayout = Array.Empty<int>();
         public int[] HullColors = Array.Empty<int>();
+        public bool HasSailsList;
+        public NetSailConfiguration[] Sails = Array.Empty<NetSailConfiguration>();
+        public string ModRig = "";
     }
 
     public sealed class ParsedSavePrefab
@@ -61,6 +64,7 @@ namespace SailwindCoop.WorldServer
         public Quaternion PlayerRotation = Quaternion.identity;
         public readonly List<ParsedSaveObject> Objects = new List<ParsedSaveObject>();
         public readonly List<ParsedSavePrefab> Prefabs = new List<ParsedSavePrefab>();
+        public readonly Dictionary<string, string> ModData = new Dictionary<string, string>(StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -275,6 +279,8 @@ namespace SailwindCoop.WorldServer
                 if (boatIdx >= db.NextBoatIndex)
                     db.NextBoatIndex = (ushort)Math.Min(ushort.MaxValue - 1, boatIdx + 1);
 
+                bool hasCustomRig = obj.HasCustomization &&
+                    ((obj.Sails != null && obj.Sails.Length > 0) || !string.IsNullOrEmpty(obj.ModRig));
                 var vessel = new VesselRecord
                 {
                     VesselId = Guid.NewGuid(),
@@ -288,6 +294,9 @@ namespace SailwindCoop.WorldServer
                     Oakum = obj.ExtraValue2,
                     PartLayout = obj.PartLayout != null ? (int[])obj.PartLayout.Clone() : Array.Empty<int>(),
                     HullColors = obj.HullColors != null ? (int[])obj.HullColors.Clone() : Array.Empty<int>(),
+                    HasCustomRig = hasCustomRig,
+                    Sails = hasCustomRig ? VesselRecord.CloneSails(obj.Sails) : Array.Empty<NetSailConfiguration>(),
+                    ModRig = hasCustomRig ? (obj.ModRig ?? "") : "",
                     SimState = VesselSimState.Parked,
                 };
                 db.Vessels[vessel.VesselId] = vessel;
@@ -316,7 +325,11 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < parsed.Objects.Count; i++)
             {
                 ParsedSaveObject obj = parsed.Objects[i];
-                if (obj.SceneIndex <= 0 || obj.HasCustomization || !obj.ExtraSetting) continue;
+                if (obj.SceneIndex <= 0 ||
+                    obj.SceneIndex >= ushort.MaxValue ||
+                    obj.HasCustomization ||
+                    !obj.ExtraSetting ||
+                    WorldPortCatalog.IsHouseSceneIndex((ushort)obj.SceneIndex)) continue;
 
                 VesselRecord ownerVessel = null;
                 int offset = -1;
@@ -509,21 +522,35 @@ namespace SailwindCoop.WorldServer
                     parsed.CurrencyRates = rates;
                 }
 
+                ExtractStringDictionary(reader, GetField(root, "modData"), parsed.ModData);
+
                 ExtractListElements(reader, GetField(root, "savedObjects"), elem =>
                 {
                     if (!(elem is NrbfInstance inst)) return;
                     object custObj = reader.Resolve(GetField(inst, "customization"));
                     int[] partLayout = Array.Empty<int>();
                     int[] hullColors = Array.Empty<int>();
+                    bool hasSailsList = false;
+                    NetSailConfiguration[] sails = Array.Empty<NetSailConfiguration>();
                     if (custObj is NrbfInstance custInst)
                     {
                         partLayout = ExtractIntList(reader, GetField(custInst, "partActiveOptions"));
                         if (reader.Resolve(GetField(custInst, "customColors")) is int[] hc && hc.Length > 0)
                             hullColors = (int[])hc.Clone();
+                        object sailsField = reader.Resolve(GetField(custInst, "sails"));
+                        if (sailsField != null)
+                        {
+                            hasSailsList = true;
+                            sails = ExtractSailsList(reader, sailsField);
+                        }
                     }
+                    int sceneIdx = GetInt(inst, "sceneIndex", -1);
+                    string modRig = "";
+                    if (sceneIdx > 0 && parsed.ModData.TryGetValue("SEboatSails." + sceneIdx, out string mr) && !string.IsNullOrEmpty(mr))
+                        modRig = mr;
                     var obj = new ParsedSaveObject
                     {
-                        SceneIndex = GetInt(inst, "sceneIndex", -1),
+                        SceneIndex = sceneIdx,
                         Position = ReadVec3(reader, GetField(inst, "position")),
                         Rotation = ReadQuat(reader, GetField(inst, "rotation")),
                         SinkRotation = ReadQuat(reader, GetField(inst, "sinkRotation")),
@@ -534,6 +561,9 @@ namespace SailwindCoop.WorldServer
                         HasCustomization = custObj != null,
                         PartLayout = partLayout,
                         HullColors = hullColors,
+                        HasSailsList = hasSailsList,
+                        Sails = sails,
+                        ModRig = modRig,
                     };
                     if (obj.SceneIndex == 0)
                     {
@@ -622,6 +652,71 @@ namespace SailwindCoop.WorldServer
                 }
             }
             return Array.Empty<int>();
+        }
+
+        private static NetSailConfiguration[] ExtractSailsList(NrbfParser reader, object sailsField)
+        {
+            var list = new List<NetSailConfiguration>();
+            ExtractListElements(reader, sailsField, elem =>
+            {
+                if (!(elem is NrbfInstance sailInst)) return;
+                if (list.Count >= VesselManifestDto.MaxSails) return;
+                list.Add(new NetSailConfiguration
+                {
+                    Prefab = GetInt(sailInst, "prefabIndex", 0),
+                    Mast = GetInt(sailInst, "mastIndex", 0),
+                    Height = GetFloat(sailInst, "installHeight", 0f),
+                    MinAngle = GetFloat(sailInst, "minAngle", 0f),
+                    MaxAngle = GetFloat(sailInst, "maxAngle", 0f),
+                    Health = GetFloat(sailInst, "health", 100f),
+                    Color = GetInt(sailInst, "sailColor", 0),
+                    ScaleY = GetFloat(sailInst, "scaleY", 1f),
+                    ScaleZ = GetFloat(sailInst, "scaleZ", 1f),
+                });
+            });
+            return list.Count > 0 ? list.ToArray() : Array.Empty<NetSailConfiguration>();
+        }
+
+        private static void ExtractStringDictionary(NrbfParser reader, object dictField, Dictionary<string, string> dest)
+        {
+            object resolved = reader.Resolve(dictField);
+            if (!(resolved is NrbfInstance dictInst)) return;
+
+            object kvPairsObj = reader.Resolve(GetField(dictInst, "KeyValuePairs"));
+            if (kvPairsObj is object[] kvArr)
+            {
+                for (int i = 0; i < kvArr.Length; i++)
+                {
+                    if (!(reader.Resolve(kvArr[i]) is NrbfInstance kvInst)) continue;
+                    string key = GetString(reader, kvInst, "key") ?? GetString(reader, kvInst, "Key") ?? GetString(reader, kvInst, "<Key>k__BackingField");
+                    string val = GetString(reader, kvInst, "value") ?? GetString(reader, kvInst, "Value") ?? GetString(reader, kvInst, "<Value>k__BackingField") ?? "";
+                    if (!string.IsNullOrEmpty(key))
+                        dest[key] = val;
+                }
+                return;
+            }
+
+            object entriesObj = reader.Resolve(GetField(dictInst, "_entries")) ?? reader.Resolve(GetField(dictInst, "entries"));
+            if (entriesObj is object[] entryArr)
+            {
+                for (int i = 0; i < entryArr.Length; i++)
+                {
+                    if (!(reader.Resolve(entryArr[i]) is NrbfInstance entryInst)) continue;
+                    int hash = GetInt(entryInst, "hashCode", -1);
+                    if (hash < 0) continue;
+                    string key = GetString(reader, entryInst, "key") ?? GetString(reader, entryInst, "Key");
+                    string val = GetString(reader, entryInst, "value") ?? GetString(reader, entryInst, "Value") ?? "";
+                    if (!string.IsNullOrEmpty(key))
+                        dest[key] = val;
+                }
+            }
+        }
+
+        private static string GetString(NrbfParser reader, NrbfInstance inst, string name)
+        {
+            object raw = GetField(inst, name);
+            if (raw == null) return null;
+            return reader.Resolve(raw) as string;
         }
 
         private static Vector3 ReadVec3(NrbfParser reader, object raw)

@@ -762,7 +762,7 @@ namespace SailwindCoop.Runtime
         public void StartHostSession(int port, bool steam = false)
         {
             if (SessionBlocked()) return;
-            if (!GameState.playing || GameState.currentlyLoading)
+            if (!GameState.playing || GameState.currentlyLoading || GameState.recovering)
             {
                 Notice("Load a save or start a new game, then open a co-op session.");
                 return;
@@ -900,6 +900,11 @@ namespace SailwindCoop.Runtime
                 string addr = target.Transport == JoinTransport.Steam ? "steam:" + target.Address : target.Address;
                 Plugin.Logger.LogInfo("[Coop] Auto-reconnecting to dedicated server " + target.Label + " (attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + ")");
                 StartDedicatedClientSessionCore(addr, target.Port, _dedicatedPasscode, preserveReconnect: true);
+                return;
+            }
+            if (GameState.playing && _inHostWorldCopy && !CanFastReconnectTo(target))
+            {
+                BeginWorldJoin(() => ConnectReconnectDirect(target));
                 return;
             }
             if (target.Transport == JoinTransport.Steam)
@@ -1351,6 +1356,11 @@ namespace SailwindCoop.Runtime
                 : new JoinTarget(JoinTransport.Lan, trimmedHost, port, Net.PlayerName, knownHostName, isDedicated: true);
             bool fastInPlace = CanFastReconnectTo(target);
             if (!preserveReconnect && RequestWorldJoin(() => StartDedicatedClientSession(host, port, passcode), target)) return;
+            if (preserveReconnect && !fastInPlace && GameState.playing && _inHostWorldCopy)
+            {
+                BeginWorldJoin(() => ConnectReconnectDirect(target));
+                return;
+            }
 
             TeardownSession(fastInPlace ? "start-dedicated-fast-reconnect" : "start-dedicated", saveClientProfile: true);
             _dedicatedLoadGen++;
@@ -1418,7 +1428,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
             if (SessionBlocked() || RestartPending()) return;
-            if (GameState.currentlyLoading || _leavingWorld || _waitingForOwnSave)
+            if (GameState.currentlyLoading || GameState.recovering || _leavingWorld || _waitingForOwnSave)
             {
                 Notice("Wait for the world to finish loading or saving first.");
                 return;
@@ -1460,7 +1470,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
             if (SessionBlocked() || RestartPending()) return;
-            if (GameState.currentlyLoading || _leavingWorld || _waitingForOwnSave)
+            if (GameState.currentlyLoading || GameState.recovering || _leavingWorld || _waitingForOwnSave)
             {
                 Notice("Wait for the world to finish loading or saving first.");
                 return;
@@ -1648,7 +1658,8 @@ namespace SailwindCoop.Runtime
 
             try
             {
-                string savedPath = EmbeddedHost.SyncWorldToSave();
+                string savedPath = EmbeddedHost.SyncWorldToSave(
+                    localClient: (IsInOwnHostedBubbleWorld && GameState.playing && !GameState.currentlyLoading) ? Dedicated : null);
                 string msg = "Synced bubble world to save: " + savedPath;
                 Notice(msg);
                 return msg;
@@ -1979,7 +1990,7 @@ namespace SailwindCoop.Runtime
 
         private void SaveOwnWorldBeforeJoin(System.Action join)
         {
-            if (SaveLoadManager.instance == null || !SaveLoadManager.readyToSave || GameState.inBed != null || GameState.currentShipyard)
+            if (SaveLoadManager.instance == null || !SaveLoadManager.readyToSave || GameState.inBed != null || GameState.currentShipyard || GameState.recovering)
             {
                 CancelWorldJoin();
                 Notice("Cannot save this world now. Leave bed/shipyard and try again; your world is unchanged.");
@@ -1988,6 +1999,7 @@ namespace SailwindCoop.Runtime
             string path;
             System.DateTime before;
             long oldLength;
+            int prevEmbeddedSaveSeq = SavePatches.EmbeddedFallbackSaveSeq;
             try
             {
                 if (SaveTransferSync.HostSaveBusy())
@@ -2010,35 +2022,47 @@ namespace SailwindCoop.Runtime
                 return;
             }
             _waitingForOwnSave = true;
-            StartCoroutine(CompleteOwnSave(path, before, oldLength, join));
+            StartCoroutine(CompleteOwnSave(path, before, oldLength, prevEmbeddedSaveSeq, join));
         }
 
-        private IEnumerator CompleteOwnSave(string path, System.DateTime before, long oldLength, System.Action join)
+        private IEnumerator CompleteOwnSave(string path, System.DateTime before, long oldLength, int prevEmbeddedSaveSeq, System.Action join)
         {
             bool written = false;
             try
             {
-                bool started = false;
-                for (float t = 0f; t < 10f; t += Time.unscaledDeltaTime)
-                {
-                    if (SaveTransferSync.HostSaveBusy()) { started = true; break; }
-                    yield return null;
-                }
-                if (started)
-                {
-                    for (float t = 0f; t < 30f && SaveTransferSync.HostSaveBusy(); t += Time.unscaledDeltaTime) yield return null;
-                    if (SaveTransferSync.HostSaveBusy()) started = false;
-                }
-                if (started && !SavePatches.CurrentSlotSaveFailed)
+                if (SavePatches.EmbeddedFallbackSaveSeq != prevEmbeddedSaveSeq && !SavePatches.CurrentSlotSaveFailed)
                 {
                     try
                     {
                         var info = new System.IO.FileInfo(path);
-                        written = info.Exists && info.Length > 0 &&
-                                  (info.LastWriteTimeUtc > before || info.Length != oldLength) &&
-                                  AtomicSaveFile.LooksLikeValidSaveFile(path);
+                        written = info.Exists && info.Length > 0 && AtomicSaveFile.LooksLikeValidSaveFile(path);
                     }
-                    catch (System.Exception e) { written = false; Plugin.Logger.LogError("[Coop] Save verification failed: " + e); }
+                    catch (System.Exception e) { written = false; Plugin.Logger.LogError("[Coop] Embedded save verification failed: " + e); }
+                }
+                if (!written)
+                {
+                    bool started = false;
+                    for (float t = 0f; t < 10f; t += Time.unscaledDeltaTime)
+                    {
+                        if (SaveTransferSync.HostSaveBusy()) { started = true; break; }
+                        yield return null;
+                    }
+                    if (started)
+                    {
+                        for (float t = 0f; t < 30f && SaveTransferSync.HostSaveBusy(); t += Time.unscaledDeltaTime) yield return null;
+                        if (SaveTransferSync.HostSaveBusy()) started = false;
+                    }
+                    if (started && !SavePatches.CurrentSlotSaveFailed)
+                    {
+                        try
+                        {
+                            var info = new System.IO.FileInfo(path);
+                            written = info.Exists && info.Length > 0 &&
+                                      (info.LastWriteTimeUtc > before || info.Length != oldLength) &&
+                                      AtomicSaveFile.LooksLikeValidSaveFile(path);
+                        }
+                        catch (System.Exception e) { written = false; Plugin.Logger.LogError("[Coop] Save verification failed: " + e); }
+                    }
                 }
             }
             finally
@@ -2123,6 +2147,7 @@ namespace SailwindCoop.Runtime
             _fastReconnectFallbackAuto = false;
             InvalidateLoadedHostWorld();
             Items?.ResetLoadedWorldBaseline();
+            HouseOwnershipSync.Clear(resetScene: true);
             DynamicBoatCloneManager.ClearStockRigs();
             _menuUI?.WorldLeft();
             NotifyWorldChanging();

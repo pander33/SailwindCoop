@@ -555,12 +555,28 @@ namespace SailwindCoop.Sync
             var keptVessels = new List<VesselRecord>(source.Vessels.Count);
             var excludedVesselIds = new HashSet<Guid>();
             var excludedBoatIndices = new HashSet<ushort>();
+            Vector3 firstExcludedPos = Vector3.zero;
+            bool hasExcludedPos = false;
+            Vector3 matchedExcludedPos = Vector3.zero;
+            bool hasMatchedExcludedPos = false;
             for (int i = 0; i < source.Vessels.Count; i++)
             {
                 VesselRecord vr = source.Vessels[i];
                 if (vr == null) continue;
                 if (vr.BoatIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
                 {
+                    if (!hasExcludedPos)
+                    {
+                        firstExcludedPos = vr.RealPos;
+                        hasExcludedPos = true;
+                    }
+                    if (source.Player != null &&
+                        ((vr.VesselId != Guid.Empty && vr.VesselId == source.Player.SupportVesselId) ||
+                         (source.Player.SupportBoatIndex > 0 && vr.BoatIndex == source.Player.SupportBoatIndex)))
+                    {
+                        matchedExcludedPos = vr.RealPos;
+                        hasMatchedExcludedPos = true;
+                    }
                     if (vr.VesselId != Guid.Empty) excludedVesselIds.Add(vr.VesselId);
                     excludedBoatIndices.Add(vr.BoatIndex);
                 }
@@ -609,10 +625,15 @@ namespace SailwindCoop.Sync
                 }
                 else
                 {
+                    Vector3 fallbackRef = hasMatchedExcludedPos
+                        ? matchedExcludedPos
+                        : (hasExcludedPos ? firstExcludedPos : Vector3.zero);
                     playerCopy.SupportKind = SupportAnchorKind.Shore;
                     playerCopy.SupportVesselId = Guid.Empty;
                     playerCopy.SupportBoatIndex = 0;
-                    playerCopy.SupportPos = Vector3.zero;
+                    playerCopy.SupportPos = WorldPortCatalog.FindNearestPort(fallbackRef, out PortCatalogEntry nearestPort, out _)
+                        ? new Vector3(nearestPort.X, 1.5f, nearestPort.Z)
+                        : Vector3.zero;
                     playerCopy.SupportRot = Quaternion.identity;
                 }
             }
@@ -729,14 +750,216 @@ namespace SailwindCoop.Sync
             return SerializeContainer(container);
         }
 
-        public static byte[] SynthesizeSaveBytesForExport(byte[] templateBytes, JoinBootstrapData bootstrap)
+        public static void StripDynamicClonesFromSaveContainer(SaveContainer container)
+            => StripDynamicClonesFromSaveContainer(container, excludePrefabInstanceIds: null, forceRemapPlayer: false);
+
+        public static void StripDynamicClonesFromSaveContainer(
+            SaveContainer container,
+            ICollection<int> excludePrefabInstanceIds,
+            bool forceRemapPlayer = false,
+            Vector3? explicitFallbackPos = null,
+            Quaternion? explicitFallbackRot = null)
+        {
+            if (container == null) return;
+            var excludedContainerIds = new HashSet<int>();
+            if (excludePrefabInstanceIds != null)
+            {
+                foreach (int id in excludePrefabInstanceIds)
+                {
+                    if (id > 0) excludedContainerIds.Add(id);
+                }
+            }
+            if (container.savedPrefabs != null)
+            {
+                for (int i = 0; i < container.savedPrefabs.Count; i++)
+                {
+                    SavePrefabData sp = container.savedPrefabs[i];
+                    if (sp != null && sp.itemParentObject >= DynamicBoatCloneManager.FirstClonedSceneIndex && sp.instanceId > 0)
+                        excludedContainerIds.Add(sp.instanceId);
+                }
+                for (int pass = 0; pass < 8; pass++)
+                {
+                    int before = excludedContainerIds.Count;
+                    for (int i = 0; i < container.savedPrefabs.Count; i++)
+                    {
+                        SavePrefabData sp = container.savedPrefabs[i];
+                        if (sp != null && sp.crateId > 0 && excludedContainerIds.Contains(sp.crateId) && sp.instanceId > 0)
+                            excludedContainerIds.Add(sp.instanceId);
+                    }
+                    if (excludedContainerIds.Count == before) break;
+                }
+                container.savedPrefabs.RemoveAll(sp =>
+                    sp != null &&
+                    ((sp.instanceId > 0 && excludedContainerIds.Contains(sp.instanceId)) ||
+                     sp.itemParentObject >= DynamicBoatCloneManager.FirstClonedSceneIndex ||
+                     (sp.crateId > 0 && excludedContainerIds.Contains(sp.crateId))));
+            }
+            if (container.savedObjects != null)
+            {
+                SaveObjectData playerObj = null;
+                var strippedClonePositions = new List<Vector3>();
+                var keptOwnedBoats = new List<SaveObjectData>();
+                for (int i = 0; i < container.savedObjects.Count; i++)
+                {
+                    SaveObjectData so = container.savedObjects[i];
+                    if (so == null) continue;
+                    if (so.sceneIndex == 0 && playerObj == null)
+                    {
+                        playerObj = so;
+                    }
+                    else if (so.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
+                    {
+                        strippedClonePositions.Add(so.position);
+                    }
+                    else if (so.sceneIndex > 0 &&
+                             !WorldPortCatalog.IsHouseSceneIndex((ushort)so.sceneIndex) &&
+                             so.extraSetting)
+                    {
+                        keptOwnedBoats.Add(so);
+                    }
+                }
+
+                bool nearStrippedClone = forceRemapPlayer;
+                if (!nearStrippedClone && playerObj != null && strippedClonePositions.Count > 0)
+                {
+                    bool nearKeptOwnedBoat = false;
+                    for (int i = 0; i < keptOwnedBoats.Count; i++)
+                    {
+                        if (Vector3.Distance(playerObj.position, keptOwnedBoats[i].position) <= 35f)
+                        {
+                            nearKeptOwnedBoat = true;
+                            break;
+                        }
+                    }
+                    if (!nearKeptOwnedBoat)
+                    {
+                        for (int i = 0; i < strippedClonePositions.Count; i++)
+                        {
+                            if (Vector3.Distance(playerObj.position, strippedClonePositions[i]) <= 65f)
+                            {
+                                nearStrippedClone = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if (nearStrippedClone)
+                {
+                    Vector3 refPos = playerObj != null
+                        ? playerObj.position
+                        : (strippedClonePositions.Count > 0 ? strippedClonePositions[0] : Vector3.zero);
+                    Vector3 safePos = Vector3.zero;
+                    Quaternion safeRot = Quaternion.identity;
+                    if (explicitFallbackPos.HasValue)
+                    {
+                        safePos = explicitFallbackPos.Value;
+                        safeRot = SanitizeRotation(explicitFallbackRot ?? Quaternion.identity);
+                    }
+                    else if (keptOwnedBoats.Count > 0)
+                    {
+                        SaveObjectData bestBoat = keptOwnedBoats[0];
+                        float bestDistSq = (bestBoat.position - refPos).sqrMagnitude;
+                        for (int i = 1; i < keptOwnedBoats.Count; i++)
+                        {
+                            float dSq = (keptOwnedBoats[i].position - refPos).sqrMagnitude;
+                            if (dSq < bestDistSq)
+                            {
+                                bestDistSq = dSq;
+                                bestBoat = keptOwnedBoats[i];
+                            }
+                        }
+                        safeRot = SanitizeRotation(bestBoat.rotation);
+                        safePos = bestBoat.position + safeRot * new Vector3(0f, 2f, 0f);
+                    }
+                    else if (WorldPortCatalog.FindNearestPort(refPos, out PortCatalogEntry nearestPort, out _))
+                    {
+                        safePos = new Vector3(nearestPort.X, 1.5f, nearestPort.Z);
+                        safeRot = Quaternion.identity;
+                    }
+
+                    if (playerObj != null)
+                    {
+                        playerObj.position = safePos;
+                        playerObj.rotation = safeRot;
+                    }
+                    else
+                    {
+                        container.savedObjects.Insert(0, new SaveObjectData(
+                            safePos,
+                            safeRot,
+                            Quaternion.identity,
+                            0,
+                            false,
+                            0f,
+                            0f,
+                            0f,
+                            null,
+                            null,
+                            null));
+                    }
+                }
+
+                container.savedObjects.RemoveAll(so => so != null && so.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex);
+            }
+            if (container.modData != null && container.modData.Count > 0)
+            {
+                var keysToRemove = new List<string>();
+                foreach (var kv in container.modData)
+                {
+                    if (kv.Key != null && kv.Key.StartsWith("SEboatSails.", StringComparison.Ordinal) &&
+                        int.TryParse(kv.Key.Substring("SEboatSails.".Length), NumberStyles.Integer, CultureInfo.InvariantCulture, out int sceneIdx) &&
+                        sceneIdx >= DynamicBoatCloneManager.FirstClonedSceneIndex)
+                    {
+                        keysToRemove.Add(kv.Key);
+                    }
+                }
+                for (int i = 0; i < keysToRemove.Count; i++)
+                    container.modData.Remove(keysToRemove[i]);
+            }
+        }
+
+        public static byte[] SynthesizeSaveBytesForExport(
+            byte[] templateBytes,
+            JoinBootstrapData bootstrap,
+            byte[] preservePersonalFromSaveBytes = null)
         {
             JoinBootstrapData filtered = bootstrap != null ? FilterBootstrapWithoutDynamicClones(bootstrap) : null;
             SaveContainer container = SynthesizeSaveContainer(templateBytes, filtered);
-            if (container.savedObjects != null)
-                container.savedObjects.RemoveAll(so => so != null && so.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex);
-            if (container.savedPrefabs != null)
-                container.savedPrefabs.RemoveAll(sp => sp != null && sp.itemParentObject >= DynamicBoatCloneManager.FirstClonedSceneIndex);
+            if (preservePersonalFromSaveBytes != null && preservePersonalFromSaveBytes.Length > 0)
+            {
+                try
+                {
+                    using (var ms = new MemoryStream(preservePersonalFromSaveBytes, false))
+                    {
+                        if (new BinaryFormatter().Deserialize(ms) is SaveContainer personal)
+                        {
+                            if (personal.savedMissions != null) container.savedMissions = personal.savedMissions;
+                            if (personal.loggedMissions != null) container.loggedMissions = personal.loggedMissions;
+                            if (personal.tradeReceipts != null) container.tradeReceipts = personal.tradeReceipts;
+                            if (personal.quests != null) container.quests = personal.quests;
+                            if (personal.playerKnownPrices != null) container.playerKnownPrices = personal.playerKnownPrices;
+                            if (personal.currencyDayLogs != null) container.currencyDayLogs = personal.currencyDayLogs;
+                            if (personal.dayLogs != null) container.dayLogs = personal.dayLogs;
+                            if (personal.modData != null && personal.modData.Count > 0)
+                            {
+                                if (container.modData == null)
+                                    container.modData = new Dictionary<string, string>();
+                                foreach (var kv in personal.modData)
+                                {
+                                    if (string.IsNullOrEmpty(kv.Key)) continue;
+                                    if (string.Equals(kv.Key, DiceJournal.SaveKey, StringComparison.Ordinal)) continue;
+                                    if (kv.Key.StartsWith("SEboatSails.", StringComparison.Ordinal)) continue;
+                                    container.modData[kv.Key] = kv.Value;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+            EnsureLoadSafeFields(container);
+            StripDynamicClonesFromSaveContainer(container);
             return SerializeContainer(container);
         }
 

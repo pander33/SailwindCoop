@@ -106,6 +106,11 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal void RefreshFleetNow()
+        {
+            if (_fleet != null) _fleet.Refresh(force: true);
+        }
+
         public void Tick(float dt)
         {
             if (!SessionGateway.IsConnected(_net)) return;
@@ -152,9 +157,15 @@ namespace SailwindCoop.Sync
             _cachedBoat = boat;
             if (SessionGateway.DrivesRemoteBoat(_net, _boatId) && boatChanged)
                 _suppressLocalUntil = Time.time + 3f;
-            _bm = boat != null
-                ? (boat.GetComponentInChildren<BoatMooringRopes>(true) ?? boat.GetComponentInParent<BoatMooringRopes>())
-                : null;
+            if (boat != null)
+            {
+                _bm = boat.GetComponentInChildren<BoatMooringRopes>(true);
+                if (_bm == null) _bm = boat.GetComponentInParent<BoatMooringRopes>();
+            }
+            else
+            {
+                _bm = null;
+            }
             RebuildIndex();
         }
 
@@ -170,7 +181,9 @@ namespace SailwindCoop.Sync
 
         private static PickupableBoatMooringRope[] MooringNodes(Transform boat)
         {
-            var mooring = boat.GetComponentInChildren<BoatMooringRopes>(true) ?? boat.GetComponentInParent<BoatMooringRopes>();
+            if (boat == null) return Array.Empty<PickupableBoatMooringRope>();
+            var mooring = boat.GetComponentInChildren<BoatMooringRopes>(true);
+            if (mooring == null) mooring = boat.GetComponentInParent<BoatMooringRopes>();
             return mooring != null && mooring.ropes != null ? mooring.ropes : Array.Empty<PickupableBoatMooringRope>();
         }
 
@@ -294,7 +307,7 @@ namespace SailwindCoop.Sync
 
         private void AdvanceRemoteLengths(float dt)
         {
-            if (_remoteTargetLengthSq.Count == 0 || _bm?.ropes == null || dt <= 0f) return;
+            if (_remoteTargetLengthSq.Count == 0 || _bm == null || _bm.ropes == null || dt <= 0f) return;
             _lengthFlushScratch.Clear();
             float alpha = 1f - Mathf.Exp(-20f * dt);
             foreach (var pair in _remoteTargetLengthSq)
@@ -691,7 +704,8 @@ namespace SailwindCoop.Sync
             Transform boat = _boundBoat;
             if (boat != null)
             {
-                _bm = boat.GetComponentInChildren<BoatMooringRopes>(true) ?? boat.GetComponentInParent<BoatMooringRopes>();
+                _bm = boat.GetComponentInChildren<BoatMooringRopes>(true);
+                if (_bm == null) _bm = boat.GetComponentInParent<BoatMooringRopes>();
                 RebuildIndex();
             }
         }

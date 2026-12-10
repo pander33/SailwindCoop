@@ -790,7 +790,7 @@ namespace SailwindCoop.Runtime
             steps.Add(new SyncStep("CrestWater.TickProbe", () =>
             {
                 if (!IsMultiplayerConnected || !GameState.playing || !Plugin.Cfg.EnableDebugPanel.Value) return;
-                var t = Players.LocalBoat ?? Players.ResolveLocalPlayerBodyNow();
+                Transform t = Players.LocalBoat != null ? Players.LocalBoat : Players.ResolveLocalPlayerBodyNow();
                 if (t != null) CrestWater.TickProbe(t.position);
             }));
             // Straight after Env.Tick: that is what advances WaveClock, and Crest reads the
@@ -887,6 +887,11 @@ namespace SailwindCoop.Runtime
             catch (System.Exception e)
             {
                 Plugin.Logger.ReportError("[Coop] Game menu failed", e, ref _gameMenuFailures);
+            }
+
+            if (!GameState.playing && !GameState.currentlyLoading && SaveLoadManager.instance != null)
+            {
+                try { DynamicBoatCloneManager.CaptureAllVanillaStockRigsIfNeeded(); } catch { }
             }
 
             try { TickJoinFlow(); }

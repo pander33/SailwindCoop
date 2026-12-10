@@ -3582,7 +3582,10 @@ internal static partial class Program
             scType.GetField("protein").SetValue(richSc, 0f);
             scType.GetField("foodDebt").SetValue(richSc, 0f);
             scType.GetField("sleepDebt").SetValue(richSc, 0f);
-            scType.GetField("modData").SetValue(richSc, new Dictionary<string, string>());
+            scType.GetField("modData").SetValue(richSc, new Dictionary<string, string>
+            {
+                { "SEboatSails.10", "custom-stay-rig" },
+            });
             // Force ObjectNullMultiple NRBF compression record with 200 trailing nulls near stream
             scType.GetField("savedMissions").SetValue(richSc, Array.CreateInstance(scType.Assembly.GetType("SaveMissionData", throwOnError: true), 200));
 
@@ -3590,6 +3593,7 @@ internal static partial class Program
             Type sodType = acs.GetType("SaveObjectData", throwOnError: true);
             Type spdType = acs.GetType("SavePrefabData", throwOnError: true);
             Type custType = acs.GetType("SaveBoatCustomizationData", throwOnError: true);
+            Type sailDataType = acs.GetType("SaveSailData", throwOnError: true);
 
             object scObjList = scType.GetField("savedObjects").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
             object scPrefList = scType.GetField("savedPrefabs").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
@@ -3609,6 +3613,19 @@ internal static partial class Program
             object custData = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(custType);
             custType.GetField("partActiveOptions").SetValue(custData, new List<int> { 1, 2, 3 });
             custType.GetField("customColors").SetValue(custData, new[] { 11, 22, 33 });
+            object sailList = custType.GetField("sails").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
+            object sailEntry = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(sailDataType);
+            sailDataType.GetField("prefabIndex").SetValue(sailEntry, 7);
+            sailDataType.GetField("mastIndex").SetValue(sailEntry, 1);
+            sailDataType.GetField("installHeight").SetValue(sailEntry, 2.5f);
+            sailDataType.GetField("minAngle").SetValue(sailEntry, -45f);
+            sailDataType.GetField("maxAngle").SetValue(sailEntry, 45f);
+            sailDataType.GetField("health").SetValue(sailEntry, 92f);
+            sailDataType.GetField("sailColor").SetValue(sailEntry, 3);
+            sailDataType.GetField("scaleY").SetValue(sailEntry, 1.1f);
+            sailDataType.GetField("scaleZ").SetValue(sailEntry, 1.2f);
+            ((System.Collections.IList)sailList).Add(sailEntry);
+            custType.GetField("sails").SetValue(custData, sailList);
 
             object ownedBoat = Activator.CreateInstance(sodType,
                 Activator.CreateInstance(vec3Type, 43000f, 1f, -10f),
@@ -3634,6 +3651,16 @@ internal static partial class Program
             ((System.Collections.IList)scObjList).Add(playerSo);
             ((System.Collections.IList)scObjList).Add(ownedBoat);
             ((System.Collections.IList)scObjList).Add(unownedBoat);
+            // Owned house near origin/boat (sceneIndex=201) must never be misclassified as a lowered anchor
+            object ownedHouse = Activator.CreateInstance(sodType,
+                Activator.CreateInstance(vec3Type, 43010f, 2f, -10f),
+                identityQuat,
+                identityQuat,
+                201,
+                true,
+                0f, 0f, 0f,
+                null, null, null);
+            ((System.Collections.IList)scObjList).Add(ownedHouse);
 
             object MakePrefab(int instanceId, int prefabIdx, int parentObj, int crateId, int invSlot, float ev0, float ev4, float x = 1f, float y = 2f, float z = 3f)
             {
@@ -3683,6 +3710,14 @@ internal static partial class Program
             Assert(nrbfPartLayout != null && nrbfPartLayout.Length == 3 && nrbfPartLayout[1] == 2 &&
                    nrbfHullColors != null && nrbfHullColors.Length == 3 && nrbfHullColors[2] == 33,
                 "Expected NRBF VanillaSaveImporter to preserve boat PartLayout and HullColors");
+            Assert((bool)importedBoat.GetType().GetField("HasCustomRig").GetValue(importedBoat) &&
+                   ((Array)importedBoat.GetType().GetField("Sails").GetValue(importedBoat)).Length == 1 &&
+                   (string)importedBoat.GetType().GetField("ModRig").GetValue(importedBoat) == "custom-stay-rig",
+                "Expected NRBF VanillaSaveImporter to preserve custom Sails and SEboatSails modData");
+            Assert(!(bool)importedBoat.GetType().GetField("AnchorSet").GetValue(importedBoat),
+                "Owned house sceneIndex=201 must not trigger anchor flags on imported boat");
+            var nrbfHouses = (System.Collections.IDictionary)dbType.GetField("OwnedHouses").GetValue(richDb);
+            Assert(nrbfHouses.Contains((ushort)201), "Owned house 201 must be imported from NRBF save");
             var richItems = (System.Collections.IDictionary)dbType.GetField("Items").GetValue(richDb);
             Assert(!richItems.Contains(502u) && richItems.Contains(500u) && richItems.Contains(501u) && richItems.Contains(503u) && richItems.Contains(504u),
                 "Expected NRBF import to skip belt 502 while preserving crate 501, CargoCarrier 503, and house item 504");
@@ -3714,6 +3749,17 @@ internal static partial class Program
                     int[] expCurr = (int[])expOwner.GetType().GetField("Currencies").GetValue(expOwner);
                     uint[] expBelt = (uint[])expOwner.GetType().GetField("BeltItemIds").GetValue(expOwner);
                     Assert(expCurr[1] == 777 && expBelt[2] == 502u, "Owner currency or belt item not preserved in export");
+                    Assert(Math.Abs((float)expOwner.GetType().GetField("FoodDebt").GetValue(expOwner) - 100f) < 0.01f &&
+                           Math.Abs((float)expOwner.GetType().GetField("SleepDebt").GetValue(expOwner) - 100f) < 0.01f,
+                        "WorldPackExporter must normalize 0f FoodDebt/SleepDebt to 100f");
+                    var expVessels = (System.Collections.IDictionary)dbType.GetField("Vessels").GetValue(exportedDb);
+                    object expBoat = null;
+                    foreach (object kv in expVessels.Values) { expBoat = kv; break; }
+                    Assert(expBoat != null &&
+                           (bool)expBoat.GetType().GetField("HasCustomRig").GetValue(expBoat) &&
+                           ((Array)expBoat.GetType().GetField("Sails").GetValue(expBoat)).Length == 1 &&
+                           (string)expBoat.GetType().GetField("ModRig").GetValue(expBoat) == "custom-stay-rig",
+                        "WorldPackExporter must preserve custom Sails and SEboatSails modData");
 
                     byte[] expRaw = (byte[])buildBootstrapRaw.Invoke(exportedDb, new object[] { ownerPid, 1L, false });
                     object expDto = decodeBootstrap.Invoke(null, new object[] { expRaw });
@@ -3808,6 +3854,102 @@ internal static partial class Program
                         if (iid == 504 && ipar == 900) foundHouse = true;
                     }
                     Assert(foundCrate && foundCarrier && foundHouse, "Expected crateId/extraValue/CargoCarrier/house parent round-trip in SynthesizeSaveContainer");
+
+                    // Iteration 1 Regression: SynthesizeSaveBytesForExport preserves owner loggedMissions/modData while stripping >= 1000 clones
+                    Type loggedMissionType = acs.GetType("LoggedMission", throwOnError: true);
+                    object preserveSc = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(scType);
+                    Array loggedArr = Array.CreateInstance(loggedMissionType, 10);
+                    object lm0 = Activator.CreateInstance(loggedMissionType);
+                    loggedMissionType.GetField("destinationName").SetValue(lm0, "KeepLoggedRun");
+                    loggedArr.SetValue(lm0, 0);
+                    scType.GetField("loggedMissions").SetValue(preserveSc, loggedArr);
+                    scType.GetField("modData").SetValue(preserveSc, new Dictionary<string, string>
+                    {
+                        { "CustomVanillaKey", "keep-me" },
+                        { "SEboatSails.1000", "strip-me" },
+                    });
+                    object preserveObjs = scType.GetField("savedObjects").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
+                    ((System.Collections.IList)preserveObjs).Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 1f, 0f, 1f), identityQuat, identityQuat, 1000, true, 0f, 0f, 0f, null, null, null));
+                    scType.GetField("savedObjects").SetValue(preserveSc, preserveObjs);
+                    object preservePrefs = scType.GetField("savedPrefabs").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
+                    ((System.Collections.IList)preservePrefs).Add(MakePrefab(901, 30, 1000, 0, -1, 0f, 0f));
+                    ((System.Collections.IList)preservePrefs).Add(MakePrefab(902, 31, 0, 901, -1, 0f, 0f));
+                    scType.GetField("savedPrefabs").SetValue(preserveSc, preservePrefs);
+                    byte[] preserveBytes;
+                    using (var pms = new MemoryStream())
+                    {
+                        new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter().Serialize(pms, preserveSc);
+                        preserveBytes = pms.ToArray();
+                    }
+                    MethodInfo exportSynth = synthType.GetMethod("SynthesizeSaveBytesForExport", BindingFlags.Public | BindingFlags.Static);
+                    byte[] exportedOutBytes = (byte[])exportSynth.Invoke(null, new object[] { richBytes, expDto, preserveBytes });
+                    object exportedOutSc;
+                    using (var ems = new MemoryStream(exportedOutBytes, false))
+                        exportedOutSc = new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter().Deserialize(ems);
+                    Array outLogged = (Array)scType.GetField("loggedMissions").GetValue(exportedOutSc);
+                    var outModData = (IDictionary<string, string>)scType.GetField("modData").GetValue(exportedOutSc);
+                    var outObjs = (System.Collections.IList)scType.GetField("savedObjects").GetValue(exportedOutSc);
+                    var outPrefs = (System.Collections.IList)scType.GetField("savedPrefabs").GetValue(exportedOutSc);
+                    Assert(outLogged != null && outLogged.GetValue(0) != null &&
+                           (string)loggedMissionType.GetField("destinationName").GetValue(outLogged.GetValue(0)) == "KeepLoggedRun",
+                        "SynthesizeSaveBytesForExport must preserve owner loggedMissions");
+                    Assert(outModData != null && outModData.TryGetValue("CustomVanillaKey", out string keptMod) && keptMod == "keep-me" &&
+                           !outModData.ContainsKey("SEboatSails.1000"),
+                        "SynthesizeSaveBytesForExport must preserve custom modData and strip cloned boat SEboatSails");
+                    foreach (object obj in outObjs)
+                        Assert((int)sodType.GetField("sceneIndex").GetValue(obj) < 1000, "Exported SaveContainer must strip >= 1000 objects");
+                    foreach (object sp in outPrefs)
+                    {
+                        int spId = (int)spdType.GetField("instanceId").GetValue(sp);
+                        Assert(spId != 901 && spId != 902 && (int)spdType.GetField("itemParentObject").GetValue(sp) < 1000,
+                            "Exported SaveContainer must strip cloned boat crates and their nested children");
+                    }
+
+                    // Iteration 2 Regression: StripDynamicClonesFromSaveContainer removes excluded remote belt items and remaps stranded player onto owned vanilla boat or nearest port
+                    MethodInfo stripExtended = synthType.GetMethods(BindingFlags.Public | BindingFlags.Static)
+                        .First(m => m.Name == "StripDynamicClonesFromSaveContainer" && m.GetParameters().Length == 5);
+                    object liveStripSc = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(scType);
+                    var liveObjs = (System.Collections.IList)scType.GetField("savedObjects").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
+                    liveObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 43002f, 2f, -10f), identityQuat, identityQuat, 0, false, 0f, 0f, 0f, null, null, null));
+                    liveObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 43000f, 1f, -10f), identityQuat, identityQuat, 1000, true, 0f, 0f, 0f, null, null, null));
+                    liveObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 43080f, 1f, -10f), identityQuat, identityQuat, 10, true, 0f, 0f, 0f, null, null, null));
+                    scType.GetField("savedObjects").SetValue(liveStripSc, liveObjs);
+                    var livePrefs = (System.Collections.IList)scType.GetField("savedPrefabs").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
+                    livePrefs.Add(MakePrefab(701, 30, -1, 0, -1, 0f, 0f)); // Remote hidden belt item
+                    livePrefs.Add(MakePrefab(702, 31, 0, 701, -1, 0f, 0f)); // Nested inside remote belt crate
+                    livePrefs.Add(MakePrefab(703, 32, 1000, 0, -1, 0f, 0f)); // Cloned boat item
+                    livePrefs.Add(MakePrefab(704, 33, 10, 0, -1, 0f, 0f)); // Surviving vanilla boat item
+                    scType.GetField("savedPrefabs").SetValue(liveStripSc, livePrefs);
+                    scType.GetField("modData").SetValue(liveStripSc, new Dictionary<string, string> { { "SEboatSails.1000", "drop" }, { "KeepKey", "1" } });
+
+                    stripExtended.Invoke(null, new object[] { liveStripSc, new HashSet<int> { 701 }, false, null, null });
+                    Assert(liveObjs.Count == 2 && (int)sodType.GetField("sceneIndex").GetValue(liveObjs[1]) == 10,
+                        "StripDynamicClonesFromSaveContainer must strip >= 1000 object while keeping owned vanilla boat");
+                    Assert(livePrefs.Count == 1 && (int)spdType.GetField("instanceId").GetValue(livePrefs[0]) == 704,
+                        "StripDynamicClonesFromSaveContainer must strip excluded remote belt item + child and clone items while preserving 704");
+                    object movedPlayerPos = sodType.GetField("position").GetValue(liveObjs[0]);
+                    float movedX = (float)movedPlayerPos.GetType().GetField("x").GetValue(movedPlayerPos);
+                    Assert(Math.Abs(movedX - 43080f) < 1f, "Expected player stranded on clone 1000 to relocate onto kept owned boat 10 deck, got x=" + movedX);
+
+                    // Zero owned vanilla boats left -> ignores unowned boat at clone pos and relocates player to nearest port shore
+                    object shoreFallbackSc = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(scType);
+                    var shoreObjs = (System.Collections.IList)scType.GetField("savedObjects").FieldType.GetConstructor(Type.EmptyTypes).Invoke(null);
+                    shoreObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 18127f, 2f, -39590f), identityQuat, identityQuat, 0, false, 0f, 0f, 0f, null, null, null));
+                    shoreObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 18127f, 1f, -39590f), identityQuat, identityQuat, 1000, true, 0f, 0f, 0f, null, null, null));
+                    shoreObjs.Add(Activator.CreateInstance(sodType, Activator.CreateInstance(vec3Type, 18140f, 1f, -39590f), identityQuat, identityQuat, 20, false, 0f, 0f, 0f, null, null, null)); // Unowned shipyard boat!
+                    scType.GetField("savedObjects").SetValue(shoreFallbackSc, shoreObjs);
+                    stripExtended.Invoke(null, new object[] { shoreFallbackSc, null, true, null, null });
+                    object shorePlayerPos = sodType.GetField("position").GetValue(shoreObjs[0]);
+                    Type shoreVec3Type = shorePlayerPos.GetType();
+                    float shoreX = (float)shoreVec3Type.GetField("x").GetValue(shorePlayerPos);
+                    float shoreY = (float)shoreVec3Type.GetField("y").GetValue(shorePlayerPos);
+                    float shoreZ = (float)shoreVec3Type.GetField("z").GetValue(shorePlayerPos);
+                    object unityShorePos = Activator.CreateInstance(vec3Type, shoreX, shoreY, shoreZ);
+                    Type catalogType = asm.GetType("SailwindCoop.WorldServer.WorldPortCatalog", throwOnError: true);
+                    object[] nearArgs = new object[] { unityShorePos, null, 0f };
+                    Assert((bool)catalogType.GetMethod("FindNearestPort", BindingFlags.Public | BindingFlags.Static).Invoke(null, nearArgs) &&
+                           (float)nearArgs[2] < 5f,
+                        "Expected forced clone remap with zero owned vanilla boats to relocate player to nearest port shore, got (" + shoreX + "," + shoreZ + ")");
                 }
             }
             finally

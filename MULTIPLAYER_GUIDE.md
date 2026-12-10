@@ -4,7 +4,7 @@ This guide explains how co-op gameplay works for actions that behave differently
 
 The short rule is: the host owns the world, while each player keeps their own character progress where possible.
 
-Every machine needs a build with the same protocol number and compatible game version. The current build (0.13.0) uses **protocol 134** for Sailwind 0.41.1 / 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
+Every machine needs a build with the same protocol number and compatible game version. The current build (0.13.0) uses **protocol 137** for Sailwind 0.41.1 / 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
 Earlier releases use different protocols.
 
 <!--full-->
@@ -450,7 +450,7 @@ Sailwind Co-op supports two multi-ship **WorldServer + Bubble Authority** workfl
 - **Via Steam friend / relay link:** When the server configures `AllowSteamFriendJoin = true` and a reachable `PublicEndpoint`, any connected player publishes `+sailwind_coop_join srv:<host>:<port>` in Steam Rich Presence.
 - **Passwordless identity & no-pause join:** Clients automatically generate a local keypair (`BepInEx/config/SailwindCoop/coop_identity.key`) for handshake authentication (plus a server `Passcode` if enabled). On first join to a world, the client caches the neutral `template.save` locally and loads a compact compressed bootstrap into `Save.CoopSaveSlot` (`slot6.save` by default) without pausing active players on the server.
 - **Exporting an existing world:** In a loaded save, open **F8 -> Settings -> Export World Pack** to write a server-ready directory (`server.config.json`, `template.save`, and initial checkpoint) under `BepInEx/WorldServerPack` (or drop any vanilla `slot*.save` next to `server.config.json` on first boot).
-- **Protocol 134 `ModApi` & `.NET 10` server plugins:** Dedicated servers negotiate third-party `SailwindCoop.ModApi` capabilities (`SMC3` world-critical pinning alongside `RequiredModGuids` and `PinFirstClientMods` in `server.config.json`) and optionally load isolated `.NET 10` `ISailwindServerPlugin` DLLs from `server_plugins/` (`EnableServerPlugins = true`). See the [Mod Network API Guide](https://github.com/pander33/SailwindCoop/blob/main/docs/MOD_API_GUIDE.md).
+- **`ModApi` & `.NET 10` server plugins (Protocol 134+, currently 137):** Dedicated servers negotiate third-party `SailwindCoop.ModApi` capabilities (`SMC3` world-critical pinning alongside `RequiredModGuids` and `PinFirstClientMods` in `server.config.json`) and optionally load isolated `.NET 10` `ISailwindServerPlugin` DLLs from `server_plugins/` (`EnableServerPlugins = true`). See the [Mod Network API Guide](https://github.com/pander33/SailwindCoop/blob/main/docs/MOD_API_GUIDE.md).
 
 ### Server Admin Commands
 

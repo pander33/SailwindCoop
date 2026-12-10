@@ -20,14 +20,14 @@
 
 1. Файл [Net/Primitives/UnityMathShim.cs](../../Net/Primitives/UnityMathShim.cs) под `#if HEADLESS_SERVER` предоставляет совместимые структуры `UnityEngine.Vector2`, `UnityEngine.Vector3`, `UnityEngine.Quaternion` и `Mathf` с идентичными полями и методами, поэтому все сообщения продолжают использовать `Vector3` / `Quaternion` без отдельных обёрток `NetVec3`/`NetQuat`.
 2. `NetClock` работает чисто на `Stopwatch` без привязки к `UnityEngine.Time`, а главный цикл `Server/Program.cs` (`RunInteractiveLoop`) вызывает `host.PollNetwork()` с шагом ожидания `waitMs = 1..2 мс` и монотонными логическими часами `_logicOffsetMs` в `WorldServerHost`.
-3. Сериализация `NetDataWriter` / `NetDataReader` в [Protocol.cs](../../Net/Protocol.cs) сохраняет полную побайтовую идентичность на `Protocol 134` (`3` float на вектор, `4` float на кватернион), что проверяется в `ProtocolSmoke`.
+3. Сериализация `NetDataWriter` / `NetDataReader` в [Protocol.cs](../../Net/Protocol.cs) сохраняет полную побайтовую идентичность на `Protocol 137` (`3` float на вектор, `4` float на кватернион), что проверяется в `ProtocolSmoke`.
 
 ## Расширение протокола: резерв для P2P и блок `200..255`
 
-В [Messages.cs](../../Net/Messages/Messages.cs) объявлено **`166` значений `MsgType`** (`1..172` = **135** сообщений классического P2P и встроенных адаптеров, включая `167..169` Sailwind Radio и `170..172` Custom Paintings; `165` веток в `Protocol.Create` — `InteractRequest = 50` зарезервирован без кодека, `109..111` исключены в `#if !THUNDERSTORE`):
+В [Messages.cs](../../Net/Messages/Messages.cs) объявлено **`177` значений `MsgType`** (`1..172` = **135** сообщений классического P2P и встроенных адаптеров, включая `167..169` Sailwind Radio и `170..172` Custom Paintings; `176` веток в `Protocol.Create` — `InteractRequest = 50` зарезервирован без кодека, `109..111` исключены в `#if !THUNDERSTORE`):
 
-- **`173..199` (27 ID):** строго зарезервированы под дальнейшее развитие классического P2P / встроенного функционала; слот `250` держится неназначенным для `ProtocolSmoke` (`229..253` не распределены).
-- **`200..222, 254..255`:** выделены под единый протокол `WorldServer` + `Bubble Authority` (`Protocol 133+`), а **`223..228`** — под публичный Mod Network API (`SailwindCoop.ModApi`, `Protocol 134`, см. [01-REGISTRATION-AND-WIRE-PROTOCOL.md](../mod-api/01-REGISTRATION-AND-WIRE-PROTOCOL.md)):
+- **`173..199` (27 ID):** строго зарезервированы под дальнейшее развитие классического P2P / встроенного функционала; `235..237` зарезервированы под `SailwindHeraldChat`, `243..253` не распределены, а слот `250` держится неназначенным для `ProtocolSmoke`.
+- **`200..222, 229..234, 238..242, 254..255`:** выделены под единый протокол `WorldServer` + `Bubble Authority` (`Protocol 133..137`), а **`223..228`** — под публичный Mod Network API (`SailwindCoop.ModApi`, см. [01-REGISTRATION-AND-WIRE-PROTOCOL.md](../mod-api/01-REGISTRATION-AND-WIRE-PROTOCOL.md)):
 
 | `MsgType` | Имя сообщения | Канал и доставка | Направление и ключевые поля (фактический C#-контракт) |
 |---|---|---|---|
@@ -84,7 +84,7 @@
 
 ```text
 1. HelloExt (Mode=0 -> Challenge) / HelloExt (Mode=1, BIP-340 + Passcode) -> HelloExtAck (Mode=1)
-     └─ Сверка Protocol 134, GameBuild (SameGameFamily), WorldId, Capabilities/ClientModApis (SMC3) и CachedTemplateSha256.
+     └─ Сверка Protocol 137, GameBuild (SameGameFamily), WorldId, Capabilities/ClientModApis (SMC3) и CachedTemplateSha256.
 2. TemplateCacheCheck (FileTransfer Ch.3)
      └─ При попадании в кэш клиент шлёт TemplateRequest(ResumeChunkIndex = -1); при промахе скачивает
         нейтральный шаблон (маркер SW_NEUTRAL_TEMPLATE_V1 или импортированный .save) с квотой чанков.

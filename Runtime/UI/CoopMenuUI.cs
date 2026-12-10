@@ -157,7 +157,6 @@ namespace SailwindCoop.Runtime
         private ushort _sellConfirmBoatIndex;
         private ushort _viewSellConfirmBoatIndex;
         private float _sellConfirmUntil;
-        private string _adminAnnounce = "";
         private int _viewSaveSlot;
         private bool _viewAutoReconnect;
         private bool _viewConnIndicator;
@@ -1698,25 +1697,6 @@ namespace SailwindCoop.Runtime
             }
             GUILayout.EndHorizontal();
             GUILayout.Label("Target: NetId, Name, or PlayerId (Kick / Reset / Ban). Blank token works on embedded host.", _muted);
-
-            GUILayout.Space(2f);
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Herald", _muted, GUILayout.Width(48f));
-            GUI.SetNextControlName("CoopMenuField_AdminAnnounce");
-            _adminAnnounce = GUILayout.TextField(_adminAnnounce ?? "", 240, _textField, GUILayout.Height(FieldHeight));
-            if (GUILayout.Button("Announce", _primaryButton, GUILayout.Width(82f), GUILayout.Height(FieldHeight)))
-            {
-                string announceText = (_adminAnnounce ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
-                if (announceText.Length == 0)
-                    _status = "Enter message text for Harbormaster Herald announcement";
-                else
-                {
-                    SendAdmin(WorldAdminSubType.None, "say " + announceText);
-                    _adminAnnounce = "";
-                    _status = "Broadcasted Harbormaster announcement";
-                }
-            }
-            GUILayout.EndHorizontal();
 
             if (_viewHasLastAdminReply)
             {

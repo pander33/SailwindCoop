@@ -949,7 +949,11 @@ namespace SailwindCoop.Runtime
                 case VesselLifecycleStateMsg.KindHouseOwnershipSync:
                 {
                     bool requestedByUs = msg.RequestId != 0u && Shipyard != null && Shipyard.ConsumePendingDedicatedPurchaseRequest(msg.RequestId);
-                    System.Guid localCrew = Dedicated?.LatestCrewRoster != null ? Dedicated.LatestCrewRoster.CrewId : System.Guid.Empty;
+                    System.Guid localCrew = Dedicated?.LatestCrewRoster != null
+                        ? Dedicated.LatestCrewRoster.CrewId
+                        : (Dedicated?.Bootstrap?.LastBootstrap?.Player != null
+                            ? Dedicated.Bootstrap.LastBootstrap.Player.CrewId
+                            : System.Guid.Empty);
                     HouseOwnershipSync.ApplyFromLifecycle(msg, localCrew);
                     if (requestedByUs)
                     {

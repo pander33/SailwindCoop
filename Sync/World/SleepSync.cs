@@ -783,8 +783,8 @@ namespace SailwindCoop.Sync
 
 			// Rested: the screen clears and he may stay in bed (unless server sleep warp is still advancing toward morning).
 			bool rested = PlayerNeeds.sleep >= RestedSleep && (!holdDuringServerWarp || warpJustStopped);
-			bool keyWake = GameState.inBed == null && !Runtime.CoopKeybinds.SuppressGameplayInput &&
-			               !(coop != null && coop.CoopMenuOpen) && Input.anyKeyDown;
+			bool keyWake = GameState.inBed == null && !MenuTakesInput() && !Runtime.CoopKeybinds.SuppressGameplayInput &&
+			               !(coop != null && (coop.CoopMenuOpen || coop.ModalOverlayOpen || coop.MenuTypingText)) && Input.anyKeyDown;
 			if (!_recovery && !rested && !warpJustStopped && !keyWake) return;
 			Log("personal sleep ends: " + (_recovery ? "recovery done" : warpJustStopped ? "server warp ended" : rested ? "rested" : "key") +
 			    " after " + _personalAge.ToString("F0") + "s");

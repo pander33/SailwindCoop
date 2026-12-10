@@ -585,6 +585,30 @@ internal static class FastReconnectTests
             Assert(Calls(Method(coop, "HandleVesselLifecycleState"), "OnDedicatedVesselRegistered") &&
                 Calls(Method(coop, "HandleVesselLifecycleState"), "OnDedicatedVesselRemoved"),
                 "CoopBehaviour.HandleVesselLifecycleState must notify ModApiRuntime on vessel add and remove");
+
+            // Multi-repo Iteration 1 + Iteration 2 hardening invariants.
+            var embeddedHost = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.EmbeddedHostController");
+            var boatContexts = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BoatContexts`1");
+            var handleMessage = Method(dedicated, "HandleMessage");
+            Assert(!Calls(handleMessage, "ReconcileAllMooringsAndAnchorsInPlace") &&
+                   CalledBefore(tryCompleteCatchUp, "set_State", "ReconcileAllMooringsAndAnchorsInPlace"),
+                "ReconcileAllMooringsAndAnchorsInPlace must run in TryCompleteCatchUp after State becomes Playing, never in LoadingBootstrap HandleMessage");
+            Assert(Calls(Method(savePatches, "WriteWorld"), "StripDynamicClonesFromSaveContainer") &&
+                Calls(Method(savePatches, "WriteWorld"), "CollectRemotePersonalSaveExclusionIds") &&
+                Calls(Method(savePatches, "PreSaveGame"), "PrepareEmbeddedBubbleWorldForVanillaSave") &&
+                Calls(Method(embeddedHost, "FlushNetworkAndWriteCheckpoint"), "ApplyDirectEmbeddedClientFlush") &&
+                Calls(Method(embeddedHost, "FlushNetworkAndWriteCheckpoint"), "GetEmbeddedClientFlushCounters") &&
+                Calls(Method(boatContexts, "Refresh"), "get_SetEpoch") &&
+                Calls(Method(cloneMgr, "ReconcileVesselMooringsAndAnchorInPlace"), "IsAnchorStartComplete") &&
+                Calls(Method(itemSync, "Tick"), "RetryPendingBootstrapMemberships"),
+                "Iteration 1-3 fixes: WriteWorld clone+belt stripping, EmbeddedHost direct flush + per-session counters, BoatContexts SetEpoch, anchor pre-Start guard, and pending bootstrap item retries must be wired");
+            Assert(!Calls(Method(itemSync, "ReconcileDedicatedBootstrapItemsInPlace"), "op_Multiply"),
+                "ReconcileDedicatedBootstrapItemsInPlace must keep world-space house item rotations without double-multiplying by houseSo.transform.rotation");
+            int getStateIdx = catchUpInst.FindIndex(i =>
+                i.Operand is MethodReference mr && mr.Name == "get_State");
+            Assert(getStateIdx >= 0 && getStateIdx + 1 < stateSetIdx &&
+                   catchUpInst[getStateIdx + 1].OpCode == OpCodes.Ldc_I4_5,
+                "TryCompleteCatchUp must require State == DedicatedClientState.WaitingCatchUp (5) before transitioning to Playing");
         }
     }
 

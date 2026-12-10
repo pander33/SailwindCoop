@@ -68,6 +68,8 @@ namespace SailwindCoop.WorldServer
         public long LastRepSyncLogicMs = -60000L;
         public byte SleepPresenceFlags;
         public long LastSleepPresenceMs;
+        public long BubbleCheckpointsApplied;
+        public long CharStatesApplied;
 
         public readonly PeerEndpointInfo Routing = new PeerEndpointInfo();
     }
@@ -146,6 +148,23 @@ namespace SailwindCoop.WorldServer
         private long _lastCheckpointMs;
         private long _lastClockBroadcastMs = -2000L;
         private long _sleepWarpCooldownUntilLogicMs;
+
+        public void GetEmbeddedClientFlushCounters(Guid playerId, out long bubbleCheckpointsApplied, out long charStatesApplied)
+        {
+            bubbleCheckpointsApplied = 0L;
+            charStatesApplied = 0L;
+            if (playerId == Guid.Empty)
+                return;
+            foreach (WorldClientSession sess in _sessionsById.Values)
+            {
+                if (sess != null && sess.PlayerId == playerId && sess.Stage == PeerJoinStage.Playing)
+                {
+                    bubbleCheckpointsApplied = sess.BubbleCheckpointsApplied;
+                    charStatesApplied = sess.CharStatesApplied;
+                    return;
+                }
+            }
+        }
         private struct AuthorizedRefitLease
         {
             public long ExpiryLogicMs;
@@ -193,6 +212,8 @@ namespace SailwindCoop.WorldServer
         private bool _serverSleepWarpActive;
         private bool _warpAllTimeskip;
         private bool _warpTavern;
+        private double _warpTavernStartGameHours = -1.0;
+        private readonly HashSet<uint> _warpTavernMorningReachedPeers = new HashSet<uint>();
         private double _warpSleptGameHours;
         private float _clockWarpMultiplier = 1f;
         private byte _clockSleepingCount;
@@ -1207,33 +1228,7 @@ namespace SailwindCoop.WorldServer
                     break;
 
                 case PlayerCharacterStateMsg charState:
-                    if (session.Stage == PeerJoinStage.Playing &&
-                        session.PlayerId != Guid.Empty &&
-                        logicNowMs - session.LastCharStateLogicMs >= 1000L &&
-                        Database.Players.TryGetValue(session.PlayerId, out PlayerRecord charPr))
-                    {
-                        session.LastCharStateLogicMs = logicNowMs;
-                        charPr.Food = ClampFiniteNeed(charState.Food, 0f, 200f, charPr.Food);
-                        charPr.FoodDebt = ClampFiniteNeed(charState.FoodDebt, 0f, 200f, charPr.FoodDebt);
-                        charPr.Water = ClampFiniteNeed(charState.Water, 0f, 200f, charPr.Water);
-                        charPr.Sleep = ClampFiniteNeed(charState.Sleep, 0f, 200f, charPr.Sleep);
-                        charPr.SleepDebt = ClampFiniteNeed(charState.SleepDebt, 0f, 200f, charPr.SleepDebt);
-                        charPr.Vitamins = ClampFiniteNeed(charState.Vitamins, 0.01f, 200f, charPr.Vitamins);
-                        charPr.Protein = ClampFiniteNeed(charState.Protein, 0.01f, 200f, charPr.Protein);
-                        charPr.Alcohol = ClampFiniteNeed(charState.Alcohol, 0f, 200f, charPr.Alcohol);
-                        charPr.Tobacco = ClampFiniteNeed(charState.TobaccoWhite, 0f, 200f, charPr.Tobacco);
-                        charPr.TobaccoGreen = ClampFiniteNeed(charState.TobaccoGreen, 0f, 200f, charPr.TobaccoGreen);
-                        charPr.TobaccoBlack = ClampFiniteNeed(charState.TobaccoBlack, 0f, 200f, charPr.TobaccoBlack);
-                        charPr.TobaccoBrown = ClampFiniteNeed(charState.TobaccoBrown, 0f, 200f, charPr.TobaccoBrown);
-                        if (charState.LastVisitedPort >= -1 && charState.LastVisitedPort <= 63)
-                            charPr.LastVisitedPort = charState.LastVisitedPort;
-                        if (wallNowMs >= session.SkipRepOverwriteUntilWallMs &&
-                            logicNowMs - session.LastRepSyncLogicMs >= 2000L)
-                        {
-                            session.LastRepSyncLogicMs = logicNowMs;
-                            Economy.SyncPlayerReputation(session.PlayerId, charState.Reputation, wallNowMs);
-                        }
-                    }
+                    ApplyPlayerCharacterState(session, charState, logicNowMs, wallNowMs, ignoreThrottle: false);
                     break;
 
                 case ClientBootstrapReadyMsg ready:
@@ -2289,7 +2284,7 @@ namespace SailwindCoop.WorldServer
                     return vByIdx.RealPos;
                 }
             }
-            if (pr != null && pr.SupportPos != Vector3.zero && IsReasonablePos(pr.SupportPos))
+            if (pr != null && pr.SupportKind != SupportAnchorKind.Vessel && pr.SupportPos != Vector3.zero && IsReasonablePos(pr.SupportPos))
                 return pr.SupportPos;
             if (Database.DefaultSpawnPos != Vector3.zero && IsReasonablePos(Database.DefaultSpawnPos))
                 return Database.DefaultSpawnPos;
@@ -2624,6 +2619,26 @@ namespace SailwindCoop.WorldServer
                 case CrewActionKind.SellVessel:
                 {
                     int housesBeforeSell = Database.OwnedHouses.Count;
+                    VesselRecord targetSoldVr = null;
+                    if (req.TargetVesselId != Guid.Empty)
+                        Database.Vessels.TryGetValue(req.TargetVesselId, out targetSoldVr);
+                    else if (req.TargetBoatIndex > 0)
+                        Database.TryGetVesselByBoatIndex(req.TargetBoatIndex, out targetSoldVr);
+                    List<uint> candidateSoldItemIds = null;
+                    if (targetSoldVr != null)
+                    {
+                        foreach (var kvItem in Database.Items)
+                        {
+                            ItemRecord item = kvItem.Value;
+                            if (item != null &&
+                                item.Placement != ItemPlacementKind.Tombstone &&
+                                Database.IsItemAttachedToVessel(item, targetSoldVr.VesselId))
+                            {
+                                (candidateSoldItemIds ?? (candidateSoldItemIds = new List<uint>())).Add(item.ItemId);
+                            }
+                        }
+                    }
+
                     if (!Economy.SellCrewVessel(
                         session.PlayerId,
                         req.TargetVesselId,
@@ -2653,6 +2668,32 @@ namespace SailwindCoop.WorldServer
                     if (ModApi != null)
                         ModApi.PruneOrphanedState(Database, modDeleteDeltas);
                     StepClustering(logicNowMs, forceRun: true);
+                    if (candidateSoldItemIds != null)
+                    {
+                        for (int idx = 0; idx < candidateSoldItemIds.Count; idx++)
+                        {
+                            uint iid = candidateSoldItemIds[idx];
+                            if (Database.Items.TryGetValue(iid, out ItemRecord curItem) &&
+                                curItem != null &&
+                                curItem.Placement != ItemPlacementKind.Tombstone)
+                                continue;
+                            _liveMissionCargoItemIds.Remove(iid);
+                            var dso = new DespawnObjectMsg
+                            {
+                                Kind = (byte)NetObjKind.Item,
+                                InstanceId = unchecked((int)iid),
+                            };
+                            var recipients = new List<WorldClientSession>(_sessionsById.Values);
+                            for (int ri = 0; ri < recipients.Count; ri++)
+                            {
+                                WorldClientSession s = recipients[ri];
+                                if (s.Stage == PeerJoinStage.Playing || s.Stage == PeerJoinStage.WaitingCatchUpAck)
+                                    _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, dso);
+                                else if (s.Stage == PeerJoinStage.LoadingBootstrap)
+                                    EnqueueCatchUp(s, PeerExt.InteractiveChannel, dso);
+                            }
+                        }
+                    }
                     if (modDeleteDeltas != null && modDeleteDeltas.Count > 0)
                         BroadcastModDeltas(1u, modDeleteDeltas);
                     BroadcastWalletStateForCrewId(soldVr.OwnerCrewId);
@@ -2669,10 +2710,14 @@ namespace SailwindCoop.WorldServer
                         VesselId = soldVr.VesselId,
                         OwnerCrewId = soldVr.OwnerCrewId,
                     };
-                    foreach (var s in _sessionsById.Values)
+                    var sellRecipients = new List<WorldClientSession>(_sessionsById.Values);
+                    for (int ri = 0; ri < sellRecipients.Count; ri++)
                     {
+                        WorldClientSession s = sellRecipients[ri];
                         if (s.Stage == PeerJoinStage.Playing || s.Stage == PeerJoinStage.WaitingCatchUpAck)
                             _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, removedNotice);
+                        else if (s.Stage == PeerJoinStage.LoadingBootstrap)
+                            EnqueueCatchUp(s, PeerExt.InteractiveChannel, removedNotice);
                     }
                     EmitLog("[Economy] Player \"" + SanitizeForLog(session.PlayerName) + "\" sold vessel #" + soldVr.BoatIndex +
                         " for " + refundGold + " Gold.");
@@ -2845,8 +2890,10 @@ namespace SailwindCoop.WorldServer
                 return true;
             if (!IsFinite(sp.Pos) || !IsFinite(sp.Rot))
                 return false;
-            if ((sp.Frame == CoordFrame.Boat || sp.BoatIndex != 0) &&
-                (sp.BoatIndex == 0 || !stateBubble.SimulatedBoatIndices.Contains(sp.BoatIndex)))
+            bool hasBoatIndex = sp.BoatIndex != 0 && sp.BoatIndex != ushort.MaxValue;
+            if (sp.Frame == CoordFrame.Boat && !hasBoatIndex)
+                return false;
+            if (hasBoatIndex && !stateBubble.SimulatedBoatIndices.Contains(sp.BoatIndex))
                 return false;
             WorldClientSession holderSess = null;
             if (sp.HolderNetId != 0u &&
@@ -2885,10 +2932,10 @@ namespace SailwindCoop.WorldServer
             {
                 placement = ItemPlacementKind.Container;
                 parentItemId = unchecked((uint)sp.CrateId);
-                if (sp.Frame == CoordFrame.Boat && Database.TryGetVesselByBoatIndex(sp.BoatIndex, out VesselRecord cVr))
+                if (sp.Frame == CoordFrame.Boat && hasBoatIndex && Database.TryGetVesselByBoatIndex(sp.BoatIndex, out VesselRecord cVr))
                     vesselId = cVr.VesselId;
             }
-            else if (sp.Frame == CoordFrame.Boat && Database.TryGetVesselByBoatIndex(sp.BoatIndex, out VesselRecord vr))
+            else if (sp.Frame == CoordFrame.Boat && hasBoatIndex && Database.TryGetVesselByBoatIndex(sp.BoatIndex, out VesselRecord vr))
             {
                 placement = ItemPlacementKind.VesselDeck;
                 vesselId = vr.VesselId;
@@ -2975,8 +3022,10 @@ namespace SailwindCoop.WorldServer
                 return false;
             if (!IsFinite(st.Pos) || !IsFinite(st.Rot) || !IsFinite(st.Vel))
                 return false;
-            if ((st.Frame == CoordFrame.Boat || st.BoatIndex != 0) &&
-                (st.BoatIndex == 0 || !stateBubble.SimulatedBoatIndices.Contains(st.BoatIndex)))
+            bool hasBoatIndex = st.BoatIndex != 0 && st.BoatIndex != ushort.MaxValue;
+            if (st.Frame == CoordFrame.Boat && !hasBoatIndex)
+                return false;
+            if (hasBoatIndex && !stateBubble.SimulatedBoatIndices.Contains(st.BoatIndex))
                 return false;
             WorldClientSession holderSess = null;
             if (st.HolderNetId != 0u &&
@@ -2998,7 +3047,7 @@ namespace SailwindCoop.WorldServer
                 return true;
 
             VesselRecord vr = null;
-            if (st.Frame == CoordFrame.Boat)
+            if (st.Frame == CoordFrame.Boat && hasBoatIndex)
                 Database.TryGetVesselByBoatIndex(st.BoatIndex, out vr);
 
             rec.PrefabIndex = st.PrefabIndex;
@@ -3631,7 +3680,11 @@ namespace SailwindCoop.WorldServer
                 if (_serverSleepWarpActive)
                 {
                     _serverSleepWarpActive = false;
+                    _warpAllTimeskip = false;
+                    _warpTavern = false;
+                    _warpTavernStartGameHours = -1.0;
                     _warpSleptGameHours = 0.0;
+                    _warpTavernMorningReachedPeers.Clear();
                     stateChanged = true;
                 }
             }
@@ -3643,16 +3696,30 @@ namespace SailwindCoop.WorldServer
                     {
                         _serverSleepWarpActive = true;
                         _warpSleptGameHours = 0.0;
+                        _warpTavernMorningReachedPeers.Clear();
                         _warpAllTimeskip = allTimeskip;
-                        _warpTavern = anyTavernOrHouse && allTimeskip;
+                        bool nextTavern = anyTavernOrHouse && allTimeskip;
+                        _warpTavern = nextTavern;
+                        _warpTavernStartGameHours = nextTavern ? 0.0 : -1.0;
                         stateChanged = true;
                     }
                 }
                 if (_serverSleepWarpActive)
                 {
                     nextMult = allTimeskip ? 18f : 9f;
-                    if (!allTimeskip) _warpAllTimeskip = false;
-                    if (!anyTavernOrHouse || !allTimeskip) _warpTavern = false;
+                    _warpAllTimeskip = allTimeskip;
+                    bool nextTavern = anyTavernOrHouse && allTimeskip;
+                    if (nextTavern && !_warpTavern)
+                    {
+                        _warpTavernStartGameHours = _warpSleptGameHours;
+                        _warpTavernMorningReachedPeers.Clear();
+                    }
+                    else if (!nextTavern)
+                    {
+                        _warpTavernStartGameHours = -1.0;
+                        _warpTavernMorningReachedPeers.Clear();
+                    }
+                    _warpTavern = nextTavern;
                 }
             }
 
@@ -3675,6 +3742,69 @@ namespace SailwindCoop.WorldServer
             return nextMult;
         }
 
+        private static float ComputeLocalSolarHour(float globalTimeOfDay, float realX)
+        {
+            float t = (globalTimeOfDay + (realX / (9000f * 15f))) % 24f;
+            if (t < 0f) t += 24f;
+            return t;
+        }
+
+        private bool UpdateAndCheckTavernMorningReady()
+        {
+            int sleepingTavernPeers = 0;
+            bool anyExplicitTavernFlag = false;
+            foreach (var s in _sessionsById.Values)
+            {
+                if (s.Stage != PeerJoinStage.Playing)
+                    continue;
+                byte flags = s.SleepPresenceFlags;
+                if ((flags & (SleepPresenceMsg.InBed | SleepPresenceMsg.Wants)) != 0 &&
+                    (flags & SleepPresenceMsg.Tavern) != 0)
+                {
+                    anyExplicitTavernFlag = true;
+                    break;
+                }
+            }
+
+            foreach (var s in _sessionsById.Values)
+            {
+                if (s.Stage != PeerJoinStage.Playing)
+                    continue;
+                byte flags = s.SleepPresenceFlags;
+                if ((flags & (SleepPresenceMsg.InBed | SleepPresenceMsg.Wants)) == 0)
+                    continue;
+                if (anyExplicitTavernFlag && (flags & SleepPresenceMsg.Tavern) == 0)
+                    continue;
+
+                sleepingTavernPeers++;
+                float localTime = ComputeLocalSolarHour(Database.TimeOfDay, s.Routing.RealPos.x);
+                bool inMorningBand = (localTime >= 6.84f && localTime <= 7.8f) ||
+                                     (flags & SleepPresenceMsg.MorningWindow) != 0;
+                double tavernElapsedHours = _warpTavernStartGameHours >= 0.0
+                    ? (_warpSleptGameHours - _warpTavernStartGameHours)
+                    : _warpSleptGameHours;
+                if (inMorningBand && tavernElapsedHours >= 3.3)
+                    _warpTavernMorningReachedPeers.Add(s.NetId);
+            }
+
+            if (sleepingTavernPeers == 0)
+                return false;
+
+            foreach (var s in _sessionsById.Values)
+            {
+                if (s.Stage != PeerJoinStage.Playing)
+                    continue;
+                byte flags = s.SleepPresenceFlags;
+                if ((flags & (SleepPresenceMsg.InBed | SleepPresenceMsg.Wants)) == 0)
+                    continue;
+                if (anyExplicitTavernFlag && (flags & SleepPresenceMsg.Tavern) == 0)
+                    continue;
+                if (!_warpTavernMorningReachedPeers.Contains(s.NetId))
+                    return false;
+            }
+            return true;
+        }
+
         private void CheckServerSleepWarpCompletion(
             long logicNowMs,
             float prevTimeOfDay,
@@ -3686,9 +3816,15 @@ namespace SailwindCoop.WorldServer
                 return;
 
             _ = prevTimeOfDay;
+            _ = allMorningWindow;
             bool done;
             if (_warpTavern)
-                done = (allMorningWindow && _warpSleptGameHours >= 1.5) || _warpSleptGameHours >= 14.0;
+            {
+                double tavernElapsedHours = _warpTavernStartGameHours >= 0.0
+                    ? (_warpSleptGameHours - _warpTavernStartGameHours)
+                    : _warpSleptGameHours;
+                done = UpdateAndCheckTavernMorningReady() || tavernElapsedHours >= 21.5;
+            }
             else if (_warpAllTimeskip)
                 done = _warpSleptGameHours >= 4.5;
             else
@@ -3699,8 +3835,12 @@ namespace SailwindCoop.WorldServer
 
             string reason = _warpTavern ? "morning" : (allRested ? "crew rested" : "slept long enough");
             _serverSleepWarpActive = false;
+            _warpAllTimeskip = false;
+            _warpTavern = false;
+            _warpTavernStartGameHours = -1.0;
             _clockWarpMultiplier = 1f;
             _warpSleptGameHours = 0.0;
+            _warpTavernMorningReachedPeers.Clear();
             _clockSleepingCount = 0;
             _sleepWarpCooldownUntilLogicMs = logicNowMs + 1500L;
             stateChanged = true;
@@ -4216,7 +4356,7 @@ namespace SailwindCoop.WorldServer
                 Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble joinBubble);
                 List<ModStateDeltaEntry> peerDir = BuildSystemPeerDirectoryEntries(session.NetId);
                 List<ModStateBaselineMsg> modBaselines = ModApi.BuildWorldJoinBaselines(session.PlayerId, session.ModApis, joinBubble, peerDir, joinElapsedHours, joinElapsedRealSec);
-                SendModBaselines(session, modBaselines);
+                SendModBaselines(session, modBaselines, PeerExt.InteractiveChannel);
                 session.InitialModBaselinesSent = true;
             }
 
@@ -4260,6 +4400,77 @@ namespace SailwindCoop.WorldServer
             });
         }
 
+        private bool ApplyPlayerCharacterState(
+            WorldClientSession session,
+            PlayerCharacterStateMsg charState,
+            long logicNowMs,
+            long wallNowMs,
+            bool ignoreThrottle)
+        {
+            if (session == null || charState == null ||
+                session.Stage != PeerJoinStage.Playing ||
+                session.PlayerId == Guid.Empty)
+                return false;
+            if (!ignoreThrottle && logicNowMs - session.LastCharStateLogicMs < 1000L)
+                return false;
+            if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord charPr) || charPr == null)
+                return false;
+
+            session.LastCharStateLogicMs = logicNowMs;
+            charPr.Food = ClampFiniteNeed(charState.Food, 0f, 200f, charPr.Food);
+            charPr.FoodDebt = ClampFiniteNeed(charState.FoodDebt, 0f, 200f, charPr.FoodDebt);
+            charPr.Water = ClampFiniteNeed(charState.Water, 0f, 200f, charPr.Water);
+            charPr.Sleep = ClampFiniteNeed(charState.Sleep, 0f, 200f, charPr.Sleep);
+            charPr.SleepDebt = ClampFiniteNeed(charState.SleepDebt, 0f, 200f, charPr.SleepDebt);
+            charPr.Vitamins = ClampFiniteNeed(charState.Vitamins, 0.01f, 200f, charPr.Vitamins);
+            charPr.Protein = ClampFiniteNeed(charState.Protein, 0.01f, 200f, charPr.Protein);
+            charPr.Alcohol = ClampFiniteNeed(charState.Alcohol, 0f, 200f, charPr.Alcohol);
+            charPr.Tobacco = ClampFiniteNeed(charState.TobaccoWhite, 0f, 200f, charPr.Tobacco);
+            charPr.TobaccoGreen = ClampFiniteNeed(charState.TobaccoGreen, 0f, 200f, charPr.TobaccoGreen);
+            charPr.TobaccoBlack = ClampFiniteNeed(charState.TobaccoBlack, 0f, 200f, charPr.TobaccoBlack);
+            charPr.TobaccoBrown = ClampFiniteNeed(charState.TobaccoBrown, 0f, 200f, charPr.TobaccoBrown);
+            if (charState.LastVisitedPort >= -1 && charState.LastVisitedPort <= 63)
+                charPr.LastVisitedPort = charState.LastVisitedPort;
+            if (wallNowMs >= session.SkipRepOverwriteUntilWallMs &&
+                (ignoreThrottle || logicNowMs - session.LastRepSyncLogicMs >= 2000L))
+            {
+                session.LastRepSyncLogicMs = logicNowMs;
+                Economy.SyncPlayerReputation(session.PlayerId, charState.Reputation, wallNowMs);
+            }
+            session.CharStatesApplied++;
+            return true;
+        }
+
+        internal bool ApplyDirectEmbeddedClientFlush(Guid playerId, BubbleCheckpointMsg checkpoint, PlayerCharacterStateMsg charState)
+        {
+            if (_disposed || playerId == Guid.Empty) return false;
+            WorldClientSession target = null;
+            foreach (WorldClientSession sess in _sessionsById.Values)
+            {
+                if (sess != null && sess.PlayerId == playerId && sess.Stage == PeerJoinStage.Playing)
+                {
+                    target = sess;
+                    break;
+                }
+            }
+            if (target == null) return false;
+
+            bool anyApplied = false;
+            if (checkpoint != null)
+            {
+                HandleBubbleCheckpoint(target, checkpoint);
+                anyApplied = true;
+            }
+            if (charState != null)
+            {
+                long logicNowMs = CurrentLogicMs();
+                long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (ApplyPlayerCharacterState(target, charState, logicNowMs, wallNowMs, ignoreThrottle: true))
+                    anyApplied = true;
+            }
+            return anyApplied;
+        }
+
         private void HandleBubbleCheckpoint(WorldClientSession session, BubbleCheckpointMsg cp)
         {
             if (session.Stage != PeerJoinStage.Playing ||
@@ -4269,6 +4480,8 @@ namespace SailwindCoop.WorldServer
             if (!Clusterer.CurrentBubbles.TryGetValue(cp.BubbleId, out ActiveBubble bubble) ||
                 bubble.LeaderNetId != session.NetId)
                 return;
+
+            session.BubbleCheckpointsApplied++;
 
             long logicNowMs = CurrentLogicMs();
             var bubbleVesselIds = new HashSet<Guid>();
@@ -4327,43 +4540,46 @@ namespace SailwindCoop.WorldServer
                 SettledItemPoseDto si = cp.SettledItems[i];
                 if (!IsFinite(si.LocalPos) || !IsFinite(si.LocalRot) || !IsFinite(si.Health) || !IsFinite(si.Amount))
                     continue;
-                if (si.VesselId != Guid.Empty &&
-                    (!Database.Vessels.TryGetValue(si.VesselId, out VesselRecord targetVessel) ||
-                     targetVessel.AssignedBubbleId != cp.BubbleId ||
-                     !bubble.SimulatedBoatIndices.Contains(targetVessel.BoatIndex)))
+                if (!Database.Items.TryGetValue(si.ItemId, out ItemRecord ir) ||
+                    ir == null ||
+                    ir.Placement == ItemPlacementKind.Tombstone ||
+                    ir.Placement == ItemPlacementKind.PlayerBelt ||
+                    ir.Placement == ItemPlacementKind.PlayerHand ||
+                    si.ItemRevision < ir.ItemRevision)
                     continue;
-                if (Database.Items.TryGetValue(si.ItemId, out ItemRecord ir) &&
-                    ir.Placement != ItemPlacementKind.Tombstone &&
-                    ir.Placement != ItemPlacementKind.PlayerBelt &&
-                    ir.Placement != ItemPlacementKind.PlayerHand &&
-                    si.ItemRevision >= ir.ItemRevision)
-                {
-                    if (!IsItemInBubbleScope(ir, bubble))
-                        continue;
 
-                    if (ir.Placement != ItemPlacementKind.Container || ir.ParentItemId == 0u)
-                    {
-                        if (si.VesselId != Guid.Empty)
-                        {
-                            ir.Placement = ItemPlacementKind.VesselDeck;
-                            ir.VesselId = si.VesselId;
-                        }
-                        else if (ir.Placement != ItemPlacementKind.VesselDeck || ir.VesselId == Guid.Empty)
-                        {
-                            // Do not demote an existing simulated deck item to WorldShore if a frame omitted VesselId.
-                            ir.Placement = ItemPlacementKind.WorldShore;
-                            ir.VesselId = Guid.Empty;
-                        }
-                        ir.SceneKey = "";
-                        ir.LastConfirmedSceneKey = "";
-                    }
-                    ir.LocalPos = si.LocalPos;
-                    ir.LocalRot = si.LocalRot;
-                    ir.Nailed = si.Nailed;
-                    ir.ItemRevision = Math.Max(ir.ItemRevision, si.ItemRevision);
-                    ir.Health = si.Health;
-                    ir.Amount = si.Amount;
-                }
+                Guid effectiveVesselId = si.VesselId != Guid.Empty
+                    ? si.VesselId
+                    : (ir.Placement == ItemPlacementKind.VesselDeck ? ir.VesselId : Guid.Empty);
+                if (effectiveVesselId == Guid.Empty)
+                    continue;
+                if (!Database.Vessels.TryGetValue(effectiveVesselId, out VesselRecord targetVessel) ||
+                    targetVessel.AssignedBubbleId != cp.BubbleId ||
+                    !bubble.SimulatedBoatIndices.Contains(targetVessel.BoatIndex))
+                    continue;
+                if (!IsItemInBubbleScope(ir, bubble))
+                    continue;
+                if ((ir.Placement == ItemPlacementKind.Container || ir.Placement == ItemPlacementKind.Fixture) &&
+                    ir.ParentItemId != 0u)
+                    continue;
+                if (TryExtractCargoInventorySlot(ir.SceneKey, out int existingInvSlot) && existingInvSlot >= 100)
+                    continue;
+
+                ir.Placement = ItemPlacementKind.VesselDeck;
+                ir.VesselId = effectiveVesselId;
+                ir.ParentItemId = 0u;
+                ir.SceneKey = "";
+                ir.LastConfirmedKind = SupportAnchorKind.Vessel;
+                ir.LastConfirmedVesselId = effectiveVesselId;
+                ir.LastConfirmedSceneKey = "";
+                ir.LastConfirmedPos = si.LocalPos;
+                ir.LastConfirmedRot = si.LocalRot;
+                ir.LocalPos = si.LocalPos;
+                ir.LocalRot = si.LocalRot;
+                ir.Nailed = si.Nailed;
+                ir.ItemRevision = Math.Max(ir.ItemRevision, si.ItemRevision);
+                ir.Health = si.Health;
+                ir.Amount = si.Amount;
             }
         }
 
@@ -4905,11 +5121,15 @@ namespace SailwindCoop.WorldServer
                             Kind = (byte)NetObjKind.Item,
                             InstanceId = unchecked((int)iid),
                         };
-                        foreach (var playingSess in _sessionsById.Values)
+                        var resetItemRecipients = new List<WorldClientSession>(_sessionsById.Values);
+                        for (int ri = 0; ri < resetItemRecipients.Count; ri++)
                         {
+                            WorldClientSession playingSess = resetItemRecipients[ri];
                             if (playingSess.Stage == PeerJoinStage.Playing ||
                                 playingSess.Stage == PeerJoinStage.WaitingCatchUpAck)
                                 _transport.SendToPeer(playingSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, dso);
+                            else if (playingSess.Stage == PeerJoinStage.LoadingBootstrap)
+                                EnqueueCatchUp(playingSess, PeerExt.InteractiveChannel, dso);
                         }
                     }
                     for (int vi = 0; vi < deletedResetVessels.Count; vi++)
@@ -4926,11 +5146,15 @@ namespace SailwindCoop.WorldServer
                             OwnerCrewId = delVr.OwnerCrewId,
                             ErrorReason = "reset",
                         };
-                        foreach (var playingSess in _sessionsById.Values)
+                        var resetVesselRecipients = new List<WorldClientSession>(_sessionsById.Values);
+                        for (int ri = 0; ri < resetVesselRecipients.Count; ri++)
                         {
+                            WorldClientSession playingSess = resetVesselRecipients[ri];
                             if (playingSess.Stage == PeerJoinStage.Playing ||
                                 playingSess.Stage == PeerJoinStage.WaitingCatchUpAck)
                                 _transport.SendToPeer(playingSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, removedMsg);
+                            else if (playingSess.Stage == PeerJoinStage.LoadingBootstrap)
+                                EnqueueCatchUp(playingSess, PeerExt.InteractiveChannel, removedMsg);
                         }
                     }
                     if (modDeleteDeltas != null && modDeleteDeltas.Count > 0)
@@ -6892,66 +7116,6 @@ namespace SailwindCoop.WorldServer
             return payload;
         }
 
-        private List<uint> CollectPersonalContractItemWatchIds(Guid playerId)
-        {
-            if (playerId == Guid.Empty || Database?.Contracts == null || Database.Contracts.Count == 0)
-                return null;
-            Guid soleRemovedCrewId = Guid.Empty;
-            if (Database.Players != null &&
-                Database.Crews != null &&
-                Database.Players.TryGetValue(playerId, out PlayerRecord targetPr) &&
-                targetPr != null &&
-                targetPr.CrewId != Guid.Empty &&
-                Database.Crews.TryGetValue(targetPr.CrewId, out CrewRecord targetCrew) &&
-                targetCrew != null &&
-                !targetCrew.IsGlobalSingleCrew &&
-                targetCrew.MemberPlayerIds != null &&
-                (targetCrew.MemberPlayerIds.Count == 0 ||
-                 (targetCrew.MemberPlayerIds.Count == 1 && targetCrew.MemberPlayerIds[0] == playerId)))
-            {
-                soleRemovedCrewId = targetCrew.CrewId;
-            }
-            HashSet<uint> watch = null;
-            foreach (var cr in Database.Contracts.Values)
-            {
-                if (cr == null || cr.CargoItemIds == null)
-                    continue;
-                bool isRemovedPersonal = !cr.IsCrewContract && cr.OwnerPlayerId == playerId;
-                bool isRemovedSoleCrew = soleRemovedCrewId != Guid.Empty && cr.CrewId == soleRemovedCrewId;
-                if (!isRemovedPersonal && !isRemovedSoleCrew)
-                    continue;
-                for (int i = 0; i < cr.CargoItemIds.Count; i++)
-                {
-                    uint iid = cr.CargoItemIds[i];
-                    if (iid != 0u && Database.Items.TryGetValue(iid, out ItemRecord rec) && rec != null &&
-                        (rec.Placement == ItemPlacementKind.VesselDeck || rec.Placement == ItemPlacementKind.WorldShore))
-                    {
-                        if (watch == null) watch = new HashSet<uint>();
-                        watch.Add(iid);
-                    }
-                }
-            }
-            if (watch == null) return null;
-            bool added;
-            do
-            {
-                added = false;
-                foreach (var kv in Database.Items)
-                {
-                    ItemRecord child = kv.Value;
-                    if (child != null && child.ParentItemId != 0 &&
-                        !watch.Contains(kv.Key) &&
-                        watch.Contains(child.ParentItemId))
-                    {
-                        watch.Add(kv.Key);
-                        added = true;
-                    }
-                }
-            }
-            while (added);
-            return new List<uint>(watch);
-        }
-
         internal static int RunOfflineResetPlayer(
             string worldDir,
             ServerConfig cfg,
@@ -7287,22 +7451,25 @@ namespace SailwindCoop.WorldServer
                         if (c.SavedMissions[m].GoodPrefabIndex != 0 || c.SavedMissions[m].GoodCount != 0)
                             activeMissions++;
                 }
-                if (activeMissions == 0 && c.ActiveContracts != null && database.Contracts != null)
+                if (database.Contracts != null && database.Contracts.Count > 0)
                 {
-                    for (int m = 0; m < c.ActiveContracts.Count; m++)
+                    var activeContractIds = new HashSet<Guid>();
+                    if (c.ActiveContracts != null)
                     {
-                        if (database.Contracts.TryGetValue(c.ActiveContracts[m], out ContractRecord cr) &&
-                            cr != null && !cr.Completed && !cr.Abandoned)
-                            activeMissions++;
+                        for (int m = 0; m < c.ActiveContracts.Count; m++)
+                        {
+                            Guid cid = c.ActiveContracts[m];
+                            if (database.Contracts.TryGetValue(cid, out ContractRecord cr) &&
+                                cr != null && !cr.Completed && !cr.Abandoned)
+                                activeContractIds.Add(cid);
+                        }
                     }
-                }
-                if (activeMissions == 0 && database.Contracts != null)
-                {
                     foreach (ContractRecord cr in database.Contracts.Values)
                     {
                         if (cr != null && !cr.Completed && !cr.Abandoned && cr.CrewId == c.CrewId)
-                            activeMissions++;
+                            activeContractIds.Add(cr.ContractId);
                     }
+                    activeMissions += activeContractIds.Count;
                 }
                 crewList.Add(new Dictionary<string, object>(StringComparer.Ordinal)
                 {
@@ -7487,7 +7654,9 @@ namespace SailwindCoop.WorldServer
             if (entries == null || entries.Count == 0) return;
             foreach (WorldClientSession target in _sessionsById.Values)
             {
-                if (target.Stage != PeerJoinStage.Playing || target.NetId == 0u)
+                if ((target.Stage != PeerJoinStage.Playing &&
+                     !(target.Stage == PeerJoinStage.WaitingCatchUpAck && target.InitialModBaselinesSent)) ||
+                    target.NetId == 0u)
                     continue;
 
                 var byMod = new Dictionary<uint, List<ModStateDeltaEntry>>();
@@ -7530,7 +7699,10 @@ namespace SailwindCoop.WorldServer
                             batch.Add(kv.Value[idx++]);
                             est += eb;
                         }
-                        _transport.SendToPeer(target.SessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered, new ModStateDeltaMsg
+                        byte deltaChannel = target.Stage == PeerJoinStage.WaitingCatchUpAck
+                            ? PeerExt.InteractiveChannel
+                            : PeerExt.BulkStateChannel;
+                        _transport.SendToPeer(target.SessionId, deltaChannel, DeliveryMethod.ReliableOrdered, new ModStateDeltaMsg
                         {
                             ModId = kv.Key,
                             SourceNetId = sourceNetId,
@@ -7621,8 +7793,10 @@ namespace SailwindCoop.WorldServer
             foreach (WorldClientSession other in _sessionsById.Values)
             {
                 if (other.NetId == peerNetId) continue;
-                if (other.Stage != PeerJoinStage.Playing && other.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
-                _transport.SendToPeer(other.SessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered, delta);
+                bool waitingAfterInitial = other.Stage == PeerJoinStage.WaitingCatchUpAck && other.InitialModBaselinesSent;
+                if (other.Stage != PeerJoinStage.Playing && !waitingAfterInitial) continue;
+                byte channel = waitingAfterInitial ? PeerExt.InteractiveChannel : PeerExt.BulkStateChannel;
+                _transport.SendToPeer(other.SessionId, channel, DeliveryMethod.ReliableOrdered, delta);
             }
         }
 

@@ -221,12 +221,53 @@ namespace SailwindCoop.Runtime
                 _realtimeAccumMs %= stepMs;
         }
 
-        public string SyncWorldToSave(string targetSavePath = null)
+        public void FlushNetworkAndWriteCheckpoint(DedicatedClientSession localClient = null)
+        {
+            if (!IsRunning || _host == null)
+                return;
+
+            _host.GetEmbeddedClientFlushCounters(_ownerPlayerId, out long cpBefore, out long csBefore);
+            BubbleCheckpointMsg cp = null;
+            PlayerCharacterStateMsg cs = null;
+            if (localClient != null)
+                localClient.FlushToServerNow(out cp, out cs, forceCharacter: true);
+
+            if (cp != null || cs != null)
+            {
+                for (int i = 0; i < 12; i++)
+                {
+                    localClient?.PollNetworkOnce();
+                    _host.PollNetwork();
+                    _host.GetEmbeddedClientFlushCounters(_ownerPlayerId, out long cpNow, out long csNow);
+                    bool cpDone = cp == null || cpNow > cpBefore;
+                    bool csDone = cs == null || csNow > csBefore;
+                    if (cpDone && csDone)
+                        break;
+                    if (i < 11)
+                        System.Threading.Thread.Sleep(3);
+                }
+
+                _host.GetEmbeddedClientFlushCounters(_ownerPlayerId, out long cpFinal, out _);
+                BubbleCheckpointMsg fallbackCp = (cp != null && cpFinal == cpBefore) ? cp : null;
+                if (fallbackCp != null || cs != null)
+                    _host.ApplyDirectEmbeddedClientFlush(_ownerPlayerId, fallbackCp, cs);
+            }
+            else
+            {
+                _host.PollNetwork();
+            }
+
+            Tick(_host.ClockMs);
+            if (_host.Database != null)
+                _host.Checkpoints?.WriteCheckpoint(_host.Database.CloneSnapshot(), _host.Receipts.Snapshot());
+        }
+
+        public string SyncWorldToSave(string targetSavePath = null, DedicatedClientSession localClient = null)
         {
             if (!IsRunning || _host?.Database == null)
                 throw new InvalidOperationException("Embedded host is not running.");
 
-            _host.Checkpoints?.WriteCheckpoint(_host.Database.CloneSnapshot(), _host.Receipts.Snapshot());
+            FlushNetworkAndWriteCheckpoint(localClient);
 
             string resolvedTarget = !string.IsNullOrWhiteSpace(targetSavePath)
                 ? targetSavePath

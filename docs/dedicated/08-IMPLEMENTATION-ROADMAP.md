@@ -4,7 +4,7 @@
 
 Документ фиксирует структуру реализованного кода, контракты и этапы построения архитектуры [01](01-SESSION.md)–[07](07-PROXIMITY-REPLICATION.md) на кодовой базе `SailwindCoop` с сохранением сборки обеих редакций (`Full` и `Thunderstore`).
 
-> **Статус на `main` (`Protocol 134`):** этапы **`P1`–`P6`**, публичный [SailwindCoop.ModApi](../mod-api/README.md) (`M1`–`M5`) и доработки плавности/быстрого реконнекта **реализованы в исходниках**. Без-Unity прогоны (`ProtocolSmoke` `165/264/42 226`, `RuntimeSmoke` `298/298`, `WorldServerSmoke` `31/31`, `CompatSmoke` `53/53`) проходят, а фактическая живая приёмка в Unity Mono ведётся в [СОСТОЯНИЕ.md](../../СОСТОЯНИЕ.md).
+> **Статус на `main` (`Protocol 137`):** этапы **`P1`–`P6`**, публичный [SailwindCoop.ModApi](../mod-api/README.md) (`M1`–`M5`) и доработки плавности/быстрого реконнекта **реализованы в исходниках**. Без-Unity прогоны (`ProtocolSmoke`, `RuntimeSmoke`, `WorldServerSmoke`, `CompatSmoke`) проходят, а фактическая живая приёмка в Unity Mono ведётся в [СОСТОЯНИЕ.md](../../СОСТОЯНИЕ.md).
 
 ## Фактическая структура кода и каталогов
 
@@ -16,8 +16,8 @@ SailwindCoop/
     Primitives/
       UnityMathShim.cs               # Шим Vector2/Vector3/Quaternion/Mathf для headless .NET 10
       Crc32.cs                       # CRC-32 для WAL, SMA1 и ModIdHasher
-    Messages/*                       # Все MsgType 1..172 + 200..228 + 254..255 (BubbleMessages, ModApiMessages)
-    Protocol.cs                      # Кодек v134 с ThreadStatic-пулами и 4 каналами PeerExt
+    Messages/*                       # Все MsgType 1..172 + 200..255 (включая 223..228 ModApi, 229..234/238..242 Dedicated/Gameplay)
+    Protocol.cs                      # Кодек v137 с ThreadStatic-пулами и 4 каналами PeerExt
     MessageDirection.cs              # MsgFlow + IsBubbleLeaderRequest + IsBubbleBroadcastState + AcceptOnWorldServer
     ModManifest.cs, ModVersions.cs   # 64-битный ulong ModFeatures, ModCapabilityMap, SameGameFamily
     Transport/*                      # SteamLink, DatagramTunnel, SteamJoinLink, LanDiscovery, LagRelay, LinkHealthMonitor
@@ -61,7 +61,7 @@ SailwindCoop/
     ClientBootstrapSynthesizer.cs    # SW_NEUTRAL_TEMPLATE_V1 + JoinBootstrapData -> SaveContainer
     WorldPackExporter.cs             # Экспорт SP/slot*.save <-> world/ и Sync world to save
   Tools/
-    WorldServerSmoke/                # Headless-тесты на net10.0 (31/31)
+    WorldServerSmoke/                # Headless-тесты на net10.0 (54/54)
     ModApiSdk/                       # CoopModBridge.cs (zero-DLL C# 5.0 мост) + README-MOD-API.md
 ```
 
@@ -100,8 +100,8 @@ public interface IAuthorityContext
 
 | Этап | Содержание работ | Критерий перехода к следующему этапу |
 |---|---|---|
-| **P1. Совместный слой `Net/`, `CoopSessionContext` и `MessageDirection` *(реализовано на `main`)*** | Вынести общую математику в `Net/Primitives/UnityMathShim.cs` (`HEADLESS_SERVER`), зарезервировать `173..199` и добавить `MsgType 200..228, 254..255`; заменить прямые проверки `Role.Host` в `Sync/*` на `IAuthorityContext` и `SessionGateway` без поломки P2P | Сборки `Debug`, `Full`, `Thunderstore`, `Tools/scan-strings.ps1`, `ProtocolSmoke` (`165` типов) и `RuntimeSmoke` (`298` тестов) зелёные |
-| **P2. Ядро `WorldServer/`, WAL и консольный `SailwindCoop.Server` (`net10.0`) *(реализовано на `main`)*** | Реализовать `WorldDatabase`, бинарный WAL (`0x53574F50`, `WalOpKind` `1..18`), `CheckpointWriter` (с ротацией `CheckpointKeepGenerations = 10`), `IdentityStore` (BIP-340 Schnorr), `VanillaSaveImporter`, `WorldPackExporter`, `ClientBootstrapSynthesizer`, `EconomyEngine` / `ServerDiceEngine` и демон `.NET 10` (`Server/`) | `WorldServerSmoke` (`31/31`) проходит краш-тесты WAL, `world.lock` (`FileShare.Read`), экономическую конкуренцию и перезагрузку без потери квитанций |
+| **P1. Совместный слой `Net/`, `CoopSessionContext` и `MessageDirection` *(реализовано на `main`)*** | Вынести общую математику в `Net/Primitives/UnityMathShim.cs` (`HEADLESS_SERVER`), зарезервировать `173..199` и добавить `MsgType 200..255` (`235..237` зарезервированы под `SailwindHeraldChat`); заменить прямые проверки `Role.Host` в `Sync/*` на `IAuthorityContext` и `SessionGateway` без поломки P2P | Сборки `Debug`, `Full`, `Thunderstore`, `Tools/scan-strings.ps1`, `ProtocolSmoke` (`176` типов) и `RuntimeSmoke` (`302` теста) зелёные |
+| **P2. Ядро `WorldServer/`, WAL и консольный `SailwindCoop.Server` (`net10.0`) *(реализовано на `main`)*** | Реализовать `WorldDatabase`, бинарный WAL (`0x53574F50`, `WalOpKind` `1..18`), `CheckpointWriter` (с ротацией `CheckpointKeepGenerations = 10`), `IdentityStore` (BIP-340 Schnorr), `VanillaSaveImporter`, `WorldPackExporter`, `ClientBootstrapSynthesizer`, `EconomyEngine` / `ServerDiceEngine` и демон `.NET 10` (`Server/`) | `WorldServerSmoke` (`54/54`) проходит краш-тесты WAL, `world.lock` (`FileShare.Read`), экономическую конкуренцию и перезагрузку без потери квитанций |
 | **P3. Пространственная кластеризация пузырей и далёкие архипелаги *(реализовано на `main`)*** | Запустить `SpatialGrid` + `BubbleClusterer` (4 Гц), состояния `Simulated` / `Parked`, патчи `BoatActivityPatches` (`SetHidden`, `DistanceCheck`, `BoatMass`) и `BoatDamageSync`, а также `BubbleCheckpoint` раз в `1,5 с` и фильтрацию реле по `BubbleId` | Два экипажа изолированы в разных архипелагах; `WorldServerSmoke` подтверждает `0` перекрёстных пакетов |
 | **P4. Кольцо горизонта, сведение фаз `Crest` и `VesselHandover` *(реализовано на `main`)*** | Реализовать `FarBoatState` (`2 Гц`, `6500/7500 м`), `BubblePrewarm` (`PeerPrewarmState` + `CrestPhaseSlewer` с forward-only часами воды), `VesselHandoverFreeze/Snapshot/Commit` (`900/1350 м`), жёсткие рёбра (включая `ModBubbleLinkLease`) и `Leader Failover` за `1500 мс` | Живая проверка в Unity Mono (сведение волн, столкновение, перенос груза и `Alt+F4` лидера) отслеживается в `СОСТОЯНИЕ.md` |
 | **P5. Единый 3D UI, `SteamJoinLink`, `SW_REDIRECT_DEDICATED` и `Host multi-ship world` *(реализовано на `main`)*** | Подключить `EmbeddedHostController` к активному `slot0..5.save` в 1 клик (`Sync world to save`), добавить `+sailwind_coop_join srv:<host>:<port>` в `SteamJoinLink`, единый 3D-экран входа в `GameMenuUI` / `CoopMenuUI` и авто-редирект P2P->Dedicated | Smoke-проверки UI/редиректа/закладок зелёные; живой тест входа друзей по Steam продолжается в `СОСТОЯНИЕ.md` |
@@ -109,7 +109,7 @@ public interface IAuthorityContext
 
 ## План автоматизированного и игрового тестирования
 
-1. **Headless-набор `Tools/WorldServerSmoke` (`.NET 10`, `31` тест, выполняется в CI за секунды без игры):**
+1. **Headless-набор `Tools/WorldServerSmoke` (`.NET 10`, `54` теста, выполняется в CI за секунды без игры):**
    - *WAL & Crash Matrix:* запись 1000 операций, обрыв байтов в хвосте файла, сбой между `Flush` и `Receipt`, проверка `CRC32` и идемпотентности 100% квитанций.
    - *Cluster & Failover Fuzz:* симуляция 20 движущихся лодок на сетке 200×200 км — проверка гистерезиса `900/1350 м`, жёстких рёбер (буксир/пассажир на борту), цепного слияния, `+50` sticky-лидерства и `1500 мс` failover без потери `VesselId`/`ItemId`.
    - *Economy Races:* 50 параллельных потоков, пытающихся купить последний товар/лодку и сдать один `ContractId` — строго ровно 1 победитель и 0 отрицательных балансов.

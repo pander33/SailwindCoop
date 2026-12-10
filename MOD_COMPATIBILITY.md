@@ -125,9 +125,9 @@ By contrast, a mod **usually needs `SailwindCoop.ModApi` integration (Section 4)
 
 ---
 
-## 4. Building Co-op Native Mods (`SailwindCoop.ModApi`, Protocol 134)
+## 4. Building Co-op Native Mods (`SailwindCoop.ModApi`, Protocol 134+, current 137)
 
-Starting with **Protocol 134**, external BepInEx mods no longer require bespoke adapters inside `SailwindCoop.dll` to replicate custom state, custom messages, or media across P2P and Dedicated/Embedded Bubble Server sessions. See [docs/MOD_API_GUIDE.md](docs/MOD_API_GUIDE.md) and [Tools/ModApiSdk/README-MOD-API.md](Tools/ModApiSdk/README-MOD-API.md) for the complete SDK reference across all three integration tiers:
+Starting with **Protocol 134** (current **Protocol 137**), external BepInEx mods no longer require bespoke adapters inside `SailwindCoop.dll` to replicate custom state, custom messages, or media across P2P and Dedicated/Embedded Bubble Server sessions. See [docs/MOD_API_GUIDE.md](docs/MOD_API_GUIDE.md) and [Tools/ModApiSdk/README-MOD-API.md](Tools/ModApiSdk/README-MOD-API.md) for the complete SDK reference across all three integration tiers:
 
 1. **Tier 1 — Zero-dependency session awareness (`Tools/ModApiSdk/CoopModBridge.cs` & `CoopStatus`)**:
    - Read `SailwindCoop.CoopStatus` (`InSession`, `IsCaptain`) directly or drop the single C# 5.0 file `Tools/ModApiSdk/CoopModBridge.cs` into any BepInEx mod project (`ModApiBridgeEntry` reflection delegates with automatic no-op fallback in solo play — zero compile-time reference to `SailwindCoop.dll`).

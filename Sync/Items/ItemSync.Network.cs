@@ -698,6 +698,7 @@ namespace SailwindCoop.Sync
                 ItemSemanticState.Equal(e.AppliedRemoteState, msg))
             {
                 if (pose) PushRemoteItemPose(e, msg);
+                _pendingBootstrapMemberships.Remove(msg.InstanceId);
                 e.Gate.Commit(accepted);
                 return ItemApplyStatus.Applied;
             }
@@ -745,6 +746,7 @@ namespace SailwindCoop.Sync
             if (!locallyHeld && pose) PushRemoteItemPose(e, msg);
             e.AppliedRemoteState = ownReport || locallyHeld ? null : msg;
             e.AppliedLocalRequest = e.LastLocalRequest;
+            _pendingBootstrapMemberships.Remove(msg.InstanceId);
             e.Gate.Commit(accepted);
             return ItemApplyStatus.Applied;
         }
@@ -1254,7 +1256,8 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                var players = Runtime.CoopBehaviour.Instance?.Players;
+                var instance = Runtime.CoopBehaviour.Instance;
+                var players = instance != null ? instance.Players : null;
                 if (players == null) return null;
                 return resolveNow ? players.ResolveLocalBoatNow() : players.LocalBoat;
             }
@@ -1320,7 +1323,7 @@ namespace SailwindCoop.Sync
             if (amountChanged && item is ShipItemCrate crate)
             {
                 try { crate.UpdateLookText(); } catch { }
-                try { crate.itemRigidbodyC?.UpdateMass(); } catch { }
+                try { if (crate.itemRigidbodyC != null) crate.itemRigidbodyC.UpdateMass(); } catch { }
                 if (amount > 0f)
                 {
                     try

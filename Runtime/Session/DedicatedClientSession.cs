@@ -397,7 +397,7 @@ namespace SailwindCoop.Runtime
 
         private void TryCompleteCatchUp()
         {
-            if (State != DedicatedClientState.WaitingCatchUp && State != DedicatedClientState.LoadingBootstrap)
+            if (State != DedicatedClientState.WaitingCatchUp)
                 return;
             if (!_worldSceneLoaded || PendingSpawnGrant == null)
                 return;
@@ -424,6 +424,8 @@ namespace SailwindCoop.Runtime
             InPlaceExpectedWorldId = "";
             InPlaceExpectedPlayerId = Guid.Empty;
             State = DedicatedClientState.Playing;
+            if (wasInPlace && GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
+                DynamicBoatCloneManager.ReconcileAllMooringsAndAnchorsInPlace(Bootstrap.LastBootstrap.Vessels);
             var coop = Runtime.CoopBehaviour.Instance;
             if (coop != null && coop.Items != null)
                 coop.Items.FlushDeferredDedicatedBeltConsumes();
@@ -435,19 +437,74 @@ namespace SailwindCoop.Runtime
             if (wasInPlace)
                 OnInPlaceReconnectCompleted?.Invoke(this);
 
+            SailwindCoop.ModApi.ModApiRuntime.SeedDedicatedBootstrapVessels(Bootstrap.LastBootstrap);
+            PendingModBaseline[] pendingAfter = null;
             if (_pendingModBaselines.Count > 0)
             {
-                var pending = _pendingModBaselines.ToArray();
+                pendingAfter = _pendingModBaselines.ToArray();
                 _pendingModBaselines.Clear();
-                for (int i = 0; i < pending.Length; i++)
+                for (int i = 0; i < pendingAfter.Length; i++)
                 {
-                    PendingModBaseline b = pending[i];
-                    OnGameMessage?.Invoke(b.Type, b.Message, b.Peer);
+                    PendingModBaseline b = pendingAfter[i];
+                    if (b.Type == MsgType.ModStateBaseline &&
+                        b.Message is ModStateBaselineMsg bMsg &&
+                        bMsg.Reason == ModBaselineReason.WorldJoin)
+                    {
+                        OnGameMessage?.Invoke(b.Type, b.Message, b.Peer);
+                    }
+                }
+                for (int i = 0; i < pendingAfter.Length; i++)
+                {
+                    PendingModBaseline b = pendingAfter[i];
+                    if ((b.Type == MsgType.ModStateBaseline &&
+                         !(b.Message is ModStateBaselineMsg bMsg && bMsg.Reason == ModBaselineReason.WorldJoin)) ||
+                        b.Type == MsgType.ModStateDelta)
+                    {
+                        OnGameMessage?.Invoke(b.Type, b.Message, b.Peer);
+                    }
                 }
             }
 
             Plugin.Logger?.LogInfo("[Dedicated] Scene ready; CatchUpAck sent (Sub=" + subId + ", NetId=" + AssignedNetId + ")");
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, Bootstrap.LastBootstrap);
+
+            if (pendingAfter != null)
+            {
+                for (int i = 0; i < pendingAfter.Length; i++)
+                {
+                    PendingModBaseline b = pendingAfter[i];
+                    if (b.Type != MsgType.ModStateBaseline && b.Type != MsgType.ModStateDelta)
+                        OnGameMessage?.Invoke(b.Type, b.Message, b.Peer);
+                }
+            }
+        }
+
+        internal void PollNetworkOnce()
+        {
+            if (!_stopping && _net != null)
+                _net.PollEvents();
+        }
+
+        internal void FlushToServerNow(out BubbleCheckpointMsg checkpoint, out PlayerCharacterStateMsg charState, bool forceCharacter = true)
+        {
+            checkpoint = null;
+            charState = null;
+            if (State != DedicatedClientState.Playing || !IsConnected)
+                return;
+            if (Bubbles != null)
+            {
+                long tick = _clock != null ? _clock.ServerTick : ServerTick;
+                Bubbles.SendCheckpointNow(tick, Send, out checkpoint);
+            }
+            charState = SendCharacterStateAndReturn(forceCharacter);
+        }
+
+        internal void FlushBubbleCheckpointNow()
+        {
+            if (State != DedicatedClientState.Playing || !IsConnected || Bubbles == null)
+                return;
+            long tick = _clock != null ? _clock.ServerTick : ServerTick;
+            Bubbles.SendCheckpointNow(tick, Send);
         }
 
         private static void ApplyBootstrapPlayerInPlace(PlayerRecord player)
@@ -515,10 +572,15 @@ namespace SailwindCoop.Runtime
 
         public void FlushCharacterState(bool force = false)
         {
+            _ = SendCharacterStateAndReturn(force);
+        }
+
+        private PlayerCharacterStateMsg SendCharacterStateAndReturn(bool force)
+        {
             if (!IsConnected || State != DedicatedClientState.Playing || !GameState.playing || GameState.currentlyLoading)
-                return;
+                return null;
             if (!force && GameState.recovering)
-                return;
+                return null;
             try
             {
                 var msg = new PlayerCharacterStateMsg
@@ -545,8 +607,9 @@ namespace SailwindCoop.Runtime
                         msg.Reputation[i] = rep[i];
                 }
                 Send(msg, DeliveryMethod.ReliableOrdered);
+                return msg;
             }
-            catch { }
+            catch { return null; }
         }
 
         public void Send(INetMessage msg, DeliveryMethod method = DeliveryMethod.ReliableOrdered)
@@ -579,7 +642,7 @@ namespace SailwindCoop.Runtime
         {
             if (_stopping) return;
             _stopping = true;
-            bool resetHouseScene = IsActive && !SkipDiskStageForLocalHost && !InPlaceReconnectMode;
+            bool resetHouseScene = !SkipDiskStageForLocalHost && !InPlaceReconnectMode;
             try
             {
                 if (_publishedDedicatedServer && SteamLink.Ready)
@@ -959,6 +1022,12 @@ namespace SailwindCoop.Runtime
                         OnDisconnected?.Invoke(LastError);
                         break;
                     }
+                    if (InPlaceReconnectMode && (GameState.currentShipyard != null || GameState.recovering))
+                    {
+                        Stop("fast-reconnect-unsafe-state", failed: false);
+                        OnFastReconnectFallbackRequired?.Invoke("Cannot fast-reconnect while in shipyard or recovering; reloading world.");
+                        break;
+                    }
                     if (Bootstrap.OnJoinBootstrapEnd(jbEnd, _coopSlot, Send, SkipDiskStageForLocalHost || InPlaceReconnectMode))
                     {
                         if (InPlaceReconnectMode && GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
@@ -977,6 +1046,7 @@ namespace SailwindCoop.Runtime
                         }
                         Bubbles.RegisterBootstrapVessels(Bootstrap.LastBootstrap);
                         State = DedicatedClientState.WaitingCatchUp;
+                        TryCompleteCatchUp();
                     }
                     else
                     {
@@ -1049,7 +1119,7 @@ namespace SailwindCoop.Runtime
                         }
                         break;
                     }
-                    if (GameState.playing && !GameState.currentlyLoading)
+                    if (InPlaceReconnectMode && GameState.playing && !GameState.currentlyLoading)
                         NotifyWorldSceneLoaded();
                     else
                         OnWorldLoadRequested?.Invoke(_coopSlot, spawnGrant);
@@ -1091,6 +1161,7 @@ namespace SailwindCoop.Runtime
                     if ((State == DedicatedClientState.LoadingBootstrap ||
                          State == DedicatedClientState.WaitingCatchUp) &&
                         (ServerModCompatCoordinator.IsHandledMsgType(type) ||
+                         type == MsgType.DespawnObject ||
                          type == MsgType.ModStateBaseline ||
                          type == MsgType.ModStateDelta ||
                          type == MsgType.OperationReceipt ||

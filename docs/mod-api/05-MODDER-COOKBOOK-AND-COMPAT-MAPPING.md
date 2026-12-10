@@ -289,7 +289,7 @@ using SailwindCoop.WorldServer;
 
 public sealed class PublicHarborGuardPlugin : ISailwindServerPlugin
 {
-    public int TargetServerPluginApiVersion => 1;
+    public int TargetServerPluginApiVersion => 3;
     public string PluginGuid => "com.example.server.harborguard";
     public string DisplayName => "Harbor Anti-Grief Guard";
     public string Version => "1.0.0";

@@ -18,7 +18,7 @@ internal static class ModApiSmokeTests
     public static void Run(Action<string, Action> test, string tempRoot, Func<string> findRepoRoot, Func<string, string> resolveGameRoot)
     {
         test("ModFaultTracker circuit breaker trips >50 faults/5s, decays across windows, and resets cleanly", TestModFaultTracker);
-        test("Mono.Cecil ModApi audit: MsgType 223..228, Protocol 134, zero ServerPluginLoader, Full==Thunderstore parity", () => TestCecilModApiParityAndIsolation(findRepoRoot));
+        test("Mono.Cecil ModApi audit: MsgType 223..228, Protocol 137, zero ServerPluginLoader, Full==Thunderstore parity", () => TestCecilModApiParityAndIsolation(findRepoRoot));
         test("CoopModBridge.cs compiles with zero SailwindCoop ref via CSharpCodeProvider and runs Solo + Bound", () => TestZeroDependencyBridgeCompilationAndModes(tempRoot, findRepoRoot, resolveGameRoot));
     }
 
@@ -504,6 +504,38 @@ public static class BridgeSmokeProgram
         teardownMi.Invoke(null, new object[] { ""smoke-ded"" });
         if (evLog.Count != 5 || evLog[4] != ""SessionEnded"")
             throw new Exception(""OnSessionTeardown did not emit SessionEnded"");
+
+        // Verify OnDedicatedCatchUpComplete merges WorldJoin elapsed time with VesselHandover override in WaitingCatchUp (Iteration 3)
+        evLog.Clear();
+        ackMi.Invoke(null, new object[] { null, 5u, smokePid });
+        object assignMerge = Activator.CreateInstance(assignType);
+        assignType.GetField(""LeaderNetId"").SetValue(assignMerge, 5u);
+        assignType.GetField(""SimulatedBoatIndices"").SetValue(assignMerge, new ushort[] { 3 });
+        assignMi.Invoke(null, new object[] { assignMerge, 5u });
+
+        object baseMergeJoin = Activator.CreateInstance(baseType);
+        baseType.GetField(""BaselineId"").SetValue(baseMergeJoin, 10u);
+        baseType.GetField(""BatchIndex"").SetValue(baseMergeJoin, 0u);
+        baseType.GetField(""BatchCount"").SetValue(baseMergeJoin, 1u);
+        baseType.GetField(""Reason"").SetValue(baseMergeJoin, Enum.ToObject(reasonEnum, (byte)0));
+        baseType.GetField(""ElapsedGameHours"").SetValue(baseMergeJoin, 12.5);
+        baseType.GetField(""Entries"").SetValue(baseMergeJoin, Array.CreateInstance(entryType, 0));
+        baseMi.Invoke(null, new object[] { baseMergeJoin });
+
+        object baseMergeHandover = Activator.CreateInstance(baseType);
+        baseType.GetField(""BaselineId"").SetValue(baseMergeHandover, 11u);
+        baseType.GetField(""BatchIndex"").SetValue(baseMergeHandover, 0u);
+        baseType.GetField(""BatchCount"").SetValue(baseMergeHandover, 1u);
+        baseType.GetField(""Reason"").SetValue(baseMergeHandover, Enum.ToObject(reasonEnum, (byte)2));
+        baseType.GetField(""ElapsedGameHours"").SetValue(baseMergeHandover, 0.0);
+        baseType.GetField(""Entries"").SetValue(baseMergeHandover, Array.CreateInstance(entryType, 0));
+        baseMi.Invoke(null, new object[] { baseMergeHandover });
+
+        catchUpMi.Invoke(null, new object[] { ""w1"", 5u, smokePid, null });
+        tickMi.Invoke(null, new object[] { 0.016f });
+        if (evLog.Count != 2 || evLog[0] != ""SessionStarted"" || evLog[1] != ""Acq:3:2:12.5"")
+            throw new Exception(""OnDedicatedCatchUpComplete must preserve Reason=2 and WorldJoin ElapsedGameHours=12.5: "" + string.Join("","", evLog.ToArray()));
+        teardownMi.Invoke(null, new object[] { ""smoke-merge"" });
 
         // Verify P2P client OnP2PClientJoined defers SessionStarted until WorldJoin baseline populates StateCache (Cycle 2A #7)
         evLog.Clear();

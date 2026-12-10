@@ -8,7 +8,7 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 - **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
-- Clients running a matching wire protocol (`Protocol.Version`, currently **134**)
+- Clients running a matching wire protocol (`Protocol.Version`, currently **137**)
 
 ## Quick Start
 
@@ -205,7 +205,7 @@ Authorized operators can invoke `status`, `players`/`list`, `save`, `pause`, `ki
 Optional server-side `.NET 10` plugins extend `SailwindCoop.Server` without modifying client builds:
 
 - Set `"EnableServerPlugins": true` in `server.config.json` and drop compiled `.NET 10` plugin `.dll`s into `server_plugins/` (configured via `ServerPluginsDirectory`).
-- Plugins implement `SailwindCoop.WorldServer.ISailwindServerPlugin` with `TargetServerPluginApiVersion => 1` (referencing `SailwindCoop.Server.dll` and `LiteNetLib.dll` with `<Private>false</Private>`).
+- Plugins implement `SailwindCoop.WorldServer.ISailwindServerPlugin` with `TargetServerPluginApiVersion => 3` (host accepts `1..3`, referencing `SailwindCoop.Server.dll` and `LiteNetLib.dll` with `<Private>false</Private>`).
 - `ServerPluginLoader` (`Server/Plugins/ServerPluginLoader.cs`) loads each `.dll` inside a collectible `AssemblyLoadContext` (`PluginLoadContext`), strictly enforcing path confinement under the server/config root (rejecting `..` traversal, UNC paths, outside rooted paths, and symlink/reparse directory segments).
 - Fault isolation in `ServerPluginHost` enforces a circuit breaker (`> 50` unhandled exceptions within `5 s` suspends the offending plugin and unregisters its endpoints without stopping the server).
 - See [`docs/MOD_API_GUIDE.md`](../docs/MOD_API_GUIDE.md) for the full `ISailwindServerContext` API, economy/item/state/relay guard hooks, and cookbook recipes.

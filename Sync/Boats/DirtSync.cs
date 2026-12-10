@@ -80,7 +80,8 @@ namespace SailwindCoop.Sync
         }
         private static CleanableObject Find(int sceneIndex, int surfaceIndex)
         {
-            var objects = SaveLoadManager.instance?.GetCurrentObjects();
+            var slm = SaveLoadManager.instance;
+            var objects = slm != null ? slm.GetCurrentObjects() : null;
             if (objects == null || sceneIndex < 0 || sceneIndex >= objects.Length || objects[sceneIndex] == null) return null;
             var owner = objects[sceneIndex];
             if (surfaceIndex == -1) return owner.GetCleanable();
@@ -213,7 +214,8 @@ namespace SailwindCoop.Sync
             {
                 _scanTimer = 0;
                 if (_pendingRefitCleans.Count != 0) _pendingRefitCleans.RemoveWhere(RetryRefitClean);
-                var currentObjects = SaveLoadManager.instance?.GetCurrentObjects() ?? EmptySaveables;
+                SaveLoadManager slm = SaveLoadManager.instance;
+                var currentObjects = (slm != null ? slm.GetCurrentObjects() : null) ?? EmptySaveables;
                 for (int oi = 0; oi < currentObjects.Length; oi++)
                 {
                     var obj = currentObjects[oi];

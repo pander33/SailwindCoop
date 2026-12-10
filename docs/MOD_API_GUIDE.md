@@ -1,6 +1,6 @@
 # SailwindCoop Mod Network API Guide
 
-`SailwindCoop.ModApi` (Protocol `134`, wire `MsgType 223..228`) gives third-party Sailwind mod authors a first-class, deterministic, topology-agnostic networking and persistent-state SDK across **Solo**, **Legacy P2P**, **Embedded Bubble Host**, and **Dedicated `SailwindCoop.Server` (`.NET 10`)** sessions.
+`SailwindCoop.ModApi` (Protocol `137`, wire `MsgType 223..228`) gives third-party Sailwind mod authors a first-class, deterministic, topology-agnostic networking and persistent-state SDK across **Solo**, **Legacy P2P**, **Embedded Bubble Host**, and **Dedicated `SailwindCoop.Server` (`.NET 10`)** sessions.
 
 Both client distributions of `SailwindCoop.dll` (**Full** and **Thunderstore**) expose the **exact same public `SailwindCoop.ModApi` API surface and wire protocol**. Only state, lifecycle events, and verified non-executable media streams travel over the network — mods are never transferred between peers.
 
