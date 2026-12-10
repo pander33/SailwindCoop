@@ -116,7 +116,8 @@ namespace SailwindCoop.Sync
             }
         }
 
-        public static bool EnsureClone(int cloneSceneIndex, int templatePrefabIndex, bool suppressDefaultSails = false)
+        public static bool EnsureClone(int cloneSceneIndex, int templatePrefabIndex, Vector3 realPos, Quaternion rot,
+            bool suppressDefaultSails = false)
         {
             if (cloneSceneIndex < FirstClonedSceneIndex || templatePrefabIndex <= 0)
                 return false;
@@ -145,7 +146,7 @@ namespace SailwindCoop.Sync
             }
 
             EnsureStockRigCaptured(templatePrefabIndex, templateSaveable);
-            return CloneTemplateCore(cloneSceneIndex, templatePrefabIndex, templateSaveable, suppressDefaultSails);
+            return CloneTemplateCore(cloneSceneIndex, templatePrefabIndex, templateSaveable, realPos, rot, suppressDefaultSails);
         }
 
         public static bool EnsureVesselFromManifest(
@@ -157,7 +158,8 @@ namespace SailwindCoop.Sync
                 return false;
 
             bool existed = _clones.TryGetValue(manifest.BoatIndex, out CloneEntry entry) && entry != null && entry.Body != null;
-            if (!existed && !EnsureClone(manifest.BoatIndex, manifest.PrefabIndex, suppressDefaultSails: manifest.HasCustomRig))
+            if (!existed && !EnsureClone(manifest.BoatIndex, manifest.PrefabIndex, manifest.RealPos, manifest.Rot,
+                    suppressDefaultSails: manifest.HasCustomRig))
                 return false;
             _clones.TryGetValue(manifest.BoatIndex, out entry);
 
@@ -1122,6 +1124,8 @@ namespace SailwindCoop.Sync
             int cloneSceneIndex,
             int templatePrefabIndex,
             SaveableObject templateSaveable,
+            Vector3 realPos,
+            Quaternion rotation,
             bool suppressDefaultSails)
         {
             GameObject templateBody = templateSaveable.gameObject;
@@ -1146,6 +1150,8 @@ namespace SailwindCoop.Sync
                 // 1. Instantiate template body inside inactive staging so Awake() does not run prematurely.
                 clonedBody = UnityEngine.Object.Instantiate(templateBody, staging.transform);
                 clonedBody.name = templateBody.name + "_CoopClone_" + cloneSceneIndex;
+                // Place the hull before creating its anchor or enabling its colliders.
+                clonedBody.transform.SetPositionAndRotation(CoordSpace.RealToLocal(realPos), rotation);
 
                 // Strip any loose cargo/item SaveablePrefabs copied from the template hull.
                 SaveablePrefab[] copiedItems = clonedBody.GetComponentsInChildren<SaveablePrefab>(true);
@@ -1481,7 +1487,7 @@ namespace SailwindCoop.Sync
                 }
 
                 clonedBody.SetActive(false);
-                clonedBody.transform.SetParent(shiftingWorld, false);
+                clonedBody.transform.SetParent(shiftingWorld, true);
                 clonedBody.SetActive(true);
 
                 if (clonedAnchorObj != null && clonedAnchorObj.transform.parent != shiftingWorld)

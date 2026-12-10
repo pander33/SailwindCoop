@@ -986,14 +986,15 @@ namespace SailwindCoop.Sync
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        private static void TryEnsureDynamicBoatCloneRuntime(ushort boatIndex, int prefabIndex, uint generation, bool suppressDefaultSails)
+        private static void TryEnsureDynamicBoatCloneRuntime(VesselRecord vessel)
         {
             try
             {
                 if (SaveLoadManager.instance != null)
                 {
-                    if (DynamicBoatCloneManager.EnsureClone(boatIndex, prefabIndex, suppressDefaultSails: suppressDefaultSails))
-                        DynamicBoatCloneManager.MarkBootstrapApplied(boatIndex, generation);
+                    if (DynamicBoatCloneManager.EnsureClone(vessel.BoatIndex, vessel.PrefabIndex,
+                            vessel.RealPos, vessel.Rot, suppressDefaultSails: vessel.HasCustomRig))
+                        DynamicBoatCloneManager.MarkBootstrapApplied(vessel.BoatIndex, vessel.Generation);
                 }
             }
             catch
@@ -1152,7 +1153,7 @@ namespace SailwindCoop.Sync
                 if (isDynamicClone)
                 {
                     if (vr.PrefabIndex > 0)
-                        TryEnsureDynamicBoatCloneRuntime(vr.BoatIndex, vr.PrefabIndex, vr.Generation, vr.HasCustomRig);
+                        TryEnsureDynamicBoatCloneRuntime(vr);
                     obj = TakeUnusedObject(objsBySceneIndex, vr.BoatIndex, usedObjs);
                 }
                 else
