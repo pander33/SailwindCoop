@@ -946,6 +946,20 @@ namespace SailwindCoop.Runtime
             return _activeJoinTarget != null;
         }
 
+        private bool AlreadyJoiningDedicated(JoinTarget target)
+        {
+            if (target == null || Dedicated == null || !Dedicated.IsActive || IsBubbleHosting)
+                return false;
+            JoinTarget current = _activeJoinTarget ?? _sessionJoinTarget;
+            if (target.SameHost(current))
+            {
+                if (IsDedicatedPlaying)
+                    Notice("You are already in this session.");
+                return true;
+            }
+            return _activeJoinTarget != null;
+        }
+
         private void OnCoopSaveSlotChanged(object sender, System.EventArgs e)
         {
             if (SaveTransfer != null && !SaveTransfer.Receiving && !SaveTransfer.ProtectLocalSlot)
@@ -1354,6 +1368,7 @@ namespace SailwindCoop.Runtime
             var target = isSteamTarget
                 ? new JoinTarget(JoinTransport.Steam, steamHostId.ToString(), port, Net.PlayerName, knownHostName, isDedicated: true)
                 : new JoinTarget(JoinTransport.Lan, trimmedHost, port, Net.PlayerName, knownHostName, isDedicated: true);
+            if (!preserveReconnect && AlreadyJoiningDedicated(target)) return;
             bool fastInPlace = CanFastReconnectTo(target);
             if (!preserveReconnect && RequestWorldJoin(() => StartDedicatedClientSession(host, port, passcode), target)) return;
             if (preserveReconnect && !fastInPlace && GameState.playing && _inHostWorldCopy)
