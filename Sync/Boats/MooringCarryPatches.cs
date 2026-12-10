@@ -45,11 +45,11 @@ namespace SailwindCoop.Sync
                     return DedicatedBoatAccess.CanUsePickup(item);
                 return true;
             }, Report);
-        private static bool PreDockItemClick(GPButtonDockMooring __instance, PickupableItem item)
+        private static bool PreDockItemClick(GPButtonDockMooring __instance, PickupableItem __0)
             => PatchGuard.Prefix(() =>
             {
                 if (!InteractionContext.Suppressed)
-                    return DedicatedBoatAccess.CanUseDockMooring(__instance, item);
+                    return DedicatedBoatAccess.CanUseDockMooring(__instance, __0);
                 return true;
             }, Report);
         private static bool PreAdjusterAltActivate(MooringRopeLengthAdjuster __instance)
