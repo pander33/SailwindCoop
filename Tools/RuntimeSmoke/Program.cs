@@ -4208,6 +4208,15 @@ internal static partial class Program
                 "GameMenuUI.Tick must check IsMenuAnimating before self-healing title cursor");
             Assert(gameMenuTick.Body.Instructions.Any(i => i.Operand is FieldReference fr && fr.Name == "changingStartRegion"),
                 "GameMenuUI.Tick must respect GameState.changingStartRegion");
+            var gameMenuBuildPage = gameMenuUi.Methods.Single(m => m.Name == "BuildPage");
+            Assert(gameMenuBuildPage.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "FormatVersionLabel"),
+                "GameMenuUI.BuildPage must attach the corner multiplayer version label via FormatVersionLabel");
+            var pluginType = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Plugin");
+            string pluginVer = pluginType.Fields.Single(f => f.Name == "Version").Constant as string;
+            var gameMenuFormatVer = gameMenuUi.Methods.Single(m => m.Name == "FormatVersionLabel");
+            Assert(!string.IsNullOrEmpty(pluginVer) &&
+                   gameMenuFormatVer.Body.Instructions.Any(i => i.Operand is string s && s == "v" + pluginVer),
+                "GameMenuUI.FormatVersionLabel must format 'v' + Plugin.Version");
 
             var savePatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SavePatches");
             var worldReadPath = savePatches.Methods.Single(m => m.Name == "WorldReadPath");

@@ -57,9 +57,11 @@ namespace SailwindCoop.Runtime
         private const int MaxFailures = 3;
         // The page is a copy of the game's recovery page; these places on it were tried in game 0.39.
         private const float BodyY = 1.25f, FirstRowY = 0.82f, RowStep = 0.255f, PrimaryY = -0.48f, BackY = -0.82f, FrontZ = -0.10f;
+        private const float LabelZ = -0.06f, VersionX = -0.84f, VersionY = -0.88f, VersionScale = 0.0095f;
 
         internal static readonly Color InkColor = Color.black;
         internal static readonly Color HintInkColor = Color.black;
+        internal static readonly Color VersionInkColor = new Color(0f, 0f, 0f, 0.72f);
 
         private struct ScrollMatEntry
         {
@@ -742,8 +744,23 @@ namespace SailwindCoop.Runtime
             _body = page.Find("text").GetComponent<TextMesh>();
             StyleParchmentText(_body, pageTitle);
             Transform body = _body.transform;
-            body.localPosition = new Vector3(body.localPosition.x, BodyY, -0.06f);
+            body.localPosition = new Vector3(body.localPosition.x, BodyY, LabelZ);
             body.localScale = Vector3.one * 0.013f;
+
+            GameObject versionObj = UnityEngine.Object.Instantiate(_body.gameObject, page);
+            versionObj.name = "version label";
+            versionObj.SetActive(true);
+            versionObj.transform.localPosition = new Vector3(VersionX, VersionY, LabelZ);
+            // Preserve _body's native localRotation so TextMesh never renders mirrored.
+            versionObj.transform.localScale = Vector3.one * VersionScale;
+            TextMesh versionText = versionObj.GetComponent<TextMesh>();
+            if (versionText != null)
+            {
+                versionText.anchor = TextAnchor.LowerLeft;
+                versionText.alignment = TextAlignment.Left;
+                versionText.color = VersionInkColor;
+                versionText.text = FormatVersionLabel();
+            }
 
             _primary = RowOf(page.Find("button recover").gameObject);
             Arrange(_primary.Root.transform, PrimaryY, 0.26f, 0.014f);
@@ -772,6 +789,8 @@ namespace SailwindCoop.Runtime
             page.SetParent(menu.transform, false);
             _page.SetActive(false);
         }
+
+        internal static string FormatVersionLabel() => "v" + Plugin.Version;
 
         private static GameObject Field(StartMenu menu, string name)
             => AccessTools.Field(typeof(StartMenu), name)?.GetValue(menu) as GameObject;
