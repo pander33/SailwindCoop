@@ -2732,6 +2732,8 @@ namespace SailwindCoop.WorldServer
         {
             if (Database.IsNewWorld || Database.ImportedCurrencyClaimed || Database.Vessels.Count == 0)
                 return false;
+            if (!Config.IsSingleCrewMode && kind == 1)
+                return false;
             if (kind != 1 && region != Database.StartRegion)
                 return false;
             bool anyOtherSpawned = false;
@@ -6505,7 +6507,8 @@ namespace SailwindCoop.WorldServer
                 bool anyCrewMemberOnline = false;
                 if (v.OriginalOwnerPlayerId != Guid.Empty &&
                     Database.Players.TryGetValue(v.OriginalOwnerPlayerId, out PlayerRecord origOwner) &&
-                    origOwner != null)
+                    origOwner != null &&
+                    origOwner.CrewId == v.OwnerCrewId)
                 {
                     if (origOwner.IsOnline)
                         anyCrewMemberOnline = true;

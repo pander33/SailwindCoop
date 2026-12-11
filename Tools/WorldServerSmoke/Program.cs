@@ -8092,6 +8092,22 @@ internal static partial class Program
                     Assert(host.Economy.HasOrphanedImportedAssets() && !host.Database.ImportedCurrencyClaimed,
                         "Imported house/vessel should remain unclaimed/orphaned when Player 1 spawns outside StartRegion");
 
+                    // Review regression: a SoloTeams Kind=1 guest joining Player 1's boat in Region 2 must NOT steal ImportedCurrencyClaimed or orphaned assets.
+                    using (var cGuestImp = new TestUdpClient())
+                    {
+                        VesselRecord p1Boat = host.Database.Vessels.Values.First(v => v.OwnerCrewId == host.Database.Players[cP1.Identity.PlayerId].CrewId);
+                        JoinInteractiveClient(host, port, cfg, cGuestImp, "ImportedGuest", opts =>
+                        {
+                            SpawnOptionDto go = opts.Options.First(x => x.Kind == 1 && x.VesselId == p1Boat.VesselId);
+                            return new SpawnSelectMsg { OptionId = go.OptionId, Kind = go.Kind, Region = go.Region, VesselId = go.VesselId };
+                        }, cP1);
+                        PumpUntilAll(() => host.PlayingCount == 2 && cGuestImp.AssignedNetId != 0u, 5000, host, cP1, cGuestImp);
+                        Assert(!host.Database.ImportedCurrencyClaimed && host.Economy.HasOrphanedImportedAssets(),
+                            "SoloTeams Kind=1 guest join must not claim ImportedCurrencyClaimed or strand orphaned imported houses/boats");
+                        cGuestImp.Net.DisconnectPeer(cGuestImp.Peer);
+                        PumpUntilAll(() => host.PlayingCount == 1, 5000, host, cP1);
+                    }
+
                     // Player 2 spawns in StartRegion 0 -> ShouldPreserveImportedSpawn must recover orphaned house 202 and imported boat!
                     JoinInteractiveClient(host, port, cfg, cP2, "RegionZeroInheritor", opts =>
                     {
@@ -9562,6 +9578,14 @@ internal static partial class Program
                     "Stored vessel must reject TransferCrewVessel");
                 Assert(!host.Economy.ApplyVesselRefit(bobId.PlayerId, new RefitStateMsg { BoatIndex = bobVessel.BoatIndex, Outcome = RefitOutcome.Applied, HullDamage = 0f, WaterLevel = 0f }, bobLastSeen + 8L * 86400000L),
                     "Stored vessel must reject ApplyVesselRefit");
+                Assert(host.Economy.RefitVessel(bobId.PlayerId, Guid.NewGuid(), bobVesselId, Guid.Empty, 0, 0, Array.Empty<int>(), Array.Empty<int>(), bobLastSeen + 8L * 86400000L, out _).Status == (byte)OperationReceiptStatus.Rejected,
+                    "Stored vessel must reject RefitVessel");
+                // Reassigning a stored vessel's OwnerCrewId must prevent former OriginalOwnerPlayerId from restoring it
+                Guid prevBobCrewId = bobVessel.OwnerCrewId;
+                bobVessel.OwnerCrewId = host.Database.Players[aliceId.PlayerId].CrewId;
+                Assert(!host.Economy.RestoreStoredVesselsForPlayer(bobId.PlayerId, bobLastSeen + 8L * 86400000L, out _),
+                    "Former OriginalOwnerPlayerId in a different crew must not restore a stored vessel now owned by another crew");
+                bobVessel.OwnerCrewId = prevBobCrewId;
                 host.Handovers.BeginHandover(bobVessel.BoatIndex, bobVesselId, 1u, 1u, cA.AssignedNetId, cC.AssignedNetId, host.ClockMs);
                 Assert(host.Handovers.HasActiveHandover(bobVessel.BoatIndex) &&
                        host.Handovers.PurgeMissingVessels(host.Database) == 1 &&
@@ -9678,6 +9702,8 @@ internal static partial class Program
                 long daveLastSeen = host.Database.Players[daveId.PlayerId].LastSeenUtcMs;
                 Assert(host.SweepIdleStarterBoats(daveLastSeen + 8L * 86400000L, host.ClockMs + 7000L) >= 1 && daveVessel.IsStored,
                     "Dave's untouched Siren Song starter boat must be stored after 8 days");
+                Assert(host.Economy.ClaimOrRegisterPurchasedSceneVessel(daveVessel.BoatIndex, aliceId.PlayerId, sirenDock, daveLastSeen + 8L * 86400000L) == null,
+                    "ClaimOrRegisterPurchasedSceneVessel must reject IsStored vanilla starter vessel #40");
 
                 host.Database.Players[aliceId.PlayerId].LastSeenUtcMs = 1L;
                 long beforeDrainUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

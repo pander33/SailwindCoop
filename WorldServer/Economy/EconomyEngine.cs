@@ -394,8 +394,10 @@ namespace SailwindCoop.WorldServer
                 }
 
                 if (!_db.Players.TryGetValue(playerId, out PlayerRecord player) ||
-                    !_db.Vessels.TryGetValue(vesselId, out VesselRecord vessel))
-                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Unknown player or vessel.");
+                    !_db.Vessels.TryGetValue(vesselId, out VesselRecord vessel) ||
+                    vessel == null ||
+                    vessel.IsStored)
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Unknown or stored vessel.");
 
                 if (vessel.ActiveYardVisitId != Guid.Empty && vessel.ActiveYardVisitId != yardVisitId)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Vessel is currently being refitted.");
@@ -2669,6 +2671,8 @@ namespace SailwindCoop.WorldServer
 
                 if (_db.TryGetVesselByBoatIndex(boatIndex, out VesselRecord existing))
                 {
+                    if (existing == null || existing.IsStored)
+                        return null;
                     if (existing.OwnerCrewId != Guid.Empty && existing.OwnerCrewId != targetCrewId)
                         return null;
                     if (existing.OwnerCrewId == Guid.Empty)
@@ -3332,8 +3336,8 @@ namespace SailwindCoop.WorldServer
                 foreach (var v in _db.Vessels.Values)
                 {
                     if (v == null || !v.IsStored) continue;
-                    bool matchesOwner = v.OriginalOwnerPlayerId == playerId ||
-                        (pr.CrewId != Guid.Empty && v.OwnerCrewId == pr.CrewId);
+                    bool matchesOwner = (pr.CrewId != Guid.Empty && v.OwnerCrewId == pr.CrewId) ||
+                        (v.OwnerCrewId == Guid.Empty && v.OriginalOwnerPlayerId == playerId);
                     if (matchesOwner)
                         toRestore.Add(v);
                 }
