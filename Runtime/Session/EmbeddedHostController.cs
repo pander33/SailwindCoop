@@ -145,7 +145,7 @@ namespace SailwindCoop.Runtime
 
                 CheckpointWriter lockTransfer = prelocked;
                 prelocked = null;
-                _host = new WorldServerHost(targetWorldDir, _transport, cfg, lockTransfer);
+                _host = new WorldServerHost(targetWorldDir, _transport, cfg, lockTransfer, deferModSharingScan: true);
 #if !THUNDERSTORE
                 string bepinPluginsPath = TryGetBepInPluginPathSafe();
                 if (!string.IsNullOrEmpty(bepinPluginsPath))
@@ -162,7 +162,8 @@ namespace SailwindCoop.Runtime
                             try { return ModSync.Excluded(); }
                             catch { return null; }
                         },
-                        () => Plugin.Cfg != null && Plugin.Cfg.ShareMods != null && Plugin.Cfg.ShareMods.Value);
+                        () => Plugin.Cfg != null && Plugin.Cfg.ShareMods != null && Plugin.Cfg.ShareMods.Value,
+                        () => ModSync.ReadSettings("Host"));
                 }
 #endif
                 if (_ownerPlayerId != Guid.Empty)

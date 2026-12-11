@@ -2296,7 +2296,7 @@ namespace SailwindCoop.WorldServer
 
         private bool HandleEconomicEvents(EconomicEventsStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
-            if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.EconomicEvents) == 0 || msg.Entries == null)
+            if (!IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.EconomicEvents) == 0 || msg.Entries == null)
                 return false;
             if (msg.Entries.Length > 512) return false;
 
@@ -2660,7 +2660,8 @@ namespace SailwindCoop.WorldServer
                 Broadcast(transport, peers, sender.NetId, ModFeatures.SharedMarkets, relay);
             }
 
-            if ((msg.Cargo != null && msg.Cargo.Length > 0) || (msg.Shops != null && msg.Shops.Length > 0))
+            if ((msg.Cargo != null && msg.Cargo.Length > 0) ||
+                (msg.Shops != null && msg.Shops.Length > 0))
             {
                 ForwardFxPressureToEconomyAuthority(transport, peers, sender, msg.Cargo, msg.Shops);
             }
@@ -3217,8 +3218,8 @@ namespace SailwindCoop.WorldServer
             {
                 Seq = 0u,
                 Changes = Array.Empty<MarketChange>(),
-                Cargo = cargo != null ? (double[])cargo.Clone() : Array.Empty<double>(),
-                Shops = shops != null ? (double[])shops.Clone() : Array.Empty<double>(),
+                Cargo = cargo != null && cargo.Length > 0 ? (double[])cargo.Clone() : Array.Empty<double>(),
+                Shops = shops != null && shops.Length > 0 ? (double[])shops.Clone() : Array.Empty<double>(),
                 Rates = Array.Empty<double>(),
             };
             var writer = new NetDataWriter();

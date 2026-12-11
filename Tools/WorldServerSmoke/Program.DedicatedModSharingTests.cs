@@ -204,6 +204,20 @@ internal static partial class Program
         Directory.CreateDirectory(serverDir);
         Directory.CreateDirectory(installedRoot);
 
+        var sharingType = typeof(WorldServerHost).Assembly.GetType("SailwindCoop.WorldServer.ServerModSharing", throwOnError: true);
+        object embeddedSharing = Activator.CreateInstance(sharingType, new object[] { new ServerConfig(), worldDir, null });
+        Func<List<ModSetting>> readSimulationSettings = () => new List<ModSetting>
+        {
+            new ModSetting { Guid = "com.test.simulation", Section = "Weather", Key = "Storms", Value = "True" },
+        };
+        sharingType.GetMethod("ConfigureExplicitHostPlugins").Invoke(embeddedSharing,
+            new object[] { installedRoot, null, null, null, readSimulationSettings });
+        var embeddedSettings = (ModSetting[])sharingType.GetMethod("BuildManifestSettings")
+            .Invoke(embeddedSharing, new object[] { "Embedded Bay", "" });
+        Assert(embeddedSettings.Any(s => s.Guid == DedicatedManifestMeta.MetaGuid && s.Value == "Embedded Bay") &&
+               embeddedSettings.Any(s => s.Guid == "com.test.simulation" && s.Key == "Storms" && s.Value == "True"),
+            "Embedded discovery settings must include simulation preferences alongside the server name");
+
         byte[] flaresDll = BuildSyntheticBepInPluginDll("com.pander33.signalflares", "Signal Flares", "1.0.0", 75000);
         byte[] flaresAsset = Encoding.UTF8.GetBytes("flare-shader-bundle-v1");
         byte[] fireworksDll = BuildSyntheticBepInPluginDll("com.pander33.fireworks", "New Year Fireworks", "1.0.0", 4096);

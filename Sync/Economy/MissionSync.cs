@@ -62,7 +62,7 @@ namespace SailwindCoop.Sync
             _checkTimer += Time.unscaledDeltaTime;   // also while the host's world is held (timeScale 0)
             if (_lastSig != null && _checkTimer < CheckSeconds) return;
             _checkTimer = 0f;
-            bool includeMod = EconomyOverhaulCompat.Present && (isDed || _net.HasModPeer(ModFeatures.EconomyOverhaul));
+            bool includeMod = EconomyOverhaulCompat.Present && SessionGateway.HasAnyModPeer(_net, ModFeatures.EconomyOverhaul);
             string sig = BuildSignature(includeMod, out var entries);
             if (sig == _lastSig) return;
             _lastSig = sig;
@@ -205,7 +205,7 @@ namespace SailwindCoop.Sync
             }
 
             ApplyJournal(msg.Missions ?? Array.Empty<MissionEntry>());
-            bool includeMod = EconomyOverhaulCompat.Present;
+            bool includeMod = EconomyOverhaulCompat.Present && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul);
             _lastSig = BuildSignature(includeMod, out _);
             MissionText = (msg.Missions != null ? msg.Missions.Length : 0) + " missions (crew)";
 
@@ -262,7 +262,7 @@ namespace SailwindCoop.Sync
                     }
                     catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] mission " + e.MissionIndex + ": " + ex.Message); }
                 }
-                if (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyOverhaul) != 0)
+                if (SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul))
                     EconomyOverhaulCompat.MirrorRecords(entries);
                 MissionPatches.RefreshOpenPersonalJournal();
                 Plugin.Logger.LogInfo("[MissionSync] journal mirrored: " + entries.Length + " missions");
@@ -328,7 +328,7 @@ namespace SailwindCoop.Sync
                 return true;
             }
             // Economy Overhaul rolls modifiers per offer object on this machine; the host builds a new one.
-            if ((SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyOverhaul) != 0) &&
+            if (SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul) &&
                 EconomyOverhaulCompat.ReadOffer(mission, out int modifiers, out bool world, out int offered))
             {
                 entry.ModModifiers = modifiers;
@@ -696,7 +696,7 @@ namespace SailwindCoop.Sync
                 if (coopDed != null && coopDed.Dedicated != null)
                     coopDed.Dedicated.FlushCharacterState(force: true);
 
-                int othersInCrew = CountOnlineCrewMembersInCurrentBubble();
+                int othersInCrew = CountOnlineCrewMembers();
                 if (othersInCrew <= 0) return;
                 if (WalletSync.Instance != null && WalletSync.Instance.Shared) return;
 
@@ -716,6 +716,7 @@ namespace SailwindCoop.Sync
                 }
                 reward.Amount = dedEach;
                 reward.ExpectedReward = WalletShare.Each(reward.ExpectedReward, dedPlayers);
+                WalletSync.Instance?.FlushDedicatedDelta();
                 SessionGateway.Send(_net, reward, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Plugin.Logger.LogInfo("[MissionSync] out reward (dedicated) region=" + reward.Region + " total=" + dedTotal +
                                       " players=" + dedPlayers + " each=" + dedEach + " hostKeeps=" + dedHostKeeps +
@@ -761,8 +762,8 @@ namespace SailwindCoop.Sync
 
         public void OnMissionReward(MissionRewardMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (!SessionGateway.IsBubbleMember(_net)) return;
-            if (SessionGateway.IsDedicatedPlaying && !IsDedicatedSameCrewAsLeader()) return;
+            bool dedicated = SessionGateway.IsDedicatedPlaying;
+            if (dedicated ? !SessionGateway.IsServerPushInDedicated(_net, fromPeer) : !SessionGateway.IsBubbleMember(_net)) return;
             try
             {
                 if (PlayerGold.currency != null && msg.Region >= 0 && msg.Region < PlayerGold.currency.Length &&
@@ -770,7 +771,12 @@ namespace SailwindCoop.Sync
                 {
                     // With a shared wallet the money is already in it and arrives as its new balance.
                     bool shared = WalletSync.Instance != null && WalletSync.Instance.Shared;
-                    if (!shared) PlayerGold.currency[msg.Region] += msg.Amount;
+                    if (!shared)
+                    {
+                        if (dedicated) WalletSync.Instance?.FlushDedicatedDelta();
+                        PlayerGold.currency[msg.Region] += msg.Amount;
+                        if (dedicated) WalletSync.Instance?.FlushDedicatedDelta();
+                    }
                     if (msg.PostalLetter)
                     {
                         if (msg.OriginRegion >= 0 && msg.PostalOriginRep != 0)
@@ -822,7 +828,7 @@ namespace SailwindCoop.Sync
                         catch { }
                     }
                     Plugin.Logger.LogInfo("[MissionSync] in reward +" + msg.Amount + " region=" + msg.Region);
-                    SaveGuestProfileNow("mission reward");
+                    if (!dedicated) SaveGuestProfileNow("mission reward");
                 }
             }
             catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] OnMissionReward: " + ex.Message); }
@@ -942,21 +948,19 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        private static int CountOnlineCrewMembersInCurrentBubble()
+        private static int CountOnlineCrewMembers()
         {
             var coop = Runtime.CoopBehaviour.Instance;
             var ded = coop != null ? coop.Dedicated : null;
-            if (ded == null || ded.Bubbles == null || ded.LatestCrewRoster == null) return 0;
+            if (ded == null || ded.LatestCrewRoster == null) return 0;
             var roster = ded.LatestCrewRoster;
-            if (roster.CrewMode == 1) return ded.Bubbles.OtherMemberCount;
             if (roster.Members == null) return 0;
             int count = 0;
             uint localNetId = ded.AssignedNetId;
             for (int i = 0; i < roster.Members.Length; i++)
             {
                 var m = roster.Members[i];
-                if (m != null && m.Online && m.OnlineNetId != 0u && m.OnlineNetId != localNetId &&
-                    ded.Bubbles.HasMember(m.OnlineNetId))
+                if (m != null && m.Online && m.OnlineNetId != 0u && m.OnlineNetId != localNetId)
                 {
                     count++;
                 }
@@ -981,7 +985,7 @@ namespace SailwindCoop.Sync
                 return;
             MissionEntry[] entries = prebuilt;
             if (entries == null)
-                BuildSignature(EconomyOverhaulCompat.Present, out entries);
+                BuildSignature(EconomyOverhaulCompat.Present && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul), out entries);
             ded.Send(new CrewMissionRequestMsg
             {
                 Op = op,

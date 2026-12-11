@@ -56,12 +56,23 @@ namespace SailwindCoop.Sync
 
         private static Type T(string name) => _assembly?.GetType("EconomyOverhaul." + name);
 
+        /// <summary>True when this peer is NOT the global economy authority (markets, loans, offices, uninstall).</summary>
         private static bool IsClient
         {
             get
             {
                 var net = CoopBehaviour.Instance?.Net;
                 return SessionGateway.IsGameplayConnected(net) && !SessionGateway.IsEconomyAuthority(net);
+            }
+        }
+
+        /// <summary>True when this peer is a physics/item bubble follower (P2P client or Dedicated non-leader).</summary>
+        private static bool IsBubbleFollower
+        {
+            get
+            {
+                var net = CoopBehaviour.Instance?.Net;
+                return SessionGateway.IsGameplayConnected(net) && SessionGateway.IsClientOrBubbleMember(net);
             }
         }
 
@@ -251,7 +262,7 @@ namespace SailwindCoop.Sync
         // host authors the shared twin. The host's own purchase is found by its item scan.
         private static void OfficeItemBought(ShipItem __result)
         {
-            if (!IsClient || __result == null) return;
+            if (!IsBubbleFollower || __result == null) return;
             try { ItemSync.Instance?.NotifyClientAuthored(__result); }
             catch (Exception e) { Fault("office item", e); }
         }
@@ -397,6 +408,7 @@ namespace SailwindCoop.Sync
         private static FieldInfo _tradeUnits, _tradeCargo;
         private static bool _inTrade;
         private static bool _tradeSelling;
+        private static bool _tradeSyncItems;
         private static readonly List<TradeDestroyedItem> TradeDestroyed = new List<TradeDestroyedItem>();
         private static HashSet<int> _tradeIds;
 
@@ -408,16 +420,18 @@ namespace SailwindCoop.Sync
 
         private static bool TradeBegin(object[] __args)
         {
-            if (!IsClient) return true;
+            bool ecoFollower = IsClient;
+            bool bubbleFollower = IsBubbleFollower;
+            if (!ecoFollower && !bubbleFollower) return true;
             try
             {
                 int action = __args != null && __args.Length > 1 ? Convert.ToInt32(__args[1]) : -1;
-                if (action == TradeLoan)
+                if (ecoFollower && action == TradeLoan)
                 {
                     Notify(HostOnlyText);
                     return false;
                 }
-                if (action == TradeSell && __args.Length == 3 && _tradeQuote != null && _tradeUnits != null && _tradeCargo != null)
+                if (ecoFollower && action == TradeSell && __args.Length == 3 && _tradeQuote != null && _tradeUnits != null && _tradeCargo != null)
                 {
                     try
                     {
@@ -434,9 +448,10 @@ namespace SailwindCoop.Sync
                     }
                     catch (Exception e) { Fault("trade finance check", e); }
                 }
-                // A sale removes cargo. Only purchases need the before/after creation scan.
+                // A sale removes cargo. Only bubble-follower purchases need the before/after creation scan.
                 _tradeIds = null;
-                if (action != TradeSell)
+                _tradeSyncItems = bubbleFollower;
+                if (bubbleFollower && action != TradeSell)
                 {
                     _tradeIds = new HashSet<int>();
                     foreach (var item in ShipItemRegistry.Active())
@@ -445,9 +460,9 @@ namespace SailwindCoop.Sync
                         if (save != null && save.instanceId > 0) _tradeIds.Add(save.instanceId);
                     }
                 }
-                _tradeSelling = action == TradeSell;
+                _tradeSelling = bubbleFollower && action == TradeSell;
                 TradeDestroyed.Clear();
-                MarketSync.Instance?.BeginTrade();
+                if (ecoFollower) MarketSync.Instance?.BeginTrade();
                 _inTrade = true;
                 return true;
             }
@@ -456,6 +471,7 @@ namespace SailwindCoop.Sync
                 Fault("trade start", e);
                 _inTrade = false;
                 _tradeSelling = false;
+                _tradeSyncItems = false;
                 _tradeIds = null;
                 TradeDestroyed.Clear();
                 Notify("Could not sync that trade with the host.");
@@ -469,10 +485,13 @@ namespace SailwindCoop.Sync
             try { if (!IsClient) FinancedCargoSync.Instance?.Tick(force: true); }
             catch (Exception e) { Fault("publish financed cargo", e); }
             if (!_inTrade) return __exception;
+            bool syncItems = _tradeSyncItems;
             _inTrade = false;
             _tradeSelling = false;
+            _tradeSyncItems = false;
             try { MarketSync.Instance?.EndTrade(); }
             catch (Exception e) { Fault("trade book market", e); }
+            if (!syncItems) { _tradeIds = null; TradeDestroyed.Clear(); return __exception; }
             try
             {
                 var sync = ItemSync.Instance;
@@ -544,7 +563,7 @@ namespace SailwindCoop.Sync
         private static void PlankBefore(ShipItem plank, BoatDamage hull, out PlankState __state)
         {
             __state = default(PlankState);
-            if (!IsClient || hull == null) return;
+            if (!IsBubbleFollower || hull == null) return;
             try
             {
                 var save = plank != null ? plank.GetComponent<SaveablePrefab>() : null;
@@ -622,7 +641,7 @@ namespace SailwindCoop.Sync
         private static void PoleForce(Rigidbody body, Vector3 force, Vector3 point)
         {
             body.AddForceAtPosition(force, point);
-            if (!IsClient) return;
+            if (!IsBubbleFollower) return;
             try { InteractionSync.Instance?.CaptureBodyPush(body, force, point); }
             catch (Exception e) { Fault("pole push", e); }
         }

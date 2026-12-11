@@ -131,6 +131,7 @@ namespace SailwindCoop.Runtime
         private JoinTarget _loadedHostTarget;
         private JoinTarget _loadedDedicatedTarget;
         private string _loadedDedicatedWorldId = "";
+        private string _loadedDedicatedTemplateSha256 = "";
         private System.Guid _loadedDedicatedPlayerId;
         private double _sessionLostRealtime;
         private bool _hasSessionLostRealtime;
@@ -510,6 +511,13 @@ namespace SailwindCoop.Runtime
                 }
             };
             Dedicated.OnCrewRosterUpdated += _ => Voice?.OnRosterChanged();
+            Dedicated.OnEconomyAuthorityChanged += isAuthority =>
+            {
+                Markets?.OnEconomyAuthorityChanged(isAuthority);
+                FinancedCargo?.OnEconomyAuthorityChanged(isAuthority);
+                Offices?.OnEconomyAuthorityChanged(isAuthority);
+                EconomicEventsCompat.OnAuthorityChanged(isAuthority);
+            };
 
             // F3 — intercept the game's interaction layer so a client's clicks reach the host.
             _harmony = new Harmony(Plugin.Guid);

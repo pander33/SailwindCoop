@@ -68,14 +68,15 @@ namespace SailwindCoop.Net {
 }
 namespace SailwindCoop.Sync {
  public static class SessionGateway {
-  public static bool IsDedicatedPlaying => false;
+  public static bool IsDedicatedPlaying;
+  public static bool DedicatedEconomyAuthority;
   public static bool IsDedicatedCatchingUp => false;
   public static bool IsConnected(CoopNet net) => net != null && net.State == LinkState.Connected;
   public static bool IsP2PHost(CoopNet net) => IsConnected(net) && net.Role == Role.Host;
-  public static bool IsEconomyAuthority(CoopNet net) => IsConnected(net) && net.Role == Role.Host;
+  public static bool IsEconomyAuthority(CoopNet net) => IsDedicatedPlaying ? DedicatedEconomyAuthority : IsP2PHost(net);
   public static bool IsBubbleLeader(CoopNet net) => IsConnected(net) && net.Role == Role.Host;
-  public static bool IsP2PClientOrDedicated(CoopNet net) => IsConnected(net) && net.Role == Role.Client;
-  public static bool CanReceiveClientModState(CoopNet net) => IsConnected(net) && net.Role == Role.Client;
+  public static bool IsP2PClientOrDedicated(CoopNet net) => IsDedicatedPlaying || (IsConnected(net) && net.Role == Role.Client);
+  public static bool CanReceiveClientModState(CoopNet net) => IsP2PClientOrDedicated(net);
   public static bool HasRemoteModFeature(CoopNet net, ModFeatures f) => IsConnected(net) && f != ModFeatures.None && (net.HostModFeatures & f) == f;
   public static bool HasPeerModFeature(CoopNet net, NetPeer p, ModFeatures f) => IsConnected(net) && p != null && f != ModFeatures.None && (net.FeaturesOf(p) & f) == f;
   public static bool HasAnyModPeer(CoopNet net, ModFeatures f) => IsConnected(net) && net.ReadyClientIds(f).Length > 0;
@@ -102,9 +103,10 @@ namespace SailwindCoop.Sync {
  public static partial class ItemPatches { private static void WarnPatch(string s){throw new Exception(s);}public static bool Forward(ShipItemCrate item,bool run)=>PreUnseal(item,run); }
  internal static partial class EconomyOverhaulCompat {
  private static bool IsClient=>true;
+ private static bool IsBubbleFollower=>true;
  private static string HostOnlyText="host", FinancedText="finance";
  private static void Notify(string s){} private static void Fault(string s,Exception e){throw new Exception(s,e);}
- private const int TradeLoan=1,TradeSell=2; private static bool _inTrade,_tradeSelling; private static HashSet<int> _tradeIds;
+ private const int TradeLoan=1,TradeSell=2; private static bool _inTrade,_tradeSelling,_tradeSyncItems; private static HashSet<int> _tradeIds;
  private static readonly List<object> TradeDestroyed=new List<object>();
  private static MethodInfo _tradeQuote; private static FieldInfo _tradeUnits,_tradeCargo;
  public sealed class FakeUnit { public Good Cargo; }
@@ -246,6 +248,21 @@ public static class CompatChecks {
  Check(quietNet.Sent.Count==0 && quietPeer.Sent.Count==0 && EconomyOverhaulCompat.LoanScans==loanScans && EconomyOverhaulCompat.FxScans==fxScans,
        "host without EO skips market and finance work even with an EO guest");
  EconomyOverhaulCompat.Present=true;EconomyOverhaulCompat.MarketsOn=true;
+ SessionGateway.IsDedicatedPlaying=true;SessionGateway.DedicatedEconomyAuthority=true;
+ net=new CoopNet{Role=Role.Client};sync=new MarketSync(net);finance=new FinancedCargoSync(net);
+ EconomyOverhaulCompat.Loans=new[]{99};item.Save.instanceId=99;
+ Check(!finance.Blocks(item),"dedicated economy leader retains its native loan handling");
+ Port.ports=new[]{new Port{Market=new IslandMarket{currentSupply=new[]{20f}}}};
+ sync.Tick();net.Sent.Clear();
+ sync.OnEconomyState(new EconomyStateMsg{Ports=new[]{new MarketPort{Port=0,Supply=new[]{16f}}},
+     HasFx=true,Rates=new[]{1.25,1.0,1.0,1.0}});
+ Check(Port.ports[0].Market.currentSupply[0]==16 && EconomyOverhaulCompat.Fx[0]==1.25,
+       "dedicated economy leader applies canonical stock and rates");
+ Time.unscaledTime+=21;sync.Tick();
+ var authoritySnapshot=(EconomyStateMsg)net.Sent.Single();
+ Check(authoritySnapshot.Ports.Single().Supply[0]==16 && authoritySnapshot.Rates[0]==1.25,
+       "authority periodic full snapshot preserves the foreign bubble trade");
+ SessionGateway.IsDedicatedPlaying=false;SessionGateway.DedicatedEconomyAuthority=false;
  net=new CoopNet{Role=Role.Client};sync=new MarketSync(net);
  var missing=new Port();
  Port.ports=Enumerable.Range(0,33).Select(i=>i==2 ? missing : new Port{Market=new IslandMarket{currentSupply=new[]{0f}}}).ToArray();

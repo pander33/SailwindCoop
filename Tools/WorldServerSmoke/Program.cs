@@ -63,7 +63,8 @@ internal static partial class Program
             Test("Persistence & Cluster hardening: WAL OpId continuity, sidecars reload, Prewarm emission, handover commit timeout, and Dice turns", () => TestPersistenceAndClusterHardening(tempRoot));
             Test("Cycle 2 hardening: 2-phase challenge HelloExt, oversized unreliable upgrade, PlayerCreate WAL replay, Dice R3 settlement, >2000m cluster hold, NewLeader handover failover", () => TestCycle2Hardening(tempRoot));
             Test("Cycle 3 integration: StreamingTemplate >30s deadline resilience, empty-VesselId deck item preservation, and Prewarm wave state propagation", () => TestCycle3Integration(tempRoot));
-            Test("Block 1 gameplay sync parity: BubbleLeader requests, dual-role ControlEvent/PumpStroke, bubble broadcasts, WalletDelta/MoneyTransfer WAL, and Dice Place/Start/Leave", () => TestGameplaySyncParity(tempRoot));
+            Test("Gameplay sync parity: bubble routing and replay, crew mission rewards, onsen retry, wallets and dice", () => TestGameplaySyncParity(tempRoot));
+            Test("Economy compat authority: canonical market changes and Economic Events failover", () => TestEconomyCompatAuthority(tempRoot));
             Test("Review Cycle 1 hardening: leader self-echo guard, dual-role ItemRequest, bubble AvatarChange sync, PauseState broadcast, LiarDice pot winner & all-Ready auto-start, and checkpoint revision continuity", () => TestReviewCycle1Hardening(tempRoot));
             Test("Review Cycles 2-3 hardening: FarBoatState horizon relay, Dice Presence/Paused Remove refund, displaced baseline revision, bubble merge dice baseline, and owner reconnect recovery", () => TestReviewCycle2And3Hardening(tempRoot));
             Test("Blocks 1-4 compat sidecars, pinning/required mods, WorldAdmin token auth, and LAN beacon reply", () => TestBlocks1To4ModSidecarsLanAndAdmin(tempRoot));
@@ -2133,6 +2134,57 @@ internal static partial class Program
                    mWalletRefund != null && mWalletRefund.Currency[0] == m0 + 140,
                 "Expected both peers to receive refunded WalletStateMsg");
 
+            // A retry gets its acknowledgement without opening the entrance for the crew again.
+            var entrance = new SleepRequestMsg
+            {
+                RequestId = 7u,
+                Phase = SleepPhase.Awake,
+                Address = new SleepAddress { Source = SleepSource.Onsen, Path = "Emerald/Onsen_1" },
+            };
+            SendMsg(memberSid, entrance);
+            cap.Sent.Clear();
+            SendMsg(memberSid, entrance);
+            Assert(cap.Sent.Count(p => p.Msg is SleepStateMsg sleep && sleep.EntranceCommitted) == 1 &&
+                   cap.Sent.Any(p => p.SessionId == memberSid && p.Msg is SleepStateMsg sleep && sleep.RequestId == 7u),
+                "Only the requester should receive the duplicate onsen acknowledgement");
+            entrance.Address.Path = "Emerald/Onsen_2";
+            cap.Sent.Clear();
+            SendMsg(memberSid, entrance);
+            Assert(!cap.Sent.Any(p => p.Msg is SleepStateMsg sleep && sleep.EntranceCommitted),
+                "A reused request ID must not unlock a different entrance");
+
+            ClientIdentity id3 = IdentityCrypto.GenerateIdentity();
+            PlayerRecord p3 = host.Database.GetOrCreatePlayer(id3.PlayerId, "RemoteCrewmate", "");
+            p3.SupportKind = SupportAnchorKind.Shore;
+            p3.SupportPos = new Vector3(4000f, 0f, 0f);
+            host.OnPeerConnected(32u, "203.0.113.32:5002");
+            cap.Sent.Clear();
+            Auth(32u, id3, "RemoteCrewmate");
+            Assert(host.Clusterer.CurrentBubbles.Count == 2, "Expected the third peer to start in a different bubble");
+            Assert(cap.Sent.Any(p => p.SessionId == 32u && p.Msg is HouseDoorMsg door && door.Door == 42 && door.Open) &&
+                   cap.Sent.Any(p => p.SessionId == 32u && p.Msg is ForageTakenMsg forage && forage.Spawner == 3 && forage.Cooldown > 0) &&
+                   !cap.Sent.Any(p => p.SessionId == 32u && p.Msg is ShopTakenMsg),
+                "A distant join should receive door and forage state while shelf updates stay local");
+
+            Assert(host.Economy.JoinCrew(id3.PlayerId, host.Database.Players[leaderPlayerId].CrewId,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out string crewError), "Expected remote crewmate to join: " + crewError);
+            cap.Sent.Clear();
+            SendMsg(leaderSid, new MissionRewardMsg { Region = 0, Amount = 25 });
+            Assert(cap.Sent.Count(p => p.Msg is MissionRewardMsg) == 1 &&
+                   cap.Sent.Any(p => p.SessionId == 32u && p.Channel == PeerExt.MarketChannel &&
+                       p.Msg is MissionRewardMsg reward && reward.Amount == 25),
+                "Mission rewards must reach the remote crewmate without paying players in another crew");
+
+            host.Database.TimeOfDay += 1f;
+            cap.Sent.Clear();
+            SendMsg(32u, new PlayerStateMsg { Frame = CoordFrame.World, Pos = new Vector3(20f, 0f, 0f), Rot = Quaternion.identity });
+            host.Tick(host.ClockMs + 500L);
+            Assert(host.Clusterer.CurrentBubbles.Count == 1, "Expected the third peer to merge into the original bubble");
+            Assert(cap.Sent.Any(p => p.SessionId == 32u && p.Msg is ShopTakenMsg shelf && shelf.PrefabIndex == 7) &&
+                   cap.Sent.Any(p => p.SessionId == 32u && p.Msg is ForageTakenMsg forage && forage.Spawner == 3 &&
+                       forage.Cooldown > 10f && forage.Cooldown < 11.1f),
+                "Expected shelf replay and the remaining forage cooldown after a bubble merge");
+
             host.DrainAndSave();
         }
 
@@ -2143,6 +2195,71 @@ internal static partial class Program
             Assert(reloaded.Players[leaderPlayerId].Currencies[0] == l0 + 60 &&
                    reloaded.Players[memberPlayerId].Currencies[0] == m0 + 140,
                 "Expected WAL/checkpoint balances to survive DrainAndSave");
+        }
+    }
+
+    private static void TestEconomyCompatAuthority(string tempRoot)
+    {
+        var transport = new CapturingTransport();
+        using (var host = new WorldServerHost(Path.Combine(tempRoot, "economy-authority"), transport,
+            new ServerConfig { WorldId = "economy-authority", Port = 0 }))
+        {
+            const ModFeatures features = ModFeatures.SharedMarkets | ModFeatures.EconomicEvents;
+            var first = new ModCompatSenderContext
+            {
+                SessionId = 40, NetId = 2, BubbleId = 1, BubbleEpoch = 1, ModFeatures = features,
+                IsPlaying = true, IsBubbleLeader = true,
+            };
+            var second = new ModCompatSenderContext
+            {
+                SessionId = 41, NetId = 3, BubbleId = 2, BubbleEpoch = 1, ModFeatures = features,
+                IsPlaying = true, IsBubbleLeader = true,
+            };
+            var peers = new[] { first, second };
+            bool Send(ModCompatSenderContext sender, INetMessage msg)
+            {
+                var writer = new NetDataWriter();
+                msg.Serialize(writer);
+                return host.ModCompat.HandleModMessage(msg.Type, writer.CopyData(), sender, transport, peers);
+            }
+
+            host.ModCompat.SetPrimaryEconomyLeader(first.NetId);
+            Assert(Send(first, new EconomyStateMsg
+            {
+                HasFx = true,
+                Rates = new[] { 1.0, 1.0, 1.0, 1.0 },
+                Ports = new[] { new MarketPort { Port = 1, Supply = new[] { 20f } } },
+            }), "Expected primary to seed the canonical market");
+            transport.Sent.Clear();
+            Assert(Send(second, new EconomyDeltaMsg
+            {
+                Seq = 1,
+                Changes = new[] { new MarketChange { Port = 1, Good = 0, Delta = -4f } },
+                Rates = new[] { 0.25, 0.0, 0.0, 0.0 },
+            }), "Expected a remote bubble's trade to update the market");
+            Assert(transport.Sent.Any(p => p.SessionId == first.SessionId && p.Msg is EconomyStateMsg market &&
+                       market.Ports.Single().Supply[0] == 16f && market.Rates[0] == 1.25) &&
+                   !transport.Sent.Any(p => p.SessionId == first.SessionId &&
+                       p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.EconomyDelta),
+                "Primary should receive canonical stock and rates once, without the same stock/FX delta");
+
+            var events = new EconomicEventsStateMsg
+            {
+                Full = true,
+                Revision = 1,
+                Entries = new[] { new EconomicEventEntry { Port = 1, Event = 2, StartDay = 1, EndDay = 5 } },
+            };
+            Assert(Send(first, events) && !Send(second, events), "Only the global economy authority should publish events");
+            host.ModCompat.SetPrimaryEconomyLeader(second.NetId);
+            var baseline = host.ModCompat.BuildBaselineMessages(features).Select(item => item.Message)
+                .OfType<EconomicEventsStateMsg>().Single();
+            Assert(baseline.Full && baseline.Revision == 1 && baseline.Entries[0].Event == 2,
+                "A promoted leader must inherit the existing event revision");
+            events.Full = false;
+            events.BaseRevision = baseline.Revision;
+            events.Revision = baseline.Revision + 1;
+            events.Entries[0].EndDay = 6;
+            Assert(Send(second, events) && !Send(first, events), "Promoted leader should continue the event stream");
         }
     }
 

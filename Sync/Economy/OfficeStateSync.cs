@@ -68,6 +68,12 @@ namespace SailwindCoop.Sync
             EconomyOverhaulCompat.WriteOffice(msg.Data);
         }
 
+        public void OnEconomyAuthorityChanged(bool isAuthority)
+        {
+            _sent = null;
+            _checkAt = 0f;
+        }
+
         public void Clear() { _sent = null; _checkAt = 0; }
 
         private static byte[] Read()

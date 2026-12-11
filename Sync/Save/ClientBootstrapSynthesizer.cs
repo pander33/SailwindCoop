@@ -351,24 +351,26 @@ namespace SailwindCoop.Sync
             }
             LastBootstrap = decoded;
 
-            SaveContainer synthesizedContainer;
-            byte[] synthesized;
-            try
-            {
-                synthesizedContainer = SynthesizeSaveContainer(_cachedTemplateBytes, decoded);
-                synthesized = SerializeContainer(synthesizedContainer);
-            }
-            catch (Exception e)
-            {
-                LastError = "Bootstrap save synthesis failed: " + e.Message;
-                Plugin.Logger?.LogError("[Bootstrap] " + LastError);
-                SendBootstrapFailure(send);
-                return false;
-            }
-            LastSynthesizedSaveBytes = synthesized;
-
+            LastSynthesizedSaveBytes = null;
+            // Embedded hosting and in-place reconnect already have a scene to reconcile.
             if (!skipDiskStage)
             {
+                SaveContainer synthesizedContainer;
+                byte[] synthesized;
+                try
+                {
+                    synthesizedContainer = SynthesizeSaveContainer(_cachedTemplateBytes, decoded);
+                    synthesized = SerializeContainer(synthesizedContainer);
+                }
+                catch (Exception e)
+                {
+                    LastError = "Bootstrap save synthesis failed: " + e.Message;
+                    Plugin.Logger?.LogError("[Bootstrap] " + LastError);
+                    SendBootstrapFailure(send);
+                    return false;
+                }
+                LastSynthesizedSaveBytes = synthesized;
+
                 bool unityAvailable = false;
                 try
                 {

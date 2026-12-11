@@ -75,6 +75,24 @@ namespace SailwindCoop.Sync
             return net != null ? net.PlayerNetIdForPeer(peer) : 0u;
         }
 
+        public static string GetPlayerName(CoopNet net, uint netId)
+        {
+            if (netId == 0u) return "Player";
+            var ded = CoopBehaviour.Instance?.Dedicated;
+            if (ded != null && ded.IsActive)
+            {
+                string dedName = ded.ResolveOnlinePlayerName(netId);
+                if (!string.IsNullOrEmpty(dedName)) return dedName;
+                if (netId == ded.AssignedNetId)
+                {
+                    string localName = Plugin.Cfg?.PlayerName?.Value;
+                    if (!string.IsNullOrWhiteSpace(localName)) return localName;
+                }
+                return "Player #" + netId;
+            }
+            return net != null ? net.GetPlayerName(netId) : ("Player #" + netId);
+        }
+
         public static bool IsFromServerOrHost(CoopNet net, NetPeer peer)
         {
             var ded = CoopBehaviour.Instance?.Dedicated;

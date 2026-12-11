@@ -145,6 +145,7 @@ namespace SailwindCoop.WorldServer
         private Func<List<LoadedPlugin>> _explicitPluginsProvider;
         private Func<ICollection<string>> _explicitExcludesProvider;
         private Func<bool> _explicitShareEnabledProvider;
+        private Func<List<ModSetting>> _explicitSettingsProvider;
 
         private ServerModCatalogSnapshot _cached = ServerModCatalogSnapshot.Empty;
         private bool _cacheDirty = true;
@@ -174,13 +175,15 @@ namespace SailwindCoop.WorldServer
             string pluginsRoot,
             Func<List<LoadedPlugin>> pluginsProvider,
             Func<ICollection<string>> excludesProvider,
-            Func<bool> shareEnabledProvider)
+            Func<bool> shareEnabledProvider,
+            Func<List<ModSetting>> settingsProvider = null)
         {
             _hasExplicitSource = true;
             _explicitPluginsRoot = pluginsRoot ?? "";
             _explicitPluginsProvider = pluginsProvider;
             _explicitExcludesProvider = excludesProvider;
             _explicitShareEnabledProvider = shareEnabledProvider;
+            _explicitSettingsProvider = settingsProvider;
             _cacheDirty = true;
         }
 
@@ -217,7 +220,7 @@ namespace SailwindCoop.WorldServer
             return _cached;
         }
 
-        public static ModSetting[] BuildManifestSettings(string serverWorldName, string blockingProblem)
+        public ModSetting[] BuildManifestSettings(string serverWorldName, string blockingProblem)
         {
             var list = new List<ModSetting>(4);
             string cleanName = (serverWorldName ?? "").Trim();
@@ -252,6 +255,18 @@ namespace SailwindCoop.WorldServer
                     offset += len;
                     part++;
                 }
+            }
+
+            if (_explicitSettingsProvider != null)
+            {
+                try
+                {
+                    var settings = _explicitSettingsProvider();
+                    if (settings != null)
+                        for (int i = 0; i < settings.Count && list.Count < ModLimits.MaxSettings; i++)
+                            list.Add(settings[i]);
+                }
+                catch (Exception ex) { _log?.Invoke("[Mods] Could not read embedded host simulation settings: " + ex.Message); }
             }
 
             return list.Count == 0 ? Array.Empty<ModSetting>() : list.ToArray();

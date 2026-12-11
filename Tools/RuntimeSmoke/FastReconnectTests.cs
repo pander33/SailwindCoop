@@ -52,6 +52,10 @@ internal static class FastReconnectTests
             var sameSteam = new JoinTarget(JoinTransport.Steam, "76561198000000042", 0, "Guest");
 
             Assert(FastReconnectPolicy.MaxOfflineSeconds == 300.0, "unexpected MaxOfflineSeconds");
+            Assert(FastReconnectPolicy.DedicatedTemplateMatches("AB1234", "ab1234") &&
+                !FastReconnectPolicy.DedicatedTemplateMatches("ab1234", "abcd") &&
+                !FastReconnectPolicy.DedicatedTemplateMatches("", ""),
+                "dedicated reconnect must require the same non-empty template hash");
             Assert(FastReconnectPolicy.CanAttemptFastReconnect(sameLan, hostLan, tokenA,
                 playing: true, currentlyLoading: false, leavingWorld: false, waitingForOwnSave: false,
                 inHostWorldCopy: true, discardLoadedWorld: false, hasSharedPrefabProblem: false,
@@ -455,7 +459,9 @@ internal static class FastReconnectTests
             var needsFps = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.NeedsFrameRatePatches");
             Assert(dedicated.Methods.Any(m => m.Name == "ArmInPlaceReconnect") &&
                 dedicated.Methods.Any(m => m.Name == "get_InPlaceReconnectMode") &&
-                Calls(Method(dedicated, "HandleMessage"), "ReconcileClonesInPlace"),
+                Calls(Method(dedicated, "HandleMessage"), "ReconcileClonesInPlace") &&
+                Calls(Method(dedicated, "HandleMessage"), "DedicatedTemplateMatches") &&
+                Calls(Method(dedicated, "HandleMessage"), "IsOfflineWindowOpen"),
                 "DedicatedClientSession missing in-place fast reconnect wiring or ReconcileClonesInPlace");
             Assert(cloneMgr.Methods.Any(m => m.Name == "PruneClonesNotInManifests") &&
                 Calls(Method(cloneMgr, "ReconcileClonesInPlace"), "PruneClonesNotInManifests"),

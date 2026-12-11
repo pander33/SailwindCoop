@@ -95,7 +95,7 @@ namespace SailwindCoop.Sync
 
         public void Resync()
         {
-            if (!SessionGateway.IsBubbleLeader(_net)) return;
+            if (!SessionGateway.IsP2PHost(_net)) return;
             Scan();
             foreach (var pair in _targets)
                 SessionGateway.Send(_net, new HouseDoorMsg { Door = pair.Key, Open = pair.Value }, DeliveryMethod.ReliableOrdered);

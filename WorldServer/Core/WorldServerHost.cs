@@ -47,6 +47,7 @@ namespace SailwindCoop.WorldServer
         public uint NextBarrierSeq = 1;
         public uint CatchUpBarrierMaxSeq;
         public uint LastWalletDeltaSeq;
+        public uint LastOnsenRequestId;
         public readonly Queue<KeyValuePair<byte, INetMessage>> CatchUpQueue = new Queue<KeyValuePair<byte, INetMessage>>();
 
         public int PingMs = 20;
@@ -145,6 +146,8 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<uint, BubbleWaveState> _bubbleWaveStateByBubbleId = new Dictionary<uint, BubbleWaveState>();
         private readonly Dictionary<uint, PendingCrewInvite> _pendingCrewInvites = new Dictionary<uint, PendingCrewInvite>();
         private readonly List<RecentShopTakenEntry> _recentShopTaken = new List<RecentShopTakenEntry>();
+        private readonly Dictionary<int, double> _forageRespawnHours = new Dictionary<int, double>();
+        private readonly Dictionary<ushort, bool> _houseDoorStates = new Dictionary<ushort, bool>();
         private readonly HashSet<uint> _liveMissionCargoItemIds = new HashSet<uint>();
         private readonly HashSet<string> _unlockedOnsenPaths = new HashSet<string>(StringComparer.Ordinal);
         private const string OnsenSidecarKey = "world_onsen";
@@ -519,7 +522,8 @@ namespace SailwindCoop.WorldServer
         {
         }
 
-        internal WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig, CheckpointWriter prelockedCheckpoints, bool offlineMaintenanceMode = false)
+        internal WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig,
+            CheckpointWriter prelockedCheckpoints, bool offlineMaintenanceMode = false, bool deferModSharingScan = false)
         {
             Checkpoints = prelockedCheckpoints;
             try
@@ -699,7 +703,7 @@ namespace SailwindCoop.WorldServer
                 ModCompat = new ServerModCompatCoordinator(Database, Config);
 #if !THUNDERSTORE
                 ModSharing = new ServerModSharing(Config, _worldDir, EmitLog);
-                if (!offlineMaintenanceMode)
+                if (!offlineMaintenanceMode && !deferModSharingScan)
                     ModSharing.GetSnapshot(0L);
 #endif
 
@@ -1081,7 +1085,8 @@ namespace SailwindCoop.WorldServer
                 type == MsgType.CrewNote;
 
             // BubbleLeader -> BubbleMembers state frames (isolated per BubbleId)
-            if (handshaked && MessageDirection.IsBubbleBroadcastState(type) && !isPersonalBroadcast)
+            if (handshaked && MessageDirection.IsBubbleBroadcastState(type) &&
+                !isPersonalBroadcast && type != MsgType.MissionReward)
             {
                 if (session.Stage == PeerJoinStage.Playing &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble stateBubble))
@@ -1341,6 +1346,20 @@ namespace SailwindCoop.WorldServer
                     HandleCrewMissionRequest(session, crewMissionReq, wallNowMs);
                     break;
 
+                case MissionRewardMsg missionReward:
+                    if (session.Stage == PeerJoinStage.Playing && session.Routing.IsBubbleLeader &&
+                        Database.Players.TryGetValue(session.PlayerId, out PlayerRecord deliveringPlayer) &&
+                        Database.Crews.TryGetValue(deliveringPlayer.CrewId, out CrewRecord rewardedCrew))
+                    {
+                        foreach (Guid memberId in rewardedCrew.MemberPlayerIds)
+                            if (memberId != session.PlayerId &&
+                                _onlineSessionByPlayerId.TryGetValue(memberId, out uint memberSessionId) &&
+                                _sessionsById.TryGetValue(memberSessionId, out WorldClientSession member) &&
+                                member.Stage == PeerJoinStage.Playing)
+                                _transport.SendToPeer(member.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, missionReward);
+                    }
+                    break;
+
                 case VesselPurchaseOrHouseRequestMsg purchaseReq:
                     HandleVesselPurchaseOrHouseRequest(session, purchaseReq, logicNowMs, wallNowMs);
                     break;
@@ -1369,7 +1388,7 @@ namespace SailwindCoop.WorldServer
                         SendEconomyAuthorityToSession(session);
                         SendPersonalWalletSnapshot(session);
                         SendCrewMissionsToSession(session);
-                        ReplayRecentShopTakenToSession(session, logicNowMs);
+                        ReplayBubbleWorldState(session, logicNowMs);
                         ReplayUnlockedOnsenToSession(session);
                         UpdateServerSleepState(logicNowMs, out _, out _, out _, out _, out _);
                         BroadcastWorldClockState(logicNowMs);
@@ -1513,7 +1532,10 @@ namespace SailwindCoop.WorldServer
 
                 case HouseDoorMsg houseDoor:
                     if (session.Stage == PeerJoinStage.Playing)
+                    {
+                        _houseDoorStates[houseDoor.Door] = houseDoor.Open;
                         BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, houseDoor);
+                    }
                     break;
 
                 case ShopTakenMsg shopTaken:
@@ -1526,7 +1548,15 @@ namespace SailwindCoop.WorldServer
 
                 case ForageTakenMsg forageTaken:
                     if (session.Stage == PeerJoinStage.Playing && IsFinite(forageTaken.Cooldown))
+                    {
+                        double nowHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);
+                        if ((forageTaken.Cooldown > 0f || forageTaken.Cooldown <= -10f) &&
+                            (_forageRespawnHours.Count < 8192 || _forageRespawnHours.ContainsKey(forageTaken.Spawner)))
+                            _forageRespawnHours[forageTaken.Spawner] = forageTaken.Cooldown <= -10f
+                                ? double.PositiveInfinity
+                                : nowHours + forageTaken.Cooldown;
                         BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, forageTaken);
+                    }
                     break;
 
                 case BoatPurchaseMsg boatPurchase:
@@ -2123,7 +2153,7 @@ namespace SailwindCoop.WorldServer
                         {
                             FilesOffered = ModSharing.IsShareEnabled,
                             Mods = catalog.Entries,
-                            Settings = ServerModSharing.BuildManifestSettings(Config.WorldName, compatProblem),
+                            Settings = ModSharing.BuildManifestSettings(Config.WorldName, compatProblem),
                             Features = manifestFeatures,
                             HostModApis = manifestApis,
                         });
@@ -4161,11 +4191,19 @@ namespace SailwindCoop.WorldServer
             if (req.Phase != SleepPhase.Awake || req.Address == null || req.Address.Source != SleepSource.Onsen)
                 return;
             string path = req.Address.Path ?? "";
-            if (string.IsNullOrWhiteSpace(path) || path.Length > 1024)
+            if (string.IsNullOrWhiteSpace(path) || path.Length > 1024 || req.RequestId == 0u)
                 return;
 
-            if (Economy.RecordOnsenUnlock(session.PlayerId, path, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
-                LoadUnlockedOnsenSidecar();
+            bool newRequest = session.LastOnsenRequestId == 0u ||
+                unchecked((int)(req.RequestId - session.LastOnsenRequestId)) > 0;
+            if (newRequest)
+                session.LastOnsenRequestId = req.RequestId;
+            bool unlockedHere = newRequest &&
+                Economy.RecordOnsenUnlock(session.PlayerId, path, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            if (unlockedHere)
+                _unlockedOnsenPaths.Add(path);
+            else if (!_unlockedOnsenPaths.Contains(path))
+                return;
 
             var reply = new SleepStateMsg
             {
@@ -4188,7 +4226,7 @@ namespace SailwindCoop.WorldServer
             };
             foreach (var s in _sessionsById.Values)
             {
-                if (s.Stage == PeerJoinStage.Playing)
+                if (s.Stage == PeerJoinStage.Playing && (unlockedHere || s == session))
                     _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, reply);
             }
         }
@@ -4620,6 +4658,23 @@ namespace SailwindCoop.WorldServer
                     PrefabIndex = entry.PrefabIndex,
                     Pos = entry.Pos,
                 });
+            }
+        }
+
+        private void ReplayBubbleWorldState(WorldClientSession session, long logicNowMs)
+        {
+            ReplayRecentShopTakenToSession(session, logicNowMs);
+            foreach (var door in _houseDoorStates)
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                    new HouseDoorMsg { Door = door.Key, Open = door.Value });
+
+            double nowHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);
+            foreach (var spot in _forageRespawnHours)
+            {
+                if (spot.Value <= nowHours) continue;
+                float remaining = double.IsPositiveInfinity(spot.Value) ? -999f : (float)(spot.Value - nowHours);
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                    new ForageTakenMsg { Spawner = spot.Key, Cooldown = remaining });
             }
         }
 
@@ -6449,6 +6504,11 @@ namespace SailwindCoop.WorldServer
                 {
                     Database.TimeOfDay -= 24f;
                     Database.GameDay++;
+                    double nowHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);
+                    var expiredSpots = new List<int>();
+                    foreach (var spot in _forageRespawnHours)
+                        if (spot.Value <= nowHours) expiredSpots.Add(spot.Key);
+                    foreach (int spot in expiredSpots) _forageRespawnHours.Remove(spot);
                 }
                 if (_serverSleepWarpActive)
                     CheckServerSleepWarpCompletion(logicNowMs, prevTimeOfDay, sleepAllRested, sleepAllMorningWindow, ref sleepStateChanged);
@@ -6906,6 +6966,18 @@ namespace SailwindCoop.WorldServer
                         ModCompat?.OnPeerMovedBubble(prevBubbleId, tr.BubbleId);
                     }
                 }
+            }
+
+            for (int t = 0; t < step.Transitions.Count; t++)
+            {
+                BubbleTransition tr = step.Transitions[t];
+                // Include the members whose bubble ID survived the merge.
+                bool changedBubble = Array.Exists(tr.MemberNetIds, netId =>
+                    prevBubblesByNetId.TryGetValue(netId, out uint previous) && previous != 0u && previous != tr.BubbleId);
+                if (!changedBubble) continue;
+                foreach (uint netId in tr.MemberNetIds)
+                    if (_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess) && sess.Stage == PeerJoinStage.Playing)
+                        ReplayBubbleWorldState(sess, nowMs);
             }
 
             if (ModCompat != null)
@@ -7667,30 +7739,22 @@ namespace SailwindCoop.WorldServer
         {
             if (ModCompat == null) return;
             uint prevId = ModCompat.PrimaryEconomyNetId;
-            if (prevId != 0u &&
-                _sessionsByNetId.TryGetValue(prevId, out WorldClientSession prevSess) &&
-                prevSess.Stage == PeerJoinStage.Playing &&
-                prevSess.Routing.IsBubbleLeader &&
-                (prevSess.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets)) != 0)
-            {
-                return;
-            }
-
-            uint bestEcoNetId = uint.MaxValue;
-            uint bestFallbackNetId = uint.MaxValue;
+            uint nextId = 0u;
+            int bestRank = -1;
             foreach (var sess in _sessionsByNetId.Values)
             {
                 if (sess.Stage != PeerJoinStage.Playing || !sess.Routing.IsBubbleLeader || sess.NetId == 0u)
                     continue;
-                if ((sess.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets)) != 0)
+                int rank = 0;
+                if ((sess.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets)) != 0) rank += 2;
+                if ((sess.ModFeatures & ModFeatures.EconomicEvents) != 0) rank++;
+                if (rank > bestRank || (rank == bestRank &&
+                    (sess.NetId == prevId || (nextId != prevId && sess.NetId < nextId))))
                 {
-                    if (sess.NetId < bestEcoNetId) bestEcoNetId = sess.NetId;
+                    nextId = sess.NetId;
+                    bestRank = rank;
                 }
-                if (sess.NetId < bestFallbackNetId) bestFallbackNetId = sess.NetId;
             }
-            uint nextId = bestEcoNetId != uint.MaxValue
-                ? bestEcoNetId
-                : (bestFallbackNetId != uint.MaxValue ? bestFallbackNetId : 0u);
             if (nextId == prevId) return;
 
             ModCompat.SetPrimaryEconomyLeader(nextId);
@@ -7702,6 +7766,11 @@ namespace SailwindCoop.WorldServer
             if (nextId != 0u && _sessionsByNetId.TryGetValue(nextId, out WorldClientSession newEco) &&
                 newEco.Stage == PeerJoinStage.Playing)
             {
+                const ModFeatures economyFeatures = ModFeatures.SharedMarkets | ModFeatures.BetterTradeBook |
+                    ModFeatures.VirtualCrewTrade | ModFeatures.EconomyOverhaul | ModFeatures.EconomicEvents;
+                var baselines = ModCompat.BuildBaselineMessages(newEco.ModFeatures & economyFeatures);
+                foreach (var baseline in baselines)
+                    _transport.SendToPeer(newEco.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, baseline.Message);
                 SendEconomyAuthorityToSession(newEco);
             }
         }
@@ -7710,7 +7779,7 @@ namespace SailwindCoop.WorldServer
         {
             if (session == null || session.Stage != PeerJoinStage.Playing) return;
             bool isAuthority = ModCompat != null && session.NetId != 0u && ModCompat.PrimaryEconomyNetId == session.NetId;
-            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new WorldAdminEnvelopeMsg
+            _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, new WorldAdminEnvelopeMsg
             {
                 SubType = (ushort)WorldAdminSubType.EconomyAuthority,
                 Payload = new[] { (byte)(isAuthority ? 1 : 0) },

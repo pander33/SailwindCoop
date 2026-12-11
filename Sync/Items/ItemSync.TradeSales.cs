@@ -23,6 +23,8 @@ namespace SailwindCoop.Sync
         private static Guid HostTradeWorld()
         {
             if (GameState.modData == null) GameState.modData = new Dictionary<string, string>();
+            if (SessionGateway.IsDedicatedPlaying)
+                return TradeWorldIdentity.Derive(Runtime.CoopBehaviour.Instance.Dedicated.WorldId);
             return DiceJournal.Associate(GameState.modData);
         }
 

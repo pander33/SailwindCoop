@@ -63,11 +63,12 @@ namespace SailwindCoop.Sync
         }
 
         private static HarmonyMethod Hook(string name) => new HarmonyMethod(typeof(EconomicEventsCompat), name);
-        private static bool BeforeUpdate() => !Ready || !SessionGateway.IsP2PClientOrDedicated(Net) || _appliedRevision == 0;
-        private static bool BeforeSave() => !Ready || !SessionGateway.IsP2PClientOrDedicated(Net) || _appliedRevision == 0;
+        private static bool IsFollower => SessionGateway.IsP2PClientOrDedicated(Net) && !SessionGateway.IsEconomyAuthority(Net);
+        private static bool BeforeUpdate() => !Ready || !IsFollower || _appliedRevision == 0;
+        private static bool BeforeSave() => !Ready || !IsFollower || _appliedRevision == 0;
         private static void BeforeLoad()
         {
-            if (Ready && SessionGateway.IsP2PClientOrDedicated(Net))
+            if (Ready && IsFollower)
                 PatchGuard.Run(RestoreOriginal, Report);
         }
         private static void AfterUpdate() => _dirty = true;
@@ -78,9 +79,19 @@ namespace SailwindCoop.Sync
             if (!Ready || !SessionGateway.IsConnected(Net) || !GameState.playing || GameState.currentlyLoading) return;
             PatchGuard.Run(() =>
             {
-                if ((SessionGateway.IsP2PHost(Net) || (SessionGateway.IsDedicatedPlaying && SessionGateway.IsBubbleLeader(Net) && _receivedRevision == 0)) && _dirty)
-                    CaptureAndSend();
-                if (SessionGateway.IsP2PClientOrDedicated(Net) && _appliedRevision != _receivedRevision) ApplyReceived();
+                if (SessionGateway.IsEconomyAuthority(Net))
+                {
+                    if (_appliedRevision != _receivedRevision)
+                    {
+                        ApplyReceived();
+                        if (_appliedRevision != _receivedRevision) return;
+                    }
+                    if (_dirty) CaptureAndSend();
+                }
+                else if (SessionGateway.IsP2PClientOrDedicated(Net) && _appliedRevision != _receivedRevision)
+                {
+                    ApplyReceived();
+                }
             }, Report);
         }
 
@@ -139,15 +150,28 @@ namespace SailwindCoop.Sync
             }, Report);
         }
 
-        internal static void OnAuthorityChanged()
+        internal static void OnAuthorityChanged(bool isAuthority = false)
         {
             _requested = false;
-            _dirty = true;
+            if (isAuthority)
+            {
+                if (_receivedRevision > _hostRevision)
+                    _hostRevision = _receivedRevision;
+                _host = new Dictionary<int, EconomicEventEntry>(Received);
+                if (_appliedRevision != _receivedRevision)
+                    PatchGuard.Run(ApplyReceived, Report);
+                _dirty = true;
+            }
+            else
+            {
+                _dirty = false;
+            }
         }
 
         internal static void OnRemote(EconomicEventsStateMsg message, NetPeer peer)
         {
-            if (!Ready || !SessionGateway.CanReceiveClientModState(Net) || !SessionGateway.IsFromServerOrHost(Net, peer) ||
+            if (!Ready || (!SessionGateway.IsDedicatedCatchingUp && SessionGateway.IsEconomyAuthority(Net)) ||
+                !SessionGateway.CanReceiveClientModState(Net) || !SessionGateway.IsFromServerOrHost(Net, peer) ||
                 message.Revision < _receivedRevision || !SessionGateway.HasRemoteModFeature(Net, ModFeatures.EconomicEvents)) return;
             if (message.Full)
             {

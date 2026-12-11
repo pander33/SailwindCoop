@@ -101,6 +101,7 @@ namespace SailwindCoop.Runtime
         public string Host { get; private set; } = "";
         public int Port { get; private set; }
         public string WorldId { get; private set; } = "";
+        internal string TemplateSha256 => _lastKnownTemplateSha;
         public ulong SessionId { get; private set; }
         public uint AssignedNetId { get; private set; }
         public Guid PlayerId { get; private set; }
@@ -121,13 +122,17 @@ namespace SailwindCoop.Runtime
         public SpawnOptionsMsg PendingSpawnOptions { get; private set; }
         public CrewRosterStateMsg LatestCrewRoster { get; private set; }
         public event Action<CrewRosterStateMsg> OnCrewRosterUpdated;
+        public event Action<bool> OnEconomyAuthorityChanged;
         public string LastError { get; private set; } = "";
+        internal string LastDisconnectReason { get; private set; } = "";
         public RejectReason LastRejectReason { get; private set; } = RejectReason.None;
         public string LastAdminCommandResult { get; private set; } = "";
         public int LastAdminResultVersion { get; private set; }
         public bool InPlaceReconnectMode { get; private set; }
         public string InPlaceExpectedWorldId { get; private set; } = "";
         public Guid InPlaceExpectedPlayerId { get; private set; }
+        private string _inPlaceExpectedTemplateSha = "";
+        private double _inPlaceDisconnectedAt;
 
         public Action<MsgType, INetMessage, NetPeer> OnGameMessage;
         public Action<int, SpawnGrantMsg> OnWorldLoadRequested;
@@ -141,11 +146,13 @@ namespace SailwindCoop.Runtime
         public Action<ModFileEndMsg> OnModFileEndReceived;
 #endif
 
-        public void ArmInPlaceReconnect(string expectedWorldId, Guid expectedPlayerId)
+        public void ArmInPlaceReconnect(string expectedWorldId, Guid expectedPlayerId, string expectedTemplateSha, double disconnectedAt)
         {
             InPlaceReconnectMode = true;
             InPlaceExpectedWorldId = expectedWorldId ?? "";
             InPlaceExpectedPlayerId = expectedPlayerId;
+            _inPlaceExpectedTemplateSha = expectedTemplateSha ?? "";
+            _inPlaceDisconnectedAt = disconnectedAt;
         }
 
         public DedicatedClientSession(CoopSessionContext authority, BoatSync boats, CrestWaterSync crestWater, NetClock clock = null)
@@ -164,8 +171,9 @@ namespace SailwindCoop.Runtime
 
         public bool Connect(string host, int port, string playerName, string avatar, int coopSlot, string passcode = "")
         {
-            Stop("reconnect", failed: false);
+            Stop("reconnect", failed: false, preserveHouseScene: !IsActive);
             LastRejectReason = RejectReason.None;
+            LastDisconnectReason = "";
 
             if (string.IsNullOrWhiteSpace(host) || port < 1 || port > 65535)
             {
@@ -188,8 +196,9 @@ namespace SailwindCoop.Runtime
 
         public bool ConnectSteam(ulong hostSteamId, string playerName, string avatar, int coopSlot, string passcode = "")
         {
-            Stop("reconnect", failed: false);
+            Stop("reconnect", failed: false, preserveHouseScene: !IsActive);
             LastRejectReason = RejectReason.None;
+            LastDisconnectReason = "";
 
             if (hostSteamId == 0UL)
             {
@@ -430,6 +439,8 @@ namespace SailwindCoop.Runtime
             InPlaceReconnectMode = false;
             InPlaceExpectedWorldId = "";
             InPlaceExpectedPlayerId = Guid.Empty;
+            _inPlaceExpectedTemplateSha = "";
+            _inPlaceDisconnectedAt = 0.0;
             State = DedicatedClientState.Playing;
             if (wasInPlace && GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
                 DynamicBoatCloneManager.ReconcileAllMooringsAndAnchorsInPlace(Bootstrap.LastBootstrap.Vessels);
@@ -547,6 +558,7 @@ namespace SailwindCoop.Runtime
                     if (PlayerGold.currency == null || PlayerGold.currency.Length < 4)
                         PlayerGold.currency = new int[4];
                     Array.Copy(player.Currencies, PlayerGold.currency, Math.Min(PlayerGold.currency.Length, player.Currencies.Length));
+                    GameState.currentCurrency = Mathf.Clamp(player.CurrentCurrency, 0, PlayerGold.currency.Length - 1);
                 }
 
                 if (player.Reputation != null && player.Reputation.Length > 0)
@@ -647,7 +659,7 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
-        public void Stop(string reason, bool failed = false)
+        public void Stop(string reason, bool failed = false, bool preserveHouseScene = false)
         {
             if (_stopping) return;
             _stopping = true;
@@ -695,7 +707,10 @@ namespace SailwindCoop.Runtime
                 InPlaceReconnectMode = false;
                 InPlaceExpectedWorldId = "";
                 InPlaceExpectedPlayerId = Guid.Empty;
-                HouseOwnershipSync.Clear(resetScene: resetHouseScene);
+                _inPlaceExpectedTemplateSha = "";
+                _inPlaceDisconnectedAt = 0.0;
+                if (!preserveHouseScene)
+                    HouseOwnershipSync.Clear(resetScene: resetHouseScene);
                 Bubbles.Clear();
                 Handovers.Clear();
                 FarBoats.Clear();
@@ -706,6 +721,7 @@ namespace SailwindCoop.Runtime
                 _clock?.Reset();
 
                 WorldId = "";
+                _lastKnownTemplateSha = "";
                 SessionId = 0UL;
                 AssignedNetId = 0u;
                 ServerTick = 0L;
@@ -801,7 +817,9 @@ namespace SailwindCoop.Runtime
             if (string.IsNullOrEmpty(LastError))
                 LastError = "Disconnected from dedicated server (" + disconnectInfo.Reason + ").";
             string msg = LastError;
-            Stop("peer-disconnected:" + disconnectInfo.Reason, failed: true);
+            bool preserveHouseScene = _worldSceneLoaded && LastRejectReason == RejectReason.None &&
+                string.IsNullOrEmpty(LastDisconnectReason) && disconnectInfo.Reason != DisconnectReason.RemoteConnectionClose;
+            Stop("peer-disconnected:" + disconnectInfo.Reason, failed: true, preserveHouseScene: preserveHouseScene);
             OnDisconnected?.Invoke(msg);
         }
 
@@ -820,7 +838,7 @@ namespace SailwindCoop.Runtime
                 }
                 else if (type == MsgType.Disconnect && Protocol.ReadBody(type, data) is DisconnectMsg disc && !string.IsNullOrEmpty(disc.Reason))
                 {
-                    LastError = disc.Reason;
+                    LastDisconnectReason = LastError = disc.Reason;
                 }
             }
             catch { }
@@ -914,10 +932,11 @@ namespace SailwindCoop.Runtime
                     if (InPlaceReconnectMode)
                     {
                         if (!string.Equals(WorldId, InPlaceExpectedWorldId, StringComparison.Ordinal) ||
-                            PlayerId != InPlaceExpectedPlayerId)
+                            PlayerId != InPlaceExpectedPlayerId ||
+                            !FastReconnectPolicy.DedicatedTemplateMatches(_inPlaceExpectedTemplateSha, ack.TemplateSha256))
                         {
-                            Stop("fast-reconnect-identity-mismatch", failed: false);
-                            OnFastReconnectFallbackRequired?.Invoke("Dedicated server world or identity changed; reloading to rejoin.");
+                            Stop("fast-reconnect-baseline-mismatch", failed: false);
+                            OnFastReconnectFallbackRequired?.Invoke("Dedicated server world, template, or identity changed. Reloading to rejoin.");
                             break;
                         }
                     }
@@ -1058,10 +1077,12 @@ namespace SailwindCoop.Runtime
                         OnDisconnected?.Invoke(LastError);
                         break;
                     }
-                    if (InPlaceReconnectMode && (GameState.currentShipyard != null || GameState.recovering))
+                    if (InPlaceReconnectMode && (!GameState.playing || GameState.currentlyLoading ||
+                        GameState.currentShipyard != null || GameState.recovering ||
+                        !FastReconnectPolicy.IsOfflineWindowOpen(Time.realtimeSinceStartup - _inPlaceDisconnectedAt)))
                     {
                         Stop("fast-reconnect-unsafe-state", failed: false);
-                        OnFastReconnectFallbackRequired?.Invoke("Cannot fast-reconnect while in shipyard or recovering; reloading world.");
+                        OnFastReconnectFallbackRequired?.Invoke("The loaded scene is no longer eligible for fast reconnect. Reloading the world.");
                         break;
                     }
                     if (Bootstrap.OnJoinBootstrapEnd(jbEnd, _coopSlot, Send, SkipDiskStageForLocalHost || InPlaceReconnectMode))
@@ -1174,7 +1195,11 @@ namespace SailwindCoop.Runtime
                 case WorldAdminEnvelopeMsg adminReply:
                     if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.EconomyAuthority)
                     {
-                        IsEconomyAuthority = adminReply.Payload != null && adminReply.Payload.Length > 0 && adminReply.Payload[0] != 0;
+                        bool nextEcoAuth = adminReply.Payload != null && adminReply.Payload.Length > 0 && adminReply.Payload[0] != 0;
+                        bool changed = nextEcoAuth != IsEconomyAuthority;
+                        IsEconomyAuthority = nextEcoAuth;
+                        if (changed)
+                            OnEconomyAuthorityChanged?.Invoke(nextEcoAuth);
                         break;
                     }
                     string replyText = adminReply.Payload != null && adminReply.Payload.Length > 0
@@ -1184,6 +1209,14 @@ namespace SailwindCoop.Runtime
                     LastAdminResultVersion++;
                     Plugin.Logger?.LogInfo("[Dedicated] Admin (" + (WorldAdminSubType)adminReply.SubType + "): " + replyText);
                     OnAdminCommandResult?.Invoke(replyText);
+                    break;
+
+                case DisconnectMsg disconnect:
+                    LastDisconnectReason = string.IsNullOrWhiteSpace(disconnect.Reason)
+                        ? "Dedicated server closed the session." : disconnect.Reason;
+                    LastError = LastDisconnectReason;
+                    Stop("server-disconnected", failed: true);
+                    OnDisconnected?.Invoke(LastError);
                     break;
 
                 case RejectMsg reject:
@@ -1201,7 +1234,8 @@ namespace SailwindCoop.Runtime
                          type == MsgType.ModStateBaseline ||
                          type == MsgType.ModStateDelta ||
                          type == MsgType.OperationReceipt ||
-                         type == MsgType.VesselLifecycleState))
+                         type == MsgType.VesselLifecycleState ||
+                         type == MsgType.SleepState))
                     {
                         if (_pendingModBaselines.Count < 4096)
                         {

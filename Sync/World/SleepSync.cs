@@ -788,7 +788,10 @@ namespace SailwindCoop.Sync
 			if (!_recovery && !rested && !warpJustStopped && !keyWake) return;
 			Log("personal sleep ends: " + (_recovery ? "recovery done" : warpJustStopped ? "server warp ended" : rested ? "rested" : "key") +
 			    " after " + _personalAge.ToString("F0") + "s");
-			EndEffects(false);
+			// A rested sleeper in a house or on a moored boat can start another time skip
+			// just by staying in bed. Leave the bed when the shared warp stops.
+			EndEffects(warpJustStopped && rested &&
+			    (GameState.currentHouse != null || Has(LocalPresence(), SleepPresenceMsg.Timeskip)));
 		}
 
 		/// <summary>A client reports its presence to the host; the host decides on the shared sleep.</summary>
@@ -1304,7 +1307,7 @@ namespace SailwindCoop.Sync
 
 		private void NotifyRemoteEntranceOpened(uint actorNetId, Vector3 worldPos, bool hasPos)
 		{
-			string actor = actorNetId == 0 ? "Player" : _net.GetPlayerName(actorNetId);
+			string actor = SessionGateway.GetPlayerName(_net, actorNetId);
 			var coop = CoopBehaviour.Instance;
 			if (coop != null) coop.ShowToast(actor + " opened the hot springs");
 			if (hasPos) PlayerActionAudioCatalog.PlayWorldGoldAt(worldPos, 25f);

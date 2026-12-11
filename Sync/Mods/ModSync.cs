@@ -1157,7 +1157,7 @@ namespace SailwindCoop.Sync
         /// <summary>This machine's values of <see cref="ModCatalog.SimulationSettings"/> for the plugins
         /// that are loaded. Read through each plugin's own config by section and key; no reference to
         /// the mods themselves. An entry that cannot be read is left out and logged.</summary>
-        private static List<ModSetting> ReadSettings(string role)
+        internal static List<ModSetting> ReadSettings(string role)
         {
             var list = new List<ModSetting>();
             if (role == "Host")

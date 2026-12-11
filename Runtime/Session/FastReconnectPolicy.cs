@@ -12,6 +12,13 @@ namespace SailwindCoop.Runtime
         public const string TokenPrefix = "resume:v1:";
         public const double MaxOfflineSeconds = 300.0;
 
+        internal static bool IsOfflineWindowOpen(double elapsedSeconds) =>
+            elapsedSeconds >= 0.0 && elapsedSeconds <= MaxOfflineSeconds;
+
+        internal static bool DedicatedTemplateMatches(string loadedHash, string serverHash) =>
+            !string.IsNullOrEmpty(loadedHash) &&
+            string.Equals(loadedHash, serverHash, StringComparison.OrdinalIgnoreCase);
+
         /// <summary>Builds a normalized resume token from a live world GUID and SaveLoadManager.gameVersion.</summary>
         public static string BuildWorldToken(Guid worldGuid, int gameVersion)
         {
@@ -78,10 +85,7 @@ namespace SailwindCoop.Runtime
             if (!playing || currentlyLoading || recovering || inShipyard || leavingWorld || waitingForOwnSave ||
                 !inHostWorldCopy || discardLoadedWorld || hasSharedPrefabProblem || restartPending)
                 return false;
-            if (double.IsNaN(elapsedOfflineSec) || double.IsInfinity(elapsedOfflineSec) ||
-                elapsedOfflineSec < 0.0 || elapsedOfflineSec > MaxOfflineSeconds)
-                return false;
-            return true;
+            return IsOfflineWindowOpen(elapsedOfflineSec);
         }
     }
 }

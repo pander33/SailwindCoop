@@ -50,6 +50,7 @@ namespace SailwindCoop.Runtime
                 {
                     _loadedDedicatedTarget = joinedDed;
                     if (!string.IsNullOrEmpty(Dedicated.WorldId)) _loadedDedicatedWorldId = Dedicated.WorldId;
+                    _loadedDedicatedTemplateSha256 = Dedicated.TemplateSha256;
                     if (Dedicated.PlayerId != System.Guid.Empty) _loadedDedicatedPlayerId = Dedicated.PlayerId;
                 }
                 JoinFailure = "";
@@ -393,6 +394,7 @@ namespace SailwindCoop.Runtime
             _loadedHostTarget = null;
             _loadedDedicatedTarget = null;
             _loadedDedicatedWorldId = "";
+            _loadedDedicatedTemplateSha256 = "";
             _loadedDedicatedPlayerId = System.Guid.Empty;
             _hasSessionLostRealtime = false;
             _loadedHostWorldProfileSlot = -1;
@@ -586,7 +588,8 @@ namespace SailwindCoop.Runtime
             {
                 if (_loadedDedicatedTarget == null || !target.SameHost(_loadedDedicatedTarget))
                     return false;
-                if (string.IsNullOrEmpty(_loadedDedicatedWorldId) || _loadedDedicatedPlayerId == System.Guid.Empty)
+                if (string.IsNullOrEmpty(_loadedDedicatedWorldId) || string.IsNullOrEmpty(_loadedDedicatedTemplateSha256) ||
+                    _loadedDedicatedPlayerId == System.Guid.Empty)
                     return false;
                 if (Dedicated == null || !Dedicated.TryGetCurrentSlotPlayerId(out System.Guid currentSlotPid) ||
                     currentSlotPid != _loadedDedicatedPlayerId)
@@ -597,8 +600,7 @@ namespace SailwindCoop.Runtime
                     return false;
                 if (Items != null && Items.SharedPrefabSessionProblem != null)
                     return false;
-                return !double.IsNaN(elapsedOfflineSec) && !double.IsInfinity(elapsedOfflineSec) &&
-                       elapsedOfflineSec >= 0.0 && elapsedOfflineSec <= FastReconnectPolicy.MaxOfflineSeconds;
+                return FastReconnectPolicy.IsOfflineWindowOpen(elapsedOfflineSec);
             }
             if (!string.IsNullOrEmpty(_loadedDedicatedWorldId))
                 return false;
@@ -684,6 +686,7 @@ namespace SailwindCoop.Runtime
             if (ded != null)
             {
                 if (!string.IsNullOrEmpty(ded.WorldId)) _loadedDedicatedWorldId = ded.WorldId;
+                _loadedDedicatedTemplateSha256 = ded.TemplateSha256;
                 if (ded.PlayerId != System.Guid.Empty) _loadedDedicatedPlayerId = ded.PlayerId;
             }
             GameMenuPause.HandOffToSession();
@@ -1238,13 +1241,14 @@ namespace SailwindCoop.Runtime
                 RestoreDedicatedSlotState();
             bool wasRejected = Dedicated != null && Dedicated.LastRejectReason != RejectReason.None;
             string msg = !string.IsNullOrEmpty(reason) ? reason : "Disconnected from dedicated server.";
-            if (wasRejected)
+            string disconnectReason = Dedicated?.LastDisconnectReason ?? "";
+            if (wasRejected || !string.IsNullOrEmpty(disconnectReason))
             {
                 InvalidateLoadedHostWorld();
                 Reconnect.Cancel();
             }
             else if (wasInWorld && !wasBubbleHost && lostTarget != null &&
-                     AutoReconnectController.ShouldAutoReconnect(Plugin.Cfg.AutoReconnect.Value, true, false, false, "", msg))
+                     AutoReconnectController.ShouldAutoReconnect(Plugin.Cfg.AutoReconnect.Value, true, false, false, disconnectReason, msg))
             {
                 Reconnect.Arm(lostTarget, Plugin.Cfg.AutoReconnectAttempts.Value, Plugin.Cfg.AutoReconnectDelaySec.Value, Time.unscaledTime);
                 string reconnectText = "Connection to " + lostTarget.Label + " lost. Reconnecting automatically...";
@@ -1413,7 +1417,8 @@ namespace SailwindCoop.Runtime
                 : Dedicated.Connect(target.Address, target.Port, Net.PlayerName, avatar, coopSlot, _dedicatedPasscode));
             if (started && fastInPlace)
             {
-                Dedicated.ArmInPlaceReconnect(_loadedDedicatedWorldId, _loadedDedicatedPlayerId);
+                Dedicated.ArmInPlaceReconnect(_loadedDedicatedWorldId, _loadedDedicatedPlayerId,
+                    _loadedDedicatedTemplateSha256, _sessionLostRealtime);
             }
             if (!started)
             {
@@ -1849,6 +1854,7 @@ namespace SailwindCoop.Runtime
                         _loadedDedicatedTarget = _activeJoinTarget ?? _sessionJoinTarget ?? _loadedDedicatedTarget;
                         if (!string.IsNullOrEmpty(Dedicated.WorldId))
                             _loadedDedicatedWorldId = Dedicated.WorldId;
+                        _loadedDedicatedTemplateSha256 = Dedicated.TemplateSha256;
                         if (Dedicated.PlayerId != System.Guid.Empty)
                             _loadedDedicatedPlayerId = Dedicated.PlayerId;
                     }
@@ -2277,7 +2283,7 @@ namespace SailwindCoop.Runtime
             _sessionGen++;
             ResetJoinStreaming();
             bool keepFailedState = preserveDedicatedFailure && Dedicated != null && Dedicated.State == DedicatedClientState.Failed;
-            Dedicated?.Stop(reason, failed: keepFailedState);
+            Dedicated?.Stop(reason, failed: keepFailedState, preserveHouseScene: preserveDedicatedLoadedWorld);
             if (Dedicated != null)
             {
                 Dedicated.SkipDiskStageForLocalHost = false;

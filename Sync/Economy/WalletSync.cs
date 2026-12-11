@@ -71,7 +71,7 @@ namespace SailwindCoop.Sync
                     if (!_net.SendToPlayer(toNetId, msg, DeliveryMethod.ReliableOrdered))
                     {
                         PlayerGold.currency[currency] += amount;
-                        return _net.GetPlayerName(toNetId) + " is not in the world yet";
+                        return SessionGateway.GetPlayerName(_net, toNetId) + " is not in the world yet";
                     }
                 }
                 else
@@ -79,7 +79,7 @@ namespace SailwindCoop.Sync
                     SessionGateway.Send(_net, msg, DeliveryMethod.ReliableOrdered);
                     if (!SessionGateway.IsDedicatedPlaying) MissionSync.Instance?.SaveGuestProfileNow("money given");
                 }
-                Remember("gave " + amount + " " + unit + " to " + _net.GetPlayerName(toNetId) + " (" + toNetId + ")");
+                Remember("gave " + amount + " " + unit + " to " + SessionGateway.GetPlayerName(_net, toNetId) + " (" + toNetId + ")");
                 return null;
             }
             catch (Exception e)
@@ -149,13 +149,13 @@ namespace SailwindCoop.Sync
                 _dedicatedBaseline[currency] += msg.Amount;
             string unit = PlayerGold.GetCurrencyName(currency);
             string text = returned
-                ? _net.GetPlayerName(msg.ToNetId) + " could not take your " + msg.Amount + " " + unit + ". The money is back in your wallet."
-                : _net.GetPlayerName(msg.FromNetId) + " gave you " + msg.Amount + " " + unit + ".";
+                ? SessionGateway.GetPlayerName(_net, msg.ToNetId) + " could not take your " + msg.Amount + " " + unit + ". The money is back in your wallet."
+                : SessionGateway.GetPlayerName(_net, msg.FromNetId) + " gave you " + msg.Amount + " " + unit + ".";
             if (NotificationUi.instance != null) { try { NotificationUi.instance.ShowNotification(text); } catch { } }
             if (MoneyNotification.instance != null) { try { MoneyNotification.instance.PlayNotif(msg.Amount, currency); } catch { } }
             if (!returned && UISoundPlayer.instance != null) { try { UISoundPlayer.instance.PlayGoldSound(); } catch { } }
             Remember((returned ? "got back " : "received ") + msg.Amount + " " + unit +
-                     (returned ? " (to " + msg.ToNetId + ")" : " from " + _net.GetPlayerName(msg.FromNetId) + " (" + msg.FromNetId + ")"));
+                     (returned ? " (to " + msg.ToNetId + ")" : " from " + SessionGateway.GetPlayerName(_net, msg.FromNetId) + " (" + msg.FromNetId + ")"));
             if (!SessionGateway.IsDedicatedPlaying && _net.Role == Role.Client) MissionSync.Instance?.SaveGuestProfileNow("money received");
             return true;
         }
@@ -283,7 +283,7 @@ namespace SailwindCoop.Sync
                         // What is handed over is what this player holds out now, not what the message says.
                         string refused = Give(msg.FromNetId, _offerCurrency, _offerAmount);
                         string text = refused ?? "You gave " + _offerAmount + " " + PlayerGold.GetCurrencyName(_offerCurrency) +
-                                                 " to " + _net.GetPlayerName(msg.FromNetId) + ".";
+                                                 " to " + SessionGateway.GetPlayerName(_net, msg.FromNetId) + ".";
                         try
                         {
                             NotificationUi nui = NotificationUi.instance;
@@ -440,7 +440,7 @@ namespace SailwindCoop.Sync
                     PlayerGold.currency[i] += msg.Delta[i];
                     text.Append(' ').Append(PlayerGold.GetCurrencySymbol(i)).Append(msg.Delta[i] > 0 ? "+" : "").Append(msg.Delta[i]);
                 }
-                Remember("shared wallet:" + text + " by " + _net.GetPlayerName(from) + " (" + from + ")");
+                Remember("shared wallet:" + text + " by " + SessionGateway.GetPlayerName(_net, from) + " (" + from + ")");
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[Wallet] OnWalletDelta: " + e); }
         }
@@ -449,18 +449,18 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (SessionGateway.IsDedicatedPlaying)
+                if (SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp)
                 {
                     if (msg == null || msg.Currency == null) return;
-                    if (Ready)
+                    if (SessionGateway.IsDedicatedPlaying && Ready)
                     {
+                        _waiting = null;
                         FlushDedicatedDelta();
                         _dedicatedShared = msg.Shared;
                         ApplyDedicatedSnapshot(msg);
                     }
                     else
                     {
-                        _dedicatedShared = msg.Shared;
                         _waiting = msg;
                     }
                     return;
@@ -501,7 +501,7 @@ namespace SailwindCoop.Sync
             FlushDedicatedDelta();
         }
 
-        private void FlushDedicatedDelta()
+        internal void FlushDedicatedDelta()
         {
             if (!Ready) return;
             int[] wallet = PlayerGold.currency;

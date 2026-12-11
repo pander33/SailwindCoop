@@ -19,7 +19,8 @@ namespace SailwindCoop.Sync
 
         internal bool Blocks(ShipItem item)
         {
-            if (!SessionGateway.CanReceiveClientModState(_net) || !EconomyOverhaulCompat.Present ||
+            if (SessionGateway.IsEconomyAuthority(_net) ||
+                !SessionGateway.CanReceiveClientModState(_net) || !EconomyOverhaulCompat.Present ||
                 !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul) || item == null) return false;
             if (!_received) return EconomyOverhaulCompat.LocalFinanced(item);
             if (!_enabled || _ids.Count == 0) return false;
@@ -85,6 +86,17 @@ namespace SailwindCoop.Sync
             _received = true; _enabled = msg.Enabled;
             _ids.Clear(); _ids.UnionWith(msg.InstanceIds);
             EconomyOverhaulCompat.ClearSettledLoans(_ids);
+        }
+
+        public void OnEconomyAuthorityChanged(bool isAuthority)
+        {
+            _ids.Clear();
+            _scanned.Clear();
+            _received = false;
+            _enabled = false;
+            _scanAt = 0f;
+            if (isAuthority)
+                Tick(force: true);
         }
 
         public void Clear() { _ids.Clear(); _scanned.Clear(); _received = _enabled = false; _scanAt = 0; }
