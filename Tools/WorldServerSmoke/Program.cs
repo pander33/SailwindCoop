@@ -9426,8 +9426,9 @@ internal static partial class Program
                     JoinInteractiveClient(host, port, cfg, gc, gName, opts =>
                     {
                         SpawnOptionDto guestOpt = opts.Options.FirstOrDefault(x => x.Kind == 1 && x.VesselId == aVessel.VesselId);
-                        Assert(guestOpt != null, gName + " must see Alice's active boat as a Kind=1 guest join option in solo_teams");
-                        return new SpawnSelectMsg { OptionId = guestOpt.OptionId, Kind = 1, Region = 0, VesselId = guestOpt.VesselId };
+                        Assert(guestOpt != null && guestOpt.Region == byte.MaxValue,
+                            gName + " must see Alice's active boat as a Kind=1 (Region=255) guest join option in solo_teams");
+                        return new SpawnSelectMsg { OptionId = guestOpt.OptionId, Kind = guestOpt.Kind, Region = guestOpt.Region, VesselId = guestOpt.VesselId };
                     }, cA, cB, cC, cD);
                 }
                 PumpUntilAll(() => host.PlayingCount == 4 &&
@@ -9437,10 +9438,12 @@ internal static partial class Program
 
                 Assert(host.Database.Vessels.Count == 1,
                     "Guest joins in solo_teams must create 0 new boats; found " + host.Database.Vessels.Count);
-                Assert(host.Database.Players[bobId.PlayerId].CrewId != host.Database.Players[aliceId.PlayerId].CrewId &&
-                       !host.Database.Players[bobId.PlayerId].StarterBoatGranted &&
+                PlayerRecord bobPr = host.Database.Players[bobId.PlayerId];
+                Assert(bobPr.CrewId != host.Database.Players[aliceId.PlayerId].CrewId &&
+                       !bobPr.StarterBoatGranted &&
+                       bobPr.Currencies[0] == 500 && bobPr.Currencies[2] == 0 && bobPr.CurrentCurrency == 0 &&
                        cB.ReceivedCrewRosters.Last().CanClaimStarterBoat,
-                    "Bob must stay in his own solo crew with StarterBoatGranted=false and CanClaimStarterBoat=true");
+                    "Bob must stay in his own solo crew with Al'Ankh currency (not clamped Region 2), StarterBoatGranted=false, and CanClaimStarterBoat=true");
 
                 // 3. Bob tries ClaimStarterBoat far from starter ports -> rejected
                 cB.ReceivedLifecycles.Clear();
@@ -9537,6 +9540,7 @@ internal static partial class Program
 
                 cA.ReceivedLifecycles.Clear();
                 cA.ReceivedAll.Clear();
+                uint bobGenBeforeStore = bobVessel.Generation;
                 int storedNow = host.SweepIdleStarterBoats(bobLastSeen + 8L * 86400000L, host.ClockMs + 2000L);
                 Assert(storedNow == 1 && bobVessel.IsStored && bobVessel.StoredAtUtcMs > 0L,
                     "Bob's untouched starter boat must be stored after 8 days offline");
@@ -9545,6 +9549,38 @@ internal static partial class Program
                     cA.ReceivedAll.OfType<DespawnObjectMsg>().Any(d => d.InstanceId == unchecked((int)bobCrateId)) &&
                     cA.ReceivedAll.OfType<DespawnObjectMsg>().Any(d => d.InstanceId == unchecked((int)bobNestedId)),
                     5000, host, cA, cC, cD);
+
+                // Review fixes (#4 & #5 & #1 stale target): stored vessels reject rename/transfer/sell/refit/recovery, purge handovers, and stale Kind=1 re-prompts SpawnOptions
+                Assert(!host.Economy.RenameCrewVessel(bobId.PlayerId, bobVesselId, bobVessel.BoatIndex, "Ghost", bypassAuth: false, bobLastSeen + 8L * 86400000L, out _, out string renErr) &&
+                       renErr != null && renErr.Contains("Stored"),
+                    "Stored vessel must reject RenameCrewVessel");
+                Assert(!host.Economy.SellCrewVessel(bobId.PlayerId, bobVesselId, bobVessel.BoatIndex, _ => false, _ => false, bobLastSeen + 8L * 86400000L, out _, out _, out string sellErr) &&
+                       sellErr != null && sellErr.Contains("Stored"),
+                    "Stored vessel must reject SellCrewVessel");
+                Assert(!host.Economy.TransferCrewVessel(bobId.PlayerId, bobVesselId, bobVessel.BoatIndex, host.Database.Players[aliceId.PlayerId].CrewId, Guid.Empty, _ => false, bobLastSeen + 8L * 86400000L, out _, out string xferErr) &&
+                       xferErr != null && xferErr.Contains("Stored"),
+                    "Stored vessel must reject TransferCrewVessel");
+                Assert(!host.Economy.ApplyVesselRefit(bobId.PlayerId, new RefitStateMsg { BoatIndex = bobVessel.BoatIndex, Outcome = RefitOutcome.Applied, HullDamage = 0f, WaterLevel = 0f }, bobLastSeen + 8L * 86400000L),
+                    "Stored vessel must reject ApplyVesselRefit");
+                host.Handovers.BeginHandover(bobVessel.BoatIndex, bobVesselId, 1u, 1u, cA.AssignedNetId, cC.AssignedNetId, host.ClockMs);
+                Assert(host.Handovers.HasActiveHandover(bobVessel.BoatIndex) &&
+                       host.Handovers.PurgeMissingVessels(host.Database) == 1 &&
+                       !host.Handovers.HasActiveHandover(bobVessel.BoatIndex),
+                    "HandoverCoordinator.PurgeMissingVessels must clear active handovers on IsStored vessels");
+
+                // Newcomer selecting stale/stored Kind=1 vessel must stay on WaitingSpawnChoice and receive refreshed SpawnOptions (0 new boats)
+                using (var cEve = new TestUdpClient())
+                {
+                    cEve.SupportsInteractiveSpawn = true;
+                    cEve.Connect(port, cfg.WorldId, "Eve");
+                    PumpUntilAll(() => cEve.Peer != null && cEve.Peer.ConnectionState == ConnectionState.Connected, 5000, host, cA, cC, cD, cEve);
+                    cEve.SendHello(cfg.WorldId, "Eve", host.Checkpoints.TemplateSha256);
+                    PumpUntilAll(() => cEve.ReceivedSpawnOptions.Count == 1, 5000, host, cA, cC, cD, cEve);
+                    cEve.Send(new SpawnSelectMsg { OptionId = 99, Kind = 1, Region = byte.MaxValue, VesselId = bobVesselId });
+                    PumpUntilAll(() => cEve.ReceivedSpawnOptions.Count >= 2, 5000, host, cA, cC, cD, cEve);
+                    Assert(cEve.BootstrapEnds == 0 && host.Database.Vessels.Count == 2,
+                        "Stale/stored Kind=1 SpawnSelect must re-send SpawnOptions instead of spawning a random boat");
+                }
 
                 // Stored cargo remains preserved in Database.Items but excluded from JoinBootstrap
                 Assert(host.Database.Items.ContainsKey(bobCrateId) && host.Database.Items.ContainsKey(bobNestedId),
@@ -9592,8 +9628,9 @@ internal static partial class Program
                         cA.ReceivedLifecycles.Any(m => m.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone && m.VesselId == bobVesselId && m.ErrorReason == "restored"),
                         5000, host, cA, cC, cD, cB2);
 
-                    Assert(!bobVessel.IsStored && bobVessel.StoredAtUtcMs == 0L && !bobVessel.StarterSetPending,
-                        "Bob's restored starter boat must be active and not re-grant StarterSetPending");
+                    Assert(!bobVessel.IsStored && bobVessel.StoredAtUtcMs == 0L && !bobVessel.StarterSetPending &&
+                           bobVessel.Generation > bobGenBeforeStore,
+                        "Bob's restored starter boat must be active, increment Generation for client reconciliation, and not re-grant StarterSetPending");
                     Assert((bobVessel.RealPos - carolVessel.RealPos).sqrMagnitude > 25f &&
                            (bobVessel.RealPos - aVessel.RealPos).sqrMagnitude > 25f,
                         "Bob's restored starter boat must take the next free pier berth without overlapping Alice or Carol");
@@ -9633,8 +9670,8 @@ internal static partial class Program
                     5000, host, cA, cD);
                 VesselRecord daveVessel = host.Database.Vessels.Values.Single(v => v.OwnerCrewId == host.Database.Players[daveId.PlayerId].CrewId);
                 daveVesselId = daveVessel.VesselId;
-                Assert(daveVessel.PrefabIndex == 40 && daveVessel.StarterRegion == 2,
-                    "Dave claiming starter boat at Siren Song must receive a Cog (#40) in region 2");
+                Assert(daveVessel.PrefabIndex == 40 && daveVessel.StarterRegion == 2 && daveVessel.Generation >= 2u,
+                    "Dave claiming starter boat at Siren Song must receive a Cog (#40) in region 2 with Generation >= 2");
 
                 cD.Net.DisconnectPeer(cD.Peer);
                 PumpUntilAll(() => !host.Database.Players[daveId.PlayerId].IsOnline, 5000, host, cA);
@@ -9642,7 +9679,11 @@ internal static partial class Program
                 Assert(host.SweepIdleStarterBoats(daveLastSeen + 8L * 86400000L, host.ClockMs + 7000L) >= 1 && daveVessel.IsStored,
                     "Dave's untouched Siren Song starter boat must be stored after 8 days");
 
+                host.Database.Players[aliceId.PlayerId].LastSeenUtcMs = 1L;
+                long beforeDrainUtc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 host.DrainAndSave();
+                Assert(host.Database.Players[aliceId.PlayerId].LastSeenUtcMs >= beforeDrainUtc,
+                    "DrainAndSave must update LastSeenUtcMs for online players before writing final checkpoint");
             }
         }
 

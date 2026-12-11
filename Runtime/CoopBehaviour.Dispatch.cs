@@ -867,7 +867,12 @@ namespace SailwindCoop.Runtime
                     {
                         SaveableObject so = SaveLoadManager.instance.GetObject(msg.BoatIndex);
                         if (so != null)
-                            DynamicBoatCloneManager.UnownAndResetVanillaVessel(msg.BoatIndex, so, so.GetComponent<PurchasableBoat>(), Shipyard);
+                        {
+                            if (string.Equals(msg.ErrorReason, "stored", System.StringComparison.OrdinalIgnoreCase))
+                                DynamicBoatCloneManager.HideStoredVanillaVessel(msg.BoatIndex, so, so.GetComponent<PurchasableBoat>(), Shipyard);
+                            else
+                                DynamicBoatCloneManager.UnownAndResetVanillaVessel(msg.BoatIndex, so, so.GetComponent<PurchasableBoat>(), Shipyard);
+                        }
                         else if (soldBody != null)
                             DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null);
                     }

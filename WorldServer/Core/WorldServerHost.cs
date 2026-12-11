@@ -2681,8 +2681,42 @@ namespace SailwindCoop.WorldServer
             if (session.Stage != PeerJoinStage.WaitingSpawnChoice)
                 return;
 
-            int region = Math.Max(0, Math.Min(2, (int)msg.Region));
             int kind = msg.Kind == 1 ? 1 : 0;
+            int region;
+            if (kind == 1)
+            {
+                if (msg.VesselId == Guid.Empty)
+                {
+                    kind = 0;
+                    region = msg.Region <= 2 ? (int)msg.Region : Math.Max(0, Math.Min(2, Database.StartRegion));
+                }
+                else if (!Database.Vessels.TryGetValue(msg.VesselId, out VesselRecord targetVr) ||
+                         targetVr == null ||
+                         targetVr.IsStored)
+                {
+                    if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord retryPr))
+                    {
+                        _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, BuildSpawnOptionsMsg(retryPr));
+                    }
+                    return;
+                }
+                else if (WorldPortCatalog.FindNearestPort(targetVr.RealPos, out PortCatalogEntry nearPort, out _))
+                {
+                    region = Math.Max(0, Math.Min(2, nearPort.Region));
+                }
+                else if (targetVr.IsStarterVessel)
+                {
+                    region = Math.Max(0, Math.Min(2, (int)targetVr.StarterRegion));
+                }
+                else
+                {
+                    region = Math.Max(0, Math.Min(2, Database.StartRegion));
+                }
+            }
+            else
+            {
+                region = Math.Max(0, Math.Min(2, (int)msg.Region));
+            }
             CompletePlayerSpawnAndNotify(
                 session,
                 kind,
@@ -3948,7 +3982,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (!Database.TryGetVesselByBoatIndex(req.BoatIndex, out VesselRecord vr) || vr == null)
+            if (!Database.TryGetVesselByBoatIndex(req.BoatIndex, out VesselRecord vr) || vr == null || vr.IsStored)
             {
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
                 {
@@ -6430,7 +6464,8 @@ namespace SailwindCoop.WorldServer
             {
                 VesselRecord v = candidates[i];
                 if (v == null || v.IsStored || !v.IsStarterVessel || v.HasLeftStarterHarbour ||
-                    v.OwnerCrewId == Guid.Empty || v.ActiveYardVisitId != Guid.Empty)
+                    v.OwnerCrewId == Guid.Empty || v.ActiveYardVisitId != Guid.Empty ||
+                    Handovers.HasActiveHandover(v.BoatIndex))
                     continue;
 
                 UpdateStarterHarbourLeftFlag(v);
@@ -7767,6 +7802,7 @@ namespace SailwindCoop.WorldServer
                         pr.IsOnline = false;
                         pr.CurrentNetId = 0;
                         pr.CurrentBubbleId = 0;
+                        pr.LastSeenUtcMs = nowUtcMs;
                     }
                 }
             }

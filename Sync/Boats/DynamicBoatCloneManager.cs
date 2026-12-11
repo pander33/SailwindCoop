@@ -63,6 +63,7 @@ namespace SailwindCoop.Sync
         private static readonly Dictionary<int, CloneEntry> _clones = new Dictionary<int, CloneEntry>();
         private static readonly Dictionary<int, StockRigSnapshot> _stockRigs = new Dictionary<int, StockRigSnapshot>();
         private static readonly Dictionary<int, HullPrototype> _prototypes = new Dictionary<int, HullPrototype>();
+        private static readonly HashSet<ushort> _hiddenStoredVanillaBoats = new HashSet<ushort>();
         private static GameObject _prototypeRoot;
         private static bool _anySaveLoadedInScene;
         private static int _nextOverflowChildSlot = OverflowChildSlotStart;
@@ -121,8 +122,85 @@ namespace SailwindCoop.Sync
 
         public static void OnBeforeLoadGame()
         {
+            RestoreAllHiddenStoredVanillaVessels();
             CaptureAllVanillaStockRigsIfNeeded(forceImmediate: true);
             _anySaveLoadedInScene = true;
+        }
+
+        public static void RestoreAllHiddenStoredVanillaVessels()
+        {
+            if (_hiddenStoredVanillaBoats.Count == 0)
+                return;
+            SaveLoadManager slm = SaveLoadManager.instance;
+            if (slm != null)
+            {
+                foreach (ushort idx in _hiddenStoredVanillaBoats)
+                {
+                    SaveableObject so = slm.GetObject(idx);
+                    if (so != null && !so.gameObject.activeSelf)
+                        so.gameObject.SetActive(true);
+                }
+            }
+            _hiddenStoredVanillaBoats.Clear();
+        }
+
+        internal static void HideConflictingUnownedStarterVanillaVessels(IList<VesselRecord> vessels)
+        {
+            if (SaveLoadManager.instance == null || !GameState.playing || GameState.currentlyLoading ||
+                vessels == null || vessels.Count == 0 || !CoordSpace.Ready)
+                return;
+            var activeVanilla = new HashSet<int>();
+            for (int i = 0; i < vessels.Count; i++)
+            {
+                VesselRecord vr = vessels[i];
+                if (vr != null && !vr.IsStored && vr.BoatIndex > 0 && vr.BoatIndex < FirstClonedSceneIndex)
+                    activeVanilla.Add(vr.BoatIndex);
+            }
+            var coopInst = Runtime.CoopBehaviour.Instance;
+            var shipyard = coopInst != null ? coopInst.Shipyard : null;
+            int[] starterIndices = new[] { 10, 40, 80, 90 };
+            for (int si = 0; si < starterIndices.Length; si++)
+            {
+                int sceneIdx = starterIndices[si];
+                if (activeVanilla.Contains(sceneIdx))
+                    continue;
+                SaveableObject so = SaveLoadManager.instance.GetObject(sceneIdx);
+                if (so == null || !so.gameObject.activeSelf)
+                    continue;
+                PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
+                if (pb != null && pb.isHouse)
+                    continue;
+                Vector3 vanillaReal = CoordSpace.LocalToReal(so.transform.position);
+                for (int vi = 0; vi < vessels.Count; vi++)
+                {
+                    VesselRecord other = vessels[vi];
+                    if (other == null || other.IsStored || other.BoatIndex == sceneIdx) continue;
+                    float dx = other.RealPos.x - vanillaReal.x;
+                    float dz = other.RealPos.z - vanillaReal.z;
+                    if (dx * dx + dz * dz < 18f * 18f)
+                    {
+                        HideStoredVanillaVessel((ushort)sceneIdx, so, pb, shipyard);
+                        break;
+                    }
+                }
+            }
+        }
+
+        internal static void HideStoredVanillaVessel(ushort boatIndex, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard)
+        {
+            if (so == null || boatIndex == 0 || boatIndex >= FirstClonedSceneIndex)
+                return;
+            UnownAndResetVanillaVessel(boatIndex, so, pb, shipyard);
+            Rigidbody rb = so.GetComponent<Rigidbody>();
+            if (rb != null)
+            {
+                rb.velocity = Vector3.zero;
+                rb.angularVelocity = Vector3.zero;
+                rb.isKinematic = true;
+            }
+            if (so.gameObject.activeSelf)
+                so.gameObject.SetActive(false);
+            _hiddenStoredVanillaBoats.Add(boatIndex);
         }
 
         public static void CaptureAllVanillaStockRigsIfNeeded(bool forceImmediate = false)
@@ -595,31 +673,43 @@ namespace SailwindCoop.Sync
             if (manifest == null || manifest.BoatIndex == 0 || manifest.BoatIndex >= FirstClonedSceneIndex)
                 return;
             uint targetGen = Math.Max(1u, manifest.Generation);
-            if (SaveLoadManager.instance != null && GameState.playing && !GameState.currentlyLoading &&
-                BoatGenerationBook.Session.Get(manifest.BoatIndex) != targetGen)
+            bool wasHidden = _hiddenStoredVanillaBoats.Remove(manifest.BoatIndex);
+            if (SaveLoadManager.instance != null && GameState.playing && !GameState.currentlyLoading)
             {
                 SaveableObject so = SaveLoadManager.instance.GetObject(manifest.BoatIndex);
-                PurchasableBoat pb = so != null ? so.GetComponent<PurchasableBoat>() : null;
-                if (so != null && (pb == null || !pb.isHouse))
+                if (so != null && !so.gameObject.activeSelf)
                 {
-                    ApplyVesselAppearanceAndDamage(
-                        so,
-                        manifest.BoatIndex,
-                        targetGen,
-                        manifest.PartLayout,
-                        manifest.HullColors,
-                        manifest.HasCustomRig,
-                        manifest.Sails,
-                        manifest.ModRig,
-                        manifest.Damage != null ? manifest.Damage.WaterLevel : 0f,
-                        manifest.Damage != null ? manifest.Damage.HullDamage : 0f,
-                        manifest.Damage != null ? manifest.Damage.Oakum : 1f,
-                        hasDamage: manifest.Damage != null,
-                        resetUnspecifiedToDefault: false,
-                        hidePurchaseUi: true,
-                        purchasable: pb,
-                        forceRebuild: true);
-                    return;
+                    so.gameObject.SetActive(true);
+                    wasHidden = true;
+                }
+                bool needsApply = wasHidden ||
+                    BoatGenerationBook.Session.Get(manifest.BoatIndex) != targetGen ||
+                    (so != null && !so.extraSetting);
+                if (needsApply && so != null)
+                {
+                    PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
+                    if (pb == null || !pb.isHouse)
+                    {
+                        ApplyVesselAppearanceAndDamage(
+                            so,
+                            manifest.BoatIndex,
+                            targetGen,
+                            manifest.PartLayout,
+                            manifest.HullColors,
+                            manifest.HasCustomRig,
+                            manifest.Sails,
+                            manifest.ModRig,
+                            manifest.Damage != null ? manifest.Damage.WaterLevel : 0f,
+                            manifest.Damage != null ? manifest.Damage.HullDamage : 0f,
+                            manifest.Damage != null ? manifest.Damage.Oakum : 1f,
+                            hasDamage: manifest.Damage != null,
+                            resetUnspecifiedToDefault: false,
+                            hidePurchaseUi: true,
+                            purchasable: pb,
+                            forceRebuild: true);
+                        ApplyVesselPoseAndAnchor(so, manifest.RealPos, manifest.Rot, resetAnchorTransform: manifest.Anchor == null || !manifest.Anchor.Set);
+                        return;
+                    }
                 }
             }
             BoatGenerationBook.Session.Set(manifest.BoatIndex, targetGen);
@@ -838,6 +928,9 @@ namespace SailwindCoop.Sync
 
                 if (vanillaMap.TryGetValue(sceneIdx, out VesselRecord vr) && vr != null)
                 {
+                    _hiddenStoredVanillaBoats.Remove((ushort)sceneIdx);
+                    if (!so.gameObject.activeSelf)
+                        so.gameObject.SetActive(true);
                     ApplyVesselAppearanceAndDamage(
                         so,
                         vr.BoatIndex,
@@ -857,9 +950,38 @@ namespace SailwindCoop.Sync
                         forceRebuild: true);
                     ApplyVesselPoseAndAnchor(so, vr.RealPos, vr.Rot, resetAnchorTransform: !vr.AnchorSet);
                 }
-                else if (so.extraSetting)
+                else
                 {
-                    UnownAndResetVanillaVessel((ushort)sceneIdx, so, pb, shipyard);
+                    bool conflictWithActiveVessel = false;
+                    if ((sceneIdx == 10 || sceneIdx == 40 || sceneIdx == 80 || sceneIdx == 90) &&
+                        vessels != null && CoordSpace.Ready)
+                    {
+                        Vector3 vanillaReal = CoordSpace.LocalToReal(so.transform.position);
+                        for (int vi = 0; vi < vessels.Count; vi++)
+                        {
+                            VesselRecord other = vessels[vi];
+                            if (other == null || other.IsStored || other.BoatIndex == sceneIdx) continue;
+                            float dx = other.RealPos.x - vanillaReal.x;
+                            float dz = other.RealPos.z - vanillaReal.z;
+                            if (dx * dx + dz * dz < 18f * 18f)
+                            {
+                                conflictWithActiveVessel = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (conflictWithActiveVessel)
+                    {
+                        HideStoredVanillaVessel((ushort)sceneIdx, so, pb, shipyard);
+                    }
+                    else
+                    {
+                        if (_hiddenStoredVanillaBoats.Remove((ushort)sceneIdx) && !so.gameObject.activeSelf)
+                            so.gameObject.SetActive(true);
+                        if (so.extraSetting)
+                            UnownAndResetVanillaVessel((ushort)sceneIdx, so, pb, shipyard);
+                    }
                 }
             }
         }
@@ -984,6 +1106,7 @@ namespace SailwindCoop.Sync
                 shipyard.UnownSceneVessel(so, pb);
             else
                 so.extraSetting = false;
+            BoatGenerationBook.Session.Set(boatIndex, 0u);
         }
 
         internal static void DropHeldItemsForVessel(Transform body, Transform walkCol = null, bool forceAll = false)
@@ -1291,6 +1414,7 @@ namespace SailwindCoop.Sync
 
         public static void ClearAllClones()
         {
+            RestoreAllHiddenStoredVanillaVessels();
             if (_clones.Count == 0)
                 return;
 

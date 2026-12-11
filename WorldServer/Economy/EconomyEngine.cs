@@ -2443,6 +2443,11 @@ namespace SailwindCoop.WorldServer
                     error = "Vessel not found.";
                     return false;
                 }
+                if (vr.IsStored)
+                {
+                    error = "Stored vessel cannot be renamed until restored.";
+                    return false;
+                }
 
                 if (!bypassAuth)
                 {
@@ -2535,6 +2540,11 @@ namespace SailwindCoop.WorldServer
                     error = "Vessel not found.";
                     return false;
                 }
+                if (vr.IsStored)
+                {
+                    error = "Stored vessel cannot be transferred until restored.";
+                    return false;
+                }
                 if (vr.OwnerCrewId != sourceCrew.CrewId)
                 {
                     error = "Your crew does not own this vessel.";
@@ -2570,7 +2580,7 @@ namespace SailwindCoop.WorldServer
                 for (int i = 0; i < sourceCrew.OwnedVesselIds.Count; i++)
                 {
                     Guid vid = sourceCrew.OwnedVesselIds[i];
-                    if (_db.Vessels.ContainsKey(vid))
+                    if (_db.Vessels.TryGetValue(vid, out VesselRecord lv) && lv != null && !lv.IsStored)
                     {
                         liveSourceCount++;
                         if (vid != vr.VesselId && fallbackVesselId == Guid.Empty)
@@ -3634,6 +3644,11 @@ namespace SailwindCoop.WorldServer
                     error = "Vessel not found.";
                     return false;
                 }
+                if (vr.IsStored)
+                {
+                    error = "Stored vessel cannot be sold until restored.";
+                    return false;
+                }
                 if (!IsSingleCrewMode)
                 {
                     if (vr.OwnerCrewId != crew.CrewId)
@@ -3654,7 +3669,7 @@ namespace SailwindCoop.WorldServer
                 for (int i = 0; i < crew.OwnedVesselIds.Count; i++)
                 {
                     Guid vid = crew.OwnedVesselIds[i];
-                    if (_db.Vessels.ContainsKey(vid))
+                    if (_db.Vessels.TryGetValue(vid, out VesselRecord lv) && lv != null && !lv.IsStored)
                     {
                         liveCrewVesselCount++;
                         if (vid != vr.VesselId && fallbackVesselId == Guid.Empty)
@@ -3777,7 +3792,7 @@ namespace SailwindCoop.WorldServer
             int portId;
             lock (_txLock)
             {
-                if (!_db.TryGetVesselByBoatIndex(refit.BoatIndex, out VesselRecord vr) || vr == null)
+                if (!_db.TryGetVesselByBoatIndex(refit.BoatIndex, out VesselRecord vr) || vr == null || vr.IsStored)
                     return false;
                 portId = ResolveNearestPortIdOrNone(vr.RealPos, 650f);
                 if (PluginHooks != null)
@@ -4542,7 +4557,7 @@ namespace SailwindCoop.WorldServer
                 {
                     VesselId = allocatedVesselId,
                     BoatIndex = allocatedBoatIndex,
-                    Generation = 1,
+                    Generation = allocatedBoatIndex < WorldDatabase.FirstClonedBoatIndex ? 2u : 1u,
                     PrefabIndex = prefabIdx,
                     OwnerCrewId = crew.CrewId,
                     OriginalOwnerPlayerId = isSingle ? Guid.Empty : playerId,
@@ -4644,6 +4659,7 @@ namespace SailwindCoop.WorldServer
                 claimed.OwnerCrewId = crew.CrewId;
                 if (claimed.OriginalOwnerPlayerId == Guid.Empty)
                     claimed.OriginalOwnerPlayerId = playerId;
+                claimed.Generation = Math.Max(1u, claimed.Generation) + 1u;
                 claimed.NeedsInitialDockMooring = needsInitialDockMooring;
                 claimed.IsStarterVessel = true;
                 claimed.StarterRegion = clampedRegion;
@@ -4659,7 +4675,7 @@ namespace SailwindCoop.WorldServer
                 {
                     VesselId = allocatedVesselId,
                     BoatIndex = allocatedBoatIndex,
-                    Generation = 1,
+                    Generation = allocatedBoatIndex < WorldDatabase.FirstClonedBoatIndex ? 2u : 1u,
                     PrefabIndex = prefabIdx,
                     OwnerCrewId = crew.CrewId,
                     OriginalOwnerPlayerId = playerId,
@@ -4712,6 +4728,7 @@ namespace SailwindCoop.WorldServer
             if (!_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) || vr == null) return;
             vr.IsStored = false;
             vr.StoredAtUtcMs = 0;
+            vr.Generation = Math.Max(1u, vr.Generation) + 1u;
             vr.SimState = VesselSimState.Parked;
             vr.AssignedBubbleId = 0;
             vr.RealPos = realPos;

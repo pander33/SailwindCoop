@@ -56,7 +56,7 @@ namespace SailwindCoop.WorldServer
             var removeBoats = new List<ushort>();
             foreach (var kv in _activeByBoat)
             {
-                if (!db.VesselByBoatIndex.ContainsKey(kv.Key))
+                if (!db.TryGetVesselByBoatIndex(kv.Key, out VesselRecord hv) || hv == null || hv.IsStored)
                     removeBoats.Add(kv.Key);
             }
             for (int i = 0; i < removeBoats.Count; i++)

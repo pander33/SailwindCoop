@@ -433,6 +433,8 @@ namespace SailwindCoop.Runtime
             State = DedicatedClientState.Playing;
             if (wasInPlace && GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
                 DynamicBoatCloneManager.ReconcileAllMooringsAndAnchorsInPlace(Bootstrap.LastBootstrap.Vessels);
+            else if (!wasInPlace && GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
+                DynamicBoatCloneManager.HideConflictingUnownedStarterVanillaVessels(Bootstrap.LastBootstrap.Vessels);
             var coop = Runtime.CoopBehaviour.Instance;
             if (coop != null && coop.Items != null)
                 coop.Items.FlushDeferredDedicatedBeltConsumes();
