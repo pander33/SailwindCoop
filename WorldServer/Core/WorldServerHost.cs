@@ -3548,6 +3548,7 @@ namespace SailwindCoop.WorldServer
             Guid holderId = Guid.Empty;
             byte slotKey = 0;
 
+            VesselRecord boundVessel = null;
             if (sp.InventorySlot >= 0 && sp.InventorySlot < 5 && holderSess != null)
             {
                 placement = ItemPlacementKind.PlayerBelt;
@@ -3559,12 +3560,26 @@ namespace SailwindCoop.WorldServer
                 placement = ItemPlacementKind.Container;
                 parentItemId = unchecked((uint)sp.CrateId);
                 if (sp.Frame == CoordFrame.Boat && hasBoatIndex && Database.TryGetVesselByBoatIndex(sp.BoatIndex, out VesselRecord cVr))
+                {
                     vesselId = cVr.VesselId;
+                    boundVessel = cVr;
+                }
             }
             else if (sp.Frame == CoordFrame.Boat && hasBoatIndex && Database.TryGetVesselByBoatIndex(sp.BoatIndex, out VesselRecord vr))
             {
                 placement = ItemPlacementKind.VesselDeck;
                 vesselId = vr.VesselId;
+                boundVessel = vr;
+            }
+
+            // ItemSync wire poses for CoordFrame.Boat are hull-local (currentActualBoat), whereas
+            // ItemRecord.LocalPos/LocalRot store canonical SaveableObject body-local coordinates.
+            Vector3 storedPos = sp.Pos;
+            Quaternion storedRot = WorldPortCatalog.NormalizeOrIdentity(sp.Rot);
+            if (boundVessel != null && sp.Frame == CoordFrame.Boat && placement != ItemPlacementKind.PlayerBelt)
+            {
+                WorldPortCatalog.ConvertHullLocalToBodyLocal(
+                    boundVessel.PrefabIndex, sp.Pos, sp.Rot, out storedPos, out storedRot);
             }
 
             ItemRecord rec = existing;
@@ -3587,8 +3602,8 @@ namespace SailwindCoop.WorldServer
             rec.HolderPlayerId = holderId;
             rec.SlotKey = slotKey;
             rec.SceneKey = liveSceneKey;
-            rec.LocalPos = sp.Pos;
-            rec.LocalRot = sp.Rot;
+            rec.LocalPos = storedPos;
+            rec.LocalRot = storedRot;
             rec.Nailed = sp.Nailed;
             rec.Health = !IsFinite(sp.Health) ? 100f : sp.Health;
             rec.Amount = !IsFinite(sp.Amount) ? 1f : sp.Amount;
@@ -3599,16 +3614,16 @@ namespace SailwindCoop.WorldServer
                 rec.LastConfirmedKind = SupportAnchorKind.Vessel;
                 rec.LastConfirmedVesselId = vesselId;
                 rec.LastConfirmedSceneKey = liveSceneKey;
-                rec.LastConfirmedPos = sp.Pos;
-                rec.LastConfirmedRot = sp.Rot;
+                rec.LastConfirmedPos = storedPos;
+                rec.LastConfirmedRot = storedRot;
             }
             else if (placement == ItemPlacementKind.WorldShore)
             {
                 rec.LastConfirmedKind = SupportAnchorKind.Shore;
                 rec.LastConfirmedVesselId = Guid.Empty;
                 rec.LastConfirmedSceneKey = liveSceneKey;
-                rec.LastConfirmedPos = sp.Pos;
-                rec.LastConfirmedRot = sp.Rot;
+                rec.LastConfirmedPos = storedPos;
+                rec.LastConfirmedRot = storedRot;
             }
             if (sp.Extras != null && sp.Extras.Length > 0 && AreFloatsFinite(sp.Extras))
             {
@@ -3688,6 +3703,16 @@ namespace SailwindCoop.WorldServer
                     rec.ExtraValues[i] = st.Extras[i];
             }
 
+            // Convert hull-local wire poses (CoordFrame.Boat) to canonical body-local coordinates
+            // before persisting into ItemRecord.
+            Vector3 boatBodyPos = st.Pos;
+            Quaternion boatBodyRot = WorldPortCatalog.NormalizeOrIdentity(st.Rot);
+            if (vr != null && st.Frame == CoordFrame.Boat)
+            {
+                WorldPortCatalog.ConvertHullLocalToBodyLocal(
+                    vr.PrefabIndex, st.Pos, st.Rot, out boatBodyPos, out boatBodyRot);
+            }
+
             string cargoSceneKey = st.CargoPort >= 0 ? VanillaSaveImporter.EncodeItemMetadataKey(0, 100 + st.CargoPort) : "";
 
             if (holderSess != null)
@@ -3729,13 +3754,13 @@ namespace SailwindCoop.WorldServer
                     rec.HolderPlayerId = Guid.Empty;
                     rec.SlotKey = 0;
                     rec.SceneKey = cargoSceneKey;
-                    rec.LocalPos = st.Pos;
-                    rec.LocalRot = st.Rot;
+                    rec.LocalPos = boatBodyPos;
+                    rec.LocalRot = boatBodyRot;
                     rec.LastConfirmedKind = SupportAnchorKind.Vessel;
                     rec.LastConfirmedVesselId = vr.VesselId;
                     rec.LastConfirmedSceneKey = cargoSceneKey;
-                    rec.LastConfirmedPos = st.Pos;
-                    rec.LastConfirmedRot = st.Rot;
+                    rec.LastConfirmedPos = boatBodyPos;
+                    rec.LastConfirmedRot = boatBodyRot;
                 }
             }
             else if (st.CrateId > 0)
@@ -3746,8 +3771,8 @@ namespace SailwindCoop.WorldServer
                 rec.SlotKey = 0;
                 rec.VesselId = vr != null ? vr.VesselId : Guid.Empty;
                 rec.SceneKey = cargoSceneKey;
-                rec.LocalPos = st.Pos;
-                rec.LocalRot = st.Rot;
+                rec.LocalPos = vr != null ? boatBodyPos : st.Pos;
+                rec.LocalRot = vr != null ? boatBodyRot : WorldPortCatalog.NormalizeOrIdentity(st.Rot);
             }
             else if (vr != null)
             {
@@ -3757,13 +3782,13 @@ namespace SailwindCoop.WorldServer
                 rec.HolderPlayerId = Guid.Empty;
                 rec.SlotKey = 0;
                 rec.SceneKey = cargoSceneKey;
-                rec.LocalPos = st.Pos;
-                rec.LocalRot = st.Rot;
+                rec.LocalPos = boatBodyPos;
+                rec.LocalRot = boatBodyRot;
                 rec.LastConfirmedKind = SupportAnchorKind.Vessel;
                 rec.LastConfirmedVesselId = vr.VesselId;
                 rec.LastConfirmedSceneKey = cargoSceneKey;
-                rec.LastConfirmedPos = st.Pos;
-                rec.LastConfirmedRot = st.Rot;
+                rec.LastConfirmedPos = boatBodyPos;
+                rec.LastConfirmedRot = boatBodyRot;
             }
             else
             {

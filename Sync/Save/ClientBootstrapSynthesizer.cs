@@ -486,6 +486,14 @@ namespace SailwindCoop.Sync
             var vesselSceneMap = new Dictionary<Guid, int>();
             ApplyBootstrapObjectsAndPlayer(container, bootstrap, player, vesselSceneMap);
 
+            var vesselById = new Dictionary<Guid, VesselRecord>(bootstrap.Vessels.Count);
+            for (int i = 0; i < bootstrap.Vessels.Count; i++)
+            {
+                VesselRecord vr = bootstrap.Vessels[i];
+                if (vr != null && vr.VesselId != Guid.Empty && !vesselById.ContainsKey(vr.VesselId))
+                    vesselById[vr.VesselId] = vr;
+            }
+
             var itemById = new Dictionary<uint, ItemRecord>(bootstrap.Items.Count);
             for (int i = 0; i < bootstrap.Items.Count; i++)
             {
@@ -501,6 +509,7 @@ namespace SailwindCoop.Sync
                 DecodeItemMetadataKey(item.SceneKey, out int encodedParentObj, out int encodedInvSlot);
 
                 int parentObj = encodedParentObj;
+                VesselRecord itemVessel = null;
                 if (item.VesselId != Guid.Empty &&
                     vesselSceneMap.TryGetValue(item.VesselId, out int vScene) &&
                     (item.Placement == ItemPlacementKind.VesselDeck ||
@@ -508,12 +517,13 @@ namespace SailwindCoop.Sync
                      item.Placement == ItemPlacementKind.Fixture))
                 {
                     parentObj = vScene;
+                    vesselById.TryGetValue(item.VesselId, out itemVessel);
                 }
 
                 if (parentObj == 0 && item.ParentItemId != 0 &&
                     (item.Placement == ItemPlacementKind.Container || item.Placement == ItemPlacementKind.Fixture))
                 {
-                    parentObj = ResolveContainerAncestorParentObject(item, itemById, vesselSceneMap);
+                    parentObj = ResolveContainerAncestorParentObject(item, itemById, vesselSceneMap, vesselById, out itemVessel);
                 }
 
                 int invSlot = item.Placement == ItemPlacementKind.PlayerBelt
@@ -522,9 +532,17 @@ namespace SailwindCoop.Sync
 
                 int crateId = item.ParentItemId > 0 ? unchecked((int)item.ParentItemId) : 0;
 
+                // SaveablePrefab.Load treats data.position as body-local (SaveableObject.TransformPoint)
+                // and data.rotation as world rotation. ItemRecord stores body-local rotation for
+                // items directly bound to a vessel (VesselId != Guid.Empty), so compose with the
+                // vessel's saved body rotation only for those records.
+                Quaternion saveRot = SanitizeRotation(item.LocalRot);
+                if (item.VesselId != Guid.Empty && itemVessel != null && item.Placement != ItemPlacementKind.PlayerBelt)
+                    saveRot = SanitizeRotation(itemVessel.Rot) * saveRot;
+
                 var prefab = new SavePrefabData(
                     item.LocalPos,
-                    item.LocalRot,
+                    saveRot,
                     item.PrefabIndex,
                     true,
                     item.Nailed,
@@ -703,15 +721,21 @@ namespace SailwindCoop.Sync
         private static int ResolveContainerAncestorParentObject(
             ItemRecord item,
             Dictionary<uint, ItemRecord> itemById,
-            Dictionary<Guid, int> vesselSceneMap)
+            Dictionary<Guid, int> vesselSceneMap,
+            Dictionary<Guid, VesselRecord> vesselById,
+            out VesselRecord ancestorVessel)
         {
+            ancestorVessel = null;
             ItemRecord chainCur = item;
             for (int depth = 0; depth < 8 && chainCur != null && chainCur.ParentItemId != 0; depth++)
             {
                 if (!itemById.TryGetValue(chainCur.ParentItemId, out ItemRecord anc) || anc == null)
                     break;
                 if (anc.VesselId != Guid.Empty && vesselSceneMap.TryGetValue(anc.VesselId, out int ancVesselScene))
+                {
+                    if (vesselById != null) vesselById.TryGetValue(anc.VesselId, out ancestorVessel);
                     return ancVesselScene;
+                }
                 DecodeItemMetadataKey(anc.SceneKey, out int ancParentObj, out _);
                 if (ancParentObj > 0)
                     return ancParentObj;

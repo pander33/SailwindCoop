@@ -443,6 +443,18 @@ namespace SailwindCoop.Sync
                 if (boat == null)
                     continue;
 
+                // Let vanilla BoatLocalItems.Update() spawn cached save items while the boat
+                // rigidbody is still kinematic; calling PromoteToDynamicLeader early flips
+                // isKinematic=false and causes BoatLocalItems to refuse spawning cached items.
+                if (now + 1.0f < kv.Value)
+                {
+                    BoatLocalItems localItems = boat.GetComponent<BoatLocalItems>()
+                        ?? boat.GetComponentInChildren<BoatLocalItems>(true)
+                        ?? boat.GetComponentInParent<BoatLocalItems>();
+                    if (localItems != null && localItems.HasLocalItems())
+                        continue;
+                }
+
                 if (_boats != null)
                     _boats.PromoteToDynamicLeader(boatIdx, state.RealPos, state.Rot, Vector3.zero, Vector3.zero);
                 ApplyBoatSubsystems(boat, state.RopeLengths, state.RudderInput, state.WheelLocked, state.Anchor, state.Damage);
@@ -1002,6 +1014,7 @@ namespace SailwindCoop.Sync
         private static void CaptureSettledItems(Transform boat, Guid vesselId, List<SettledItemPoseDto> dest)
         {
             if (boat == null || vesselId == Guid.Empty) return;
+            Transform body = BoatSync.ResolveSaveableBody(boat);
             SaveablePrefab[] prefabs = boat.GetComponentsInChildren<SaveablePrefab>(true);
             if (prefabs == null) return;
             for (int i = 0; i < prefabs.Length; i++)
@@ -1015,12 +1028,21 @@ namespace SailwindCoop.Sync
                 if (data == null || data.instanceId <= 0 || data.inventorySlot >= 0 || data.crateId > 0 || data.itemParentObject <= 0)
                     continue;
 
+                // Canonical ItemRecord deck pose is SaveableObject body-local (both pos and rot).
+                // SaveablePrefab.PrepareSaveData() returns body-local pos but world-space rotation.
+                Vector3 bodyLocalPos = body != null
+                    ? body.InverseTransformPoint(sp.transform.position)
+                    : data.position;
+                Quaternion bodyLocalRot = body != null
+                    ? WorldPortCatalog.NormalizeOrIdentity(Quaternion.Inverse(body.rotation) * sp.transform.rotation)
+                    : WorldPortCatalog.NormalizeOrIdentity(data.rotation);
+
                 dest.Add(new SettledItemPoseDto
                 {
                     ItemId = (uint)data.instanceId,
                     VesselId = vesselId,
-                    LocalPos = data.position,
-                    LocalRot = data.rotation,
+                    LocalPos = bodyLocalPos,
+                    LocalRot = bodyLocalRot,
                     Nailed = data.isNailed,
                     ItemRevision = ItemSync.Instance != null ? ItemSync.Instance.GetTrackedRevision(data.instanceId) : 1u,
                     Health = data.itemHealth,

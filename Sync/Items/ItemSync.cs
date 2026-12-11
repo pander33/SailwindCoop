@@ -650,11 +650,36 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static void ConvertBodyLocalToHullLocal(
+            Transform boat,
+            ushort boatIndex,
+            Vector3 bodyLocalPos,
+            Quaternion bodyLocalRot,
+            out Vector3 hullLocalPos,
+            out Quaternion hullLocalRot)
+        {
+            Quaternion safeBodyLocalRot = SailwindCoop.WorldServer.WorldPortCatalog.NormalizeOrIdentity(bodyLocalRot);
+            Transform body = BoatSync.ResolveSaveableBody(boat);
+            if (boat != null && body != null)
+            {
+                Vector3 worldPos = body.TransformPoint(bodyLocalPos);
+                Quaternion worldRot = body.rotation * safeBodyLocalRot;
+                hullLocalPos = boat.InverseTransformPoint(worldPos);
+                hullLocalRot = SailwindCoop.WorldServer.WorldPortCatalog.NormalizeOrIdentity(
+                    Quaternion.Inverse(boat.rotation) * worldRot);
+                return;
+            }
+
+            SailwindCoop.WorldServer.WorldPortCatalog.ConvertBodyLocalToHullLocal(
+                boatIndex, bodyLocalPos, safeBodyLocalRot, out hullLocalPos, out hullLocalRot);
+        }
+
         internal void ReconcileColdWakeupDeckItems(ushort boatIndex, Transform boat, ItemManifestDto[] deckItems)
         {
             if (boatIndex == 0 || boat == null || deckItems == null)
                 return;
 
+            Transform body = BoatSync.ResolveSaveableBody(boat);
             var manifestById = new Dictionary<int, ItemManifestDto>(deckItems.Length);
             for (int i = 0; i < deckItems.Length; i++)
             {
@@ -689,7 +714,8 @@ namespace SailwindCoop.Sync
                             if (manifestById.TryGetValue(spd.instanceId, out ItemManifestDto dm))
                             {
                                 spd.position = dm.LocalPos;
-                                spd.rotation = dm.LocalRot;
+                                Quaternion safeLocalRot = SailwindCoop.WorldServer.WorldPortCatalog.NormalizeOrIdentity(dm.LocalRot);
+                                spd.rotation = body != null ? body.rotation * safeLocalRot : safeLocalRot;
                                 spd.isNailed = dm.Nailed;
                                 spd.itemHealth = dm.Health;
                                 spd.itemAmount = dm.Amount;
@@ -722,23 +748,37 @@ namespace SailwindCoop.Sync
                     int id = (int)dm.ItemId;
                     uint rev = Math.Max(1u, dm.ItemRevision);
 
+                    ConvertBodyLocalToHullLocal(boat, boatIndex, dm.LocalPos, dm.LocalRot, out Vector3 hullPos, out Quaternion hullRot);
+
                     if (_byInstanceId.TryGetValue(id, out ItemEntry live) && live != null && live.Item != null)
                     {
                         if (rev > live.Revision) live.Revision = rev;
                         if (!LocalHand(live.Item) && live.Item.held == null && !InPersonalInventory(live.Item) && CrateIdOf(live) == 0)
                         {
-                            ApplyWirePose(
-                                live.Item,
-                                CoordFrame.Boat,
-                                boatIndex,
-                                dm.LocalPos,
-                                dm.LocalRot,
-                                Vector3.zero,
-                                dm.Amount,
-                                dm.Health,
-                                sold: true,
-                                dm.Nailed,
-                                held: false);
+                            Vector3 expectedWorldPos = boat.TransformPoint(hullPos);
+                            Quaternion expectedWorldRot = boat.rotation * hullRot;
+                            bool alreadyInPlace = live.Item.currentActualBoat == boat &&
+                                (live.Item.transform.position - expectedWorldPos).sqrMagnitude <= 0.0004f &&
+                                Quaternion.Angle(live.Item.transform.rotation, expectedWorldRot) <= 1.0f;
+                            if (alreadyInPlace)
+                            {
+                                ApplyScalarState(live.Item, dm.Amount, dm.Health, sold: true, dm.Nailed);
+                            }
+                            else
+                            {
+                                ApplyWirePose(
+                                    live.Item,
+                                    CoordFrame.Boat,
+                                    boatIndex,
+                                    hullPos,
+                                    hullRot,
+                                    Vector3.zero,
+                                    dm.Amount,
+                                    dm.Health,
+                                    sold: true,
+                                    dm.Nailed,
+                                    held: false);
+                            }
                         }
                     }
                     else if (cachedList == null && _baselineReady && CanReceiveSharedPrefab(dm.PrefabIndex))
@@ -748,8 +788,8 @@ namespace SailwindCoop.Sync
                             dm.PrefabIndex,
                             CoordFrame.Boat,
                             boatIndex,
-                            dm.LocalPos,
-                            dm.LocalRot,
+                            hullPos,
+                            hullRot,
                             dm.Amount,
                             dm.Health,
                             sold: true,
@@ -960,7 +1000,12 @@ namespace SailwindCoop.Sync
 
                         Vector3 wirePos = rec.LocalPos;
                         Quaternion wireRot = rec.LocalRot;
-                        if (houseSo != null && CoordSpace.Ready)
+                        if (frame == CoordFrame.Boat && spatialReady)
+                        {
+                            Transform targetBoat = BoatLocator.FindByIndex(boatIndex);
+                            ConvertBodyLocalToHullLocal(targetBoat, boatIndex, rec.LocalPos, rec.LocalRot, out wirePos, out wireRot);
+                        }
+                        else if (houseSo != null && CoordSpace.Ready)
                         {
                             if (isDirectHouseItem)
                             {

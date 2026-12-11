@@ -116,6 +116,8 @@ internal static partial class Program
                 () => TestDedicatedModSharingAndLiveUdpDownload(tempRoot));
             Test("Starter boat plan (Items 1, 4, 5): SoloTeams guest join, ClaimStarterBoat at starter port, 1-per-player limit, idle storage with cargo + berth reuse + auto-restore, and WST4/PRO4 persistence",
                 () => TestStarterBoatGuestJoinClaimLimitAndIdleStorage(tempRoot));
+            Test("Vessel deck item coordinate contract: hull-local wire <-> body-local DB/SavePrefabData/SettledItems/DeckItems round-trip without +1.55m/270-deg drift",
+                () => TestVesselDeckItemCoordinateContract(tempRoot));
         }
         finally
         {
@@ -9786,6 +9788,192 @@ internal static partial class Program
                     "WST4 checkpoint must persist IsStored, IsStarterVessel, StarterRegion, and StoredAtUtcMs on Dave's boat");
                 Assert(host2.Database.Items.ContainsKey(bobCrateId) && host2.Database.Items.ContainsKey(bobNestedId),
                     "Preserved deck & container cargo must survive restart");
+            }
+        }
+    }
+
+    private static void TestVesselDeckItemCoordinateContract(string tempRoot)
+    {
+        // 1. Exact hull-local <-> body-local round-trip across all 8 playable vanilla boat prefabs
+        int[] allPrefabs = { 10, 20, 30, 40, 50, 70, 80, 90 };
+        Vector3 sampleHullPos = new Vector3(-3.6f, 0.15f, -0.8f);
+        Quaternion sampleHullRot = WorldPortCatalog.NormalizeOrIdentity(new Quaternion(0.1f, 0.5f, -0.2f, 0.84f));
+        foreach (int prefab in allPrefabs)
+        {
+            Assert(WorldPortCatalog.ConvertHullLocalToBodyLocal(prefab, sampleHullPos, sampleHullRot, out Vector3 bodyPos, out Quaternion bodyRot),
+                "Expected known vanilla boat prefab #" + prefab);
+            Assert(WorldPortCatalog.ConvertBodyLocalToHullLocal(prefab, bodyPos, bodyRot, out Vector3 roundPos, out Quaternion roundRot),
+                "Expected reverse conversion for prefab #" + prefab);
+            Assert((roundPos - sampleHullPos).sqrMagnitude < 1e-6f,
+                "Hull->Body->Hull pos round-trip drift for prefab #" + prefab + ": " + roundPos + " vs " + sampleHullPos);
+            Assert(Quaternion.Angle(roundRot, sampleHullRot) < 0.05f,
+                "Hull->Body->Hull rot round-trip drift for prefab #" + prefab);
+        }
+
+        // Verify dhow (#10) and junk small (#90) exact Y=+1.55 / Z=-1.0 / 270-deg geometry
+        Assert(WorldPortCatalog.ConvertHullLocalToBodyLocal(10, new Vector3(-3.6f, 0.15f, -0.8f), Quaternion.identity, out Vector3 dhowBodyPos, out _),
+            "Dhow conversion failed");
+        // Y(270 deg) maps (x, y, z) -> (-z, y, x): (-3.6, 0.15, -0.8) -> (+0.8, 0.15, -3.6) + (0, 1.55, 0) = (0.8, 1.70, -3.6)
+        Assert(Math.Abs(dhowBodyPos.x - 0.8f) < 0.001f &&
+               Math.Abs(dhowBodyPos.y - 1.70f) < 0.001f &&
+               Math.Abs(dhowBodyPos.z - (-3.6f)) < 0.001f,
+            "Dhow hull->body mismatch: got " + dhowBodyPos + ", expected (0.80, 1.70, -3.60)");
+
+        Assert(WorldPortCatalog.ConvertHullLocalToBodyLocal(90, new Vector3(1.8f, 0.10f, 0.7f), Quaternion.identity, out Vector3 junkBodyPos, out _),
+            "Junk small conversion failed");
+        // Y(270 deg) maps (1.8, 0.10, 0.7) -> (-0.7, 0.10, 1.8) + (0, 1.55, -1.0) = (-0.7, 1.65, 0.8)
+        Assert(Math.Abs(junkBodyPos.x - (-0.7f)) < 0.001f &&
+               Math.Abs(junkBodyPos.y - 1.65f) < 0.001f &&
+               Math.Abs(junkBodyPos.z - 0.8f) < 0.001f,
+            "Junk small hull->body mismatch: got " + junkBodyPos + ", expected (-0.70, 1.65, 0.80)");
+
+        // 2. End-to-end WorldServer test: SpawnObjectMsg (hull-local) -> ItemStateMsg (hull-local) ->
+        //    BubbleCheckpointMsg.SettledItems (body-local) -> JoinBootstrap + DeckItems manifest
+        //    must all agree on the exact same body-local pose with zero +1.55m / 90-deg drift.
+        string worldDir = Path.Combine(tempRoot, "vessel-item-coords-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(worldDir);
+        var cfg = new ServerConfig
+        {
+            WorldId = "coord-contract-test",
+            WorldName = "CoordContract",
+            BindAddress = "127.0.0.1",
+            Port = 0,
+            StartRegion = 1,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+
+        ClientIdentity aliceId = IdentityCrypto.GenerateIdentity();
+        using (var transport = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport.Start("127.0.0.1", 0, 16), "coord-contract bind failed");
+            int port = transport.BoundPort;
+            using (var host = new WorldServerHost(worldDir, transport, cfg))
+            using (var cA = new TestUdpClient(aliceId))
+            {
+                JoinInteractiveClient(host, port, cfg, cA, "Alice", opts =>
+                {
+                    SpawnOptionDto o = opts.Options.First(x => x.Kind == 0 && x.Region == 1);
+                    return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 1, VesselId = o.VesselId };
+                });
+                PumpUntilAll(() => host.PlayingCount == 1 && cA.BubbleId != 0u && cA.LeaderNetId == cA.AssignedNetId, 5000, host, cA);
+
+                VesselRecord junk = host.Database.Vessels.Values.Single(v => v.OwnerCrewId == host.Database.Players[aliceId.PlayerId].CrewId);
+                Assert(junk.PrefabIndex == 90 && junk.BoatIndex == 90, "Expected junk small #90");
+                Quaternion seaBodyRot = WorldPortCatalog.NormalizeOrIdentity(new Quaternion(-0.05f, 0.42f, -0.08f, 0.90f));
+                junk.RealPos = new Vector3(44559.3f, -1.0f, -38288.9f);
+                junk.Rot = seaBodyRot;
+
+                int itemId = 790841019;
+                Vector3 wireHullPos = new Vector3(1.8f, 0.10f, 0.7f);
+                Quaternion wireHullRot = WorldPortCatalog.NormalizeOrIdentity(new Quaternion(0.15f, -0.35f, 0.25f, 0.89f));
+                WorldPortCatalog.ConvertHullLocalToBodyLocal(90, wireHullPos, wireHullRot, out Vector3 expectedBodyPos, out Quaternion expectedBodyRot);
+
+                // SpawnObjectMsg carries HULL-LOCAL coordinates from ItemSync
+                cA.Send(new SpawnObjectMsg
+                {
+                    Kind = (byte)NetObjKind.Item,
+                    InstanceId = itemId,
+                    PrefabIndex = 117,
+                    Revision = 1u,
+                    Tick = host.ClockMs + 100L,
+                    Frame = CoordFrame.Boat,
+                    BoatIndex = junk.BoatIndex,
+                    Pos = wireHullPos,
+                    Rot = wireHullRot,
+                    Vel = Vector3.zero,
+                    Sold = true,
+                    Health = 100f,
+                    Amount = 1f,
+                    CargoPort = -1,
+                    MissionIndex = -1,
+                    InventorySlot = -1,
+                });
+                PumpUntilAll(() => host.Database.Items.ContainsKey((uint)itemId), 5000, host, cA);
+
+                ItemRecord recAfterSpawn = host.Database.Items[(uint)itemId];
+                Assert(recAfterSpawn.Placement == ItemPlacementKind.VesselDeck && recAfterSpawn.VesselId == junk.VesselId,
+                    "Expected spawned boat item on junk VesselDeck");
+                Assert((recAfterSpawn.LocalPos - expectedBodyPos).sqrMagnitude < 1e-5f,
+                    "SpawnObjectMsg must convert hull-local to body-local; got " + recAfterSpawn.LocalPos + ", expected " + expectedBodyPos);
+                Assert(Quaternion.Angle(recAfterSpawn.LocalRot, expectedBodyRot) < 0.1f,
+                    "SpawnObjectMsg must convert hull-local rot to body-local rot");
+
+                // ItemStateMsg update (item shifted slightly in hull-local space)
+                Vector3 movedHullPos = new Vector3(1.9f, 0.12f, 0.6f);
+                Quaternion movedHullRot = WorldPortCatalog.NormalizeOrIdentity(new Quaternion(-0.1f, 0.6f, 0.2f, 0.77f));
+                WorldPortCatalog.ConvertHullLocalToBodyLocal(90, movedHullPos, movedHullRot, out Vector3 movedBodyPos, out Quaternion movedBodyRot);
+                cA.Send(new ItemStateMsg
+                {
+                    InstanceId = itemId,
+                    PrefabIndex = 117,
+                    Revision = 2u,
+                    Tick = host.ClockMs + 200L,
+                    Frame = CoordFrame.Boat,
+                    BoatIndex = junk.BoatIndex,
+                    Pos = movedHullPos,
+                    Rot = movedHullRot,
+                    Vel = Vector3.zero,
+                    Sold = true,
+                    Health = 100f,
+                    Amount = 1f,
+                    InventorySlot = -1,
+                    CargoPort = -1,
+                });
+                PumpUntilAll(() => host.Database.Items[(uint)itemId].ItemRevision == 2u, 5000, host, cA);
+
+                ItemRecord recAfterState = host.Database.Items[(uint)itemId];
+                Assert((recAfterState.LocalPos - movedBodyPos).sqrMagnitude < 1e-5f,
+                    "ItemStateMsg must convert hull-local to body-local; got " + recAfterState.LocalPos + ", expected " + movedBodyPos);
+                Assert(Quaternion.Angle(recAfterState.LocalRot, movedBodyRot) < 0.1f,
+                    "ItemStateMsg must convert hull-local rot to body-local rot");
+
+                // SettledItems checkpoint (body-local) produces identical coordinates -> zero drift on cold wake-up!
+                cA.Send(new BubbleCheckpointMsg
+                {
+                    BubbleId = cA.BubbleId,
+                    BubbleEpoch = cA.BubbleEpoch,
+                    Tick = host.ClockMs + 300L,
+                    Vessels = new[]
+                    {
+                        new VesselCheckpointDto
+                        {
+                            VesselId = junk.VesselId,
+                            BoatIndex = junk.BoatIndex,
+                            Generation = junk.Generation,
+                            RealPos = junk.RealPos,
+                            Rot = seaBodyRot,
+                            RopeLengths = Array.Empty<float>(),
+                            Moorings = Array.Empty<MooringLinkDto>(),
+                        }
+                    },
+                    SettledItems = new[]
+                    {
+                        new SettledItemPoseDto
+                        {
+                            ItemId = (uint)itemId,
+                            VesselId = junk.VesselId,
+                            LocalPos = movedBodyPos,
+                            LocalRot = movedBodyRot,
+                            ItemRevision = 3u,
+                            Health = 100f,
+                            Amount = 1f,
+                        }
+                    }
+                });
+                PumpUntilAll(() => host.Database.Items[(uint)itemId].ItemRevision == 3u, 5000, host, cA);
+
+                ItemRecord recAfterCp = host.Database.Items[(uint)itemId];
+                Assert((recAfterCp.LocalPos - movedBodyPos).sqrMagnitude < 1e-5f &&
+                       Quaternion.Angle(recAfterCp.LocalRot, movedBodyRot) < 0.1f,
+                    "SettledItems checkpoint must preserve canonical body-local pose without drift");
+
+                // Reconcile round-trip: convert DB body-local back to hull-local for cold wake-up -> matches movedHullPos/Rot!
+                Assert(WorldPortCatalog.ConvertBodyLocalToHullLocal(junk.PrefabIndex, recAfterCp.LocalPos, recAfterCp.LocalRot, out Vector3 wakeupHullPos, out Quaternion wakeupHullRot),
+                    "Cold wake-up body->hull conversion failed");
+                Assert((wakeupHullPos - movedHullPos).sqrMagnitude < 1e-5f &&
+                       Quaternion.Angle(wakeupHullRot, movedHullRot) < 0.1f,
+                    "Cold wake-up hull-local pose must match original item pose with zero drift");
             }
         }
     }

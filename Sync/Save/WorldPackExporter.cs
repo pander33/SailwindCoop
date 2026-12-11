@@ -321,6 +321,15 @@ namespace SailwindCoop.Sync
                             nonBoatParent: (!onDeck && sp.itemParentObject > 0) ? sp.itemParentObject : 0,
                             nonBeltSlot: sp.inventorySlot >= 100 ? sp.inventorySlot : -1);
 
+                    // SavePrefabData stores boat-attached position in body-local space, while
+                    // rotation is world-space at save time. Convert to canonical body-local rotation.
+                    UnityEngine.Quaternion storedRot = WorldPortCatalog.NormalizeOrIdentity(sp.rotation);
+                    if (!isBelt && onDeck && db.Vessels.TryGetValue(deckVesselId, out VesselRecord deckVr) && deckVr != null)
+                    {
+                        UnityEngine.Quaternion invVesselRot = WorldPortCatalog.InverseOrIdentity(deckVr.Rot);
+                        storedRot = WorldPortCatalog.NormalizeOrIdentity(invVesselRot * storedRot);
+                    }
+
                     db.Items[itemId] = new ItemRecord
                     {
                         ItemId = itemId,
@@ -332,7 +341,7 @@ namespace SailwindCoop.Sync
                         SlotKey = slotKey,
                         SceneKey = sceneKey,
                         LocalPos = sp.position,
-                        LocalRot = sp.rotation,
+                        LocalRot = storedRot,
                         Nailed = sp.isNailed,
                         Health = sp.itemHealth,
                         Amount = sp.itemAmount,
@@ -341,7 +350,7 @@ namespace SailwindCoop.Sync
                         LastConfirmedVesselId = onDeck ? deckVesselId : Guid.Empty,
                         LastConfirmedSceneKey = sceneKey,
                         LastConfirmedPos = sp.position,
-                        LastConfirmedRot = sp.rotation,
+                        LastConfirmedRot = storedRot,
                     };
                 }
             }

@@ -1253,8 +1253,12 @@ namespace SailwindCoop.Sync
                 // then cost the physics/transform scene nothing each frame.
                 bool sleepingCargo = !kinematic && HoldsSleepingCargo(item);
                 bool wasKinematic = body.isKinematic;
+                // Vanilla ItemRigidbody.Start() spawns kinematic and adds its Collider in a
+                // coroutine after 3 FixedUpdates (staying kinematic until fixedFramesSinceSpawn>=6).
+                // Never flip a colliderless proxy dynamic early or it drops straight through the deck.
+                bool waitingForVanillaCollider = !kinematic && wasKinematic && proxy.GetComponentInChildren<Collider>() == null;
                 if (sleepingCargo) FreezeCargoBody(body, deferRelease: true);
-                else if (wasKinematic != kinematic) SetKinematic(body, kinematic);
+                else if (wasKinematic != kinematic && !waitingForVanillaCollider) SetKinematic(body, kinematic);
                 // While an item is in a hand (kinematic puppet) it must not push or collide with other
                 // items on this machine — a kinematic body still shoves dynamic ones, so turn collision
                 // detection off entirely; restore it when the item is freed to local physics. Free
@@ -1263,8 +1267,8 @@ namespace SailwindCoop.Sync
                 if (body.detectCollisions != wantDetect) body.detectCollisions = wantDetect;
                 // The drop pose can overlap the pile. Keep the correction speed capped even
                 // when the body will only become dynamic after someone gets out of bed.
-                if (!kinematic) body.maxDepenetrationVelocity = SettleDepenetration;
-                if (sleepingCargo) return;
+                if (!kinematic && !waitingForVanillaCollider) body.maxDepenetrationVelocity = SettleDepenetration;
+                if (sleepingCargo || waitingForVanillaCollider) return;
                 if (kinematic)
                 {
                     if (!wasKinematic)

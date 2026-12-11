@@ -206,5 +206,107 @@ namespace SailwindCoop.WorldServer
                 default: return "NW";
             }
         }
+
+        // Exact SaveableObject (body) -> BoatEmbarkCollider parent (hull) local transforms for all
+        // vanilla playable boat prefabs. Every vanilla Sailwind hull child is rotated 270 deg around Y
+        // relative to its SaveableObject body and offset vertically (plus Z=-1 on junk small #90).
+        private static readonly Quaternion VanillaHullRotInBody =
+            new Quaternion(0f, -0.70710678f, 0f, 0.70710678f);
+
+        public static bool TryGetVesselHullInBody(int prefabIndex, out Vector3 hullOffsetInBody, out Quaternion hullRotInBody)
+        {
+            hullRotInBody = VanillaHullRotInBody;
+            switch (prefabIndex)
+            {
+                case 10: // BOAT dhow small (10)
+                    hullOffsetInBody = new Vector3(0f, 1.55f, 0f);
+                    return true;
+                case 20: // BOAT dhow medium (20)
+                    hullOffsetInBody = new Vector3(0f, 0.80f, 0f);
+                    return true;
+                case 30: // BOAT dhow large (30)
+                    hullOffsetInBody = new Vector3(0f, 0.70f, 0f);
+                    return true;
+                case 40: // BOAT medi small (40)
+                    hullOffsetInBody = new Vector3(0f, 1.00f, 0f);
+                    return true;
+                case 50: // BOAT medi medium (50)
+                    hullOffsetInBody = new Vector3(0f, 0.25f, 0f);
+                    return true;
+                case 70: // BOAT junk large (70)
+                    hullOffsetInBody = new Vector3(0f, 0.00f, 0f);
+                    return true;
+                case 80: // BOAT junk medium (80)
+                    hullOffsetInBody = new Vector3(0f, 1.00f, 0f);
+                    return true;
+                case 90: // BOAT junk small singleroof(90)
+                    hullOffsetInBody = new Vector3(0f, 1.55f, -1.00f);
+                    return true;
+                default:
+                    hullOffsetInBody = Vector3.zero;
+                    hullRotInBody = Quaternion.identity;
+                    return false;
+            }
+        }
+
+        public static Quaternion NormalizeOrIdentity(Quaternion q)
+        {
+            float sqr = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+            if (sqr < 1e-6f || float.IsNaN(sqr) || float.IsInfinity(sqr))
+                return Quaternion.identity;
+            float inv = 1f / (float)Math.Sqrt(sqr);
+            return new Quaternion(q.x * inv, q.y * inv, q.z * inv, q.w * inv);
+        }
+
+        // Pure managed inverse (avoids UnityEngine.Quaternion.Inverse ECall in headless/.NET Framework harnesses).
+        public static Quaternion InverseOrIdentity(Quaternion q)
+        {
+            float sqr = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+            if (sqr < 1e-6f || float.IsNaN(sqr) || float.IsInfinity(sqr))
+                return Quaternion.identity;
+            float inv = 1f / sqr;
+            return new Quaternion(-q.x * inv, -q.y * inv, -q.z * inv, q.w * inv);
+        }
+
+        public static bool ConvertHullLocalToBodyLocal(
+            int prefabIndex,
+            Vector3 hullLocalPos,
+            Quaternion hullLocalRot,
+            out Vector3 bodyLocalPos,
+            out Quaternion bodyLocalRot)
+        {
+            Quaternion safeRot = NormalizeOrIdentity(hullLocalRot);
+            if (!TryGetVesselHullInBody(prefabIndex, out Vector3 hullOffset, out Quaternion hullRot))
+            {
+                bodyLocalPos = hullLocalPos;
+                bodyLocalRot = safeRot;
+                return false;
+            }
+
+            bodyLocalPos = hullOffset + (hullRot * hullLocalPos);
+            bodyLocalRot = NormalizeOrIdentity(hullRot * safeRot);
+            return true;
+        }
+
+        public static bool ConvertBodyLocalToHullLocal(
+            int prefabIndex,
+            Vector3 bodyLocalPos,
+            Quaternion bodyLocalRot,
+            out Vector3 hullLocalPos,
+            out Quaternion hullLocalRot)
+        {
+            Quaternion safeRot = NormalizeOrIdentity(bodyLocalRot);
+            if (!TryGetVesselHullInBody(prefabIndex, out Vector3 hullOffset, out Quaternion hullRot))
+            {
+                hullLocalPos = bodyLocalPos;
+                hullLocalRot = safeRot;
+                return false;
+            }
+
+            Quaternion invHullRot = InverseOrIdentity(hullRot);
+            hullLocalPos = invHullRot * (bodyLocalPos - hullOffset);
+            hullLocalRot = NormalizeOrIdentity(invHullRot * safeRot);
+            return true;
+        }
     }
 }
