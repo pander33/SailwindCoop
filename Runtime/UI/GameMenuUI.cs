@@ -1621,6 +1621,19 @@ namespace SailwindCoop.Runtime
                 }
             }
 
+            if (roster.CanClaimStarterBoat)
+            {
+                allEntries.Add(new Entry("Claim Starter Boat (Starter Port)", () =>
+                {
+                    _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                    {
+                        Action = CrewActionKind.ClaimStarterBoat,
+                    });
+                    _window.Status = "Requesting starter boat...";
+                    Refresh();
+                }));
+            }
+
             bool canManageFleet = isSingleMode || isLeader;
             bool canMutateMultiBoat = canManageFleet && ownedBoats.Length >= 2;
             for (int i = 0; i < ownedBoats.Length; i++)

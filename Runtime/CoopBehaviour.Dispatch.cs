@@ -809,9 +809,20 @@ namespace SailwindCoop.Runtime
                 case VesselLifecycleStateMsg.KindSpawnedPurchasedClone:
                 {
                     bool requestedByUs = msg.RequestId != 0u && Shipyard != null && Shipyard.ConsumePendingDedicatedPurchaseRequest(msg.RequestId);
+                    if (!msg.Succeeded)
+                    {
+                        if (!string.IsNullOrEmpty(msg.ErrorReason))
+                            ShowToast(msg.ErrorReason, 5f);
+                        break;
+                    }
                     if (msg.Manifest != null)
                     {
-                        bool nearPlayer = requestedByUs;
+                        bool isStarter = string.Equals(msg.ErrorReason, "starter", System.StringComparison.OrdinalIgnoreCase);
+                        bool isRestored = string.Equals(msg.ErrorReason, "restored", System.StringComparison.OrdinalIgnoreCase);
+                        bool ownCrew = msg.OwnerCrewId != System.Guid.Empty &&
+                            Dedicated?.LatestCrewRoster != null &&
+                            Dedicated.LatestCrewRoster.CrewId == msg.OwnerCrewId;
+                        bool nearPlayer = requestedByUs || (isStarter && ownCrew) || (isRestored && ownCrew);
                         if (!nearPlayer && CoordSpace.Ready && Refs.ovrController != null)
                         {
                             Vector3 playerReal = CoordSpace.LocalToReal(Refs.ovrController.transform.position);
@@ -824,6 +835,14 @@ namespace SailwindCoop.Runtime
                         {
                             ShowToast("Purchased " + SailwindCoop.WorldServer.WorldPortCatalog.DescribeHull(msg.Manifest.PrefabIndex), 5f);
                             try { if (UISoundPlayer.instance != null) UISoundPlayer.instance.PlayGoldSound(); } catch { }
+                        }
+                        else if (isStarter && ownCrew)
+                        {
+                            ShowToast("Starter boat ready: " + SailwindCoop.WorldServer.WorldPortCatalog.DescribeHull(msg.Manifest.PrefabIndex), 5f);
+                        }
+                        else if (isRestored && ownCrew)
+                        {
+                            ShowToast("Stored starter boat returned to harbour", 4f);
                         }
                     }
                     break;
@@ -857,7 +876,8 @@ namespace SailwindCoop.Runtime
                         DynamicBoatCloneManager.EvacuateAndDisembarkVessel(msg.BoatIndex, soldBody, null);
                     }
                     BoatLocator.ForceRescan();
-                    if (!string.Equals(msg.ErrorReason, "reset", System.StringComparison.OrdinalIgnoreCase))
+                    if (!string.Equals(msg.ErrorReason, "reset", System.StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals(msg.ErrorReason, "stored", System.StringComparison.OrdinalIgnoreCase))
                         ShowToast("Vessel #" + msg.BoatIndex + " sold", 4f);
                     break;
                 }

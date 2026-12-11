@@ -8,6 +8,7 @@
   "MaxClients": 16,
   "Passcode": "",
   "PauseWhenEmpty": false,
+  "StoreIdleStarterBoatAfterDays": 7,
   "SharedCrewWalletDefault": false,
   "AllowSteamFriendJoin": true,
   "AdminIds": [],

@@ -448,6 +448,8 @@ namespace SailwindCoop.WorldServer
         public bool AllowCrewVesselTeleport = true;
         public bool LockVesselsToCrew;
         public bool PauseWhenEmpty;
+        /// <summary>Days of owner inactivity before an untouched starter boat still in its starter harbour is moved to storage (0 = disabled).</summary>
+        public int StoreIdleStarterBoatAfterDays = 7;
 
         public bool IsSingleCrewMode
             => string.Equals(CrewMode, CrewModeSingleCrew, StringComparison.OrdinalIgnoreCase) || SharedCrewWalletDefault;
@@ -585,6 +587,7 @@ namespace SailwindCoop.WorldServer
             if (!string.IsNullOrWhiteSpace(ClientModsDirectory)) dict["ClientModsDirectory"] = ClientModsDirectory.Trim();
 #endif
             if (AllowAllOnlineSleepFastForward != defaults.AllowAllOnlineSleepFastForward) dict["AllowAllOnlineSleepFastForward"] = AllowAllOnlineSleepFastForward;
+            if (StoreIdleStarterBoatAfterDays != defaults.StoreIdleStarterBoatAfterDays) dict["StoreIdleStarterBoatAfterDays"] = StoreIdleStarterBoatAfterDays;
             if (CheckpointIntervalSeconds != defaults.CheckpointIntervalSeconds) dict["CheckpointIntervalSeconds"] = CheckpointIntervalSeconds;
             if (CheckpointKeepGenerations != defaults.CheckpointKeepGenerations) dict["CheckpointKeepGenerations"] = CheckpointKeepGenerations;
             if (BubbleCheckpointIntervalMs != defaults.BubbleCheckpointIntervalMs) dict["BubbleCheckpointIntervalMs"] = BubbleCheckpointIntervalMs;
@@ -657,6 +660,7 @@ namespace SailwindCoop.WorldServer
             cfg.AllowCrewVesselTeleport = SimpleJson.GetBool(map, "AllowCrewVesselTeleport", cfg.AllowCrewVesselTeleport);
             cfg.LockVesselsToCrew = SimpleJson.GetBool(map, "LockVesselsToCrew", cfg.LockVesselsToCrew);
             cfg.PauseWhenEmpty = SimpleJson.GetBool(map, "PauseWhenEmpty", cfg.PauseWhenEmpty);
+            cfg.StoreIdleStarterBoatAfterDays = Math.Max(0, SimpleJson.GetInt(map, "StoreIdleStarterBoatAfterDays", cfg.StoreIdleStarterBoatAfterDays));
             cfg.TicksPerSecond = Math.Max(1, Math.Min(60, SimpleJson.GetInt(map, "TicksPerSecond", cfg.TicksPerSecond)));
             cfg.TemplateChunkBytes = Math.Max(1024, Math.Min(65536, SimpleJson.GetInt(map, "TemplateChunkBytes", cfg.TemplateChunkBytes)));
             cfg.TemplateChunksPerTickPerClient = Math.Max(1, Math.Min(256, SimpleJson.GetInt(map, "TemplateChunksPerTickPerClient", cfg.TemplateChunksPerTickPerClient)));

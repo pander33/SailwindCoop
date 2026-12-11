@@ -49,7 +49,7 @@ namespace SailwindCoop.WorldServer
                 bw.Write(data.TimeOfDay);
                 bw.Write(data.DomainRevision);
 
-                int version = data.SchemaVersion >= 3 ? 3 : (data.SchemaVersion >= 2 ? 2 : 1);
+                int version = Math.Max(1, Math.Min(WorldDatabase.CurrentSchemaVersion, data.SchemaVersion));
                 WorldDatabase.WritePlayer(bw, data.Player ?? new PlayerRecord(), version);
 
                 List<VesselRecord> vessels = data.Vessels ?? new List<VesselRecord>();
@@ -103,7 +103,7 @@ namespace SailwindCoop.WorldServer
                 float timeOfDay = br.ReadSingle();
                 uint domainRev = br.ReadUInt32();
 
-                int version = schema >= 3 ? 3 : (schema >= 2 ? 2 : 1);
+                int version = Math.Max(1, Math.Min(WorldDatabase.CurrentSchemaVersion, schema));
                 PlayerRecord player = WorldDatabase.ReadPlayer(br, version);
 
                 int vCount = br.ReadInt32();

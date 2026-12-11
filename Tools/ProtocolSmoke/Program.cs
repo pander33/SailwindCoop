@@ -476,6 +476,7 @@ namespace ProtocolSmoke
                     LeaderPlayerId = Guid.NewGuid(),
                     IsSoloCrew = false,
                     UseSharedTreasury = true,
+                    CanClaimStarterBoat = true,
                     Treasury = new[] { 100, 200, 300, 400 },
                     PersonalCurrencies = new[] { 10, 20, 30, 40 },
                     PersonalReserve = new[] { 50, 60, 70, 80 },
@@ -1594,8 +1595,8 @@ namespace ProtocolSmoke
         private static void TestSaveSnapshotFastResumeSentinel(List<string> failures)
         {
             ushort protocolVersion = Convert.ToUInt16(typeof(Protocol).GetField("Version").GetRawConstantValue());
-            if (protocolVersion != 137)
-                failures.Add("Protocol.Version changed from 137 to " + protocolVersion);
+            if (protocolVersion != 138)
+                failures.Add("Protocol.Version changed from 138 to " + protocolVersion);
 
             var fastResume = new SaveSnapshotBeginMsg
             {

@@ -58,7 +58,9 @@ namespace SailwindCoop.Net
         // 136: (merged standalone work) Diegetic Herald chat over ShipItemScroll (235..237).
         // 137: Schema v3 dedicated world gameplay (238..242, JBS2 bootstrap, fleet/refit/house/clock wire extensions)
         //      and retirement/reservation of 235..237 to the standalone SailwindHeraldChat ModApi v2 / ServerPlugin v3 mod.
-        public const int Version = 137;
+        // 138: SoloTeams guest join on online boats, CrewActionKind.ClaimStarterBoat (15),
+        //      CrewRosterStateMsg.CanClaimStarterBoat, 1-per-player starter boat limit, and idle starter boat storage (Schema v4).
+        public const int Version = 138;
         /// <summary>Connection key prefix sent by standard P2P CoopNet clients (<c>SailwindCoop:&lt;Protocol.Version&gt;</c>).</summary>
         public const string P2PConnectionKeyPrefix = "SailwindCoop:";
         /// <summary>Reject detail returned by a Dedicated / Bubble WorldServer when a client connects with a P2P key, triggering instant client redirect.</summary>

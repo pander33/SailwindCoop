@@ -1588,6 +1588,9 @@ namespace SailwindCoop.WorldServer
             ApplyVesselRefit = 22,
             TransferVesselToCrew = 23,
             UnlockOnsen = 24,
+            ClaimStarterBoat = 25,
+            StoreIdleStarterVessel = 26,
+            RestoreStoredVessel = 27,
         }
 
         public bool ReconcileWorldForSoloTeamsMode(long nowUtcMs)
@@ -1701,6 +1704,7 @@ namespace SailwindCoop.WorldServer
                 Quaternion spawnRot = dockRot;
                 bool claimAllUnowned = false;
                 bool markImportedClaimed = false;
+                bool grantStarterBoat = false;
                 var starterRep = new int[4];
                 int[] chosenCurrency = (int[])starterCurrency.Clone();
 
@@ -1749,8 +1753,9 @@ namespace SailwindCoop.WorldServer
                         spawnPos = _db.DefaultSpawnPos;
                         spawnRot = _db.DefaultSpawnRot;
                     }
-                    if (isSingle && kind == 1 && requestedVesselId != Guid.Empty &&
-                        _db.Vessels.TryGetValue(requestedVesselId, out VesselRecord joinImpVessel))
+                    if (kind == 1 && requestedVesselId != Guid.Empty &&
+                        _db.Vessels.TryGetValue(requestedVesselId, out VesselRecord joinImpVessel) &&
+                        joinImpVessel != null && !joinImpVessel.IsStored)
                     {
                         spawnAboardVessel = true;
                         spawnVesselId = joinImpVessel.VesselId;
@@ -1762,6 +1767,7 @@ namespace SailwindCoop.WorldServer
                     else if (!isSingle && (anyOtherSpawned == 0 || reclaimingOrphanedImport))
                     {
                         claimAllUnowned = true;
+                        grantStarterBoat = true;
                         if (!_db.ImportedCurrencyClaimed)
                             markImportedClaimed = true;
                     }
@@ -1783,7 +1789,8 @@ namespace SailwindCoop.WorldServer
                     {
                         _db.GetOrCreateGlobalSingleCrew();
                         if (kind == 1 && requestedVesselId != Guid.Empty &&
-                            _db.Vessels.TryGetValue(requestedVesselId, out VesselRecord joinVessel))
+                            _db.Vessels.TryGetValue(requestedVesselId, out VesselRecord joinVessel) &&
+                            joinVessel != null && !joinVessel.IsStored)
                         {
                             spawnAboardVessel = true;
                             spawnVesselId = joinVessel.VesselId;
@@ -1801,8 +1808,23 @@ namespace SailwindCoop.WorldServer
                             vesselPos = boatPos;
                             vesselRot = boatRot;
                             needsInitialDockMooring = true;
+                            grantStarterBoat = true;
                             affectedVessel = singleUntouchedStarter;
                         }
+                    }
+                    else if (kind == 1 && requestedVesselId != Guid.Empty &&
+                             _db.Vessels.TryGetValue(requestedVesselId, out VesselRecord guestJoinVessel) &&
+                             guestJoinVessel != null && !guestJoinVessel.IsStored)
+                    {
+                        // SoloTeams: join an online player's active boat as a guest without creating a starter boat
+                        // or consuming the player's one-time starter boat grant.
+                        spawnAboardVessel = true;
+                        spawnVesselId = guestJoinVessel.VesselId;
+                        spawnBoatIdx = guestJoinVessel.BoatIndex;
+                        spawnPos = new Vector3(0f, 1.8f, 0f);
+                        spawnRot = Quaternion.identity;
+                        grantStarterBoat = false;
+                        affectedVessel = guestJoinVessel;
                     }
                     else
                     {
@@ -1811,6 +1833,7 @@ namespace SailwindCoop.WorldServer
 
                         _db.TryGetVesselByBoatIndex(primaryBoatIndex, out VesselRecord existingPrimary);
                         bool nearRegionPier = existingPrimary != null &&
+                            !existingPrimary.IsStored &&
                             (existingPrimary.RealPos - boatPos).sqrMagnitude <= 250f * 250f;
                         bool assignNewStarterPose = false;
                         if (existingPrimary == null || existingPrimary.VesselId == removeUntouchedStarterId)
@@ -1819,6 +1842,7 @@ namespace SailwindCoop.WorldServer
                             createdNewVessel = true;
                             allocatedBoatIndex = primaryBoatIndex;
                             prefabIdx = primaryBoatIndex;
+                            grantStarterBoat = true;
                             assignNewStarterPose = true;
                         }
                         else if (existingPrimary.OwnerCrewId == Guid.Empty && nearRegionPier)
@@ -1826,6 +1850,7 @@ namespace SailwindCoop.WorldServer
                             claimExistingUnowned = true;
                             claimVesselId = existingPrimary.VesselId;
                             needsInitialDockMooring = existingPrimary.Moorings.Count == 0 && !existingPrimary.AnchorSet;
+                            grantStarterBoat = true;
                             affectedVessel = existingPrimary;
                         }
                         else
@@ -1839,6 +1864,7 @@ namespace SailwindCoop.WorldServer
                                 return false;
                             }
                             prefabIdx = primaryBoatIndex;
+                            grantStarterBoat = true;
                             assignNewStarterPose = true;
                         }
 
@@ -1904,13 +1930,14 @@ namespace SailwindCoop.WorldServer
                     bw.Write(claimAllUnowned);
                     bw.Write(markImportedClaimed);
                     for (int i = 0; i < 4; i++) bw.Write(starterRep[i]);
+                    bw.Write(grantStarterBoat);
                 }, () => ApplyCompleteInitialSpawn(
                     playerId, isSingle, clampedRegion, sceneKey, chosenCurrency,
                     removeUntouchedStarterId, replaceUntouchedStarter, claimExistingUnowned, claimVesselId,
                     createVessel, allocatedVesselId, allocatedBoatIndex, prefabIdx,
                     vesselPos, vesselRot, anchorSet, anchorLength, needsInitialDockMooring,
                     spawnAboardVessel, spawnVesselId, spawnBoatIdx, spawnPos, spawnRot,
-                    claimAllUnowned, markImportedClaimed, starterRep));
+                    claimAllUnowned, markImportedClaimed, starterRep, grantStarterBoat));
 
                 if (createVessel && _db.Vessels.TryGetValue(allocatedVesselId, out VesselRecord createdV))
                     affectedVessel = createdV;
@@ -2773,17 +2800,21 @@ namespace SailwindCoop.WorldServer
                     bool claimAll = false;
                     bool markImp = false;
                     int[] rep = null;
+                    bool grantStarter = createV || replaceStarter || claimUnowned;
                     if (br.BaseStream.Position + 18 <= br.BaseStream.Length)
                     {
                         claimAll = br.ReadBoolean();
                         markImp = br.ReadBoolean();
                         rep = new[] { br.ReadInt32(), br.ReadInt32(), br.ReadInt32(), br.ReadInt32() };
+                        if (claimAll) grantStarter = true;
+                        if (br.BaseStream.Position + 1 <= br.BaseStream.Length)
+                            grantStarter = br.ReadBoolean();
                     }
                     ApplyCompleteInitialSpawn(
                         playerId, isSingle, region, sceneKey, starterCur,
                         removeStarter, replaceStarter, claimUnowned, claimId,
                         createV, newVid, newBIdx, prefabIdx, vPos, vRot, aSet, aLen, needsMoor,
-                        aboard, sVid, sBIdx, sPos, sRot, claimAll, markImp, rep);
+                        aboard, sVid, sBIdx, sPos, sRot, claimAll, markImp, rep, grantStarter);
                     break;
                 }
                 case CrewMutationSubOp.CreateOrRename:
@@ -3062,6 +3093,48 @@ namespace SailwindCoop.WorldServer
                     ApplyUnlockOnsenInternal(onsenPath);
                     break;
                 }
+                case CrewMutationSubOp.ClaimStarterBoat:
+                {
+                    if (stream.Length - stream.Position < 16 + 4 + 1 + 16 + 1 + 16 + 2 + 4 + 12 + 16 + 1 + 4 + 1)
+                        throw new InvalidDataException("Truncated ClaimStarterBoat WAL record.");
+                    Guid pid = new Guid(br.ReadBytes(16));
+                    int reg = br.ReadInt32();
+                    bool claimUnowned = br.ReadBoolean();
+                    Guid claimVid = new Guid(br.ReadBytes(16));
+                    bool createV = br.ReadBoolean();
+                    Guid newVid = new Guid(br.ReadBytes(16));
+                    ushort newBIdx = br.ReadUInt16();
+                    int prefabIdx = br.ReadInt32();
+                    var vPos = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                    var vRot = new Quaternion(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                    bool aSet = br.ReadBoolean();
+                    float aLen = br.ReadSingle();
+                    bool needsMoor = br.ReadBoolean();
+                    ApplyClaimStarterBoat(pid, reg, claimUnowned, claimVid, createV, newVid, newBIdx, prefabIdx, vPos, vRot, aSet, aLen, needsMoor);
+                    break;
+                }
+                case CrewMutationSubOp.StoreIdleStarterVessel:
+                {
+                    if (stream.Length - stream.Position < 16 + 8)
+                        throw new InvalidDataException("Truncated StoreIdleStarterVessel WAL record.");
+                    Guid vid = new Guid(br.ReadBytes(16));
+                    long storedAt = br.ReadInt64();
+                    ApplyStoreIdleStarterVessel(vid, storedAt);
+                    break;
+                }
+                case CrewMutationSubOp.RestoreStoredVessel:
+                {
+                    if (stream.Length - stream.Position < 16 + 12 + 16 + 1 + 4 + 1)
+                        throw new InvalidDataException("Truncated RestoreStoredVessel WAL record.");
+                    Guid vid = new Guid(br.ReadBytes(16));
+                    var vPos = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                    var vRot = new Quaternion(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                    bool aSet = br.ReadBoolean();
+                    float aLen = br.ReadSingle();
+                    bool needsMoor = br.ReadBoolean();
+                    ApplyRestoreStoredVessel(vid, vPos, vRot, aSet, aLen, needsMoor);
+                    break;
+                }
             }
             AdvanceOp(opId);
         }
@@ -3078,6 +3151,228 @@ namespace SailwindCoop.WorldServer
                     bw.Write(vesselId.ToByteArray());
                 }, () => vr.StarterSetPending = false);
                 return true;
+            }
+        }
+
+        public bool ClaimStarterBoatLater(
+            Guid playerId,
+            int region,
+            long nowUtcMs,
+            out VesselRecord claimedVessel,
+            out string error)
+        {
+            claimedVessel = null;
+            error = null;
+            lock (_txLock)
+            {
+                if (IsSingleCrewMode)
+                {
+                    error = "Starter boats are shared in single_crew mode.";
+                    return false;
+                }
+                if (!_db.Players.TryGetValue(playerId, out PlayerRecord pr) || pr == null)
+                {
+                    error = "Player record not found.";
+                    return false;
+                }
+                if (!pr.HasCompletedInitialSpawn)
+                {
+                    error = "Complete initial spawn first.";
+                    return false;
+                }
+                if (pr.StarterBoatGranted)
+                {
+                    error = "You have already claimed your free starter boat in this world.";
+                    return false;
+                }
+
+                int clampedRegion = Math.Max(0, Math.Min(2, region));
+                WorldDatabase.GetRegionStarterSpec(
+                    clampedRegion,
+                    out ushort primaryBoatIndex,
+                    out Vector3 boatPos,
+                    out Quaternion boatRot,
+                    out _,
+                    out _,
+                    out _,
+                    out _,
+                    out _,
+                    out _,
+                    out _);
+
+                bool claimExistingUnowned = false;
+                Guid claimVesselId = Guid.Empty;
+                bool createVessel = false;
+                Guid allocatedVesselId = Guid.NewGuid();
+                ushort allocatedBoatIndex = 0;
+                int prefabIdx = primaryBoatIndex;
+                Vector3 vesselPos = boatPos;
+                Quaternion vesselRot = boatRot;
+                bool anchorSet = false;
+                float anchorLength = 0f;
+                bool needsInitialDockMooring = false;
+
+                _db.TryGetVesselByBoatIndex(primaryBoatIndex, out VesselRecord existingPrimary);
+                bool nearRegionPier = existingPrimary != null &&
+                    !existingPrimary.IsStored &&
+                    (existingPrimary.RealPos - boatPos).sqrMagnitude <= 250f * 250f;
+                bool assignNewStarterPose = false;
+                if (existingPrimary == null)
+                {
+                    createVessel = true;
+                    allocatedBoatIndex = primaryBoatIndex;
+                    assignNewStarterPose = true;
+                }
+                else if (existingPrimary.OwnerCrewId == Guid.Empty && nearRegionPier)
+                {
+                    claimExistingUnowned = true;
+                    claimVesselId = existingPrimary.VesselId;
+                    needsInitialDockMooring = existingPrimary.Moorings.Count == 0 && !existingPrimary.AnchorSet;
+                }
+                else
+                {
+                    createVessel = true;
+                    allocatedBoatIndex = _db.AllocateClonedBoatIndex();
+                    if (allocatedBoatIndex < WorldDatabase.FirstClonedBoatIndex)
+                    {
+                        error = "No free vessel slots available.";
+                        return false;
+                    }
+                    assignNewStarterPose = true;
+                }
+
+                if (assignNewStarterPose)
+                {
+                    if (_db.TryFindFreeStarterPierBerth(clampedRegion, out WorldDatabase.StarterPierBerth pierBerth))
+                    {
+                        vesselPos = pierBerth.BoatPos;
+                        vesselRot = pierBerth.BoatRot;
+                        anchorSet = false;
+                        anchorLength = 0f;
+                        needsInitialDockMooring = true;
+                    }
+                    else
+                    {
+                        vesselPos = _db.FindHarbourAnchoragePose(clampedRegion);
+                        vesselRot = boatRot;
+                        anchorSet = true;
+                        anchorLength = 0.35f;
+                        needsInitialDockMooring = false;
+                    }
+                }
+
+                CommitCrewMutation(playerId, CrewMutationSubOp.ClaimStarterBoat, nowUtcMs, bw =>
+                {
+                    bw.Write(playerId.ToByteArray());
+                    bw.Write(clampedRegion);
+                    bw.Write(claimExistingUnowned);
+                    bw.Write(claimVesselId.ToByteArray());
+                    bw.Write(createVessel);
+                    bw.Write(allocatedVesselId.ToByteArray());
+                    bw.Write(allocatedBoatIndex);
+                    bw.Write(prefabIdx);
+                    bw.Write(vesselPos.x); bw.Write(vesselPos.y); bw.Write(vesselPos.z);
+                    bw.Write(vesselRot.x); bw.Write(vesselRot.y); bw.Write(vesselRot.z); bw.Write(vesselRot.w);
+                    bw.Write(anchorSet);
+                    bw.Write(anchorLength);
+                    bw.Write(needsInitialDockMooring);
+                }, () => ApplyClaimStarterBoat(
+                    playerId, clampedRegion, claimExistingUnowned, claimVesselId,
+                    createVessel, allocatedVesselId, allocatedBoatIndex, prefabIdx,
+                    vesselPos, vesselRot, anchorSet, anchorLength, needsInitialDockMooring));
+
+                Guid resultVid = createVessel ? allocatedVesselId : claimVesselId;
+                _db.Vessels.TryGetValue(resultVid, out claimedVessel);
+                return claimedVessel != null;
+            }
+        }
+
+        public bool StoreIdleStarterVessel(Guid vesselId, long nowUtcMs, out VesselRecord storedVessel)
+        {
+            storedVessel = null;
+            if (vesselId == Guid.Empty) return false;
+            lock (_txLock)
+            {
+                if (!_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) || vr == null || vr.IsStored)
+                    return false;
+                if (!vr.IsStarterVessel || vr.HasLeftStarterHarbour || vr.OwnerCrewId == Guid.Empty || vr.ActiveYardVisitId != Guid.Empty)
+                    return false;
+
+                CommitCrewMutation(Guid.Empty, CrewMutationSubOp.StoreIdleStarterVessel, nowUtcMs, bw =>
+                {
+                    bw.Write(vesselId.ToByteArray());
+                    bw.Write(nowUtcMs);
+                }, () => ApplyStoreIdleStarterVessel(vesselId, nowUtcMs));
+
+                storedVessel = vr;
+                return true;
+            }
+        }
+
+        public bool RestoreStoredVesselsForPlayer(Guid playerId, long nowUtcMs, out List<VesselRecord> restoredVessels)
+        {
+            restoredVessels = new List<VesselRecord>();
+            if (playerId == Guid.Empty) return false;
+            lock (_txLock)
+            {
+                if (!_db.Players.TryGetValue(playerId, out PlayerRecord pr) || pr == null)
+                    return false;
+
+                var toRestore = new List<VesselRecord>();
+                foreach (var v in _db.Vessels.Values)
+                {
+                    if (v == null || !v.IsStored) continue;
+                    bool matchesOwner = v.OriginalOwnerPlayerId == playerId ||
+                        (pr.CrewId != Guid.Empty && v.OwnerCrewId == pr.CrewId);
+                    if (matchesOwner)
+                        toRestore.Add(v);
+                }
+                if (toRestore.Count == 0)
+                    return false;
+
+                toRestore.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
+                for (int i = 0; i < toRestore.Count; i++)
+                {
+                    VesselRecord vr = toRestore[i];
+                    int region = Math.Max(0, Math.Min(2, (int)vr.StarterRegion));
+                    WorldDatabase.GetRegionStarterSpec(region, out _, out _, out Quaternion defaultRot, out _, out _, out _, out _, out _, out _, out _);
+
+                    Vector3 targetPos;
+                    Quaternion targetRot;
+                    bool anchorSet;
+                    float anchorLen;
+                    bool needsMoor;
+                    if (_db.TryFindFreeStarterPierBerth(region, out WorldDatabase.StarterPierBerth pierBerth))
+                    {
+                        targetPos = pierBerth.BoatPos;
+                        targetRot = pierBerth.BoatRot;
+                        anchorSet = false;
+                        anchorLen = 0f;
+                        needsMoor = true;
+                    }
+                    else
+                    {
+                        targetPos = _db.FindHarbourAnchoragePose(region);
+                        targetRot = defaultRot;
+                        anchorSet = true;
+                        anchorLen = 0.35f;
+                        needsMoor = false;
+                    }
+
+                    Guid vid = vr.VesselId;
+                    CommitCrewMutation(playerId, CrewMutationSubOp.RestoreStoredVessel, nowUtcMs, bw =>
+                    {
+                        bw.Write(vid.ToByteArray());
+                        bw.Write(targetPos.x); bw.Write(targetPos.y); bw.Write(targetPos.z);
+                        bw.Write(targetRot.x); bw.Write(targetRot.y); bw.Write(targetRot.z); bw.Write(targetRot.w);
+                        bw.Write(anchorSet);
+                        bw.Write(anchorLen);
+                        bw.Write(needsMoor);
+                    }, () => ApplyRestoreStoredVessel(vid, targetPos, targetRot, anchorSet, anchorLen, needsMoor));
+
+                    restoredVessels.Add(vr);
+                }
+                return restoredVessels.Count > 0;
             }
         }
 
@@ -4126,7 +4421,8 @@ namespace SailwindCoop.WorldServer
             Quaternion spawnRot,
             bool claimAllUnowned = false,
             bool markImportedClaimed = false,
-            int[] starterReputation = null)
+            int[] starterReputation = null,
+            bool grantStarterBoat = true)
         {
             if (!_db.Players.TryGetValue(playerId, out PlayerRecord pr)) return;
 
@@ -4215,6 +4511,11 @@ namespace SailwindCoop.WorldServer
                 replaced.Rot = vesselRot;
                 replaced.NeedsInitialDockMooring = needsInitialDockMooring;
                 replaced.StarterSetPending = true;
+                replaced.IsStarterVessel = true;
+                replaced.StarterRegion = (byte)Math.Max(0, Math.Min(2, region));
+                replaced.HasLeftStarterHarbour = false;
+                replaced.IsStored = false;
+                replaced.StoredAtUtcMs = 0;
                 if (replaced.PurchasePriceGold <= 0) replaced.PurchasePriceGold = 2500;
                 replaced.OwnerCrewId = crew.CrewId;
                 _db.VesselByBoatIndex[allocatedBoatIndex] = replaced.VesselId;
@@ -4227,6 +4528,11 @@ namespace SailwindCoop.WorldServer
                 if (!isSingle && claimed.OriginalOwnerPlayerId == Guid.Empty)
                     claimed.OriginalOwnerPlayerId = playerId;
                 claimed.NeedsInitialDockMooring = needsInitialDockMooring;
+                claimed.IsStarterVessel = true;
+                claimed.StarterRegion = (byte)Math.Max(0, Math.Min(2, region));
+                claimed.HasLeftStarterHarbour = false;
+                claimed.IsStored = false;
+                claimed.StoredAtUtcMs = 0;
                 if (!crew.OwnedVesselIds.Contains(claimed.VesselId))
                     crew.OwnedVesselIds.Add(claimed.VesselId);
             }
@@ -4246,6 +4552,9 @@ namespace SailwindCoop.WorldServer
                     AnchorLength = anchorLength,
                     NeedsInitialDockMooring = needsInitialDockMooring,
                     StarterSetPending = true,
+                    IsStarterVessel = true,
+                    StarterRegion = (byte)Math.Max(0, Math.Min(2, region)),
+                    HasLeftStarterHarbour = false,
                     PurchasePriceGold = 2500,
                     SimState = VesselSimState.Parked,
                 };
@@ -4296,6 +4605,124 @@ namespace SailwindCoop.WorldServer
             pr.SupportPos = spawnPos;
             pr.SupportRot = spawnRot;
             pr.HasCompletedInitialSpawn = true;
+            if (grantStarterBoat)
+                pr.StarterBoatGranted = true;
+        }
+
+        private void ApplyClaimStarterBoat(
+            Guid playerId,
+            int region,
+            bool claimExistingUnowned,
+            Guid claimVesselId,
+            bool createVessel,
+            Guid allocatedVesselId,
+            ushort allocatedBoatIndex,
+            int prefabIdx,
+            Vector3 vesselPos,
+            Quaternion vesselRot,
+            bool anchorSet,
+            float anchorLength,
+            bool needsInitialDockMooring)
+        {
+            if (!_db.Players.TryGetValue(playerId, out PlayerRecord pr) || pr == null) return;
+            if (!_db.Crews.TryGetValue(pr.CrewId, out CrewRecord crew) || crew == null)
+            {
+                crew = new CrewRecord
+                {
+                    CrewId = pr.CrewId != Guid.Empty ? pr.CrewId : Guid.NewGuid(),
+                    Name = (pr.Name ?? "Sailor") + "'s Crew",
+                    LeaderPlayerId = playerId,
+                };
+                crew.MemberPlayerIds.Add(playerId);
+                _db.Crews[crew.CrewId] = crew;
+                pr.CrewId = crew.CrewId;
+            }
+
+            byte clampedRegion = (byte)Math.Max(0, Math.Min(2, region));
+            if (claimExistingUnowned && _db.Vessels.TryGetValue(claimVesselId, out VesselRecord claimed))
+            {
+                claimed.OwnerCrewId = crew.CrewId;
+                if (claimed.OriginalOwnerPlayerId == Guid.Empty)
+                    claimed.OriginalOwnerPlayerId = playerId;
+                claimed.NeedsInitialDockMooring = needsInitialDockMooring;
+                claimed.IsStarterVessel = true;
+                claimed.StarterRegion = clampedRegion;
+                claimed.HasLeftStarterHarbour = false;
+                claimed.IsStored = false;
+                claimed.StoredAtUtcMs = 0;
+                if (!crew.OwnedVesselIds.Contains(claimed.VesselId))
+                    crew.OwnedVesselIds.Add(claimed.VesselId);
+            }
+            else if (createVessel)
+            {
+                var vessel = new VesselRecord
+                {
+                    VesselId = allocatedVesselId,
+                    BoatIndex = allocatedBoatIndex,
+                    Generation = 1,
+                    PrefabIndex = prefabIdx,
+                    OwnerCrewId = crew.CrewId,
+                    OriginalOwnerPlayerId = playerId,
+                    RealPos = vesselPos,
+                    Rot = vesselRot,
+                    AnchorSet = anchorSet,
+                    AnchorLength = anchorLength,
+                    NeedsInitialDockMooring = needsInitialDockMooring,
+                    StarterSetPending = true,
+                    IsStarterVessel = true,
+                    StarterRegion = clampedRegion,
+                    HasLeftStarterHarbour = false,
+                    PurchasePriceGold = 2500,
+                    SimState = VesselSimState.Parked,
+                };
+                _db.Vessels[vessel.VesselId] = vessel;
+                _db.VesselByBoatIndex[vessel.BoatIndex] = vessel.VesselId;
+                if (!crew.OwnedVesselIds.Contains(vessel.VesselId))
+                    crew.OwnedVesselIds.Add(vessel.VesselId);
+            }
+
+            pr.StarterBoatGranted = true;
+        }
+
+        private void ApplyStoreIdleStarterVessel(Guid vesselId, long storedAtUtcMs)
+        {
+            if (!_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) || vr == null) return;
+            vr.IsStored = true;
+            vr.StoredAtUtcMs = storedAtUtcMs;
+            vr.SimState = VesselSimState.Parked;
+            vr.AssignedBubbleId = 0;
+            vr.Moorings.Clear();
+            vr.LinearVel = Vector3.zero;
+            vr.AngularVel = Vector3.zero;
+            foreach (var other in _db.Vessels.Values)
+            {
+                if (other == null || other.VesselId == vesselId || other.Moorings == null) continue;
+                other.Moorings.RemoveAll(m => m != null && m.IsVesselTarget && m.TargetBoatIndex == vr.BoatIndex);
+            }
+        }
+
+        private void ApplyRestoreStoredVessel(
+            Guid vesselId,
+            Vector3 realPos,
+            Quaternion rot,
+            bool anchorSet,
+            float anchorLength,
+            bool needsInitialDockMooring)
+        {
+            if (!_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) || vr == null) return;
+            vr.IsStored = false;
+            vr.StoredAtUtcMs = 0;
+            vr.SimState = VesselSimState.Parked;
+            vr.AssignedBubbleId = 0;
+            vr.RealPos = realPos;
+            vr.Rot = rot;
+            vr.LinearVel = Vector3.zero;
+            vr.AngularVel = Vector3.zero;
+            vr.AnchorSet = anchorSet;
+            vr.AnchorHeld = false;
+            vr.AnchorLength = anchorLength;
+            vr.NeedsInitialDockMooring = needsInitialDockMooring;
+            vr.Moorings.Clear();
         }
 
         private void ApplyCreateOrRenameCrew(Guid crewId, Guid leaderPlayerId, string cleanName, bool sharedTreasury)
@@ -4738,6 +5165,8 @@ namespace SailwindCoop.WorldServer
                         vr.OwnerCrewId = Guid.Empty;
                         vr.OriginalOwnerPlayerId = Guid.Empty;
                         vr.ActiveYardVisitId = Guid.Empty;
+                        vr.IsStored = false;
+                        vr.StoredAtUtcMs = 0;
                     }
                     foreach (var crew in _db.Crews.Values)
                         crew.OwnedVesselIds.Remove(vid);

@@ -806,6 +806,25 @@ namespace SailwindCoop.Runtime
                 }
             }
 
+            if (roster.CanClaimStarterBoat)
+            {
+                GUILayout.Space(6f);
+                GUILayout.Label("STARTER BOAT", _caption);
+                GUILayout.BeginVertical(_rowAlt);
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Free starter boat available at Neverdin, Crab Beach, or Siren Song", _muted, GUILayout.ExpandWidth(true));
+                if (GUILayout.Button("Claim Starter Boat", _primaryButton, GUILayout.Width(134f), GUILayout.Height(24f)))
+                {
+                    _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                    {
+                        Action = CrewActionKind.ClaimStarterBoat,
+                    });
+                    _status = "Requesting starter boat at nearby starter port...";
+                }
+                GUILayout.EndHorizontal();
+                GUILayout.EndVertical();
+            }
+
             // Crew Fleet + Cross-Bubble Join Vessel + Rename / Transfer / Sell
             if (_viewOwnedBoats.Length > 0)
             {

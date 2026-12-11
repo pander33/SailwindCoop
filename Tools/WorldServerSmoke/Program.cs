@@ -114,6 +114,8 @@ internal static partial class Program
                 () => TestIteration2Regressions(tempRoot));
             Test("Dedicated Full-edition mod sharing: panel/flat discovery, PE metadata, live UDP chunk download, PinFirst guard, reload-mods, and legacy compat",
                 () => TestDedicatedModSharingAndLiveUdpDownload(tempRoot));
+            Test("Starter boat plan (Items 1, 4, 5): SoloTeams guest join, ClaimStarterBoat at starter port, 1-per-player limit, idle storage with cargo + berth reuse + auto-restore, and WST4/PRO4 persistence",
+                () => TestStarterBoatGuestJoinClaimLimitAndIdleStorage(tempRoot));
         }
         finally
         {
@@ -628,9 +630,9 @@ internal static partial class Program
         public ModCapabilityEntry[] PendingCapabilities = Array.Empty<ModCapabilityEntry>();
         public ModRegistrationRecord[] PendingClientModApis = Array.Empty<ModRegistrationRecord>();
 
-        public TestUdpClient()
+        public TestUdpClient(ClientIdentity existingIdentity = null)
         {
-            Identity = IdentityCrypto.GenerateIdentity();
+            Identity = existingIdentity ?? IdentityCrypto.GenerateIdentity();
             Net = new NetManager(this)
             {
                 ChannelsCount = PeerExt.ChannelCount,
@@ -9350,6 +9352,322 @@ internal static partial class Program
                         PumpUntilAll(() => host.PlayingCount == 2, 5000, host, cA, cD);
                     }
                 }
+            }
+        }
+    }
+
+    private static void TestStarterBoatGuestJoinClaimLimitAndIdleStorage(string tempRoot)
+    {
+        string root = Path.Combine(tempRoot, "starter-boat-plan-145");
+        string worldDir = Path.Combine(root, "world");
+        Directory.CreateDirectory(root);
+
+        var cfg = new ServerConfig
+        {
+            WorldId = "starter-plan-145",
+            WorldName = "Starter Plan Harbor",
+            WorldDirectory = "world",
+            Port = 0,
+            UseRealStarterWorld = true,
+            StartRegion = 0,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+            StoreIdleStarterBoatAfterDays = 7,
+        };
+        // Verify ServerConfig JSON round-trip for StoreIdleStarterBoatAfterDays
+        ServerConfig roundTrippedCfg = ServerConfig.FromJson(cfg.ToJson());
+        Assert(roundTrippedCfg.StoreIdleStarterBoatAfterDays == 7,
+            "ServerConfig must round-trip StoreIdleStarterBoatAfterDays=7");
+
+        ClientIdentity aliceId = IdentityCrypto.GenerateIdentity();
+        ClientIdentity bobId = IdentityCrypto.GenerateIdentity();
+        ClientIdentity carolId = IdentityCrypto.GenerateIdentity();
+        ClientIdentity daveId = IdentityCrypto.GenerateIdentity();
+        uint bobCrateId = 900101u;
+        uint bobNestedId = 900102u;
+        Guid bobVesselId;
+        Guid carolVesselId;
+        Guid daveVesselId;
+        Vector3 bobInitialPos;
+
+        WorldDatabase.GetRegionStarterSpec(0, out _, out _, out _, out Vector3 neverdinDock, out _, out _, out _, out _, out _, out _);
+        WorldDatabase.GetRegionStarterSpec(2, out _, out _, out _, out Vector3 sirenDock, out _, out _, out _, out _, out _, out _);
+
+        using (var transport = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport.Start("127.0.0.1", 0, 16), "starter-plan bind failed");
+            int port = transport.BoundPort;
+
+            using (var host = new WorldServerHost(worldDir, transport, cfg))
+            using (var cA = new TestUdpClient(aliceId))
+            using (var cB = new TestUdpClient(bobId))
+            using (var cC = new TestUdpClient(carolId))
+            using (var cD = new TestUdpClient(daveId))
+            {
+                // 1. Alice joins Neverdin and receives starter boat #10 on pier berth 0
+                JoinInteractiveClient(host, port, cfg, cA, "Alice", opts =>
+                {
+                    SpawnOptionDto o = opts.Options.First(x => x.Kind == 0 && x.Region == 0);
+                    return new SpawnSelectMsg { OptionId = o.OptionId, Kind = o.Kind, Region = 0, VesselId = o.VesselId };
+                });
+                PumpUntilAll(() => host.PlayingCount == 1 && cA.ReceivedCrewRosters.Count > 0, 5000, host, cA);
+                VesselRecord aVessel = host.Database.Vessels.Values.Single();
+                Assert(aVessel.BoatIndex == 10 && aVessel.IsStarterVessel && aVessel.StarterRegion == 0 && !aVessel.HasLeftStarterHarbour,
+                    "Alice must receive starter boat #10 marked as untouched starter in region 0");
+                Assert(host.Database.Players[aliceId.PlayerId].StarterBoatGranted &&
+                       !cA.ReceivedCrewRosters.Last().CanClaimStarterBoat,
+                    "Alice must have StarterBoatGranted=true and CanClaimStarterBoat=false");
+
+                // 2. Bob, Carol, Dave join Alice's online boat (Kind = 1) as guests in solo_teams -> 0 new boats created
+                foreach (var guest in new[] { (cB, "Bob"), (cC, "Carol"), (cD, "Dave") })
+                {
+                    TestUdpClient gc = guest.Item1;
+                    string gName = guest.Item2;
+                    JoinInteractiveClient(host, port, cfg, gc, gName, opts =>
+                    {
+                        SpawnOptionDto guestOpt = opts.Options.FirstOrDefault(x => x.Kind == 1 && x.VesselId == aVessel.VesselId);
+                        Assert(guestOpt != null, gName + " must see Alice's active boat as a Kind=1 guest join option in solo_teams");
+                        return new SpawnSelectMsg { OptionId = guestOpt.OptionId, Kind = 1, Region = 0, VesselId = guestOpt.VesselId };
+                    }, cA, cB, cC, cD);
+                }
+                PumpUntilAll(() => host.PlayingCount == 4 &&
+                                   cB.ReceivedCrewRosters.Count > 0 &&
+                                   cC.ReceivedCrewRosters.Count > 0 &&
+                                   cD.ReceivedCrewRosters.Count > 0, 5000, host, cA, cB, cC, cD);
+
+                Assert(host.Database.Vessels.Count == 1,
+                    "Guest joins in solo_teams must create 0 new boats; found " + host.Database.Vessels.Count);
+                Assert(host.Database.Players[bobId.PlayerId].CrewId != host.Database.Players[aliceId.PlayerId].CrewId &&
+                       !host.Database.Players[bobId.PlayerId].StarterBoatGranted &&
+                       cB.ReceivedCrewRosters.Last().CanClaimStarterBoat,
+                    "Bob must stay in his own solo crew with StarterBoatGranted=false and CanClaimStarterBoat=true");
+
+                // 3. Bob tries ClaimStarterBoat far from starter ports -> rejected
+                cB.ReceivedLifecycles.Clear();
+                cB.Send(new PlayerStateMsg
+                {
+                    NetId = cB.AssignedNetId,
+                    Tick = host.ClockMs + 100L,
+                    Frame = CoordFrame.World,
+                    BoatIndex = ushort.MaxValue,
+                    Pos = new Vector3(12000f, 3f, 12000f),
+                    Rot = Quaternion.identity,
+                });
+                PumpAllClients(host, new[] { cA, cB, cC, cD }, 4);
+                cB.Send(new CrewActionRequestMsg { Action = CrewActionKind.ClaimStarterBoat });
+                PumpUntilAll(() => cB.ReceivedLifecycles.Any(m => m.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone && !m.Succeeded),
+                    5000, host, cA, cB, cC, cD);
+                Assert(host.Database.Vessels.Count == 1 && !host.Database.Players[bobId.PlayerId].StarterBoatGranted,
+                    "ClaimStarterBoat away from starter ports must be rejected without granting a boat");
+
+                // 4. Bob moves to Neverdin dock and claims his free starter boat -> succeeds on pier berth 1
+                cB.ReceivedLifecycles.Clear();
+                cA.ReceivedLifecycles.Clear();
+                cB.Send(new PlayerStateMsg
+                {
+                    NetId = cB.AssignedNetId,
+                    Tick = host.ClockMs + 500L,
+                    Frame = CoordFrame.World,
+                    BoatIndex = ushort.MaxValue,
+                    Pos = neverdinDock,
+                    Rot = Quaternion.identity,
+                });
+                PumpAllClients(host, new[] { cA, cB, cC, cD }, 4);
+                cB.Send(new CrewActionRequestMsg { Action = CrewActionKind.ClaimStarterBoat });
+                PumpUntilAll(() => cB.ReceivedLifecycles.Any(m => m.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone && m.Succeeded && m.ErrorReason == "starter"),
+                    5000, host, cA, cB, cC, cD);
+
+                VesselRecord bobVessel = host.Database.Vessels.Values.Single(v => v.OwnerCrewId == host.Database.Players[bobId.PlayerId].CrewId);
+                bobVesselId = bobVessel.VesselId;
+                bobInitialPos = bobVessel.RealPos;
+                Assert(bobVessel.BoatIndex >= WorldDatabase.FirstClonedBoatIndex &&
+                       bobVessel.IsStarterVessel &&
+                       bobVessel.StarterRegion == 0 &&
+                       bobVessel.NeedsInitialDockMooring &&
+                       bobVessel.StarterSetPending &&
+                       host.Database.Players[bobId.PlayerId].StarterBoatGranted &&
+                       !cB.ReceivedCrewRosters.Last().CanClaimStarterBoat,
+                    "Bob's claimed starter boat must spawn at Neverdin pier berth 1 and flip StarterBoatGranted=true");
+
+                // 5. Bob tries ClaimStarterBoat a second time -> strictly rejected (1 free starter boat per player lifetime)
+                cB.ReceivedLifecycles.Clear();
+                cB.Send(new CrewActionRequestMsg { Action = CrewActionKind.ClaimStarterBoat });
+                PumpUntilAll(() => cB.ReceivedLifecycles.Any(m => m.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone && !m.Succeeded),
+                    5000, host, cA, cB, cC, cD);
+                Assert(host.Database.Vessels.Count == 2,
+                    "Second ClaimStarterBoat must be rejected; vessel count must remain 2");
+
+                // Simulate starter set already claimed on Bob's boat so we also verify restore does not re-grant StarterSetPending
+                bobVessel.StarterSetPending = false;
+                // Place deck crate + nested item on Bob's boat
+                host.Database.Items[bobCrateId] = new ItemRecord
+                {
+                    ItemId = bobCrateId,
+                    PrefabIndex = 50,
+                    Placement = ItemPlacementKind.VesselDeck,
+                    VesselId = bobVesselId,
+                    LocalPos = new Vector3(0.2f, 0.9f, 0.3f),
+                    LocalRot = Quaternion.identity,
+                    Health = 1f,
+                    Amount = 1f,
+                    ItemRevision = 1u,
+                };
+                host.Database.Items[bobNestedId] = new ItemRecord
+                {
+                    ItemId = bobNestedId,
+                    PrefabIndex = 51,
+                    Placement = ItemPlacementKind.Container,
+                    VesselId = bobVesselId,
+                    ParentItemId = bobCrateId,
+                    LocalPos = Vector3.zero,
+                    LocalRot = Quaternion.identity,
+                    Health = 1f,
+                    Amount = 1f,
+                    ItemRevision = 1u,
+                };
+
+                // 6. Disconnect Bob and test idle starter boat storage threshold
+                cB.Net.DisconnectPeer(cB.Peer);
+                PumpUntilAll(() => host.PlayingCount == 3 && !host.Database.Players[bobId.PlayerId].IsOnline, 5000, host, cA, cC, cD);
+                long bobLastSeen = host.Database.Players[bobId.PlayerId].LastSeenUtcMs;
+                Assert(bobLastSeen > 0L, "Bob's LastSeenUtcMs must be recorded on disconnect");
+
+                Assert(host.SweepIdleStarterBoats(bobLastSeen + 6L * 86400000L, host.ClockMs + 1000L) == 0,
+                    "Idle starter boat must not be stored before StoreIdleStarterBoatAfterDays (6 < 7)");
+
+                cA.ReceivedLifecycles.Clear();
+                cA.ReceivedAll.Clear();
+                int storedNow = host.SweepIdleStarterBoats(bobLastSeen + 8L * 86400000L, host.ClockMs + 2000L);
+                Assert(storedNow == 1 && bobVessel.IsStored && bobVessel.StoredAtUtcMs > 0L,
+                    "Bob's untouched starter boat must be stored after 8 days offline");
+                PumpUntilAll(() =>
+                    cA.ReceivedLifecycles.Any(m => m.Kind == VesselLifecycleStateMsg.KindRemovedSoldVessel && m.BoatIndex == bobVessel.BoatIndex && m.ErrorReason == "stored") &&
+                    cA.ReceivedAll.OfType<DespawnObjectMsg>().Any(d => d.InstanceId == unchecked((int)bobCrateId)) &&
+                    cA.ReceivedAll.OfType<DespawnObjectMsg>().Any(d => d.InstanceId == unchecked((int)bobNestedId)),
+                    5000, host, cA, cC, cD);
+
+                // Stored cargo remains preserved in Database.Items but excluded from JoinBootstrap
+                Assert(host.Database.Items.ContainsKey(bobCrateId) && host.Database.Items.ContainsKey(bobNestedId),
+                    "Stored starter boat cargo must remain preserved in Database.Items");
+                byte[] aliceBootstrapRaw = host.Database.BuildJoinBootstrapRaw(aliceId.PlayerId, host.Database.ServerTick);
+                JoinBootstrapData aliceDecoded = JoinBootstrapCodec.Decode(aliceBootstrapRaw);
+                Assert(!aliceDecoded.Vessels.Any(v => v.VesselId == bobVesselId) &&
+                       !aliceDecoded.Items.Any(it => it.ItemId == bobCrateId || it.ItemId == bobNestedId),
+                    "Stored starter boat and its cargo must be excluded from live JoinBootstrap");
+
+                // 7. Carol claims her starter boat at Neverdin -> reuses Bob's freed pier berth 1!
+                cC.ReceivedLifecycles.Clear();
+                cC.Send(new PlayerStateMsg
+                {
+                    NetId = cC.AssignedNetId,
+                    Tick = host.ClockMs + 3000L,
+                    Frame = CoordFrame.World,
+                    BoatIndex = ushort.MaxValue,
+                    Pos = neverdinDock,
+                    Rot = Quaternion.identity,
+                });
+                PumpAllClients(host, new[] { cA, cC, cD }, 4);
+                cC.Send(new CrewActionRequestMsg { Action = CrewActionKind.ClaimStarterBoat });
+                PumpUntilAll(() => cC.ReceivedLifecycles.Any(m => m.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone && m.Succeeded && m.ErrorReason == "starter"),
+                    5000, host, cA, cC, cD);
+                VesselRecord carolVessel = host.Database.Vessels.Values.Single(v => v.OwnerCrewId == host.Database.Players[carolId.PlayerId].CrewId);
+                carolVesselId = carolVessel.VesselId;
+                Assert((carolVessel.RealPos - bobInitialPos).sqrMagnitude < 1.0f,
+                    "Carol's new starter boat must reuse Bob's freed pier berth 1");
+
+                // 8. Bob reconnects -> his stored starter boat restores automatically onto pier berth 2 with cargo intact!
+                cA.ReceivedLifecycles.Clear();
+                using (var cB2 = new TestUdpClient(bobId))
+                {
+                    cB2.SupportsInteractiveSpawn = true;
+                    cB2.Connect(port, cfg.WorldId, "Bob");
+                    PumpUntilAll(() => cB2.Peer != null && cB2.Peer.ConnectionState == ConnectionState.Connected, 5000, host, cA, cC, cD, cB2);
+                    cB2.SendHello(cfg.WorldId, "Bob", host.Checkpoints.TemplateSha256);
+                    PumpUntilAll(() => cB2.BootstrapEnds > 0, 5000, host, cA, cC, cD, cB2);
+                    cB2.Send(new ClientBootstrapReadyMsg { SessionId = cB2.AssignedNetId, AppliedBaselineTick = cB2.BaselineTick, SceneLoadOk = true });
+                    PumpUntilAll(() => cB2.SpawnGrants > 0 && cB2.CatchUpBarriers > 0, 5000, host, cA, cC, cD, cB2);
+                    cB2.Send(new CatchUpAckMsg { SubscriptionId = cB2.SubscriptionId, LastSeq = cB2.MaxBarrierSeq });
+                    PumpUntilAll(() =>
+                        host.PlayingCount == 4 &&
+                        cA.ReceivedLifecycles.Any(m => m.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone && m.VesselId == bobVesselId && m.ErrorReason == "restored"),
+                        5000, host, cA, cC, cD, cB2);
+
+                    Assert(!bobVessel.IsStored && bobVessel.StoredAtUtcMs == 0L && !bobVessel.StarterSetPending,
+                        "Bob's restored starter boat must be active and not re-grant StarterSetPending");
+                    Assert((bobVessel.RealPos - carolVessel.RealPos).sqrMagnitude > 25f &&
+                           (bobVessel.RealPos - aVessel.RealPos).sqrMagnitude > 25f,
+                        "Bob's restored starter boat must take the next free pier berth without overlapping Alice or Carol");
+
+                    byte[] bobRestoredRaw = host.Database.BuildJoinBootstrapRaw(bobId.PlayerId, host.Database.ServerTick);
+                    JoinBootstrapData bobDecoded = JoinBootstrapCodec.Decode(bobRestoredRaw);
+                    Assert(bobDecoded.Vessels.Any(v => v.VesselId == bobVesselId) &&
+                           bobDecoded.Items.Any(it => it.ItemId == bobCrateId) &&
+                           bobDecoded.Items.Any(it => it.ItemId == bobNestedId),
+                        "Bob's restored JoinBootstrap must include his vessel and both preserved cargo items");
+
+                    // 9. Carol sails > 250 m away from Neverdin pier -> HasLeftStarterHarbour flips true -> NEVER auto-stored
+                    carolVessel.RealPos = carolVessel.RealPos + new Vector3(400f, 0f, 0f);
+                    cC.Net.DisconnectPeer(cC.Peer);
+                    PumpUntilAll(() => !host.Database.Players[carolId.PlayerId].IsOnline, 5000, host, cA, cD, cB2);
+                    long carolLastSeen = host.Database.Players[carolId.PlayerId].LastSeenUtcMs;
+                    Assert(host.SweepIdleStarterBoats(carolLastSeen + 30L * 86400000L, host.ClockMs + 5000L) == 0 &&
+                           carolVessel.HasLeftStarterHarbour &&
+                           !carolVessel.IsStored,
+                        "Starter boat that sailed > 250m from starter pier must mark HasLeftStarterHarbour=true and never auto-store");
+                }
+
+                // 10. Dave claims starter boat at Siren Song (Region 2), disconnects, gets stored, and we verify WST4/PRO4 persistence across restart
+                cD.ReceivedLifecycles.Clear();
+                cD.Send(new PlayerStateMsg
+                {
+                    NetId = cD.AssignedNetId,
+                    Tick = host.ClockMs + 6000L,
+                    Frame = CoordFrame.World,
+                    BoatIndex = ushort.MaxValue,
+                    Pos = sirenDock,
+                    Rot = Quaternion.identity,
+                });
+                PumpAllClients(host, new[] { cA, cD }, 4);
+                cD.Send(new CrewActionRequestMsg { Action = CrewActionKind.ClaimStarterBoat });
+                PumpUntilAll(() => cD.ReceivedLifecycles.Any(m => m.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone && m.Succeeded && m.ErrorReason == "starter"),
+                    5000, host, cA, cD);
+                VesselRecord daveVessel = host.Database.Vessels.Values.Single(v => v.OwnerCrewId == host.Database.Players[daveId.PlayerId].CrewId);
+                daveVesselId = daveVessel.VesselId;
+                Assert(daveVessel.PrefabIndex == 40 && daveVessel.StarterRegion == 2,
+                    "Dave claiming starter boat at Siren Song must receive a Cog (#40) in region 2");
+
+                cD.Net.DisconnectPeer(cD.Peer);
+                PumpUntilAll(() => !host.Database.Players[daveId.PlayerId].IsOnline, 5000, host, cA);
+                long daveLastSeen = host.Database.Players[daveId.PlayerId].LastSeenUtcMs;
+                Assert(host.SweepIdleStarterBoats(daveLastSeen + 8L * 86400000L, host.ClockMs + 7000L) >= 1 && daveVessel.IsStored,
+                    "Dave's untouched Siren Song starter boat must be stored after 8 days");
+
+                host.DrainAndSave();
+            }
+        }
+
+        // Reload fresh WorldServerHost from WST4/PRO4 checkpoint + WAL and verify all v4 fields persisted
+        using (var transport2 = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport2.Start("127.0.0.1", 0, 16), "starter-plan reload bind failed");
+            using (var host2 = new WorldServerHost(worldDir, transport2, cfg))
+            {
+                Assert(host2.Database.Players[aliceId.PlayerId].StarterBoatGranted &&
+                       host2.Database.Players[bobId.PlayerId].StarterBoatGranted &&
+                       host2.Database.Players[carolId.PlayerId].StarterBoatGranted &&
+                       host2.Database.Players[daveId.PlayerId].StarterBoatGranted &&
+                       host2.Database.Players[daveId.PlayerId].LastSeenUtcMs > 0L,
+                    "PRO4 checkpoint must persist StarterBoatGranted and LastSeenUtcMs");
+                Assert(host2.Database.Vessels[carolVesselId].HasLeftStarterHarbour &&
+                       !host2.Database.Vessels[carolVesselId].IsStored,
+                    "WST4 checkpoint must persist HasLeftStarterHarbour=true on Carol's boat");
+                Assert(host2.Database.Vessels[daveVesselId].IsStored &&
+                       host2.Database.Vessels[daveVesselId].IsStarterVessel &&
+                       host2.Database.Vessels[daveVesselId].StarterRegion == 2 &&
+                       host2.Database.Vessels[daveVesselId].StoredAtUtcMs > 0L,
+                    "WST4 checkpoint must persist IsStored, IsStarterVessel, StarterRegion, and StoredAtUtcMs on Dave's boat");
+                Assert(host2.Database.Items.ContainsKey(bobCrateId) && host2.Database.Items.ContainsKey(bobNestedId),
+                    "Preserved deck & container cargo must survive restart");
             }
         }
     }

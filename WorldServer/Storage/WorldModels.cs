@@ -93,6 +93,11 @@ namespace SailwindCoop.WorldServer
         public bool HasCustomRig;
         public NetSailConfiguration[] Sails = Array.Empty<NetSailConfiguration>();
         public string ModRig = "";
+        public bool IsStored;
+        public bool IsStarterVessel;
+        public byte StarterRegion;
+        public bool HasLeftStarterHarbour;
+        public long StoredAtUtcMs;
 
         public long LastCheckpointTick;
         public long ParkedAtUtcMs;
@@ -237,6 +242,7 @@ namespace SailwindCoop.WorldServer
         public uint[] BeltItemIds = new uint[5];
         public Guid CrewId;
         public bool HasCompletedInitialSpawn;
+        public bool StarterBoatGranted;
         public int[] PersonalReserve = new int[4];
 
         public SupportAnchorKind SupportKind = SupportAnchorKind.Shore;

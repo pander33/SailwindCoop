@@ -18,7 +18,7 @@ internal static class ModApiSmokeTests
     public static void Run(Action<string, Action> test, string tempRoot, Func<string> findRepoRoot, Func<string, string> resolveGameRoot)
     {
         test("ModFaultTracker circuit breaker trips >50 faults/5s, decays across windows, and resets cleanly", TestModFaultTracker);
-        test("Mono.Cecil ModApi audit: MsgType 223..228, Protocol 137, zero ServerPluginLoader, Full==Thunderstore parity", () => TestCecilModApiParityAndIsolation(findRepoRoot));
+        test("Mono.Cecil ModApi audit: MsgType 223..228, Protocol 138, zero ServerPluginLoader, Full==Thunderstore parity", () => TestCecilModApiParityAndIsolation(findRepoRoot));
         test("CoopModBridge.cs compiles with zero SailwindCoop ref via CSharpCodeProvider and runs Solo + Bound", () => TestZeroDependencyBridgeCompilationAndModes(tempRoot, findRepoRoot, resolveGameRoot));
     }
 

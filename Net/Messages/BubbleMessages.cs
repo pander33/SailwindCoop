@@ -1902,6 +1902,7 @@ namespace SailwindCoop.Net
         public Guid LeaderPlayerId;
         public bool IsSoloCrew;
         public bool UseSharedTreasury;
+        public bool CanClaimStarterBoat;
         public int[] Treasury = new int[4];
         public int[] PersonalCurrencies = new int[4];
         public int[] PersonalReserve = new int[4];
@@ -1925,6 +1926,7 @@ namespace SailwindCoop.Net
             BubbleWire.PutGuid(w, LeaderPlayerId);
             w.Put(IsSoloCrew);
             w.Put(UseSharedTreasury);
+            w.Put(CanClaimStarterBoat);
             WriteCurrencyArray(w, Treasury);
             WriteCurrencyArray(w, PersonalCurrencies);
             WriteCurrencyArray(w, PersonalReserve);
@@ -1967,6 +1969,7 @@ namespace SailwindCoop.Net
             LeaderPlayerId = BubbleWire.ReadGuid(r);
             IsSoloCrew = r.GetBool();
             UseSharedTreasury = r.GetBool();
+            CanClaimStarterBoat = r.GetBool();
             Treasury = ReadCurrencyArray(r);
             PersonalCurrencies = ReadCurrencyArray(r);
             PersonalReserve = ReadCurrencyArray(r);
@@ -2021,6 +2024,7 @@ namespace SailwindCoop.Net
         TransferVesselToCrew = 12,
         WithdrawFromTreasury = 13,
         ClaimStarterSet = 14,
+        ClaimStarterBoat = 15,
     }
 
     public sealed class CrewActionRequestMsg : INetMessage
