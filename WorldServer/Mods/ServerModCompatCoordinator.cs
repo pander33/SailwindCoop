@@ -197,6 +197,7 @@ namespace SailwindCoop.WorldServer
         private uint _economicEventsRevision;
         private readonly Dictionary<int, EconomicEventEntry> _economicEvents = new Dictionary<int, EconomicEventEntry>();
         private ulong _compatEconomyRevision = 1UL;
+        private ulong _marketRevision;
         private readonly Dictionary<uint, EncounterBubbleState> _encountersByBubble = new Dictionary<uint, EncounterBubbleState>();
         private uint _latestEncounterBubbleId;
         private readonly List<EncounterStoredEntry> _encounterSpawns = new List<EncounterStoredEntry>();
@@ -1282,7 +1283,11 @@ namespace SailwindCoop.WorldServer
                 case EconomyStateMsg marketState:
                     return HandleEconomyState(marketState, sender, transport, activePeers);
                 case EconomyDeltaMsg marketDelta:
-                    return HandleEconomyDelta(marketDelta, sender, transport, activePeers);
+                    bool applied = HandleEconomyDelta(marketDelta, sender, transport, activePeers);
+                    if (!applied && marketDelta.Seq != 0u && (sender.ModFeatures & ModFeatures.SharedMarkets) != 0)
+                        transport?.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
+                            BuildMarketSnapshotMsg(marketDelta.Seq));
+                    return applied;
                 case ThrowingHookPullMsg throwingHook:
                     return HandleThrowingHookPull(throwingHook, sender, transport, activePeers);
                 case PostalBoardMsg postalBoard:
@@ -2487,6 +2492,11 @@ namespace SailwindCoop.WorldServer
             }
 
             if (!ValidateEconomyStateMsg(msg)) return false;
+            if (!msg.VanillaStock && msg.MarketRevision != _marketRevision)
+            {
+                transport?.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, BuildMarketSnapshotMsg(0u));
+                return false;
+            }
 
             _hasMarket = true;
             if (!msg.VanillaStock || _marketPorts.Count == 0)
@@ -2525,9 +2535,10 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            msg.MarketRevision = ++_marketRevision;
             _compatEconomyRevision++;
             SaveMarket();
-            Broadcast(transport, peers, sender.NetId, feature, msg);
+            Broadcast(transport, peers, 0u, feature, msg);
             return true;
         }
 
@@ -2625,12 +2636,15 @@ namespace SailwindCoop.WorldServer
             foreach (short p in touched)
                 if (_marketPorts.TryGetValue(p, out MarketPort port))
                     updatedPorts.Add(CloneMarketPort(port));
+            if (updatedPorts.Count > 0 || candidateRates != null)
+                _marketRevision++;
 
             if (transport != null && sender.SessionId != 0u)
             {
                 var ack = new EconomyStateMsg
                 {
                     AckSeq = msg.Seq,
+                    MarketRevision = _marketRevision,
                     VanillaStock = false,
                     HasFx = _marketHasFx && candidateRates != null,
                     FxDay = _marketFxDay,
@@ -2648,6 +2662,7 @@ namespace SailwindCoop.WorldServer
                 var relay = new EconomyStateMsg
                 {
                     AckSeq = 0u,
+                    MarketRevision = _marketRevision,
                     VanillaStock = false,
                     HasFx = _marketHasFx && candidateRates != null,
                     FxDay = _marketFxDay,
@@ -3772,7 +3787,7 @@ namespace SailwindCoop.WorldServer
         {
             var msg = BuildMarketSnapshotMsg(0u);
             var writer = new NetDataWriter();
-            msg.Serialize(writer);
+            msg.WriteState(writer);
             w.Write(writer.Length);
             w.Write(writer.Data, 0, writer.Length);
             for (int i = 0; i < 4; i++) w.Write(_marketFxCargo[i]);
@@ -3784,7 +3799,7 @@ namespace SailwindCoop.WorldServer
             int len = ReadBoundedCount(r, 2 * 1024 * 1024);
             byte[] bytes = r.ReadBytes(len);
             var msg = new EconomyStateMsg();
-            msg.Deserialize(new NetDataReader(bytes));
+            msg.ReadState(new NetDataReader(bytes));
             _hasMarket = true;
             _marketVanillaStock = msg.VanillaStock;
             _marketHasFx = msg.HasFx;
@@ -4361,6 +4376,7 @@ namespace SailwindCoop.WorldServer
             return new EconomyStateMsg
             {
                 AckSeq = ackSeq,
+                MarketRevision = _marketRevision,
                 VanillaStock = _marketVanillaStock,
                 HasFx = _marketHasFx,
                 FxDay = _marketFxDay,

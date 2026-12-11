@@ -13,15 +13,20 @@ namespace SailwindCoop.Sync
         private readonly CoopNet _net;
         private readonly HashSet<int> _ids = new HashSet<int>();
         private readonly HashSet<int> _scanned = new HashSet<int>();
+        private readonly HashSet<int> _inherited = new HashSet<int>();
         private bool _received, _enabled;
         private float _scanAt;
         public FinancedCargoSync(CoopNet net) { _net = net; Instance = this; }
 
         internal bool Blocks(ShipItem item)
         {
-            if (SessionGateway.IsEconomyAuthority(_net) ||
-                !SessionGateway.CanReceiveClientModState(_net) || !EconomyOverhaulCompat.Present ||
+            if (!SessionGateway.CanReceiveClientModState(_net) || !EconomyOverhaulCompat.Present ||
                 !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul) || item == null) return false;
+            if (SessionGateway.IsEconomyAuthority(_net))
+            {
+                var financed = item.GetComponent<SaveablePrefab>();
+                return financed != null && _inherited.Contains(financed.instanceId);
+            }
             if (!_received) return EconomyOverhaulCompat.LocalFinanced(item);
             if (!_enabled || _ids.Count == 0) return false;
             var save = item.GetComponent<SaveablePrefab>();
@@ -37,6 +42,10 @@ namespace SailwindCoop.Sync
             if (SessionGateway.IsDedicatedPlaying)
             {
                 if (!EconomyOverhaulCompat.ReadFinanced(_scanned)) return;
+                // A promoted peer can know about a loan before its native record is present.
+                // Keep that cargo protected until EO can manage the active loan itself.
+                _inherited.ExceptWith(_scanned);
+                _scanned.UnionWith(_inherited);
                 if (!RememberScan()) return;
                 SessionGateway.SendMod(_net, Snapshot(), ModFeatures.EconomyOverhaul, DeliveryMethod.ReliableOrdered);
                 return;
@@ -65,8 +74,8 @@ namespace SailwindCoop.Sync
 
         private bool RememberScan()
         {
-            if (_received && _ids.SetEquals(_scanned)) return false;
-            _received = true;
+            if (_received && _enabled && _ids.SetEquals(_scanned)) return false;
+            _received = _enabled = true;
             _ids.Clear(); _ids.UnionWith(_scanned);
             return true;
         }
@@ -90,15 +99,23 @@ namespace SailwindCoop.Sync
 
         public void OnEconomyAuthorityChanged(bool isAuthority)
         {
-            _ids.Clear();
+            _inherited.Clear();
             _scanned.Clear();
-            _received = false;
-            _enabled = false;
             _scanAt = 0f;
             if (isAuthority)
+            {
+                if (_received && _enabled) _inherited.UnionWith(_ids);
                 Tick(force: true);
+            }
         }
 
-        public void Clear() { _ids.Clear(); _scanned.Clear(); _received = _enabled = false; _scanAt = 0; }
+        public void Clear()
+        {
+            _ids.Clear();
+            _scanned.Clear();
+            _inherited.Clear();
+            _received = _enabled = false;
+            _scanAt = 0;
+        }
     }
 }

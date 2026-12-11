@@ -216,28 +216,32 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Fault("read currencies", e); return null; }
         }
 
-        /// <summary>Client: the host's currencies. The pressure this client queued is cleared: its trades
-        /// went to the host, and the host settles the day.</summary>
-        internal static void WriteFx(int day, double[] rates, double[] basis, double[] smooth, double[] closes)
+        /// <summary>Apply canonical rates. The peer settling the day keeps its FX pressure queues.</summary>
+        internal static bool WriteFx(int day, double[] rates, double[] basis, double[] smooth, double[] closes, bool preservePressure)
         {
             var state = FxState();
-            if (state == null) return;
+            if (state == null) return false;
             try
             {
-                if (!Usable(rates) || !Usable(basis) || !Usable(smooth)) return;
+                if (!Usable(rates) || !Usable(basis) || !Usable(smooth)) return false;
+                if (preservePressure && _fxDay.GetValue(state) is int localDay && day < localDay) return false;
                 _fxDay.SetValue(state, day);
                 _fxRates.SetValue(state, rates);
                 _fxBasis.SetValue(state, basis);
                 _fxSmooth.SetValue(state, smooth);
                 _fxCloses.SetValue(state, closes ?? new double[0]);
-                foreach (var queue in new[] { _fxCargo, _fxShops, _fxNpc })
+                if (!preservePressure)
                 {
-                    var values = (double[])queue.GetValue(state);
-                    if (values != null) Array.Clear(values, 0, values.Length);
+                    foreach (var queue in new[] { _fxCargo, _fxShops, _fxNpc })
+                    {
+                        var values = (double[])queue.GetValue(state);
+                        if (values != null) Array.Clear(values, 0, values.Length);
+                    }
                 }
                 _fxSync.Invoke(null, null);
+                return true;
             }
-            catch (Exception e) { Fault("write currencies", e); }
+            catch (Exception e) { Fault("write currencies", e); return false; }
         }
 
         // EO refuses to save a currency state that is not four positive rates (Fx.Validate).

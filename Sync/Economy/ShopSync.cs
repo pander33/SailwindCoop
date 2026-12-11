@@ -60,7 +60,7 @@ namespace SailwindCoop.Sync
         /// between neighbouring items of one kind (about 0.2 m on a crowded shelf): when the right
         /// item is already gone here, its neighbour must not be taken instead.
         /// </summary>
-        private const float ShelfTolerance = 0.15f;
+        private const float ShelfTolerance = ShelfPurchaseReplay.PositionTolerance;
 
         private static readonly FieldInfo _fShopPos = typeof(ShipItem).GetField("shopPos", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo _fSpawnerItem = typeof(ShopItemSpawner).GetField("item", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -92,6 +92,7 @@ namespace SailwindCoop.Sync
 
         private const int MaxSessionTakenShelves = 256;
         private readonly List<ShopTakenMsg> _hostTakenShelves = new List<ShopTakenMsg>();
+        private readonly ShelfPurchaseReplay _shelfReplay = new ShelfPurchaseReplay();
         private int _hostTakenDay = int.MinValue;
 
         /// <summary>The local player bought the item of this shelf place: the others take theirs off sale.</summary>
@@ -106,6 +107,10 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                float remaining = Math.Min(ShopTakenMsg.RespawnMs, msg.RemainingMs) / 1000f;
+                if (remaining <= 0f) return;
+                if (SessionGateway.IsDedicatedPlaying)
+                    _shelfReplay.Record(msg, Time.realtimeSinceStartup);
                 if (SessionGateway.IsBubbleLeader(_net)) RecordHostTaken(msg.PrefabIndex, msg.Pos);
                 if (SessionGateway.IsP2PHost(_net)) _net.RelayExcept(msg, fromPeer, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 ShipItem match = null;
@@ -128,38 +133,60 @@ namespace SailwindCoop.Sync
                         matchArea = area;
                     }
                 }
-                if (match == null)
-                {
-                    // The island is not loaded here, or the place is already empty: nothing to take off.
-                    Plugin.Logger.LogInfo("[ShopSync] role=" + _net.Role + " shelf place not found prefab=" + msg.PrefabIndex);
-                    return;
-                }
-                matchArea.itemsForSale.Remove(match);
-                // This player may be looking the item over in hand: let go of it before it disappears,
-                // or the hand keeps a destroyed object.
-                if (match.held != null)
-                {
-                    try { match.held.DropItem(); }
-                    catch (Exception e) { Plugin.Logger.LogWarning("[ShopSync] drop before removal: " + e.Message); }
-                }
-                match.sold = true;
-                ShopItemSpawner spawner = match.transform.parent != null
-                    ? match.transform.parent.GetComponent<ShopItemSpawner>()
-                    : null;
-                if (spawner != null)
-                {
-                    try
-                    {
-                        _fSpawnerAvailable?.SetValue(spawner, false);
-                        _fSpawnerItem?.SetValue(spawner, null);
-                        _fSpawnerRespawn?.SetValue(spawner, 120f);
-                    }
-                    catch { }
-                }
-                Remember("shelf item taken off sale '" + match.name + "' prefab=" + msg.PrefabIndex);
-                UnityEngine.Object.Destroy(match.gameObject);
+                if (match != null)
+                    TakeOffShelf(match, matchArea, null, SessionGateway.IsDedicatedPlaying ? 0f : remaining);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[ShopSync] OnShopTaken: " + e.Message); }
+        }
+
+        internal bool BeforeShelfUpdate(ShopItemSpawner spawner)
+        {
+            if (!_shelfReplay.HasEntries || !SessionGateway.IsDedicatedPlaying || !GameState.playing ||
+                spawner.itemPrefab == null || !CoordSpace.Ready) return true;
+            var prefab = spawner.itemPrefab.GetComponent<SaveablePrefab>();
+            if (prefab == null) return true;
+            float remaining = _shelfReplay.RemainingSeconds(prefab.prefabIndex,
+                CoordSpace.LocalToReal(spawner.transform.position), Time.realtimeSinceStartup);
+            if (remaining <= 0f) return true;
+            var current = _fSpawnerItem?.GetValue(spawner) as ShipItem;
+            // A shelf may be empty because it was only just loaded. Hold the spawner itself
+            // until the original server deadline instead of starting another local cooldown.
+            if (current != null)
+            {
+                if (current.sold) ClearSpawner(spawner, 0f);
+                else TakeOffShelf(current, _fShopArea?.GetValue(current) as ShopArea, spawner, 0f);
+            }
+            else if (_fSpawnerAvailable?.GetValue(spawner) is bool available && available)
+                ClearSpawner(spawner, 0f);
+            return false;
+        }
+
+        private void TakeOffShelf(ShipItem item, ShopArea area, ShopItemSpawner spawner, float remaining)
+        {
+            if (area != null) area.itemsForSale?.Remove(item);
+            // A player looking at the item must release it before the object is destroyed.
+            if (item.held != null)
+            {
+                try { item.held.DropItem(); }
+                catch (Exception e) { Plugin.Logger.LogWarning("[ShopSync] drop before removal: " + e.Message); }
+            }
+            item.sold = true;
+            if (spawner == null && item.transform.parent != null)
+                spawner = item.transform.parent.GetComponent<ShopItemSpawner>();
+            if (spawner != null)
+            {
+                try { ClearSpawner(spawner, remaining); }
+                catch (Exception e) { Plugin.Logger.LogWarning("[ShopSync] clear shelf spawner: " + e.Message); }
+            }
+            Remember("shelf item taken off sale '" + item.name + "'");
+            UnityEngine.Object.Destroy(item.gameObject);
+        }
+
+        private static void ClearSpawner(ShopItemSpawner spawner, float remaining)
+        {
+            _fSpawnerAvailable?.SetValue(spawner, false);
+            _fSpawnerItem?.SetValue(spawner, null);
+            _fSpawnerRespawn?.SetValue(spawner, remaining);
         }
 
         public void SendBaseline(LiteNetLib.NetPeer peer)
@@ -196,6 +223,7 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             _hostTakenShelves.Clear();
+            _shelfReplay.Clear();
             _hostTakenDay = int.MinValue;
             _last = "—";
         }
@@ -222,12 +250,31 @@ namespace SailwindCoop.Sync
                 new[] { typeof(ShipItem), typeof(int), typeof(int) });
             bool sell = PatchDestroy(harmony) &&
                         TryPatch(harmony, "TryToBuyItem", nameof(PreSell), nameof(FinishSell));
-            Plugin.Logger.LogInfo("[ShopPatches] Shop patches: buy=" + buy + ", payment=" + payment + ", sell=" + sell);
-            SailwindCoop.Runtime.PatchHealth.Report("Shop", (buy ? 1 : 0) + (payment ? 1 : 0) + (sell ? 1 : 0), 3);
+            bool shelf = PatchShelfUpdate(harmony);
+            Plugin.Logger.LogInfo("[ShopPatches] Shop patches: buy=" + buy + ", payment=" + payment + ", sell=" + sell + ", shelf=" + shelf);
+            SailwindCoop.Runtime.PatchHealth.Report("Shop", (buy ? 1 : 0) + (payment ? 1 : 0) + (sell ? 1 : 0) + (shelf ? 1 : 0), 4);
         }
 
         private static HarmonyMethod Hook(string name, int priority = Priority.Normal) => name == null ? null :
             new HarmonyMethod(typeof(ShopPatches).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)) { priority = priority };
+
+        private static bool PatchShelfUpdate(Harmony harmony)
+        {
+            try
+            {
+                var update = AccessTools.Method(typeof(ShopItemSpawner), "Update", Type.EmptyTypes);
+                if (update == null) return false;
+                harmony.Patch(update, prefix: Hook(nameof(PreShelfUpdate)));
+                return true;
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ShopPatches] shelf update: " + e.Message); return false; }
+        }
+
+        private static bool PreShelfUpdate(ShopItemSpawner __instance)
+        {
+            try { return ShopSync.Instance?.BeforeShelfUpdate(__instance) ?? true; }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ShopPatches] shelf replay: " + e.Message); return true; }
+        }
 
         private static bool TryPatch(Harmony harmony, string method, string prefixName, string finalizerName)
         {

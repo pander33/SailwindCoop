@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using SailwindCoop.Net;
+using SailwindCoop.Sync;
 using UnityEngine;
 
 namespace SailwindCoop.WorldServer
@@ -1593,6 +1594,7 @@ namespace SailwindCoop.WorldServer
             ClaimStarterBoat = 25,
             StoreIdleStarterVessel = 26,
             RestoreStoredVessel = 27,
+            CreditMissionReward = 28,
         }
 
         public bool ReconcileWorldForSoloTeamsMode(long nowUtcMs)
@@ -3149,6 +3151,21 @@ namespace SailwindCoop.WorldServer
                     ApplyRestoreStoredVessel(vid, vPos, vRot, aSet, aLen, needsMoor);
                     break;
                 }
+                case CrewMutationSubOp.CreditMissionReward:
+                {
+                    Guid actorId = new Guid(br.ReadBytes(16));
+                    Guid treasuryId = new Guid(br.ReadBytes(16));
+                    int currency = br.ReadInt32();
+                    int actorAmount = br.ReadInt32();
+                    int each = br.ReadInt32();
+                    int count = br.ReadInt32();
+                    if (currency < 0 || currency >= 4 || count < 0 || count > (stream.Length - stream.Position) / 16)
+                        throw new InvalidDataException("Invalid CreditMissionReward WAL record.");
+                    var recipients = new Guid[count];
+                    for (int i = 0; i < count; i++) recipients[i] = new Guid(br.ReadBytes(16));
+                    ApplyMissionReward(actorId, treasuryId, currency, actorAmount, each, recipients);
+                    break;
+                }
             }
             AdvanceOp(opId);
         }
@@ -4186,6 +4203,59 @@ namespace SailwindCoop.WorldServer
                     bw.Write(repAmount);
                 }, () => ApplyCrewReputationInternal(crewId, safeRegion, repAmount));
             }
+        }
+
+        internal bool CreditCrewMissionReward(Guid actorId, int currency, int amount,
+            IReadOnlyList<Guid> onlineCrewmates, long nowUtcMs, out int each, out int actorAmount, out bool shared)
+        {
+            each = actorAmount = 0;
+            shared = false;
+            lock (_txLock)
+            {
+                if (currency < 0 || currency >= 4 || amount < 0 || !_db.Players.TryGetValue(actorId, out var actor))
+                    return false;
+                ResolveActiveWallet(actor, out CrewRecord treasury);
+                shared = treasury != null;
+                Guid treasuryId = shared ? treasury.CrewId : Guid.Empty;
+                IReadOnlyList<Guid> recipients = shared ? Array.Empty<Guid>() : onlineCrewmates;
+                int count = recipients.Count + 1;
+                int perRecipient = WalletShare.Each(amount, count);
+                int actorShare = WalletShare.HostKeeps(amount, count);
+                each = perRecipient;
+                actorAmount = actorShare;
+                if (amount == 0) return true;
+
+                // Store each wallet's recipient and split in one WAL record so replay uses
+                // the membership and wallet mode decided at delivery time.
+                CommitCrewMutation(actorId, CrewMutationSubOp.CreditMissionReward, nowUtcMs, writer =>
+                {
+                    writer.Write(actorId.ToByteArray());
+                    writer.Write(treasuryId.ToByteArray());
+                    writer.Write(currency);
+                    writer.Write(actorShare);
+                    writer.Write(perRecipient);
+                    writer.Write(recipients.Count);
+                    foreach (Guid recipient in recipients) writer.Write(recipient.ToByteArray());
+                }, () => ApplyMissionReward(actorId, treasuryId, currency, actorShare, perRecipient, recipients));
+                return true;
+            }
+        }
+
+        private void ApplyMissionReward(Guid actorId, Guid treasuryId, int currency, int actorAmount, int each,
+            IReadOnlyList<Guid> recipients)
+        {
+            if (treasuryId != Guid.Empty)
+            {
+                if (_db.Crews.TryGetValue(treasuryId, out CrewRecord crew))
+                    crew.Treasury[currency] = SaturatingAdd(crew.Treasury[currency], actorAmount);
+                return;
+            }
+
+            if (_db.Players.TryGetValue(actorId, out PlayerRecord actor))
+                actor.Currencies[currency] = SaturatingAdd(actor.Currencies[currency], actorAmount);
+            foreach (Guid recipient in recipients)
+                if (_db.Players.TryGetValue(recipient, out PlayerRecord teammate))
+                    teammate.Currencies[currency] = SaturatingAdd(teammate.Currencies[currency], each);
         }
 
         private void ApplySyncPlayerReputation(Guid playerId, int[] rep)

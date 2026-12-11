@@ -1928,6 +1928,7 @@ internal static partial class Program
         string worldDir = Path.Combine(tempRoot, "gp-parity");
         ClientIdentity id1 = IdentityCrypto.GenerateIdentity();
         ClientIdentity id2 = IdentityCrypto.GenerateIdentity();
+        ClientIdentity id3 = IdentityCrypto.GenerateIdentity();
         var cap = new CapturingTransport();
         var cfg = new ServerConfig { WorldId = "gp-world", Port = 0 };
         Guid player1Id = id1.PlayerId;
@@ -1936,6 +1937,7 @@ internal static partial class Program
         Guid memberPlayerId;
         int l0;
         int m0;
+        int remoteBefore;
 
         using (var host = new WorldServerHost(worldDir, cap, cfg))
         {
@@ -1981,6 +1983,10 @@ internal static partial class Program
                     IdentityPubKey = cid.PublicKey,
                     AuthSignature = IdentityCrypto.Sign(cid.PrivateKey, hash),
                     CachedTemplateSha256 = host.Checkpoints.TemplateSha256,
+                    Capabilities = new[]
+                    {
+                        new ModCapabilityEntry { Guid = "com.raddude.economicevents", Version = "1.0", FeatureFlags = (ulong)ModFeatures.EconomicEvents },
+                    },
                 });
                 SendMsg(sid, new TemplateRequestMsg { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
                 SendMsg(sid, new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = 0, SceneLoadOk = true });
@@ -2153,7 +2159,18 @@ internal static partial class Program
             Assert(!cap.Sent.Any(p => p.Msg is SleepStateMsg sleep && sleep.EntranceCommitted),
                 "A reused request ID must not unlock a different entrance");
 
-            ClientIdentity id3 = IdentityCrypto.GenerateIdentity();
+            uint eventAuthoritySid = host.ModCompat.PrimaryEconomyNetId == net30 ? 30u : 31u;
+            SendMsg(eventAuthoritySid, new EconomicEventsStateMsg
+            {
+                Full = true, Revision = 1u,
+                Entries = new[] { new EconomicEventEntry { Port = 1, Event = 2, StartDay = 1, EndDay = 5 } },
+            });
+            cap.Sent.Clear();
+            SendMsg(memberSid, new ResyncRequestMsg { Domain = ResyncDomain.World });
+            Assert(cap.Sent.Any(p => p.SessionId == memberSid &&
+                p.Msg is EconomicEventsStateMsg ev && ev.Full && ev.Revision == 1u),
+                "The world server must replay Economic Events directly on a world resync");
+
             PlayerRecord p3 = host.Database.GetOrCreatePlayer(id3.PlayerId, "RemoteCrewmate", "");
             p3.SupportKind = SupportAnchorKind.Shore;
             p3.SupportPos = new Vector3(4000f, 0f, 0f);
@@ -2168,33 +2185,47 @@ internal static partial class Program
 
             Assert(host.Economy.JoinCrew(id3.PlayerId, host.Database.Players[leaderPlayerId].CrewId,
                 DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out string crewError), "Expected remote crewmate to join: " + crewError);
+            remoteBefore = p3.Currencies[0];
+            host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), host.Receipts.Snapshot());
             cap.Sent.Clear();
             SendMsg(leaderSid, new MissionRewardMsg { Region = 0, Amount = 25 });
-            Assert(cap.Sent.Count(p => p.Msg is MissionRewardMsg) == 1 &&
-                   cap.Sent.Any(p => p.SessionId == 32u && p.Channel == PeerExt.MarketChannel &&
-                       p.Msg is MissionRewardMsg reward && reward.Amount == 25),
-                "Mission rewards must reach the remote crewmate without paying players in another crew");
+            Assert(host.Database.Players[leaderPlayerId].Currencies[0] == l0 + 73 &&
+                   p3.Currencies[0] == remoteBefore + 12 &&
+                   host.Database.Players[memberPlayerId].Currencies[0] == m0 + 140,
+                "The server should credit both crew wallets immediately and preserve the remainder for the delivering player");
+            int walletIndex = cap.Sent.FindIndex(p => p.SessionId == 32u && p.Msg is WalletStateMsg);
+            int rewardIndex = cap.Sent.FindIndex(p => p.SessionId == 32u && p.Channel == PeerExt.MarketChannel &&
+                p.Msg is MissionRewardMsg reward && reward.Amount == 12);
+            Assert(walletIndex >= 0 && rewardIndex > walletIndex &&
+                   !cap.Sent.Any(p => p.SessionId == memberSid && p.Msg is MissionRewardMsg),
+                "The remote crewmate gets their committed balance before the notification, and other crews get neither");
 
             host.Database.TimeOfDay += 1f;
             cap.Sent.Clear();
             SendMsg(32u, new PlayerStateMsg { Frame = CoordFrame.World, Pos = new Vector3(20f, 0f, 0f), Rot = Quaternion.identity });
             host.Tick(host.ClockMs + 500L);
             Assert(host.Clusterer.CurrentBubbles.Count == 1, "Expected the third peer to merge into the original bubble");
-            Assert(cap.Sent.Any(p => p.SessionId == 32u && p.Msg is ShopTakenMsg shelf && shelf.PrefabIndex == 7) &&
+            Assert(cap.Sent.Any(p => p.SessionId == 32u && p.Msg is ShopTakenMsg shelf && shelf.PrefabIndex == 7 &&
+                       shelf.RemainingMs > 0 && shelf.RemainingMs < ShopTakenMsg.RespawnMs) &&
                    cap.Sent.Any(p => p.SessionId == 32u && p.Msg is ForageTakenMsg forage && forage.Spawner == 3 &&
                        forage.Cooldown > 10f && forage.Cooldown < 11.1f),
                 "Expected shelf replay and the remaining forage cooldown after a bubble merge");
 
-            host.DrainAndSave();
+            host.OnPeerDisconnected(32u, "leave-before-reward");
+            SendMsg(leaderSid, new MissionRewardMsg { Region = 0, Amount = 9 });
+            Assert(host.Database.Players[leaderPlayerId].Currencies[0] == l0 + 82 && p3.Currencies[0] == remoteBefore + 12,
+                "If the teammate disconnects, their paid share stays in the server and the next reward goes entirely to the delivering player");
+
+            host.SimulateCrashDispose();
         }
 
-        using (var cpCheck = new CheckpointWriter(worldDir))
+        using (var restarted = new WorldServerHost(worldDir, new NullTransport(), cfg))
         {
-            Assert(cpCheck.TryLoadLatestValid(out WorldDatabase reloaded, out _, out _),
-                "Expected gp-parity checkpoint reload to succeed");
-            Assert(reloaded.Players[leaderPlayerId].Currencies[0] == l0 + 60 &&
-                   reloaded.Players[memberPlayerId].Currencies[0] == m0 + 140,
-                "Expected WAL/checkpoint balances to survive DrainAndSave");
+            WorldDatabase reloaded = restarted.Database;
+            Assert(reloaded.Players[leaderPlayerId].Currencies[0] == l0 + 82 &&
+                   reloaded.Players[memberPlayerId].Currencies[0] == m0 + 140 &&
+                   reloaded.Players[id3.PlayerId].Currencies[0] == remoteBefore + 12,
+                "Both mission rewards must survive WAL replay from a checkpoint taken before the payouts");
         }
     }
 
@@ -2230,6 +2261,8 @@ internal static partial class Program
                 Rates = new[] { 1.0, 1.0, 1.0, 1.0 },
                 Ports = new[] { new MarketPort { Port = 1, Supply = new[] { 20f } } },
             }), "Expected primary to seed the canonical market");
+            ulong originalRevision = transport.Sent.Where(p => p.SessionId == first.SessionId)
+                .Select(p => p.Msg).OfType<EconomyStateMsg>().Single().MarketRevision;
             transport.Sent.Clear();
             Assert(Send(second, new EconomyDeltaMsg
             {
@@ -2242,6 +2275,23 @@ internal static partial class Program
                    !transport.Sent.Any(p => p.SessionId == first.SessionId &&
                        p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.EconomyDelta),
                 "Primary should receive canonical stock and rates once, without the same stock/FX delta");
+            transport.Sent.Clear();
+            Assert(!Send(first, new EconomyStateMsg
+            {
+                MarketRevision = originalRevision, Ports = new[] { new MarketPort { Port = 1, Supply = new[] { 20f } } },
+            }), "A stale leader snapshot must not replace a committed remote trade");
+            Assert(transport.Sent.Any(p => p.SessionId == first.SessionId && p.Msg is EconomyStateMsg market &&
+                       market.Ports.Single().Supply[0] == 16f && market.MarketRevision > originalRevision),
+                "The leader should receive the current snapshot when its revision is stale");
+            transport.Sent.Clear();
+            Assert(Send(first, new EconomyDeltaMsg
+            {
+                Seq = 1,
+                Changes = new[] { new MarketChange { Port = 1, Good = 0, Delta = -3f } },
+                Rates = new[] { 0.125, 0.0, 0.0, 0.0 },
+            }) && transport.Sent.Any(p => p.SessionId == first.SessionId && p.Msg is EconomyStateMsg market &&
+                market.AckSeq == 1 && market.Ports.Single().Supply[0] == 13f && market.Rates[0] == 1.375),
+                "A trade from the economy authority combines with the remote one");
 
             var events = new EconomicEventsStateMsg
             {

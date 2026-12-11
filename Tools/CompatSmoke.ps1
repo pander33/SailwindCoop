@@ -60,10 +60,11 @@ namespace SailwindCoop.Net {
  public struct MarketChange { public short Port,Good; public float Delta; }
  public struct TradeMarketEffect { public short Port,Good; public float Supply; public int Traded; }
  public struct MissionEntry {}
- public class EconomyStateMsg { public uint AckSeq; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
+ public class EconomyStateMsg { public uint AckSeq; public ulong MarketRevision; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
  public class EconomyDeltaMsg { public uint Seq; public MarketChange[] Changes=new MarketChange[0]; public double[] Cargo=new double[0],Shops=new double[0],Rates=new double[0]; }
  public class FinancedCargoMsg { public bool Enabled; public int[] InstanceIds=new int[0]; }
  public class OfficeStateMsg { public const int MaxBytes=65536; public byte[] Data; }
+ public class ShopTakenMsg { public const int RespawnMs=120000; public int PrefabIndex,RemainingMs=RespawnMs; public Vector3 Pos; }
  public class BoatStateMsg { public ushort BoatIndex; public uint NetId; public long Tick; public Vector3 RealPos,RealVel; public Quaternion Rot; }
 }
 namespace SailwindCoop.Sync {
@@ -142,7 +143,10 @@ namespace SailwindCoop.Sync {
  public static float MarketBonus(int p)=>0;
  public static bool RefreshMarket(IslandMarket m){PriceRefreshes++;int port=Array.FindIndex(Port.ports,p=>p.Market==m);if(m.knownPrices==null)m.knownPrices=new PriceReport[Port.ports.Length]; if(m.knownPrices[port]==null)m.knownPrices[port]=new PriceReport();m.knownPrices[port].day=GameState.day;m.knownPrices[port].approved=true;return true;}
  public static void CheckDemand(int p,int g){} public static void RefreshTradeBook(){} public static void AddFx(double[] a,double[] b,double[] c){}
- public static bool SetMarketBonus(int p,float b)=>false; public static void WriteFx(int d,double[] a,double[] b,double[] c,double[] e){Fx=a;} public static void WriteDemand(MarketEvent[] e){}
+ public static bool PreservedFxPressure;
+ public static bool SetMarketBonus(int p,float b)=>false;
+ public static bool WriteFx(int d,double[] a,double[] b,double[] c,double[] e,bool preservePressure){Fx=a;PreservedFxPressure=preservePressure;return true;}
+ public static void WriteDemand(MarketEvent[] e){}
  public static void ReadFxQueues(out double[] a,out double[] b,out double[] c){a=b=new double[0];c=(double[])Fx.Clone();}
  }
 }
@@ -254,14 +258,48 @@ public static class CompatChecks {
  Check(!finance.Blocks(item),"dedicated economy leader retains its native loan handling");
  Port.ports=new[]{new Port{Market=new IslandMarket{currentSupply=new[]{20f}}}};
  sync.Tick();net.Sent.Clear();
- sync.OnEconomyState(new EconomyStateMsg{Ports=new[]{new MarketPort{Port=0,Supply=new[]{16f}}},
+ sync.OnEconomyState(new EconomyStateMsg{MarketRevision=2,Ports=new[]{new MarketPort{Port=0,Supply=new[]{16f}}},
      HasFx=true,Rates=new[]{1.25,1.0,1.0,1.0}});
  Check(Port.ports[0].Market.currentSupply[0]==16 && EconomyOverhaulCompat.Fx[0]==1.25,
        "dedicated economy leader applies canonical stock and rates");
+ sync.BeginTrade();
+ Port.ports[0].Market.currentSupply[0]-=3f;
+ EconomyOverhaulCompat.Fx[0]+=.25;
+ sync.EndTrade();
+ var authorityTrade=(EconomyDeltaMsg)net.Sent.Single();
+ Check(authorityTrade.Changes.Single().Delta==-3f && authorityTrade.Rates[0]==.25,
+       "leader sends its own trade as stock and FX deltas");
+ sync.OnEconomyState(new EconomyStateMsg{MarketRevision=3,Ports=new[]{new MarketPort{Port=0,Supply=new[]{14f}}},
+     HasFx=true,Rates=new[]{1.5,1.0,1.0,1.0}});
+ Check(Port.ports[0].Market.currentSupply[0]==11 && EconomyOverhaulCompat.Fx[0]==1.75 && EconomyOverhaulCompat.PreservedFxPressure,
+       "a concurrent market update preserves both trades while the leader awaits its acknowledgement");
  Time.unscaledTime+=21;sync.Tick();
- var authoritySnapshot=(EconomyStateMsg)net.Sent.Single();
- Check(authoritySnapshot.Ports.Single().Supply[0]==16 && authoritySnapshot.Rates[0]==1.25,
-       "authority periodic full snapshot preserves the foreign bubble trade");
+ Check(net.Sent.Count==1,"the leader does not publish an absolute snapshot of a pending trade");
+ sync.OnEconomyState(new EconomyStateMsg{MarketRevision=4,AckSeq=authorityTrade.Seq,
+     Ports=new[]{new MarketPort{Port=0,Supply=new[]{11f}}},HasFx=true,Rates=new[]{1.75,1.0,1.0,1.0}});
+ Check(Port.ports[0].Market.currentSupply[0]==11 && EconomyOverhaulCompat.Fx[0]==1.75,
+       "the leader applies the acknowledged trade exactly once");
+ SessionGateway.DedicatedEconomyAuthority=false;
+ finance=new FinancedCargoSync(net);
+ EconomyOverhaulCompat.Loans=Array.Empty<int>();
+ finance.Receive(new FinancedCargoMsg{Enabled=true,InstanceIds=new[]{99}});
+ net.Sent.Clear();
+ SessionGateway.DedicatedEconomyAuthority=true;
+ finance.OnEconomyAuthorityChanged(true);
+ Check(finance.Blocks(item) && net.Sent.Count==0,"a promoted player preserves and protects a loan absent from native state");
+ EconomyOverhaulCompat.Loans=new[]{100};finance.Tick(true);
+ Check(((FinancedCargoMsg)net.Sent.Single()).InstanceIds.OrderBy(id=>id).SequenceEqual(new[]{99,100}),
+       "the new finance snapshot includes both inherited and locally recorded loans");
+ EconomyOverhaulCompat.Loans=new[]{99,100};finance.Tick(true);
+ Check(!finance.Blocks(item),"native loan handling resumes once the inherited loan record is present");
+ var shelfReplay=new ShelfPurchaseReplay();
+ var shelfPos=new Vector3{x=12,y=2,z=20};
+ shelfReplay.Record(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=45000},10f);
+ shelfReplay.Record(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},25f);
+ Check(shelfReplay.RemainingSeconds(3,shelfPos,40f)==15f,"an unloaded shelf keeps the original server deadline");
+ Check(shelfReplay.RemainingSeconds(4,shelfPos,40f)==0f &&
+       shelfReplay.RemainingSeconds(3,new Vector3{x=12.3f,y=2,z=20},40f)==0f,"replay only holds the matching shelf");
+ Check(shelfReplay.RemainingSeconds(3,shelfPos,55f)==0f,"an expired shelf purchase permits restock");
  SessionGateway.IsDedicatedPlaying=false;SessionGateway.DedicatedEconomyAuthority=false;
  net=new CoopNet{Role=Role.Client};sync=new MarketSync(net);
  var missing=new Port();
@@ -306,7 +344,7 @@ public static class CompatChecks {
  }
 }
 '@
-$sources = @('Sync/Economy/MarketSync.cs', 'Sync/Economy/FinancedCargoSync.cs', 'Sync/Economy/OfficeStateSync.cs') | ForEach-Object {
+$sources = @('Sync/Economy/MarketSync.cs', 'Sync/Economy/FinancedCargoSync.cs', 'Sync/Economy/OfficeStateSync.cs', 'Sync/Economy/ShelfPurchaseReplay.cs') | ForEach-Object {
     [regex]::Replace((Get-Content (Join-Path $repo $_) -Raw), '(?m)^using [^\r\n]+;\r?\n', '')
 }
 # Execute the actual finance entry guards, without loading native Unity objects.

@@ -990,6 +990,12 @@ namespace SailwindCoop.WorldServer
                 if (session.Stage == PeerJoinStage.Playing &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble reqBubble))
                 {
+                    if (type == MsgType.ResyncRequest && (session.ModFeatures & ModFeatures.EconomicEvents) != 0)
+                    {
+                        var resyncReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                        if (Protocol.ReadBody(type, resyncReader) is ResyncRequestMsg resync && resync.Domain == ResyncDomain.World)
+                            ModCompat?.SendBaselineSidecars(_transport, session.SessionId, ModFeatures.EconomicEvents);
+                    }
                     if (type == MsgType.RefitRequest)
                     {
                         var refitReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
@@ -1347,17 +1353,7 @@ namespace SailwindCoop.WorldServer
                     break;
 
                 case MissionRewardMsg missionReward:
-                    if (session.Stage == PeerJoinStage.Playing && session.Routing.IsBubbleLeader &&
-                        Database.Players.TryGetValue(session.PlayerId, out PlayerRecord deliveringPlayer) &&
-                        Database.Crews.TryGetValue(deliveringPlayer.CrewId, out CrewRecord rewardedCrew))
-                    {
-                        foreach (Guid memberId in rewardedCrew.MemberPlayerIds)
-                            if (memberId != session.PlayerId &&
-                                _onlineSessionByPlayerId.TryGetValue(memberId, out uint memberSessionId) &&
-                                _sessionsById.TryGetValue(memberSessionId, out WorldClientSession member) &&
-                                member.Stage == PeerJoinStage.Playing)
-                                _transport.SendToPeer(member.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, missionReward);
-                    }
+                    HandleMissionReward(session, missionReward, wallNowMs);
                     break;
 
                 case VesselPurchaseOrHouseRequestMsg purchaseReq:
@@ -1541,6 +1537,7 @@ namespace SailwindCoop.WorldServer
                 case ShopTakenMsg shopTaken:
                     if (session.Stage == PeerJoinStage.Playing && IsFinite(shopTaken.Pos))
                     {
+                        shopTaken.RemainingMs = ShopTakenMsg.RespawnMs;
                         RecordRecentShopTaken(shopTaken, logicNowMs);
                         BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, shopTaken);
                     }
@@ -4620,7 +4617,7 @@ namespace SailwindCoop.WorldServer
                 RecentShopTakenEntry existing = _recentShopTaken[i];
                 if (existing.PrefabIndex == msg.PrefabIndex && (existing.Pos - msg.Pos).sqrMagnitude < 0.01f)
                 {
-                    existing.ExpiresAtLogicMs = logicNowMs + 120000L;
+                    existing.ExpiresAtLogicMs = logicNowMs + ShopTakenMsg.RespawnMs;
                     _recentShopTaken[i] = existing;
                     return;
                 }
@@ -4629,7 +4626,7 @@ namespace SailwindCoop.WorldServer
                 _recentShopTaken.RemoveAt(0);
             _recentShopTaken.Add(new RecentShopTakenEntry
             {
-                ExpiresAtLogicMs = logicNowMs + 120000L,
+                ExpiresAtLogicMs = logicNowMs + ShopTakenMsg.RespawnMs,
                 PrefabIndex = msg.PrefabIndex,
                 Pos = msg.Pos,
             });
@@ -4657,6 +4654,7 @@ namespace SailwindCoop.WorldServer
                 {
                     PrefabIndex = entry.PrefabIndex,
                     Pos = entry.Pos,
+                    RemainingMs = (int)(entry.ExpiresAtLogicMs - logicNowMs),
                 });
             }
         }
@@ -4675,6 +4673,54 @@ namespace SailwindCoop.WorldServer
                 float remaining = double.IsPositiveInfinity(spot.Value) ? -999f : (float)(spot.Value - nowHours);
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                     new ForageTakenMsg { Spawner = spot.Key, Cooldown = remaining });
+            }
+        }
+
+        private void HandleMissionReward(WorldClientSession session, MissionRewardMsg reward, long wallNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing ||
+                !Database.Players.TryGetValue(session.PlayerId, out PlayerRecord actor) ||
+                !Database.Crews.TryGetValue(actor.CrewId, out CrewRecord crew))
+                return;
+
+            var crewIds = new List<Guid>();
+            var recipients = new List<WorldClientSession>();
+            foreach (Guid playerId in crew.MemberPlayerIds)
+            {
+                if (playerId == actor.PlayerId ||
+                    !_onlineSessionByPlayerId.TryGetValue(playerId, out uint sessionId) ||
+                    !_sessionsById.TryGetValue(sessionId, out WorldClientSession teammate) ||
+                    teammate.Stage != PeerJoinStage.Playing)
+                    continue;
+                crewIds.Add(playerId);
+                recipients.Add(teammate);
+            }
+
+            int total = reward.Amount;
+            if (!Economy.CreditCrewMissionReward(actor.PlayerId, reward.Region, total, crewIds, wallNowMs,
+                out int each, out int actorAmount, out bool shared))
+                return;
+
+            SendPersonalWalletSnapshot(session);
+            if (shared)
+            {
+                foreach (var teammate in recipients)
+                    SendPersonalWalletSnapshot(teammate);
+                return;
+            }
+            if (actorAmount != total)
+            {
+                _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
+                    new MissionRewardMsg { Region = reward.Region, Amount = actorAmount, LocalDelivery = true });
+            }
+
+            reward.Amount = each;
+            reward.ExpectedReward = WalletShare.Each(reward.ExpectedReward, recipients.Count + 1);
+            reward.LocalDelivery = false;
+            foreach (var teammate in recipients)
+            {
+                SendPersonalWalletSnapshot(teammate);
+                _transport.SendToPeer(teammate.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, reward);
             }
         }
 
@@ -7762,6 +7808,9 @@ namespace SailwindCoop.WorldServer
                 oldEco.Stage == PeerJoinStage.Playing)
             {
                 SendEconomyAuthorityToSession(oldEco);
+                var baseline = ModCompat.BuildBaselineMessages(oldEco.ModFeatures & ModFeatures.EconomicEvents);
+                foreach (var item in baseline)
+                    _transport.SendToPeer(oldEco.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, item.Message);
             }
             if (nextId != 0u && _sessionsByNetId.TryGetValue(nextId, out WorldClientSession newEco) &&
                 newEco.Stage == PeerJoinStage.Playing)

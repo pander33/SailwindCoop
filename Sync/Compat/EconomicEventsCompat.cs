@@ -155,8 +155,7 @@ namespace SailwindCoop.Sync
             _requested = false;
             if (isAuthority)
             {
-                if (_receivedRevision > _hostRevision)
-                    _hostRevision = _receivedRevision;
+                _hostRevision = _receivedRevision;
                 _host = new Dictionary<int, EconomicEventEntry>(Received);
                 if (_appliedRevision != _receivedRevision)
                     PatchGuard.Run(ApplyReceived, Report);
@@ -177,6 +176,8 @@ namespace SailwindCoop.Sync
             {
                 Received.Clear();
                 _requested = false;
+                if (_appliedRevision == message.Revision)
+                    _appliedRevision = 0;
             }
             else if (message.Revision == _receivedRevision) return;
             else if (_receivedRevision == 0 || message.BaseRevision != _receivedRevision)

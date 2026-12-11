@@ -184,6 +184,7 @@ namespace SailwindCoop.Net
         public int ExpectedReward;
         public bool PostalLetter;
         public int PostalOriginRep, PostalDestinationRep;
+        public bool LocalDelivery;
 
         public MsgType Type => MsgType.MissionReward;
 
@@ -200,6 +201,7 @@ namespace SailwindCoop.Net
             w.Put(PostalLetter);
             w.Put(PostalOriginRep);
             w.Put(PostalDestinationRep);
+            w.Put(LocalDelivery);
         }
 
         public void Deserialize(NetDataReader r)
@@ -215,6 +217,7 @@ namespace SailwindCoop.Net
             PostalLetter = r.GetBool();
             PostalOriginRep = r.GetInt();
             PostalDestinationRep = r.GetInt();
+            LocalDelivery = r.GetBool();
         }
     }
 
@@ -330,8 +333,10 @@ namespace SailwindCoop.Net
     /// </summary>
     public sealed class ShopTakenMsg : INetMessage
     {
+        public const int RespawnMs = 120000;
         public int PrefabIndex;
         public Vector3 Pos;
+        public int RemainingMs = RespawnMs;
 
         public MsgType Type => MsgType.ShopTaken;
 
@@ -339,12 +344,14 @@ namespace SailwindCoop.Net
         {
             w.Put(PrefabIndex);
             w.PutVector3(Pos);
+            w.Put(RemainingMs);
         }
 
         public void Deserialize(NetDataReader r)
         {
             PrefabIndex = r.GetInt();
             Pos = r.GetVector3();
+            RemainingMs = r.GetInt();
         }
     }
 
@@ -495,6 +502,7 @@ namespace SailwindCoop.Net
         public const int MaxPorts = 512, MaxGoods = 1024, MaxEvents = 64, MaxDoubles = 64;
 
         public uint AckSeq;
+        public ulong MarketRevision;
         public bool VanillaStock;
         public bool HasFx;
         public int FxDay;
@@ -506,6 +514,13 @@ namespace SailwindCoop.Net
         public MsgType Type => MsgType.EconomyState;
 
         public void Serialize(NetDataWriter w)
+        {
+            WriteState(w);
+            w.Put(MarketRevision);
+        }
+
+        // The persisted WorldServer market state uses the payload without its session revision.
+        internal void WriteState(NetDataWriter w)
         {
             w.Put(AckSeq);
             w.Put(VanillaStock);
@@ -544,6 +559,12 @@ namespace SailwindCoop.Net
         }
 
         public void Deserialize(NetDataReader r)
+        {
+            ReadState(r);
+            MarketRevision = r.GetULong();
+        }
+
+        internal void ReadState(NetDataReader r)
         {
             AckSeq = r.GetUInt();
             VanillaStock = r.GetBool();

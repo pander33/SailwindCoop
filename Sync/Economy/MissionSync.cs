@@ -696,31 +696,13 @@ namespace SailwindCoop.Sync
                 if (coopDed != null && coopDed.Dedicated != null)
                     coopDed.Dedicated.FlushCharacterState(force: true);
 
-                int othersInCrew = CountOnlineCrewMembers();
-                if (othersInCrew <= 0) return;
-                if (WalletSync.Instance != null && WalletSync.Instance.Shared) return;
-
-                int dedPlayers = othersInCrew + 1;
-                int dedTotal = reward.Amount;
-                int dedEach = WalletShare.Each(dedTotal, dedPlayers);
-                int dedHostKeeps = WalletShare.HostKeeps(dedTotal, dedPlayers);
-                if (dedEach > 0 && PlayerGold.currency != null && reward.Region < PlayerGold.currency.Length)
-                {
-                    PlayerGold.currency[reward.Region] -= dedTotal - dedHostKeeps;
-                    try
-                    {
-                        MoneyNotification mn = MoneyNotification.instance;
-                        if (mn != null) mn.PlayNotif(dedHostKeeps, reward.Region);
-                    }
-                    catch { }
-                }
-                reward.Amount = dedEach;
-                reward.ExpectedReward = WalletShare.Each(reward.ExpectedReward, dedPlayers);
+                // Remove the vanilla credit before flushing unrelated wallet changes.
+                // WorldServer will credit the wallets together and send their balances.
+                reward.Amount = Math.Max(0, reward.Amount);
+                if (reward.Amount > 0 && PlayerGold.currency != null && reward.Region < PlayerGold.currency.Length)
+                    PlayerGold.currency[reward.Region] -= reward.Amount;
                 WalletSync.Instance?.FlushDedicatedDelta();
                 SessionGateway.Send(_net, reward, LiteNetLib.DeliveryMethod.ReliableOrdered);
-                Plugin.Logger.LogInfo("[MissionSync] out reward (dedicated) region=" + reward.Region + " total=" + dedTotal +
-                                      " players=" + dedPlayers + " each=" + dedEach + " hostKeeps=" + dedHostKeeps +
-                                      " rep=" + reward.RepAmount);
                 return;
             }
             if (!SessionGateway.IsBubbleLeader(_net) || !SessionGateway.IsConnected(_net)) return;
@@ -769,15 +751,16 @@ namespace SailwindCoop.Sync
                 if (PlayerGold.currency != null && msg.Region >= 0 && msg.Region < PlayerGold.currency.Length &&
                     (msg.Amount > 0 || msg.PostalLetter))
                 {
-                    // With a shared wallet the money is already in it and arrives as its new balance.
-                    bool shared = WalletSync.Instance != null && WalletSync.Instance.Shared;
-                    if (!shared)
+                    if (dedicated && msg.LocalDelivery)
                     {
-                        if (dedicated) WalletSync.Instance?.FlushDedicatedDelta();
-                        PlayerGold.currency[msg.Region] += msg.Amount;
-                        if (dedicated) WalletSync.Instance?.FlushDedicatedDelta();
+                        MoneyNotification.instance?.PlayNotif(msg.Amount, msg.Region);
+                        return;
                     }
-                    if (msg.PostalLetter)
+                    // The dedicated server commits rewards before sending the wallet snapshot.
+                    bool shared = WalletSync.Instance != null && WalletSync.Instance.Shared;
+                    if (!dedicated && !shared)
+                        PlayerGold.currency[msg.Region] += msg.Amount;
+                    if (!dedicated && msg.PostalLetter)
                     {
                         if (msg.OriginRegion >= 0 && msg.PostalOriginRep != 0)
                             PlayerReputation.ChangeReputation(msg.PostalOriginRep, (PortRegion)msg.OriginRegion);
@@ -789,7 +772,7 @@ namespace SailwindCoop.Sync
                             if (repUi != null) repUi.ShowNotif();
                         }
                     }
-                    else if (!SessionGateway.IsDedicatedPlaying && msg.RepAmount != 0)
+                    else if (!dedicated && msg.RepAmount != 0)
                     {
                         if (msg.OriginRegion >= 0) PlayerReputation.ChangeReputation(msg.RepAmount, (PortRegion)msg.OriginRegion);
                         if (msg.DestinationRegion >= 0 && msg.DestinationRegion != msg.OriginRegion)
@@ -946,26 +929,6 @@ namespace SailwindCoop.Sync
                     return true;
             }
             return false;
-        }
-
-        private static int CountOnlineCrewMembers()
-        {
-            var coop = Runtime.CoopBehaviour.Instance;
-            var ded = coop != null ? coop.Dedicated : null;
-            if (ded == null || ded.LatestCrewRoster == null) return 0;
-            var roster = ded.LatestCrewRoster;
-            if (roster.Members == null) return 0;
-            int count = 0;
-            uint localNetId = ded.AssignedNetId;
-            for (int i = 0; i < roster.Members.Length; i++)
-            {
-                var m = roster.Members[i];
-                if (m != null && m.Online && m.OnlineNetId != 0u && m.OnlineNetId != localNetId)
-                {
-                    count++;
-                }
-            }
-            return count;
         }
 
         private void SendCrewMissionSnapshot(

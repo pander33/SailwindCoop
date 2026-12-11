@@ -389,7 +389,6 @@ namespace SailwindCoop.Sync
 
         private static bool RefuseFinancedUse(ShipItem item, ref bool __result)
         {
-            if (!IsClient) return true;
             try
             {
                 if (!(FinancedCargoSync.Instance?.Blocks(item) ?? false)) return true;
@@ -422,7 +421,7 @@ namespace SailwindCoop.Sync
         {
             bool ecoFollower = IsClient;
             bool bubbleFollower = IsBubbleFollower;
-            if (!ecoFollower && !bubbleFollower) return true;
+            if (!ecoFollower && !bubbleFollower && !SessionGateway.IsDedicatedPlaying) return true;
             try
             {
                 int action = __args != null && __args.Length > 1 ? Convert.ToInt32(__args[1]) : -1;
@@ -431,7 +430,7 @@ namespace SailwindCoop.Sync
                     Notify(HostOnlyText);
                     return false;
                 }
-                if (ecoFollower && action == TradeSell && __args.Length == 3 && _tradeQuote != null && _tradeUnits != null && _tradeCargo != null)
+                if (action == TradeSell && __args.Length == 3 && _tradeQuote != null && _tradeUnits != null && _tradeCargo != null)
                 {
                     try
                     {
@@ -462,7 +461,7 @@ namespace SailwindCoop.Sync
                 }
                 _tradeSelling = bubbleFollower && action == TradeSell;
                 TradeDestroyed.Clear();
-                if (ecoFollower) MarketSync.Instance?.BeginTrade();
+                MarketSync.Instance?.BeginTrade();
                 _inTrade = true;
                 return true;
             }

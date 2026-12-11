@@ -37,6 +37,7 @@
     <Compile Include="..\Sync\World\SleepTransitionState.cs" Link="Sync\World\SleepTransitionState.cs" />
     <Compile Include="..\Sync\Boats\DeckForceTimeline.cs" Link="Sync\Boats\DeckForceTimeline.cs" />
     <Compile Include="..\Sync\Economy\CargoTradeJournal.cs" Link="Sync\Economy\CargoTradeJournal.cs" />
+    <Compile Include="..\Sync\Economy\WalletShare.cs" Link="Sync\Economy\WalletShare.cs" />
     <Compile Include="..\Sync\Save\AtomicSaveFile.cs" Link="Sync\Save\AtomicSaveFile.cs" />
     <Compile Include="..\Sync\Save\SaveCompression.cs" Link="Sync\Save\SaveCompression.cs" />
     <Compile Include="..\Sync\Dice\DiceGame.cs" Link="Sync\Dice\DiceGame.cs" />

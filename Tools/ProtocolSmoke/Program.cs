@@ -244,7 +244,7 @@ namespace ProtocolSmoke
                     Total = 18, Offers = new MissionJournalMsg { Missions = new[] {
                         new MissionEntry { MissionIndex = 2, OriginPort = 9, DestinationPort = 7, GoodPrefabIndex = 1203,
                             GoodCount = 1, TotalPrice = 250, DueDay = 93, PostalKind = 3, PostalTab = 2, PostalLetterId = "letter9" } } } },
-                new EconomyStateMsg { AckSeq = 0x0B0C0D0E, HasFx = true, FxDay = 812,
+                new EconomyStateMsg { AckSeq = 0x0B0C0D0E, MarketRevision = 0x100000002UL, HasFx = true, FxDay = 812,
                     Rates = new[] { 0.221, 1.93, 0.498, 0.006 }, Basis = new[] { 0.22, 1.9, 0.5, 0.006 },
                     Smooth = new[] { 0.2205, 1.91, 0.499, 0.006 }, Closes = new[] { 0.22, 1.9, 0.5, 0.219, 1.92, 0.51 },
                     HasDemand = true, Events = new[] { new MarketEvent { Id = 17, Demand = 4, Producer = 12, Good = 9, StartDay = 800, Amount = 61.5f, Added = 12f } },
@@ -252,7 +252,8 @@ namespace ProtocolSmoke
                                     new MarketPort { Port = 33, Bonus = float.NaN, Supply = new[] { 0f, 7f } } } },
                 new EconomyDeltaMsg { Seq = 0x01020305, Changes = new[] { new MarketChange { Port = 3, Good = 2, Delta = -10f }, new MarketChange { Port = 3, Good = 9, Delta = 1f } },
                     Cargo = new[] { -0.0004, 0, 0, 0 }, Shops = new double[0], Rates = new[] { 0.0012, -0.003, 0, 0 } },
-                new ShopTakenMsg { PrefabIndex = 137, Pos = new UnityEngine.Vector3(218.3f, 5.7f, -356f) },
+                new ShopTakenMsg { PrefabIndex = 137, Pos = new UnityEngine.Vector3(218.3f, 5.7f, -356f), RemainingMs = 32123 },
+                new MissionRewardMsg { Region = 2, Amount = 123, LocalDelivery = true },
                 new ForageTakenMsg { Spawner = 41, Cooldown = 1834.5f },
                 new BeltStateMsg { NetId = 0x12345678, Prefabs = new[] { 110, 0, 57, 0, 233 }, Lit = 0x01 },
                 new PumpStrokeMsg { BoatIndex = 30, Generation = 7, PumpIndex = 2, Rotation = 42.5f, Effort = 1.25f },
@@ -1595,8 +1596,8 @@ namespace ProtocolSmoke
         private static void TestSaveSnapshotFastResumeSentinel(List<string> failures)
         {
             ushort protocolVersion = Convert.ToUInt16(typeof(Protocol).GetField("Version").GetRawConstantValue());
-            if (protocolVersion != 138)
-                failures.Add("Protocol.Version changed from 138 to " + protocolVersion);
+            if (protocolVersion != 139)
+                failures.Add("Protocol.Version changed from 139 to " + protocolVersion);
 
             var fastResume = new SaveSnapshotBeginMsg
             {
