@@ -19,12 +19,14 @@ namespace SailwindCoop.Sync
         public const int FirstClonedSceneIndex = WorldDatabase.FirstClonedBoatIndex;
         public const int ClonedSceneStride = WorldDatabase.ClonedBoatIndexStride;
         private const int AnchorSlotOffset = 9;
+        private const int OverflowChildSlotStart = 70000;
 
         private sealed class CloneEntry
         {
             public int SceneIndex;
             public int PrefabIndex;
             public uint AppliedGeneration;
+            public bool FromPristinePrototype;
             public GameObject Body;
             public GameObject WalkCol;
             public GameObject AnchorObj;
@@ -63,6 +65,7 @@ namespace SailwindCoop.Sync
         private static readonly Dictionary<int, HullPrototype> _prototypes = new Dictionary<int, HullPrototype>();
         private static GameObject _prototypeRoot;
         private static bool _anySaveLoadedInScene;
+        private static int _nextOverflowChildSlot = OverflowChildSlotStart;
 
         private static FieldInfo _slmCurrentObjects;
         private static FieldInfo _saveableLoaded;
@@ -111,6 +114,7 @@ namespace SailwindCoop.Sync
                 _prototypeRoot = null;
             }
             _anySaveLoadedInScene = false;
+            _nextOverflowChildSlot = OverflowChildSlotStart;
             _lastStockRigScannedObjects = null;
             _lastStockRigScannedObjectCount = 0;
         }
@@ -259,6 +263,7 @@ namespace SailwindCoop.Sync
             if (!existed || forceAppearanceReconcile || entry == null || entry.AppliedGeneration != manifest.Generation)
             {
                 bool rebuildExisting = existed && (forceAppearanceReconcile || entry == null || entry.AppliedGeneration != manifest.Generation);
+                bool freshPristineClone = !existed && entry != null && entry.FromPristinePrototype;
                 ApplyVesselAppearanceAndDamage(
                     clonedSaveable,
                     manifest.BoatIndex,
@@ -272,7 +277,7 @@ namespace SailwindCoop.Sync
                     manifest.Damage != null ? manifest.Damage.HullDamage : 0f,
                     manifest.Damage != null ? manifest.Damage.Oakum : 1f,
                     hasDamage: manifest.Damage != null,
-                    resetUnspecifiedToDefault: !existed || forceAppearanceReconcile,
+                    resetUnspecifiedToDefault: (!existed && !freshPristineClone) || forceAppearanceReconcile,
                     hidePurchaseUi: false,
                     purchasable: null,
                     forceRebuild: rebuildExisting);
@@ -342,6 +347,9 @@ namespace SailwindCoop.Sync
                         });
                     }
                 }
+                if (sailsList.Count == 0 && HasPendingMastStartSails(saveable))
+                    return;
+
                 int[] stockParts = null;
                 BoatCustomParts customParts = saveable.GetComponent<BoatCustomParts>();
                 if (customParts != null && customParts.availableParts != null && customParts.availableParts.Count > 0)
@@ -521,7 +529,7 @@ namespace SailwindCoop.Sync
             {
                 ApplyRigFromConfig(saveable, sails, modRig);
             }
-            else if (resetUnspecifiedToDefault && stockRig != null)
+            else if (resetUnspecifiedToDefault && stockRig != null && stockRig.Sails != null && stockRig.Sails.Length > 0)
             {
                 ApplyRigFromConfig(saveable, stockRig.Sails, stockRig.ModRig);
             }
@@ -1302,6 +1310,7 @@ namespace SailwindCoop.Sync
             }
 
             _clones.Clear();
+            _nextOverflowChildSlot = OverflowChildSlotStart;
             PruneHorizonSwitcher(removedHorizons);
             BoatLocator.ForceRescan();
             Plugin.Logger?.LogInfo("[BoatClone] Cleared all dynamic boat clones.");
@@ -1829,30 +1838,7 @@ namespace SailwindCoop.Sync
                     }
                 }
 
-                SaveableObject[] childSaveables = clonedBody.GetComponentsInChildren<SaveableObject>(true);
-                int nextSubSlot = 1;
-                if (childSaveables != null)
-                {
-                    for (int i = 0; i < childSaveables.Length; i++)
-                    {
-                        SaveableObject childSo = childSaveables[i];
-                        if (childSo == null || childSo == clonedSaveable)
-                            continue;
-                        if (registeredIndices.Contains(childSo.sceneIndex))
-                            continue;
-                        while (nextSubSlot < AnchorSlotOffset && registeredIndices.Contains(cloneSceneIndex + nextSubSlot))
-                            nextSubSlot++;
-                        if (nextSubSlot < AnchorSlotOffset)
-                        {
-                            int assignedIdx = cloneSceneIndex + nextSubSlot;
-                            childSo.sceneIndex = assignedIdx;
-                            childSo.extraSetting = false;
-                            ResetSaveableFlags(childSo);
-                            registeredIndices.Add(assignedIdx);
-                            nextSubSlot++;
-                        }
-                    }
-                }
+                AssignRemainingChildSaveableIndices(clonedBody, clonedSaveable, cloneSceneIndex, registeredIndices);
 
                 // Position cloned WalkCol in an isolated horizontal/vertical slot.
                 Transform clonedWalkCol = null;
@@ -1971,6 +1957,7 @@ namespace SailwindCoop.Sync
                     SceneIndex = cloneSceneIndex,
                     PrefabIndex = proto.PrefabIndex,
                     AppliedGeneration = 0u,
+                    FromPristinePrototype = true,
                     Body = clonedBody,
                     WalkCol = clonedWalkColObj,
                     AnchorObj = clonedAnchorObj,
@@ -1997,6 +1984,44 @@ namespace SailwindCoop.Sync
             {
                 if (clonedContainer != null) UnityEngine.Object.Destroy(clonedContainer);
                 if (staging != null) UnityEngine.Object.Destroy(staging);
+            }
+        }
+
+        private static void AssignRemainingChildSaveableIndices(
+            GameObject clonedBody,
+            SaveableObject clonedSaveable,
+            int cloneSceneIndex,
+            List<int> registeredIndices)
+        {
+            SaveableObject[] childSaveables = clonedBody.GetComponentsInChildren<SaveableObject>(true);
+            if (childSaveables == null) return;
+            int nextSubSlot = 1;
+            for (int i = 0; i < childSaveables.Length; i++)
+            {
+                SaveableObject childSo = childSaveables[i];
+                if (childSo == null || childSo == clonedSaveable)
+                    continue;
+                if (registeredIndices.Contains(childSo.sceneIndex))
+                    continue;
+                while (nextSubSlot < AnchorSlotOffset && registeredIndices.Contains(cloneSceneIndex + nextSubSlot))
+                    nextSubSlot++;
+
+                int assignedIdx;
+                if (nextSubSlot < AnchorSlotOffset)
+                {
+                    assignedIdx = cloneSceneIndex + nextSubSlot;
+                    nextSubSlot++;
+                }
+                else
+                {
+                    assignedIdx = _nextOverflowChildSlot++;
+                    EnsureRegistryCapacity(assignedIdx + 16);
+                }
+
+                childSo.sceneIndex = assignedIdx;
+                childSo.extraSetting = false;
+                ResetSaveableFlags(childSo);
+                registeredIndices.Add(assignedIdx);
             }
         }
 
@@ -2281,31 +2306,8 @@ namespace SailwindCoop.Sync
                     }
                 }
 
-                // 3b. Ensure any remaining child SaveableObjects under clonedBody get distinct indices < cloneSceneIndex + 9.
-                SaveableObject[] childSaveables = clonedBody.GetComponentsInChildren<SaveableObject>(true);
-                int nextSubSlot = 1;
-                if (childSaveables != null)
-                {
-                    for (int i = 0; i < childSaveables.Length; i++)
-                    {
-                        SaveableObject childSo = childSaveables[i];
-                        if (childSo == null || childSo == clonedSaveable)
-                            continue;
-                        if (registeredIndices.Contains(childSo.sceneIndex))
-                            continue;
-                        while (nextSubSlot < AnchorSlotOffset && registeredIndices.Contains(cloneSceneIndex + nextSubSlot))
-                            nextSubSlot++;
-                        if (nextSubSlot < AnchorSlotOffset)
-                        {
-                            int assignedIdx = cloneSceneIndex + nextSubSlot;
-                            childSo.sceneIndex = assignedIdx;
-                            childSo.extraSetting = false;
-                            ResetSaveableFlags(childSo);
-                            registeredIndices.Add(assignedIdx);
-                            nextSubSlot++;
-                        }
-                    }
-                }
+                // 3b. Ensure any remaining child SaveableObjects under clonedBody get distinct indices.
+                AssignRemainingChildSaveableIndices(clonedBody, clonedSaveable, cloneSceneIndex, registeredIndices);
 
                 // 4. Clone Anchor into dummy 2-level child under clonedBody so Anchor.Awake() reparents to shiftingWorld.
                 Rigidbody clonedBodyRbForAnchor = clonedBody.GetComponent<Rigidbody>();
