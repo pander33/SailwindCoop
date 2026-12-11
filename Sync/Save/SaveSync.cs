@@ -307,7 +307,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                DynamicBoatCloneManager.CaptureAllVanillaStockRigsIfNeeded();
+                DynamicBoatCloneManager.OnBeforeLoadGame();
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[SavePatches] PreLoadGame: " + e.Message); }
         }

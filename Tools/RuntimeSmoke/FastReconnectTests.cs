@@ -460,6 +460,10 @@ internal static class FastReconnectTests
             Assert(cloneMgr.Methods.Any(m => m.Name == "PruneClonesNotInManifests") &&
                 Calls(Method(cloneMgr, "ReconcileClonesInPlace"), "PruneClonesNotInManifests"),
                 "DynamicBoatCloneManager missing PruneClonesNotInManifests / ReconcileClonesInPlace");
+            Assert(Calls(Method(cloneMgr, "CaptureAllVanillaStockRigsIfNeeded"), "EnsurePrototypeCaptured") &&
+                Calls(Method(cloneMgr, "EnsureClone"), "CloneFromPrototype") &&
+                Calls(Method(savePatches, "PreLoadGame"), "OnBeforeLoadGame"),
+                "DynamicBoatCloneManager must capture pristine prototypes before LoadGame and clone from them");
             Assert(Calls(Method(coop, "StartDedicatedClientSessionCore"), "ArmInPlaceReconnect") &&
                 Calls(Method(coop, "PrepareToLeaveWorld"), "RestoreDedicatedSlotState") &&
                 coop.Methods.Any(m => m.Name == "HandleDedicatedInPlaceReconnectCompleted"),
