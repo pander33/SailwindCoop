@@ -9,7 +9,7 @@ namespace SailwindCoop.Sync
 {
     /// <summary>
     /// Dynamically instantiates isolated hull clones at scene indices &gt;= 1000 (stride 10)
-    /// from vanilla scene starter boat templates (e.g., #10 Dhow, #40 Cog, #80 Kakham).
+    /// from vanilla scene starter boat templates (e.g., #10 Dhow, #40 Cog, #90 Kakham).
     /// Handles walkCol cloning, mast/sail initialization, mooring rope initial-pose
     /// recovery, detached Anchor joint wiring, SaveLoadManager array expansion, and
     /// clean teardown on disconnect.

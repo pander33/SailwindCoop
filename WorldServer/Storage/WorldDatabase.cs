@@ -74,7 +74,7 @@ namespace SailwindCoop.WorldServer
 
         /// <summary>
         /// Creates a brand-new playable Sailwind world using real engine boat sceneIndices and starter dock poses
-        /// (0 = Al'Ankh Gold Rock City Dhow, 1 = Emerald Dragon Cliffs Kakham, 2 = Aestrin Fort Aestrin Cog).
+        /// (0 = Al'Ankh Neverdin Dhow #10, 1 = Emerald Archipelago Crab Beach Kakham #90, 2 = Aestrin Siren Song Cog #40).
         /// </summary>
         public static WorldDatabase CreateStarterWorld(string worldId, int startRegion = 0)
         {
@@ -88,9 +88,9 @@ namespace SailwindCoop.WorldServer
                 StartRegion = region,
             };
 
-            SeedPort(db, 1, new Vector3(-48892.3f, 1.9f, -45941.2f), 10);
-            SeedPort(db, 2, new Vector3(42990.0f, 1.9f, -41921.0f), 80);
-            SeedPort(db, 3, new Vector3(5211.5f, 1.9f, 42776.0f), 40);
+            SeedPort(db, 1, new Vector3(-48890.03f, 2.63f, -45939.40f), 10);
+            SeedPort(db, 2, new Vector3(43997.30f, 2.05f, -38766.08f), 90);
+            SeedPort(db, 3, new Vector3(5213.73f, 2.49f, 42784.30f), 40);
 
             GetRegionStarterSpec(
                 region,
@@ -127,6 +127,120 @@ namespace SailwindCoop.WorldServer
             return db;
         }
 
+        public const float StarterPierBerthOccupancyRadius = 6.5f;
+
+        public readonly struct StarterPierBerth
+        {
+            public readonly Vector3 BoatPos;
+            public readonly Quaternion BoatRot;
+            public readonly Vector3 PlayerDockPos;
+            public readonly Quaternion PlayerDockRot;
+
+            public StarterPierBerth(Vector3 boatPos, Quaternion boatRot, Vector3 playerDockPos, Quaternion playerDockRot)
+            {
+                BoatPos = boatPos;
+                BoatRot = boatRot;
+                PlayerDockPos = playerDockPos;
+                PlayerDockRot = playerDockRot;
+            }
+        }
+
+        private static readonly StarterPierBerth[] AlAnkhStarterBerths =
+        {
+            // Berth 0: SE outer side of Neverdin wooden pier (vanilla #10 Dhow, bollards dock_mooring & dock_mooring (1))
+            new StarterPierBerth(
+                new Vector3(-48888.1f, -0.6f, -45942.5f),
+                new Quaternion(0.013f, -0.510f, 0.006f, -0.860f),
+                new Vector3(-48890.03f, 2.63f, -45939.40f),
+                new Quaternion(0.000f, -0.864f, 0.000f, 0.504f)),
+            // Berth 1: NW outer side across wooden pier (depth -3.78m, bollards dock_mooring (2) & (3))
+            new StarterPierBerth(
+                new Vector3(-48891.6f, -0.6f, -45935.2f),
+                new Quaternion(0.000f, 0.518f, 0.000f, 0.855f),
+                new Vector3(-48887.80f, 2.63f, -45938.27f),
+                new Quaternion(0.000f, -0.242f, 0.000f, 0.970f)),
+            // Berth 2: NW inner side along wooden pier (depth -4.30m, bollards dock_mooring (5) & (7))
+            new StarterPierBerth(
+                new Vector3(-48912.7f, -0.6f, -45946.6f),
+                new Quaternion(0.000f, 0.518f, 0.000f, 0.855f),
+                new Vector3(-48910.5f, 2.63f, -45950.8f),
+                new Quaternion(0.000f, -0.242f, 0.000f, 0.970f)),
+        };
+
+        private static readonly StarterPierBerth[] EmeraldStarterBerths =
+        {
+            // Berth 0: Crab Beach mid quay (vanilla #90 Kakham, bollards dock_mooring E & E (2))
+            new StarterPierBerth(
+                new Vector3(43984.7f, -0.8f, -38772.9f),
+                new Quaternion(0.000f, 0.400f, 0.000f, 0.917f),
+                new Vector3(43997.30f, 2.05f, -38766.08f),
+                new Quaternion(0.000f, -0.893f, 0.000f, 0.449f)),
+            // Berth 1: Crab Beach outer quay (depth -3.14m, bollards dock_mooring E (1) & E (4))
+            new StarterPierBerth(
+                new Vector3(43970.1f, -0.8f, -38784.1f),
+                new Quaternion(0.000f, 0.400f, 0.000f, 0.917f),
+                new Vector3(43974.2f, 2.05f, -38788.4f),
+                new Quaternion(0.000f, -0.383f, 0.000f, 0.924f)),
+        };
+
+        private static readonly StarterPierBerth[] AestrinStarterBerths =
+        {
+            // Berth 0: Siren Song straight quay east (vanilla #40 Cog, bollards dock_mooring M & M (1))
+            new StarterPierBerth(
+                new Vector3(5215.7f, -0.6f, 42778.7f),
+                new Quaternion(0.000f, 0.793f, 0.000f, -0.609f),
+                new Vector3(5213.73f, 2.49f, 42784.30f),
+                new Quaternion(0.000f, -0.745f, 0.000f, 0.667f)),
+            // Berth 1: Siren Song straight quay west (depth -5.73m, bollards dock_mooring M (2) & M (3))
+            new StarterPierBerth(
+                new Vector3(5185.4f, -0.6f, 42769.2f),
+                new Quaternion(0.000f, 0.793f, 0.000f, -0.609f),
+                new Vector3(5183.7f, 2.49f, 42775.4f),
+                new Quaternion(0.000f, 0.991f, 0.000f, 0.131f)),
+            // Berth 2: Siren Song angled quay SW (depth -5.20m, bollards dock_mooring M (5) & M (4))
+            new StarterPierBerth(
+                new Vector3(5164.5f, -0.6f, 42757.9f),
+                new Quaternion(0.000f, 0.924f, 0.000f, -0.381f),
+                new Vector3(5159.9f, 2.49f, 42762.5f),
+                new Quaternion(0.000f, 0.924f, 0.000f, 0.383f)),
+        };
+
+        public static StarterPierBerth[] GetRegionStarterBerths(int region)
+        {
+            if (region == 1) return EmeraldStarterBerths;
+            if (region == 2) return AestrinStarterBerths;
+            return AlAnkhStarterBerths;
+        }
+
+        public bool TryFindFreeStarterPierBerth(int region, out StarterPierBerth berth)
+        {
+            StarterPierBerth[] berths = GetRegionStarterBerths(region);
+            float occSq = StarterPierBerthOccupancyRadius * StarterPierBerthOccupancyRadius;
+            for (int i = 0; i < berths.Length; i++)
+            {
+                Vector3 candidate = berths[i].BoatPos;
+                bool occupied = false;
+                foreach (var v in Vessels.Values)
+                {
+                    if (v == null) continue;
+                    float dx = v.RealPos.x - candidate.x;
+                    float dz = v.RealPos.z - candidate.z;
+                    if (dx * dx + dz * dz < occSq)
+                    {
+                        occupied = true;
+                        break;
+                    }
+                }
+                if (!occupied)
+                {
+                    berth = berths[i];
+                    return true;
+                }
+            }
+            berth = default;
+            return false;
+        }
+
         public static void GetRegionStarterSpec(
             int region,
             out ushort primaryBoatIndex,
@@ -140,26 +254,24 @@ namespace SailwindCoop.WorldServer
             out string portName,
             out string hullName)
         {
+            StarterPierBerth primaryBerth = GetRegionStarterBerths(region)[0];
+            boatPos = primaryBerth.BoatPos;
+            boatRot = primaryBerth.BoatRot;
+            dockPos = primaryBerth.PlayerDockPos;
+            dockRot = primaryBerth.PlayerDockRot;
+
             if (region == 1)
             {
-                primaryBoatIndex = 80;
-                boatPos = new Vector3(42994.3f, -0.9f, -41924.0f);
-                boatRot = new Quaternion(0f, 0.359f, 0f, -0.933f);
-                dockPos = new Vector3(42990.0f, 1.9f, -41921.0f);
-                dockRot = new Quaternion(0f, 0.359f, 0f, -0.933f);
+                primaryBoatIndex = 90;
                 starterCurrency = new[] { 0, 1000, 0, 0 };
                 sceneKey = "Emerald";
                 regionTitle = "Emerald Archipelago";
-                portName = "Dragon Cliffs";
+                portName = "Crab Beach";
                 hullName = "Kakham";
             }
             else if (region == 2)
             {
                 primaryBoatIndex = 40;
-                boatPos = new Vector3(5215.7f, 0.0f, 42778.7f);
-                boatRot = new Quaternion(0f, 0.793f, 0f, -0.609f);
-                dockPos = new Vector3(5211.5f, 1.9f, 42776.0f);
-                dockRot = new Quaternion(0f, 0.793f, 0f, -0.609f);
                 starterCurrency = new[] { 0, 0, 400, 0 };
                 sceneKey = "Aestrin";
                 regionTitle = "Aestrin";
@@ -169,10 +281,6 @@ namespace SailwindCoop.WorldServer
             else
             {
                 primaryBoatIndex = 10;
-                boatPos = new Vector3(-48888.1f, -0.6f, -45942.5f);
-                boatRot = new Quaternion(0.013f, -0.510f, 0.006f, -0.860f);
-                dockPos = new Vector3(-48892.3f, 1.9f, -45941.2f);
-                dockRot = new Quaternion(0f, 0.399f, 0f, -0.917f);
                 starterCurrency = new[] { 500, 0, 0, 0 };
                 sceneKey = "AlAnkh";
                 regionTitle = "Al'Ankh";
@@ -388,23 +496,58 @@ namespace SailwindCoop.WorldServer
 
         public Vector3 FindHarbourAnchoragePose(int region)
         {
-            GetRegionStarterSpec(region, out _, out Vector3 boatPos, out _, out Vector3 dockPos, out _, out _, out _, out _, out _, out _);
-            float dx = boatPos.x - dockPos.x;
-            float dz = boatPos.z - dockPos.z;
-            float len = (float)Math.Sqrt(dx * dx + dz * dz);
-            Vector3 waterward = len > 0.01f ? new Vector3(dx / len, 0f, dz / len) : new Vector3(1f, 0f, 0f);
-            Vector3 alongPier = new Vector3(-waterward.z, 0f, waterward.x);
-            float[] colOffsets = new[] { 0f, 22f, -22f, 44f, -44f, 66f, -66f };
+            Vector3 origin;
+            Vector3 waterward;
+            Vector3 lateral;
+            float[] colOffsets;
+            float baseDist;
+            float rowStep;
+            float waterlineY;
 
-            for (int row = 1; row <= 24; row++)
+            if (region == 1)
+            {
+                // Crab Beach: open water strictly on sideA (-0.681, 0, +0.732) and outer along (-0.732, 0, -0.681), depth -6.8..-15.2m.
+                origin = new Vector3(43969.75f, -0.8f, -38789.82f);
+                waterward = new Vector3(-0.681f, 0f, 0.732f);
+                lateral = new Vector3(-0.732f, 0f, -0.681f);
+                colOffsets = new[] { 0f, 22f, 44f, 66f, 88f };
+                baseDist = 24f;
+                rowStep = 22f;
+                waterlineY = -0.8f;
+            }
+            else if (region == 2)
+            {
+                // Siren Song: deep open bay south of stone quay (+0.254, 0, -0.967), depth -4.2..-11.7m.
+                origin = new Vector3(5215.66f, -0.6f, 42781.44f);
+                waterward = new Vector3(0.254f, 0f, -0.967f);
+                lateral = new Vector3(-0.967f, 0f, -0.254f);
+                colOffsets = new[] { 0f, 22f, -22f, 44f, 66f };
+                baseDist = 24f;
+                rowStep = 22f;
+                waterlineY = -0.6f;
+            }
+            else
+            {
+                // Neverdin: forward past wooden pier tip (+0.892, 0, +0.451) and NW into deep bay (-0.451, 0, +0.892), depth -3.0..-5.5m (never SE shoal).
+                origin = new Vector3(-48884.1f, -0.6f, -45936.3f);
+                waterward = new Vector3(0.892f, 0f, 0.451f);
+                lateral = new Vector3(-0.451f, 0f, 0.892f);
+                colOffsets = new[] { 0f, 22f, 44f, 66f, 88f };
+                baseDist = 20f;
+                rowStep = 22f;
+                waterlineY = -0.6f;
+            }
+
+            for (int row = 0; row <= 24; row++)
             {
                 for (int c = 0; c < colOffsets.Length; c++)
                 {
-                    Vector3 candidate = boatPos + waterward * (24f * row) + alongPier * colOffsets[c];
-                    candidate.y = boatPos.y;
+                    Vector3 candidate = origin + waterward * (baseDist + rowStep * row) + lateral * colOffsets[c];
+                    candidate.y = waterlineY;
                     bool clear = true;
                     foreach (var v in Vessels.Values)
                     {
+                        if (v == null) continue;
                         float vx = v.RealPos.x - candidate.x;
                         float vz = v.RealPos.z - candidate.z;
                         if (vx * vx + vz * vz < 18f * 18f)
@@ -417,7 +560,9 @@ namespace SailwindCoop.WorldServer
                         return candidate;
                 }
             }
-            return boatPos + waterward * 36f;
+            Vector3 fallback = origin + waterward * 36f;
+            fallback.y = waterlineY;
+            return fallback;
         }
 
         public Vector3 FindClearBerthNear(Vector3 anchorPos)

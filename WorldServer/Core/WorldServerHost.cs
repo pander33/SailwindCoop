@@ -2532,9 +2532,12 @@ namespace SailwindCoop.WorldServer
                     bool primaryTaken = Database.TryGetVesselByBoatIndex(primaryBoatIndex, out VesselRecord existingPrim) &&
                                         existingPrim.OwnerCrewId != Guid.Empty &&
                                         (!Database.IsNewWorld || anySpawned);
-                    subtitle = primaryTaken
-                        ? portName + " - Cloned " + hullName + " anchored in harbour"
-                        : portName + " - Starter " + hullName + " moored at pier";
+                    bool pierBerthFree = !primaryTaken || Database.TryFindFreeStarterPierBerth(r, out _);
+                    subtitle = !primaryTaken
+                        ? portName + " - Starter " + hullName + " moored at pier"
+                        : pierBerthFree
+                            ? portName + " - Cloned " + hullName + " moored at pier"
+                            : portName + " - Cloned " + hullName + " anchored in harbour";
                 }
 
                 int amount = globalTreasurySeeded ? 0 : starterCur[r];
@@ -2968,7 +2971,7 @@ namespace SailwindCoop.WorldServer
                     if (!Economy.ClaimStarterSet(session.PlayerId, cvr.VesselId, wallNowMs))
                         return;
 
-                    byte starterRegion = cvr.PrefabIndex == 80 ? (byte)1 : (cvr.PrefabIndex == 40 ? (byte)2 : (byte)0);
+                    byte starterRegion = (cvr.PrefabIndex == 90 || cvr.PrefabIndex == 80) ? (byte)1 : (cvr.PrefabIndex == 40 ? (byte)2 : (byte)0);
                     _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
                     {
                         Kind = VesselLifecycleStateMsg.KindStarterSetGranted,

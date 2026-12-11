@@ -81,7 +81,7 @@ internal static partial class Program
             Test("ModApi v2 + WorldMapPlugin: ISailwindServerWorldView, OnAfterEconomyOpCommitted, viewer.lease idle gate, and Economy Overhaul export", () => TestServerPluginApiV2AndWorldMapPlugin(tempRoot));
             Test("Dedicated hardening: world.lock FileShare.Read PID readability and CheckpointWriter exclusive write lock", () => TestDedicatedWorldLockShareRead(tempRoot));
             Test("Interactive first-join spawn selection and returning player skip", () => TestInteractiveSpawnAndReconnectSkip(tempRoot));
-            Test("Four solo players in same region receive distinct cloned boats >= 18m apart", () => TestFourSoloPlayersCloneStarterBoats(tempRoot));
+            Test("Starter world pier-first berths (3 Neverdin, 2 Crab Beach, 3 Siren Song) + harbour anchorage fallback", () => TestFourSoloPlayersCloneStarterBoats(tempRoot));
             Test("SoloTeams invite, shared treasury + protected PersonalReserve, DepositToTreasury, and LeaveToSolo", () => TestSoloTeamsInviteTreasuryReserveAndLeave(tempRoot));
             Test("SingleCrew shared treasury once-only seed and CrewVessel join option", () => TestSingleCrewModeSharedTreasuryAndCrewVesselSpawn(tempRoot));
             Test("Crew-scoped 5-slot missions isolation, cargo reward, and restart persistence", () => TestCrewScopedMissionsPersistenceAndIsolation(tempRoot));
@@ -3373,7 +3373,7 @@ internal static partial class Program
 
     private static void TestStarterWorldAndDedicatedRedirect(string tempRoot)
     {
-        // 1. Starter worlds seed real Sailwind boat sceneIndices (10 Al'Ankh, 80 Emerald, 40 Aestrin) and persist spawn sidecar
+        // 1. Starter worlds seed real Sailwind boat sceneIndices (10 Al'Ankh, 90 Emerald, 40 Aestrin) and persist spawn sidecar
         string starterDir = Path.Combine(tempRoot, "starter-emerald");
         var cfg = new ServerConfig
         {
@@ -3403,12 +3403,12 @@ internal static partial class Program
             using (var host = new WorldServerHost(starterDir, t, cfg))
             {
                 Assert(host.WorldBootstrapOrigin == "new-world", "Expected new-world origin, got " + host.WorldBootstrapOrigin);
-                Assert(host.Database.Vessels.Count == 1 && host.Database.VesselByBoatIndex.ContainsKey(80),
-                    "Expected Emerald Kakham (sceneIndex 80) in starter world");
+                Assert(host.Database.Vessels.Count == 1 && host.Database.VesselByBoatIndex.ContainsKey(90),
+                    "Expected Emerald Kakham (sceneIndex 90) in starter world");
                 Assert(Math.Abs(host.Database.TimeOfDay - 10.0f) < 0.01f, "Expected sunny 10:00 TimeOfDay");
                 PlayerRecord p = host.Database.GetOrCreatePlayer(Guid.NewGuid(), "EmeraldSailor", "");
-                Assert(p.Currencies[1] == 1000 && p.CurrentCurrency == 1 && Math.Abs(p.SupportPos.x - 42990f) < 1f,
-                    "Expected Emerald dock spawn and regional currency");
+                Assert(p.Currencies[1] == 1000 && p.CurrentCurrency == 1 && Math.Abs(p.SupportPos.x - 43997.3f) < 1f,
+                    "Expected Emerald Crab Beach dock spawn and regional currency");
 
                 // 2. Verify P2P connection key triggers structured DedicatedRedirectMarker reject instead of empty refusal
                 string rejectMarker = null;
@@ -3568,7 +3568,7 @@ internal static partial class Program
         // Reload starter world and confirm world_spawn sidecar restored StartRegion and DefaultSpawnPos
         using (var hostReloaded = new WorldServerHost(starterDir, new NullTransport(), cfg))
         {
-            Assert(hostReloaded.Database.StartRegion == 1 && Math.Abs(hostReloaded.Database.DefaultSpawnPos.x - 42990f) < 1f,
+            Assert(hostReloaded.Database.StartRegion == 1 && Math.Abs(hostReloaded.Database.DefaultSpawnPos.x - 43997.3f) < 1f,
                 "Expected world_spawn sidecar to restore StartRegion=1 and DefaultSpawnPos after server restart");
         }
     }
@@ -5121,10 +5121,10 @@ internal static partial class Program
                 Assert(pr.Currencies[1] > 0, "Expected Emerald starter currency seeded");
                 Assert(pr.SupportKind == SupportAnchorKind.Shore,
                     "Expected primary Emerald starter spawn on dock shore, got " + pr.SupportKind);
-                Assert(host.Database.Vessels.Values.Any(v => v.BoatIndex == 80 && v.OwnerCrewId == pr.CrewId),
-                    "Expected Emerald Kakam (#80) owned by player's crew");
-                Assert(c1.ReceivedCrewRosters.Any(r => r.CrewBoatIndices.Contains((ushort)80)),
-                    "Expected CrewRosterState with owned boat #80");
+                Assert(host.Database.Vessels.Values.Any(v => v.BoatIndex == 90 && v.OwnerCrewId == pr.CrewId),
+                    "Expected Emerald Kakham (#90) owned by player's crew");
+                Assert(c1.ReceivedCrewRosters.Any(r => r.CrewBoatIndices.Contains((ushort)90)),
+                    "Expected CrewRosterState with owned boat #90");
 
                 // Reconnect same identity with SupportsInteractiveSpawn=true -> must skip SpawnOptions
                 c1.Net.Stop();
@@ -5189,8 +5189,17 @@ internal static partial class Program
                     "Unexpected cloned boat indices: " + string.Join(",", dhows.Select(v => v.BoatIndex)));
                 Assert(dhows.Select(v => v.OwnerCrewId).Distinct().Count() == 4 && dhows.All(v => v.OwnerCrewId != Guid.Empty),
                     "Expected 4 distinct non-empty OwnerCrewIds");
-                Assert(dhows.Where(v => v.BoatIndex >= 1000).All(v => v.AnchorSet),
-                    "Expected all dynamically cloned starter boats to spawn anchored (AnchorSet=true)");
+                // Neverdin has 3 pier berths (#10, #1000, #1010 moored at pier; #1020 anchored in deep harbour)
+                Assert(dhows.Take(3).All(v => v.NeedsInitialDockMooring && !v.AnchorSet),
+                    "Expected first 3 Neverdin starter boats moored at pier (NeedsInitialDockMooring=true, AnchorSet=false)");
+                Assert(!dhows[3].NeedsInitialDockMooring && dhows[3].AnchorSet,
+                    "Expected 4th Neverdin starter boat anchored in harbour (AnchorSet=true)");
+                Assert(host.Database.Players[c2.Identity.PlayerId].SupportKind == SupportAnchorKind.Shore &&
+                       host.Database.Players[c3.Identity.PlayerId].SupportKind == SupportAnchorKind.Shore,
+                    "Expected pier-berthed players 2 and 3 to spawn on Neverdin pier");
+                Assert(host.Database.Players[c4.Identity.PlayerId].SupportKind == SupportAnchorKind.Vessel &&
+                       host.Database.Players[c4.Identity.PlayerId].SupportBoatIndex == 1020,
+                    "Expected anchored 4th player to spawn aboard boat #1020");
 
                 for (int i = 0; i < dhows.Count; i++)
                 {
@@ -5199,9 +5208,34 @@ internal static partial class Program
                         float dx = dhows[i].RealPos.x - dhows[j].RealPos.x;
                         float dz = dhows[i].RealPos.z - dhows[j].RealPos.z;
                         double dist = Math.Sqrt(dx * dx + dz * dz);
-                        Assert(dist >= 18.0, "Starter berths too close (" + dist.ToString("F2") + "m) between #" + dhows[i].BoatIndex + " and #" + dhows[j].BoatIndex);
+                        double minDist = (i < 3 && j < 3) ? WorldDatabase.StarterPierBerthOccupancyRadius : 18.0;
+                        Assert(dist >= minDist, "Starter berths too close (" + dist.ToString("F2") + "m) between #" + dhows[i].BoatIndex + " and #" + dhows[j].BoatIndex);
                     }
                 }
+
+                // Also verify Emerald (2 pier berths: #90 + 1 cloned pier, 3rd anchored) and Aestrin (3 pier berths: #40 + 2 cloned pier, 4th anchored)
+                WorldDatabase dbEmerald = WorldDatabase.CreateStarterWorld("berth-check-emerald", 1);
+                Assert(dbEmerald.TryFindFreeStarterPierBerth(1, out WorldDatabase.StarterPierBerth emBerth1),
+                    "Expected 2nd pier berth free at Crab Beach");
+                dbEmerald.Vessels[Guid.NewGuid()] = new VesselRecord { VesselId = Guid.NewGuid(), BoatIndex = 1000, PrefabIndex = 90, RealPos = emBerth1.BoatPos };
+                Assert(!dbEmerald.TryFindFreeStarterPierBerth(1, out _),
+                    "Expected Crab Beach pier full after 2 boats");
+                Vector3 emAnchor = dbEmerald.FindHarbourAnchoragePose(1);
+                Assert(dbEmerald.Vessels.Values.All(v => Math.Sqrt((v.RealPos.x - emAnchor.x) * (v.RealPos.x - emAnchor.x) + (v.RealPos.z - emAnchor.z) * (v.RealPos.z - emAnchor.z)) >= 18.0),
+                    "Expected Crab Beach anchorage >= 18m from all pier boats");
+
+                WorldDatabase dbAestrin = WorldDatabase.CreateStarterWorld("berth-check-aestrin", 2);
+                Assert(dbAestrin.TryFindFreeStarterPierBerth(2, out WorldDatabase.StarterPierBerth aeBerth1),
+                    "Expected 2nd pier berth free at Siren Song");
+                dbAestrin.Vessels[Guid.NewGuid()] = new VesselRecord { VesselId = Guid.NewGuid(), BoatIndex = 1000, PrefabIndex = 40, RealPos = aeBerth1.BoatPos };
+                Assert(dbAestrin.TryFindFreeStarterPierBerth(2, out WorldDatabase.StarterPierBerth aeBerth2),
+                    "Expected 3rd pier berth free at Siren Song");
+                dbAestrin.Vessels[Guid.NewGuid()] = new VesselRecord { VesselId = Guid.NewGuid(), BoatIndex = 1010, PrefabIndex = 40, RealPos = aeBerth2.BoatPos };
+                Assert(!dbAestrin.TryFindFreeStarterPierBerth(2, out _),
+                    "Expected Siren Song pier full after 3 boats");
+                Vector3 aeAnchor = dbAestrin.FindHarbourAnchoragePose(2);
+                Assert(dbAestrin.Vessels.Values.All(v => Math.Sqrt((v.RealPos.x - aeAnchor.x) * (v.RealPos.x - aeAnchor.x) + (v.RealPos.z - aeAnchor.z) * (v.RealPos.z - aeAnchor.z)) >= 18.0),
+                    "Expected Siren Song anchorage >= 18m from all pier boats");
             }
         }
     }
@@ -5237,7 +5271,8 @@ internal static partial class Program
                 CrewRecord soloCrewA = host.Database.Crews[prA.CrewId];
                 int preTreasuryA = soloCrewA.Treasury[0];
                 int preWalletB = prB.Currencies[0];
-                Assert(preWalletB > 0 && prB.SupportBoatIndex == 1000, "Expected Bob personal starter funds and boat #1000");
+                Assert(preWalletB > 0 && host.Database.Vessels[host.Database.VesselByBoatIndex[1000]].OwnerCrewId == prB.CrewId,
+                    "Expected Bob personal starter funds and boat #1000");
 
                 // 1. Alice forms explicit crew with shared treasury and invites Bob
                 cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "StarCrew", BoolArg = true });
@@ -5308,12 +5343,12 @@ internal static partial class Program
                 int[] seededTreasury = (int[])globalCrew.Treasury.Clone();
                 Assert(globalCrew.IsGlobalSingleCrew && seededTreasury[1] > 0, "Expected seeded global crew treasury in region 1");
 
-                // Second player sees CrewVessel spawn option onto crew boat #80
+                // Second player sees CrewVessel spawn option onto crew boat #90
                 bool sawCrewVesselOpt = false;
                 JoinInteractiveClient(host, port, cfg, c2, "Mate2", opts =>
                 {
-                    SpawnOptionDto crewVessel = opts.Options.FirstOrDefault(o => o.Kind == 1 && o.BoatIndex == 80);
-                    Assert(crewVessel != null, "Expected CrewVessel option for boat #80 in single_crew mode");
+                    SpawnOptionDto crewVessel = opts.Options.FirstOrDefault(o => o.Kind == 1 && o.BoatIndex == 90);
+                    Assert(crewVessel != null, "Expected CrewVessel option for boat #90 in single_crew mode");
                     sawCrewVesselOpt = true;
                     return new SpawnSelectMsg { OptionId = crewVessel.OptionId, Kind = 1, Region = crewVessel.Region, VesselId = crewVessel.VesselId };
                 }, c1);
@@ -5323,7 +5358,7 @@ internal static partial class Program
                 PlayerRecord p2 = host.Database.Players[c2.Identity.PlayerId];
                 Assert(p2.CrewId == globalCrew.CrewId, "Expected both players in same global crew");
                 Assert(globalCrew.Treasury.SequenceEqual(seededTreasury), "Second player spawn must NOT overwrite or double-seed treasury");
-                Assert(p2.SupportKind == SupportAnchorKind.Vessel && p2.SupportBoatIndex == 80, "Expected second player aboard crew vessel #80");
+                Assert(p2.SupportKind == SupportAnchorKind.Vessel && p2.SupportBoatIndex == 90, "Expected second player aboard crew vessel #90");
                 Assert(!host.Database.Vessels.Values.Any(v => v.BoatIndex >= 1000), "SingleCrew spawn onto CrewVessel must not clone extra boats");
             }
         }
@@ -5906,7 +5941,7 @@ internal static partial class Program
                 PumpUntilAll(() => host.PlayingCount == 2, 5000, host, c1, c2);
                 PlayerRecord p2 = host.Database.Players[c2.Identity.PlayerId];
                 CrewRecord crew2 = host.Database.Crews[p2.CrewId];
-                Assert(crew2.OwnedVesselIds.Count >= 1 && host.Database.Vessels.TryGetValue(crew2.OwnedVesselIds[0], out VesselRecord v2) && v2.PrefabIndex == 80,
+                Assert(crew2.OwnedVesselIds.Count >= 1 && host.Database.Vessels.TryGetValue(crew2.OwnedVesselIds[0], out VesselRecord v2) && v2.PrefabIndex == 90,
                     "Player 2 joining imported solo_teams server under SpawnPolicy=server_region must receive a region #1 starter/cloned vessel");
             }
         }
@@ -6218,10 +6253,11 @@ internal static partial class Program
 
                 Assert(host.Database.Vessels[host.Database.VesselByBoatIndex[10]].OwnerCrewId == prA.CrewId && prA.SupportSceneKey == "AlAnkh",
                     "Expected Alice in Al'Ankh owning #10");
-                Assert(host.Database.Vessels[host.Database.VesselByBoatIndex[80]].OwnerCrewId == prB.CrewId && prB.SupportSceneKey == "Emerald",
-                    "Expected Bob in Emerald owning #80");
-                Assert(prC.SupportKind == SupportAnchorKind.Vessel && prC.SupportBoatIndex == 1000,
-                    "Expected Charlie spawned aboard cloned Al'Ankh boat #1000");
+                Assert(host.Database.Vessels[host.Database.VesselByBoatIndex[90]].OwnerCrewId == prB.CrewId && prB.SupportSceneKey == "Emerald",
+                    "Expected Bob in Emerald owning #90");
+                Assert(host.Database.Vessels[host.Database.VesselByBoatIndex[1000]].OwnerCrewId == prC.CrewId &&
+                       prC.SupportKind == SupportAnchorKind.Shore && prC.SupportSceneKey == "AlAnkh",
+                    "Expected Charlie spawned on Neverdin pier owning cloned Al'Ankh boat #1000");
                 Assert(cA.BubbleId != cB.BubbleId && cA.BubbleId == cC.BubbleId,
                     "Expected Alice & Charlie together in Al'Ankh bubble (" + cA.BubbleId + ") and Bob in separate Emerald bubble (" + cB.BubbleId + ")");
 
@@ -6250,9 +6286,13 @@ internal static partial class Program
                     _ => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 }, cA, cB);
                 PumpUntilAll(() => host.PlayingCount == 3, 5000, host, cA, cB, cD);
                 PlayerRecord prD = host.Database.Players[idDave.PlayerId];
-                daveBoatIndex = prD.SupportBoatIndex;
+                CrewRecord crewD = host.Database.Crews[prD.CrewId];
+                VesselRecord vDave = null;
+                Assert(crewD.OwnedVesselIds.Count == 1 && host.Database.Vessels.TryGetValue(crewD.OwnedVesselIds[0], out vDave),
+                    "Expected Dave to own a cloned boat");
+                daveBoatIndex = vDave.BoatIndex;
                 Assert(daveBoatIndex >= WorldDatabase.FirstClonedBoatIndex,
-                    "Expected Dave aboard cloned boat >= 1000, got " + daveBoatIndex);
+                    "Expected Dave owning cloned boat >= 1000, got " + daveBoatIndex);
 
                 uint beltIdD = host.Database.AllocateItemId();
                 host.Database.Items[beltIdD] = new ItemRecord
@@ -6337,15 +6377,15 @@ internal static partial class Program
                 Assert(host2.Database.Vessels[host2.Database.VesselByBoatIndex[10]].OwnerCrewId == teamCrewId,
                     "Expected #10 to stay owned by team crew while Bob remains");
 
-                // Reset Bob (now sole member owning scene vessels #10 and #80) -> boats unclaimed, NOT deleted.
+                // Reset Bob (now sole member owning scene vessels #10 and #90) -> boats unclaimed, NOT deleted.
                 string bobReply = host2.ExecuteAdminCommand("reset-player \"Bob\"");
                 Assert(bobReply.IndexOf("unclaimedBoats=2", StringComparison.Ordinal) >= 0,
                     "Expected primary scene boats unclaimed on sole member reset, got: " + bobReply);
                 PumpUntilAll(() => host2.PlayingCount == 1 && cB2.WasDisconnected, 5000, host2, cB2, cC2);
                 Assert(!host2.Database.Crews.ContainsKey(teamCrewId), "Empty team crew must be deleted");
                 Assert(host2.Database.Vessels[host2.Database.VesselByBoatIndex[10]].OwnerCrewId == Guid.Empty &&
-                       host2.Database.Vessels[host2.Database.VesselByBoatIndex[80]].OwnerCrewId == Guid.Empty,
-                    "Expected primary scene boats #10 and #80 retained as unowned");
+                       host2.Database.Vessels[host2.Database.VesselByBoatIndex[90]].OwnerCrewId == Guid.Empty,
+                    "Expected primary scene boats #10 and #90 retained as unowned");
             }
         }
     }
@@ -6410,8 +6450,12 @@ internal static partial class Program
 
                 // Add vessel-to-vessel mooring from Partner's boat #10 targeting Victim's cloned boat, then disconnect Partner so Victim's clone parks.
                 VesselRecord boat10 = host.Database.Vessels[host.Database.VesselByBoatIndex[10]];
-                ushort victimBoatIdx = host.Database.Players[idModVictim.PlayerId].SupportBoatIndex;
-                Assert(victimBoatIdx >= WorldDatabase.FirstClonedBoatIndex, "Expected Victim aboard cloned boat");
+                CrewRecord victimCrew = host.Database.Crews[host.Database.Players[idModVictim.PlayerId].CrewId];
+                VesselRecord victimVessel = null;
+                Assert(victimCrew.OwnedVesselIds.Count >= 1 && host.Database.Vessels.TryGetValue(victimCrew.OwnedVesselIds[0], out victimVessel),
+                    "Expected Victim to own a cloned boat");
+                ushort victimBoatIdx = victimVessel.BoatIndex;
+                Assert(victimBoatIdx >= WorldDatabase.FirstClonedBoatIndex, "Expected Victim owning cloned boat");
                 boat10.Moorings.Add(new MooringLinkDto
                 {
                     MooringIndex = 0,
@@ -6476,7 +6520,7 @@ internal static partial class Program
                         "Expected ModStateDeltaFlags.Deleted broadcast for Public Player mod entry");
 
                     // Now give FarObserver nested container child inside PlayerBelt, a PlayerHand item, and personal contract cargo,
-                    // while owning ONLY primary scene boat #80 -> reset-player has removeVessels.Count == 0!
+                    // while owning ONLY primary scene boat #90 -> reset-player has removeVessels.Count == 0!
                     uint beltBag = host.Database.AllocateItemId();
                     uint beltCoin = host.Database.AllocateItemId();
                     uint handItem = host.Database.AllocateItemId();
@@ -6484,7 +6528,7 @@ internal static partial class Program
                     uint observerIdItem = cPartnerFar.Identity.PlayerId == Guid.Empty ? Guid.NewGuid().GetHashCode() > 0 ? 0u : 0u : 0u;
                     _ = observerIdItem;
                     Guid obsPid = cPartnerFar.Identity.PlayerId;
-                    Guid b80Id = host.Database.VesselByBoatIndex[80];
+                    Guid b80Id = host.Database.VesselByBoatIndex[90];
 
                     host.Database.Items[beltBag] = new ItemRecord
                     {

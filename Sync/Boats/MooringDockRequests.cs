@@ -244,7 +244,14 @@ namespace SailwindCoop.Sync
             if (_fleet != null)
             {
                 var c = _fleet.Get(boatIndex);
+                if (c == null)
+                {
+                    BoatLocator.ForceRescan();
+                    _fleet.Refresh(force: true);
+                    c = _fleet.Get(boatIndex);
+                }
                 if (c != null) c.ApplyInitialStarterDockMooring(boatIndex, boat);
+                else Plugin.Logger?.LogWarning("[MooringSync] ApplyInitialStarterDockMooring skipped: no context for boat=" + boatIndex);
                 return;
             }
             if (boatIndex != _boatId) return;
@@ -299,23 +306,28 @@ namespace SailwindCoop.Sync
             }
             if (anyAlreadyMoored) return true;
 
+            const float MaxStarterDockDistSq = 14f * 14f;
             int attached = 0;
             if (bm.mooringFront != null &&
                 bm.mooringFront.gameObject.activeInHierarchy &&
-                (bm.mooringFront.transform.position - boat.position).sqrMagnitude <= 35f * 35f)
+                (bm.mooringFront.transform.position - boat.position).sqrMagnitude <= MaxStarterDockDistSq)
             {
                 GPButtonDockMooring frontDock = bm.mooringFront.GetComponent<GPButtonDockMooring>();
-                if (frontDock != null && TryMoorClosestFreeRope(bm.ropes, frontDock)) attached++;
+                if (frontDock != null && frontDock.spring != null && frontDock.spring.connectedBody == null &&
+                    TryMoorClosestFreeRope(bm.ropes, frontDock))
+                    attached++;
             }
             if (bm.mooringBack != null &&
                 bm.mooringBack.gameObject.activeInHierarchy &&
-                (bm.mooringBack.transform.position - boat.position).sqrMagnitude <= 35f * 35f)
+                (bm.mooringBack.transform.position - boat.position).sqrMagnitude <= MaxStarterDockDistSq)
             {
                 GPButtonDockMooring backDock = bm.mooringBack.GetComponent<GPButtonDockMooring>();
-                if (backDock != null && TryMoorClosestFreeRope(bm.ropes, backDock)) attached++;
+                if (backDock != null && backDock.spring != null && backDock.spring.connectedBody == null &&
+                    TryMoorClosestFreeRope(bm.ropes, backDock))
+                    attached++;
             }
 
-            if (attached == 0)
+            if (attached < 2)
             {
                 GPButtonDockMooring[] allDocks = UnityEngine.Object.FindObjectsOfType<GPButtonDockMooring>();
                 if (allDocks != null && allDocks.Length > 0)
@@ -329,7 +341,7 @@ namespace SailwindCoop.Sync
                             continue;
                         if (IsDockOwnedByAnyBoat(dock.transform, boatList)) continue;
                         float distSq = (dock.transform.position - boat.position).sqrMagnitude;
-                        if (distSq <= 35f * 35f)
+                        if (distSq <= MaxStarterDockDistSq)
                             candidates.Add(new KeyValuePair<float, GPButtonDockMooring>(distSq, dock));
                     }
                     candidates.Sort((a, b) => a.Key.CompareTo(b.Key));
@@ -466,6 +478,12 @@ namespace SailwindCoop.Sync
             if (_fleet != null)
             {
                 var c = _fleet.Get(boatIndex);
+                if (c == null)
+                {
+                    BoatLocator.ForceRescan();
+                    _fleet.Refresh(force: true);
+                    c = _fleet.Get(boatIndex);
+                }
                 if (c != null) c.ApplyHandoverMoorings(boatIndex, moorings);
                 else Plugin.Logger.LogWarning("[MooringSync] ApplyHandoverMoorings skipped: no context for boat=" + boatIndex);
                 return;

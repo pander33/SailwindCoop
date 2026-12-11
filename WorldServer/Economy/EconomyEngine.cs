@@ -1812,15 +1812,14 @@ namespace SailwindCoop.WorldServer
                         _db.TryGetVesselByBoatIndex(primaryBoatIndex, out VesselRecord existingPrimary);
                         bool nearRegionPier = existingPrimary != null &&
                             (existingPrimary.RealPos - boatPos).sqrMagnitude <= 250f * 250f;
+                        bool assignNewStarterPose = false;
                         if (existingPrimary == null || existingPrimary.VesselId == removeUntouchedStarterId)
                         {
                             createVessel = true;
                             createdNewVessel = true;
                             allocatedBoatIndex = primaryBoatIndex;
                             prefabIdx = primaryBoatIndex;
-                            vesselPos = boatPos;
-                            vesselRot = boatRot;
-                            needsInitialDockMooring = true;
+                            assignNewStarterPose = true;
                         }
                         else if (existingPrimary.OwnerCrewId == Guid.Empty && nearRegionPier)
                         {
@@ -1840,16 +1839,37 @@ namespace SailwindCoop.WorldServer
                                 return false;
                             }
                             prefabIdx = primaryBoatIndex;
-                            vesselPos = _db.FindHarbourAnchoragePose(clampedRegion);
-                            vesselRot = boatRot;
-                            anchorSet = true;
-                            anchorLength = 0.35f;
-                            needsInitialDockMooring = false;
-                            spawnAboardVessel = true;
-                            spawnVesselId = allocatedVesselId;
-                            spawnBoatIdx = allocatedBoatIndex;
-                            spawnPos = new Vector3(0f, 1.8f, 0f);
-                            spawnRot = Quaternion.identity;
+                            assignNewStarterPose = true;
+                        }
+
+                        if (assignNewStarterPose)
+                        {
+                            if (_db.TryFindFreeStarterPierBerth(clampedRegion, out WorldDatabase.StarterPierBerth pierBerth))
+                            {
+                                vesselPos = pierBerth.BoatPos;
+                                vesselRot = pierBerth.BoatRot;
+                                anchorSet = false;
+                                anchorLength = 0f;
+                                needsInitialDockMooring = true;
+                                spawnAboardVessel = false;
+                                spawnVesselId = Guid.Empty;
+                                spawnBoatIdx = 0;
+                                spawnPos = pierBerth.PlayerDockPos;
+                                spawnRot = pierBerth.PlayerDockRot;
+                            }
+                            else
+                            {
+                                vesselPos = _db.FindHarbourAnchoragePose(clampedRegion);
+                                vesselRot = boatRot;
+                                anchorSet = true;
+                                anchorLength = 0.35f;
+                                needsInitialDockMooring = false;
+                                spawnAboardVessel = true;
+                                spawnVesselId = allocatedVesselId;
+                                spawnBoatIdx = allocatedBoatIndex;
+                                spawnPos = new Vector3(0f, 1.8f, 0f);
+                                spawnRot = Quaternion.identity;
+                            }
                         }
                     }
                 }

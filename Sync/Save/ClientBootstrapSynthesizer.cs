@@ -1065,8 +1065,10 @@ namespace SailwindCoop.Sync
             {
                 int templateSceneIdx = vr.PrefabIndex > 0 ? vr.PrefabIndex : sceneIdx;
                 obj.customization = TryCloneLiveSceneBoatCustomization(templateSceneIdx) ??
-                    new SaveBoatCustomizationData();
+                    new SaveBoatCustomizationData { sails = new List<SaveSailData>() };
             }
+            if (obj.customization.sails == null)
+                obj.customization.sails = new List<SaveSailData>();
             if (obj.customization.masts == null || obj.customization.masts.Length < 48)
                 obj.customization.masts = new bool[48];
             if (hasParts)

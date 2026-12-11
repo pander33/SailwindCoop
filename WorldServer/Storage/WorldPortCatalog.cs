@@ -98,8 +98,8 @@ namespace SailwindCoop.WorldServer
                 case 40: return "Cog";
                 case 50: return "Brig";
                 case 70: return "Jong";
-                case 80: return "Kakham";
-                case 90: return "Junk";
+                case 80: return "Junk";
+                case 90: return "Kakham";
                 case 252: return "Cutter";
                 case 201:
                 case 202:
@@ -123,8 +123,8 @@ namespace SailwindCoop.WorldServer
                 case 40: return 2500;
                 case 50: return 18000;
                 case 70: return 45000;
-                case 80: return 2500;
-                case 90: return 15000;
+                case 80: return 15000;
+                case 90: return 2500;
                 case 252: return 5000;
                 default: return Math.Max(2500, expectedFallback);
             }

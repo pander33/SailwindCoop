@@ -508,7 +508,7 @@ namespace SailwindCoop.Sync
                     manifest == null ||
                     !manifest.StarterSetPending)
                     continue;
-                int region = manifest.PrefabIndex == 80 ? 1 : (manifest.PrefabIndex == 40 ? 2 : 0);
+                int region = (manifest.PrefabIndex == 90 || manifest.PrefabIndex == 80) ? 1 : (manifest.PrefabIndex == 40 ? 2 : 0);
                 if (!StarterSetCatalog.HasTemplatesForRegion(region))
                     continue;
                 if (BoatLocator.FindByIndex(boatIdx) == null)
