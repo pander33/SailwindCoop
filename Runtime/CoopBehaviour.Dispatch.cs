@@ -822,7 +822,7 @@ namespace SailwindCoop.Runtime
                         bool ownCrew = msg.OwnerCrewId != System.Guid.Empty &&
                             Dedicated?.LatestCrewRoster != null &&
                             Dedicated.LatestCrewRoster.CrewId == msg.OwnerCrewId;
-                        bool nearPlayer = requestedByUs || (isStarter && ownCrew) || (isRestored && ownCrew);
+                        bool nearPlayer = requestedByUs;
                         if (!nearPlayer && CoordSpace.Ready && Refs.ovrController != null)
                         {
                             Vector3 playerReal = CoordSpace.LocalToReal(Refs.ovrController.transform.position);

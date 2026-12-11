@@ -9554,12 +9554,63 @@ internal static partial class Program
                 Assert(host.SweepIdleStarterBoats(bobLastSeen + 6L * 86400000L, host.ClockMs + 1000L) == 0,
                     "Idle starter boat must not be stored before StoreIdleStarterBoatAfterDays (6 < 7)");
 
+                // Simulate an offline guest from another crew standing aboard Bob's starter boat before it enters storage
+                PlayerRecord carolPrBeforeStore = host.Database.Players[carolId.PlayerId];
+                SupportAnchorKind savedCarolKind = carolPrBeforeStore.SupportKind;
+                Guid savedCarolVessel = carolPrBeforeStore.SupportVesselId;
+                ushort savedCarolBoat = carolPrBeforeStore.SupportBoatIndex;
+                Vector3 savedCarolPos = carolPrBeforeStore.SupportPos;
+                carolPrBeforeStore.SupportKind = SupportAnchorKind.Vessel;
+                carolPrBeforeStore.SupportVesselId = bobVesselId;
+                carolPrBeforeStore.SupportBoatIndex = bobVessel.BoatIndex;
+                carolPrBeforeStore.SupportPos = new Vector3(0f, 1.8f, 0f);
+                // Temporarily mark Carol offline to verify storing Bob's boat disembarks non-crew passengers safely to dock shore
+                cC.Net.DisconnectPeer(cC.Peer);
+                PumpUntilAll(() => !host.Database.Players[carolId.PlayerId].IsOnline, 5000, host, cA, cD);
+
                 cA.ReceivedLifecycles.Clear();
                 cA.ReceivedAll.Clear();
                 uint bobGenBeforeStore = bobVessel.Generation;
                 int storedNow = host.SweepIdleStarterBoats(bobLastSeen + 8L * 86400000L, host.ClockMs + 2000L);
                 Assert(storedNow == 1 && bobVessel.IsStored && bobVessel.StoredAtUtcMs > 0L,
                     "Bob's untouched starter boat must be stored after 8 days offline");
+                Assert(carolPrBeforeStore.SupportKind == SupportAnchorKind.Shore &&
+                       carolPrBeforeStore.SupportVesselId == Guid.Empty &&
+                       carolPrBeforeStore.SupportBoatIndex == 0 &&
+                       (carolPrBeforeStore.SupportPos - neverdinDock).sqrMagnitude < 1.0f,
+                    "Storing Bob's starter boat must move offline non-crew guest Carol safely to Neverdin dock shore");
+
+                // Reconnect Carol before Bob returns -> she must spawn cleanly on dock shore (never aboard stored boat)
+                using (var cC2 = new TestUdpClient(carolId))
+                {
+                    cC2.SupportsInteractiveSpawn = true;
+                    cC2.Connect(port, cfg.WorldId, "Carol");
+                    PumpUntilAll(() => cC2.Peer != null && cC2.Peer.ConnectionState == ConnectionState.Connected, 5000, host, cA, cD, cC2);
+                    cC2.SendHello(cfg.WorldId, "Carol", host.Checkpoints.TemplateSha256);
+                    PumpUntilAll(() => cC2.BootstrapEnds > 0, 5000, host, cA, cD, cC2);
+                    cC2.Send(new ClientBootstrapReadyMsg { SessionId = cC2.AssignedNetId, AppliedBaselineTick = cC2.BaselineTick, SceneLoadOk = true });
+                    PumpUntilAll(() => cC2.SpawnGrants > 0 && cC2.CatchUpBarriers > 0, 5000, host, cA, cD, cC2);
+                    cC2.Send(new CatchUpAckMsg { SubscriptionId = cC2.SubscriptionId, LastSeq = cC2.MaxBarrierSeq });
+                    PumpUntilAll(() => host.PlayingCount == 3 && host.Database.Players[carolId.PlayerId].IsOnline, 5000, host, cA, cD, cC2);
+                    SpawnGrantMsg carolGrant = cC2.ReceivedAll.OfType<SpawnGrantMsg>().Last();
+                    Assert(carolGrant.SupportKind == (byte)SupportAnchorKind.Shore && carolGrant.BoatIndex == 0,
+                        "Offline guest reconnecting while host's boat is stored must receive a Shore SpawnGrant");
+                    cC2.Net.DisconnectPeer(cC2.Peer);
+                    PumpUntilAll(() => !host.Database.Players[carolId.PlayerId].IsOnline, 5000, host, cA, cD);
+                }
+                // Reconnect Carol on cC for the rest of the test
+                cC.Net.Stop();
+                cC.Connect(port, cfg.WorldId, "Carol");
+                PumpUntilAll(() => cC.Peer != null && cC.Peer.ConnectionState == ConnectionState.Connected, 5000, host, cA, cD, cC);
+                cC.BootstrapEnds = 0;
+                cC.SpawnGrants = 0;
+                cC.CatchUpBarriers = 0;
+                cC.SendHello(cfg.WorldId, "Carol", host.Checkpoints.TemplateSha256);
+                PumpUntilAll(() => cC.BootstrapEnds > 0, 5000, host, cA, cD, cC);
+                cC.Send(new ClientBootstrapReadyMsg { SessionId = cC.AssignedNetId, AppliedBaselineTick = cC.BaselineTick, SceneLoadOk = true });
+                PumpUntilAll(() => cC.SpawnGrants > 0 && cC.CatchUpBarriers > 0, 5000, host, cA, cD, cC);
+                cC.Send(new CatchUpAckMsg { SubscriptionId = cC.SubscriptionId, LastSeq = cC.MaxBarrierSeq });
+                PumpUntilAll(() => host.PlayingCount == 3 && host.Database.Players[carolId.PlayerId].IsOnline, 5000, host, cA, cD, cC);
                 PumpUntilAll(() =>
                     cA.ReceivedLifecycles.Any(m => m.Kind == VesselLifecycleStateMsg.KindRemovedSoldVessel && m.BoatIndex == bobVessel.BoatIndex && m.ErrorReason == "stored") &&
                     cA.ReceivedAll.OfType<DespawnObjectMsg>().Any(d => d.InstanceId == unchecked((int)bobCrateId)) &&

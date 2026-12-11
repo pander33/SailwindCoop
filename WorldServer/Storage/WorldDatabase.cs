@@ -740,8 +740,7 @@ namespace SailwindCoop.WorldServer
 
                 item.HolderPlayerId = Guid.Empty;
                 bool onValidVessel = item.LastConfirmedKind == SupportAnchorKind.Vessel &&
-                                     item.LastConfirmedVesselId != Guid.Empty &&
-                                     Vessels.ContainsKey(item.LastConfirmedVesselId);
+                                     IsActiveWorldVessel(item.LastConfirmedVesselId);
                 item.Placement = onValidVessel
                     ? ItemPlacementKind.VesselDeck
                     : ItemPlacementKind.WorldShore;
@@ -865,7 +864,9 @@ namespace SailwindCoop.WorldServer
                 player.Currencies = (int[])(crew.Treasury ?? new int[4]).Clone();
             }
             Vector3 spawnPos = player.SupportPos;
-            if (player.SupportKind == SupportAnchorKind.Vessel && Vessels.TryGetValue(player.SupportVesselId, out var sv))
+            if (player.SupportKind == SupportAnchorKind.Vessel &&
+                Vessels.TryGetValue(player.SupportVesselId, out var sv) &&
+                sv != null && !sv.IsStored)
                 spawnPos = sv.RealPos;
 
             var vesselsSorted = new List<VesselRecord>(Vessels.Count);

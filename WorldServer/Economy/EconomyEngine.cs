@@ -4719,6 +4719,21 @@ namespace SailwindCoop.WorldServer
                 if (other == null || other.VesselId == vesselId || other.Moorings == null) continue;
                 other.Moorings.RemoveAll(m => m != null && m.IsVesselTarget && m.TargetBoatIndex == vr.BoatIndex);
             }
+            int region = Math.Max(0, Math.Min(2, (int)vr.StarterRegion));
+            WorldDatabase.GetRegionStarterSpec(region, out _, out _, out _, out Vector3 dockPos, out Quaternion dockRot, out _, out string sceneKey, out _, out _, out _);
+            foreach (var p in _db.Players.Values)
+            {
+                if (p == null || p.SupportKind != SupportAnchorKind.Vessel || p.SupportVesselId != vesselId)
+                    continue;
+                if (vr.OwnerCrewId != Guid.Empty && p.CrewId == vr.OwnerCrewId)
+                    continue;
+                p.SupportKind = SupportAnchorKind.Shore;
+                p.SupportVesselId = Guid.Empty;
+                p.SupportBoatIndex = 0;
+                p.SupportSceneKey = sceneKey;
+                p.SupportPos = dockPos;
+                p.SupportRot = dockRot;
+            }
         }
 
         private void ApplyRestoreStoredVessel(

@@ -2469,7 +2469,34 @@ namespace SailwindCoop.WorldServer
             }
 
             RestoreStoredVesselsOnReconnect(session, pr, logicNowMs, wallNowMs);
+            EnsurePlayerSupportNotStored(session, pr);
             BeginBootstrapForSession(session, logicNowMs);
+        }
+
+        private void EnsurePlayerSupportNotStored(WorldClientSession session, PlayerRecord pr)
+        {
+            if (session == null || pr == null || pr.SupportKind != SupportAnchorKind.Vessel)
+                return;
+            VesselRecord supV = null;
+            if (pr.SupportVesselId != Guid.Empty)
+                Database.Vessels.TryGetValue(pr.SupportVesselId, out supV);
+            if (supV == null && pr.SupportBoatIndex != 0 && pr.SupportBoatIndex != ushort.MaxValue)
+                Database.TryGetVesselByBoatIndex(pr.SupportBoatIndex, out supV);
+            if (supV != null && !supV.IsStored)
+                return;
+
+            int fallbackRegion = supV != null
+                ? Math.Max(0, Math.Min(2, (int)supV.StarterRegion))
+                : Math.Max(0, Math.Min(2, Database.StartRegion));
+            WorldDatabase.GetRegionStarterSpec(fallbackRegion, out _, out _, out _, out Vector3 dockPos, out Quaternion dockRot, out _, out string sceneKey, out _, out _, out _);
+            pr.SupportKind = SupportAnchorKind.Shore;
+            pr.SupportVesselId = Guid.Empty;
+            pr.SupportBoatIndex = 0;
+            pr.SupportSceneKey = sceneKey;
+            pr.SupportPos = dockPos;
+            pr.SupportRot = dockRot;
+            session.AboardBoatIndex = 0;
+            session.Routing.RealPos = dockPos;
         }
 
         private void RestoreStoredVesselsOnReconnect(WorldClientSession session, PlayerRecord pr, long logicNowMs, long wallNowMs)
@@ -2787,6 +2814,7 @@ namespace SailwindCoop.WorldServer
                 if (pr.SupportVesselId != Guid.Empty &&
                     Database.Vessels.TryGetValue(pr.SupportVesselId, out VesselRecord vById) &&
                     vById != null &&
+                    !vById.IsStored &&
                     IsReasonablePos(vById.RealPos))
                 {
                     return vById.RealPos;
@@ -2794,6 +2822,7 @@ namespace SailwindCoop.WorldServer
                 if (pr.SupportBoatIndex > 0 &&
                     Database.TryGetVesselByBoatIndex(pr.SupportBoatIndex, out VesselRecord vByIdx) &&
                     vByIdx != null &&
+                    !vByIdx.IsStored &&
                     IsReasonablePos(vByIdx.RealPos))
                 {
                     return vByIdx.RealPos;
@@ -2839,6 +2868,7 @@ namespace SailwindCoop.WorldServer
                 worldPos = sess.Routing.RealPos;
             else if (pr.SupportKind == SupportAnchorKind.Vessel &&
                      Database.Vessels.TryGetValue(pr.SupportVesselId, out VesselRecord supV) &&
+                     supV != null && !supV.IsStored &&
                      IsReasonablePos(supV.RealPos))
                 worldPos = supV.RealPos;
             else if (pr.SupportKind == SupportAnchorKind.Shore &&
@@ -4762,7 +4792,7 @@ namespace SailwindCoop.WorldServer
                         Database.Vessels.TryGetValue(mpr.SupportVesselId, out ov);
                     if (ov == null && mpr.SupportBoatIndex != 0 && mpr.SupportBoatIndex != ushort.MaxValue)
                         Database.TryGetVesselByBoatIndex(mpr.SupportBoatIndex, out ov);
-                    memberRealPos = ov != null ? ov.RealPos : Database.DefaultSpawnPos;
+                    memberRealPos = (ov != null && !ov.IsStored) ? ov.RealPos : Database.DefaultSpawnPos;
                 }
                 members.Add(new CrewMemberDto
                 {
@@ -4975,7 +5005,9 @@ namespace SailwindCoop.WorldServer
             Quaternion spawnRot = pr.SupportRot;
             ushort boatIdx = 0;
             uint gen = 1;
-            if (pr.SupportKind == SupportAnchorKind.Vessel && Database.Vessels.TryGetValue(pr.SupportVesselId, out VesselRecord vessel))
+            if (pr.SupportKind == SupportAnchorKind.Vessel &&
+                Database.Vessels.TryGetValue(pr.SupportVesselId, out VesselRecord vessel) &&
+                vessel != null && !vessel.IsStored)
             {
                 boatIdx = vessel.BoatIndex;
                 gen = vessel.Generation;
@@ -9051,7 +9083,7 @@ namespace SailwindCoop.WorldServer
                             _host.Database.Vessels.TryGetValue(pr.SupportVesselId, out ov);
                         if (ov == null && pr.SupportBoatIndex != 0 && pr.SupportBoatIndex != ushort.MaxValue)
                             _host.Database.TryGetVesselByBoatIndex(pr.SupportBoatIndex, out ov);
-                        if (ov != null)
+                        if (ov != null && !ov.IsStored)
                         {
                             aboardBoat = ov.BoatIndex;
                             pos = ov.RealPos + (ov.Rot * pr.SupportPos);
@@ -9435,7 +9467,7 @@ namespace SailwindCoop.WorldServer
                         _host.Database.Vessels.TryGetValue(pr.SupportVesselId, out ov);
                     if (ov == null && pr.SupportBoatIndex != 0 && pr.SupportBoatIndex != ushort.MaxValue)
                         _host.Database.TryGetVesselByBoatIndex(pr.SupportBoatIndex, out ov);
-                    if (ov != null)
+                    if (ov != null && !ov.IsStored)
                     {
                         aboardVesselId = ov.VesselId;
                         if (!TryTransformVesselLocal(ov, pr.SupportPos, out realPos))
