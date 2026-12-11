@@ -199,6 +199,9 @@ namespace SailwindCoop.Sync
                 shipItem.sold = true;
                 shipItem.amount = tmpl.Amount;
                 shipItem.health = tmpl.Health;
+                // Fresh Good prefabs default to missionIndex=0 (first mission slot, null in a new world),
+                // which throws NullReferenceException in UpdateLookText() and aborts ItemSync drops.
+                shipItem.GetComponent<Good>()?.RegisterAsMissionless();
                 if (items != null)
                     items.RegisterLocalBoatItem(shipItem, boatIndex);
                 else if (saveable.instanceId == 0)

@@ -36,6 +36,7 @@ namespace SailwindCoop.Sync
         {
             public NetSailConfiguration[] Sails;
             public string ModRig;
+            public int[] PartLayout;
         }
 
         private static readonly Dictionary<int, CloneEntry> _clones = new Dictionary<int, CloneEntry>();
@@ -55,7 +56,11 @@ namespace SailwindCoop.Sync
         private static FieldInfo _anchorControllerRope;
         private static FieldInfo _localItemsCachedItems;
         private static FieldInfo _localItemsLoaded;
+        private static FieldInfo _localItemsFixedFrames;
         private static FieldInfo _localItemsBoatIndex;
+        private static FieldInfo _boatMassSelfMass;
+        private static FieldInfo _boatProbesCustomScale;
+        private static FieldInfo _boatDamageBaseBuoyancy;
         private static FieldInfo _purchaseBoatUi;
         private static FieldInfo _embCurrentBoat;
         private static FieldInfo _embCurrentSmallCol;
@@ -257,11 +262,20 @@ namespace SailwindCoop.Sync
                         });
                     }
                 }
+                int[] stockParts = null;
+                BoatCustomParts customParts = saveable.GetComponent<BoatCustomParts>();
+                if (customParts != null && customParts.availableParts != null && customParts.availableParts.Count > 0)
+                {
+                    stockParts = new int[customParts.availableParts.Count];
+                    for (int p = 0; p < customParts.availableParts.Count; p++)
+                        stockParts[p] = customParts.availableParts[p] != null ? customParts.availableParts[p].activeOption : 0;
+                }
                 string modRig = ShipyardExpansionRig.Capture(custom);
                 _stockRigs[key] = new StockRigSnapshot
                 {
                     Sails = sailsList.ToArray(),
                     ModRig = modRig ?? "",
+                    PartLayout = stockParts,
                 };
             }
             catch (Exception e)
@@ -340,9 +354,21 @@ namespace SailwindCoop.Sync
                 }
             }
 
+            StockRigSnapshot stockRig = null;
+            if (resetUnspecifiedToDefault)
+            {
+                if (!_stockRigs.TryGetValue(boatIndex, out stockRig) &&
+                    _clones.TryGetValue(boatIndex, out CloneEntry cloneEntry) &&
+                    cloneEntry != null)
+                {
+                    _stockRigs.TryGetValue(cloneEntry.PrefabIndex, out stockRig);
+                }
+            }
+
             BoatCustomParts parts = saveable.GetComponent<BoatCustomParts>();
             if (parts != null && parts.availableParts != null)
             {
+                int[] stockParts = stockRig != null ? stockRig.PartLayout : null;
                 if (partLayout != null && partLayout.Length > 0)
                 {
                     int count = Math.Min(partLayout.Length, parts.availableParts.Count);
@@ -356,17 +382,19 @@ namespace SailwindCoop.Sync
                         for (int i = count; i < parts.availableParts.Count; i++)
                         {
                             if (parts.availableParts[i] != null)
-                                parts.availableParts[i].activeOption = 0;
+                                parts.availableParts[i].activeOption =
+                                    (stockParts != null && i < stockParts.Length) ? stockParts[i] : 0;
                         }
                     }
                     parts.RefreshParts();
                 }
-                else if (resetUnspecifiedToDefault)
+                else if (resetUnspecifiedToDefault && stockParts != null && stockParts.Length > 0)
                 {
-                    for (int i = 0; i < parts.availableParts.Count; i++)
+                    int count = Math.Min(stockParts.Length, parts.availableParts.Count);
+                    for (int i = 0; i < count; i++)
                     {
                         if (parts.availableParts[i] != null)
-                            parts.availableParts[i].activeOption = 0;
+                            parts.availableParts[i].activeOption = stockParts[i];
                     }
                     parts.RefreshParts();
                 }
@@ -396,17 +424,9 @@ namespace SailwindCoop.Sync
             {
                 ApplyRigFromConfig(saveable, sails, modRig);
             }
-            else if (resetUnspecifiedToDefault)
+            else if (resetUnspecifiedToDefault && stockRig != null)
             {
-                StockRigSnapshot stockRig = null;
-                if (!_stockRigs.TryGetValue(boatIndex, out stockRig) &&
-                    _clones.TryGetValue(boatIndex, out CloneEntry cloneEntry) &&
-                    cloneEntry != null)
-                {
-                    _stockRigs.TryGetValue(cloneEntry.PrefabIndex, out stockRig);
-                }
-                if (stockRig != null)
-                    ApplyRigFromConfig(saveable, stockRig.Sails, stockRig.ModRig);
+                ApplyRigFromConfig(saveable, stockRig.Sails, stockRig.ModRig);
             }
 
             BoatGenerationBook.Session.Set(boatIndex, Math.Max(1u, generation));
@@ -506,11 +526,16 @@ namespace SailwindCoop.Sync
             BoatRefs refs = clonedSaveable.GetComponent<BoatRefs>();
             if (refs != null && refs.masts != null)
             {
+                HashSet<Transform> protectedHullAtts = CollectMastAttachments(refs.masts);
                 for (int m = 0; m < refs.masts.Length; m++)
                 {
                     Mast mast = refs.masts[m];
                     if (mast != null)
                     {
+                        // Prevent Mast.Start() from spawning duplicate default sails on the next frame
+                        // when ApplyRigFromConfig runs on a freshly instantiated clone.
+                        mast.startSailPrefab = null;
+                        mast.startSailPrefabs = Array.Empty<GameObject>();
                         if (mast.sails != null)
                         {
                             GameObject[] existingSails = mast.sails.ToArray();
@@ -518,15 +543,16 @@ namespace SailwindCoop.Sync
                             {
                                 GameObject oldSail = existingSails[si];
                                 if (oldSail == null) continue;
-                                oldSail.SetActive(false);
-                                mast.DetachSailFromMast(oldSail);
+                                mast.sails.Remove(oldSail);
+                                DestroySailAndSatellites(oldSail, cloneRoot: null, protectedHullAtts);
                             }
+                            mast.sails.Clear();
                         }
-                        mast.RemoveAllSails();
                         if (_mastDetachAllRopes != null)
                         {
                             try { _mastDetachAllRopes.Invoke(mast, null); } catch { }
                         }
+                        try { mast.UpdateWinchesEnabled(); } catch { }
                     }
                 }
                 if (sails != null && PrefabsDirectory.instance != null && PrefabsDirectory.instance.sails != null)
@@ -1091,6 +1117,44 @@ namespace SailwindCoop.Sync
             }
         }
 
+        /// <summary>
+        /// Removes copies of runtime-only objects that live under a template hull or walk deck:
+        /// ItemRigidbody proxies of the template's items and the local player rig. Must run while
+        /// the copy is still inside the inactive staging object so none of them ever Awakes.
+        /// </summary>
+        private static int StripRuntimeOnlyObjects(Transform root)
+        {
+            if (root == null) return 0;
+            var doomed = new List<GameObject>();
+            foreach (ItemRigidbody c in root.GetComponentsInChildren<ItemRigidbody>(true))
+                if (c != null) doomed.Add(c.gameObject);
+            foreach (PlayerControllerMirror c in root.GetComponentsInChildren<PlayerControllerMirror>(true))
+                if (c != null) doomed.Add(c.gameObject);
+            foreach (OVRPlayerController c in root.GetComponentsInChildren<OVRPlayerController>(true))
+                if (c != null) doomed.Add(c.gameObject);
+            foreach (CharacterController c in root.GetComponentsInChildren<CharacterController>(true))
+                if (c != null) doomed.Add(c.gameObject);
+            foreach (ShipyardSailColChecker c in root.GetComponentsInChildren<ShipyardSailColChecker>(true))
+                if (c != null) doomed.Add(c.gameObject);
+            // RopeEffect.Start() instantiates a sibling ClothRope at runtime; copies keep frozen
+            // template bone poses and duplicate once cloned RopeEffects Start().
+            foreach (ClothRope c in root.GetComponentsInChildren<ClothRope>(true))
+                if (c != null) doomed.Add(c.gameObject);
+            foreach (Transform t in root.GetComponentsInChildren<Transform>(true))
+                if (t != null && t != root && t.name == "CoopKnockedBody")
+                    doomed.Add(t.gameObject);
+
+            int removed = 0;
+            for (int i = 0; i < doomed.Count; i++)
+            {
+                GameObject go = doomed[i];
+                if (go == null || go.transform == root) continue;
+                UnityEngine.Object.DestroyImmediate(go);
+                removed++;
+            }
+            return removed;
+        }
+
         private static bool IsUnderTransform(Transform child, Transform ancestor)
             => child != null && ancestor != null && (child == ancestor || child.IsChildOf(ancestor));
 
@@ -1152,6 +1216,9 @@ namespace SailwindCoop.Sync
                 clonedBody.name = templateBody.name + "_CoopClone_" + cloneSceneIndex;
                 // Place the hull before creating its anchor or enabling its colliders.
                 clonedBody.transform.SetPositionAndRotation(CoordSpace.RealToLocal(realPos), rotation);
+                // Sibling indices still match here, before copied cargo and sails are removed.
+                var bodyTransformMap = new Dictionary<Transform, Transform>();
+                MapHierarchyRecursive(templateBody.transform, clonedBody.transform, bodyTransformMap);
 
                 // Strip any loose cargo/item SaveablePrefabs copied from the template hull.
                 SaveablePrefab[] copiedItems = clonedBody.GetComponentsInChildren<SaveablePrefab>(true);
@@ -1159,10 +1226,11 @@ namespace SailwindCoop.Sync
                 {
                     for (int i = 0; i < copiedItems.Length; i++)
                     {
-                        if (copiedItems[i] != null)
+                        if (copiedItems[i] != null && copiedItems[i].gameObject != clonedBody)
                             UnityEngine.Object.DestroyImmediate(copiedItems[i].gameObject);
                     }
                 }
+                int strippedRuntime = StripRuntimeOnlyObjects(clonedBody.transform);
 
                 SaveableObject clonedSaveable = clonedBody.GetComponent<SaveableObject>();
                 if (clonedSaveable == null)
@@ -1182,17 +1250,29 @@ namespace SailwindCoop.Sync
                     walkColParent = templateWalkCol.parent;
 
                     int slotOrdinal = ((cloneSceneIndex - FirstClonedSceneIndex) / ClonedSceneStride) + 1;
-                    Vector3 walkOffset = new Vector3(slotOrdinal * 150f, slotOrdinal * -500f, slotOrdinal * 150f);
+                    // Keep the cargo physics deck above sea level (avoiding Crest buoyancy), above
+                    // vanilla decks, and below ShipyardSailColChecker's 900 m ceiling across all slots.
+                    float baseWalkY = templateWalkCol.position.y;
+                    float targetWalkY = baseWalkY < 50f
+                        ? 400f
+                        : (baseWalkY <= 450f ? baseWalkY + 200f : Math.Min(baseWalkY, 650f));
+                    Vector3 walkPos = new Vector3(
+                        templateWalkCol.position.x + slotOrdinal * 150f,
+                        targetWalkY,
+                        templateWalkCol.position.z + slotOrdinal * 150f);
 
                     clonedWalkColObj = UnityEngine.Object.Instantiate(templateWalkCol.gameObject, staging.transform);
                     clonedWalkColObj.name = templateWalkCol.name + "_CoopClone_" + cloneSceneIndex;
-                    clonedWalkColObj.transform.SetPositionAndRotation(
-                        templateWalkCol.position + walkOffset,
-                        templateWalkCol.rotation);
+                    clonedWalkColObj.transform.SetPositionAndRotation(walkPos, templateWalkCol.rotation);
                     clonedWalkCol = clonedWalkColObj.transform;
 
+                    // Map before stripping runtime children so sibling indices still match templateWalkCol.
                     var walkMap = new Dictionary<Transform, Transform>();
                     MapHierarchyRecursive(templateWalkCol, clonedWalkCol, walkMap);
+                    // The template deck also carries live item proxies, sail col checkers, and when
+                    // the local player stands on the template, the player's controller. Copies would
+                    // drive the template's items and overwrite Refs.charController / Refs.observerMirror on Awake.
+                    strippedRuntime += StripRuntimeOnlyObjects(clonedWalkCol);
                     clonedRefs.walkCol = clonedWalkCol;
 
                     BoatEmbarkCollider[] embarkCols = clonedBody.GetComponentsInChildren<BoatEmbarkCollider>(true);
@@ -1201,7 +1281,8 @@ namespace SailwindCoop.Sync
                         for (int i = 0; i < embarkCols.Length; i++)
                         {
                             BoatEmbarkCollider ec = embarkCols[i];
-                            if (ec != null && ec.walkCollider != null && walkMap.TryGetValue(ec.walkCollider, out Transform mapped))
+                            if (ec != null && ec.walkCollider != null &&
+                                walkMap.TryGetValue(ec.walkCollider, out Transform mapped) && mapped != null)
                                 ec.walkCollider = mapped;
                         }
                     }
@@ -1213,7 +1294,7 @@ namespace SailwindCoop.Sync
                         {
                             BoatPartOption po = partOpts[i];
                             if (po != null && po.walkColObject != null &&
-                                walkMap.TryGetValue(po.walkColObject.transform, out Transform mappedWalkObj))
+                                walkMap.TryGetValue(po.walkColObject.transform, out Transform mappedWalkObj) && mappedWalkObj != null)
                             {
                                 po.walkColObject = mappedWalkObj.gameObject;
                             }
@@ -1221,6 +1302,7 @@ namespace SailwindCoop.Sync
                     }
 
                     Mast[] clonedMasts = clonedBody.GetComponentsInChildren<Mast>(true);
+                    HashSet<Transform> protectedHullAtts = CollectMastAttachments(clonedMasts);
                     Rigidbody clonedRb = clonedBody.GetComponent<Rigidbody>();
                     if (clonedMasts != null)
                     {
@@ -1229,9 +1311,10 @@ namespace SailwindCoop.Sync
                             Mast m = clonedMasts[i];
                             if (m == null) continue;
                             m.shipRigidbody = clonedRb;
-                            if (m.walkColMast != null && walkMap.TryGetValue(m.walkColMast, out Transform mappedMast))
+                            if (m.walkColMast != null &&
+                                walkMap.TryGetValue(m.walkColMast, out Transform mappedMast) && mappedMast != null)
                                 m.walkColMast = mappedMast;
-                            DestroyCopiedSails(m, clonedBody.transform);
+                            DestroyCopiedSails(m, clonedBody.transform, protectedHullAtts);
                             if (suppressDefaultSails)
                             {
                                 m.startSailPrefab = null;
@@ -1242,17 +1325,19 @@ namespace SailwindCoop.Sync
 
                     // Clear pre-copied template Mast references so BoatRefs.RegisterMast populates fresh array on Awake.
                     clonedRefs.masts = Array.Empty<Mast>();
+                    StripOrphanedSailControllers(clonedBody.transform, protectedHullAtts);
                 }
                 else
                 {
                     Mast[] clonedMasts = clonedBody.GetComponentsInChildren<Mast>(true);
+                    HashSet<Transform> protectedHullAtts = CollectMastAttachments(clonedMasts);
                     if (clonedMasts != null)
                     {
                         for (int i = 0; i < clonedMasts.Length; i++)
                         {
                             Mast m = clonedMasts[i];
                             if (m == null) continue;
-                            DestroyCopiedSails(m, clonedBody.transform);
+                            DestroyCopiedSails(m, clonedBody.transform, protectedHullAtts);
                             if (suppressDefaultSails)
                             {
                                 m.startSailPrefab = null;
@@ -1262,11 +1347,10 @@ namespace SailwindCoop.Sync
                     }
                     if (clonedRefs != null)
                         clonedRefs.masts = Array.Empty<Mast>();
+                    StripOrphanedSailControllers(clonedBody.transform, protectedHullAtts);
                 }
 
                 // 3. Reset MooringSet & PickupableBoatMooringRopes cleanly to coil poses (template might be moored!).
-                var bodyTransformMap = new Dictionary<Transform, Transform>();
-                MapHierarchyRecursive(templateBody.transform, clonedBody.transform, bodyTransformMap);
                 var ropeRemap = new Dictionary<PickupableBoatMooringRope, PickupableBoatMooringRope>();
                 Rigidbody clonedBodyRbForRopes = clonedBody.GetComponent<Rigidbody>();
 
@@ -1298,6 +1382,7 @@ namespace SailwindCoop.Sync
                                 }
                                 GameObject dupRopeObj = UnityEngine.Object.Instantiate(ropeSo.gameObject, targetParent);
                                 dupRopeObj.name = ropeSo.name + "_CoopClone_" + cloneSceneIndex;
+                                MapHierarchyRecursive(ropeSo.transform, dupRopeObj.transform, bodyTransformMap);
                                 SpringJoint dupSpring = dupRopeObj.GetComponent<SpringJoint>();
                                 if (dupSpring != null) UnityEngine.Object.DestroyImmediate(dupSpring);
                                 Rigidbody dupRb = dupRopeObj.GetComponent<Rigidbody>();
@@ -1415,6 +1500,7 @@ namespace SailwindCoop.Sync
 
                     clonedAnchorObj = UnityEngine.Object.Instantiate(templateAnchor.gameObject, anchorDummyParent.transform);
                     clonedAnchorObj.name = templateAnchor.name + "_CoopClone_" + cloneSceneIndex;
+                    MapHierarchyRecursive(templateAnchor.transform, clonedAnchorObj.transform, bodyTransformMap);
 
                     Anchor clonedAnchor = clonedAnchorObj.GetComponent<Anchor>();
                     ConfigurableJoint clonedJoint = clonedAnchorObj.GetComponent<ConfigurableJoint>();
@@ -1448,16 +1534,11 @@ namespace SailwindCoop.Sync
                             if (_anchorControllerRopeEffect != null)
                             {
                                 var origRope = _anchorControllerRopeEffect.GetValue(rca) as RopeEffect;
-                                if (origRope != null && origRope.transform.IsChildOf(templateAnchor.transform))
+                                if (origRope != null && bodyTransformMap.TryGetValue(origRope.transform, out Transform mappedAnchorTransform))
                                 {
-                                    var anchorMap = new Dictionary<Transform, Transform>();
-                                    MapHierarchyRecursive(templateAnchor.transform, clonedAnchorObj.transform, anchorMap);
-                                    if (anchorMap.TryGetValue(origRope.transform, out Transform mappedAnchorTransform))
-                                    {
-                                        RopeEffect mappedRe = mappedAnchorTransform.GetComponent<RopeEffect>();
-                                        if (mappedRe != null)
-                                            _anchorControllerRopeEffect.SetValue(rca, mappedRe);
-                                    }
+                                    RopeEffect mappedRe = mappedAnchorTransform.GetComponent<RopeEffect>();
+                                    if (mappedRe != null)
+                                        _anchorControllerRopeEffect.SetValue(rca, mappedRe);
                                 }
                             }
                         }
@@ -1467,14 +1548,81 @@ namespace SailwindCoop.Sync
                     clonedAnchorObj.SetActive(true);
                 }
 
-                // 5. Reset BoatLocalItems cleanly so SafeToEnableBoatPhysics() passes when in bubble.
+                // The hull, detached shrouds and anchor are instantiated separately. Unity
+                // keeps their cross-object rope references pointing at the template.
+                foreach (var effect in clonedBody.GetComponentsInChildren<RopeEffect>(true))
+                    if (effect.attachment != null && bodyTransformMap.TryGetValue(effect.attachment, out Transform attachment)
+                        && attachment != null)
+                        effect.attachment = attachment;
+                // Also strip any ClothRope copied inside separately instantiated ropes or anchors.
+                foreach (var cloth in clonedBody.GetComponentsInChildren<ClothRope>(true))
+                    if (cloth != null && cloth.gameObject != clonedBody)
+                        UnityEngine.Object.DestroyImmediate(cloth.gameObject);
+
+                // Restore bare hull mass before BoatMass.Awake() captures selfMass = body.mass,
+                // because a live template's Rigidbody.mass includes its cargo, parts and embarked player.
+                BoatMass templateMass = templateBody.GetComponent<BoatMass>();
+                Rigidbody clonedHullRb = clonedBody.GetComponent<Rigidbody>();
+                if (templateMass != null && clonedHullRb != null && _boatMassSelfMass != null)
+                {
+                    object rawMass = _boatMassSelfMass.GetValue(templateMass);
+                    if (rawMass is float baseMass && baseMass > 0f)
+                        clonedHullRb.mass = baseMass;
+                }
+
+                // Crest.BoatProbes.Start() multiplies _forcePoints by customScale and allocates
+                // appliedBuoyancyForces. If the template already ran Start(), its copied _forcePoints
+                // are already scaled; reset customScale to Vector3.one so Start() does not shrink
+                // the buoyancy footprint a second time.
+                Crest.BoatProbes templateProbes = templateBody.GetComponent<Crest.BoatProbes>();
+                Crest.BoatProbes clonedProbes = clonedBody.GetComponent<Crest.BoatProbes>();
+                if (templateProbes != null && clonedProbes != null)
+                {
+                    if (_boatProbesCustomScale != null &&
+                        templateProbes.appliedBuoyancyForces != null &&
+                        templateProbes.appliedBuoyancyForces.Length > 0)
+                    {
+                        _boatProbesCustomScale.SetValue(clonedProbes, Vector3.one);
+                    }
+                    BoatDamage templateDamage = templateBody.GetComponent<BoatDamage>();
+                    if (templateDamage != null && _boatDamageBaseBuoyancy != null)
+                    {
+                        object rawBuoy = _boatDamageBaseBuoyancy.GetValue(templateDamage);
+                        if (rawBuoy is float baseBuoy && baseBuoy > 0f)
+                            clonedProbes._forceMultiplier = baseBuoy;
+                    }
+                }
+                BoatDamage clonedDamage = clonedBody.GetComponent<BoatDamage>();
+                if (clonedDamage != null)
+                {
+                    clonedDamage.waterLevel = 0f;
+                    clonedDamage.hullDamage = 0f;
+                    clonedDamage.oakum = 1f;
+                    clonedDamage.sunk = false;
+                }
+
+                // BoatImpactSounds.Awake() adds a BoatImpactSoundsCollider at runtime; remove any
+                // copied component from the template (whose private sounds reference is null).
+                BoatImpactSoundsCollider[] copiedImpactCols = clonedBody.GetComponents<BoatImpactSoundsCollider>();
+                if (copiedImpactCols != null)
+                {
+                    for (int i = 0; i < copiedImpactCols.Length; i++)
+                        if (copiedImpactCols[i] != null)
+                            UnityEngine.Object.DestroyImmediate(copiedImpactCols[i]);
+                }
+
+                // 5. Mark BoatLocalItems already loaded so SafeToEnableBoatPhysics() passes immediately.
+                // Leaving itemsLoaded=false with an empty list lets ItemSync prune cachedItems to null,
+                // which deadlocks fixedFramesAfterSpawning at 0 and freezes the hull kinematic forever.
                 BoatLocalItems clonedLocalItems = clonedBody.GetComponent<BoatLocalItems>();
                 if (clonedLocalItems != null)
                 {
                     if (_localItemsCachedItems != null)
-                        _localItemsCachedItems.SetValue(clonedLocalItems, new List<SavePrefabData>());
+                        _localItemsCachedItems.SetValue(clonedLocalItems, null);
                     if (_localItemsLoaded != null)
-                        _localItemsLoaded.SetValue(clonedLocalItems, false);
+                        _localItemsLoaded.SetValue(clonedLocalItems, true);
+                    if (_localItemsFixedFrames != null)
+                        _localItemsFixedFrames.SetValue(clonedLocalItems, 10);
                     if (_localItemsBoatIndex != null)
                         _localItemsBoatIndex.SetValue(clonedLocalItems, cloneSceneIndex);
                 }
@@ -1486,6 +1634,23 @@ namespace SailwindCoop.Sync
                     clonedWalkColObj.SetActive(true);
                 }
 
+                BoatHorizon clonedHorizon = clonedBody.GetComponentInChildren<BoatHorizon>(true);
+                if (clonedHorizon != null && clonedHorizon.sails != null)
+                {
+                    // Awake reads all joints except the trailing slot before registering BoatLocalItems.
+                    // Live templates can still reference joints removed with their copied sails.
+                    var joints = clonedHorizon.sails;
+                    var retained = new List<HingeJoint>(joints.Length);
+                    for (int i = 0; i < joints.Length - 1; i++)
+                        if (joints[i] != null && joints[i].transform.IsChildOf(clonedBody.transform))
+                            retained.Add(joints[i]);
+                    if (joints.Length > 0)
+                    {
+                        HingeJoint last = joints[joints.Length - 1];
+                        retained.Add(last != null && last.transform.IsChildOf(clonedBody.transform) ? last : null);
+                    }
+                    clonedHorizon.sails = retained.ToArray();
+                }
                 clonedBody.SetActive(false);
                 clonedBody.transform.SetParent(shiftingWorld, true);
                 clonedBody.SetActive(true);
@@ -1495,7 +1660,6 @@ namespace SailwindCoop.Sync
                 if (anchorDummyParent != null)
                     UnityEngine.Object.Destroy(anchorDummyParent);
 
-                BoatHorizon clonedHorizon = clonedBody.GetComponentInChildren<BoatHorizon>(true);
                 if (clonedHorizon != null)
                     RegisterHorizonInSwitcher(clonedHorizon);
 
@@ -1528,7 +1692,8 @@ namespace SailwindCoop.Sync
 
                 Plugin.Logger?.LogInfo("[BoatClone] Created dynamic boat sceneIndex=" + cloneSceneIndex +
                     " from template=" + templatePrefabIndex +
-                    " registered=" + string.Join(",", registeredIndices));
+                    " registered=" + string.Join(",", registeredIndices) +
+                    " strippedRuntime=" + strippedRuntime);
                 return true;
             }
             catch (Exception ex)
@@ -1584,7 +1749,60 @@ namespace SailwindCoop.Sync
             if (_saveableRegistered != null) _saveableRegistered.SetValue(so, false);
         }
 
-        private static void DestroyCopiedSails(Mast mast, Transform cloneRoot)
+        private static HashSet<Transform> CollectMastAttachments(Mast[] masts)
+        {
+            var set = new HashSet<Transform>();
+            if (masts == null) return set;
+            for (int i = 0; i < masts.Length; i++)
+            {
+                Mast m = masts[i];
+                if (m == null) continue;
+                if (m.midRopeAtt != null)
+                    for (int j = 0; j < m.midRopeAtt.Length; j++)
+                        if (m.midRopeAtt[j] != null) set.Add(m.midRopeAtt[j]);
+                if (m.mastReefAtt != null)
+                    for (int j = 0; j < m.mastReefAtt.Length; j++)
+                        if (m.mastReefAtt[j] != null) set.Add(m.mastReefAtt[j]);
+                if (m.mastReefAttExtension != null)
+                    for (int j = 0; j < m.mastReefAttExtension.Length; j++)
+                        if (m.mastReefAttExtension[j] != null) set.Add(m.mastReefAttExtension[j]);
+            }
+            return set;
+        }
+
+        private static void DestroyChildIfUnderRoot(Component comp, Transform cloneRoot, HashSet<Transform> protectedTransforms)
+        {
+            if (comp == null) return;
+            GameObject go = comp.gameObject;
+            if (go == null) return;
+            if (protectedTransforms != null && protectedTransforms.Contains(go.transform)) return;
+            if (cloneRoot == null || (go.transform != cloneRoot && go.transform.IsChildOf(cloneRoot)))
+                UnityEngine.Object.DestroyImmediate(go);
+        }
+
+        private static void DestroySailAndSatellites(GameObject sail, Transform cloneRoot, HashSet<Transform> protectedTransforms)
+        {
+            if (sail == null) return;
+            SailConnections sc = sail.GetComponent<SailConnections>();
+            if (sc != null)
+            {
+                // Mast.AttachSailToMast and GPButtonRopeWinch.AttachToController reparent these
+                // controllers and rope attachments out of the sail onto winches/mast/walkCol.
+                DestroyChildIfUnderRoot(sc.colChecker, cloneRoot, protectedTransforms);
+                DestroyChildIfUnderRoot(sc.reefController, cloneRoot, protectedTransforms);
+                DestroyChildIfUnderRoot(sc.angleControllerMid, cloneRoot, protectedTransforms);
+                DestroyChildIfUnderRoot(sc.angleControllerLeft, cloneRoot, protectedTransforms);
+                DestroyChildIfUnderRoot(sc.angleControllerRight, cloneRoot, protectedTransforms);
+                DestroyChildIfUnderRoot(sc.midRopeAttachment, cloneRoot, protectedTransforms);
+                DestroyChildIfUnderRoot(sc.mastReefAttachment, cloneRoot, protectedTransforms);
+                DestroyChildIfUnderRoot(sc.mastReefAttExtension, cloneRoot, protectedTransforms);
+            }
+            if (protectedTransforms != null && protectedTransforms.Contains(sail.transform)) return;
+            if (cloneRoot == null || (sail.transform != cloneRoot && sail.transform.IsChildOf(cloneRoot)))
+                UnityEngine.Object.DestroyImmediate(sail);
+        }
+
+        private static void DestroyCopiedSails(Mast mast, Transform cloneRoot, HashSet<Transform> protectedTransforms)
         {
             if (mast == null) return;
             if (mast.sails != null)
@@ -1592,8 +1810,8 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < mast.sails.Count; i++)
                 {
                     GameObject sail = mast.sails[i];
-                    if (sail != null && sail.transform.IsChildOf(cloneRoot))
-                        UnityEngine.Object.DestroyImmediate(sail);
+                    if (sail != null)
+                        DestroySailAndSatellites(sail, cloneRoot, protectedTransforms);
                 }
                 mast.sails.Clear();
             }
@@ -1601,14 +1819,55 @@ namespace SailwindCoop.Sync
             {
                 try { _mastDetachAllRopes.Invoke(mast, null); } catch { }
             }
-            SailConnections[] strayConnections = cloneRoot != null ? cloneRoot.GetComponentsInChildren<SailConnections>(true) : null;
+        }
+
+        private static bool IsActiveRelativeToRoot(Transform t, Transform root)
+        {
+            while (t != null)
+            {
+                if (!t.gameObject.activeSelf) return false;
+                if (t == root) return true;
+                t = t.parent;
+            }
+            return true;
+        }
+
+        private static void StripOrphanedSailControllers(Transform cloneRoot, HashSet<Transform> protectedTransforms)
+        {
+            if (cloneRoot == null) return;
+            // Only strip active runtime sails/controllers; leave inactive baked-in hull remnants
+            // (such as dhow's legacy SAIL_dhow_lateen & inactive rope controllers) intact so hull
+            // attachments (e.g. Mast.midRopeAtt) and ControlsSync layouts match the vanilla template.
+            SailConnections[] strayConnections = cloneRoot.GetComponentsInChildren<SailConnections>(true);
             if (strayConnections != null)
             {
                 for (int i = 0; i < strayConnections.Length; i++)
                 {
-                    if (strayConnections[i] != null)
-                        UnityEngine.Object.DestroyImmediate(strayConnections[i].gameObject);
+                    if (strayConnections[i] != null && IsActiveRelativeToRoot(strayConnections[i].transform, cloneRoot))
+                        DestroySailAndSatellites(strayConnections[i].gameObject, cloneRoot, protectedTransforms);
                 }
+            }
+
+            var doomed = new List<GameObject>();
+            foreach (RopeControllerSailAngle c in cloneRoot.GetComponentsInChildren<RopeControllerSailAngle>(true))
+                if (c != null && IsActiveRelativeToRoot(c.transform, cloneRoot)) doomed.Add(c.gameObject);
+            foreach (RopeControllerSailAngleJib c in cloneRoot.GetComponentsInChildren<RopeControllerSailAngleJib>(true))
+                if (c != null && IsActiveRelativeToRoot(c.transform, cloneRoot)) doomed.Add(c.gameObject);
+            foreach (RopeControllerSailAngleSquare c in cloneRoot.GetComponentsInChildren<RopeControllerSailAngleSquare>(true))
+                if (c != null && IsActiveRelativeToRoot(c.transform, cloneRoot)) doomed.Add(c.gameObject);
+            foreach (RopeControllerSailReef c in cloneRoot.GetComponentsInChildren<RopeControllerSailReef>(true))
+                if (c != null && IsActiveRelativeToRoot(c.transform, cloneRoot)) doomed.Add(c.gameObject);
+            foreach (RopeControllerMirror c in cloneRoot.GetComponentsInChildren<RopeControllerMirror>(true))
+                if (c != null && IsActiveRelativeToRoot(c.transform, cloneRoot)) doomed.Add(c.gameObject);
+            foreach (ShipyardSailColChecker c in cloneRoot.GetComponentsInChildren<ShipyardSailColChecker>(true))
+                if (c != null) doomed.Add(c.gameObject);
+
+            for (int i = 0; i < doomed.Count; i++)
+            {
+                GameObject go = doomed[i];
+                if (go != null && go.transform != cloneRoot &&
+                    (protectedTransforms == null || !protectedTransforms.Contains(go.transform)))
+                    UnityEngine.Object.DestroyImmediate(go);
             }
         }
 
@@ -1678,7 +1937,11 @@ namespace SailwindCoop.Sync
             _anchorControllerRope = typeof(RopeControllerAnchor).GetField("rope", flags);
             _localItemsCachedItems = typeof(BoatLocalItems).GetField("cachedItems", flags);
             _localItemsLoaded = typeof(BoatLocalItems).GetField("itemsLoaded", flags);
+            _localItemsFixedFrames = typeof(BoatLocalItems).GetField("fixedFramesAfterSpawning", flags);
             _localItemsBoatIndex = typeof(BoatLocalItems).GetField("boatIndex", flags);
+            _boatMassSelfMass = typeof(BoatMass).GetField("selfMass", flags);
+            _boatProbesCustomScale = typeof(Crest.BoatProbes).GetField("customScale", flags);
+            _boatDamageBaseBuoyancy = typeof(BoatDamage).GetField("baseBuoyancy", flags);
             _purchaseBoatUi = typeof(PurchasableBoat).GetField("purchaseUI", flags);
             _embCurrentBoat = typeof(PlayerEmbarkerNew).GetField("currentBoat", flags);
             _embCurrentSmallCol = typeof(PlayerEmbarkerNew).GetField("currentSmallCol", flags);

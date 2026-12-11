@@ -128,7 +128,7 @@ namespace SailwindCoop.Sync
             var self = Instance;
             if (self == null || btn == null) return false;
             if (!SessionGateway.IsGameplayConnected(self._net) || !IsPushButton(btn)) return false;
-            if (!(self.HeldItem() is ShipItem item) || !ItemSync.IsCargo(item))
+            if (!(self.HeldItem() is ShipItem item) || item == null || !ItemSync.IsCargo(item))
             {
                 if (ReferenceEquals(_lastBlockedPushBtn, btn)) _lastBlockedPushBtn = null;
                 return false;

@@ -41,7 +41,7 @@ namespace SailwindCoop.Sync
 
         /// <summary>Cargo: what the game carries in both hands, trade goods and crates.</summary>
         internal static bool IsCargo(ShipItem item)
-            => item.big || item is ShipItemCrate || item.GetComponent<Good>() != null;
+            => item != null && (item.big || item is ShipItemCrate || item.GetComponent<Good>() != null);
 
         /// <summary>A proxy the game would keep solid: not in a belt slot, a crate, a stove.</summary>
         private static bool FreeProxy(ItemEntry e, ItemRigidbody irb)
@@ -1345,7 +1345,7 @@ namespace SailwindCoop.Sync
                 if (saveable != null && boatSaveable != null)
                     saveable.SetParentObject(boatSaveable.sceneIndex);
 
-                var irb = item.GetItemRigidbody();
+                var irb = item.itemRigidbodyC;
                 if (irb == null) return;
                 if (_fItemRigidbodyOnBoat == null)
                     _fItemRigidbodyOnBoat = typeof(ItemRigidbody).GetField("onBoat", BindingFlags.NonPublic | BindingFlags.Instance);
@@ -1365,7 +1365,8 @@ namespace SailwindCoop.Sync
                         // never sits in world space inside the boat hull, and defer BoatMass.AddItem to
                         // OnItemRigidbodyStart once the Rigidbody exists.
                         irb.transform.parent = embark.walkCollider;
-                        irb.ForceRigidbodyToWalkCol();
+                        ComputeProxyPoseForItem(item, out Vector3 proxyPos, out Quaternion proxyRot);
+                        irb.transform.SetPositionAndRotation(proxyPos, proxyRot);
                         if (_fItemRigidbodyOnBoat != null) _fItemRigidbodyOnBoat.SetValue(irb, true);
                     }
                     else

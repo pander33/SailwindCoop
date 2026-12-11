@@ -248,8 +248,13 @@ namespace SailwindCoop.Sync
             VittlesCompat.ApplyState(item, state.Vittles);
             BetterStovesDoorCompat.Apply(item, state.OvenDoor);
             ApplyInstruments(item, state);
-            item.UpdateLookText();
-            if (food != null) FoodLookText?.Invoke(food, null);
+            try { item.UpdateLookText(); }
+            catch (Exception) { }
+            if (food != null)
+            {
+                try { FoodLookText?.Invoke(food, null); }
+                catch (Exception) { }
+            }
             // An item created in this frame (SpawnObject) has an ItemRigidbody whose Start has not run:
             // UpdateMass throws there, which used to abort the item's first state — it stayed at its
             // spawn pose under local physics. Its own Start sets the mass a frame later.
