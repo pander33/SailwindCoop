@@ -104,6 +104,7 @@ namespace SailwindCoop.Sync {
  internal static class BetterTradeBookCompat { internal static bool Ready; }
  public static class ItemOwnership {
     public static bool Allowed(Good item) => true;
+    public static bool CanUseLocal(object item, string deny = null) => true;
     public static void MarkPurchase(ShipItem item) {}
  }
  public class ItemSync { public static ItemSync Instance=new ItemSync();public int Forwarded;public bool ForwardUnseal(ShipItemCrate item){Forwarded++;return true;} public bool OverlayCargoTrade(CargoTradeEntry e)=>false; }

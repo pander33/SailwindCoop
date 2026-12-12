@@ -986,8 +986,12 @@ namespace SailwindCoop.WorldServer
                         if (!(Protocol.ReadBody(type, itemReader) is ItemRequestMsg action) ||
                             !Database.Players.TryGetValue(session.PlayerId, out PlayerRecord sender)) return;
                         if (Database.Items.TryGetValue((uint)action.InstanceId, out ItemRecord item) &&
-                            (action.Action == ItemAction.Consume || (action.Action == ItemAction.Pickup &&
-                             Config.ItemOwnershipPolicy == ItemOwnershipPolicy.StrictPersonal)) && !Economy.CanUse(sender, item))
+                            (action.Action == ItemAction.Consume ||
+                             action.Action == ItemAction.Unseal ||
+                             (action.Action == ItemAction.Inventory && action.InventorySlot >= 0) ||
+                             (action.Action == ItemAction.Cargo && action.CargoPort >= 0) ||
+                             (action.Action == ItemAction.Pickup &&
+                              Config.ItemOwnershipPolicy == ItemOwnershipPolicy.StrictPersonal)) && !Economy.CanUse(sender, item))
                             return;
                     }
                     if (session.Routing.IsBubbleLeader)
@@ -2965,7 +2969,7 @@ namespace SailwindCoop.WorldServer
                     return;
                 case CrewActionKind.SetItemAccess:
                     if (Economy.ChangeAccess(actor, req.TargetItemId, (ItemAccessMode)req.CurrencyRegion, req.TargetPlayerId, wallNowMs))
-                        PublishOwnership(Database.Items[req.TargetItemId]);
+                        FlushPendingCargoChanges();
                     return;
                 case CrewActionKind.RequestJoinTeam:
                 case CrewActionKind.DeclineJoinRequest:
@@ -2990,6 +2994,7 @@ namespace SailwindCoop.WorldServer
                     }
                     else if (target.JoinPolicy != CrewJoinPolicy.Open) return;
                     if (!Economy.JoinCrew(joining, target.CrewId, wallNowMs, out _)) return;
+                    FlushPendingCargoChanges();
                     PrunePlayerCrewInvites(joining);
                     BroadcastWalletStateForCrewId(target.CrewId);
                     BroadcastCrewRosterToAllPlaying();
@@ -3005,6 +3010,7 @@ namespace SailwindCoop.WorldServer
                         SendCrewRosterToSession(session);
                         return;
                     }
+                    FlushPendingCargoChanges();
                     BroadcastWalletStateToCrew(session.PlayerId);
                     BroadcastCrewRosterToAllPlaying();
                     return;
@@ -3036,6 +3042,7 @@ namespace SailwindCoop.WorldServer
                     if (!crew.IsExplicitTeam)
                     {
                         Economy.CreateOrRenameCrew(session.PlayerId, crew.Name, crew.UseSharedTreasury, wallNowMs, out _);
+                        FlushPendingCargoChanges();
                     }
 
                     foreach (var inv in _pendingCrewInvites.Values)
@@ -3082,6 +3089,7 @@ namespace SailwindCoop.WorldServer
                         SendCrewRosterToSession(session);
                         return;
                     }
+                    FlushPendingCargoChanges();
                     BroadcastWalletStateToCrew(session.PlayerId);
                     SendCrewRosterToSession(session);
                     BroadcastCrewMissions(inv.CrewId, excludeSessionId: 0u, false, 0, 0, 0, 0, false);
@@ -3113,6 +3121,7 @@ namespace SailwindCoop.WorldServer
                         SendCrewRosterToSession(session);
                         return;
                     }
+                    FlushPendingCargoChanges();
                     SendPersonalWalletSnapshot(session);
                     SendCrewRosterToSession(session);
                     SendCrewMissionsToSession(session);
@@ -3135,6 +3144,7 @@ namespace SailwindCoop.WorldServer
                         SendCrewRosterToSession(session);
                         return;
                     }
+                    FlushPendingCargoChanges();
                     if (_onlineSessionByPlayerId.TryGetValue(req.TargetPlayerId, out uint kickedSessId) &&
                         _sessionsById.TryGetValue(kickedSessId, out WorldClientSession kickedSess) &&
                         kickedSess.Stage == PeerJoinStage.Playing)
@@ -3641,6 +3651,26 @@ namespace SailwindCoop.WorldServer
             });
         }
 
+        private void FlushPendingCargoChanges()
+        {
+            if (Economy.CancelledCargo.Count > 0)
+            {
+                for (int i = 0; i < Economy.CancelledCargo.Count; i++)
+                {
+                    uint id = Economy.CancelledCargo[i];
+                    _liveMissionCargoItemIds.Remove(id);
+                    PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)id });
+                }
+                Economy.CancelledCargo.Clear();
+            }
+            if (Economy.ReassignedCargo.Count > 0)
+            {
+                for (int i = 0; i < Economy.ReassignedCargo.Count; i++)
+                    PublishOwnership(Economy.ReassignedCargo[i]);
+                Economy.ReassignedCargo.Clear();
+            }
+        }
+
         private void InheritOperationOwnership(ActiveBubble bubble, WorldClientSession leader, ItemOperationResultMsg result)
         {
             if (result.Status != ItemOperationBody.Applied) return;
@@ -3662,8 +3692,6 @@ namespace SailwindCoop.WorldServer
                 output.AccessMode = source.AccessMode;
                 output.OwnerPlayerId = source.OwnerPlayerId;
                 output.OwnerCrewId = source.OwnerCrewId;
-                output.MissionIndex = source.MissionIndex;
-                if (output.MissionIndex >= 0) _liveMissionCargoItemIds.Add(output.ItemId);
                 PublishOwnership(output);
             }
 
@@ -4910,9 +4938,17 @@ namespace SailwindCoop.WorldServer
                 var slots = new MissionEntry?[count];
                 foreach (var m in entries)
                 {
-                    if (m.MissionIndex >= count || slots[m.MissionIndex].HasValue ||
-                        m.GoodCount <= 0 || m.GoodPrefabIndex <= 0 || m.DeliveredGoods < 0 ||
-                        m.DeliveredGoods > m.GoodCount) return null;
+                    if (m.MissionIndex >= count || slots[m.MissionIndex].HasValue) return null;
+                    if (m.PostalKind == 0)
+                    {
+                        if (m.GoodCount <= 0 || m.GoodPrefabIndex <= 0 || m.DeliveredGoods < 0 ||
+                            m.DeliveredGoods > m.GoodCount) return null;
+                    }
+                    else
+                    {
+                        if (m.GoodCount < 0 || m.GoodPrefabIndex < 0 || m.DeliveredGoods < 0 ||
+                            (m.GoodCount > 0 && m.DeliveredGoods > m.GoodCount)) return null;
+                    }
                     slots[m.MissionIndex] = m;
                 }
                 return slots;
@@ -4957,7 +4993,9 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (System.Linq.Enumerable.SequenceEqual(crew.SavedMissions, merged))
+            bool journalUnchanged = System.Linq.Enumerable.SequenceEqual(crew.SavedMissions, merged);
+            if (journalUnchanged &&
+                (req.Op != CrewMissionOp.DeliverCargo || (req.RepAmount == 0 && req.RewardAmount == 0 && !req.MissionCompleted)))
             {
                 if (refresh || req.Op == CrewMissionOp.DeliverCargo) SendCrewMissionsToSession(session);
                 return;
@@ -4967,7 +5005,8 @@ namespace SailwindCoop.WorldServer
 
             if (req.Op == CrewMissionOp.DeliverCargo)
             {
-                Economy.SyncCrewMissions(session.PlayerId, crew.CrewId, merged, wallNowMs);
+                if (!journalUnchanged)
+                    Economy.SyncCrewMissions(session.PlayerId, crew.CrewId, merged, wallNowMs);
 
                 if (req.RepAmount != 0)
                 {
@@ -5078,14 +5117,7 @@ namespace SailwindCoop.WorldServer
 
         private void BroadcastCrewRosterToAllPlaying()
         {
-            foreach (uint id in Economy.CancelledCargo)
-            {
-                _liveMissionCargoItemIds.Remove(id);
-                PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)id });
-            }
-            Economy.CancelledCargo.Clear();
-            foreach (var changed in Economy.ReassignedCargo) PublishOwnership(changed);
-            Economy.ReassignedCargo.Clear();
+            FlushPendingCargoChanges();
             foreach (var s in _sessionsById.Values)
             {
                 if (s.Stage == PeerJoinStage.Playing && s.PlayerId != Guid.Empty)
@@ -6564,6 +6596,7 @@ namespace SailwindCoop.WorldServer
                 Guid prevCrew = pr.CrewId;
                 if (!Economy.JoinCrew(pr.PlayerId, targetCrew.CrewId, wallNowMs, out string err))
                     return err;
+                FlushPendingCargoChanges();
                 BroadcastWalletStateToCrew(pr.PlayerId);
                 BroadcastCrewRosterToAllPlaying();
                 BroadcastCrewMissions(targetCrew.CrewId, 0u, false, 0, 0, 0, 0, false);
@@ -6582,6 +6615,7 @@ namespace SailwindCoop.WorldServer
                 Guid prevCrew = pr.CrewId;
                 if (!Economy.LeaveCrewToSolo(Guid.Empty, pr.PlayerId, bypassLeaderCheck: true, wallNowMs, out string err))
                     return err;
+                FlushPendingCargoChanges();
                 if (_onlineSessionByPlayerId.TryGetValue(pr.PlayerId, out uint pSessId) &&
                     _sessionsById.TryGetValue(pSessId, out WorldClientSession pSess) &&
                     pSess.Stage == PeerJoinStage.Playing)

@@ -1056,7 +1056,12 @@ namespace SailwindCoop.Runtime
                     CrewRosterStateMsg prevRoster = LatestCrewRoster;
                     LatestCrewRoster = crewRoster;
                     if (prevRoster == null || prevRoster.CrewId != crewRoster.CrewId ||
-                        prevRoster.OwnershipPolicy != crewRoster.OwnershipPolicy) ItemOwnership.Refresh();
+                        prevRoster.OwnershipPolicy != crewRoster.OwnershipPolicy)
+                    {
+                        if (prevRoster == null || prevRoster.CrewId != crewRoster.CrewId)
+                            ItemOwnership.RefreshMissionBindings();
+                        ItemOwnership.Refresh();
+                    }
                     HouseOwnershipSync.ApplyFromCrewRoster(crewRoster.CrewId);
                     NotifyCrewRosterTransitions(prevRoster, crewRoster);
                     OnCrewRosterUpdated?.Invoke(crewRoster);
@@ -1454,8 +1459,7 @@ namespace SailwindCoop.Runtime
                      next.LeaderPlayerId == next.LocalPlayerId &&
                      !next.IsSoloCrew)
             {
-                toastCoop.ShowToast("You are now the leader of \"" + (string.IsNullOrEmpty(next.CrewName) ? "Crew" : next.CrewName) + "\"." +
-                        (prev.IsSoloCrew && prev.SoloMissions > 0 ? " Solo missions cancelled." : ""), 5f);
+                toastCoop.ShowToast("You are now the leader of \"" + (string.IsNullOrEmpty(next.CrewName) ? "Crew" : next.CrewName) + "\".", 5f);
             }
             else if (prev.UseSharedTreasury != next.UseSharedTreasury && !next.IsSoloCrew)
             {

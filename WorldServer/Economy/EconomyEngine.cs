@@ -1545,7 +1545,6 @@ namespace SailwindCoop.WorldServer
                 {
                     if (!_db.Items.TryGetValue(source, out ItemRecord input) || input.AccessMode == ItemAccessMode.Public) continue;
                     SetAccess(_db.Items[id], input.AccessMode, input.AccessMode == ItemAccessMode.Crew ? input.OwnerCrewId : input.OwnerPlayerId);
-                    _db.Items[id].MissionIndex = input.MissionIndex;
                     break;
                 }
                 if (id >= _db.NextItemId) _db.NextItemId = id + 1u;

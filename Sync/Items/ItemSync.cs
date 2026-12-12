@@ -1026,6 +1026,7 @@ namespace SailwindCoop.Sync
                             if (!LocalHand(live.Item) && live.Item.held == null && !InPersonalInventory(live.Item))
                             {
                                 ApplyScalarState(live.Item, rec.Amount, rec.Health, sold: true, rec.Nailed);
+                                ApplyMissionIndex(live.Item, id, rec.MissionIndex);
                                 if (spatialReady)
                                 {
                                     ApplyWirePose(
@@ -1103,6 +1104,7 @@ namespace SailwindCoop.Sync
                                     bound.Revision = Math.Max(bound.Revision, Math.Max(1u, rec.ItemRevision));
                                     bound.Gate.Clear();
                                     ApplyScalarState(spawned, rec.Amount, rec.Health, sold: true, rec.Nailed);
+                                    ApplyMissionIndex(spawned, id, rec.MissionIndex);
                                     bool hasCrateOp = false;
                                     int desiredCrate = rec.ParentItemId != 0u && rec.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Container
                                         ? unchecked((int)rec.ParentItemId)

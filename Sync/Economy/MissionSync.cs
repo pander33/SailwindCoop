@@ -962,8 +962,9 @@ namespace SailwindCoop.Sync
             if (ded == null || ded.State != Runtime.DedicatedClientState.Playing)
                 return;
             MissionEntry[] entries = prebuilt;
+            string sig = null;
             if (entries == null)
-                BuildSignature(EconomyOverhaulCompat.Present && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul), out entries);
+                sig = BuildSignature(EconomyOverhaulCompat.Present && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul), out entries);
             if (_journalCrew == Guid.Empty || ded.LatestCrewRoster?.CrewId != _journalCrew) return;
             // Keep the exact server representation for slots Unity did not change.
             // A missing prefab or local rounding must not erase a teammate's mission.
@@ -996,6 +997,7 @@ namespace SailwindCoop.Sync
             }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             _serverBase = outgoing;
             _localBase = entries;
+            if (sig != null) _lastSig = sig;
         }
     }
 

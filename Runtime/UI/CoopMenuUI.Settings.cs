@@ -590,6 +590,7 @@ namespace SailwindCoop.Runtime
             GUILayout.FlexibleSpace();
             GUILayout.Label(isSingleMode ? "Single Server Crew" : (roster.IsSoloCrew ? "Solo" : roster.CrewName), _muted);
             GUILayout.EndHorizontal();
+            _teamMenu.Sync(roster);
             bool confirming = _teamMenu.Confirming;
             if (confirming) GUILayout.Label(_teamMenu.Prompt(roster), _text);
             foreach (var choice in _teamMenu.Options(roster))

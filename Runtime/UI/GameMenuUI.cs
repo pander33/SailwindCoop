@@ -1606,6 +1606,7 @@ namespace SailwindCoop.Runtime
             }
 
             var allEntries = new List<Entry>();
+            _teams.Sync(roster);
             foreach (var choice in _teams.Options(roster))
             {
                 allEntries.Add(new Entry(choice.Label, () =>

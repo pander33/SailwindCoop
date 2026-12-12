@@ -6213,6 +6213,32 @@ internal static partial class Program
                    engine.CanSellCargo(partner, personal) && !engine.CanSellCargo(owner, personal), "Gift switches rights");
             Assert(engine.ChangeAccess(partner, personal.ItemId, ItemAccessMode.Crew, Guid.Empty, 1000004L) &&
                    engine.CanSellCargo(owner, personal), "Team sharing enables teammate sale");
+            Assert(!engine.ChangeAccess(partner, personal.ItemId, ItemAccessMode.Crew, Guid.Empty, 10000045L),
+                   "No-op access change must be rejected");
+            // Recursive container transfer: transferring a personal crate transfers its contained personal items too.
+            var giftBox = new ItemRecord { ItemId = 800004, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = owner.PlayerId };
+            var giftInside = new ItemRecord
+            {
+                ItemId = 800005,
+                AccessMode = ItemAccessMode.Personal,
+                OwnerPlayerId = owner.PlayerId,
+                ParentItemId = giftBox.ItemId,
+                Placement = ItemPlacementKind.Container,
+            };
+            hostReplayed.Database.Items[giftBox.ItemId] = giftBox;
+            hostReplayed.Database.Items[giftInside.ItemId] = giftInside;
+            engine.ReassignedCargo.Clear();
+            Assert(engine.ChangeAccess(owner, giftBox.ItemId, ItemAccessMode.Personal, partner.PlayerId, 10000046L) &&
+                   giftBox.OwnerPlayerId == partner.PlayerId && giftInside.OwnerPlayerId == partner.PlayerId &&
+                   engine.CanSellCargo(partner, giftBox) && engine.ReassignedCargo.Count == 2,
+                   "Container transfer must reassign contained items so recipient can sell the crate");
+            // Postal missions with PostalKind != 0 and GoodCount/GoodPrefabIndex == 0 must merge cleanly.
+            var postal = new MissionEntry { MissionIndex = 2, PostalKind = 1, PostalLetterId = "letter-1", GoodCount = 0, GoodPrefabIndex = 0 };
+            Assert(WorldServerHost.TryMergeJournal(
+                       Array.Empty<MissionEntry>(),
+                       new CrewMissionRequestMsg { BaseMissions = Array.Empty<MissionEntry>(), Missions = new[] { postal } },
+                       out var mergedPostal, out _) && mergedPostal.Length == 1 && mergedPostal[0].PostalKind == 1,
+                   "TryMergeJournal must accept postal missions with zero good fields");
             Assert(engine.LeaveCrewToSolo(pid1, pid1, false, 1000005L, out _) &&
                    engine.LeaveCrewToSolo(partner.PlayerId, partner.PlayerId, false, 1000006L, out _) &&
                    personal.AccessMode == ItemAccessMode.Personal && personal.OwnerPlayerId == partner.PlayerId,

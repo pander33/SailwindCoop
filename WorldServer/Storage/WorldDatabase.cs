@@ -1266,7 +1266,10 @@ namespace SailwindCoop.WorldServer
                     }
                     if (formatVersion >= 5)
                     {
-                        c.JoinPolicy = (CrewJoinPolicy)br.ReadByte();
+                        byte rawPolicy = br.ReadByte();
+                        if (rawPolicy > (byte)CrewJoinPolicy.ByRequest)
+                            throw new InvalidDataException("Invalid crew join policy: " + rawPolicy);
+                        c.JoinPolicy = (CrewJoinPolicy)rawPolicy;
                         int requests = ReadCheckedCount(br, 16, 16);
                         for (int n = 0; n < requests; n++) c.PendingJoinRequests.Add(ReadGuid(br));
                     }

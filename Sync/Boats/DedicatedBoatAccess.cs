@@ -108,7 +108,10 @@ namespace SailwindCoop.Sync
             if (notify && Time.unscaledTime >= _nextNoticeAt)
             {
                 _nextNoticeAt = Time.unscaledTime + 2f;
-                CoopBehaviour.Notice("This vessel is locked to another crew.");
+                bool privateOwner = coop.Dedicated.TryGetBoatOwner(boatIndex, out var ownerDto) && ownerDto.PrivateControls;
+                CoopBehaviour.Notice(privateOwner
+                    ? "Controls are locked to the vessel owner."
+                    : "This vessel is locked to another crew.");
             }
             return false;
         }

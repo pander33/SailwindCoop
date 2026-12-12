@@ -2005,10 +2005,13 @@ namespace SailwindCoop.Net
             w.Put(JoinPolicy);
             w.Put(OwnershipPolicy);
             w.Put(SoloMissions);
-            if (Teams.Length > 64 || Applications.Length > 16) throw new InvalidDataException("Team list too large");
-            w.Put((ushort)Teams.Length);
-            foreach (var team in Teams)
+            PublicTeamDto[] teams = Teams ?? Array.Empty<PublicTeamDto>();
+            CrewMemberDto[] applications = Applications ?? Array.Empty<CrewMemberDto>();
+            if (teams.Length > 64 || applications.Length > 16) throw new InvalidDataException("Team list too large");
+            w.Put((ushort)teams.Length);
+            foreach (var rawTeam in teams)
             {
+                var team = rawTeam ?? new PublicTeamDto();
                 BubbleWire.PutGuid(w, team.CrewId);
                 BubbleWire.PutBoundedString(w, team.Name, 48);
                 BubbleWire.PutBoundedString(w, team.LeaderName, 32);
@@ -2017,8 +2020,8 @@ namespace SailwindCoop.Net
                 w.Put(team.Shared);
                 w.Put(team.Applied);
             }
-            w.Put((ushort)Applications.Length);
-            foreach (var applicant in Applications) applicant.Write(w);
+            w.Put((ushort)applications.Length);
+            foreach (var applicant in applications) (applicant ?? new CrewMemberDto()).Write(w);
         }
 
         public void Deserialize(NetDataReader r)
@@ -2059,10 +2062,13 @@ namespace SailwindCoop.Net
             for (int i = 0; i < inviteCount; i++) PendingInvites[i] = CrewInviteDto.Read(r);
             JoinPolicy = r.GetByte();
             OwnershipPolicy = r.GetByte();
+            if (JoinPolicy > 2 || OwnershipPolicy > 2)
+                throw new InvalidDataException("Invalid team or ownership policy");
             SoloMissions = r.GetByte();
             Teams = new PublicTeamDto[BubbleWire.ReadCheckedCount(r, 64, 24)];
             for (int i = 0; i < Teams.Length; i++)
-                Teams[i] = new PublicTeamDto
+            {
+                var team = new PublicTeamDto
                 {
                     CrewId = BubbleWire.ReadGuid(r),
                     Name = BubbleWire.ReadBoundedString(r, 48),
@@ -2072,6 +2078,9 @@ namespace SailwindCoop.Net
                     Shared = r.GetBool(),
                     Applied = r.GetBool(),
                 };
+                if (team.JoinPolicy > 2) throw new InvalidDataException("Invalid public team join policy");
+                Teams[i] = team;
+            }
             Applications = new CrewMemberDto[BubbleWire.ReadCheckedCount(r, 16, 28)];
             for (int i = 0; i < Applications.Length; i++) Applications[i] = CrewMemberDto.Read(r);
         }
@@ -2194,9 +2203,10 @@ namespace SailwindCoop.Net
         public void Serialize(NetDataWriter w)
         {
             BubbleWire.PutGuid(w, SourceCrewId);
-            if (BaseMissions.Length > MaxMissions) throw new InvalidDataException("Too many baseline missions");
-            w.Put((byte)BaseMissions.Length);
-            foreach (var mission in BaseMissions) WriteMissionEntry(w, mission);
+            MissionEntry[] baseList = BaseMissions ?? Array.Empty<MissionEntry>();
+            if (baseList.Length > MaxMissions) throw new InvalidDataException("Too many baseline missions");
+            w.Put((byte)baseList.Length);
+            foreach (var mission in baseList) WriteMissionEntry(w, mission);
             w.Put((byte)Op);
             MissionEntry[] list = Missions ?? Array.Empty<MissionEntry>();
             if (list.Length > MaxMissions)
@@ -2217,8 +2227,9 @@ namespace SailwindCoop.Net
         {
             SourceCrewId = BubbleWire.ReadGuid(r);
             int baselineCount = r.GetByte();
-            if (baselineCount > MaxMissions) throw new InvalidDataException("Too many baseline missions");
-            BaseMissions = new MissionEntry[baselineCount];
+            if (baselineCount > MaxMissions || baselineCount * 48 > r.AvailableBytes)
+                throw new InvalidDataException("Too many baseline missions");
+            BaseMissions = baselineCount == 0 ? Array.Empty<MissionEntry>() : new MissionEntry[baselineCount];
             for (int i = 0; i < baselineCount; i++) BaseMissions[i] = ReadMissionEntry(r);
             Op = (CrewMissionOp)r.GetByte();
             int count = r.GetByte();

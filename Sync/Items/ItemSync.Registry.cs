@@ -226,6 +226,8 @@ namespace SailwindCoop.Sync
                     if (TryApplyItemState(waiting) == ItemApplyStatus.Applied) _pendingStates.Remove(msg.InstanceId);
                 _pendingSpawns.Remove(msg.InstanceId);
                 _spawnWait.Remove(msg.InstanceId);
+                if (SessionGateway.IsDedicatedActive && ItemOwnership.HasRecord(msg.InstanceId))
+                    ItemOwnership.Refresh();
             }
             // Lifecycle notices are emitted by the originating domain, never by manifests/echoes.
         }
@@ -1338,9 +1340,9 @@ namespace SailwindCoop.Sync
 
         internal void RefreshMissionBinding(int id)
         {
-            if (_byInstanceId.TryGetValue(id, out var entry) && entry.Item != null &&
-                ItemOwnership.TryMissionSlot(id, out int slot, out _))
-                ApplyMissionIndex(entry.Item, id, slot);
+            if (!_byInstanceId.TryGetValue(id, out var entry) || entry.Item == null) return;
+            int slot = ItemOwnership.TryMissionSlot(id, out int savedSlot, out _) ? savedSlot : -1;
+            ApplyMissionIndex(entry.Item, id, slot);
         }
 
         private void RetryMissionGoods()

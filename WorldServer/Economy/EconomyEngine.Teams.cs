@@ -73,9 +73,14 @@ namespace SailwindCoop.WorldServer
                     item.AccessMode == ItemAccessMode.Public || !CanUse(actor, item) || !CanSellCargo(actor, item) ||
                     !_db.Crews.TryGetValue(actor.CrewId, out CrewRecord crew) ||
                     (item.AccessMode == ItemAccessMode.Crew && crew.LeaderPlayerId != actor.PlayerId)) return false;
-                if (mode == ItemAccessMode.Crew && crew.IsExplicitTeam) recipient = crew.CrewId;
+                if (mode == ItemAccessMode.Crew && (crew.IsExplicitTeam || crew.IsGlobalSingleCrew)) recipient = crew.CrewId;
                 else if (mode == ItemAccessMode.Public) recipient = Guid.Empty;
                 else if (mode != ItemAccessMode.Personal || !_db.Players.ContainsKey(recipient)) return false;
+                if (item.AccessMode == mode &&
+                    (mode == ItemAccessMode.Public ||
+                     (mode == ItemAccessMode.Personal && item.OwnerPlayerId == recipient) ||
+                     (mode == ItemAccessMode.Crew && item.OwnerCrewId == recipient)))
+                    return false;
                 CommitCrewMutation(actor.PlayerId, CrewMutationSubOp.ItemAccess, now, writer =>
                 {
                     writer.Write(id);
@@ -88,7 +93,21 @@ namespace SailwindCoop.WorldServer
 
         private void ApplyAccess(uint id, ItemAccessMode mode, Guid recipient)
         {
-            if (_db.Items.TryGetValue(id, out ItemRecord item)) SetAccess(item, mode, recipient);
+            if (!_db.Items.TryGetValue(id, out ItemRecord root)) return;
+            var pending = new Queue<ItemRecord>();
+            var seen = new HashSet<uint>();
+            pending.Enqueue(root);
+            while (pending.Count > 0)
+            {
+                ItemRecord next = pending.Dequeue();
+                if (!seen.Add(next.ItemId) || next.Placement == ItemPlacementKind.Tombstone) continue;
+                SetAccess(next, mode, recipient);
+                if (!_replayingWal) ReassignedCargo.Add(next);
+                foreach (var child in _db.Items.Values)
+                    if (child.ParentItemId == next.ItemId && child.Placement == ItemPlacementKind.Container &&
+                        child.MissionIndex < 0)
+                        pending.Enqueue(child);
+            }
         }
 
         internal bool SetVesselAccess(PlayerRecord actor, Guid vesselId, bool restricted, long now)

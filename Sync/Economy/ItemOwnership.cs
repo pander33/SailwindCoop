@@ -14,9 +14,12 @@ namespace SailwindCoop.Sync
             new System.Runtime.CompilerServices.ConditionalWeakTable<ShipItem, Origin>();
         internal sealed class Origin { internal bool Starter; }
 
+        internal static bool IsFood(Component item)
+            => item is ShipItemFood || (item != null && item.GetComponent<ShipItemFood>() != null);
+
         internal static void MarkPurchase(ShipItem item, bool starter = false)
         {
-            if (item != null && SessionGateway.IsDedicatedPlaying)
+            if (item != null && !IsFood(item) && SessionGateway.IsDedicatedPlaying)
                 Origins.GetValue(item, _ => new Origin()).Starter = starter;
         }
 
@@ -28,16 +31,18 @@ namespace SailwindCoop.Sync
             new Dictionary<IslandMarketWarehouseArea, HashSet<Collider>>();
         private static readonly MethodInfo Enter = typeof(IslandMarketWarehouseArea).GetMethod("OnTriggerEnter",
             BindingFlags.Instance | BindingFlags.NonPublic);
+        private static bool _refreshing;
 
         internal static void Clear()
         {
             Records.Clear();
             Areas.Clear();
+            _refreshing = false;
         }
 
         internal static void Track(IslandMarketWarehouseArea area, Collider collider, bool inside)
         {
-            if (!SessionGateway.IsDedicatedActive || area == null || collider == null || !collider.GetComponent<Good>()) return;
+            if (_refreshing || !SessionGateway.IsDedicatedActive || area == null || collider == null || !collider.GetComponent<Good>()) return;
             if (!Areas.TryGetValue(area, out HashSet<Collider> goods))
             {
                 if (!inside) return;
@@ -49,6 +54,8 @@ namespace SailwindCoop.Sync
 
         internal static void Refresh()
         {
+            if (_refreshing || !GameState.playing || GameState.currentlyLoading || EconomyUI.instance == null) return;
+            _refreshing = true;
             try
             {
                 var removed = new List<IslandMarketWarehouseArea>();
@@ -57,13 +64,19 @@ namespace SailwindCoop.Sync
                     if (pair.Key == null) { removed.Add(pair.Key); continue; }
                     pair.Key.ValidateList();
                     pair.Value.RemoveWhere(c => c == null || !c.gameObject.activeInHierarchy);
-                    foreach (var collider in pair.Value) Enter?.Invoke(pair.Key, new object[] { collider });
+                    if (pair.Value.Count == 0) continue;
+                    var snapshot = new Collider[pair.Value.Count];
+                    pair.Value.CopyTo(snapshot);
+                    for (int i = 0; i < snapshot.Length; i++)
+                        if (snapshot[i] != null && snapshot[i].gameObject.activeInHierarchy)
+                            Enter?.Invoke(pair.Key, new object[] { snapshot[i] });
                 }
                 foreach (var area in removed) Areas.Remove(area);
                 if (EconomyUI.instance != null && EconomyUI.instance.gameObject.activeInHierarchy)
                     EconomyUI.instance.RefreshPage();
             }
             catch (Exception ex) { Plugin.Logger.LogWarning("[Ownership] Warehouse refresh: " + ex.Message); }
+            finally { _refreshing = false; }
         }
 
         internal static void Seed(ItemRecord item)
@@ -83,13 +96,30 @@ namespace SailwindCoop.Sync
 
         internal static void Forget(uint id) => Records.Remove(id);
 
+        internal static bool HasRecord(int id) => id > 0 && Records.ContainsKey((uint)id);
+
+        internal static bool CanUseLocal(Component item, string denyMessage = null)
+        {
+            if (InteractionContext.Suppressed || !SessionGateway.IsDedicatedActive || item == null || IsFood(item)) return true;
+            var save = item.GetComponent<SaveablePrefab>();
+            if (save == null || !Records.TryGetValue((uint)save.instanceId, out var ownership)) return true;
+            var roster = CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster;
+            bool ok = roster != null &&
+                (roster.OwnershipPolicy == (byte)ItemOwnershipPolicy.Open || ownership.Mode == 0 ||
+                 ownership.Owner == (ownership.Mode == (byte)ItemAccessMode.Crew ? roster.CrewId : roster.LocalPlayerId));
+            if (!ok && !string.IsNullOrEmpty(denyMessage))
+                NotificationUi.instance?.ShowNotification(denyMessage);
+            return ok;
+        }
+
         internal static void Apply(ItemOwnershipMsg update, bool refresh = true)
         {
+            bool hadMission = Records.TryGetValue(update.ItemId, out var prev) && prev.MissionIndex >= 0;
             if (update.Mode == 0 && update.MissionIndex < 0) Records.Remove(update.ItemId);
             else Records[update.ItemId] = update;
             if (refresh)
             {
-                if (update.MissionIndex >= 0) ItemSync.Instance?.RefreshMissionBinding((int)update.ItemId);
+                if (hadMission || update.MissionIndex >= 0) ItemSync.Instance?.RefreshMissionBinding((int)update.ItemId);
                 Refresh();
             }
         }
@@ -133,6 +163,7 @@ namespace SailwindCoop.Sync
         private static bool AllowedSingle(Component item, bool pickup, bool delivery)
         {
             if (!SessionGateway.IsDedicatedActive || item == null) return true;
+            if (!delivery && IsFood(item)) return true;
             var save = item.GetComponent<SaveablePrefab>();
             if (save == null || !Records.TryGetValue((uint)save.instanceId, out var ownership)) return true;
             var roster = CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster;
@@ -147,25 +178,57 @@ namespace SailwindCoop.Sync
         // Author GUIDs are resolved only by the bubble leader, after server routing.
         internal static bool CanSellFor(uint actor, int id)
         {
-            if (!SessionGateway.IsDedicatedPlaying || !Records.TryGetValue((uint)id, out var item)) return true;
+            if (!SessionGateway.IsDedicatedPlaying) return true;
+            if (!CanSellSingleFor(actor, id)) return false;
+            var live = ItemSync.Instance?.FindByInstanceId(id);
+            var inventory = live != null ? live.GetComponent<CrateInventory>() : null;
+            if (inventory == null) return true;
+            return CanSellContentsFor(actor, inventory, new HashSet<CrateInventory>());
+        }
+
+        private static bool CanSellContentsFor(uint actor, CrateInventory inventory, HashSet<CrateInventory> seen)
+        {
+            if (!seen.Add(inventory)) return false;
+            if (inventory.containedItems == null) return true;
+            foreach (var child in inventory.containedItems)
+            {
+                if (child == null) continue;
+                var save = child.GetComponent<SaveablePrefab>();
+                if (save != null && !CanSellSingleFor(actor, save.instanceId)) return false;
+                var nested = child.GetComponent<CrateInventory>();
+                if (nested != null && !CanSellContentsFor(actor, nested, seen)) return false;
+            }
+            return true;
+        }
+
+        private static bool CanSellSingleFor(uint actor, int id)
+        {
+            if (!Records.TryGetValue((uint)id, out var item)) return true;
             var roster = CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster;
             if (item.MissionIndex >= 0 || roster == null) return false;
-            if (roster.OwnershipPolicy == (byte)ItemOwnershipPolicy.Open) return true;
-            foreach (var player in roster.OnlinePlayers)
-                if (player.NetId == actor)
+            if (roster.OwnershipPolicy == (byte)ItemOwnershipPolicy.Open || item.Mode == 0) return true;
+            var players = roster.OnlinePlayers;
+            if (players == null) return false;
+            foreach (var player in players)
+                if (player != null && player.NetId == actor)
                     return item.Owner == (item.Mode == (byte)ItemAccessMode.Crew ? player.CrewId : player.PlayerId);
             return false;
         }
 
-        internal static uint HeldForTransfer(CrewRosterStateMsg roster)
+        internal static uint HeldForTransfer(CrewRosterStateMsg roster, out ItemAccessMode mode)
         {
+            mode = ItemAccessMode.Public;
+            if (roster == null) return 0;
             var held = ItemSync.Instance?.LocalHeldItem;
-            if (held == null) return 0;
+            if (held == null || IsFood(held)) return 0;
             var save = held.GetComponent<SaveablePrefab>();
             if (save == null || !Records.TryGetValue((uint)save.instanceId, out var item) || item.MissionIndex >= 0) return 0;
             if (item.Mode == (byte)ItemAccessMode.Personal && item.Owner == roster.LocalPlayerId ||
                 item.Mode == (byte)ItemAccessMode.Crew && item.Owner == roster.CrewId && roster.LeaderPlayerId == roster.LocalPlayerId)
+            {
+                mode = (ItemAccessMode)item.Mode;
                 return item.ItemId;
+            }
             return 0;
         }
     }
