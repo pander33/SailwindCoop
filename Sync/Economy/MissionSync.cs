@@ -20,6 +20,9 @@ namespace SailwindCoop.Sync
         internal const int Slots = 5;
 
         private readonly CoopNet _net;
+        private Guid _journalCrew;
+        private MissionEntry[] _serverBase = Array.Empty<MissionEntry>();
+        private MissionEntry[] _localBase = Array.Empty<MissionEntry>();
         private string _lastSig = null;     // host: last broadcast journal signature
         private const float CheckSeconds = 0.25f;
         private float _checkTimer;
@@ -69,8 +72,7 @@ namespace SailwindCoop.Sync
             if (isDed)
             {
                 SendCrewMissionSnapshot(CrewMissionOp.SyncSnapshot, entries);
-                if (isLeader && IsDedicatedSameCrewAsLeader())
-                    SessionGateway.Send(_net, new MissionJournalMsg { Missions = entries }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                // WorldServer distributes the merged team journal across all bubbles.
                 MissionText = entries.Length + " missions (crew)";
                 return;
             }
@@ -162,8 +164,7 @@ namespace SailwindCoop.Sync
         public void OnMissionJournal(MissionJournalMsg msg, LiteNetLib.NetPeer fromPeer)
         {
             if (!SessionGateway.IsBubbleMember(_net) || msg?.Missions == null) return;
-            if (SessionGateway.IsDedicatedPlaying && !IsDedicatedSameCrewAsLeader())
-                return;
+            if (SessionGateway.IsDedicatedActive) return;
             // Always applied: the host sends only a change or the post-load baseline, and a world load
             // may have replaced the local journal since the previous one.
             ApplyJournal(msg.Missions);
@@ -206,7 +207,10 @@ namespace SailwindCoop.Sync
 
             ApplyJournal(msg.Missions ?? Array.Empty<MissionEntry>());
             bool includeMod = EconomyOverhaulCompat.Present && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul);
-            _lastSig = BuildSignature(includeMod, out _);
+            ItemOwnership.RefreshMissionBindings();
+            _journalCrew = msg.CrewId;
+            _serverBase = msg.Missions ?? Array.Empty<MissionEntry>();
+            _lastSig = BuildSignature(includeMod, out _localBase);
             MissionText = (msg.Missions != null ? msg.Missions.Length : 0) + " missions (crew)";
 
             if (msg.HasRewardNotice)
@@ -546,6 +550,11 @@ namespace SailwindCoop.Sync
                         goodSlot = cargoInfo.Slot;
                         _crossCrewCargo.Remove(msg.InstanceId);
                     }
+                    else if (ItemOwnership.TryMissionSlot(msg.InstanceId, out int savedSlot, out bool local) && !local)
+                    {
+                        // WorldServer already checked the persisted owner, slot, prefab and destination.
+                        goodSlot = savedSlot;
+                    }
                     else if (good.GetAssignedMission() != null)
                     {
                         ReplyDelivery(fromPeer, msg, false, "You cannot deliver another crew's contract cargo.");
@@ -833,6 +842,8 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            _journalCrew = Guid.Empty;
+            _serverBase = _localBase = Array.Empty<MissionEntry>();
             _lastSig = null;
             _checkTimer = 0f;
             _lastDeliverId = 0;
@@ -953,11 +964,28 @@ namespace SailwindCoop.Sync
             MissionEntry[] entries = prebuilt;
             if (entries == null)
                 BuildSignature(EconomyOverhaulCompat.Present && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul), out entries);
+            if (_journalCrew == Guid.Empty || ded.LatestCrewRoster?.CrewId != _journalCrew) return;
+            // Keep the exact server representation for slots Unity did not change.
+            // A missing prefab or local rounding must not erase a teammate's mission.
+            var next = new List<MissionEntry>(Slots);
+            for (int i = 0; i < Slots; i++)
+            {
+                int before = Array.FindIndex(_localBase, x => x.MissionIndex == i);
+                int after = Array.FindIndex(entries, x => x.MissionIndex == i);
+                if (before < 0 && after < 0 || before >= 0 && after >= 0 && _localBase[before].Equals(entries[after]))
+                {
+                    int original = Array.FindIndex(_serverBase, x => x.MissionIndex == i);
+                    if (original >= 0) next.Add(_serverBase[original]);
+                }
+                else if (after >= 0) next.Add(entries[after]);
+            }
+            var outgoing = next.ToArray();
             ded.Send(new CrewMissionRequestMsg
             {
-                SourceCrewId = ded.LatestCrewRoster?.CrewId ?? Guid.Empty,
+                SourceCrewId = _journalCrew,
+                BaseMissions = _serverBase,
                 Op = op,
-                Missions = entries,
+                Missions = outgoing,
                 Slot = slot,
                 DeliveredIncrement = deliveredInc,
                 RewardAmount = rewardAmount,
@@ -966,6 +994,8 @@ namespace SailwindCoop.Sync
                 RepAmount = repAmount,
                 MissionCompleted = completed,
             }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            _serverBase = outgoing;
+            _localBase = entries;
         }
     }
 

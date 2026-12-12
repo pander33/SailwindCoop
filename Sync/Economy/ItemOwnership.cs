@@ -75,16 +75,62 @@ namespace SailwindCoop.Sync
             }, false);
         }
 
+        internal static void RefreshMissionBindings()
+        {
+            foreach (var record in Records.Values)
+                if (record.MissionIndex >= 0) ItemSync.Instance?.RefreshMissionBinding((int)record.ItemId);
+        }
+
         internal static void Forget(uint id) => Records.Remove(id);
 
         internal static void Apply(ItemOwnershipMsg update, bool refresh = true)
         {
             if (update.Mode == 0 && update.MissionIndex < 0) Records.Remove(update.ItemId);
             else Records[update.ItemId] = update;
-            if (refresh) Refresh();
+            if (refresh)
+            {
+                if (update.MissionIndex >= 0) ItemSync.Instance?.RefreshMissionBinding((int)update.ItemId);
+                Refresh();
+            }
+        }
+
+        internal static bool TryMissionSlot(int id, out int slot, out bool local)
+        {
+            slot = -1;
+            local = false;
+            if (!SessionGateway.IsDedicatedActive || !Records.TryGetValue((uint)id, out var record) || record.MissionIndex < 0)
+                return false;
+            slot = record.MissionIndex;
+            var roster = CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster;
+            local = roster != null && (record.Mode == 0 || record.Owner ==
+                (record.Mode == (byte)ItemAccessMode.Crew ? roster.CrewId : roster.LocalPlayerId));
+            return true;
         }
 
         internal static bool Allowed(Component item, bool pickup = false, bool delivery = false)
+        {
+            if (!AllowedSingle(item, pickup, delivery)) return false;
+            if (!SessionGateway.IsDedicatedActive || pickup || delivery || item == null) return true;
+            var inventory = item.GetComponent<CrateInventory>();
+            if (inventory == null) return true;
+            return CanSellContents(inventory, new HashSet<CrateInventory>());
+        }
+
+        private static bool CanSellContents(CrateInventory inventory, HashSet<CrateInventory> seen)
+        {
+            if (!seen.Add(inventory)) return false;
+            if (inventory.containedItems == null) return true;
+            foreach (var child in inventory.containedItems)
+            {
+                if (child == null) continue;
+                if (!AllowedSingle(child, false, false)) return false;
+                var nested = child.GetComponent<CrateInventory>();
+                if (nested != null && !CanSellContents(nested, seen)) return false;
+            }
+            return true;
+        }
+
+        private static bool AllowedSingle(Component item, bool pickup, bool delivery)
         {
             if (!SessionGateway.IsDedicatedActive || item == null) return true;
             var save = item.GetComponent<SaveablePrefab>();

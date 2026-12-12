@@ -516,9 +516,13 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < wallet.Length; i++)
                 delta[i] = wallet[i] - (i < _dedicatedBaseline.Length ? _dedicatedBaseline[i] : 0);
             _dedicatedBaseline = (int[])wallet.Clone();
+            SendDedicatedDelta(delta, _dedicatedShared);
+        }
+
+        private void SendDedicatedDelta(int[] delta, bool wasShared)
+        {
             _seq = (_seq + 1u) & 0x7FFFFFFFu;
             if (_seq == 0u) _seq = 1u;
-            bool wasShared = _dedicatedShared;
             _dedicatedPending.Add(new DedicatedPendingDelta { Seq = _seq, WasShared = wasShared, Delta = delta });
             uint wireSeq = wasShared ? (_seq | DedicatedSharedSeqFlag) : _seq;
             SessionGateway.Send(_net, new WalletDeltaMsg { Seq = wireSeq, Delta = delta }, DeliveryMethod.ReliableOrdered);
@@ -662,6 +666,25 @@ namespace SailwindCoop.Sync
         internal int MoveFeeToOwn(int currency, int taken, float share)
         {
             int[] wallet = PlayerGold.currency;
+            if (SessionGateway.IsDedicatedPlaying && _dedicatedShared)
+            {
+                if (wallet == null || currency < 0 || currency >= wallet.Length || currency >= 4 || taken < 0)
+                    return taken;
+                // Undo vanilla's debit before the next shared-wallet diff. Only the player
+                // being recovered owes the fee, even when the visible treasury is empty.
+                wallet[currency] += taken;
+                var session = Runtime.CoopBehaviour.Instance?.Dedicated;
+                var reserve = session?.LatestCrewRoster?.PersonalReserve ?? session?.Bootstrap?.LastBootstrap?.Player?.PersonalReserve;
+                int balance = reserve != null && currency < reserve.Length ? Math.Max(0, reserve[currency]) : 0;
+                int fee = share >= 1f ? balance : Mathf.RoundToInt(balance * Mathf.Clamp01(share));
+                if (fee > 0)
+                {
+                    var delta = new int[4];
+                    delta[currency] = -fee;
+                    SendDedicatedDelta(delta, false);
+                }
+                return fee;
+            }
             if (_net.Role != Role.Client || _personal == null || wallet == null || currency < 0 ||
                 currency >= wallet.Length || currency >= _personal.Length) return taken;
             wallet[currency] += taken;

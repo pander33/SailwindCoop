@@ -1071,8 +1071,13 @@ namespace SailwindCoop.WorldServer
                         var accessReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         var request = Protocol.ReadBody(type, accessReader);
                         if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord sender)) return;
-                        if (request is MissionDeliverMsg delivery && Database.Items.TryGetValue((uint)delivery.InstanceId, out ItemRecord cargo) &&
-                            !Economy.CanUse(sender, cargo)) return;
+                        if (request is MissionDeliverMsg delivery && !delivery.PostalDropOff && !delivery.StagedCargo)
+                        {
+                            if (!Database.Items.TryGetValue((uint)delivery.InstanceId, out var cargo) ||
+                                !Economy.CanDeliverCargo(sender, cargo, delivery.PrefabIndex, delivery.PortIndex)) return;
+                        }
+                        else if (request is MissionDeliverMsg other && Database.Items.TryGetValue((uint)other.InstanceId, out var special) &&
+                            !Economy.CanUse(sender, special)) return;
                         if (request is TradePurchaseMsg batch)
                         {
                             foreach (var line in batch.Sales)
@@ -1419,6 +1424,7 @@ namespace SailwindCoop.WorldServer
                         SendBubbleDiceBaselineToSession(session, session.Routing.BubbleId);
                         SendEconomyAuthorityToSession(session);
                         SendPersonalWalletSnapshot(session);
+                        SendCrewRosterToSession(session);
                         SendCrewMissionsToSession(session);
                         ReplayBubbleWorldState(session, logicNowMs);
                         ReplayUnlockedOnsenToSession(session);
@@ -1667,6 +1673,7 @@ namespace SailwindCoop.WorldServer
                     bool activeShared = Economy.IsPlayerUsingSharedWallet(session.PlayerId);
                     bool modeMismatch = deltaShared != activeShared;
                     BroadcastWalletStateToCrew(session.PlayerId, excludeSessionId: (anyRejected || modeMismatch) ? 0u : session.SessionId);
+                    if (activeShared && !deltaShared) SendCrewRosterToSession(session);
                     break;
                 }
 
@@ -4890,6 +4897,45 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // Each bubble sees a different point in time. Only apply slots that this sender
+        // actually changed, and reject competing edits to the same slot atomically.
+        internal static bool TryMergeJournal(IList<MissionEntry> current, CrewMissionRequestMsg req,
+            out MissionEntry[] merged, out bool refresh)
+        {
+            merged = null;
+            refresh = false;
+            const int count = CrewMissionRequestMsg.MaxMissions;
+            MissionEntry?[] Index(IList<MissionEntry> entries)
+            {
+                var slots = new MissionEntry?[count];
+                foreach (var m in entries)
+                {
+                    if (m.MissionIndex >= count || slots[m.MissionIndex].HasValue ||
+                        m.GoodCount <= 0 || m.GoodPrefabIndex <= 0 || m.DeliveredGoods < 0 ||
+                        m.DeliveredGoods > m.GoodCount) return null;
+                    slots[m.MissionIndex] = m;
+                }
+                return slots;
+            }
+            var live = Index(current);
+            var baseline = Index(req.BaseMissions);
+            var next = Index(req.Missions);
+            if (live == null || baseline == null || next == null) return false;
+            var result = new List<MissionEntry>(count);
+            for (int i = 0; i < count; i++)
+            {
+                if (!Nullable.Equals(baseline[i], next[i]))
+                {
+                    if (!Nullable.Equals(live[i], baseline[i])) return false;
+                    live[i] = next[i];
+                }
+                else if (!Nullable.Equals(live[i], next[i])) refresh = true;
+                if (live[i].HasValue) result.Add(live[i].Value);
+            }
+            merged = result.ToArray();
+            return true;
+        }
+
         private void HandleCrewMissionRequest(WorldClientSession session, CrewMissionRequestMsg req, long wallNowMs)
         {
             if (session.Stage != PeerJoinStage.Playing || req == null)
@@ -4898,40 +4944,30 @@ namespace SailwindCoop.WorldServer
                 !Database.Crews.TryGetValue(actor.CrewId, out CrewRecord crew))
                 return;
 
-            if (req.SourceCrewId != Guid.Empty && req.SourceCrewId != crew.CrewId) return;
             if (req.Op == CrewMissionOp.RequestFullState)
             {
                 SendCrewMissionsToSession(session);
                 return;
             }
 
+            if (req.Op > CrewMissionOp.DeliverCargo || req.SourceCrewId != crew.CrewId || req.Slot >= CrewMissionRequestMsg.MaxMissions ||
+                !TryMergeJournal(crew.SavedMissions, req, out var merged, out bool refresh))
+            {
+                SendCrewMissionsToSession(session);
+                return;
+            }
+
+            if (System.Linq.Enumerable.SequenceEqual(crew.SavedMissions, merged))
+            {
+                if (refresh || req.Op == CrewMissionOp.DeliverCargo) SendCrewMissionsToSession(session);
+                return;
+            }
             byte safeCurrencyRegion = req.CurrencyRegion < 4 ? req.CurrencyRegion : (byte)0;
             byte safeRepRegion = req.RepRegion < 4 ? req.RepRegion : (byte)0;
 
             if (req.Op == CrewMissionOp.DeliverCargo)
             {
-                if (req.DeliveredIncrement > 0 && (req.Missions == null || req.Missions.Length == 0))
-                {
-                    var updated = new List<MissionEntry>(crew.SavedMissions);
-                    for (int i = updated.Count - 1; i >= 0; i--)
-                    {
-                        MissionEntry m = updated[i];
-                        if (m.MissionIndex == req.Slot)
-                        {
-                            m.DeliveredGoods += req.DeliveredIncrement;
-                            if (req.MissionCompleted)
-                                updated.RemoveAt(i);
-                            else
-                                updated[i] = m;
-                            break;
-                        }
-                    }
-                    Economy.SyncCrewMissions(session.PlayerId, crew.CrewId, updated.ToArray(), wallNowMs);
-                }
-                else
-                {
-                    Economy.SyncCrewMissions(session.PlayerId, crew.CrewId, req.Missions ?? Array.Empty<MissionEntry>(), wallNowMs);
-                }
+                Economy.SyncCrewMissions(session.PlayerId, crew.CrewId, merged, wallNowMs);
 
                 if (req.RepAmount != 0)
                 {
@@ -4955,11 +4991,13 @@ namespace SailwindCoop.WorldServer
                     safeRepRegion,
                     req.RepAmount,
                     req.MissionCompleted);
+                if (refresh) SendCrewMissionsToSession(session);
                 if (!crew.IsExplicitTeam) SendCrewRosterToSession(session);
                 return;
             }
 
-            Economy.SyncCrewMissions(session.PlayerId, crew.CrewId, req.Missions, wallNowMs);
+            Economy.SyncCrewMissions(session.PlayerId, crew.CrewId, merged, wallNowMs);
+            if (refresh) SendCrewMissionsToSession(session);
             if (!crew.IsExplicitTeam) SendCrewRosterToSession(session);
             BroadcastCrewMissions(crew.CrewId, excludeSessionId: session.SessionId, false, 0, 0, 0, 0, false);
         }
@@ -6527,10 +6565,10 @@ namespace SailwindCoop.WorldServer
                 if (!Economy.JoinCrew(pr.PlayerId, targetCrew.CrewId, wallNowMs, out string err))
                     return err;
                 BroadcastWalletStateToCrew(pr.PlayerId);
+                BroadcastCrewRosterToAllPlaying();
                 BroadcastCrewMissions(targetCrew.CrewId, 0u, false, 0, 0, 0, 0, false);
                 if (prevCrew != Guid.Empty && prevCrew != targetCrew.CrewId)
                     BroadcastCrewMissions(prevCrew, 0u, false, 0, 0, 0, 0, false);
-                BroadcastCrewRosterToAllPlaying();
                 if (Database.OwnedHouses.Count > 0)
                     BroadcastHouseOwnershipSyncToAll(requestId: 0u, requesterSessionId: 0u);
                 return "Moved " + SanitizeForLog(pr.Name) + " to crew \"" + SanitizeForLog(targetCrew.Name) + "\".";
@@ -6549,6 +6587,7 @@ namespace SailwindCoop.WorldServer
                     pSess.Stage == PeerJoinStage.Playing)
                 {
                     SendPersonalWalletSnapshot(pSess);
+                    SendCrewRosterToSession(pSess);
                     SendCrewMissionsToSession(pSess);
                 }
                 if (prevCrew != Guid.Empty) BroadcastWalletStateForCrewId(prevCrew);

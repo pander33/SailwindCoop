@@ -61,7 +61,9 @@ namespace SailwindCoop.Net
         // 138: SoloTeams guest join on online boats, CrewActionKind.ClaimStarterBoat (15),
         //      CrewRosterStateMsg.CanClaimStarterBoat, 1-per-player starter boat limit, and idle starter boat storage (Schema v4).
         // 139: market snapshot revisions, server-credited mission payouts, and shelf replay expiry.
-        public const int Version = 140;
+        // 140: team policies, ownership, private boat controls and Schema v5.
+        // 141: crew mission edits carry the pre-edit journal for per-slot conflict checks.
+        public const int Version = 141;
         /// <summary>Connection key prefix sent by standard P2P CoopNet clients (<c>SailwindCoop:&lt;Protocol.Version&gt;</c>).</summary>
         public const string P2PConnectionKeyPrefix = "SailwindCoop:";
         /// <summary>Reject detail returned by a Dedicated / Bubble WorldServer when a client connects with a P2P key, triggering instant client redirect.</summary>

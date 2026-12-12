@@ -1251,6 +1251,7 @@ namespace SailwindCoop.Sync
             if (MissionSync.Instance != null)
             {
                 int iid = InstanceIdOf(item);
+                if (ItemOwnership.TryMissionSlot(iid, out int savedSlot, out _)) return savedSlot;
                 if (iid > 0 && MissionSync.Instance.TryGetCrossCrewCargoSlot(iid, out int ccSlot))
                     return ccSlot;
             }
@@ -1284,7 +1285,12 @@ namespace SailwindCoop.Sync
             try
             {
                 _pendingMissionGoods.Remove(instanceId);
-                if (SessionGateway.IsDedicatedPlaying &&
+                if (ItemOwnership.TryMissionSlot(instanceId, out int savedSlot, out bool local))
+                {
+                    if (!local) { good.RegisterAsMissionless(); return; }
+                    missionIndex = savedSlot;
+                }
+                else if (SessionGateway.IsDedicatedPlaying &&
                     MissionSync.Instance != null &&
                     !MissionSync.Instance.IsLeaderInSameCrew())
                 {
@@ -1328,6 +1334,13 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogWarning("[ItemSync] role=Client mission slot " + missionIndex + " for item id=" +
                                          instanceId + " not applied: " + ex.Message);
             }
+        }
+
+        internal void RefreshMissionBinding(int id)
+        {
+            if (_byInstanceId.TryGetValue(id, out var entry) && entry.Item != null &&
+                ItemOwnership.TryMissionSlot(id, out int slot, out _))
+                ApplyMissionIndex(entry.Item, id, slot);
         }
 
         private void RetryMissionGoods()

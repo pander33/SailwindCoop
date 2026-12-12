@@ -1099,6 +1099,10 @@ namespace SailwindCoop.Runtime
                     }
                     if (Bootstrap.OnJoinBootstrapEnd(jbEnd, _coopSlot, Send, SkipDiskStageForLocalHost || InPlaceReconnectMode))
                     {
+                        // Install once before catch-up, including embedded hosts that skip disk staging.
+                        if (Bootstrap.LastBootstrap != null)
+                            foreach (var item in Bootstrap.LastBootstrap.Items)
+                                if (item.Placement != ItemPlacementKind.Tombstone) ItemOwnership.Seed(item);
                         if (InPlaceReconnectMode && GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
                         {
                             DynamicBoatCloneManager.ReconcileClonesInPlace(Bootstrap.LastBootstrap.Vessels);

@@ -552,7 +552,8 @@ namespace SailwindCoop.Sync
                     item.Amount,
                     invSlot,
                     crateId,
-                    item.MissionIndex,
+                    (item.AccessMode == ItemAccessMode.Personal && item.OwnerPlayerId != player.PlayerId ||
+                     item.AccessMode == ItemAccessMode.Crew && item.OwnerCrewId != player.CrewId) ? -1 : item.MissionIndex,
                     parentObj,
                     0,
                     unchecked((int)item.ItemId));

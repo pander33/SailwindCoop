@@ -519,6 +519,7 @@ namespace ProtocolSmoke
                 },
                 new CrewMissionRequestMsg
                 {
+                    BaseMissions = new[] { new MissionEntry { MissionIndex = 1, GoodPrefabIndex = 210, GoodCount = 12, PostalLetterId = null } },
                     Op = CrewMissionOp.DeliverCargo,
                     Missions = new[]
                     {
@@ -1602,8 +1603,8 @@ namespace ProtocolSmoke
         private static void TestSaveSnapshotFastResumeSentinel(List<string> failures)
         {
             ushort protocolVersion = Convert.ToUInt16(typeof(Protocol).GetField("Version").GetRawConstantValue());
-            if (protocolVersion != 140)
-                failures.Add("Protocol.Version changed from 140 to " + protocolVersion);
+            if (protocolVersion != 141)
+                failures.Add("Protocol.Version changed from 141 to " + protocolVersion);
 
             var fastResume = new SaveSnapshotBeginMsg
             {

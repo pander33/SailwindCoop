@@ -33,6 +33,19 @@ namespace SailwindCoop.WorldServer
                 (item.AccessMode == ItemAccessMode.Crew && item.OwnerCrewId == player.CrewId);
         }
 
+        internal bool CanDeliverCargo(PlayerRecord actor, ItemRecord item, int prefab, int port)
+        {
+            if (item.Placement == ItemPlacementKind.Tombstone || item.PrefabIndex != prefab ||
+                !CanUse(actor, item) || !_db.Crews.TryGetValue(actor.CrewId, out var crew)) return false;
+            // Imported worlds without a binding still rely on vanilla's journal checks.
+            if (item.MissionIndex < 0) return item.AccessMode == ItemAccessMode.Public;
+            foreach (var mission in crew.SavedMissions)
+                if (mission.MissionIndex == item.MissionIndex)
+                    return mission.GoodPrefabIndex == prefab && mission.DestinationPort == port &&
+                           mission.DeliveredGoods < mission.GoodCount;
+            return false;
+        }
+
         internal bool CanSellCargo(PlayerRecord seller, ItemRecord item)
         {
             var pending = new Queue<ItemRecord>();

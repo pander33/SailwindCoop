@@ -8,7 +8,7 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 - **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
-- Clients running a matching wire protocol (`Protocol.Version`, currently **140**)
+- Clients running a matching wire protocol (`Protocol.Version`, currently **141**)
 
 ## Teams and ownership
 
@@ -97,7 +97,7 @@ Because `Server/Dockerfile` sets `CMD ["--world", "/world"]` without `--config`,
 1. Get the server archive for your OS and architecture. For the Linux x64 `.tar.gz`, put `SHA256SUMS` next to it and run `sha256sum -c SHA256SUMS` from that directory.
 2. Stop the service cleanly and back up the active `server.config.json`, world directory, and any custom server plugins. Check the service arguments for custom `--config` or `--world` paths.
 3. Extract the update over the server installation, keeping the existing service arguments. The archive leaves `server.config.json` and world data in place. If you manage your own WorldMap plugin, check the bundled `server_plugins/SailwindWorldMap.ServerPlugin.dll` before replacing it.
-4. Restart the service, confirm `protocol=140` in the startup log, and join with a protocol 140 client. Schema v5 reads v1–v4 checkpoints. Keep a pre-upgrade backup for rollback.
+4. Restart the service, confirm `protocol=141` in the startup log, and join with a protocol 141 client. Schema v5 reads v1–v4 checkpoints. Keep a pre-upgrade backup for rollback.
 
 To smoke-test the archive before deployment, extract it to a separate directory and run `./start-server.sh --smoke-boot` there. The command creates a test world and writes a checkpoint. Self-contained Linux builds bundle .NET 10 and use the system ICU libraries for globalization.
 

@@ -5747,6 +5747,7 @@ internal static partial class Program
                 int prevMissionMsgsA2 = cA2.ReceivedCrewMissions.Count;
                 cA1.Send(new CrewMissionRequestMsg
                 {
+                    SourceCrewId = crewAId,
                     Op = CrewMissionOp.AcceptOrUpdateSlot,
                     Slot = 0,
                     Missions = new[]
@@ -5760,11 +5761,30 @@ internal static partial class Program
                 Assert(host.Database.Crews[crewBId].SavedMissions.Count == 0 && cB.ReceivedCrewMissions.All(cm => cm.Missions.Length == 0),
                     "Expected Crew B mission journal isolated and empty");
 
+                var missionCargo = new ItemRecord { PrefabIndex = 210, MissionIndex = 0, AccessMode = ItemAccessMode.Crew, OwnerCrewId = crewAId };
+                Assert(host.Economy.CanDeliverCargo(prA2, missionCargo, 210, 2) &&
+                       !host.Economy.CanDeliverCargo(prA2, missionCargo, 210, 3) &&
+                       !host.Economy.CanDeliverCargo(prA2, missionCargo, 211, 2) &&
+                       !host.Economy.CanDeliverCargo(host.Database.Players[cB.Identity.PlayerId], missionCargo, 210, 2),
+                       "Only matching crew, cargo and destination may deliver");
+                // A second leader accepted a different mission from the same empty baseline.
+                var second = new MissionEntry { MissionIndex = 2, GoodPrefabIndex = 90, GoodCount = 1, DestinationPort = 5 };
+                cA2.Send(new CrewMissionRequestMsg { SourceCrewId = crewAId, Op = CrewMissionOp.SyncSnapshot, Missions = new[] { second } });
+                PumpUntilAll(() => cA2.ReceivedCrewMissions.Last().Missions.Length == 2, 5000, host, cA1, cA2, cB);
+                var first = host.Database.Crews[crewAId].SavedMissions.Single(x => x.MissionIndex == 0);
+                int seen = cA2.ReceivedCrewMissions.Count;
+                var conflict = first;
+                conflict.GoodPrefabIndex = 99;
+                cA2.Send(new CrewMissionRequestMsg { SourceCrewId = crewAId, Op = CrewMissionOp.SyncSnapshot, Missions = new[] { conflict } });
+                PumpUntilAll(() => cA2.ReceivedCrewMissions.Count > seen, 5000, host, cA1, cA2, cB);
+                Assert(cA2.ReceivedCrewMissions.Last().Missions.Any(x => x.GoodPrefabIndex == 210), "A stale accept cannot replace a live slot");
                 int prevDelivered = cA2.ReceivedCrewMissions.Count;
                 cA1.Send(new CrewMissionRequestMsg
                 {
+                    SourceCrewId = crewAId,
                     Op = CrewMissionOp.DeliverCargo,
                     Slot = 0,
+                    BaseMissions = new[] { first },
                     DeliveredIncrement = 6,
                     RewardAmount = 600,
                     CurrencyRegion = 0,
@@ -5775,11 +5795,19 @@ internal static partial class Program
                 PumpUntilAll(() => cA2.ReceivedCrewMissions.Count > prevDelivered &&
                                    cA2.ReceivedCrewMissions.Any(cm => cm.HasRewardNotice && cm.MissionCompleted && cm.RewardAmount == 600 && cm.RepAmount == 50),
                     5000, host, cA1, cA2, cB);
+                Assert(host.Database.Crews[crewAId].SavedMissions.Single().MissionIndex == 2, "Unseen mission survives delivery of slot zero");
+                Assert(!host.Economy.CanDeliverCargo(prA2, missionCargo, 210, 2), "Completed cargo cannot be delivered again");
+                int replies = cA1.ReceivedCrewMissions.Count;
+                cA1.Send(new CrewMissionRequestMsg { SourceCrewId = crewBId, Op = CrewMissionOp.SyncSnapshot, BaseMissions = new[] { second } });
+                PumpUntilAll(() => cA1.ReceivedCrewMissions.Skip(replies).Any(x => x.Missions.Length == 1 && x.Missions[0].MissionIndex == 2),
+                    5000, host, cA1, cA2, cB);
+                Assert(host.Database.Crews[crewAId].SavedMissions.Single().MissionIndex == 2, "Stale team messages cannot clear current missions");
                 Assert(!host.Database.Crews[crewAId].SavedMissions.Any(m => m.MissionIndex == 0),
                     "Expected completed slot-0 mission cleared from Crew A journal");
 
                 cA1.Send(new CrewMissionRequestMsg
                 {
+                    SourceCrewId = crewAId,
                     Op = CrewMissionOp.AcceptOrUpdateSlot,
                     Slot = 1,
                     Missions = new[]
@@ -5927,7 +5955,8 @@ internal static partial class Program
 
                 // Unshared in-flight delta (bit 31 = 0) debits PersonalReserve rather than shared Treasury
                 c1.Send(new WalletDeltaMsg { Seq = 1u, Delta = new[] { -25, 0, 0, 0 } });
-                PumpUntilAll(() => earlyPr.PersonalReserve[0] == reserveBefore - 25, 5000, host, c1);
+                PumpUntilAll(() => earlyPr.PersonalReserve[0] == reserveBefore - 25 &&
+                    c1.ReceivedCrewRosters.Last().PersonalReserve[0] == reserveBefore - 25, 5000, host, c1);
                 Assert(host.Database.Crews[earlyPr.CrewId].Treasury[0] == treasuryBefore, "Unshared bit-31=0 delta must not touch crew treasury");
 
                 // Shared delta (bit 31 = 1) updates crew Treasury rather than PersonalReserve
@@ -5938,12 +5967,15 @@ internal static partial class Program
                 // DeliverCargo with empty post-completion Missions[] & DeliveredIncrement=0 clears SavedMissions
                 c1.Send(new CrewMissionRequestMsg
                 {
+                    SourceCrewId = earlyPr.CrewId,
                     Op = CrewMissionOp.SyncSnapshot,
                     Missions = new[] { new MissionEntry { MissionIndex = 0, OriginPort = 1, DestinationPort = 2, GoodPrefabIndex = 10, GoodCount = 1, TotalPrice = 50 } },
                 });
                 PumpUntilAll(() => host.Database.Crews[earlyPr.CrewId].SavedMissions.Count == 1, 5000, host, c1);
                 c1.Send(new CrewMissionRequestMsg
                 {
+                    SourceCrewId = earlyPr.CrewId,
+                    BaseMissions = host.Database.Crews[earlyPr.CrewId].SavedMissions.ToArray(),
                     Op = CrewMissionOp.DeliverCargo,
                     Missions = Array.Empty<MissionEntry>(),
                     Slot = 0,
@@ -5982,7 +6014,7 @@ internal static partial class Program
                 PumpUntilAll(() => host.Database.Crews[host.Database.Players[pidA].CrewId].UseSharedTreasury, 5000, host, cA, cB);
                 CrewRecord team = host.Database.Crews[host.Database.Players[pidA].CrewId];
                 cA.Send(new CrewActionRequestMsg { Action = CrewActionKind.DepositToTreasury, CurrencyRegion = 0, Amount = 100 });
-                cA.Send(new CrewMissionRequestMsg { Op = CrewMissionOp.SyncSnapshot, Missions = new[] { new MissionEntry { MissionIndex = 0, GoodPrefabIndex = 42, GoodCount = 2 } } });
+                cA.Send(new CrewMissionRequestMsg { SourceCrewId = team.CrewId, Op = CrewMissionOp.SyncSnapshot, Missions = new[] { new MissionEntry { MissionIndex = 0, GoodPrefabIndex = 42, GoodCount = 2 } } });
                 PumpUntilAll(() => team.Treasury[0] >= 100 && team.SavedMissions.Count == 1, 5000, host, cA, cB);
                 host.DrainAndSave();
             }
@@ -6096,6 +6128,7 @@ internal static partial class Program
                     c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "DurableWalTeam", BoolArg = true });
                     c1.Send(new CrewMissionRequestMsg
                     {
+                        SourceCrewId = host.Database.Players[pid1].CrewId,
                         Op = CrewMissionOp.AcceptOrUpdateSlot,
                         Slot = 0,
                         Missions = new[] { new MissionEntry { MissionIndex = 0, OriginPort = 1, DestinationPort = 2, GoodPrefabIndex = 77, GoodCount = 2, TotalPrice = 320 } },
@@ -6166,6 +6199,11 @@ internal static partial class Program
             Assert(oldItem.AccessMode == ItemAccessMode.Public && oldItem.MissionIndex == -1, "v4 bootstrap defaults");
             var owner = hostReplayed.Database.Players[pid1];
             var engine = hostReplayed.Economy;
+            var box = new ItemRecord { ItemId = 800003 };
+            hostReplayed.Database.Items[box.ItemId] = box;
+            personal.ParentItemId = box.ItemId;
+            personal.Placement = ItemPlacementKind.Container;
+            Assert(!engine.CanSellCargo(partner, box) && engine.CanSellCargo(owner, box), "Container sale respects personal contents");
             engine.OwnershipPolicy = ItemOwnershipPolicy.Open;
             Assert(engine.CanSellCargo(partner, personal) && !engine.CanSellCargo(partner, cargo), "Open excludes missions");
             engine.OwnershipPolicy = ItemOwnershipPolicy.StrictPersonal;

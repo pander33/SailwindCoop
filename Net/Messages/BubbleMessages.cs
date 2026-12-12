@@ -2178,6 +2178,7 @@ namespace SailwindCoop.Net
         public const int MaxMissions = 5;
 
         public Guid SourceCrewId;
+        public MissionEntry[] BaseMissions = Array.Empty<MissionEntry>();
         public CrewMissionOp Op;
         public MissionEntry[] Missions = Array.Empty<MissionEntry>();
         public byte Slot;
@@ -2193,6 +2194,9 @@ namespace SailwindCoop.Net
         public void Serialize(NetDataWriter w)
         {
             BubbleWire.PutGuid(w, SourceCrewId);
+            if (BaseMissions.Length > MaxMissions) throw new InvalidDataException("Too many baseline missions");
+            w.Put((byte)BaseMissions.Length);
+            foreach (var mission in BaseMissions) WriteMissionEntry(w, mission);
             w.Put((byte)Op);
             MissionEntry[] list = Missions ?? Array.Empty<MissionEntry>();
             if (list.Length > MaxMissions)
@@ -2212,6 +2216,10 @@ namespace SailwindCoop.Net
         public void Deserialize(NetDataReader r)
         {
             SourceCrewId = BubbleWire.ReadGuid(r);
+            int baselineCount = r.GetByte();
+            if (baselineCount > MaxMissions) throw new InvalidDataException("Too many baseline missions");
+            BaseMissions = new MissionEntry[baselineCount];
+            for (int i = 0; i < baselineCount; i++) BaseMissions[i] = ReadMissionEntry(r);
             Op = (CrewMissionOp)r.GetByte();
             int count = r.GetByte();
             if (count > MaxMissions || count * 48 > r.AvailableBytes)
