@@ -1,4 +1,4 @@
-# 06. Покрытие протокола 137 и факты декомпиляции
+# 06. Покрытие протокола и факты декомпиляции
 
 [Карта проекта](README.md) · [Сессия и протокол](01-SESSION.md) · [Мир и пузыри](02-WORLD-AND-VESSELS.md) · [Дорожная карта](08-IMPLEMENTATION-ROADMAP.md) · [Mod API `223..228`](../mod-api/01-REGISTRATION-AND-WIRE-PROTOCOL.md)
 
@@ -41,10 +41,14 @@
 | `BoatPhysicsSwitcher.LateUpdate / FixedUpdate`, `BoatMass.Update / UpdateMass`, `BoatDamage.DailyDamage` | `BoatPhysicsSwitcher` восстанавливает `Interpolate` каждый `LateUpdate` и скорость на выходе из `timeScale == 0`; `BoatMass.Update` и `BoatDamage.DailyDamage` срабатывают **только при `GameState.lastBoat == transform`**, прибавляя `160f` только в `Refs.observerMirror` | Определяет порядок снятия/включения `BoatPhysicsSwitcher` при `VesselHandover` и необходимость патчей `BoatMass`/`BoatDamage` для 2+ активных судов у `BubbleLeader` |
 | `SaveContainer`, `SaveObjectData`, `SavePrefabData` | Содержат исключительно чистые примитивные/сериализуемые списки без ссылок на `UnityEngine.Object` | Позволяет синтезировать рабочий `SaveContainer` на клиенте из кэшированного `template.save` и компактного `JoinBootstrapDto` |
 
-## Актуальные проверки на ветке `main` (`Protocol 137`)
+## Изменения форматов в Protocol 139
+
+Числовые ID пакетов из трассировки выше сохранены. `EconomyState.MarketRevision` передаётся по сети, при этом сохранённый снимок рынка читается в прежнем формате. `MissionReward.LocalDelivery` отмечает уведомление для сдавшего миссию игрока, а `ShopTaken.RemainingMs` передаёт остаток времени до пополнения прилавка.
+
+## Актуальные проверки на ветке `main` (`Protocol 139`)
 
 - Изолированные сборки `Debug`, `Full` (`Release`), `Thunderstore` (`Release`, с проверкой `Tools/scan-strings.ps1`: `0` совпадений), `Tools/DevConsole/DevConsole.csproj`, `Server/SailwindCoop.Server.csproj` (`.NET 10`) и `ServerPlugins/WorldMap/SailwindWorldMap.ServerPlugin.csproj` (`.NET 10`): **зелёные без ошибок**.
-- `ProtocolSmoke`: **176 типов сообщений, 283 заполненных round-trip, 46 392 обрезанных пакетов отклонено** (`Protocol 137`).
+- `ProtocolSmoke`: **176 типов сообщений, 284 заполненных round-trip, 46 498 обрезанных пакетов отклонено** (`Protocol 139`).
 - `RuntimeSmoke`: **302 прошло, 0 упало** (включая изоляцию `Net/`, `Full == Thunderstore` паритет, `CrestPhaseMath`, `ModFaultTracker` и `CSharpCodeProvider`-мост `CoopModBridge.cs`).
-- `WorldServerSmoke` (`.NET 10`): **54 прошло, 0 упало** (включая `TestDedicatedWorldLockShareRead`, WAL crash recovery, `SMA1`, `ModApiRouter`, `ServerPluginLoader` ALC и `ISailwindServerPlugin` v1..v3).
-- `CompatSmoke`: **53 прошло** (`pwsh Tools/CompatSmoke.ps1`; живая проверка в Unity Mono остаётся открытой).
+- `WorldServerSmoke` (`.NET 10`): **58 прошло, 0 упало** (включая `TestDedicatedWorldLockShareRead`, WAL crash recovery, `SMA1`, `ModApiRouter`, `ServerPluginLoader` ALC и `ISailwindServerPlugin` v1..v3).
+- `CompatSmoke`: **65 прошло** (`pwsh Tools/CompatSmoke.ps1`; живая проверка в Unity Mono остаётся открытой).

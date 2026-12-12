@@ -4,7 +4,7 @@
 
 Документ фиксирует структуру реализованного кода, контракты и этапы построения архитектуры [01](01-SESSION.md)–[07](07-PROXIMITY-REPLICATION.md) на кодовой базе `SailwindCoop` с сохранением сборки обеих редакций (`Full` и `Thunderstore`).
 
-> **Статус на `main` (`Protocol 137`):** этапы **`P1`–`P6`**, публичный [SailwindCoop.ModApi](../mod-api/README.md) (`M1`–`M5`) и доработки плавности/быстрого реконнекта **реализованы в исходниках**. Без-Unity прогоны (`ProtocolSmoke`, `RuntimeSmoke`, `WorldServerSmoke`, `CompatSmoke`) проходят, а фактическая живая приёмка в Unity Mono ведётся в [СОСТОЯНИЕ.md](../../СОСТОЯНИЕ.md).
+> **Статус на `main` (`Protocol 139`):** этапы **`P1`–`P6`**, публичный [SailwindCoop.ModApi](../mod-api/README.md) (`M1`–`M5`) и доработки плавности/быстрого реконнекта **реализованы в исходниках**. Без-Unity прогоны (`ProtocolSmoke`, `RuntimeSmoke`, `WorldServerSmoke`, `CompatSmoke`) проходят, а фактическая живая приёмка в Unity Mono ведётся в [СОСТОЯНИЕ.md](../../СОСТОЯНИЕ.md).
 
 ## Фактическая структура кода и каталогов
 

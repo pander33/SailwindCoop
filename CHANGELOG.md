@@ -4,7 +4,7 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-Everyone must update to wire protocol **137**. Supports Sailwind 0.41.1 and 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
+Update all clients and dedicated servers to wire protocol **139**. Supports Sailwind 0.41.1 and 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
 
 ### Added
 
@@ -17,7 +17,7 @@ Everyone must update to wire protocol **137**. Supports Sailwind 0.41.1 and 1.0.
   - Public mod networking and persistent-state API identically exposed in both client editions: zero-dependency `Tools/ModApiSdk/CoopModBridge.cs`, typed `SailwindCoop.ModApi` (`ModPayloadWriter`/`ModPayloadReader`, `IModCoordService`, `IModEntityService.TrySetItemPoseSafe`/`RegisterCustomPrefabs`, `AcquireVesselLink`, `ModFaultTracker`), and `SMC3` capability negotiation (`ClientOptional`, `SessionSymmetric`, `WorldCritical`).
   - Wire messages `223..228` supporting reliable (`<= 16 KB`) and non-upgrading unreliable (`<= 900 B`, `1..4000 m` proximity) packets, 5-scope WAL-backed `ModStateStore` (`Global`, `Vessel`, `Item`, `Player`, `Scene`, `SMA1` sidecar, `WalOpKind 18`, CAS transactions, `OwnerOnly`/`BubbleOnly` visibility), and signature-checked SHA-256 non-executable `ModStreamChunk` (`228`, `<= 1 MB`).
   - Optional `.NET 10` `ISailwindServerPlugin` modules isolated in collectible `AssemblyLoadContext` (`Server/Plugins/ServerPluginLoader.cs`) with economy, item, state, and packet-relay guard hooks (`EnableServerPlugins`, `server_plugins/`).
-- **Fast in-place P2P reconnect & Dedicated `AutoReconnect`:** P2P guests can reconnect to the same host within `<= 5 min` (`300 s`) while remaining in the host's world copy without returning to the title screen, pausing the host world, or re-streaming the save (falling back automatically to full join when ineligible or on Dedicated/Bubble sessions); Dedicated sessions also support multi-attempt `AutoReconnect`.
+- **Fast in-place reconnect:** P2P and Dedicated guests can resume a matching loaded world within 300 seconds. Dedicated checks the world identity and template SHA-256, falls back to a full join when the loaded scene is incompatible, and stops automatic retries when the server shuts down.
 - **Structural 3D audio occlusion (`Audio.SoundOcclusion`):** muffles crew actions, footsteps, ship gear, and proximity voice chat through hull decks, cabin walls, closed hatches/doors, and island buildings (toggleable in **Co-op -> Settings -> Audio** and **F8 -> Settings**).
 - **Third-person local avatar & native-only procedural animations/IK/overlays:** your own sailor is now visible in third-person and detached/free-camera views, and all avatars build strictly from native game NPC parts (`avatar.bundle` removed) with calibrated `SyntyRigMap` + `AvatarPoseMath` 360-degree directional gait, two-bone `AvatarArmIk` (steering wheel spokes, winch cranks, bilge pumps, oars, brooms, large items, eye-level instruments), and pure-C# `AvatarActionOverlays` (eating, drinking, pipe smoking, tool strokes, oar rowing, fishing rod cast/reel, rigging climb, item catch, instruments, mooring hauling).
 - **Multi-instance slot isolation (`LocalInstanceSlot`):** OS lock-file slot allocation gives concurrent local game copies separate cryptographic identities and personal co-op profiles.
@@ -34,6 +34,8 @@ Everyone must update to wire protocol **137**. Supports Sailwind 0.41.1 and 1.0.
 - **New Beginnings 1.9.1 (`com.skeptic043.sailwind.newbeginnings`) & Voyage Recorder 0.4.7 (`com.skeptic043.sailwind.voyagerecorder`):** automatic host `OffshoreHold` release when guests board the starter boat, deterministic shared world `GameId` seeding from `DiceJournal.SaveKey`, and `BuiltInExcludes` handling.
 
 ### Performance, Visual Sync & Fixes
+
+- **Dedicated and Embedded economy:** Concurrent market trades are reconciled on the server. Financed cargo stays protected through economy leader changes, and the previous leader receives the latest Economic Events state. The server persists mission payouts before notifying players, and shelf purchases retain their original restock time when another player loads the shop later.
 
 - **Smoothness & visual sync:** decoupled 1–2 ms server network polling from 20 TPS `WorldServerHost.Tick` with monotonic `CurrentLogicMs`, preserved neutral steering wheel rest rotation and improved rotary winch/pump/anchor/mooring motion, added `SupportPoseBuffer` & `PlayerPlaybackClock` smoothing, improved `NpcBoatSync` & `FarBoatRenderer` sail/pose transitions, stabilized `ServerDiceEngine` & `DiceTableView` presentation timing, sustained remote oar/broom/instrument visuals, moved item drop ground probes off blocking frames, and enforced forward-only `CrestPhaseSlewer` wave prewarm alignment across bubble merges/failovers.
 - **Client bilge water visual level (`BilgeWaterVisualMath`):** smoothly slews guest bilge water levels and aligns `BoatDamageWater` rotation to the world horizon.

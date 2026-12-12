@@ -84,7 +84,7 @@
 
 ```text
 1. HelloExt (Mode=0 -> Challenge) / HelloExt (Mode=1, BIP-340 + Passcode) -> HelloExtAck (Mode=1)
-     └─ Сверка Protocol 137, GameBuild (SameGameFamily), WorldId, Capabilities/ClientModApis (SMC3) и CachedTemplateSha256.
+     └─ Сверка Protocol 139, GameBuild (SameGameFamily), WorldId, Capabilities/ClientModApis (SMC3) и CachedTemplateSha256.
 2. TemplateCacheCheck (FileTransfer Ch.3)
      └─ При попадании в кэш клиент шлёт TemplateRequest(ResumeChunkIndex = -1); при промахе скачивает
         нейтральный шаблон (маркер SW_NEUTRAL_TEMPLATE_V1 или импортированный .save) с квотой чанков.
