@@ -27,6 +27,8 @@ namespace SailwindCoop.Sync
         internal static bool Starter(ShipItem item) => Origins.TryGetValue(item, out var source) && source.Starter;
 
         private static readonly Dictionary<uint, ItemOwnershipMsg> Records = new Dictionary<uint, ItemOwnershipMsg>();
+        private static readonly Dictionary<Guid, string> PlayerNames = new Dictionary<Guid, string>();
+        private static readonly Dictionary<Guid, string> CrewNames = new Dictionary<Guid, string>();
         private static readonly Dictionary<IslandMarketWarehouseArea, HashSet<Collider>> Areas =
             new Dictionary<IslandMarketWarehouseArea, HashSet<Collider>>();
         private static readonly MethodInfo Enter = typeof(IslandMarketWarehouseArea).GetMethod("OnTriggerEnter",
@@ -36,8 +38,130 @@ namespace SailwindCoop.Sync
         internal static void Clear()
         {
             Records.Clear();
+            PlayerNames.Clear();
+            CrewNames.Clear();
             Areas.Clear();
             _refreshing = false;
+        }
+
+        internal static void RememberRoster(CrewRosterStateMsg roster)
+        {
+            if (roster == null) return;
+            if (roster.CrewId != Guid.Empty && !string.IsNullOrEmpty(roster.CrewName))
+                CrewNames[roster.CrewId] = roster.CrewName;
+            if (roster.Members != null)
+            {
+                for (int i = 0; i < roster.Members.Length; i++)
+                {
+                    var m = roster.Members[i];
+                    if (m != null && m.PlayerId != Guid.Empty && !string.IsNullOrEmpty(m.Name))
+                        PlayerNames[m.PlayerId] = m.Name;
+                }
+            }
+            if (roster.OnlinePlayers != null)
+            {
+                for (int i = 0; i < roster.OnlinePlayers.Length; i++)
+                {
+                    var p = roster.OnlinePlayers[i];
+                    if (p == null) continue;
+                    if (p.PlayerId != Guid.Empty && !string.IsNullOrEmpty(p.Name))
+                        PlayerNames[p.PlayerId] = p.Name;
+                    if (p.CrewId != Guid.Empty && !string.IsNullOrEmpty(p.CrewName))
+                        CrewNames[p.CrewId] = p.CrewName;
+                }
+            }
+            if (roster.BoatOwners != null)
+            {
+                for (int i = 0; i < roster.BoatOwners.Length; i++)
+                {
+                    var b = roster.BoatOwners[i];
+                    if (b != null && b.OwnerCrewId != Guid.Empty && !string.IsNullOrEmpty(b.OwnerName))
+                        CrewNames[b.OwnerCrewId] = b.OwnerName;
+                }
+            }
+            if (roster.Teams != null)
+            {
+                for (int i = 0; i < roster.Teams.Length; i++)
+                {
+                    var t = roster.Teams[i];
+                    if (t != null && t.CrewId != Guid.Empty && !string.IsNullOrEmpty(t.Name))
+                        CrewNames[t.CrewId] = t.Name;
+                }
+            }
+            if (roster.PendingInvites != null)
+            {
+                for (int i = 0; i < roster.PendingInvites.Length; i++)
+                {
+                    var inv = roster.PendingInvites[i];
+                    if (inv == null) continue;
+                    if (inv.FromPlayerId != Guid.Empty && !string.IsNullOrEmpty(inv.FromPlayerName))
+                        PlayerNames[inv.FromPlayerId] = inv.FromPlayerName;
+                    if (inv.CrewId != Guid.Empty && !string.IsNullOrEmpty(inv.CrewName))
+                        CrewNames[inv.CrewId] = inv.CrewName;
+                }
+            }
+            if (roster.Applications != null)
+            {
+                for (int i = 0; i < roster.Applications.Length; i++)
+                {
+                    var a = roster.Applications[i];
+                    if (a != null && a.PlayerId != Guid.Empty && !string.IsNullOrEmpty(a.Name))
+                        PlayerNames[a.PlayerId] = a.Name;
+                }
+            }
+        }
+
+        internal static string FormatOwnerLabel(Component target)
+        {
+            if (!SessionGateway.IsDedicatedActive || target == null) return null;
+            var ship = target as ShipItem ?? target.GetComponent<ShipItem>();
+            if (ship == null || !ship.sold || IsFood(ship)) return null;
+            var save = ship.Getsaveable() ?? ship.GetComponent<SaveablePrefab>();
+            if (save == null || save.instanceId <= 0 || !Records.TryGetValue((uint)save.instanceId, out var ownership))
+                return null;
+            var roster = CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster;
+            if (roster == null) return null;
+            if (ownership.Mode == (byte)ItemAccessMode.Personal)
+            {
+                if (ownership.Owner == roster.LocalPlayerId) return null;
+                string name = ResolvePlayerName(ownership.Owner, roster);
+                return "owner: " + (string.IsNullOrEmpty(name) ? "another player" : name);
+            }
+            if (ownership.Mode == (byte)ItemAccessMode.Crew)
+            {
+                if (ownership.Owner == roster.CrewId) return null;
+                string teamName = ResolveCrewName(ownership.Owner, roster);
+                return "team: " + (string.IsNullOrEmpty(teamName) ? "another team" : teamName);
+            }
+            return null;
+        }
+
+        private static string ResolvePlayerName(Guid playerId, CrewRosterStateMsg roster)
+        {
+            if (playerId == Guid.Empty) return null;
+            if (PlayerNames.TryGetValue(playerId, out string cached) && !string.IsNullOrEmpty(cached))
+                return cached;
+            if (roster != null)
+            {
+                RememberRoster(roster);
+                if (PlayerNames.TryGetValue(playerId, out cached) && !string.IsNullOrEmpty(cached))
+                    return cached;
+            }
+            return null;
+        }
+
+        private static string ResolveCrewName(Guid crewId, CrewRosterStateMsg roster)
+        {
+            if (crewId == Guid.Empty) return null;
+            if (CrewNames.TryGetValue(crewId, out string cached) && !string.IsNullOrEmpty(cached))
+                return cached;
+            if (roster != null)
+            {
+                RememberRoster(roster);
+                if (CrewNames.TryGetValue(crewId, out cached) && !string.IsNullOrEmpty(cached))
+                    return cached;
+            }
+            return null;
         }
 
         internal static void Track(IslandMarketWarehouseArea area, Collider collider, bool inside)

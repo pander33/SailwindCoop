@@ -1055,6 +1055,7 @@ namespace SailwindCoop.Runtime
                 {
                     CrewRosterStateMsg prevRoster = LatestCrewRoster;
                     LatestCrewRoster = crewRoster;
+                    ItemOwnership.RememberRoster(crewRoster);
                     if (prevRoster == null || prevRoster.CrewId != crewRoster.CrewId ||
                         prevRoster.OwnershipPolicy != crewRoster.OwnershipPolicy)
                     {

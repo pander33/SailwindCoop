@@ -60,6 +60,11 @@ namespace SailwindCoop.Sync
         {
             if (e == null) return;
             _tombstones.Add(e.InstanceId);
+            if (e.InstanceId > 0)
+            {
+                ItemOwnership.Forget((uint)e.InstanceId);
+                MissionSync.Instance?.ForgetCrossCrewCargo(e.InstanceId);
+            }
             _net.Registry.Remove(e.NetId);
             if (e.Item != null)
             {
@@ -249,10 +254,15 @@ namespace SailwindCoop.Sync
 
         public void OnDespawnObject(DespawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            bool isDirectDedicatedDespawn = SessionGateway.IsDedicatedPlaying && fromPeer != null && msg.InstanceId > 0;
+            bool isDirectDedicatedDespawn = SessionGateway.IsDedicatedPlaying &&
+                SessionGateway.IsServerPushInDedicated(_net, fromPeer) && msg.InstanceId > 0;
             if (!SessionGateway.IsBubbleMember(_net) && !isDirectDedicatedDespawn) return;
             if (msg.Kind != (byte)NetObjKind.Item) return;
-            ItemOwnership.Forget((uint)msg.InstanceId);
+            if (msg.InstanceId > 0)
+            {
+                ItemOwnership.Forget((uint)msg.InstanceId);
+                MissionSync.Instance?.ForgetCrossCrewCargo(msg.InstanceId);
+            }
             // InstanceId == 0 is the end of the host's item manifest (see SendManifest), not an item.
             if (msg.InstanceId == 0)
             {
@@ -391,6 +401,15 @@ namespace SailwindCoop.Sync
             InvalidateLooseCache();
             if (item != null)
             {
+                if (item.held != null && item.held.GetHeldItem() == item)
+                {
+                    try
+                    {
+                        using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                            item.held.DropItem();
+                    }
+                    catch { }
+                }
                 _destroyingItems.Add(item);
                 _byItem.Remove(item);
                 _localHeld.Remove(item);

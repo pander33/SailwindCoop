@@ -29,13 +29,15 @@ namespace SailwindCoop.Sync
         private bool _suppressLocalPatch;
         private int _lastDeliveredSlot = -1;
         private int _lastDeliveredPortIndex = -1;
-        private struct CrossCrewCargoEntry
+        private sealed class CrossCrewCargoEntry
         {
             internal uint RequesterNetId;
             internal byte Slot;
             internal int DestinationPort;
         }
         private readonly Dictionary<int, CrossCrewCargoEntry> _crossCrewCargo = new Dictionary<int, CrossCrewCargoEntry>();
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Mission, CrossCrewCargoEntry> _crossCrewMissions =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Mission, CrossCrewCargoEntry>();
         private sealed class ExpectedForeignCargoSpawn
         {
             internal int PrefabIndex;
@@ -416,32 +418,19 @@ namespace SailwindCoop.Sync
                 if (crossCrew)
                 {
                     mission.missionIndex = e.MissionIndex;
-                    HashSet<Good> goodsBefore = null;
-                    try { goodsBefore = new HashSet<Good>(UnityEngine.Object.FindObjectsOfType<Good>()); }
-                    catch { }
+                    uint requesterNetId = SessionGateway.SenderNetId(_net, fromPeer);
+                    var entry = new CrossCrewCargoEntry
+                    {
+                        RequesterNetId = requesterNetId,
+                        Slot = e.MissionIndex,
+                        DestinationPort = e.DestinationPort,
+                    };
+                    _crossCrewMissions.Remove(mission);
+                    _crossCrewMissions.Add(mission, entry);
                     if (mission.originPort != null) mission.originPort.SpawnGoods(mission);
                     if (mission.destinationPort != null) mission.destinationPort.ReduceDemand(mission);
-                    if (goodsBefore != null)
-                    {
-                        uint requesterNetId = SessionGateway.SenderNetId(_net, fromPeer);
-                        Good[] goodsAfter = UnityEngine.Object.FindObjectsOfType<Good>();
-                        for (int gi = 0; gi < goodsAfter.Length; gi++)
-                        {
-                            Good g = goodsAfter[gi];
-                            if (g == null || goodsBefore.Contains(g)) continue;
-                            SaveablePrefab sp = g.GetComponent<SaveablePrefab>();
-                            if (sp != null && sp.instanceId > 0)
-                            {
-                                _crossCrewCargo[sp.instanceId] = new CrossCrewCargoEntry
-                                {
-                                    RequesterNetId = requesterNetId,
-                                    Slot = e.MissionIndex,
-                                    DestinationPort = e.DestinationPort,
-                                };
-                            }
-                        }
-                    }
-                    Plugin.Logger.LogInfo("[MissionSync] in cross-crew crate spawn dest=" + e.DestinationPort + " slot=" + e.MissionIndex);
+                    Plugin.Logger.LogInfo("[MissionSync] in cross-crew crate spawn dest=" + e.DestinationPort +
+                        " slot=" + e.MissionIndex + " count=" + e.GoodCount);
                     return;
                 }
 
@@ -910,6 +899,30 @@ namespace SailwindCoop.Sync
         internal uint? CargoRequester(int instanceId)
             => _crossCrewCargo.TryGetValue(instanceId, out var entry) ? (uint?)entry.RequesterNetId : null;
 
+        internal void OnMissionRegisterGood(Mission mission, GameObject goodObj)
+        {
+            if (mission == null || goodObj == null || !SessionGateway.IsBubbleLeader(_net)) return;
+            if (!_crossCrewMissions.TryGetValue(mission, out CrossCrewCargoEntry entry)) return;
+            SaveablePrefab sp = goodObj.GetComponent<SaveablePrefab>();
+            if (sp != null && sp.instanceId > 0)
+                _crossCrewCargo[sp.instanceId] = entry;
+            // This cargo belongs to another crew's journal slot. Clear the leader's local
+            // Good.missionIndex immediately so UpdateLookText/PortDude never read the leader's
+            // own (or empty) slot, while _crossCrewCargo supplies AuthorRequester & MissionIndex.
+            Good g = goodObj.GetComponent<Good>();
+            if (g != null) g.RegisterAsMissionless();
+            ShipItem item = goodObj.GetComponent<ShipItem>();
+            if (item != null)
+            {
+                try { item.UpdateLookText(); } catch { }
+            }
+        }
+
+        internal void ForgetCrossCrewCargo(int instanceId)
+        {
+            if (instanceId > 0) _crossCrewCargo.Remove(instanceId);
+        }
+
         internal bool TryGetCrossCrewCargoSlot(int instanceId, out int slot)
         {
             if (instanceId > 0 && _crossCrewCargo.TryGetValue(instanceId, out CrossCrewCargoEntry entry))
@@ -1025,6 +1038,7 @@ namespace SailwindCoop.Sync
         public static void Apply(Harmony harmony)
         {
             bool deliver = TryPatch(harmony, "DeliverGood", nameof(PreDeliver), nameof(PostDeliver));
+            bool registerGood = TryPatchMissionMethod(harmony, "RegisterGood", new[] { typeof(GameObject) }, nameof(PostRegisterGood));
             // Accept/abandon are host-authoritative: a connected client forwards the request and skips the
             // local effect (which would spawn phantom goods and diverge the journal).
             bool accept = TryPatchStatic(harmony, "AcceptMission", new[] { AccessTools.TypeByName("Mission") }, nameof(PreAcceptMission));
@@ -1034,14 +1048,14 @@ namespace SailwindCoop.Sync
             bool receipt = TryPatchEconomy(harmony, "PrintReceipt", nameof(PostEconomyChanged));
             bool portDude = TryPatchPortDude(harmony);
             bool journalUi = TryPatchJournalUi(harmony);
-            Plugin.Logger.LogInfo("[MissionPatches] Mission patch: DeliverGood=" + deliver + ", Accept=" + accept +
-                                  ", Abandon=" + abandon + ", BuyGood=" + buyGood + ", SellGood=" + sellGood +
-                                  ", PrintReceipt=" + receipt + ", PortDudeTrigger=" + portDude +
-                                  ", JournalUi=" + journalUi);
+            Plugin.Logger.LogInfo("[MissionPatches] Mission patch: DeliverGood=" + deliver + ", RegisterGood=" + registerGood +
+                                  ", Accept=" + accept + ", Abandon=" + abandon + ", BuyGood=" + buyGood +
+                                  ", SellGood=" + sellGood + ", PrintReceipt=" + receipt +
+                                  ", PortDudeTrigger=" + portDude + ", JournalUi=" + journalUi);
             SailwindCoop.Runtime.PatchHealth.Report("Missions",
-                (deliver ? 1 : 0) + (accept ? 1 : 0) + (abandon ? 1 : 0) +
+                (deliver ? 1 : 0) + (registerGood ? 1 : 0) + (accept ? 1 : 0) + (abandon ? 1 : 0) +
                 (buyGood ? 1 : 0) + (sellGood ? 1 : 0) + (receipt ? 1 : 0) +
-                (portDude ? 1 : 0) + (journalUi ? 1 : 0), 8);
+                (portDude ? 1 : 0) + (journalUi ? 1 : 0), 9);
         }
 
         private static FieldInfo _fPortDudePort;
@@ -1110,6 +1124,27 @@ namespace SailwindCoop.Sync
                 return true;
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] " + method + ": " + e.Message); return false; }
+        }
+
+        private static bool TryPatchMissionMethod(Harmony harmony, string method, Type[] args, string postfixName)
+        {
+            try
+            {
+                var t = AccessTools.TypeByName("Mission");
+                if (t == null) return false;
+                var mi = t.GetMethod(method, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, null, args, null);
+                if (mi == null) return false;
+                var postfix = new HarmonyMethod(typeof(MissionPatches).GetMethod(postfixName, BindingFlags.Static | BindingFlags.NonPublic));
+                harmony.Patch(mi, postfix: postfix);
+                return true;
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] " + method + ": " + e.Message); return false; }
+        }
+
+        private static void PostRegisterGood(Mission __instance, GameObject __0)
+        {
+            try { MissionSync.Instance?.OnMissionRegisterGood(__instance, __0); }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] PostRegisterGood: " + e.Message); }
         }
 
         private static bool TryPatchStatic(Harmony harmony, string method, Type[] args, string prefixName)

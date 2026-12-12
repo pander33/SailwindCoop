@@ -98,6 +98,8 @@ namespace SailwindCoop.Runtime
         private int _typingEndedFrame = -1;
         private bool _confirmEndSession;
         private readonly TeamMenu _teams = new TeamMenu();
+        private bool _serversSubPageOpen;
+        private int _serversPageIndex;
         private bool _crewSubPageOpen;
         private int _crewPageIndex;
         private ushort _crewTransferBoatIndex;
@@ -566,6 +568,8 @@ namespace SailwindCoop.Runtime
             _typing = false;
             _crewTypingRename = false;
             _teams.Cancel();
+            _serversSubPageOpen = false;
+            _serversPageIndex = 0;
             _crewSubPageOpen = false;
             _crewPageIndex = 0;
             _crewTransferBoatIndex = 0;
@@ -1032,6 +1036,8 @@ namespace SailwindCoop.Runtime
             _typing = false;
             _crewTypingRename = false;
             _teams.Cancel();
+            _serversSubPageOpen = false;
+            _serversPageIndex = 0;
             _crewSubPageOpen = false;
             _crewPageIndex = 0;
             _crewTransferBoatIndex = 0;
@@ -1052,6 +1058,7 @@ namespace SailwindCoop.Runtime
             if (_crewTransferBoatIndex != 0) { _crewTransferBoatIndex = 0; _crewPageIndex = 0; Refresh(); return; }
             if (_crewSubPageOpen) { _teams.Cancel(); _crewSubPageOpen = false; _crewPageIndex = 0; _crewTransferBoatIndex = 0; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; _crewSellConfirmBoatIndex = 0; Refresh(); return; }
             if (_typing) { _typing = false; Refresh(); return; }
+            if (_serversSubPageOpen) { _serversSubPageOpen = false; _serversPageIndex = 0; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
             if (_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) { CancelPasscodeTyped(); Refresh(); return; }
             if (_window.ViewConfirmWorldJoin) { _coop.CancelWorldJoin(); Refresh(); return; }
             if (_confirmEndSession) { CancelEndSessionConfirm(); return; }
@@ -1081,6 +1088,8 @@ namespace SailwindCoop.Runtime
             _typing = false;
             _crewTypingRename = false;
             _teams.Cancel();
+            _serversSubPageOpen = false;
+            _serversPageIndex = 0;
             _crewSubPageOpen = false;
             _crewPageIndex = 0;
             _crewTransferBoatIndex = 0;
@@ -1271,6 +1280,11 @@ namespace SailwindCoop.Runtime
             CoopMenuUI.Mode mode = _window.ViewMode;
             if (_confirmEndSession && mode != CoopMenuUI.Mode.Hosting && mode != CoopMenuUI.Mode.Joined)
                 _confirmEndSession = false;
+            if (mode != CoopMenuUI.Mode.Offline)
+            {
+                _serversSubPageOpen = false;
+                _serversPageIndex = 0;
+            }
             if (mode != CoopMenuUI.Mode.Joined || !_window.ViewDedicatedPlaying)
             {
                 _teams.Cancel();
@@ -1827,27 +1841,54 @@ namespace SailwindCoop.Runtime
             return crewTitle + " (p." + (_crewPageIndex + 1) + "/" + pageCount + ")\n" + walletLine + "\n" + thirdLine;
         }
 
+        private void OpenServersSubPage()
+        {
+            PlayUiSound(UISounds.buttonClick);
+            _serversSubPageOpen = true;
+            _serversPageIndex = 0;
+            _typing = false;
+            Refresh();
+        }
+
+        private void StartTypingFromServers()
+        {
+            _serversSubPageOpen = false;
+            _serversPageIndex = 0;
+            StartTyping();
+        }
+
         private void PaginateCrewEntries(List<Entry> allEntries, List<Entry> rows, out int pageCount)
+            => PaginateEntries(allEntries, rows, ref _crewPageIndex, delta => { _crewPageIndex += delta; Refresh(); }, out pageCount);
+
+        private void PaginateEntries(List<Entry> allEntries, List<Entry> rows, ref int pageIndex, Action<int> stepPage, out int pageCount)
         {
             if (allEntries.Count <= Rows)
             {
                 pageCount = 1;
-                _crewPageIndex = 0;
+                pageIndex = 0;
                 rows.AddRange(allEntries);
                 return;
             }
             const int pageSize = Rows - 2;
             pageCount = Math.Max(1, (allEntries.Count + pageSize - 1) / pageSize);
-            if (_crewPageIndex >= pageCount) _crewPageIndex = pageCount - 1;
-            if (_crewPageIndex < 0) _crewPageIndex = 0;
-            int start = _crewPageIndex * pageSize;
+            if (pageIndex >= pageCount) pageIndex = pageCount - 1;
+            if (pageIndex < 0) pageIndex = 0;
+            int start = pageIndex * pageSize;
             int end = Math.Min(allEntries.Count, start + pageSize);
             for (int i = start; i < end; i++)
                 rows.Add(allEntries[i]);
-            if (_crewPageIndex > 0)
-                rows.Add(new Entry("< Prev page (" + _crewPageIndex + "/" + pageCount + ")", () => { _crewPageIndex--; Refresh(); }));
-            if (_crewPageIndex + 1 < pageCount)
-                rows.Add(new Entry("Next page > (" + (_crewPageIndex + 2) + "/" + pageCount + ")", () => { _crewPageIndex++; Refresh(); }));
+            if (pageIndex > 0)
+            {
+                int prevLabel = pageIndex;
+                int totalPages = pageCount;
+                rows.Add(new Entry("< Prev page (" + prevLabel + "/" + totalPages + ")", () => stepPage(-1)));
+            }
+            if (pageIndex + 1 < pageCount)
+            {
+                int nextLabel = pageIndex + 2;
+                int totalPages = pageCount;
+                rows.Add(new Entry("Next page > (" + nextLabel + "/" + totalPages + ")", () => stepPage(1)));
+            }
         }
 
         private static bool HasPositiveCurrencies(int[] values)
@@ -1878,7 +1919,6 @@ namespace SailwindCoop.Runtime
 
         private string JoinList(List<Entry> rows, out Entry primary, bool world)
         {
-            bool steam = _window.SteamMode;
 #if !THUNDERSTORE
             bool canJoin = PatchHealth.Blocker == null && !_coop.LeavingWorld && !_window.ViewRestartPending;
 #else
@@ -1887,14 +1927,31 @@ namespace SailwindCoop.Runtime
             primary = _typing ? new Entry("Join", JoinTyped, canJoin) : world ? HostThisWorld() : default(Entry);
             if (PatchHealth.Blocker != null)
             {
+                _serversSubPageOpen = false;
                 rows.Add(Network());
                 if (!_typing) rows.Add(SettingsEntry());
                 return "Co-op is unavailable: " + PatchHealth.Blocker;
             }
 
+            List<Entry> available = !_typing ? CollectAvailableServers(canJoin) : null;
+
+            if (!_typing && _serversSubPageOpen)
+            {
+                if (available == null || available.Count == 0)
+                {
+                    _serversSubPageOpen = false;
+                    _serversPageIndex = 0;
+                }
+                else
+                {
+                    PaginateEntries(available, rows, ref _serversPageIndex, delta => { _serversPageIndex += delta; Refresh(); }, out int pageCount);
+                    primary = new Entry("Join by address / ID", StartTypingFromServers, canJoin);
+                    return "Available servers (" + available.Count + ")" +
+                           (pageCount > 1 ? " - page " + (_serversPageIndex + 1) + "/" + pageCount : "") + ":";
+                }
+            }
+
             var fixedRows = new List<Entry>();
-            if (!_typing && _window.ViewSavedTarget.Length > 0)
-                fixedRows.Add(new Entry("Join again: " + _window.ViewSavedTarget, _window.JoinSaved, canJoin));
             string field = _typing ? (_typedText ?? "") : (_window.UniversalJoinField ?? "");
             string shownField = string.Equals(field, "127.0.0.1", StringComparison.Ordinal) ? "this PC" : field;
             string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";
@@ -1905,55 +1962,26 @@ namespace SailwindCoop.Runtime
             if (!_typing) fixedRows.Add(SettingsEntry());
 
             int room = Rows - fixedRows.Count;
-            if (!_typing)
+            if (!_typing && available != null && room > 0)
             {
-                // 1. Live discovered LAN & bookmarked remote servers (Servers first so dedicated worlds stand out immediately)
-                LanHost[] hosts = _window.ViewLanHosts;
-                for (int i = 0; i < hosts.Length && rows.Count < room; i++)
+                if (available.Count <= room)
                 {
-                    LanHost host = hosts[i];
-                    bool sameProtocol = host.ProtocolVersion == Protocol.Version;
-                    bool full = host.Players >= host.MaxPlayers;
-                    rows.Add(new Entry(FormatLanHostRow(host),
-                                       () => _window.JoinLan(host), canJoin && sameProtocol && host.Accepting && !full));
+                    rows.AddRange(available);
                 }
-
-                // 2. Active Steam friends hosting P2P or playing on a remote Dedicated server
-                if (_window.SteamReady && _window.SteamFriends != null)
+                else
                 {
-                    foreach (SteamFriendInfo friend in _window.SteamFriends)
-                    {
-                        if (!friend.Hosting || rows.Count >= room) continue;
-                        SteamFriendInfo chosen = friend;
-                        rows.Add(new Entry(FormatSteamFriendRow(chosen),
-                                           () => _window.JoinFriend(chosen), canJoin && chosen.SameVersion));
-                    }
-                }
-
-                // 3. Offline / unprobed recent or pinned bookmarks not already shown live above
-                SavedHostEntry[] bookmarks = _window.ViewBookmarks;
-                if (bookmarks != null && rows.Count < room)
-                {
-                    SteamFriendInfo[] liveFriends = _window.SteamReady ? _window.SteamFriends : null;
-                    int added = 0;
-                    for (int i = 0; i < bookmarks.Length && rows.Count < room && added < 2; i++)
-                    {
-                        SavedHostEntry entry = bookmarks[i];
-                        if (entry == null || IsBookmarkAlreadyShownLive(entry, hosts, _coop.LanSearch, liveFriends)) continue;
-                        if (IsSameAsSavedTarget(entry))
-                            continue;
-                        SavedHostEntry chosen = entry;
-                        rows.Add(new Entry("Saved: " + chosen.DisplayLabel, () => _window.JoinBookmark(chosen), canJoin));
-                        added++;
-                    }
+                    int direct = Math.Max(0, room - 1);
+                    for (int i = 0; i < direct && i < available.Count; i++)
+                        rows.Add(available[i]);
+                    rows.Add(new Entry("All servers (" + available.Count + ") >", OpenServersSubPage));
                 }
             }
 
             string body;
             if (_typing)
                 body = "Type a server address (IP, domain, or IP:port) or 17-digit Steam ID, then press Enter. Leave blank for this PC.";
-            else if (rows.Count > 0)
-                body = "Available servers and friends:";
+            else if (available != null && available.Count > 0)
+                body = "Available servers (" + available.Count + "):";
             else
                 body = "Looking for servers and friends... Use 'Join by address / ID' to connect to a remote server.";
 
@@ -1964,6 +1992,132 @@ namespace SailwindCoop.Runtime
 
             rows.AddRange(fixedRows);
             return body;
+        }
+
+        private List<Entry> CollectAvailableServers(bool canJoin)
+        {
+            var list = new List<Entry>();
+            LanHost[] hosts = _window.ViewLanHosts ?? Array.Empty<LanHost>();
+            SteamFriendInfo[] liveFriends = _window.SteamReady ? _window.SteamFriends : null;
+            SavedHostEntry[] bookmarks = _window.ViewBookmarks ?? Array.Empty<SavedHostEntry>();
+
+            // 1. Live discovered LAN & bookmarked remote servers (Dedicated and P2P)
+            for (int i = 0; i < hosts.Length; i++)
+            {
+                LanHost host = hosts[i];
+                bool sameProtocol = host.ProtocolVersion == Protocol.Version;
+                bool full = host.Players >= host.MaxPlayers;
+                list.Add(new Entry(FormatLanHostRow(host),
+                                   () => _window.JoinLan(host), canJoin && sameProtocol && host.Accepting && !full));
+            }
+
+            // 2. Active Steam friends hosting P2P or playing on a remote Dedicated server
+            if (liveFriends != null)
+            {
+                var seenDedicatedFriends = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (SteamFriendInfo friend in liveFriends)
+                {
+                    if (!friend.Hosting) continue;
+                    if (friend.IsDedicated && !string.IsNullOrEmpty(friend.DedicatedHost) && friend.DedicatedPort > 0)
+                    {
+                        if (IsEndpointLive(friend.DedicatedHost, friend.DedicatedPort, hosts, _coop.LanSearch))
+                            continue;
+                        string key = friend.DedicatedHost.Trim() + ":" + friend.DedicatedPort;
+                        if (!seenDedicatedFriends.Add(key))
+                            continue;
+                    }
+                    SteamFriendInfo chosen = friend;
+                    list.Add(new Entry(FormatSteamFriendRow(chosen),
+                                       () => _window.JoinFriend(chosen), canJoin && chosen.SameVersion));
+                }
+            }
+
+            // 3. Offline / unprobed pinned and recent bookmarks not already shown live above
+            for (int i = 0; i < bookmarks.Length; i++)
+            {
+                SavedHostEntry entry = bookmarks[i];
+                if (entry == null || IsBookmarkAlreadyShownLive(entry, hosts, _coop.LanSearch, liveFriends))
+                    continue;
+                SavedHostEntry chosen = entry;
+                list.Add(new Entry(FormatBookmarkRow(chosen), () => _window.JoinBookmark(chosen), canJoin));
+            }
+
+            // 4. Last joined server fallback if it is not already in live hosts, friends, or bookmarks
+            if (_window.ViewSavedTarget.Length > 0 && !IsSavedTargetAlreadyListed(hosts, _coop.LanSearch, liveFriends, bookmarks))
+                list.Add(new Entry("Last: " + _window.ViewSavedTarget, _window.JoinSaved, canJoin));
+
+            return list;
+        }
+
+        private static string FormatBookmarkRow(SavedHostEntry entry)
+        {
+            string prefix = entry.IsDedicated ? "[Server] " : (entry.Pinned ? "* " : "Saved: ");
+            string suffix = entry.IsDedicated ? (entry.Pinned ? " *" : " (saved)") : "";
+            string rawName = !string.IsNullOrWhiteSpace(entry.HostName) ? entry.HostName.Trim() : entry.ShortEndpoint;
+            int maxName = Math.Max(6, RowWidth - prefix.Length - suffix.Length);
+            string clipped = rawName.Length > maxName ? rawName.Substring(0, maxName - 1) + "." : rawName;
+            return prefix + clipped + suffix;
+        }
+
+        private static bool IsEndpointLive(string address, int port, LanHost[] liveHosts, LanSearch lanSearch)
+        {
+            if (string.IsNullOrWhiteSpace(address) || port <= 0) return false;
+            if (lanSearch != null && lanSearch.TryGetLiveHost(address, port, out _))
+                return true;
+            if (liveHosts == null) return false;
+            for (int i = 0; i < liveHosts.Length; i++)
+            {
+                LanHost h = liveHosts[i];
+                if (h.Port != port) continue;
+                if (string.Equals(h.Address, address, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (LanHostList.IsLoopback(address) && LanHostList.IsLoopback(h.Address))
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool IsSavedTargetAlreadyListed(
+            LanHost[] liveHosts,
+            LanSearch lanSearch,
+            SteamFriendInfo[] liveFriends,
+            SavedHostEntry[] bookmarks)
+        {
+            if (bookmarks != null)
+            {
+                for (int i = 0; i < bookmarks.Length; i++)
+                    if (IsSameAsSavedTarget(bookmarks[i])) return true;
+            }
+            bool savedSteam = Plugin.Cfg.LastJoinWasSteam.Value;
+            bool savedDedicated = Plugin.Cfg.LastJoinWasDedicated.Value;
+            if (savedSteam)
+            {
+                if (liveFriends == null) return false;
+                string savedId = Plugin.Cfg.LastJoinSteamId.Value;
+                for (int i = 0; i < liveFriends.Length; i++)
+                {
+                    SteamFriendInfo f = liveFriends[i];
+                    if (f.Hosting && f.IsDedicated == savedDedicated &&
+                        string.Equals(f.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), savedId, StringComparison.Ordinal))
+                        return true;
+                }
+                return false;
+            }
+            string savedAddr = Plugin.Cfg.LastJoinAddress.Value;
+            int savedPort = Plugin.Cfg.LastJoinPort.Value;
+            if (IsEndpointLive(savedAddr, savedPort, liveHosts, lanSearch))
+                return true;
+            if (savedDedicated && liveFriends != null && !string.IsNullOrWhiteSpace(savedAddr) && savedPort > 0)
+            {
+                for (int i = 0; i < liveFriends.Length; i++)
+                {
+                    SteamFriendInfo f = liveFriends[i];
+                    if (f.Hosting && f.IsDedicated && f.DedicatedPort == savedPort &&
+                        string.Equals(f.DedicatedHost, savedAddr, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            return false;
         }
 
         private static string FormatLanHostRow(LanHost host)
@@ -2030,17 +2184,18 @@ namespace SailwindCoop.Runtime
                 }
                 return false;
             }
-            if (entry.Transport != JoinTransport.Lan || liveHosts == null) return false;
-            if (lanSearch != null && lanSearch.TryGetLiveHost(entry.Address, entry.Port, out _))
+            if (entry.Transport != JoinTransport.Lan) return false;
+            if (IsEndpointLive(entry.Address, entry.Port, liveHosts, lanSearch))
                 return true;
-            for (int i = 0; i < liveHosts.Length; i++)
+            if (entry.IsDedicated && liveFriends != null)
             {
-                LanHost h = liveHosts[i];
-                if (h.Port != entry.Port) continue;
-                if (string.Equals(h.Address, entry.Address, StringComparison.OrdinalIgnoreCase))
-                    return true;
-                if (LanHostList.IsLoopback(entry.Address) && LanHostList.IsLoopback(h.Address))
-                    return true;
+                for (int i = 0; i < liveFriends.Length; i++)
+                {
+                    SteamFriendInfo f = liveFriends[i];
+                    if (f.Hosting && f.IsDedicated && f.DedicatedPort == entry.Port &&
+                        string.Equals(f.DedicatedHost, entry.Address, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
             }
             return false;
         }

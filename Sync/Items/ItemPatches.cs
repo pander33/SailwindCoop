@@ -12,6 +12,8 @@ namespace SailwindCoop.Sync
         private static FieldInfo _fHeldItem;
         private static FieldInfo _fOarIsRowing;
         private static FieldInfo _fPointedAtButton;
+        private static FieldInfo _fLookExtraText;
+        private static FieldInfo _fCrateButtonItem;
 
         public static void Apply(Harmony harmony)
         {
@@ -64,6 +66,8 @@ namespace SailwindCoop.Sync
             TryPatch(harmony, hooks, typeof(IslandMarketWarehouseArea), "OnTriggerExit", new[] { typeof(Collider) }, postfixName: nameof(TrackWarehouseExit));
             TryPatch(harmony, hooks, typeof(IslandMarketWarehouseArea), "SellGood", new[] { typeof(int) },
                 prefixName: nameof(PreWarehouseSellGood));
+            TryPatch(harmony, hooks, typeof(LookUI), "ShowLookText", new[] { typeof(GoPointerButton) }, postfixName: nameof(PostShowLookText));
+            TryPatch(harmony, hooks, typeof(LookUI), "ShowHoldText", new[] { typeof(PickupableItem) }, postfixName: nameof(PostShowHoldText));
 
             TryPatch(harmony, hooks, typeof(ShipItemBottle), "Drink", Type.EmptyTypes, prefixName: nameof(PreBottleDrink), postfixName: nameof(PostBottleDrink));
             TryPatch(harmony, hooks, typeof(ShipItemFoldable), "OnAltActivate", Type.EmptyTypes,
@@ -118,6 +122,41 @@ namespace SailwindCoop.Sync
         {
             try { ItemOwnership.Track(__instance, __0, false); }
             catch (Exception e) { WarnPatch("[Ownership] " + e.Message); }
+        }
+
+        private static void PostShowLookText(LookUI __instance, GoPointerButton __0)
+        {
+            try
+            {
+                Component target = __0;
+                if (__0 is CrateInventoryButton crateBtn)
+                {
+                    if (_fCrateButtonItem == null)
+                        _fCrateButtonItem = typeof(CrateInventoryButton).GetField("currentItem", BindingFlags.Instance | BindingFlags.NonPublic);
+                    target = _fCrateButtonItem?.GetValue(crateBtn) as ShipItem;
+                }
+                AppendOwnerLookText(__instance, target);
+            }
+            catch (Exception e) { WarnPatch("[Ownership] LookUI.ShowLookText: " + e.Message); }
+        }
+
+        private static void PostShowHoldText(LookUI __instance, PickupableItem __0)
+        {
+            try { AppendOwnerLookText(__instance, __0); }
+            catch (Exception e) { WarnPatch("[Ownership] LookUI.ShowHoldText: " + e.Message); }
+        }
+
+        private static void AppendOwnerLookText(LookUI ui, Component target)
+        {
+            if (ui == null || target == null) return;
+            string label = ItemOwnership.FormatOwnerLabel(target);
+            if (string.IsNullOrEmpty(label)) return;
+            if (_fLookExtraText == null)
+                _fLookExtraText = typeof(LookUI).GetField("extraText", BindingFlags.Instance | BindingFlags.NonPublic);
+            var extra = _fLookExtraText?.GetValue(ui) as TextMesh;
+            if (extra == null) return;
+            string current = extra.text;
+            extra.text = string.IsNullOrEmpty(current) ? label : current + "\n" + label;
         }
 
         private static bool PrePickup(PickupableItem item)
