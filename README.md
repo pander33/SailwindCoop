@@ -15,6 +15,8 @@ local network, a VPN, or Steam.
 
 The mod is in early development (v0.13.0). Expect bugs, and please report them.
 
+Development currently focuses on vanilla multiplayer and the co-op core. Existing mod integrations remain available. See [Mod compatibility](MOD_COMPATIBILITY.md) for the scope of future work.
+
 ## Features
 
 - **One shared world:** the host's save is sent to every guest into a dedicated hidden co-op slot

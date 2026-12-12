@@ -1,5 +1,11 @@
 # Mod Compatibility — Sailwind LAN Co-op
 
+## Development scope
+
+Current work focuses on the multiplayer core and vanilla Sailwind. Existing integrations stay in place. New adapters and changes specific to individual mods are on hold. The next phase will extend the shared [Mod API](docs/MOD_API_GUIDE.md) so authors can implement multiplayer behavior in their own mods.
+
+When reporting an issue, please say whether it also occurs with only SailwindCoop installed. The compatibility list below describes existing behavior.
+
 This document lists Sailwind mods that have dedicated co-op integration, mods that work out of the box, known version caveats, guidelines on what other mods are likely compatible automatically, and how mod authors can integrate directly with `SailwindCoop.ModApi`.
 
 Unless noted as **client-side / local only**, every player in a session should install the **same mod versions** (and matching shared-world config settings). In **P2P sessions**, `ModSync` / `ModCatalog` validates manifests automatically at join (`67` tracked `SimulationSettings` rules, capped at `ModLimits.MaxSettings = 192`). In **Dedicated / Embedded Bubble Server sessions**, `HelloExtMsg` carries 64-bit `ModFeatures` capability flags and `ModApi` registration records, servers enforce `RequiredModGuids` and optional `PinFirstClientMods` (`compat:pinned_caps`, `SMC3`), and `ServerModCompatCoordinator` persists `23` mod compat sidecars across bubble baselines, splits/merges, and failover.
