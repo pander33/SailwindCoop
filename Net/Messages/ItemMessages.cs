@@ -291,6 +291,8 @@ namespace SailwindCoop.Net
         public int CargoPort = -1; // CargoCarrier.portIndex (-1 = not in cargo)
         public int InventorySlot = -1; // personal belt slot 0..4 (-1 = not in a belt slot)
 
+        public bool StarterItem;
+        public bool Purchased;
         public bool IsSnapshot; // initial item manifest; not a new-object event
         public int MissionIndex = -1; // Good.missionIndex: the mission slot of a cargo good (-1 = not mission cargo)
 
@@ -339,6 +341,8 @@ namespace SailwindCoop.Net
             w.Put(InventorySlot);
             w.Put(IsSnapshot);
             w.Put(MissionIndex);
+            w.Put(StarterItem);
+            w.Put(Purchased);
         }
 
         public void Deserialize(NetDataReader r)
@@ -377,6 +381,8 @@ namespace SailwindCoop.Net
             InventorySlot = r.GetInt();
             IsSnapshot = r.GetBool();
             MissionIndex = r.GetInt();
+            StarterItem = r.GetBool();
+            Purchased = r.GetBool();
         }
     }
 
@@ -473,6 +479,7 @@ namespace SailwindCoop.Net
         public bool Sold = true;
         public int MissionIndex = -1;
         public bool Held;
+        public bool Purchased;
 
         public MsgType Type => MsgType.FishCatch;
 
@@ -489,7 +496,8 @@ namespace SailwindCoop.Net
             w.Put(Health);
             w.Put(Sold);
             w.Put(MissionIndex);
-            w.Put(Held);
+            // Old pending TradePurchase journal entries stored a single boolean here.
+            w.Put((byte)((Held ? 1 : 0) | (Purchased ? 2 : 0)));
         }
 
         public void Deserialize(NetDataReader r)
@@ -505,7 +513,9 @@ namespace SailwindCoop.Net
             Health = r.GetFloat();
             Sold = r.GetBool();
             MissionIndex = r.GetInt();
-            Held = r.GetBool();
+            byte flags = r.GetByte();
+            Held = (flags & 1) != 0;
+            Purchased = (flags & 2) != 0;
         }
     }
 

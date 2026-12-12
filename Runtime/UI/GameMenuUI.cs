@@ -97,6 +97,7 @@ namespace SailwindCoop.Runtime
         private string _passcodeText = "";
         private int _typingEndedFrame = -1;
         private bool _confirmEndSession;
+        private readonly TeamMenu _teams = new TeamMenu();
         private bool _crewSubPageOpen;
         private int _crewPageIndex;
         private ushort _crewTransferBoatIndex;
@@ -564,6 +565,7 @@ namespace SailwindCoop.Runtime
             _place = Place.Closed;
             _typing = false;
             _crewTypingRename = false;
+            _teams.Cancel();
             _crewSubPageOpen = false;
             _crewPageIndex = 0;
             _crewTransferBoatIndex = 0;
@@ -1029,6 +1031,7 @@ namespace SailwindCoop.Runtime
             _place = place;
             _typing = false;
             _crewTypingRename = false;
+            _teams.Cancel();
             _crewSubPageOpen = false;
             _crewPageIndex = 0;
             _crewTransferBoatIndex = 0;
@@ -1047,7 +1050,7 @@ namespace SailwindCoop.Runtime
         {
             if (_crewTypingRename) { _crewTypingRename = false; _typing = false; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; Refresh(); return; }
             if (_crewTransferBoatIndex != 0) { _crewTransferBoatIndex = 0; _crewPageIndex = 0; Refresh(); return; }
-            if (_crewSubPageOpen) { _crewSubPageOpen = false; _crewPageIndex = 0; _crewTransferBoatIndex = 0; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; _crewSellConfirmBoatIndex = 0; Refresh(); return; }
+            if (_crewSubPageOpen) { _teams.Cancel(); _crewSubPageOpen = false; _crewPageIndex = 0; _crewTransferBoatIndex = 0; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; _crewSellConfirmBoatIndex = 0; Refresh(); return; }
             if (_typing) { _typing = false; Refresh(); return; }
             if (_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) { CancelPasscodeTyped(); Refresh(); return; }
             if (_window.ViewConfirmWorldJoin) { _coop.CancelWorldJoin(); Refresh(); return; }
@@ -1077,6 +1080,7 @@ namespace SailwindCoop.Runtime
             if (_place == Place.Closed) return;
             _typing = false;
             _crewTypingRename = false;
+            _teams.Cancel();
             _crewSubPageOpen = false;
             _crewPageIndex = 0;
             _crewTransferBoatIndex = 0;
@@ -1269,6 +1273,7 @@ namespace SailwindCoop.Runtime
                 _confirmEndSession = false;
             if (mode != CoopMenuUI.Mode.Joined || !_window.ViewDedicatedPlaying)
             {
+                _teams.Cancel();
                 _crewSubPageOpen = false;
                 _crewPageIndex = 0;
                 _crewTransferBoatIndex = 0;
@@ -1410,7 +1415,7 @@ namespace SailwindCoop.Runtime
                     {
                         body = "Connected to server " + HostName(net) + "." +
                                (_window.ViewDedicatedSummary.Length > 0 ? "\n" + _window.ViewDedicatedSummary : "");
-                        rows.Add(new Entry("Crew & Fleet", OpenCrewSubPage, _window.ViewCrewRoster != null));
+                        rows.Add(new Entry("Teams", OpenCrewSubPage, _window.ViewCrewRoster != null));
                     }
                     else
                     {
@@ -1528,6 +1533,7 @@ namespace SailwindCoop.Runtime
             CrewRosterStateMsg roster = _window.ViewCrewRoster;
             if (roster == null)
             {
+                _teams.Cancel();
                 _crewSubPageOpen = false;
                 primary = new Entry("Back", Back);
                 return "Crew state is not available yet.";
@@ -1600,6 +1606,21 @@ namespace SailwindCoop.Runtime
             }
 
             var allEntries = new List<Entry>();
+            foreach (var choice in _teams.Options(roster))
+            {
+                allEntries.Add(new Entry(choice.Label, () =>
+                {
+                    _teams.Choose(_coop.Dedicated, roster, choice);
+                    _crewPageIndex = 0;
+                    Refresh();
+                }, choice.Request != null || _teams.Confirming));
+            }
+            if (_teams.Confirming)
+            {
+                rows.AddRange(allEntries);
+                primary = new Entry("Back", () => { _teams.Cancel(); Refresh(); });
+                return _teams.Prompt(roster);
+            }
 
             if (!isSingleMode)
             {
@@ -1610,7 +1631,8 @@ namespace SailwindCoop.Runtime
                     uint invId = inv.InviteId;
                     allEntries.Add(new Entry("Accept: " + inv.FromPlayerName + " -> " + inv.CrewName, () =>
                     {
-                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = invId });
+                        _teams.Choose(_coop.Dedicated, roster, new TeamMenu.Choice("Join " + inv.CrewName,
+                            new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = invId }));
                         Refresh();
                     }));
                     allEntries.Add(new Entry("Decline: " + inv.CrewName, () =>
@@ -1735,13 +1757,13 @@ namespace SailwindCoop.Runtime
             {
                 if (roster.IsSoloCrew)
                 {
-                    allEntries.Add(new Entry("Form Team Crew", () =>
+                    allEntries.Add(new Entry("Create Team", () =>
                     {
                         _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
                         {
                             Action = CrewActionKind.CreateOrRename,
                             TextArg = "",
-                            BoolArg = true,
+                            BoolArg = false,
                         });
                         Refresh();
                     }));
@@ -1763,7 +1785,9 @@ namespace SailwindCoop.Runtime
                     }
                     allEntries.Add(new Entry("Leave Crew to Solo", () =>
                     {
-                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg { Action = CrewActionKind.LeaveToSolo });
+                        _teams.Choose(_coop.Dedicated, roster, new TeamMenu.Choice("Leave team",
+                            new CrewActionRequestMsg { Action = CrewActionKind.LeaveToSolo }));
+                        _crewPageIndex = 0;
                         Refresh();
                     }));
                 }
@@ -2032,7 +2056,7 @@ namespace SailwindCoop.Runtime
             {
                 if (_crewSubPageOpen)
                     return BuildCrewSubPage(rows, out primary);
-                rows.Add(new Entry("Crew & Fleet", OpenCrewSubPage, _window.ViewCrewRoster != null));
+                rows.Add(new Entry("Teams", OpenCrewSubPage, _window.ViewCrewRoster != null));
                 rows.Add(new Entry("Copy address", _window.CopyHostAddress, _window.ViewHostAddress.Length > 0));
                 rows.Add(_window.ViewBubbleHasSourceSave
                     ? new Entry("Sync world to save", () => _coop.SyncEmbeddedBubbleWorldToSave())

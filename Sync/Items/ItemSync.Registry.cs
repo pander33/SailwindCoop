@@ -22,7 +22,10 @@ namespace SailwindCoop.Sync
             Vector3 pos = state.Pos, vel = state.Vel; Quaternion rot = state.Rot;
             var msg = new SpawnObjectMsg
             {
-                AuthorRequester = e.AuthorRequester, AuthorRequestId = e.AuthorRequestId,
+                AuthorRequester = MissionSync.Instance?.CargoRequester(e.InstanceId) ?? e.AuthorRequester,
+                AuthorRequestId = e.AuthorRequestId,
+                Purchased = ItemOwnership.Purchased(e.Item),
+                StarterItem = ItemOwnership.Starter(e.Item),
                 IsBaselineItem = _baselineItems.Contains(e.Item),
                 FarLod = FarLodFlag?.GetValue(e.Item) is true,
                 Kind = (byte)NetObjKind.Item,
@@ -247,6 +250,7 @@ namespace SailwindCoop.Sync
             bool isDirectDedicatedDespawn = SessionGateway.IsDedicatedPlaying && fromPeer != null && msg.InstanceId > 0;
             if (!SessionGateway.IsBubbleMember(_net) && !isDirectDedicatedDespawn) return;
             if (msg.Kind != (byte)NetObjKind.Item) return;
+            ItemOwnership.Forget((uint)msg.InstanceId);
             // InstanceId == 0 is the end of the host's item manifest (see SendManifest), not an item.
             if (msg.InstanceId == 0)
             {

@@ -129,7 +129,7 @@ namespace SailwindCoop.Sync
             if (!TradeSaleJournal.IsComplete(data, world, msg.Sale))
             {
                 int id = msg.Author != Guid.Empty ? TradeSaleJournal.FindAuthor(data, world, msg.Author) : msg.Instance;
-                if (id > 0 && !ConsumeTradedItem(id, msg.Prefab)) return;
+                if (id > 0 && (!ItemOwnership.CanSellFor(SessionGateway.SenderNetId(_net, peer), id) || !ConsumeTradedItem(id, msg.Prefab))) return;
                 if (msg.Author != Guid.Empty) TradeSaleJournal.RecordAuthor(data, world, msg.Author, -1);
                 TradeSaleJournal.Complete(data, world, msg.Sale);
             }

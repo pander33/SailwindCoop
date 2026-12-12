@@ -478,6 +478,7 @@ namespace SailwindCoop.Sync
             bool stagedCargo = false)
         {
             if (!IsConnectedClient || item == null) return false;
+            if (!ItemOwnership.Allowed(item, delivery: true)) return true;
             var items = ItemSync.Instance;
             if (items == null) return false;
             int id, prefab;
@@ -895,6 +896,9 @@ namespace SailwindCoop.Sync
         internal bool IsLeaderInSameCrew()
             => !SessionGateway.IsDedicatedPlaying || IsDedicatedSameCrewAsLeader();
 
+        internal uint? CargoRequester(int instanceId)
+            => _crossCrewCargo.TryGetValue(instanceId, out var entry) ? (uint?)entry.RequesterNetId : null;
+
         internal bool TryGetCrossCrewCargoSlot(int instanceId, out int slot)
         {
             if (instanceId > 0 && _crossCrewCargo.TryGetValue(instanceId, out CrossCrewCargoEntry entry))
@@ -951,6 +955,7 @@ namespace SailwindCoop.Sync
                 BuildSignature(EconomyOverhaulCompat.Present && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul), out entries);
             ded.Send(new CrewMissionRequestMsg
             {
+                SourceCrewId = ded.LatestCrewRoster?.CrewId ?? Guid.Empty,
                 Op = op,
                 Missions = entries,
                 Slot = slot,
@@ -1030,6 +1035,7 @@ namespace SailwindCoop.Sync
         private static bool PrePortDudeTrigger(PortDude __instance, Collider other)
         {
             var s = MissionSync.Instance;
+            if (other != null && !ItemOwnership.Allowed(other, delivery: true)) return false;
             if (s == null || !s.IsConnectedClient) return true;
             try
             {

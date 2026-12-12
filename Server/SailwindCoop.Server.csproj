@@ -45,4 +45,7 @@
     <Compile Include="..\Sync\Bubbles\IAuthorityContext.cs" Link="Sync\Bubbles\IAuthorityContext.cs" />
     <Compile Include="..\Sync\Bubbles\CoopSessionContext.cs" Link="Sync\Bubbles\CoopSessionContext.cs" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="WorldServerSmoke" />
+  </ItemGroup>
 </Project>

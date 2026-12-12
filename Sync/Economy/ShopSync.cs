@@ -39,6 +39,7 @@ namespace SailwindCoop.Sync
         public void OnBought(ShipItem item)
         {
             if (item == null) return;
+            ItemOwnership.MarkPurchase(item);
             ItemSync.Instance?.NotifyClientAuthored(item);
             Remember("bought '" + item.name + "'");
         }

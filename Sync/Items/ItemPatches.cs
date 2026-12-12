@@ -59,6 +59,9 @@ namespace SailwindCoop.Sync
             TryPatch(harmony, hooks, typeof(GPButtonInventorySlot), "WithdrawItem", Type.EmptyTypes, prefixName: nameof(PreInventoryWithdraw), postfixName: nameof(PostInventoryWithdraw));
             TryPatch(harmony, hooks, typeof(IslandMarket), "SpawnGood", new[] { typeof(GameObject) },
                 prefixName: nameof(PreMarketSpawnGood), postfixName: nameof(PostMarketSpawnGood));
+            TryPatch(harmony, hooks, typeof(IslandMarketWarehouseArea), "IsGoodValid", new[] { typeof(Good) }, postfixName: nameof(CheckWarehouseOwner));
+            TryPatch(harmony, hooks, typeof(IslandMarketWarehouseArea), "OnTriggerEnter", new[] { typeof(Collider) }, postfixName: nameof(TrackWarehouseEnter));
+            TryPatch(harmony, hooks, typeof(IslandMarketWarehouseArea), "OnTriggerExit", new[] { typeof(Collider) }, postfixName: nameof(TrackWarehouseExit));
             TryPatch(harmony, hooks, typeof(IslandMarketWarehouseArea), "SellGood", new[] { typeof(int) },
                 prefixName: nameof(PreWarehouseSellGood));
 
@@ -99,11 +102,30 @@ namespace SailwindCoop.Sync
             try { Plugin.Logger?.LogWarning(message); } catch { }
         }
 
+        private static void CheckWarehouseOwner(Good __0, ref bool __result)
+        {
+            try { if (__result) __result = ItemOwnership.Allowed(__0); }
+            catch (Exception e) { __result = false; WarnPatch("[Ownership] " + e.Message); }
+        }
+
+        private static void TrackWarehouseEnter(IslandMarketWarehouseArea __instance, Collider __0)
+        {
+            try { ItemOwnership.Track(__instance, __0, true); }
+            catch (Exception e) { WarnPatch("[Ownership] " + e.Message); }
+        }
+
+        private static void TrackWarehouseExit(IslandMarketWarehouseArea __instance, Collider __0)
+        {
+            try { ItemOwnership.Track(__instance, __0, false); }
+            catch (Exception e) { WarnPatch("[Ownership] " + e.Message); }
+        }
+
         private static bool PrePickup(PickupableItem item)
         {
             try
             {
                 var items = ItemSync.Instance;
+                if (!ItemOwnership.Allowed(item, pickup: true)) return false;
                 if (item is ShipItem shipItem &&
                     (items?.IsPendingChopOutput(shipItem) == true || items?.IsPendingConversionTarget(shipItem) == true))
                     return false;
@@ -518,6 +540,7 @@ namespace SailwindCoop.Sync
 
                 if (best != null)
                 {
+                    ItemOwnership.MarkPurchase(best);
                     ItemSync.Instance?.NotifyClientAuthored(best);
                     Plugin.Logger.LogInfo("[ItemPatches] Market buy sync prefab=" + __state.PrefabIndex +
                                           " id=" + PatchInstanceId(best) + " '" + best.name + "'");

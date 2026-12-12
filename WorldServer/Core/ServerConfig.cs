@@ -447,6 +447,7 @@ namespace SailwindCoop.WorldServer
         public string SpawnPolicy = SpawnPolicyPlayerChoice;
         public bool AllowCrewVesselTeleport = true;
         public bool LockVesselsToCrew;
+        public ItemOwnershipPolicy ItemOwnershipPolicy;
         public bool PauseWhenEmpty;
         /// <summary>Days of owner inactivity before an untouched starter boat still in its starter harbour is moved to storage (0 = disabled).</summary>
         public int StoreIdleStarterBoatAfterDays = 7;
@@ -571,6 +572,7 @@ namespace SailwindCoop.WorldServer
                 { "SpawnPolicy", NormalizedSpawnPolicy },
                 { "AllowCrewVesselTeleport", AllowCrewVesselTeleport },
                 { "LockVesselsToCrew", LockVesselsToCrew },
+                { "ItemOwnershipPolicy", ItemOwnershipPolicy.ToString() },
                 { "AllowSteamFriendJoin", AllowSteamFriendJoin },
                 { "AdminIds", AdminIds ?? new List<string>() },
                 { "WhitelistIds", WhitelistIds ?? new List<string>() },
@@ -658,6 +660,10 @@ namespace SailwindCoop.WorldServer
                 ? SpawnPolicyServerRegion
                 : SpawnPolicyPlayerChoice;
             cfg.AllowCrewVesselTeleport = SimpleJson.GetBool(map, "AllowCrewVesselTeleport", cfg.AllowCrewVesselTeleport);
+            if (map.TryGetValue("ItemOwnershipPolicy", out object policy) &&
+                Enum.TryParse(policy as string, true, out ItemOwnershipPolicy parsedPolicy) &&
+                Enum.IsDefined(typeof(ItemOwnershipPolicy), parsedPolicy))
+                cfg.ItemOwnershipPolicy = parsedPolicy;
             cfg.LockVesselsToCrew = SimpleJson.GetBool(map, "LockVesselsToCrew", cfg.LockVesselsToCrew);
             cfg.PauseWhenEmpty = SimpleJson.GetBool(map, "PauseWhenEmpty", cfg.PauseWhenEmpty);
             cfg.StoreIdleStarterBoatAfterDays = Math.Max(0, SimpleJson.GetInt(map, "StoreIdleStarterBoatAfterDays", cfg.StoreIdleStarterBoatAfterDays));

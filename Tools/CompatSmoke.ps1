@@ -102,6 +102,10 @@ namespace SailwindCoop.Sync {
  public class CargoTradeEntry { public TradeMarketEffect[] Market=new TradeMarketEffect[0]; public EconomyDeltaMsg Overhaul; }
  public static class CoopProfile { public static class CargoTrades { public static readonly List<CargoTradeEntry> Pending=new List<CargoTradeEntry>(); } }
  internal static class BetterTradeBookCompat { internal static bool Ready; }
+ public static class ItemOwnership {
+    public static bool Allowed(Good item) => true;
+    public static void MarkPurchase(ShipItem item) {}
+ }
  public class ItemSync { public static ItemSync Instance=new ItemSync();public int Forwarded;public bool ForwardUnseal(ShipItemCrate item){Forwarded++;return true;} public bool OverlayCargoTrade(CargoTradeEntry e)=>false; }
  public static partial class ItemPatches { private static void WarnPatch(string s){throw new Exception(s);}public static bool Forward(ShipItemCrate item,bool run)=>PreUnseal(item,run); }
  internal static partial class EconomyOverhaulCompat {

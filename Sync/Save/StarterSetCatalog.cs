@@ -197,6 +197,7 @@ namespace SailwindCoop.Sync
 
                 saveable.prefabIndex = tmpl.PrefabIndex;
                 shipItem.sold = true;
+                ItemOwnership.MarkPurchase(shipItem, starter: true);
                 shipItem.amount = tmpl.Amount;
                 shipItem.health = tmpl.Health;
                 // Fresh Good prefabs default to missionIndex=0 (first mission slot, null in a new world),

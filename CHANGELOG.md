@@ -4,7 +4,10 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-Update all clients and dedicated servers to wire protocol **139**. Supports Sailwind 0.41.1 and 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
+- Added team browsing, open enrollment, requests and invitations to the core dedicated game. Joining cancels personal missions and removes their cargo.
+- Added personal, team and public goods, with transfers and configurable sale and pickup permissions. Back up your world before upgrading to Schema v5.
+
+Update all clients and dedicated servers to wire protocol **140**. Supports Sailwind 0.41.1 and 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
 
 ### Added
 

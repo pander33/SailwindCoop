@@ -991,6 +991,7 @@ namespace SailwindCoop.Sync
                 Health = item.health,
                 Sold = item.sold,
                 MissionIndex = MissionIndexOf(item),
+                Purchased = ItemOwnership.Purchased(item),
                 Held = held,
             };
         }
@@ -1261,6 +1262,7 @@ namespace SailwindCoop.Sync
                 if (item == null || saveable == null) { UnityEngine.Object.Destroy(go); return; }
                 DisableTemplateMeshCollider(item);
                 _authoringItem = item;
+                if (msg.Purchased) ItemOwnership.MarkPurchase(item);
                 _authoredIdentity[item] = new KeyValuePair<uint, uint>(actor, msg.RequestId);
                 item.sold = true;
                 // As IslandMarket.SpawnGood does: a Good prefab carries a serialized mission slot

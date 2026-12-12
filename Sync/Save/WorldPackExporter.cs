@@ -334,6 +334,9 @@ namespace SailwindCoop.Sync
                     {
                         ItemId = itemId,
                         PrefabIndex = sp.prefabIndex,
+                        MissionIndex = sp.itemMissionIndex,
+                        AccessMode = sp.itemMissionIndex >= 0 && ownerPlayerId != Guid.Empty ? ItemAccessMode.Personal : ItemAccessMode.Public,
+                        OwnerPlayerId = sp.itemMissionIndex >= 0 ? ownerPlayerId : Guid.Empty,
                         Placement = placement,
                         VesselId = onDeck ? deckVesselId : Guid.Empty,
                         ParentItemId = inCrate ? (uint)sp.crateId : 0u,

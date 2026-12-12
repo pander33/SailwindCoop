@@ -93,6 +93,8 @@ namespace SailwindCoop.WorldServer
         public bool HasCustomRig;
         public NetSailConfiguration[] Sails = Array.Empty<NetSailConfiguration>();
         public string ModRig = "";
+        public bool PrivateControls;
+        public bool AllowsControls(Guid actor) => !PrivateControls || OriginalOwnerPlayerId == Guid.Empty || OriginalOwnerPlayerId == actor;
         public bool IsStored;
         public bool IsStarterVessel;
         public byte StarterRegion;
@@ -155,10 +157,18 @@ namespace SailwindCoop.WorldServer
         }
     }
 
+    public enum ItemAccessMode : byte { Public, Personal, Crew }
+    public enum CrewJoinPolicy : byte { InviteOnly, Open, ByRequest }
+    public enum ItemOwnershipPolicy : byte { CoopProtected, StrictPersonal, Open }
+
     public sealed class ItemRecord
     {
         public uint ItemId;
         public int PrefabIndex;
+        public Guid OwnerPlayerId;
+        public Guid OwnerCrewId;
+        public ItemAccessMode AccessMode;
+        public int MissionIndex = -1;
         public uint LifecycleRevision = 1;
         public uint ItemRevision = 1;
 
@@ -301,6 +311,8 @@ namespace SailwindCoop.WorldServer
         public string Name = "";
         public Guid LeaderPlayerId;
         public bool IsExplicitTeam;
+        public CrewJoinPolicy JoinPolicy;
+        public List<Guid> PendingJoinRequests = new List<Guid>();
         public bool IsGlobalSingleCrew;
         public bool StarterGrantClaimed;
         public int[] Treasury = new int[4];
@@ -318,6 +330,8 @@ namespace SailwindCoop.WorldServer
                 Name = Name,
                 LeaderPlayerId = LeaderPlayerId,
                 IsExplicitTeam = IsExplicitTeam,
+                JoinPolicy = JoinPolicy,
+                PendingJoinRequests = new List<Guid>(PendingJoinRequests),
                 IsGlobalSingleCrew = IsGlobalSingleCrew,
                 StarterGrantClaimed = StarterGrantClaimed,
                 Treasury = (int[])(Treasury ?? new int[4]).Clone(),

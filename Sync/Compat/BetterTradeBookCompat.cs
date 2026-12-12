@@ -45,6 +45,7 @@ namespace SailwindCoop.Sync
             try
             {
                 if (!Ready || InteractionContext.Suppressed) return true;
+                if (SessionGateway.IsDedicatedPlaying) ItemOwnership.Refresh();
                 if (ItemSync.Instance?.IsClientSession != true)
                 {
                     if (!EconomyOverhaulCompat.MarketsOn && MarketSync.Instance != null)

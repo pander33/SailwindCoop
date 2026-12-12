@@ -215,7 +215,7 @@ namespace SailwindCoop.Sync
                 int id = sale.Author == Guid.Empty ? sale.Instance :
                     TradeSaleJournal.FindAuthor(GameState.modData, trade.World, sale.Author);
                 if (id < 0 || (id == 0 && sale.Author == Guid.Empty) ||
-                    (id > 0 && (_tombstones.Contains(id) || !ids.Add(id))))
+                    (id > 0 && (!ItemOwnership.CanSellFor(actor, id) || _tombstones.Contains(id) || !ids.Add(id))))
                 {
                     RejectCargoTrade(trade);
                     ReplyToRejectedCargoTrade(trade, peer);
@@ -350,6 +350,7 @@ namespace SailwindCoop.Sync
                 var item = preparation.Items[i];
                 var line = purchases[i];
                 TradeSaleJournal.RecordAuthor(GameState.modData, preparation.Trade.World, line.Author, InstanceIdOf(item));
+                ItemOwnership.MarkPurchase(item);
                 _authoredIdentity[item] = new KeyValuePair<uint, uint>(actor, line.Item.RequestId);
                 _pendingAuthored.Add(item, new List<int>());
             }

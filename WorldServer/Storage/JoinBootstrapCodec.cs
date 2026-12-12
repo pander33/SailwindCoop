@@ -60,7 +60,7 @@ namespace SailwindCoop.WorldServer
                 List<ItemRecord> items = data.Items ?? new List<ItemRecord>();
                 bw.Write(items.Count);
                 for (int i = 0; i < items.Count; i++)
-                    WorldDatabase.WriteItem(bw, items[i]);
+                    WorldDatabase.WriteItem(bw, items[i], version);
 
                 if (version >= 3)
                 {
@@ -118,7 +118,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("Invalid item count in JoinBootstrap: " + iCount);
                 var items = new List<ItemRecord>(iCount);
                 for (int i = 0; i < iCount; i++)
-                    items.Add(WorldDatabase.ReadItem(br));
+                    items.Add(WorldDatabase.ReadItem(br, version));
 
                 ushort[] allHouses = Array.Empty<ushort>();
                 ushort[] crewHouses = Array.Empty<ushort>();

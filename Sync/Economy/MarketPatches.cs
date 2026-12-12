@@ -25,6 +25,7 @@ namespace SailwindCoop.Sync
             total++; if (TryTradeWrap(harmony, typeof(EconomyUI), "SellGood", Type.EmptyTypes)) ok++;
             total++; if (TryTradeWrap(harmony, typeof(CurrencyExchangeUI), "ConfirmExchange", Type.EmptyTypes)) ok++;
             total++; if (TryTradeWrap(harmony, typeof(Shopkeeper), "TryToSellItem", new[] { typeof(ShipItem) })) ok++;
+            total++; if (TryPrefix(harmony, typeof(Shopkeeper), "TryToBuyItem", new[] { typeof(ShipItem) }, nameof(AllowItemSale))) ok++;
             total++; if (TryTradeWrap(harmony, typeof(Shopkeeper), "TryToBuyItem", new[] { typeof(ShipItem) })) ok++;
 
             Plugin.Logger.LogInfo("[MarketPatches] Vanilla live market hooks installed (" + ok + "/" + total + ")");
@@ -72,6 +73,13 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogWarning("[MarketPatches] " + type.Name + "." + methodName + ": " + e.Message);
                 return false;
             }
+        }
+
+        private static bool AllowItemSale(ShipItem __0)
+        {
+            if (ItemOwnership.Allowed(__0)) return true;
+            NotificationUi.instance?.ShowNotification("You cannot sell this cargo.");
+            return false;
         }
 
         private static bool BeforeVanillaMarketCycle()

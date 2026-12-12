@@ -301,6 +301,7 @@ namespace SailwindCoop.Runtime
             PendingSpawnGrant = null;
             PendingSpawnOptions = null;
             LatestCrewRoster = null;
+            ItemOwnership.Clear();
             _subscriptionId = 0u;
             _maxBarrierSeq = 0u;
             _timeSyncTimer = 0f;
@@ -731,6 +732,7 @@ namespace SailwindCoop.Runtime
                 PendingSpawnGrant = null;
                 PendingSpawnOptions = null;
                 LatestCrewRoster = null;
+                ItemOwnership.Clear();
                 IsEconomyAuthority = false;
                 _economyAuthorityReceived = false;
                 _subscriptionId = 0u;
@@ -1046,10 +1048,15 @@ namespace SailwindCoop.Runtime
                     State = DedicatedClientState.WaitingSpawnSelection;
                     break;
 
+                case ItemOwnershipMsg ownership:
+                    ItemOwnership.Apply(ownership);
+                    break;
                 case CrewRosterStateMsg crewRoster:
                 {
                     CrewRosterStateMsg prevRoster = LatestCrewRoster;
                     LatestCrewRoster = crewRoster;
+                    if (prevRoster == null || prevRoster.CrewId != crewRoster.CrewId ||
+                        prevRoster.OwnershipPolicy != crewRoster.OwnershipPolicy) ItemOwnership.Refresh();
                     HouseOwnershipSync.ApplyFromCrewRoster(crewRoster.CrewId);
                     NotifyCrewRosterTransitions(prevRoster, crewRoster);
                     OnCrewRosterUpdated?.Invoke(crewRoster);
@@ -1435,14 +1442,16 @@ namespace SailwindCoop.Runtime
                 if (next.IsSoloCrew)
                     toastCoop.ShowToast("Returned to solo crew.", 5f);
                 else
-                    toastCoop.ShowToast("Joined crew \"" + (string.IsNullOrEmpty(next.CrewName) ? "Crew" : next.CrewName) + "\".", 5f);
+                    toastCoop.ShowToast("Joined crew \"" + (string.IsNullOrEmpty(next.CrewName) ? "Crew" : next.CrewName) + "\"." +
+                        (prev.IsSoloCrew && prev.SoloMissions > 0 ? " Solo missions cancelled." : ""), 5f);
             }
             else if (next.LocalPlayerId != Guid.Empty &&
                      prev.LeaderPlayerId != next.LeaderPlayerId &&
                      next.LeaderPlayerId == next.LocalPlayerId &&
                      !next.IsSoloCrew)
             {
-                toastCoop.ShowToast("You are now the leader of \"" + (string.IsNullOrEmpty(next.CrewName) ? "Crew" : next.CrewName) + "\".", 5f);
+                toastCoop.ShowToast("You are now the leader of \"" + (string.IsNullOrEmpty(next.CrewName) ? "Crew" : next.CrewName) + "\"." +
+                        (prev.IsSoloCrew && prev.SoloMissions > 0 ? " Solo missions cancelled." : ""), 5f);
             }
             else if (prev.UseSharedTreasury != next.UseSharedTreasury && !next.IsSoloCrew)
             {
@@ -1515,11 +1524,12 @@ namespace SailwindCoop.Runtime
         internal bool CanInteractWithBoat(ushort boatIndex)
         {
             CrewRosterStateMsg roster = LatestCrewRoster;
-            if (roster == null || !roster.LockVesselsToCrew || roster.CrewMode == 1)
+            if (roster == null || roster.CrewMode == 1)
                 return true;
             if (!TryGetBoatOwner(boatIndex, out BoatCrewOwnerDto owner))
                 return true;
-            if (owner.OwnerCrewId == Guid.Empty)
+            if (owner.PrivateControls) return owner.IsPersonalOwner;
+            if (!roster.LockVesselsToCrew || owner.OwnerCrewId == Guid.Empty)
                 return true;
             return owner.OwnerCrewId == roster.CrewId;
         }

@@ -641,6 +641,7 @@ namespace SailwindCoop.Sync
                 if (item == null || item.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Tombstone ||
                     item.ItemId == 0u || item.ItemId > int.MaxValue)
                     continue;
+                ItemOwnership.Seed(item);
                 int id = (int)item.ItemId;
                 uint rev = Math.Max(1u, item.ItemRevision);
                 if (!_seededServerRevisions.TryGetValue(id, out uint prev) || rev > prev)

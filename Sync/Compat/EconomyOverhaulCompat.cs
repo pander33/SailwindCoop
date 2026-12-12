@@ -440,6 +440,11 @@ namespace SailwindCoop.Sync
                             {
                                 if (unit == null) continue;
                                 var cargo = _tradeCargo.GetValue(unit) as Good;
+                                if (!ItemOwnership.Allowed(cargo))
+                                {
+                                    Notify("This cargo belongs to another player.");
+                                    return false;
+                                }
                                 if (cargo == null || !(FinancedCargoSync.Instance?.Blocks(cargo.GetComponent<ShipItem>()) ?? false)) continue;
                                 Notify(FinancedText);
                                 return false;
@@ -447,10 +452,10 @@ namespace SailwindCoop.Sync
                     }
                     catch (Exception e) { Fault("trade finance check", e); }
                 }
-                // A sale removes cargo. Only bubble-follower purchases need the before/after creation scan.
+                // A sale removes cargo. Track purchases on the leader too so new goods get an owner.
                 _tradeIds = null;
                 _tradeSyncItems = bubbleFollower;
-                if (bubbleFollower && action != TradeSell)
+                if ((bubbleFollower || SessionGateway.IsDedicatedPlaying) && action != TradeSell)
                 {
                     _tradeIds = new HashSet<int>();
                     foreach (var item in ShipItemRegistry.Active())
@@ -490,7 +495,7 @@ namespace SailwindCoop.Sync
             _tradeSyncItems = false;
             try { MarketSync.Instance?.EndTrade(); }
             catch (Exception e) { Fault("trade book market", e); }
-            if (!syncItems) { _tradeIds = null; TradeDestroyed.Clear(); return __exception; }
+            if (!syncItems && _tradeIds == null) { TradeDestroyed.Clear(); return __exception; }
             try
             {
                 var sync = ItemSync.Instance;
@@ -506,6 +511,8 @@ namespace SailwindCoop.Sync
                     if (item == null || !item.sold || item.GetComponent<Good>() == null) continue;
                     var save = item.GetComponent<SaveablePrefab>();
                     if (save == null || save.instanceId <= 0 || _tradeIds.Contains(save.instanceId)) continue;
+                    ItemOwnership.MarkPurchase(item);
+                    if (!syncItems) continue;
                     sync.NotifyClientAuthored(item);
                     if (InCart(item)) sync.QueueCargoAfterAuthor(item);
                 }

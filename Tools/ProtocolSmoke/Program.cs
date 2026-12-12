@@ -474,6 +474,10 @@ namespace ProtocolSmoke
                     LocalPlayerId = Guid.NewGuid(),
                     CrewId = Guid.NewGuid(),
                     CrewName = "Windrunners",
+                    Teams = new[] { new PublicTeamDto { CrewId = Guid.NewGuid(), Name = "Sea", MemberCount = 2,
+                        JoinPolicy = 2, Applied = true, Shared = true, LeaderName = "A" } },
+                    Applications = new[] { new CrewMemberDto { PlayerId = Guid.NewGuid(), Name = "Applicant" } },
+                    SoloMissions = 2, OwnershipPolicy = 1, JoinPolicy = 2,
                     LeaderPlayerId = Guid.NewGuid(),
                     IsSoloCrew = false,
                     UseSharedTreasury = true,
@@ -488,7 +492,7 @@ namespace ProtocolSmoke
                     CrewBoatIndices = new ushort[] { 10, 1000 },
                     BoatOwners = new[]
                     {
-                        new BoatCrewOwnerDto { BoatIndex = 1000, VesselId = Guid.NewGuid(), PrefabIndex = 10, OwnerCrewId = Guid.NewGuid(), OwnerName = "Windrunners", VesselName = "Sea Swallow", SellRefundGold = 1250, LocationHint = "moored at Gold Rock" },
+                        new BoatCrewOwnerDto { IsPersonalOwner = true, PrivateControls = true, BoatIndex = 1000, VesselId = Guid.NewGuid(), PrefabIndex = 10, OwnerCrewId = Guid.NewGuid(), OwnerName = "Windrunners", VesselName = "Sea Swallow", SellRefundGold = 1250, LocationHint = "moored at Gold Rock" },
                     },
                     OnlinePlayers = new[]
                     {
@@ -499,9 +503,11 @@ namespace ProtocolSmoke
                         new CrewInviteDto { InviteId = 9u, FromPlayerId = Guid.NewGuid(), FromPlayerName = "Bosun", CrewId = Guid.NewGuid(), CrewName = "Sea Wolves", UseSharedTreasury = true },
                     },
                 },
+                new ItemOwnershipMsg { ItemId = 42, Owner = Guid.NewGuid(), Mode = 2, MissionIndex = 3 },
                 new CrewActionRequestMsg
                 {
                     Action = CrewActionKind.RenameVessel,
+                    TargetCrewId = Guid.NewGuid(), TargetItemId = 42,
                     TargetPlayerId = Guid.NewGuid(),
                     TargetVesselId = Guid.NewGuid(),
                     InviteId = 9u,
@@ -1596,8 +1602,8 @@ namespace ProtocolSmoke
         private static void TestSaveSnapshotFastResumeSentinel(List<string> failures)
         {
             ushort protocolVersion = Convert.ToUInt16(typeof(Protocol).GetField("Version").GetRawConstantValue());
-            if (protocolVersion != 139)
-                failures.Add("Protocol.Version changed from 139 to " + protocolVersion);
+            if (protocolVersion != 140)
+                failures.Add("Protocol.Version changed from 140 to " + protocolVersion);
 
             var fastResume = new SaveSnapshotBeginMsg
             {
@@ -2120,7 +2126,7 @@ namespace ProtocolSmoke
                   a is AnchorSnapshotDto || a is MooringLinkDto || a is BoatDamageDto || a is DeckItemPoseDto ||
                   a is VesselCheckpointDto || a is SettledItemPoseDto || a is MarketGoodsDto || a is CurrencyRatesDto || a is ActiveEventsDto ||
                   a is ModRegistrationRecord || a is NegotiatedModApiEntry || a is ModStateWriteOp || a is ModStateDeltaEntry ||
-                  a is SpawnOptionDto || a is CrewMemberDto || a is BoatCrewOwnerDto || a is OnlinePlayerEntryDto || a is CrewInviteDto || a is MissionEntry))
+                  a is SpawnOptionDto || a is PublicTeamDto || a is CrewMemberDto || a is BoatCrewOwnerDto || a is OnlinePlayerEntryDto || a is CrewInviteDto || a is MissionEntry))
                 return a.GetType().GetFields(BindingFlags.Public | BindingFlags.Instance).All(f => Equal(f.GetValue(a), f.GetValue(b)));
             return object.Equals(a, b);
         }

@@ -552,7 +552,7 @@ namespace SailwindCoop.Sync
                     item.Amount,
                     invSlot,
                     crateId,
-                    -1,
+                    item.MissionIndex,
                     parentObj,
                     0,
                     unchecked((int)item.ItemId));

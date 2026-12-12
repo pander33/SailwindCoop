@@ -151,6 +151,7 @@ namespace SailwindCoop.Net
                 case MsgType.ModStateDelta:
                 case MsgType.ModStateBaseline:
                 case MsgType.SpawnOptions:
+                case MsgType.ItemOwnership:
                 case MsgType.CrewRosterState:
                 case MsgType.CrewMissionState:
                 case MsgType.WorldClockState:

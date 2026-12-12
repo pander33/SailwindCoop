@@ -426,6 +426,7 @@ namespace SailwindCoop.WorldServer
                 {
                     ItemId = itemId,
                     PrefabIndex = sp.PrefabIndex,
+                    MissionIndex = sp.ItemMissionIndex,
                     Placement = placement,
                     VesselId = onDeck ? deckVesselId : Guid.Empty,
                     ParentItemId = inCrate ? (uint)sp.CrateId : 0u,

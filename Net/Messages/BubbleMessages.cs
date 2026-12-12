@@ -1778,6 +1778,7 @@ namespace SailwindCoop.Net
         public string OwnerName = "";
         public string VesselName = "";
         public int SellRefundGold;
+        public bool IsPersonalOwner, PrivateControls;
         public string LocationHint = "";
 
         internal void Write(NetDataWriter w)
@@ -1790,6 +1791,8 @@ namespace SailwindCoop.Net
             BubbleWire.PutBoundedString(w, VesselName, 48);
             w.Put(SellRefundGold);
             BubbleWire.PutBoundedString(w, LocationHint, 64);
+            w.Put(IsPersonalOwner);
+            w.Put(PrivateControls);
         }
 
         internal static BoatCrewOwnerDto Read(NetDataReader r)
@@ -1815,6 +1818,8 @@ namespace SailwindCoop.Net
                 VesselName = vesselName,
                 SellRefundGold = sellRefundGold,
                 LocationHint = locationHint,
+                IsPersonalOwner = r.GetBool(),
+                PrivateControls = r.GetBool(),
             };
         }
     }
@@ -1885,12 +1890,54 @@ namespace SailwindCoop.Net
         }
     }
 
+    public sealed class ItemOwnershipMsg : INetMessage
+    {
+        public uint ItemId;
+        public Guid Owner;
+        public byte Mode;
+        public int MissionIndex = -1;
+        public MsgType Type => MsgType.ItemOwnership;
+
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(ItemId);
+            BubbleWire.PutGuid(w, Owner);
+            w.Put(Mode);
+            w.Put(MissionIndex);
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            ItemId = r.GetUInt();
+            Owner = BubbleWire.ReadGuid(r);
+            Mode = r.GetByte();
+            MissionIndex = r.GetInt();
+            if (Mode > 2) throw new InvalidDataException("Invalid item access");
+        }
+    }
+
+    public sealed class PublicTeamDto
+    {
+        public Guid CrewId;
+        public string Name = "";
+        public string LeaderName = "";
+        public byte MemberCount;
+        public byte JoinPolicy;
+        public bool Shared;
+        public bool Applied;
+    }
+
     public sealed class CrewRosterStateMsg : INetMessage
     {
         public const int MaxMembers = 64;
         public const int MaxBoats = 512;
         public const int MaxOnlinePlayers = 64;
         public const int MaxInvites = 16;
+        public byte JoinPolicy;
+        public byte OwnershipPolicy;
+        public byte SoloMissions;
+        public PublicTeamDto[] Teams = Array.Empty<PublicTeamDto>();
+        public CrewMemberDto[] Applications = Array.Empty<CrewMemberDto>();
 
         public byte CrewMode;
         public bool AllowCrewVesselTeleport;
@@ -1955,6 +2002,23 @@ namespace SailwindCoop.Net
 
             w.Put((ushort)invites.Length);
             for (int i = 0; i < invites.Length; i++) (invites[i] ?? new CrewInviteDto()).Write(w);
+            w.Put(JoinPolicy);
+            w.Put(OwnershipPolicy);
+            w.Put(SoloMissions);
+            if (Teams.Length > 64 || Applications.Length > 16) throw new InvalidDataException("Team list too large");
+            w.Put((ushort)Teams.Length);
+            foreach (var team in Teams)
+            {
+                BubbleWire.PutGuid(w, team.CrewId);
+                BubbleWire.PutBoundedString(w, team.Name, 48);
+                BubbleWire.PutBoundedString(w, team.LeaderName, 32);
+                w.Put(team.MemberCount);
+                w.Put(team.JoinPolicy);
+                w.Put(team.Shared);
+                w.Put(team.Applied);
+            }
+            w.Put((ushort)Applications.Length);
+            foreach (var applicant in Applications) applicant.Write(w);
         }
 
         public void Deserialize(NetDataReader r)
@@ -1993,6 +2057,23 @@ namespace SailwindCoop.Net
             int inviteCount = BubbleWire.ReadCheckedCount(r, MaxInvites, 41);
             PendingInvites = inviteCount == 0 ? Array.Empty<CrewInviteDto>() : new CrewInviteDto[inviteCount];
             for (int i = 0; i < inviteCount; i++) PendingInvites[i] = CrewInviteDto.Read(r);
+            JoinPolicy = r.GetByte();
+            OwnershipPolicy = r.GetByte();
+            SoloMissions = r.GetByte();
+            Teams = new PublicTeamDto[BubbleWire.ReadCheckedCount(r, 64, 24)];
+            for (int i = 0; i < Teams.Length; i++)
+                Teams[i] = new PublicTeamDto
+                {
+                    CrewId = BubbleWire.ReadGuid(r),
+                    Name = BubbleWire.ReadBoundedString(r, 48),
+                    LeaderName = BubbleWire.ReadBoundedString(r, 32),
+                    MemberCount = r.GetByte(),
+                    JoinPolicy = r.GetByte(),
+                    Shared = r.GetBool(),
+                    Applied = r.GetBool(),
+                };
+            Applications = new CrewMemberDto[BubbleWire.ReadCheckedCount(r, 16, 28)];
+            for (int i = 0; i < Applications.Length; i++) Applications[i] = CrewMemberDto.Read(r);
         }
 
         private static void WriteCurrencyArray(NetDataWriter w, int[] values)
@@ -2025,11 +2106,20 @@ namespace SailwindCoop.Net
         WithdrawFromTreasury = 13,
         ClaimStarterSet = 14,
         ClaimStarterBoat = 15,
+        JoinOpenTeam = 16,
+        RequestJoinTeam = 17,
+        ApproveJoinRequest = 18,
+        DeclineJoinRequest = 19,
+        SetJoinPolicy = 20,
+        SetItemAccess = 21,
+        SetVesselAccess = 22,
     }
 
     public sealed class CrewActionRequestMsg : INetMessage
     {
         public CrewActionKind Action;
+        public Guid TargetCrewId;
+        public uint TargetItemId;
         public Guid TargetPlayerId;
         public Guid TargetVesselId;
         public uint InviteId;
@@ -2044,6 +2134,8 @@ namespace SailwindCoop.Net
         public void Serialize(NetDataWriter w)
         {
             w.Put((byte)Action);
+            BubbleWire.PutGuid(w, TargetCrewId);
+            w.Put(TargetItemId);
             BubbleWire.PutGuid(w, TargetPlayerId);
             BubbleWire.PutGuid(w, TargetVesselId);
             w.Put(InviteId);
@@ -2057,6 +2149,8 @@ namespace SailwindCoop.Net
         public void Deserialize(NetDataReader r)
         {
             Action = (CrewActionKind)r.GetByte();
+            TargetCrewId = BubbleWire.ReadGuid(r);
+            TargetItemId = r.GetUInt();
             TargetPlayerId = BubbleWire.ReadGuid(r);
             TargetVesselId = BubbleWire.ReadGuid(r);
             InviteId = r.GetUInt();
@@ -2083,6 +2177,7 @@ namespace SailwindCoop.Net
     {
         public const int MaxMissions = 5;
 
+        public Guid SourceCrewId;
         public CrewMissionOp Op;
         public MissionEntry[] Missions = Array.Empty<MissionEntry>();
         public byte Slot;
@@ -2097,6 +2192,7 @@ namespace SailwindCoop.Net
 
         public void Serialize(NetDataWriter w)
         {
+            BubbleWire.PutGuid(w, SourceCrewId);
             w.Put((byte)Op);
             MissionEntry[] list = Missions ?? Array.Empty<MissionEntry>();
             if (list.Length > MaxMissions)
@@ -2115,6 +2211,7 @@ namespace SailwindCoop.Net
 
         public void Deserialize(NetDataReader r)
         {
+            SourceCrewId = BubbleWire.ReadGuid(r);
             Op = (CrewMissionOp)r.GetByte();
             int count = r.GetByte();
             if (count > MaxMissions || count * 48 > r.AvailableBytes)

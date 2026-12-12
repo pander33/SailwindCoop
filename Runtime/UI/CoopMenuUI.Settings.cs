@@ -14,7 +14,12 @@ namespace SailwindCoop.Runtime
         {
             if (_viewIsDedicated && _viewDedicatedPlaying && _viewCrewRoster != null)
             {
-                DrawDedicatedCrewSection(_viewCrewRoster);
+                if (GUILayout.Button(_teamsOpen ? "Back from Teams" : "Teams", _tab))
+                {
+                    _teamsOpen = !_teamsOpen;
+                    _teamMenu.Cancel();
+                }
+                if (_teamsOpen) DrawDedicatedCrewSection(_viewCrewRoster);
                 return;
             }
 
@@ -567,6 +572,9 @@ namespace SailwindCoop.Runtime
             GUILayout.EndVertical();
         }
 
+        private readonly TeamMenu _teamMenu = new TeamMenu();
+        private bool _teamsOpen;
+
         private void DrawDedicatedCrewSection(CrewRosterStateMsg roster)
         {
             CrewMemberDto[] members = roster.Members ?? Array.Empty<CrewMemberDto>();
@@ -580,8 +588,21 @@ namespace SailwindCoop.Runtime
             GUILayout.BeginHorizontal();
             GUILayout.Label("CREW", _caption);
             GUILayout.FlexibleSpace();
-            GUILayout.Label(isSingleMode ? "Single Server Crew" : (roster.IsSoloCrew ? "Independent" : roster.CrewName), _muted);
+            GUILayout.Label(isSingleMode ? "Single Server Crew" : (roster.IsSoloCrew ? "Solo" : roster.CrewName), _muted);
             GUILayout.EndHorizontal();
+            bool confirming = _teamMenu.Confirming;
+            if (confirming) GUILayout.Label(_teamMenu.Prompt(roster), _text);
+            foreach (var choice in _teamMenu.Options(roster))
+            {
+                if (choice.Request == null && !confirming) GUILayout.Label(choice.Label, _muted);
+                else if (GUILayout.Button(choice.Label, _smallButton))
+                    _teamMenu.Choose(_coop.Dedicated, roster, choice);
+            }
+            if (confirming)
+            {
+                GUILayout.EndVertical();
+                return;
+            }
 
             GUILayout.Label(
                 isSingleMode
@@ -764,11 +785,8 @@ namespace SailwindCoop.Runtime
                     GUILayout.FlexibleSpace();
                     if (GUILayout.Button("Leave Crew", _dangerButton, GUILayout.Width(104f), GUILayout.Height(24f)))
                     {
-                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
-                        {
-                            Action = CrewActionKind.LeaveToSolo,
-                        });
-                        _status = "Left crew to solo";
+                        _teamMenu.Choose(_coop.Dedicated, roster, new TeamMenu.Choice("Leave team",
+                            new CrewActionRequestMsg { Action = CrewActionKind.LeaveToSolo }));
                     }
                     GUILayout.EndHorizontal();
                 }
@@ -788,11 +806,8 @@ namespace SailwindCoop.Runtime
                         (inv.UseSharedTreasury ? " [Shared]" : " [Split]"), _text, GUILayout.ExpandWidth(true));
                     if (GUILayout.Button("Accept", _primaryButton, GUILayout.Width(60f), GUILayout.Height(22f)))
                     {
-                        _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
-                        {
-                            Action = CrewActionKind.AcceptInvite,
-                            InviteId = inv.InviteId,
-                        });
+                        _teamMenu.Choose(_coop.Dedicated, roster, new TeamMenu.Choice("Join " + inv.CrewName,
+                            new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = inv.InviteId }));
                     }
                     if (GUILayout.Button("Decline", _smallButton, GUILayout.Width(60f), GUILayout.Height(22f)))
                     {

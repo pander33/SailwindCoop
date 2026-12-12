@@ -89,7 +89,7 @@ internal static partial class Program
             Test("Crew-scoped 5-slot missions isolation, cargo reward, and restart persistence", () => TestCrewScopedMissionsPersistenceAndIsolation(tempRoot));
             Test("Cold wake-up mooring TargetRealPos/NeedsInitialDockMooring manifest and 5s SettlingAfterJoin leader penalty", () => TestColdWakeupMooringManifestAndJoinSettlePenalty(tempRoot));
             Test("Cycle 1 review regressions: mode-switch preservation, pre-Playing gates, teleport manifest & pose guard, WalletDelta Shared flag, DeliverCargo empty clear, and CLI", () => TestCycle1ReviewServerRegressions(tempRoot));
-            Test("Cycle 2 review regressions: WAL PlayerCreate CrewId determinism, Leave/Join mission preservation, imported SpawnSelect preservation, and short-range teleport guard", () => TestCycle2ReviewServerRegressions(tempRoot));
+            Test("Cycle 2 review regressions: WAL PlayerCreate CrewId determinism, Leave/Join mission cancellation, imported SpawnSelect preservation, and short-range teleport guard", () => TestCycle2ReviewServerRegressions(tempRoot));
             Test("Cycle 3 review regressions: imported server_region 2nd player boat grant & shared-to-personal WalletDelta rejection", () => TestCycle3ReviewServerRegressions(tempRoot));
             Test("ModApi ServerPlugin v3: ItemWorldSnapshot (belt/deck/container/tombstone), IsSingleCrewMode, CrewWorldSnapshot flags, and ISailwindServerCrewObserver live-only notifications", () => TestServerPluginApiV3ItemsAndCrewObserver(tempRoot));
             Test("Separate local client starts across regions, admin reset-player, WAL replay, and same-key respawn", () => TestSeparateLocalClientsAndResetPlayer(tempRoot));
@@ -5719,6 +5719,25 @@ internal static partial class Program
                 crewBId = host.Database.Players[cB.Identity.PlayerId].CrewId;
 
                 cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "MerchantCrew", BoolArg = true });
+                cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.SetJoinPolicy, TargetCrewId = crewAId, CurrencyRegion = 2 });
+                PumpUntilAll(() => cA2.ReceivedCrewRosters.Any(r => r.Teams.Any(team => team.CrewId == crewAId && team.JoinPolicy == 2)),
+                    5000, host, cA1, cA2, cB);
+                cA2.Send(new CrewActionRequestMsg { Action = CrewActionKind.RequestJoinTeam, TargetCrewId = crewAId });
+                PumpUntilAll(() => cA1.ReceivedCrewRosters.Any(r => r.Applications.Any(a => a.PlayerId == prA2.PlayerId)),
+                    5000, host, cA1, cA2, cB);
+                Assert(prA2.CrewId != crewAId, "Applying must not join immediately");
+                cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.ApproveJoinRequest,
+                    TargetCrewId = crewAId, TargetPlayerId = prA2.PlayerId });
+                PumpUntilAll(() => prA2.CrewId == crewAId, 5000, host, cA1, cA2, cB);
+                Assert(host.Database.Crews[crewAId].PendingJoinRequests.Count == 0, "Approval clears the join request");
+                cA2.Send(new CrewActionRequestMsg { Action = CrewActionKind.LeaveToSolo });
+                PumpUntilAll(() => prA2.CrewId != crewAId, 5000, host, cA1, cA2, cB);
+                cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.SetJoinPolicy, TargetCrewId = crewAId, CurrencyRegion = 1 });
+                PumpUntilAll(() => host.Database.Crews[crewAId].JoinPolicy == CrewJoinPolicy.Open, 5000, host, cA1, cA2, cB);
+                cA2.Send(new CrewActionRequestMsg { Action = CrewActionKind.JoinOpenTeam, TargetCrewId = crewAId });
+                PumpUntilAll(() => prA2.CrewId == crewAId, 5000, host, cA1, cA2, cB);
+                cA2.Send(new CrewActionRequestMsg { Action = CrewActionKind.LeaveToSolo });
+                PumpUntilAll(() => prA2.CrewId != crewAId, 5000, host, cA1, cA2, cB);
                 cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = prA2.PlayerId });
                 PumpUntilAll(() => cA2.ReceivedCrewRosters.Any(r => r.PendingInvites.Length > 0), 5000, host, cA1, cA2, cB);
                 uint invId = cA2.ReceivedCrewRosters.Last(r => r.PendingInvites.Length > 0).PendingInvites[0].InviteId;
@@ -6110,18 +6129,56 @@ internal static partial class Program
                    rCrew.SavedMissions[0].GoodPrefabIndex == 77,
                 "Expected team name, treasury, and crew missions to survive crash WAL replay");
 
-            // Leaving solo from sole-member explicit team preserves SavedMissions
+            // Disbanding the last member's team starts a fresh solo journal.
             Assert(hostReplayed.Economy.LeaveCrewToSolo(pid1, pid1, false, 999999L, out string leaveErr), "Expected LeaveCrewToSolo to succeed: " + leaveErr);
             Guid soloCrewId = hostReplayed.Database.Players[pid1].CrewId;
-            Assert(soloCrewId != expectedCrewId && hostReplayed.Database.Crews[soloCrewId].SavedMissions.Count == 1,
-                "LeaveCrewToSolo from sole-member explicit team must preserve SavedMissions");
+            Assert(soloCrewId != expectedCrewId && hostReplayed.Database.Crews[soloCrewId].SavedMissions.Count == 0,
+                "LeaveCrewToSolo must start with an empty solo journal");
 
-            // Joining another crew as sole member also preserves non-conflicting SavedMissions
+            // A new solo contract and its cargo must disappear together on join.
+            hostReplayed.Database.Crews[soloCrewId].SavedMissions.Add(new MissionEntry { MissionIndex = 0, GoodPrefabIndex = 77, GoodCount = 1 });
+            var personal = new ItemRecord { ItemId = 800001, OwnerPlayerId = pid1, AccessMode = ItemAccessMode.Personal, PrefabIndex = 77 };
+            var cargo = new ItemRecord { ItemId = 800002, OwnerPlayerId = pid1, AccessMode = ItemAccessMode.Personal, MissionIndex = 0, PrefabIndex = 77 };
+            hostReplayed.Database.Items[personal.ItemId] = personal;
+            hostReplayed.Database.Items[cargo.ItemId] = cargo;
             PlayerRecord partner = hostReplayed.Database.GetOrCreatePlayer(Guid.NewGuid(), "Partner", "");
             Guid partnerCrewId = partner.CrewId;
             Assert(hostReplayed.Economy.JoinCrew(pid1, partnerCrewId, 1000000L, out string joinErr), "Expected JoinCrew to succeed: " + joinErr);
-            Assert(hostReplayed.Database.Crews[partnerCrewId].SavedMissions.Any(m => m.GoodPrefabIndex == 77),
-                "JoinCrew from empty departing crew must preserve SavedMissions");
+            Assert(hostReplayed.Database.Crews[partnerCrewId].SavedMissions.Count == 0 &&
+                   cargo.Placement == ItemPlacementKind.Tombstone && personal.Placement != ItemPlacementKind.Tombstone,
+                "Join must cancel only solo mission cargo");
+            var denied = hostReplayed.Economy.SellTradeCargo(partner.PlayerId, Guid.NewGuid(), 1, 0,
+                new[] { personal.ItemId }, 10, 1000001L);
+            Assert(denied.Status == (byte)OperationReceiptStatus.Rejected, "Personal cargo stays private even within a team");
+            var roundTrip = WorldDatabase.CreateDefault("teams");
+            var team = hostReplayed.Database.Crews[partnerCrewId];
+            team.JoinPolicy = CrewJoinPolicy.ByRequest;
+            team.PendingJoinRequests.Add(Guid.NewGuid());
+            roundTrip.LoadWorldState(hostReplayed.Database.SerializeWorldState());
+            roundTrip.LoadProfiles(hostReplayed.Database.SerializeProfiles(Array.Empty<OperationReceiptRecord>()));
+            Assert(roundTrip.Items[personal.ItemId].OwnerPlayerId == pid1 &&
+                   roundTrip.Items[cargo.ItemId].MissionIndex == 0 &&
+                   roundTrip.Crews[partnerCrewId].JoinPolicy == CrewJoinPolicy.ByRequest &&
+                   roundTrip.Crews[partnerCrewId].PendingJoinRequests.SequenceEqual(team.PendingJoinRequests),
+                "Schema v5 must preserve ownership, mission binding, team access and requests");
+            var legacy = new JoinBootstrapData { SchemaVersion = 4, Items = { personal } };
+            var oldItem = JoinBootstrapCodec.Decode(JoinBootstrapCodec.Encode(legacy)).Items.Single();
+            Assert(oldItem.AccessMode == ItemAccessMode.Public && oldItem.MissionIndex == -1, "v4 bootstrap defaults");
+            var owner = hostReplayed.Database.Players[pid1];
+            var engine = hostReplayed.Economy;
+            engine.OwnershipPolicy = ItemOwnershipPolicy.Open;
+            Assert(engine.CanSellCargo(partner, personal) && !engine.CanSellCargo(partner, cargo), "Open excludes missions");
+            engine.OwnershipPolicy = ItemOwnershipPolicy.StrictPersonal;
+            Assert(!engine.CanUse(partner, personal) && !engine.CanSellCargo(partner, personal), "Strict protects personal cargo");
+            Assert(!engine.ChangeAccess(partner, personal.ItemId, ItemAccessMode.Public, Guid.Empty, 1000002L), "Foreign release denied");
+            Assert(engine.ChangeAccess(owner, personal.ItemId, ItemAccessMode.Personal, partner.PlayerId, 1000003L) &&
+                   engine.CanSellCargo(partner, personal) && !engine.CanSellCargo(owner, personal), "Gift switches rights");
+            Assert(engine.ChangeAccess(partner, personal.ItemId, ItemAccessMode.Crew, Guid.Empty, 1000004L) &&
+                   engine.CanSellCargo(owner, personal), "Team sharing enables teammate sale");
+            Assert(engine.LeaveCrewToSolo(pid1, pid1, false, 1000005L, out _) &&
+                   engine.LeaveCrewToSolo(partner.PlayerId, partner.PlayerId, false, 1000006L, out _) &&
+                   personal.AccessMode == ItemAccessMode.Personal && personal.OwnerPlayerId == partner.PlayerId,
+                   "Last member inherits team cargo");
         }
 
         // 2. Imported save with interactive SpawnSelect in home region preserves ImportedPlayerCurrency, ImportedPlayerReputation, DefaultSpawnPos, and fleet

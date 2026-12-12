@@ -14,7 +14,7 @@ namespace SailwindCoop.WorldServer
     /// </summary>
     public sealed class WorldDatabase
     {
-        public const int CurrentSchemaVersion = 4;
+        public const int CurrentSchemaVersion = 5;
         public const ushort FirstClonedBoatIndex = 1000;
         public const ushort ClonedBoatIndexStride = 10;
         private const string HousesSidecarKey = "world_houses";
@@ -1023,7 +1023,7 @@ namespace SailwindCoop.WorldServer
             using (var ms = new MemoryStream(8192))
             using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
             {
-                bw.Write(0x57535434u); // "WST4"
+                bw.Write(0x57535435u); // "WST5"
                 bw.Write(SchemaVersion);
                 bw.Write(WorldId ?? "");
                 bw.Write(ServerTick);
@@ -1074,6 +1074,7 @@ namespace SailwindCoop.WorldServer
                 else if (magic == 0x57535432u) formatVersion = 2;
                 else if (magic == 0x57535433u) formatVersion = 3;
                 else if (magic == 0x57535434u) formatVersion = 4;
+                else if (magic == 0x57535435u) formatVersion = 5;
                 else throw new InvalidDataException("Invalid world-state.bin magic.");
                 SchemaVersion = br.ReadInt32();
                 WorldId = br.ReadString();
@@ -1100,7 +1101,7 @@ namespace SailwindCoop.WorldServer
                 int iCount = ReadCheckedCount(br, 1000000, 32);
                 for (int i = 0; i < iCount; i++)
                 {
-                    var item = ReadItem(br);
+                    var item = ReadItem(br, formatVersion);
                     Items[item.ItemId] = item;
                 }
 
@@ -1123,7 +1124,7 @@ namespace SailwindCoop.WorldServer
             using (var ms = new MemoryStream(4096))
             using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
             {
-                bw.Write(0x50524F34u); // "PRO4"
+                bw.Write(0x50524F35u); // "PRO5"
                 var players = new List<PlayerRecord>(Players.Values);
                 players.Sort((a, b) => a.PlayerId.CompareTo(b.PlayerId));
                 bw.Write(players.Count);
@@ -1154,6 +1155,9 @@ namespace SailwindCoop.WorldServer
                     bw.Write(savedMissions.Count);
                     for (int n = 0; n < savedMissions.Count; n++)
                         WriteSavedMission(bw, savedMissions[n]);
+                    bw.Write((byte)c.JoinPolicy);
+                    bw.Write(c.PendingJoinRequests.Count);
+                    foreach (Guid applicant in c.PendingJoinRequests) WriteGuid(bw, applicant);
                 }
 
                 var contracts = new List<ContractRecord>(Contracts.Values);
@@ -1213,6 +1217,7 @@ namespace SailwindCoop.WorldServer
                 else if (magic == 0x50524F32u) formatVersion = 2;
                 else if (magic == 0x50524F33u) formatVersion = 3;
                 else if (magic == 0x50524F34u) formatVersion = 4;
+                else if (magic == 0x50524F35u) formatVersion = 5;
                 else throw new InvalidDataException("Invalid profiles.bin magic.");
 
                 Players.Clear();
@@ -1258,6 +1263,12 @@ namespace SailwindCoop.WorldServer
                     {
                         c.LeaderPlayerId = c.MemberPlayerIds.Count > 0 ? c.MemberPlayerIds[0] : Guid.Empty;
                         c.IsExplicitTeam = c.MemberPlayerIds.Count > 1 || c.UseSharedTreasury;
+                    }
+                    if (formatVersion >= 5)
+                    {
+                        c.JoinPolicy = (CrewJoinPolicy)br.ReadByte();
+                        int requests = ReadCheckedCount(br, 16, 16);
+                        for (int n = 0; n < requests; n++) c.PendingJoinRequests.Add(ReadGuid(br));
                     }
                     Crews[c.CrewId] = c;
                 }
@@ -1564,6 +1575,7 @@ namespace SailwindCoop.WorldServer
                 bw.Write(v.StarterRegion);
                 bw.Write(v.HasLeftStarterHarbour);
                 bw.Write(v.StoredAtUtcMs);
+                if (version >= 5) bw.Write(v.PrivateControls);
             }
         }
 
@@ -1667,6 +1679,7 @@ namespace SailwindCoop.WorldServer
                 v.StarterRegion = br.ReadByte();
                 v.HasLeftStarterHarbour = br.ReadBoolean();
                 v.StoredAtUtcMs = br.ReadInt64();
+                if (version >= 5) v.PrivateControls = br.ReadBoolean();
             }
             else
             {
@@ -1683,7 +1696,7 @@ namespace SailwindCoop.WorldServer
             return v;
         }
 
-        internal static void WriteItem(BinaryWriter bw, ItemRecord item)
+        internal static void WriteItem(BinaryWriter bw, ItemRecord item, int version = CurrentSchemaVersion)
         {
             bw.Write(item.ItemId);
             bw.Write(item.PrefabIndex);
@@ -1708,9 +1721,14 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < 5; i++) bw.Write(item.ExtraValues[i]);
             bw.Write(item.LastTickUtcMs);
             bw.Write(item.TombstoneReason ?? "");
+            if (version < 5) return;
+            bw.Write((byte)item.AccessMode);
+            if (item.AccessMode == ItemAccessMode.Personal) WriteGuid(bw, item.OwnerPlayerId);
+            if (item.AccessMode == ItemAccessMode.Crew) WriteGuid(bw, item.OwnerCrewId);
+            bw.Write(item.MissionIndex);
         }
 
-        internal static ItemRecord ReadItem(BinaryReader br)
+        internal static ItemRecord ReadItem(BinaryReader br, int version = CurrentSchemaVersion)
         {
             var item = new ItemRecord
             {
@@ -1738,6 +1756,14 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < 5; i++) item.ExtraValues[i] = br.ReadSingle();
             item.LastTickUtcMs = br.ReadInt64();
             item.TombstoneReason = br.ReadString();
+            if (version >= 5)
+            {
+                item.AccessMode = (ItemAccessMode)br.ReadByte();
+                if (item.AccessMode == ItemAccessMode.Personal) item.OwnerPlayerId = ReadGuid(br);
+                else if (item.AccessMode == ItemAccessMode.Crew) item.OwnerCrewId = ReadGuid(br);
+                else if (item.AccessMode != ItemAccessMode.Public) throw new InvalidDataException("Invalid item access");
+                item.MissionIndex = br.ReadInt32();
+            }
             return item;
         }
 

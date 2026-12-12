@@ -148,7 +148,7 @@ namespace SailwindCoop.Runtime
         private bool[] _viewDedOnlineMuted = Array.Empty<bool>();
         private float[] _viewDedOnlineVol = Array.Empty<float>();
         private string _crewNameInput = "";
-        private bool _crewSharedWanted = true;
+        private bool _crewSharedWanted;
         private ushort _renameBoatIndex;
         private ushort _viewRenameBoatIndex;
         private string _renameBoatInput = "";

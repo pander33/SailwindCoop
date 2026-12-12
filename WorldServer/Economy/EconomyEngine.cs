@@ -13,7 +13,7 @@ namespace SailwindCoop.WorldServer
     /// boat purchases, shipyard refits, and compound item conversions.
     /// Zero Unity dependencies.
     /// </summary>
-    public sealed class EconomyEngine
+    public sealed partial class EconomyEngine
     {
         private readonly object _txLock = new object();
         private readonly WorldDatabase _db;
@@ -493,6 +493,8 @@ namespace SailwindCoop.WorldServer
                         !_db.Items.TryGetValue(itemIds[i], out ItemRecord item) ||
                         item.Placement == ItemPlacementKind.Tombstone)
                         return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Cargo item missing or already consumed.");
+                    if (!CanSellCargo(seller, item))
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Cargo belongs to another player or mission.");
                 }
 
                 long totalLong = (long)payoutPerItem * itemIds.Length;
@@ -1371,6 +1373,7 @@ namespace SailwindCoop.WorldServer
                 LastConfirmedSceneKey = "Port_" + portId,
                 LastConfirmedPos = pos,
             };
+            AssignPurchase(_db.Items[itemId], buyerId, false);
             if (itemId >= _db.NextItemId) _db.NextItemId = itemId + 1u;
             AdvanceOp(opId);
         }
@@ -1475,6 +1478,7 @@ namespace SailwindCoop.WorldServer
                     LastConfirmedSceneKey = "Port_" + origin,
                     LastConfirmedPos = dockPos,
                 };
+                AssignPurchase(_db.Items[id], playerId, true);
                 if (id >= _db.NextItemId) _db.NextItemId = id + 1u;
             }
             _db.Contracts[contractId] = contract;
@@ -1537,6 +1541,13 @@ namespace SailwindCoop.WorldServer
                     LastConfirmedKind = SupportAnchorKind.Shore,
                     LastConfirmedPos = spawnPos,
                 };
+                foreach (uint source in consumedIds)
+                {
+                    if (!_db.Items.TryGetValue(source, out ItemRecord input) || input.AccessMode == ItemAccessMode.Public) continue;
+                    SetAccess(_db.Items[id], input.AccessMode, input.AccessMode == ItemAccessMode.Crew ? input.OwnerCrewId : input.OwnerPlayerId);
+                    _db.Items[id].MissionIndex = input.MissionIndex;
+                    break;
+                }
                 if (id >= _db.NextItemId) _db.NextItemId = id + 1u;
             }
             AdvanceOp(opId);
@@ -1595,6 +1606,12 @@ namespace SailwindCoop.WorldServer
             StoreIdleStarterVessel = 26,
             RestoreStoredVessel = 27,
             CreditMissionReward = 28,
+            TeamPolicy = 29,
+            TeamApplication = 30,
+            ItemAccess = 31,
+            JoinAndCancel = 32,
+            LeaveAndDisband = 33,
+            VesselAccess = 34,
         }
 
         public bool ReconcileWorldForSoloTeamsMode(long nowUtcMs)
@@ -2017,11 +2034,16 @@ namespace SailwindCoop.WorldServer
 
                 Guid prevCrewId = player.CrewId;
                 string prevCrewName = _db.Crews.TryGetValue(prevCrewId, out CrewRecord prevCrewObj) ? (prevCrewObj?.Name ?? "") : "";
-                CommitCrewMutation(playerId, CrewMutationSubOp.JoinCrew, nowUtcMs, bw =>
+                if (targetCrew.MemberPlayerIds.Count >= CrewRosterStateMsg.MaxMembers)
+                {
+                    error = "Team is full.";
+                    return false;
+                }
+                CommitCrewMutation(playerId, CrewMutationSubOp.JoinAndCancel, nowUtcMs, bw =>
                 {
                     bw.Write(playerId.ToByteArray());
                     bw.Write(targetCrewId.ToByteArray());
-                }, () => ApplyJoinCrew(playerId, targetCrewId));
+                }, () => ApplyJoinCrew(playerId, targetCrewId, true));
                 if (prevCrewId != player.CrewId)
                 {
                     crewChange = BuildCrewChangedContext(playerId, player.Name, prevCrewId, prevCrewName, player.CrewId, "join_crew");
@@ -2076,12 +2098,12 @@ namespace SailwindCoop.WorldServer
                 string prevCrewName = oldCrew.Name ?? "";
                 Guid newSoloCrewId = Guid.NewGuid();
                 string soloName = (departing.Name ?? "Sailor") + "'s Crew";
-                CommitCrewMutation(actorPlayerId, CrewMutationSubOp.LeaveToSolo, nowUtcMs, bw =>
+                CommitCrewMutation(actorPlayerId, CrewMutationSubOp.LeaveAndDisband, nowUtcMs, bw =>
                 {
                     bw.Write(departingPlayerId.ToByteArray());
                     bw.Write(newSoloCrewId.ToByteArray());
                     bw.Write(soloName);
-                }, () => ApplyLeaveCrewToSolo(departingPlayerId, newSoloCrewId, soloName));
+                }, () => ApplyLeaveCrewToSolo(departingPlayerId, newSoloCrewId, soloName, true));
                 if (prevCrewId != departing.CrewId)
                 {
                     string reason = actorPlayerId == Guid.Empty ? "admin_leave" : (isKick ? "kick_crew" : "leave_crew");
@@ -2463,7 +2485,7 @@ namespace SailwindCoop.WorldServer
                     }
                     if (!IsSingleCrewMode)
                     {
-                        if (vr.OwnerCrewId != crew.CrewId)
+                        if (vr.OwnerCrewId != crew.CrewId || !vr.AllowsControls(actorPlayerId))
                         {
                             error = "Your crew does not own this vessel.";
                             return false;
@@ -2549,7 +2571,7 @@ namespace SailwindCoop.WorldServer
                     error = "Stored vessel cannot be transferred until restored.";
                     return false;
                 }
-                if (vr.OwnerCrewId != sourceCrew.CrewId)
+                if (vr.OwnerCrewId != sourceCrew.CrewId || !vr.AllowsControls(actorPlayerId))
                 {
                     error = "Your crew does not own this vessel.";
                     return false;
@@ -2842,6 +2864,25 @@ namespace SailwindCoop.WorldServer
                     ApplyCreateOrRenameCrew(cid, lid, name, shared);
                     break;
                 }
+                case CrewMutationSubOp.TeamPolicy:
+                    ApplyPolicy(new Guid(br.ReadBytes(16)), (CrewJoinPolicy)br.ReadByte());
+                    break;
+                case CrewMutationSubOp.TeamApplication:
+                    ApplyApplication(new Guid(br.ReadBytes(16)), new Guid(br.ReadBytes(16)), br.ReadBoolean());
+                    break;
+                case CrewMutationSubOp.VesselAccess:
+                {
+                    Guid vesselId = new Guid(br.ReadBytes(16));
+                    bool restricted = br.ReadBoolean();
+                    if (_db.Vessels.TryGetValue(vesselId, out var vessel)) vessel.PrivateControls = restricted;
+                    break;
+                }
+                case CrewMutationSubOp.ItemAccess:
+                    ApplyAccess(br.ReadUInt32(), (ItemAccessMode)br.ReadByte(), new Guid(br.ReadBytes(16)));
+                    break;
+                case CrewMutationSubOp.JoinAndCancel:
+                    ApplyJoinCrew(new Guid(br.ReadBytes(16)), new Guid(br.ReadBytes(16)), true);
+                    break;
                 case CrewMutationSubOp.JoinCrew:
                 {
                     Guid pid = new Guid(br.ReadBytes(16));
@@ -2849,12 +2890,13 @@ namespace SailwindCoop.WorldServer
                     ApplyJoinCrew(pid, cid);
                     break;
                 }
+                case CrewMutationSubOp.LeaveAndDisband:
                 case CrewMutationSubOp.LeaveToSolo:
                 {
                     Guid pid = new Guid(br.ReadBytes(16));
                     Guid ncid = new Guid(br.ReadBytes(16));
                     string sname = br.ReadString();
-                    ApplyLeaveCrewToSolo(pid, ncid, sname);
+                    ApplyLeaveCrewToSolo(pid, ncid, sname, subOp == CrewMutationSubOp.LeaveAndDisband);
                     break;
                 }
                 case CrewMutationSubOp.PromoteLeader:
@@ -3672,7 +3714,7 @@ namespace SailwindCoop.WorldServer
                 }
                 if (!IsSingleCrewMode)
                 {
-                    if (vr.OwnerCrewId != crew.CrewId)
+                    if (vr.OwnerCrewId != crew.CrewId || !vr.AllowsControls(actorPlayerId))
                     {
                         error = "Your crew does not own this vessel.";
                         return false;
@@ -4835,6 +4877,18 @@ namespace SailwindCoop.WorldServer
         {
             if (!_db.Crews.TryGetValue(crewId, out CrewRecord crew)) return;
             bool wasUsingTreasury = crew.UseSharedTreasury && (crew.IsExplicitTeam || crew.IsGlobalSingleCrew || crew.MemberPlayerIds.Count > 1);
+            if (!crew.IsExplicitTeam)
+            {
+                ClearApplications(leaderPlayerId);
+                // The founder keeps this journal. Its mission cargo now belongs to the team.
+                foreach (var item in _db.Items.Values)
+                    if (item.MissionIndex >= 0 && item.OwnerPlayerId == leaderPlayerId &&
+                        item.Placement != ItemPlacementKind.Tombstone)
+                    {
+                        SetAccess(item, ItemAccessMode.Crew, crew.CrewId);
+                        if (!_replayingWal) ReassignedCargo.Add(item);
+                    }
+            }
             crew.Name = cleanName;
             crew.IsExplicitTeam = true;
             if (crew.LeaderPlayerId == Guid.Empty) crew.LeaderPlayerId = leaderPlayerId;
@@ -4846,7 +4900,7 @@ namespace SailwindCoop.WorldServer
                 RestoreCrewMembersFromReserve(crew);
         }
 
-        private void ApplyJoinCrew(Guid playerId, Guid targetCrewId)
+        private void ApplyJoinCrew(Guid playerId, Guid targetCrewId, bool cancel = false)
         {
             if (!_db.Players.TryGetValue(playerId, out PlayerRecord pr) ||
                 !_db.Crews.TryGetValue(targetCrewId, out CrewRecord targetCrew))
@@ -4891,7 +4945,8 @@ namespace SailwindCoop.WorldServer
                             oldCrew.Treasury[c] = 0;
                         }
                     }
-                    TransferCrewMissionsOnDisband(oldCrew, targetCrew);
+                    if (cancel) CloseCrewAssets(oldCrew, playerId);
+                    else TransferCrewMissionsOnDisband(oldCrew, targetCrew);
                     _db.Crews.Remove(oldCrew.CrewId);
                 }
                 else if (oldCrew.LeaderPlayerId == playerId && oldCrew.MemberPlayerIds.Count > 0)
@@ -4900,6 +4955,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            if (cancel) ClearApplications(playerId);
             targetCrew.IsExplicitTeam = true;
             if (targetCrew.LeaderPlayerId == Guid.Empty)
                 targetCrew.LeaderPlayerId = targetCrew.MemberPlayerIds.Count > 0 ? targetCrew.MemberPlayerIds[0] : playerId;
@@ -4911,7 +4967,7 @@ namespace SailwindCoop.WorldServer
                 FreezePlayerToReserve(pr);
         }
 
-        private void ApplyLeaveCrewToSolo(Guid playerId, Guid newSoloCrewId, string soloCrewName)
+        private void ApplyLeaveCrewToSolo(Guid playerId, Guid newSoloCrewId, string soloCrewName, bool cancel)
         {
             if (!_db.Players.TryGetValue(playerId, out PlayerRecord pr)) return;
             Guid oldCrewId = pr.CrewId;
@@ -4966,7 +5022,8 @@ namespace SailwindCoop.WorldServer
                     }
                     if (!oldCrew.IsGlobalSingleCrew)
                     {
-                        TransferCrewMissionsOnDisband(oldCrew, soloCrew);
+                        if (cancel) CloseCrewAssets(oldCrew, playerId);
+                        else TransferCrewMissionsOnDisband(oldCrew, soloCrew);
                         _db.Crews.Remove(oldCrew.CrewId);
                     }
                     else
@@ -5097,6 +5154,7 @@ namespace SailwindCoop.WorldServer
                 oldCrew.OwnedVesselIds.Remove(vesselId);
             vr.OwnerCrewId = targetCrewId;
             vr.OriginalOwnerPlayerId = newOrigOwner;
+            vr.PrivateControls = false;
             if (targetCrewId != Guid.Empty && _db.Crews.TryGetValue(targetCrewId, out CrewRecord nextCrew))
             {
                 if (!nextCrew.OwnedVesselIds.Contains(vesselId))

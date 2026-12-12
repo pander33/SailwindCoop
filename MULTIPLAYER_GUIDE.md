@@ -4,8 +4,14 @@ This guide explains how co-op gameplay works for actions that behave differently
 
 The short rule is: the host owns the world, while each player keeps their own character progress where possible.
 
-Every machine needs a build with the same protocol number and compatible game version. The current `main` build (0.13.0) uses **protocol 139**. Update the dedicated server and all clients together. This build supports Sailwind 0.41.1 / 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
+Every machine needs a build with the same protocol number and compatible game version. This development build uses **protocol 140**. Update the dedicated server and all clients together. This build supports Sailwind 0.41.1 / 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
 Earlier releases use different protocols.
+
+## Teams and cargo on a dedicated server
+
+In `solo_teams`, open **Teams** in the 3D menu or F8 to browse teams. Join an open team, apply for approval or accept an invitation. The leader can change the join policy and review requests. **Joining cancels all current solo missions and removes their cargo**, including missions taken while an application was pending. Creating your own team keeps your journal. Leaving starts an empty solo journal.
+
+With the default rules you can carry another player's goods and help unload them. Only the owner can sell a personal purchase, even within a team. Purchases paid from the shared treasury belong to the team. Hold an item and open Teams to give it to another online player, share it with your team or make it public. Public goods can be sold by anyone. The last member leaving inherits the remaining team goods.
 
 <!--full-->
 ## Editions

@@ -210,7 +210,8 @@ namespace SailwindCoop.Net
         RecoverVesselRequest = 240,
         VesselPurchaseOrHouseRequest = 241,
         VesselLifecycleState = 242,
-        // 243..253 unassigned (250 asserted unknown in ProtocolSmoke).
+        ItemOwnership = 243,
+        // 244..253 unassigned (250 asserted unknown in ProtocolSmoke).
         BubbleControlEnvelope = 254,
         WorldAdminEnvelope = 255,
     }

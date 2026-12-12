@@ -110,6 +110,7 @@ namespace SailwindCoop.Sync
                     .Where(item => item != null && !_knownGoods.Contains(item) && item.sold && item.GetComponent<Good>() != null &&
                         !_destroyed.Any(sale => ReferenceEquals(sale.Item, item)))
                     .ToArray();
+                foreach (var purchase in purchases) ItemOwnership.MarkPurchase(purchase);
                 var sales = _knownGoods == null ? _destroyed.ToArray() : Array.Empty<TradeSaleCapture>();
                 if (purchases.Length == 0 && sales.Length == 0) return;
                 var effects = new List<TradeMarketEffect>();
