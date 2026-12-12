@@ -65,6 +65,7 @@ internal static partial class Program
             Test("Cycle 3 integration: StreamingTemplate >30s deadline resilience, empty-VesselId deck item preservation, and Prewarm wave state propagation", () => TestCycle3Integration(tempRoot));
             Test("Gameplay sync parity: bubble routing and replay, crew mission rewards, onsen retry, wallets and dice", () => TestGameplaySyncParity(tempRoot));
             Test("Economy compat authority: canonical market changes and Economic Events failover", () => TestEconomyCompatAuthority(tempRoot));
+            Test("Vanilla live markets: two modless players trade water, concurrent deltas combine, FX rates sync, and late joiner receives baseline", () => TestVanillaLiveMarkets(tempRoot));
             Test("Review Cycle 1 hardening: leader self-echo guard, dual-role ItemRequest, bubble AvatarChange sync, PauseState broadcast, LiarDice pot winner & all-Ready auto-start, and checkpoint revision continuity", () => TestReviewCycle1Hardening(tempRoot));
             Test("Review Cycles 2-3 hardening: FarBoatState horizon relay, Dice Presence/Paused Remove refund, displaced baseline revision, bubble merge dice baseline, and owner reconnect recovery", () => TestReviewCycle2And3Hardening(tempRoot));
             Test("Blocks 1-4 compat sidecars, pinning/required mods, WorldAdmin token auth, and LAN beacon reply", () => TestBlocks1To4ModSidecarsLanAndAdmin(tempRoot));
@@ -2310,6 +2311,153 @@ internal static partial class Program
             events.Revision = baseline.Revision + 1;
             events.Entries[0].EndDay = 6;
             Assert(Send(second, events) && !Send(first, events), "Promoted leader should continue the event stream");
+        }
+    }
+
+    private static void TestVanillaLiveMarkets(string tempRoot)
+    {
+        var transport = new CapturingTransport();
+        using (var host = new WorldServerHost(Path.Combine(tempRoot, "vanilla-live-markets"), transport,
+            new ServerConfig { WorldId = "vanilla-live-markets", Port = 0 }))
+        {
+            var p1 = new ModCompatSenderContext
+            {
+                SessionId = 60, NetId = 2, BubbleId = 1, BubbleEpoch = 1, ModFeatures = ModFeatures.None,
+                IsPlaying = true, IsBubbleLeader = true,
+            };
+            var p2 = new ModCompatSenderContext
+            {
+                SessionId = 61, NetId = 3, BubbleId = 1, BubbleEpoch = 1, ModFeatures = ModFeatures.None,
+                IsPlaying = true, IsBubbleLeader = false,
+            };
+            var peers = new[] { p1, p2 };
+            bool Send(ModCompatSenderContext sender, INetMessage msg)
+            {
+                var writer = new NetDataWriter();
+                msg.Serialize(writer);
+                return host.ModCompat.HandleModMessage(msg.Type, writer.CopyData(), sender, transport, peers);
+            }
+
+            host.ModCompat.SetPrimaryEconomyLeader(p1.NetId);
+            // A vanilla delta sent before the first seed must fail safely AND still return an ack-only EconomyStateMsg so client _pending never deadlocks.
+            Assert(!Send(p2, new EconomyDeltaMsg
+            {
+                Seq = 7,
+                Changes = new[] { new MarketChange { Port = 0, Good = 1, Delta = -1f } },
+            }), "Vanilla delta before initial market seed should not mutate empty state");
+            Assert(transport.Sent.Any(x => x.SessionId == p2.SessionId && x.Msg is EconomyStateMsg ack &&
+                ack.VanillaStock && ack.AckSeq == 7 && ack.Ports.Length == 0),
+                "Rejected pre-seed vanilla delta must still acknowledge Seq so client pending queue does not stick");
+            transport.Sent.Clear();
+
+            Assert(Send(p1, new EconomyStateMsg
+            {
+                VanillaStock = true,
+                HasFx = true,
+                FxDay = 1,
+                Rates = new[] { 1.0, 0.5, 0.5, 2.0 },
+                Ports = new[] { new MarketPort { Port = 0, Bonus = float.NaN, Supply = new[] { 0f, 15f } } },
+            }), "Modless economy authority should seed vanilla markets and FX rates");
+            ulong rev1 = transport.Sent.Where(x => x.SessionId == p1.SessionId)
+                .Select(x => x.Msg).OfType<EconomyStateMsg>().Single().MarketRevision;
+            Assert(transport.Sent.Any(x => x.SessionId == p2.SessionId && x.Msg is EconomyStateMsg m &&
+                m.VanillaStock && m.Ports.Single().Supply[1] == 15f && m.HasFx && m.Rates[0] == 1.0),
+                "Second modless player on the same island should receive seeded vanilla stock and FX rates");
+            transport.Sent.Clear();
+
+            // Player 1 buys 3 Water -> Player 2 sees supply drop 15 -> 12 immediately.
+            Assert(Send(p1, new EconomyDeltaMsg
+            {
+                Seq = 1,
+                Changes = new[] { new MarketChange { Port = 0, Good = 1, Delta = -3f } },
+            }), "Vanilla authority Water purchase should commit as delta");
+            Assert(transport.Sent.Any(x => x.SessionId == p2.SessionId && x.Msg is EconomyStateMsg m &&
+                m.VanillaStock && m.Ports.Single().Supply[1] == 12f),
+                "Second player must receive live Water supply drop (15 -> 12) immediately");
+            transport.Sent.Clear();
+
+            // Player 2 buys 2 Water and exchanges currency -> Player 1 sees supply 12 -> 10 and rate change.
+            Assert(Send(p2, new EconomyDeltaMsg
+            {
+                Seq = 1,
+                Changes = new[] { new MarketChange { Port = 0, Good = 1, Delta = -2f } },
+                Rates = new[] { 0.05, 0.0, 0.0, 0.0 },
+            }), "Non-authority modless player Water purchase should commit on server");
+            Assert(transport.Sent.Any(x => x.SessionId == p1.SessionId && x.Msg is EconomyStateMsg m &&
+                m.VanillaStock && m.Ports.Single().Supply[1] == 10f && m.HasFx && Math.Abs(m.Rates[0] - 1.05) < 0.0001),
+                "Economy authority must receive second player's Water purchase (12 -> 10) and FX rate update");
+            Assert(transport.Sent.Any(x => x.SessionId == p2.SessionId && x.Msg is EconomyStateMsg ack &&
+                ack.VanillaStock && ack.AckSeq == 1 && ack.Ports.Single().Supply[1] == 10f),
+                "Second player must receive acknowledgement with canonical Water supply 10");
+            transport.Sent.Clear();
+
+            // Stale vanilla snapshot from authority must NOT overwrite committed Water purchases.
+            Assert(!Send(p1, new EconomyStateMsg
+            {
+                VanillaStock = true,
+                MarketRevision = rev1,
+                Ports = new[] { new MarketPort { Port = 0, Bonus = float.NaN, Supply = new[] { 0f, 15f } } },
+            }), "Stale vanilla authority snapshot must be rejected");
+            Assert(transport.Sent.Any(x => x.SessionId == p1.SessionId && x.Msg is EconomyStateMsg snap &&
+                snap.VanillaStock && snap.Ports.Single().Supply[1] == 10f && snap.MarketRevision > rev1),
+                "Stale vanilla authority must receive canonical snapshot with supply 10");
+
+            // A newly joining modless player receives the live vanilla market baseline.
+            var lateBaseline = host.ModCompat.BuildBaselineMessages(ModFeatures.None)
+                .Select(item => item.Message).OfType<EconomyStateMsg>().Single();
+            Assert(lateBaseline.VanillaStock && lateBaseline.Ports.Single().Supply[1] == 10f &&
+                lateBaseline.HasFx && Math.Abs(lateBaseline.Rates[0] - 1.05) < 0.0001,
+                "Late-joining modless player must receive persisted live vanilla market baseline");
+
+            // World previously running EO can transition cleanly to vanilla once no EO peers are online (and rejects non-authority).
+            var eoHostDir = Path.Combine(tempRoot, "eo-to-vanilla-market");
+            var eoTransport = new CapturingTransport();
+            using (var eoHost = new WorldServerHost(eoHostDir, eoTransport, new ServerConfig { WorldId = "eo-to-vanilla", Port = 0 }))
+            {
+                var eoLeader = new ModCompatSenderContext
+                {
+                    SessionId = 70, NetId = 2, BubbleId = 1, BubbleEpoch = 1, ModFeatures = ModFeatures.SharedMarkets,
+                    IsPlaying = true, IsBubbleLeader = true,
+                };
+                var vanillaPeer = new ModCompatSenderContext
+                {
+                    SessionId = 71, NetId = 3, BubbleId = 1, BubbleEpoch = 1, ModFeatures = ModFeatures.None,
+                    IsPlaying = true, IsBubbleLeader = true,
+                };
+                bool SendEo(ModCompatSenderContext s, INetMessage m, ModCompatSenderContext[] list)
+                {
+                    var w = new NetDataWriter();
+                    m.Serialize(w);
+                    return eoHost.ModCompat.HandleModMessage(m.Type, w.CopyData(), s, eoTransport, list);
+                }
+                eoHost.ModCompat.SetPrimaryEconomyLeader(eoLeader.NetId);
+                Assert(SendEo(eoLeader, new EconomyStateMsg
+                {
+                    VanillaStock = false,
+                    HasFx = true,
+                    Rates = new[] { 1.0, 1.0, 1.0, 1.0 },
+                    Basis = new[] { 1.0, 1.0, 1.0, 1.0 },
+                    Ports = new[] { new MarketPort { Port = 0, Supply = new[] { 12f } } },
+                }, new[] { eoLeader }), "EO leader seeds EO market");
+                ulong eoRev = eoTransport.Sent.Select(x => x.Msg).OfType<EconomyStateMsg>().Single().MarketRevision;
+                Assert(!SendEo(vanillaPeer, new EconomyStateMsg
+                {
+                    VanillaStock = true,
+                    MarketRevision = eoRev,
+                    Ports = new[] { new MarketPort { Port = 0, Supply = new[] { 11f } } },
+                }, new[] { eoLeader, vanillaPeer }), "Vanilla snapshot must be rejected while an EO peer is active");
+                eoHost.ModCompat.SetPrimaryEconomyLeader(vanillaPeer.NetId);
+                Assert(SendEo(vanillaPeer, new EconomyStateMsg
+                {
+                    VanillaStock = true,
+                    MarketRevision = eoRev,
+                    Ports = new[] { new MarketPort { Port = 0, Bonus = float.NaN, Supply = new[] { 11f } } },
+                }, new[] { vanillaPeer }), "Vanilla authority can take over when no EO peers remain");
+                var migrated = eoHost.ModCompat.BuildBaselineMessages(ModFeatures.None)
+                    .Select(item => item.Message).OfType<EconomyStateMsg>().Single();
+                Assert(migrated.VanillaStock && migrated.Ports.Single().Supply[0] == 11f && migrated.Basis.Length == 0,
+                    "Migrated market baseline must be clean vanilla stock without stale EO curves");
+            }
         }
     }
 

@@ -1048,7 +1048,7 @@ namespace SailwindCoop.WorldServer
             }
 
             ModFeatures marketFeatures = ModFeatures.SharedMarkets | ModFeatures.BetterTradeBook | ModFeatures.VirtualCrewTrade;
-            if ((peerFeatures & marketFeatures) != 0 && _hasMarket)
+            if (_hasMarket && (_marketVanillaStock || (peerFeatures & marketFeatures) != 0))
                 AddBaseline(list, BuildMarketSnapshotMsg(0u));
 
             if ((peerFeatures & ModFeatures.CustomPaintings) != 0 && _paintings.Count > 0)
@@ -1284,9 +1284,22 @@ namespace SailwindCoop.WorldServer
                     return HandleEconomyState(marketState, sender, transport, activePeers);
                 case EconomyDeltaMsg marketDelta:
                     bool applied = HandleEconomyDelta(marketDelta, sender, transport, activePeers);
-                    if (!applied && marketDelta.Seq != 0u && (sender.ModFeatures & ModFeatures.SharedMarkets) != 0)
-                        transport?.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
-                            BuildMarketSnapshotMsg(marketDelta.Seq));
+                    if (!applied && marketDelta.Seq != 0u)
+                    {
+                        bool isVanilla = _hasMarket ? _marketVanillaStock : (sender.ModFeatures & ModFeatures.SharedMarkets) == 0;
+                        if (isVanilla || (sender.ModFeatures & ModFeatures.SharedMarkets) != 0)
+                        {
+                            EconomyStateMsg reply = _hasMarket
+                                ? BuildMarketSnapshotMsg(marketDelta.Seq)
+                                : new EconomyStateMsg
+                                {
+                                    AckSeq = marketDelta.Seq,
+                                    MarketRevision = _marketRevision,
+                                    VanillaStock = isVanilla,
+                                };
+                            transport?.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, reply);
+                        }
+                    }
                     return applied;
                 case ThrowingHookPullMsg throwingHook:
                     return HandleThrowingHookPull(throwingHook, sender, transport, activePeers);
@@ -2475,16 +2488,30 @@ namespace SailwindCoop.WorldServer
 
         private bool HandleEconomyState(EconomyStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
-            ModFeatures feature = msg.VanillaStock
-                ? (ModFeatures.BetterTradeBook | ModFeatures.VirtualCrewTrade)
-                : ModFeatures.SharedMarkets;
-            if (!sender.IsBubbleLeader || (sender.ModFeatures & feature) == 0)
+            ModFeatures feature = msg.VanillaStock ? ModFeatures.None : ModFeatures.SharedMarkets;
+            if (!sender.IsBubbleLeader || (feature != ModFeatures.None && (sender.ModFeatures & feature) == 0))
                 return false;
 
+            bool transitionEoToVanilla = false;
             if (msg.VanillaStock)
             {
-                if (msg.HasFx || msg.HasDemand) return false;
-                if (_hasMarket && !_marketVanillaStock) return false;
+                if (msg.HasDemand) return false;
+                if (!IsEconomyAuthoritySender(sender)) return false;
+                if (_hasMarket && !_marketVanillaStock)
+                {
+                    bool anyEoPeer = false;
+                    if (peers != null)
+                    {
+                        for (int i = 0; i < peers.Count; i++)
+                            if (peers[i] != null && peers[i].IsPlaying && (peers[i].ModFeatures & ModFeatures.SharedMarkets) != 0)
+                            {
+                                anyEoPeer = true;
+                                break;
+                            }
+                    }
+                    if (anyEoPeer) return false;
+                    transitionEoToVanilla = true;
+                }
             }
             else if (!IsEconomyAuthoritySender(sender))
             {
@@ -2492,10 +2519,21 @@ namespace SailwindCoop.WorldServer
             }
 
             if (!ValidateEconomyStateMsg(msg)) return false;
-            if (!msg.VanillaStock && msg.MarketRevision != _marketRevision)
+            if (msg.HasFx && !IsValidPositiveRates(msg.Rates)) return false;
+            if (msg.MarketRevision != _marketRevision)
             {
                 transport?.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, BuildMarketSnapshotMsg(0u));
                 return false;
+            }
+
+            if (transitionEoToVanilla)
+            {
+                _marketVanillaStock = true;
+                _marketHasDemand = false;
+                _marketEvents = Array.Empty<MarketEvent>();
+                _marketBasis = Array.Empty<double>();
+                _marketSmooth = Array.Empty<double>();
+                _marketCloses = Array.Empty<double>();
             }
 
             _hasMarket = true;
@@ -2504,7 +2542,6 @@ namespace SailwindCoop.WorldServer
 
             if (msg.HasFx)
             {
-                if (!IsValidPositiveRates(msg.Rates)) return false;
                 _marketHasFx = true;
                 _marketFxDay = msg.FxDay;
                 _marketRates = (double[])(msg.Rates ?? Array.Empty<double>()).Clone();
@@ -2544,7 +2581,11 @@ namespace SailwindCoop.WorldServer
 
         private bool HandleEconomyDelta(EconomyDeltaMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
-            if ((sender.ModFeatures & ModFeatures.SharedMarkets) == 0) return false;
+            bool isVanilla = _hasMarket ? _marketVanillaStock : (sender.ModFeatures & ModFeatures.SharedMarkets) == 0;
+            if (!isVanilla && (sender.ModFeatures & ModFeatures.SharedMarkets) == 0) return false;
+            if (isVanilla && !_hasMarket) return false;
+            if (isVanilla && ((msg.Cargo != null && msg.Cargo.Length > 0) || (msg.Shops != null && msg.Shops.Length > 0)))
+                return false;
             if (msg.Changes == null || msg.Changes.Length > EconomyStateMsg.MaxPorts * 4) return false;
             if (!AreDoublesFinite(msg.Cargo) || !AreDoublesFinite(msg.Shops) || !AreDoublesFinite(msg.Rates))
                 return false;
@@ -2645,7 +2686,7 @@ namespace SailwindCoop.WorldServer
                 {
                     AckSeq = msg.Seq,
                     MarketRevision = _marketRevision,
-                    VanillaStock = false,
+                    VanillaStock = isVanilla,
                     HasFx = _marketHasFx && candidateRates != null,
                     FxDay = _marketFxDay,
                     Rates = _marketHasFx ? (double[])_marketRates.Clone() : Array.Empty<double>(),
@@ -2663,7 +2704,7 @@ namespace SailwindCoop.WorldServer
                 {
                     AckSeq = 0u,
                     MarketRevision = _marketRevision,
-                    VanillaStock = false,
+                    VanillaStock = isVanilla,
                     HasFx = _marketHasFx && candidateRates != null,
                     FxDay = _marketFxDay,
                     Rates = _marketHasFx ? (double[])_marketRates.Clone() : Array.Empty<double>(),
@@ -2672,11 +2713,12 @@ namespace SailwindCoop.WorldServer
                     Closes = _marketHasFx ? (double[])_marketCloses.Clone() : Array.Empty<double>(),
                     Ports = updatedPorts.ToArray(),
                 };
-                Broadcast(transport, peers, sender.NetId, ModFeatures.SharedMarkets, relay);
+                Broadcast(transport, peers, sender.NetId, isVanilla ? ModFeatures.None : ModFeatures.SharedMarkets, relay);
             }
 
-            if ((msg.Cargo != null && msg.Cargo.Length > 0) ||
-                (msg.Shops != null && msg.Shops.Length > 0))
+            if (!isVanilla &&
+                ((msg.Cargo != null && msg.Cargo.Length > 0) ||
+                 (msg.Shops != null && msg.Shops.Length > 0)))
             {
                 ForwardFxPressureToEconomyAuthority(transport, peers, sender, msg.Cargo, msg.Shops);
             }
@@ -3080,7 +3122,7 @@ namespace SailwindCoop.WorldServer
             {
                 ModCompatSenderContext p = peers[i];
                 if (p == null || !p.IsPlaying || p.SessionId == 0u || p.NetId == exceptNetId) continue;
-                if ((p.ModFeatures & feature) == 0) continue;
+                if (feature != ModFeatures.None && (p.ModFeatures & feature) == 0) continue;
                 transport.SendToPeer(p.SessionId, channel, delivery, msg);
             }
         }

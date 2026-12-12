@@ -7766,8 +7766,6 @@ namespace SailwindCoop.WorldServer
                 case MsgType.FinancedCargo:
                 case MsgType.OfficeState:
                     return ModFeatures.EconomyOverhaul;
-                case MsgType.EconomyDelta:
-                    return ModFeatures.SharedMarkets;
                 case MsgType.RadioState:
                 case MsgType.RadioRequest:
                 case MsgType.RadioAudio:

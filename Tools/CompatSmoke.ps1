@@ -22,8 +22,10 @@ namespace UnityEngine {
 public class PurchasableBoat { public SaveableObject Save; public T GetComponent<T>() where T:class=>Save as T; }
 public class SaveableObject { public bool extraSetting; }
 public class Port { public static Port[] ports; public static int Lookups; public IslandMarket Market; public T GetComponent<T>() where T:class { Lookups++; return Market as T; } }
-public class IslandMarket { public float[] currentSupply; public float goodsSoftCapOverride,supplyPurchaseLimit; public PriceReport[] knownPrices; public int debugTotalGoodsTraded; public void UpdateSelfPriceReportForPlayer() {} }
-public class EconomyUI { public static EconomyUI instance; public void RefreshPage() {} }
+public class IslandMarket { public float[] currentSupply; public float goodsSoftCapOverride,supplyPurchaseLimit; public PriceReport[] knownPrices; public int debugTotalGoodsTraded; public int PriceUpdates; public void UpdateSelfPriceReportForPlayer() { PriceUpdates++; if(knownPrices!=null && knownPrices.Length>0 && knownPrices[0]!=null){ knownPrices[0].day=GameState.day; knownPrices[0].approved=true; } } }
+public class EconomyUI { public static EconomyUI instance; public int Refreshes; public void RefreshPage() { Refreshes++; } }
+public class CurrencyMarket { public static CurrencyMarket instance; public float[] currentPrices; }
+public class CurrencyExchangeUI { public static CurrencyExchangeUI instance; public int Refreshes; public void RefreshUI() { Refreshes++; } }
 public class PriceReport { public bool approved; public int day; }
 public class DebugMarketTracker { public static DebugMarketTracker instance=new DebugMarketTracker(); public static float goodsAmountSoftCap=100; public float positivePriceMult=1,negativePriceMult=1; }
 public class ShipItem { public SaveablePrefab Save; public T GetComponent<T>() where T:class => Save as T; }
@@ -249,8 +251,93 @@ public static class CompatChecks {
  EconomyOverhaulCompat.Present=false;EconomyOverhaulCompat.MarketsOn=false;
  quietNet.PeerFeatures=ModFeatures.EconomyOverhaul|ModFeatures.SharedMarkets;Time.unscaledTime+=2;
  quietFinance.Tick(true);quietFinance.SendBaseline(quietPeer);quietMarket.Tick();
- Check(quietNet.Sent.Count==0 && quietPeer.Sent.Count==0 && EconomyOverhaulCompat.LoanScans==loanScans && EconomyOverhaulCompat.FxScans==fxScans,
-       "host without EO skips market and finance work even with an EO guest");
+ Check(quietNet.Sent.Count==1 && quietNet.Sent[0] is EconomyStateMsg vm0 && vm0.VanillaStock &&
+       quietPeer.Sent.Count==0 && EconomyOverhaulCompat.LoanScans==loanScans && EconomyOverhaulCompat.FxScans==fxScans,
+       "host without EO shares vanilla markets to connected guests while skipping EO scans");
+ // Vanilla live economy: P2P client buys water, host applies delta and publishes updated stock, FX rates sync too.
+ CurrencyMarket.instance=new CurrencyMarket{currentPrices=new[]{1f,0.5f,0.5f,2f}};
+ CurrencyExchangeUI.instance=new CurrencyExchangeUI();
+ EconomyUI.instance=new EconomyUI();
+ Port.ports=new[]{new Port{Market=new IslandMarket{currentSupply=new[]{20f},knownPrices=new[]{new PriceReport()}}}};
+ var vHostNet=new CoopNet{Role=Role.Host,HostModFeatures=ModFeatures.None,PeerFeatures=ModFeatures.None};
+ var vClientNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.None,PeerFeatures=ModFeatures.None};
+ var vHost=new MarketSync(vHostNet); var vClient=new MarketSync(vClientNet);
+ Time.unscaledTime+=2; vHost.Tick();
+ var vSeed=(EconomyStateMsg)vHostNet.Sent.Single();
+ Check(vSeed.VanillaStock && vSeed.Ports.Single().Supply[0]==20f && vSeed.HasFx && vSeed.Rates[0]==1.0,
+       "vanilla P2P host publishes live port stock and currency rates without any mods");
+ vClient.OnEconomyState(vSeed);
+ Check(vClient.Mirrors && vClient.MirrorsVanilla && Port.ports[0].Market.PriceUpdates==1 && EconomyUI.instance.Refreshes==1,
+       "vanilla P2P client mirrors markets and refreshes EconomyUI on snapshot");
+ vClient.BeginTrade();
+ Port.ports[0].Market.currentSupply[0]-=2f;
+ CurrencyMarket.instance.currentPrices[0]+=0.1f;
+ vClient.EndTrade();
+ var vDelta=(EconomyDeltaMsg)vClientNet.Sent.Single();
+ Check(vDelta.Changes.Single().Delta==-2f && Math.Abs(vDelta.Rates[0]-0.1)<0.001,
+       "vanilla client sends stock and currency trade deltas");
+ Port.ports[0].Market.currentSupply[0]=20f; CurrencyMarket.instance.currentPrices[0]=1f;
+ vHostNet.Sent.Clear();
+ vHost.OnEconomyDelta(vDelta,new NetPeer());
+ Check(Port.ports[0].Market.currentSupply[0]==18f && Math.Abs(CurrencyMarket.instance.currentPrices[0]-1.1f)<0.001f,
+       "vanilla P2P host applies client stock and currency deltas immediately");
+ Time.unscaledTime+=2; vHost.Tick();
+ var vReply=(EconomyStateMsg)vHostNet.Sent.Single();
+ Check(vReply.VanillaStock && vReply.AckSeq==vDelta.Seq && vReply.Ports.Single().Supply[0]==18f,
+       "vanilla P2P host broadcasts updated supply and acknowledges client trade");
+ // Vanilla live economy on Dedicated: both economy authority and non-authority send trades as deltas and receive canonical stock.
+ SessionGateway.IsDedicatedPlaying=true;SessionGateway.DedicatedEconomyAuthority=true;
+ var vDedNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.None,PeerFeatures=ModFeatures.None};
+ var vDed=new MarketSync(vDedNet);
+ Port.ports[0].Market.currentSupply[0]=20f;
+ vDed.BeginTrade();
+ Port.ports[0].Market.currentSupply[0]-=3f;
+ vDed.EndTrade();
+ Check(vDedNet.Sent.Count==2 && vDedNet.Sent[0] is EconomyStateMsg vs0 && vs0.VanillaStock &&
+       vDedNet.Sent[1] is EconomyDeltaMsg && ((EconomyDeltaMsg)vDedNet.Sent[1]).Changes.Single().Delta==-3f,
+       "vanilla dedicated economy authority seeds market and sends its own trade as a delta");
+ var vd1=(EconomyDeltaMsg)vDedNet.Sent[1];
+ vDed.OnEconomyState(new EconomyStateMsg{VanillaStock=true,MarketRevision=2,Ports=new[]{new MarketPort{Port=0,Supply=new[]{18f}}}});
+ Check(Port.ports[0].Market.currentSupply[0]==15f,
+       "vanilla dedicated authority preserves its pending water buy over concurrent remote buy");
+ vDed.OnEconomyState(new EconomyStateMsg{VanillaStock=true,MarketRevision=3,AckSeq=vd1.Seq,Ports=new[]{new MarketPort{Port=0,Supply=new[]{15f}}}});
+ Check(Port.ports[0].Market.currentSupply[0]==15f,
+       "vanilla dedicated authority converges cleanly when its buy is acknowledged");
+ // Non-authority immediately mirrors on EconomyAuthority=false before first snapshot and refreshes EconomyUI once per multi-port snapshot.
+ SessionGateway.DedicatedEconomyAuthority=false;
+ var vFollowerNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.None,PeerFeatures=ModFeatures.None};
+ var vFollower=new MarketSync(vFollowerNet);
+ vFollower.OnEconomyAuthorityChanged(false);
+ Check(vFollower.Mirrors && vFollower.MirrorsVanilla,
+       "dedicated non-authority mirrors vanilla markets immediately on initial EconomyAuthority=false");
+ EconomyUI.instance.Refreshes=0;
+ Port.ports=new[]{new Port{Market=new IslandMarket{currentSupply=new[]{10f},knownPrices=new[]{new PriceReport()}}},
+                  new Port{Market=new IslandMarket{currentSupply=new[]{20f},knownPrices=new[]{new PriceReport(),new PriceReport()}}}};
+ vFollower.OnEconomyState(new EconomyStateMsg{VanillaStock=true,MarketRevision=4,
+     Ports=new[]{new MarketPort{Port=0,Supply=new[]{8f}},new MarketPort{Port=1,Supply=new[]{19f}}}});
+ Check(EconomyUI.instance.Refreshes==1 && Port.ports[0].Market.currentSupply[0]==8f && Port.ports[1].Market.currentSupply[0]==19f,
+       "multi-port vanilla snapshot refreshes EconomyUI once per packet");
+ // Stale unacknowledged pending trade on dedicated authority times out instead of deadlocking TickHost forever.
+ SessionGateway.DedicatedEconomyAuthority=true;
+ var vTimeoutNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.None,PeerFeatures=ModFeatures.None};
+ var vTimeout=new MarketSync(vTimeoutNet);
+ Time.unscaledTime=100f;
+ vTimeout.BeginTrade(); Port.ports[0].Market.currentSupply[0]-=1f; vTimeout.EndTrade();
+ vTimeoutNet.Sent.Clear();
+ Time.unscaledTime=102f; vTimeout.Tick();
+ Check(vTimeoutNet.Sent.Count==0,"pending trade holds authority TickHost within timeout");
+ Time.unscaledTime=111f; Port.ports[0].Market.currentSupply[0]-=1f; vTimeout.Tick();
+ Check(vTimeoutNet.Sent.Count==1 && vTimeoutNet.Sent[0] is EconomyStateMsg,"unacknowledged pending trade expires after timeout without deadlocking authority");
+ // Non-authority client pending trade also expires after timeout and restores canonical host stock.
+ SessionGateway.DedicatedEconomyAuthority=false;
+ Port.ports[0].Market.currentSupply[0]=8f;
+ Time.unscaledTime=0f;
+ vFollower.BeginTrade(); Port.ports[0].Market.currentSupply[0]-=2f; vFollower.EndTrade();
+ Check(Port.ports[0].Market.currentSupply[0]==6f,"follower sees local trade immediately while pending");
+ Time.unscaledTime=11f; vFollower.Tick();
+ Check(Port.ports[0].Market.currentSupply[0]==8f,"follower unacknowledged trade started at t=0 expires and restores canonical stock");
+ SessionGateway.IsDedicatedPlaying=false;SessionGateway.DedicatedEconomyAuthority=false;
+ CurrencyMarket.instance=null;CurrencyExchangeUI.instance=null;EconomyUI.instance=null;
  EconomyOverhaulCompat.Present=true;EconomyOverhaulCompat.MarketsOn=true;
  SessionGateway.IsDedicatedPlaying=true;SessionGateway.DedicatedEconomyAuthority=true;
  net=new CoopNet{Role=Role.Client};sync=new MarketSync(net);finance=new FinancedCargoSync(net);

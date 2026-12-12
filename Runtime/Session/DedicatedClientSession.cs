@@ -71,6 +71,7 @@ namespace SailwindCoop.Runtime
             public NetPeer Peer;
         }
         private readonly List<PendingModBaseline> _pendingModBaselines = new List<PendingModBaseline>();
+        private bool _economyAuthorityReceived;
 
         public ClientBootstrapSynthesizer Bootstrap { get; }
         public BubbleClientController Bubbles { get; }
@@ -306,6 +307,8 @@ namespace SailwindCoop.Runtime
             _characterSyncTimer = 0f;
             LastError = "";
             LastAdminCommandResult = "";
+            IsEconomyAuthority = false;
+            _economyAuthorityReceived = false;
 
             Bootstrap.Reset();
 
@@ -728,6 +731,8 @@ namespace SailwindCoop.Runtime
                 PendingSpawnGrant = null;
                 PendingSpawnOptions = null;
                 LatestCrewRoster = null;
+                IsEconomyAuthority = false;
+                _economyAuthorityReceived = false;
                 _subscriptionId = 0u;
                 _maxBarrierSeq = 0u;
                 _receivedBarrierSeqs.Clear();
@@ -1196,7 +1201,8 @@ namespace SailwindCoop.Runtime
                     if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.EconomyAuthority)
                     {
                         bool nextEcoAuth = adminReply.Payload != null && adminReply.Payload.Length > 0 && adminReply.Payload[0] != 0;
-                        bool changed = nextEcoAuth != IsEconomyAuthority;
+                        bool changed = !_economyAuthorityReceived || nextEcoAuth != IsEconomyAuthority;
+                        _economyAuthorityReceived = true;
                         IsEconomyAuthority = nextEcoAuth;
                         if (changed)
                             OnEconomyAuthorityChanged?.Invoke(nextEcoAuth);

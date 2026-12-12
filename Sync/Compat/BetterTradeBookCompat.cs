@@ -33,26 +33,51 @@ namespace SailwindCoop.Sync
             catch (Exception error) { PatchGuard.Fail(CargoTradeCapture.Report, error); return true; }
         }
 
-        private static bool Begin(object[] __args, out CargoTradeCapture __state)
+        private struct TradeScope
         {
-            __state = null;
+            public CargoTradeCapture Capture;
+            public bool VanillaMarketTrade;
+        }
+
+        private static bool Begin(object[] __args, out TradeScope __state)
+        {
+            __state = default;
             try
             {
-                if (!Ready || ItemSync.Instance?.IsClientSession != true || InteractionContext.Suppressed) return true;
+                if (!Ready || InteractionContext.Suppressed) return true;
+                if (ItemSync.Instance?.IsClientSession != true)
+                {
+                    if (!EconomyOverhaulCompat.MarketsOn && MarketSync.Instance != null)
+                    {
+                        MarketSync.Instance.BeginTrade();
+                        __state.VanillaMarketTrade = true;
+                    }
+                    return true;
+                }
                 if (!ItemSync.Instance.CanQueueCargoTrade)
                 {
                     NotificationUi.instance?.ShowNotification("Waiting for the trading session to sync.");
                     return false;
                 }
-                __state = CargoTradeCapture.Begin(string.Equals(__args[1]?.ToString(), "Buy", StringComparison.Ordinal), true);
+                __state.Capture = CargoTradeCapture.Begin(string.Equals(__args[1]?.ToString(), "Buy", StringComparison.Ordinal), true);
             }
             catch (Exception error) { PatchGuard.Fail(CargoTradeCapture.Report, error); }
             return true;
         }
 
-        private static void End(CargoTradeCapture __state)
+        private static void End(TradeScope __state)
         {
-            if (__state != null) PatchGuard.Run(() => __state.Finish(), CargoTradeCapture.Report);
+            if (__state.Capture != null) PatchGuard.Run(() => __state.Capture.Finish(), CargoTradeCapture.Report);
+            if (__state.VanillaMarketTrade)
+            {
+                PatchGuard.Run(() =>
+                {
+                    var sync = MarketSync.Instance;
+                    if (sync == null) return;
+                    sync.EndTrade();
+                    sync.NotifyHostTradeCompleted();
+                }, CargoTradeCapture.Report);
+            }
         }
     }
 }

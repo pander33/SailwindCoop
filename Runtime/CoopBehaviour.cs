@@ -560,6 +560,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Item results", () => ItemOperationPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Item simulation", () => ItemSimulationPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Shop", () => ShopPatches.Apply(_harmony), patchFault);
+            PatchHealth.Install("Markets", () => MarketPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Forage", () => ForagePatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Save", () => SavePatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Guest world load", () => SavePatches.ApplyStagedLoad(_harmony), patchFault);

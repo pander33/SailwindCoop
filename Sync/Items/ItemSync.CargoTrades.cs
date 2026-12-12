@@ -446,7 +446,8 @@ namespace SailwindCoop.Sync
                 World = trade.World, Sale = trade.Trade, CargoStatus = status,
                 RestoredCargo = restored ?? Array.Empty<int>(),
             }, DeliveryMethod.ReliableOrdered);
-            MarketSync.Instance?.SendCargoTradeMarkets(trade.Market);
+            if (!SessionGateway.IsDedicatedPlaying)
+                MarketSync.Instance?.SendCargoTradeMarkets(trade.Market);
             WalletSync.Instance?.SendCargoTradeBalance(peer, trade.SharedWallet);
         }
 
