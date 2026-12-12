@@ -14,39 +14,24 @@ namespace SailwindCoop.Sync
             if (coop == null || !coop.IsDedicatedActive || coop.Dedicated == null)
                 return true;
 
-            ushort boatIdx = BoatLocator.NoBoat;
+            return CanUseBoatIndex(FindVessel(target), notify);
+        }
+
+        private static ushort FindVessel(Transform target)
+        {
             for (Transform t = target; t != null; t = t.parent)
             {
                 ushort candidate = BoatLocator.IndexOf(t);
-                if (candidate != BoatLocator.NoBoat)
-                {
-                    boatIdx = candidate;
-                    break;
-                }
+                if (candidate != BoatLocator.NoBoat) return candidate;
             }
-            if (boatIdx == BoatLocator.NoBoat)
+            for (Transform t = target; t != null; t = t.parent)
             {
-                for (Transform t = target; t != null; t = t.parent)
-                {
-                    SaveableObject so = t.GetComponent<SaveableObject>();
-                    if (so == null || so.sceneIndex <= 0) continue;
-                    if (so.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex)
-                    {
-                        int offset = so.sceneIndex - DynamicBoatCloneManager.FirstClonedSceneIndex;
-                        int baseIdx = DynamicBoatCloneManager.FirstClonedSceneIndex +
-                                      (offset / DynamicBoatCloneManager.ClonedSceneStride) * DynamicBoatCloneManager.ClonedSceneStride;
-                        boatIdx = (ushort)baseIdx;
-                        break;
-                    }
-                    if (so.customization != null)
-                    {
-                        boatIdx = (ushort)so.sceneIndex;
-                        break;
-                    }
-                }
+                var saveable = t.GetComponent<SaveableObject>();
+                if (saveable != null && saveable.customization != null &&
+                    saveable.sceneIndex > 0 && saveable.sceneIndex < BoatLocator.NoBoat)
+                    return (ushort)saveable.sceneIndex;
             }
-            if (boatIdx == BoatLocator.NoBoat || boatIdx == 0) return true;
-            return CanUseBoatIndex(boatIdx, notify);
+            return BoatLocator.NoBoat;
         }
 
         public static bool CanUseDockMooring(GPButtonDockMooring dock, PickupableItem item = null, bool notify = true)
@@ -64,6 +49,15 @@ namespace SailwindCoop.Sync
         public static bool CanUseBoat(Component target, bool notify = true)
         {
             if (target == null) return true;
+            if (target is MooringRopeLengthAdjuster adjuster)
+                return CanUsePickup(adjuster, notify);
+            if (target is GPButtonSteeringWheel wheel && wheel.attachedRudder != null &&
+                wheel.attachedRudder.connectedBody != null && SessionGateway.IsDedicatedActive)
+            {
+                ushort boatIndex = FindVessel(wheel.attachedRudder.connectedBody.transform);
+                if (boatIndex != BoatLocator.NoBoat)
+                    return CanUseBoatIndex(boatIndex, notify);
+            }
             return CanUseBoat(target.transform, notify);
         }
 
@@ -92,13 +86,15 @@ namespace SailwindCoop.Sync
                 return CanUseAnchor(anchor, notify);
             if (item is PickupableBoatMooringRope rope)
                 return CanUseRope(rope, notify);
-            if (item is MooringRopeLengthAdjuster)
-                return CanUseBoat(item.transform, notify);
+            if (item is MooringRopeLengthAdjuster adjuster)
+                return adjuster.mooringRope != null ? CanUseRope(adjuster.mooringRope, notify) :
+                    CanUseBoat(adjuster.boatAttachment != null ? adjuster.boatAttachment : adjuster.transform, notify);
             return true;
         }
 
         public static bool CanUseBoatIndex(ushort boatIndex, bool notify = true)
         {
+            if (boatIndex == BoatLocator.NoBoat || boatIndex == 0) return true;
             CoopBehaviour coop = CoopBehaviour.Instance;
             if (coop == null || !coop.IsDedicatedActive || coop.Dedicated == null)
                 return true;
@@ -108,10 +104,11 @@ namespace SailwindCoop.Sync
             if (notify && Time.unscaledTime >= _nextNoticeAt)
             {
                 _nextNoticeAt = Time.unscaledTime + 2f;
-                bool privateOwner = coop.Dedicated.TryGetBoatOwner(boatIndex, out var ownerDto) && ownerDto.PrivateControls;
-                CoopBehaviour.Notice(privateOwner
-                    ? "Controls are locked to the vessel owner."
-                    : "This vessel is locked to another crew.");
+                if (coop.Dedicated.TryGetBoatOwner(boatIndex, out var owner))
+                    CoopBehaviour.Notice(owner.PrivateControls ? "Controls are locked to the vessel owner." :
+                        "This vessel is locked to another crew.");
+                else
+                    CoopBehaviour.Notice("Waiting for vessel ownership.");
             }
             return false;
         }

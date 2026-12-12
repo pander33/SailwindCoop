@@ -63,7 +63,8 @@ namespace SailwindCoop.Net
         // 139: market snapshot revisions, server-credited mission payouts, and shelf replay expiry.
         // 140: team policies, ownership, private boat controls and Schema v5.
         // 141: crew mission edits carry the pre-edit journal for per-slot conflict checks.
-        public const int Version = 141;
+        // 142: require clients with operator-gated debug tools and updated crew/vessel handling.
+        public const int Version = 142;
         /// <summary>Connection key prefix sent by standard P2P CoopNet clients (<c>SailwindCoop:&lt;Protocol.Version&gt;</c>).</summary>
         public const string P2PConnectionKeyPrefix = "SailwindCoop:";
         /// <summary>Reject detail returned by a Dedicated / Bubble WorldServer when a client connects with a P2P key, triggering instant client redirect.</summary>

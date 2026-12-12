@@ -18,6 +18,8 @@ namespace SailwindCoop.Sync
             public Vector3 RealPos;
             public Quaternion Rot;
             public Vector3 RealVel;
+            public uint Generation;
+            public long LastTick;
             public float RecvUnscaledTime;
             public Transform TargetTransform;
             public Transform Hull;
@@ -29,7 +31,6 @@ namespace SailwindCoop.Sync
             public bool PrevSwitcherEnabled;
             public bool Snapped;
             public byte[] SailCompact;
-            public bool SailsDirty;
             public RopeController[] Ropes;
             public Transform RopesHull;
         }
@@ -71,11 +72,23 @@ namespace SailwindCoop.Sync
                 return;
             }
 
+            if (msg.Generation != 0u &&
+                BoatGenerationBook.Session.Compare(msg.BoatIndex, msg.Generation) == GenerationOrder.Past)
+                return;
             if (!_entries.TryGetValue(msg.BoatIndex, out FarEntry entry))
             {
                 entry = new FarEntry { BoatIndex = msg.BoatIndex };
                 _entries[msg.BoatIndex] = entry;
             }
+            if (entry.Generation == msg.Generation && msg.Tick > 0 && msg.Tick < entry.LastTick)
+                return;
+            if (entry.Generation != msg.Generation)
+            {
+                entry.Ropes = null;
+                entry.SailCompact = null;
+                entry.Generation = msg.Generation;
+            }
+            entry.LastTick = msg.Tick;
             entry.RealPos = msg.RealPos;
             entry.Rot = msg.Rot;
             entry.RealVel = msg.RealVel;
@@ -83,7 +96,6 @@ namespace SailwindCoop.Sync
             if (msg.SailUnrollCompact != null && msg.SailUnrollCompact.Length > 0)
             {
                 entry.SailCompact = msg.SailUnrollCompact;
-                entry.SailsDirty = true;
             }
         }
 
@@ -166,7 +178,6 @@ namespace SailwindCoop.Sync
                         Quaternion.Slerp(target.rotation, entry.Rot, blend));
                 }
                 ApplyCompactSails(entry, boat, dt, firstPlace);
-                entry.SailsDirty = false;
                 BoatSync.SnapDetachedAnchorIfStretched(boat, target);
             }
 
@@ -225,6 +236,8 @@ namespace SailwindCoop.Sync
         {
             byte[] compact = entry.SailCompact;
             if (compact == null || compact.Length == 0) return;
+            if (entry.Generation != 0u && entry.Generation != BoatGenerationBook.Session.Get(entry.BoatIndex))
+                return;
             if (entry.Ropes == null || entry.RopesHull != boat)
             {
                 entry.Ropes = boat.GetComponentsInChildren<RopeController>(true);
@@ -242,18 +255,16 @@ namespace SailwindCoop.Sync
                 float diff = Mathf.Abs(rc.currentLength - targetLen);
                 if (immediate || diff <= 0.002f)
                 {
-                    if (diff > 0.0001f)
-                    {
-                        rc.currentLength = targetLen;
-                        rc.changed = true;
-                    }
+                    ControlsSync.ApplyReplicatedRopeLength(rc, targetLen);
                 }
                 else if (sailBlend > 0f)
                 {
-                    rc.currentLength = Mathf.Lerp(rc.currentLength, targetLen, sailBlend);
-                    rc.changed = true;
+                    ControlsSync.ApplyReplicatedRopeLength(rc, Mathf.Lerp(rc.currentLength, targetLen, sailBlend));
                 }
             }
+            // Mast.Start can install the remaining ropes after the hull receives its first sample.
+            if (idx < compact.Length)
+                entry.Ropes = null;
         }
 
         private static Rigidbody FindBody(Transform hull)

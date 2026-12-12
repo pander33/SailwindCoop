@@ -325,7 +325,7 @@ namespace SailwindCoop.Runtime
                 ? "Logging is ON. Reproduce the problem, then send BepInEx/LogOutput.log."
                 : "Logging is off. Turn it on BEFORE reproducing a problem - nothing is written to the log until you do.",
                 _muted);
-            GUILayout.Label(_debugTools ? "Debug tools are enabled." : "Debug tools are disabled in public mode.", _muted);
+            GUILayout.Label(_debugTools ? "Debug tools are enabled." : "Debug tools require local opt-in and host or server operator access.", _muted);
             GUILayout.EndVertical();
         }
 
@@ -794,7 +794,7 @@ namespace SailwindCoop.Runtime
             }
 
             // Pending invites
-            if (!isSingleMode && invites.Length > 0)
+            if (!isSingleMode && roster.IsSoloCrew && invites.Length > 0)
             {
                 GUILayout.Space(6f);
                 GUILayout.Label("PENDING INVITES", _caption);
@@ -1006,14 +1006,13 @@ namespace SailwindCoop.Runtime
                     GUILayout.BeginHorizontal();
                     GUILayout.Label((speaking ? "* " : "") + p.Name + " [" + (p.IsSolo ? "Solo" : p.CrewName) + "]",
                         speaking ? _cellGood : _cell, GUILayout.ExpandWidth(true));
-                    if (canInvite && GUILayout.Button("Invite", _smallButton, GUILayout.Width(58f), GUILayout.Height(20f)))
+                    if (canInvite && p.IsSolo && GUILayout.Button("Invite", _smallButton, GUILayout.Width(58f), GUILayout.Height(20f)))
                     {
                         _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
                         {
                             Action = CrewActionKind.InvitePlayer,
                             TargetPlayerId = p.PlayerId,
                         });
-                        _status = "Invited " + p.Name;
                     }
                     GUILayout.EndHorizontal();
                     if (p.NetId != 0u && i < _viewDedOnlineMuted.Length && i < _viewDedOnlineVol.Length)

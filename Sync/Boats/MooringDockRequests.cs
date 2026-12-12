@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using LiteNetLib;
 using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
@@ -35,6 +36,7 @@ namespace SailwindCoop.Sync
         private float _nextDockRetry;
         private float _nextHandoverRetry;
         private float _pendingInitialMooringDeadline;
+        private WorldDatabase.StarterPierBerth _pendingStarterBerth;
         private float _nextInitialMooringRetry;
         private float _kinematicHoldDeadline;
         private bool _heldKinematicForMooring;
@@ -170,11 +172,28 @@ namespace SailwindCoop.Sync
                 _pendingThrows.Remove(idx);
                 if (p.Rope != null && p.Rope.transform != null)
                 {
-                    if (p.Dock != null && CoordSpace.Ready) p.DockReal = CoordSpace.LocalToReal(p.Dock.transform.position);
-                    float lenSq = p.Rope.currentRopeLengthSquared > 0f ? p.Rope.currentRopeLengthSquared : p.LengthSq;
-                    using (InteractionContext.Begin(InteractionSource.LocalInput))
-                        NotifyLocal(p.Rope, MooringKind.Moor, p.DockReal, lenSq, p.DockId);
-                    MooringPatches.ForgetPickup(p.Rope);
+                    if (DedicatedBoatAccess.CanUseDockMooring(p.Dock, p.Rope, notify: false))
+                    {
+                        if (p.Dock != null && CoordSpace.Ready) p.DockReal = CoordSpace.LocalToReal(p.Dock.transform.position);
+                        float lenSq = p.Rope.currentRopeLengthSquared > 0f ? p.Rope.currentRopeLengthSquared : p.LengthSq;
+                        using (InteractionContext.Begin(InteractionSource.LocalInput))
+                            NotifyLocal(p.Rope, MooringKind.Moor, p.DockReal, lenSq, p.DockId);
+                        MooringPatches.ForgetPickup(p.Rope);
+                    }
+                    else
+                    {
+                        // A recent authoritative update may already have moored this end.
+                        // Leave its position and joint intact in that case.
+                        if (!p.Rope.IsMoored() && p.Rope.held == null)
+                        {
+                            StopRopeMotion(p.Rope);
+                            MooringCarryPatches.ReturnRope(p.Rope);
+                        }
+                        else
+                        {
+                            MooringPatches.ForgetPickup(p.Rope);
+                        }
+                    }
                 }
                 FlushDeferredThrowDrop(idx, p);
             }
@@ -239,7 +258,7 @@ namespace SailwindCoop.Sync
                     (_pendingInitialMooringDeadline > 0f && Time.unscaledTime < _pendingInitialMooringDeadline));
         }
 
-        internal void ApplyInitialStarterDockMooring(ushort boatIndex, Transform boat)
+        internal void ApplyInitialStarterDockMooring(ushort boatIndex, Transform boat, Vector3 berthPose)
         {
             if (_fleet != null)
             {
@@ -250,11 +269,13 @@ namespace SailwindCoop.Sync
                     _fleet.Refresh(force: true);
                     c = _fleet.Get(boatIndex);
                 }
-                if (c != null) c.ApplyInitialStarterDockMooring(boatIndex, boat);
+                if (c != null) c.ApplyInitialStarterDockMooring(boatIndex, boat, berthPose);
                 else Plugin.Logger?.LogWarning("[MooringSync] ApplyInitialStarterDockMooring skipped: no context for boat=" + boatIndex);
                 return;
             }
-            if (boatIndex != _boatId) return;
+            if (boatIndex != _boatId || !SessionGateway.SimulatesBoat(_net, boatIndex) ||
+                !WorldDatabase.TryIdentifyStarterPierBerth(berthPose, out _pendingStarterBerth))
+                return;
             if (TryAttachStarterDockMoorings(boat != null ? boat : _boundBoat))
             {
                 _pendingInitialMooringDeadline = 0f;
@@ -292,7 +313,7 @@ namespace SailwindCoop.Sync
 
         private bool TryAttachStarterDockMoorings(Transform boat)
         {
-            if (boat == null) return false;
+            if (boat == null || !CoordSpace.Ready) return false;
             if (_bm == null || _bm.ropes == null || _bm.ropes.Length == 0) RefetchBoat();
             BoatMooringRopes foundBm = boat.GetComponentInChildren<BoatMooringRopes>(true);
             if (foundBm == null) foundBm = boat.GetComponentInParent<BoatMooringRopes>();
@@ -307,53 +328,20 @@ namespace SailwindCoop.Sync
             if (anyAlreadyMoored) return true;
 
             const float MaxStarterDockDistSq = 14f * 14f;
-            int attached = 0;
-            if (bm.mooringFront != null &&
-                bm.mooringFront.gameObject.activeInHierarchy &&
-                (bm.mooringFront.transform.position - boat.position).sqrMagnitude <= MaxStarterDockDistSq)
+            Vector3 berthLocal = CoordSpace.RealToLocal(_pendingStarterBerth.BoatPos);
+            var boats = BoatLocator.FindAllBoats();
+            bool attached = false;
+            foreach (GPButtonDockMooring dock in UnityEngine.Object.FindObjectsOfType<GPButtonDockMooring>())
             {
-                GPButtonDockMooring frontDock = bm.mooringFront.GetComponent<GPButtonDockMooring>();
-                if (frontDock != null && frontDock.spring != null && frontDock.spring.connectedBody == null &&
-                    TryMoorClosestFreeRope(bm.ropes, frontDock))
-                    attached++;
+                if (dock == null || !_pendingStarterBerth.MatchesBollard(dock.name) ||
+                    !dock.gameObject.activeInHierarchy ||
+                    (dock.transform.position - berthLocal).sqrMagnitude > MaxStarterDockDistSq ||
+                    (dock.transform.position - boat.position).sqrMagnitude > MaxStarterDockDistSq ||
+                    IsDockOwnedByAnyBoat(dock.transform, boats))
+                    continue;
+                attached |= TryMoorClosestFreeRope(bm.ropes, dock);
             }
-            if (bm.mooringBack != null &&
-                bm.mooringBack.gameObject.activeInHierarchy &&
-                (bm.mooringBack.transform.position - boat.position).sqrMagnitude <= MaxStarterDockDistSq)
-            {
-                GPButtonDockMooring backDock = bm.mooringBack.GetComponent<GPButtonDockMooring>();
-                if (backDock != null && backDock.spring != null && backDock.spring.connectedBody == null &&
-                    TryMoorClosestFreeRope(bm.ropes, backDock))
-                    attached++;
-            }
-
-            if (attached < 2)
-            {
-                GPButtonDockMooring[] allDocks = UnityEngine.Object.FindObjectsOfType<GPButtonDockMooring>();
-                if (allDocks != null && allDocks.Length > 0)
-                {
-                    var boatList = BoatLocator.FindAllBoats();
-                    var candidates = new List<KeyValuePair<float, GPButtonDockMooring>>(4);
-                    for (int i = 0; i < allDocks.Length; i++)
-                    {
-                        var dock = allDocks[i];
-                        if (dock == null || !dock.gameObject.activeInHierarchy || dock.spring == null || dock.spring.connectedBody != null)
-                            continue;
-                        if (IsDockOwnedByAnyBoat(dock.transform, boatList)) continue;
-                        float distSq = (dock.transform.position - boat.position).sqrMagnitude;
-                        if (distSq <= MaxStarterDockDistSq)
-                            candidates.Add(new KeyValuePair<float, GPButtonDockMooring>(distSq, dock));
-                    }
-                    candidates.Sort((a, b) => a.Key.CompareTo(b.Key));
-                    for (int i = 0; i < candidates.Count && attached < 2; i++)
-                    {
-                        if (TryMoorClosestFreeRope(bm.ropes, candidates[i].Value))
-                            attached++;
-                    }
-                }
-            }
-
-            return attached > 0;
+            return attached;
         }
 
         private static bool IsDockOwnedByAnyBoat(Transform dockTr, List<Transform> boats)

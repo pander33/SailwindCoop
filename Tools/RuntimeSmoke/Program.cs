@@ -1750,6 +1750,24 @@ internal static partial class Program
                 ctx.Reset();
                 Assert(!ctx.HasBubbleAssignment && !ctx.IsDedicatedClient && ctx.ActiveBubbleId == 0, "reset clears bubble assignment");
             });
+            Test("A handover snapshot is valid only during uninterrupted local simulation of its boat", () => {
+                var ctx = new CoopSessionContext();
+                void Assign(uint epoch, bool localLeader, params ushort[] simulated) =>
+                    ctx.ApplyBubbleAssign(7, epoch, localLeader ? 3u : 9u, 3, simulated, null, true);
+
+                Assign(4, true, 12, 19);
+                Assign(5, true, 12, 19);
+                Assert(ctx.CanApplyVesselHandover(12, 4), "Membership-only epoch must preserve an in-flight handover");
+                Assert(!ctx.CanApplyVesselHandover(12, 6), "Future snapshot must wait for its assignment");
+                Assign(6, true, 19);
+                Assign(7, true, 12, 19);
+                Assert(!ctx.CanApplyVesselHandover(12, 4) && ctx.CanApplyVesselHandover(19, 4),
+                    "Leaving and re-entering the boat assignment invalidates only its old snapshots");
+                Assign(8, false);
+                Assign(9, true, 12, 19);
+                Assert(!ctx.CanApplyVesselHandover(19, 4) && ctx.CanApplyVesselHandover(19, 9),
+                    "A new leadership term invalidates snapshots queued in the previous term");
+            });
             Test("CrestPhaseMath preserves origin-invariant wave phase and limits slew rate to 0.35 rad/s", () => {
                 float wavelength = 42.5f;
                 float windDir = 35f;

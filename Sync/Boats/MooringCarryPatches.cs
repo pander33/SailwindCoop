@@ -11,6 +11,7 @@ namespace SailwindCoop.Sync
     {
         private static MethodInfo _returnRope;
         private static FieldInfo _justUnmoored;
+        private static FieldInfo _maxLength;
 
         internal static void Apply(Harmony harmony)
         {
@@ -18,15 +19,18 @@ namespace SailwindCoop.Sync
             hooks.Install(typeof(GoPointer), "PickUpItem", new[] { typeof(PickupableItem) }, m => harmony.Patch(m,
                 prefix: Callback(nameof(PrePickup)), postfix: Callback(nameof(PostPickup))));
             hooks.Install(typeof(GoPointer), "DropItem", Type.EmptyTypes, m => harmony.Patch(m, prefix: Callback(nameof(PreDrop)), postfix: Callback(nameof(PostDrop))));
-            hooks.Install(typeof(PickupableBoatMooringRope), "ThrowRopeTo", new[] { typeof(GPButtonDockMooring) }, m => harmony.Patch(m, postfix: Callback(nameof(PostThrow))));
+            hooks.Install(typeof(PickupableBoatMooringRope), "ThrowRopeTo", new[] { typeof(GPButtonDockMooring) }, m => harmony.Patch(m,
+                prefix: Callback(nameof(PreThrow)), postfix: Callback(nameof(PostThrow))));
             hooks.Install(typeof(GPButtonDockMooring), "OnItemClick", new[] { typeof(PickupableItem) }, m => harmony.Patch(m, prefix: Callback(nameof(PreDockItemClick))));
             hooks.Install(typeof(MooringRopeLengthAdjuster), "OnAltActivate", new[] { typeof(GoPointer) }, m => harmony.Patch(m, prefix: Callback(nameof(PreAdjusterAltActivate))));
+            hooks.Install(typeof(MooringRopeLengthAdjuster), "OnScroll", new[] { typeof(float) }, m => harmony.Patch(m, prefix: Callback(nameof(PreAdjusterAltActivate))));
             hooks.Install(typeof(PickupableBoatMooringRope), "OnTriggerEnter", new[] { typeof(UnityEngine.Collider) }, m => harmony.Patch(m, prefix: Callback(nameof(PreTrigger))));
             // Auto-moor on drop arrived with the 0.41 hull-color component.
             if (typeof(PickupableBoatMooringRope).Assembly.GetType("BoatCustomColors") != null)
             {
                 _returnRope = AccessTools.Method(typeof(PickupableBoatMooringRope), "ThrowRopeSequenceLocal", new[] { typeof(Vector3) });
                 _justUnmoored = AccessTools.Field(typeof(PickupableBoatMooringRope), "justUnmoored");
+                _maxLength = AccessTools.Field(typeof(PickupableBoatMooringRope), "maxLength");
                 hooks.Install(typeof(PickupableBoatMooringRope), "OnDrop", Type.EmptyTypes, m =>
                 {
                     if (_returnRope == null) throw new MissingMethodException("PickupableBoatMooringRope.ThrowRopeSequenceLocal");
@@ -69,15 +73,23 @@ namespace SailwindCoop.Sync
         }
         private static void PostDrop(PickupableItem __state)
             => PatchGuard.Run(() => { if (__state != null && __state.held == null) MooringSync.Instance?.NotifyCarry(__state, false); }, Report);
-        private static void PostThrow(PickupableBoatMooringRope __instance, GPButtonDockMooring mooring)
-            => PatchGuard.Run(() => MooringSync.Instance?.NotifyThrow(__instance, mooring), Report);
+        private static bool PreThrow(PickupableBoatMooringRope __instance, GPButtonDockMooring __0)
+            => PatchGuard.Prefix(() => InteractionContext.Suppressed || DedicatedBoatAccess.CanUseDockMooring(__0, __instance), Report);
+        private static void PostThrow(PickupableBoatMooringRope __instance, GPButtonDockMooring mooring, bool __runOriginal)
+            => PatchGuard.Run(() =>
+            {
+                if (!__runOriginal) return;
+                MooringPatches.MarkDrop(__instance);
+                MooringSync.Instance?.NotifyThrow(__instance, mooring);
+            }, Report);
         private static bool PreRopeDrop(PickupableBoatMooringRope __instance)
         {
             return PatchGuard.Prefix(() =>
             {
                 bool remote = InteractionContext.Suppressed;
                 bool guest = MooringSync.Instance?.SuppressCarryTrigger(__instance) == true;
-                if ((!remote && !guest) || __instance.IsMoored() ||
+                bool dedicatedInput = SessionGateway.IsDedicatedPlaying && InteractionContext.HasInput;
+                if ((!remote && !guest && !dedicatedInput) || __instance.IsMoored() ||
                     ItemComponents.Read<bool>(__instance, "throwing")) return true;
 
                 // The game also drops a held end from ExtraUpdate when its length limit is exceeded.
@@ -86,15 +98,15 @@ namespace SailwindCoop.Sync
                 var initialPosition = ItemComponents.Read<Vector3>(__instance, "initialPos");
                 GPButtonDockMooring dock = null;
                 if (!remote) dock = FindDropBollard(__instance, initialPosition);
-                __instance.transform.localRotation = ItemComponents.Read<Quaternion>(__instance, "initialRot");
                 if (dock == null)
                 {
                     // A replicated drop cannot pick a bollard on the receiver. The separate
                     // Moor request carries the guest's target and waits if it has not loaded.
-                    __instance.StartCoroutine((IEnumerator)_returnRope.Invoke(__instance, new object[] { initialPosition }));
+                    ReturnRope(__instance, initialPosition);
                 }
                 else
                 {
+                    __instance.transform.localRotation = ItemComponents.Read<Quaternion>(__instance, "initialRot");
                     // ThrowRopeTo starts the game's animation and relays its selected target.
                     using (InteractionContext.Begin(InteractionSource.LocalInput))
                         __instance.ThrowRopeTo(dock);
@@ -107,14 +119,16 @@ namespace SailwindCoop.Sync
             var parent = ItemComponents.Read<Transform>(rope, "initialParent");
             if (parent == null) return null;
             var position = rope.transform.position;
+            var fromAttachment = position - parent.TransformPoint(initialPosition);
+            if (_maxLength?.GetValue(null) is float maxLength && fromAttachment.sqrMagnitude >= maxLength) return null;
             float nearest = _justUnmoored?.GetValue(rope) is true
-                ? 1f : Vector3.Distance(position, parent.TransformPoint(initialPosition));
+                ? 1f : fromAttachment.magnitude;
             GPButtonDockMooring dock = null;
             // 0.41.1 limits a freshly untied end to posts strictly within 1 m.
             foreach (var collider in Physics.OverlapSphere(position, 10f))
             {
                 var candidate = collider.GetComponent<GPButtonDockMooring>();
-                if (candidate == null) continue;
+                if (candidate == null || !DedicatedBoatAccess.CanUseDockMooring(candidate, rope, notify: false)) continue;
                 float distance = Vector3.Distance(position, collider.transform.position);
                 if (distance >= nearest) continue;
                 nearest = distance;
@@ -122,7 +136,31 @@ namespace SailwindCoop.Sync
             }
             return dock;
         }
-        private static bool PreTrigger(PickupableBoatMooringRope __instance)
-            => PatchGuard.Prefix(() => !(MooringSync.Instance?.SuppressDockTrigger(__instance) ?? false), Report);
+        private static bool PreTrigger(PickupableBoatMooringRope __instance, Collider __0)
+            => PatchGuard.Prefix(() =>
+            {
+                if (MooringSync.Instance?.SuppressDockTrigger(__instance) == true) return false;
+                if (!SessionGateway.IsDedicatedPlaying || InteractionContext.Suppressed ||
+                    !MooringPatches.HasDropIntent(__instance) || __0 == null || __instance.IsMoored() || __instance.held != null)
+                    return true;
+                var dock = __0.GetComponent<GPButtonDockMooring>();
+                if (dock == null || DedicatedBoatAccess.CanUseDockMooring(dock, __instance, notify: false)) return true;
+                ReturnRope(__instance, ItemComponents.Read<Vector3>(__instance, "initialPos"));
+                return false;
+            }, Report);
+
+        private static void ReturnRope(PickupableBoatMooringRope rope, Vector3 initialPosition)
+        {
+            MooringPatches.ForgetPickup(rope);
+            if (rope == null || !rope.gameObject.activeInHierarchy) return;
+            rope.transform.localRotation = ItemComponents.Read<Quaternion>(rope, "initialRot");
+            if (_returnRope != null)
+                rope.StartCoroutine((IEnumerator)_returnRope.Invoke(rope, new object[] { initialPosition }));
+            else
+                rope.ResetRopePos();
+        }
+
+        internal static void ReturnRope(PickupableBoatMooringRope rope)
+            => ReturnRope(rope, ItemComponents.Read<Vector3>(rope, "initialPos"));
     }
 }

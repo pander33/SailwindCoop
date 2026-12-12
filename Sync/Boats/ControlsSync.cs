@@ -197,7 +197,8 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsConnected(_net)) return;
             if (_fleet != null) { foreach (var c in _fleet.Values) c.Tick(dt); return; }
             if (!SessionGateway.SimulatesBoat(_net, _boatId) || BoatSync.IsHandoverAwaitingSnapshot(_boatId)) return;
-            _resyncAsked = false;
+            _hasRemoteControlsBaseline = false;
+            _resyncAttempts = 0;
             if (_kinematicSaved.Count > 0 || _kinematicEnsured) RestoreKinematic();
 
             RefreshNodes();
@@ -334,7 +335,8 @@ namespace SailwindCoop.Sync
             }
             if (!SessionGateway.DrivesRemoteBoat(_net, _boatId))
             {
-                _resyncAsked = false;
+                _hasRemoteControlsBaseline = false;
+                _resyncAttempts = 0;
                 return;
             }
 
@@ -359,7 +361,7 @@ namespace SailwindCoop.Sync
                         _wheelSentUnreliable[i] = false;
                     _hostWheelInput[i] = msg.WheelInputs[i];
                     _hostWheelLocked[i] = msg.WheelLocks[i];
-                    if (WheelHeld(wheel))
+                    if (HasLocalWheelControl(wheel))
                     {
                         _wheelHostPending[i] = true;
                     }
@@ -412,6 +414,8 @@ namespace SailwindCoop.Sync
 
             // Node rotations and rope lengths are buffered together and interpolated in ApplyClient for smoothness.
             bool nodesMatch = msg.Rotations.Length == _nodes.Length;
+            if (freshPose && ropesMatch && wheelsMatch && nodesMatch && _layoutHash == msg.LayoutHash)
+                _hasRemoteControlsBaseline = true;
             if (!nodesMatch && (_nodes.Length > 0 || msg.Rotations.Length > 0))
                 WarnMismatch("nodes", msg.Rotations.Length, _nodes.Length);
 
@@ -439,7 +443,8 @@ namespace SailwindCoop.Sync
             if (_fleet != null) { foreach (var c in _fleet.Values) c.ApplyClient(dt); return; }
             if (!SessionGateway.DrivesRemoteBoat(_net, _boatId))
             {
-                _resyncAsked = false;
+                _hasRemoteControlsBaseline = false;
+                _resyncAttempts = 0;
                 return;
             }
 
@@ -516,11 +521,7 @@ namespace SailwindCoop.Sync
                     : _hostLen[i];
 
                 _lastSentLen[i] = targetLen;
-                if (!rc.currentLength.Equals(targetLen))
-                {
-                    rc.currentLength = targetLen;
-                    rc.changed = true;   // let the controller's Update re-apply
-                }
+                ApplyReplicatedRopeLength(rc, targetLen);
             }
         }
 
@@ -533,11 +534,24 @@ namespace SailwindCoop.Sync
                 if (IsLocalRopeHeld(rc, heldBtn, anyGrabbed)) continue;
                 if (_ropeDirty[i] || _ropeSentUnreliable[i] || _ropeTracks[i].Gate.Pending || _ropeHostPending[i]) continue;
                 _lastSentLen[i] = _hostLen[i];
-                if (!rc.currentLength.Equals(_hostLen[i]))
-                {
-                    rc.currentLength = _hostLen[i];
-                    rc.changed = true;
-                }
+                ApplyReplicatedRopeLength(rc, _hostLen[i]);
+            }
+        }
+
+        internal static void ApplyReplicatedRopeLength(RopeController rope, float length)
+        {
+            if (!rope.currentLength.Equals(length))
+            {
+                rope.currentLength = length;
+                rope.changed = true;
+            }
+            if (rope is RopeControllerSailReef reef && reef.sail != null &&
+                (!GameState.currentShipyard || reef.sail.IsInstalled()))
+            {
+                // Vanilla applies this only when its private lastLength changes. A replicated
+                // length can match lastLength even though a newly loaded sail is fully deployed.
+                float unroll = reef.reverseReefing ? 1f - length : length;
+                reef.sail.currentUnroll = unroll <= 0.001f ? 0f : Mathf.Clamp01(unroll);
             }
         }
 
@@ -753,7 +767,7 @@ namespace SailwindCoop.Sync
                 var wheel = _wheels[idx];
                 if (wheel == null || !_wheelHostPending[idx]) continue;
                 if (_wheelDirty[idx] || _wheelSentUnreliable[idx] || _wheelTracks[idx].Gate.Pending) { _wheelHostPending[idx] = false; continue; }
-                if (WheelHeld(wheel)) continue;
+                if (HasLocalWheelControl(wheel)) continue;
                 _wheelHostPending[idx] = false;
                 using (InteractionContext.Begin(InteractionSource.RemoteApply))
                     ApplyWheel(wheel, _hostWheelInput[idx], _hostWheelLocked[idx]);
@@ -775,6 +789,12 @@ namespace SailwindCoop.Sync
                 bool needDirtySend = sendWindow && _wheelDirty[idx];
                 bool needHeartbeat = heldNow && !_wheelDirty[idx] && idx < _steerHeartbeatAt.Length && unscaledNow >= _steerHeartbeatAt[idx];
                 if (!needReleaseFlush && !needDirtySend && !needHeartbeat) continue;
+                if (!DedicatedBoatAccess.CanUseBoat(wheel, notify: false))
+                {
+                    _wheelDirty[idx] = false;
+                    _wheelSentUnreliable[idx] = false;
+                    continue;
+                }
 
                 bool useUnreliable = heldNow && SessionGateway.CanSendUnreliable(_net);
                 float input = (needDirtySend || needReleaseFlush) ? _wheelInput[idx] : wheel.currentInput;
@@ -821,7 +841,7 @@ namespace SailwindCoop.Sync
                     _replyOwed = true;
                     return;
                 }
-                if (!WheelHeld(wheel))
+                if (!HasLocalWheelControl(wheel))
                 {
                     float now = Time.unscaledTime;
                     if (now > _remoteWheelLeaseUntil[i])
@@ -848,7 +868,7 @@ namespace SailwindCoop.Sync
             {
                 var wheel = _wheels[i];
                 if (wheel == null) continue;
-                if (Locked(wheel) || now > _remoteWheelLeaseUntil[i] || WheelHeld(wheel))
+                if (Locked(wheel) || now > _remoteWheelLeaseUntil[i] || HasLocalWheelControl(wheel))
                 {
                     _remoteWheelLeaseUntil[i] = 0f;
                     continue;
@@ -864,6 +884,9 @@ namespace SailwindCoop.Sync
                     _controlsActiveUntil = activeUntil;
             }
         }
+
+        internal static bool HasLocalWheelControl(GPButtonSteeringWheel wheel)
+            => WheelHeld(wheel) && DedicatedBoatAccess.CanUseBoat(wheel, notify: false);
 
         internal bool TryGetActiveRemoteWheelInput(GPButtonSteeringWheel wheel, out float targetInput)
         {
@@ -975,11 +998,7 @@ namespace SailwindCoop.Sync
                         if (_rotBuf.Count == 0)
                         {
                             _lastSentLen[i] = _hostLen[i];
-                            if (!rc.currentLength.Equals(_hostLen[i]))
-                            {
-                                rc.currentLength = _hostLen[i];
-                                rc.changed = true;
-                            }
+                            ApplyReplicatedRopeLength(rc, _hostLen[i]);
                         }
                     }
                 }
@@ -1163,7 +1182,8 @@ namespace SailwindCoop.Sync
             }
             if (!SessionGateway.DrivesRemoteBoat(_net, _boatId))
             {
-                _resyncAsked = false;
+                _hasRemoteControlsBaseline = false;
+                _resyncAttempts = 0;
                 return;
             }
             RefreshNodes();

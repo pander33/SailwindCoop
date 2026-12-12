@@ -2122,6 +2122,7 @@ namespace SailwindCoop.Net
         SetJoinPolicy = 20,
         SetItemAccess = 21,
         SetVesselAccess = 22,
+        RequestVesselRoster = 23,
     }
 
     public sealed class CrewActionRequestMsg : INetMessage

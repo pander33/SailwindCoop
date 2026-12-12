@@ -1637,7 +1637,7 @@ namespace SailwindCoop.Runtime
                 return _teams.Prompt(roster);
             }
 
-            if (!isSingleMode)
+            if (!isSingleMode && roster.IsSoloCrew)
             {
                 for (int i = 0; i < invites.Length; i++)
                 {
@@ -1812,7 +1812,7 @@ namespace SailwindCoop.Runtime
                     for (int i = 0; i < onlinePlayers.Length; i++)
                     {
                         OnlinePlayerEntryDto p = onlinePlayers[i];
-                        if (p == null || p.PlayerId == roster.LocalPlayerId || p.CrewId == roster.CrewId) continue;
+                        if (p == null || !p.IsSolo || p.PlayerId == roster.LocalPlayerId || p.CrewId == roster.CrewId) continue;
                         OnlinePlayerEntryDto invTarget = p;
                         allEntries.Add(new Entry("Invite " + invTarget.Name + " (" + (invTarget.IsSolo ? "Solo" : invTarget.CrewName) + ")", () =>
                         {
@@ -1821,7 +1821,6 @@ namespace SailwindCoop.Runtime
                                 Action = CrewActionKind.InvitePlayer,
                                 TargetPlayerId = invTarget.PlayerId,
                             });
-                            _window.Status = "Invited " + invTarget.Name;
                             Refresh();
                         }));
                     }

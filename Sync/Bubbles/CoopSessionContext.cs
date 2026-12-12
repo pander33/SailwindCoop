@@ -8,6 +8,7 @@ namespace SailwindCoop.Sync
         private readonly Func<bool> _legacyIsHost;
         private readonly HashSet<ushort> _simulatedBoats = new HashSet<ushort>();
         private readonly HashSet<ushort> _slavedBoats = new HashSet<ushort>();
+        private readonly Dictionary<ushort, uint> _simulatedSinceEpoch = new Dictionary<ushort, uint>();
 
         private bool _hasBubbleAssignment;
         private bool _isDedicatedClient;
@@ -61,6 +62,13 @@ namespace SailwindCoop.Sync
             return IsBubbleLeader;
         }
 
+        internal bool CanApplyVesselHandover(ushort boatIndex, uint snapshotEpoch)
+        {
+            return _hasBubbleAssignment && IsBubbleLeader &&
+                   _simulatedSinceEpoch.TryGetValue(boatIndex, out uint since) &&
+                   snapshotEpoch >= since && snapshotEpoch <= _activeBubbleEpoch;
+        }
+
         public bool ApplyBubbleAssign(
             uint bubbleId,
             uint bubbleEpoch,
@@ -73,6 +81,14 @@ namespace SailwindCoop.Sync
             if (_hasBubbleAssignment && bubbleId == _activeBubbleId && bubbleEpoch < _activeBubbleEpoch)
                 return false;
 
+            if (bubbleId != _activeBubbleId || leaderNetId != _leaderNetId ||
+                localNetId != _localNetId || localNetId != leaderNetId || simulatedBoats == null)
+                _simulatedSinceEpoch.Clear();
+            else
+                foreach (ushort boat in _simulatedBoats)
+                    if (Array.IndexOf(simulatedBoats, boat) < 0)
+                        _simulatedSinceEpoch.Remove(boat);
+
             _hasBubbleAssignment = true;
             _isDedicatedClient = isDedicatedClient;
             _activeBubbleId = bubbleId;
@@ -84,7 +100,12 @@ namespace SailwindCoop.Sync
             if (simulatedBoats != null)
             {
                 for (int i = 0; i < simulatedBoats.Length; i++)
-                    _simulatedBoats.Add(simulatedBoats[i]);
+                {
+                    ushort boat = simulatedBoats[i];
+                    _simulatedBoats.Add(boat);
+                    if (!_simulatedSinceEpoch.ContainsKey(boat))
+                        _simulatedSinceEpoch[boat] = bubbleEpoch;
+                }
             }
 
             _slavedBoats.Clear();
@@ -105,6 +126,7 @@ namespace SailwindCoop.Sync
             _leaderNetId = 0u;
             _localNetId = 0u;
             _simulatedBoats.Clear();
+            _simulatedSinceEpoch.Clear();
             _slavedBoats.Clear();
         }
     }

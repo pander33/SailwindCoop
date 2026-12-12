@@ -132,6 +132,18 @@ namespace SailwindCoop.Sync
             return _idOf.TryGetValue(boat, out var id) ? id : NoBoat;
         }
 
+        internal static bool TryGetVesselRoot(ushort hullIndex, out ushort rootIndex, out bool purchased)
+        {
+            rootIndex = NoBoat;
+            purchased = false;
+            if (!TryFind(hullIndex, out var hull) || hull.Saveable == null) return false;
+            int sceneIndex = hull.Saveable.sceneIndex;
+            if (sceneIndex <= 0 || sceneIndex >= NoBoat) return false;
+            rootIndex = (ushort)sceneIndex;
+            purchased = hull.Purchasable && hull.Saveable.extraSetting;
+            return true;
+        }
+
         public static int SceneIndexOf(ushort index) =>
             index == NoBoat ? -1 : (index >= DynamicBoatCloneManager.FirstClonedSceneIndex ? index : (index & 0xFF));
 

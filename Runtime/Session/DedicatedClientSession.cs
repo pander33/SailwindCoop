@@ -122,6 +122,7 @@ namespace SailwindCoop.Runtime
         public SpawnGrantMsg PendingSpawnGrant { get; private set; }
         public SpawnOptionsMsg PendingSpawnOptions { get; private set; }
         public CrewRosterStateMsg LatestCrewRoster { get; private set; }
+        private float _nextVesselRosterRequestAt;
         public event Action<CrewRosterStateMsg> OnCrewRosterUpdated;
         public event Action<bool> OnEconomyAuthorityChanged;
         public string LastError { get; private set; } = "";
@@ -301,6 +302,7 @@ namespace SailwindCoop.Runtime
             PendingSpawnGrant = null;
             PendingSpawnOptions = null;
             LatestCrewRoster = null;
+            _nextVesselRosterRequestAt = 0f;
             ItemOwnership.Clear();
             _subscriptionId = 0u;
             _maxBarrierSeq = 0u;
@@ -457,6 +459,7 @@ namespace SailwindCoop.Runtime
                 ? LatestCrewRoster.CrewId
                 : (Bootstrap.LastBootstrap != null && Bootstrap.LastBootstrap.Player != null ? Bootstrap.LastBootstrap.Player.CrewId : Guid.Empty);
             HouseOwnershipSync.ApplyFromBootstrap(Bootstrap.LastBootstrap, bootstrapCrewId);
+            Bubbles.ApplyBootstrapSailState();
             Bubbles.ProcessPendingColdWakeups();
             if (wasInPlace)
                 OnInPlaceReconnectCompleted?.Invoke(this);
@@ -1051,6 +1054,9 @@ namespace SailwindCoop.Runtime
                 case ItemOwnershipMsg ownership:
                     ItemOwnership.Apply(ownership);
                     break;
+                case GameplayNoticeMsg inviteNotice when inviteNotice.Kind == GameplayNoticeKind.CrewInviteSent:
+                    CoopBehaviour.Instance?.ShowToast(inviteNotice.Detail, 4f);
+                    break;
                 case CrewRosterStateMsg crewRoster:
                 {
                     CrewRosterStateMsg prevRoster = LatestCrewRoster;
@@ -1518,16 +1524,19 @@ namespace SailwindCoop.Runtime
             CrewRosterStateMsg roster = LatestCrewRoster;
             if (roster == null || roster.BoatOwners == null || boatIndex == 0 || boatIndex == BoatLocator.NoBoat)
                 return false;
+            BoatLocator.TryGetVesselRoot(boatIndex, out ushort rootIndex, out _);
             for (int i = 0; i < roster.BoatOwners.Length; i++)
             {
                 BoatCrewOwnerDto candidate = roster.BoatOwners[i];
-                if (candidate != null && candidate.BoatIndex == boatIndex)
+                if (candidate == null) continue;
+                if (candidate.BoatIndex == boatIndex)
                 {
                     owner = candidate;
                     return true;
                 }
+                if (rootIndex != BoatLocator.NoBoat && candidate.BoatIndex == rootIndex) owner = candidate;
             }
-            return false;
+            return owner != null;
         }
 
         internal bool CanInteractWithBoat(ushort boatIndex)
@@ -1536,7 +1545,17 @@ namespace SailwindCoop.Runtime
             if (roster == null || roster.CrewMode == 1)
                 return true;
             if (!TryGetBoatOwner(boatIndex, out BoatCrewOwnerDto owner))
-                return true;
+            {
+                if (!roster.LockVesselsToCrew ||
+                    !BoatLocator.TryGetVesselRoot(boatIndex, out ushort rootIndex, out bool purchased) || !purchased)
+                    return true;
+                if (State == DedicatedClientState.Playing && Time.unscaledTime >= _nextVesselRosterRequestAt)
+                {
+                    _nextVesselRosterRequestAt = Time.unscaledTime + 1.5f;
+                    SendCrewAction(new CrewActionRequestMsg { Action = CrewActionKind.RequestVesselRoster, TargetBoatIndex = rootIndex });
+                }
+                return false;
+            }
             if (owner.PrivateControls) return owner.IsPersonalOwner;
             if (!roster.LockVesselsToCrew || owner.OwnerCrewId == Guid.Empty)
                 return true;

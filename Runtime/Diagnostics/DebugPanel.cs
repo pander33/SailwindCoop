@@ -81,6 +81,14 @@ namespace SailwindCoop.Runtime
 
         public void Draw()
         {
+            if (CoopBehaviour.Instance?.CanUseDebugTools != true)
+            {
+                Visible = false;
+                _viewVisible = false;
+                _typingText = false;
+                return;
+            }
+
             if (Event.current.type == EventType.Layout)
             {
                 _viewVisible = Visible;
@@ -831,6 +839,7 @@ namespace SailwindCoop.Runtime
         /// </summary>
         private IEnumerator TeleportBoatLikeRecovery(CoopBehaviour coop, RecoveryPort rp, Transform boat, bool embarked)
         {
+            if (!coop.CanUseDebugTools) yield break;
             _boatTeleport = true;
             GameState.recovering = true;
             // A recovery of the game started meanwhile takes the flag over: it is then the game's
@@ -845,7 +854,7 @@ namespace SailwindCoop.Runtime
                 yield return new WaitForEndOfFrame();
                 yield return new WaitForEndOfFrame();
                 // The recovery watchdog, or a session torn down, has ended the mode: leave the boat.
-                if (!GameState.recovering || recovery != Sync.RecoveryPatches.Generation || boat == null || rp == null) yield break;
+                if (!coop.CanUseDebugTools || !GameState.recovering || recovery != Sync.RecoveryPatches.Generation || boat == null || rp == null) yield break;
 
                 if (!embarked) MovePlayerToPort(rp);
                 boat.position = rp.GetBoatPos() + Vector3.up * HorizonLift(rp.boatPos);
@@ -853,7 +862,7 @@ namespace SailwindCoop.Runtime
                 yield return new WaitForFixedUpdate();
                 yield return new WaitForEndOfFrame();
                 yield return new WaitForEndOfFrame();
-                if (!GameState.recovering || recovery != Sync.RecoveryPatches.Generation || boat == null || rp == null) yield break;
+                if (!coop.CanUseDebugTools || !GameState.recovering || recovery != Sync.RecoveryPatches.Generation || boat == null || rp == null) yield break;
 
                 if (rp.boatPos != null) boat.rotation = rp.boatPos.rotation;
                 // A port without its moorings must not end the teleport half way: the rest
@@ -873,7 +882,7 @@ namespace SailwindCoop.Runtime
                 float until = Time.realtimeSinceStartup + SceneWaitSec;
                 while (GameState.loadingScenes > 0 && Time.realtimeSinceStartup < until)
                     yield return new WaitForEndOfFrame();
-                if (!GameState.recovering || recovery != Sync.RecoveryPatches.Generation) yield break;
+                if (!coop.CanUseDebugTools || !GameState.recovering || recovery != Sync.RecoveryPatches.Generation) yield break;
 
                 Sync.RecoveryPatches.SettleMovedBoat();
                 while (coop.Pause != null && coop.Pause.Settling) yield return null;

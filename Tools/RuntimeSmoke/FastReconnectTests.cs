@@ -560,6 +560,14 @@ internal static class FastReconnectTests
                 Calls(Method(bubbleCtrl, "ProcessPendingColdWakeups"), "ReconcileColdWakeupDeckItems") &&
                 Calls(Method(itemSync, "OnBubbleAuthorityChanged"), "GetTrackedRevision"),
                 "Cold join and cold wake-up must seed bootstrap item revisions and reconcile cached/live DeckItems");
+            var reefControls = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ControlsSync");
+            Assert(Calls(Method(dedicated, "TryCompleteCatchUp"), "ApplyBootstrapSailState") &&
+                Calls(Method(cloneMgr, "EnsureVesselFromManifest"), "ApplyManifestReefState") &&
+                Calls(Method(bubbleCtrl, "ApplyBoatSubsystems"), "ApplyReplicatedRopeLength") &&
+                Calls(Method(farBoats, "ApplyCompactSails"), "ApplyReplicatedRopeLength") &&
+                Method(reefControls, "ApplyReplicatedRopeLength").Body.Instructions.Any(i =>
+                    i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f && f.Name == "currentUnroll"),
+                "Bootstrap, clone, handover and distant sails must use the shared reef visual update");
 
             // Post-merge review hardening invariants.
             var moneyHandUi = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.MoneyHandUI");

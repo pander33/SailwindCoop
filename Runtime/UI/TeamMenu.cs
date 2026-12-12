@@ -26,7 +26,17 @@ namespace SailwindCoop.Runtime
         internal void Cancel() => _pending = null;
         internal void Sync(CrewRosterStateMsg roster)
         {
-            if (roster == null || _source != roster.CrewId) Cancel();
+            if (roster == null || _source != roster.CrewId ||
+                (_pending?.Action == CrewActionKind.AcceptInvite && !CanAcceptInvite(roster, _pending.InviteId)))
+                Cancel();
+        }
+
+        private static bool CanAcceptInvite(CrewRosterStateMsg roster, uint inviteId)
+        {
+            if (!roster.IsSoloCrew || roster.CrewMode != 0 || roster.PendingInvites == null) return false;
+            foreach (var invite in roster.PendingInvites)
+                if (invite != null && invite.InviteId == inviteId) return true;
+            return false;
         }
 
         internal void Choose(DedicatedClientSession session, CrewRosterStateMsg roster, Choice choice)
@@ -34,6 +44,13 @@ namespace SailwindCoop.Runtime
             if (session == null || roster == null || choice == null) return;
             var req = choice.Request;
             if (req == null) { Cancel(); return; }
+            var latest = session.LatestCrewRoster;
+            if (latest == null || latest.CrewId != roster.CrewId ||
+                (req.Action == CrewActionKind.AcceptInvite && !CanAcceptInvite(latest, req.InviteId)))
+            {
+                Cancel();
+                return;
+            }
             if (_pending == req)
             {
                 Cancel();

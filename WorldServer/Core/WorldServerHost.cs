@@ -47,6 +47,8 @@ namespace SailwindCoop.WorldServer
         public uint NextBarrierSeq = 1;
         public uint CatchUpBarrierMaxSeq;
         public uint LastWalletDeltaSeq;
+        internal ushort RequestedRosterBoat;
+        internal long NextVesselRosterRequestMs;
         public uint LastOnsenRequestId;
         public readonly Queue<KeyValuePair<byte, INetMessage>> CatchUpQueue = new Queue<KeyValuePair<byte, INetMessage>>();
 
@@ -698,6 +700,8 @@ namespace SailwindCoop.WorldServer
                         Economy.ReconcileWorldForSoloTeamsMode(nowWallMs);
                     }
 
+                    int recoveredVessels = Economy.RecoverVesselsFromMissingCrews(nowWallMs);
+                    if (recoveredVessels > 0) EmitLog("[Crew] Restored ownership of " + recoveredVessels + " vessel(s) from deleted crews.");
                     ModApi.PruneOrphanedState(Database);
                     if (Checkpoints.CurrentGeneration <= 0)
                         WriteAndPruneCheckpoint();
@@ -839,12 +843,6 @@ namespace SailwindCoop.WorldServer
 
                 if (session.NetId != 0u)
                 {
-                    var failovers = Handovers.HandleLeaderDisconnected(
-                        session.NetId,
-                        logicNowMs,
-                        Database,
-                        boatIdx => FindReplacementLeader(boatIdx, session.NetId));
-                    DispatchHandoverSnapshots(failovers);
                     ModCompat?.OnPeerDisconnected(session.NetId, _transport, BuildActiveModCompatPeers());
                 }
             }
@@ -870,6 +868,12 @@ namespace SailwindCoop.WorldServer
 
             if (hadMembership && !_draining)
                 StepClustering(logicNowMs, forceRun: true);
+            if (oldNetId != 0u)
+            {
+                var failovers = Handovers.HandleLeaderDisconnected(
+                    oldNetId, logicNowMs, Database, boatIdx => FindReplacementBubble(boatIdx, oldNetId));
+                DispatchHandoverSnapshots(failovers);
+            }
             if (session.PlayerId != Guid.Empty && !_draining)
                 BroadcastCrewRosterToAllPlaying();
 
@@ -1497,7 +1501,7 @@ namespace SailwindCoop.WorldServer
                                     0.0,
                                     0.0), PeerExt.InteractiveChannel);
                             }
-                            _transport.SendToPeer(leaderSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, fwd);
+                            SendHandoverSnapshot(leaderSess, fwd, logicNowMs);
                         }
                     }
                     break;
@@ -2876,6 +2880,7 @@ namespace SailwindCoop.WorldServer
 
             if (createdNewVessel && affectedVessel != null)
             {
+                BroadcastStarterVesselSpawn(affectedVessel, session.SessionId);
                 StepClustering(logicNowMs, forceRun: true);
                 BroadcastCrewRosterToAllPlaying();
             }
@@ -2959,10 +2964,19 @@ namespace SailwindCoop.WorldServer
             if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord actor))
                 return;
 
-            PruneExpiredCrewInvites(wallNowMs);
+            RefreshPendingCrewInvites(wallNowMs);
 
             switch (req.Action)
             {
+                case CrewActionKind.RequestVesselRoster:
+                    if (logicNowMs >= session.NextVesselRosterRequestMs && Config.LockVesselsToCrew &&
+                        Database.TryGetVesselByBoatIndex(req.TargetBoatIndex, out var requestedBoat) && !requestedBoat.IsStored)
+                    {
+                        session.NextVesselRosterRequestMs = logicNowMs + 1000L;
+                        session.RequestedRosterBoat = requestedBoat.BoatIndex;
+                        SendCrewRosterToSession(session);
+                    }
+                    return;
                 case CrewActionKind.SetVesselAccess:
                     if (Economy.SetVesselAccess(actor, req.TargetVesselId, req.BoolArg, wallNowMs))
                         BroadcastCrewRosterToAllPlaying();
@@ -3027,34 +3041,45 @@ namespace SailwindCoop.WorldServer
                         return;
                     if (!Database.Players.TryGetValue(req.TargetPlayerId, out PlayerRecord targetPr) || !targetPr.IsOnline)
                     {
-                        SendCrewRosterToSession(session);
+                        SendCrewInviteError(session, "This player is no longer online.");
                         return;
                     }
-                    if (!Database.Crews.TryGetValue(actor.CrewId, out CrewRecord crew))
-                        return;
-                    if (crew.IsExplicitTeam && crew.MemberPlayerIds.Count > 1 &&
-                        crew.LeaderPlayerId != Guid.Empty && crew.LeaderPlayerId != session.PlayerId)
+                    if (!Database.Crews.TryGetValue(actor.CrewId, out CrewRecord crew) ||
+                        !CanInviteToCrew(actor, crew))
                     {
-                        EmitLog("[Crew] InvitePlayer denied: actor is not leader.");
-                        SendCrewRosterToSession(session);
+                        SendCrewInviteError(session, "Only the team leader can invite players.");
                         return;
                     }
-                    if (!crew.IsExplicitTeam)
+                    if (!IsSoloInviteRecipient(targetPr))
                     {
-                        Economy.CreateOrRenameCrew(session.PlayerId, crew.Name, crew.UseSharedTreasury, wallNowMs, out _);
-                        FlushPendingCargoChanges();
+                        SendCrewInviteError(session, "This player already belongs to a team.");
+                        return;
+                    }
+                    if (crew.MemberPlayerIds.Count >= CrewRosterStateMsg.MaxMembers)
+                    {
+                        SendCrewInviteError(session, "Your team is full.");
+                        return;
                     }
 
+                    int pending = 0;
                     foreach (var inv in _pendingCrewInvites.Values)
                     {
-                        if (inv.TargetPlayerId == req.TargetPlayerId && inv.CrewId == crew.CrewId)
+                        if (inv.TargetPlayerId != req.TargetPlayerId) continue;
+                        pending++;
+                        if (inv.CrewId == crew.CrewId)
                         {
                             inv.ExpiresAtMs = wallNowMs + 180000L;
                             if (_onlineSessionByPlayerId.TryGetValue(req.TargetPlayerId, out uint exSessId) &&
                                 _sessionsById.TryGetValue(exSessId, out WorldClientSession exTarget))
                                 SendCrewRosterToSession(exTarget);
+                            SendCrewInviteNotice(session, GameplayNoticeKind.CrewInviteSent, "Invitation renewed for " + SanitizeForLog(targetPr.Name, 64) + ".");
                             return;
                         }
+                    }
+                    if (pending >= CrewRosterStateMsg.MaxInvites)
+                    {
+                        SendCrewInviteError(session, "This player's invite list is full.");
+                        return;
                     }
 
                     uint inviteId = _nextInviteId++;
@@ -3068,34 +3093,41 @@ namespace SailwindCoop.WorldServer
                         CrewId = crew.CrewId,
                         ExpiresAtMs = wallNowMs + 180000L,
                     };
-                    BroadcastCrewRosterToAllPlaying();
+                    if (_onlineSessionByPlayerId.TryGetValue(req.TargetPlayerId, out uint targetSessId) &&
+                        _sessionsById.TryGetValue(targetSessId, out WorldClientSession targetSession))
+                        SendCrewRosterToSession(targetSession);
+                    SendCrewInviteNotice(session, GameplayNoticeKind.CrewInviteSent, "Invitation sent to " + SanitizeForLog(targetPr.Name, 64) + ".");
                     return;
                 }
 
                 case CrewActionKind.AcceptInvite:
                 {
                     if (!_pendingCrewInvites.TryGetValue(req.InviteId, out PendingCrewInvite inv) ||
-                        inv.TargetPlayerId != session.PlayerId ||
-                        !Database.Crews.TryGetValue(actor.CrewId, out CrewRecord invitedFrom) || invitedFrom.IsExplicitTeam)
+                        inv.TargetPlayerId != session.PlayerId)
                     {
-                        SendCrewRosterToSession(session);
+                        SendCrewInviteError(session, "This invitation is no longer available.");
                         return;
                     }
-                    _pendingCrewInvites.Remove(req.InviteId);
+                    if (!IsSoloInviteRecipient(actor))
+                    {
+                        SendCrewInviteError(session, "Leave your current team before accepting an invitation.");
+                        return;
+                    }
                     Guid prevCrewId = actor.CrewId;
                     if (!Economy.JoinCrew(session.PlayerId, inv.CrewId, wallNowMs, out string err))
                     {
                         EmitLog("[Crew] AcceptInvite failed for " + SanitizeForLog(session.PlayerName) + ": " + err);
-                        SendCrewRosterToSession(session);
+                        SendCrewInviteError(session, err);
                         return;
                     }
+                    PrunePlayerCrewInvites(session.PlayerId);
                     FlushPendingCargoChanges();
                     BroadcastWalletStateToCrew(session.PlayerId);
-                    SendCrewRosterToSession(session);
+                    BroadcastCrewRosterToAllPlaying();
                     BroadcastCrewMissions(inv.CrewId, excludeSessionId: 0u, false, 0, 0, 0, 0, false);
                     if (prevCrewId != Guid.Empty && prevCrewId != inv.CrewId)
                         BroadcastCrewMissions(prevCrewId, excludeSessionId: 0u, false, 0, 0, 0, 0, false);
-                    BroadcastCrewRosterToAllPlaying();
+                    RefreshPendingCrewInvites(wallNowMs);
                     if (Database.OwnedHouses.Count > 0)
                         BroadcastHouseOwnershipSyncToAll(requestId: 0u, requesterSessionId: 0u);
                     return;
@@ -3502,27 +3534,8 @@ namespace SailwindCoop.WorldServer
                         return;
                     }
 
+                    BroadcastStarterVesselSpawn(claimedVr);
                     StepClustering(logicNowMs, forceRun: true);
-                    VesselManifestDto claimedManifest = BuildVesselManifest(claimedVr);
-                    var claimedNotice = new VesselLifecycleStateMsg
-                    {
-                        Kind = VesselLifecycleStateMsg.KindSpawnedPurchasedClone,
-                        Succeeded = true,
-                        BoatIndex = claimedVr.BoatIndex,
-                        VesselId = claimedVr.VesselId,
-                        OwnerCrewId = claimedVr.OwnerCrewId,
-                        Manifest = claimedManifest,
-                        ErrorReason = "starter",
-                    };
-                    var claimRecipients = new List<WorldClientSession>(_sessionsById.Values);
-                    for (int ri = 0; ri < claimRecipients.Count; ri++)
-                    {
-                        WorldClientSession s = claimRecipients[ri];
-                        if (s.Stage == PeerJoinStage.Playing || s.Stage == PeerJoinStage.WaitingCatchUpAck)
-                            _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, claimedNotice);
-                        else if (s.Stage == PeerJoinStage.LoadingBootstrap)
-                            EnqueueCatchUp(s, PeerExt.InteractiveChannel, claimedNotice);
-                    }
                     BroadcastCrewRosterToAllPlaying();
                     EmitLog("[Starter] Player \"" + SanitizeForLog(session.PlayerName) + "\" claimed starter boat #" +
                         claimedVr.BoatIndex + " in region " + matchedRegion + ".");
@@ -5110,7 +5123,7 @@ namespace SailwindCoop.WorldServer
         {
             if (session == null || session.Stage != PeerJoinStage.Playing)
                 return;
-            CrewRosterStateMsg roster = BuildCrewRosterStateMsg(session.PlayerId);
+            CrewRosterStateMsg roster = BuildCrewRosterStateMsg(session.PlayerId, session.RequestedRosterBoat);
             if (roster != null)
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, roster);
         }
@@ -5125,17 +5138,19 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private CrewRosterStateMsg BuildCrewRosterStateMsg(Guid viewerPlayerId)
+        internal CrewRosterStateMsg BuildCrewRosterStateMsg(Guid viewerPlayerId, ushort requestedBoatIndex = 0)
         {
             if (!Database.Players.TryGetValue(viewerPlayerId, out PlayerRecord viewer) ||
                 !Database.Crews.TryGetValue(viewer.CrewId, out CrewRecord crew))
                 return null;
 
             string viewerPubKeyHex = "";
+            uint viewerBubbleId = 0;
             if (_onlineSessionByPlayerId.TryGetValue(viewerPlayerId, out uint viewerSessId) &&
                 _sessionsById.TryGetValue(viewerSessId, out WorldClientSession viewerSess))
             {
                 viewerPubKeyHex = viewerSess.IdentityPubKeyHex ?? "";
+                viewerBubbleId = viewerSess.Routing.BubbleId;
             }
             bool viewerIsAdmin = Identity.IsAdmin(viewerPlayerId, viewerPubKeyHex);
 
@@ -5181,12 +5196,30 @@ namespace SailwindCoop.WorldServer
 
             var crewBoats = new List<ushort>();
             var boatOwners = new List<BoatCrewOwnerDto>();
-            var vesselsSorted = new List<VesselRecord>(Database.Vessels.Values);
-            vesselsSorted.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
-            for (int i = 0; i < vesselsSorted.Count && boatOwners.Count < CrewRosterStateMsg.MaxBoats; i++)
+            var vesselsSorted = new List<VesselRecord>();
+            foreach (var vessel in Database.Vessels.Values)
+                if (vessel != null && !vessel.IsStored)
+                    vesselsSorted.Add(vessel);
+            if (vesselsSorted.Count > CrewRosterStateMsg.MaxBoats)
             {
-                VesselRecord vr = vesselsSorted[i];
-                if (vr == null || vr.IsStored) continue;
+                int Priority(VesselRecord vessel)
+                {
+                    if (vessel.BoatIndex == requestedBoatIndex) return 0;
+                    if (vessel.VesselId == viewer.SupportVesselId) return 1;
+                    if (vessel.OwnerCrewId == crew.CrewId) return 2;
+                    if (viewerBubbleId != 0 && vessel.AssignedBubbleId == viewerBubbleId) return 3;
+                    return 4;
+                }
+                vesselsSorted.Sort((a, b) =>
+                {
+                    int priority = Priority(a).CompareTo(Priority(b));
+                    return priority != 0 ? priority : a.BoatIndex.CompareTo(b.BoatIndex);
+                });
+                vesselsSorted.RemoveRange(CrewRosterStateMsg.MaxBoats, vesselsSorted.Count - CrewRosterStateMsg.MaxBoats);
+            }
+            vesselsSorted.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
+            foreach (var vr in vesselsSorted)
+            {
                 if (vr.OwnerCrewId == crew.CrewId && crewBoats.Count < CrewRosterStateMsg.MaxBoats)
                     crewBoats.Add(vr.BoatIndex);
 
@@ -5220,12 +5253,8 @@ namespace SailwindCoop.WorldServer
                 if (s.Stage != PeerJoinStage.Playing || s.PlayerId == Guid.Empty) continue;
                 if (!Database.Players.TryGetValue(s.PlayerId, out PlayerRecord opr)) continue;
                 string cName = "";
-                bool isSolo = true;
                 if (Database.Crews.TryGetValue(opr.CrewId, out CrewRecord oCrew))
-                {
                     cName = SanitizeForLog(oCrew.Name);
-                    isSolo = !oCrew.IsExplicitTeam && oCrew.MemberPlayerIds.Count <= 1;
-                }
                 onlinePlayers.Add(new OnlinePlayerEntryDto
                 {
                     PlayerId = s.PlayerId,
@@ -5233,7 +5262,7 @@ namespace SailwindCoop.WorldServer
                     Name = SanitizeForLog(opr.Name),
                     CrewId = opr.CrewId,
                     CrewName = cName,
-                    IsSolo = isSolo,
+                    IsSolo = IsSoloInviteRecipient(opr),
                 });
                 if (onlinePlayers.Count >= CrewRosterStateMsg.MaxOnlinePlayers)
                     break;
@@ -5307,7 +5336,7 @@ namespace SailwindCoop.WorldServer
                 CrewId = crew.CrewId,
                 CrewName = SanitizeForLog(crew.Name),
                 LeaderPlayerId = crew.LeaderPlayerId,
-                IsSoloCrew = !crew.IsExplicitTeam && crew.MemberPlayerIds.Count <= 1,
+                IsSoloCrew = IsSoloInviteRecipient(viewer),
                 UseSharedTreasury = crew.UseSharedTreasury,
                 CanClaimStarterBoat = !Config.IsSingleCrewMode && viewer != null && viewer.HasCompletedInitialSpawn && !viewer.StarterBoatGranted,
                 Treasury = (int[])(crew.Treasury ?? new int[4]).Clone(),
@@ -5337,22 +5366,48 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void PruneExpiredCrewInvites(long nowWallMs)
+        private bool IsSoloInviteRecipient(PlayerRecord player)
+            => Database.Crews.TryGetValue(player.CrewId, out var crew) && !crew.IsExplicitTeam &&
+               !crew.IsGlobalSingleCrew && crew.MemberPlayerIds.Count == 1 && crew.MemberPlayerIds[0] == player.PlayerId;
+
+        private static bool CanInviteToCrew(PlayerRecord player, CrewRecord crew)
+            => player.CrewId == crew.CrewId && crew.LeaderPlayerId == player.PlayerId && !crew.IsGlobalSingleCrew;
+
+        private void SendCrewInviteError(WorldClientSession session, string detail)
+        {
+            SendCrewRosterToSession(session);
+            SendCrewInviteNotice(session, GameplayNoticeKind.ActionUnavailable, detail);
+        }
+
+        private void SendCrewInviteNotice(WorldClientSession session, GameplayNoticeKind kind, string detail)
+        {
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                new GameplayNoticeMsg { Kind = kind, Detail = detail });
+        }
+
+        internal void RefreshPendingCrewInvites(long nowWallMs)
         {
             if (_pendingCrewInvites.Count == 0) return;
             List<uint> expired = null;
+            HashSet<Guid> recipients = null;
             foreach (var kv in _pendingCrewInvites)
             {
-                if (nowWallMs >= kv.Value.ExpiresAtMs ||
-                    !Database.Crews.ContainsKey(kv.Value.CrewId))
-                {
-                    (expired ?? (expired = new List<uint>())).Add(kv.Key);
-                }
+                var invite = kv.Value;
+                if (nowWallMs < invite.ExpiresAtMs &&
+                    Database.Crews.TryGetValue(invite.CrewId, out var crew) &&
+                    Database.Players.TryGetValue(invite.FromPlayerId, out var sender) && CanInviteToCrew(sender, crew) &&
+                    Database.Players.TryGetValue(invite.TargetPlayerId, out var recipient) && IsSoloInviteRecipient(recipient))
+                    continue;
+                (expired ?? (expired = new List<uint>())).Add(kv.Key);
+                (recipients ?? (recipients = new HashSet<Guid>())).Add(invite.TargetPlayerId);
             }
-            if (expired != null)
+            if (expired == null) return;
+            foreach (uint id in expired) _pendingCrewInvites.Remove(id);
+            foreach (Guid recipient in recipients)
             {
-                for (int i = 0; i < expired.Count; i++)
-                    _pendingCrewInvites.Remove(expired[i]);
+                if (_onlineSessionByPlayerId.TryGetValue(recipient, out uint sessionId) &&
+                    _sessionsById.TryGetValue(sessionId, out var session) && session.Stage == PeerJoinStage.Playing)
+                    SendCrewRosterToSession(session);
             }
         }
 
@@ -6353,6 +6408,7 @@ namespace SailwindCoop.WorldServer
                         Config.AdminIds.Add(opId);
                         SaveConfigSafe();
                     }
+                    BroadcastCrewRosterToAllPlaying();
                     return "Granted admin to " + opId;
                 }
 
@@ -6368,7 +6424,10 @@ namespace SailwindCoop.WorldServer
                     int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.AdminIds, deopId);
                     if (cfgRemoved > 0) SaveConfigSafe();
                     if (memRemoved || cfgRemoved > 0)
+                    {
+                        BroadcastCrewRosterToAllPlaying();
                         return "Revoked admin from " + SanitizeForLog(deopId, 80);
+                    }
                     return resolved
                         ? ("Admin not found: " + deopId)
                         : err;
@@ -6864,6 +6923,7 @@ namespace SailwindCoop.WorldServer
             if (logicNowMs - _lastClusterTickMs >= 250)
             {
                 _lastClusterTickMs = logicNowMs;
+                if (_pendingCrewInvites.Count > 0) RefreshPendingCrewInvites(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 StepClustering(logicNowMs, forceRun: false);
             }
 
@@ -7181,8 +7241,7 @@ namespace SailwindCoop.WorldServer
 
                     if (prevLeaders.TryGetValue(boatIdx, out uint oldLeader) &&
                         oldLeader != 0u &&
-                        oldLeader != bubble.LeaderNetId &&
-                        _sessionsByNetId.ContainsKey(oldLeader))
+                        oldLeader != bubble.LeaderNetId && bubble.LeaderNetId != 0u)
                     {
                         VesselHandoverFreezeMsg freeze = Handovers.BeginHandover(
                             boatIdx,
@@ -8157,6 +8216,40 @@ namespace SailwindCoop.WorldServer
             session.CatchUpQueue.Enqueue(new KeyValuePair<byte, INetMessage>(channel, msg));
         }
 
+        private void BroadcastStarterVesselSpawn(VesselRecord vessel, uint? bootstrapSessionId = null)
+        {
+            var notice = new VesselLifecycleStateMsg
+            {
+                Kind = VesselLifecycleStateMsg.KindSpawnedPurchasedClone,
+                Succeeded = true,
+                BoatIndex = vessel.BoatIndex,
+                VesselId = vessel.VesselId,
+                OwnerCrewId = vessel.OwnerCrewId,
+                Manifest = BuildVesselManifest(vessel),
+                ErrorReason = bootstrapSessionId.HasValue ? VesselLifecycleStateMsg.InitialStarterSpawn : "starter",
+            };
+            foreach (WorldClientSession peer in new List<WorldClientSession>(_sessionsById.Values))
+            {
+                if (peer.SessionId == bootstrapSessionId) continue;
+                if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
+                    _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, notice);
+                else if (peer.Stage == PeerJoinStage.LoadingBootstrap)
+                    EnqueueCatchUp(peer, PeerExt.InteractiveChannel, notice);
+            }
+        }
+
+        private void SendHandoverSnapshot(WorldClientSession session, VesselHandoverSnapshotMsg snapshot, long nowMs)
+        {
+            if (snapshot == null) return;
+            // Transfer the current starter-berth intent before the new leader applies the snapshot.
+            if (Database.TryGetVesselByBoatIndex(snapshot.BoatIndex, out VesselRecord vessel) && vessel.IsStarterVessel)
+            {
+                SendPrewarmManifestChunks(session, enqueueIfLoading: false, 0u, 0, 0,
+                    new List<VesselManifestDto> { BuildVesselManifest(vessel) }, null, null, nowMs);
+            }
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, snapshot);
+        }
+
         private void DispatchHandoverSnapshots(List<KeyValuePair<uint, VesselHandoverSnapshotMsg>> snapshots)
         {
             for (int i = 0; i < snapshots.Count; i++)
@@ -8174,24 +8267,20 @@ namespace SailwindCoop.WorldServer
                             0.0,
                             0.0), PeerExt.InteractiveChannel);
                     }
-                    _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, snap);
+                    SendHandoverSnapshot(sess, snap, CurrentLogicMs());
                 }
             }
         }
 
-        private uint FindReplacementLeader(ushort boatIndex, uint deadLeaderNetId)
+        private ActiveBubble FindReplacementBubble(ushort boatIndex, uint deadLeaderNetId)
         {
             foreach (var bubble in Clusterer.CurrentBubbles.Values)
             {
-                if (!bubble.SimulatedBoatIndices.Contains(boatIndex)) continue;
-                for (int i = 0; i < bubble.MemberNetIds.Count; i++)
-                {
-                    uint cand = bubble.MemberNetIds[i];
-                    if (cand != deadLeaderNetId && _sessionsByNetId.ContainsKey(cand))
-                        return cand;
-                }
+                if (bubble.LeaderNetId != deadLeaderNetId && _sessionsByNetId.ContainsKey(bubble.LeaderNetId) &&
+                    bubble.SimulatedBoatIndices.Contains(boatIndex))
+                    return bubble;
             }
-            return 0u;
+            return null;
         }
 
         private void DisconnectPendingHandshakeSessionsForDrain()

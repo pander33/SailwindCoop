@@ -214,7 +214,19 @@ namespace SailwindCoop.Runtime
         public bool ModalOverlayOpen => CoopMenuOpen || AvatarMenuOpen;
         internal bool AvatarConsumedEscapeThisFrame => _avatarEscapeFrame == Time.frameCount;
         public bool AvatarTypingText => _avatarUI != null && _avatarUI.IsTypingText;
-        public bool DebugTypingText => Plugin.Cfg != null && Plugin.Cfg.EnableDebugPanel.Value && _debugPanel != null && _debugPanel.IsTypingText;
+        public bool DebugTypingText => CanUseDebugTools && _debugPanel != null && _debugPanel.IsTypingText;
+        internal bool CanUseDebugTools
+        {
+            get
+            {
+                if (Plugin.Cfg?.EnableDebugPanel.Value != true) return false;
+                if (IsDedicatedActive)
+                    return IsDedicatedPlaying && Dedicated.IsConnected &&
+                           ((IsBubbleHosting && Dedicated.IsLocalEmbeddedOwner) ||
+                            Dedicated.LatestCrewRoster?.ViewerIsAdmin == true);
+                return !IsDedicatedWorldContext && !_inHostWorldCopy && Net != null && Net.Role != Role.Client;
+            }
+        }
         internal bool InternalMenuTypingText => AvatarTypingText || _gameMenu?.Typing == true || (_menuUI != null && _menuUI.IsTypingText) || DebugTypingText;
         public bool MenuTypingText => InternalMenuTypingText || ModApi.ModApiRuntime.AnyModTypingText;
         internal bool IsMoneyHandOffering => _moneyHand != null && _moneyHand.IsOffering;
@@ -1167,7 +1179,7 @@ namespace SailwindCoop.Runtime
                 if (Plugin.Cfg.ConnectionIndicator.Value && _linkHealth.Issue != LinkIssueKind.None && !CoopMenuOpen)
                     DrawLinkWarningBanner();
                 if (_overlayVisible) _overlay.Draw();
-                if (Plugin.Cfg.EnableDebugPanel.Value) _debugPanel.Draw();
+                _debugPanel.Draw();
                 if (_avatarUI != null) _avatarUI.Draw();
             }
             catch (System.Exception e)
@@ -1335,7 +1347,7 @@ namespace SailwindCoop.Runtime
 
         public void ToggleDebugPanel()
         {
-            if (!Plugin.Cfg.EnableDebugPanel.Value) return;
+            if (!CanUseDebugTools) return;
             _debugPanel.Visible = !_debugPanel.Visible;
         }
 

@@ -24,7 +24,9 @@ namespace SailwindCoop.Sync
         private float _lastHingeEvalAt;
         private readonly ChangeStream _stream = new ChangeStream();
         private ControlStateMsg _sentState;
-        private bool _resyncAsked;
+        private bool _hasRemoteControlsBaseline;
+        private float _nextResyncAt;
+        private int _resyncAttempts;
         /// <summary>Host: a client just bound this hull and has no state for it yet.</summary>
         public void Resync(ushort boat)
         {
@@ -42,7 +44,9 @@ namespace SailwindCoop.Sync
                 foreach (var c in _fleet.Existing) c.ResetClientResync();
                 return;
             }
-            _resyncAsked = false;
+            _hasRemoteControlsBaseline = false;
+            _nextResyncAt = 0f;
+            _resyncAttempts = 0;
             ResetControlTracks();
             if (_remoteLenSlew.Length > 0) Array.Clear(_remoteLenSlew, 0, _remoteLenSlew.Length);
             if (_remoteAckActor.Length > 0) Array.Clear(_remoteAckActor, 0, _remoteAckActor.Length);
@@ -59,8 +63,12 @@ namespace SailwindCoop.Sync
         }
         private void AskResync()
         {
-            if (_resyncAsked || !SessionGateway.IsGameplayConnected(_net) || !GameState.playing || GameState.currentlyLoading) return;
-            _resyncAsked = true;
+            if (_hasRemoteControlsBaseline || _resyncAttempts >= 4 ||
+                !SessionGateway.IsGameplayConnected(_net) || !GameState.playing || GameState.currentlyLoading) return;
+            float now = UnityEngine.Time.unscaledTime;
+            if (now < _nextResyncAt) return;
+            _nextResyncAt = now + 2f;
+            _resyncAttempts++;
             SessionGateway.Send(_net, new ResyncRequestMsg { BoatIndex = _boatId, Domain = ResyncDomain.Controls }, DeliveryMethod.ReliableOrdered);
         }
         private static bool InputsOrEpochsDiffer(ControlStateMsg a, ControlStateMsg b)

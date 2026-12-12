@@ -211,7 +211,7 @@ namespace SailwindCoop.WorldServer
             uint lostLeaderNetId,
             long nowMs,
             WorldDatabase db,
-            Func<ushort, uint> replacementLeaderSelector)
+            Func<ushort, ActiveBubble> replacementBubbleSelector)
         {
             var synthesized = new List<KeyValuePair<uint, VesselHandoverSnapshotMsg>>();
             var affected = new List<PendingHandover>();
@@ -224,27 +224,22 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < affected.Count; i++)
             {
                 PendingHandover h = affected[i];
-                if (h.NewLeaderNetId == lostLeaderNetId)
+                bool replacedTarget = h.NewLeaderNetId == lostLeaderNetId;
+                if (replacedTarget)
                 {
-                    uint replacement = replacementLeaderSelector != null ? replacementLeaderSelector(h.BoatIndex) : 0u;
-                    if (replacement == 0u)
+                    ActiveBubble replacement = replacementBubbleSelector?.Invoke(h.BoatIndex);
+                    if (replacement == null || replacement.LeaderNetId == 0u)
                     {
                         _activeById.Remove(h.HandoverId);
                         _activeByBoat.Remove(h.BoatIndex);
                         continue;
                     }
-                    h.NewLeaderNetId = replacement;
-                    if (h.Stage == HandoverStage.SnapshotForwarded || h.Stage == HandoverStage.FailedOver)
-                    {
-                        h.Stage = HandoverStage.FailedOver;
-                        h.SnapshotAtMs = nowMs;
-                        VesselHandoverSnapshotMsg snap = SynthesizeFromDatabase(h, db);
-                        synthesized.Add(new KeyValuePair<uint, VesselHandoverSnapshotMsg>(h.NewLeaderNetId, snap));
-                        continue;
-                    }
+                    h.NewLeaderNetId = replacement.LeaderNetId;
+                    h.NewBubbleId = replacement.BubbleId;
+                    h.NewEpoch = replacement.BubbleEpoch;
                 }
 
-                if (h.OldLeaderNetId == lostLeaderNetId && h.Stage == HandoverStage.FreezeSent)
+                if (replacedTarget || (h.OldLeaderNetId == lostLeaderNetId && h.Stage == HandoverStage.FreezeSent))
                 {
                     h.Stage = HandoverStage.FailedOver;
                     h.SnapshotAtMs = nowMs;

@@ -817,6 +817,7 @@ namespace SailwindCoop.Runtime
                     }
                     if (msg.Manifest != null)
                     {
+                        bool isInitialStarter = msg.ErrorReason == VesselLifecycleStateMsg.InitialStarterSpawn;
                         bool isStarter = string.Equals(msg.ErrorReason, "starter", System.StringComparison.OrdinalIgnoreCase);
                         bool isRestored = string.Equals(msg.ErrorReason, "restored", System.StringComparison.OrdinalIgnoreCase);
                         bool ownCrew = msg.OwnerCrewId != System.Guid.Empty &&
@@ -828,7 +829,11 @@ namespace SailwindCoop.Runtime
                             Vector3 playerReal = CoordSpace.LocalToReal(Refs.ovrController.transform.position);
                             nearPlayer = (msg.Manifest.RealPos - playerReal).sqrMagnitude <= 2500f * 2500f;
                         }
-                        Dedicated?.Bubbles?.RegisterPurchasedVessel(msg.Manifest, nearPlayer);
+                        var bubbles = Dedicated?.Bubbles;
+                        if (isInitialStarter && bubbles != null &&
+                            bubbles.TryGetKnownVesselState(msg.Manifest.BoatIndex, out _))
+                            break;
+                        bubbles?.RegisterPurchasedVessel(msg.Manifest, nearPlayer);
                         SailwindCoop.ModApi.ModApiRuntime.OnDedicatedVesselRegistered(msg.Manifest.BoatIndex, msg.Manifest.VesselId);
                         BoatLocator.ForceRescan();
                         if (requestedByUs)

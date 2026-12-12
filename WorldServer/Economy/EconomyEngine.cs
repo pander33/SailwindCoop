@@ -2678,6 +2678,31 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        internal int RecoverVesselsFromMissingCrews(long nowUtcMs)
+        {
+            lock (_txLock)
+            {
+                int recovered = 0;
+                foreach (var vessel in _db.Vessels.Values)
+                {
+                    if (vessel.OwnerCrewId == Guid.Empty || _db.Crews.ContainsKey(vessel.OwnerCrewId) ||
+                        vessel.OriginalOwnerPlayerId == Guid.Empty ||
+                        !_db.Players.TryGetValue(vessel.OriginalOwnerPlayerId, out var owner) ||
+                        !_db.Crews.TryGetValue(owner.CrewId, out var crew) || !crew.MemberPlayerIds.Contains(owner.PlayerId))
+                        continue;
+
+                    // This is the same durable reassignment used by the panel.
+                    CommitCrewMutation(owner.PlayerId, CrewMutationSubOp.AssignVesselToCrew, nowUtcMs, bw =>
+                    {
+                        bw.Write(vessel.VesselId.ToByteArray());
+                        bw.Write(crew.CrewId.ToByteArray());
+                    }, () => ApplyAssignVesselToCrew(vessel.VesselId, crew.CrewId));
+                    recovered++;
+                }
+                return recovered;
+            }
+        }
+
         public VesselRecord ClaimOrRegisterPurchasedSceneVessel(ushort boatIndex, Guid buyerPlayerId, Vector3 pos, long nowUtcMs)
         {
             if (boatIndex == 0 || boatIndex >= WorldDatabase.FirstClonedBoatIndex || boatIndex == ushort.MaxValue) return null;
@@ -4876,20 +4901,8 @@ namespace SailwindCoop.WorldServer
         {
             if (!_db.Crews.TryGetValue(crewId, out CrewRecord crew)) return;
             bool wasUsingTreasury = crew.UseSharedTreasury && (crew.IsExplicitTeam || crew.IsGlobalSingleCrew || crew.MemberPlayerIds.Count > 1);
-            if (!crew.IsExplicitTeam)
-            {
-                ClearApplications(leaderPlayerId);
-                // The founder keeps this journal. Its mission cargo now belongs to the team.
-                foreach (var item in _db.Items.Values)
-                    if (item.MissionIndex >= 0 && item.OwnerPlayerId == leaderPlayerId &&
-                        item.Placement != ItemPlacementKind.Tombstone)
-                    {
-                        SetAccess(item, ItemAccessMode.Crew, crew.CrewId);
-                        if (!_replayingWal) ReassignedCargo.Add(item);
-                    }
-            }
+            PromoteToExplicitTeam(crew, leaderPlayerId);
             crew.Name = cleanName;
-            crew.IsExplicitTeam = true;
             if (crew.LeaderPlayerId == Guid.Empty) crew.LeaderPlayerId = leaderPlayerId;
             crew.UseSharedTreasury = sharedTreasury;
             bool nowUsingTreasury = crew.UseSharedTreasury && (crew.IsExplicitTeam || crew.IsGlobalSingleCrew || crew.MemberPlayerIds.Count > 1);
@@ -4897,6 +4910,44 @@ namespace SailwindCoop.WorldServer
                 FreezeCrewMembersToReserve(crew);
             else if (wasUsingTreasury && !nowUsingTreasury)
                 RestoreCrewMembersFromReserve(crew);
+        }
+
+        private void PromoteToExplicitTeam(CrewRecord crew, Guid founder)
+        {
+            if (crew.IsExplicitTeam) return;
+            crew.IsExplicitTeam = true;
+            if (founder == Guid.Empty) return;
+            ClearApplications(founder);
+            // The founder keeps the journal and its mission cargo becomes shared.
+            foreach (var item in _db.Items.Values)
+                if (item.MissionIndex >= 0 && item.OwnerPlayerId == founder &&
+                    item.Placement != ItemPlacementKind.Tombstone)
+                {
+                    SetAccess(item, ItemAccessMode.Crew, crew.CrewId);
+                    if (!_replayingWal) ReassignedCargo.Add(item);
+                }
+        }
+
+        private void MoveVesselsOnCrewChange(CrewRecord source, CrewRecord target, Guid playerId)
+        {
+            // The per-vessel owner drives access. Repair the crew's fleet list from that record.
+            source.OwnedVesselIds.RemoveAll(id => !_db.Vessels.TryGetValue(id, out var boat) ||
+                                                   boat.OwnerCrewId != source.CrewId);
+            bool moveWholeFleet = !source.IsExplicitTeam || source.MemberPlayerIds.Count == 0;
+            foreach (var boat in _db.Vessels.Values)
+            {
+                if (boat.OwnerCrewId != source.CrewId) continue;
+                if (!moveWholeFleet && boat.OriginalOwnerPlayerId != playerId)
+                {
+                    if (!source.OwnedVesselIds.Contains(boat.VesselId))
+                        source.OwnedVesselIds.Add(boat.VesselId);
+                    continue;
+                }
+                source.OwnedVesselIds.RemoveAll(id => id == boat.VesselId);
+                boat.OwnerCrewId = target.CrewId;
+                if (!target.OwnedVesselIds.Contains(boat.VesselId))
+                    target.OwnedVesselIds.Add(boat.VesselId);
+            }
         }
 
         private void ApplyJoinCrew(Guid playerId, Guid targetCrewId, bool cancel = false)
@@ -4913,18 +4964,7 @@ namespace SailwindCoop.WorldServer
                 if (oldUsingTreasury) RestorePlayerReserve(pr);
                 oldCrew.MemberPlayerIds.Remove(playerId);
 
-                // Move player's owned vessels from their old solo/departed crew into the new crew.
-                for (int i = oldCrew.OwnedVesselIds.Count - 1; i >= 0; i--)
-                {
-                    Guid vid = oldCrew.OwnedVesselIds[i];
-                    if (!_db.Vessels.TryGetValue(vid, out VesselRecord vr)) continue;
-                    bool moveVessel = !oldCrew.IsExplicitTeam || vr.OriginalOwnerPlayerId == playerId || oldCrew.MemberPlayerIds.Count == 0;
-                    if (!moveVessel) continue;
-                    oldCrew.OwnedVesselIds.RemoveAt(i);
-                    vr.OwnerCrewId = targetCrew.CrewId;
-                    if (!targetCrew.OwnedVesselIds.Contains(vid))
-                        targetCrew.OwnedVesselIds.Add(vid);
-                }
+                MoveVesselsOnCrewChange(oldCrew, targetCrew, playerId);
 
                 bool disbandOldCrew = oldCrew.MemberPlayerIds.Count == 0 && !oldCrew.IsGlobalSingleCrew;
                 MigrateOwnedHousesOnMembershipChange(
@@ -4955,9 +4995,20 @@ namespace SailwindCoop.WorldServer
             }
 
             if (cancel) ClearApplications(playerId);
-            targetCrew.IsExplicitTeam = true;
+            if (targetCrew.LeaderPlayerId == Guid.Empty && targetCrew.MemberPlayerIds.Count > 0)
+                targetCrew.LeaderPlayerId = targetCrew.MemberPlayerIds[0];
+            if (!targetCrew.IsExplicitTeam)
+            {
+                bool alreadyUsingTreasury = targetCrew.IsGlobalSingleCrew || targetCrew.MemberPlayerIds.Count > 1;
+                if (cancel)
+                    PromoteToExplicitTeam(targetCrew, targetCrew.LeaderPlayerId);
+                else
+                    targetCrew.IsExplicitTeam = true;
+                if (targetCrew.UseSharedTreasury && !alreadyUsingTreasury)
+                    FreezeCrewMembersToReserve(targetCrew);
+            }
             if (targetCrew.LeaderPlayerId == Guid.Empty)
-                targetCrew.LeaderPlayerId = targetCrew.MemberPlayerIds.Count > 0 ? targetCrew.MemberPlayerIds[0] : playerId;
+                targetCrew.LeaderPlayerId = playerId;
             pr.CrewId = targetCrew.CrewId;
             if (!targetCrew.MemberPlayerIds.Contains(playerId))
                 targetCrew.MemberPlayerIds.Add(playerId);
@@ -4991,18 +5042,7 @@ namespace SailwindCoop.WorldServer
             {
                 oldCrew.MemberPlayerIds.Remove(playerId);
                 bool lastMember = oldCrew.MemberPlayerIds.Count == 0;
-                for (int i = oldCrew.OwnedVesselIds.Count - 1; i >= 0; i--)
-                {
-                    Guid vid = oldCrew.OwnedVesselIds[i];
-                    if (!_db.Vessels.TryGetValue(vid, out VesselRecord vr)) continue;
-                    if (lastMember || vr.OriginalOwnerPlayerId == playerId)
-                    {
-                        oldCrew.OwnedVesselIds.RemoveAt(i);
-                        vr.OwnerCrewId = soloCrew.CrewId;
-                        if (!soloCrew.OwnedVesselIds.Contains(vid))
-                            soloCrew.OwnedVesselIds.Add(vid);
-                    }
-                }
+                MoveVesselsOnCrewChange(oldCrew, soloCrew, playerId);
                 MigrateOwnedHousesOnMembershipChange(
                     oldCrew.CrewId,
                     soloCrew.CrewId,
@@ -5205,6 +5245,8 @@ namespace SailwindCoop.WorldServer
                 if (!nextCrew.OwnedVesselIds.Contains(vesselId))
                     nextCrew.OwnedVesselIds.Add(vesselId);
             }
+            if (vr.OriginalOwnerPlayerId == Guid.Empty)
+                vr.PrivateControls = false;
         }
 
         private void ApplyRegisterSceneVessel(Guid vesselId, ushort boatIndex, Guid ownerCrewId, Guid originalOwnerPlayerId, Vector3 pos)

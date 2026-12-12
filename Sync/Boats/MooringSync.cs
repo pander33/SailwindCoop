@@ -781,6 +781,8 @@ namespace SailwindCoop.Sync
     {
         private static readonly HashSet<PickupableBoatMooringRope> _dropIntents = new HashSet<PickupableBoatMooringRope>();
         internal static void ClearIntents() => _dropIntents.Clear();
+        internal static bool HasDropIntent(PickupableBoatMooringRope rope)
+            => rope != null && _dropIntents.Contains(rope);
         internal static void MarkDrop(PickupableBoatMooringRope rope)
         {
             if (rope != null && InteractionContext.HasInput && !InteractionContext.Suppressed) _dropIntents.Add(rope);
@@ -794,7 +796,6 @@ namespace SailwindCoop.Sync
             Install(harmony, hooks, "Unmoor", Type.EmptyTypes, nameof(PreState), nameof(PostUnmoor));
             Install(harmony, hooks, "MoorTo", new[] { typeof(GPButtonDockMooring) }, nameof(PreState), nameof(PostMoorTo));
             Install(harmony, hooks, "ChangeRopeLength", new[] { typeof(float) }, nameof(PreState), nameof(PostChangeLength));
-            Install(harmony, hooks, "ThrowRopeTo", new[] { typeof(GPButtonDockMooring) }, nameof(PreThrow), null);
             SailwindCoop.Runtime.PatchHealth.Report("Mooring", hooks);
             Plugin.Logger.LogInfo("[MooringPatches] " + hooks.Detail);
         }
@@ -817,8 +818,6 @@ namespace SailwindCoop.Sync
             }, Report);
             __state = state;
         }
-        private static void PreThrow(PickupableBoatMooringRope __instance)
-            => SailwindCoop.Runtime.PatchGuard.Run(() => MarkDrop(__instance), Report);
         private static void PostUnmoor(PickupableBoatMooringRope __instance, RopeBefore __state)
             => SailwindCoop.Runtime.PatchGuard.Run(() => {
                 if (__instance == null || !__state.Captured || !__state.Moored || __instance.IsMoored()) return;

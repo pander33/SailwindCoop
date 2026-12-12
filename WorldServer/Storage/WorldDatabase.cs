@@ -137,14 +137,23 @@ namespace SailwindCoop.WorldServer
             public readonly Quaternion BoatRot;
             public readonly Vector3 PlayerDockPos;
             public readonly Quaternion PlayerDockRot;
+            public readonly string FirstBollard;
+            public readonly string SecondBollard;
 
-            public StarterPierBerth(Vector3 boatPos, Quaternion boatRot, Vector3 playerDockPos, Quaternion playerDockRot)
+            internal StarterPierBerth(Vector3 boatPos, Quaternion boatRot, Vector3 playerDockPos, Quaternion playerDockRot,
+                string firstBollard, string secondBollard)
             {
                 BoatPos = boatPos;
                 BoatRot = boatRot;
                 PlayerDockPos = playerDockPos;
                 PlayerDockRot = playerDockRot;
+                FirstBollard = firstBollard;
+                SecondBollard = secondBollard;
             }
+
+            public bool MatchesBollard(string name) =>
+                string.Equals(name, FirstBollard, StringComparison.Ordinal) ||
+                string.Equals(name, SecondBollard, StringComparison.Ordinal);
         }
 
         private static readonly StarterPierBerth[] AlAnkhStarterBerths =
@@ -154,19 +163,19 @@ namespace SailwindCoop.WorldServer
                 new Vector3(-48888.1f, -0.6f, -45942.5f),
                 new Quaternion(0.013f, -0.510f, 0.006f, -0.860f),
                 new Vector3(-48890.03f, 2.63f, -45939.40f),
-                new Quaternion(0.000f, -0.864f, 0.000f, 0.504f)),
+                new Quaternion(0.000f, -0.864f, 0.000f, 0.504f), "dock_mooring", "dock_mooring (1)"),
             // Berth 1: NW outer side across wooden pier (depth -3.78m, bollards dock_mooring (2) & (3))
             new StarterPierBerth(
                 new Vector3(-48891.6f, -0.6f, -45935.2f),
                 new Quaternion(0.000f, 0.518f, 0.000f, 0.855f),
                 new Vector3(-48887.80f, 2.63f, -45938.27f),
-                new Quaternion(0.000f, -0.242f, 0.000f, 0.970f)),
+                new Quaternion(0.000f, -0.242f, 0.000f, 0.970f), "dock_mooring (2)", "dock_mooring (3)"),
             // Berth 2: NW inner side along wooden pier (depth -4.30m, bollards dock_mooring (5) & (7))
             new StarterPierBerth(
                 new Vector3(-48912.7f, -0.6f, -45946.6f),
                 new Quaternion(0.000f, 0.518f, 0.000f, 0.855f),
                 new Vector3(-48910.5f, 2.63f, -45950.8f),
-                new Quaternion(0.000f, -0.242f, 0.000f, 0.970f)),
+                new Quaternion(0.000f, -0.242f, 0.000f, 0.970f), "dock_mooring (5)", "dock_mooring (7)"),
         };
 
         private static readonly StarterPierBerth[] EmeraldStarterBerths =
@@ -176,13 +185,13 @@ namespace SailwindCoop.WorldServer
                 new Vector3(43984.7f, -0.8f, -38772.9f),
                 new Quaternion(0.000f, 0.400f, 0.000f, 0.917f),
                 new Vector3(43997.30f, 2.05f, -38766.08f),
-                new Quaternion(0.000f, -0.893f, 0.000f, 0.449f)),
+                new Quaternion(0.000f, -0.893f, 0.000f, 0.449f), "dock_mooring E", "dock_mooring E (2)"),
             // Berth 1: Crab Beach outer quay (depth -3.14m, bollards dock_mooring E (1) & E (4))
             new StarterPierBerth(
                 new Vector3(43970.1f, -0.8f, -38784.1f),
                 new Quaternion(0.000f, 0.400f, 0.000f, 0.917f),
                 new Vector3(43974.2f, 2.05f, -38788.4f),
-                new Quaternion(0.000f, -0.383f, 0.000f, 0.924f)),
+                new Quaternion(0.000f, -0.383f, 0.000f, 0.924f), "dock_mooring E (1)", "dock_mooring E (4)"),
         };
 
         private static readonly StarterPierBerth[] AestrinStarterBerths =
@@ -192,19 +201,19 @@ namespace SailwindCoop.WorldServer
                 new Vector3(5215.7f, -0.6f, 42778.7f),
                 new Quaternion(0.000f, 0.793f, 0.000f, -0.609f),
                 new Vector3(5213.73f, 2.49f, 42784.30f),
-                new Quaternion(0.000f, -0.745f, 0.000f, 0.667f)),
+                new Quaternion(0.000f, -0.745f, 0.000f, 0.667f), "dock_mooring M", "dock_mooring M (1)"),
             // Berth 1: Siren Song straight quay west (depth -5.73m, bollards dock_mooring M (2) & M (3))
             new StarterPierBerth(
                 new Vector3(5185.4f, -0.6f, 42769.2f),
                 new Quaternion(0.000f, 0.793f, 0.000f, -0.609f),
                 new Vector3(5183.7f, 2.49f, 42775.4f),
-                new Quaternion(0.000f, 0.991f, 0.000f, 0.131f)),
+                new Quaternion(0.000f, 0.991f, 0.000f, 0.131f), "dock_mooring M (2)", "dock_mooring M (3)"),
             // Berth 2: Siren Song angled quay SW (depth -5.20m, bollards dock_mooring M (5) & M (4))
             new StarterPierBerth(
                 new Vector3(5164.5f, -0.6f, 42757.9f),
                 new Quaternion(0.000f, 0.924f, 0.000f, -0.381f),
                 new Vector3(5159.9f, 2.49f, 42762.5f),
-                new Quaternion(0.000f, 0.924f, 0.000f, 0.383f)),
+                new Quaternion(0.000f, 0.924f, 0.000f, 0.383f), "dock_mooring M (5)", "dock_mooring M (4)"),
         };
 
         public static StarterPierBerth[] GetRegionStarterBerths(int region)
@@ -212,6 +221,27 @@ namespace SailwindCoop.WorldServer
             if (region == 1) return EmeraldStarterBerths;
             if (region == 2) return AestrinStarterBerths;
             return AlAnkhStarterBerths;
+        }
+
+        public static bool TryIdentifyStarterPierBerth(Vector3 realPos, out StarterPierBerth berth)
+        {
+            // Use half the occupancy radius so two valid pier positions cannot claim the same ship.
+            const float maxOffset = StarterPierBerthOccupancyRadius / 2f;
+            for (int region = 0; region < 3; region++)
+            {
+                foreach (StarterPierBerth candidate in GetRegionStarterBerths(region))
+                {
+                    float dx = realPos.x - candidate.BoatPos.x;
+                    float dz = realPos.z - candidate.BoatPos.z;
+                    if (dx * dx + dz * dz <= maxOffset * maxOffset)
+                    {
+                        berth = candidate;
+                        return true;
+                    }
+                }
+            }
+            berth = default;
+            return false;
         }
 
         public bool TryFindFreeStarterPierBerth(int region, out StarterPierBerth berth)

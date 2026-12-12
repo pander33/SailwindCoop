@@ -83,10 +83,11 @@ internal static partial class Program
             Test("ModApi v2 + WorldMapPlugin: ISailwindServerWorldView, OnAfterEconomyOpCommitted, viewer.lease idle gate, and Economy Overhaul export", () => TestServerPluginApiV2AndWorldMapPlugin(tempRoot));
             Test("Dedicated hardening: world.lock FileShare.Read PID readability and CheckpointWriter exclusive write lock", () => TestDedicatedWorldLockShareRead(tempRoot));
             Test("Interactive first-join spawn selection and returning player skip", () => TestInteractiveSpawnAndReconnectSkip(tempRoot));
-            Test("Starter world pier-first berths (3 Neverdin, 2 Crab Beach, 3 Siren Song) + harbour anchorage fallback", () => TestFourSoloPlayersCloneStarterBoats(tempRoot));
+            Test("Starter world pier-first berths, live clone announcements to earlier clients, and harbour anchorage fallback", () => TestFourSoloPlayersCloneStarterBoats(tempRoot));
             Test("SoloTeams invite, shared treasury + protected PersonalReserve, DepositToTreasury, and LeaveToSolo", () => TestSoloTeamsInviteTreasuryReserveAndLeave(tempRoot));
             Test("SingleCrew shared treasury once-only seed and CrewVessel join option", () => TestSingleCrewModeSharedTreasuryAndCrewVesselSpawn(tempRoot));
             Test("Crew-scoped 5-slot missions isolation, cargo reward, and restart persistence", () => TestCrewScopedMissionsPersistenceAndIsolation(tempRoot));
+            Test("Deleted crew vessel recovery, WAL replay and capped roster priority", () => TestCrewVesselRecoveryAndRoster(tempRoot));
             Test("Cold wake-up mooring TargetRealPos/NeedsInitialDockMooring manifest and 5s SettlingAfterJoin leader penalty", () => TestColdWakeupMooringManifestAndJoinSettlePenalty(tempRoot));
             Test("Cycle 1 review regressions: mode-switch preservation, pre-Playing gates, teleport manifest & pose guard, WalletDelta Shared flag, DeliverCargo empty clear, and CLI", () => TestCycle1ReviewServerRegressions(tempRoot));
             Test("Cycle 2 review regressions: WAL PlayerCreate CrewId determinism, Leave/Join mission cancellation, imported SpawnSelect preservation, and short-range teleport guard", () => TestCycle2ReviewServerRegressions(tempRoot));
@@ -1577,9 +1578,15 @@ internal static partial class Program
             "Expected SnapshotReceived in FreezeSent");
         Assert(!hc2.OnSnapshotReceived(10u, new VesselHandoverSnapshotMsg { HandoverId = freeze2.HandoverId, NewEpoch = 2, BoatIndex = vrH.BoatIndex }, 1150L, out _, out _),
             "Duplicate SnapshotReceived after FreezeSent must be ignored");
-        var repSnaps = hc2.HandleLeaderDisconnected(11u, 1200L, dbH, _ => 12u);
-        Assert(repSnaps.Count == 1 && repSnaps[0].Key == 12u,
-            "NewLeader disconnect mid-SnapshotForwarded must re-deliver snapshot to replacement leader 12");
+        var repSnaps = hc2.HandleLeaderDisconnected(11u, 1200L, dbH,
+            _ => new ActiveBubble { BubbleId = 3u, BubbleEpoch = 5u, LeaderNetId = 12u });
+        Assert(repSnaps.Count == 1 && repSnaps[0].Key == 12u && repSnaps[0].Value.NewEpoch == 5u,
+            "Replacement leader must receive a snapshot for the current assignment epoch");
+        Assert(hc2.OnCommitReceived(12u, new VesselHandoverCommitMsg
+        {
+            HandoverId = freeze2.HandoverId, BoatIndex = vrH.BoatIndex, NewEpoch = 5u
+        }, out PendingHandover recovered) && recovered.NewBubbleId == 3u,
+            "Commit must use the replacement bubble and epoch");
     }
 
     private static void TestCycle3Integration(string tempRoot)
@@ -5497,7 +5504,16 @@ internal static partial class Program
                 JoinInteractiveClient(host, port, cfg, c2, "Solo2", PickAlAnkh, c1);
                 JoinInteractiveClient(host, port, cfg, c3, "Solo3", PickAlAnkh, c1, c2);
                 JoinInteractiveClient(host, port, cfg, c4, "Solo4", PickAlAnkh, c1, c2, c3);
-                PumpUntilAll(() => host.PlayingCount == 4, 5000, host, c1, c2, c3, c4);
+                bool ReceivedStarter(TestUdpClient client, ushort boatIndex, bool needsDock) =>
+                    client.ReceivedLifecycles.Any(msg => msg.Succeeded && msg.ErrorReason == "initial-starter" &&
+                        msg.BoatIndex == boatIndex && msg.Manifest != null &&
+                        msg.Manifest.VesselId == msg.VesselId && msg.Manifest.PrefabIndex == 10 &&
+                        msg.Manifest.NeedsInitialDockMooring == needsDock && msg.Manifest.Anchor.Set != needsDock);
+                PumpUntilAll(() => host.PlayingCount == 4 &&
+                    ReceivedStarter(c1, 1000, true) && ReceivedStarter(c1, 1010, true) &&
+                    ReceivedStarter(c2, 1010, true) && ReceivedStarter(c1, 1020, false) &&
+                    ReceivedStarter(c2, 1020, false) && ReceivedStarter(c3, 1020, false),
+                    5000, host, c1, c2, c3, c4);
 
                 List<VesselRecord> dhows = host.Database.Vessels.Values
                     .Where(v => v.PrefabIndex == 10)
@@ -5513,6 +5529,17 @@ internal static partial class Program
                     "Expected first 3 Neverdin starter boats moored at pier (NeedsInitialDockMooring=true, AnchorSet=false)");
                 Assert(!dhows[3].NeedsInitialDockMooring && dhows[3].AnchorSet,
                     "Expected 4th Neverdin starter boat anchored in harbour (AnchorSet=true)");
+                var reservedBollards = new HashSet<string>();
+                for (int region = 0; region < 3; region++)
+                    foreach (var berth in WorldDatabase.GetRegionStarterBerths(region))
+                    {
+                        Assert(WorldDatabase.TryIdentifyStarterPierBerth(berth.BoatPos, out var identified) &&
+                            identified.FirstBollard == berth.FirstBollard && identified.SecondBollard == berth.SecondBollard &&
+                            reservedBollards.Add(berth.FirstBollard) && reservedBollards.Add(berth.SecondBollard),
+                            "Every pier berth must have its own disjoint pair of named bollards");
+                    }
+                Assert(!WorldDatabase.TryIdentifyStarterPierBerth(dhows[3].RealPos, out _),
+                    "Harbour anchorage must not resolve to a pier berth");
                 Assert(host.Database.Players[c2.Identity.PlayerId].SupportKind == SupportAnchorKind.Shore &&
                        host.Database.Players[c3.Identity.PlayerId].SupportKind == SupportAnchorKind.Shore,
                     "Expected pier-berthed players 2 and 3 to spawn on Neverdin pier");
@@ -5683,6 +5710,83 @@ internal static partial class Program
         }
     }
 
+    private static void TestCrewVesselRecoveryAndRoster(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "crew-vessel-recovery");
+        var config = new ServerConfig { WorldId = "crew-vessel-recovery", LockVesselsToCrew = true };
+        var seed = WorldDatabase.CreateDefault(config.WorldId);
+        var owner = seed.GetOrCreatePlayer(Guid.NewGuid(), "Owner", "");
+        var other = seed.GetOrCreatePlayer(Guid.NewGuid(), "Other", "");
+        Guid missingCrew = Guid.NewGuid();
+        VesselRecord tracked = null;
+        VesselRecord requested = null;
+        VesselRecord intentionallyUnowned = null;
+        for (int i = 0; i < CrewRosterStateMsg.MaxBoats + 3; i++)
+        {
+            var boat = new VesselRecord
+            {
+                VesselId = Guid.NewGuid(), BoatIndex = (ushort)(1000 + 10 * i), PrefabIndex = 10,
+                OwnerCrewId = other.CrewId, OriginalOwnerPlayerId = other.PlayerId,
+            };
+            seed.Vessels.Add(boat.VesselId, boat);
+            seed.VesselByBoatIndex.Add(boat.BoatIndex, boat.VesselId);
+            if (i == CrewRosterStateMsg.MaxBoats)
+            {
+                tracked = boat;
+                boat.OwnerCrewId = missingCrew;
+                boat.OriginalOwnerPlayerId = owner.PlayerId;
+                boat.PrivateControls = true;
+            }
+            else if (i == CrewRosterStateMsg.MaxBoats + 1)
+            {
+                intentionallyUnowned = boat;
+                boat.OwnerCrewId = Guid.Empty;
+                boat.OriginalOwnerPlayerId = owner.PlayerId;
+            }
+            else if (i == CrewRosterStateMsg.MaxBoats + 2)
+            {
+                requested = boat;
+                // A valid assignment to a different crew must survive startup.
+                boat.OriginalOwnerPlayerId = owner.PlayerId;
+            }
+        }
+        using (var checkpoints = new CheckpointWriter(worldDir))
+            checkpoints.WriteCheckpoint(seed, Array.Empty<OperationReceiptRecord>());
+
+        string replayDir = Path.Combine(tempRoot, "crew-vessel-recovery-replay");
+        using (var checkpoints = new CheckpointWriter(replayDir))
+            checkpoints.WriteCheckpoint(seed, Array.Empty<OperationReceiptRecord>());
+        using (var host = new WorldServerHost(worldDir, new NullTransport(), config))
+        {
+            var recovered = host.Database.Vessels[tracked.VesselId];
+            Assert(recovered.OwnerCrewId == owner.CrewId && recovered.PrivateControls &&
+                   host.Database.Crews[owner.CrewId].OwnedVesselIds.Contains(tracked.VesselId),
+                   "Startup restores the orphaned boat with its original owner's privacy");
+            Assert(host.Database.Vessels[intentionallyUnowned.VesselId].OwnerCrewId == Guid.Empty &&
+                   host.Database.Vessels[requested.VesselId].OwnerCrewId == other.CrewId,
+                   "Recovery respects an unassigned boat or an existing crew");
+            var roster = host.BuildCrewRosterStateMsg(owner.PlayerId);
+            Assert(roster.BoatOwners.Length == CrewRosterStateMsg.MaxBoats &&
+                   roster.CrewBoatIndices.Contains(tracked.BoatIndex) &&
+                   roster.BoatOwners.Any(x => x.VesselId == tracked.VesselId && x.IsPersonalOwner) &&
+                   roster.BoatOwners.All(x => x.VesselId != requested.VesselId),
+                   "Own boats must fit before distant boats in an overflow roster");
+            roster = host.BuildCrewRosterStateMsg(owner.PlayerId, requested.BoatIndex);
+            Assert(roster.BoatOwners.Length == CrewRosterStateMsg.MaxBoats &&
+                   roster.BoatOwners.Any(x => x.VesselId == requested.VesselId && x.OwnerCrewId == other.CrewId) &&
+                   roster.BoatOwners.Any(x => x.VesselId == tracked.VesselId),
+                   "A requested boat fits without evicting the player's fleet");
+            string replayOps = Path.Combine(replayDir, "operations");
+            Directory.CreateDirectory(replayOps);
+            foreach (string journal in Directory.GetFiles(Path.Combine(worldDir, "operations"), "*.journal"))
+                File.Copy(journal, Path.Combine(replayOps, Path.GetFileName(journal)));
+        }
+        using (var replay = new WorldServerHost(replayDir, new NullTransport(), config, prelockedCheckpoints: null, offlineMaintenanceMode: true))
+            Assert(replay.ReplayedWalRecords > 0 && replay.Database.Vessels[tracked.VesselId].OwnerCrewId == owner.CrewId &&
+                   replay.Database.Crews[owner.CrewId].OwnedVesselIds.Contains(tracked.VesselId),
+                   "Recovery must survive replay without running the startup repair again");
+    }
+
     private static void TestCrewScopedMissionsPersistenceAndIsolation(string tempRoot)
     {
         string worldDir = Path.Combine(tempRoot, "crew-missions-world");
@@ -5718,6 +5822,23 @@ internal static partial class Program
                 crewAId = prA1.CrewId;
                 crewBId = host.Database.Players[cB.Identity.PlayerId].CrewId;
 
+                cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = prA2.PlayerId });
+                PumpUntilAll(() => cA2.ReceivedCrewRosters.Last().PendingInvites.Length == 1 &&
+                    cA1.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.CrewInviteSent),
+                    5000, host, cA1, cA2, cB);
+                uint expiredInvite = cA2.ReceivedCrewRosters.Last().PendingInvites[0].InviteId;
+                Assert(!host.Database.Crews[crewAId].IsExplicitTeam, "Sending an invite leaves its founder solo");
+                cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = prA2.PlayerId });
+                PumpUntilAll(() => cA1.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.CrewInviteSent &&
+                    n.Detail.StartsWith("Invitation renewed", StringComparison.Ordinal)), 5000, host, cA1, cA2, cB);
+                Assert(cA2.ReceivedCrewRosters.Last().PendingInvites.Single().InviteId == expiredInvite, "Renewal keeps a single invitation");
+                host.RefreshPendingCrewInvites(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 180001);
+                PumpUntilAll(() => cA2.ReceivedCrewRosters.Last().PendingInvites.Length == 0, 5000, host, cA1, cA2, cB);
+                cA2.Send(new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = expiredInvite });
+                PumpUntilAll(() => cA2.ReceivedAll.OfType<GameplayNoticeMsg>().Any(m =>
+                    m.Detail == "This invitation is no longer available."), 5000, host, cA1, cA2, cB);
+                Assert(prA2.CrewId != crewAId, "An expired invitation cannot change a player's team");
+
                 cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "MerchantCrew", BoolArg = true });
                 cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.SetJoinPolicy, TargetCrewId = crewAId, CurrencyRegion = 2 });
                 PumpUntilAll(() => cA2.ReceivedCrewRosters.Any(r => r.Teams.Any(team => team.CrewId == crewAId && team.JoinPolicy == 2)),
@@ -5738,11 +5859,26 @@ internal static partial class Program
                 PumpUntilAll(() => prA2.CrewId == crewAId, 5000, host, cA1, cA2, cB);
                 cA2.Send(new CrewActionRequestMsg { Action = CrewActionKind.LeaveToSolo });
                 PumpUntilAll(() => prA2.CrewId != crewAId, 5000, host, cA1, cA2, cB);
+                var joiningFleet = host.Database.Crews[prA2.CrewId].OwnedVesselIds;
+                var joiningBoat = host.Database.Vessels.Values.Single(v => v.OwnerCrewId == prA2.CrewId);
+                var otherBoat = host.Database.Vessels.Values.Single(v => v.OwnerCrewId == crewBId);
+                joiningFleet.Remove(joiningBoat.VesselId);
+                joiningFleet.Add(otherBoat.VesselId);
+                cB.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = prA2.PlayerId });
                 cA1.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = prA2.PlayerId });
-                PumpUntilAll(() => cA2.ReceivedCrewRosters.Any(r => r.PendingInvites.Length > 0), 5000, host, cA1, cA2, cB);
-                uint invId = cA2.ReceivedCrewRosters.Last(r => r.PendingInvites.Length > 0).PendingInvites[0].InviteId;
+                PumpUntilAll(() => cA2.ReceivedCrewRosters.Last().PendingInvites.Length == 2, 5000, host, cA1, cA2, cB);
+                uint invId = cA2.ReceivedCrewRosters.Last().PendingInvites.Single(i => i.CrewId == crewAId).InviteId;
                 cA2.Send(new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = invId });
-                PumpUntilAll(() => prA2.CrewId == crewAId, 5000, host, cA1, cA2, cB);
+                PumpUntilAll(() => prA2.CrewId == crewAId && cA2.ReceivedCrewRosters.Last().CrewId == crewAId,
+                    5000, host, cA1, cA2, cB);
+                Assert(cA2.ReceivedCrewRosters.Last().PendingInvites.Length == 0, "Joining clears the other invitation");
+                Assert(joiningBoat.OwnerCrewId == crewAId && otherBoat.OwnerCrewId == crewBId &&
+                       cA2.ReceivedCrewRosters.Last().BoatOwners.Any(b => b.VesselId == joiningBoat.VesselId && b.OwnerCrewId == crewAId),
+                       "The joining player's own boat moves despite stale lists, and another player's boat stays put");
+                cB.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = prA2.PlayerId });
+                PumpUntilAll(() => cB.ReceivedAll.OfType<GameplayNoticeMsg>().Any(m =>
+                    m.Detail == "This player already belongs to a team."), 5000, host, cA1, cA2, cB);
+                Assert(!host.Database.Crews[crewBId].IsExplicitTeam, "An invalid invite cannot create a team");
 
                 int prevMissionMsgsA2 = cA2.ReceivedCrewMissions.Count;
                 cA1.Send(new CrewMissionRequestMsg
@@ -6301,13 +6437,22 @@ internal static partial class Program
                 VesselRecord v1000 = hostNear.Database.Vessels.Values.First(v => v.BoatIndex == 1000);
                 Assert((v10.RealPos - v1000.RealPos).magnitude < 400f, "Expected cloned starter boat in harbour within 400m of pier starter");
 
-                c2.Send(new CrewActionRequestMsg { Action = CrewActionKind.CreateOrRename, TextArg = "HarbourTeam", BoolArg = true });
-                PumpUntilAll(() => hostNear.Database.Crews[hostNear.Database.Players[c2.Identity.PlayerId].CrewId].IsExplicitTeam, 5000, hostNear, c1, c2);
+                var founder = hostNear.Database.Players[c2.Identity.PlayerId];
+                var founderCrew = hostNear.Database.Crews[founder.CrewId];
+                founderCrew.SavedMissions.Add(new MissionEntry { MissionIndex = 0, GoodPrefabIndex = 77, GoodCount = 1 });
+                var founderCargo = new ItemRecord { ItemId = 88001, PrefabIndex = 77, MissionIndex = 0,
+                    AccessMode = ItemAccessMode.Personal, OwnerPlayerId = founder.PlayerId };
+                hostNear.Database.Items.Add(founderCargo.ItemId, founderCargo);
                 c2.Send(new CrewActionRequestMsg { Action = CrewActionKind.InvitePlayer, TargetPlayerId = c1.Identity.PlayerId });
                 PumpUntilAll(() => c1.ReceivedCrewRosters.Any(r => r.PendingInvites.Length > 0), 5000, hostNear, c1, c2);
+                Assert(!founderCrew.IsExplicitTeam && founderCargo.AccessMode == ItemAccessMode.Personal,
+                    "Sending an invite leaves the founder's cargo personal");
                 uint inv = c1.ReceivedCrewRosters.Last(r => r.PendingInvites.Length > 0).PendingInvites[0].InviteId;
                 c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = inv });
                 PumpUntilAll(() => hostNear.Database.Players[c1.Identity.PlayerId].CrewId == hostNear.Database.Players[c2.Identity.PlayerId].CrewId, 5000, hostNear, c1, c2);
+                Assert(founderCrew.IsExplicitTeam && founderCrew.SavedMissions.Count == 1 &&
+                       founderCargo.AccessMode == ItemAccessMode.Crew && founderCargo.OwnerCrewId == founderCrew.CrewId,
+                    "Accepting the first invitation creates the team and preserves the founder's mission and cargo");
 
                 int gBefore = c1.SpawnGrants;
                 c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.TeleportToCrewVessel, TargetVesselId = v1000.VesselId });
@@ -7426,6 +7571,13 @@ internal static partial class Program
                     Assert(!string.IsNullOrEmpty(aliceMember.LocationHint), "Own crew member must receive LocationHint");
                     Assert(!string.IsNullOrEmpty(aliceBoatDto.LocationHint), "Own crew vessel must receive LocationHint");
                     Assert(string.IsNullOrEmpty(bobBoatDto.LocationHint), "Foreign crew vessel LocationHint must be redacted");
+
+                    string bobId = cB.Identity.PlayerId.ToString("N");
+                    Assert(host.ExecuteAdminCommand("op " + bobId).Contains("Granted admin"), "Expected Bob's promotion");
+                    PumpUntilAll(() => cB.ReceivedCrewRosters.Last().ViewerIsAdmin, 5000, host, cA, cB);
+                    Assert(host.ExecuteAdminCommand("deop " + bobId).Contains("Revoked admin"), "Expected Bob's demotion");
+                    PumpUntilAll(() => !cB.ReceivedCrewRosters.Last().ViewerIsAdmin, 5000, host, cA, cB);
+                    Assert(cA.ReceivedCrewRosters.Last().ViewerIsAdmin, "Bob's demotion must leave Alice an operator");
 
                     // Non-blocking AFK sleep warp & WorldClockStateMsg
                     cA.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants });

@@ -1603,8 +1603,8 @@ namespace ProtocolSmoke
         private static void TestSaveSnapshotFastResumeSentinel(List<string> failures)
         {
             ushort protocolVersion = Convert.ToUInt16(typeof(Protocol).GetField("Version").GetRawConstantValue());
-            if (protocolVersion != 141)
-                failures.Add("Protocol.Version changed from 141 to " + protocolVersion);
+            if (protocolVersion != 142)
+                failures.Add("Protocol.Version changed from 142 to " + protocolVersion);
 
             var fastResume = new SaveSnapshotBeginMsg
             {

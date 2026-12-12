@@ -392,13 +392,14 @@ namespace SailwindCoop.Sync
                     forceRebuild: rebuildExisting);
                 if (entry != null)
                     entry.AppliedGeneration = manifest.Generation;
+                BoatLocator.ForceRescan();
+                BubbleClientController.ApplyManifestReefState(
+                    BoatLocator.FindByIndex(manifest.BoatIndex), manifest, newlyCreated: !existed);
             }
 
             if ((!existed || forcePoseUpdate) && CoordSpace.Ready)
                 ApplyVesselPoseAndAnchor(clonedSaveable, manifest.RealPos, manifest.Rot, resetAnchorTransform: !(manifest.Anchor != null && manifest.Anchor.Set));
 
-            if (!existed)
-                BoatLocator.ForceRescan();
             return true;
         }
 
@@ -734,6 +735,7 @@ namespace SailwindCoop.Sync
                             purchasable: pb,
                             forceRebuild: true);
                         ApplyVesselPoseAndAnchor(so, manifest.RealPos, manifest.Rot, resetAnchorTransform: manifest.Anchor == null || !manifest.Anchor.Set);
+                        BubbleClientController.ApplyManifestReefState(BoatLocator.FindByIndex(manifest.BoatIndex), manifest);
                         return;
                     }
                 }

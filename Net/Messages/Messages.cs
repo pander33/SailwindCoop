@@ -258,6 +258,7 @@ namespace SailwindCoop.Net
         BoatAlarm = 12,     // not shown: a boat (Detail = its index) was hit or takes in water; wakes a player asleep alone on it
         OriginOffset = 13,  // not shown: the host's floating-origin offset after its teleport or recovery (Detail = "x,z" in shift steps); a player where the host is takes the same one
         ActionUnavailable = 14, // host -> requester: why a suppressed interaction could not run on the host
+        CrewInviteSent = 15,
     }
 
     /// <summary>

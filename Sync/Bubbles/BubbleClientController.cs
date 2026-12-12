@@ -129,7 +129,7 @@ namespace SailwindCoop.Sync
                     {
                         DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(v);
                     }
-                    else if (v.PrefabIndex > 0 && GameState.playing && !GameState.currentlyLoading)
+                    else if (v.PrefabIndex > 0 && GameState.playing && !GameState.currentlyLoading && CoordSpace.Ready)
                     {
                         DynamicBoatCloneManager.EnsureVesselFromManifest(v);
                     }
@@ -156,7 +156,7 @@ namespace SailwindCoop.Sync
             else if (instantiateNow &&
                 manifest.PrefabIndex > 0 &&
                 GameState.playing &&
-                !GameState.currentlyLoading)
+                !GameState.currentlyLoading && CoordSpace.Ready)
             {
                 DynamicBoatCloneManager.EnsureVesselFromManifest(manifest);
             }
@@ -190,6 +190,33 @@ namespace SailwindCoop.Sync
 
         internal bool TryGetKnownVesselState(ushort boatIndex, out VesselManifestDto state)
             => _knownVesselStates.TryGetValue(boatIndex, out state);
+
+        internal void ApplyBootstrapSailState()
+        {
+            foreach (ushort boatIndex in _slavedBoats)
+            {
+                if (!_knownVesselStates.TryGetValue(boatIndex, out VesselManifestDto manifest)) continue;
+                Transform boat = BoatLocator.FindByIndex(boatIndex);
+                ApplyManifestReefState(boat, manifest);
+            }
+        }
+
+        internal static void ApplyManifestReefState(Transform hull, VesselManifestDto manifest, bool newlyCreated = false)
+        {
+            if (hull == null) return;
+            float[] lengths = manifest.RopeLengths;
+            bool hasLengths = lengths != null && lengths.Length != 0;
+            if (!hasLengths && !newlyCreated && !manifest.StarterSetPending && !manifest.NeedsInitialDockMooring)
+                return;
+
+            var ropes = hull.GetComponentsInChildren<RopeController>(true);
+            if (hasLengths && ropes.Length != lengths.Length) return;
+            for (int i = 0; i < ropes.Length; i++)
+            {
+                if (ropes[i] is RopeControllerSailReef reef)
+                    ControlsSync.ApplyReplicatedRopeLength(reef, hasLengths ? lengths[i] : (reef.reverseReefing ? 1f : 0f));
+            }
+        }
 
         public bool OnBubbleAssign(BubbleAssignMsg msg, uint localNetId, bool isDedicatedClient)
         {
@@ -368,6 +395,12 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt, long serverTick, Action<INetMessage, DeliveryMethod> sendReliable)
         {
+            if (_authority.HasBubbleAssignment && GameState.playing && !GameState.currentlyLoading && CoordSpace.Ready)
+            {
+                EnsureAssignedClones(_simulatedBoats);
+                EnsureAssignedClones(_slavedBoats);
+            }
+
             if (_pendingHandoverReleaseAt.Count > 0)
             {
                 float now = SafeUnscaledTime();
@@ -405,6 +438,18 @@ namespace SailwindCoop.Sync
             _checkpointTimer = 0f;
 
             SendCheckpointNow(serverTick, sendReliable);
+        }
+
+        private void EnsureAssignedClones(IEnumerable<ushort> boats)
+        {
+            foreach (ushort boatIndex in boats)
+            {
+                if (boatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex ||
+                    !_knownVesselStates.TryGetValue(boatIndex, out VesselManifestDto manifest) ||
+                    BoatLocator.FindByIndex(boatIndex) != null)
+                    continue;
+                DynamicBoatCloneManager.EnsureVesselFromManifest(manifest);
+            }
         }
 
         private readonly HashSet<ushort> _freshColdWakeupBoats = new HashSet<ushort>();
@@ -473,7 +518,7 @@ namespace SailwindCoop.Sync
                 {
                     MooringSync.Instance?.UnmoorAll(boatIdx, boat);
                     if (state.NeedsInitialDockMooring)
-                        MooringSync.Instance?.ApplyInitialStarterDockMooring(boatIdx, boat);
+                        MooringSync.Instance?.ApplyInitialStarterDockMooring(boatIdx, boat, state.RealPos);
                 }
 
                 Plugin.Logger?.LogInfo("[Bubble] Cold wake-up applied boat=" + boatIdx +
@@ -963,13 +1008,12 @@ namespace SailwindCoop.Sync
             if (ropeLengths != null && ropeLengths.Length > 0)
             {
                 RopeController[] ropes = boat.GetComponentsInChildren<RopeController>(true);
-                int count = ropes != null ? Math.Min(ropes.Length, ropeLengths.Length) : 0;
+                int count = ropes != null && ropes.Length == ropeLengths.Length ? ropes.Length : 0;
                 for (int i = 0; i < count; i++)
                 {
                     if (ropes[i] != null)
                     {
-                        ropes[i].currentLength = ropeLengths[i];
-                        ropes[i].changed = true;
+                        ControlsSync.ApplyReplicatedRopeLength(ropes[i], ropeLengths[i]);
                     }
                 }
             }

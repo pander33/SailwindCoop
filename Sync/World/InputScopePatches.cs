@@ -41,7 +41,7 @@ namespace SailwindCoop.Sync
                 prefix: new HarmonyMethod(typeof(InputScopePatches), nameof(PreWheelInput)) { before = new[] { HelmVRCompat.Guid } },
                 postfix: Callback(nameof(PostWheelInput))));
             hooks.Install(typeof(GPButtonSteeringWheel), "ApplyRudderRotationFromWheel", new[] { typeof(float) }, m => harmony.Patch(m,
-                postfix: Callback(nameof(PostTouchWheel))));
+                prefix: Callback(nameof(PreTouchWheel)), postfix: Callback(nameof(PostTouchWheel))));
             PatchHealth.Report("Input origin", hooks);
             Plugin.Logger.LogInfo("[InputScopePatches] role=initializing " + hooks.Detail);
         }
@@ -267,7 +267,7 @@ namespace SailwindCoop.Sync
                     ControlsSync.Instance?.NotifyWheelInput(__instance);
                 if (__instance != null && !InteractionContext.Suppressed)
                 {
-                    if (!ControlsSync.WheelHeld(__instance) &&
+                    if (!ControlsSync.HasLocalWheelControl(__instance) &&
                         ControlsSync.Instance != null &&
                         ControlsSync.Instance.TryGetActiveRemoteWheelInput(__instance, out float remoteTarget))
                     {
@@ -385,11 +385,15 @@ namespace SailwindCoop.Sync
             }
             return rudderY * wheel.gearRatio;
         }
+        private static bool PreTouchWheel(GPButtonSteeringWheel __instance)
+            => PatchGuard.Prefix(() => InteractionContext.Suppressed || DedicatedBoatAccess.CanUseBoat(__instance), Report);
+
         private static void PostTouchWheel(GPButtonSteeringWheel __instance, float rotation)
         {
             try
             {
                 if (__instance == null || InteractionContext.Suppressed || !ControlsSync.WheelHeld(__instance)) return;
+                if (!DedicatedBoatAccess.CanUseBoat(__instance, notify: false)) return;
                 float input = rotation * __instance.gearRatio;
                 if (__instance.currentInput.Equals(input)) return;
                 // Touch/VR writes the rudder transform directly and otherwise leaves currentInput stale.

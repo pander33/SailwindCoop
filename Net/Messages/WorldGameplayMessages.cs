@@ -254,6 +254,7 @@ namespace SailwindCoop.Net
 
     public sealed class VesselLifecycleStateMsg : INetMessage
     {
+        internal const string InitialStarterSpawn = "initial-starter";
         public const byte KindSpawnedPurchasedClone = 0;
         public const byte KindRemovedSoldVessel = 1;
         public const byte KindRecoveredVesselTeleport = 2;

@@ -19,6 +19,7 @@ namespace SailwindCoop.Sync
         {
             public VesselHandoverSnapshotMsg Snapshot;
             public Action<INetMessage, DeliveryMethod> Send;
+            public uint BubbleId;
             public float WaitElapsed;
         }
 
@@ -88,13 +89,15 @@ namespace SailwindCoop.Sync
         public void OnSnapshot(VesselHandoverSnapshotMsg snapshot, Action<INetMessage, DeliveryMethod> sendReliable)
         {
             if (snapshot == null || sendReliable == null) return;
-            if (_authority.HasBubbleAssignment && !_authority.SimulatesBoat(snapshot.BoatIndex))
+            if (!_authority.CanApplyVesselHandover(snapshot.BoatIndex, snapshot.NewEpoch))
                 return;
 
+            _pendingTakeovers.RemoveAll(item => item.Snapshot.BoatIndex == snapshot.BoatIndex);
             _pendingTakeovers.Add(new PendingTakeover
             {
                 Snapshot = snapshot,
                 Send = sendReliable,
+                BubbleId = _authority.ActiveBubbleId,
                 WaitElapsed = 0f,
             });
         }
@@ -106,6 +109,14 @@ namespace SailwindCoop.Sync
             for (int i = _pendingTakeovers.Count - 1; i >= 0; i--)
             {
                 PendingTakeover item = _pendingTakeovers[i];
+                if (item.BubbleId != _authority.ActiveBubbleId ||
+                    !_authority.CanApplyVesselHandover(item.Snapshot.BoatIndex, item.Snapshot.NewEpoch))
+                {
+                    _pendingTakeovers.RemoveAt(i);
+                    continue;
+                }
+                if (!GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
+                    continue;
                 item.WaitElapsed += dt;
 
                 Transform boat = _boats != null
@@ -156,6 +167,13 @@ namespace SailwindCoop.Sync
             ControlsSync.Instance?.InvalidateHull(snap.BoatIndex);
             MooringSync.Instance?.InvalidateHull(snap.BoatIndex);
             MooringSync.Instance?.ApplyHandoverMoorings(snap.BoatIndex, snap.Moorings);
+            if ((snap.Moorings == null || snap.Moorings.Length == 0) &&
+                snap.Anchor?.Set != true && snap.LinearVel.sqrMagnitude <= 1f &&
+                _bubbles != null && _bubbles.TryGetKnownVesselState(snap.BoatIndex, out VesselManifestDto manifest) &&
+                manifest.NeedsInitialDockMooring)
+            {
+                MooringSync.Instance?.ApplyInitialStarterDockMooring(snap.BoatIndex, boat, manifest.RealPos);
+            }
 
             sendReliable(new VesselHandoverCommitMsg
             {

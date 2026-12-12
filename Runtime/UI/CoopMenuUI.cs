@@ -525,7 +525,7 @@ namespace SailwindCoop.Runtime
 #if !THUNDERSTORE
             _modSharing = Plugin.Cfg.ShareMods.Value;
 #endif
-            _debugTools = Plugin.Cfg.EnableDebugPanel.Value;
+            _debugTools = _coop.CanUseDebugTools;
             _logging = Plugin.Logger.Enabled;
 
             bool dedicatedActive = _coop.IsDedicatedActive || (_coop.Dedicated != null && _coop.Dedicated.IsActive);

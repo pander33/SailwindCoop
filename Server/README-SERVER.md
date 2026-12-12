@@ -8,11 +8,17 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 - **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
-- Clients running a matching wire protocol (`Protocol.Version`, currently **141**)
+- Clients running a matching wire protocol (`Protocol.Version`, currently **142**)
 
 ## Teams and ownership
 
 Use `"CrewMode": "solo_teams"` and `"SharedCrewWalletDefault": false` for separate crews. Leaders choose InviteOnly (default), Open or ByRequest in Teams. Joining drops the applicant's solo missions and associated cargo at the time of admission.
+
+Invitations can be accepted by solo players and expire after three minutes. A solo sailor who sends an invitation remains solo until another player accepts it. The founder keeps their mission journal and the associated cargo becomes shared.
+
+Set `"LockVesselsToCrew": true` to restrict the controls and mooring lines of assigned boats to their crew. A personal owner can further restrict their boat via **Private controls** in Teams and reopen it via **Share controls**.
+
+On startup, a boat assigned to a deleted crew returns to the current crew of its recorded personal owner, when that player still belongs to a valid crew. Assignments to existing crews and unassigned boats keep their current status.
 
 Set `ItemOwnershipPolicy` in `server.config.json` before startup.
 
@@ -97,7 +103,7 @@ Because `Server/Dockerfile` sets `CMD ["--world", "/world"]` without `--config`,
 1. Get the server archive for your OS and architecture. For the Linux x64 `.tar.gz`, put `SHA256SUMS` next to it and run `sha256sum -c SHA256SUMS` from that directory.
 2. Stop the service cleanly and back up the active `server.config.json`, world directory, and any custom server plugins. Check the service arguments for custom `--config` or `--world` paths.
 3. Extract the update over the server installation, keeping the existing service arguments. The archive leaves `server.config.json` and world data in place. If you manage your own WorldMap plugin, check the bundled `server_plugins/SailwindWorldMap.ServerPlugin.dll` before replacing it.
-4. Restart the service, confirm `protocol=141` in the startup log, and join with a protocol 141 client. Schema v5 reads v1–v4 checkpoints. Keep a pre-upgrade backup for rollback.
+4. Restart the service, confirm `protocol=142` in the startup log, and update all clients to protocol 142. Schema v5 reads v1–v4 checkpoints. Keep a pre-upgrade backup for rollback.
 
 To smoke-test the archive before deployment, extract it to a separate directory and run `./start-server.sh --smoke-boot` there. The command creates a test world and writes a checkpoint. Self-contained Linux builds bundle .NET 10 and use the system ICU libraries for globalization.
 
@@ -201,6 +207,8 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | `ModApiMaxTotalBytes` | int | `15728640` | Maximum total `ModStateStore` byte budget across all mods (`15 MiB`, clamped `65536..15728640`). |
 
 ## Logs, Console & Remote Admin Commands
+
+The in-game **F8 → Settings → Debug** panel requires an operator identity in `AdminIds` and `[Debug] EnableDebugPanel = true` in that player's BepInEx config. `op` and `deop` update this access during play. A shared `AdminToken` only authorizes the supported remote commands below.
 
 Live server events (authentication, player joins/leaves with `NetId`/`Bubble`/`Online`, rejected connections, and remote admin calls) are printed with timestamps to both stdout and `logs/server.log` (the previous run's log is rotated to `logs/server.prev.log`). The server also writes periodic atomic JSON telemetry snapshots to `logs/server.status.json` (configurable via `--status-file`).
 
