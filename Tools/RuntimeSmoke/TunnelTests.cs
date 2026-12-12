@@ -23,6 +23,7 @@ internal static class TunnelTests
         private readonly Random _random = new Random(7);
         public double Loss;
         public int Closed;
+        public Action OnNextReceive;
 
         public IDatagramRelay Endpoint(ulong id)
         {
@@ -52,6 +53,7 @@ internal static class TunnelTests
             public bool TryReceive(byte[] buffer, out ulong peer, out int length)
             {
                 peer = 0; length = 0;
+                Interlocked.Exchange(ref _hub.OnNextReceive, null)?.Invoke();
                 lock (_hub._queues)
                 {
                     var queue = _hub._queues[_id];
@@ -331,8 +333,17 @@ internal static class TunnelTests
                 Assert(tunnel.LinkCount == 1, "initial packet did not open link");
 
                 int closedBefore = hub.Closed;
-                tunnel.DropPeer(2);
-                tunnel.NotifyPeerAdmitted(2);
+                // Run both events in the relay pump so a drain cannot race between them.
+                using (var admitted = new ManualResetEvent(false))
+                {
+                    Interlocked.Exchange(ref hub.OnNextReceive, () =>
+                    {
+                        tunnel.DropPeer(2);
+                        tunnel.NotifyPeerAdmitted(2);
+                        admitted.Set();
+                    });
+                    Assert(admitted.WaitOne(2000), "relay pump did not process readmission");
+                }
                 Thread.Sleep(150);
                 Assert(hub.Closed == closedBefore && tunnel.LinkCount == 1,
                     "stale DropPeer tore down re-admitted peer (closed=" + hub.Closed + ", links=" + tunnel.LinkCount + ")");
