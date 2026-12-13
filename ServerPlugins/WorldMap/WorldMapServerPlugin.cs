@@ -90,7 +90,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     public int TargetServerPluginApiVersion => 2;
     public string PluginGuid => MapModGuid;
     public string DisplayName => "Sailwind World Map & Economy";
-    public string Version => "2.1.0";
+    public string Version => "2.2.0";
 
     public void Initialize(ISailwindServerContext context)
     {
@@ -893,6 +893,11 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     }
 
     // The panel also installs this plugin on older API v2 servers without live quotes.
+    private static readonly System.Reflection.FieldInfo? AvailableToBuyField = typeof(PortMarketWorldSnapshot).GetField("AvailableToBuy");
+    private static readonly System.Reflection.FieldInfo? AllowsConversionField = typeof(PortMarketWorldSnapshot).GetField("AllowsConversion");
+    private static readonly System.Reflection.FieldInfo? CurrencyBuysField = typeof(PortMarketWorldSnapshot).GetField("CurrencyBuys");
+    private static readonly System.Reflection.FieldInfo? CurrencySellsField = typeof(PortMarketWorldSnapshot).GetField("CurrencySells");
+    private static readonly System.Reflection.FieldInfo? CurrencyQuoteTimesField = typeof(PortMarketWorldSnapshot).GetField("CurrencyQuoteTimes");
     private static readonly System.Reflection.FieldInfo? QuoteTimeField = typeof(PortMarketWorldSnapshot).GetField("QuoteUtcMs");
     private static readonly System.Reflection.FieldInfo? CurrencyField = typeof(PortMarketWorldSnapshot).GetField("QuoteCurrencyIndex");
     private static readonly System.Reflection.FieldInfo? BuyField = typeof(PortMarketWorldSnapshot).GetField("BuyPrices");
@@ -988,6 +993,11 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
                 Bonus = float.IsFinite(p.Bonus) ? Math.Round(p.Bonus, 3) : null,
                 PortRevision = p.PortRevision,
                 Supply = safeSupply,
+                AvailableToBuy = AvailableToBuyField?.GetValue(p) as int[] ?? [],
+                AllowsConversion = AllowsConversionField?.GetValue(p) is true,
+                CurrencyBuys = CurrencyBuysField?.GetValue(p) as int[][] ?? [],
+                CurrencySells = CurrencySellsField?.GetValue(p) as int[][] ?? [],
+                CurrencyQuoteTimes = CurrencyQuoteTimesField?.GetValue(p) as long[] ?? [],
                 QuoteUtcMs = QuoteTimeField?.GetValue(p) as long? ?? 0,
                 QuoteCurrencyIndex = CurrencyField?.GetValue(p) as int? ?? -1,
                 BuyPrices = BuyField?.GetValue(p) as int[] ?? [],
@@ -2018,6 +2028,11 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         public double? Bonus { get; init; }
         public uint PortRevision { get; init; }
         public double[] Supply { get; init; } = [];
+        public int[] AvailableToBuy { get; init; } = [];
+        public bool AllowsConversion { get; init; }
+        public int[][] CurrencyBuys { get; init; } = [];
+        public int[][] CurrencySells { get; init; } = [];
+        public long[] CurrencyQuoteTimes { get; init; } = [];
         public long QuoteUtcMs { get; init; }
         public int QuoteCurrencyIndex { get; init; } = -1;
         public int[] BuyPrices { get; init; } = [];

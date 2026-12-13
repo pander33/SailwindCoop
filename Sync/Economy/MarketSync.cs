@@ -150,7 +150,10 @@ namespace SailwindCoop.Sync
         private ulong _dedicatedMarketRevision;
         private float _pendingSince = -1f;
 
-        private readonly Dictionary<short, MarketQuotesMsg> _sentQuotes = new Dictionary<short, MarketQuotesMsg>();
+        private readonly Dictionary<short, MarketQuotesMsg>[] _sentQuotes = {
+            new Dictionary<short, MarketQuotesMsg>(), new Dictionary<short, MarketQuotesMsg>(),
+            new Dictionary<short, MarketQuotesMsg>(), new Dictionary<short, MarketQuotesMsg>()
+        };
         private float _nextQuoteScan;
 
         // Only quote acknowledged stock. Recheck price-only changes (including modded markets)
@@ -159,25 +162,34 @@ namespace SailwindCoop.Sync
         {
             var fx = CurrencyMarket.instance;
             if (fx == null || fx.currentPrices == null || _retryFx || _hostFx == null) return;
+            bool extended = SessionGateway.SupportsTradeBookQuotes;
             bool refresh = now >= _nextQuoteScan;
             if (refresh) _nextQuoteScan = now + 5f;
             foreach (var port in _hostPorts.Values)
             {
-                if (_sentQuotes.TryGetValue(port.Port, out var previous) && !refresh) continue;
                 var market = Market(markets, port.Port);
                 if (market == null || _unappliedPorts.Contains(port.Port)) continue;
                 try
                 {
-                    int currency = market.GetPortRegion();
-                    if (!MarketQuoteBuilder.RateReady(currency, _pendingRates, _hostFx.Rates, fx.currentPrices)) continue;
-                    var quotes = MarketQuoteBuilder.Capture(port, market.currentSupply, _dedicatedMarketRevision,
-                        (byte)currency, previous, i => PrefabsDirectory.instance.GetGood(i) != null,
-                        market.HasGood, market.GetBuyPrice, market.GetSellPrice,
-                        raw => fx.GetBuyPriceInCurrency((Currency)currency, raw, false),
-                        raw => fx.GetSellPriceInCurrency((Currency)currency, raw, false));
-                    if (quotes == null) continue;
-                    SessionGateway.Send(_net, quotes, DeliveryMethod.ReliableOrdered);
-                    _sentQuotes[port.Port] = quotes;
+                    int local = market.GetPortRegion();
+                    if (local < 0 || local >= _sentQuotes.Length) continue;
+                    for (int offset = 0; offset < (extended ? _sentQuotes.Length : 1); offset++)
+                    {
+                        int currency = (local + offset) % _sentQuotes.Length;
+                        var sent = _sentQuotes[currency];
+                        if (sent.TryGetValue(port.Port, out var previous) && !refresh) continue;
+                        if (!MarketQuoteBuilder.RateReady(currency, _pendingRates, _hostFx.Rates, fx.currentPrices)) continue;
+                        bool fee = currency != local;
+                        var quotes = MarketQuoteBuilder.Capture(port, market.currentSupply, _dedicatedMarketRevision,
+                            (byte)currency, previous, i => PrefabsDirectory.instance.GetGood(i) != null,
+                            market.HasGood, market.GetBuyPrice, market.GetSellPrice,
+                            raw => fx.GetBuyPriceInCurrency((Currency)currency, raw, fee),
+                            raw => fx.GetSellPriceInCurrency((Currency)currency, raw, fee),
+                            (byte)local, market.allowCurrencyConversion, market.supplyPurchaseLimit);
+                        if (quotes == null) continue;
+                        SessionGateway.Send(_net, MarketQuoteBuilder.ForServer(quotes, extended), DeliveryMethod.ReliableOrdered);
+                        sent[port.Port] = quotes;
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -496,13 +508,14 @@ namespace SailwindCoop.Sync
                 else if (msg.AckSeq > 0) _pendingSince = Time.unscaledTime;
                 foreach (var p in msg.Ports)
                 {
-                    _sentQuotes.Remove(p.Port);
+                    foreach (var sent in _sentQuotes) sent.Remove(p.Port);
                     _hostPorts[p.Port] = p;
                     _repaint.Add(p.Port);
                 }
                 if (msg.HasFx)
                 {
-                    MarketQuoteBuilder.InvalidateChangedRates(_sentQuotes, _hostFx?.Rates, msg.Rates);
+                    foreach (var sent in _sentQuotes)
+                        MarketQuoteBuilder.InvalidateChangedRates(sent, _hostFx?.Rates, msg.Rates);
                     _hostFx = msg;
                     _retryFx = true;
                 }
@@ -906,7 +919,7 @@ namespace SailwindCoop.Sync
 
         public void OnEconomyAuthorityChanged(bool isAuthority)
         {
-            _sentQuotes.Clear();
+            foreach (var sent in _sentQuotes) sent.Clear();
             _dedicatedView.Ports.Clear();
             _dedicatedView.Fx = null;
             _dedicatedView.Demand = null;
@@ -924,7 +937,7 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             _peers.Clear();
-            _sentQuotes.Clear();
+            foreach (var sent in _sentQuotes) sent.Clear();
             _dedicatedView.Ports.Clear();
             _dedicatedView.Fx = null;
             _dedicatedView.Demand = null;

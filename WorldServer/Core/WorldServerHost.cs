@@ -2073,7 +2073,7 @@ namespace SailwindCoop.WorldServer
                     ChallengeOrAck = session.Challenge,
                     TemplateSha256 = Checkpoints.TemplateSha256,
                     TemplateRawBytes = Checkpoints.TemplateBytes.Length,
-                    ServerFlags = flags,
+                    ServerFlags = flags | (uint)HelloExtServerFlags.TradeBookQuotes,
                     EffectiveModFeatures = (ulong)mode0Features,
                     PublicEndpoint = Config.PublicEndpoint ?? "",
                 });
@@ -2462,7 +2462,7 @@ namespace SailwindCoop.WorldServer
                 ChallengeOrAck = session.Challenge,
                 TemplateSha256 = Checkpoints.TemplateSha256,
                 TemplateRawBytes = Checkpoints.TemplateBytes.Length,
-                ServerFlags = flags,
+                ServerFlags = flags | (uint)HelloExtServerFlags.TradeBookQuotes,
                 EffectiveModFeatures = (ulong)effectiveModFeatures,
                 PublicEndpoint = Config.PublicEndpoint ?? "",
                 EffectiveModApis = session.EffectiveModApis,

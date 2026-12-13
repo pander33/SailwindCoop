@@ -130,6 +130,11 @@ namespace SailwindCoop.WorldServer
         public float Bonus;
         public float[] Supply = Array.Empty<float>();
         public uint PortRevision;
+        public int[] AvailableToBuy = Array.Empty<int>();
+        public bool AllowsConversion;
+        public int[][] CurrencyBuys = Array.Empty<int[]>();
+        public int[][] CurrencySells = Array.Empty<int[]>();
+        public long[] CurrencyQuoteTimes = Array.Empty<long>();
         public long QuoteUtcMs;
         public int QuoteCurrencyIndex = -1;
         public int[] BuyPrices = Array.Empty<int>();

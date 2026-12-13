@@ -117,6 +117,7 @@ namespace SailwindCoop.Net
         AllowSteamFriendJoin = 1u << 0,
         AllowSleepFastForward = 1u << 1,
         ReadOnlyAccess = 1u << 2,
+        TradeBookQuotes = 1u << 3,
     }
 
     public sealed class HelloExtMsg : INetMessage

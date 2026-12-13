@@ -42,8 +42,46 @@ internal static partial class Program
         }
     }
 
-    private static int Main()
+    private static void TestTradeBookQuotes()
     {
+        var compat = new ServerModCompatCoordinator(new WorldDatabase(), new ServerConfig());
+        var leader = new ModCompatSenderContext { NetId = 2, SessionId = 1, IsPlaying = true, IsBubbleLeader = true };
+        compat.SetPrimaryEconomyLeader(leader.NetId);
+        bool Send(INetMessage message)
+        {
+            var writer = new NetDataWriter();
+            message.Serialize(writer);
+            return compat.HandleModMessage(message.Type, writer.CopyData(), leader, null, new[] { leader });
+        }
+        PortMarketWorldSnapshot Port()
+        {
+            compat.PopulateEconomySnapshot(out _, out _, out _, out _, out var ports, out _, out _);
+            return ports.Single();
+        }
+        Assert(Send(new EconomyStateMsg { VanillaStock = true, HasFx = true, Rates = new[] { 1d, 2d, 3d, 4d },
+            Ports = new[] { new MarketPort { Port = 0, Supply = new[] { 25.2f } } } }), "seed stock");
+        var local = new TradeBookQuotesMsg { MarketRevision = 1, AllowsConversion = true, Available = new[] { 41 },
+            Buy = new[] { 38 }, Sell = new[] { 37 } };
+        var foreign = new TradeBookQuotesMsg { MarketRevision = 1, AllowsConversion = true, CurrencyIndex = 1,
+            Buy = new[] { 78 }, Sell = new[] { 72 } };
+        Assert(Send(foreign) && Send(local), "accept both currencies in either order");
+        var port = Port();
+        Assert(port.AllowsConversion && port.AvailableToBuy.Single() == 41 && port.BuyPrices.Single() == 38 &&
+            port.CurrencySells[1].Single() == 72 && port.CurrencyQuoteTimes[1] > 0, "book snapshot");
+        Assert(Send(new EconomyDeltaMsg { Rates = new[] { 0d, 0.1, 0d, 0d } }) && !Send(foreign) &&
+            Port().CurrencyBuys[1].Length == 0 && Port().BuyPrices.Single() == 38, "isolate changed currency");
+        Assert(Send(new EconomyDeltaMsg { Changes = new[] { new MarketChange { Port = 0, Good = 0, Delta = -1 } } })
+            && !Send(local) && Port().AvailableToBuy.Length == 0, "invalidate availability after trade");
+        Assert(Send(new MarketQuotesMsg { MarketRevision = 3, Buy = new[] { 40 }, Sell = new[] { 39 } }) &&
+            Port().AvailableToBuy.Length == 0 && Port().BuyPrices.Single() == 40, "legacy quote has no quantity");
+        compat.SetPrimaryEconomyLeader(0);
+        Assert(Port().BuyPrices.Length == 0, "clear prices after leader leaves");
+    }
+
+    private static int Main(string[] args)
+    {
+        Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
+        if (args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
         string tempRoot = Path.Combine(Path.GetTempPath(), "sailwind-worldserver-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
         try

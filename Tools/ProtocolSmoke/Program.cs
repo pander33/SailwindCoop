@@ -18,19 +18,39 @@ namespace ProtocolSmoke
                 SailwindCoop.Sync.MarketQuoteBuilder.Capture(port, stock, revision, 2, previous,
                     i => i != 0, i => stock[i] > 0,
                     i => 100 - (int)stock[i], i => 90 - (int)stock[i],
-                    raw => raw * rate + 1, raw => raw * rate - 1);
+                    raw => raw * rate + 1, raw => raw * rate - 1, 2, true, -36f);
 
             stock[1] = 3;
             if (Capture(1, null, 2) != null) failures.Add("Unconfirmed local stock was quoted");
             stock[1] = 4;
             var first = Capture(1, null, 2);
             if (first == null || first.Port != 7 || first.CurrencyIndex != 2 || first.MarketRevision != 1 ||
-                !first.Buy.SequenceEqual(new[] { 0, 193, 0 }) || !first.Sell.SequenceEqual(new[] { 0, 171, 183 }))
+                !first.Buy.SequenceEqual(new[] { 0, 193, 0 }) || !first.Sell.SequenceEqual(new[] { -1, 171, 183 }))
                 failures.Add("Wrong market availability, buy/sell conversion or good index");
+            if (!(first is TradeBookQuotesMsg book) || !book.Available.SequenceEqual(new[] { 0, 41, 0 }))
+                failures.Add("Amount for sale must use the port limit and HasGood");
             if (Capture(2, first, 2) != null) failures.Add("Unrelated revision resent identical quotes");
             var converted = Capture(2, first, 3);
             if (converted == null || converted.Buy[1] != 289 || converted.Sell[2] != 275)
                 failures.Add("Currency change did not refresh quotes");
+            var limitPort = new MarketPort { Supply = new[] { 1.99f, 2f, 2.99f, 3f, -2f } };
+            TradeBookQuotesMsg LimitQuote(MarketQuotesMsg previous) =>
+                MarketQuoteBuilder.Capture(limitPort, limitPort.Supply, 1, 0, previous,
+                    i => true, i => limitPort.Supply[i] >= 2, i => 38, i => 37, x => x, x => x, 0, false, 2f);
+            var limit = LimitQuote(null);
+            if (!limit.Available.SequenceEqual(new[] { 0, 1, 1, 2, 0 }) || limit.Sell[4] != 37)
+                failures.Add("Purchase threshold, fractional supply or selling at negative supply");
+            limitPort.Supply[3] = 4;
+            if (LimitQuote(limit)?.Available[3] != 3)
+                failures.Add("Availability-only update was suppressed");
+            var zero = MarketQuoteBuilder.Capture(port, stock, 1, 2, null, i => i != 0,
+                i => false, i => 0, i => 1, x => x, x => 0, 2, true, 0);
+            var legacy = MarketQuoteBuilder.ForServer((TradeBookQuotesMsg)first, false);
+            if (legacy.Type != MsgType.MarketQuotes || legacy.CurrencyIndex != 2 || legacy.Port != 7 ||
+                !legacy.Sell.SequenceEqual(new[] { 0, 171, 183 }) || !legacy.Buy.SequenceEqual(first.Buy) ||
+                MarketQuoteBuilder.ForServer(zero, true).Type != MsgType.TradeBookQuotes ||
+                !zero.Sell.SequenceEqual(new[] { -1, 0, 0 }))
+                failures.Add("Legacy fallback or zero sale encoding failed");
             var pending = new[] { 0.1, 0.0 };
             var confirmed = new[] { 1.1, 0.5 };
             var actual = new[] { 1f, 0.5f };
@@ -287,6 +307,8 @@ namespace ProtocolSmoke
                     Total = 18, Offers = new MissionJournalMsg { Missions = new[] {
                         new MissionEntry { MissionIndex = 2, OriginPort = 9, DestinationPort = 7, GoodPrefabIndex = 1203,
                             GoodCount = 1, TotalPrice = 250, DueDay = 93, PostalKind = 3, PostalTab = 2, PostalLetterId = "letter9" } } } },
+                new TradeBookQuotesMsg { MarketRevision = 42, Port = 3, Buy = new[] { 0, 38 }, Sell = new[] { 69, 37 }, Available = new[] { 0, 41 } },
+                new TradeBookQuotesMsg { MarketRevision = 43, CurrencyIndex = 1, AllowsConversion = true, Buy = new[] { 15 }, Sell = new[] { 13 } },
                 new MarketQuotesMsg { MarketRevision = 42, Port = 3, Buy = new[] { 0, 130 }, Sell = new[] { 94, 120 } },
                 new EconomyStateMsg { AckSeq = 0x0B0C0D0E, MarketRevision = 0x100000002UL, HasFx = true, FxDay = 812,
                     Rates = new[] { 0.221, 1.93, 0.498, 0.006 }, Basis = new[] { 0.22, 1.9, 0.5, 0.006 },
@@ -1354,7 +1376,7 @@ namespace ProtocolSmoke
                     failures.Add("ChannelFor(" + t + ") expected interactive (0), got " + PeerExt.ChannelFor(t));
             foreach (MsgType t in new[]
             {
-                MsgType.EconomyState, MsgType.EconomyDelta, MsgType.MarketQuotes, MsgType.OfficeState, MsgType.MissionJournal,
+                MsgType.EconomyState, MsgType.EconomyDelta, MsgType.MarketQuotes, MsgType.TradeBookQuotes, MsgType.OfficeState, MsgType.MissionJournal,
                 MsgType.MissionReward, MsgType.PostalBoard, MsgType.EconomicEventsState,
                 MsgType.TradeSale, MsgType.TradePurchase, MsgType.TradeSaleReceipt, MsgType.WalletState, MsgType.WalletDelta
             })

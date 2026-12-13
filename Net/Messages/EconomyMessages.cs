@@ -484,15 +484,15 @@ namespace SailwindCoop.Net
     }
 
     // Independent of the persisted market payload. Zero means no quote on that side.
-    public sealed class MarketQuotesMsg : INetMessage
+    public class MarketQuotesMsg : INetMessage
     {
-        public MsgType Type => MsgType.MarketQuotes;
+        public virtual MsgType Type => MsgType.MarketQuotes;
         public ulong MarketRevision;
         public short Port;
         public byte CurrencyIndex;
         public int[] Buy = new int[0], Sell = new int[0];
 
-        public void Serialize(NetDataWriter w)
+        public virtual void Serialize(NetDataWriter w)
         {
             if (Buy.Length != Sell.Length || Buy.Length > EconomyStateMsg.MaxGoods)
                 throw new System.IO.InvalidDataException("Invalid market quote count");
@@ -503,7 +503,7 @@ namespace SailwindCoop.Net
             for (int i = 0; i < Buy.Length; i++) { w.Put(Buy[i]); w.Put(Sell[i]); }
         }
 
-        public void Deserialize(NetDataReader r)
+        public virtual void Deserialize(NetDataReader r)
         {
             MarketRevision = r.GetULong();
             Port = r.GetShort();
@@ -514,6 +514,37 @@ namespace SailwindCoop.Net
             Buy = new int[count];
             Sell = new int[count];
             for (int i = 0; i < count; i++) { Buy[i] = r.GetInt(); Sell[i] = r.GetInt(); }
+        }
+    }
+
+    // Keep 244 byte-compatible. Only the local currency carries the stock count.
+    public sealed class TradeBookQuotesMsg : MarketQuotesMsg
+    {
+        public override MsgType Type => MsgType.TradeBookQuotes;
+        public byte LocalCurrency;
+        public bool AllowsConversion;
+        public int[] Available = new int[0];
+
+        public override void Serialize(NetDataWriter w)
+        {
+            base.Serialize(w);
+            w.Put(LocalCurrency);
+            w.Put(AllowsConversion);
+            if (LocalCurrency != CurrencyIndex) return;
+            if (Available.Length != Buy.Length) throw new System.IO.InvalidDataException("Invalid availability count");
+            foreach (int value in Available) w.Put(value);
+        }
+
+        public override void Deserialize(NetDataReader r)
+        {
+            base.Deserialize(r);
+            LocalCurrency = r.GetByte();
+            AllowsConversion = r.GetBool();
+            if (LocalCurrency >= 4 || CurrencyIndex >= 4) throw new System.IO.InvalidDataException("Invalid currency");
+            if (LocalCurrency != CurrencyIndex) return;
+            if (r.AvailableBytes < Buy.Length * 4) throw new System.IO.InvalidDataException("Missing availability");
+            Available = new int[Buy.Length];
+            for (int i = 0; i < Available.Length; i++) Available[i] = r.GetInt();
         }
     }
 

@@ -107,6 +107,7 @@ namespace SailwindCoop.Runtime
         public uint AssignedNetId { get; private set; }
         public Guid PlayerId { get; private set; }
         public long ServerTick { get; private set; }
+        public bool SupportsTradeBookQuotes { get; private set; }
         public bool AllowSteamFriendJoin { get; private set; }
         public ModFeatures EffectiveModFeatures { get; private set; }
         public string ServerPublicEndpoint { get; private set; } = "";
@@ -298,6 +299,7 @@ namespace SailwindCoop.Runtime
             SessionId = 0UL;
             AssignedNetId = 0u;
             ServerTick = 0L;
+            SupportsTradeBookQuotes = false;
             AllowSteamFriendJoin = false;
             PendingSpawnGrant = null;
             PendingSpawnOptions = null;
@@ -676,6 +678,7 @@ namespace SailwindCoop.Runtime
                 if (_publishedDedicatedServer && SteamLink.Ready)
                     SteamLink.PublishDedicatedServer("", 0, false);
                 _publishedDedicatedServer = false;
+                SupportsTradeBookQuotes = false;
                 AllowSteamFriendJoin = false;
 
                 if (_net != null)
@@ -952,6 +955,7 @@ namespace SailwindCoop.Runtime
                     }
                     _clock?.OnReply(_helloSendLocalTick, ack.ServerTick);
                     ServerTick = _clock != null ? _clock.ServerTick : ack.ServerTick;
+                    SupportsTradeBookQuotes = (ack.ServerFlags & (uint)HelloExtServerFlags.TradeBookQuotes) != 0;
                     AllowSteamFriendJoin = (ack.ServerFlags & (uint)HelloExtServerFlags.AllowSteamFriendJoin) != 0u;
                     EffectiveModFeatures = (ModFeatures)ack.EffectiveModFeatures;
                     ServerPublicEndpoint = (ack.PublicEndpoint ?? "").Trim();

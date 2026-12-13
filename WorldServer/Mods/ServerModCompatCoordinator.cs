@@ -185,8 +185,10 @@ namespace SailwindCoop.WorldServer
         private struct PortQuotes
         {
             public ulong MinimumRevision;
-            public MarketQuotesMsg Prices;
-            public long ReceivedUtcMs;
+            public MarketQuotesMsg[] Prices;
+            public long[] ReceivedUtcMs;
+            public byte LocalCurrency;
+            public bool AllowsConversion;
         }
         private readonly Dictionary<short, PortQuotes> _quotes = new Dictionary<short, PortQuotes>();
         private ulong _quoteFloor;
@@ -396,6 +398,7 @@ namespace SailwindCoop.WorldServer
                 case MsgType.PetState:
                 case MsgType.FinancedCargo:
                 case MsgType.OfficeState:
+                case MsgType.TradeBookQuotes:
                 case MsgType.MarketQuotes:
                 case MsgType.EconomyState:
                 case MsgType.EconomyDelta:
@@ -1322,11 +1325,22 @@ namespace SailwindCoop.WorldServer
                         quotes.MarketRevision < current.MinimumRevision ||
                         !_marketPorts.TryGetValue(quotes.Port, out var quotedPort) ||
                         quotes.Buy.Length != quotedPort.Supply.Length) return false;
-                    _quotes[quotes.Port] = new PortQuotes
+                    var book = quotes as TradeBookQuotesMsg;
+                    byte local = book?.LocalCurrency ?? quotes.CurrencyIndex;
+                    if (local >= 4) return false;
+                    if (current.Prices == null || current.LocalCurrency != local || book == null)
                     {
-                        Prices = quotes, MinimumRevision = quotes.MarketRevision,
-                        ReceivedUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                    };
+                        current.Prices = new MarketQuotesMsg[4];
+                        current.ReceivedUtcMs = new long[4];
+                        current.LocalCurrency = local;
+                    }
+                    int target = quotes.CurrencyIndex;
+                    if (current.Prices[target] != null && current.Prices[target].MarketRevision > quotes.MarketRevision)
+                        return false;
+                    current.AllowsConversion = book?.AllowsConversion ?? false;
+                    current.Prices[target] = quotes;
+                    current.ReceivedUtcMs[target] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    _quotes[quotes.Port] = current;
                     _compatEconomyRevision++;
                     return true;
                 case EconomyStateMsg marketState:
@@ -4189,16 +4203,35 @@ namespace SailwindCoop.WorldServer
                 {
                     MarketPort mp = kv.Value;
                     _quotes.TryGetValue(mp.Port, out var entry);
-                    var quotes = entry.Prices;
-                    if (quotes != null && quotes.MarketRevision < _currencyQuoteFloors[quotes.CurrencyIndex])
-                        quotes = null;
+                    var buys = new int[4][];
+                    var sells = new int[4][];
+                    var times = new long[4];
+                    for (int c = 0; c < 4; c++)
+                    {
+                        var price = entry.Prices?[c];
+                        if (price == null || price.MarketRevision < _currencyQuoteFloors[c])
+                        {
+                            buys[c] = sells[c] = Array.Empty<int>();
+                            continue;
+                        }
+                        buys[c] = (int[])price.Buy.Clone();
+                        sells[c] = (int[])price.Sell.Clone();
+                        times[c] = entry.ReceivedUtcMs[c];
+                    }
+                    int local = entry.LocalCurrency;
+                    var book = entry.Prices?[local] as TradeBookQuotesMsg;
                     livePorts.Add(new PortMarketWorldSnapshot
                     {
                         PortIndex = mp.Port,
-                        QuoteUtcMs = quotes == null ? 0 : entry.ReceivedUtcMs,
-                        QuoteCurrencyIndex = quotes == null ? -1 : quotes.CurrencyIndex,
-                        BuyPrices = quotes == null ? Array.Empty<int>() : (int[])quotes.Buy.Clone(),
-                        SellPrices = quotes == null ? Array.Empty<int>() : (int[])quotes.Sell.Clone(),
+                        QuoteUtcMs = times[local],
+                        QuoteCurrencyIndex = entry.Prices == null ? -1 : local,
+                        BuyPrices = (int[])buys[local].Clone(),
+                        SellPrices = (int[])sells[local].Clone(),
+                        AvailableToBuy = book == null ? Array.Empty<int>() : (int[])book.Available.Clone(),
+                        AllowsConversion = entry.AllowsConversion,
+                        CurrencyBuys = buys,
+                        CurrencySells = sells,
+                        CurrencyQuoteTimes = times,
                         Bonus = mp.Bonus,
                         Supply = mp.Supply != null ? (float[])mp.Supply.Clone() : Array.Empty<float>(),
                         PortRevision = 0u,

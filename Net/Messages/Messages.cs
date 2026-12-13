@@ -212,7 +212,8 @@ namespace SailwindCoop.Net
         VesselLifecycleState = 242,
         ItemOwnership = 243,
         MarketQuotes = 244, // optional dedicated map telemetry, economy authority -> server
-        // 245..253 unassigned (250 asserted unknown in ProtocolSmoke).
+        TradeBookQuotes = 245, // per-currency offers and local availability
+        // 246..253 unassigned (250 asserted unknown in ProtocolSmoke).
         BubbleControlEnvelope = 254,
         WorldAdminEnvelope = 255,
     }

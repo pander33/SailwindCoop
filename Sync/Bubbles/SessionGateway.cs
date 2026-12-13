@@ -215,6 +215,8 @@ namespace SailwindCoop.Sync
         public static bool CanReceiveClientModState(CoopNet net) =>
             IsP2PClientOrDedicated(net) || IsDedicatedCatchingUp;
 
+        public static bool SupportsTradeBookQuotes => CoopBehaviour.Instance?.Dedicated?.SupportsTradeBookQuotes == true;
+
         public static bool HasRemoteModFeature(CoopNet net, ModFeatures feature)
         {
             if (feature == ModFeatures.None) return false;
