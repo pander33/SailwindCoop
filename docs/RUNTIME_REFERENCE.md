@@ -149,7 +149,19 @@ Domain notes:
   the repair step, and a joining guest installs queued refits after its host world has loaded.
   Payment and UI are not replayed; the local preview stays out of the shared world and
   save. An exit rejected while the yard is moving the ship keeps the preview active.
-- **Sleep:** two forms (`Sync/World/SleepSync.cs`). The game's `FallAsleep` only
+- **Dedicated sleep** (`SleepSync`, `EnvironmentSync`, `WorldServerHost`). With
+  `AllowAllOnlineSleepFastForward` enabled, the server counts occupied beds immediately.
+  When the server announces fast-forward, clients start sleep in those beds without waiting
+  for the native 3–6 second delay. The server advances 9 game minutes per second at sea
+  or 18 when all participants permit a time skip. Clients use this rate for the Sun and
+  recovery between snapshots. At sea a fully rested group cannot start a warp. During
+  warp each sleeper reports rest at 99.99. At sea the server wakes a rested group
+  after at least two game hours, with a 4.5 hour limit. `SleepEnded` wakes the group.
+  Players entering a bed during an active warp join immediately. The first three
+  seconds of personal sleep block bed exit by input. Alarms and low needs can still wake
+  a sleeper. The client logs the wake reason under `[SleepSync]`.
+  If a player gets up early, tired players continue sleeping personally.
+- **P2P sleep:** two forms (`Sync/World/SleepSync.cs`). The game's `FallAsleep` only
   starts a *personal* sleep: dark screen, sleep need recovered at `PersonalWarp` (4), hunger and
   thirst frozen, no time warp, and
   **`GameState.sleeping` stays false** (on the host that flag freezes other players' boats and

@@ -329,6 +329,9 @@ namespace SailwindCoop.Sync
             if (msg.ServerLogicClockMs > _lastWorldClockLogicMs)
                 _lastWorldClockLogicMs = msg.ServerLogicClockMs;
 
+            if (DedicatedWarpActive != msg.WarpActive || (msg.WarpActive && DedicatedClockTimeScale != msg.TimeScale))
+                Plugin.Logger.LogInfo("[SleepSync] server clock day=" + msg.GameDay + " hour=" + msg.GlobalTimeOfDay.ToString("F3") +
+                    " rate=" + msg.TimeScale + " sleeping=" + msg.SleepingCount + "/" + msg.EligibleCount);
             _hasDedicatedWorldClock = true;
             DedicatedWarpActive = msg.WarpActive;
             DedicatedClockTimeScale = msg.TimeScale;
@@ -353,7 +356,11 @@ namespace SailwindCoop.Sync
 
                 // Server drives warp multiplier via initialTimescale; keep vanilla timeskip flag off to prevent double 9x.
                 global::Sleep.timeskipSleep = false;
-                float scaledInitial = _localInitialTimescale * Mathf.Max(0.01f, msg.TimeScale);
+                // During sleep, needs and Sun must advance at the same rate as the
+                // authoritative clock between snapshots, even on a longer local day.
+                float scaledInitial = msg.WarpActive
+                    ? msg.TimeScale / WorldClockStateMsg.SecondsPerGameHour
+                    : _localInitialTimescale * Mathf.Max(0.01f, msg.TimeScale);
                 _appliedInitialTimescale = sun.initialTimescale = scaledInitial;
                 sun.timescale = scaledInitial;
 

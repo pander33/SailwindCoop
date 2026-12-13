@@ -93,6 +93,17 @@ internal static partial class Program
                 clock.SetReasons(WorldPauseReason.None, ref scale, ref autoSync);
                 Assert(scale == 1f && !autoSync, "sleep rate or existing transform mode was restored incorrectly");
             });
+            Test("dedicated sleep accepts late beds and guards only initial player input", () => {
+                Assert(!SharedSleepTiming.ShouldJoinWarp(true, false, false, false), "AFK spectator fell asleep");
+                Assert(SharedSleepTiming.ShouldJoinWarp(true, true, false, false), "missed late bed during warp");
+                Assert(!SharedSleepTiming.ShouldJoinWarp(true, true, true, false), "restarted sleep every frame");
+                Assert(!SharedSleepTiming.ShouldJoinWarp(true, true, false, true), "interrupted recovery");
+                Assert(!SharedSleepTiming.ShouldJoinWarp(false, true, false, false), "forced sleep without warp");
+                Assert(SharedSleepTiming.BlockBedInput(true, true, false, 2.99f), "input escaped the fade");
+                Assert(!SharedSleepTiming.BlockBedInput(true, true, false, 3f), "input blocked after fade");
+                Assert(!SharedSleepTiming.BlockBedInput(true, true, true, 1f), "recovery input blocked");
+                Assert(!SharedSleepTiming.BlockBedInput(false, true, false, 1f), "P2P personal input blocked");
+            });
             Test("shared sleep caps physics catch-up without stretching the regular step", () => {
                 const float step = 0.02222f;
                 Assert(SharedSleepTiming.FrameBudget(step, 0.3333f) == step * 8f, "too many fixed steps per frame");

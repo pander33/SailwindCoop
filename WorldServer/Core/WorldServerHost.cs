@@ -4728,7 +4728,7 @@ namespace SailwindCoop.WorldServer
             else if (_warpAllTimeskip)
                 done = _warpSleptGameHours >= 4.5;
             else
-                done = _warpSleptGameHours >= 4.5 || (allRested && _warpSleptGameHours >= 0.5);
+                done = _warpSleptGameHours >= 4.5 || (allRested && _warpSleptGameHours >= 2.0);
 
             if (!done)
                 return;
@@ -6886,7 +6886,7 @@ namespace SailwindCoop.WorldServer
                 Database.ServerTick++;
                 // Sailwind SaveContainer.time / Sun.sun.globalTime is measured in hours [0..24), 24 min real-time per day.
                 int tps = Math.Max(1, Math.Min(60, Config.TicksPerSecond));
-                float deltaHours = (24f / (tps * 1440f)) * timeScaleMult;
+                float deltaHours = timeScaleMult / (tps * WorldClockStateMsg.SecondsPerGameHour);
                 float prevTimeOfDay = Database.TimeOfDay;
                 Database.TimeOfDay += deltaHours;
                 if (_serverSleepWarpActive)

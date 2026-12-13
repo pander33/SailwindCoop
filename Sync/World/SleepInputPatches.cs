@@ -98,14 +98,18 @@ namespace SailwindCoop.Sync
         /// would take him out of bed with the screen still dark.</summary>
         private static bool PreLeaveBed()
         {
-            try { if (Active && SleepSync.Instance.HoldsBed) return false; }
+            try
+            {
+                if (Active && (SleepSync.Instance.HoldsBed || (_inSleepLoop && SleepSync.Instance.BlockBedInput)))
+                    return false;
+            }
             catch (Exception error) { Warn(nameof(PreLeaveBed), error); }
             return true;
         }
 
         private static void PostLeaveBed()
         {
-            try { if (Active && GameState.inBed == null) SleepSync.Instance.LeftBed(); }
+            try { if (Active && GameState.inBed == null) SleepSync.Instance.LeftBed(_inSleepLoop); }
             catch (Exception error) { Warn(nameof(PostLeaveBed), error); }
         }
 

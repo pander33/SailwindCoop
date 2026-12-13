@@ -101,6 +101,8 @@ internal static partial class Program
             Test("Panel v2 Wave 2: WorldMapPlugin v3 cargo aggregation, cycle/belt guards, adaptive tracks.json, crew observer, and API v2 fallback",
                 () => TestPanelV2WorldMapV3CargoTracksAndAbiFallback(tempRoot));
             Test("Dedicated ships, StarterSet, 50% sell, shipyard refit WST3, exclusive houses, and PRO3 needs", () => TestDedicatedShipsHousesStarterSetAndRefit(tempRoot));
+            Test("Three unmoored sleepers join from AFK and keep 9x for at least two game hours",
+                () => TestThreeSleepersAtSea(tempRoot));
             Test("Sleep/AFK non-blocking warp, WorldClockState, world_onsen, cross-bubble recovery, fleet/treasury WAL replay, and single_crew rename-boat",
                 () => TestSleepAfkClockOnsenRecoveryAndFleetManagement(tempRoot));
             Test("Cycle 1 dedicated hardening: refit lease/bounds, CrewMode WAL replay, shared-harbour starter claim, house crew migration, handover recovery cancel, and item persistence",
@@ -7515,6 +7517,55 @@ internal static partial class Program
         }
     }
 
+    private static void TestThreeSleepersAtSea(string tempRoot)
+    {
+        var cfg = new ServerConfig
+        {
+            WorldId = "sleep-at-sea", Port = 0, UseRealStarterWorld = false,
+            CrewMode = ServerConfig.CrewModeSoloTeams, SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+        using var transport = new LiteNetLibWorldTransport(10, 10000);
+        Assert(transport.Start("127.0.0.1", 0, 16), "sleep-at-sea bind failed");
+        using var host = new WorldServerHost(Path.Combine(tempRoot, cfg.WorldId), transport, cfg);
+        using var alice = new TestUdpClient();
+        using var bob = new TestUdpClient();
+        using var charlie = new TestUdpClient();
+        var clients = new[] { alice, bob, charlie };
+        SpawnSelectMsg PickPort(SpawnOptionsMsg _) => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 };
+        JoinInteractiveClient(host, transport.BoundPort, cfg, alice, "Alice", PickPort);
+        JoinInteractiveClient(host, transport.BoundPort, cfg, bob, "Bob", PickPort, alice);
+        JoinInteractiveClient(host, transport.BoundPort, cfg, charlie, "Charlie", PickPort, alice, bob);
+        alice.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed });
+        bob.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed });
+        charlie.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.Afk });
+        PumpUntilAll(() => clients.All(c => c.ReceivedWorldClocks.Any(w => w.SleepingCount == 2 &&
+            w.AfkCount == 1 && w.WarpActive && w.TimeScale == 9f)), 5000, host, clients);
+        float warpStart = alice.ReceivedWorldClocks.First(w => w.WarpActive).GlobalTimeOfDay;
+        charlie.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed });
+        PumpUntilAll(() => clients.All(c => c.ReceivedWorldClocks.Any(w => w.SleepingCount == 3 &&
+            w.EligibleCount == 3 && w.WarpActive && w.TimeScale == 9f)), 5000, host, clients);
+
+        const byte sleeping = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants;
+        const byte rested = sleeping | SleepPresenceMsg.Rested;
+        alice.Send(new SleepPresenceMsg { Flags = rested });
+        bob.Send(new SleepPresenceMsg { Flags = rested });
+        charlie.Send(new SleepPresenceMsg { Flags = sleeping });
+        float start = host.Database.TimeOfDay;
+        PumpAllClients(host, clients, 4 * cfg.TicksPerSecond);
+        Assert(Math.Abs((host.Database.TimeOfDay - start + 24f) % 24f - 0.6f) < 0.001f,
+            "The third sleeper should still be resting after 36 game minutes");
+        Assert(clients.All(c => c.ReceivedWorldClocks.Last().WarpActive), "An early sleeper stopped the warp");
+        charlie.Send(new SleepPresenceMsg { Flags = rested });
+        PumpAllClients(host, clients, 7 * cfg.TicksPerSecond);
+        Assert(clients.All(c => c.ReceivedWorldClocks.Last().WarpActive),
+            "A rested crew woke before the two-hour minimum at sea");
+        PumpUntilAll(() => clients.All(c => !c.ReceivedWorldClocks.Last().WarpActive &&
+            c.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded &&
+                n.Detail == "crew rested")), 5000, host, clients);
+        float hours = (alice.ReceivedWorldClocks.Last().GlobalTimeOfDay - warpStart + 24f) % 24f;
+        Assert(hours >= 1.999f && hours < 2.05f, "Unexpected rested crew sleep duration: " + hours);
+    }
+
     private static void TestSleepAfkClockOnsenRecoveryAndFleetManagement(string tempRoot)
     {
         // Phase A: AdminIds / LocationHint privacy, AFK non-blocking sleep warp, world_onsen, and cross-bubble recovery.
@@ -7578,6 +7629,32 @@ internal static partial class Program
                     Assert(host.ExecuteAdminCommand("deop " + bobId).Contains("Revoked admin"), "Expected Bob's demotion");
                     PumpUntilAll(() => !cB.ReceivedCrewRosters.Last().ViewerIsAdmin, 5000, host, cA, cB);
                     Assert(cA.ReceivedCrewRosters.Last().ViewerIsAdmin, "Bob's demotion must leave Alice an operator");
+
+                    // Two occupied beds in separate regions. Check both clocks and actual world time.
+                    const byte asleep = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants;
+                    const byte moored = asleep | SleepPresenceMsg.Timeskip;
+                    bool BothSeeClock(int count, float rate) =>
+                        new[] { cA, cB }.All(client =>
+                        {
+                            var clock = client.ReceivedWorldClocks.LastOrDefault();
+                            return clock != null && clock.SleepingCount == count && clock.EligibleCount == 2 &&
+                                   clock.WarpActive == (rate > 1f) && clock.TimeScale == rate;
+                        });
+
+                    cA.Send(new SleepPresenceMsg { Flags = moored | SleepPresenceMsg.Rested });
+                    PumpUntilAll(() => BothSeeClock(1, 1f), 5000, host, cA, cB);
+                    cB.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Rested });
+                    PumpUntilAll(() => BothSeeClock(2, 1f), 5000, host, cA, cB);
+                    cB.Send(new SleepPresenceMsg { Flags = asleep });
+                    PumpUntilAll(() => BothSeeClock(2, 9f), 5000, host, cA, cB);
+                    cB.Send(new SleepPresenceMsg { Flags = moored });
+                    PumpUntilAll(() => BothSeeClock(2, 18f), 5000, host, cA, cB);
+                    float startHour = host.Database.TimeOfDay;
+                    PumpAllClients(host, new[] { cA, cB }, cfg.TicksPerSecond);
+                    float elapsedHours = (host.Database.TimeOfDay - startHour + 24f) % 24f;
+                    Assert(Math.Abs(elapsedHours - 0.3f) < 0.001f, "18x sleep must advance 18 game minutes per second of ticks");
+                    cB.Send(new SleepPresenceMsg { Flags = 0 });
+                    PumpUntilAll(() => BothSeeClock(1, 1f), 5000, host, cA, cB);
 
                     // Non-blocking AFK sleep warp & WorldClockStateMsg
                     cA.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants });

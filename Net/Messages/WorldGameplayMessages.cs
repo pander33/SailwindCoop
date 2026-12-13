@@ -7,6 +7,9 @@ namespace SailwindCoop.Net
 {
     public sealed class WorldClockStateMsg : INetMessage
     {
+        // WorldServer advances one game hour in 60 real seconds at normal speed.
+        public const float SecondsPerGameHour = 60f;
+
         public long ServerLogicClockMs;
         public int GameDay;
         public float GlobalTimeOfDay;

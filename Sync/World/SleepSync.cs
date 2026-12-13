@@ -70,7 +70,8 @@ namespace SailwindCoop.Sync
 		private float _secondsSinceLocalInput;
 		private float _nextPointerScanAt;
 		private GoPointer[] _cachedPointers;
-		private bool _wasDedicatedWarpActive;
+		private static bool DedicatedWarpActive => SessionGateway.IsDedicatedPlaying &&
+			CoopBehaviour.Instance?.Env?.DedicatedWarpActive == true;
 		private Coroutine _fade;
 		public bool IsLocalAfk => _secondsSinceLocalInput >= AfkThresholdSeconds;
 		public bool ClientAsleep => _blackout || _personal;
@@ -80,6 +81,8 @@ namespace SailwindCoop.Sync
 		internal uint SharedSleepCycle => _order.Active ? _order.CycleId : 0;
 		/// <summary>Only SleepSync can release a bed during shared sleep so the host gets the wake.</summary>
 		internal bool HoldsBed => _blackout;
+		internal bool BlockBedInput => SharedSleepTiming.BlockBedInput(
+			SessionGateway.IsDedicatedPlaying, _personal, GameState.recovering, _personalAge);
 		/// <summary>Seconds since the shared sleep changed phase; for diagnostics.</summary>
 		internal float PhaseAge => _timing.Age;
 		internal bool Connected => SessionGateway.IsGameplayConnected(_net);
@@ -114,6 +117,11 @@ namespace SailwindCoop.Sync
 			bool dedicatedMooredOrHouse = SessionGateway.IsDedicatedActive && (CurrentBoatMoored() || GameState.currentHouse != null);
 			if (!tavern && !dedicatedMooredOrHouse && !GameState.recovering && PlayerNeeds.sleep >= 99f) return;
 
+			StartPersonalSleep(tavern);
+		}
+
+		private void StartPersonalSleep(bool tavern)
+		{
 			_personal = true;
 			_recovery = false;
 			_personalAge = 0f;
@@ -156,7 +164,7 @@ namespace SailwindCoop.Sync
 			else if (_personal && (!remote || SessionGateway.IsDedicatedPlaying))
 			{
 				Log("personal sleep ends: alarm clock");
-				EndEffects(false);
+				EndEffects(SessionGateway.IsDedicatedPlaying);
 			}
 		}
 
@@ -239,7 +247,7 @@ namespace SailwindCoop.Sync
 			{
 				if (!GameState.recovering && (_personal || GameState.inBed != null || GameState.sleepingInTavern))
 				{
-					Log("dedicated sleep ended by server morning/completion");
+					Log("dedicated sleep ended by server: " + msg.Detail);
 					EndEffects(true);
 				}
 				return;
@@ -250,15 +258,18 @@ namespace SailwindCoop.Sync
 			if (int.TryParse(msg.Detail, out int index) && index == CoopBehaviour.Instance.Players.LocalBoatIndex)
 			{
 				Log("personal sleep ends: boat alarm");
-				EndEffects(false);
+				EndEffects(SessionGateway.IsDedicatedPlaying);
 			}
 		}
 
 		/// <summary>A key pressed in bed gets the player up; that also ends his personal sleep.</summary>
-		internal void LeftBed()
+		internal void LeftBed(bool fromSleepLoop)
 		{
 			if (!Connected || _applying) return;
+			Log("left bed: " + (fromSleepLoop ? "player input" : "external LeaveBed") +
+			    " personal=" + _personal + " warp=" + DedicatedWarpActive);
 			if (_personal) EndEffects(false);
+			_presenceAt = PresencePeriod;
 		}
 
 		internal void EntranceCommitted(GPButtonOnsenEntrance entrance)
@@ -743,55 +754,47 @@ namespace SailwindCoop.Sync
 
 		private void TickPersonal(float dt)
 		{
-			bool dedicated = SessionGateway.IsDedicatedActive;
 			var coop = CoopBehaviour.Instance;
-			var env = coop != null ? coop.Env : null;
-			bool serverWarping = dedicated && env != null && env.DedicatedWarpActive;
-			if (!dedicated) _wasDedicatedWarpActive = false;
-			if (!_personal)
+			bool serverWarping = DedicatedWarpActive;
+			// A bed counts immediately on WorldServer. Vanilla waits 3-6 seconds before
+			// FallAsleep and never calls it for a rested crew member at sea.
+			if (SharedSleepTiming.ShouldJoinWarp(serverWarping, GameState.inBed != null, ClientAsleep, GameState.recovering))
 			{
-				_wasDedicatedWarpActive = serverWarping;
-				return;
+				if (TooWeakToSleep())
+				{
+					Log("leaving bed: too weak for server sleep");
+					EndEffects(true);
+					return;
+				}
+				StartPersonalSleep(GameState.sleepingInTavern);
 			}
+			if (!_personal) return;
 			_personalAge += dt;
-			if (_personalAge < 3f)
-			{
-				_wasDedicatedWarpActive = serverWarping;
-				return;
-			}
 			// The game's recovery (passed out from thirst, hunger, sinking) keeps the screen dark
 			// for its own text and wakes the player itself when it is done.
 			if (GameState.recovering)
 			{
 				_recovery = true;
-				_wasDedicatedWarpActive = serverWarping;
 				return;
 			}
-
-			bool warpJustStopped = dedicated && _wasDedicatedWarpActive && !serverWarping;
-			_wasDedicatedWarpActive = serverWarping;
 
 			if (serverWarping && TooWeakToSleep())
 			{
 				Log("personal sleep ends: too weak during server warp");
-				EndEffects(false);
+				EndEffects(true);
 				return;
 			}
+			if (_personalAge < SharedSleepTiming.FadeInSeconds) return;
 
-			bool holdDuringServerWarp = serverWarping && (GameState.inBed != null || GameState.sleepingInTavern) &&
-			    (Has(LocalPresence(), SleepPresenceMsg.Timeskip) || GameState.sleepingInTavern || GameState.currentHouse != null);
-
-			// Rested: the screen clears and he may stay in bed (unless server sleep warp is still advancing toward morning).
-			bool rested = PlayerNeeds.sleep >= RestedSleep && (!holdDuringServerWarp || warpJustStopped);
+			// SleepEnded completes the group sleep. If someone gets up, the others
+			// resume personal sleep until rested, just as on a shared sleep cancellation.
+			bool rested = !serverWarping && PlayerNeeds.sleep >= RestedSleep;
 			bool keyWake = GameState.inBed == null && !MenuTakesInput() && !Runtime.CoopKeybinds.SuppressGameplayInput &&
 			               !(coop != null && (coop.CoopMenuOpen || coop.ModalOverlayOpen || coop.MenuTypingText)) && Input.anyKeyDown;
-			if (!_recovery && !rested && !warpJustStopped && !keyWake) return;
-			Log("personal sleep ends: " + (_recovery ? "recovery done" : warpJustStopped ? "server warp ended" : rested ? "rested" : "key") +
+			if (!_recovery && !rested && !keyWake) return;
+			Log("personal sleep ends: " + (_recovery ? "recovery done" : rested ? "rested" : "key") +
 			    " after " + _personalAge.ToString("F0") + "s");
-			// A rested sleeper in a house or on a moored boat can start another time skip
-			// just by staying in bed. Leave the bed when the shared warp stops.
-			EndEffects(warpJustStopped && rested &&
-			    (GameState.currentHouse != null || Has(LocalPresence(), SleepPresenceMsg.Timeskip)));
+			EndEffects(false);
 		}
 
 		/// <summary>A client reports its presence to the host; the host decides on the shared sleep.</summary>
@@ -867,7 +870,8 @@ namespace SailwindCoop.Sync
 				if (inBed) flags |= SleepPresenceMsg.InBed;
 				if (_personal || _blackout || (inBed && GameState.currentHouse != null)) flags |= SleepPresenceMsg.Wants;
 			}
-			if (PlayerNeeds.sleep >= NeedsSleepBelow) flags |= SleepPresenceMsg.Rested;
+			float restedAt = DedicatedWarpActive ? RestedSleep : NeedsSleepBelow;
+			if (PlayerNeeds.sleep >= restedAt) flags |= SleepPresenceMsg.Rested;
 			// A house bed sleeps like a tavern night in the game (Sleep.Update: no waking when
 			// rested, morning between 7 and 10); the flag only asks the host for that ending.
 			if (GameState.sleepingInTavern || (inBed && GameState.currentHouse != null)) flags |= SleepPresenceMsg.Tavern;
@@ -1116,7 +1120,6 @@ namespace SailwindCoop.Sync
 			_recoveryAge = 0f;
 			_nextPointerScanAt = 0f;
 			_cachedPointers = null;
-			_wasDedicatedWarpActive = false;
 		}
 
 		private void UpdateLocalInputActivity(float dt)

@@ -15,6 +15,13 @@ namespace SailwindCoop.Sync
 		private float _stalledFor;
 		private float _lastHour;
 
+		// A player can join a running warp from AFK without a new clock transition.
+		internal static bool ShouldJoinWarp(bool warping, bool inBed, bool asleep, bool recovering)
+			=> warping && inBed && !asleep && !recovering;
+
+		internal static bool BlockBedInput(bool dedicated, bool personal, bool recovering, float age)
+			=> dedicated && personal && !recovering && age < FadeInSeconds;
+
 		internal static float FrameBudget(float fixedStep, float normalBudget)
 			=> System.Math.Min(normalBudget, fixedStep * MaxFixedSteps);
 
