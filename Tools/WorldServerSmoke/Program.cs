@@ -2369,6 +2369,14 @@ internal static partial class Program
             }), "Modless economy authority should seed vanilla markets and FX rates");
             ulong rev1 = transport.Sent.Where(x => x.SessionId == p1.SessionId)
                 .Select(x => x.Msg).OfType<EconomyStateMsg>().Single().MarketRevision;
+            PortMarketWorldSnapshot Quotes()
+            {
+                host.ModCompat.PopulateEconomySnapshot(out _, out _, out _, out _, out var ports, out _, out _);
+                return ports.Single();
+            }
+            var prices = new MarketQuotesMsg { Port = 0, MarketRevision = rev1, Buy = new[] { 0, 112 }, Sell = new[] { 56, 103 } };
+            Assert(!Send(p2, prices) && Send(p1, prices) && Quotes().BuyPrices[1] == 112 && Quotes().SellPrices[0] == 56,
+                "Only the economy authority can publish live purchase and sale prices");
             Assert(transport.Sent.Any(x => x.SessionId == p2.SessionId && x.Msg is EconomyStateMsg m &&
                 m.VanillaStock && m.Ports.Single().Supply[1] == 15f && m.HasFx && m.Rates[0] == 1.0),
                 "Second modless player on the same island should receive seeded vanilla stock and FX rates");
@@ -2384,6 +2392,9 @@ internal static partial class Program
                 m.VanillaStock && m.Ports.Single().Supply[1] == 12f),
                 "Second player must receive live Water supply drop (15 -> 12) immediately");
             transport.Sent.Clear();
+
+            Assert(Quotes().BuyPrices.Length == 0 && !Send(p1, prices),
+                "A trade must invalidate quotes and reject delayed prices from the old revision");
 
             // Player 2 buys 2 Water and exchanges currency -> Player 1 sees supply 12 -> 10 and rate change.
             Assert(Send(p2, new EconomyDeltaMsg
@@ -2417,6 +2428,42 @@ internal static partial class Program
             Assert(lateBaseline.VanillaStock && lateBaseline.Ports.Single().Supply[1] == 10f &&
                 lateBaseline.HasFx && Math.Abs(lateBaseline.Rates[0] - 1.05) < 0.0001,
                 "Late-joining modless player must receive persisted live vanilla market baseline");
+
+            // The quote for port 0 can cross a stock update for another port.
+            prices.MarketRevision = lateBaseline.MarketRevision;
+            Assert(Send(p1, new EconomyStateMsg
+            {
+                VanillaStock = true, MarketRevision = prices.MarketRevision,
+                Ports = new[] { new MarketPort { Port = 1, Bonus = float.NaN, Supply = new[] { 1f } } },
+            }) && Send(p1, prices), "Unrelated ports must not force a full quote retransmission");
+            var other = new MarketQuotesMsg { Port = 1, CurrencyIndex = 1, MarketRevision = prices.MarketRevision + 1,
+                Buy = new[] { 70 }, Sell = new[] { 65 } };
+            Assert(Send(p1, other), "Second currency must have an initial price");
+            PortMarketWorldSnapshot PortQuotes(int index)
+            {
+                host.ModCompat.PopulateEconomySnapshot(out _, out _, out _, out _, out var ports, out _, out _);
+                return ports.Single(port => port.PortIndex == index);
+            }
+            long otherTime = PortQuotes(1).QuoteUtcMs;
+            Assert(Send(p2, new EconomyDeltaMsg { Seq = 2, Rates = new[] { 0.1, 0.0, 0.0, 0.0 } }) &&
+                PortQuotes(0).QuoteUtcMs == 0 && PortQuotes(0).BuyPrices.Length == 0 && !Send(p1, prices) &&
+                PortQuotes(1).QuoteUtcMs == otherTime && PortQuotes(1).BuyPrices[0] == 70,
+                "FX delta must expire only the affected currency and preserve unrelated timestamps");
+            prices.MarketRevision = other.MarketRevision + 1;
+            Assert(Send(p1, prices) && Send(p1, new EconomyStateMsg
+            {
+                VanillaStock = true, MarketRevision = prices.MarketRevision, HasFx = true,
+                Rates = new[] { 1.05 + 0.1, 0.6, 0.5, 2.0 },
+            }) && PortQuotes(0).BuyPrices[1] == 112 && PortQuotes(1).QuoteUtcMs == 0 &&
+                !Send(p1, other), "Full FX snapshot must also invalidate by currency");
+            var beforeHandover = host.ModCompat.CompatEconomyRevision;
+            host.ModCompat.SetPrimaryEconomyLeader(p2.NetId);
+            host.ModCompat.PopulateEconomySnapshot(out _, out _, out _, out _, out var afterHandover, out _, out _);
+            Assert(host.ModCompat.CompatEconomyRevision > beforeHandover && !Send(p1, prices) &&
+                afterHandover.All(p => p.QuoteUtcMs == 0 && p.BuyPrices.Length == 0 && p.SellPrices.Length == 0),
+                "Changing authority must invalidate map prices and timestamps");
+            host.ModCompat.SetPrimaryEconomyLeader(0);
+            Assert(!Send(p1, prices), "No leader means no live quote publisher");
 
             // World previously running EO can transition cleanly to vanilla once no EO peers are online (and rejects non-authority).
             var eoHostDir = Path.Combine(tempRoot, "eo-to-vanilla-market");

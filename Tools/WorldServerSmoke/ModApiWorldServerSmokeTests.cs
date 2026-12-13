@@ -1480,6 +1480,10 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
                 Assert(foundOnline, "Expected online player Navigator in positions.json");
             }
 
+            SendModWireMsg(host, 91u, new MarketQuotesMsg
+            {
+                MarketRevision = 1, Port = 0, CurrencyIndex = 2, Buy = new[] { 0, 112, 80 }, Sell = new[] { 56, 103, 75 },
+            });
             // Spoofed/corrupt wind (> 250 m/s) must be rejected without overwriting valid bubble wind
             SendModWireMsg(host, 91u, new EnvStateMsg
             {
@@ -1530,6 +1534,10 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
                     Assert(pid != 2 && pid != 3,
                         "Unmutated synthetic starter port " + pid + " must not leak into economy.json");
                 }
+                var livePort = ecoDoc.RootElement.GetProperty("ports").EnumerateArray().Single(p => p.GetProperty("portIndex").GetInt32() == 0);
+                Assert(livePort.GetProperty("quoteUtcMs").GetInt64() > 0 && livePort.GetProperty("quoteCurrencyIndex").GetInt32() == 2 &&
+                    livePort.GetProperty("buyPrices")[1].GetInt32() == 112 && livePort.GetProperty("sellPrices")[0].GetInt32() == 56,
+                    "WorldMap must export current buy and sell quotes by good index");
                 Assert(ecoDoc.RootElement.GetProperty("demandEvents").GetArrayLength() == 1, "Expected 1 demand event in economy.json");
                 var tradesArr = ecoDoc.RootElement.GetProperty("recentTrades");
                 Assert(tradesArr.GetArrayLength() >= 2 &&

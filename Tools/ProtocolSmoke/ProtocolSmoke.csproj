@@ -52,6 +52,7 @@
     <Compile Include="..\..\Net\NetRegistry.cs" Link="Net\NetRegistry.cs" />
     <Compile Include="..\..\Sync\World\SleepTransitionState.cs" Link="Sync\World\SleepTransitionState.cs" />
     <Compile Include="..\..\Sync\Boats\DeckForceTimeline.cs" Link="Sync\Boats\DeckForceTimeline.cs" />
+    <Compile Include="..\..\Sync\Economy\MarketQuoteBuilder.cs" Link="Sync\Economy\MarketQuoteBuilder.cs" />
     <Compile Include="..\..\Sync\Economy\CargoTradeJournal.cs" Link="Sync\Economy\CargoTradeJournal.cs" />
   </ItemGroup>
 

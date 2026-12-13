@@ -90,7 +90,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     public int TargetServerPluginApiVersion => 2;
     public string PluginGuid => MapModGuid;
     public string DisplayName => "Sailwind World Map & Economy";
-    public string Version => "2.0.0";
+    public string Version => "2.1.0";
 
     public void Initialize(ISailwindServerContext context)
     {
@@ -892,6 +892,12 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         return TryWriteFileAtomic(_positionsPath, JsonSerializer.SerializeToUtf8Bytes(doc, JsonOptions));
     }
 
+    // The panel also installs this plugin on older API v2 servers without live quotes.
+    private static readonly System.Reflection.FieldInfo? QuoteTimeField = typeof(PortMarketWorldSnapshot).GetField("QuoteUtcMs");
+    private static readonly System.Reflection.FieldInfo? CurrencyField = typeof(PortMarketWorldSnapshot).GetField("QuoteCurrencyIndex");
+    private static readonly System.Reflection.FieldInfo? BuyField = typeof(PortMarketWorldSnapshot).GetField("BuyPrices");
+    private static readonly System.Reflection.FieldInfo? SellField = typeof(PortMarketWorldSnapshot).GetField("SellPrices");
+
     private bool WriteEconomySnapshotIfChanged(bool force)
     {
         if (_ctx == null) return false;
@@ -982,6 +988,10 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
                 Bonus = float.IsFinite(p.Bonus) ? Math.Round(p.Bonus, 3) : null,
                 PortRevision = p.PortRevision,
                 Supply = safeSupply,
+                QuoteUtcMs = QuoteTimeField?.GetValue(p) as long? ?? 0,
+                QuoteCurrencyIndex = CurrencyField?.GetValue(p) as int? ?? -1,
+                BuyPrices = BuyField?.GetValue(p) as int[] ?? [],
+                SellPrices = SellField?.GetValue(p) as int[] ?? [],
                 DatabaseGoods = dbGoods,
             });
         }
@@ -2008,6 +2018,10 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         public double? Bonus { get; init; }
         public uint PortRevision { get; init; }
         public double[] Supply { get; init; } = [];
+        public long QuoteUtcMs { get; init; }
+        public int QuoteCurrencyIndex { get; init; } = -1;
+        public int[] BuyPrices { get; init; } = [];
+        public int[] SellPrices { get; init; } = [];
         public List<MapDbGoodDto> DatabaseGoods { get; init; } = [];
     }
 

@@ -182,6 +182,31 @@ namespace SailwindCoop.WorldServer
         private double[] _marketFxShops = new double[4];
         private bool _marketHasDemand;
         private MarketEvent[] _marketEvents = Array.Empty<MarketEvent>();
+        private struct PortQuotes
+        {
+            public ulong MinimumRevision;
+            public MarketQuotesMsg Prices;
+            public long ReceivedUtcMs;
+        }
+        private readonly Dictionary<short, PortQuotes> _quotes = new Dictionary<short, PortQuotes>();
+        private ulong _quoteFloor;
+        private readonly ulong[] _currencyQuoteFloors = new ulong[4];
+
+        private void InvalidateQuotes(ulong revision)
+        {
+            _quotes.Clear();
+            _quoteFloor = revision;
+            Array.Clear(_currencyQuoteFloors, 0, _currencyQuoteFloors.Length);
+        }
+
+        // Keep a floor even for ports whose first quote is still in flight.
+        private void UpdateMarketRates(double[] rates)
+        {
+            for (int i = 0; i < _currencyQuoteFloors.Length; i++)
+                if (i >= _marketRates.Length || i >= rates.Length || _marketRates[i] != rates[i])
+                    _currencyQuoteFloors[i] = _marketRevision + 1;
+            _marketRates = rates;
+        }
         private readonly Dictionary<short, MarketPort> _marketPorts = new Dictionary<short, MarketPort>();
         private readonly Dictionary<string, float[]> _sailDamage = new Dictionary<string, float[]>(StringComparer.Ordinal);
         private readonly HashSet<string> _playerHomes = new HashSet<string>(StringComparer.Ordinal);
@@ -292,7 +317,13 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<string, PendingRequester> _petPurchaseTargets = new Dictionary<string, PendingRequester>(StringComparer.Ordinal);
 
         public uint PrimaryEconomyNetId => _primaryEconomyNetId;
-        public void SetPrimaryEconomyLeader(uint netId) => _primaryEconomyNetId = netId;
+        public void SetPrimaryEconomyLeader(uint netId)
+        {
+            if (_primaryEconomyNetId == netId) return;
+            _primaryEconomyNetId = netId;
+            InvalidateQuotes(_marketRevision);
+            _compatEconomyRevision++;
+        }
         private bool IsEconomyAuthoritySender(ModCompatSenderContext sender) =>
             sender != null && sender.IsBubbleLeader && (_primaryEconomyNetId == 0u || sender.NetId == _primaryEconomyNetId);
 
@@ -365,6 +396,7 @@ namespace SailwindCoop.WorldServer
                 case MsgType.PetState:
                 case MsgType.FinancedCargo:
                 case MsgType.OfficeState:
+                case MsgType.MarketQuotes:
                 case MsgType.EconomyState:
                 case MsgType.EconomyDelta:
                 case MsgType.ThrowingHookPull:
@@ -1280,6 +1312,23 @@ namespace SailwindCoop.WorldServer
                     return HandleFinancedCargo(financed, sender, transport, activePeers);
                 case OfficeStateMsg office:
                     return HandleOfficeState(office, sender, transport, activePeers);
+                case MarketQuotesMsg quotes:
+                    // A concurrent trade elsewhere does not invalidate this port's prices.
+                    _quotes.TryGetValue(quotes.Port, out var current);
+                    if (_primaryEconomyNetId == 0 || !IsEconomyAuthoritySender(sender) ||
+                        quotes.MarketRevision > _marketRevision || quotes.MarketRevision < _quoteFloor ||
+                        quotes.CurrencyIndex >= _currencyQuoteFloors.Length ||
+                        quotes.MarketRevision < _currencyQuoteFloors[quotes.CurrencyIndex] ||
+                        quotes.MarketRevision < current.MinimumRevision ||
+                        !_marketPorts.TryGetValue(quotes.Port, out var quotedPort) ||
+                        quotes.Buy.Length != quotedPort.Supply.Length) return false;
+                    _quotes[quotes.Port] = new PortQuotes
+                    {
+                        Prices = quotes, MinimumRevision = quotes.MarketRevision,
+                        ReceivedUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    };
+                    _compatEconomyRevision++;
+                    return true;
                 case EconomyStateMsg marketState:
                     return HandleEconomyState(marketState, sender, transport, activePeers);
                 case EconomyDeltaMsg marketDelta:
@@ -2544,7 +2593,7 @@ namespace SailwindCoop.WorldServer
             {
                 _marketHasFx = true;
                 _marketFxDay = msg.FxDay;
-                _marketRates = (double[])(msg.Rates ?? Array.Empty<double>()).Clone();
+                UpdateMarketRates((double[])msg.Rates.Clone());
                 _marketBasis = (double[])(msg.Basis ?? Array.Empty<double>()).Clone();
                 _marketSmooth = (double[])(msg.Smooth ?? Array.Empty<double>()).Clone();
                 _marketCloses = (double[])(msg.Closes ?? Array.Empty<double>()).Clone();
@@ -2563,6 +2612,7 @@ namespace SailwindCoop.WorldServer
                     MarketPort p = msg.Ports[i];
                     if (_marketPorts.Count >= EconomyStateMsg.MaxPorts && !_marketPorts.ContainsKey(p.Port))
                         continue;
+                    _quotes[p.Port] = new PortQuotes { MinimumRevision = _marketRevision + 1 };
                     _marketPorts[p.Port] = new MarketPort
                     {
                         Port = p.Port,
@@ -2652,11 +2702,12 @@ namespace SailwindCoop.WorldServer
             foreach (short p in touched)
             {
                 MarketPort port = _marketPorts[p];
+                _quotes[p] = new PortQuotes { MinimumRevision = _marketRevision + 1 };
                 port.Supply = stagedSupply[p];
                 _marketPorts[p] = port;
             }
             if (candidateRates != null)
-                _marketRates = candidateRates;
+                UpdateMarketRates(candidateRates);
             if (msg.Cargo != null)
                 for (int i = 0; i < msg.Cargo.Length && i < 4; i++)
                     _marketFxCargo[i] += msg.Cargo[i];
@@ -3451,6 +3502,7 @@ namespace SailwindCoop.WorldServer
             Array.Clear(_marketFxShops, 0, _marketFxShops.Length);
             _marketHasDemand = false;
             _marketEvents = Array.Empty<MarketEvent>();
+            InvalidateQuotes(_marketRevision);
             _marketPorts.Clear();
             _sailDamage.Clear();
             _playerHomes.Clear();
@@ -3852,6 +3904,7 @@ namespace SailwindCoop.WorldServer
             _marketCloses = msg.Closes ?? Array.Empty<double>();
             _marketHasDemand = msg.HasDemand;
             _marketEvents = msg.Events ?? Array.Empty<MarketEvent>();
+            InvalidateQuotes(_marketRevision);
             _marketPorts.Clear();
             if (msg.Ports != null)
             {
@@ -4135,9 +4188,17 @@ namespace SailwindCoop.WorldServer
                 foreach (var kv in _marketPorts)
                 {
                     MarketPort mp = kv.Value;
+                    _quotes.TryGetValue(mp.Port, out var entry);
+                    var quotes = entry.Prices;
+                    if (quotes != null && quotes.MarketRevision < _currencyQuoteFloors[quotes.CurrencyIndex])
+                        quotes = null;
                     livePorts.Add(new PortMarketWorldSnapshot
                     {
                         PortIndex = mp.Port,
+                        QuoteUtcMs = quotes == null ? 0 : entry.ReceivedUtcMs,
+                        QuoteCurrencyIndex = quotes == null ? -1 : quotes.CurrencyIndex,
+                        BuyPrices = quotes == null ? Array.Empty<int>() : (int[])quotes.Buy.Clone(),
+                        SellPrices = quotes == null ? Array.Empty<int>() : (int[])quotes.Sell.Clone(),
                         Bonus = mp.Bonus,
                         Supply = mp.Supply != null ? (float[])mp.Supply.Clone() : Array.Empty<float>(),
                         PortRevision = 0u,

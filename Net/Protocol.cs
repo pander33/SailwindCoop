@@ -284,6 +284,7 @@ namespace SailwindCoop.Net
                 case MsgType.MoneyOffer: return new MoneyOfferMsg();
                 case MsgType.WalletState: return new WalletStateMsg();
                 case MsgType.WalletDelta: return new WalletDeltaMsg();
+                case MsgType.MarketQuotes: return new MarketQuotesMsg();
                 case MsgType.EconomyState: return new EconomyStateMsg();
                 case MsgType.EconomyDelta: return new EconomyDeltaMsg();
                 case MsgType.FinancedCargo: return new FinancedCargoMsg();
@@ -496,6 +497,7 @@ namespace SailwindCoop.Net
                 case MsgType.ModStateBaseline:
                     return BulkStateChannel;
 
+                case MsgType.MarketQuotes:
                 case MsgType.EconomyState:
                 case MsgType.EconomyDelta:
                 case MsgType.OfficeState:

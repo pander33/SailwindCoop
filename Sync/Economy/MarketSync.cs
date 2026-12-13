@@ -108,18 +108,12 @@ namespace SailwindCoop.Sync
             }
             _pending.Clear();
             _pendingSince = -1f;
-            if (!SessionGateway.IsEconomyAuthority(_net) && GameState.playing && !GameState.currentlyLoading)
+            // Rebuild both overlays even on the authority. Cargo trades can still be outstanding.
+            CollectPendingTrades();
+            if (GameState.playing && !GameState.currentlyLoading)
             {
-                CollectPendingTrades();
-                if (PaintMarkets()) EconomyOverhaulCompat.RefreshTradeBook();
-                if (hadRates && _hostFx != null && _hostFx.Rates != null && _hostFx.Rates.Length > 0)
-                {
-                    var rates = (double[])_hostFx.Rates.Clone();
-                    for (int i = 0; i < rates.Length && i < _pendingRates.Length; i++) rates[i] += _pendingRates[i];
-                    if (!EconomyOverhaulCompat.MarketsOn) WriteVanillaFx(rates);
-                    else EconomyOverhaulCompat.WriteFx(_hostFx.FxDay, rates, (double[])_hostFx.Basis.Clone(),
-                        (double[])_hostFx.Smooth.Clone(), (double[])_hostFx.Closes.Clone(), preservePressure: false);
-                }
+                if (!SessionGateway.IsEconomyAuthority(_net) && PaintMarkets()) EconomyOverhaulCompat.RefreshTradeBook();
+                if (hadRates) ApplyHostFx();
             }
         }
 
@@ -156,6 +150,44 @@ namespace SailwindCoop.Sync
         private ulong _dedicatedMarketRevision;
         private float _pendingSince = -1f;
 
+        private readonly Dictionary<short, MarketQuotesMsg> _sentQuotes = new Dictionary<short, MarketQuotesMsg>();
+        private float _nextQuoteScan;
+
+        // Only quote acknowledged stock. Recheck price-only changes (including modded markets)
+        // without feeding telemetry back into gameplay or the market revision.
+        private void PublishQuotes(IslandMarket[] markets, float now)
+        {
+            var fx = CurrencyMarket.instance;
+            if (fx == null || fx.currentPrices == null || _retryFx || _hostFx == null) return;
+            bool refresh = now >= _nextQuoteScan;
+            if (refresh) _nextQuoteScan = now + 5f;
+            foreach (var port in _hostPorts.Values)
+            {
+                if (_sentQuotes.TryGetValue(port.Port, out var previous) && !refresh) continue;
+                var market = Market(markets, port.Port);
+                if (market == null || _unappliedPorts.Contains(port.Port)) continue;
+                try
+                {
+                    int currency = market.GetPortRegion();
+                    if (!MarketQuoteBuilder.RateReady(currency, _pendingRates, _hostFx.Rates, fx.currentPrices)) continue;
+                    var quotes = MarketQuoteBuilder.Capture(port, market.currentSupply, _dedicatedMarketRevision,
+                        (byte)currency, previous, i => PrefabsDirectory.instance.GetGood(i) != null,
+                        market.HasGood, market.GetBuyPrice, market.GetSellPrice,
+                        raw => fx.GetBuyPriceInCurrency((Currency)currency, raw, false),
+                        raw => fx.GetSellPriceInCurrency((Currency)currency, raw, false));
+                    if (quotes == null) continue;
+                    SessionGateway.Send(_net, quotes, DeliveryMethod.ReliableOrdered);
+                    _sentQuotes[port.Port] = quotes;
+                }
+                catch (Exception ex)
+                {
+                    Plugin.Logger.ReportError("[Markets] map quotes", ex, ref _quoteFailures);
+                }
+            }
+        }
+
+        private Runtime.CoopLog.Repeat _quoteFailures;
+
         private void TickHost()
         {
             if (!GameState.playing || GameState.currentlyLoading) return;
@@ -168,6 +200,7 @@ namespace SailwindCoop.Sync
             {
                 RetryUnloadedMarkets();
                 if (_pending.Count != 0) return; // Local trades publish deltas and wait for their canonical acknowledgement.
+                if (_retryFx) ApplyHostFx();
                 double[] dedFx, dedRates, dedBasis, dedSmooth, dedCloses;
                 int dedFxDay;
                 MarketEvent[] dedEvents;
@@ -199,8 +232,12 @@ namespace SailwindCoop.Sync
                     if (Changed(_dedicatedView, port.Port, port.Supply, port.Bonus))
                         _portBuffer.Add(port);
                 }
-                bool dedFxChanged = dedFx != null && !Same(_dedicatedView.Fx, dedFx);
+                // EO will not roll back a settled day. Let that newer day reach the server
+                // but never overwrite an unapplied snapshot with stale local rates.
+                bool dedFxChanged = dedFx != null && (!_retryFx || (!vanilla && dedFxDay > _hostFx.FxDay)) &&
+                    !Same(_dedicatedView.Fx, dedFx);
                 bool dedDemandChanged = !vanilla && dedDemandView != null && !Same(_dedicatedView.Demand, dedDemandView);
+                if (!dedFxChanged) PublishQuotes(dedMarkets, now);
                 if (_portBuffer.Count == 0 && !dedFxChanged && !dedDemandChanged) return;
                 var dedMsg = new EconomyStateMsg
                 {
@@ -382,6 +419,7 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<int, MarketPrices> _prices = new Dictionary<int, MarketPrices>();
         private readonly double[] _pendingRates = new double[4];
         private EconomyStateMsg _hostFx;
+        private bool _retryFx;
 
         private struct MarketPrices
         {
@@ -458,38 +496,55 @@ namespace SailwindCoop.Sync
                 else if (msg.AckSeq > 0) _pendingSince = Time.unscaledTime;
                 foreach (var p in msg.Ports)
                 {
+                    _sentQuotes.Remove(p.Port);
                     _hostPorts[p.Port] = p;
                     _repaint.Add(p.Port);
                 }
-                if (msg.HasFx) _hostFx = msg;
+                if (msg.HasFx)
+                {
+                    MarketQuoteBuilder.InvalidateChangedRates(_sentQuotes, _hostFx?.Rates, msg.Rates);
+                    _hostFx = msg;
+                    _retryFx = true;
+                }
                 _repaint.UnionWith(_unappliedPorts);
                 CollectPendingTrades();
 
                 // Even an ack-only reply can remove a local change from the overlay.
                 bool pricesChanged = PaintMarkets();
-                if (_hostFx != null && _hostFx.Rates != null && _hostFx.Rates.Length > 0 && (msg.HasFx || ratesAcknowledged))
-                {
-                    var rates = (double[])_hostFx.Rates.Clone();
-                    for (int i = 0; i < rates.Length && i < _pendingRates.Length; i++) rates[i] += _pendingRates[i];
-                    bool isAuthority = SessionGateway.IsEconomyAuthority(_net);
-                    if (!EconomyOverhaulCompat.MarketsOn)
-                    {
-                        WriteVanillaFx(rates);
-                        if (isAuthority)
-                            _dedicatedView.Fx = ReadVanillaFx();
-                    }
-                    else
-                    {
-                        bool applied = EconomyOverhaulCompat.WriteFx(_hostFx.FxDay, rates, (double[])_hostFx.Basis.Clone(),
-                            (double[])_hostFx.Smooth.Clone(), (double[])_hostFx.Closes.Clone(), preservePressure: isAuthority);
-                        if (applied && isAuthority)
-                            _dedicatedView.Fx = EconomyOverhaulCompat.ReadFx(out _, out _, out _, out _, out _);
-                    }
-                }
+                if (msg.HasFx || ratesAcknowledged) ApplyHostFx();
                 if (msg.HasDemand && EconomyOverhaulCompat.MarketsOn) EconomyOverhaulCompat.WriteDemand(msg.Events);
                 if (pricesChanged || msg.HasFx || msg.HasDemand || ratesAcknowledged) EconomyOverhaulCompat.RefreshTradeBook();
+                // Capture before the next simulation tick can move stock away from this acknowledgement.
+                if (SessionGateway.IsDedicatedPlaying && SessionGateway.IsEconomyAuthority(_net) &&
+                    GameState.playing && !GameState.currentlyLoading)
+                    PublishQuotes(Markets(), Time.unscaledTime);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[Markets] OnEconomyState: " + e.Message); }
+        }
+
+        private void ApplyHostFx()
+        {
+            if (_hostFx == null) return;
+            _retryFx = true;
+            if (_hostFx.Rates == null || _hostFx.Rates.Length == 0) return;
+            var rates = (double[])_hostFx.Rates.Clone();
+            for (int i = 0; i < rates.Length && i < _pendingRates.Length; i++) rates[i] += _pendingRates[i];
+            bool authority = SessionGateway.IsEconomyAuthority(_net);
+            if (EconomyOverhaulCompat.MarketsOn)
+            {
+                if (!EconomyOverhaulCompat.WriteFx(_hostFx.FxDay, rates, (double[])_hostFx.Basis.Clone(),
+                    (double[])_hostFx.Smooth.Clone(), (double[])_hostFx.Closes.Clone(), preservePressure: authority)) return;
+                if (authority)
+                    _dedicatedView.Fx = EconomyOverhaulCompat.ReadFx(out _, out _, out _, out _, out _);
+            }
+            else
+            {
+                WriteVanillaFx(rates); // false also means the rates already matched.
+                var actual = ReadVanillaFx();
+                if (actual == null || actual.Length != rates.Length) return;
+                if (authority) _dedicatedView.Fx = actual;
+            }
+            _retryFx = false;
         }
 
         private void CollectPendingTrades()
@@ -851,6 +906,7 @@ namespace SailwindCoop.Sync
 
         public void OnEconomyAuthorityChanged(bool isAuthority)
         {
+            _sentQuotes.Clear();
             _dedicatedView.Ports.Clear();
             _dedicatedView.Fx = null;
             _dedicatedView.Demand = null;
@@ -868,6 +924,7 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             _peers.Clear();
+            _sentQuotes.Clear();
             _dedicatedView.Ports.Clear();
             _dedicatedView.Fx = null;
             _dedicatedView.Demand = null;
@@ -886,6 +943,8 @@ namespace SailwindCoop.Sync
             _pendingStock.Clear();
             _hostPorts.Clear();
             _hostFx = null;
+            _retryFx = false;
+            Array.Clear(_pendingRates, 0, _pendingRates.Length);
             _repaint.Clear();
             _unappliedPorts.Clear();
             _prices.Clear();

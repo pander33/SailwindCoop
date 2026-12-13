@@ -58,6 +58,7 @@ namespace SailwindCoop.Net
                 case MsgType.ModFileRequest:
 #endif
                 case MsgType.WalletDelta:
+                case MsgType.MarketQuotes:
                 case MsgType.EconomyDelta:
                 case MsgType.DiceRequest:
                 case MsgType.PetRequest:

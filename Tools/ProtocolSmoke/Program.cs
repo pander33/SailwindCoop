@@ -4,14 +4,57 @@ using System.Linq;
 using System.Reflection;
 using LiteNetLib.Utils;
 using SailwindCoop.Net;
+using SailwindCoop.Sync;
 
 namespace ProtocolSmoke
 {
     internal static class Program
     {
+        private static void TestMarketQuotes(List<string> failures)
+        {
+            var port = new MarketPort { Port = 7, Supply = new[] { 0f, 4f, -2f } };
+            var stock = (float[])port.Supply.Clone();
+            MarketQuotesMsg Capture(ulong revision, MarketQuotesMsg previous, int rate) =>
+                SailwindCoop.Sync.MarketQuoteBuilder.Capture(port, stock, revision, 2, previous,
+                    i => i != 0, i => stock[i] > 0,
+                    i => 100 - (int)stock[i], i => 90 - (int)stock[i],
+                    raw => raw * rate + 1, raw => raw * rate - 1);
+
+            stock[1] = 3;
+            if (Capture(1, null, 2) != null) failures.Add("Unconfirmed local stock was quoted");
+            stock[1] = 4;
+            var first = Capture(1, null, 2);
+            if (first == null || first.Port != 7 || first.CurrencyIndex != 2 || first.MarketRevision != 1 ||
+                !first.Buy.SequenceEqual(new[] { 0, 193, 0 }) || !first.Sell.SequenceEqual(new[] { 0, 171, 183 }))
+                failures.Add("Wrong market availability, buy/sell conversion or good index");
+            if (Capture(2, first, 2) != null) failures.Add("Unrelated revision resent identical quotes");
+            var converted = Capture(2, first, 3);
+            if (converted == null || converted.Buy[1] != 289 || converted.Sell[2] != 275)
+                failures.Add("Currency change did not refresh quotes");
+            var pending = new[] { 0.1, 0.0 };
+            var confirmed = new[] { 1.1, 0.5 };
+            var actual = new[] { 1f, 0.5f };
+            if (MarketQuoteBuilder.RateReady(0, pending, confirmed, actual) ||
+                !MarketQuoteBuilder.RateReady(1, pending, confirmed, actual))
+                failures.Add("Pending FX must block only its own currency");
+            Array.Clear(pending, 0, pending.Length);
+            if (MarketQuoteBuilder.RateReady(0, pending, confirmed, actual))
+                failures.Add("Unapplied FX must not be used for quotes");
+            actual[0] = 1.1f;
+            if (!MarketQuoteBuilder.RateReady(0, pending, confirmed, actual))
+                failures.Add("Confirmed FX must resume quotes after a timeout");
+            var sent = new Dictionary<short, MarketQuotesMsg> {
+                [1] = new MarketQuotesMsg { CurrencyIndex = 0 }, [2] = new MarketQuotesMsg { CurrencyIndex = 1 }
+            };
+            MarketQuoteBuilder.InvalidateChangedRates(sent, new[] { 1.0, 0.5 }, confirmed);
+            if (sent.Count != 1 || !sent.ContainsKey(2))
+                failures.Add("FX refresh must keep unchanged currency quotes");
+        }
+
         private static int Main()
         {
             var failures = new List<string>();
+            TestMarketQuotes(failures);
             var messageTypes = typeof(INetMessage).Assembly.GetTypes()
                 .Where(t => typeof(INetMessage).IsAssignableFrom(t) && !t.IsAbstract && t.GetConstructor(Type.EmptyTypes) != null)
                 .OrderBy(t => t.Name)
@@ -244,6 +287,7 @@ namespace ProtocolSmoke
                     Total = 18, Offers = new MissionJournalMsg { Missions = new[] {
                         new MissionEntry { MissionIndex = 2, OriginPort = 9, DestinationPort = 7, GoodPrefabIndex = 1203,
                             GoodCount = 1, TotalPrice = 250, DueDay = 93, PostalKind = 3, PostalTab = 2, PostalLetterId = "letter9" } } } },
+                new MarketQuotesMsg { MarketRevision = 42, Port = 3, Buy = new[] { 0, 130 }, Sell = new[] { 94, 120 } },
                 new EconomyStateMsg { AckSeq = 0x0B0C0D0E, MarketRevision = 0x100000002UL, HasFx = true, FxDay = 812,
                     Rates = new[] { 0.221, 1.93, 0.498, 0.006 }, Basis = new[] { 0.22, 1.9, 0.5, 0.006 },
                     Smooth = new[] { 0.2205, 1.91, 0.499, 0.006 }, Closes = new[] { 0.22, 1.9, 0.5, 0.219, 1.92, 0.51 },
@@ -1310,7 +1354,7 @@ namespace ProtocolSmoke
                     failures.Add("ChannelFor(" + t + ") expected interactive (0), got " + PeerExt.ChannelFor(t));
             foreach (MsgType t in new[]
             {
-                MsgType.EconomyState, MsgType.EconomyDelta, MsgType.OfficeState, MsgType.MissionJournal,
+                MsgType.EconomyState, MsgType.EconomyDelta, MsgType.MarketQuotes, MsgType.OfficeState, MsgType.MissionJournal,
                 MsgType.MissionReward, MsgType.PostalBoard, MsgType.EconomicEventsState,
                 MsgType.TradeSale, MsgType.TradePurchase, MsgType.TradeSaleReceipt, MsgType.WalletState, MsgType.WalletDelta
             })

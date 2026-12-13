@@ -483,6 +483,40 @@ namespace SailwindCoop.Net
         public float[] Supply;
     }
 
+    // Independent of the persisted market payload. Zero means no quote on that side.
+    public sealed class MarketQuotesMsg : INetMessage
+    {
+        public MsgType Type => MsgType.MarketQuotes;
+        public ulong MarketRevision;
+        public short Port;
+        public byte CurrencyIndex;
+        public int[] Buy = new int[0], Sell = new int[0];
+
+        public void Serialize(NetDataWriter w)
+        {
+            if (Buy.Length != Sell.Length || Buy.Length > EconomyStateMsg.MaxGoods)
+                throw new System.IO.InvalidDataException("Invalid market quote count");
+            w.Put(MarketRevision);
+            w.Put(Port);
+            w.Put(CurrencyIndex);
+            w.Put((ushort)Buy.Length);
+            for (int i = 0; i < Buy.Length; i++) { w.Put(Buy[i]); w.Put(Sell[i]); }
+        }
+
+        public void Deserialize(NetDataReader r)
+        {
+            MarketRevision = r.GetULong();
+            Port = r.GetShort();
+            CurrencyIndex = r.GetByte();
+            int count = r.GetUShort();
+            if (count > EconomyStateMsg.MaxGoods || count * 8 > r.AvailableBytes)
+                throw new System.IO.InvalidDataException("Invalid market quote count");
+            Buy = new int[count];
+            Sell = new int[count];
+            for (int i = 0; i < count; i++) { Buy[i] = r.GetInt(); Sell[i] = r.GetInt(); }
+        }
+    }
+
     /// <summary>One demand event of Economy Overhaul: a port short of a good another port makes.</summary>
     public struct MarketEvent
     {
