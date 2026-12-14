@@ -906,6 +906,15 @@ namespace SailwindCoop.Sync
             _nextRestoreCheck = 0f;
         }
 
+        internal static SailwindCoop.WorldServer.ItemPlacementKind ResolveRestoredItemPlacement(SpawnObjectMsg msg)
+        {
+            if (msg.Attached) return SailwindCoop.WorldServer.ItemPlacementKind.Fixture;
+            if (msg.CrateId > 0) return SailwindCoop.WorldServer.ItemPlacementKind.Container;
+            return msg.Frame == CoordFrame.World
+                ? SailwindCoop.WorldServer.ItemPlacementKind.WorldShore
+                : SailwindCoop.WorldServer.ItemPlacementKind.VesselDeck;
+        }
+
         private void FlushRestoredItems()
         {
             if (!_baselineReady || _restoringItems.Count == 0 || Time.unscaledTime < _nextRestoreCheck) return;
@@ -923,9 +932,7 @@ namespace SailwindCoop.Sync
                 batch.Add(new SailwindCoop.WorldServer.ItemRecord
                 {
                     ItemId = (uint)msg.InstanceId, PrefabIndex = msg.PrefabIndex, ItemRevision = msg.Revision,
-                    Placement = msg.Frame == CoordFrame.World ? SailwindCoop.WorldServer.ItemPlacementKind.WorldShore :
-                        msg.Attached ? SailwindCoop.WorldServer.ItemPlacementKind.Fixture :
-                        msg.CrateId > 0 ? SailwindCoop.WorldServer.ItemPlacementKind.Container : SailwindCoop.WorldServer.ItemPlacementKind.VesselDeck,
+                    Placement = ResolveRestoredItemPlacement(msg),
                     ParentItemId = (uint)msg.CrateId, LocalPos = msg.Pos, LocalRot = msg.Rot,
                     SceneKey = msg.CargoPort >= 0 ? "inv:" + (100 + msg.CargoPort) : "",
                     ExtraValues = msg.Extras, Amount = msg.Amount, Health = msg.Health, Nailed = msg.Nailed, MissionIndex = msg.MissionIndex

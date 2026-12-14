@@ -33,6 +33,7 @@ namespace SailwindCoop.WorldServer
             Dispatcher = new PacketDispatcher();
             Ports = new PortCatalogService(_worldDir, EmitLog);
             VesselCatalog = new VesselCatalogService(_worldDir, EmitLog);
+            ItemCatalog = new ItemCatalogService(_worldDir, EmitLog);
             WalTx = new WalTransactionService(Database, Wal, Receipts, readOnlyMode: false);
             Economy.BindTransactionService(WalTx);
             Economy.Ports = Ports;
@@ -76,6 +77,7 @@ namespace SailwindCoop.WorldServer
             Services.Register(Dispatcher);
             Services.Register(Ports);
             Services.Register(VesselCatalog);
+            Services.Register(ItemCatalog);
             Services.Register(WalTx);
             Services.Register(Replication);
             Services.Register(AdminCommands);

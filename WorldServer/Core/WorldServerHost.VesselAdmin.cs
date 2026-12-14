@@ -16,14 +16,67 @@ namespace SailwindCoop.WorldServer
     public sealed partial class WorldServerHost
     {
         private readonly HashSet<Guid> _pendingRestoredVesselItems = new HashSet<Guid>();
+        private readonly Dictionary<Guid, HashSet<uint>> _pendingRestoredItemIdsByVessel = new Dictionary<Guid, HashSet<uint>>();
+
+        internal static List<string> GetWorldAdminCapabilities() => new List<string>
+        {
+            "vessels.v1",
+            "vessels.detail",
+            "vessels.purge.offline",
+            "vessels.transfer",
+            "items.inspect",
+            "items.move",
+            "items.delete.offline",
+            "sweep.preview",
+            "batch.v1",
+            "houses.v1",
+            "players.evacuate",
+            "players.purge.offline",
+            "dice.close",
+            "checkpoint.sync",
+        };
 
         internal static Row AdminError(string error) => new Row { ["error"] = error };
         private static string Field(Row r, string key) => SimpleJson.GetString(r, key, "");
 
+        private static Dictionary<string, object> SubObj(Row r, string key)
+            => r != null && r.TryGetValue(key, out object v) && v is Dictionary<string, object> d ? d : null;
+
+        private static List<string> StringList(Row r, string key)
+        {
+            var list = new List<string>();
+            if (r == null || !r.TryGetValue(key, out object v) || !(v is List<object> raw))
+                return list;
+            for (int i = 0; i < raw.Count; i++)
+            {
+                string s = Convert.ToString(raw[i])?.Trim();
+                if (!string.IsNullOrEmpty(s)) list.Add(s);
+            }
+            return list;
+        }
+
+        private static bool IsBuiltInAdminEntity(string entity)
+        {
+            switch (entity)
+            {
+                case "vessel":
+                case "item":
+                case "sweep":
+                case "batch":
+                case "house":
+                case "player":
+                case "dice":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
         internal static Row OfflineVesselAdmin(string world, ServerConfig cfg, Row request)
         {
             if (!Directory.Exists(world)) return AdminError("missingWorld");
-            if (Field(request, "mode") != "apply")
+            string mode = Field(request, "mode");
+            if (mode != "apply")
                 return InspectWorldOfflineObject(world, cfg, "", request);
             using (var writer = new CheckpointWriter(world))
             {
@@ -34,7 +87,7 @@ namespace SailwindCoop.WorldServer
                 using (var host = new WorldServerHost(world, new OfflineNoOpTransport(), cfg, writer, offlineMaintenanceMode: true))
                 {
                     host._shutdownSaved = true;
-                    var result = VesselAdmin(host.Database, host, request);
+                    var result = DispatchBuiltInAdminRpc(host.Database, host, host.Config, request);
                     if (result.ContainsKey("applied")) host.WriteAndPruneCheckpoint();
                     return result;
                 }
@@ -59,36 +112,126 @@ namespace SailwindCoop.WorldServer
         internal Row RunPanelRpc(Row request)
         {
             if (_draining) return AdminError("busy");
-            string action = Field(request, "action");
-            if (!string.IsNullOrEmpty(action) && _customPanelRpcHandlers.TryGetValue(action, out Func<Row, Row> custom))
+            string mode = Field(request, "mode").Trim().ToLowerInvariant();
+            string entity = Field(request, "entity").Trim().ToLowerInvariant();
+            string action = Field(request, "action").Trim();
+
+            // A1: Route built-in entities and modes BEFORE custom plugin RPC handlers so no plugin can shadow them.
+            if (mode == "checkpoint")
+                return DispatchBuiltInAdminRpc(Database, this, Config, request);
+
+            if (!string.IsNullOrEmpty(entity))
+            {
+                if (IsBuiltInAdminEntity(entity))
+                    return DispatchBuiltInAdminRpc(Database, this, Config, request);
+                return AdminError("unsupported");
+            }
+
+            if (!string.IsNullOrEmpty(action) &&
+                !PanelExtensionService.IsReservedPanelRpcAction(action) &&
+                _customPanelRpcHandlers.TryGetValue(action, out Func<Row, Row> custom))
             {
                 try { return custom(request) ?? new Row { ["ok"] = true }; }
                 catch (Exception ex) { return AdminError(ex.Message ?? "failed"); }
             }
-            return VesselAdmin(Database, this, request);
+
+            return DispatchBuiltInAdminRpc(Database, this, Config, request);
         }
 
-        internal Row RunVesselAdmin(Row request) => _draining ? AdminError("busy") : VesselAdmin(Database, this, request);
+        internal Row RunVesselAdmin(Row request)
+            => _draining ? AdminError("busy") : DispatchBuiltInAdminRpc(Database, this, Config, request);
+
+        internal static Row DispatchBuiltInAdminRpc(
+            WorldDatabase db,
+            WorldServerHost host,
+            ServerConfig cfg,
+            Row req,
+            PortCatalogService portCatalogOverride = null,
+            VesselCatalogService vesselCatalogOverride = null,
+            ItemCatalogService itemCatalogOverride = null,
+            bool skipAdminBaseline = false)
+        {
+            if (db == null || req == null) return AdminError("invalid");
+            string mode = Field(req, "mode").Trim().ToLowerInvariant();
+            string entity = Field(req, "entity").Trim().ToLowerInvariant();
+            if (string.IsNullOrEmpty(entity)) entity = "vessel";
+
+            if (mode == "checkpoint")
+            {
+                if (host == null || host._offlineMaintenanceMode) return AdminError("unsupported");
+                host.WriteAndPruneCheckpoint();
+                return new Row
+                {
+                    ["ok"] = true,
+                    ["world"] = db.WorldId,
+                    ["generation"] = host.Checkpoints != null ? host.Checkpoints.CurrentGeneration : 0,
+                    ["lastOperationId"] = db.LastOperationId,
+                };
+            }
+
+            if (mode == "operation")
+            {
+                string op = Field(req, "operationId");
+                if (!Guid.TryParseExact(op, "N", out _)) return AdminError("operation");
+                string prior = EconomyEngine.FindAdminReceipt(db, op);
+                if (prior != null) return new Row { ["applied"] = true, ["operationId"] = op };
+                return AdminError("unknown");
+            }
+
+            switch (entity)
+            {
+                case "vessel":
+                    return VesselAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline);
+                case "item":
+                    return ItemAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride, skipAdminBaseline);
+                case "sweep":
+                    return SweepAdmin(db, host, cfg, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline);
+                case "batch":
+                    return BatchAdmin(db, host, cfg, req, portCatalogOverride, vesselCatalogOverride, itemCatalogOverride);
+                case "house":
+                    return HouseAdmin(db, host, req, vesselCatalogOverride, skipAdminBaseline);
+                case "player":
+                    return PlayerAdmin(db, host, req, portCatalogOverride, vesselCatalogOverride, skipAdminBaseline);
+                case "dice":
+                    return DiceAdmin(db, host, req);
+                default:
+                    return AdminError("unsupported");
+            }
+        }
 
         // Only ports with surveyed or plugin-registered water-side anchorage poses.
         private static bool HasAnchorage(PortCatalogService ports, int port)
             => ports != null ? ports.HasSurveyedAnchorage(port) : VesselSpawnService.HasSurveyedAnchorage(port);
 
-        private static Row VesselAdmin(WorldDatabase db, WorldServerHost host, Row req, PortCatalogService portCatalogOverride = null, VesselCatalogService vesselCatalogOverride = null)
+        private static string ComputeSha256Fingerprint(Row signature)
+        {
+            using (var hash = SHA256.Create())
+                return Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(SimpleJson.SerializeObject(signature, false))));
+        }
+
+        private static Row VesselAdmin(
+            WorldDatabase db,
+            WorldServerHost host,
+            Row req,
+            PortCatalogService portCatalogOverride = null,
+            VesselCatalogService vesselCatalogOverride = null,
+            bool skipAdminBaseline = false)
         {
             PortCatalogService ports = host?.Ports ?? portCatalogOverride;
             VesselCatalogService vesselCatalog = host?.VesselCatalog ?? vesselCatalogOverride ?? VesselCatalogService.Default;
-            string mode = Field(req, "mode"), action = Field(req, "action"), note = Field(req, "note");
+            bool isOffline = host == null || host._offlineMaintenanceMode;
+            string mode = Field(req, "mode").Trim().ToLowerInvariant();
+            string action = Field(req, "action").Trim().ToLowerInvariant();
+            string note = Field(req, "note");
             string op = Field(req, "operationId"), expected = Field(req, "fingerprint");
-            if (mode == "apply" || mode == "operation")
+            if (mode == "apply")
             {
                 if (!Guid.TryParseExact(op, "N", out _)) return AdminError("operation");
                 string prior = EconomyEngine.FindAdminReceipt(db, op);
                 if (prior != null)
-                    return mode == "operation" || prior == expected ? new Row { ["applied"] = true, ["operationId"] = op } : AdminError("conflict");
-                if (mode == "operation") return AdminError("unknown");
+                    return prior == expected ? new Row { ["applied"] = true, ["operationId"] = op } : AdminError("conflict");
             }
-            string Player(Guid id) => db.Players.TryGetValue(id, out var p) ? p.Name : "";
+            string Player(Guid pid) => db.Players.TryGetValue(pid, out var p) ? p.Name : "";
             object Coord(float f) => IsFinite(f) ? (object)f : null;
             bool IsRemote(Vector3 pos)
             {
@@ -107,12 +250,14 @@ namespace SailwindCoop.WorldServer
                 ["damage"] = Coord(v.HullDamage), ["water"] = Coord(v.WaterLevel), ["moorings"] = v.Moorings.Count,
                 ["outlier"] = !IsFinite(v.RealPos.x) || !IsFinite(v.RealPos.y) || !IsFinite(v.RealPos.z) ||
                     !IsFinite(v.Rot) || Math.Abs(v.RealPos.y) > 1000 || IsRemote(v.RealPos),
-                ["clone"] = v.BoatIndex >= WorldDatabase.FirstClonedBoatIndex
+                ["clone"] = v.BoatIndex >= WorldDatabase.FirstClonedBoatIndex,
+                ["starter"] = v.IsStarterVessel,
             };
             if (mode == "list")
             {
                 string query = Field(req, "q").Trim();
                 int offset = Math.Max(0, SimpleJson.GetInt(req, "offset", 0));
+                int limit = Math.Max(1, Math.Min(50, SimpleJson.GetInt(req, "limit", 50)));
                 int storage = SimpleJson.GetInt(req, "storage", -1);
                 var rows = new List<Row>();
                 int count = 0;
@@ -120,22 +265,71 @@ namespace SailwindCoop.WorldServer
                 {
                     if (storage >= 0 && storage != v.StorageKind) continue;
                     var row = Summary(v);
-                    if (query.Length > 0 && !new[] { "id","boat","name","hull","owner","ownerId","crew","crewId" }
+                    if (query.Length > 0 && !new[] { "id", "boat", "name", "hull", "owner", "ownerId", "crew", "crewId" }
                         .Any(k => Convert.ToString(row[k]).IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)) continue;
-                    if (count++ >= offset && rows.Count < 50) rows.Add(row);
+                    if (count++ >= offset && rows.Count < limit) rows.Add(row);
                 }
-                return new Row { ["rows"] = rows, ["total"] = count, ["world"] = db.WorldId,
-                    ["ports"] = (ports?.GetAllPorts() ?? WorldPortCatalog.Ports).Where(p => HasAnchorage(ports, p.PortIndex)).Select(p => new Row { ["id"] = p.PortIndex, ["name"] = p.Name }).ToList() };
+                return new Row
+                {
+                    ["rows"] = rows,
+                    ["total"] = count,
+                    ["world"] = db.WorldId,
+                    ["capabilities"] = GetWorldAdminCapabilities(),
+                    ["ports"] = (ports?.GetAllPorts() ?? WorldPortCatalog.Ports).Where(p => HasAnchorage(ports, p.PortIndex)).Select(p => new Row { ["id"] = p.PortIndex, ["name"] = p.Name }).ToList(),
+                    ["crews"] = db.Crews.Values.OrderBy(c => c.Name, StringComparer.OrdinalIgnoreCase).Select(c => new Row
+                    {
+                        ["id"] = c.CrewId.ToString("N"),
+                        ["name"] = c.Name ?? "",
+                        ["members"] = c.MemberPlayerIds.Count,
+                        ["isGlobal"] = c.IsGlobalSingleCrew,
+                    }).ToList(),
+                };
+            }
+            if (mode == "detail")
+            {
+                if (!Guid.TryParse(Field(req, "id"), out Guid detailId) || !db.Vessels.TryGetValue(detailId, out var detailVessel))
+                    return AdminError("invalid");
+                int attachedCount = 0;
+                foreach (var it in db.Items.Values)
+                {
+                    if (it != null && it.Placement != ItemPlacementKind.Tombstone && db.IsItemAttachedToVessel(it, detailId))
+                        attachedCount++;
+                }
+                var detail = Summary(detailVessel);
+                detail["attachedItems"] = attachedCount;
+                detail["generation"] = detailVessel.Generation;
+                detail["prefabIndex"] = detailVessel.PrefabIndex;
+                detail["privateControls"] = detailVessel.PrivateControls;
+                detail["activeYardVisit"] = detailVessel.ActiveYardVisitId != Guid.Empty;
+                detail["hasLeftStarterHarbour"] = detailVessel.HasLeftStarterHarbour;
+                detail["storedAtUtcMs"] = detailVessel.StoredAtUtcMs;
+                return new Row { ["world"] = db.WorldId, ["vessel"] = detail };
             }
             if ((mode != "preview" && mode != "apply") || note.Length > 240 ||
                 !Guid.TryParse(Field(req, "id"), out Guid id) || !db.Vessels.TryGetValue(id, out var vessel)) return AdminError("invalid");
+
             bool hide = action == "trash" || action == "quarantine";
             bool move = action == "restore" || action == "recover";
-            if (!(action == "trash" && vessel.StorageKind != 3 ||
+            bool purge = action == "purge";
+            bool transfer = action == "transfer";
+
+            if (purge)
+            {
+                if (!isOffline) return AdminError("offlineOnly");
+                if (vessel.BoatIndex < WorldDatabase.FirstClonedBoatIndex || vessel.StorageKind != 3)
+                    return AdminError("transition");
+            }
+            else if (transfer)
+            {
+                if (vessel.IsStored) return AdminError("transition");
+            }
+            else if (!(action == "trash" && vessel.StorageKind != 3 ||
                   action == "quarantine" && vessel.StorageKind <= 1 ||
                   action == "restore" && vessel.IsStored ||
                   !vessel.IsStored && (action == "recover" || action == "level" || action == "repair" || action == "drain")))
+            {
                 return AdminError("transition");
+            }
 
             var blocked = new List<string>();
             var aboard = new List<string>();
@@ -144,9 +338,9 @@ namespace SailwindCoop.WorldServer
             ushort boat = vessel.BoatIndex;
             if (!db.VesselByBoatIndex.TryGetValue(boat, out var mapped) || mapped != id ||
                 db.Vessels.Values.Any(x => x.BoatIndex == boat && x.VesselId != id)) blocked.Add("index");
-            if (!hide && !move && (!IsFinite(vessel.RealPos) || !IsFinite(vessel.Rot))) blocked.Add("pose");
+            if (!hide && !move && !purge && (!IsFinite(vessel.RealPos) || !IsFinite(vessel.Rot))) blocked.Add("pose");
             if (vessel.ActiveYardVisitId != Guid.Empty) blocked.Add("yard");
-            if (host != null)
+            if (host != null && !host._offlineMaintenanceMode)
             {
                 if (host.Handovers.HasActiveHandover(boat)) blocked.Add("handover");
                 if (host.Dice.HasTableOn(boat)) blocked.Add("dice");
@@ -160,11 +354,13 @@ namespace SailwindCoop.WorldServer
                     if (conflict) blocked.Add("support");
                     continue;
                 }
-                if (host != null && host._sessionsById.Values.Any(s => s.PlayerId == p.PlayerId)) aboard.Add(p.Name);
+                if (host != null && !host._offlineMaintenanceMode && host._sessionsById.Values.Any(s => s.PlayerId == p.PlayerId)) aboard.Add(p.Name);
                 else offline.Add(p.Name);
                 facts.Add($"p{p.PlayerId}/{p.SupportVesselId}/{p.SupportBoatIndex}");
             }
             if (aboard.Count != 0) blocked.Add("aboard");
+            if (purge && offline.Count != 0) blocked.Add("offline");
+
             var cargo = new HashSet<uint>(db.Contracts.Values.Where(c => !c.Completed && !c.Abandoned).SelectMany(c => c.CargoItemIds));
             var belts = new HashSet<uint>(db.Players.Values.SelectMany(p => p.BeltItemIds ?? Array.Empty<uint>()));
             var items = new Dictionary<uint, int>();
@@ -218,8 +414,49 @@ namespace SailwindCoop.WorldServer
                     (item.AccessMode == ItemAccessMode.Personal && item.OwnerPlayerId == Guid.Empty) ||
                     (item.AccessMode == ItemAccessMode.Crew && item.OwnerCrewId == Guid.Empty)) foreign++;
             }
-            if (hide && foreign > 0) blocked.Add("foreign");
-            if (hide && missions > 0) blocked.Add("mission");
+            if ((hide || purge) && foreign > 0) blocked.Add("foreign");
+            if ((hide || purge) && missions > 0) blocked.Add("mission");
+
+            // Transfer target validation (Stage 5.3)
+            Guid targetCrewId = Guid.Empty;
+            Guid targetOwnerPlayerId = Guid.Empty;
+            Guid fallbackVesselId = Guid.Empty;
+            string targetCrewName = "";
+            if (transfer)
+            {
+                Row targetObj = SubObj(req, "target");
+                string rawCrewId = targetObj != null ? Field(targetObj, "crewId") : Field(req, "targetCrewId");
+                string rawOwnerId = targetObj != null ? Field(targetObj, "ownerPlayerId") : Field(req, "targetOwnerPlayerId");
+                if (!Guid.TryParse(rawCrewId, out targetCrewId) || !db.Crews.TryGetValue(targetCrewId, out CrewRecord dstCrew) || dstCrew == null)
+                    blocked.Add("target_crew");
+                else if (targetCrewId == vessel.OwnerCrewId)
+                    blocked.Add("same_crew");
+                else
+                {
+                    targetCrewName = dstCrew.Name ?? "";
+                    if (!string.IsNullOrEmpty(rawOwnerId))
+                    {
+                        if (!Guid.TryParse(rawOwnerId, out targetOwnerPlayerId) || !dstCrew.MemberPlayerIds.Contains(targetOwnerPlayerId))
+                            blocked.Add("target_owner");
+                    }
+                    else if (!dstCrew.UseSharedTreasury && dstCrew.MemberPlayerIds.Count == 1)
+                    {
+                        targetOwnerPlayerId = dstCrew.MemberPlayerIds[0];
+                    }
+                    if (vessel.OwnerCrewId != Guid.Empty && db.Crews.TryGetValue(vessel.OwnerCrewId, out CrewRecord srcCrew) && srcCrew != null)
+                    {
+                        foreach (Guid ovid in srcCrew.OwnedVesselIds)
+                        {
+                            if (ovid != id && db.Vessels.TryGetValue(ovid, out VesselRecord fb) && fb != null && !fb.IsStored)
+                            {
+                                fallbackVesselId = ovid;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
             int portId = SimpleJson.GetInt(req, "port", -1);
             Vector3 berth = Vector3.zero;
             if (move)
@@ -247,7 +484,7 @@ namespace SailwindCoop.WorldServer
             bool last = hide && !vessel.AdminStored && !db.Vessels.Values.Any(x => x.VesselId != id && !x.AdminStored && x.OwnerCrewId == vessel.OwnerCrewId);
             var linked = new HashSet<VesselRecord>();
             int incoming = 0, outgoing = 0;
-            if (hide || move)
+            if (hide || move || purge)
             {
                 var writer = new NetDataWriter();
                 foreach (var x in db.Vessels.Values)
@@ -258,7 +495,7 @@ namespace SailwindCoop.WorldServer
                     else
                     {
                         incoming++;
-                        if (linked.Add(x) && host != null && host.Handovers.HasActiveHandover(x.BoatIndex))
+                        if (linked.Add(x) && host != null && !host._offlineMaintenanceMode && host.Handovers.HasActiveHandover(x.BoatIndex))
                             blocked.Add("handover");
                     }
                     writer.Reset();
@@ -266,6 +503,8 @@ namespace SailwindCoop.WorldServer
                     facts.Add($"m{x.VesselId}/{x.Generation}/{Convert.ToBase64String(writer.Data, 0, writer.Length)}");
                 }
             }
+            if (purge && incoming > 0) blocked.Add("moorings");
+
             facts.Sort(StringComparer.Ordinal);
             Vector3 shore = db.DefaultSpawnPos;
             if (shore == Vector3.zero || !IsReasonablePos(shore))
@@ -273,25 +512,90 @@ namespace SailwindCoop.WorldServer
                 int region = Math.Max(0, Math.Min(2, db.StartRegion));
                 WorldDatabase.GetRegionStarterSpec(region, out _, out _, out _, out shore, out _, out _, out _, out _, out _, out _);
             }
-            var signature = new Row { ["world"] = db.WorldId, ["vessel"] = id.ToString("N"), ["generation"] = vessel.Generation,
+            var signature = new Row
+            {
+                ["world"] = db.WorldId, ["vessel"] = id.ToString("N"), ["generation"] = vessel.Generation,
                 ["owner"] = vessel.OriginalOwnerPlayerId.ToString(), ["crew"] = vessel.OwnerCrewId.ToString(),
                 ["boat"] = boat, ["state"] = vessel.StorageKind, ["last"] = last, ["action"] = action, ["note"] = note,
-                ["port"] = portId, ["items"] = facts, ["shoreX"] = shore.x, ["shoreZ"] = shore.z, ["x"] = berth.x, ["z"] = berth.z };
-            string fingerprint;
-            using (var hash = SHA256.Create())
-                fingerprint = Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(SimpleJson.SerializeObject(signature, false))));
+                ["port"] = portId, ["items"] = facts, ["shoreX"] = shore.x, ["shoreZ"] = shore.z, ["x"] = berth.x, ["z"] = berth.z,
+                ["targetCrew"] = targetCrewId.ToString("N"), ["targetOwner"] = targetOwnerPlayerId.ToString("N"),
+            };
+            string fingerprint = ComputeSha256Fingerprint(signature);
+            string expectedConfirm = purge ? ("PURGE " + boat) : (last ? boat.ToString() : "");
             if (mode == "preview")
-                return new Row { ["vessel"] = Summary(vessel), ["blocked"] = blocked.Distinct().ToArray(),
+                return new Row
+                {
+                    ["world"] = db.WorldId,
+                    ["vessel"] = Summary(vessel),
+                    ["blocked"] = blocked.Distinct().ToArray(),
                     ["portName"] = (ports != null ? ports.TryGetPort(portId, out var selectedPort) : WorldPortCatalog.TryGetPort(portId, out selectedPort)) ? selectedPort.Name : "—",
-                    ["incomingMoorings"] = incoming, ["outgoingMoorings"] = outgoing,
-                    ["items"] = items.Count, ["foreign"] = foreign, ["missions"] = missions, ["last"] = last,
-                    ["aboard"] = aboard.Distinct().ToArray(), ["offline"] = offline, ["fingerprint"] = fingerprint };
-            if (blocked.Count > 0 || fingerprint != expected || (last && Field(req, "confirm") != boat.ToString())) return AdminError("conflict");
+                    ["targetCrewName"] = targetCrewName,
+                    ["incomingMoorings"] = incoming,
+                    ["outgoingMoorings"] = outgoing,
+                    ["items"] = items.Count,
+                    ["foreign"] = foreign,
+                    ["missions"] = missions,
+                    ["last"] = last,
+                    ["requiresBackup"] = purge,
+                    ["offlineOnly"] = purge,
+                    ["confirmText"] = expectedConfirm,
+                    ["aboard"] = aboard.Distinct().ToArray(),
+                    ["offline"] = offline,
+                    ["fingerprint"] = fingerprint,
+                };
+            string providedConfirm = Field(req, "confirm").Trim();
+            if (blocked.Count > 0 || fingerprint != expected) return AdminError("conflict");
+            if (purge)
+            {
+                if (!string.Equals(providedConfirm, "PURGE " + boat, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(providedConfirm, boat.ToString(), StringComparison.Ordinal))
+                    return AdminError("conflict");
+                if (string.IsNullOrWhiteSpace(Field(req, "backupId")))
+                    return AdminError("backupRequired");
+            }
+            else if (last && providedConfirm != boat.ToString())
+            {
+                return AdminError("conflict");
+            }
             if (host == null) return new Row { ["ready"] = true };
+
+            long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (purge)
+            {
+                var itemList = items.Keys.OrderBy(k => k).ToList();
+                host.Economy.CommitAdminVesselPurge(op, fingerprint, nowUtcMs, id, boat, itemList);
+                for (int i = 0; i < itemList.Count; i++) host._liveMissionCargoItemIds.Remove(itemList[i]);
+                host.ModApi?.PruneOrphanedState(db);
+                host.ModCompat?.PruneDeletedEntities(boat, itemList);
+                return new Row
+                {
+                    ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId,
+                    ["boat"] = boat, ["items"] = itemList.Count, ["purged"] = true,
+                };
+            }
+
+            if (transfer)
+            {
+                if (!skipAdminBaseline && !host._offlineMaintenanceMode)
+                    host.WriteAndPruneCheckpoint(adminBaseline: true);
+                host.Economy.CommitAdminVesselTransfer(op, fingerprint, nowUtcMs, id, targetCrewId, targetOwnerPlayerId, vessel.OwnerCrewId, fallbackVesselId, shore);
+                if (host._sessionsById.Count != 0)
+                {
+                    host.BroadcastCrewRosterToAllPlaying();
+                    host.PublishVesselLifecycleEvent("transferred", vessel);
+                }
+                return new Row
+                {
+                    ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId,
+                    ["boat"] = boat, ["targetCrewId"] = targetCrewId.ToString("N"), ["targetCrewName"] = targetCrewName,
+                };
+            }
+
             // Live movement and container transfers are not journalled. Persist the exact
             // validated graph before the WAL can refer to it, even if the process dies immediately.
-            host.WriteAndPruneCheckpoint(adminBaseline: true);
-            host.Economy.CommitAdminVessel(vessel, action, op, fingerprint, note, berth, shore, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            if (!skipAdminBaseline)
+                host.WriteAndPruneCheckpoint(adminBaseline: true);
+            host.Economy.CommitAdminVessel(vessel, action, op, fingerprint, note, berth, shore, nowUtcMs);
             if (host._sessionsById.Count != 0)
                 foreach (var source in linked)
                 {
@@ -304,8 +608,11 @@ namespace SailwindCoop.WorldServer
                     });
                 }
             host.NotifyAdminVessel(vessel, items.OrderBy(i => i.Value).ThenBy(i => i.Key).Select(i => i.Key).ToList(), action);
-            return new Row { ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId, ["port"] = portId,
-                ["items"] = items.Count, ["offline"] = offline.Count, ["incomingMoorings"] = incoming, ["outgoingMoorings"] = outgoing };
+            return new Row
+            {
+                ["applied"] = true, ["operationId"] = op, ["world"] = db.WorldId, ["port"] = portId,
+                ["items"] = items.Count, ["offline"] = offline.Count, ["incomingMoorings"] = incoming, ["outgoingMoorings"] = outgoing,
+            };
         }
 
         private void NotifyAdminVessel(VesselRecord v, List<uint> items, string action)
@@ -334,6 +641,7 @@ namespace SailwindCoop.WorldServer
             if (v.IsStored)
             {
                 _pendingRestoredVesselItems.Remove(v.VesselId);
+                _pendingRestoredItemIdsByVessel.Remove(v.VesselId);
                 for (int i = items.Count - 1; i >= 0; i--)
                     PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)items[i] });
             }
@@ -352,12 +660,24 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private void QueueTargetedRestoredVesselItems(Guid vesselId, IList<uint> itemIds)
+        {
+            if (vesselId == Guid.Empty || itemIds == null || itemIds.Count == 0) return;
+            if (!_pendingRestoredItemIdsByVessel.TryGetValue(vesselId, out HashSet<uint> set))
+            {
+                set = new HashSet<uint>();
+                _pendingRestoredItemIdsByVessel[vesselId] = set;
+            }
+            for (int i = 0; i < itemIds.Count; i++) set.Add(itemIds[i]);
+        }
+
         private void FlushPendingRestoredVesselItems()
         {
-            if (_pendingRestoredVesselItems.Count == 0) return;
+            if (_pendingRestoredVesselItems.Count == 0 && _pendingRestoredItemIdsByVessel.Count == 0) return;
             if (_sessionsById.Count == 0)
             {
                 _pendingRestoredVesselItems.Clear();
+                _pendingRestoredItemIdsByVessel.Clear();
                 return;
             }
             List<Guid> completed = null;
@@ -373,54 +693,113 @@ namespace SailwindCoop.WorldServer
                     bubble == null || !bubble.SimulatedBoatIndices.Contains(v.BoatIndex))
                     continue;
 
-                var recipients = new List<WorldClientSession>();
-                foreach (uint netId in bubble.MemberNetIds)
-                    if (_sessionsByNetId.TryGetValue(netId, out WorldClientSession peer) && peer != null)
-                        recipients.Add(peer);
+                var recipients = CollectBubbleRecipients(bubble);
                 if (recipients.Count == 0) continue;
 
                 var ordered = CollectRestoredVesselItemsParentFirst(Database, vesselId);
-                // DeckItems is capped and cannot represent crate membership. Direct server
-                // snapshots use body-local poses, in parent-first order on the lifecycle channel.
-                foreach (uint itemId in ordered)
-                {
-                    var item = Database.Items[itemId];
-                    var spawn = new SpawnObjectMsg
-                    {
-                        Kind = (byte)NetObjKind.Item, IsSnapshot = true, IsBaselineItem = true,
-                        InstanceId = (int)itemId, PrefabIndex = item.PrefabIndex, Revision = item.ItemRevision,
-                        Frame = CoordFrame.Boat, BoatIndex = v.BoatIndex, Pos = item.LocalPos, Rot = item.LocalRot,
-                        CrateId = (int)item.ParentItemId, Attached = item.Placement == ItemPlacementKind.Fixture,
-                        CargoPort = TryExtractCargoInventorySlot(item.SceneKey, out int slot) && slot >= 100 ? slot - 100 : -1,
-                        MissionIndex = item.MissionIndex, Sold = true, Nailed = item.Nailed,
-                        Health = item.Health, Amount = item.Amount, Extras = item.ExtraValues ?? Array.Empty<float>()
-                    };
-                    var ownership = new ItemOwnershipMsg
-                    {
-                        ItemId = item.ItemId, Mode = (byte)item.AccessMode,
-                        Owner = item.AccessMode == ItemAccessMode.Crew ? item.OwnerCrewId : item.OwnerPlayerId,
-                        MissionIndex = item.MissionIndex,
-                    };
-                    for (int r = 0; r < recipients.Count; r++)
-                    {
-                        WorldClientSession peer = recipients[r];
-                        if (!_sessionsById.ContainsKey(peer.SessionId)) continue;
-                        if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
-                        {
-                            _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, spawn);
-                            _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, ownership);
-                        }
-                        else if (peer.Stage == PeerJoinStage.LoadingBootstrap)
-                        {
-                            EnqueueCatchUp(peer, PeerExt.InteractiveChannel, spawn);
-                            EnqueueCatchUp(peer, PeerExt.InteractiveChannel, ownership);
-                        }
-                    }
-                }
+                SendRestoredItemSnapshots(v, ordered, recipients);
                 (completed ?? (completed = new List<Guid>())).Add(vesselId);
             }
             if (completed != null)
-                for (int i = 0; i < completed.Count; i++) _pendingRestoredVesselItems.Remove(completed[i]);
+            {
+                for (int i = 0; i < completed.Count; i++)
+                {
+                    _pendingRestoredVesselItems.Remove(completed[i]);
+                    _pendingRestoredItemIdsByVessel.Remove(completed[i]);
+                }
+            }
+
+            if (_pendingRestoredItemIdsByVessel.Count > 0)
+            {
+                List<Guid> targetedDone = null;
+                foreach (var kv in _pendingRestoredItemIdsByVessel)
+                {
+                    Guid vesselId = kv.Key;
+                    if (!Database.Vessels.TryGetValue(vesselId, out VesselRecord v) || v == null || v.IsStored)
+                    {
+                        (targetedDone ?? (targetedDone = new List<Guid>())).Add(vesselId);
+                        continue;
+                    }
+                    if (v.AssignedBubbleId == 0u ||
+                        !Clusterer.CurrentBubbles.TryGetValue(v.AssignedBubbleId, out ActiveBubble bubble) ||
+                        bubble == null || !bubble.SimulatedBoatIndices.Contains(v.BoatIndex))
+                        continue;
+
+                    var recipients = CollectBubbleRecipients(bubble);
+                    if (recipients.Count == 0) continue;
+
+                    var allOrdered = CollectRestoredVesselItemsParentFirst(Database, vesselId);
+                    var filtered = new List<uint>();
+                    for (int i = 0; i < allOrdered.Count; i++)
+                    {
+                        if (kv.Value.Contains(allOrdered[i]))
+                            filtered.Add(allOrdered[i]);
+                    }
+                    if (filtered.Count > 0)
+                        SendRestoredItemSnapshots(v, filtered, recipients);
+                    (targetedDone ?? (targetedDone = new List<Guid>())).Add(vesselId);
+                }
+                if (targetedDone != null)
+                {
+                    for (int i = 0; i < targetedDone.Count; i++)
+                        _pendingRestoredItemIdsByVessel.Remove(targetedDone[i]);
+                }
+            }
+        }
+
+        private List<WorldClientSession> CollectBubbleRecipients(ActiveBubble bubble)
+        {
+            var recipients = new List<WorldClientSession>();
+            foreach (uint netId in bubble.MemberNetIds)
+                if (_sessionsByNetId.TryGetValue(netId, out WorldClientSession peer) && peer != null)
+                    recipients.Add(peer);
+            return recipients;
+        }
+
+        private void SendRestoredItemSnapshots(VesselRecord v, List<uint> ordered, List<WorldClientSession> recipients)
+        {
+            // DeckItems is capped and cannot represent crate membership. Direct server
+            // snapshots use body-local poses, in parent-first order on the lifecycle channel.
+            foreach (uint itemId in ordered)
+            {
+                if (!Database.Items.TryGetValue(itemId, out ItemRecord item) || item == null || item.Placement == ItemPlacementKind.Tombstone)
+                    continue;
+                var spawn = BuildDirectItemSpawnMsg(item, v);
+                var ownership = BuildOwnershipMessage(item);
+                for (int r = 0; r < recipients.Count; r++)
+                {
+                    WorldClientSession peer = recipients[r];
+                    if (!_sessionsById.ContainsKey(peer.SessionId)) continue;
+                    SendItemMessageToPeer(peer, spawn, ownership);
+                }
+            }
+        }
+
+        private static SpawnObjectMsg BuildDirectItemSpawnMsg(ItemRecord item, VesselRecord vessel)
+        {
+            bool onBoat = vessel != null;
+            return new SpawnObjectMsg
+            {
+                Kind = (byte)NetObjKind.Item,
+                IsSnapshot = true,
+                IsBaselineItem = true,
+                InstanceId = unchecked((int)item.ItemId),
+                PrefabIndex = item.PrefabIndex,
+                Revision = item.ItemRevision,
+                Frame = onBoat ? CoordFrame.Boat : CoordFrame.World,
+                BoatIndex = onBoat ? vessel.BoatIndex : (ushort)0,
+                Pos = item.LocalPos,
+                Rot = item.LocalRot,
+                CrateId = unchecked((int)item.ParentItemId),
+                Attached = item.Placement == ItemPlacementKind.Fixture,
+                CargoPort = TryExtractCargoInventorySlot(item.SceneKey, out int slot) && slot >= 100 ? slot - 100 : -1,
+                MissionIndex = item.MissionIndex,
+                Sold = true,
+                Nailed = item.Nailed,
+                Health = item.Health,
+                Amount = item.Amount,
+                Extras = item.ExtraValues ?? Array.Empty<float>(),
+            };
         }
 
         private static List<uint> CollectRestoredVesselItemsParentFirst(WorldDatabase db, Guid vesselId)

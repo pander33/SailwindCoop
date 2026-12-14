@@ -2782,6 +2782,16 @@ internal static partial class Program
             Assert(hostEntry.Fields.Any(f => f.Name == "Rb"), "NpcBoatSync.HostEntry must cache Rigidbody");
 
             var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            var flushRestored = items.Methods.Single(m => m.Name == "FlushRestoredItems");
+            var resolvePlacement = items.Methods.Single(m => m.Name == "ResolveRestoredItemPlacement");
+            Assert(flushRestored.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ResolveRestoredItemPlacement"),
+                "A4: ItemSync.FlushRestoredItems must delegate placement calculation to ResolveRestoredItemPlacement");
+            var fieldOrder = resolvePlacement.Body.Instructions
+                .Where(i => i.Operand is FieldReference fr && (fr.Name == "Attached" || fr.Name == "CrateId" || fr.Name == "Frame"))
+                .Select(i => ((FieldReference)i.Operand).Name)
+                .ToList();
+            Assert(fieldOrder.Count >= 3 && fieldOrder[0] == "Attached" && fieldOrder[1] == "CrateId" && fieldOrder[2] == "Frame",
+                "A4: ItemSync.ResolveRestoredItemPlacement must check Attached, then CrateId, before CoordFrame.World");
             var itemEntry = items.NestedTypes.Single(t => t.Name == "ItemEntry");
             var holderProp = itemEntry.Properties.Single(p => p.Name == "HolderNetId");
             Assert(holderProp.SetMethod != null && holderProp.SetMethod.IsPrivate,
@@ -2921,6 +2931,16 @@ internal static partial class Program
                 "PeerExt.SendWritten does not delegate channel selection to ChannelForSend");
 
             var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            var flushRestored = items.Methods.Single(m => m.Name == "FlushRestoredItems");
+            var resolvePlacement = items.Methods.Single(m => m.Name == "ResolveRestoredItemPlacement");
+            Assert(flushRestored.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ResolveRestoredItemPlacement"),
+                "A4: ItemSync.FlushRestoredItems must delegate placement calculation to ResolveRestoredItemPlacement");
+            var fieldOrder = resolvePlacement.Body.Instructions
+                .Where(i => i.Operand is FieldReference fr && (fr.Name == "Attached" || fr.Name == "CrateId" || fr.Name == "Frame"))
+                .Select(i => ((FieldReference)i.Operand).Name)
+                .ToList();
+            Assert(fieldOrder.Count >= 3 && fieldOrder[0] == "Attached" && fieldOrder[1] == "CrateId" && fieldOrder[2] == "Frame",
+                "A4: ItemSync.ResolveRestoredItemPlacement must check Attached, then CrateId, before CoordFrame.World");
             var clearActor = items.Methods.Single(m => m.Name == "ClearRemoteActor");
             Assert(clearActor.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "DiscardCargoPreparationsForActor"),
                 "ItemSync.ClearRemoteActor does not clear staged cargo preparations");
@@ -3186,6 +3206,16 @@ internal static partial class Program
                 "MooringCarrySync.TickCarry must release unheld slaved rope carries when promoted to simulates");
 
             var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            var flushRestored = items.Methods.Single(m => m.Name == "FlushRestoredItems");
+            var resolvePlacement = items.Methods.Single(m => m.Name == "ResolveRestoredItemPlacement");
+            Assert(flushRestored.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ResolveRestoredItemPlacement"),
+                "A4: ItemSync.FlushRestoredItems must delegate placement calculation to ResolveRestoredItemPlacement");
+            var fieldOrder = resolvePlacement.Body.Instructions
+                .Where(i => i.Operand is FieldReference fr && (fr.Name == "Attached" || fr.Name == "CrateId" || fr.Name == "Frame"))
+                .Select(i => ((FieldReference)i.Operand).Name)
+                .ToList();
+            Assert(fieldOrder.Count >= 3 && fieldOrder[0] == "Attached" && fieldOrder[1] == "CrateId" && fieldOrder[2] == "Frame",
+                "A4: ItemSync.ResolveRestoredItemPlacement must check Attached, then CrateId, before CoordFrame.World");
             foreach (string mName in new[] { "FlushTradeSales", "TickTradeSales", "QueueCargoTrade" })
             {
                 var method = items.Methods.Single(m => m.Name == mName);

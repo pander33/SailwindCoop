@@ -1350,6 +1350,30 @@ namespace SailwindCoop.WorldServer
                 case CrewMutationSubOp.PluginItemMutation:
                     ApplyPluginMutationWal(subOp, br);
                     break;
+                case CrewMutationSubOp.AdminItemMove:
+                    ApplyAdminItemMove(br);
+                    break;
+                case CrewMutationSubOp.AdminItemDelete:
+                    ApplyAdminItemDelete(br);
+                    break;
+                case CrewMutationSubOp.AdminVesselPurge:
+                    ApplyAdminVesselPurge(br);
+                    break;
+                case CrewMutationSubOp.AdminHouse:
+                    ApplyAdminHouse(br);
+                    break;
+                case CrewMutationSubOp.AdminPlayerEvacuate:
+                    ApplyAdminPlayerEvacuate(br);
+                    break;
+                case CrewMutationSubOp.AdminPlayerPurge:
+                    ApplyAdminPlayerPurge(br);
+                    break;
+                case CrewMutationSubOp.AdminVesselTransfer:
+                    ApplyAdminVesselTransfer(br);
+                    break;
+                case CrewMutationSubOp.AdminReceipt:
+                    ApplyAdminReceipt(br);
+                    break;
             }
             AdvanceOp(opId);
         }

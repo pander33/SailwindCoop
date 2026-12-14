@@ -125,7 +125,15 @@ namespace SailwindCoop.WorldServer
                 };
             }
 
-            if (inspection != null) return VesselAdmin(loadedDb, null, inspection, new PortCatalogService(worldDir), new VesselCatalogService(worldDir));
+            if (inspection != null)
+                return DispatchBuiltInAdminRpc(
+                    loadedDb,
+                    host: null,
+                    cfg: effectiveCfg,
+                    req: inspection,
+                    portCatalogOverride: new PortCatalogService(worldDir),
+                    vesselCatalogOverride: new VesselCatalogService(worldDir),
+                    itemCatalogOverride: new ItemCatalogService(worldDir));
             foreach (PlayerRecord pr in loadedDb.Players.Values)
             {
                 if (pr != null)
@@ -459,7 +467,8 @@ namespace SailwindCoop.WorldServer
                 { "state", resolvedState },
                 { "version", serverVersion ?? "" },
                 { "protocolVersion", Protocol.Version },
-                { "vesselAdminVersion", 1 },
+                { "vesselAdminVersion", 2 },
+                { "worldAdminCapabilities", GetWorldAdminCapabilities() },
                 { "boundPort", actualPort },
                 { "bindAddress", config.BindAddress ?? "0.0.0.0" },
                 { "publicEndpoint", config.PublicEndpoint ?? "" },

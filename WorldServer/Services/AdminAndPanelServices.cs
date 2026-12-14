@@ -143,8 +143,15 @@ namespace SailwindCoop.WorldServer
 
         private static readonly HashSet<string> ReservedPanelRpcActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "list", "trash", "quarantine", "restore", "recover", "level", "repair", "drain",
+            "list", "detail", "preview", "apply", "operation", "checkpoint",
+            "trash", "quarantine", "restore", "recover", "level", "repair", "drain",
+            "purge", "transfer", "move", "set-owner", "delete", "sweep", "batch",
+            "unclaim", "reassign", "evacuate", "close",
+            "vessel", "item", "house", "player", "dice", "world",
         };
+
+        internal static bool IsReservedPanelRpcAction(string action)
+            => !string.IsNullOrWhiteSpace(action) && ReservedPanelRpcActions.Contains(action.Trim());
 
         public void RegisterRpcHandler(PanelRpcRegistration registration)
         {

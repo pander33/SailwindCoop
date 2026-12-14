@@ -5,6 +5,21 @@ using SailwindCoop.Sync;
 
 namespace SailwindCoop.WorldServer
 {
+    public sealed class DiceTableAdminSnapshot
+    {
+        public uint TableId;
+        public ushort BoatIndex;
+        public uint BubbleId;
+        public Guid OwnerPlayerId;
+        public string Phase = "";
+        public int Stake;
+        public byte CurrencyRegion;
+        public bool StakesPaid;
+        public uint Revision;
+        public readonly List<string> SeatNames = new List<string>();
+        public readonly List<Guid> SeatPlayerIds = new List<Guid>();
+    }
+
     public readonly struct AdvancedDiceTable
     {
         public readonly uint TableId;
@@ -50,6 +65,61 @@ namespace SailwindCoop.WorldServer
                 foreach (var t in _tables.Values)
                     if (t.BoatIndex == boat && t.Game.Phase != DicePhase.Removed) return true;
             return false;
+        }
+
+        public List<DiceTableAdminSnapshot> ListTables()
+        {
+            var result = new List<DiceTableAdminSnapshot>();
+            lock (_diceLock)
+            {
+                foreach (var t in _tables.Values)
+                {
+                    if (t == null || t.Game.Phase == DicePhase.Removed) continue;
+                    var snap = new DiceTableAdminSnapshot
+                    {
+                        TableId = t.TableId,
+                        BoatIndex = t.BoatIndex,
+                        BubbleId = t.BubbleId,
+                        OwnerPlayerId = t.OwnerPlayerId,
+                        Phase = t.Game.Phase.ToString(),
+                        Stake = t.Game.Stake,
+                        CurrencyRegion = t.Game.StakeCurrency,
+                        StakesPaid = t.StakesPaid,
+                        Revision = t.Revision,
+                    };
+                    for (int i = 0; i < t.Game.Seats.Count; i++)
+                    {
+                        snap.SeatNames.Add(t.Game.Seats[i].Name ?? "");
+                        snap.SeatPlayerIds.Add(t.Game.Seats[i].Identity);
+                    }
+                    result.Add(snap);
+                }
+            }
+            result.Sort((a, b) => a.TableId.CompareTo(b.TableId));
+            return result;
+        }
+
+        public bool AdminCloseTable(uint tableId, long nowUtcMs, out uint affectedBubbleId, out List<Guid> refundedPlayerIds)
+        {
+            affectedBubbleId = 0u;
+            refundedPlayerIds = new List<Guid>();
+            lock (_diceLock)
+            {
+                if (!_tables.TryGetValue(tableId, out TableSession table) || table == null)
+                    return false;
+                affectedBubbleId = table.BubbleId;
+                if (table.StakesPaid && _economy != null)
+                {
+                    for (int i = 0; i < table.Game.Seats.Count; i++)
+                        refundedPlayerIds.Add(table.Game.Seats[i].Identity);
+                    RefundStakes(table, nowUtcMs);
+                }
+                table.Game.Phase = DicePhase.Removed;
+                _tables.Remove(tableId);
+                _removedTableIds.Add(tableId);
+                _maxRevision++;
+                return true;
+            }
         }
 
         private readonly Dictionary<uint, TableSession> _tables = new Dictionary<uint, TableSession>();

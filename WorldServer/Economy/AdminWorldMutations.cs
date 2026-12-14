@@ -1,0 +1,818 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class EconomyEngine
+    {
+        // ------------------------------------------------------------------
+        // Stage 3b: AdminItemMove (CrewMutationSubOp = 41)
+        // ------------------------------------------------------------------
+
+        internal void CommitAdminItemMove(
+            string operationId,
+            string fingerprint,
+            long nowUtcMs,
+            uint rootItemId,
+            ItemPlacementKind newPlacement,
+            Guid newVesselId,
+            uint newParentItemId,
+            string newSceneKey,
+            Vector3 newPos,
+            Quaternion newRot,
+            bool clearNailed,
+            IList<uint> descendantIds)
+        {
+            lock (_txLock)
+            {
+                int descCount = descendantIds != null ? descendantIds.Count : 0;
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(operationId ?? "");
+                    w.Write(fingerprint ?? "");
+                    w.Write(nowUtcMs);
+                    w.Write((byte)1); // subAction = Move
+                    w.Write(rootItemId);
+                    w.Write((byte)newPlacement);
+                    w.Write(newVesselId.ToByteArray());
+                    w.Write(newParentItemId);
+                    w.Write(newSceneKey ?? "");
+                    w.Write(newPos.x); w.Write(newPos.y); w.Write(newPos.z);
+                    w.Write(newRot.x); w.Write(newRot.y); w.Write(newRot.z); w.Write(newRot.w);
+                    w.Write(clearNailed);
+                    w.Write(descCount);
+                    for (int i = 0; i < descCount; i++) w.Write(descendantIds[i]);
+                });
+                CommitCrewMutation(Guid.Empty, CrewMutationSubOp.AdminItemMove, nowUtcMs, w => w.Write(facts), () =>
+                {
+                    using (var reader = new BinaryReader(new MemoryStream(facts)))
+                        ApplyAdminItemMove(reader);
+                });
+            }
+        }
+
+        internal void CommitAdminItemSetOwner(
+            string operationId,
+            string fingerprint,
+            long nowUtcMs,
+            uint rootItemId,
+            ItemAccessMode newMode,
+            Guid newOwnerPlayerId,
+            Guid newOwnerCrewId,
+            bool applyToChildren,
+            IList<uint> affectedIds)
+        {
+            lock (_txLock)
+            {
+                int count = affectedIds != null ? affectedIds.Count : 0;
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(operationId ?? "");
+                    w.Write(fingerprint ?? "");
+                    w.Write(nowUtcMs);
+                    w.Write((byte)2); // subAction = SetOwner
+                    w.Write(rootItemId);
+                    w.Write((byte)newMode);
+                    w.Write(newOwnerPlayerId.ToByteArray());
+                    w.Write(newOwnerCrewId.ToByteArray());
+                    w.Write(applyToChildren);
+                    w.Write(count);
+                    for (int i = 0; i < count; i++) w.Write(affectedIds[i]);
+                });
+                CommitCrewMutation(Guid.Empty, CrewMutationSubOp.AdminItemMove, nowUtcMs, w => w.Write(facts), () =>
+                {
+                    using (var reader = new BinaryReader(new MemoryStream(facts)))
+                        ApplyAdminItemMove(reader);
+                });
+            }
+        }
+
+        private void ApplyAdminItemMove(BinaryReader br)
+        {
+            string operation = br.ReadString();
+            string fingerprint = br.ReadString();
+            long now = br.ReadInt64();
+            byte subAction = br.ReadByte();
+
+            if (subAction == 1)
+            {
+                uint rootId = br.ReadUInt32();
+                var newPlacement = (ItemPlacementKind)br.ReadByte();
+                var newVesselId = new Guid(br.ReadBytes(16));
+                uint newParentId = br.ReadUInt32();
+                string newSceneKey = br.ReadString();
+                var newPos = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                var newRot = new Quaternion(br.ReadSingle(), br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+                bool clearNailed = br.ReadBoolean();
+                int descCount = br.ReadInt32();
+                if (descCount < 0 || descCount > 4096) throw new InvalidDataException("Invalid AdminItemMove descendant count.");
+                var descIds = new uint[descCount];
+                for (int i = 0; i < descCount; i++) descIds[i] = br.ReadUInt32();
+
+                if (FindAdminReceipt(_db, operation) != null) return;
+
+                if (_db.Items.TryGetValue(rootId, out ItemRecord root) && root != null && root.Placement != ItemPlacementKind.Tombstone)
+                {
+                    ClearBeltReference(_db, rootId);
+                    root.Placement = newPlacement;
+                    root.VesselId = newVesselId;
+                    root.ParentItemId = newParentId;
+                    root.HolderPlayerId = Guid.Empty;
+                    root.SlotKey = 0;
+                    root.SceneKey = newSceneKey ?? "";
+                    root.LocalPos = newPos;
+                    root.LocalRot = newRot;
+                    if (clearNailed) root.Nailed = false;
+                    root.ItemRevision++;
+                    root.LifecycleRevision++;
+                    root.LastTickUtcMs = now;
+                    root.LastConfirmedKind = newVesselId != Guid.Empty ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore;
+                    root.LastConfirmedVesselId = newVesselId;
+                    root.LastConfirmedSceneKey = root.SceneKey;
+                    root.LastConfirmedPos = newPos;
+                    root.LastConfirmedRot = newRot;
+                }
+
+                for (int i = 0; i < descCount; i++)
+                {
+                    uint did = descIds[i];
+                    if (did == rootId) continue;
+                    if (_db.Items.TryGetValue(did, out ItemRecord child) && child != null && child.Placement != ItemPlacementKind.Tombstone)
+                    {
+                        ClearBeltReference(_db, did);
+                        child.VesselId = newVesselId;
+                        child.HolderPlayerId = Guid.Empty;
+                        child.SlotKey = 0;
+                        child.SceneKey = "";
+                        child.ItemRevision++;
+                        child.LifecycleRevision++;
+                        child.LastTickUtcMs = now;
+                        child.LastConfirmedKind = newVesselId != Guid.Empty ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore;
+                        child.LastConfirmedVesselId = newVesselId;
+                        child.LastConfirmedSceneKey = "";
+                    }
+                }
+                RecordAdminReceipt(_db, operation, fingerprint);
+            }
+            else if (subAction == 2)
+            {
+                uint rootId = br.ReadUInt32();
+                var newMode = (ItemAccessMode)br.ReadByte();
+                var newOwnerPlayerId = new Guid(br.ReadBytes(16));
+                var newOwnerCrewId = new Guid(br.ReadBytes(16));
+                br.ReadBoolean(); // applyToChildren
+                int count = br.ReadInt32();
+                if (count < 0 || count > 4096) throw new InvalidDataException("Invalid AdminItemMove set-owner count.");
+                var affected = new uint[count];
+                for (int i = 0; i < count; i++) affected[i] = br.ReadUInt32();
+
+                if (FindAdminReceipt(_db, operation) != null) return;
+
+                if (count == 0 && rootId != 0u)
+                    affected = new[] { rootId };
+
+                for (int i = 0; i < affected.Length; i++)
+                {
+                    if (_db.Items.TryGetValue(affected[i], out ItemRecord item) && item != null && item.Placement != ItemPlacementKind.Tombstone)
+                    {
+                        item.AccessMode = newMode;
+                        item.OwnerPlayerId = newMode == ItemAccessMode.Personal ? newOwnerPlayerId : Guid.Empty;
+                        item.OwnerCrewId = newMode == ItemAccessMode.Crew ? newOwnerCrewId : Guid.Empty;
+                        item.LifecycleRevision++;
+                        item.LastTickUtcMs = now;
+                    }
+                }
+                RecordAdminReceipt(_db, operation, fingerprint);
+            }
+            else
+            {
+                throw new InvalidDataException("Unknown AdminItemMove subAction: " + subAction);
+            }
+        }
+
+        // ------------------------------------------------------------------
+        // Stage 3c: AdminItemDelete (CrewMutationSubOp = 42)
+        // ------------------------------------------------------------------
+
+        internal void CommitAdminItemDelete(
+            string operationId,
+            string fingerprint,
+            long nowUtcMs,
+            string reason,
+            IList<uint> deletedIds)
+        {
+            lock (_txLock)
+            {
+                int count = deletedIds != null ? deletedIds.Count : 0;
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(operationId ?? "");
+                    w.Write(fingerprint ?? "");
+                    w.Write(nowUtcMs);
+                    w.Write(reason ?? "AdminDeleted");
+                    w.Write(count);
+                    for (int i = 0; i < count; i++) w.Write(deletedIds[i]);
+                });
+                CommitCrewMutation(Guid.Empty, CrewMutationSubOp.AdminItemDelete, nowUtcMs, w => w.Write(facts), () =>
+                {
+                    using (var reader = new BinaryReader(new MemoryStream(facts)))
+                        ApplyAdminItemDelete(reader);
+                });
+            }
+        }
+
+        private void ApplyAdminItemDelete(BinaryReader br)
+        {
+            string operation = br.ReadString();
+            string fingerprint = br.ReadString();
+            long now = br.ReadInt64();
+            string reason = br.ReadString();
+            int count = br.ReadInt32();
+            if (count < 0 || count > 16384) throw new InvalidDataException("Invalid AdminItemDelete count.");
+            var ids = new uint[count];
+            for (int i = 0; i < count; i++) ids[i] = br.ReadUInt32();
+
+            if (FindAdminReceipt(_db, operation) != null) return;
+
+            var idSet = new HashSet<uint>(ids);
+            for (int i = 0; i < ids.Length; i++)
+            {
+                uint iid = ids[i];
+                if (_db.Items.TryGetValue(iid, out ItemRecord item) && item != null)
+                {
+                    TombstoneItemRecord(item, reason, now);
+                }
+                ClearBeltReference(_db, iid);
+            }
+            RemoveItemsFromContracts(_db, idSet);
+            RecordAdminReceipt(_db, operation, fingerprint);
+        }
+
+        // ------------------------------------------------------------------
+        // Stage 3c: AdminVesselPurge (CrewMutationSubOp = 43)
+        // ------------------------------------------------------------------
+
+        internal void CommitAdminVesselPurge(
+            string operationId,
+            string fingerprint,
+            long nowUtcMs,
+            Guid vesselId,
+            ushort boatIndex,
+            IList<uint> attachedItemIds)
+        {
+            lock (_txLock)
+            {
+                int count = attachedItemIds != null ? attachedItemIds.Count : 0;
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(operationId ?? "");
+                    w.Write(fingerprint ?? "");
+                    w.Write(nowUtcMs);
+                    w.Write(vesselId.ToByteArray());
+                    w.Write(boatIndex);
+                    w.Write(count);
+                    for (int i = 0; i < count; i++) w.Write(attachedItemIds[i]);
+                });
+                CommitCrewMutation(Guid.Empty, CrewMutationSubOp.AdminVesselPurge, nowUtcMs, w => w.Write(facts), () =>
+                {
+                    using (var reader = new BinaryReader(new MemoryStream(facts)))
+                        ApplyAdminVesselPurge(reader);
+                });
+            }
+        }
+
+        private void ApplyAdminVesselPurge(BinaryReader br)
+        {
+            string operation = br.ReadString();
+            string fingerprint = br.ReadString();
+            long now = br.ReadInt64();
+            var vesselId = new Guid(br.ReadBytes(16));
+            ushort boatIndex = br.ReadUInt16();
+            int count = br.ReadInt32();
+            if (count < 0 || count > 16384) throw new InvalidDataException("Invalid AdminVesselPurge item count.");
+            var itemIds = new uint[count];
+            for (int i = 0; i < count; i++) itemIds[i] = br.ReadUInt32();
+
+            if (FindAdminReceipt(_db, operation) != null) return;
+
+            if (_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) && vr != null)
+            {
+                boatIndex = vr.BoatIndex;
+                if (_db.VesselByBoatIndex.TryGetValue(vr.BoatIndex, out Guid mapped) && mapped == vesselId)
+                    _db.VesselByBoatIndex.Remove(vr.BoatIndex);
+                _db.Vessels.Remove(vesselId);
+            }
+            else if (boatIndex != 0 && _db.VesselByBoatIndex.TryGetValue(boatIndex, out Guid mapped) && mapped == vesselId)
+            {
+                _db.VesselByBoatIndex.Remove(boatIndex);
+            }
+
+            foreach (CrewRecord crew in _db.Crews.Values)
+                crew?.OwnedVesselIds.Remove(vesselId);
+
+            if (boatIndex != 0)
+            {
+                foreach (VesselRecord other in _db.Vessels.Values)
+                {
+                    if (other?.Moorings != null &&
+                        other.Moorings.RemoveAll(m => m != null && m.IsVesselTarget && m.TargetBoatIndex == boatIndex) > 0)
+                    {
+                        other.Generation++;
+                    }
+                }
+            }
+
+            var idSet = new HashSet<uint>(itemIds);
+            for (int i = 0; i < itemIds.Length; i++)
+            {
+                uint iid = itemIds[i];
+                if (_db.Items.TryGetValue(iid, out ItemRecord item) && item != null)
+                    TombstoneItemRecord(item, "AdminVesselPurged", now);
+                ClearBeltReference(_db, iid);
+            }
+            RemoveItemsFromContracts(_db, idSet);
+            RecordAdminReceipt(_db, operation, fingerprint);
+        }
+
+        // ------------------------------------------------------------------
+        // Stage 5: AdminHouse (CrewMutationSubOp = 44)
+        // ------------------------------------------------------------------
+
+        internal void CommitAdminHouse(
+            string operationId,
+            string fingerprint,
+            long nowUtcMs,
+            ushort houseSceneIndex,
+            bool unclaim,
+            Guid targetCrewId,
+            Guid targetBuyerPlayerId)
+        {
+            lock (_txLock)
+            {
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(operationId ?? "");
+                    w.Write(fingerprint ?? "");
+                    w.Write(nowUtcMs);
+                    w.Write(houseSceneIndex);
+                    w.Write(unclaim);
+                    w.Write(targetCrewId.ToByteArray());
+                    w.Write(targetBuyerPlayerId.ToByteArray());
+                });
+                CommitCrewMutation(Guid.Empty, CrewMutationSubOp.AdminHouse, nowUtcMs, w => w.Write(facts), () =>
+                {
+                    using (var reader = new BinaryReader(new MemoryStream(facts)))
+                        ApplyAdminHouse(reader);
+                });
+            }
+        }
+
+        private void ApplyAdminHouse(BinaryReader br)
+        {
+            string operation = br.ReadString();
+            string fingerprint = br.ReadString();
+            br.ReadInt64(); // now
+            ushort sceneIndex = br.ReadUInt16();
+            bool unclaim = br.ReadBoolean();
+            var targetCrewId = new Guid(br.ReadBytes(16));
+            var targetBuyerId = new Guid(br.ReadBytes(16));
+
+            if (FindAdminReceipt(_db, operation) != null) return;
+
+            if (unclaim || targetCrewId == Guid.Empty)
+            {
+                _db.OwnedHouses.Remove(sceneIndex);
+                _db.OwnedHouseOriginalBuyers.Remove(sceneIndex);
+            }
+            else if (_db.Crews.ContainsKey(targetCrewId))
+            {
+                _db.OwnedHouses[sceneIndex] = targetCrewId;
+                if (targetBuyerId != Guid.Empty)
+                    _db.OwnedHouseOriginalBuyers[sceneIndex] = targetBuyerId;
+                else
+                    _db.OwnedHouseOriginalBuyers.Remove(sceneIndex);
+            }
+            _db.PersistHousesSidecar();
+            RecordAdminReceipt(_db, operation, fingerprint);
+        }
+
+        // ------------------------------------------------------------------
+        // Stage 5: AdminPlayerEvacuate (CrewMutationSubOp = 45)
+        // ------------------------------------------------------------------
+
+        internal void CommitAdminPlayerEvacuate(
+            string operationId,
+            string fingerprint,
+            long nowUtcMs,
+            Guid playerId,
+            short portIndex,
+            string sceneKey,
+            Vector3 shorePos)
+        {
+            lock (_txLock)
+            {
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(operationId ?? "");
+                    w.Write(fingerprint ?? "");
+                    w.Write(nowUtcMs);
+                    w.Write(playerId.ToByteArray());
+                    w.Write(portIndex);
+                    w.Write(sceneKey ?? "AlAnkh");
+                    w.Write(shorePos.x); w.Write(shorePos.y); w.Write(shorePos.z);
+                });
+                CommitCrewMutation(playerId, CrewMutationSubOp.AdminPlayerEvacuate, nowUtcMs, w => w.Write(facts), () =>
+                {
+                    using (var reader = new BinaryReader(new MemoryStream(facts)))
+                        ApplyAdminPlayerEvacuate(reader);
+                });
+            }
+        }
+
+        private void ApplyAdminPlayerEvacuate(BinaryReader br)
+        {
+            string operation = br.ReadString();
+            string fingerprint = br.ReadString();
+            br.ReadInt64(); // now
+            var playerId = new Guid(br.ReadBytes(16));
+            short portIndex = br.ReadInt16();
+            string sceneKey = br.ReadString();
+            var shorePos = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+
+            if (FindAdminReceipt(_db, operation) != null) return;
+
+            if (_db.Players.TryGetValue(playerId, out PlayerRecord pr) && pr != null)
+            {
+                pr.SupportKind = SupportAnchorKind.Shore;
+                pr.SupportVesselId = Guid.Empty;
+                pr.SupportBoatIndex = 0;
+                pr.SupportPos = shorePos;
+                pr.SupportRot = Quaternion.identity;
+                if (!string.IsNullOrEmpty(sceneKey)) pr.SupportSceneKey = sceneKey;
+                if (portIndex >= 0) pr.LastVisitedPort = portIndex;
+            }
+            RecordAdminReceipt(_db, operation, fingerprint);
+        }
+
+        // ------------------------------------------------------------------
+        // Stage 5: AdminPlayerPurge (CrewMutationSubOp = 46)
+        // ------------------------------------------------------------------
+
+        internal void CommitAdminPlayerPurge(
+            string operationId,
+            string fingerprint,
+            long nowUtcMs,
+            Guid playerId,
+            IList<Guid> purgeVessels,
+            IList<Guid> unclaimVessels,
+            IList<uint> tombstoneItems)
+        {
+            lock (_txLock)
+            {
+                int pvCount = purgeVessels != null ? purgeVessels.Count : 0;
+                int uvCount = unclaimVessels != null ? unclaimVessels.Count : 0;
+                int tiCount = tombstoneItems != null ? tombstoneItems.Count : 0;
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(operationId ?? "");
+                    w.Write(fingerprint ?? "");
+                    w.Write(nowUtcMs);
+                    w.Write(playerId.ToByteArray());
+                    w.Write(pvCount);
+                    for (int i = 0; i < pvCount; i++) w.Write(purgeVessels[i].ToByteArray());
+                    w.Write(uvCount);
+                    for (int i = 0; i < uvCount; i++) w.Write(unclaimVessels[i].ToByteArray());
+                    w.Write(tiCount);
+                    for (int i = 0; i < tiCount; i++) w.Write(tombstoneItems[i]);
+                });
+                CommitCrewMutation(playerId, CrewMutationSubOp.AdminPlayerPurge, nowUtcMs, w => w.Write(facts), () =>
+                {
+                    using (var reader = new BinaryReader(new MemoryStream(facts)))
+                        ApplyAdminPlayerPurge(reader);
+                });
+            }
+        }
+
+        private void ApplyAdminPlayerPurge(BinaryReader br)
+        {
+            string operation = br.ReadString();
+            string fingerprint = br.ReadString();
+            long now = br.ReadInt64();
+            var playerId = new Guid(br.ReadBytes(16));
+            int pvCount = br.ReadInt32();
+            if (pvCount < 0 || pvCount > 512) throw new InvalidDataException("Invalid AdminPlayerPurge purgeVessels count.");
+            var purgeVessels = new Guid[pvCount];
+            for (int i = 0; i < pvCount; i++) purgeVessels[i] = new Guid(br.ReadBytes(16));
+            int uvCount = br.ReadInt32();
+            if (uvCount < 0 || uvCount > 512) throw new InvalidDataException("Invalid AdminPlayerPurge unclaimVessels count.");
+            var unclaimVessels = new Guid[uvCount];
+            for (int i = 0; i < uvCount; i++) unclaimVessels[i] = new Guid(br.ReadBytes(16));
+            int tiCount = br.ReadInt32();
+            if (tiCount < 0 || tiCount > 16384) throw new InvalidDataException("Invalid AdminPlayerPurge tombstoneItems count.");
+            var tombstoneItems = new uint[tiCount];
+            for (int i = 0; i < tiCount; i++) tombstoneItems[i] = br.ReadUInt32();
+
+            if (FindAdminReceipt(_db, operation) != null) return;
+
+            _db.ReleaseDisconnectedPlayerHands(playerId);
+
+            // Remove purged clone vessels.
+            var removedBoats = new HashSet<ushort>();
+            for (int i = 0; i < pvCount; i++)
+            {
+                Guid vid = purgeVessels[i];
+                if (_db.Vessels.TryGetValue(vid, out VesselRecord vr) && vr != null)
+                {
+                    removedBoats.Add(vr.BoatIndex);
+                    if (_db.VesselByBoatIndex.TryGetValue(vr.BoatIndex, out Guid mapped) && mapped == vid)
+                        _db.VesselByBoatIndex.Remove(vr.BoatIndex);
+                    _db.Vessels.Remove(vid);
+                }
+                foreach (CrewRecord c in _db.Crews.Values) c?.OwnedVesselIds.Remove(vid);
+            }
+            if (removedBoats.Count > 0)
+            {
+                foreach (VesselRecord surviving in _db.Vessels.Values)
+                {
+                    if (surviving?.Moorings != null &&
+                        surviving.Moorings.RemoveAll(m => m != null && m.IsVesselTarget && removedBoats.Contains(m.TargetBoatIndex)) > 0)
+                        surviving.Generation++;
+                }
+            }
+
+            // Unclaim remaining vessels (scene hulls or vessels kept alive).
+            for (int i = 0; i < uvCount; i++)
+            {
+                Guid vid = unclaimVessels[i];
+                if (_db.Vessels.TryGetValue(vid, out VesselRecord vr) && vr != null)
+                {
+                    vr.OwnerCrewId = Guid.Empty;
+                    vr.OriginalOwnerPlayerId = Guid.Empty;
+                    vr.ActiveYardVisitId = Guid.Empty;
+                    vr.PrivateControls = false;
+                }
+                foreach (CrewRecord c in _db.Crews.Values) c?.OwnedVesselIds.Remove(vid);
+            }
+
+            foreach (VesselRecord surviving in _db.Vessels.Values)
+            {
+                if (surviving != null && surviving.OriginalOwnerPlayerId == playerId)
+                {
+                    surviving.OriginalOwnerPlayerId = Guid.Empty;
+                    surviving.PrivateControls = false;
+                }
+            }
+
+            // Clean PendingJoinRequests across all crews.
+            foreach (CrewRecord c in _db.Crews.Values)
+                c?.PendingJoinRequests?.RemoveAll(id => id == playerId);
+
+            // Clean OwnedHouseOriginalBuyers.
+            if (_db.OwnedHouseOriginalBuyers.Count > 0)
+            {
+                List<ushort> keys = null;
+                foreach (var kv in _db.OwnedHouseOriginalBuyers)
+                    if (kv.Value == playerId) (keys ?? (keys = new List<ushort>())).Add(kv.Key);
+                if (keys != null)
+                {
+                    for (int i = 0; i < keys.Count; i++) _db.OwnedHouseOriginalBuyers.Remove(keys[i]);
+                    _db.PersistHousesSidecar();
+                }
+            }
+
+            // Remove player from crew and disband empty non-global crew.
+            CrewRecord oldCrew = null;
+            bool oldCrewRemoved = false;
+            if (_db.Players.TryGetValue(playerId, out PlayerRecord target) && target != null)
+            {
+                if (_db.Crews.TryGetValue(target.CrewId, out oldCrew) && oldCrew != null)
+                {
+                    oldCrew.MemberPlayerIds.Remove(playerId);
+                    if (oldCrew.MemberPlayerIds.Count == 0)
+                    {
+                        if (!oldCrew.IsGlobalSingleCrew)
+                        {
+                            _db.Crews.Remove(oldCrew.CrewId);
+                            ReleaseOwnedHousesForCrew(oldCrew.CrewId);
+                            oldCrewRemoved = true;
+                        }
+                        else
+                        {
+                            oldCrew.LeaderPlayerId = Guid.Empty;
+                            bool treasuryEmpty = (oldCrew.Treasury[0] | oldCrew.Treasury[1] | oldCrew.Treasury[2] | oldCrew.Treasury[3]) == 0;
+                            if (oldCrew.OwnedVesselIds.Count == 0 && treasuryEmpty)
+                                oldCrew.StarterGrantClaimed = false;
+                        }
+                    }
+                    else if (oldCrew.LeaderPlayerId == playerId)
+                    {
+                        oldCrew.LeaderPlayerId = oldCrew.MemberPlayerIds[0];
+                    }
+                }
+                _db.Players.Remove(playerId);
+            }
+
+            // Clean contracts belonging to the disbanded crew or solo player.
+            if (_db.Contracts.Count > 0)
+            {
+                var removeContracts = new List<Guid>();
+                foreach (var kv in _db.Contracts)
+                {
+                    ContractRecord cr = kv.Value;
+                    if (cr == null) continue;
+                    if ((oldCrewRemoved && oldCrew != null && cr.CrewId == oldCrew.CrewId) ||
+                        (cr.OwnerPlayerId == playerId && !cr.IsCrewContract))
+                    {
+                        removeContracts.Add(kv.Key);
+                    }
+                }
+                for (int i = 0; i < removeContracts.Count; i++)
+                {
+                    Guid cid = removeContracts[i];
+                    _db.Contracts.Remove(cid);
+                    if (oldCrew != null && !oldCrewRemoved)
+                        oldCrew.ActiveContracts.Remove(cid);
+                }
+            }
+
+            // Tombstone all specified items (NEVER raw Database.Items.Remove).
+            var tombSet = new HashSet<uint>(tombstoneItems);
+            for (int i = 0; i < tiCount; i++)
+            {
+                uint iid = tombstoneItems[i];
+                if (_db.Items.TryGetValue(iid, out ItemRecord item) && item != null)
+                    TombstoneItemRecord(item, "AdminPlayerPurged", now);
+                ClearBeltReference(_db, iid);
+            }
+            RemoveItemsFromContracts(_db, tombSet);
+
+            // Clear dangling Personal owner pointers on surviving items owned by purged player.
+            foreach (ItemRecord survivingItem in _db.Items.Values)
+            {
+                if (survivingItem == null || survivingItem.Placement == ItemPlacementKind.Tombstone) continue;
+                if (survivingItem.OwnerPlayerId == playerId)
+                {
+                    survivingItem.OwnerPlayerId = Guid.Empty;
+                    if (survivingItem.AccessMode == ItemAccessMode.Personal)
+                        survivingItem.AccessMode = ItemAccessMode.Public;
+                    survivingItem.LifecycleRevision++;
+                }
+            }
+
+            RecordAdminReceipt(_db, operation, fingerprint);
+        }
+
+        // ------------------------------------------------------------------
+        // Stage 5: AdminVesselTransfer (CrewMutationSubOp = 47)
+        // ------------------------------------------------------------------
+
+        internal void CommitAdminVesselTransfer(
+            string operationId,
+            string fingerprint,
+            long nowUtcMs,
+            Guid vesselId,
+            Guid targetCrewId,
+            Guid newOrigOwner,
+            Guid oldCrewId,
+            Guid fallbackVesselId,
+            Vector3 shoreFallback)
+        {
+            lock (_txLock)
+            {
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(operationId ?? "");
+                    w.Write(fingerprint ?? "");
+                    w.Write(nowUtcMs);
+                    w.Write(vesselId.ToByteArray());
+                    w.Write(targetCrewId.ToByteArray());
+                    w.Write(newOrigOwner.ToByteArray());
+                    w.Write(oldCrewId.ToByteArray());
+                    w.Write(fallbackVesselId.ToByteArray());
+                    w.Write(shoreFallback.x); w.Write(shoreFallback.y); w.Write(shoreFallback.z);
+                });
+                CommitCrewMutation(Guid.Empty, CrewMutationSubOp.AdminVesselTransfer, nowUtcMs, w => w.Write(facts), () =>
+                {
+                    using (var reader = new BinaryReader(new MemoryStream(facts)))
+                        ApplyAdminVesselTransfer(reader);
+                });
+            }
+        }
+
+        private void ApplyAdminVesselTransfer(BinaryReader br)
+        {
+            string operation = br.ReadString();
+            string fingerprint = br.ReadString();
+            br.ReadInt64(); // now
+            var vesselId = new Guid(br.ReadBytes(16));
+            var targetCrewId = new Guid(br.ReadBytes(16));
+            var newOrigOwner = new Guid(br.ReadBytes(16));
+            var oldCrewId = new Guid(br.ReadBytes(16));
+            var fallbackVesselId = new Guid(br.ReadBytes(16));
+            var shoreFallback = new Vector3(br.ReadSingle(), br.ReadSingle(), br.ReadSingle());
+
+            if (FindAdminReceipt(_db, operation) != null) return;
+
+            // If no fallback vessel exists for displaced offline players of oldCrew, safely anchor them on shoreFallback!
+            if (fallbackVesselId == Guid.Empty && oldCrewId != Guid.Empty && oldCrewId != targetCrewId)
+            {
+                foreach (var p in _db.Players.Values)
+                {
+                    if (p == null || p.SupportKind != SupportAnchorKind.Vessel || p.SupportVesselId != vesselId || p.CrewId != oldCrewId)
+                        continue;
+                    p.SupportKind = SupportAnchorKind.Shore;
+                    p.SupportVesselId = Guid.Empty;
+                    p.SupportBoatIndex = 0;
+                    p.SupportPos = shoreFallback;
+                    p.SupportRot = Quaternion.identity;
+                    if (WorldPortCatalog.FindNearestPort(shoreFallback, out var port, out _))
+                        p.SupportSceneKey = port.Region == 1 ? "Emerald" : port.Region == 2 ? "Aestrin" : "AlAnkh";
+                }
+            }
+
+            ApplyTransferVesselToCrew(vesselId, targetCrewId, newOrigOwner, oldCrewId, fallbackVesselId);
+            if (_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) && vr != null)
+            {
+                vr.Generation++;
+                vr.AdminOperation = operation;
+            }
+            RecordAdminReceipt(_db, operation, fingerprint);
+        }
+
+        // ------------------------------------------------------------------
+        // Durable WAL receipt for multi-step / memory-backed admin operations
+        // (SweepAdmin, BatchAdmin, DiceAdmin) — Review Cycle 1 P1 fix.
+        // ------------------------------------------------------------------
+
+        internal void CommitAdminReceiptOnly(string operationId, string fingerprint, long nowUtcMs)
+        {
+            if (string.IsNullOrEmpty(operationId)) return;
+            lock (_txLock)
+            {
+                if (FindAdminReceipt(_db, operationId) != null) return;
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(operationId);
+                    w.Write(fingerprint ?? "");
+                });
+                CommitCrewMutation(Guid.Empty, CrewMutationSubOp.AdminReceipt, nowUtcMs, w => w.Write(facts), () =>
+                {
+                    using (var reader = new BinaryReader(new MemoryStream(facts)))
+                        ApplyAdminReceipt(reader);
+                });
+            }
+        }
+
+        private void ApplyAdminReceipt(BinaryReader br)
+        {
+            string operation = br.ReadString();
+            string fingerprint = br.ReadString();
+            if (FindAdminReceipt(_db, operation) != null) return;
+            RecordAdminReceipt(_db, operation, fingerprint);
+        }
+
+        // ------------------------------------------------------------------
+        // Shared helpers
+        // ------------------------------------------------------------------
+
+        private static void TombstoneItemRecord(ItemRecord item, string reason, long nowUtcMs)
+        {
+            item.Placement = ItemPlacementKind.Tombstone;
+            item.TombstoneReason = string.IsNullOrEmpty(reason) ? "AdminDeleted" : reason;
+            item.VesselId = Guid.Empty;
+            item.ParentItemId = 0u;
+            item.HolderPlayerId = Guid.Empty;
+            item.SlotKey = 0;
+            item.SceneKey = "";
+            item.ItemRevision++;
+            item.LifecycleRevision++;
+            item.LastTickUtcMs = nowUtcMs;
+        }
+
+        private static void ClearBeltReference(WorldDatabase db, uint itemId)
+        {
+            if (db == null || itemId == 0u) return;
+            foreach (PlayerRecord p in db.Players.Values)
+            {
+                if (p?.BeltItemIds == null) continue;
+                for (int i = 0; i < p.BeltItemIds.Length; i++)
+                {
+                    if (p.BeltItemIds[i] == itemId)
+                        p.BeltItemIds[i] = 0u;
+                }
+            }
+        }
+
+        private static void RemoveItemsFromContracts(WorldDatabase db, HashSet<uint> itemIds)
+        {
+            if (db == null || itemIds == null || itemIds.Count == 0) return;
+            foreach (ContractRecord c in db.Contracts.Values)
+            {
+                if (c?.CargoItemIds == null || c.CargoItemIds.Count == 0) continue;
+                c.CargoItemIds.RemoveAll(id => itemIds.Contains(id));
+            }
+        }
+    }
+}

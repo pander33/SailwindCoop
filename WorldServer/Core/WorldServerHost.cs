@@ -83,6 +83,7 @@ namespace SailwindCoop.WorldServer
         public WorldStorageService Storage { get; private set; }
         public PortCatalogService Ports { get; private set; }
         public VesselCatalogService VesselCatalog { get; private set; }
+        public ItemCatalogService ItemCatalog { get; private set; }
         public WalTransactionService WalTx { get; private set; }
         public ScopedReplicationService Replication { get; private set; }
 
@@ -111,6 +112,7 @@ namespace SailwindCoop.WorldServer
         public bool IsPaused => _paused;
         public bool IsDraining => _draining;
         public long ReplayedWalRecords { get; private set; }
+        private readonly bool _offlineMaintenanceMode;
         public string WorldBootstrapOrigin { get; private set; } = "loaded";
         /// <summary>Optional sink invoked for live player/admin activity messages.</summary>
         public Action<string> LogSink;
@@ -124,6 +126,7 @@ namespace SailwindCoop.WorldServer
             CheckpointWriter prelockedCheckpoints, bool offlineMaintenanceMode = false, bool deferModSharingScan = false)
         {
             Checkpoints = prelockedCheckpoints;
+            _offlineMaintenanceMode = offlineMaintenanceMode;
             try
             {
                 _worldDir = worldDir ?? throw new ArgumentException("World directory must not be empty.", nameof(worldDir));

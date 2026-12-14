@@ -91,6 +91,7 @@ internal static partial class Program
             Test("Vessel quarantine: personal containers, stale moorings and fallback WAL", () => TestAdminFallback(tempRoot));
             Test("Manual starter restore restarts idle period through WAL and restart", () => TestManualRestoreIdle(tempRoot));
             Test("Vessel admin regressions: moved crates, GetItems, ResetPlayer, shore fallback, maintenance", () => TestVesselAdminRegressions(tempRoot));
+            Test("World admin stages 3-5: A1-A6, item inspector/move/delete, clone purge, sweep, batch, houses, players, dice", () => TestWorldAdminStages3to5(tempRoot));
             if (args.Contains("--vessel-admin-only")) return _failed == 0 ? 0 : 1;
             Test("Zero-Unity dependency audit and Crc32 / SteamJoinLink sanity", TestZeroUnityAndPrimitives);
             Test("IdentityStore secp256k1 Schnorr auth, tamper rejection, reload, and banlist", () => TestIdentity(tempRoot));

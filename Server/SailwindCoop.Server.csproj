@@ -47,6 +47,7 @@
     <Compile Include="..\Sync\Bubbles\CoopSessionContext.cs" Link="Sync\Bubbles\CoopSessionContext.cs" />
     <EmbeddedResource Include="..\WorldServer\Data\port-berths.json" LogicalName="SailwindCoop.WorldServer.Data.port-berths.json" />
     <EmbeddedResource Include="..\WorldServer\Data\vessels-catalog.json" LogicalName="SailwindCoop.WorldServer.Data.vessels-catalog.json" />
+    <EmbeddedResource Include="..\WorldServer\Data\items-catalog.json" LogicalName="SailwindCoop.WorldServer.Data.items-catalog.json" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="WorldServerSmoke" />

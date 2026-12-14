@@ -19,7 +19,7 @@ namespace SailwindCoop.Server
             if (!Guid.TryParseExact(id, "N", out _)) throw new InvalidDataException();
             string stem = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(config)), "logs", "panel-rpc", id);
             var file = new FileInfo(stem + ".req.json");
-            if (file.Length > 16384 || file.LastWriteTimeUtc < DateTime.UtcNow.AddSeconds(-30) ||
+            if (file.Length > 65536 || file.LastWriteTimeUtc < DateTime.UtcNow.AddSeconds(-30) ||
                 (file.Attributes & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException();
             var body = SimpleJson.ParseObject(File.ReadAllText(file.FullName, Encoding.UTF8));
             if (SimpleJson.GetInt(body, "version", 0) != 1) throw new InvalidDataException();

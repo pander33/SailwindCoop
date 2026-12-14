@@ -106,10 +106,16 @@ namespace SailwindCoop.WorldServer
             }
             v.Generation++;
             v.AdminOperation = operation;
+            RecordAdminReceipt(_db, operation, fingerprint);
+        }
+
+        internal static void RecordAdminReceipt(WorldDatabase db, string operation, string fingerprint)
+        {
+            if (db == null || string.IsNullOrEmpty(operation)) return;
             // Keep a bounded, checkpointed history even after journal rotation.
-            string history = AdminHistory(_db);
+            string history = AdminHistory(db);
             int cut = history.Length > 0 ? history.LastIndexOf('\n', Math.Min(history.Length - 1, 131072)) : -1;
-            _db.Sidecars["world_admin_receipts"] = Encoding.UTF8.GetBytes(operation + ":" + fingerprint + "\n" +
+            db.Sidecars["world_admin_receipts"] = Encoding.UTF8.GetBytes(operation + ":" + (fingerprint ?? "") + "\n" +
                 (cut < 0 ? "" : history.Substring(0, cut + 1)));
         }
 

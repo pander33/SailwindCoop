@@ -504,6 +504,14 @@ namespace SailwindCoop.WorldServer
             PluginCompleteContract = 38,
             PluginSpawnVessel = 39,
             PluginItemMutation = 40,
+            AdminItemMove = 41,
+            AdminItemDelete = 42,
+            AdminVesselPurge = 43,
+            AdminHouse = 44,
+            AdminPlayerEvacuate = 45,
+            AdminPlayerPurge = 46,
+            AdminVesselTransfer = 47,
+            AdminReceipt = 48,
         }
 
         private void AdvanceOp(ulong opId)

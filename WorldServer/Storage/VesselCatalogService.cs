@@ -224,6 +224,17 @@ namespace SailwindCoop.WorldServer
                 return;
             try
             {
+                var info = new FileInfo(overridePath);
+                if ((info.Attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    _log?.Invoke("[VesselCatalog] Refused symlink/reparse override: " + overridePath);
+                    return;
+                }
+                if (info.Length > 4L * 1024 * 1024)
+                {
+                    _log?.Invoke("[VesselCatalog] Refused oversized override: " + overridePath);
+                    return;
+                }
                 string json = File.ReadAllText(overridePath, Encoding.UTF8);
                 int applied = ApplyJson(json, isOverride: true);
                 _log?.Invoke("[VesselCatalog] Loaded " + applied + " vessel override(s) from " + overridePath);
