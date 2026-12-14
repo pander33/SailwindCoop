@@ -68,6 +68,7 @@
     <Compile Remove="ServerPlugins\**\*.cs" />
     <Compile Remove="bin\**\*.cs" />
     <Compile Remove="obj\**\*.cs" />
+    <EmbeddedResource Include="WorldServer\Data\port-berths.json" LogicalName="SailwindCoop.WorldServer.Data.port-berths.json" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(Edition)'=='Thunderstore'">

@@ -4257,22 +4257,18 @@ namespace SailwindCoop.WorldServer
                 });
                 return;
             }
-            Vector3 clampedSpawnPos = new Vector3(
-                req.SpawnPos.x,
-                Math.Max(-5f, Math.Min(25f, req.SpawnPos.y)),
-                req.SpawnPos.z);
-            Quaternion normSpawnRot = req.SpawnRot.normalized;
-            float qSq = normSpawnRot.x * normSpawnRot.x + normSpawnRot.y * normSpawnRot.y + normSpawnRot.z * normSpawnRot.z + normSpawnRot.w * normSpawnRot.w;
-            if (!IsFinite(normSpawnRot) || qSq < 0.01f)
-                normSpawnRot = Quaternion.identity;
-            Vector3 berthPos = Database.FindClearBerthNear(clampedSpawnPos);
+            VesselSpawnPlan spawnPlan = VesselSpawnService.PlanPurchaseSpawn(
+                Database,
+                req.SceneIndex,
+                req.Region,
+                req.SpawnPos,
+                req.SpawnRot);
             if (!Economy.PurchaseCloneVessel(
                 session.PlayerId,
                 req.SceneIndex,
                 cloneBoatIdx,
                 shipPrice,
-                berthPos,
-                normSpawnRot,
+                spawnPlan,
                 wallNowMs,
                 out VesselRecord spawnedVr,
                 out string shipErr))
@@ -4426,33 +4422,29 @@ namespace SailwindCoop.WorldServer
             foreach (ActiveBubble bubble in Clusterer.CurrentBubbles.Values)
                 bubble?.SimulatedBoatIndices.Remove(vr.BoatIndex);
 
-            vr.AnchorSet = true;
-            vr.AnchorHeld = true;
-            vr.AnchorLength = 12f;
-            vr.LinearVel = default(Vector3);
-            vr.AngularVel = default(Vector3);
             vr.WaterLevel = 0f;
-            vr.NeedsInitialDockMooring = false;
-            vr.SimState = VesselSimState.Parked;
-            vr.AssignedBubbleId = 0u;
             vr.Generation++;
             vr.SuppressPoseUpdatesUntilLogicMs = logicNowMs + 3000L;
 
             float safeY = IsFinite(vr.RealPos.y)
                 ? Math.Max(-1f, Math.Min(2f, vr.RealPos.y))
                 : 0f;
-            vr.RealPos = Database.FindClearBerthNear(new Vector3(port.X, safeY, port.Z));
+            Quaternion levelRot = Quaternion.identity;
             Vector3 fwd = vr.Rot * new Vector3(0f, 0f, 1f);
             fwd.y = 0f;
             if (fwd.sqrMagnitude > 1e-4f)
             {
                 float halfYaw = (float)Math.Atan2(fwd.x, fwd.z) * 0.5f;
-                vr.Rot = new Quaternion(0f, (float)Math.Sin(halfYaw), 0f, (float)Math.Cos(halfYaw));
+                levelRot = new Quaternion(0f, (float)Math.Sin(halfYaw), 0f, (float)Math.Cos(halfYaw));
             }
-            else
-            {
-                vr.Rot = Quaternion.identity;
-            }
+            VesselSpawnPlan recoveryPlan = VesselSpawnService.PlanRecoveryAnchorage(
+                Database,
+                port,
+                vr.PrefabIndex,
+                safeY,
+                levelRot,
+                excludeVesselId: vr.VesselId);
+            VesselSpawnService.ApplySpawnPlacement(vr, recoveryPlan);
 
             VesselManifestDto manifest = BuildVesselManifest(vr);
             foreach (var s in _sessionsById.Values)

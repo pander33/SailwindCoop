@@ -158,6 +158,7 @@ namespace SailwindCoop.Sync
                 GameState.playing &&
                 !GameState.currentlyLoading && CoordSpace.Ready)
             {
+                DynamicBoatCloneManager.HideConflictingUnownedVanillaStarterNear(manifest.RealPos, manifest.BoatIndex);
                 DynamicBoatCloneManager.EnsureVesselFromManifest(manifest);
             }
             else
@@ -1035,18 +1036,10 @@ namespace SailwindCoop.Sync
             if (anchor != null)
             {
                 RopeControllerAnchor anchorRope = boat.GetComponentInChildren<RopeControllerAnchor>(true);
-                if (anchorRope != null)
-                {
-                    anchorRope.currentLength = Mathf.Clamp01(anchor.CurrentLength);
-                    anchorRope.changed = true;
-                }
                 Anchor anc = anchorRope != null && anchorRope.joint != null
                     ? anchorRope.joint.GetComponent<Anchor>()
                     : boat.GetComponentInChildren<Anchor>(true);
-                if (anc != null)
-                {
-                    AnchorSync.ApplyHandoverAnchorState(anc, anchor.Set);
-                }
+                AnchorSync.ApplyAuthoritativeAnchorState(boat, anc, anchorRope, anchor.Set, anchor.CurrentLength);
             }
 
             BoatDamage dmg = boat.GetComponentInParent<BoatDamage>();

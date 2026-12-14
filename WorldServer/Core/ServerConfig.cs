@@ -278,7 +278,7 @@ namespace SailwindCoop.WorldServer
             throw new InvalidDataException("Unterminated JSON array.");
         }
 
-        private static long ParseNumber(string s, ref int pos)
+        private static object ParseNumber(string s, ref int pos)
         {
             int start = pos;
             if (s[pos] == '-') pos++;
@@ -303,9 +303,7 @@ namespace SailwindCoop.WorldServer
             if (double.TryParse(slice, NumberStyles.Float, CultureInfo.InvariantCulture, out double dval) &&
                 !double.IsNaN(dval) && !double.IsInfinity(dval))
             {
-                if (dval >= long.MaxValue) return long.MaxValue;
-                if (dval <= long.MinValue) return long.MinValue;
-                return (long)dval;
+                return dval;
             }
             throw new InvalidDataException("Invalid number token: " + slice);
         }
@@ -375,14 +373,34 @@ namespace SailwindCoop.WorldServer
 
         public static int GetInt(Dictionary<string, object> map, string key, int fallback)
         {
-            if (!map.TryGetValue(key, out object v) || !(v is long l)) return fallback;
-            if (l > int.MaxValue) return int.MaxValue;
-            if (l < int.MinValue) return int.MinValue;
-            return (int)l;
+            if (!map.TryGetValue(key, out object v) || v == null) return fallback;
+            if (v is long l)
+            {
+                if (l > int.MaxValue) return int.MaxValue;
+                if (l < int.MinValue) return int.MinValue;
+                return (int)l;
+            }
+            if (v is double d && !double.IsNaN(d) && !double.IsInfinity(d))
+            {
+                if (d >= int.MaxValue) return int.MaxValue;
+                if (d <= int.MinValue) return int.MinValue;
+                return (int)d;
+            }
+            return fallback;
         }
 
         public static long GetLong(Dictionary<string, object> map, string key, long fallback)
-            => map.TryGetValue(key, out object v) && v is long l ? l : fallback;
+        {
+            if (!map.TryGetValue(key, out object v) || v == null) return fallback;
+            if (v is long l) return l;
+            if (v is double d && !double.IsNaN(d) && !double.IsInfinity(d))
+            {
+                if (d >= long.MaxValue) return long.MaxValue;
+                if (d <= long.MinValue) return long.MinValue;
+                return (long)d;
+            }
+            return fallback;
+        }
 
         public static bool GetBool(Dictionary<string, object> map, string key, bool fallback)
             => map.TryGetValue(key, out object v) && v is bool b ? b : fallback;

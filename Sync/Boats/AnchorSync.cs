@@ -235,6 +235,148 @@ namespace SailwindCoop.Sync
             return rope == _rope && LocalHeld;
         }
 
+        private static readonly FieldInfo AnchorCtrlRopeField = typeof(RopeControllerAnchor).GetField("rope", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        internal static bool IsAnchorStartComplete(RopeControllerAnchor rope)
+            => rope != null && AnchorCtrlRopeField != null && (AnchorCtrlRopeField.GetValue(rope) as UnityEngine.Object) != null;
+
+        /// <summary>
+        /// Single authoritative anchor applier for spawn, cold wake-up, handover, and recovery.
+        /// Immediately syncs ConfigurableJoint.linearLimit (preventing vanilla Anchor.ExtraFixedUpdate
+        /// from calling ReleaseAnchor() when limit &lt;= 8 m on frame 1) and seats stowed anchors onto
+        /// the seabed/water column at valid rode scope (&gt;= 62 deg from vertical).
+        /// </summary>
+        internal static void ApplyAuthoritativeAnchorState(
+            Transform boat,
+            Anchor anchor,
+            RopeControllerAnchor rope,
+            bool set,
+            float length,
+            bool seatIfStowed = true)
+        {
+            float clampedLen = Mathf.Clamp01(length);
+            ConfigurableJoint joint = rope != null && rope.joint != null
+                ? rope.joint
+                : (anchor != null ? anchor.GetComponent<ConfigurableJoint>() : null);
+            float maxLen = rope != null && rope.maxLength > 0.1f ? rope.maxLength : 50f;
+            if (set && maxLen > 9f)
+            {
+                float minSetLen = Mathf.Min(1f, 10.5f / maxLen);
+                if (clampedLen < minSetLen) clampedLen = minSetLen;
+            }
+
+            if (rope != null)
+            {
+                rope.currentLength = clampedLen;
+                rope.changed = true;
+                if (!set && clampedLen <= 0.001f && IsAnchorStartComplete(rope))
+                {
+                    try { rope.ResetAnchor(); } catch { }
+                }
+            }
+            if (joint != null)
+            {
+                SoftJointLimit lim = joint.linearLimit;
+                lim.limit = Mathf.Lerp(0f, maxLen, clampedLen);
+                joint.linearLimit = lim;
+            }
+
+            if (anchor != null && set && seatIfStowed && anchor.held == null)
+                EnsureAnchorSeatedForSetState(boat, anchor, rope, joint);
+
+            if (anchor != null)
+                ApplyHandoverAnchorState(anchor, set);
+        }
+
+        private static void EnsureAnchorSeatedForSetState(
+            Transform boat,
+            Anchor anchor,
+            RopeControllerAnchor rope,
+            ConfigurableJoint joint)
+        {
+            if (anchor == null) return;
+            Vector3 hawsePos = rope != null
+                ? rope.transform.position
+                : (boat != null ? boat.position : anchor.transform.position);
+            float limit = joint != null && joint.linearLimit.limit > 8.5f
+                ? joint.linearLimit.limit
+                : 17.5f;
+
+            Vector3 curPos = anchor.transform.position;
+            float curDist = Vector3.Distance(hawsePos, curPos);
+            float curDrop = hawsePos.y - curPos.y;
+            bool validCurrent = curDist >= 3.5f && curDist <= limit * 0.98f && curDrop >= 1.2f;
+            if (validCurrent)
+            {
+                float cosAngle = Mathf.Clamp(curDrop / Mathf.Max(0.001f, curDist), -1f, 1f);
+                float angleDeg = Mathf.Acos(cosAngle) * Mathf.Rad2Deg;
+                if (angleDeg >= 60.5f)
+                    return;
+            }
+
+            Vector3 fwd = Vector3.forward;
+            if (boat != null)
+            {
+                Vector3 candidate = boat.forward;
+                candidate.y = 0f;
+                if (candidate.sqrMagnitude > 1e-4f) fwd = candidate.normalized;
+            }
+
+            float maxUsableDist = Mathf.Max(6.5f, limit * 0.90f);
+            float horiz = Mathf.Clamp(limit * 0.65f, 6.5f, maxUsableDist * 0.94f);
+            float probeX = hawsePos.x + fwd.x * horiz;
+            float probeZ = hawsePos.z + fwd.z * horiz;
+            float targetY = hawsePos.y - Mathf.Min(limit * 0.30f, 4.0f);
+
+            try
+            {
+                Vector3 rayOrigin = new Vector3(probeX, hawsePos.y + 2f, probeZ);
+                RaycastHit[] hits = Physics.RaycastAll(rayOrigin, Vector3.down, limit + 12f);
+                float bestDist = float.MaxValue;
+                for (int i = 0; i < hits.Length; i++)
+                {
+                    Collider col = hits[i].collider;
+                    if (col == null || col.isTrigger) continue;
+                    bool isGround = col.CompareTag("Terrain") || col.CompareTag("OceanBottom") || col.gameObject.layer == 14;
+                    if (!isGround) continue;
+                    if (hits[i].distance < bestDist)
+                    {
+                        bestDist = hits[i].distance;
+                        targetY = hits[i].point.y + 0.15f;
+                    }
+                }
+            }
+            catch { }
+
+            // Ensure angle from vertical >= 62 deg and 3D distance <= maxUsableDist so vanilla
+            // Anchor.ExtraFixedUpdate() keeps the anchor firmly set until the player hauls it in.
+            float drop = Mathf.Max(1.5f, hawsePos.y - targetY);
+            float maxDropForAngle = maxUsableDist * Mathf.Cos(62.5f * Mathf.Deg2Rad);
+            if (drop > maxDropForAngle) drop = Mathf.Max(1.5f, maxDropForAngle);
+            float minHorizForAngle = drop * Mathf.Tan(62.5f * Mathf.Deg2Rad);
+            float maxHorizForLimit = Mathf.Sqrt(Mathf.Max(1f, maxUsableDist * maxUsableDist - drop * drop));
+            horiz = Mathf.Clamp(Mathf.Max(horiz, minHorizForAngle), 3.5f, Mathf.Max(3.5f, maxHorizForLimit));
+
+            Vector3 targetPos = new Vector3(
+                hawsePos.x + fwd.x * horiz,
+                hawsePos.y - drop,
+                hawsePos.z + fwd.z * horiz);
+            Quaternion targetRot = Quaternion.LookRotation(fwd, Vector3.up);
+
+            Rigidbody body = anchor.GetComponent<Rigidbody>();
+            if (body != null)
+            {
+                if (!body.isKinematic)
+                {
+                    body.velocity = Vector3.zero;
+                    body.angularVelocity = Vector3.zero;
+                }
+                body.position = targetPos;
+                body.rotation = targetRot;
+            }
+            anchor.transform.SetPositionAndRotation(targetPos, targetRot);
+        }
+
         internal static void ApplyHandoverAnchorState(Anchor anchor, bool set)
         {
             if (anchor == null) return;

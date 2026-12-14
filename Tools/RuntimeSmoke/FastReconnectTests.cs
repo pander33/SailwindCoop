@@ -607,6 +607,7 @@ internal static class FastReconnectTests
             // Multi-repo Iteration 1 + Iteration 2 hardening invariants.
             var embeddedHost = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.EmbeddedHostController");
             var boatContexts = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BoatContexts`1");
+            var anchorSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.AnchorSync");
             var handleMessage = Method(dedicated, "HandleMessage");
             Assert(!Calls(handleMessage, "ReconcileAllMooringsAndAnchorsInPlace") &&
                    CalledBefore(tryCompleteCatchUp, "set_State", "ReconcileAllMooringsAndAnchorsInPlace"),
@@ -617,7 +618,8 @@ internal static class FastReconnectTests
                 Calls(Method(embeddedHost, "FlushNetworkAndWriteCheckpoint"), "ApplyDirectEmbeddedClientFlush") &&
                 Calls(Method(embeddedHost, "FlushNetworkAndWriteCheckpoint"), "GetEmbeddedClientFlushCounters") &&
                 Calls(Method(boatContexts, "Refresh"), "get_SetEpoch") &&
-                Calls(Method(cloneMgr, "ReconcileVesselMooringsAndAnchorInPlace"), "IsAnchorStartComplete") &&
+                Calls(Method(cloneMgr, "ReconcileVesselMooringsAndAnchorInPlace"), "ApplyAuthoritativeAnchorState") &&
+                Calls(Method(anchorSync, "ApplyAuthoritativeAnchorState"), "IsAnchorStartComplete") &&
                 Calls(Method(itemSync, "Tick"), "RetryPendingBootstrapMemberships"),
                 "Iteration 1-3 fixes: WriteWorld clone+belt stripping, EmbeddedHost direct flush + per-session counters, BoatContexts SetEpoch, anchor pre-Start guard, and pending bootstrap item retries must be wired");
             Assert(!Calls(Method(itemSync, "ReconcileDedicatedBootstrapItemsInPlace"), "op_Multiply"),

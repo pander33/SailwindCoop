@@ -155,7 +155,8 @@ namespace SailwindCoop.Sync
             _nextRopeSearch = Time.unscaledTime + RopeSearchSeconds;
             bool boatChanged = boat != _cachedBoat;
             _cachedBoat = boat;
-            if (SessionGateway.DrivesRemoteBoat(_net, _boatId) && boatChanged)
+            if (SessionGateway.DrivesRemoteBoat(_net, _boatId) && boatChanged &&
+                (GameState.currentlyLoading || GameState.justStarted))
                 _suppressLocalUntil = Time.time + 3f;
             if (boat != null)
             {
@@ -169,9 +170,36 @@ namespace SailwindCoop.Sync
             RebuildIndex();
         }
 
+        private static void PopulateRopesFromMooringSet(BoatMooringRopes bm)
+        {
+            if (bm == null || bm.ropes == null || bm.mooringSet == null || bm.mooringSet.ropes == null) return;
+            int count = Math.Min(bm.ropes.Length, bm.mooringSet.ropes.Length);
+            for (int i = 0; i < count; i++)
+            {
+                if (bm.ropes[i] == null && bm.mooringSet.ropes[i] != null)
+                    bm.ropes[i] = bm.mooringSet.ropes[i].GetComponent<PickupableBoatMooringRope>();
+            }
+        }
+
+        private PickupableBoatMooringRope ResolveRope(ushort index)
+        {
+            var ropes = _bm != null ? _bm.ropes : null;
+            if (ropes == null || index >= ropes.Length) { RefetchBoat(); ropes = _bm != null ? _bm.ropes : null; }
+            if (ropes == null || index >= ropes.Length) return null;
+            var rope = ropes[index];
+            if (rope == null)
+            {
+                PopulateRopesFromMooringSet(_bm);
+                rope = ropes[index];
+                if (rope != null) _ropeIndex[rope] = index;
+            }
+            return rope;
+        }
+
         private void RebuildIndex()
         {
             _ropeIndex.Clear();
+            PopulateRopesFromMooringSet(_bm);
             var ropes = _bm != null ? _bm.ropes : null;
             _layoutHash = BoatLayout.MooringHash(ropes);
             if (ropes == null) return;
@@ -184,6 +212,7 @@ namespace SailwindCoop.Sync
             if (boat == null) return Array.Empty<PickupableBoatMooringRope>();
             var mooring = boat.GetComponentInChildren<BoatMooringRopes>(true);
             if (mooring == null) mooring = boat.GetComponentInParent<BoatMooringRopes>();
+            PopulateRopesFromMooringSet(mooring);
             return mooring != null && mooring.ropes != null ? mooring.ropes : Array.Empty<PickupableBoatMooringRope>();
         }
 
@@ -406,8 +435,10 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
             if (msg.Outcome == MooringOutcome.MissingObject)
                 Plugin.Logger.LogWarning("[MooringSync] Missing object boat=" + _boatId + " rope=" + msg.Index + " request=" + msg.RequestId);
+            var rope = ResolveRope(msg.Index);
             var ropes = _bm != null ? _bm.ropes : null;
-            if (ropes == null || msg.Index >= ropes.Length || ropes[msg.Index] == null) return;
+            if (rope == null && ropes != null && ropes.Length > 0 && msg.Index >= ropes.Length) return;
+            if (rope == null && msg.Index >= 16) return;
             var state = ClientState(msg.Index);
             if (!state.Receive(msg.RequesterNetId, msg.RequestId, SessionGateway.LocalNetId(_net), msg.StateAvailable ? msg : null,
                 waitingTarget: msg.Outcome == MooringOutcome.WaitingForDock)) return;
@@ -489,20 +520,25 @@ namespace SailwindCoop.Sync
 
         private void ApplyClientState(ushort index, PendingMooringState<MooringStateMsg> state)
         {
-            var ropes = _bm != null ? _bm.ropes : null;
-            if (ropes == null || index >= ropes.Length || ropes[index] == null) return;
-            var rope = ropes[index];
+            var rope = ResolveRope(index);
+            if (rope == null) return;
             bool held = IsLocallyHeld(rope) || CarryPending(index) || HasPendingThrow(index) || _pendingLength.ContainsKey(index);
             state.TryApply(held, _applyClientMsg);
         }
 
         private bool Apply(ushort index, MooringKind kind, Vector3 dockReal, float lengthSq, string tag, bool applyMoorLength = true, bool recordInteraction = true, string dockId = "")
         {
-            var ropes = _bm != null ? _bm.ropes : null;
-            if (ropes == null || index >= ropes.Length) { RefetchBoat(); ropes = _bm != null ? _bm.ropes : null; }
-            if (ropes == null || index >= ropes.Length) return true;
-            var rope = ropes[index];
-            if (rope == null) return true;
+            var rope = ResolveRope(index);
+            if (rope == null)
+            {
+                if (kind == MooringKind.Moor)
+                {
+                    if (_missingApplyDock.Add(index) && SessionGateway.DrivesRemoteBoat(_net, _boatId) && _missingApplyDock.Count == 1)
+                        _nextClientDockRetry = Time.unscaledTime + DockRetrySeconds;
+                    return false;
+                }
+                return true;
+            }
 
             bool changed = false;
             _applying = true;
@@ -537,6 +573,12 @@ namespace SailwindCoop.Sync
                     _missingApplyDock.Remove(index);
                     bool wasMoored = rope.IsMoored();
                     if (wasMoored && DockFor(rope) != dock) { rope.Unmoor(); wasMoored = false; }
+                    if (rope.held == null)
+                    {
+                        if (rope.gameObject.layer == 2) rope.gameObject.layer = 0;
+                        var ropeCol = rope.GetComponent<Collider>();
+                        if (ropeCol != null) ropeCol.enabled = true;
+                    }
                     if (!rope.IsMoored())
                     {
                         if (ItemComponents.Read<bool>(rope, "throwing")) StopRopeMotion(rope);

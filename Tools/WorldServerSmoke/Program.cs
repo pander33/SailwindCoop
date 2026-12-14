@@ -167,6 +167,8 @@ internal static partial class Program
                 () => TestStarterBoatGuestJoinClaimLimitAndIdleStorage(tempRoot));
             Test("Vessel deck item coordinate contract: hull-local wire <-> body-local DB/SavePrefabData/SettledItems/DeckItems round-trip without +1.55m/270-deg drift",
                 () => TestVesselDeckItemCoordinateContract(tempRoot));
+            Test("Unified VesselSpawnService: purchased boats share starter pier-first -> anchorage pipeline, WAL replay, and showcase clearance",
+                () => TestUnifiedVesselSpawnServiceForPurchasedAndStarterBoats(tempRoot));
         }
         finally
         {
@@ -11311,6 +11313,226 @@ internal static partial class Program
                        Quaternion.Angle(wakeupHullRot, movedHullRot) < 0.1f,
                     "Cold wake-up hull-local pose must match original item pose with zero drift");
             }
+        }
+    }
+
+    private static void TestUnifiedVesselSpawnServiceForPurchasedAndStarterBoats(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "unified-vessel-spawn");
+        var cfg = new ServerConfig
+        {
+            WorldId = "unified-vessel-spawn-id",
+            Port = 0,
+            UseRealStarterWorld = true,
+            CrewMode = ServerConfig.CrewModeSoloTeams,
+            SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+
+        ushort buyPier1Idx, buyPier2Idx, buyAnchorIdx;
+        ushort grPier0Idx, grPier1Idx, grPier2Idx, grAnchorIdx;
+        Vector3 goldRockShowcase = new Vector3(-43702.22f, 0f, -44105.18f);
+
+        using (var transport = new LiteNetLibWorldTransport(10, 10000))
+        {
+            Assert(transport.Start("127.0.0.1", 0, 16), "unified spawn bind failed");
+            int port = transport.BoundPort;
+
+            using (var host = new WorldServerHost(worldDir, transport, cfg))
+            using (var c1 = new TestUdpClient())
+            {
+                JoinInteractiveClient(host, port, cfg, c1, "Buyer", _ => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 });
+                PumpUntilAll(() => host.PlayingCount == 1, 5000, host, c1);
+
+                Guid buyerPid = c1.Identity.PlayerId;
+                long wallNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                Assert(host.Economy.ApplyWalletDeltaExplicit(buyerPid, Guid.NewGuid(), 3, 200000, false, wallNow).Status == (byte)OperationReceiptStatus.Applied,
+                    "Credit gold failed");
+
+                float QuatNorm(Quaternion q) => (float)Math.Sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+                float DistXz(Vector3 a, Vector3 b) => (float)Math.Sqrt((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z));
+
+                // Embedded port-berths.json must load all 32 Sailwind ports and activate all 8 starter + shipyard ports.
+                Assert(VesselSpawnService.TotalCatalogPorts == 32,
+                    "Expected 32 ports in embedded port-berths.json, got " + VesselSpawnService.TotalCatalogPorts);
+                int[] surveyedPorts = { 0, 2, 6, 9, 11, 15, 18, 22 };
+                foreach (int pid in surveyedPorts)
+                {
+                    Assert(VesselSpawnService.HasSurveyedPort(pid) && VesselSpawnService.HasSurveyedAnchorage(pid),
+                        "Port " + pid + " must have surveyed berths and anchorage");
+                    WorldDatabase.StarterPierBerth[] berths = VesselSpawnService.GetPortPierBerths(pid);
+                    Assert(berths.Length >= 1, "Port " + pid + " must have at least 1 pier berth");
+                    var usedBollards = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var b in berths)
+                    {
+                        Assert(!string.IsNullOrEmpty(b.FirstBollard) && !string.IsNullOrEmpty(b.SecondBollard),
+                            "Port " + pid + " berth has empty bollard name");
+                        Assert(usedBollards.Add(b.FirstBollard) && usedBollards.Add(b.SecondBollard),
+                            "Port " + pid + " has overlapping bollard assignment");
+                        Assert(Math.Abs(QuatNorm(b.BoatRot) - 1f) < 0.02f && b.BoatPos.y < -0.1f,
+                            "Port " + pid + " berth lost float precision from port-berths.json");
+                        Assert(VesselSpawnService.TryIdentifyPierBerth(b.BoatPos, out var identified) &&
+                               identified.FirstBollard == b.FirstBollard && identified.SecondBollard == b.SecondBollard,
+                            "Port " + pid + " berth failed TryIdentifyPierBerth roundtrip");
+                    }
+                    Assert(VesselSpawnService.TryFindSurveyedAnchoragePose(host.Database, pid, VesselSpawnService.GetHullAnchorageClearance(10), out Vector3 anchPose, out Quaternion anchRot),
+                        "Port " + pid + " must provide a surveyed anchorage pose");
+                    Assert(Math.Abs(QuatNorm(anchRot) - 1f) < 0.02f && anchPose.y < -0.1f,
+                        "Port " + pid + " anchorage lost float precision from port-berths.json");
+                    foreach (var b in berths)
+                    {
+                        Assert(DistXz(anchPose, b.BoatPos) >= 18f,
+                            "Port " + pid + " anchorage too close to pier berth (" + DistXz(anchPose, b.BoatPos).ToString("F2") + "m)");
+                    }
+                }
+
+                // Starter Dhow #10 occupies Neverdin Berth 0.
+                WorldDatabase.StarterPierBerth[] neverdinBerths = VesselSpawnService.GetPortPierBerths(2);
+                Assert(neverdinBerths.Length == 3, "Expected 3 surveyed Neverdin berths");
+
+                // Buy 3 Dhows (#10) at Neverdin: first two must get Pier Berths 1 & 2 (NeedsInitialDockMooring=true, AnchorSet=false),
+                // third must overflow to Neverdin surveyed harbour anchorage (AnchorSet=true, AnchorLength=0.35, NeedsInitialDockMooring=false).
+                VesselLifecycleStateMsg Buy(ushort sceneIdx, Vector3 pos, uint reqId)
+                {
+                    c1.Send(new VesselPurchaseOrHouseRequestMsg
+                    {
+                        SceneIndex = sceneIdx,
+                        Region = 0,
+                        ExpectedPrice = WorldPortCatalog.GetShipGoldPrice(sceneIdx),
+                        SpawnPos = pos,
+                        SpawnRot = Quaternion.identity,
+                        ClientRequestId = reqId,
+                    });
+                    PumpUntilAll(() => c1.ReceivedLifecycles.Any(m =>
+                        m.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone && m.RequestId == reqId && m.Succeeded),
+                        5000, host, c1);
+                    return c1.ReceivedLifecycles.First(m =>
+                        m.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone && m.RequestId == reqId);
+                }
+
+                VesselLifecycleStateMsg p1 = Buy(10, neverdinBerths[0].BoatPos, 701u);
+                VesselLifecycleStateMsg p2 = Buy(10, neverdinBerths[0].BoatPos, 702u);
+                VesselLifecycleStateMsg p3 = Buy(10, neverdinBerths[0].BoatPos, 703u);
+
+                buyPier1Idx = p1.BoatIndex;
+                buyPier2Idx = p2.BoatIndex;
+                buyAnchorIdx = p3.BoatIndex;
+
+                Assert(p1.Manifest.NeedsInitialDockMooring && !p1.Manifest.Anchor.Set && p1.Manifest.Anchor.CurrentLength == 0f,
+                    "Purchased Dhow #1 at Neverdin must moor at pier berth 1 without anchor");
+                Assert(Math.Abs(QuatNorm(p1.Manifest.Rot) - 1f) < 0.02f, "Purchased Dhow #1 has invalid rotation");
+                Assert(VesselSpawnService.TryIdentifyPierBerth(p1.Manifest.RealPos, out var id1) &&
+                       id1.FirstBollard == neverdinBerths[1].FirstBollard,
+                    "Purchased Dhow #1 must resolve to Neverdin berth 1 bollards");
+
+                Assert(p2.Manifest.NeedsInitialDockMooring && !p2.Manifest.Anchor.Set && p2.Manifest.Anchor.CurrentLength == 0f,
+                    "Purchased Dhow #2 at Neverdin must moor at pier berth 2 without anchor");
+                Assert(Math.Abs(QuatNorm(p2.Manifest.Rot) - 1f) < 0.02f, "Purchased Dhow #2 has invalid rotation");
+                Assert(VesselSpawnService.TryIdentifyPierBerth(p2.Manifest.RealPos, out var id2) &&
+                       id2.FirstBollard == neverdinBerths[2].FirstBollard,
+                    "Purchased Dhow #2 must resolve to Neverdin berth 2 bollards");
+
+                Assert(!p3.Manifest.NeedsInitialDockMooring && p3.Manifest.Anchor.Set &&
+                       Math.Abs(p3.Manifest.Anchor.CurrentLength - VesselSpawnService.DefaultAnchorageAnchorLength) < 1e-4f,
+                    "Purchased Dhow #3 at full Neverdin pier must overflow to anchored harbour berth");
+                Assert(Math.Abs(QuatNorm(p3.Manifest.Rot) - 1f) < 0.02f && p3.Manifest.RealPos.y < -0.1f,
+                    "Purchased Dhow #3 overflow lost float precision");
+                Assert(!VesselSpawnService.TryIdentifyPierBerth(p3.Manifest.RealPos, out _),
+                    "Overflow anchored purchase must not match any pier berth");
+                Assert(DistXz(p3.Manifest.RealPos, neverdinBerths[0].BoatPos) >= 18f &&
+                       DistXz(p3.Manifest.RealPos, p1.Manifest.RealPos) >= 18f &&
+                       DistXz(p3.Manifest.RealPos, p2.Manifest.RealPos) >= 18f,
+                    "Purchased Dhow #3 overflow must stay >= 18m clear of all Neverdin pier boats");
+
+                // Buying a starter hull (#90 Kakham) at a non-start region (Crab Beach, where vanilla #90 is unowned FOR SALE at Berth 0)
+                // must avoid Berth 0 showcase and take Berth 1 so the FOR SALE sign stays usable.
+                WorldDatabase.StarterPierBerth[] crabBerths = VesselSpawnService.GetPortPierBerths(11);
+                Assert(crabBerths.Length == 2, "Expected 2 surveyed Crab Beach berths");
+                VesselLifecycleStateMsg k1 = Buy(90, crabBerths[0].BoatPos, 708u);
+                Assert(k1.Manifest.NeedsInitialDockMooring && !k1.Manifest.Anchor.Set &&
+                       VesselSpawnService.TryIdentifyPierBerth(k1.Manifest.RealPos, out var kId) &&
+                       kId.FirstBollard == crabBerths[1].FirstBollard,
+                    "Purchased Kakham #90 at unowned Crab Beach showcase must avoid Berth 0 and moor at Berth 1");
+
+                // Buy 4 Sanbuqs (#20) at Gold Rock City (surveyed: 3 pier berths + SSE harbour anchorage):
+                // first 3 must moor at Gold Rock pier berths 0..2 without anchor, 4th must overflow to anchored harbour berth.
+                WorldDatabase.StarterPierBerth[] goldRockBerths = VesselSpawnService.GetPortPierBerths(0);
+                Assert(goldRockBerths.Length == 3, "Expected 3 surveyed Gold Rock City berths");
+
+                VesselLifecycleStateMsg s1 = Buy(20, goldRockShowcase, 704u);
+                VesselLifecycleStateMsg s2 = Buy(20, goldRockShowcase, 705u);
+                VesselLifecycleStateMsg s3 = Buy(20, goldRockShowcase, 706u);
+                VesselLifecycleStateMsg s4 = Buy(20, goldRockShowcase, 707u);
+                grPier0Idx = s1.BoatIndex;
+                grPier1Idx = s2.BoatIndex;
+                grPier2Idx = s3.BoatIndex;
+                grAnchorIdx = s4.BoatIndex;
+
+                VesselLifecycleStateMsg[] grPierMsgs = { s1, s2, s3 };
+                for (int i = 0; i < grPierMsgs.Length; i++)
+                {
+                    var m = grPierMsgs[i];
+                    Assert(m.Manifest.NeedsInitialDockMooring && !m.Manifest.Anchor.Set && m.Manifest.Anchor.CurrentLength == 0f,
+                        "Gold Rock Sanbuq #" + (i + 1) + " must moor at pier berth " + i + " without anchor");
+                    Assert(Math.Abs(QuatNorm(m.Manifest.Rot) - 1f) < 0.02f,
+                        "Gold Rock Sanbuq #" + (i + 1) + " has invalid rotation");
+                    Assert(VesselSpawnService.TryIdentifyPierBerth(m.Manifest.RealPos, out var grId) &&
+                           grId.FirstBollard == goldRockBerths[i].FirstBollard &&
+                           grId.SecondBollard == goldRockBerths[i].SecondBollard,
+                        "Gold Rock Sanbuq #" + (i + 1) + " must resolve to Gold Rock berth " + i + " bollards");
+                    Assert(DistXz(m.Manifest.RealPos, goldRockShowcase) >= 22f,
+                        "Gold Rock Sanbuq #" + (i + 1) + " must stay >= 22m clear of showcase #20");
+                }
+
+                Assert(!s4.Manifest.NeedsInitialDockMooring && s4.Manifest.Anchor.Set &&
+                       Math.Abs(s4.Manifest.Anchor.CurrentLength - VesselSpawnService.DefaultAnchorageAnchorLength) < 1e-4f,
+                    "Gold Rock Sanbuq #4 at full pier must overflow to anchored harbour berth");
+                Assert(Math.Abs(QuatNorm(s4.Manifest.Rot) - 1f) < 0.02f && s4.Manifest.RealPos.y < -0.1f,
+                    "Gold Rock Sanbuq #4 overflow lost float precision");
+                Assert(!VesselSpawnService.TryIdentifyPierBerth(s4.Manifest.RealPos, out _),
+                    "Gold Rock Sanbuq #4 overflow must not match any pier berth");
+                Assert(DistXz(s4.Manifest.RealPos, goldRockShowcase) >= 22f &&
+                       DistXz(s4.Manifest.RealPos, s1.Manifest.RealPos) >= 22f &&
+                       DistXz(s4.Manifest.RealPos, s2.Manifest.RealPos) >= 22f &&
+                       DistXz(s4.Manifest.RealPos, s3.Manifest.RealPos) >= 22f,
+                    "Gold Rock Sanbuq #4 must stay >= 22m clear of showcase #20 and all pier Sanbuqs");
+
+                // Symmetric pairwise anchorage clearance: a small Dhow (18m) arriving after a large Jong (28m)
+                // must still respect the Jong's 28m clearance, and recovering a vessel in place must ignore itself.
+                var symDb = WorldDatabase.CreateStarterWorld("sym-clearance-db", 1); // Emerald starter (#90), Neverdin #10 is unowned FOR SALE
+                WorldPortCatalog.TryGetPort(2, out PortCatalogEntry neverdinPort);
+                VesselSpawnPlan unownedNeverdinBuy = VesselSpawnService.PlanPurchaseSpawn(symDb, 10, 0, neverdinBerths[0].BoatPos, Quaternion.identity);
+                Assert(unownedNeverdinBuy.UsedPierBerth &&
+                       unownedNeverdinBuy.PierBerth.FirstBollard == neverdinBerths[1].FirstBollard,
+                    "Buying Dhow #10 in Neverdin when #10 is unowned FOR SALE must skip Berth 0 and use Berth 1 (8.1m across pier)");
+
+                VesselSpawnPlan jongPlan = VesselSpawnService.PlanRecoveryAnchorage(symDb, neverdinPort, 70, -0.6f, Quaternion.identity);
+                var jongVr = VesselSpawnService.CreateVesselRecord(Guid.NewGuid(), 1000, 1u, 70, Guid.Empty, Guid.Empty, 45000, jongPlan);
+                symDb.Vessels[jongVr.VesselId] = jongVr;
+                VesselSpawnPlan dhowAfterJong = VesselSpawnService.PlanRecoveryAnchorage(symDb, neverdinPort, 10, -0.6f, Quaternion.identity);
+                Assert(DistXz(dhowAfterJong.RealPos, jongVr.RealPos) >= 28f,
+                    "Dhow anchorage after Jong must respect symmetric 28m clearance (got " + DistXz(dhowAfterJong.RealPos, jongVr.RealPos).ToString("F2") + "m)");
+                VesselSpawnPlan jongSelfRecover = VesselSpawnService.PlanRecoveryAnchorage(symDb, neverdinPort, 70, -0.6f, Quaternion.identity, excludeVesselId: jongVr.VesselId);
+                Assert(DistXz(jongSelfRecover.RealPos, jongVr.RealPos) < 0.01f,
+                    "Recovering a vessel already at slot 0 with excludeVesselId must not treat itself as an obstacle");
+            }
+        }
+
+        // Verify WAL replay preserves unified purchase spawn flags across server restart.
+        using (var hostReloaded = new WorldServerHost(worldDir, new NullTransport(), cfg))
+        {
+            Assert(hostReloaded.Database.TryGetVesselByBoatIndex(buyPier1Idx, out var r1) && r1.NeedsInitialDockMooring && !r1.AnchorSet,
+                "WAL replay lost pier mooring state for purchased Dhow #1");
+            Assert(hostReloaded.Database.TryGetVesselByBoatIndex(buyPier2Idx, out var r2) && r2.NeedsInitialDockMooring && !r2.AnchorSet,
+                "WAL replay lost pier mooring state for purchased Dhow #2");
+            Assert(hostReloaded.Database.TryGetVesselByBoatIndex(buyAnchorIdx, out var r3) && !r3.NeedsInitialDockMooring && r3.AnchorSet &&
+                   Math.Abs(r3.AnchorLength - VesselSpawnService.DefaultAnchorageAnchorLength) < 1e-4f,
+                "WAL replay lost anchorage state for purchased Dhow #3");
+            Assert(hostReloaded.Database.TryGetVesselByBoatIndex(grPier0Idx, out var g0) && g0.NeedsInitialDockMooring && !g0.AnchorSet &&
+                   hostReloaded.Database.TryGetVesselByBoatIndex(grPier1Idx, out var g1) && g1.NeedsInitialDockMooring && !g1.AnchorSet &&
+                   hostReloaded.Database.TryGetVesselByBoatIndex(grPier2Idx, out var g2) && g2.NeedsInitialDockMooring && !g2.AnchorSet &&
+                   hostReloaded.Database.TryGetVesselByBoatIndex(grAnchorIdx, out var g3) && !g3.NeedsInitialDockMooring && g3.AnchorSet &&
+                   Math.Abs(g3.AnchorLength - VesselSpawnService.DefaultAnchorageAnchorLength) < 1e-4f,
+                "WAL replay lost Gold Rock Sanbuq pier/anchorage states");
         }
     }
 }

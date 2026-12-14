@@ -1,0 +1,1864 @@
+{
+  "schemaVersion": 1,
+  "surveyedDate": "2026-12-14",
+  "ports": [
+    {
+      "portIndex": 0,
+      "name": "Gold Rock City",
+      "region": 0,
+      "activeForSpawn": true,
+      "portPos": [-43634.7, -44085.9],
+      "berths": [
+        {
+          "boatPos": [-43675.4, -0.6, -44116.1],
+          "boatRot": [0.0, -0.792, 0.0, 0.611],
+          "playerPos": [-43677.2, 2.0, -44109.3],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_spring_attachment (front",
+          "secondBollard": "dock_spring_attachment (front (4)"
+        },
+        {
+          "boatPos": [-43644.0, -0.6, -44107.2],
+          "boatRot": [0.0, 0.598, 0.0, 0.802],
+          "playerPos": [-43646.0, 2.0, -44100.5],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_spring_attachment (1)",
+          "secondBollard": "dock_spring_attachment (6)"
+        },
+        {
+          "boatPos": [-43616.7, -0.6, -44094.8],
+          "boatRot": [0.0, -0.855, 0.0, 0.519],
+          "playerPos": [-43619.9, 2.0, -44088.6],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_spring_attachment (3)",
+          "secondBollard": "dock_spring_attachment (7)"
+        }
+      ],
+      "anchorage": {
+        "origin": [-43637.2, -0.6, -44085.7],
+        "waterward": [0.383, 0.0, -0.924],
+        "lateral": [0.924, 0.0, 0.383],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, -0.792, 0.0, 0.611]
+      },
+      "notes": "Showcase #20 Sanbuq occupies front (7) & front (1). Literal Unity bollard names in Sailwind scene omit closing paren on 'dock_spring_attachment (front' and 'dock_spring_attachment (front (4)'."
+    },
+    {
+      "portIndex": 1,
+      "name": "Al'Nilem",
+      "region": 0,
+      "activeForSpawn": false,
+      "portPos": [-49032.2, -42919.4],
+      "berths": [
+        {
+          "boatPos": [-49053.0, -0.6, -42959.1],
+          "boatRot": [0.0, -0.567, 0.0, 0.823],
+          "playerPos": [-49051.135, 2.02, -42954.185],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring (7)",
+          "secondBollard": "dock_mooring"
+        },
+        {
+          "boatPos": [-49036.2, -0.6, -42965.4],
+          "boatRot": [0.0, 0.823, 0.0, 0.568],
+          "playerPos": [-49034.315, 2.02, -42960.575],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring (3)",
+          "secondBollard": "dock_mooring (4)"
+        }
+      ],
+      "anchorage": {
+        "origin": [-49042.4, -0.6, -42956.4],
+        "waterward": [-0.383, 0.0, -0.924],
+        "lateral": [0.924, 0.0, -0.383],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, -0.567, 0.0, 0.823]
+      },
+      "bollards": [
+        {
+          "name": "dock_mooring",
+          "pos": [-49045.51, 1.52, -42956.33]
+        },
+        {
+          "name": "dock_mooring (1)",
+          "pos": [-49051.12, 1.52, -42954.2]
+        },
+        {
+          "name": "dock_mooring (2)",
+          "pos": [-49034.36, 1.5, -42960.56]
+        },
+        {
+          "name": "dock_mooring (3)",
+          "pos": [-49039.9, 1.52, -42958.45]
+        },
+        {
+          "name": "dock_mooring (4)",
+          "pos": [-49028.73, 1.52, -42962.7]
+        },
+        {
+          "name": "dock_mooring (5)",
+          "pos": [-49033.41, 1.52, -42958.09]
+        },
+        {
+          "name": "dock_mooring (6)",
+          "pos": [-49027.8, 1.52, -42960.2]
+        },
+        {
+          "name": "dock_mooring (7)",
+          "pos": [-49056.76, 1.52, -42952.04]
+        },
+        {
+          "name": "dock_mooring (8)",
+          "pos": [-49050.21, 1.6, -42951.75]
+        },
+        {
+          "name": "dock_mooring (9)",
+          "pos": [-49055.84, 1.6, -42949.61]
+        }
+      ]
+    },
+    {
+      "portIndex": 2,
+      "name": "Neverdin",
+      "region": 0,
+      "activeForSpawn": true,
+      "portPos": [-48883.1, -45969.9],
+      "berths": [
+        {
+          "boatPos": [-48888.1, -0.6, -45942.5],
+          "boatRot": [0.013, -0.51, 0.006, -0.86],
+          "playerPos": [-48890.03, 2.63, -45939.4],
+          "playerRot": [0.0, -0.864, 0.0, 0.504],
+          "firstBollard": "dock_mooring",
+          "secondBollard": "dock_mooring (1)"
+        },
+        {
+          "boatPos": [-48891.6, -0.6, -45935.2],
+          "boatRot": [0.0, 0.518, 0.0, 0.855],
+          "playerPos": [-48887.8, 2.63, -45938.27],
+          "playerRot": [0.0, -0.242, 0.0, 0.97],
+          "firstBollard": "dock_mooring (2)",
+          "secondBollard": "dock_mooring (3)"
+        },
+        {
+          "boatPos": [-48912.7, -0.6, -45946.6],
+          "boatRot": [0.0, 0.518, 0.0, 0.855],
+          "playerPos": [-48910.5, 2.63, -45950.8],
+          "playerRot": [0.0, -0.242, 0.0, 0.97],
+          "firstBollard": "dock_mooring (5)",
+          "secondBollard": "dock_mooring (7)"
+        }
+      ],
+      "anchorage": {
+        "origin": [-48884.1, -0.6, -45936.3],
+        "waterward": [0.892, 0.0, 0.451],
+        "lateral": [-0.451, 0.0, 0.892],
+        "colOffsets": [0.0, 22.0, 44.0, 66.0, 88.0],
+        "baseDist": 20.0,
+        "rowStep": 22.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.013, -0.51, 0.006, -0.86]
+      },
+      "notes": "Al'Ankh starter port (Dhow #10)."
+    },
+    {
+      "portIndex": 3,
+      "name": "Albacore Town",
+      "region": 0,
+      "activeForSpawn": false,
+      "portPos": [-40468.1, -46660.4],
+      "berths": [
+        {
+          "boatPos": [-40478.3, -0.6, -46690.1],
+          "boatRot": [0.0, -0.668, 0.0, 0.744],
+          "playerPos": [-40477.73, 1.73, -46684.965],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring (1)",
+          "secondBollard": "dock_mooring (2)"
+        }
+      ],
+      "anchorage": null,
+      "bollards": [
+        {
+          "name": "dock_mooring",
+          "pos": [-40477.74, 1.23, -46684.96]
+        },
+        {
+          "name": "dock_mooring (1)",
+          "pos": [-40471.67, 1.23, -46685.62]
+        },
+        {
+          "name": "dock_mooring (2)",
+          "pos": [-40483.79, 1.23, -46684.31]
+        }
+      ]
+    },
+    {
+      "portIndex": 4,
+      "name": "Alchemist's Island",
+      "region": 0,
+      "activeForSpawn": false,
+      "portPos": [-43817.9, -47970.2],
+      "berths": [
+        {
+          "boatPos": [-43809.4, -0.6, -47933.8],
+          "boatRot": [0.0, -0.657, 0.0, 0.754],
+          "playerPos": [-43810.075, 1.99, -47938.98],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring (1)",
+          "secondBollard": "dock_mooring (2)"
+        },
+        {
+          "boatPos": [-43797.4, -0.6, -47935.4],
+          "boatRot": [0.0, 0.75, 0.0, 0.662],
+          "playerPos": [-43798.005, 1.86, -47940.505],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring",
+          "secondBollard": "dock_mooring (3)"
+        }
+      ],
+      "anchorage": {
+        "origin": [-43804.0, -0.6, -47939.7],
+        "waterward": [0.383, 0.0, 0.924],
+        "lateral": [-0.924, 0.0, 0.383],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, -0.657, 0.0, 0.754]
+      },
+      "bollards": [
+        {
+          "name": "dock_mooring",
+          "pos": [-43801.08, 1.39, -47940.12]
+        },
+        {
+          "name": "dock_mooring (1)",
+          "pos": [-43807.1, 1.46, -47939.39]
+        },
+        {
+          "name": "dock_mooring (2)",
+          "pos": [-43813.05, 1.52, -47938.57]
+        },
+        {
+          "name": "dock_mooring (3)",
+          "pos": [-43794.93, 1.33, -47940.89]
+        }
+      ]
+    },
+    {
+      "portIndex": 5,
+      "name": "Al'Ankh Academy",
+      "region": 0,
+      "activeForSpawn": false,
+      "portPos": [-48307.4, -40307.2],
+      "berths": [
+        {
+          "boatPos": [-48299.5, -0.6, -40318.8],
+          "boatRot": [0.0, 0.939, 0.0, -0.344],
+          "playerPos": [-48303.505, 1.97, -40315.48],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring",
+          "secondBollard": "dock_mooring (1)"
+        },
+        {
+          "boatPos": [-48291.7, -0.6, -40309.5],
+          "boatRot": [0.0, 0.343, 0.0, 0.939],
+          "playerPos": [-48295.68, 1.815, -40306.19],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring (2)",
+          "secondBollard": "dock_mooring (3)"
+        }
+      ],
+      "anchorage": {
+        "origin": [-48299.6, -0.6, -40310.8],
+        "waterward": [0.383, 0.0, -0.924],
+        "lateral": [0.924, 0.0, 0.383],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, 0.939, 0.0, -0.344]
+      },
+      "bollards": [
+        {
+          "name": "dock_mooring",
+          "pos": [-48301.55, 1.32, -40313.17]
+        },
+        {
+          "name": "dock_mooring (1)",
+          "pos": [-48305.46, 1.62, -40317.79]
+        },
+        {
+          "name": "dock_mooring (2)",
+          "pos": [-48297.66, 1.24, -40308.54]
+        },
+        {
+          "name": "dock_mooring (3)",
+          "pos": [-48293.7, 1.39, -40303.84]
+        }
+      ]
+    },
+    {
+      "portIndex": 6,
+      "name": "Oasis",
+      "region": 0,
+      "activeForSpawn": true,
+      "portPos": [-45691.7, -29284.2],
+      "berths": [
+        {
+          "boatPos": [-45655.4, -0.6, -29303.7],
+          "boatRot": [0.0, -0.218, 0.0, 0.976],
+          "playerPos": [-45661.7, 1.8, -29306.6],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring",
+          "secondBollard": "dock_mooring (1)"
+        }
+      ],
+      "anchorage": {
+        "origin": [-45666.8, -0.6, -29299.0],
+        "waterward": [1.0, 0.0, 0.0],
+        "lateral": [0.0, 0.0, 1.0],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 38.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, -0.218, 0.0, 0.976]
+      },
+      "notes": "Showcase #30 Ganja occupies dock_mooring (5) & (7)."
+    },
+    {
+      "portIndex": 9,
+      "name": "Dragon Cliffs",
+      "region": 1,
+      "activeForSpawn": true,
+      "portPos": [42947.3, -41899.4],
+      "berths": [
+        {
+          "boatPos": [42977.5, -0.6, -41900.4],
+          "boatRot": [0.0, 0.923, 0.0, 0.386],
+          "playerPos": [42972.6, 1.8, -41905.4],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E",
+          "secondBollard": "dock_mooring E (4)"
+        },
+        {
+          "boatPos": [42947.8, -0.6, -41881.0],
+          "boatRot": [0.0, 0.845, 0.0, 0.535],
+          "playerPos": [42944.8, 1.6, -41887.0],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (7)",
+          "secondBollard": "dock_mooring E (9)"
+        },
+        {
+          "boatPos": [42910.1, -0.6, -41876.6],
+          "boatRot": [0.0, -0.774, 0.0, 0.634],
+          "playerPos": [42911.4, 1.6, -41883.5],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (12)",
+          "secondBollard": "dock_mooring E (14)"
+        }
+      ],
+      "anchorage": {
+        "origin": [42930.1, -0.6, -41903.1],
+        "waterward": [0.0, 0.0, 1.0],
+        "lateral": [-1.0, 0.0, 0.0],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, 0.923, 0.0, 0.386]
+      },
+      "notes": "Showcase #80 Junk occupies dock_mooring E (6) & E (5)."
+    },
+    {
+      "portIndex": 10,
+      "name": "Sanctuary",
+      "region": 1,
+      "activeForSpawn": false,
+      "portPos": [46179.8, -37093.3],
+      "berths": [
+        {
+          "boatPos": [46195.1, -0.6, -37059.7],
+          "boatRot": [0.0, -0.817, 0.0, 0.577],
+          "playerPos": [46196.825, 1.49, -37064.57],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E",
+          "secondBollard": "dock_mooring E (1)"
+        },
+        {
+          "boatPos": [46179.0, -0.6, -37065.4],
+          "boatRot": [0.0, -0.813, 0.0, 0.583],
+          "playerPos": [46180.615, 1.495, -37070.285],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (2)",
+          "secondBollard": "dock_mooring E (3)"
+        }
+      ],
+      "anchorage": {
+        "origin": [46188.7, -0.6, -37067.4],
+        "waterward": [-0.383, 0.0, 0.924],
+        "lateral": [-0.924, 0.0, -0.383],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, -0.817, 0.0, 0.577]
+      },
+      "bollards": [
+        {
+          "name": "dock_mooring E",
+          "pos": [46200.94, 0.99, -37063.11]
+        },
+        {
+          "name": "dock_mooring E (1)",
+          "pos": [46192.71, 0.99, -37066.03]
+        },
+        {
+          "name": "dock_mooring E (2)",
+          "pos": [46184.75, 0.99, -37068.88]
+        },
+        {
+          "name": "dock_mooring E (3)",
+          "pos": [46176.48, 1.0, -37071.69]
+        }
+      ]
+    },
+    {
+      "portIndex": 11,
+      "name": "Crab Beach",
+      "region": 1,
+      "activeForSpawn": true,
+      "portPos": [43987.3, -38791.5],
+      "berths": [
+        {
+          "boatPos": [43984.7, -0.8, -38772.9],
+          "boatRot": [0.0, 0.4, 0.0, 0.917],
+          "playerPos": [43997.3, 2.05, -38766.08],
+          "playerRot": [0.0, -0.893, 0.0, 0.449],
+          "firstBollard": "dock_mooring E",
+          "secondBollard": "dock_mooring E (2)"
+        },
+        {
+          "boatPos": [43970.1, -0.8, -38784.1],
+          "boatRot": [0.0, 0.4, 0.0, 0.917],
+          "playerPos": [43974.2, 2.05, -38788.4],
+          "playerRot": [0.0, -0.383, 0.0, 0.924],
+          "firstBollard": "dock_mooring E (1)",
+          "secondBollard": "dock_mooring E (4)"
+        }
+      ],
+      "anchorage": {
+        "origin": [43969.75, -0.8, -38789.82],
+        "waterward": [-0.681, 0.0, 0.732],
+        "lateral": [-0.732, 0.0, -0.681],
+        "colOffsets": [0.0, 22.0, 44.0, 66.0, 88.0],
+        "baseDist": 24.0,
+        "rowStep": 22.0,
+        "waterlineY": -0.8,
+        "defaultRot": [0.0, 0.4, 0.0, 0.917]
+      },
+      "notes": "Emerald starter port (Kakham #90)."
+    },
+    {
+      "portIndex": 12,
+      "name": "New Port",
+      "region": 1,
+      "activeForSpawn": false,
+      "portPos": [42656.5, -35039.8],
+      "berths": [
+        {
+          "boatPos": [42657.3, -0.6, -35021.4],
+          "boatRot": [0.0, -0.702, 0.0, 0.712],
+          "playerPos": [42657.265, 1.71, -35026.57],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (17)",
+          "secondBollard": "dock_mooring E (18)"
+        },
+        {
+          "boatPos": [42679.6, -0.6, -35019.9],
+          "boatRot": [0.0, -0.763, 0.0, 0.646],
+          "playerPos": [42680.41, 1.59, -35025.065],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (13)",
+          "secondBollard": "dock_mooring E (15)"
+        },
+        {
+          "boatPos": [42704.1, -0.6, -35015.9],
+          "boatRot": [0.0, 0.647, 0.0, 0.762],
+          "playerPos": [42704.965, 1.59, -35021.045],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E",
+          "secondBollard": "dock_mooring E (1)"
+        },
+        {
+          "boatPos": [42730.0, -0.6, -35012.8],
+          "boatRot": [0.0, 0.71, 0.0, 0.704],
+          "playerPos": [42729.975, 1.59, -35017.97],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (3)",
+          "secondBollard": "dock_mooring E (4)"
+        }
+      ],
+      "anchorage": {
+        "origin": [42709.3, -0.6, -35024.4],
+        "waterward": [0.707, 0.0, 0.707],
+        "lateral": [-0.707, 0.0, 0.707],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, -0.702, 0.0, 0.712]
+      },
+      "bollards": [
+        {
+          "name": "dock_mooring E",
+          "pos": [42700.98, 1.09, -35021.7]
+        },
+        {
+          "name": "dock_mooring E (1)",
+          "pos": [42708.95, 1.09, -35020.39]
+        },
+        {
+          "name": "dock_mooring E (10)",
+          "pos": [42729.6, 1.07, -35027.85]
+        },
+        {
+          "name": "dock_mooring E (11)",
+          "pos": [42732.55, 0.87, -35032.96]
+        },
+        {
+          "name": "dock_mooring E (12)",
+          "pos": [42728.17, 0.87, -35032.88]
+        },
+        {
+          "name": "dock_mooring E (13)",
+          "pos": [42684.42, 1.09, -35024.39]
+        },
+        {
+          "name": "dock_mooring E (14)",
+          "pos": [42692.66, 1.09, -35023.0]
+        },
+        {
+          "name": "dock_mooring E (15)",
+          "pos": [42676.4, 1.09, -35025.74]
+        },
+        {
+          "name": "dock_mooring E (16)",
+          "pos": [42669.78, 1.21, -35026.7]
+        },
+        {
+          "name": "dock_mooring E (17)",
+          "pos": [42661.38, 1.21, -35026.63]
+        },
+        {
+          "name": "dock_mooring E (18)",
+          "pos": [42653.15, 1.21, -35026.51]
+        },
+        {
+          "name": "dock_mooring E (2)",
+          "pos": [42717.21, 1.09, -35019.01]
+        },
+        {
+          "name": "dock_mooring E (3)",
+          "pos": [42725.79, 1.09, -35017.93]
+        },
+        {
+          "name": "dock_mooring E (4)",
+          "pos": [42734.16, 1.09, -35018.01]
+        },
+        {
+          "name": "dock_mooring E (5)",
+          "pos": [42734.11, 1.09, -35020.59]
+        },
+        {
+          "name": "dock_mooring E (6)",
+          "pos": [42729.74, 1.09, -35020.52]
+        },
+        {
+          "name": "dock_mooring E (7)",
+          "pos": [42734.02, 0.95, -35025.37]
+        },
+        {
+          "name": "dock_mooring E (8)",
+          "pos": [42729.65, 1.07, -35025.29]
+        },
+        {
+          "name": "dock_mooring E (9)",
+          "pos": [42733.98, 0.95, -35027.93]
+        }
+      ]
+    },
+    {
+      "portIndex": 13,
+      "name": "Sage Hills",
+      "region": 1,
+      "activeForSpawn": false,
+      "portPos": [40588.2, -45954.8],
+      "berths": [
+        {
+          "boatPos": [40577.8, -0.6, -45943.6],
+          "boatRot": [0.0, 0.99, 0.0, -0.141],
+          "playerPos": [40582.81, 1.7, -45945.095],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E",
+          "secondBollard": "dock_mooring E (1)"
+        },
+        {
+          "boatPos": [40573.0, -0.6, -45959.8],
+          "boatRot": [0.0, 0.99, 0.0, -0.141],
+          "playerPos": [40578.035, 1.7, -45961.26],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (2)",
+          "secondBollard": "dock_mooring E (3)"
+        },
+        {
+          "boatPos": [40567.7, -0.6, -45975.4],
+          "boatRot": [0.0, 0.982, 0.0, -0.189],
+          "playerPos": [40572.54, 1.61, -45977.28],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (4)",
+          "secondBollard": "dock_mooring E (5)"
+        },
+        {
+          "boatPos": [40558.4, -0.6, -45999.1],
+          "boatRot": [0.0, 0.984, 0.0, -0.18],
+          "playerPos": [40563.305, 1.645, -46000.935],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (7)",
+          "secondBollard": "dock_mooring E (8)"
+        }
+      ],
+      "anchorage": null,
+      "bollards": [
+        {
+          "name": "dock_mooring E",
+          "pos": [40583.98, 1.2, -45941.07]
+        },
+        {
+          "name": "dock_mooring E (1)",
+          "pos": [40581.64, 1.2, -45949.12]
+        },
+        {
+          "name": "dock_mooring E (10)",
+          "pos": [40594.1, 1.07, -45921.18]
+        },
+        {
+          "name": "dock_mooring E (11)",
+          "pos": [40591.89, 0.96, -45928.21]
+        },
+        {
+          "name": "dock_mooring E (2)",
+          "pos": [40579.23, 1.2, -45957.14]
+        },
+        {
+          "name": "dock_mooring E (3)",
+          "pos": [40576.84, 1.2, -45965.38]
+        },
+        {
+          "name": "dock_mooring E (4)",
+          "pos": [40574.12, 1.09, -45973.33]
+        },
+        {
+          "name": "dock_mooring E (5)",
+          "pos": [40570.96, 1.13, -45981.23]
+        },
+        {
+          "name": "dock_mooring E (6)",
+          "pos": [40567.97, 1.14, -45989.07]
+        },
+        {
+          "name": "dock_mooring E (7)",
+          "pos": [40564.8, 1.14, -45996.98]
+        },
+        {
+          "name": "dock_mooring E (8)",
+          "pos": [40561.81, 1.15, -46004.89]
+        },
+        {
+          "name": "dock_mooring E (9)",
+          "pos": [40590.08, 1.01, -45934.47]
+        }
+      ]
+    },
+    {
+      "portIndex": 14,
+      "name": "Serpent Isle",
+      "region": 1,
+      "activeForSpawn": false,
+      "portPos": [39615.5, -37908.5],
+      "berths": [
+        {
+          "boatPos": [39622.6, -0.6, -37923.3],
+          "boatRot": [0.0, 0.293, 0.0, 0.956],
+          "playerPos": [39618.27, 1.87, -37920.395],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E",
+          "secondBollard": "dock_mooring E (1)"
+        },
+        {
+          "boatPos": [39633.1, -0.6, -37907.8],
+          "boatRot": [0.0, 0.294, 0.0, 0.956],
+          "playerPos": [39628.82, 1.87, -37904.875],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (2)",
+          "secondBollard": "dock_mooring E (3)"
+        },
+        {
+          "boatPos": [39642.8, -0.6, -37893.6],
+          "boatRot": [0.0, 0.295, 0.0, 0.955],
+          "playerPos": [39638.505, 1.87, -37890.695],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (4)",
+          "secondBollard": "dock_mooring E (5)"
+        }
+      ],
+      "anchorage": {
+        "origin": [39628.5, -0.6, -37905.3],
+        "waterward": [0.707, 0.0, -0.707],
+        "lateral": [0.707, 0.0, 0.707],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, 0.293, 0.0, 0.956]
+      },
+      "bollards": [
+        {
+          "name": "dock_mooring E",
+          "pos": [39615.92, 1.37, -37923.88]
+        },
+        {
+          "name": "dock_mooring E (1)",
+          "pos": [39620.62, 1.37, -37916.91]
+        },
+        {
+          "name": "dock_mooring E (2)",
+          "pos": [39626.12, 1.37, -37908.85]
+        },
+        {
+          "name": "dock_mooring E (3)",
+          "pos": [39631.52, 1.37, -37900.9]
+        },
+        {
+          "name": "dock_mooring E (4)",
+          "pos": [39636.17, 1.37, -37894.12]
+        },
+        {
+          "name": "dock_mooring E (5)",
+          "pos": [39640.84, 1.37, -37887.27]
+        }
+      ]
+    },
+    {
+      "portIndex": 15,
+      "name": "Fort Aestrin",
+      "region": 2,
+      "activeForSpawn": true,
+      "portPos": [5720.0, 39008.4],
+      "berths": [
+        {
+          "boatPos": [5660.6, -0.6, 38991.4],
+          "boatRot": [0.0, -0.707, 0.0, 0.707],
+          "playerPos": [5660.6, 1.8, 38984.4],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (1)",
+          "secondBollard": "dock_mooring M (2)"
+        },
+        {
+          "boatPos": [5580.2, -0.6, 38991.4],
+          "boatRot": [0.0, -0.707, 0.0, 0.707],
+          "playerPos": [5580.2, 1.8, 38984.4],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (13)",
+          "secondBollard": "dock_mooring M (6)"
+        },
+        {
+          "boatPos": [5718.6, -0.6, 39044.1],
+          "boatRot": [0.0, 0.226, 0.0, 0.974],
+          "playerPos": [5724.9, 2.0, 39041.0],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (11)",
+          "secondBollard": "dock_mooring M (12)"
+        }
+      ],
+      "anchorage": {
+        "origin": [5678.9, -0.6, 39001.9],
+        "waterward": [0.0, 0.0, 1.0],
+        "lateral": [-1.0, 0.0, 0.0],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, -0.707, 0.0, 0.707]
+      },
+      "notes": "Showcase #50 Brig occupies dock_mooring M (3) & M (5)."
+    },
+    {
+      "portIndex": 16,
+      "name": "Sunspire",
+      "region": 2,
+      "activeForSpawn": false,
+      "portPos": [8444.3, 37855.7],
+      "berths": [
+        {
+          "boatPos": [8390.8, -0.6, 37841.0],
+          "boatRot": [0.0, -0.638, 0.0, 0.77],
+          "playerPos": [8391.75, 2.43, 37846.12],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (5)",
+          "secondBollard": "dock_mooring M (7)"
+        },
+        {
+          "boatPos": [8422.0, -0.6, 37835.1],
+          "boatRot": [0.0, -0.639, 0.0, 0.769],
+          "playerPos": [8422.99, 2.43, 37840.225],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M",
+          "secondBollard": "dock_mooring M (6)"
+        },
+        {
+          "boatPos": [8453.6, -0.6, 37829.3],
+          "boatRot": [0.0, -0.643, 0.0, 0.766],
+          "playerPos": [8454.45, 2.43, 37834.39],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (1)",
+          "secondBollard": "dock_mooring M (2)"
+        },
+        {
+          "boatPos": [8490.7, -0.6, 37837.0],
+          "boatRot": [0.0, 0.937, 0.0, -0.35],
+          "playerPos": [8486.74, 2.56, 37840.36],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (3)",
+          "secondBollard": "dock_mooring M (4)"
+        }
+      ],
+      "anchorage": {
+        "origin": [8439.0, -0.6, 37840.3],
+        "waterward": [0.0, 0.0, -1.0],
+        "lateral": [1.0, 0.0, 0.0],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, -0.638, 0.0, 0.77]
+      },
+      "bollards": [
+        {
+          "name": "dock_mooring M",
+          "pos": [8430.85, 1.93, 37838.76]
+        },
+        {
+          "name": "dock_mooring M (1)",
+          "pos": [8462.35, 1.93, 37833.01]
+        },
+        {
+          "name": "dock_mooring M (2)",
+          "pos": [8446.55, 1.93, 37835.77]
+        },
+        {
+          "name": "dock_mooring M (3)",
+          "pos": [8493.27, 2.06, 37847.88]
+        },
+        {
+          "name": "dock_mooring M (4)",
+          "pos": [8480.21, 2.06, 37832.84]
+        },
+        {
+          "name": "dock_mooring M (5)",
+          "pos": [8399.43, 1.93, 37844.67]
+        },
+        {
+          "name": "dock_mooring M (6)",
+          "pos": [8415.13, 1.93, 37841.69]
+        },
+        {
+          "name": "dock_mooring M (7)",
+          "pos": [8384.07, 1.93, 37847.57]
+        }
+      ]
+    },
+    {
+      "portIndex": 17,
+      "name": "Mount Malefic",
+      "region": 2,
+      "activeForSpawn": false,
+      "portPos": [10468.8, 35422.0],
+      "berths": [
+        {
+          "boatPos": [10495.6, -0.6, 35443.6],
+          "boatRot": [0.0, -0.77, 0.0, 0.638],
+          "playerPos": [10496.59, 1.85, 35438.525],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M",
+          "secondBollard": "dock_mooring M (1)"
+        },
+        {
+          "boatPos": [10467.1, -0.6, 35438.3],
+          "boatRot": [0.0, -0.771, 0.0, 0.637],
+          "playerPos": [10468.125, 1.85, 35433.16],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (2)",
+          "secondBollard": "dock_mooring M (3)"
+        },
+        {
+          "boatPos": [10438.9, -0.6, 35433.0],
+          "boatRot": [0.0, -0.768, 0.0, 0.64],
+          "playerPos": [10439.87, 1.895, 35427.92],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (4)",
+          "secondBollard": "dock_mooring M (5)"
+        }
+      ],
+      "anchorage": {
+        "origin": [10468.2, -0.6, 35433.2],
+        "waterward": [0.0, 0.0, 1.0],
+        "lateral": [-1.0, 0.0, 0.0],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, -0.77, 0.0, 0.638]
+      },
+      "bollards": [
+        {
+          "name": "dock_mooring M",
+          "pos": [10503.63, 1.35, 35439.85]
+        },
+        {
+          "name": "dock_mooring M (1)",
+          "pos": [10489.55, 1.35, 35437.2]
+        },
+        {
+          "name": "dock_mooring M (2)",
+          "pos": [10475.16, 1.35, 35434.52]
+        },
+        {
+          "name": "dock_mooring M (3)",
+          "pos": [10461.09, 1.35, 35431.8]
+        },
+        {
+          "name": "dock_mooring M (4)",
+          "pos": [10446.92, 1.39, 35429.21]
+        },
+        {
+          "name": "dock_mooring M (5)",
+          "pos": [10432.82, 1.4, 35426.63]
+        }
+      ]
+    },
+    {
+      "portIndex": 18,
+      "name": "Siren Song",
+      "region": 2,
+      "activeForSpawn": true,
+      "portPos": [5187.5, 42780.7],
+      "berths": [
+        {
+          "boatPos": [5215.7, -0.6, 42778.7],
+          "boatRot": [0.0, 0.793, 0.0, -0.609],
+          "playerPos": [5213.73, 2.49, 42784.3],
+          "playerRot": [0.0, -0.745, 0.0, 0.667],
+          "firstBollard": "dock_mooring M",
+          "secondBollard": "dock_mooring M (1)"
+        },
+        {
+          "boatPos": [5185.4, -0.6, 42769.2],
+          "boatRot": [0.0, 0.793, 0.0, -0.609],
+          "playerPos": [5183.7, 2.49, 42775.4],
+          "playerRot": [0.0, 0.991, 0.0, 0.131],
+          "firstBollard": "dock_mooring M (2)",
+          "secondBollard": "dock_mooring M (3)"
+        },
+        {
+          "boatPos": [5164.5, -0.6, 42757.9],
+          "boatRot": [0.0, 0.924, 0.0, -0.381],
+          "playerPos": [5159.9, 2.49, 42762.5],
+          "playerRot": [0.0, 0.924, 0.0, 0.383],
+          "firstBollard": "dock_mooring M (5)",
+          "secondBollard": "dock_mooring M (4)"
+        }
+      ],
+      "anchorage": {
+        "origin": [5215.66, -0.6, 42781.44],
+        "waterward": [0.254, 0.0, -0.967],
+        "lateral": [-0.967, 0.0, -0.254],
+        "colOffsets": [0.0, 22.0, -22.0, 44.0, 66.0],
+        "baseDist": 24.0,
+        "rowStep": 22.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, 0.793, 0.0, -0.609]
+      },
+      "notes": "Aestrin starter port (Cog #40)."
+    },
+    {
+      "portIndex": 19,
+      "name": "Eastwind",
+      "region": 2,
+      "activeForSpawn": false,
+      "portPos": [1948.7, 44146.4],
+      "berths": [
+        {
+          "boatPos": [1987.1, -0.6, 44136.2],
+          "boatRot": [0.0, 0.659, 0.0, 0.752],
+          "playerPos": [1986.39, 1.745, 44141.305],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M",
+          "secondBollard": "dock_mooring M (1)"
+        },
+        {
+          "boatPos": [1952.6, -0.6, 44131.2],
+          "boatRot": [0.0, 0.656, 0.0, 0.754],
+          "playerPos": [1951.865, 1.78, 44136.335],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (3)",
+          "secondBollard": "dock_mooring M (4)"
+        }
+      ],
+      "anchorage": null,
+      "bollards": [
+        {
+          "name": "dock_mooring M",
+          "pos": [1980.86, 1.27, 44140.57]
+        },
+        {
+          "name": "dock_mooring M (1)",
+          "pos": [1991.92, 1.22, 44142.04]
+        },
+        {
+          "name": "dock_mooring M (3)",
+          "pos": [1946.34, 1.29, 44135.56]
+        },
+        {
+          "name": "dock_mooring M (4)",
+          "pos": [1957.39, 1.27, 44137.11]
+        },
+        {
+          "name": "dock_mooring M (5)",
+          "pos": [1968.64, 1.26, 44138.75]
+        }
+      ]
+    },
+    {
+      "portIndex": 20,
+      "name": "Happy Bay",
+      "region": 2,
+      "activeForSpawn": false,
+      "portPos": [32233.4, -5727.2],
+      "berths": [
+        {
+          "boatPos": [32261.8, -0.6, -5785.7],
+          "boatRot": [0.0, 0.437, 0.0, 0.9],
+          "playerPos": [32258.575, 2.225, -5781.64],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M",
+          "secondBollard": "dock_mooring M (1)"
+        },
+        {
+          "boatPos": [32288.0, -0.6, -5766.3],
+          "boatRot": [0.0, 0.477, 0.0, 0.879],
+          "playerPos": [32285.135, 2.28, -5761.92],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (2)",
+          "secondBollard": "dock_mooring M (3)"
+        }
+      ],
+      "anchorage": {
+        "origin": [32271.9, -0.6, -5771.8],
+        "waterward": [0.924, 0.0, -0.383],
+        "lateral": [0.383, 0.0, 0.924],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, 0.437, 0.0, 0.9]
+      },
+      "bollards": [
+        {
+          "name": "dock_mooring M",
+          "pos": [32251.98, 1.72, -5786.83]
+        },
+        {
+          "name": "dock_mooring M (1)",
+          "pos": [32265.17, 1.73, -5776.45]
+        },
+        {
+          "name": "dock_mooring M (2)",
+          "pos": [32278.1, 1.72, -5766.5]
+        },
+        {
+          "name": "dock_mooring M (3)",
+          "pos": [32292.17, 1.84, -5757.34]
+        }
+      ]
+    },
+    {
+      "portIndex": 21,
+      "name": "Chronos",
+      "region": 2,
+      "activeForSpawn": false,
+      "portPos": [201823.3, 21549.6],
+      "berths": [
+        {
+          "boatPos": [201852.0, -0.6, 21547.3],
+          "boatRot": [0.0, 0.271, 0.0, 0.962],
+          "playerPos": [201847.55, 3.5, 21550.025],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M",
+          "secondBollard": "dock_mooring M (1)"
+        },
+        {
+          "boatPos": [201864.4, -0.6, 21568.4],
+          "boatRot": [0.0, 0.241, 0.0, 0.97],
+          "playerPos": [201859.8, 3.48, 21570.815],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (2)",
+          "secondBollard": "dock_mooring M (3)"
+        },
+        {
+          "boatPos": [201876.8, -0.6, 21591.1],
+          "boatRot": [0.0, 0.263, 0.0, 0.965],
+          "playerPos": [201872.3, 3.555, 21593.695],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (4)",
+          "secondBollard": "dock_mooring M (5)"
+        }
+      ],
+      "anchorage": null,
+      "bollards": [
+        {
+          "name": "dock_mooring M",
+          "pos": [201844.4, 3.01, 21544.91]
+        },
+        {
+          "name": "dock_mooring M (1)",
+          "pos": [201850.7, 2.99, 21555.14]
+        },
+        {
+          "name": "dock_mooring M (2)",
+          "pos": [201857.0, 2.99, 21565.52]
+        },
+        {
+          "name": "dock_mooring M (3)",
+          "pos": [201862.6, 2.97, 21576.11]
+        },
+        {
+          "name": "dock_mooring M (4)",
+          "pos": [201868.1, 2.98, 21586.57]
+        },
+        {
+          "name": "dock_mooring M (5)",
+          "pos": [201876.5, 3.13, 21600.82]
+        },
+        {
+          "name": "dock_mooring M (6)",
+          "pos": [201835.3, 3.43, 21530.16]
+        }
+      ]
+    },
+    {
+      "portIndex": 22,
+      "name": "Kicia Bay",
+      "region": 3,
+      "activeForSpawn": true,
+      "portPos": [26042.2, -70993.3],
+      "berths": [
+        {
+          "boatPos": [26043.1, -0.6, -71012.6],
+          "boatRot": [0.0, 0.817, 0.0, 0.576],
+          "playerPos": [26040.7, 1.5, -71019.1],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (13)",
+          "secondBollard": "dock_mooring E (15)"
+        },
+        {
+          "boatPos": [26019.8, -0.6, -71003.9],
+          "boatRot": [0.0, 0.824, 0.0, 0.567],
+          "playerPos": [26017.3, 1.5, -71010.5],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (10)",
+          "secondBollard": "dock_mooring E (12)"
+        },
+        {
+          "boatPos": [26069.3, -0.6, -71040.3],
+          "boatRot": [0.0, 0.986, 0.0, -0.164],
+          "playerPos": [26062.7, 1.4, -71038.0],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring (4)",
+          "secondBollard": "dock_mooring (6)"
+        }
+      ],
+      "anchorage": {
+        "origin": [26005.0, -0.6, -71005.0],
+        "waterward": [-0.924, 0.0, 0.383],
+        "lateral": [-0.383, 0.0, -0.924],
+        "colOffsets": [0.0],
+        "baseDist": 42.0,
+        "rowStep": 30.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, 0.817, 0.0, 0.576]
+      },
+      "notes": "Showcase #70 Jong occupies dock_mooring E (17) & E (16)."
+    },
+    {
+      "portIndex": 23,
+      "name": "Fire Fish Town",
+      "region": 3,
+      "activeForSpawn": false,
+      "portPos": [28401.3, -70686.5],
+      "berths": [
+        {
+          "boatPos": [28381.8, -0.6, -70659.9],
+          "boatRot": [0.0, 0.413, 0.0, 0.911],
+          "playerPos": [28385.26, 1.795, -70663.825],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E",
+          "secondBollard": "dock_mooring E (1)"
+        },
+        {
+          "boatPos": [28393.9, -0.6, -70649.4],
+          "boatRot": [0.0, 0.413, 0.0, 0.911],
+          "playerPos": [28397.34, 1.81, -70653.335],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (2)",
+          "secondBollard": "dock_mooring E (3)"
+        },
+        {
+          "boatPos": [28402.8, -0.6, -70639.5],
+          "boatRot": [0.0, 0.263, 0.0, 0.965],
+          "playerPos": [28407.285, 1.88, -70642.13],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (4)",
+          "secondBollard": "dock_mooring E (5)"
+        },
+        {
+          "boatPos": [28413.2, -0.6, -70805.9],
+          "boatRot": [0.0, -0.566, 0.0, 0.824],
+          "playerPos": [28415.08, 1.8, -70801.065],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (12)",
+          "secondBollard": "dock_mooring E (13)"
+        },
+        {
+          "boatPos": [28398.0, -0.6, -70798.9],
+          "boatRot": [0.0, -0.528, 0.0, 0.849],
+          "playerPos": [28400.255, 1.8, -70794.2],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (14)",
+          "secondBollard": "dock_mooring E (15)"
+        }
+      ],
+      "anchorage": null,
+      "bollards": [
+        {
+          "name": "dock_mooring E",
+          "pos": [28382.23, 1.29, -70666.48]
+        },
+        {
+          "name": "dock_mooring E (1)",
+          "pos": [28388.29, 1.3, -70661.17]
+        },
+        {
+          "name": "dock_mooring E (10)",
+          "pos": [28389.37, 1.2, -70684.86]
+        },
+        {
+          "name": "dock_mooring E (11)",
+          "pos": [28396.74, 1.2, -70681.2]
+        },
+        {
+          "name": "dock_mooring E (12)",
+          "pos": [28418.89, 1.3, -70802.53]
+        },
+        {
+          "name": "dock_mooring E (13)",
+          "pos": [28411.27, 1.3, -70799.6]
+        },
+        {
+          "name": "dock_mooring E (14)",
+          "pos": [28403.86, 1.3, -70795.98]
+        },
+        {
+          "name": "dock_mooring E (15)",
+          "pos": [28396.65, 1.3, -70792.42]
+        },
+        {
+          "name": "dock_mooring E (16)",
+          "pos": [28389.49, 1.25, -70790.41]
+        },
+        {
+          "name": "dock_mooring E (17)",
+          "pos": [28236.34, 0.98, -70880.9]
+        },
+        {
+          "name": "dock_mooring E (18)",
+          "pos": [28236.2, 0.98, -70877.81]
+        },
+        {
+          "name": "dock_mooring E (19)",
+          "pos": [28242.26, 0.98, -70880.63]
+        },
+        {
+          "name": "dock_mooring E (2)",
+          "pos": [28394.37, 1.31, -70655.94]
+        },
+        {
+          "name": "dock_mooring E (20)",
+          "pos": [28242.13, 0.98, -70877.57]
+        },
+        {
+          "name": "dock_mooring E (3)",
+          "pos": [28400.31, 1.31, -70650.73]
+        },
+        {
+          "name": "dock_mooring E (4)",
+          "pos": [28405.27, 1.38, -70645.55]
+        },
+        {
+          "name": "dock_mooring E (5)",
+          "pos": [28409.3, 1.38, -70638.71]
+        },
+        {
+          "name": "dock_mooring E (6)",
+          "pos": [28386.31, 1.2, -70674.03]
+        },
+        {
+          "name": "dock_mooring E (7)",
+          "pos": [28393.52, 1.2, -70670.51]
+        },
+        {
+          "name": "dock_mooring E (8)",
+          "pos": [28387.6, 1.2, -70676.67]
+        },
+        {
+          "name": "dock_mooring E (9)",
+          "pos": [28394.81, 1.2, -70673.15]
+        }
+      ],
+      "notes": "3 separate piers (north 0..11, south 12..16, SW 17..20)."
+    },
+    {
+      "portIndex": 24,
+      "name": "On'na",
+      "region": 3,
+      "activeForSpawn": false,
+      "portPos": [25442.4, -69426.7],
+      "berths": [
+        {
+          "boatPos": [25404.8, -0.6, -69427.0],
+          "boatRot": [0.0, 0.068, 0.0, 0.998],
+          "playerPos": [25409.995, 1.93, -69427.655],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring (1)",
+          "secondBollard": "dock_mooring (2)"
+        }
+      ],
+      "anchorage": {
+        "origin": [25410.1, -0.6, -69427.7],
+        "waterward": [-1.0, 0.0, 0.0],
+        "lateral": [0.0, 0.0, -1.0],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, 0.068, 0.0, 0.998]
+      },
+      "bollards": [
+        {
+          "name": "dock_mooring",
+          "pos": [25408.93, 1.43, -69435.75]
+        },
+        {
+          "name": "dock_mooring (1)",
+          "pos": [25409.25, 1.43, -69433.11]
+        },
+        {
+          "name": "dock_mooring (2)",
+          "pos": [25410.74, 1.43, -69422.2]
+        },
+        {
+          "name": "dock_mooring (3)",
+          "pos": [25411.28, 1.43, -69419.6]
+        }
+      ]
+    },
+    {
+      "portIndex": 25,
+      "name": "Sen'na",
+      "region": 3,
+      "activeForSpawn": false,
+      "portPos": [24594.2, -69832.5],
+      "berths": [
+        {
+          "boatPos": [24593.7, -0.6, -69809.4],
+          "boatRot": [0.0, 0.952, 0.0, -0.306],
+          "playerPos": [24597.945, 1.6, -69812.465],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E",
+          "secondBollard": "dock_mooring E (1)"
+        },
+        {
+          "boatPos": [24583.1, -0.6, -69824.3],
+          "boatRot": [0.0, 0.952, 0.0, -0.306],
+          "playerPos": [24587.34, 1.6, -69827.345],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (2)",
+          "secondBollard": "dock_mooring E (3)"
+        },
+        {
+          "boatPos": [24572.4, -0.6, -69839.4],
+          "boatRot": [0.0, 0.952, 0.0, -0.305],
+          "playerPos": [24576.61, 1.6, -69842.415],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (4)",
+          "secondBollard": "dock_mooring E (5)"
+        }
+      ],
+      "anchorage": null,
+      "bollards": [
+        {
+          "name": "dock_mooring E",
+          "pos": [24600.29, 1.1, -69809.2]
+        },
+        {
+          "name": "dock_mooring E (1)",
+          "pos": [24595.6, 1.1, -69815.73]
+        },
+        {
+          "name": "dock_mooring E (2)",
+          "pos": [24589.68, 1.1, -69824.07]
+        },
+        {
+          "name": "dock_mooring E (3)",
+          "pos": [24585.0, 1.1, -69830.62]
+        },
+        {
+          "name": "dock_mooring E (4)",
+          "pos": [24578.92, 1.1, -69839.18]
+        },
+        {
+          "name": "dock_mooring E (5)",
+          "pos": [24574.3, 1.1, -69845.65]
+        }
+      ]
+    },
+    {
+      "portIndex": 26,
+      "name": "Aestra Abbey",
+      "region": 2,
+      "activeForSpawn": false,
+      "portPos": [3119.7, 39209.1],
+      "berths": [
+        {
+          "boatPos": [3149.1, -0.6, 39221.7],
+          "boatRot": [0.0, 0.992, 0.0, 0.129],
+          "playerPos": [3144.045, 2.225, 39220.34],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (3)",
+          "secondBollard": "dock_mooring M (b)"
+        },
+        {
+          "boatPos": [3146.8, -0.6, 39230.2],
+          "boatRot": [0.0, -0.136, 0.0, 0.991],
+          "playerPos": [3141.76, 2.22, 39228.81],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (4)",
+          "secondBollard": "dock_mooring M (f)"
+        }
+      ],
+      "anchorage": null,
+      "bollards": [
+        {
+          "name": "dock_mooring M (3)",
+          "pos": [3143.26, 1.76, 39223.3]
+        },
+        {
+          "name": "dock_mooring M (4)",
+          "pos": [3142.59, 1.69, 39225.85]
+        },
+        {
+          "name": "dock_mooring M (b)",
+          "pos": [3144.83, 1.69, 39217.38]
+        },
+        {
+          "name": "dock_mooring M (f)",
+          "pos": [3140.93, 1.75, 39231.77]
+        }
+      ]
+    },
+    {
+      "portIndex": 27,
+      "name": "Fey Valley",
+      "region": 2,
+      "activeForSpawn": false,
+      "portPos": [6588.7, 42401.5],
+      "berths": [
+        {
+          "boatPos": [6585.4, -0.6, 42379.5],
+          "boatRot": [0.0, 0.733, 0.0, 0.681],
+          "playerPos": [6585.835, 2.22, 42384.72],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (1)",
+          "secondBollard": "dock_mooring M (b) (1)"
+        }
+      ],
+      "anchorage": {
+        "origin": [6571.6, -0.6, 42388.7],
+        "waterward": [-0.707, 0.0, -0.707],
+        "lateral": [0.707, 0.0, -0.707],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, 0.733, 0.0, 0.681]
+      },
+      "bollards": [
+        {
+          "name": "dock_mooring M ",
+          "pos": [6561.98, 1.74, 42392.03]
+        },
+        {
+          "name": "dock_mooring M ",
+          "pos": [6558.5, 1.74, 42398.66]
+        },
+        {
+          "name": "dock_mooring M ",
+          "pos": [6572.24, 1.75, 42385.81]
+        },
+        {
+          "name": "dock_mooring M (1)",
+          "pos": [6582.03, 1.75, 42385.0]
+        },
+        {
+          "name": "dock_mooring M (b) (1)",
+          "pos": [6589.64, 1.69, 42384.44]
+        },
+        {
+          "name": "dock_mooring M (f) (1)",
+          "pos": [6565.34, 1.74, 42386.38]
+        }
+      ],
+      "notes": "3 bollards share duplicate name 'dock_mooring M '; only uniquely named bollards included in berths."
+    },
+    {
+      "portIndex": 28,
+      "name": "Firefly Grotto",
+      "region": 2,
+      "activeForSpawn": false,
+      "portPos": [7159.6, 40847.0],
+      "berths": [
+        {
+          "boatPos": [7227.2, -0.6, 40828.0],
+          "boatRot": [0.0, -0.382, 0.0, 0.924],
+          "playerPos": [7223.495, 1.93, 40824.335],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M",
+          "secondBollard": "dock_mooring M (1)"
+        },
+        {
+          "boatPos": [7209.6, -0.6, 40845.2],
+          "boatRot": [0.0, -0.39, 0.0, 0.921],
+          "playerPos": [7205.985, 1.93, 40841.42],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (2)",
+          "secondBollard": "dock_mooring M (3)"
+        },
+        {
+          "boatPos": [7181.9, -0.6, 40866.1],
+          "boatRot": [0.0, -0.56, 0.0, 0.828],
+          "playerPos": [7179.97, 1.93, 40861.215],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (5)",
+          "secondBollard": "dock_mooring M (B)"
+        },
+        {
+          "boatPos": [7159.7, -0.6, 40875.1],
+          "boatRot": [0.0, -0.554, 0.0, 0.833],
+          "playerPos": [7157.725, 1.93, 40870.34],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring M (7)",
+          "secondBollard": "dock_mooring M (F)"
+        }
+      ],
+      "anchorage": {
+        "origin": [7191.9, -0.6, 40849.8],
+        "waterward": [0.0, 0.0, 1.0],
+        "lateral": [-1.0, 0.0, 0.0],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, -0.382, 0.0, 0.924]
+      },
+      "bollards": [
+        {
+          "name": "dock_mooring M",
+          "pos": [7228.03, 1.43, 40819.78]
+        },
+        {
+          "name": "dock_mooring M (1)",
+          "pos": [7218.96, 1.43, 40828.89]
+        },
+        {
+          "name": "dock_mooring M (2)",
+          "pos": [7210.31, 1.43, 40837.23]
+        },
+        {
+          "name": "dock_mooring M (3)",
+          "pos": [7201.66, 1.43, 40845.61]
+        },
+        {
+          "name": "dock_mooring M (4)",
+          "pos": [7193.03, 1.43, 40853.91]
+        },
+        {
+          "name": "dock_mooring M (5)",
+          "pos": [7185.59, 1.43, 40858.96]
+        },
+        {
+          "name": "dock_mooring M (7)",
+          "pos": [7163.16, 1.43, 40868.06]
+        },
+        {
+          "name": "dock_mooring M (B)",
+          "pos": [7174.35, 1.43, 40863.47]
+        },
+        {
+          "name": "dock_mooring M (F)",
+          "pos": [7152.29, 1.43, 40872.62]
+        }
+      ]
+    },
+    {
+      "portIndex": 29,
+      "name": "Turtle Island",
+      "region": 1,
+      "activeForSpawn": false,
+      "portPos": [47305.8, -41074.8],
+      "berths": [
+        {
+          "boatPos": [47283.3, -0.6, -41041.4],
+          "boatRot": [0.0, 0.577, 0.0, 0.817],
+          "playerPos": [47285.015, 1.64, -41046.295],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (5)",
+          "secondBollard": "dock_mooring E (8)"
+        },
+        {
+          "boatPos": [47301.8, -0.6, -41035.0],
+          "boatRot": [0.0, -0.809, 0.0, 0.588],
+          "playerPos": [47303.415, 1.64, -41039.935],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (6)",
+          "secondBollard": "dock_mooring E (7)"
+        }
+      ],
+      "anchorage": {
+        "origin": [47294.2, -0.6, -41043.1],
+        "waterward": [-0.924, 0.0, 0.383],
+        "lateral": [-0.383, 0.0, -0.924],
+        "colOffsets": [0.0, -28.0, 28.0, 56.0],
+        "baseDist": 40.0,
+        "rowStep": 28.0,
+        "waterlineY": -0.6,
+        "defaultRot": [0.0, 0.577, 0.0, 0.817]
+      },
+      "bollards": [
+        {
+          "name": "dock_mooring E (5)",
+          "pos": [47282.18, 1.14, -41047.3]
+        },
+        {
+          "name": "dock_mooring E (6)",
+          "pos": [47306.39, 1.14, -41038.97]
+        },
+        {
+          "name": "dock_mooring E (7)",
+          "pos": [47300.44, 1.14, -41040.9]
+        },
+        {
+          "name": "dock_mooring E (8)",
+          "pos": [47287.85, 1.14, -41045.29]
+        },
+        {
+          "name": "dock_mooring E (9)",
+          "pos": [47294.2, 1.14, -41043.07]
+        }
+      ]
+    },
+    {
+      "portIndex": 30,
+      "name": "Dead Cove",
+      "region": 1,
+      "activeForSpawn": false,
+      "portPos": [38568.3, -40140.3],
+      "berths": [
+        {
+          "boatPos": [38566.4, -0.6, -40121.2],
+          "boatRot": [0.0, 0.969, 0.0, -0.245],
+          "playerPos": [38570.945, 1.43, -40123.64],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (10)",
+          "secondBollard": "dock_mooring E (11)"
+        },
+        {
+          "boatPos": [38551.5, -0.6, -40133.7],
+          "boatRot": [0.0, -0.832, 0.0, 0.555],
+          "playerPos": [38553.485, 1.475, -40138.535],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring E (13)",
+          "secondBollard": "dock_mooring E (14)"
+        }
+      ],
+      "anchorage": null,
+      "bollards": [
+        {
+          "name": "dock_mooring E (10)",
+          "pos": [38572.73, 0.95, -40120.33]
+        },
+        {
+          "name": "dock_mooring E (11)",
+          "pos": [38569.16, 0.91, -40126.95]
+        },
+        {
+          "name": "dock_mooring E (12)",
+          "pos": [38563.93, 0.98, -40132.3]
+        },
+        {
+          "name": "dock_mooring E (13)",
+          "pos": [38556.97, 0.97, -40137.09]
+        },
+        {
+          "name": "dock_mooring E (14)",
+          "pos": [38550.0, 0.98, -40139.98]
+        }
+      ]
+    },
+    {
+      "portIndex": 31,
+      "name": "Old Ankh Town",
+      "region": 0,
+      "activeForSpawn": false,
+      "portPos": [-45172.2, -47318.2],
+      "berths": [
+        {
+          "boatPos": [-45162.5, -0.6, -47337.1],
+          "boatRot": [0.0, 0.529, 0.0, 0.849],
+          "playerPos": [-45164.78, 1.885, -47332.43],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring",
+          "secondBollard": "dock_mooring (2)"
+        },
+        {
+          "boatPos": [-45145.9, -0.6, -47327.4],
+          "boatRot": [0.0, 0.439, 0.0, 0.898],
+          "playerPos": [-45149.085, 1.9, -47323.265],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring (3)",
+          "secondBollard": "dock_mooring (5)"
+        }
+      ],
+      "anchorage": null,
+      "bollards": [
+        {
+          "name": "dock_mooring",
+          "pos": [-45170.2, 1.38, -47335.09]
+        },
+        {
+          "name": "dock_mooring (1)",
+          "pos": [-45164.73, 1.4, -47332.41]
+        },
+        {
+          "name": "dock_mooring (2)",
+          "pos": [-45159.36, 1.39, -47329.77]
+        },
+        {
+          "name": "dock_mooring (3)",
+          "pos": [-45153.83, 1.4, -47326.96]
+        },
+        {
+          "name": "dock_mooring (4)",
+          "pos": [-45149.07, 1.4, -47323.24]
+        },
+        {
+          "name": "dock_mooring (5)",
+          "pos": [-45144.34, 1.4, -47319.57]
+        }
+      ]
+    },
+    {
+      "portIndex": 32,
+      "name": "Mirage Mountain",
+      "region": 0,
+      "activeForSpawn": false,
+      "portPos": [-40507.0, -26403.5],
+      "berths": [
+        {
+          "boatPos": [-40488.0, -0.6, -26419.4],
+          "boatRot": [0.0, 0.999, 0.0, -0.036],
+          "playerPos": [-40493.135, 2.03, -26418.985],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring (1)",
+          "secondBollard": "dock_mooring (3)"
+        },
+        {
+          "boatPos": [-40486.5, -0.6, -26398.6],
+          "boatRot": [0.0, 0.034, 0.0, 0.999],
+          "playerPos": [-40491.73, 2.04, -26398.27],
+          "playerRot": [0.0, 0.0, 0.0, 1.0],
+          "firstBollard": "dock_mooring (4)",
+          "secondBollard": "dock_mooring (6)"
+        }
+      ],
+      "anchorage": null,
+      "bollards": [
+        {
+          "name": "dock_mooring",
+          "pos": [-40492.52, 1.45, -26410.32]
+        },
+        {
+          "name": "dock_mooring (1)",
+          "pos": [-40492.7, 1.51, -26412.96]
+        },
+        {
+          "name": "dock_mooring (2)",
+          "pos": [-40493.28, 1.46, -26419.07]
+        },
+        {
+          "name": "dock_mooring (3)",
+          "pos": [-40493.57, 1.55, -26425.01]
+        },
+        {
+          "name": "dock_mooring (4)",
+          "pos": [-40492.13, 1.55, -26404.25]
+        },
+        {
+          "name": "dock_mooring (5)",
+          "pos": [-40491.75, 1.55, -26398.24]
+        },
+        {
+          "name": "dock_mooring (6)",
+          "pos": [-40491.33, 1.53, -26392.29]
+        }
+      ]
+    },
+    {
+      "portIndex": 33,
+      "name": "Saffron Island",
+      "region": 0,
+      "activeForSpawn": false,
+      "portPos": [-37751.7, -17208.1],
+      "berths": [],
+      "anchorage": null,
+      "bollards": [],
+      "notes": "No pier or GPButtonDockMooring on island."
+    }
+  ]
+}

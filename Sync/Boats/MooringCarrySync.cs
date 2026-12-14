@@ -347,7 +347,9 @@ namespace SailwindCoop.Sync
         private static void SlaveCarry(Carry carry)
         {
             if (carry.Slaved) return;
-            carry.Slaved = true; carry.PreviousLayer = carry.Item.gameObject.layer;
+            carry.Slaved = true;
+            int currentLayer = carry.Item.gameObject.layer;
+            carry.PreviousLayer = currentLayer == 2 ? 0 : currentLayer;
             var body = carry.Item.GetComponent<Rigidbody>(); if (body != null) { carry.PreviousKinematic = body.isKinematic; body.isKinematic = true; }
             if (carry.Item is PickupableBoatMooringRope rope) StopRopeMotion(rope);
             else
@@ -372,7 +374,7 @@ namespace SailwindCoop.Sync
             // GoPointer.PickUpItem has already moved a locally held part to the ignore-raycast layer.
             // Putting the old layer back makes the pointer hit the part in the hand, and a click then
             // lands on the part itself instead of dropping it.
-            if (carry.Item.held == null) carry.Item.gameObject.layer = carry.PreviousLayer;
+            if (carry.Item.held == null) carry.Item.gameObject.layer = carry.PreviousLayer == 2 ? 0 : carry.PreviousLayer;
             var body = carry.Item.GetComponent<Rigidbody>(); if (body != null) body.isKinematic = carry.PreviousKinematic;
             carry.Pose.Clear();
             carry.HasVelHistory = false;

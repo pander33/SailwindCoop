@@ -75,8 +75,8 @@ namespace SailwindCoop.WorldServer
 
         internal Row RunVesselAdmin(Row request) => _draining ? AdminError("busy") : VesselAdmin(Database, this, request);
 
-        // Only these three ports have surveyed water-side anchorage poses.
-        private static bool HasAnchorage(int port) => port == 2 || port == 11 || port == 18;
+        // Only ports with surveyed water-side anchorage poses in VesselSpawnService.
+        private static bool HasAnchorage(int port) => VesselSpawnService.HasSurveyedAnchorage(port);
 
         private static Row VesselAdmin(WorldDatabase db, WorldServerHost host, Row req)
         {
@@ -223,12 +223,19 @@ namespace SailwindCoop.WorldServer
                 if (!HasAnchorage(portId) || !WorldPortCatalog.TryGetPort(portId, out var port)) blocked.Add("port");
                 else
                 {
-                    berth = db.FindHarbourAnchoragePose(port.Region);
+                    float clearance = VesselSpawnService.GetHullAnchorageClearance(vessel.PrefabIndex);
+                    berth = VesselSpawnService.FindPortHarbourAnchoragePose(
+                        db,
+                        port.PortIndex,
+                        clearance,
+                        out _,
+                        excludeVesselId: id);
                     foreach (var other in db.Vessels.Values)
                     {
-                        if (other.IsStored) continue;
+                        if (other.IsStored || other.VesselId == id) continue;
+                        float required = Math.Max(clearance, VesselSpawnService.GetHullAnchorageClearance(other.PrefabIndex));
                         float dx = other.RealPos.x - berth.x, dz = other.RealPos.z - berth.z;
-                        if (dx * dx + dz * dz < 324f) { blocked.Add("occupied"); break; }
+                        if (dx * dx + dz * dz < required * required) { blocked.Add("occupied"); break; }
                     }
                 }
             }

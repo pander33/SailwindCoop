@@ -1891,26 +1891,22 @@ namespace SailwindCoop.WorldServer
 
                         if (assignNewStarterPose)
                         {
-                            if (_db.TryFindFreeStarterPierBerth(clampedRegion, out WorldDatabase.StarterPierBerth pierBerth))
+                            VesselSpawnPlan starterPlan = VesselSpawnService.PlanStarterSpawn(_db, clampedRegion, prefabIdx);
+                            vesselPos = starterPlan.RealPos;
+                            vesselRot = starterPlan.Rot;
+                            anchorSet = starterPlan.AnchorSet;
+                            anchorLength = starterPlan.AnchorLength;
+                            needsInitialDockMooring = starterPlan.NeedsInitialDockMooring;
+                            if (starterPlan.UsedPierBerth)
                             {
-                                vesselPos = pierBerth.BoatPos;
-                                vesselRot = pierBerth.BoatRot;
-                                anchorSet = false;
-                                anchorLength = 0f;
-                                needsInitialDockMooring = true;
                                 spawnAboardVessel = false;
                                 spawnVesselId = Guid.Empty;
                                 spawnBoatIdx = 0;
-                                spawnPos = pierBerth.PlayerDockPos;
-                                spawnRot = pierBerth.PlayerDockRot;
+                                spawnPos = starterPlan.PierBerth.PlayerDockPos;
+                                spawnRot = starterPlan.PierBerth.PlayerDockRot;
                             }
                             else
                             {
-                                vesselPos = _db.FindHarbourAnchoragePose(clampedRegion);
-                                vesselRot = boatRot;
-                                anchorSet = true;
-                                anchorLength = 0.35f;
-                                needsInitialDockMooring = false;
                                 spawnAboardVessel = true;
                                 spawnVesselId = allocatedVesselId;
                                 spawnBoatIdx = allocatedBoatIndex;
@@ -3077,13 +3073,25 @@ namespace SailwindCoop.WorldServer
                     bool? useTreasury = null;
                     Guid walletCrewId = Guid.Empty;
                     Guid? explicitOrigOwner = null;
+                    bool anchorSet = true;
+                    float anchorLength = VesselSpawnService.DefaultAnchorageAnchorLength;
+                    bool needsInitialDockMooring = false;
                     if (stream.Length - stream.Position >= 33)
                     {
                         useTreasury = br.ReadBoolean();
                         walletCrewId = new Guid(br.ReadBytes(16));
                         explicitOrigOwner = new Guid(br.ReadBytes(16));
                     }
-                    ApplyPurchaseCloneVessel(pid, cid, vid, boatIdx, prefabIdx, price, pos, rot, useTreasury, walletCrewId, explicitOrigOwner);
+                    if (stream.Length - stream.Position >= 6)
+                    {
+                        anchorSet = br.ReadBoolean();
+                        anchorLength = br.ReadSingle();
+                        needsInitialDockMooring = br.ReadBoolean();
+                    }
+                    ApplyPurchaseCloneVessel(
+                        pid, cid, vid, boatIdx, prefabIdx, price,
+                        new VesselSpawnPlan(pos, rot, anchorSet, anchorLength, needsInitialDockMooring, needsInitialDockMooring, -1),
+                        useTreasury, walletCrewId, explicitOrigOwner);
                     break;
                 }
                 case CrewMutationSubOp.SellVessel:
@@ -3357,22 +3365,12 @@ namespace SailwindCoop.WorldServer
 
                 if (assignNewStarterPose)
                 {
-                    if (_db.TryFindFreeStarterPierBerth(clampedRegion, out WorldDatabase.StarterPierBerth pierBerth))
-                    {
-                        vesselPos = pierBerth.BoatPos;
-                        vesselRot = pierBerth.BoatRot;
-                        anchorSet = false;
-                        anchorLength = 0f;
-                        needsInitialDockMooring = true;
-                    }
-                    else
-                    {
-                        vesselPos = _db.FindHarbourAnchoragePose(clampedRegion);
-                        vesselRot = boatRot;
-                        anchorSet = true;
-                        anchorLength = 0.35f;
-                        needsInitialDockMooring = false;
-                    }
+                    VesselSpawnPlan starterPlan = VesselSpawnService.PlanStarterSpawn(_db, clampedRegion, prefabIdx);
+                    vesselPos = starterPlan.RealPos;
+                    vesselRot = starterPlan.Rot;
+                    anchorSet = starterPlan.AnchorSet;
+                    anchorLength = starterPlan.AnchorLength;
+                    needsInitialDockMooring = starterPlan.NeedsInitialDockMooring;
                 }
 
                 CommitCrewMutation(playerId, CrewMutationSubOp.ClaimStarterBoat, nowUtcMs, bw =>
@@ -3449,29 +3447,13 @@ namespace SailwindCoop.WorldServer
                 {
                     VesselRecord vr = toRestore[i];
                     int region = Math.Max(0, Math.Min(2, (int)vr.StarterRegion));
-                    WorldDatabase.GetRegionStarterSpec(region, out _, out _, out Quaternion defaultRot, out _, out _, out _, out _, out _, out _, out _);
 
-                    Vector3 targetPos;
-                    Quaternion targetRot;
-                    bool anchorSet;
-                    float anchorLen;
-                    bool needsMoor;
-                    if (_db.TryFindFreeStarterPierBerth(region, out WorldDatabase.StarterPierBerth pierBerth))
-                    {
-                        targetPos = pierBerth.BoatPos;
-                        targetRot = pierBerth.BoatRot;
-                        anchorSet = false;
-                        anchorLen = 0f;
-                        needsMoor = true;
-                    }
-                    else
-                    {
-                        targetPos = _db.FindHarbourAnchoragePose(region);
-                        targetRot = defaultRot;
-                        anchorSet = true;
-                        anchorLen = 0.35f;
-                        needsMoor = false;
-                    }
+                    VesselSpawnPlan restorePlan = VesselSpawnService.PlanStarterSpawn(_db, region, vr.PrefabIndex);
+                    Vector3 targetPos = restorePlan.RealPos;
+                    Quaternion targetRot = restorePlan.Rot;
+                    bool anchorSet = restorePlan.AnchorSet;
+                    float anchorLen = restorePlan.AnchorLength;
+                    bool needsMoor = restorePlan.NeedsInitialDockMooring;
 
                     Guid vid = vr.VesselId;
                     CommitCrewMutation(playerId, CrewMutationSubOp.RestoreStoredVessel, nowUtcMs, bw =>
@@ -3632,6 +3614,32 @@ namespace SailwindCoop.WorldServer
             long nowUtcMs,
             out VesselRecord spawned,
             out string error)
+            => PurchaseCloneVessel(
+                playerId,
+                prefabSceneIdx,
+                cloneBoatIdx,
+                goldPrice,
+                new VesselSpawnPlan(
+                    berthPos,
+                    spawnRot,
+                    anchorSet: true,
+                    anchorLength: VesselSpawnService.DefaultAnchorageAnchorLength,
+                    needsInitialDockMooring: false,
+                    usedPierBerth: false,
+                    portIndex: -1),
+                nowUtcMs,
+                out spawned,
+                out error);
+
+        public bool PurchaseCloneVessel(
+            Guid playerId,
+            int prefabSceneIdx,
+            ushort cloneBoatIdx,
+            int goldPrice,
+            VesselSpawnPlan spawnPlan,
+            long nowUtcMs,
+            out VesselRecord spawned,
+            out string error)
         {
             spawned = null;
             error = "";
@@ -3665,7 +3673,9 @@ namespace SailwindCoop.WorldServer
                     error = "Boat index already allocated.";
                     return false;
                 }
-                portId = ResolveNearestPortIdOrNone(berthPos, 650f);
+                portId = spawnPlan.PortIndex >= 0
+                    ? spawnPlan.PortIndex
+                    : ResolveNearestPortIdOrNone(spawnPlan.RealPos, 650f);
                 if (PluginHooks != null)
                 {
                     ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
@@ -3696,12 +3706,15 @@ namespace SailwindCoop.WorldServer
                     bw.Write(cloneBoatIdx);
                     bw.Write(prefabSceneIdx);
                     bw.Write(goldPrice);
-                    bw.Write(berthPos.x); bw.Write(berthPos.y); bw.Write(berthPos.z);
-                    bw.Write(spawnRot.x); bw.Write(spawnRot.y); bw.Write(spawnRot.z); bw.Write(spawnRot.w);
+                    bw.Write(spawnPlan.RealPos.x); bw.Write(spawnPlan.RealPos.y); bw.Write(spawnPlan.RealPos.z);
+                    bw.Write(spawnPlan.Rot.x); bw.Write(spawnPlan.Rot.y); bw.Write(spawnPlan.Rot.z); bw.Write(spawnPlan.Rot.w);
                     bw.Write(usedSharedTreasury);
                     bw.Write(walletCrewId.ToByteArray());
                     bw.Write(origOwner.ToByteArray());
-                }, () => ApplyPurchaseCloneVessel(playerId, crew.CrewId, vid, cloneBoatIdx, prefabSceneIdx, goldPrice, berthPos, spawnRot, usedSharedTreasury, walletCrewId, origOwner));
+                    bw.Write(spawnPlan.AnchorSet);
+                    bw.Write(spawnPlan.AnchorLength);
+                    bw.Write(spawnPlan.NeedsInitialDockMooring);
+                }, () => ApplyPurchaseCloneVessel(playerId, crew.CrewId, vid, cloneBoatIdx, prefabSceneIdx, goldPrice, spawnPlan, usedSharedTreasury, walletCrewId, origOwner));
                 _db.Vessels.TryGetValue(vid, out spawned);
                 if (spawned == null)
                     return false;
@@ -4031,8 +4044,7 @@ namespace SailwindCoop.WorldServer
             ushort boatIdx,
             int prefabIdx,
             int goldPrice,
-            Vector3 berthPos,
-            Quaternion spawnRot,
+            VesselSpawnPlan spawnPlan,
             bool? useTreasury = null,
             Guid walletCrewId = default(Guid),
             Guid? explicitOrigOwner = null)
@@ -4045,22 +4057,18 @@ namespace SailwindCoop.WorldServer
                 ? explicitOrigOwner.Value
                 : ((_replayingWal ? usedSharedTreasury : IsSingleCrewMode) ? Guid.Empty : playerId);
 
-            var vessel = new VesselRecord
-            {
-                VesselId = vesselId,
-                BoatIndex = boatIdx,
-                Generation = 1,
-                PrefabIndex = prefabIdx,
-                OwnerCrewId = crewId,
-                OriginalOwnerPlayerId = origOwner,
-                PurchasePriceGold = goldPrice,
-                RealPos = berthPos,
-                Rot = spawnRot,
-                AnchorSet = true,
-                AnchorLength = 0.35f,
-                NeedsInitialDockMooring = false,
-                SimState = VesselSimState.Parked,
-            };
+            VesselRecord vessel = VesselSpawnService.CreateVesselRecord(
+                vesselId,
+                boatIdx,
+                1u,
+                prefabIdx,
+                crewId,
+                origOwner,
+                goldPrice,
+                spawnPlan,
+                isStarterVessel: false,
+                starterRegion: 0,
+                starterSetPending: false);
             _db.Vessels[vesselId] = vessel;
             _db.VesselByBoatIndex[boatIdx] = vesselId;
             if (_db.Crews.TryGetValue(crewId, out CrewRecord crew) && crew != null && !crew.OwnedVesselIds.Contains(vesselId))
@@ -4679,9 +4687,9 @@ namespace SailwindCoop.WorldServer
                     _db.VesselByBoatIndex.Remove(replaced.BoatIndex);
                 replaced.BoatIndex = allocatedBoatIndex;
                 replaced.PrefabIndex = prefabIdx;
-                replaced.RealPos = vesselPos;
-                replaced.Rot = vesselRot;
-                replaced.NeedsInitialDockMooring = needsInitialDockMooring;
+                VesselSpawnService.ApplySpawnPlacement(
+                    replaced,
+                    new VesselSpawnPlan(vesselPos, vesselRot, anchorSet, anchorLength, needsInitialDockMooring, needsInitialDockMooring, -1));
                 replaced.StarterSetPending = true;
                 replaced.IsStarterVessel = true;
                 replaced.StarterRegion = (byte)Math.Max(0, Math.Min(2, region));
@@ -4710,26 +4718,20 @@ namespace SailwindCoop.WorldServer
             }
             else if (createVessel)
             {
-                var vessel = new VesselRecord
-                {
-                    VesselId = allocatedVesselId,
-                    BoatIndex = allocatedBoatIndex,
-                    Generation = allocatedBoatIndex < WorldDatabase.FirstClonedBoatIndex ? 2u : 1u,
-                    PrefabIndex = prefabIdx,
-                    OwnerCrewId = crew.CrewId,
-                    OriginalOwnerPlayerId = isSingle ? Guid.Empty : playerId,
-                    RealPos = vesselPos,
-                    Rot = vesselRot,
-                    AnchorSet = anchorSet,
-                    AnchorLength = anchorLength,
-                    NeedsInitialDockMooring = needsInitialDockMooring,
-                    StarterSetPending = true,
-                    IsStarterVessel = true,
-                    StarterRegion = (byte)Math.Max(0, Math.Min(2, region)),
-                    HasLeftStarterHarbour = false,
-                    PurchasePriceGold = 2500,
-                    SimState = VesselSimState.Parked,
-                };
+                var plan = new VesselSpawnPlan(
+                    vesselPos, vesselRot, anchorSet, anchorLength, needsInitialDockMooring, needsInitialDockMooring, -1);
+                VesselRecord vessel = VesselSpawnService.CreateVesselRecord(
+                    allocatedVesselId,
+                    allocatedBoatIndex,
+                    allocatedBoatIndex < WorldDatabase.FirstClonedBoatIndex ? 2u : 1u,
+                    prefabIdx,
+                    crew.CrewId,
+                    isSingle ? Guid.Empty : playerId,
+                    2500,
+                    plan,
+                    isStarterVessel: true,
+                    starterRegion: (byte)Math.Max(0, Math.Min(2, region)),
+                    starterSetPending: true);
                 _db.Vessels[vessel.VesselId] = vessel;
                 _db.VesselByBoatIndex[vessel.BoatIndex] = vessel.VesselId;
                 if (!crew.OwnedVesselIds.Contains(vessel.VesselId))
@@ -4828,26 +4830,20 @@ namespace SailwindCoop.WorldServer
             }
             else if (createVessel)
             {
-                var vessel = new VesselRecord
-                {
-                    VesselId = allocatedVesselId,
-                    BoatIndex = allocatedBoatIndex,
-                    Generation = allocatedBoatIndex < WorldDatabase.FirstClonedBoatIndex ? 2u : 1u,
-                    PrefabIndex = prefabIdx,
-                    OwnerCrewId = crew.CrewId,
-                    OriginalOwnerPlayerId = playerId,
-                    RealPos = vesselPos,
-                    Rot = vesselRot,
-                    AnchorSet = anchorSet,
-                    AnchorLength = anchorLength,
-                    NeedsInitialDockMooring = needsInitialDockMooring,
-                    StarterSetPending = true,
-                    IsStarterVessel = true,
-                    StarterRegion = clampedRegion,
-                    HasLeftStarterHarbour = false,
-                    PurchasePriceGold = 2500,
-                    SimState = VesselSimState.Parked,
-                };
+                var plan = new VesselSpawnPlan(
+                    vesselPos, vesselRot, anchorSet, anchorLength, needsInitialDockMooring, needsInitialDockMooring, -1);
+                VesselRecord vessel = VesselSpawnService.CreateVesselRecord(
+                    allocatedVesselId,
+                    allocatedBoatIndex,
+                    allocatedBoatIndex < WorldDatabase.FirstClonedBoatIndex ? 2u : 1u,
+                    prefabIdx,
+                    crew.CrewId,
+                    playerId,
+                    2500,
+                    plan,
+                    isStarterVessel: true,
+                    starterRegion: clampedRegion,
+                    starterSetPending: true);
                 _db.Vessels[vessel.VesselId] = vessel;
                 _db.VesselByBoatIndex[vessel.BoatIndex] = vessel.VesselId;
                 if (!crew.OwnedVesselIds.Contains(vessel.VesselId))
@@ -4901,17 +4897,9 @@ namespace SailwindCoop.WorldServer
             vr.IsStored = false;
             vr.StoredAtUtcMs = 0;
             vr.Generation = Math.Max(1u, vr.Generation) + 1u;
-            vr.SimState = VesselSimState.Parked;
-            vr.AssignedBubbleId = 0;
-            vr.RealPos = realPos;
-            vr.Rot = rot;
-            vr.LinearVel = Vector3.zero;
-            vr.AngularVel = Vector3.zero;
-            vr.AnchorSet = anchorSet;
-            vr.AnchorHeld = false;
-            vr.AnchorLength = anchorLength;
-            vr.NeedsInitialDockMooring = needsInitialDockMooring;
-            vr.Moorings.Clear();
+            VesselSpawnService.ApplySpawnPlacement(
+                vr,
+                new VesselSpawnPlan(realPos, rot, anchorSet, anchorLength, needsInitialDockMooring, needsInitialDockMooring, -1));
         }
 
         private void ApplyCreateOrRenameCrew(Guid crewId, Guid leaderPlayerId, string cleanName, bool sharedTreasury)

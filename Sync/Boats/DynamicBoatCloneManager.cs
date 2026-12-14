@@ -79,7 +79,6 @@ namespace SailwindCoop.Sync
         private static FieldInfo _ropeSpring;
         private static FieldInfo _anchorSet;
         private static FieldInfo _anchorControllerRopeEffect;
-        private static FieldInfo _anchorControllerRope;
         private static FieldInfo _localItemsCachedItems;
         private static FieldInfo _localItemsLoaded;
         private static FieldInfo _localItemsFixedFrames;
@@ -177,6 +176,33 @@ namespace SailwindCoop.Sync
             return changed;
         }
 
+        internal static void HideConflictingUnownedVanillaStarterNear(Vector3 realPos, ushort excludeBoatIndex = 0)
+        {
+            if (SaveLoadManager.instance == null || !GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
+                return;
+            var coopInst = Runtime.CoopBehaviour.Instance;
+            var shipyard = coopInst != null ? coopInst.Shipyard : null;
+            int[] starterIndices = new[] { 10, 40, 90 };
+            for (int si = 0; si < starterIndices.Length; si++)
+            {
+                int sceneIdx = starterIndices[si];
+                if (sceneIdx == excludeBoatIndex)
+                    continue;
+                SaveableObject so = SaveLoadManager.instance.GetObject(sceneIdx);
+                if (so == null || !so.gameObject.activeSelf || so.extraSetting)
+                    continue;
+                PurchasableBoat pb = so.GetComponent<PurchasableBoat>();
+                if (pb != null && pb.isHouse)
+                    continue;
+                Vector3 vanillaReal = CoordSpace.LocalToReal(so.transform.position);
+                float dx = realPos.x - vanillaReal.x;
+                float dz = realPos.z - vanillaReal.z;
+                // Only hide when occupying the same pier berth (< 7m); Neverdin Berth 0 & 1 are 8.1m apart across the pier.
+                if (dx * dx + dz * dz < 7.0f * 7.0f)
+                    HideStoredVanillaVessel((ushort)sceneIdx, so, pb, shipyard);
+            }
+        }
+
         internal static void HideConflictingUnownedStarterVanillaVessels(IList<VesselRecord> vessels)
         {
             if (SaveLoadManager.instance == null || !GameState.playing || GameState.currentlyLoading ||
@@ -191,7 +217,7 @@ namespace SailwindCoop.Sync
             }
             var coopInst = Runtime.CoopBehaviour.Instance;
             var shipyard = coopInst != null ? coopInst.Shipyard : null;
-            int[] starterIndices = new[] { 10, 40, 80, 90 };
+            int[] starterIndices = new[] { 10, 40, 90 };
             for (int si = 0; si < starterIndices.Length; si++)
             {
                 int sceneIdx = starterIndices[si];
@@ -210,7 +236,7 @@ namespace SailwindCoop.Sync
                     if (other == null || other.IsStored || other.BoatIndex == sceneIdx) continue;
                     float dx = other.RealPos.x - vanillaReal.x;
                     float dz = other.RealPos.z - vanillaReal.z;
-                    if (dx * dx + dz * dz < 18f * 18f)
+                    if (dx * dx + dz * dz < 7.0f * 7.0f)
                     {
                         HideStoredVanillaVessel((ushort)sceneIdx, so, pb, shipyard);
                         break;
@@ -406,7 +432,18 @@ namespace SailwindCoop.Sync
             }
 
             if ((!existed || forcePoseUpdate) && CoordSpace.Ready)
-                ApplyVesselPoseAndAnchor(clonedSaveable, manifest.RealPos, manifest.Rot, resetAnchorTransform: !(manifest.Anchor != null && manifest.Anchor.Set));
+            {
+                bool anchorSet = manifest.Anchor != null && manifest.Anchor.Set;
+                ApplyVesselPoseAndAnchor(clonedSaveable, manifest.RealPos, manifest.Rot, resetAnchorTransform: !anchorSet);
+                if (manifest.Anchor != null)
+                {
+                    RopeControllerAnchor anchorCtrl = clonedSaveable.GetComponentInChildren<RopeControllerAnchor>(true);
+                    Anchor anc = anchorCtrl != null && anchorCtrl.joint != null
+                        ? anchorCtrl.joint.GetComponent<Anchor>()
+                        : (clonedSaveable.anchor != null ? clonedSaveable.anchor.GetComponent<Anchor>() : clonedSaveable.GetComponentInChildren<Anchor>(true));
+                    AnchorSync.ApplyAuthoritativeAnchorState(clonedSaveable.transform, anc, anchorCtrl, anchorSet, manifest.Anchor.CurrentLength);
+                }
+            }
 
             return true;
         }
@@ -742,7 +779,16 @@ namespace SailwindCoop.Sync
                             hidePurchaseUi: true,
                             purchasable: pb,
                             forceRebuild: true);
-                        ApplyVesselPoseAndAnchor(so, manifest.RealPos, manifest.Rot, resetAnchorTransform: manifest.Anchor == null || !manifest.Anchor.Set);
+                        bool anchorSet = manifest.Anchor != null && manifest.Anchor.Set;
+                        ApplyVesselPoseAndAnchor(so, manifest.RealPos, manifest.Rot, resetAnchorTransform: !anchorSet);
+                        if (manifest.Anchor != null)
+                        {
+                            RopeControllerAnchor anchorCtrl = so.GetComponentInChildren<RopeControllerAnchor>(true);
+                            Anchor anc = anchorCtrl != null && anchorCtrl.joint != null
+                                ? anchorCtrl.joint.GetComponent<Anchor>()
+                                : (so.anchor != null ? so.anchor.GetComponent<Anchor>() : so.GetComponentInChildren<Anchor>(true));
+                            AnchorSync.ApplyAuthoritativeAnchorState(so.transform, anc, anchorCtrl, anchorSet, manifest.Anchor.CurrentLength);
+                        }
                         if (wasHidden) BoatLocator.ForceRescan();
                         BubbleClientController.ApplyManifestReefState(BoatLocator.FindByIndex(manifest.BoatIndex), manifest);
                         return;
@@ -1044,14 +1090,6 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static bool IsAnchorStartComplete(RopeControllerAnchor anchorCtrl)
-        {
-            if (anchorCtrl == null) return false;
-            EnsureReflection();
-            if (_anchorControllerRope == null) return false;
-            return (_anchorControllerRope.GetValue(anchorCtrl) as UnityEngine.Object) != null;
-        }
-
         private static void ReconcileVesselMooringsAndAnchorInPlace(ushort boatIndex, SaveableObject so, VesselRecord vr, bool rescanMoorings = true)
         {
             if (so == null || vr == null) return;
@@ -1086,25 +1124,7 @@ namespace SailwindCoop.Sync
             Anchor anc = anchorCtrl != null && anchorCtrl.joint != null ? anchorCtrl.joint.GetComponent<Anchor>() : null;
             if (anc == null && so.anchor != null) anc = so.anchor.GetComponent<Anchor>();
             if (anc == null) anc = so.GetComponentInChildren<Anchor>(true);
-            if (!vr.AnchorSet)
-            {
-                if (anchorCtrl != null)
-                {
-                    anchorCtrl.currentLength = 0f;
-                    anchorCtrl.changed = true;
-                    if (IsAnchorStartComplete(anchorCtrl))
-                    {
-                        try { anchorCtrl.ResetAnchor(); } catch { }
-                    }
-                }
-            }
-            else if (anchorCtrl != null)
-            {
-                anchorCtrl.currentLength = Mathf.Clamp01(vr.AnchorLength);
-                anchorCtrl.changed = true;
-            }
-            if (anc != null)
-                AnchorSync.ApplyHandoverAnchorState(anc, vr.AnchorSet);
+            AnchorSync.ApplyAuthoritativeAnchorState(so.transform, anc, anchorCtrl, vr.AnchorSet, vr.AnchorLength);
         }
 
         internal static void UnownAndResetVanillaVessel(ushort boatIndex, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard)
@@ -1131,7 +1151,7 @@ namespace SailwindCoop.Sync
             {
                 anchorCtrl.currentLength = 0f;
                 anchorCtrl.changed = true;
-                if (IsAnchorStartComplete(anchorCtrl))
+                if (AnchorSync.IsAnchorStartComplete(anchorCtrl))
                 {
                     try { anchorCtrl.ResetAnchor(); } catch { }
                 }
@@ -2109,8 +2129,8 @@ namespace SailwindCoop.Sync
                         if (ui != null) ui.SetActive(false);
                     }
                     catch { }
-                    clonedSaveable.extraSetting = true;
                 }
+                clonedSaveable.extraSetting = true;
 
                 var entry = new CloneEntry
                 {
@@ -2655,8 +2675,8 @@ namespace SailwindCoop.Sync
                             ui.SetActive(false);
                     }
                     catch { }
-                    clonedSaveable.extraSetting = true;
                 }
+                clonedSaveable.extraSetting = true;
 
                 var entry = new CloneEntry
                 {
@@ -2915,7 +2935,6 @@ namespace SailwindCoop.Sync
             _ropeSpring = typeof(PickupableBoatMooringRope).GetField("mooredToSpring", flags);
             _anchorSet = typeof(Anchor).GetField("set", flags);
             _anchorControllerRopeEffect = typeof(RopeControllerAnchor).GetField("anchorRope", flags);
-            _anchorControllerRope = typeof(RopeControllerAnchor).GetField("rope", flags);
             _localItemsCachedItems = typeof(BoatLocalItems).GetField("cachedItems", flags);
             _localItemsLoaded = typeof(BoatLocalItems).GetField("itemsLoaded", flags);
             _localItemsFixedFrames = typeof(BoatLocalItems).GetField("fixedFramesAfterSpawning", flags);

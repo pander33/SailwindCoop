@@ -274,7 +274,7 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (boatIndex != _boatId || !SessionGateway.SimulatesBoat(_net, boatIndex) ||
-                !WorldDatabase.TryIdentifyStarterPierBerth(berthPose, out _pendingStarterBerth))
+                !VesselSpawnService.TryIdentifyPierBerth(berthPose, out _pendingStarterBerth))
                 return;
             if (TryAttachStarterDockMoorings(boat != null ? boat : _boundBoat))
             {
@@ -319,29 +319,40 @@ namespace SailwindCoop.Sync
             if (foundBm == null) foundBm = boat.GetComponentInParent<BoatMooringRopes>();
             BoatMooringRopes bm = _bm != null ? _bm : foundBm;
             if (bm == null || bm.ropes == null || bm.ropes.Length == 0) return false;
+            PopulateRopesFromMooringSet(bm);
 
-            bool anyAlreadyMoored = false;
+            int requiredBollards = !string.IsNullOrEmpty(_pendingStarterBerth.FirstBollard) &&
+                !string.IsNullOrEmpty(_pendingStarterBerth.SecondBollard) &&
+                !string.Equals(_pendingStarterBerth.FirstBollard, _pendingStarterBerth.SecondBollard, StringComparison.Ordinal)
+                ? 2
+                : 1;
+            var mooredBollards = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < bm.ropes.Length; i++)
             {
-                if (bm.ropes[i] != null && bm.ropes[i].IsMoored()) { anyAlreadyMoored = true; break; }
+                if (bm.ropes[i] == null || !bm.ropes[i].IsMoored()) continue;
+                GPButtonDockMooring existingDock = DockFor(bm.ropes[i]);
+                if (existingDock != null && _pendingStarterBerth.MatchesBollard(existingDock.name))
+                    mooredBollards.Add(existingDock.name);
             }
-            if (anyAlreadyMoored) return true;
+            if (mooredBollards.Count >= requiredBollards) return true;
 
-            const float MaxStarterDockDistSq = 14f * 14f;
+            const float MaxStarterDockDistSq = 22f * 22f;
+            DynamicBoatCloneManager.HideConflictingUnownedVanillaStarterNear(_pendingStarterBerth.BoatPos, _boatId);
             Vector3 berthLocal = CoordSpace.RealToLocal(_pendingStarterBerth.BoatPos);
             var boats = BoatLocator.FindAllBoats();
-            bool attached = false;
             foreach (GPButtonDockMooring dock in UnityEngine.Object.FindObjectsOfType<GPButtonDockMooring>())
             {
                 if (dock == null || !_pendingStarterBerth.MatchesBollard(dock.name) ||
+                    mooredBollards.Contains(dock.name) ||
                     !dock.gameObject.activeInHierarchy ||
                     (dock.transform.position - berthLocal).sqrMagnitude > MaxStarterDockDistSq ||
                     (dock.transform.position - boat.position).sqrMagnitude > MaxStarterDockDistSq ||
                     IsDockOwnedByAnyBoat(dock.transform, boats))
                     continue;
-                attached |= TryMoorClosestFreeRope(bm.ropes, dock);
+                if (TryMoorClosestFreeRope(bm.ropes, dock))
+                    mooredBollards.Add(dock.name);
             }
-            return attached;
+            return mooredBollards.Count >= requiredBollards;
         }
 
         private static bool IsDockOwnedByAnyBoat(Transform dockTr, List<Transform> boats)
@@ -382,6 +393,8 @@ namespace SailwindCoop.Sync
             try
             {
                 if (chosen.gameObject.layer == 2) chosen.gameObject.layer = 0;
+                Collider ropeCol = chosen.GetComponent<Collider>();
+                if (ropeCol != null) ropeCol.enabled = true;
                 chosen.transform.position = dock.transform.position;
                 chosen.MoorTo(dock);
                 RememberDock(dock);
@@ -492,6 +505,7 @@ namespace SailwindCoop.Sync
                 ropes = _bm != null ? _bm.ropes : null;
             }
             if (ropes == null || ropes.Length == 0) return;
+            PopulateRopesFromMooringSet(_bm);
 
             bool[] active = new bool[ropes.Length];
             GPButtonDockMooring[] sceneDocks = null;
@@ -621,6 +635,11 @@ namespace SailwindCoop.Sync
                 else if (rope.held == null && rope.gameObject.layer == 2)
                 {
                     rope.gameObject.layer = 0;
+                }
+                if (rope.held == null)
+                {
+                    var ropeCol = rope.GetComponent<Collider>();
+                    if (ropeCol != null) ropeCol.enabled = true;
                 }
                 if (rope.IsMoored() && DockFor(rope) != dock)
                     rope.Unmoor();

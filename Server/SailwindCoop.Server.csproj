@@ -44,6 +44,7 @@
     <Compile Include="..\Sync\Dice\LiarDiceGame.cs" Link="Sync\Dice\LiarDiceGame.cs" />
     <Compile Include="..\Sync\Bubbles\IAuthorityContext.cs" Link="Sync\Bubbles\IAuthorityContext.cs" />
     <Compile Include="..\Sync\Bubbles\CoopSessionContext.cs" Link="Sync\Bubbles\CoopSessionContext.cs" />
+    <EmbeddedResource Include="..\WorldServer\Data\port-berths.json" LogicalName="SailwindCoop.WorldServer.Data.port-berths.json" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="WorldServerSmoke" />

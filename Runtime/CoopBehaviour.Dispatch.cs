@@ -1009,13 +1009,8 @@ namespace SailwindCoop.Runtime
                         if (anc == null)
                             anc = body.GetComponentInChildren<Anchor>(true);
                         float targetAnchorLen = msg.Manifest?.Anchor != null ? Mathf.Clamp01(msg.Manifest.Anchor.CurrentLength) : 0f;
-                        if (anchorCtrl != null)
-                        {
-                            if (targetAnchorLen <= 0.001f) anchorCtrl.ResetAnchor();
-                            else anchorCtrl.currentLength = targetAnchorLen;
-                        }
-                        if (anc != null)
-                            AnchorSync.ApplyHandoverAnchorState(anc, msg.Manifest?.Anchor != null && msg.Manifest.Anchor.Set);
+                        bool targetAnchorSet = msg.Manifest?.Anchor != null && msg.Manifest.Anchor.Set;
+                        AnchorSync.ApplyAuthoritativeAnchorState(body, anc, anchorCtrl, targetAnchorSet, targetAnchorLen);
                         if (Authority != null && Authority.SimulatesBoat(msg.BoatIndex))
                             RecoveryPatches.SettleMovedBoat();
                     }
